@@ -637,8 +637,12 @@ class PebbleStore(context: Context) {
     suspend fun fetchBotRipples(botId: String, status: String? = null, limit: Int = 30): List<Ripple> =
         fetchBotRipplesImpl(botId, status, limit)
     suspend fun fetchRipple(rippleId: String): Ripple = fetchRippleImpl(rippleId)
-    suspend fun updateRipple(rippleId: String, title: String? = null, status: String? = null): Ripple =
-        updateRippleImpl(rippleId, title, status)
+    suspend fun updateRipple(
+        rippleId: String,
+        title: String? = null,
+        status: String? = null,
+        cleanupWorktrees: Boolean? = null,
+    ): Ripple = updateRippleImpl(rippleId, title, status, cleanupWorktrees)
     suspend fun addRippleMembers(rippleId: String, body: Map<String, Any?>): List<BotTask> =
         addRippleMembersImpl(rippleId, body)
     suspend fun fetchRipplePosts(rippleId: String, afterSeq: Long = 0L, limit: Int = 300): List<RipplePost> =

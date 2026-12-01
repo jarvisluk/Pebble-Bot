@@ -454,10 +454,12 @@ internal suspend fun PebbleStore.updateRippleImpl(
     rippleId: String,
     title: String? = null,
     status: String? = null,
+    cleanupWorktrees: Boolean? = null,
 ): Ripple {
     val body = mutableMapOf<String, Any?>()
     if (title != null) body["title"] = title
     if (status != null) body["status"] = status
+    if (cleanupWorktrees != null) body["cleanupWorktrees"] = cleanupWorktrees
     val updated = api.call<Ripple>("/api/ripples/${encodeURIComponent(rippleId)}", method = "PATCH", body = body)
     upsertRipple(updated)
     return updated
