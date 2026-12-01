@@ -274,7 +274,8 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 	mode := EffectivePermissionMode(opts)
 	needPromptTool := mode != config.PermissionModeAuto && !opts.ProbeMode
 
-	if !opts.ProbeMode {
+	avoidMutation := shouldAvoidWorkspaceMutation(opts)
+	if !avoidMutation {
 		// Claude Code reads CLAUDE.md; bridge _shared/PEBBLE.md and @AGENTS.md
 		// unless the user already customized CLAUDE.md (auto-migrating legacy BOT_HUB.md bridge).
 		claudeMD := filepath.Join(bot.Workspace, "CLAUDE.md")
@@ -300,6 +301,11 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 	args = append(args, "--permission-mode", claudeCLIPermMode(mode))
 	if needPromptTool {
 		args = append(args, "--permission-prompt-tool", "stdio")
+	}
+	if !opts.ProbeMode && avoidMutation {
+		if text := readPlatformInstructions(opts.PlatformInstructionsPath); text != "" {
+			args = append(args, "--append-system-prompt", text)
+		}
 	}
 	if opts.ProbeMode {
 		// Isolate probe turns from user global MCP servers and built-in tools so

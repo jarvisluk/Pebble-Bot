@@ -34,6 +34,17 @@ type piProc struct {
 	model     string
 	sessionID string
 	seq       int
+	tempDir   string
+	cleanOnce sync.Once
+}
+
+func (p *piProc) kill() {
+	p.lineProc.kill()
+	p.cleanOnce.Do(func() {
+		if p.tempDir != "" {
+			_ = os.RemoveAll(p.tempDir)
+		}
+	})
 }
 
 type piEvent struct {
@@ -312,22 +323,44 @@ func (h *PiHarness) proc(opts RunOptions, sessionID string) (*piProc, func(), er
 
 func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, ephemeral bool) (*piProc, error) {
 	bot := opts.Bot
-	if !opts.ProbeMode && !opts.Ephemeral && !opts.NoPool {
+	avoidMutation := shouldAvoidWorkspaceMutation(opts)
+	var isoAgentDir, isoSessionDir string
+	if !avoidMutation {
 		if err := h.writePiMCPConfig(bot.Workspace, opts); err != nil {
 			return nil, err
 		}
+	} else if !opts.ProbeMode && len(opts.MCPCommand) > 0 {
+		var err error
+		isoAgentDir, isoSessionDir, err = buildIsolatedPiAgentDir(opts, ephemeral)
+		if err != nil {
+			return nil, err
+		}
 	}
+	role := strings.TrimSpace(opts.MCPEnv["PEBBLE_MCP_ROLE"])
+	if role == "" {
+		role = strings.TrimSpace(opts.ExtraEnv["PEBBLE_MCP_ROLE"])
+	}
+	// When using an isolated PI_CODING_AGENT_DIR, avoid letting a workspace's
+	// .pi/mcp.json override our scoped pebble server entry (or expose unrelated
+	// workspace servers in computer_use mode).
+	suppressProjectApprove := isoAgentDir != "" && (role == "computer_use" || piWorkspaceDefinesPebbleMCP(bot.Workspace))
+
 	// --approve trusts the workspace's .pi/mcp.json for this run.
 	args := []string{"--mode", "rpc"}
 	if opts.ProbeMode {
 		// Isolate probe turns from tools, MCP servers, and ~/.pi/agent/sessions/.
 		args = append(args, "--no-tools", "--no-mcp", "--session-dir", filepath.Join(bot.Workspace, ".pi-sessions"))
+	} else if suppressProjectApprove {
+		args = append(args, "--no-approve")
 	} else {
 		args = append(args, "--approve")
 	}
 	if ephemeral {
 		args = append(args, "--no-session")
 	} else {
+		if isoSessionDir != "" {
+			args = append(args, "--session-dir", isoSessionDir)
+		}
 		args = append(args, "--session-id", sessionID)
 	}
 	if bot.Model != "" {
@@ -340,20 +373,173 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 	}
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = bot.Workspace
-	cmd.Env = setEnvVar(procEnv(cmd, opts), "PWD", bot.Workspace)
+	env := setEnvVar(procEnv(cmd, opts), "PWD", bot.Workspace)
+	if isoAgentDir != "" {
+		env = setEnvVar(env, "PI_CODING_AGENT_DIR", isoAgentDir)
+	}
+	cmd.Env = env
 	lp, err := startLineProc(cmd)
 	if err != nil {
+		if isoAgentDir != "" {
+			_ = os.RemoveAll(isoAgentDir)
+		}
 		return nil, err
 	}
-	return &piProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: bot.Model, sessionID: sessionID}, nil
+	return &piProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: bot.Model, sessionID: sessionID, tempDir: isoAgentDir}, nil
+}
+
+func piAgentDir(opts RunOptions) string {
+	if dir := lookupEnvMaps("PI_CODING_AGENT_DIR", opts.ExtraEnv, opts.Bot.Env); dir != "" {
+		return dir
+	}
+	if dir := strings.TrimSpace(os.Getenv("PI_CODING_AGENT_DIR")); dir != "" {
+		return dir
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, ".pi", "agent")
+	}
+	return ""
+}
+
+func piWorkspaceDefinesPebbleMCP(workspace string) bool {
+	workspace = strings.TrimSpace(workspace)
+	if workspace == "" {
+		return false
+	}
+	raw, err := os.ReadFile(filepath.Join(workspace, ".pi", "mcp.json"))
+	if err != nil || len(raw) == 0 {
+		return false
+	}
+	var doc struct {
+		MCPServers map[string]any `json:"mcpServers"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return false
+	}
+	return doc.MCPServers[config.MCPServerName] != nil || doc.MCPServers[config.LegacyMCPServerName] != nil
+}
+
+// buildIsolatedPiAgentDir creates a temporary 0700 PI_CODING_AGENT_DIR with a
+// per-run 0600 mcp.json while symlinking existing auth/model/settings/session
+// entries from the user's real Pi agent directory. This gives NoPool/Ephemeral
+// and external-worktree runs working scoped Pebble MCP access without mutating
+// Bot.Workspace or ~/.pi/agent.
+func buildIsolatedPiAgentDir(opts RunOptions, ephemeral bool) (tmpDir, sessionDir string, err error) {
+	tmpDir, err = os.MkdirTemp("", "pebble-pi-iso-*")
+	if err != nil {
+		return "", "", fmt.Errorf("create isolated pi agent dir: %w", err)
+	}
+	if chmodErr := os.Chmod(tmpDir, 0o700); chmodErr != nil {
+		_ = os.RemoveAll(tmpDir)
+		return "", "", chmodErr
+	}
+
+	baseAgentDir := piAgentDir(opts)
+	hasSessionsLink := false
+	if baseAgentDir != "" {
+		if entries, rerr := os.ReadDir(baseAgentDir); rerr == nil {
+			for _, ent := range entries {
+				name := ent.Name()
+				if name == "mcp.json" {
+					continue
+				}
+				if serr := os.Symlink(filepath.Join(baseAgentDir, name), filepath.Join(tmpDir, name)); serr == nil && name == "sessions" {
+					hasSessionsLink = true
+				}
+			}
+		}
+	}
+	if !ephemeral && !hasSessionsLink && baseAgentDir != "" {
+		if lookupEnvMaps("PI_CODING_AGENT_SESSION_DIR", opts.ExtraEnv, opts.Bot.Env) == "" &&
+			strings.TrimSpace(os.Getenv("PI_CODING_AGENT_SESSION_DIR")) == "" {
+			sessionDir = filepath.Join(baseAgentDir, "sessions")
+		}
+	}
+
+	role := strings.TrimSpace(opts.MCPEnv["PEBBLE_MCP_ROLE"])
+	if role == "" {
+		role = strings.TrimSpace(opts.ExtraEnv["PEBBLE_MCP_ROLE"])
+	}
+	doc := map[string]any{}
+	servers := map[string]any{}
+	mergeMCPFile := func(path string) {
+		if path == "" {
+			return
+		}
+		raw, rerr := os.ReadFile(path)
+		if rerr != nil || len(raw) == 0 {
+			return
+		}
+		var src map[string]any
+		if json.Unmarshal(raw, &src) != nil {
+			return
+		}
+		for k, v := range src {
+			if k == "mcpServers" {
+				continue
+			}
+			if _, exists := doc[k]; !exists {
+				doc[k] = v
+			}
+		}
+		if srcServers, ok := src["mcpServers"].(map[string]any); ok {
+			for k, v := range srcServers {
+				if k == config.MCPServerName || k == config.LegacyMCPServerName {
+					continue
+				}
+				servers[k] = v
+			}
+		}
+	}
+	if role != "computer_use" {
+		if baseAgentDir != "" {
+			mergeMCPFile(filepath.Join(baseAgentDir, "mcp.json"))
+		}
+		if isExternalWorkspace(opts) {
+			mergeMCPFile(filepath.Join(opts.ConfigWorkspace, ".pi", "mcp.json"))
+		}
+		if opts.Bot.Workspace != "" {
+			mergeMCPFile(filepath.Join(opts.Bot.Workspace, ".pi", "mcp.json"))
+		}
+	}
+
+	pebbleSrv := map[string]any{
+		"command": opts.MCPCommand[0],
+		"args":    opts.MCPCommand[1:],
+	}
+	if len(opts.MCPEnv) > 0 {
+		envCopy := make(map[string]string, len(opts.MCPEnv))
+		for k, v := range opts.MCPEnv {
+			envCopy[k] = v
+		}
+		pebbleSrv["env"] = envCopy
+	}
+	servers[config.MCPServerName] = pebbleSrv
+	doc["mcpServers"] = servers
+
+	b, merr := json.MarshalIndent(doc, "", "  ")
+	if merr != nil {
+		_ = os.RemoveAll(tmpDir)
+		return "", "", merr
+	}
+	mcpPath := filepath.Join(tmpDir, "mcp.json")
+	if werr := os.WriteFile(mcpPath, append(b, '\n'), 0o600); werr != nil {
+		_ = os.RemoveAll(tmpDir)
+		return "", "", werr
+	}
+	if cerr := os.Chmod(mcpPath, 0o600); cerr != nil {
+		_ = os.RemoveAll(tmpDir)
+		return "", "", cerr
+	}
+	return tmpDir, sessionDir, nil
 }
 
 // writePiMCPConfig exposes the bot-hub MCP server through the workspace's
 // .pi/mcp.json while preserving any user-configured servers. It may hold the
-// hub API token, so it is written with 0600 permissions. Ephemeral/NoPool/Probe
-// runs never overwrite the shared workspace config.
+// hub API token, so it is written with 0600 permissions. Ephemeral, NoPool,
+// Probe, and external-workspace runs never mutate the workspace config.
 func (h *PiHarness) writePiMCPConfig(workspace string, opts RunOptions) error {
-	if opts.Ephemeral || opts.NoPool || opts.ProbeMode {
+	if shouldAvoidWorkspaceMutation(opts) {
 		return nil
 	}
 	return upsertMCPConfig(filepath.Join(workspace, ".pi", "mcp.json"), opts)

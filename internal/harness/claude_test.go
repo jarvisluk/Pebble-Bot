@@ -352,3 +352,113 @@ done
 		t.Fatalf("expected 4 distinct claude launches (1+2 shared, drop on IsError, workspace change, empty SessionID), got %d:\n%s", len(pidLines), rawPids)
 	}
 }
+
+func TestClaudeExternalAndIsolatedZeroPollution(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	tmp := t.TempDir()
+	argsLog := filepath.Join(tmp, "args.log")
+	instPath := filepath.Join(tmp, "PEBBLE.md")
+	if err := os.WriteFile(instPath, []byte("# Pebble Guide\nUse ripple_post.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	emptyInstPath := filepath.Join(tmp, "EMPTY.md")
+	if err := os.WriteFile(emptyInstPath, []byte("   \n\t\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fakeClaude := filepath.Join(tmp, "claude")
+	script := `#!/bin/sh
+echo "LAUNCH:$*" >> "` + argsLog + `"
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      printf '{"type":"result","session_id":"cl-iso","is_error":false,"result":"ok"}\n'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeClaude, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	h := &ClaudeHarness{binary: fakeClaude, cmdCache: make(map[string][]SlashCommand)}
+	defer h.Close()
+
+	cfgWS := filepath.Join(tmp, "bot-home")
+	if err := os.MkdirAll(cfgWS, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name      string
+		noPool    bool
+		ephemeral bool
+		cfgWS     string
+		instPath  string
+		wantInst  bool
+	}{
+		{name: "nopool", noPool: true, instPath: instPath, wantInst: true},
+		{name: "ephemeral", ephemeral: true, instPath: instPath, wantInst: true},
+		{name: "external-config-ws", cfgWS: cfgWS, instPath: instPath, wantInst: true},
+		{name: "empty-instructions", noPool: true, instPath: emptyInstPath, wantInst: false},
+		{name: "missing-instructions", noPool: true, instPath: filepath.Join(tmp, "missing.md"), wantInst: false},
+	}
+
+	for _, tc := range cases {
+		extWS := filepath.Join(tmp, "ext-"+tc.name)
+		if err := os.MkdirAll(extWS, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(argsLog)
+
+		res, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:                      config.BotConfig{ID: "c-" + tc.name, Workspace: extWS, PermissionMode: config.PermissionModeAuto},
+			Prompt:                   "hello",
+			NoPool:                   tc.noPool,
+			Ephemeral:                tc.ephemeral,
+			ConfigWorkspace:          tc.cfgWS,
+			PlatformInstructionsPath: tc.instPath,
+			MCPCommand:               []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "c-" + tc.name},
+			MCPEnv:                   map[string]string{"PEBBLE_API_TOKEN": "pbl_s_" + tc.name},
+		})
+		if err != nil || res.Text != "ok" {
+			t.Fatalf("%s RunTurn failed: res=%+v err=%v", tc.name, res, err)
+		}
+		if _, err := os.Stat(filepath.Join(extWS, "CLAUDE.md")); !os.IsNotExist(err) {
+			t.Fatalf("%s polluted workspace with CLAUDE.md (err=%v)", tc.name, err)
+		}
+		if _, err := os.Stat(filepath.Join(extWS, ".claude")); !os.IsNotExist(err) {
+			t.Fatalf("%s polluted workspace with .claude/ (err=%v)", tc.name, err)
+		}
+		rawArgs, err := os.ReadFile(argsLog)
+		if err != nil {
+			t.Fatalf("%s read argsLog: %v", tc.name, err)
+		}
+		argsStr := string(rawArgs)
+		if !strings.Contains(argsStr, "--mcp-config") || !strings.Contains(argsStr, "pbl_s_"+tc.name) {
+			t.Fatalf("%s missing scoped --mcp-config:\n%s", tc.name, argsStr)
+		}
+		if tc.wantInst {
+			if !strings.Contains(argsStr, "--append-system-prompt") || !strings.Contains(argsStr, "Use ripple_post.") {
+				t.Fatalf("%s missing --append-system-prompt platform instructions:\n%s", tc.name, argsStr)
+			}
+		} else {
+			if strings.Contains(argsStr, "--append-system-prompt") {
+				t.Fatalf("%s should omit --append-system-prompt when instructions file is empty/missing:\n%s", tc.name, argsStr)
+			}
+		}
+	}
+
+	// Normal main-lane turn (same workspace, pooled) still writes CLAUDE.md bridge.
+	if _, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:                      config.BotConfig{ID: "c-main", Workspace: cfgWS, PermissionMode: config.PermissionModeAuto},
+		Prompt:                   "main",
+		ConfigWorkspace:          cfgWS,
+		PlatformInstructionsPath: instPath,
+	}); err != nil {
+		t.Fatalf("main-lane RunTurn failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cfgWS, "CLAUDE.md")); err != nil {
+		t.Fatalf("expected main-lane turn to create CLAUDE.md in bot workspace, got err=%v", err)
+	}
+}

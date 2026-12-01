@@ -1,4 +1,4 @@
-.PHONY: worktree-bootstrap web build desktop verify-wails app app-fast app-ui app-wails serve chat status vet test test-fast check-i18n check-native test-web e2e-remote ios-tunnel ios-sim android-tunnel android-native android-native-debug android-fast regress-sandbox regress-ui version version-check version-sync release-prepare release-cli release-macos release-android release-ios release-checksums
+.PHONY: worktree-bootstrap ensure-web-deps web build desktop verify-wails app app-fast app-ui app-wails serve chat status vet test test-fast check-i18n check-native test-web e2e-remote ios-tunnel ios-sim android-tunnel android-native android-native-debug android-fast regress-sandbox regress-ui version version-check version-sync release-prepare release-cli release-macos release-android release-ios release-checksums
 
 VERSION ?= $(shell python3 scripts/version.py show --field version)
 GIT_COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
@@ -23,14 +23,39 @@ VERIFY_HELPER_VERSIONS ?= 0
 worktree-bootstrap:
 	./scripts/worktree-bootstrap.sh $(BOOTSTRAP_ARGS)
 
-web:
-	@if [ ! -d web/node_modules ]; then \
-		./scripts/worktree-bootstrap.sh --web-only; \
+ensure-web-deps:
+	@set -e; \
+	lock_hash=""; \
+	if command -v shasum >/dev/null 2>&1; then \
+		lock_hash=$$(shasum -a 256 web/package-lock.json | awk '{print $$1}'); \
+	elif command -v sha256sum >/dev/null 2>&1; then \
+		lock_hash=$$(sha256sum web/package-lock.json | awk '{print $$1}'); \
+	fi; \
+	stamp="web/node_modules/.pebble-lock.sha256"; \
+	need_install=0; \
+	if [ ! -d web/node_modules ] || [ ! -f web/node_modules/.package-lock.json ]; then \
+		need_install=1; \
+	elif [ -n "$$lock_hash" ] && [ -f "$$stamp" ] && [ "$$(cat "$$stamp" 2>/dev/null)" != "$$lock_hash" ]; then \
+		need_install=1; \
+	elif [ ! -f "$$stamp" ] && [ web/package-lock.json -nt web/node_modules/.package-lock.json ]; then \
+		need_install=1; \
+	fi; \
+	if [ "$$need_install" = "1" ]; then \
 		if [ ! -d web/node_modules ]; then \
-			echo "web/node_modules still missing; installing dependencies via 'cd web && npm ci'..." >&2; \
+			./scripts/worktree-bootstrap.sh --web-only; \
+		fi; \
+		if [ ! -d web/node_modules ] || [ ! -f web/node_modules/.package-lock.json ] || \
+		   { [ -n "$$lock_hash" ] && [ -f "$$stamp" ] && [ "$$(cat "$$stamp" 2>/dev/null)" != "$$lock_hash" ]; } || \
+		   { [ ! -f "$$stamp" ] && [ web/package-lock.json -nt web/node_modules/.package-lock.json ]; }; then \
+			echo "web/node_modules missing or out of sync with web/package-lock.json; installing via 'cd web && npm ci'..." >&2; \
 			(cd web && npm ci); \
 		fi; \
+	fi; \
+	if [ -n "$$lock_hash" ] && [ -d web/node_modules ] && [ "$$(cat "$$stamp" 2>/dev/null)" != "$$lock_hash" ]; then \
+		printf '%s\n' "$$lock_hash" > "$$stamp"; \
 	fi
+
+web: ensure-web-deps
 	cd web && npm run build
 
 BIN ?= bin/pebble
@@ -407,7 +432,7 @@ check-i18n:
 check-native:
 	go test -v ./internal/nativecheck
 
-test-web:
+test-web: ensure-web-deps
 	cd web && npm test
 
 # On-demand real remote model regression (opt-in; never run by make test).

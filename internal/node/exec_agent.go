@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +24,8 @@ import (
 const (
 	defaultRemoteAgentTimeoutSec = 300
 	maxOutboundQueueSize         = 128
+	remoteTaskIdleTTL            = 2 * time.Hour
+	maxRetainedRemoteTasks       = 64
 )
 
 type remoteAgentTask struct {
@@ -29,6 +33,7 @@ type remoteAgentTask struct {
 	bot            config.BotConfig
 	harnessKind    string
 	workdir        string
+	scratchDir     string // non-empty only when resolveTaskWorkdir created a temp scratch dir
 	mcpHubURL      string
 	extraEnv       map[string]string
 	permissionMode string
@@ -37,8 +42,21 @@ type remoteAgentTask struct {
 
 	mu           sync.Mutex
 	running      bool
+	inTurn       bool
+	cancelled    bool
+	lastActiveAt time.Time
 	sessionID    string
 	activeCancel context.CancelFunc
+
+	scratchOnce sync.Once
+}
+
+func (t *remoteAgentTask) cleanupScratch() {
+	t.scratchOnce.Do(func() {
+		if t.scratchDir != "" {
+			_ = os.RemoveAll(t.scratchDir)
+		}
+	})
 }
 
 func normalizeCeilingMode(mode string) string {
@@ -347,8 +365,9 @@ func hasDotDotSegment(p string) bool {
 
 func isAllowedAgentExtraEnvKey(k string) bool {
 	switch k {
-	case "PEBBLE_URL", "PEBBLE_BOT_ID", "PEBBLE_HOP", "PEBBLE_TASK_ID",
+	case "PEBBLE_URL", "PEBBLE_BOT_ID", "PEBBLE_HOP", "PEBBLE_TASK_ID", "PEBBLE_TASK_KIND",
 		"PEBBLE_DEVICE_ID", "PEBBLE_API_TOKEN", "PEBBLE_MCP_ROLE", "PEBBLE_MCP_TOOLSET",
+		"PEBBLE_RIPPLE_ID", "PEBBLE_RIPPLE_ALIAS", "PEBBLE_RIPPLE_ROLE",
 		"CLAUDE_CODE_DISABLE_AUTO_MEMORY":
 		return true
 	}
@@ -356,6 +375,47 @@ func isAllowedAgentExtraEnvKey(k string) bool {
 		return true
 	}
 	return false
+}
+
+func isLoopbackURL(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+// resolveMCPHubURL picks the hub URL for remote agent MCP/CLI callbacks. When a
+// remote node connects to the hub over a non-loopback address (LAN/Tailscale),
+// a loopback reqMCPHubURL (e.g. 127.0.0.1/localhost/::1) would misroute calls
+// back to the node itself, so prefer reqTunnelProxy or agentBaseURL instead.
+func resolveMCPHubURL(reqMCPHubURL, reqTunnelProxy, agentBaseURL string) string {
+	mcpURL := strings.TrimRight(strings.TrimSpace(reqMCPHubURL), "/")
+	tunnelURL := strings.TrimRight(strings.TrimSpace(reqTunnelProxy), "/")
+	baseURL := strings.TrimRight(strings.TrimSpace(agentBaseURL), "/")
+
+	remoteNode := baseURL != "" && !isLoopbackURL(baseURL)
+	if mcpURL != "" && !(remoteNode && isLoopbackURL(mcpURL)) {
+		return mcpURL
+	}
+	if tunnelURL != "" {
+		return tunnelURL
+	}
+	if baseURL != "" {
+		return baseURL
+	}
+	return mcpURL
 }
 
 func filterAgentExtraEnv(in map[string]string) map[string]string {
@@ -402,7 +462,7 @@ func nodeScratchParentDir(sub string) (string, error) {
 	return dir, nil
 }
 
-func (a *Agent) resolveTaskWorkdir(workspaceID, workdir, taskID string) (string, error) {
+func (a *Agent) resolveTaskWorkdir(workspaceID, workdir, taskID string) (dir string, scratchDir string, err error) {
 	workspaces := a.snapshotWorkspaces()
 	wsID := strings.TrimSpace(workspaceID)
 	rawDir := strings.TrimSpace(workdir)
@@ -416,10 +476,10 @@ func (a *Agent) resolveTaskWorkdir(workspaceID, workdir, taskID string) (string,
 			}
 		}
 		if matched == nil {
-			return "", fmt.Errorf("workspace %q is not authorized on this node", wsID)
+			return "", "", fmt.Errorf("workspace %q is not authorized on this node", wsID)
 		}
 		if rawDir == "" {
-			return matched.Path, nil
+			return matched.Path, "", nil
 		}
 		cand := expandHome(rawDir, a.homeDir)
 		if !filepath.IsAbs(cand) {
@@ -427,41 +487,41 @@ func (a *Agent) resolveTaskWorkdir(workspaceID, workdir, taskID string) (string,
 		}
 		cand = filepath.Clean(cand)
 		if !isWithinRoot(matched.Path, cand) {
-			return "", fmt.Errorf("workdir %q escapes authorized workspace %q", workdir, wsID)
+			return "", "", fmt.Errorf("workdir %q escapes authorized workspace %q", workdir, wsID)
 		}
-		return cand, nil
+		return cand, "", nil
 	}
 
 	if rawDir != "" {
 		if hasDotDotSegment(rawDir) {
-			return "", fmt.Errorf("workdir %q contains invalid path traversal segment", workdir)
+			return "", "", fmt.Errorf("workdir %q contains invalid path traversal segment", workdir)
 		}
 		cand := expandHome(rawDir, a.homeDir)
 		if !filepath.IsAbs(cand) {
-			return "", fmt.Errorf("workdir %q must be an absolute path when workspaceId is omitted", workdir)
+			return "", "", fmt.Errorf("workdir %q must be an absolute path when workspaceId is omitted", workdir)
 		}
 		cand = filepath.Clean(cand)
 		if len(workspaces) > 0 {
 			for _, ws := range workspaces {
 				if isWithinRoot(ws.Path, cand) {
-					return cand, nil
+					return cand, "", nil
 				}
 			}
-			return "", fmt.Errorf("workdir %q is outside authorized workspaces", workdir)
+			return "", "", fmt.Errorf("workdir %q is outside authorized workspaces", workdir)
 		}
-		return cand, nil
+		return cand, "", nil
 	}
 
 	parent, err := nodeScratchParentDir("tasks")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	scratch, err := os.MkdirTemp(parent, sanitizeTaskSegment(taskID)+"-*")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	_ = os.Chmod(scratch, 0o700)
-	return scratch, nil
+	return scratch, scratch, nil
 }
 
 func materializeContextFiles(taskID string, files []AgentContextFile) (string, []string, error) {
@@ -529,6 +589,52 @@ func resolveNodePebbleBinary() string {
 	return "pebble"
 }
 
+func (a *Agent) pruneIdleTasks(now time.Time) {
+	type idleEntry struct {
+		id         string
+		task       *remoteAgentTask
+		lastActive time.Time
+	}
+	var toClean []*remoteAgentTask
+	var remainingIdle []idleEntry
+
+	a.tasksMu.Lock()
+	for tid, t := range a.tasks {
+		t.mu.Lock()
+		busy := t.running || t.inTurn
+		lastActive := t.lastActiveAt
+		t.mu.Unlock()
+		if busy {
+			continue
+		}
+		if !lastActive.IsZero() && now.Sub(lastActive) >= remoteTaskIdleTTL {
+			delete(a.tasks, tid)
+			toClean = append(toClean, t)
+			continue
+		}
+		remainingIdle = append(remainingIdle, idleEntry{id: tid, task: t, lastActive: lastActive})
+	}
+	if len(a.tasks) > maxRetainedRemoteTasks && len(remainingIdle) > 0 {
+		sort.Slice(remainingIdle, func(i, j int) bool {
+			return remainingIdle[i].lastActive.Before(remainingIdle[j].lastActive)
+		})
+		for _, ent := range remainingIdle {
+			if len(a.tasks) <= maxRetainedRemoteTasks {
+				break
+			}
+			if a.tasks[ent.id] == ent.task {
+				delete(a.tasks, ent.id)
+				toClean = append(toClean, ent.task)
+			}
+		}
+	}
+	a.tasksMu.Unlock()
+
+	for _, t := range toClean {
+		t.cleanupScratch()
+	}
+}
+
 func (a *Agent) handleAgentStart(req AgentStartRequest) {
 	taskID := strings.TrimSpace(req.TaskID)
 	if taskID == "" {
@@ -538,19 +644,26 @@ func (a *Agent) handleAgentStart(req AgentStartRequest) {
 		a.sendAgentError(taskID, fmt.Sprintf("%q permission is not enabled on this host", PermLabel(PermAgent)))
 		return
 	}
-	workdir, err := a.resolveTaskWorkdir(req.WorkspaceID, req.Workdir, taskID)
+	workdir, scratchDir, err := a.resolveTaskWorkdir(req.WorkspaceID, req.Workdir, taskID)
 	if err != nil {
 		a.sendAgentError(taskID, err.Error())
 		return
 	}
+	cleanupEarlyScratch := func() {
+		if scratchDir != "" {
+			_ = os.RemoveAll(scratchDir)
+		}
+	}
 	reg, _ := a.ensureHarnessRegistry()
 	runner, err := reg.Get(strings.TrimSpace(req.Harness))
 	if err != nil {
+		cleanupEarlyScratch()
 		a.sendAgentError(taskID, err.Error())
 		return
 	}
 	contextDir, contextPaths, err := materializeContextFiles(taskID, req.ContextFiles)
 	if err != nil {
+		cleanupEarlyScratch()
 		a.sendAgentError(taskID, err.Error())
 		return
 	}
@@ -558,13 +671,7 @@ func (a *Agent) handleAgentStart(req AgentStartRequest) {
 		defer func() { _ = os.RemoveAll(contextDir) }()
 	}
 	effectiveMode := IntersectPermissionMode(req.PermissionMode, a.snapshotMaxPermissionMode())
-	mcpHubURL := strings.TrimRight(strings.TrimSpace(req.MCPHubURL), "/")
-	if mcpHubURL == "" {
-		mcpHubURL = strings.TrimRight(strings.TrimSpace(req.TunnelProxy), "/")
-	}
-	if mcpHubURL == "" {
-		mcpHubURL = a.baseURL
-	}
+	mcpHubURL := resolveMCPHubURL(req.MCPHubURL, req.TunnelProxy, a.baseURL)
 
 	bot := config.BotConfig{
 		ID:             strings.TrimSpace(req.BotID),
@@ -588,15 +695,29 @@ func (a *Agent) handleAgentStart(req AgentStartRequest) {
 		bot:            bot,
 		harnessKind:    runner.Kind(),
 		workdir:        workdir,
+		scratchDir:     scratchDir,
 		mcpHubURL:      mcpHubURL,
 		extraEnv:       filterAgentExtraEnv(req.ExtraEnv),
 		permissionMode: effectiveMode,
+		lastActiveAt:   time.Now(),
 		sessionID:      strings.TrimSpace(req.SessionID),
 	}
 
+	a.pruneIdleTasks(time.Now())
+	var replaced *remoteAgentTask
 	a.tasksMu.Lock()
+	if prev := a.tasks[taskID]; prev != nil && prev != task {
+		prev.mu.Lock()
+		if !prev.running && !prev.inTurn {
+			replaced = prev
+		}
+		prev.mu.Unlock()
+	}
 	a.tasks[taskID] = task
 	a.tasksMu.Unlock()
+	if replaced != nil {
+		replaced.cleanupScratch()
+	}
 
 	prompt := buildRemotePrompt(req.Prompt, req.ContextSummary, contextPaths)
 	a.executeAgentTurn(task, runner, prompt, effectiveMode, req.TimeoutSec, nil)
@@ -639,32 +760,46 @@ func (a *Agent) handleAgentCancel(req AgentCancelRequest) {
 	}
 	a.tasksMu.Lock()
 	task := a.tasks[taskID]
+	if task != nil {
+		delete(a.tasks, taskID)
+	}
 	a.tasksMu.Unlock()
 	if task == nil {
 		return
 	}
 	task.mu.Lock()
+	task.cancelled = true
 	cancel := task.activeCancel
+	inTurn := task.inTurn
 	task.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if !inTurn {
+		task.cleanupScratch()
 	}
 }
 
 func (a *Agent) cancelAllTasks(_ string) {
 	a.tasksMu.Lock()
 	tasks := make([]*remoteAgentTask, 0, len(a.tasks))
-	for _, t := range a.tasks {
+	for tid, t := range a.tasks {
 		tasks = append(tasks, t)
+		delete(a.tasks, tid)
 	}
 	a.tasksMu.Unlock()
 
 	for _, t := range tasks {
 		t.mu.Lock()
+		t.cancelled = true
 		cancel := t.activeCancel
+		inTurn := t.inTurn
 		t.mu.Unlock()
 		if cancel != nil {
 			cancel()
+		}
+		if !inTurn {
+			t.cleanupScratch()
 		}
 	}
 }
@@ -672,6 +807,16 @@ func (a *Agent) cancelAllTasks(_ string) {
 func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, prompt, effectiveMode string, timeoutSec int, turnExtraEnv map[string]string) {
 	task.turnMu.Lock()
 	defer task.turnMu.Unlock()
+
+	task.mu.Lock()
+	if task.cancelled {
+		task.mu.Unlock()
+		task.cleanupScratch()
+		a.sendAgentError(task.taskID, "task cancelled")
+		return
+	}
+	task.inTurn = true
+	task.mu.Unlock()
 
 	if len(turnExtraEnv) > 0 {
 		task.extraEnv = filterAgentExtraEnv(turnExtraEnv)
@@ -685,6 +830,14 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 	}
 	baseCtx := a.taskBaseContext()
 	if baseCtx.Err() != nil {
+		task.mu.Lock()
+		task.inTurn = false
+		task.lastActiveAt = time.Now()
+		cancelled := task.cancelled
+		task.mu.Unlock()
+		if cancelled {
+			task.cleanupScratch()
+		}
 		a.sendAgentError(task.taskID, "node agent stopped")
 		return
 	}
@@ -700,8 +853,19 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 	defer func() {
 		task.mu.Lock()
 		task.running = false
+		task.inTurn = false
 		task.activeCancel = nil
+		task.lastActiveAt = time.Now()
+		cancelled := task.cancelled
 		task.mu.Unlock()
+		if cancelled {
+			a.tasksMu.Lock()
+			if a.tasks[task.taskID] == task {
+				delete(a.tasks, task.taskID)
+			}
+			a.tasksMu.Unlock()
+			task.cleanupScratch()
+		}
 	}()
 
 	pebbleBin := resolveNodePebbleBinary()
@@ -730,8 +894,17 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 	if apiToken != "" {
 		mcpEnv["PEBBLE_API_TOKEN"] = apiToken
 	}
-	if role := strings.TrimSpace(extraEnv["PEBBLE_MCP_ROLE"]); role != "" {
-		mcpEnv["PEBBLE_MCP_ROLE"] = role
+	for _, key := range []string{
+		"PEBBLE_MCP_ROLE",
+		"PEBBLE_MCP_TOOLSET",
+		"PEBBLE_RIPPLE_ID",
+		"PEBBLE_RIPPLE_ALIAS",
+		"PEBBLE_RIPPLE_ROLE",
+		"PEBBLE_TASK_KIND",
+	} {
+		if val := strings.TrimSpace(extraEnv[key]); val != "" {
+			mcpEnv[key] = val
+		}
 	}
 
 	botCopy := task.bot

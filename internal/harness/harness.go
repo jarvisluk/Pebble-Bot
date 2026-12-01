@@ -196,6 +196,11 @@ type RunOptions struct {
 	ProbeMode bool
 	PermissionMode           string
 	PlatformInstructionsPath string
+	// ConfigWorkspace optionally holds the bot's home workspace when Bot.Workspace
+	// points to an external project repo or isolated worktree. When non-empty and
+	// different from Bot.Workspace, harnesses read base config from ConfigWorkspace
+	// without mutating Bot.Workspace.
+	ConfigWorkspace string
 	// MCPCommand/MCPEnv describe the bot-hub MCP server for harnesses that
 	// take MCP config per process rather than from the workspace.
 	MCPCommand   []string
@@ -290,6 +295,41 @@ type Reloader interface {
 // shared-process sessions and can clean up an isolated session (such as a probe).
 type SessionCleaner interface {
 	CleanupSession(ctx context.Context, sessionID string) error
+}
+
+// isExternalWorkspace reports whether opts points at a different execution
+// workspace than the bot's home ConfigWorkspace (e.g. an external project repo
+// or isolated git worktree).
+func isExternalWorkspace(opts RunOptions) bool {
+	cfgWS := strings.TrimSpace(opts.ConfigWorkspace)
+	if cfgWS == "" {
+		return false
+	}
+	botWS := strings.TrimSpace(opts.Bot.Workspace)
+	if botWS == "" {
+		return true
+	}
+	return filepath.Clean(cfgWS) != filepath.Clean(botWS)
+}
+
+// shouldAvoidWorkspaceMutation reports whether a harness must avoid writing
+// Pebble-managed config, rule, or skill files into opts.Bot.Workspace.
+func shouldAvoidWorkspaceMutation(opts RunOptions) bool {
+	return opts.ProbeMode || opts.Ephemeral || opts.NoPool || isExternalWorkspace(opts)
+}
+
+// readPlatformInstructions reads and trims opts.PlatformInstructionsPath,
+// returning "" when unset, unreadable, or empty.
+func readPlatformInstructions(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
 }
 
 // splitProviderModel extracts (provider, model) from "provider/model", or

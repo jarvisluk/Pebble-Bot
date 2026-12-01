@@ -334,42 +334,64 @@ func (h *AgyHarness) setACPSupported(bin string, supported bool) {
 
 // writeAgyWorkspaceFiles configures workspace-local .agents/mcp_config.json and
 // .agents/rules/pebble.md for Antigravity CLI without touching global configs.
-// Ephemeral, NoPool, and Probe runs skip mutating shared .agents/mcp_config.json
-// so concurrent main-lane sessions are never clobbered with short-lived tokens or roles.
+// Ephemeral, NoPool, Probe, and external-workspace runs skip all workspace
+// writes so external project repos and shared bot workspaces are never mutated.
 func writeAgyWorkspaceFiles(workspace string, opts RunOptions) error {
-	if opts.ProbeMode {
+	if shouldAvoidWorkspaceMutation(opts) {
 		return nil
 	}
 	agentsDir := filepath.Join(workspace, ".agents")
-	if !opts.Ephemeral && !opts.NoPool {
-		if err := upsertMCPConfig(filepath.Join(agentsDir, "mcp_config.json"), opts); err != nil {
-			return err
-		}
+	if err := upsertMCPConfig(filepath.Join(agentsDir, "mcp_config.json"), opts); err != nil {
+		return err
 	}
 
-	if opts.PlatformInstructionsPath != "" {
-		raw, err := os.ReadFile(opts.PlatformInstructionsPath)
-		if err == nil && len(raw) > 0 {
-			rulesDir := filepath.Join(agentsDir, "rules")
-			if err := os.MkdirAll(rulesDir, 0o755); err != nil {
+	if raw := readPlatformInstructions(opts.PlatformInstructionsPath); raw != "" {
+		rulesDir := filepath.Join(agentsDir, "rules")
+		if err := os.MkdirAll(rulesDir, 0o755); err != nil {
+			return err
+		}
+		const header = "---\ntrigger: always_on\ndescription: \"Pebble workspace, MCP, and session management guide\"\n---\n\n"
+		content := header + raw + "\n"
+		rulePath := filepath.Join(rulesDir, "pebble.md")
+		if cur, err := os.ReadFile(rulePath); err != nil || string(cur) != content {
+			if err := os.WriteFile(rulePath, []byte(content), 0o644); err != nil {
 				return err
 			}
-			const header = "---\ntrigger: always_on\ndescription: \"Pebble workspace, MCP, and session management guide\"\n---\n\n"
-			content := header + strings.TrimSpace(string(raw)) + "\n"
-			rulePath := filepath.Join(rulesDir, "pebble.md")
-			if cur, err := os.ReadFile(rulePath); err != nil || string(cur) != content {
-				if err := os.WriteFile(rulePath, []byte(content), 0o644); err != nil {
-					return err
-				}
-			}
-			_ = os.Remove(filepath.Join(rulesDir, "bot-hub.md"))
 		}
+		_ = os.Remove(filepath.Join(rulesDir, "bot-hub.md"))
 	}
 	return nil
 }
 
+// injectAgyPlatformInstructions prepends platform instructions to opts.Prompt
+// on fresh isolated sessions when workspace rule files are not written.
+func injectAgyPlatformInstructions(opts RunOptions) RunOptions {
+	if opts.ProbeMode || !shouldAvoidWorkspaceMutation(opts) {
+		return opts
+	}
+	if !opts.Ephemeral && strings.TrimSpace(opts.SessionID) != "" {
+		return opts
+	}
+	if _, _, isSlash := ParseSlashCommand(opts.Prompt); isSlash {
+		return opts
+	}
+	inst := readPlatformInstructions(opts.PlatformInstructionsPath)
+	if inst == "" {
+		return opts
+	}
+	const prefix = "[Pebble Platform Instructions]\n"
+	const suffix = "\n[/Pebble Platform Instructions]"
+	if strings.TrimSpace(opts.Prompt) == "" {
+		opts.Prompt = prefix + inst + suffix
+	} else {
+		opts.Prompt = prefix + inst + suffix + "\n\n" + opts.Prompt
+	}
+	return opts
+}
+
 func (h *AgyHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, error) {
 	started := time.Now()
+	opts = injectAgyPlatformInstructions(opts)
 	bot := opts.Bot
 	ctx, cancel := withTurnTimeout(ctx, bot.TimeoutSec, opts)
 	defer cancel()

@@ -1081,6 +1081,124 @@ func TestOpenCodeSanitizesEnvAndIsolatesScopedServerConfig(t *testing.T) {
 	}
 }
 
+func TestOpenCodeIsolatedConfigInheritsConfigWorkspaceAndInstructions(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	cfgWS := filepath.Join(tmp, "bot-home")
+	extWS := filepath.Join(tmp, "ext-worktree")
+	if err := os.MkdirAll(cfgWS, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(extWS, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	customDoc := filepath.Join(cfgWS, "custom-guide.md")
+	if err := os.WriteFile(customDoc, []byte("# Custom Guide\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	platPath := filepath.Join(tmp, "PEBBLE.md")
+	if err := os.WriteFile(platPath, []byte("# Pebble Platform Guide\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	homeOC := `{"$schema":"https://opencode.ai/config.json","instructions":["_shared/PEBBLE.md","custom-guide.md"],"mcp":{"servers":{"pebble":{"type":"local","command":["pebble","mcp"],"environment":{"PEBBLE_API_TOKEN":"main-home-token"}},"github":{"type":"local","command":["gh-mcp"]}}}}`
+	homeOCPath := filepath.Join(cfgWS, "opencode.json")
+	if err := os.WriteFile(homeOCPath, []byte(homeOC), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	h := NewOpenCodeHarnessWithDB("", filepath.Join(tmp, "oc.db"))
+	defer h.Close()
+
+	// 1. External worktree with ConfigWorkspace requires isolated server even without NoPool.
+	opts := RunOptions{
+		Bot:                      config.BotConfig{ID: "b-ext", Workspace: extWS},
+		ConfigWorkspace:          cfgWS,
+		PlatformInstructionsPath: platPath,
+		MCPCommand:               []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "b-ext"},
+		MCPEnv:                   map[string]string{"PEBBLE_API_TOKEN": "pbl_s_ext_tok", "PEBBLE_RIPPLE_ID": "rip-oc"},
+	}
+	if !h.needsIsolatedServer(opts) {
+		t.Fatal("expected external ConfigWorkspace turn to require isolated opencode serve")
+	}
+
+	isoDir, cfgPath, cfgJSON, err := buildIsolatedOpenCodeConfig(opts)
+	if err != nil {
+		t.Fatalf("buildIsolatedOpenCodeConfig failed: %v", err)
+	}
+	defer os.RemoveAll(isoDir)
+
+	if _, err := os.Stat(filepath.Join(extWS, "opencode.json")); !os.IsNotExist(err) {
+		t.Fatalf("external worktree should not have opencode.json written (err=%v)", err)
+	}
+	if afterHome, err := os.ReadFile(homeOCPath); err != nil || string(afterHome) != homeOC {
+		t.Fatalf("ConfigWorkspace/opencode.json was modified: err=%v content=%s", err, afterHome)
+	}
+	if info, err := os.Stat(cfgPath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 perms on isolated opencode.json, got %v err=%v", info.Mode().Perm(), err)
+	}
+
+	var doc struct {
+		Instructions []string `json:"instructions"`
+		MCP          struct {
+			Servers map[string]map[string]any `json:"servers"`
+		} `json:"mcp"`
+	}
+	if err := json.Unmarshal(cfgJSON, &doc); err != nil {
+		t.Fatalf("unmarshal isolated opencode.json: %v\n%s", err, cfgJSON)
+	}
+	if doc.MCP.Servers["github"] == nil || doc.MCP.Servers["pebble"] == nil {
+		t.Fatalf("expected github and pebble servers inherited/scoped: %s", cfgJSON)
+	}
+	if strings.Contains(string(cfgJSON), "main-home-token") {
+		t.Fatalf("isolated opencode.json leaked main-home-token:\n%s", cfgJSON)
+	}
+	if !strings.Contains(string(cfgJSON), "pbl_s_ext_tok") || !strings.Contains(string(cfgJSON), "rip-oc") {
+		t.Fatalf("isolated opencode.json missing scoped MCPEnv:\n%s", cfgJSON)
+	}
+	var hasPlat, hasCustom bool
+	for _, instr := range doc.Instructions {
+		if instr == platPath {
+			hasPlat = true
+		}
+		if instr == customDoc {
+			hasCustom = true
+		}
+		if instr == "_shared/PEBBLE.md" {
+			t.Fatalf("relative _shared/PEBBLE.md should be replaced by absolute PlatformInstructionsPath: %+v", doc.Instructions)
+		}
+	}
+	if !hasPlat || !hasCustom {
+		t.Fatalf("expected instructions to include %q and %q, got %+v", platPath, customDoc, doc.Instructions)
+	}
+
+	// 2. External worktree with NoPool and no opencode.json anywhere still gets PlatformInstructionsPath + scoped pebble MCP.
+	bareWS := filepath.Join(tmp, "bare-worktree")
+	if err := os.MkdirAll(bareWS, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	isoDir2, _, cfgJSON2, err := buildIsolatedOpenCodeConfig(RunOptions{
+		Bot:                      config.BotConfig{ID: "b-bare", Workspace: bareWS},
+		NoPool:                   true,
+		PlatformInstructionsPath: platPath,
+		MCPCommand:               []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "b-bare"},
+		MCPEnv:                   map[string]string{"PEBBLE_API_TOKEN": "pbl_s_bare_tok"},
+	})
+	if err != nil {
+		t.Fatalf("buildIsolatedOpenCodeConfig bare failed: %v", err)
+	}
+	defer os.RemoveAll(isoDir2)
+	var doc2 struct {
+		Instructions []string `json:"instructions"`
+	}
+	if err := json.Unmarshal(cfgJSON2, &doc2); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc2.Instructions) != 1 || doc2.Instructions[0] != platPath {
+		t.Fatalf("expected bare isolated instructions=[%q], got %+v", platPath, doc2.Instructions)
+	}
+}
+
 func TestHelperOpenCodeServer(t *testing.T) {
 	if os.Getenv("PEBBLE_TEST_OC_HELPER") != "1" {
 		return

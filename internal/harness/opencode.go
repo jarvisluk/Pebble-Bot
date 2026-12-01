@@ -207,7 +207,7 @@ func (h *OpenCodeHarness) needsIsolatedServer(opts RunOptions) bool {
 	if h.external != "" {
 		return false
 	}
-	if opts.ProbeMode || opts.Ephemeral || opts.NoPool {
+	if opts.ProbeMode || opts.Ephemeral || opts.NoPool || isExternalWorkspace(opts) {
 		return true
 	}
 	if strings.TrimSpace(opts.MCPEnv["PEBBLE_MCP_ROLE"]) != "" ||
@@ -237,9 +237,78 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 	if role == "" {
 		role = strings.TrimSpace(opts.ExtraEnv["PEBBLE_MCP_ROLE"])
 	}
-	if !opts.ProbeMode && opts.Bot.Workspace != "" && role != "computer_use" {
-		if raw, rerr := os.ReadFile(filepath.Join(opts.Bot.Workspace, "opencode.json")); rerr == nil && len(raw) > 0 {
+	loadedFromConfigWS := false
+	if !opts.ProbeMode && role != "computer_use" {
+		var raw []byte
+		var rerr error
+		if opts.Bot.Workspace != "" {
+			raw, rerr = os.ReadFile(filepath.Join(opts.Bot.Workspace, "opencode.json"))
+		}
+		if (rerr != nil || len(raw) == 0) && isExternalWorkspace(opts) {
+			raw, rerr = os.ReadFile(filepath.Join(opts.ConfigWorkspace, "opencode.json"))
+			if rerr == nil && len(raw) > 0 {
+				loadedFromConfigWS = true
+			}
+		}
+		if rerr == nil && len(raw) > 0 {
 			_ = json.Unmarshal(raw, &doc)
+		}
+	}
+
+	const (
+		relPlatInstr       = "_shared/" + config.PlatformInstructionsFilename
+		legacyRelPlatInstr = "_shared/" + config.LegacyPlatformInstructionsFilename
+	)
+	platPath := strings.TrimSpace(opts.PlatformInstructionsPath)
+	hasPlatFile := false
+	if platPath != "" {
+		if info, serr := os.Stat(platPath); serr == nil && !info.IsDir() {
+			hasPlatFile = true
+		}
+	}
+	externalOrIsolated := isExternalWorkspace(opts) || opts.NoPool || opts.Ephemeral
+	if !opts.ProbeMode && role != "computer_use" && (loadedFromConfigWS || (externalOrIsolated && hasPlatFile)) {
+		var nextInstr []string
+		seenInstr := map[string]bool{}
+		addInstr := func(p string) {
+			p = strings.TrimSpace(p)
+			if p == "" || seenInstr[p] {
+				return
+			}
+			seenInstr[p] = true
+			nextInstr = append(nextInstr, p)
+		}
+		if rawList, ok := doc["instructions"].([]any); ok {
+			for _, item := range rawList {
+				s, ok := item.(string)
+				if !ok {
+					continue
+				}
+				trimmed := strings.TrimSpace(s)
+				if trimmed == "" || trimmed == legacyRelPlatInstr {
+					continue
+				}
+				if trimmed == relPlatInstr && hasPlatFile && externalOrIsolated {
+					addInstr(platPath)
+					continue
+				}
+				if loadedFromConfigWS && !filepath.IsAbs(trimmed) && opts.Bot.Workspace != "" {
+					if _, serr := os.Stat(filepath.Join(opts.Bot.Workspace, trimmed)); os.IsNotExist(serr) {
+						cand := filepath.Join(opts.ConfigWorkspace, trimmed)
+						if info, cerr := os.Stat(cand); cerr == nil && !info.IsDir() {
+							addInstr(cand)
+							continue
+						}
+					}
+				}
+				addInstr(trimmed)
+			}
+		}
+		if hasPlatFile && externalOrIsolated {
+			addInstr(platPath)
+		}
+		if len(nextInstr) > 0 {
+			doc["instructions"] = nextInstr
 		}
 	}
 
