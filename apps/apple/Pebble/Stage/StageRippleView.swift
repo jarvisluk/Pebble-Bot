@@ -22,8 +22,14 @@ struct StageRippleView: View {
     @State private var posting = false
     @State private var busyAction = false
     @State private var err = ""
+    @State private var conflictFiles: [String] = []
+    @State private var conflictBranch: String? = nil
     @State private var notice = ""
     @State private var confirm: ConfirmItem?
+    @State private var showCloseConfirm = false
+    @State private var closeCleanupWorktrees = false
+    @State private var landingMember: BotTask?
+    @State private var landRemoveWorktree = false
 
     // Add Member sheet state
     @State private var showAddMember = false
@@ -113,7 +119,46 @@ struct StageRippleView: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 10)
 
-            if !err.isEmpty {
+            if !conflictFiles.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(
+                        hub.t("taskLandConflictTitle", ["n": conflictFiles.count]),
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .font(.system(size: AppFont.secondary, weight: .semibold))
+                    .foregroundStyle(p.pinkInk)
+
+                    if let br = conflictBranch, !br.isEmpty {
+                        Text("\(hub.t("taskWorktreeBranch")): \(br)")
+                            .font(.system(size: AppFont.caption, design: .monospaced))
+                            .foregroundStyle(p.text2)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+
+                    if !err.isEmpty {
+                        Text(err)
+                            .font(.system(size: AppFont.caption))
+                            .foregroundStyle(p.text2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(conflictFiles, id: \.self) { file in
+                            Text(file)
+                                .font(.system(size: AppFont.caption, design: .monospaced))
+                                .foregroundStyle(p.text)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(p.pink, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+            } else if !err.isEmpty {
                 StatusText(text: err)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16)
@@ -137,6 +182,12 @@ struct StageRippleView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(inWideStage ? p.card : p.page)
         .confirmAlert($confirm)
+        .sheet(isPresented: $showCloseConfirm) {
+            closeRippleSheet
+        }
+        .sheet(item: $landingMember) { member in
+            landMemberSheet(member)
+        }
         .sheet(isPresented: $showAddMember) {
             addMemberSheet
         }
@@ -185,6 +236,22 @@ struct StageRippleView: View {
             (r?.totalCostUsd ?? 0) > 0 ? String(format: "$%.4f", r!.totalCostUsd!) : nil,
         ].compactMap { $0 }.joined(separator: " · ")
 
+        let projectDir: String? = {
+            if let wd = r?.workdir?.trimmingCharacters(in: .whitespacesAndNewlines), !wd.isEmpty {
+                return wd
+            }
+            if let rr = r?.repoRoot?.trimmingCharacters(in: .whitespacesAndNewlines), !rr.isEmpty {
+                return rr
+            }
+            return nil
+        }()
+        let targetBranch: String? = {
+            if let tb = r?.targetBranch?.trimmingCharacters(in: .whitespacesAndNewlines), !tb.isEmpty {
+                return tb
+            }
+            return nil
+        }()
+
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
                 Image(systemName: StageStateOps.symbolName(for: .ripple))
@@ -208,6 +275,37 @@ struct StageRippleView: View {
                     .lineLimit(3)
             }
 
+            if projectDir != nil || targetBranch != nil {
+                VStack(alignment: .leading, spacing: 3) {
+                    if let dir = projectDir {
+                        HStack(spacing: 5) {
+                            Image(systemName: "folder")
+                                .font(.system(size: AppFont.caption))
+                                .foregroundStyle(p.mute)
+                            Text("\(hub.t("rippleProjectDir")): \(dir)")
+                                .font(.system(size: AppFont.caption, design: .monospaced))
+                                .foregroundStyle(p.text2)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    if let tb = targetBranch {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.system(size: AppFont.caption))
+                                .foregroundStyle(pal.accent)
+                            Text("\(hub.t("rippleTargetBranch")): \(tb)")
+                                .font(.system(size: AppFont.caption, design: .monospaced))
+                                .foregroundStyle(p.text2)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+
             HStack(spacing: 8) {
                 Text(meta)
                     .font(.system(size: AppFont.caption, design: .monospaced))
@@ -225,12 +323,8 @@ struct StageRippleView: View {
                     .disabled(busyAction)
 
                     Button(hub.t("rippleCloseBtn"), role: .destructive) {
-                        confirm = ConfirmItem(
-                            title: hub.t("rippleCloseConfirmTitle", ["title": r?.displayTitle ?? rippleId]),
-                            message: hub.t("rippleCloseConfirmDesc")
-                        ) {
-                            await closeRipple()
-                        }
+                        closeCleanupWorktrees = false
+                        showCloseConfirm = true
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -470,8 +564,11 @@ struct StageRippleView: View {
             member.harness,
             member.model,
             member.isolation,
-            member.branch,
+            member.effectiveWorktreeBranch,
         ].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        let canLand = member.isolation == "worktree"
+            && !(member.worktreePath ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (member.status == "waiting" || member.status == "completed" || member.status == "paused_quota")
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -519,20 +616,15 @@ struct StageRippleView: View {
                 .controlSize(.small)
 
                 if let memberAlias = member.alias, !memberAlias.isEmpty, live {
-                    if member.isolation == "worktree",
-                       (member.status == "waiting" || member.status == "completed" || member.status == "paused_quota") {
+                    if canLand {
                         Button(hub.t("taskLandBtn")) {
-                            confirm = ConfirmItem(
-                                title: hub.t("taskLandConfirmTitle", ["title": alias]),
-                                message: hub.t("taskLandConfirmDesc"),
-                                destructive: false
-                            ) {
-                                await landMember(alias: memberAlias)
-                            }
+                            landRemoveWorktree = false
+                            landingMember = member
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(pal.accent)
                         .controlSize(.small)
+                        .disabled(busyAction)
                     }
 
                     if member.status == "waiting" || member.status == "paused_quota" {
@@ -545,6 +637,7 @@ struct StageRippleView: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        .disabled(busyAction)
                     }
 
                     if !member.isTerminal {
@@ -553,11 +646,12 @@ struct StageRippleView: View {
                                 title: hub.t("rippleRetireConfirmTitle", ["alias": alias]),
                                 message: hub.t("rippleRetireConfirmDesc")
                             ) {
-                                await retireMember(alias: memberAlias, force: false)
+                                await performRetireMember(alias: memberAlias, force: false)
                             }
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        .disabled(busyAction)
                     }
                 }
             }
@@ -878,6 +972,71 @@ struct StageRippleView: View {
         }
     }
 
+    private var closeRippleSheet: some View {
+        let titleText = ripple?.displayTitle ?? rippleId
+        return HubSheetScaffold(
+            title: hub.t("rippleCloseConfirmTitle", ["title": titleText]),
+            closeTitle: hub.t("cancel"),
+            onClose: {
+                if !busyAction { showCloseConfirm = false }
+            },
+            actionTitle: hub.t("rippleCloseBtn"),
+            actionDisabled: busyAction,
+            loading: busyAction,
+            onAction: {
+                Task {
+                    await closeRipple(cleanupWorktrees: closeCleanupWorktrees)
+                    showCloseConfirm = false
+                }
+            }
+        ) {
+            Form {
+                Section {
+                    Text(hub.t("rippleCloseConfirmDesc"))
+                        .font(.system(size: AppFont.secondary))
+                        .foregroundStyle(p.text2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Toggle(hub.t("rippleCloseCleanupWorktrees"), isOn: $closeCleanupWorktrees)
+                }
+            }
+            .hubForm()
+        }
+        .hubSheetFrame(width: 440, height: 280)
+    }
+
+    private func landMemberSheet(_ member: BotTask) -> some View {
+        let rawAlias = member.alias ?? ""
+        let displayAlias = rawAlias.isEmpty ? member.displayTitle : "@\(rawAlias)"
+        return HubSheetScaffold(
+            title: hub.t("taskLandConfirmTitle", ["title": displayAlias]),
+            closeTitle: hub.t("cancel"),
+            onClose: {
+                if !busyAction { landingMember = nil }
+            },
+            actionTitle: hub.t("taskLandBtn"),
+            actionDisabled: busyAction || rawAlias.isEmpty,
+            loading: busyAction,
+            onAction: {
+                Task {
+                    await performLandMember(alias: rawAlias, removeWorktree: landRemoveWorktree)
+                    landingMember = nil
+                }
+            }
+        ) {
+            Form {
+                Section {
+                    Text(hub.t("taskLandConfirmDesc"))
+                        .font(.system(size: AppFont.secondary))
+                        .foregroundStyle(p.text2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Toggle(hub.t("taskLandRemoveWorktree"), isOn: $landRemoveWorktree)
+                }
+            }
+            .hubForm()
+        }
+        .hubSheetFrame(width: 440, height: 280)
+    }
+
     // MARK: Actions & Data
 
     private func authorLabel(_ post: RipplePost) -> String {
@@ -896,6 +1055,8 @@ struct StageRippleView: View {
 
     private func loadAll() async {
         err = ""
+        conflictFiles = []
+        conflictBranch = nil
         notice = ""
         do {
             let fetched = try await hub.fetchRipple(rippleId)
@@ -929,6 +1090,8 @@ struct StageRippleView: View {
         busyAction = true
         defer { busyAction = false }
         err = ""
+        conflictFiles = []
+        conflictBranch = nil
         notice = ""
         let nextStatus = r.status == "paused" ? "active" : "paused"
         do {
@@ -938,14 +1101,21 @@ struct StageRippleView: View {
         }
     }
 
-    private func closeRipple() async {
+    private func closeRipple(cleanupWorktrees: Bool) async {
         guard !busyAction else { return }
         busyAction = true
         defer { busyAction = false }
         err = ""
+        conflictFiles = []
+        conflictBranch = nil
         notice = ""
         do {
-            fallbackRipple = try await hub.updateRipple(rippleId, status: "completed")
+            fallbackRipple = try await hub.updateRipple(
+                rippleId,
+                status: "completed",
+                cleanupWorktrees: cleanupWorktrees ? true : nil
+            )
+            await refreshIncremental()
         } catch {
             err = errText(error, hub.t("opFailed"))
         }
@@ -957,6 +1127,8 @@ struct StageRippleView: View {
         postDraft = ""
         posting = true
         err = ""
+        conflictFiles = []
+        conflictBranch = nil
         notice = ""
         Task {
             defer { posting = false }
@@ -1020,33 +1192,66 @@ struct StageRippleView: View {
         }
     }
 
-    private func landMember(alias: String) async {
+    private func performLandMember(alias: String, removeWorktree: Bool) async {
+        guard !busyAction else { return }
+        busyAction = true
+        defer { busyAction = false }
         err = ""
+        conflictFiles = []
+        conflictBranch = nil
         notice = ""
         do {
-            let res = try await hub.landRippleMember(rippleId, alias: alias)
-            notice = hub.t("taskLandDone", ["n": res.files?.count ?? 0])
+            let res = try await hub.landRippleMember(rippleId, alias: alias, removeWorktree: removeWorktree)
+            if res.clean == true {
+                notice = hub.t("taskLandClean")
+            } else {
+                let count = res.appliedFiles?.count ?? 0
+                let tb = (res.targetBranch ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !tb.isEmpty {
+                    notice = hub.t("taskLandDoneBranch", ["n": count, "branch": tb])
+                } else {
+                    notice = hub.t("taskLandDone", ["n": count])
+                }
+            }
             await refreshIncremental()
         } catch {
+            if let he = error as? HubError, let conflicts = he.conflicts, !conflicts.isEmpty {
+                conflictFiles = conflicts
+                conflictBranch = he.branch
+            }
             err = errText(error, hub.t("taskLandFailed"))
         }
     }
 
-    private func retireMember(alias: String, force: Bool) async {
+    private func performRetireMember(alias: String, force: Bool) async {
+        guard !busyAction else { return }
+        busyAction = true
+        defer { busyAction = false }
         err = ""
+        conflictFiles = []
+        conflictBranch = nil
         notice = ""
         do {
             _ = try await hub.retireRippleMember(rippleId, alias: alias, force: force)
             await refreshIncremental()
         } catch {
             if !force {
+                let he = error as? HubError
                 let msg = errText(error, hub.t("opFailed"))
-                if msg.lowercased().contains("unlanded") {
+                let isUnlanded = (he?.code == "worktree_unlanded_changes")
+                    || msg.lowercased().contains("unlanded")
+                if isUnlanded {
+                    let fileHint: String = {
+                        guard let files = he?.files, !files.isEmpty else { return "" }
+                        let preview = files.prefix(8).joined(separator: "\n")
+                        let extra = files.count > 8 ? "\n…" : ""
+                        return "\n\n\(preview)\(extra)"
+                    }()
                     confirm = ConfirmItem(
                         title: hub.t("rippleRetireForceTitle", ["alias": "@\(alias)"]),
-                        message: hub.t("rippleRetireForceDesc")
+                        message: hub.t("rippleRetireForceDesc") + fileHint
                     ) {
-                        await retireMember(alias: alias, force: true)
+                        await performRetireMember(alias: alias, force: true)
                     }
                     return
                 }

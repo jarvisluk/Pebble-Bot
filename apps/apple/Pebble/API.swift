@@ -6,15 +6,55 @@ import PebbleTunnelC
 import Darwin
 #endif
 
-struct HubError: LocalizedError {
+struct HubError: LocalizedError, Equatable {
     var message: String
     var unauthorized = false
     var status = 0
     var code = ""
+    var conflicts: [String]? = nil
+    var files: [String]? = nil
+    var branch: String? = nil
     var isUnsupportedCapability: Bool {
         status == 404 || status == 405 || status == 501 || code == "capability_unsupported"
     }
+    var isUnlandedWorktreeChanges: Bool {
+        code == "worktree_unlanded_changes"
+    }
+    var isLandConflict: Bool {
+        code == "land_conflict" || (status == 409 && !(conflicts ?? []).isEmpty)
+    }
     var errorDescription: String? { message }
+
+    static func fromHTTPResponse(status: Int, data: Data) -> HubError {
+        let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let rawMessage = (obj?["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawCode = (obj?["code"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let conflicts = (obj?["conflicts"] as? [Any])?
+            .compactMap { $0 as? String }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let files = (obj?["files"] as? [Any])?
+            .compactMap { $0 as? String }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let rawBranch = (obj?["branch"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let branch = (rawBranch?.isEmpty == false) ? rawBranch : nil
+        let effectiveCode: String = {
+            if !rawCode.isEmpty { return rawCode }
+            if status == 409, let conflicts, !conflicts.isEmpty {
+                return "land_conflict"
+            }
+            return ""
+        }()
+        return HubError(
+            message: (rawMessage?.isEmpty == false) ? rawMessage! : "HTTP \(status)",
+            status: status,
+            code: effectiveCode,
+            conflicts: (conflicts?.isEmpty == false) ? conflicts : nil,
+            files: (files?.isEmpty == false) ? files : nil,
+            branch: branch
+        )
+    }
 }
 
 func errText(_ error: Error, _ fallback: String) -> String {
@@ -174,12 +214,7 @@ struct APIClient {
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }
         if !(200..<300).contains(code) {
-            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            throw HubError(
-                message: (obj?["error"] as? String) ?? "HTTP \(code)",
-                status: code,
-                code: (obj?["code"] as? String) ?? ""
-            )
+            throw HubError.fromHTTPResponse(status: code, data: data)
         }
         return data
     }
@@ -214,12 +249,7 @@ struct APIClient {
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }
         if !(200..<300).contains(code) {
-            let obj = try? JSONSerialization.jsonObject(with: respData) as? [String: Any]
-            throw HubError(
-                message: (obj?["error"] as? String) ?? "HTTP \(code)",
-                status: code,
-                code: (obj?["code"] as? String) ?? ""
-            )
+            throw HubError.fromHTTPResponse(status: code, data: respData)
         }
         return try JSONDecoder().decode(InboundAttachmentResponse.self, from: respData)
     }

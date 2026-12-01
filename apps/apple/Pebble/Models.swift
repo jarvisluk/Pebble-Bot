@@ -951,6 +951,7 @@ struct BotTask: Codable, Identifiable, Hashable {
     var workdir: String?
     var workspaceId: String?
     var isolation: String?
+    var worktreeBranch: String?
     var branch: String?
     var baseRef: String?
     var worktreePath: String?
@@ -1005,6 +1006,16 @@ struct BotTask: Codable, Identifiable, Hashable {
     var isActive: Bool {
         !isTerminal
     }
+
+    var effectiveWorktreeBranch: String? {
+        if let wb = worktreeBranch?.trimmingCharacters(in: .whitespacesAndNewlines), !wb.isEmpty {
+            return wb
+        }
+        if let b = branch?.trimmingCharacters(in: .whitespacesAndNewlines), !b.isEmpty {
+            return b
+        }
+        return nil
+    }
 }
 
 struct BotTaskEvent: Codable, Identifiable, Hashable {
@@ -1026,6 +1037,7 @@ struct TaskDiffFile: Codable, Hashable, Identifiable {
     var status: String?
     var additions: Int?
     var deletions: Int?
+    var binary: Bool?
     var id: String { path }
 }
 
@@ -1036,6 +1048,7 @@ struct TaskDiffResult: Codable, Hashable {
     var checkpointRef: String?
     var files: [TaskDiffFile]
     var patch: String
+    var truncated: Bool?
 }
 
 struct TaskRollbackResult: Codable, Hashable {
@@ -1049,11 +1062,14 @@ struct TaskRollbackResult: Codable, Hashable {
 struct TaskLandResult: Codable, Hashable {
     var taskId: String
     var landed: Bool
+    var clean: Bool?
     var branch: String?
-    var baseRef: String?
-    var worktreePath: String?
-    var files: [TaskDiffFile]?
+    var targetBranch: String?
+    var commitSha: String?
+    var appliedFiles: [String]?
     var conflicts: [String]?
+    var removedWorktree: Bool?
+    var error: String?
 }
 
 struct Ripple: Codable, Identifiable, Hashable {
@@ -1062,6 +1078,11 @@ struct Ripple: Codable, Identifiable, Hashable {
     var title: String?
     var goal: String?
     var status: String
+    var workdir: String?
+    var repoRoot: String?
+    var targetBranch: String?
+    var targetWorktreePath: String?
+    var setupCmd: String?
     var coordinatorReadSeq: Int64?
     var maxTurns: Int?
     var totalTurns: Int?

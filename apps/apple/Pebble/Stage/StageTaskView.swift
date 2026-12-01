@@ -9,6 +9,12 @@ struct StageTaskView: View {
     var taskId: String
     var inWideStage: Bool = false
 
+    private enum WorktreeConfirmAction: String, Identifiable {
+        case land
+        case rollback
+        var id: String { rawValue }
+    }
+
     @State private var fallbackTask: BotTask?
     @State private var commands: [SlashCommandItem] = []
     @State private var pendingDrop: (seq: Int, urls: [URL])?
@@ -17,16 +23,21 @@ struct StageTaskView: View {
     @State private var diff: TaskDiffResult?
     @State private var diffLoading = false
     @State private var diffErr = ""
+    @State private var landConflictFiles: [String] = []
+    @State private var landConflictBranch: String? = nil
     @State private var rollingBack = false
     @State private var landing = false
     @State private var landMsg = ""
     @State private var patchOpen = false
     @State private var inspectorOpen = false
+    @State private var mainWorktreeConfirm: WorktreeConfirmAction?
+    @State private var inspectorWorktreeConfirm: WorktreeConfirmAction?
+    @State private var landRemoveWorktree = false
+    @State private var rollbackRemoveWorktree = false
     @State private var expandedSteps: Set<String> = []
     @State private var previewMedia: MessageMedia?
     @State private var copiedId: String?
     @State private var openSettingsTrigger = 0
-    @State private var confirm: ConfirmItem?
     @State private var err = ""
 
     private var botIndex: Int { hub.bots.firstIndex { $0.id == botId } ?? -1 }
@@ -87,14 +98,33 @@ struct StageTaskView: View {
 
     private var hasWorktreeInfo: Bool {
         guard let t = task else { return false }
-        return t.isolation == "worktree" || !(t.checkpointRef ?? "").isEmpty || !(t.worktreePath ?? "").isEmpty
+        let hasPath = !(t.worktreePath ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasCp = !(t.checkpointRef ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return hasPath || hasCp
     }
 
     private var canLand: Bool {
         guard let t = task else { return false }
         let ready = t.status == "waiting" || t.status == "completed" || t.status == "paused_quota"
-        let hasWt = t.isolation == "worktree" || !(t.worktreePath ?? "").isEmpty
+        let hasWt = t.isolation == "worktree"
+            && !(t.worktreePath ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return ready && hasWt
+    }
+
+    private var canRollback: Bool {
+        guard let t = task, !t.isActive else { return false }
+        let hasCp = !(diff?.checkpointRef ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !(t.checkpointRef ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasWt = t.isolation == "worktree"
+            && !(t.worktreePath ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return hasCp || hasWt
+    }
+
+    private var worktreeRefreshKey: String {
+        let base = task?.baseRef ?? ""
+        let cp = task?.checkpointRef ?? ""
+        let wt = task?.worktreePath ?? ""
+        return "\(base)|\(cp)|\(wt)"
     }
 
     private struct StepEntry: Identifiable {
@@ -283,13 +313,8 @@ struct StageTaskView: View {
 
                     if canLand {
                         Button(hub.t("taskLandBtn")) {
-                            confirm = ConfirmItem(
-                                title: hub.t("taskLandConfirmTitle", ["title": displayName]),
-                                message: hub.t("taskLandConfirmDesc"),
-                                destructive: false
-                            ) {
-                                await performLand()
-                            }
+                            landRemoveWorktree = false
+                            mainWorktreeConfirm = .land
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(subPal.accent)
@@ -361,14 +386,7 @@ struct StageTaskView: View {
                         if !err.isEmpty {
                             StatusText(text: err)
                         }
-                        if !landMsg.isEmpty {
-                            Text(landMsg)
-                                .font(.system(size: AppFont.caption, weight: .semibold))
-                                .foregroundStyle(p.sageInk)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(p.sage, in: Capsule())
-                        }
+                        worktreeFeedbackBanner(inForm: false)
 
                         ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                             if let stamp = stampText(at: idx, in: items) {
@@ -636,7 +654,14 @@ struct StageTaskView: View {
             let seq = (pendingDrop?.seq ?? 0) + 1
             pendingDrop = (seq, urls)
         }
-        .confirmAlert($confirm)
+        .sheet(item: $mainWorktreeConfirm) { action in
+            if let t = task {
+                worktreeConfirmSheet(action: action, task: t) {
+                    mainWorktreeConfirm = nil
+                }
+                .hubSheetFrame(width: 440, height: 280)
+            }
+        }
         .sheet(isPresented: $inspectorOpen) {
             if let t = task {
                 inspectorSheet(t)
@@ -656,6 +681,15 @@ struct StageTaskView: View {
                 await refreshEventsIncremental()
                 if hasWorktreeInfo && !(task.map { isSubBotRunning($0.status) } ?? false) {
                     await loadDiff()
+                }
+            }
+        }
+        .onChange(of: worktreeRefreshKey) { _, _ in
+            Task {
+                if hasWorktreeInfo {
+                    await loadDiff()
+                } else {
+                    diff = nil
                 }
             }
         }
@@ -697,85 +731,235 @@ struct StageTaskView: View {
 
     // MARK: Native Inspector & Changes Sheet
 
+    @ViewBuilder
+    private func worktreeFeedbackBanner(inForm: Bool) -> some View {
+        if !landConflictFiles.isEmpty {
+            let content = VStack(alignment: .leading, spacing: 6) {
+                Label(
+                    hub.t("taskLandConflictTitle", ["n": landConflictFiles.count]),
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.system(size: AppFont.secondary, weight: .semibold))
+                .foregroundStyle(inForm ? p.danger : p.pinkInk)
+
+                if let br = landConflictBranch, !br.isEmpty {
+                    Text("\(hub.t("taskWorktreeBranch")): \(br)")
+                        .font(.system(size: AppFont.caption, design: .monospaced))
+                        .foregroundStyle(p.text2)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+
+                if !diffErr.isEmpty {
+                    Text(diffErr)
+                        .font(.system(size: AppFont.caption))
+                        .foregroundStyle(p.text2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(landConflictFiles, id: \.self) { file in
+                        Text(file)
+                            .font(.system(size: AppFont.caption, design: .monospaced))
+                            .foregroundStyle(p.text)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if inForm {
+                content
+            } else {
+                content
+                    .padding(12)
+                    .background(p.pink, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+        } else if !diffErr.isEmpty {
+            StatusText(text: diffErr)
+        }
+
+        if !landMsg.isEmpty {
+            if inForm {
+                StatusText(text: landMsg, error: false)
+            } else {
+                Label(landMsg, systemImage: "checkmark.circle.fill")
+                    .font(.system(size: AppFont.caption, weight: .semibold))
+                    .foregroundStyle(p.sageInk)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.sage, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+        }
+    }
+
+    private func worktreeConfirmSheet(
+        action: WorktreeConfirmAction,
+        task t: BotTask,
+        onDismiss: @escaping () -> Void
+    ) -> some View {
+        let displayName = subBotLabel(t)
+        let isLand = action == .land
+        let title = isLand
+            ? hub.t("taskLandConfirmTitle", ["title": displayName])
+            : hub.t("taskRollbackConfirmTitle", ["title": displayName])
+        let desc = isLand ? hub.t("taskLandConfirmDesc") : hub.t("taskRollbackConfirmDesc")
+        let actionLabel = isLand ? hub.t("taskLandBtn") : hub.t("taskRollbackBtn")
+        let isBusy = isLand ? landing : rollingBack
+        let showRemoveWorktreeToggle = isLand
+            || t.isolation == "worktree"
+            || !(t.worktreePath ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !(t.effectiveWorktreeBranch ?? "").isEmpty
+
+        return HubSheetScaffold(
+            title: title,
+            closeTitle: hub.t("cancel"),
+            onClose: {
+                if !isBusy { onDismiss() }
+            },
+            actionTitle: actionLabel,
+            actionDisabled: isBusy,
+            loading: isBusy,
+            onAction: {
+                Task {
+                    if isLand {
+                        await performLand(removeWorktree: landRemoveWorktree)
+                    } else {
+                        await performRollback(removeWorktree: rollbackRemoveWorktree)
+                    }
+                    onDismiss()
+                }
+            }
+        ) {
+            Form {
+                Section {
+                    Text(desc)
+                        .font(.system(size: AppFont.secondary))
+                        .foregroundStyle(p.text2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if showRemoveWorktreeToggle {
+                        Toggle(
+                            hub.t(isLand ? "taskLandRemoveWorktree" : "taskRollbackRemoveWorktree"),
+                            isOn: isLand ? $landRemoveWorktree : $rollbackRemoveWorktree
+                        )
+                    }
+                }
+            }
+            .hubForm()
+        }
+    }
+
     private func inspectorSheet(_ t: BotTask) -> some View {
         let dev = taskDeviceLabel(t.deviceId, nodes: hub.nodes) ?? hub.t("taskDeviceLocal")
         let files = diff?.files ?? []
         let patch = diff?.patch ?? ""
+        let resolvedBranch: String? = {
+            if let db = diff?.branch?.trimmingCharacters(in: .whitespacesAndNewlines), !db.isEmpty {
+                return db
+            }
+            return t.effectiveWorktreeBranch
+        }()
+        let resolvedWorktreePath: String? = {
+            if let dp = diff?.worktreePath?.trimmingCharacters(in: .whitespacesAndNewlines), !dp.isEmpty {
+                return dp
+            }
+            if let tp = t.worktreePath?.trimmingCharacters(in: .whitespacesAndNewlines), !tp.isEmpty {
+                return tp
+            }
+            return nil
+        }()
+        let showDiffSection = hasWorktreeInfo || !landMsg.isEmpty || !diffErr.isEmpty || !landConflictFiles.isEmpty
 
         return HubSheetScaffold(
             title: hub.t("subBotDetailsTitle"),
             onClose: { inspectorOpen = false }
         ) {
             Form {
-                if hasWorktreeInfo {
+                if showDiffSection {
                     Section(hub.t("taskDiffTitle")) {
-                        if !diffErr.isEmpty {
-                            StatusText(text: diffErr)
+                        worktreeFeedbackBanner(inForm: true)
+
+                        if diff?.truncated == true {
+                            Label(hub.t("taskDiffTruncated"), systemImage: "exclamationmark.triangle.fill")
+                                .font(.system(size: AppFont.caption, weight: .medium))
+                                .foregroundStyle(p.busy)
                         }
-                        if diffLoading && diff == nil {
-                            ProgressView()
-                        } else if files.isEmpty && patch.isEmpty {
-                            Text(hub.t("taskDiffEmpty"))
-                                .font(.system(size: AppFont.secondary))
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(files) { f in
-                                let st = f.status ?? ""
-                                HStack(spacing: 8) {
-                                    Text(st.isEmpty ? "M" : st)
-                                        .font(.system(size: AppFont.caption, weight: .bold, design: .monospaced))
-                                        .foregroundStyle(p.text2)
-                                        .frame(width: 20)
-                                    Text(f.path)
-                                        .font(.system(size: AppFont.caption, design: .monospaced))
-                                        .foregroundStyle(p.text)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    Spacer(minLength: 4)
-                                    if (f.additions ?? 0) > 0 || (f.deletions ?? 0) > 0 {
-                                        Text("+\(f.additions ?? 0) -\(f.deletions ?? 0)")
+
+                        if hasWorktreeInfo {
+                            if diffLoading && diff == nil {
+                                ProgressView()
+                            } else if files.isEmpty && patch.isEmpty {
+                                Text(hub.t("taskDiffEmpty"))
+                                    .font(.system(size: AppFont.secondary))
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                ForEach(files) { f in
+                                    let st = f.status ?? ""
+                                    HStack(spacing: 8) {
+                                        Text(st.isEmpty ? "M" : st)
+                                            .font(.system(size: AppFont.caption, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(p.text2)
+                                            .frame(width: 20)
+                                        Text(f.path)
                                             .font(.system(size: AppFont.caption, design: .monospaced))
-                                            .foregroundStyle(p.mute)
+                                            .foregroundStyle(p.text)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Spacer(minLength: 4)
+                                        if (f.additions ?? 0) > 0 || (f.deletions ?? 0) > 0 {
+                                            Text("+\(f.additions ?? 0) -\(f.deletions ?? 0)")
+                                                .font(.system(size: AppFont.caption, design: .monospaced))
+                                                .foregroundStyle(p.mute)
+                                        } else if f.binary == true {
+                                            Text("BIN")
+                                                .font(.system(size: AppFont.caption, design: .monospaced))
+                                                .foregroundStyle(p.mute)
+                                        }
+                                    }
+                                }
+                                if !patch.isEmpty {
+                                    DisclosureGroup(hub.t(patchOpen ? "taskDiffHidePatch" : "taskDiffShowPatch"), isExpanded: $patchOpen) {
+                                        ScrollView([.horizontal, .vertical]) {
+                                            Text(patch)
+                                                .font(.system(size: AppFont.caption, design: .monospaced))
+                                                .textSelection(.enabled)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                        }
+                                        .frame(maxHeight: 280)
                                     }
                                 }
                             }
-                            if !patch.isEmpty {
-                                DisclosureGroup(hub.t(patchOpen ? "taskDiffHidePatch" : "taskDiffShowPatch"), isExpanded: $patchOpen) {
-                                    ScrollView(.horizontal) {
-                                        Text(patch)
-                                            .font(.system(size: AppFont.caption, design: .monospaced))
-                                            .textSelection(.enabled)
-                                    }
-                                    .frame(maxHeight: 280)
-                                }
-                            }
-                        }
 
-                        HStack(spacing: 8) {
-                            Button(hub.t("taskDiffRefresh")) {
-                                Task { await loadDiff() }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(diffLoading)
-
-                            if canLand {
-                                Button(hub.t("taskLandBtn")) {
-                                    Task { await performLand() }
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .tint(subPal.accent)
-                                .controlSize(.small)
-                                .disabled(landing)
-                            }
-
-                            if !t.isActive && (!(diff?.checkpointRef ?? "").isEmpty || !(t.checkpointRef ?? "").isEmpty) {
-                                Button(hub.t("taskRollbackBtn"), role: .destructive) {
-                                    Task { await performRollback() }
+                            HStack(spacing: 8) {
+                                Button(hub.t("taskDiffRefresh")) {
+                                    Task { await loadDiff(clearFeedback: true) }
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
-                                .disabled(rollingBack)
+                                .disabled(diffLoading)
+
+                                if canLand {
+                                    Button(hub.t("taskLandBtn")) {
+                                        landRemoveWorktree = false
+                                        inspectorWorktreeConfirm = .land
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(subPal.accent)
+                                    .controlSize(.small)
+                                    .disabled(landing)
+                                }
+
+                                if canRollback {
+                                    Button(hub.t("taskRollbackBtn"), role: .destructive) {
+                                        rollbackRemoveWorktree = false
+                                        inspectorWorktreeConfirm = .rollback
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .disabled(rollingBack)
+                                }
                             }
                         }
                     }
@@ -794,19 +978,58 @@ struct StageTaskView: View {
                         LabeledContent(hub.t("permMode"), value: hub.t("permMode_\(norm)"))
                     }
                     if let iso = t.isolation, !iso.isEmpty {
-                        LabeledContent("Isolation", value: iso)
+                        let isoLabel: String = {
+                            switch iso {
+                            case "worktree": return hub.t("rippleIsolationWorktree")
+                            case "current": return hub.t("rippleIsolationShared")
+                            default: return iso
+                            }
+                        }()
+                        LabeledContent(hub.t("rippleMemberIsolationLabel"), value: isoLabel)
                     }
-                    if let br = diff?.branch ?? t.branch, !br.isEmpty {
-                        LabeledContent("Branch", value: br)
+                    if let br = resolvedBranch, !br.isEmpty {
+                        LabeledContent(hub.t("taskWorktreeBranch")) {
+                            Text(br)
+                                .font(.system(size: AppFont.caption, design: .monospaced))
+                                .foregroundStyle(p.mute)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    if let wt = resolvedWorktreePath, !wt.isEmpty {
+                        LabeledContent(hub.t("taskWorktreePath")) {
+                            Text(wt)
+                                .font(.system(size: AppFont.caption, design: .monospaced))
+                                .foregroundStyle(p.mute)
+                                .lineLimit(2)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                        }
                     }
                     if let wd = t.workdir, !wd.isEmpty {
-                        LabeledContent(hub.t("taskWorkdirLabel"), value: wd)
+                        LabeledContent(hub.t("taskWorkdirLabel")) {
+                            Text(wd)
+                                .font(.system(size: AppFont.caption, design: .monospaced))
+                                .foregroundStyle(p.mute)
+                                .lineLimit(2)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                        }
                     }
                     if let d = t.delivery, !d.isEmpty {
-                        LabeledContent(hub.t("taskDeliveryLabel"), value: d)
+                        let deliveryLabel: String = {
+                            switch d {
+                            case "receipt": return hub.t("taskDeliveryReceipt")
+                            case "wake": return hub.t("taskDeliveryWake")
+                            case "silent": return hub.t("taskDeliverySilent")
+                            default: return d
+                            }
+                        }()
+                        LabeledContent(hub.t("taskDeliveryLabel"), value: deliveryLabel)
                     }
                     if let cost = t.costUsd, cost > 0 {
-                        LabeledContent("Cost", value: String(format: "$%.4f", cost))
+                        LabeledContent(hub.t("statCost"), value: String(format: "$%.4f", cost))
                     }
                     if (t.inputTokens ?? 0) > 0 || (t.outputTokens ?? 0) > 0 {
                         LabeledContent("Tokens", value: "\(t.inputTokens ?? 0) / \(t.outputTokens ?? 0)")
@@ -815,6 +1038,12 @@ struct StageTaskView: View {
             }
             .hubForm()
         }
+        .sheet(item: $inspectorWorktreeConfirm) { action in
+            worktreeConfirmSheet(action: action, task: t) {
+                inspectorWorktreeConfirm = nil
+            }
+            .hubSheetFrame(width: 440, height: 280)
+        }
     }
 
     // MARK: Actions & Data Loading
@@ -822,13 +1051,14 @@ struct StageTaskView: View {
     private func loadInspectorData() async {
         err = ""
         diffErr = ""
+        landConflictFiles = []
+        landConflictBranch = nil
         landMsg = ""
         patchOpen = false
         if task == nil {
             do {
-                let fetched: BotTask = try await hub.callAPI("/api/tasks/\(taskId)")
+                let fetched = try await hub.fetchTask(taskId)
                 fallbackTask = fetched
-                hub.upsertBotTask(fetched)
             } catch is CancellationError {
                 return
             } catch {
@@ -844,15 +1074,29 @@ struct StageTaskView: View {
         }
         if hasWorktreeInfo {
             await loadDiff()
+        } else {
+            diff = nil
         }
     }
 
-    private func loadDiff() async {
+    private func loadDiff(clearFeedback: Bool = false) async {
+        if clearFeedback {
+            diffErr = ""
+            landConflictFiles = []
+            landConflictBranch = nil
+            landMsg = ""
+        }
+        guard hasWorktreeInfo else {
+            diff = nil
+            return
+        }
         diffLoading = true
         defer { diffLoading = false }
         do {
             diff = try await hub.fetchTaskDiff(taskId)
             diffErr = ""
+            landConflictFiles = []
+            landConflictBranch = nil
         } catch is CancellationError {
             return
         } catch {
@@ -860,28 +1104,68 @@ struct StageTaskView: View {
         }
     }
 
-    private func performRollback() async {
+    private func refreshTaskRecord() async {
+        if let updated = try? await hub.fetchTask(taskId) {
+            fallbackTask = updated
+        }
+    }
+
+    private func formatLandSuccess(_ res: TaskLandResult) -> String {
+        if res.clean == true {
+            return hub.t("taskLandClean")
+        }
+        let count = res.appliedFiles?.count ?? 0
+        let targetBranch = (res.targetBranch ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !targetBranch.isEmpty {
+            return hub.t("taskLandDoneBranch", ["n": count, "branch": targetBranch])
+        }
+        return hub.t("taskLandDone", ["n": count])
+    }
+
+    private func performRollback(removeWorktree: Bool) async {
+        guard !rollingBack else { return }
         rollingBack = true
         defer { rollingBack = false }
+        diffErr = ""
+        landConflictFiles = []
+        landConflictBranch = nil
+        landMsg = ""
         do {
-            _ = try await hub.rollbackTask(taskId, removeWorktree: false)
-            await loadDiff()
+            let res = try await hub.rollbackTask(taskId, removeWorktree: removeWorktree)
+            await refreshTaskRecord()
+            if res.removedWorktree == true || !hasWorktreeInfo {
+                diff = nil
+            } else {
+                await loadDiff()
+            }
         } catch {
             diffErr = errText(error, hub.t("opFailed"))
         }
     }
 
-    private func performLand() async {
+    private func performLand(removeWorktree: Bool) async {
+        guard !landing else { return }
         landing = true
         defer { landing = false }
+        diffErr = ""
+        landConflictFiles = []
+        landConflictBranch = nil
+        landMsg = ""
         do {
-            let res = try await hub.landTask(taskId, removeWorktree: false)
-            diffErr = ""
-            let n = res.files?.count ?? 0
-            landMsg = hub.t("taskLandDone", ["n": n])
-            await loadDiff()
+            let res = try await hub.landTask(taskId, removeWorktree: removeWorktree)
+            landMsg = formatLandSuccess(res)
+            await refreshTaskRecord()
+            if res.removedWorktree == true || !hasWorktreeInfo {
+                diff = nil
+            } else {
+                await loadDiff()
+            }
         } catch {
             landMsg = ""
+            if let he = error as? HubError, let conflicts = he.conflicts, !conflicts.isEmpty {
+                landConflictFiles = conflicts
+                landConflictBranch = he.branch
+            }
             diffErr = errText(error, hub.t("taskLandFailed"))
         }
     }

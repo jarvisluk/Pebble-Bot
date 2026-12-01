@@ -294,6 +294,13 @@ extension HubStore {
         return updated
     }
 
+    @discardableResult
+    func fetchTask(_ taskId: String) async throws -> BotTask {
+        let fetched: BotTask = try await callAPI("/api/tasks/\(enc(taskId))")
+        upsertBotTask(fetched)
+        return fetched
+    }
+
     func fetchTaskDiff(_ taskId: String) async throws -> TaskDiffResult {
         try await callAPI("/api/tasks/\(enc(taskId))/diff")
     }
@@ -349,10 +356,16 @@ extension HubStore {
     }
 
     @discardableResult
-    func updateRipple(_ rippleId: String, title: String? = nil, status: String? = nil) async throws -> Ripple {
+    func updateRipple(
+        _ rippleId: String,
+        title: String? = nil,
+        status: String? = nil,
+        cleanupWorktrees: Bool? = nil
+    ) async throws -> Ripple {
         var body: [String: Any] = [:]
         if let title { body["title"] = title }
         if let status { body["status"] = status }
+        if let cleanupWorktrees { body["cleanupWorktrees"] = cleanupWorktrees }
         let updated: Ripple = try await callAPI("/api/ripples/\(enc(rippleId))", method: "PATCH", body: body)
         upsertRipple(updated)
         return updated
