@@ -485,6 +485,88 @@ func RunProbe(ctx context.Context, target string) (ProbeResult, error) {
     return created
 
 
+def _seed_stage_worktree(root: Path) -> dict[str, str]:
+    """Initialize a lightweight isolated git repo + worktree for Stage regression fixtures."""
+    repo_dir = (root / "workspaces" / "assistant").resolve()
+    target_branch = "pebble/rpl_regress_1"
+    wt_branch = "pebble/rpl_regress_1-parser"
+    wt_path = (root / "state" / "worktrees" / "tsk_regress_parser").resolve()
+    result = {
+        "workdir": str(repo_dir),
+        "repo_root": str(repo_dir),
+        "target_branch": target_branch,
+        "worktree_branch": wt_branch,
+        "worktree_path": str(wt_path),
+        "base_ref": "",
+    }
+    if not repo_dir.is_dir():
+        return result
+
+    git_env = dict(os.environ)
+    git_env["GIT_CONFIG_GLOBAL"] = os.devnull
+    git_env["GIT_CONFIG_SYSTEM"] = os.devnull
+    git_env["GIT_TERMINAL_PROMPT"] = "0"
+
+    def run_git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Pebble Regression",
+                "-c",
+                "user.email=regression@pebble.local",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "init.defaultBranch=main",
+                *args,
+            ],
+            cwd=str(cwd),
+            env=git_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    try:
+        if not (repo_dir / ".git").exists():
+            if run_git(repo_dir, "init").returncode != 0:
+                return result
+            run_git(repo_dir, "add", "-A")
+            if run_git(repo_dir, "commit", "-m", "chore: seed regression workspace").returncode != 0:
+                return result
+        rev = run_git(repo_dir, "rev-parse", "--verify", "HEAD")
+        if rev.returncode != 0:
+            return result
+        base_sha = rev.stdout.strip()
+        result["base_ref"] = base_sha
+
+        run_git(repo_dir, "branch", "-f", target_branch, base_sha)
+        if wt_path.exists():
+            run_git(repo_dir, "worktree", "remove", "--force", str(wt_path))
+        wt_path.parent.mkdir(parents=True, exist_ok=True)
+        add_wt = run_git(
+            repo_dir, "worktree", "add", "-B", wt_branch, str(wt_path), target_branch
+        )
+        if add_wt.returncode != 0:
+            return result
+
+        arch_doc = wt_path / "docs" / "architecture.md"
+        if arch_doc.is_file():
+            existing = arch_doc.read_text(encoding="utf-8")
+            marker = "5. Worktree changes land cleanly"
+            if marker not in existing:
+                arch_doc.write_text(
+                    existing.rstrip()
+                    + "\n5. Worktree changes land cleanly into the Ripple target branch (`pebble/rpl_regress_1`).\n",
+                    encoding="utf-8",
+                )
+    except OSError:
+        return result
+
+    return result
+
+
 def _render_memory_item(
     *,
     doc_id: str,
@@ -1933,6 +2015,7 @@ def populate_sandbox(
             v_created = iso_utc(now - timedelta(minutes=11))
             v_started = iso_utc(now - timedelta(minutes=10, seconds=50))
             v_finished = iso_utc(now - timedelta(minutes=3))
+            wt_meta = _seed_stage_worktree(root)
 
             # High stall_timeout_sec (86400s) prevents the background ripple watchdog from
             # posting synthetic stall notices during regression capture runs.
@@ -1947,6 +2030,9 @@ def populate_sandbox(
                         "and workspace fixtures across Web, Apple, and Android clients."
                     ),
                     "status": "active",
+                    "workdir": wt_meta["workdir"],
+                    "repo_root": wt_meta["repo_root"],
+                    "target_branch": wt_meta["target_branch"],
                     "coordinator_read_seq": 3,
                     "max_turns": 80,
                     "total_turns": 3,
@@ -1977,13 +2063,13 @@ def populate_sandbox(
                     "harness": "opencode",
                     "model": "anthropic/claude-sonnet-4",
                     "permission_mode": "auto",
-                    "workdir": str(root / "workspaces" / "assistant"),
+                    "workdir": wt_meta["workdir"],
                     "workspace_id": "",
-                    "isolation": "current",
-                    "worktree_branch": "",
-                    "worktree_path": "",
+                    "isolation": "worktree",
+                    "worktree_branch": wt_meta["worktree_branch"],
+                    "worktree_path": wt_meta["worktree_path"],
                     "checkpoint_ref": "",
-                    "base_ref": "",
+                    "base_ref": wt_meta["base_ref"],
                     "ripple_id": "rpl_regress_1",
                     "alias": "parser",
                     "role": "worker",

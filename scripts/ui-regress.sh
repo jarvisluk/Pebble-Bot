@@ -269,6 +269,13 @@ mobile_open_url() {
         extra_args=(--udid "$device_id")
       fi
     fi
+    if [ "$platform" = "ios" ] || [ "$platform" = "ipad" ]; then
+      if "$driver_bin" open "$url" ${extra_args[@]+"${extra_args[@]}"} >/dev/null 2>&1; then
+        return 0
+      fi
+      "$driver_bin" open "$app_id" "$url" ${extra_args[@]+"${extra_args[@]}"} >/dev/null 2>&1
+      return $?
+    fi
     if "$driver_bin" open "$app_id" "$url" ${extra_args[@]+"${extra_args[@]}"} >/dev/null 2>&1; then
       return 0
     fi
