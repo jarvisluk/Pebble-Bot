@@ -57,25 +57,87 @@ export function withProtocolQuery(rawUrl: string, protocol: number = CLIENT_PROT
   return `${pathPart}?${params.toString()}${hash}`;
 }
 
+export interface APIErrorDetails {
+  conflicts?: string[];
+  files?: string[];
+  branch?: string;
+  payload?: unknown;
+}
+
 export class APIError extends Error {
   status: number;
   code?: string;
   requiredCapability?: string;
   minProtocol?: number;
+  conflicts?: string[];
+  files?: string[];
+  branch?: string;
+  payload?: unknown;
 
   constructor(
     message: string,
     status: number,
     code?: string,
     requiredCapability?: string,
-    minProtocol?: number
+    minProtocol?: number,
+    details?: APIErrorDetails
   ) {
     super(message);
+    this.name = 'APIError';
     this.status = status;
     this.code = code;
     this.requiredCapability = requiredCapability;
     this.minProtocol = minProtocol;
+    this.conflicts = details?.conflicts;
+    this.files = details?.files;
+    this.branch = details?.branch;
+    this.payload = details?.payload;
   }
+}
+
+function parseStringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((item): item is string => typeof item === 'string');
+}
+
+function buildAPIError(status: number, data: unknown): APIError {
+  const obj =
+    data && typeof data === 'object' && !Array.isArray(data)
+      ? (data as Record<string, unknown>)
+      : null;
+  const message =
+    obj && typeof obj.error === 'string' && obj.error.trim()
+      ? obj.error
+      : `HTTP ${status}`;
+  const code = obj && typeof obj.code === 'string' && obj.code ? obj.code : undefined;
+  const requiredCapability =
+    obj && typeof obj.requiredCapability === 'string' ? obj.requiredCapability : undefined;
+  const minProtocol =
+    obj && typeof obj.minProtocol === 'number' ? obj.minProtocol : undefined;
+  const conflicts = obj ? parseStringArray(obj.conflicts) : undefined;
+  const files = obj ? parseStringArray(obj.files) : undefined;
+  const branch = obj && typeof obj.branch === 'string' && obj.branch ? obj.branch : undefined;
+  return new APIError(message, status, code, requiredCapability, minProtocol, {
+    conflicts,
+    files,
+    branch,
+    payload: data,
+  });
+}
+
+export function isLandConflictError(err: unknown): err is APIError {
+  return (
+    err instanceof APIError &&
+    (err.code === 'land_conflict' ||
+      (err.status === 409 && Array.isArray(err.conflicts) && err.conflicts.length > 0))
+  );
+}
+
+export function isWorktreeUnlandedError(err: unknown): boolean {
+  if (err instanceof APIError && err.code === 'worktree_unlanded_changes') {
+    return true;
+  }
+  return err instanceof Error && /unlanded|force=true/i.test(err.message);
 }
 
 export function isUnsupportedCapabilityError(err: unknown): boolean {
@@ -134,17 +196,16 @@ export async function api<T = unknown>(
     unauthorizedHandler?.();
     throw new APIError('unauthorized', 401);
   }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new APIError(
-      data.error || `HTTP ${res.status}`,
-      res.status,
-      data.code,
-      data.requiredCapability,
-      data.minProtocol
-    );
+  let data: unknown = undefined;
+  try {
+    data = await res.json();
+  } catch {
+    data = undefined;
   }
-  return data as T;
+  if (!res.ok) {
+    throw buildAPIError(res.status, data);
+  }
+  return (data ?? {}) as T;
 }
 
 export async function fetchCollabMessages<T = unknown>(
@@ -194,17 +255,16 @@ export async function uploadBotAttachment(
     unauthorizedHandler?.();
     throw new APIError('unauthorized', 401);
   }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new APIError(
-      data.error || `HTTP ${res.status}`,
-      res.status,
-      data.code,
-      data.requiredCapability,
-      data.minProtocol
-    );
+  let data: unknown = undefined;
+  try {
+    data = await res.json();
+  } catch {
+    data = undefined;
   }
-  return data as { media: MessageMedia; workspacePath?: string };
+  if (!res.ok) {
+    throw buildAPIError(res.status, data);
+  }
+  return (data ?? {}) as { media: MessageMedia; workspacePath?: string };
 }
 
 export async function fetchWorkspaceFiles(
@@ -364,17 +424,23 @@ export async function fetchTaskDiff(taskId: string): Promise<TaskDiffResult> {
   return api<TaskDiffResult>(`/api/tasks/${encodeURIComponent(taskId)}/diff`);
 }
 
-export async function rollbackTask(taskId: string, removeWorktree = false): Promise<TaskRollbackResult> {
+export async function rollbackTask(
+  taskId: string,
+  removeWorktree = false
+): Promise<TaskRollbackResult> {
   return api<TaskRollbackResult>(`/api/tasks/${encodeURIComponent(taskId)}/rollback`, {
     method: 'POST',
-    body: { removeWorktree },
+    body: { removeWorktree: Boolean(removeWorktree) },
   });
 }
 
-export async function landTask(taskId: string, removeWorktree = false): Promise<TaskLandResult> {
+export async function landTask(
+  taskId: string,
+  removeWorktree = false
+): Promise<TaskLandResult> {
   return api<TaskLandResult>(`/api/tasks/${encodeURIComponent(taskId)}/land`, {
     method: 'POST',
-    body: { removeWorktree },
+    body: { removeWorktree: Boolean(removeWorktree) },
   });
 }
 
@@ -398,7 +464,14 @@ export async function fetchRipple(rippleId: string): Promise<Ripple> {
 
 export async function createRipple(
   botId: string,
-  req: { title?: string; goal: string; maxTurns?: number }
+  req: {
+    title?: string;
+    goal: string;
+    maxTurns?: number;
+    workdir?: string;
+    targetBranch?: string;
+    setupCmd?: string;
+  }
 ): Promise<Ripple> {
   return api<Ripple>(`/api/bots/${encodeURIComponent(botId)}/ripples`, {
     method: 'POST',
@@ -408,7 +481,13 @@ export async function createRipple(
 
 export async function updateRipple(
   rippleId: string,
-  patch: { title?: string; goal?: string; status?: string; summary?: string; cleanupWorktrees?: boolean }
+  patch: {
+    title?: string;
+    goal?: string;
+    status?: string;
+    summary?: string;
+    cleanupWorktrees?: boolean;
+  }
 ): Promise<Ripple> {
   return api<Ripple>(`/api/ripples/${encodeURIComponent(rippleId)}`, {
     method: 'PATCH',
@@ -425,6 +504,8 @@ export async function addRippleMembers(
     harness?: string;
     model?: string;
     isolation?: string;
+    workdir?: string;
+    setupCmd?: string;
     forkFrom?: string;
   }
 ): Promise<BotTask[]> {
@@ -478,7 +559,7 @@ export async function landRippleMember(
 ): Promise<TaskLandResult> {
   return api<TaskLandResult>(
     `/api/ripples/${encodeURIComponent(rippleId)}/members/${encodeURIComponent(alias)}/land`,
-    { method: 'POST', body: { removeWorktree } }
+    { method: 'POST', body: { removeWorktree: Boolean(removeWorktree) } }
   );
 }
 
@@ -489,7 +570,7 @@ export async function retireRippleMember(
 ): Promise<BotTask> {
   return api<BotTask>(
     `/api/ripples/${encodeURIComponent(rippleId)}/members/${encodeURIComponent(alias)}/retire`,
-    { method: 'POST', body: { force } }
+    { method: 'POST', body: { force: Boolean(force) } }
   );
 }
 

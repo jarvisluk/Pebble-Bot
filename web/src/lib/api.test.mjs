@@ -9,9 +9,16 @@ import {
   fetchContextStats,
   fetchTaskEvents,
   fetchWorkspaceFiles,
+  isLandConflictError,
   isUnsupportedCapabilityError,
+  isWorktreeUnlandedError,
+  landRippleMember,
+  landTask,
+  retireRippleMember,
+  rollbackTask,
   safeHttpsUrl,
   setUnauthorizedHandler,
+  updateRipple,
   uploadBotAttachment,
   withProtocolQuery,
   workspaceFileRawURL,
@@ -291,4 +298,130 @@ test('withProtocolQuery appends or replaces proto while preserving existing quer
     `/api/events?proto=${CLIENT_PROTOCOL}&bot=coder#tail`
   );
   assert.equal(withProtocolQuery('/api/events', 3), '/api/events?proto=3');
+});
+
+test('APIError preserves structured 409 conflict and unlanded-changes payloads', async (t) => {
+  mockFetch(t, async (path) => {
+    if (path === '/api/tasks/tsk-1/land') {
+      return jsonResponse(
+        {
+          taskId: 'tsk-1',
+          landed: false,
+          code: 'land_conflict',
+          branch: 'pebble/tsk-1',
+          conflicts: ['src/app.ts', 'README.md'],
+          error: 'worktree changes conflict with main workspace',
+        },
+        409
+      );
+    }
+    if (path === '/api/ripples/rpl-1/members/worker-1/land') {
+      return jsonResponse(
+        {
+          taskId: 'tsk-2',
+          landed: false,
+          branch: 'pebble/worker-1',
+          conflicts: ['internal/hub/ripples.go'],
+        },
+        409
+      );
+    }
+    if (path === '/api/ripples/rpl-1/members/worker-1/retire') {
+      return jsonResponse(
+        {
+          code: 'worktree_unlanded_changes',
+          error: 'member @worker-1 has 2 unlanded modified file(s)',
+          files: ['a.go', 'b.go'],
+          branch: 'pebble/worker-1',
+        },
+        409
+      );
+    }
+    return jsonResponse({ error: 'unexpected' }, 500);
+  });
+
+  await assert.rejects(
+    () => landTask('tsk-1', false),
+    (err) => {
+      assert.ok(err instanceof APIError);
+      assert.equal(err.status, 409);
+      assert.equal(err.code, 'land_conflict');
+      assert.equal(err.branch, 'pebble/tsk-1');
+      assert.deepEqual(err.conflicts, ['src/app.ts', 'README.md']);
+      assert.equal(err.message, 'worktree changes conflict with main workspace');
+      assert.equal(isLandConflictError(err), true);
+      assert.equal(isWorktreeUnlandedError(err), false);
+      assert.equal(err.payload?.taskId, 'tsk-1');
+      return true;
+    }
+  );
+
+  await assert.rejects(
+    () => landRippleMember('rpl-1', 'worker-1', false),
+    (err) => {
+      assert.ok(err instanceof APIError);
+      assert.equal(err.status, 409);
+      assert.equal(err.message, 'HTTP 409');
+      assert.equal(err.branch, 'pebble/worker-1');
+      assert.deepEqual(err.conflicts, ['internal/hub/ripples.go']);
+      assert.equal(isLandConflictError(err), true);
+      return true;
+    }
+  );
+
+  await assert.rejects(
+    () => retireRippleMember('rpl-1', 'worker-1', false),
+    (err) => {
+      assert.ok(err instanceof APIError);
+      assert.equal(err.status, 409);
+      assert.equal(err.code, 'worktree_unlanded_changes');
+      assert.equal(err.branch, 'pebble/worker-1');
+      assert.deepEqual(err.files, ['a.go', 'b.go']);
+      assert.equal(isWorktreeUnlandedError(err), true);
+      assert.equal(isLandConflictError(err), false);
+      return true;
+    }
+  );
+
+  assert.equal(
+    isWorktreeUnlandedError(
+      new APIError('member @w has 1 unlanded modified file(s); pass force=true', 400)
+    ),
+    true
+  );
+  assert.equal(isWorktreeUnlandedError(new APIError('permission denied', 403)), false);
+});
+
+test('worktree and ripple mutation helpers pass removeWorktree, cleanupWorktrees, and force', async (t) => {
+  const calls = [];
+  mockFetch(t, async (path, init) => {
+    calls.push({ path, method: init.method, body: JSON.parse(init.body) });
+    return jsonResponse({ ok: true });
+  });
+
+  await landTask('t/1', true);
+  await rollbackTask('t/1', true);
+  await landRippleMember('r/1', 'dev-1', true);
+  await retireRippleMember('r/1', 'dev-1', true);
+  await updateRipple('r/1', { status: 'completed', cleanupWorktrees: true });
+
+  assert.deepEqual(calls, [
+    { path: '/api/tasks/t%2F1/land', method: 'POST', body: { removeWorktree: true } },
+    { path: '/api/tasks/t%2F1/rollback', method: 'POST', body: { removeWorktree: true } },
+    {
+      path: '/api/ripples/r%2F1/members/dev-1/land',
+      method: 'POST',
+      body: { removeWorktree: true },
+    },
+    {
+      path: '/api/ripples/r%2F1/members/dev-1/retire',
+      method: 'POST',
+      body: { force: true },
+    },
+    {
+      path: '/api/ripples/r%2F1',
+      method: 'PATCH',
+      body: { status: 'completed', cleanupWorktrees: true },
+    },
+  ]);
 });
