@@ -642,12 +642,13 @@ func TestMCPTaskToolsAndCoordinatorApproval(t *testing.T) {
 		t.Fatalf("rejected task_approve must not reach HTTP endpoint")
 	}
 
-	// 2. With PEBBLE_COORDINATOR_CAN_APPROVE=1 and ToolsetFull, task_approve is listed and succeeds.
+	// 2. With PEBBLE_COORDINATOR_CAN_APPROVE=1 and ToolsetFull in coordinator scope (PEBBLE_TASK_ID=""),
+	// task_approve and task_cancel are listed and succeed.
 	t.Setenv("PEBBLE_COORDINATOR_CAN_APPROVE", "1")
-	t.Setenv("PEBBLE_TASK_ID", "tsk_parent")
+	t.Setenv("PEBBLE_TASK_ID", "")
 	input := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`,
-		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"task_spawn","arguments":{"prompt":"audit repo","delivery":"wake","deviceId":"mac-mini","workspaceId":"repo","isolation":"worktree"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"task_spawn","arguments":{"prompt":"audit repo","delivery":"wake","deviceId":"mac-mini","workspaceId":"repo","isolation":"worktree","includeDirty":false,"setupCmd":"go mod download"}}}`,
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"task_status","arguments":{"taskId":"tsk_1"}}}`,
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"task_read","arguments":{"taskId":"tsk_1","afterSeq":0}}}`,
 		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"task_send","arguments":{"taskId":"tsk_1","message":"more detail"}}}`,
@@ -669,8 +670,9 @@ func TestMCPTaskToolsAndCoordinatorApproval(t *testing.T) {
 	if !strings.Contains(lines[0], `"task_approve"`) {
 		t.Fatalf("expected task_approve exposed when PEBBLE_COORDINATOR_CAN_APPROVE=1:\n%s", lines[0])
 	}
-	if gotSpawn["prompt"] != "audit repo" || gotSpawn["delivery"] != "wake" || gotSpawn["parentTaskId"] != "tsk_parent" ||
-		gotSpawn["deviceId"] != "mac-mini" || gotSpawn["workspaceId"] != "repo" || gotSpawn["isolation"] != "worktree" {
+	if gotSpawn["prompt"] != "audit repo" || gotSpawn["delivery"] != "wake" ||
+		gotSpawn["deviceId"] != "mac-mini" || gotSpawn["workspaceId"] != "repo" || gotSpawn["isolation"] != "worktree" ||
+		gotSpawn["includeDirty"] != false || gotSpawn["setupCmd"] != "go mod download" {
 		t.Fatalf("unexpected task_spawn payload: %#v", gotSpawn)
 	}
 	var readResp struct {
@@ -695,6 +697,19 @@ func TestMCPTaskToolsAndCoordinatorApproval(t *testing.T) {
 	}
 	if gotAsyncMsg["async"] != true {
 		t.Fatalf("unexpected async message_bot payload: %#v", gotAsyncMsg)
+	}
+
+	// 3. When PEBBLE_TASK_ID is set, task_spawn still propagates parentTaskId automatically.
+	t.Setenv("PEBBLE_TASK_ID", "tsk_parent")
+	gotSpawn = nil
+	var subOut bytes.Buffer
+	subSrv := NewServerWithOptions(ServerOptions{HubURL: api.URL, SelfBotID: "assistant", Toolset: ToolsetFull})
+	subIn := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task_spawn","arguments":{"prompt":"child work"}}}` + "\n"
+	if err := subSrv.ServeStdio(context.Background(), strings.NewReader(subIn), &subOut); err != nil {
+		t.Fatalf("ServeStdio sub-bot failed: %v", err)
+	}
+	if gotSpawn["parentTaskId"] != "tsk_parent" {
+		t.Fatalf("expected parentTaskId=tsk_parent in sub-bot task_spawn, got %#v", gotSpawn)
 	}
 }
 
@@ -1006,5 +1021,122 @@ func TestMCPSubBotHidesAndRejectsSendMessage(t *testing.T) {
 	}
 	if strings.Contains(rtLines[1], `"isError":true`) || outboundCalls.Load() != 1 {
 		t.Fatalf("expected send_message allowed for routine task, got: %s (calls=%d)", rtLines[1], outboundCalls.Load())
+	}
+}
+
+func TestMCPWave2TaskToolsSubBotGuardAndStructured409(t *testing.T) {
+	var gotRippleStart, gotRippleAdd, gotTaskUpdate map[string]any
+	var hitCount atomic.Int32
+
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitCount.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/tasks/tsk_1/diff":
+			_, _ = w.Write([]byte(`{"taskId":"tsk_1","files":[{"path":"a.go"}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/tasks/tsk_1/land":
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"code":"land_conflict","error":"conflict","conflicts":["a.go"]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/tasks/tsk_1/rollback":
+			_, _ = w.Write([]byte(`{"taskId":"tsk_1","rolledBack":true}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/tasks/tsk_1":
+			_ = json.NewDecoder(r.Body).Decode(&gotTaskUpdate)
+			_, _ = w.Write([]byte(`{"id":"tsk_1","harness":"codex","model":"gpt-5"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/bots/assistant/ripples":
+			_ = json.NewDecoder(r.Body).Decode(&gotRippleStart)
+			_, _ = w.Write([]byte(`{"id":"rip_1","title":"Title Only"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/ripples/rip_1/members":
+			_ = json.NewDecoder(r.Body).Decode(&gotRippleAdd)
+			_, _ = w.Write([]byte(`{"members":[{"id":"tsk_m1","alias":"fix-1"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer api.Close()
+
+	// 1. Coordinator invokes new task tools & relaxed ripple_start (title-only) / ripple_add (tasks-only) schemas + structured 409.
+	t.Setenv("PEBBLE_TASK_ID", "")
+	t.Setenv("PEBBLE_MCP_ROLE", "")
+	coordInput := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task_diff","arguments":{"taskId":"tsk_1"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"task_land","arguments":{"taskId":"tsk_1","removeWorktree":true}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"task_rollback","arguments":{"taskId":"tsk_1","removeWorktree":true}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"task_update","arguments":{"taskId":"tsk_1","harness":"codex","model":"gpt-5","permissionMode":"ask"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"ripple_start","arguments":{"title":"Title Only","workdir":"/repo","targetBranch":"feat/int","setupCmd":"npm ci"}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"ripple_add","arguments":{"rippleId":"rip_1","alias":"fix","tasks":["pkg/a","pkg/b"],"setupCmd":"go mod download"}}}`,
+		"",
+	}, "\n")
+
+	var out bytes.Buffer
+	coordSrv := NewServerWithOptions(ServerOptions{HubURL: api.URL, SelfBotID: "assistant", Toolset: ToolsetFull})
+	if err := coordSrv.ServeStdio(context.Background(), strings.NewReader(coordInput), &out); err != nil {
+		t.Fatalf("ServeStdio coordinator failed: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 6 {
+		t.Fatalf("expected 6 responses, got %d:\n%s", len(lines), out.String())
+	}
+	if strings.Contains(lines[0], `"isError":true`) || !strings.Contains(lines[0], "a.go") {
+		t.Fatalf("unexpected task_diff output: %s", lines[0])
+	}
+	if !strings.Contains(lines[1], `"isError":true`) || !strings.Contains(lines[1], "land_conflict") || !strings.Contains(lines[1], "conflicts") {
+		t.Fatalf("expected structured 409 JSON from task_land, got: %s", lines[1])
+	}
+	if strings.Contains(lines[2], `"isError":true`) || !strings.Contains(lines[2], "rolledBack") {
+		t.Fatalf("unexpected task_rollback output: %s", lines[2])
+	}
+	if strings.Contains(lines[3], `"isError":true`) || gotTaskUpdate["harness"] != "codex" || gotTaskUpdate["permissionMode"] != "ask" {
+		t.Fatalf("unexpected task_update output=%s payload=%#v", lines[3], gotTaskUpdate)
+	}
+	if strings.Contains(lines[4], `"isError":true`) || gotRippleStart["title"] != "Title Only" || gotRippleStart["workdir"] != "/repo" ||
+		gotRippleStart["targetBranch"] != "feat/int" || gotRippleStart["setupCmd"] != "npm ci" {
+		t.Fatalf("unexpected ripple_start output=%s payload=%#v", lines[4], gotRippleStart)
+	}
+	if strings.Contains(lines[5], `"isError":true`) || gotRippleAdd["alias"] != "fix" || gotRippleAdd["setupCmd"] != "go mod download" {
+		t.Fatalf("unexpected ripple_add output=%s payload=%#v", lines[5], gotRippleAdd)
+	}
+
+	// 2. Sub-bot (PEBBLE_TASK_ID != "") hides and rejects all 10 coordinator-only tools without hitting the Hub.
+	t.Setenv("PEBBLE_TASK_ID", "tsk_worker_1")
+	hitsBefore := hitCount.Load()
+	coordOnlyTools := []string{
+		"ripple_start", "ripple_add", "ripple_model", "ripple_land", "ripple_retire", "ripple_close",
+		"task_land", "task_rollback", "task_cancel", "task_update",
+	}
+	reqs := []string{`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`}
+	for idx, name := range coordOnlyTools {
+		raw, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      idx + 2,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name":      name,
+				"arguments": map[string]any{},
+			},
+		})
+		reqs = append(reqs, string(raw))
+	}
+
+	var subOut bytes.Buffer
+	subSrv := NewServerWithOptions(ServerOptions{HubURL: api.URL, SelfBotID: "assistant", Toolset: ToolsetFull})
+	if err := subSrv.ServeStdio(context.Background(), strings.NewReader(strings.Join(reqs, "\n")+"\n"), &subOut); err != nil {
+		t.Fatalf("ServeStdio sub-bot failed: %v", err)
+	}
+	subLines := strings.Split(strings.TrimSpace(subOut.String()), "\n")
+	listed := parseListedToolNames(t, subLines[0])
+	listedSet := make(map[string]bool, len(listed))
+	for _, n := range listed {
+		listedSet[n] = true
+	}
+	for i, name := range coordOnlyTools {
+		if listedSet[name] {
+			t.Fatalf("expected coordinator-only tool %q hidden from sub-bot tools/list", name)
+		}
+		if !strings.Contains(subLines[i+1], `"isError":true`) || !strings.Contains(subLines[i+1], "requires coordinator scope") {
+			t.Fatalf("expected sub-bot call to %q rejected, got: %s", name, subLines[i+1])
+		}
+	}
+	if hitCount.Load() != hitsBefore {
+		t.Fatalf("rejected coordinator-only sub-bot calls must not reach HTTP hub (hits increased by %d)", hitCount.Load()-hitsBefore)
 	}
 }

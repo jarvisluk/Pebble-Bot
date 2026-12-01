@@ -31,6 +31,8 @@ const (
 	CapTaskApprove     Capability = "task.approve"
 	CapRippleRead      Capability = "ripple.read"
 	CapRippleMutate    Capability = "ripple.mutate"
+	CapWorktreeRead    Capability = "worktree.read"
+	CapWorktreeMutate  Capability = "worktree.mutate"
 	CapMemoryRead      Capability = "memory.read"
 	CapMemoryMutate    Capability = "memory.mutate"
 	CapNodeList        Capability = "node.list"

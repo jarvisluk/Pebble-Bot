@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"strings"
@@ -14,7 +15,7 @@ import (
 
 func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: pebble task <list|get|spawn|read|send|cancel|approve|diff|rollback> [flags]")
+		return errors.New("usage: pebble task <list|get|spawn|read|send|cancel|approve|diff|rollback|land|update> [flags]")
 	}
 	action := args[0]
 	rest := args[1:]
@@ -26,16 +27,18 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 		botID := fs.String("bot", "", "target bot ID (defaults to current bot)")
 		kind := fs.String("kind", "", "filter by kind (worker|routine|desktop)")
 		status := fs.String("status", "", "filter by status")
+		rippleID := fs.String("ripple", "", "filter by ripple ID")
 		limit := fs.Int("limit", 0, "max tasks to return")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
 		c := resolveClient(co, cwd)
 		body, err := c.ListTasks(ctx, pebbleapi.TaskListRequest{
-			BotID:  *botID,
-			Kind:   *kind,
-			Status: *status,
-			Limit:  *limit,
+			BotID:    *botID,
+			Kind:     *kind,
+			Status:   *status,
+			RippleID: *rippleID,
+			Limit:    *limit,
 		})
 		if err != nil {
 			return err
@@ -75,6 +78,8 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 		device := fs.String("device", "", "target device ID (default local)")
 		workspaceID := fs.String("workspace-id", "", "optional authorized workspace ID on a remote node")
 		isolation := fs.String("isolation", "", "optional code isolation mode (current|worktree|temp_dir)")
+		includeDirty := fs.Bool("include-dirty", true, "copy uncommitted main workspace changes into isolated worktree (default true)")
+		setupCmd := fs.String("setup-cmd", "", "optional shell command to bootstrap a fresh isolated worktree")
 		harnessName := fs.String("harness", "", "optional harness override")
 		model := fs.String("model", "", "optional model override")
 		permMode := fs.String("permission-mode", "", "optional permission mode (auto|ask|plan)")
@@ -87,6 +92,13 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
+		var includeDirtyPtr *bool
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "include-dirty" {
+				v := *includeDirty
+				includeDirtyPtr = &v
+			}
+		})
 		c := resolveClient(co, cwd)
 		if err := c.Check(pebbleapi.CapTaskMutate, "task spawn"); err != nil {
 			return err
@@ -121,6 +133,8 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 			DeviceID:       *device,
 			WorkspaceID:    *workspaceID,
 			Isolation:      *isolation,
+			IncludeDirty:   includeDirtyPtr,
+			SetupCmd:       *setupCmd,
 			Harness:        *harnessName,
 			Model:          *model,
 			PermissionMode: *permMode,
@@ -318,7 +332,50 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 		}
 		return writeJSONOut(stdout, body)
 
+	case "update":
+		fs := newSubFlagSet("task update", stderr, &co)
+		id := fs.String("id", "", "task ID")
+		harnessName := fs.String("harness", "", "optional new harness")
+		model := fs.String("model", "", "optional new model")
+		permMode := fs.String("permission-mode", "", "optional new permission mode (auto|ask|plan)")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		c := resolveClient(co, cwd)
+		if err := c.Check(pebbleapi.CapTaskMutate, "task update"); err != nil {
+			return err
+		}
+		if *id == "" && fs.NArg() > 0 {
+			*id = fs.Arg(0)
+		}
+		tid := strings.TrimSpace(*id)
+		if tid == "" {
+			return errors.New("--id is required")
+		}
+		req := pebbleapi.TaskUpdateRequest{TaskID: tid}
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "harness":
+				v := *harnessName
+				req.Harness = &v
+			case "model":
+				v := *model
+				req.Model = &v
+			case "permission-mode":
+				v := *permMode
+				req.PermissionMode = &v
+			}
+		})
+		if req.Harness == nil && req.Model == nil && req.PermissionMode == nil {
+			return errors.New("at least one of --harness, --model, or --permission-mode is required")
+		}
+		body, err := c.TaskUpdate(ctx, req)
+		if err != nil {
+			return err
+		}
+		return writeJSONOut(stdout, body)
+
 	default:
-		return fmt.Errorf("unknown task action %q (expected list|get|spawn|read|send|cancel|approve|diff|rollback|land)", action)
+		return fmt.Errorf("unknown task action %q (expected list|get|spawn|read|send|cancel|approve|diff|rollback|land|update)", action)
 	}
 }

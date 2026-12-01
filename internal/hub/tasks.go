@@ -758,15 +758,9 @@ func (h *Hub) UpdateTask(_ context.Context, taskID string, patch TaskUpdate) (*s
 		return nil, state.ErrTaskNotFound
 	}
 
-	var validatedHarness string
+	var requestedHarness string
 	if patch.Harness != nil {
-		hk := strings.TrimSpace(*patch.Harness)
-		if hk != "" {
-			if _, err := h.registry.Get(hk); err != nil {
-				return nil, fmt.Errorf("harness %q unavailable: %w", hk, err)
-			}
-			validatedHarness = hk
-		}
+		requestedHarness = strings.TrimSpace(*patch.Harness)
 	}
 	var validatedPermMode string
 	if patch.PermissionMode != nil {
@@ -799,6 +793,18 @@ func (h *Hub) UpdateTask(_ context.Context, taskID string, patch TaskUpdate) (*s
 		return nil, errors.New("cannot update cancelled task")
 	}
 
+	remote := isRemoteAgentTask(task.Kind, task.DeviceID)
+	validatedHarness := ""
+	if requestedHarness != "" {
+		if !remote {
+			if _, err := h.registry.Get(requestedHarness); err != nil {
+				h.tasksMu.Unlock()
+				return nil, fmt.Errorf("harness %q unavailable: %w", requestedHarness, err)
+			}
+		}
+		validatedHarness = requestedHarness
+	}
+
 	prevHarness := strings.TrimSpace(task.Harness)
 	changedModelOrHarness := false
 
@@ -826,6 +832,10 @@ func (h *Hub) UpdateTask(_ context.Context, taskID string, patch TaskUpdate) (*s
 		return nil, err
 	}
 	h.tasksMu.Unlock()
+
+	if remote && changedModelOrHarness {
+		h.evictRemoteBridge(task.ID)
+	}
 
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
 		"status":         task.Status,
@@ -1660,6 +1670,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		return h.executeRemoteBotTaskTurn(ctx, task, bot, permMode, hubURL, remoteEnv, prompt, req, isFollowUp)
 	}
 
+	origBotWorkspace := bot.Workspace
 	bot.Workspace = h.effectiveTaskExecDir(*task, bot.Workspace)
 
 	runner, err := h.registry.Get(bot.Harness)
@@ -1789,6 +1800,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		NoPool:                   true,
 		PermissionMode:           permMode,
 		PlatformInstructionsPath: platPath,
+		ConfigWorkspace:          origBotWorkspace,
 		MCPCommand:               mcpCmd,
 		MCPEnv:                   mcpEnv,
 		ExtraEnv:                 extraEnv,

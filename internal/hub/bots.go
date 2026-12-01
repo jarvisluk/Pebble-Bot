@@ -901,6 +901,7 @@ func (h *Hub) DeleteBot(botID string) error {
 
 	h.cancelIsolatedByBot(botID)
 	h.cancelTasksByBot(botID)
+	h.cleanupBotRipplesAndWorktrees(botID)
 	if h.desktop != nil {
 		h.desktop.CancelTakeoversByBot(botID)
 	}

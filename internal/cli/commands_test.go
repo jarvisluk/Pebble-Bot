@@ -939,3 +939,86 @@ func TestParseMCPServerOptionsDefaultsAndFlags(t *testing.T) {
 		t.Fatalf("unexpected parsed MCP server options: %+v", opts)
 	}
 }
+
+func TestCLITaskRippleAndWorktreeWave2Commands(t *testing.T) {
+	var lastMethod, lastPath string
+	var lastBody map[string]any
+
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastMethod = r.Method
+		lastPath = r.URL.RequestURI()
+		lastBody = nil
+		if r.Body != nil {
+			var m map[string]any
+			if json.NewDecoder(r.Body).Decode(&m) == nil {
+				lastBody = m
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer api.Close()
+
+	ws := t.TempDir()
+	t.Setenv("PEBBLE_URL", api.URL)
+	t.Setenv("PEBBLE_BOT_ID", "ops")
+	t.Setenv("PEBBLE_API_TOKEN", "master-tok")
+	t.Setenv("PEBBLE_MCP_ROLE", "")
+
+	runCLI := func(args ...string) (string, string, int) {
+		var out, errBuf bytes.Buffer
+		code := runMain(args, ws, strings.NewReader(""), &out, &errBuf)
+		return out.String(), errBuf.String(), code
+	}
+
+	// task list --ripple
+	if _, errOut, code := runCLI("task", "list", "--ripple", "rip_1"); code != 0 || lastPath != "/api/bots/ops/tasks?rippleId=rip_1" {
+		t.Fatalf("task list --ripple failed: code=%d path=%q err=%s", code, lastPath, errOut)
+	}
+	// task spawn --include-dirty=false --setup-cmd
+	if _, errOut, code := runCLI("task", "spawn", "--prompt", "build", "--isolation", "worktree", "--include-dirty=false", "--setup-cmd", "npm ci"); code != 0 ||
+		lastBody["includeDirty"] != false || lastBody["setupCmd"] != "npm ci" {
+		t.Fatalf("task spawn failed: code=%d body=%#v err=%s", code, lastBody, errOut)
+	}
+	// task update
+	if _, errOut, code := runCLI("task", "update", "--id", "tsk_1", "--harness", "codex", "--model", "gpt-5", "--permission-mode", "ask"); code != 0 ||
+		lastMethod != http.MethodPatch || lastPath != "/api/tasks/tsk_1" ||
+		lastBody["harness"] != "codex" || lastBody["model"] != "gpt-5" || lastBody["permissionMode"] != "ask" {
+		t.Fatalf("task update failed: code=%d method=%s path=%q body=%#v err=%s", code, lastMethod, lastPath, lastBody, errOut)
+	}
+
+	// ripple start --workdir --target-branch --setup-cmd
+	if _, errOut, code := runCLI("ripple", "start", "--title", "Ext", "--workdir", "/repo", "--target-branch", "feat/x", "--setup-cmd", "make deps"); code != 0 ||
+		lastBody["workdir"] != "/repo" || lastBody["targetBranch"] != "feat/x" || lastBody["setupCmd"] != "make deps" {
+		t.Fatalf("ripple start failed: code=%d body=%#v err=%s", code, lastBody, errOut)
+	}
+	// ripple list --all
+	if _, errOut, code := runCLI("ripple", "list", "--all", "--status", "active"); code != 0 || lastPath != "/api/ripples?status=active" {
+		t.Fatalf("ripple list --all failed: code=%d path=%q err=%s", code, lastPath, errOut)
+	}
+	// ripple add --setup-cmd
+	if _, errOut, code := runCLI("ripple", "add", "--id", "rip_1", "--alias", "w1", "--brief", "do work", "--setup-cmd", "go mod tidy"); code != 0 ||
+		lastBody["setupCmd"] != "go mod tidy" {
+		t.Fatalf("ripple add --setup-cmd failed: code=%d body=%#v err=%s", code, lastBody, errOut)
+	}
+	// ripple diff
+	if _, errOut, code := runCLI("ripple", "diff", "--id", "rip_1", "--alias", "w1"); code != 0 ||
+		lastMethod != http.MethodGet || lastPath != "/api/ripples/rip_1/members/w1/diff" {
+		t.Fatalf("ripple diff failed: code=%d method=%s path=%q err=%s", code, lastMethod, lastPath, errOut)
+	}
+
+	// worktree list | prune | remove via runMain
+	if _, errOut, code := runCLI("worktree", "list", "--bot", "ops", "--repo", "/repo", "--status", "terminal_clean"); code != 0 ||
+		lastMethod != http.MethodGet || !strings.HasPrefix(lastPath, "/api/worktrees?") || !strings.Contains(lastPath, "status=terminal_clean") {
+		t.Fatalf("worktree list failed: code=%d method=%s path=%q err=%s", code, lastMethod, lastPath, errOut)
+	}
+	if _, errOut, code := runCLI("worktree", "prune", "--bot", "ops", "--repo", "/repo", "--dry-run", "--include-dirty", "--older-than", "24", "--orphan-only"); code != 0 ||
+		lastMethod != http.MethodPost || lastPath != "/api/worktrees/prune" ||
+		lastBody["dryRun"] != true || lastBody["includeDirty"] != true || lastBody["olderThanHours"] != float64(24) || lastBody["orphanOnly"] != true {
+		t.Fatalf("worktree prune failed: code=%d method=%s path=%q body=%#v err=%s", code, lastMethod, lastPath, lastBody, errOut)
+	}
+	if _, errOut, code := runCLI("worktree", "remove", "--id", "orphan:branch:tag:pebble/foo", "--force"); code != 0 ||
+		lastMethod != http.MethodDelete || lastPath != "/api/worktrees/orphan:branch:tag:pebble/foo?force=1" {
+		t.Fatalf("worktree remove failed: code=%d method=%s path=%q err=%s", code, lastMethod, lastPath, errOut)
+	}
+}

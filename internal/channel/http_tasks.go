@@ -1,7 +1,9 @@
 package channel
 
 import (
+	"bot-hub/internal/config"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/node"
 	"bot-hub/internal/state"
 	"encoding/json"
 	"errors"
@@ -17,7 +19,7 @@ func (s *HTTPServer) handleListBotTasks(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	botID := r.PathValue("id")
-	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && s.hub.IsPrivateFor(botID, p.BotID) {
+	if p := authPrincipalFromRequest(r); s.isBotPrivateForPrincipal(botID, p) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot tasks are private"})
 		return
 	}
@@ -56,10 +58,10 @@ func (s *HTTPServer) handleSpawnTask(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot token cannot spawn tasks on another bot"})
 			return
 		}
-		if s.hub.IsPrivateFor(botID, p.BotID) {
-			writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot tasks are private"})
-			return
-		}
+	}
+	if s.isBotPrivateForPrincipal(botID, p) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot tasks are private"})
+		return
 	}
 	var req hub.TaskSpawnRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
@@ -76,6 +78,28 @@ func (s *HTTPServer) handleSpawnTask(w http.ResponseWriter, r *http.Request) {
 			if strings.TrimSpace(req.ParentTaskID) == "" {
 				req.ParentTaskID = p.TaskID
 			}
+			// Clamp requested permissionMode downward against the calling task's ceiling
+			// so a worker in plan or ask can never escalate a child task into auto.
+			parentCeiling := config.PermissionModePlan
+			if pt, ptErr := s.hub.GetTask(p.TaskID); ptErr == nil && pt != nil {
+				if strings.TrimSpace(pt.PermissionMode) != "" {
+					parentCeiling = pt.PermissionMode
+				} else if b, ok := s.hub.GetBot(pt.BotID); ok {
+					parentCeiling = b.EffectivePermissionMode()
+				}
+			}
+			requestedMode := strings.TrimSpace(req.PermissionMode)
+			if requestedMode != "" {
+				norm, err := config.NormalizePermissionMode(requestedMode)
+				if err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+					return
+				}
+				requestedMode = norm
+			} else {
+				requestedMode = parentCeiling
+			}
+			req.PermissionMode = node.IntersectPermissionMode(requestedMode, parentCeiling)
 		}
 	} else if req.CallerBotID != "" {
 		ctx = hub.WithCallerBotID(ctx, req.CallerBotID)
@@ -91,14 +115,17 @@ func (s *HTTPServer) handleSpawnTask(w http.ResponseWriter, r *http.Request) {
 
 func (s *HTTPServer) ensureTaskAccessible(w http.ResponseWriter, r *http.Request, taskID string) bool {
 	p := authPrincipalFromRequest(r)
-	if p.Kind != principalScoped || p.BotID == "" {
+	if p.Kind == principalAdmin {
+		return true
+	}
+	if p.Kind == principalDevice && !p.isRestrictedDeviceToken() {
 		return true
 	}
 	task, err := s.hub.GetTask(taskID)
 	if err != nil {
 		return true
 	}
-	if s.hub.IsPrivateFor(task.BotID, p.BotID) {
+	if s.isBotPrivateForPrincipal(task.BotID, p) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot task is private"})
 		return false
 	}
@@ -107,14 +134,21 @@ func (s *HTTPServer) ensureTaskAccessible(w http.ResponseWriter, r *http.Request
 
 func (s *HTTPServer) ensureTaskOwned(w http.ResponseWriter, r *http.Request, taskID string) bool {
 	p := authPrincipalFromRequest(r)
-	if p.Kind != principalScoped {
+	if p.Kind == principalAdmin {
+		return true
+	}
+	if p.Kind == principalDevice && !p.isRestrictedDeviceToken() {
 		return true
 	}
 	task, err := s.hub.GetTask(taskID)
 	if err != nil {
 		return true
 	}
-	if p.BotID == "" || task.BotID != p.BotID {
+	if s.isBotPrivateForPrincipal(task.BotID, p) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot task is private"})
+		return false
+	}
+	if p.Kind == principalScoped && (p.BotID == "" || task.BotID != p.BotID) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot token cannot control another bot's task"})
 		return false
 	}
@@ -219,6 +253,9 @@ func (s *HTTPServer) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
+	if !ensureCoordinatorScoped(w, r, "updating tasks") {
+		return
+	}
 	taskID := r.PathValue("taskId")
 	if !s.ensureTaskOwned(w, r, taskID) {
 		return
@@ -251,6 +288,9 @@ func (s *HTTPServer) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 func (s *HTTPServer) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	if !ensureCoordinatorScoped(w, r, "cancelling tasks") {
 		return
 	}
 	taskID := r.PathValue("taskId")
@@ -287,6 +327,9 @@ func (s *HTTPServer) handleTaskRollback(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
+	if !ensureCoordinatorScoped(w, r, "rolling back tasks") {
+		return
+	}
 	taskID := r.PathValue("taskId")
 	if !s.ensureTaskOwned(w, r, taskID) {
 		return
@@ -311,9 +354,22 @@ func (s *HTTPServer) handleTaskRollback(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, res)
 }
 
+func writeLandConflictJSON(w http.ResponseWriter, res *hub.TaskLandResult) {
+	writeJSON(w, http.StatusConflict, struct {
+		Code string `json:"code"`
+		*hub.TaskLandResult
+	}{
+		Code:           "land_conflict",
+		TaskLandResult: res,
+	})
+}
+
 func (s *HTTPServer) handleTaskLand(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	if !ensureCoordinatorScoped(w, r, "landing tasks") {
 		return
 	}
 	taskID := r.PathValue("taskId")
@@ -335,7 +391,7 @@ func (s *HTTPServer) handleTaskLand(w http.ResponseWriter, r *http.Request) {
 	res, err := s.hub.LandTask(r.Context(), taskID, body.RemoveWorktree)
 	if err != nil {
 		if errors.Is(err, hub.ErrLandConflict) && res != nil {
-			writeJSON(w, http.StatusConflict, res)
+			writeLandConflictJSON(w, res)
 			return
 		}
 		writeHubErr(w, err)

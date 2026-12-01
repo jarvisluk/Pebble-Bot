@@ -177,6 +177,47 @@ func (s *HTTPServer) nodeAuthForRequest(r *http.Request) node.NodeAuth {
 	}
 }
 
+func (p authPrincipal) isRestrictedDeviceToken() bool {
+	if p.Kind != principalDevice || len(p.Scopes) == 0 {
+		return false
+	}
+	for _, raw := range p.Scopes {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "*", "all", "api", "hub":
+			return false
+		}
+	}
+	return true
+}
+
+func (s *HTTPServer) isBotPrivateForPrincipal(botID string, p authPrincipal) bool {
+	if s.hub == nil || strings.TrimSpace(botID) == "" {
+		return false
+	}
+	switch p.Kind {
+	case principalScoped:
+		return s.hub.IsPrivateFor(botID, p.BotID)
+	case principalDevice:
+		if !p.isRestrictedDeviceToken() {
+			return false
+		}
+		b, ok := s.hub.GetBot(botID)
+		return ok && b.PrivateSessions
+	default:
+		return false
+	}
+}
+
+func ensureCoordinatorScoped(w http.ResponseWriter, r *http.Request, action string) bool {
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.TaskID != "" {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": action + " is restricted to the coordinator session",
+		})
+		return false
+	}
+	return true
+}
+
 // effectiveCallerBotID returns the server-verified BotID when the request is
 // authenticated with a hub-issued scoped token, ignoring any client-supplied
 // callerBotId. Admin/UI callers continue to use supplied.
@@ -333,7 +374,10 @@ func isMCPRoute(method, reqPath string) bool {
 		return false
 	}
 
-	// /api/ripples/{rippleId}...
+	// /api/ripples and /api/ripples/{rippleId}...
+	if p == "/api/ripples" {
+		return method == http.MethodGet
+	}
 	if strings.HasPrefix(p, "/api/ripples/") {
 		parts := strings.Split(strings.TrimPrefix(p, "/api/ripples/"), "/")
 		if len(parts) == 1 && isSingleSegment(parts[0]) {
@@ -353,6 +397,8 @@ func isMCPRoute(method, reqPath string) bool {
 			switch parts[3] {
 			case "model", "land", "retire":
 				return method == http.MethodPost
+			case "diff":
+				return method == http.MethodGet
 			default:
 				return false
 			}
@@ -432,6 +478,49 @@ func deviceTokenAllowsRequest(scopes []string, method, reqPath string) bool {
 	return false
 }
 
+// isCoordinatorOnlyScopedRoute reports routes that sub-bot/worker scoped tokens
+// (p.TaskID != "") are never permitted to call.
+func isCoordinatorOnlyScopedRoute(method, cp string) bool {
+	// POST /api/bots/{id}/ripples
+	if _, rest, ok := splitBotRoute(cp); ok && len(rest) == 1 && rest[0] == "ripples" && method == http.MethodPost {
+		return true
+	}
+	// /api/ripples/{rippleId}...
+	if strings.HasPrefix(cp, "/api/ripples/") {
+		parts := strings.Split(strings.TrimPrefix(cp, "/api/ripples/"), "/")
+		if len(parts) == 1 && isSingleSegment(parts[0]) && method == http.MethodPatch {
+			return true
+		}
+		if len(parts) == 2 && isSingleSegment(parts[0]) && parts[1] == "members" && method == http.MethodPost {
+			return true
+		}
+		if len(parts) == 4 && isSingleSegment(parts[0]) && parts[1] == "members" && isSingleSegment(parts[2]) && method == http.MethodPost {
+			switch parts[3] {
+			case "model", "land", "retire":
+				return true
+			}
+		}
+	}
+	// /api/tasks/{taskId}...
+	if strings.HasPrefix(cp, "/api/tasks/") {
+		parts := strings.Split(strings.TrimPrefix(cp, "/api/tasks/"), "/")
+		if len(parts) == 1 && isSingleSegment(parts[0]) && method == http.MethodPatch {
+			return true
+		}
+		if len(parts) == 2 && isSingleSegment(parts[0]) && method == http.MethodPost {
+			switch parts[1] {
+			case "land", "rollback", "cancel":
+				return true
+			}
+		}
+	}
+	// /api/worktrees...
+	if cp == "/api/worktrees" || cp == "/api/worktrees/prune" || strings.HasPrefix(cp, "/api/worktrees/") {
+		return true
+	}
+	return false
+}
+
 func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 	cp := cleanAPIPath(reqPath)
 
@@ -452,8 +541,27 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 		return targetNode == allowedNode || targetNode == "_default"
 	}
 
+	// Sub-bot/worker scoped tokens (p.TaskID != "") cannot invoke coordinator-only
+	// destructive/orchestration/worktree routes.
+	if p.TaskID != "" && isCoordinatorOnlyScopedRoute(method, cp) {
+		return false
+	}
+
 	if isMCPRoute(method, cp) {
 		return true
+	}
+
+	// Worktree inventory and GC endpoints for coordinator bot sessions (bot-scoped in handlers).
+	if p.TaskID == "" {
+		if cp == "/api/worktrees" && method == http.MethodGet {
+			return true
+		}
+		if cp == "/api/worktrees/prune" && method == http.MethodPost {
+			return true
+		}
+		if strings.HasPrefix(cp, "/api/worktrees/") && len(strings.TrimPrefix(cp, "/api/worktrees/")) > 0 && method == http.MethodDelete {
+			return true
+		}
 	}
 
 	// Self-bot routine management for bot/CLI sessions.

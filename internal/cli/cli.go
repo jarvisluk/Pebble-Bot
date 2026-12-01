@@ -69,6 +69,9 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 		runHostDaemon(args[1:])
 		return 0
 	}
+	if sub == "worktree" {
+		return runWorktreeMain(context.Background(), args[1:], cwd, stdout, stderr)
+	}
 	switch sub {
 	case "bot", "stage", "settings", "session", "cache", "routine", "task", "ripple", "memory", "node", "desktop", "update":
 		return runCommand(context.Background(), args, cwd, stdout, stderr)
@@ -153,8 +156,9 @@ func usageText() string {
   pebble session  <list|recall|rotate|search> [flags]            Inspect, recall, rotate, or search bot sessions
   pebble cache    <list|probe|cancel|delete> [flags]             Inspect or manually probe prompt cache TTL windows
   pebble routine  <list|upsert|delete|run> [flags]               Manage and trigger scheduled routines
-  pebble task     <list|get|spawn|read|send|cancel|approve|diff|rollback|land> [flags] Manage durable background bot tasks
-  pebble ripple   <start|list|status|add|post|read|model|land|retire|close> [flags] Coordinate parallel named sub-sessions over a shared board
+  pebble task     <list|get|spawn|read|send|cancel|approve|diff|rollback|land|update> [flags] Manage durable background bot tasks
+  pebble ripple   <start|list|status|add|post|read|diff|model|land|retire|close|pause|resume> [flags] Coordinate parallel named sub-sessions over a shared board
+  pebble worktree <list|prune|remove> [flags]                    Inspect and garbage-collect isolated task/Ripple worktrees
   pebble memory   <search|list|get|save|forget|status|dream|reindex|import-magpie|embed> [flags] Manage native Pebble memories
   pebble node     <list|exec|file> [flags]                       List or invoke remote computer nodes
   pebble desktop  <task|takeover|setup|power|targets|focus> [flags] Delegate desktop GUI tasks, inspect viewer focus/targets, setup, or power

@@ -152,7 +152,13 @@ func TestHTTPRippleScopedTokenIsolation(t *testing.T) {
 	h := hub.New(cfg, store, nil, reg)
 	defer h.Close()
 
-	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1", APIToken: "master-secret"})
+	srv := NewHTTPServer(h, config.HTTPConfig{
+		Host:     "127.0.0.1",
+		APIToken: "master-secret",
+		DeviceTokens: []config.DeviceTokenConfig{
+			{ID: "mcp-dev", Token: "mcp-dev-tok", Scopes: []string{"mcp"}},
+		},
+	})
 	defer srv.Shutdown(t.Context())
 	handler := srv.srv.Handler
 
@@ -202,7 +208,7 @@ func TestHTTPRippleScopedTokenIsolation(t *testing.T) {
 		t.Fatalf("expected 1 member, got %d", len(mDoc.Members))
 	}
 
-	// Worker scoped token cannot spoof coordinator authorship on board posts.
+	// Worker scoped token cannot spoof coordinator authorship or AuthorAlias on board posts.
 	workerTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha", TaskID: mDoc.Members[0].ID})
 	defer h.RevokeScopedToken(workerTok)
 	wpRec := doReq(http.MethodPost, "/api/ripples/"+alphaRipple.ID+"/posts", workerTok, `{"authorKind":"coordinator","authorAlias":"coordinator","body":"@all spoof attempt"}`)
@@ -211,12 +217,48 @@ func TestHTTPRippleScopedTokenIsolation(t *testing.T) {
 	}
 	var wp state.RipplePost
 	_ = json.Unmarshal(wpRec.Body.Bytes(), &wp)
-	if wp.AuthorKind != state.RippleAuthorWorker || wp.AuthorID != mDoc.Members[0].ID {
-		t.Fatalf("expected forced worker authorship, got kind=%q id=%q", wp.AuthorKind, wp.AuthorID)
+	if wp.AuthorKind != state.RippleAuthorWorker || wp.AuthorID != mDoc.Members[0].ID || wp.AuthorAlias != "w1" {
+		t.Fatalf("expected forced worker authorship & alias w1, got kind=%q id=%q alias=%q", wp.AuthorKind, wp.AuthorID, wp.AuthorAlias)
 	}
 	for _, m := range wp.Mentions {
 		if m == "all" {
 			t.Fatalf("worker post must not retain @all mention: %+v", wp.Mentions)
+		}
+	}
+
+	// Worker scoped token cannot post to a different Ripple owned by the same bot.
+	alphaRipple2Rec := doReq(http.MethodPost, "/api/bots/alpha/ripples", alphaTok, `{"title":"Second","goal":"Other work","openStage":false}`)
+	if alphaRipple2Rec.Code != http.StatusCreated {
+		t.Fatalf("alpha create second ripple = %d", alphaRipple2Rec.Code)
+	}
+	var alphaRipple2 state.Ripple
+	_ = json.Unmarshal(alphaRipple2Rec.Body.Bytes(), &alphaRipple2)
+	if rec := doReq(http.MethodPost, "/api/ripples/"+alphaRipple2.ID+"/posts", workerTok, `{"body":"cross-ripple hijack"}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("worker post to foreign ripple = %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+
+	// Worker scoped token (TaskID != "") is strictly blocked from all coordinator-only Ripple, Task, and Worktree mutations.
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, "/api/bots/alpha/ripples", `{"goal":"nope"}`},
+		{http.MethodPatch, "/api/ripples/" + alphaRipple.ID, `{"status":"completed"}`},
+		{http.MethodPost, "/api/ripples/" + alphaRipple.ID + "/members", `{"alias":"w2","brief":"nope"}`},
+		{http.MethodPost, "/api/ripples/" + alphaRipple.ID + "/members/w1/model", `{"model":"m"}`},
+		{http.MethodPost, "/api/ripples/" + alphaRipple.ID + "/members/w1/land", `{}`},
+		{http.MethodPost, "/api/ripples/" + alphaRipple.ID + "/members/w1/retire", `{}`},
+		{http.MethodPatch, "/api/tasks/" + mDoc.Members[0].ID, `{"model":"m"}`},
+		{http.MethodPost, "/api/tasks/" + mDoc.Members[0].ID + "/land", `{}`},
+		{http.MethodPost, "/api/tasks/" + mDoc.Members[0].ID + "/rollback", `{}`},
+		{http.MethodPost, "/api/tasks/" + mDoc.Members[0].ID + "/cancel", `{}`},
+		{http.MethodGet, "/api/worktrees", ""},
+		{http.MethodPost, "/api/worktrees/prune", `{}`},
+		{http.MethodDelete, "/api/worktrees/" + mDoc.Members[0].ID, ""},
+	} {
+		if rec := doReq(tc.method, tc.path, workerTok, tc.body); rec.Code != http.StatusForbidden {
+			t.Fatalf("worker %s %s = %d (%s), want 403", tc.method, tc.path, rec.Code, rec.Body.String())
 		}
 	}
 
@@ -271,5 +313,22 @@ func TestHTTPRippleScopedTokenIsolation(t *testing.T) {
 		if rec := doReq(http.MethodGet, p, alphaTok, ""); rec.Code != http.StatusForbidden {
 			t.Fatalf("alpha GET private %s = %d (%s), want 403", p, rec.Code, rec.Body.String())
 		}
+		if rec := doReq(http.MethodGet, p, "mcp-dev-tok", ""); rec.Code != http.StatusForbidden {
+			t.Fatalf("mcp device token GET private %s = %d (%s), want 403", p, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 4. Cross-bot GET /api/ripples filters out private bots for restricted device & scoped tokens.
+	allMasterRec := doReq(http.MethodGet, "/api/ripples", "master-secret", "")
+	if allMasterRec.Code != http.StatusOK || !strings.Contains(allMasterRec.Body.String(), secretRipple.ID) {
+		t.Fatalf("master GET /api/ripples = %d body=%s", allMasterRec.Code, allMasterRec.Body.String())
+	}
+	allDevRec := doReq(http.MethodGet, "/api/ripples", "mcp-dev-tok", "")
+	if allDevRec.Code != http.StatusOK || !strings.Contains(allDevRec.Body.String(), alphaRipple.ID) || strings.Contains(allDevRec.Body.String(), secretRipple.ID) {
+		t.Fatalf("mcp device GET /api/ripples leaked or omitted ripples: status=%d body=%s", allDevRec.Code, allDevRec.Body.String())
+	}
+	allAlphaRec := doReq(http.MethodGet, "/api/ripples", alphaTok, "")
+	if allAlphaRec.Code != http.StatusOK || !strings.Contains(allAlphaRec.Body.String(), alphaRipple.ID) || strings.Contains(allAlphaRec.Body.String(), secretRipple.ID) {
+		t.Fatalf("scoped alpha GET /api/ripples status=%d body=%s", allAlphaRec.Code, allAlphaRec.Body.String())
 	}
 }

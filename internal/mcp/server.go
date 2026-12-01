@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 
 	"bot-hub/internal/config"
@@ -98,9 +99,9 @@ func CoreToolNames() []string {
 	}
 }
 
-// FullToolNames returns all 18 unconditional MCP tools exposed when
+// FullToolNames returns all 31 unconditional MCP tools exposed when
 // PEBBLE_MCP_TOOLSET=full (excluding conditional task_approve, which requires
-// PEBBLE_COORDINATOR_CAN_APPROVE=1).
+// PEBBLE_COORDINATOR_CAN_APPROVE=1 for 32 total).
 func FullToolNames() []string {
 	return []string{
 		"send_message",
@@ -121,6 +122,10 @@ func FullToolNames() []string {
 		"task_read",
 		"task_send",
 		"task_cancel",
+		"task_diff",
+		"task_land",
+		"task_rollback",
+		"task_update",
 		"ripple_start",
 		"ripple_status",
 		"ripple_add",
@@ -729,6 +734,14 @@ func toolDefinitions() []map[string]any {
 						"enum":        []string{"current", "worktree", "temp_dir"},
 						"description": "Optional code isolation mode for local worker tasks (current, worktree, or temp_dir).",
 					},
+					"includeDirty": map[string]any{
+						"type":        "boolean",
+						"description": "Optional. Copy uncommitted main workspace changes into a fresh worktree (default true).",
+					},
+					"setupCmd": map[string]any{
+						"type":        "string",
+						"description": "Optional shell command run inside a newly created worktree to bootstrap dependencies.",
+					},
 					"harness": map[string]any{
 						"type":        "string",
 						"description": "Optional harness override.",
@@ -789,6 +802,10 @@ func toolDefinitions() []map[string]any {
 					"status": map[string]any{
 						"type":        "string",
 						"description": "Optional status filter when listing.",
+					},
+					"rippleId": map[string]any{
+						"type":        "string",
+						"description": "Optional Ripple ID filter when listing tasks.",
 					},
 					"limit": map[string]any{
 						"type":        "integer",
@@ -852,6 +869,83 @@ func toolDefinitions() []map[string]any {
 			},
 		},
 		{
+			"name":        "task_diff",
+			"description": "Inspect the git diff and changed files produced by a BotTask.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"taskId": map[string]any{
+						"type":        "string",
+						"description": "Task ID to inspect.",
+					},
+				},
+				"required": []string{"taskId"},
+			},
+		},
+		{
+			"name":        "task_land",
+			"description": "Apply a BotTask's isolated worktree changes into its target branch or main workspace with conflict checking.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"taskId": map[string]any{
+						"type":        "string",
+						"description": "Task ID whose worktree changes should be landed.",
+					},
+					"removeWorktree": map[string]any{
+						"type":        "boolean",
+						"description": "Remove the isolated worktree and branch after landing cleanly.",
+					},
+				},
+				"required": []string{"taskId"},
+			},
+		},
+		{
+			"name":        "task_rollback",
+			"description": "Roll back a BotTask's changes and optionally remove its isolated worktree.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"taskId": map[string]any{
+						"type":        "string",
+						"description": "Task ID to roll back.",
+					},
+					"removeWorktree": map[string]any{
+						"type":        "boolean",
+						"description": "Remove the isolated worktree and branch.",
+					},
+				},
+				"required": []string{"taskId"},
+			},
+		},
+		{
+			"name":        "task_update",
+			"description": "Update an existing BotTask's harness, model, or permissionMode override.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"taskId": map[string]any{
+						"type":        "string",
+						"description": "Target task ID.",
+					},
+					"harness": map[string]any{
+						"type":        "string",
+						"description": "Optional new harness override.",
+					},
+					"model": map[string]any{
+						"type":        "string",
+						"description": "Optional new model override.",
+					},
+					"permissionMode": map[string]any{
+						"type":        "string",
+						"enum":        []string{"auto", "ask", "plan"},
+						"description": "Optional new permission mode.",
+					},
+				},
+				"required": []string{"taskId"},
+			},
+		},
+		{
 			"name":        "task_approve",
 			"description": "Approve or reject a pending tool permission request for one of your child BotTasks (when CoordinatorCanApprove is enabled).",
 			"inputSchema": map[string]any{
@@ -880,18 +974,20 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "ripple_start",
-			"description": "Proactively start a new Ripple collaborative orchestration group for this bot and open its shared board Stage tab.",
+			"description": "Proactively start a new Ripple collaborative orchestration group for this bot and open its shared board Stage tab. Provide goal and/or title.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"botId":           map[string]any{"type": "string", "description": "Optional bot ID (defaults to current bot)."},
-					"title":           map[string]any{"type": "string", "description": "Short descriptive title for the Ripple."},
-					"goal":            map[string]any{"type": "string", "description": "Overall goal and acceptance criteria."},
+					"title":           map[string]any{"type": "string", "description": "Short descriptive title for the Ripple (required if goal is omitted)."},
+					"goal":            map[string]any{"type": "string", "description": "Overall goal and acceptance criteria (required if title is omitted)."},
+					"workdir":         map[string]any{"type": "string", "description": "Optional project working directory inherited by members."},
+					"targetBranch":    map[string]any{"type": "string", "description": "Optional integration git branch for landing member worktrees without touching the main working tree."},
+					"setupCmd":        map[string]any{"type": "string", "description": "Optional shell command to bootstrap newly created member worktrees."},
 					"maxTurns":        map[string]any{"type": "integer", "description": "Optional total turn budget across members (default 80)."},
 					"stallTimeoutSec": map[string]any{"type": "integer", "description": "Optional stall watchdog threshold in seconds (default 60)."},
 					"openStage":       map[string]any{"type": "boolean", "description": "Submit Ripple Stage jump card to chat (default true)."},
 				},
-				"required": []string{"goal"},
 			},
 		},
 		{
@@ -936,14 +1032,14 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "ripple_add",
-			"description": "Add a named worker, verifier, or numbered shard group to a Ripple and post their public brief on the board.",
+			"description": "Add a named worker, verifier, or numbered shard group to a Ripple and post their public brief on the board. Provide brief and/or tasks slices.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"rippleId":       map[string]any{"type": "string"},
 					"alias":          map[string]any{"type": "string"},
 					"role":           map[string]any{"type": "string", "enum": []string{"worker", "verifier", "reviewer"}},
-					"brief":          map[string]any{"type": "string"},
+					"brief":          map[string]any{"type": "string", "description": "Public assignment brief (optional when tasks slices are provided)."},
 					"count":          map[string]any{"type": "integer"},
 					"tasks":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					"harness":        map[string]any{"type": "string"},
@@ -951,13 +1047,14 @@ func toolDefinitions() []map[string]any {
 					"isolation":      map[string]any{"type": "string", "enum": []string{"current", "worktree", "temp_dir"}},
 					"includeDirty":   map[string]any{"type": "boolean"},
 					"workdir":        map[string]any{"type": "string"},
+					"setupCmd":       map[string]any{"type": "string", "description": "Optional shell command to bootstrap fresh worktrees (defaults to Ripple setupCmd)."},
 					"deviceId":       map[string]any{"type": "string"},
 					"workspaceId":    map[string]any{"type": "string"},
 					"permissionMode": map[string]any{"type": "string", "enum": []string{"auto", "ask", "plan"}},
 					"forkFrom":       map[string]any{"type": "string"},
 					"timeoutSec":     map[string]any{"type": "integer"},
 				},
-				"required": []string{"alias", "brief"},
+				"required": []string{"alias"},
 			},
 		},
 		{
@@ -978,7 +1075,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "ripple_land",
-			"description": "Apply a Ripple member's isolated worktree changes into the main workspace with dry-run conflict safety.",
+			"description": "Apply a Ripple member's isolated worktree changes into the Ripple's target branch (when configured) or main workspace with dry-run conflict safety.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1025,6 +1122,9 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 	}
 	if s.client.Policy().IsComputerUse() && !isComputerUseTool(name) {
 		return name + " cannot be called from inside a computer-use worker", true
+	}
+	if s.client.TaskID() != "" && isCoordinatorOnlyTool(name) {
+		return name + " requires coordinator scope and cannot be called from inside a sub-bot task", true
 	}
 	if text, isErr, handled := s.callMemoryTool(ctx, name, rawArgs); handled {
 		return text, isErr
@@ -1311,6 +1411,8 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			DeviceID       string   `json:"deviceId"`
 			WorkspaceID    string   `json:"workspaceId"`
 			Isolation      string   `json:"isolation"`
+			IncludeDirty   *bool    `json:"includeDirty"`
+			SetupCmd       string   `json:"setupCmd"`
 			Harness        string   `json:"harness"`
 			Model          string   `json:"model"`
 			PermissionMode string   `json:"permissionMode"`
@@ -1331,6 +1433,8 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			DeviceID:       args.DeviceID,
 			WorkspaceID:    args.WorkspaceID,
 			Isolation:      args.Isolation,
+			IncludeDirty:   args.IncludeDirty,
+			SetupCmd:       args.SetupCmd,
 			Harness:        args.Harness,
 			Model:          args.Model,
 			PermissionMode: args.PermissionMode,
@@ -1341,17 +1445,18 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			TimeoutSec:     args.TimeoutSec,
 		})
 		if err != nil {
-			return err.Error(), true
+			return formatToolError(err), true
 		}
 		return pebbleapi.PrettyJSON(body), false
 
 	case "task_status":
 		var args struct {
-			TaskID string `json:"taskId"`
-			BotID  string `json:"botId"`
-			Kind   string `json:"kind"`
-			Status string `json:"status"`
-			Limit  int    `json:"limit"`
+			TaskID   string `json:"taskId"`
+			BotID    string `json:"botId"`
+			Kind     string `json:"kind"`
+			Status   string `json:"status"`
+			RippleID string `json:"rippleId"`
+			Limit    int    `json:"limit"`
 		}
 		if len(rawArgs) > 0 {
 			if err := json.Unmarshal(rawArgs, &args); err != nil {
@@ -1361,18 +1466,19 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if tid := strings.TrimSpace(args.TaskID); tid != "" {
 			body, err := s.client.GetTask(ctx, tid)
 			if err != nil {
-				return err.Error(), true
+				return formatToolError(err), true
 			}
 			return pebbleapi.PrettyJSON(body), false
 		}
 		body, err := s.client.ListTasks(ctx, pebbleapi.TaskListRequest{
-			BotID:  args.BotID,
-			Kind:   args.Kind,
-			Status: args.Status,
-			Limit:  args.Limit,
+			BotID:    args.BotID,
+			Kind:     args.Kind,
+			Status:   args.Status,
+			RippleID: args.RippleID,
+			Limit:    args.Limit,
 		})
 		if err != nil {
-			return err.Error(), true
+			return formatToolError(err), true
 		}
 		return pebbleapi.PrettyJSON(body), false
 
@@ -1418,7 +1524,69 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		}
 		body, err := s.client.CancelTask(ctx, args.TaskID)
 		if err != nil {
-			return err.Error(), true
+			return formatToolError(err), true
+		}
+		return pebbleapi.PrettyJSON(body), false
+
+	case "task_diff":
+		var args struct {
+			TaskID string `json:"taskId"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return "taskId is required", true
+		}
+		body, err := s.client.TaskDiff(ctx, args.TaskID)
+		if err != nil {
+			return formatToolError(err), true
+		}
+		return pebbleapi.PrettyJSON(body), false
+
+	case "task_land":
+		var args struct {
+			TaskID         string `json:"taskId"`
+			RemoveWorktree bool   `json:"removeWorktree"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return "taskId is required", true
+		}
+		body, err := s.client.TaskLand(ctx, args.TaskID, args.RemoveWorktree)
+		if err != nil {
+			return formatToolError(err), true
+		}
+		return pebbleapi.PrettyJSON(body), false
+
+	case "task_rollback":
+		var args struct {
+			TaskID         string `json:"taskId"`
+			RemoveWorktree bool   `json:"removeWorktree"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return "taskId is required", true
+		}
+		body, err := s.client.TaskRollback(ctx, args.TaskID, args.RemoveWorktree)
+		if err != nil {
+			return formatToolError(err), true
+		}
+		return pebbleapi.PrettyJSON(body), false
+
+	case "task_update":
+		var args struct {
+			TaskID         string  `json:"taskId"`
+			Harness        *string `json:"harness"`
+			Model          *string `json:"model"`
+			PermissionMode *string `json:"permissionMode"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return "invalid arguments: " + err.Error(), true
+		}
+		body, err := s.client.TaskUpdate(ctx, pebbleapi.TaskUpdateRequest{
+			TaskID:         args.TaskID,
+			Harness:        args.Harness,
+			Model:          args.Model,
+			PermissionMode: args.PermissionMode,
+		})
+		if err != nil {
+			return formatToolError(err), true
 		}
 		return pebbleapi.PrettyJSON(body), false
 
@@ -1454,6 +1622,9 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			BotID           string `json:"botId"`
 			Title           string `json:"title"`
 			Goal            string `json:"goal"`
+			Workdir         string `json:"workdir"`
+			TargetBranch    string `json:"targetBranch"`
+			SetupCmd        string `json:"setupCmd"`
 			MaxTurns        int    `json:"maxTurns"`
 			StallTimeoutSec int    `json:"stallTimeoutSec"`
 			OpenStage       *bool  `json:"openStage"`
@@ -1461,19 +1632,22 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return "invalid arguments: " + err.Error(), true
 		}
-		if strings.TrimSpace(args.Goal) == "" {
-			return "goal is required", true
+		if strings.TrimSpace(args.Goal) == "" && strings.TrimSpace(args.Title) == "" {
+			return "goal or title is required", true
 		}
 		body, err := s.client.CreateRipple(ctx, pebbleapi.RippleCreateRequest{
 			BotID:           args.BotID,
 			Title:           args.Title,
 			Goal:            args.Goal,
+			Workdir:         args.Workdir,
+			TargetBranch:    args.TargetBranch,
+			SetupCmd:        args.SetupCmd,
 			MaxTurns:        args.MaxTurns,
 			StallTimeoutSec: args.StallTimeoutSec,
 			OpenStage:       args.OpenStage,
 		})
 		if err != nil {
-			return err.Error(), true
+			return formatToolError(err), true
 		}
 		return pebbleapi.PrettyJSON(body), false
 
@@ -1559,6 +1733,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Isolation      string   `json:"isolation"`
 			IncludeDirty   *bool    `json:"includeDirty"`
 			Workdir        string   `json:"workdir"`
+			SetupCmd       string   `json:"setupCmd"`
 			DeviceID       string   `json:"deviceId"`
 			WorkspaceID    string   `json:"workspaceId"`
 			PermissionMode string   `json:"permissionMode"`
@@ -1566,7 +1741,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			TimeoutSec     int      `json:"timeoutSec"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
-			return "alias and brief are required", true
+			return "alias is required", true
 		}
 		body, err := s.client.AddRippleMembers(ctx, pebbleapi.RippleAddMembersRequest{
 			RippleID:       args.RippleID,
@@ -1580,6 +1755,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Isolation:      args.Isolation,
 			IncludeDirty:   args.IncludeDirty,
 			Workdir:        args.Workdir,
+			SetupCmd:       args.SetupCmd,
 			DeviceID:       args.DeviceID,
 			WorkspaceID:    args.WorkspaceID,
 			PermissionMode: args.PermissionMode,
@@ -1587,7 +1763,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			TimeoutSec:     args.TimeoutSec,
 		})
 		if err != nil {
-			return err.Error(), true
+			return formatToolError(err), true
 		}
 		return pebbleapi.PrettyJSON(body), false
 
@@ -1612,7 +1788,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Resume:   args.Resume,
 		})
 		if err != nil {
-			return err.Error(), true
+			return formatToolError(err), true
 		}
 		return pebbleapi.PrettyJSON(body), false
 
@@ -1627,7 +1803,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		}
 		body, err := s.client.LandRippleMember(ctx, args.RippleID, args.Alias, args.RemoveWorktree)
 		if err != nil {
-			return err.Error(), true
+			return formatToolError(err), true
 		}
 		return pebbleapi.PrettyJSON(body), false
 
@@ -1642,7 +1818,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		}
 		body, err := s.client.RetireRippleMember(ctx, args.RippleID, args.Alias, args.Force)
 		if err != nil {
-			return err.Error(), true
+			return formatToolError(err), true
 		}
 		return pebbleapi.PrettyJSON(body), false
 
@@ -1667,12 +1843,30 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			CleanupWorktrees: args.CleanupWorktrees,
 		})
 		if err != nil {
-			return err.Error(), true
+			return formatToolError(err), true
 		}
 		return pebbleapi.PrettyJSON(body), false
 
 	default:
 		return fmt.Sprintf("unknown tool %q", name), true
+	}
+}
+
+func formatToolError(err error) string {
+	var httpErr *pebbleapi.HTTPStatusError
+	if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusConflict && len(httpErr.RawBody) > 0 {
+		return pebbleapi.PrettyJSON(httpErr.RawBody)
+	}
+	return err.Error()
+}
+
+func isCoordinatorOnlyTool(name string) bool {
+	switch name {
+	case "ripple_start", "ripple_add", "ripple_model", "ripple_land", "ripple_retire", "ripple_close",
+		"task_land", "task_rollback", "task_cancel", "task_update":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -1706,6 +1900,7 @@ func (s *Server) visibleTools(ctx context.Context) []map[string]any {
 	}
 
 	isSubBot := s.client.IsSubBotSession()
+	hasTaskScope := s.client.TaskID() != ""
 
 	if s.toolset == ToolsetFull {
 		names := FullToolNames()
@@ -1714,11 +1909,14 @@ func (s *Server) visibleTools(ctx context.Context) []map[string]any {
 			if isSubBot && n == "send_message" {
 				continue
 			}
+			if hasTaskScope && isCoordinatorOnlyTool(n) {
+				continue
+			}
 			if def, ok := byName[n]; ok {
 				out = append(out, def)
 			}
 		}
-		if s.client.LiveCoordinatorCanApprove(ctx) {
+		if !hasTaskScope && s.client.LiveCoordinatorCanApprove(ctx) {
 			if def, ok := byName["task_approve"]; ok {
 				out = append(out, def)
 			}

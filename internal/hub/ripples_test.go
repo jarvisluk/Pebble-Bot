@@ -402,19 +402,465 @@ func TestRippleWatchdogAndSlashCommand(t *testing.T) {
 		return t1 != nil && t2 != nil && t1.Status == state.TaskStatusWaiting && t2.Status == state.TaskStatusWaiting
 	})
 
-	// Advance clock past stallTimeoutSec and invoke watchdog directly.
+	// Advance clock past stallTimeoutSec and invoke watchdog directly without mutating h.nowFunc.
 	future := time.Now().UTC().Add(5 * time.Minute)
-	h.nowFunc = func() time.Time { return future }
-	h.checkStalledRipples()
+	h.checkStalledRipplesAt(future)
 
-	posts, _ := h.ListRipplePosts(ripples[0].ID, state.RipplePostFilter{})
-	foundWatchdog := false
-	for _, p := range posts {
-		if p.AuthorKind == state.RippleAuthorSystem && strings.Contains(p.Body, "Watchdog notice") {
-			foundWatchdog = true
+	countWatchdog := func() int {
+		posts, _ := h.ListRipplePosts(ripples[0].ID, state.RipplePostFilter{})
+		n := 0
+		for _, p := range posts {
+			if p.AuthorKind == state.RippleAuthorSystem && strings.Contains(p.Body, "Watchdog notice") {
+				n++
+			}
+		}
+		return n
+	}
+	if n := countWatchdog(); n != 1 {
+		t.Fatalf("expected exactly 1 watchdog notice on board, got %d", n)
+	}
+
+	// Re-running watchdog without genuine new non-system activity must NOT emit a duplicate stall post.
+	h.checkStalledRipplesAt(future.Add(5 * time.Minute))
+	if n := countWatchdog(); n != 1 {
+		t.Fatalf("expected watchdog runaway guard to prevent duplicate notice, got %d", n)
+	}
+}
+
+func TestRippleProjectScopedWorkdirTargetBranchSetupCmdAndCleanup(t *testing.T) {
+	extRepo := filepath.Join(t.TempDir(), "ext-project")
+	initRippleTestGitRepo(t, extRepo)
+	// Ignore setupCmd bootstrap artifact (mirrors real node_modules/.venv artifacts).
+	if err := os.WriteFile(filepath.Join(extRepo, ".gitignore"), []byte(".setup_ran\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", ".gitignore"}, {"commit", "--no-verify", "-m", "chore: gitignore"}} {
+		cmd := exec.Command("git", append([]string{"-C", extRepo}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@local",
+			"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@local",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
 		}
 	}
-	if !foundWatchdog {
-		t.Fatalf("expected deterministic watchdog notice on board, posts=%+v", posts)
+
+	var mu sync.Mutex
+	var builderConfigWS, builderExecWS, verifierPrompt string
+	var botWS string
+
+	th := &taskTestHarness{
+		kind: "projfake",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			alias := opts.ExtraEnv["PEBBLE_RIPPLE_ALIAS"]
+			switch alias {
+			case "builder":
+				mu.Lock()
+				builderConfigWS = opts.ConfigWorkspace
+				builderExecWS = opts.Bot.Workspace
+				mu.Unlock()
+				// Verify setupCmd ran inside fresh worktree.
+				if _, err := os.Stat(filepath.Join(opts.Bot.Workspace, ".setup_ran")); err != nil {
+					return nil, errors.New("setupCmd did not run in worker worktree: " + err.Error())
+				}
+				if err := os.WriteFile(filepath.Join(opts.Bot.Workspace, "module.go"), []byte("package ext\n"), 0o644); err != nil {
+					return nil, err
+				}
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_builder", Text: "implemented module.go"}, nil
+			case "qa":
+				mu.Lock()
+				verifierPrompt = opts.Prompt
+				mu.Unlock()
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_qa", Text: "verified"}, nil
+			case "leftover":
+				if err := os.WriteFile(filepath.Join(opts.Bot.Workspace, "scratch.txt"), []byte("leftover\n"), 0o644); err != nil {
+					return nil, err
+				}
+				return nil, errors.New("simulated failure")
+			default:
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_coord", Text: "ok"}, nil
+			}
+		},
+	}
+
+	h, _ := newTaskTestHub(t, th, func(cfg *config.HubConfig) {
+		botWS = cfg.Bots[0].Workspace
+	})
+	ctx := context.Background()
+
+	// Create project-scoped Ripple targeting external repo + integration target branch + setupCmd.
+	r, err := h.CreateRipple(ctx, RippleCreateRequest{
+		BotID:        "ops",
+		Title:        "External Project",
+		Goal:         "Build module on integration branch",
+		Workdir:      extRepo,
+		TargetBranch: "feat/ripple-int",
+		SetupCmd:     "echo ready > .setup_ran",
+	})
+	if err != nil {
+		t.Fatalf("CreateRipple: %v", err)
+	}
+	if r.RepoRoot == "" || r.TargetBranch != "feat/ripple-int" || r.TargetWorktreePath == "" {
+		t.Fatalf("unexpected project-scoped ripple fields: %+v", r)
+	}
+	if _, err := os.Stat(r.TargetWorktreePath); err != nil {
+		t.Fatalf("expected target worktree directory on disk: %v", err)
+	}
+
+	// Add worker with empty Isolation & empty Workdir/SetupCmd -> inherits Ripple values and defaults to worktree.
+	bMembers, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{
+		Alias: "builder",
+		Role:  state.TaskRoleWorker,
+		Brief: "Write module.go",
+	})
+	if err != nil || len(bMembers) != 1 {
+		t.Fatalf("AddRippleMembers builder: %v len=%d", err, len(bMembers))
+	}
+	if bMembers[0].Isolation != state.TaskIsolationWorktree {
+		t.Fatalf("expected worker to default to worktree in git repo, got %q", bMembers[0].Isolation)
+	}
+	waitCondition(t, 4*time.Second, "builder waiting", func() bool {
+		tk, err := h.GetTask(bMembers[0].ID)
+		return err == nil && tk.Status == state.TaskStatusWaiting
+	})
+
+	mu.Lock()
+	gotConfigWS := builderConfigWS
+	gotExecWS := builderExecWS
+	mu.Unlock()
+	if gotConfigWS != botWS {
+		t.Fatalf("ConfigWorkspace = %q, want original bot workspace %q", gotConfigWS, botWS)
+	}
+	if gotExecWS == "" || gotExecWS == botWS || gotExecWS == extRepo {
+		t.Fatalf("expected isolated worktree exec workspace, got %q", gotExecWS)
+	}
+
+	// Add verifier with empty Isolation -> defaults to current and gets diff/worktree verification guidance.
+	vMembers, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{
+		Alias: "qa",
+		Role:  state.TaskRoleVerifier,
+		Brief: "Verify builder changes",
+	})
+	if err != nil || len(vMembers) != 1 {
+		t.Fatalf("AddRippleMembers qa: %v", err)
+	}
+	if vMembers[0].Isolation != state.TaskIsolationCurrent {
+		t.Fatalf("expected verifier to default to current isolation, got %q", vMembers[0].Isolation)
+	}
+	waitCondition(t, 4*time.Second, "qa waiting", func() bool {
+		tk, err := h.GetTask(vMembers[0].ID)
+		return err == nil && tk.Status == state.TaskStatusWaiting
+	})
+	mu.Lock()
+	gotVPrompt := verifierPrompt
+	mu.Unlock()
+	if !strings.Contains(gotVPrompt, "pebble ripple diff") || !strings.Contains(gotVPrompt, "worktreePath") || !strings.Contains(gotVPrompt, "feat/ripple-int") {
+		t.Fatalf("expected verifier prompt to guide diff & worktree verification, got:\n%s", gotVPrompt)
+	}
+
+	// GetRippleMemberDiff returns builder's diff.
+	diff, err := h.GetRippleMemberDiff(ctx, r.ID, "builder")
+	if err != nil || len(diff.Files) != 1 || diff.Files[0].Path != "module.go" {
+		t.Fatalf("unexpected GetRippleMemberDiff: %+v err=%v", diff, err)
+	}
+
+	// Land builder with removeWorktree=true -> commits onto feat/ripple-int, leaves extRepo untouched, completes member.
+	landRes, err := h.LandRippleMember(ctx, r.ID, "builder", true)
+	if err != nil {
+		t.Fatalf("LandRippleMember: %v", err)
+	}
+	if !landRes.Landed || !landRes.RemovedWorktree || landRes.TargetBranch != "feat/ripple-int" || landRes.CommitSHA == "" {
+		t.Fatalf("unexpected target-branch land result: %+v", landRes)
+	}
+	if _, err := os.Stat(filepath.Join(extRepo, "module.go")); !os.IsNotExist(err) {
+		t.Fatalf("expected main extRepo working tree to stay untouched, stat err=%v", err)
+	}
+	builderAfter, err := h.GetTask(bMembers[0].ID)
+	if err != nil || builderAfter.Status != state.TaskStatusCompleted || builderAfter.FinishedAt == "" {
+		t.Fatalf("expected builder transitioned to completed with FinishedAt after land+removeWorktree, got %+v err=%v", builderAfter, err)
+	}
+	posts, _ := h.ListRipplePosts(r.ID, state.RipplePostFilter{})
+	foundTargetPost := false
+	for _, p := range posts {
+		if p.AuthorKind == state.RippleAuthorSystem && strings.Contains(p.Body, "feat/ripple-int") && strings.Contains(p.Body, landRes.CommitSHA[:7]) {
+			foundTargetPost = true
+		}
+	}
+	if !foundTargetPost {
+		t.Fatalf("expected system board post with targetBranch and commit SHA, posts=%+v", posts)
+	}
+
+	// Add a failing worker so it becomes already-terminal (failed) WITH a leftover worktree.
+	fMembers, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{
+		Alias: "leftover",
+		Role:  state.TaskRoleWorker,
+		Brief: "Fail with leftover worktree",
+	})
+	if err != nil || len(fMembers) != 1 {
+		t.Fatalf("AddRippleMembers leftover: %v", err)
+	}
+	waitCondition(t, 4*time.Second, "leftover failed", func() bool {
+		tk, err := h.GetTask(fMembers[0].ID)
+		return err == nil && tk.Status == state.TaskStatusFailed
+	})
+	failedBefore, _ := h.GetTask(fMembers[0].ID)
+	if failedBefore.WorktreePath == "" {
+		t.Fatalf("expected failed member to still have leftover worktree before cleanup")
+	}
+	leftoverWTPath := failedBefore.WorktreePath
+	targetWTPath := r.TargetWorktreePath
+
+	// Close ripple WITHOUT cleanupWorktrees first -> closes ripple and removes temporary TargetWorktreePath while preserving TargetBranch.
+	completedStatus := state.RippleStatusCompleted
+	closed, err := h.UpdateRipple(ctx, r.ID, RippleUpdateRequest{
+		Status:  &completedStatus,
+		Summary: "Done on feat/ripple-int",
+	})
+	if err != nil {
+		t.Fatalf("UpdateRipple close: %v", err)
+	}
+	if closed.TargetWorktreePath != "" || closed.TargetBranch != "feat/ripple-int" {
+		t.Fatalf("expected TargetWorktreePath cleared and TargetBranch preserved on close, got %+v", closed)
+	}
+	if _, err := os.Stat(targetWTPath); !os.IsNotExist(err) {
+		t.Fatalf("expected temporary target worktree directory removed on close, stat err=%v", err)
+	}
+
+	// Idempotent post-close UpdateRipple(cleanupWorktrees=true) cleans up already-terminal leftover member worktree!
+	if _, err := h.UpdateRipple(ctx, r.ID, RippleUpdateRequest{CleanupWorktrees: true}); err != nil {
+		t.Fatalf("idempotent post-close UpdateRipple(cleanupWorktrees=true): %v", err)
+	}
+	if _, err := os.Stat(leftoverWTPath); !os.IsNotExist(err) {
+		t.Fatalf("expected leftover terminal member worktree cleaned up, stat err=%v", err)
+	}
+	failedAfter, _ := h.GetTask(fMembers[0].ID)
+	if failedAfter.WorktreePath != "" || failedAfter.WorktreeBranch != "" {
+		t.Fatalf("expected failed member worktree metadata cleared, got %+v", failedAfter)
+	}
+
+	// Verify feat/ripple-int branch STILL exists in extRepo with module.go committed!
+	out, err := exec.Command("git", "-C", extRepo, "show", "feat/ripple-int:module.go").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "package ext" {
+		t.Fatalf("expected feat/ripple-int branch preserved with module.go, out=%q err=%v", string(out), err)
+	}
+}
+
+func TestRippleAddMembersPreValidationAndNonGitFallback(t *testing.T) {
+	nonGitDir := t.TempDir()
+	th := &taskTestHarness{
+		kind: "valfake",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s1", Text: "ok"}, nil
+		},
+	}
+	h, _ := newTaskTestHub(t, th, nil)
+	ctx := context.Background()
+
+	// TargetBranch in a non-git workdir must fail cleanly.
+	if _, err := h.CreateRipple(ctx, RippleCreateRequest{
+		BotID:        "ops",
+		Title:        "Bad Target",
+		Workdir:      nonGitDir,
+		TargetBranch: "feat/no-git",
+	}); err == nil {
+		t.Fatal("expected CreateRipple with targetBranch in non-git dir to fail")
+	}
+
+	r, err := h.CreateRipple(ctx, RippleCreateRequest{
+		BotID:   "ops",
+		Title:   "NonGit",
+		Goal:    "Check pre-validation",
+		Workdir: nonGitDir,
+	})
+	if err != nil {
+		t.Fatalf("CreateRipple non-git: %v", err)
+	}
+	postsBefore, _ := h.ListRipplePosts(r.ID, state.RipplePostFilter{})
+
+	// Explicit isolation=worktree in a non-git dir must fail BEFORE posting any brief on the board.
+	if _, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{
+		Alias:     "badwt",
+		Role:      state.TaskRoleWorker,
+		Isolation: state.TaskIsolationWorktree,
+		Brief:     "Should never appear on board",
+	}); err == nil {
+		t.Fatal("expected explicit isolation=worktree in non-git dir to fail")
+	}
+	postsAfter, _ := h.ListRipplePosts(r.ID, state.RipplePostFilter{})
+	if len(postsAfter) != len(postsBefore) {
+		t.Fatalf("failed AddRippleMembers leaked %d board posts", len(postsAfter)-len(postsBefore))
+	}
+
+	// Empty isolation for worker in non-git dir falls back cleanly to current.
+	members, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{
+		Alias: "plain",
+		Role:  state.TaskRoleWorker,
+		Brief: "Work in non-git dir",
+	})
+	if err != nil || len(members) != 1 || members[0].Isolation != state.TaskIsolationCurrent {
+		t.Fatalf("expected non-git worker fallback to current, got %+v err=%v", members, err)
+	}
+}
+
+func TestRippleRetireStopsActiveWorkerAndFailsClosed(t *testing.T) {
+	started := make(chan struct{})
+	var repoDir string
+	th := &taskTestHarness{
+		kind: "retirefake",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if opts.ExtraEnv["PEBBLE_RIPPLE_ALIAS"] == "busy" {
+				if err := os.WriteFile(filepath.Join(opts.Bot.Workspace, "unlanded.txt"), []byte("wip\n"), 0o644); err != nil {
+					return nil, err
+				}
+				select {
+				case <-started:
+				default:
+					close(started)
+				}
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_ok", Text: "ok"}, nil
+		},
+	}
+
+	h, _ := newTaskTestHub(t, th, func(cfg *config.HubConfig) {
+		repoDir = cfg.Bots[0].Workspace
+	})
+	initRippleTestGitRepo(t, repoDir)
+	ctx := context.Background()
+
+	r, err := h.CreateRipple(ctx, RippleCreateRequest{BotID: "ops", Title: "Retire Guard", Goal: "Test active retire"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{
+		Alias:     "busy",
+		Role:      state.TaskRoleWorker,
+		Isolation: state.TaskIsolationWorktree,
+		Brief:     "Write unlanded.txt and stay active",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for busy worker to start")
+	}
+
+	// Retire while running with force=false must stop the worker first, then block with typed ErrUnlandedWorktreeChanges.
+	_, err = h.RetireRippleMember(ctx, r.ID, "busy", false)
+	var unlanded *UnlandedWorktreeChangesError
+	if !errors.Is(err, ErrUnlandedWorktreeChanges) || !errors.As(err, &unlanded) {
+		t.Fatalf("expected UnlandedWorktreeChangesError, got %v", err)
+	}
+	if unlanded.Alias != "busy" || len(unlanded.Files) != 1 || unlanded.Files[0] != "unlanded.txt" {
+		t.Fatalf("unexpected UnlandedWorktreeChangesError payload: %+v", unlanded)
+	}
+
+	// Corrupt/remove the worktree directory so GetTaskDiff fails -> retire(force=false) must fail closed!
+	tk, _ := h.GetTask(members[0].ID)
+	if err := os.RemoveAll(tk.WorktreePath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.RetireRippleMember(ctx, r.ID, "busy", false); err == nil {
+		t.Fatal("expected RetireRippleMember(force=false) to fail closed when worktree diff inspection fails")
+	}
+
+	// Force retire cleans up metadata cleanly.
+	retired, err := h.RetireRippleMember(ctx, r.ID, "busy", true)
+	if err != nil || (retired.Status != state.TaskStatusCompleted && retired.Status != state.TaskStatusCancelled && retired.Status != state.TaskStatusFailed) {
+		t.Fatalf("expected force retire to succeed, got %+v err=%v", retired, err)
+	}
+}
+
+func TestRippleSwitchHarnessClearsStaleModelAndRemoteUpdateTask(t *testing.T) {
+	h1 := &taskTestHarness{
+		kind: "primary",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s1", Text: "done"}, nil
+		},
+	}
+	h2 := &taskTestHarness{
+		kind: "secondary",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s2", Text: "done"}, nil
+		},
+	}
+	h, store := newTaskTestHub(t, h1, func(cfg *config.HubConfig) {
+		cfg.DefaultModels = map[string]string{"secondary": "sec-default"}
+	})
+	h.registry.Register(h2)
+	ctx := context.Background()
+
+	r, err := h.CreateRipple(ctx, RippleCreateRequest{BotID: "ops", Title: "Model Switch", Goal: "Clear stale model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{
+		Alias: "coder",
+		Model: "primary-only-model",
+		Brief: "Do work",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitCondition(t, 3*time.Second, "coder waiting", func() bool {
+		tk, err := h.GetTask(members[0].ID)
+		return err == nil && tk.Status == state.TaskStatusWaiting
+	})
+
+	// Switching harness with empty Model must NOT retain primary-only-model (resolves to secondary default).
+	noResume := false
+	switched, err := h.SwitchRippleMemberModel(ctx, r.ID, "coder", RippleModelSwitchRequest{
+		Harness: "secondary",
+		Model:   "",
+		Resume:  &noResume,
+	})
+	if err != nil {
+		t.Fatalf("SwitchRippleMemberModel: %v", err)
+	}
+	if switched.Harness != "secondary" || switched.Model != "sec-default" {
+		t.Fatalf("expected harness=secondary model=sec-default, got harness=%q model=%q", switched.Harness, switched.Model)
+	}
+
+	// UpdateTask on a remote task skips local h.registry.Get and evicts cached remote bridge.
+	remoteTask := state.BotTask{
+		ID:       "tsk_remote_upd",
+		BotID:    "ops",
+		Kind:     state.TaskKindWorker,
+		Status:   state.TaskStatusWaiting,
+		DeviceID: "remote-node-1",
+		Harness:  "claude",
+		Model:    "sonnet",
+	}
+	if _, err := store.CreateBotTask(remoteTask); err != nil {
+		t.Fatal(err)
+	}
+	h.tasksMu.Lock()
+	if h.remoteTasks == nil {
+		h.remoteTasks = make(map[string]*remoteTaskBridge)
+	}
+	h.remoteTasks[remoteTask.ID] = &remoteTaskBridge{taskID: remoteTask.ID}
+	h.tasksMu.Unlock()
+
+	remoteOnlyHarness := "remote-only-harness"
+	remoteNewModel := "remote-v2"
+	updated, err := h.UpdateTask(ctx, remoteTask.ID, TaskUpdate{
+		Harness: &remoteOnlyHarness,
+		Model:   &remoteNewModel,
+	})
+	if err != nil {
+		t.Fatalf("UpdateTask on remote task failed (should skip local registry check): %v", err)
+	}
+	if updated.Harness != remoteOnlyHarness || updated.Model != remoteNewModel {
+		t.Fatalf("unexpected updated remote task: %+v", updated)
+	}
+	h.tasksMu.Lock()
+	_, stillCached := h.remoteTasks[remoteTask.ID]
+	h.tasksMu.Unlock()
+	if stillCached {
+		t.Fatal("expected cached remoteTaskBridge to be evicted on harness/model update")
 	}
 }
