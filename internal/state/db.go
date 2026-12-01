@@ -305,6 +305,11 @@ CREATE TABLE IF NOT EXISTS ripples (
   title                TEXT NOT NULL DEFAULT '',
   goal                 TEXT NOT NULL DEFAULT '',
   status               TEXT NOT NULL DEFAULT 'active',
+  workdir              TEXT NOT NULL DEFAULT '',
+  repo_root            TEXT NOT NULL DEFAULT '',
+  target_branch        TEXT NOT NULL DEFAULT '',
+  target_worktree_path TEXT NOT NULL DEFAULT '',
+  setup_cmd            TEXT NOT NULL DEFAULT '',
   coordinator_read_seq INTEGER NOT NULL DEFAULT 0,
   max_turns            INTEGER NOT NULL DEFAULT 80,
   total_turns          INTEGER NOT NULL DEFAULT 0,
@@ -551,6 +556,10 @@ func openSQLite(dbPath string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate bot_tasks worktree columns: %w", err)
 	}
+	if err := ensureRipplesWorktreeColumns(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate ripples worktree columns: %w", err)
+	}
 	if err := ensureMessagesSyncColumns(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate messages sync columns: %w", err)
@@ -796,8 +805,55 @@ func ensureBotTasksWorktreeColumns(db *sql.DB) error {
 			return err
 		}
 	}
-	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_bot_tasks_ripple ON bot_tasks(ripple_id, created_at ASC)`)
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_bot_tasks_ripple ON bot_tasks(ripple_id, created_at ASC)`); err != nil {
+		return err
+	}
+	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_bot_tasks_worktree ON bot_tasks(bot_id, status) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != ''`)
 	return err
+}
+
+func ensureRipplesWorktreeColumns(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(ripples)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	existing := make(map[string]bool)
+	for rows.Next() {
+		var (
+			cid        int
+			name, ctyp string
+			notnull    int
+			dflt       sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		existing[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	cols := []struct {
+		name string
+		def  string
+	}{
+		{"workdir", "TEXT NOT NULL DEFAULT ''"},
+		{"repo_root", "TEXT NOT NULL DEFAULT ''"},
+		{"target_branch", "TEXT NOT NULL DEFAULT ''"},
+		{"target_worktree_path", "TEXT NOT NULL DEFAULT ''"},
+		{"setup_cmd", "TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, col := range cols {
+		if existing[col.name] {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE ripples ADD COLUMN ` + col.name + ` ` + col.def); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func ensureRoutineRunsSlotKeyColumn(db *sql.DB) error {

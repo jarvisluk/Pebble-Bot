@@ -305,3 +305,113 @@ func TestSettleInterruptedTasksAndPendingTaskReceipts(t *testing.T) {
 		t.Fatalf("expected 0 pending routine receipts after dismiss, got %+v", leftRoutines)
 	}
 }
+
+func TestBotTaskTargetedWorktreeUpdatesAndListing(t *testing.T) {
+	t.Parallel()
+	st, err := NewStore(filepath.Join(t.TempDir(), "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Nil store guards.
+	var nilStore *Store
+	if err := nilStore.UpdateBotTaskWorktree("x", "", "", "", ""); err == nil {
+		t.Fatal("expected error on nil store UpdateBotTaskWorktree")
+	}
+	if err := nilStore.UpdateBotTaskCheckpoint("x", ""); err == nil {
+		t.Fatal("expected error on nil store UpdateBotTaskCheckpoint")
+	}
+	if err := nilStore.UpdateBotTaskLastReadSeq("x", 1); err == nil {
+		t.Fatal("expected error on nil store UpdateBotTaskLastReadSeq")
+	}
+	if list, err := nilStore.ListBotTasksWithWorktree(""); err != nil || len(list) != 0 {
+		t.Fatalf("expected empty list on nil store, got %+v err=%v", list, err)
+	}
+
+	t1, err := st.CreateBotTask(BotTask{
+		BotID:       "dev",
+		Prompt:      "work",
+		Status:      TaskStatusRunning,
+		Output:      "keep output",
+		LastReadSeq: 5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t2, err := st.CreateBotTask(BotTask{
+		BotID:  "ops",
+		Prompt: "plain task without worktree",
+		Status: TaskStatusCompleted,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t3, err := st.CreateBotTask(BotTask{
+		BotID:         "ops",
+		Prompt:        "checkpoint only",
+		Status:        TaskStatusCompleted,
+		CheckpointRef: "refs/pebble/checkpoints/t3",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = t2
+
+	// UpdateBotTaskWorktree updates only worktree columns, preserving Status, Output, LastReadSeq.
+	if err := st.UpdateBotTaskWorktree(t1.ID, "/state/worktrees/t1", "pebble/task-t1", "refs/pebble/base/t1", "refs/pebble/checkpoints/t1"); err != nil {
+		t.Fatalf("UpdateBotTaskWorktree: %v", err)
+	}
+	got, _, _ := st.GetBotTask(t1.ID)
+	if got.Status != TaskStatusRunning || got.Output != "keep output" || got.LastReadSeq != 5 ||
+		got.WorktreePath != "/state/worktrees/t1" || got.WorktreeBranch != "pebble/task-t1" ||
+		got.BaseRef != "refs/pebble/base/t1" || got.CheckpointRef != "refs/pebble/checkpoints/t1" {
+		t.Fatalf("unexpected task after UpdateBotTaskWorktree: %+v", got)
+	}
+
+	// UpdateBotTaskCheckpoint clears checkpoint without clobbering worktree or status.
+	if err := st.UpdateBotTaskCheckpoint(t1.ID, ""); err != nil {
+		t.Fatalf("UpdateBotTaskCheckpoint: %v", err)
+	}
+	got, _, _ = st.GetBotTask(t1.ID)
+	if got.CheckpointRef != "" || got.WorktreePath != "/state/worktrees/t1" || got.BaseRef != "refs/pebble/base/t1" || got.Status != TaskStatusRunning {
+		t.Fatalf("unexpected task after UpdateBotTaskCheckpoint: %+v", got)
+	}
+
+	// UpdateBotTaskLastReadSeq advances monotonically and ignores regressions.
+	if err := st.UpdateBotTaskLastReadSeq(t1.ID, 12); err != nil {
+		t.Fatalf("UpdateBotTaskLastReadSeq(12): %v", err)
+	}
+	if err := st.UpdateBotTaskLastReadSeq(t1.ID, 8); err != nil {
+		t.Fatalf("UpdateBotTaskLastReadSeq(8): %v", err)
+	}
+	got, _, _ = st.GetBotTask(t1.ID)
+	if got.LastReadSeq != 12 {
+		t.Fatalf("expected LastReadSeq=12 (monotonic), got %d", got.LastReadSeq)
+	}
+
+	// Unknown ID returns ErrTaskNotFound.
+	if err := st.UpdateBotTaskWorktree("missing", "", "", "", ""); !errors.Is(err, ErrTaskNotFound) {
+		t.Fatalf("expected ErrTaskNotFound, got %v", err)
+	}
+	if err := st.UpdateBotTaskCheckpoint("missing", ""); !errors.Is(err, ErrTaskNotFound) {
+		t.Fatalf("expected ErrTaskNotFound, got %v", err)
+	}
+	if err := st.UpdateBotTaskLastReadSeq("missing", 1); !errors.Is(err, ErrTaskNotFound) {
+		t.Fatalf("expected ErrTaskNotFound, got %v", err)
+	}
+
+	// ListBotTasksWithWorktree filters properly.
+	allWT, err := st.ListBotTasksWithWorktree("")
+	if err != nil || len(allWT) != 2 {
+		t.Fatalf("ListBotTasksWithWorktree all: len=%d err=%v", len(allWT), err)
+	}
+	devWT, err := st.ListBotTasksWithWorktree("dev")
+	if err != nil || len(devWT) != 1 || devWT[0].ID != t1.ID {
+		t.Fatalf("ListBotTasksWithWorktree dev: %+v err=%v", devWT, err)
+	}
+	opsWT, err := st.ListBotTasksWithWorktree("ops")
+	if err != nil || len(opsWT) != 1 || opsWT[0].ID != t3.ID {
+		t.Fatalf("ListBotTasksWithWorktree ops: %+v err=%v", opsWT, err)
+	}
+}

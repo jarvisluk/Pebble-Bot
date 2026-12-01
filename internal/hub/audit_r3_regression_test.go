@@ -441,23 +441,27 @@ func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *tes
 		t.Fatalf("expected --binary patch in GetTaskDiff, got:\n%s", diffCur.Patch)
 	}
 
-	// Diff truncation cap MUST block unsafe rollback and preserve CheckpointRef.
+	// GetTaskDiff respects maxTaskDiffBytes truncation for UI previews, while RollbackTask
+	// streams `git diff --binary | git apply -R` directly with NO 4 MiB cap!
 	origCap := maxTaskDiffBytes
 	maxTaskDiffBytes = 16
-	if _, err := h.RollbackTask(context.Background(), curTask.ID, false); err == nil {
+	truncDiff, err := h.GetTaskDiff(context.Background(), curTask.ID)
+	if err != nil {
 		maxTaskDiffBytes = origCap
-		t.Fatal("expected RollbackTask to fail when patch exceeds maxTaskDiffBytes")
+		t.Fatalf("GetTaskDiff under small cap failed: %v", err)
 	}
-	maxTaskDiffBytes = origCap
-	afterTrunc, _, _ := store.GetBotTask(curTask.ID)
-	if afterTrunc.CheckpointRef == "" {
-		t.Fatal("expected CheckpointRef preserved after truncated rollback failure")
+	if !truncDiff.Truncated {
+		maxTaskDiffBytes = origCap
+		t.Fatal("expected GetTaskDiff to report Truncated=true under small maxTaskDiffBytes")
 	}
 
-	// Normal rollback MUST revert blob.bin + base.txt (CRLF intact) and keep user.txt dirty draft untouched!
+	// Streaming rollback MUST still succeed even when patch exceeds maxTaskDiffBytes,
+	// reverting blob.bin + base.txt (CRLF intact) and keeping user.txt dirty draft untouched!
 	if _, err := h.RollbackTask(context.Background(), curTask.ID, false); err != nil {
-		t.Fatalf("RollbackTask current binary/CRLF failed: %v", err)
+		maxTaskDiffBytes = origCap
+		t.Fatalf("RollbackTask current binary/CRLF failed under small maxTaskDiffBytes: %v", err)
 	}
+	maxTaskDiffBytes = origCap
 	if _, err := os.Stat(filepath.Join(repo, "blob.bin")); !os.IsNotExist(err) {
 		t.Fatal("expected blob.bin removed by binary rollback")
 	}
