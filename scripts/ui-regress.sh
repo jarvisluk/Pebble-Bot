@@ -23,8 +23,8 @@ Options:
   --gallery <md-path>          Output Markdown gallery path (default: <out>/ui_regression_gallery.md)
   --macos-app <path>           Path to macOS Pebble.app bundle (default: bin/Pebble.app)
   --wails-app <path>           Path to isolated Wails Pebble-wails.app bundle (for wails target)
-  --ios-udid <udid>            Explicit iPhone simulator UDID (default: auto-detect booted)
-  --ipad-udid <udid>           Explicit iPad simulator UDID (default: auto-detect booted)
+  --ios-udid <udid>            Explicit iPhone simulator UDID (default: auto-detect booted; prefers PEBBLE_IOS_SIM_NAME or "iPhone 17 Pro")
+  --ipad-udid <udid>           Explicit iPad simulator UDID (default: auto-detect booted; prefers PEBBLE_IPAD_SIM_NAME or "iPad Pro 11-inch (M5)")
   --android-serial <serial>    Explicit adb device serial (default: auto-detect online device)
   --ios-agent-device <bin>     Optional agent-device binary for iOS (env: PEBBLE_IOS_AGENT_DEVICE)
   --ipad-agent-device <bin>    Optional agent-device binary for iPadOS (env: PEBBLE_IPAD_AGENT_DEVICE)
@@ -762,7 +762,7 @@ run_target_sim() {
     fi
     device_id="$explicit_udid"
     if [ -z "$device_id" ]; then
-      device_id="$(python3 "$SEED_PY" detect-sim --kind "$sim_kind" 2>/dev/null || true)"
+      device_id="$(python3 "$SEED_PY" detect-sim --kind "$sim_kind" || true)"
     fi
     if [ -z "$device_id" ]; then
       write_target_result "$result_json" "$target" "skipped" "no booted ${sim_kind} simulator detected (boot simulator or pass --${target}-udid)" "none" "$captures_jsonl"
@@ -997,7 +997,7 @@ build_requested_targets() {
     if [ -d "$sim_app" ] && command -v xcrun >/dev/null 2>&1; then
       local installed_udids=""
       if [ "$want_ios" -eq 1 ]; then
-        local ios_u="${IOS_UDID:-$(python3 "$SEED_PY" detect-sim --kind iphone 2>/dev/null || true)}"
+        local ios_u="${IOS_UDID:-$(python3 "$SEED_PY" detect-sim --kind iphone || true)}"
         if [ -n "$ios_u" ]; then
           echo "[build] installing $sim_app onto iPhone simulator $ios_u..." >&2
           xcrun simctl install "$ios_u" "$sim_app" >&2
@@ -1005,7 +1005,7 @@ build_requested_targets() {
         fi
       fi
       if [ "$want_ipad" -eq 1 ]; then
-        local ipad_u="${IPAD_UDID:-$(python3 "$SEED_PY" detect-sim --kind ipad 2>/dev/null || true)}"
+        local ipad_u="${IPAD_UDID:-$(python3 "$SEED_PY" detect-sim --kind ipad || true)}"
         if [ -n "$ipad_u" ] && [[ "$installed_udids" != *"|$ipad_u|"* ]]; then
           echo "[build] installing $sim_app onto iPad simulator $ipad_u..." >&2
           xcrun simctl install "$ipad_u" "$sim_app" >&2

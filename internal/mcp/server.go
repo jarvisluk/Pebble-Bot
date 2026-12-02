@@ -526,13 +526,18 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "desktop_task",
-			"description": "Delegate a multi-step desktop GUI or visible-browser task to an isolated computer-use worker running on the visible desktop (observable and take-over-ready via Remote Desktop). Use this instead of running headless browsers or multi-step screenshot/click loops in the main session.",
+			"description": "Delegate a multi-step desktop GUI or web/browser task to an isolated lightweight computer-use worker (runs on the configured low-cost desktopModel). Use mode='desktop' (default) for visible desktop GUI or takeover-ready visible browser tasks, or mode='browser' for background/headless web browsing and scraping without locking the visible screen.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"goal": map[string]any{
 						"type":        "string",
-						"description": "Clear description of the GUI goal to accomplish on the visible desktop.",
+						"description": "Clear description of the desktop GUI or web/browser goal to accomplish.",
+					},
+					"mode": map[string]any{
+						"type":        "string",
+						"enum":        []string{"desktop", "browser"},
+						"description": "Execution mode: 'desktop' (default, locks visible screen for GUI or takeover-ready visible browser) or 'browser' (background/headless or tab-attached web task without locking the screen).",
 					},
 					"nodeId": map[string]any{
 						"type":        "string",
@@ -1264,6 +1269,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 	case "desktop_task":
 		var args struct {
 			Goal       string `json:"goal"`
+			Mode       string `json:"mode"`
 			NodeID     string `json:"nodeId"`
 			App        string `json:"app"`
 			TimeoutSec int    `json:"timeoutSec"`
@@ -1273,6 +1279,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		}
 		body, err := s.client.DesktopTask(ctx, pebbleapi.DesktopTaskRequest{
 			Goal:       args.Goal,
+			Mode:       args.Mode,
 			NodeID:     args.NodeID,
 			App:        args.App,
 			TimeoutSec: args.TimeoutSec,

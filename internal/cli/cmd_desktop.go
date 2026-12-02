@@ -72,7 +72,8 @@ func runDesktopCmd(ctx context.Context, args []string, cwd string, stdout, stder
 
 	case "task":
 		fs := newSubFlagSet("desktop task", stderr, &co)
-		goal := fs.String("goal", "", "GUI goal description")
+		goal := fs.String("goal", "", "GUI or browser goal description")
+		mode := fs.String("mode", "", "execution mode (desktop|browser)")
 		nodeID := fs.String("node", "", "target desktop ('local' or node ID)")
 		app := fs.String("app", "", "optional application name")
 		timeout := fs.Int("timeout", 0, "optional timeout in seconds")
@@ -94,6 +95,7 @@ func runDesktopCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		}
 		body, err := c.DesktopTask(ctx, pebbleapi.DesktopTaskRequest{
 			Goal:       *goal,
+			Mode:       *mode,
 			NodeID:     *nodeID,
 			App:        *app,
 			TimeoutSec: *timeout,

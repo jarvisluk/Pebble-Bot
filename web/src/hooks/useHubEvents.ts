@@ -26,6 +26,7 @@ import {
   appendBoundedTaskChunk,
   mergeMessageUpdate,
   nextSseReconnectDelayMs,
+  parseSseEventSeq,
 } from '../lib/hubSync';
 import { isAgentReplyShadowedByAssistant, messageTurnKey } from '../lib/messagePreview';
 import { isTaskTerminal, upsertRippleList, upsertTaskList } from '../lib/tasks';
@@ -107,9 +108,9 @@ export function useHubEvents(opts: UseHubEventsOpts) {
     }
   }, []);
 
-  const triggerResync = useCallback(async () => {
+  const triggerResync = useCallback(async (force = false) => {
     const now = Date.now();
-    if (resyncInFlightRef.current || now - lastResyncAtRef.current < RESYNC_COOLDOWN_MS) return;
+    if (resyncInFlightRef.current || (!force && now - lastResyncAtRef.current < RESYNC_COOLDOWN_MS)) return;
     if (optsRef.current.loginOpenRef.current) return;
     resyncInFlightRef.current = true;
     lastResyncAtRef.current = now;
@@ -234,13 +235,36 @@ export function useHubEvents(opts: UseHubEventsOpts) {
         }
       });
 
+      es.addEventListener('resync_required', (e) => {
+        if (optsRef.current.esRef.current !== es) return;
+        const me = e as MessageEvent;
+        try {
+          const parsed = JSON.parse(me.data) as {
+            payload?: { epoch?: string; latestSeq?: number; reason?: string };
+          };
+          const latestSeq = parsed?.payload?.latestSeq;
+          if (typeof latestSeq === 'number' && Number.isFinite(latestSeq) && latestSeq >= 0) {
+            optsRef.current.lastEventIdRef.current = latestSeq;
+          }
+        } catch {}
+        const cur = optsRef.current;
+        if (!cur.loginOpenRef.current) {
+          const activeId = cur.activeBotIdRef.current;
+          if (activeId && cur.loadMessages) {
+            void cur.loadMessages(activeId, true).catch(() => {});
+          }
+        }
+        void triggerResync(true);
+      });
+
     const on = (type: string, fn: (data: any) => void) => {
       es.addEventListener(type, (e) => {
         if (optsRef.current.esRef.current !== es) return;
         const me = e as MessageEvent;
         try {
           const parsed = JSON.parse(me.data);
-          const rawId = me.lastEventId ? Number(me.lastEventId) : parsed?.seq;
+          const parsedLastId = parseSseEventSeq(me.lastEventId);
+          const rawId = Number.isFinite(parsedLastId) && parsedLastId > 0 ? parsedLastId : parsed?.seq;
           const { nextCursor, regressed } = advanceEventSeqCursor(
             optsRef.current.lastEventIdRef.current,
             rawId

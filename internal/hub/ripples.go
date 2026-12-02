@@ -95,15 +95,16 @@ type RippleAddMembersRequest struct {
 
 // RipplePostRequest posts a public message onto a Ripple's shared board.
 type RipplePostRequest struct {
-	AuthorKind   string         `json:"authorKind,omitempty"` // coordinator | worker | user | system
-	AuthorID     string         `json:"authorId,omitempty"`
-	AuthorAlias  string         `json:"authorAlias,omitempty"`
-	Kind         string         `json:"kind,omitempty"` // brief | update | question | review | decision | system
-	Body         string         `json:"body"`
-	Mentions     []string       `json:"mentions,omitempty"`
-	Attachments  map[string]any `json:"attachments,omitempty"`
-	Hop          int            `json:"hop,omitempty"`
-	SuppressWake bool           `json:"-"`
+	AuthorKind           string         `json:"authorKind,omitempty"` // coordinator | worker | user | system
+	AuthorID             string         `json:"authorId,omitempty"`
+	AuthorAlias          string         `json:"authorAlias,omitempty"`
+	Kind                 string         `json:"kind,omitempty"` // brief | update | question | review | decision | system
+	Body                 string         `json:"body"`
+	Mentions             []string       `json:"mentions,omitempty"`
+	Attachments          map[string]any `json:"attachments,omitempty"`
+	Hop                  int            `json:"hop,omitempty"`
+	SuppressWake         bool           `json:"-"`
+	ExplicitMentionsOnly bool           `json:"-"`
 }
 
 // RippleModelSwitchRequest moves a waiting or quota-paused Ripple member onto a new model/harness.
@@ -546,6 +547,7 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 				}
 				h.tasksMu.Unlock()
 				if settled != nil {
+					_, _ = h.store.MarkDeliveriesDead(state.DeliveryTargetTask, settled.ID)
 					_, _ = h.store.AppendBotTaskEvent(settled.ID, settled.BotID, state.TaskEventStatus, map[string]any{
 						"status": settled.Status,
 					})
@@ -920,7 +922,7 @@ func formatRippleMemberInitialPrompt(r state.Ripple, alias, role, brief, forkCon
 	parts = append(parts, strings.Join(headerLines, "\n"))
 	parts = append(parts, strings.Join([]string{
 		"Collaboration rules:",
-		"- All team communication happens on the shared Ripple board. Post updates, questions, diff summaries, or review results via `ripple_post` (or `pebble ripple post --body \"...\"`).",
+		fmt.Sprintf("- All team communication happens on the shared Ripple board. Post updates, questions, diff summaries, or review results via `pebble ripple post --id %s --body \"...\"` (and read board history via `pebble ripple read --id %s`).", r.ID, r.ID),
 		"- Mention teammates with `@alias` (for example `@verifier` or `@coordinator`) to wake them. Idle members sleep at zero token cost until mentioned.",
 		"- Stay strictly within your assigned files/scope; do not silently touch another member's ownership.",
 		"- When your step is complete (or blocked), post a concise report on the board mentioning `@verifier` or `@coordinator` and end your turn to wait for follow-up.",
@@ -958,40 +960,50 @@ func (h *Hub) buildRippleForkContext(r state.Ripple, source string) string {
 }
 
 func (h *Hub) buildTaskHandoffSummary(t state.BotTask, header string) string {
+	return h.buildTaskHandoffSummaryExcluding(t, header, nil)
+}
+
+func (h *Hub) buildTaskHandoffSummaryExcluding(t state.BotTask, header string, excludeSeqs map[int64]bool) string {
 	var lines []string
 	lines = append(lines, "["+header+"]")
-	if t.Title != "" || t.Alias != "" {
+	if t.Alias != "" {
 		lines = append(lines, fmt.Sprintf("Member: @%s (role=%s, harness=%s, model=%s)", t.Alias, t.Role, t.Harness, t.Model))
+	} else if t.Title != "" || t.ID != "" {
+		lines = append(lines, fmt.Sprintf("Task: %s (id=%s, harness=%s, model=%s)", t.Title, t.ID, t.Harness, t.Model))
 	}
 	if t.WorktreePath != "" {
 		lines = append(lines, fmt.Sprintf("Worktree: %s (branch=%s)", t.WorktreePath, t.WorktreeBranch))
 	}
-	if events, err := h.store.ListBotTaskEvents(t.ID, 0, 200); err == nil && len(events) > 0 {
-		var msgs []string
-		for _, ev := range events {
-			if ev.EventType != state.TaskEventMessage {
-				continue
+	var msgs []string
+	if h.store != nil {
+		if events, err := h.store.ListBotTaskMessageEventsAfter(t.ID, 0, 200); err == nil && len(events) > 0 {
+			for _, ev := range events {
+				if excludeSeqs[ev.Seq] {
+					continue
+				}
+				m, ok := ev.Payload.(map[string]any)
+				if !ok {
+					continue
+				}
+				role, _ := m["role"].(string)
+				text, _ := m["text"].(string)
+				text = strings.TrimSpace(text)
+				if text == "" {
+					continue
+				}
+				msgs = append(msgs, fmt.Sprintf("- %s: %s", role, truncateRunes(text, 800)))
 			}
-			m, ok := ev.Payload.(map[string]any)
-			if !ok {
-				continue
-			}
-			role, _ := m["role"].(string)
-			text, _ := m["text"].(string)
-			text = strings.TrimSpace(text)
-			if text == "" {
-				continue
-			}
-			msgs = append(msgs, fmt.Sprintf("- %s: %s", role, truncateRunes(text, 800)))
 		}
-		if len(msgs) > 10 {
-			msgs = msgs[len(msgs)-10:]
-		}
-		if len(msgs) > 0 {
-			lines = append(lines, "Recent turns:\n"+strings.Join(msgs, "\n"))
-		}
+	}
+	if len(msgs) > 10 {
+		msgs = msgs[len(msgs)-10:]
+	}
+	if len(msgs) > 0 {
+		lines = append(lines, "Recent turns:\n"+strings.Join(msgs, "\n"))
 	} else if strings.TrimSpace(t.Output) != "" {
 		lines = append(lines, "Last output:\n"+truncateRunes(strings.TrimSpace(t.Output), 1500))
+	} else if strings.TrimSpace(t.Prompt) != "" {
+		lines = append(lines, "Original task prompt:\n"+truncateRunes(strings.TrimSpace(t.Prompt), 2000))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -1056,7 +1068,12 @@ func (h *Hub) PostRippleBoard(ctx context.Context, rippleID string, req RipplePo
 		}
 	}
 
-	mentions := parseRippleMentions(body, req.Mentions)
+	var mentions []string
+	if req.ExplicitMentionsOnly {
+		mentions = parseRippleMentions("", req.Mentions)
+	} else {
+		mentions = parseRippleMentions(body, req.Mentions)
+	}
 	// Restrict @all to coordinator/user/system so workers cannot fan-out wake everyone uncontrollably.
 	if authorKind == state.RippleAuthorWorker {
 		filtered := make([]string, 0, len(mentions))
@@ -1112,15 +1129,51 @@ func (h *Hub) PostRippleBoard(ctx context.Context, rippleID string, req RipplePo
 		return nil, err
 	}
 
-	// Advance the author's read cursor via field-scoped monotonic update so concurrent
-	// status/worktree updates are never clobbered.
+	// Advance the author's read cursor only when no unread posts by other authors
+	// sit between the author's previous cursor and this new post, using field-scoped
+	// monotonic updates so concurrent status/worktree mutations are never clobbered.
 	if authorKind == state.RippleAuthorWorker && authorID != "" {
-		_ = h.store.UpdateBotTaskLastReadSeq(authorID, post.Seq)
-	} else if authorKind == state.RippleAuthorCoordinator {
-		if fresh, found, ferr := h.store.GetRipple(r.ID); ferr == nil && found && post.Seq > fresh.CoordinatorReadSeq {
-			fresh.CoordinatorReadSeq = post.Seq
-			_ = h.store.UpdateRipple(fresh)
-			r = fresh
+		if t, found, _ := h.store.GetBotTask(authorID); found && post.Seq > t.LastReadSeq {
+			hasUnreadOther := false
+			if pend, pErr := h.store.ListPendingDeliveries(state.DeliveryTargetTask, authorID, 1); pErr == nil && len(pend) > 0 {
+				hasUnreadOther = true
+			}
+			if !hasUnreadOther {
+				if between, bErr := h.store.ListRipplePosts(r.ID, state.RipplePostFilter{AfterSeq: t.LastReadSeq, Limit: 50}); bErr == nil {
+					for _, bp := range between {
+						if bp.Seq >= post.Seq {
+							break
+						}
+						if bp.AuthorID != authorID {
+							hasUnreadOther = true
+							break
+						}
+					}
+				}
+			}
+			if !hasUnreadOther {
+				_ = h.store.UpdateBotTaskLastReadSeq(authorID, post.Seq)
+			}
+		}
+	} else if authorKind == state.RippleAuthorCoordinator && post.Seq > r.CoordinatorReadSeq {
+		hasUnreadOther := false
+		if between, bErr := h.store.ListRipplePosts(r.ID, state.RipplePostFilter{AfterSeq: r.CoordinatorReadSeq, Limit: 50}); bErr == nil {
+			for _, bp := range between {
+				if bp.Seq >= post.Seq {
+					break
+				}
+				if bp.AuthorKind != state.RippleAuthorCoordinator {
+					hasUnreadOther = true
+					break
+				}
+			}
+		}
+		if !hasUnreadOther {
+			if fresh, found, ferr := h.store.GetRipple(r.ID); ferr == nil && found && post.Seq > fresh.CoordinatorReadSeq {
+				fresh.CoordinatorReadSeq = post.Seq
+				_ = h.store.UpdateRipple(fresh)
+				r = fresh
+			}
 		}
 	}
 
@@ -1184,7 +1237,10 @@ func (h *Hub) routeRipplePostWakeups(ctx context.Context, r state.Ripple, post s
 
 	wokenTaskIDs := make(map[string]bool)
 	for _, m := range members {
-		if state.IsTaskTerminalStatus(m.Status) || m.Status == state.TaskStatusPausedQuota {
+		if state.IsTaskTerminalStatus(m.Status) {
+			continue
+		}
+		if m.Status == state.TaskStatusPausedQuota && post.AuthorKind == state.RippleAuthorSystem {
 			continue
 		}
 		if m.ID == post.AuthorID || strings.EqualFold(m.Alias, post.AuthorAlias) {
@@ -1198,9 +1254,23 @@ func (h *Hub) routeRipplePostWakeups(ctx context.Context, r state.Ripple, post s
 		}
 		wokenTaskIDs[m.ID] = true
 
-		digest := h.buildRippleUnreadDigest(r, m.LastReadSeq, post.Seq)
-		_ = h.store.UpdateBotTaskLastReadSeq(m.ID, post.Seq)
-		if _, err := h.SendToTask(ctx, m.ID, digest); err != nil {
+		// Never advance m.LastReadSeq before consumption: enqueue a durable
+		// pending delivery and wake the worker (which advances LastReadSeq only
+		// after completing its turn). For quota-paused members, enqueue durably
+		// without waking until the coordinator switches their model/harness.
+		if m.Status == state.TaskStatusPausedQuota {
+			if _, err := h.store.EnqueueAgentDelivery(state.AgentDelivery{
+				TargetKind:  state.DeliveryTargetTask,
+				TargetID:    m.ID,
+				Source:      "ripple:" + r.ID,
+				BoardSeq:    post.Seq,
+				PayloadJSON: "{}",
+			}); err != nil {
+				log.Printf("[ripple] enqueue paused member @%s (task=%s) failed: %v", m.Alias, m.ID, err)
+			}
+			continue
+		}
+		if err := h.enqueueRippleTaskDeliveryAndWake(ctx, m.ID, r.ID, post.Seq); err != nil {
 			log.Printf("[ripple] wake member @%s (task=%s) failed: %v", m.Alias, m.ID, err)
 		}
 	}
@@ -1211,15 +1281,23 @@ func (h *Hub) routeRipplePostWakeups(ctx context.Context, r state.Ripple, post s
 }
 
 func (h *Hub) buildRippleUnreadDigest(r state.Ripple, afterSeq, upToSeq int64) string {
+	return h.buildRippleUnreadDigestForMember(r, afterSeq, upToSeq, "")
+}
+
+func (h *Hub) buildRippleUnreadDigestForMember(r state.Ripple, afterSeq, upToSeq int64, selfTaskID string) string {
 	posts, err := h.store.ListRipplePosts(r.ID, state.RipplePostFilter{AfterSeq: afterSeq, Limit: 50})
 	if err != nil || len(posts) == 0 {
-		return fmt.Sprintf("[Ripple %s board update #%d] Check the board (`pebble ripple read --id %s`) and respond.", r.ID, upToSeq, r.ID)
+		return fmt.Sprintf("[Ripple %s board update #%d] Check the board (`pebble ripple read --id %s`) and respond via `pebble ripple post --id %s --body \"...\"`.", r.ID, upToSeq, r.ID, r.ID)
 	}
 	var lines []string
 	lines = append(lines, fmt.Sprintf("[Ripple Board Updates: %s (id=%s)]", r.Title, r.ID))
+	included := 0
 	for _, p := range posts {
 		if p.Seq > upToSeq {
 			break
+		}
+		if selfTaskID != "" && p.AuthorID == selfTaskID {
+			continue
 		}
 		mStr := ""
 		if len(p.Mentions) > 0 {
@@ -1230,8 +1308,12 @@ func (h *Hub) buildRippleUnreadDigest(r state.Ripple, afterSeq, upToSeq int64) s
 			mStr = " -> " + strings.Join(tags, " ")
 		}
 		lines = append(lines, fmt.Sprintf("#%d [@%s%s | %s]:\n%s", p.Seq, p.AuthorAlias, mStr, p.Kind, truncateRunes(strings.TrimSpace(p.Body), 2000)))
+		included++
 	}
-	lines = append(lines, fmt.Sprintf("Respond on the board via `ripple_post` (or `pebble ripple post --id %s --body \"...\"`) mentioning `@coordinator` or the relevant teammate.", r.ID))
+	if included == 0 {
+		return fmt.Sprintf("[Ripple %s board update #%d] Check the board (`pebble ripple read --id %s`) and respond via `pebble ripple post --id %s --body \"...\"`.", r.ID, upToSeq, r.ID, r.ID)
+	}
+	lines = append(lines, fmt.Sprintf("Respond on the board via `pebble ripple post --id %s --body \"...\"` mentioning `@coordinator` or the relevant teammate.", r.ID))
 	return strings.Join(lines, "\n\n")
 }
 
@@ -1239,21 +1321,26 @@ func (h *Hub) wakeRippleCoordinator(r state.Ripple, latest state.RipplePost) {
 	if h.IsDraining() {
 		return
 	}
-	if fresh, found, ferr := h.store.GetRipple(r.ID); ferr == nil && found {
-		r = fresh
+	if fresh, found, ferr := h.store.GetRipple(r.ID); ferr == nil && found && fresh.CoordinatorReadSeq > r.CoordinatorReadSeq {
+		r.CoordinatorReadSeq = fresh.CoordinatorReadSeq
 	}
 	digest := h.buildRippleUnreadDigest(r, r.CoordinatorReadSeq, latest.Seq)
-	if latest.Seq > r.CoordinatorReadSeq {
-		r.CoordinatorReadSeq = latest.Seq
-		_ = h.store.UpdateRipple(r)
-	}
-
 	coordinatorPrompt := fmt.Sprintf(
-		"%s\n\n[Coordinator Reminder: You are coordinating Ripple %s (%s). Review board updates, inspect diffs (`pebble ripple diff --id %s --alias <worker>`), delegate follow-ups or verification on the board, land verified worktrees (`pebble ripple land`), and close the Ripple (`pebble ripple close --cleanup-worktrees`) before reporting to the user via `send_message`.]",
-		digest, r.ID, r.Title, r.ID,
+		"%s\n\n[Coordinator Reminder: You are coordinating Ripple %s (%s). Review board updates, inspect diffs (`pebble ripple diff --id %s --alias <worker>`), delegate follow-ups or verification on the board (`pebble ripple post --id %s --body \"...\"`), land verified worktrees (`pebble ripple land`), and close the Ripple (`pebble ripple close --cleanup-worktrees`) before reporting to the user via `send_message`.]",
+		digest, r.ID, r.Title, r.ID, r.ID,
 	)
 	if _, err := h.SendAsync(r.BotID, coordinatorPrompt, SendOptions{Source: "ripple:" + r.ID}); err != nil {
 		log.Printf("[ripple] wake coordinator bot=%s for ripple=%s failed: %v", r.BotID, r.ID, err)
+		return
+	}
+	if cur, ok, err := h.store.GetRipple(r.ID); err == nil && ok {
+		if latest.Seq > cur.CoordinatorReadSeq {
+			cur.CoordinatorReadSeq = latest.Seq
+			_ = h.store.UpdateRipple(cur)
+		}
+	} else if latest.Seq > r.CoordinatorReadSeq {
+		r.CoordinatorReadSeq = latest.Seq
+		_ = h.store.UpdateRipple(r)
 	}
 }
 
@@ -1325,7 +1412,6 @@ func (h *Hub) SwitchRippleMemberModel(ctx context.Context, rippleID, alias strin
 		prevHarness string
 		prevModel   string
 		wasPaused   bool
-		switchedH   bool
 	)
 	for {
 		h.tasksMu.Lock()
@@ -1362,12 +1448,14 @@ func (h *Hub) SwitchRippleMemberModel(ctx context.Context, rippleID, alias strin
 
 		prevHarness, prevModel = member.Harness, member.Model
 		if newHarness != "" && newHarness != member.Harness {
-			switchedH = true
-			member.Harness = newHarness
-			member.RuntimeSessionID = ""
+			h.switchTaskHarnessBinding(&member, prevHarness, prevModel, newHarness)
 			if newModel == "" {
-				// Clear stale model from previous harness (or inherit hub default for newHarness).
+				// Do not carry a stale model from the previous harness across harnesses;
+				// restore the new harness's last bound model if available, otherwise fall back to hub default.
 				member.Model = defaultModelForNewHarness
+				if incoming, found, err := h.store.GetHarnessBinding(state.HarnessBindingOwnerTask, member.ID, newHarness); err == nil && found && strings.TrimSpace(incoming.LastModel) != "" {
+					member.Model = strings.TrimSpace(incoming.LastModel)
+				}
 			}
 		}
 		if newModel != "" {
@@ -1385,10 +1473,6 @@ func (h *Hub) SwitchRippleMemberModel(ctx context.Context, rippleID, alias strin
 		break
 	}
 
-	if switchedH {
-		handoff := h.buildTaskHandoffSummary(member, fmt.Sprintf("Continued on harness %s (model=%s) after switching from %s/%s", member.Harness, member.Model, prevHarness, prevModel))
-		h.setPendingRippleBrief(member.ID, handoff)
-	}
 	if remote {
 		h.evictRemoteBridge(member.ID)
 	}
@@ -1418,9 +1502,15 @@ func (h *Hub) SwitchRippleMemberModel(ctx context.Context, rippleID, alias strin
 		shouldResume = *req.Resume
 	}
 	if shouldResume && r.Status == state.RippleStatusActive {
-		msg := fmt.Sprintf("You have been moved to `%s/%s`%s. Resume your pending work and report on the board when ready.", member.Harness, member.Model, reasonSuffix)
-		if updated, err := h.SendToTask(ctx, member.ID, msg); err == nil && updated != nil {
-			member = *updated
+		if pend, pErr := h.store.ListPendingDeliveries(state.DeliveryTargetTask, member.ID, 1); pErr == nil && len(pend) > 0 {
+			if updated, err := h.wakeTaskForDeliveries(ctx, member.ID); err == nil && updated != nil {
+				member = *updated
+			}
+		} else {
+			msg := fmt.Sprintf("You have been moved to `%s/%s`%s. Resume your pending work and report on the board when ready.", member.Harness, member.Model, reasonSuffix)
+			if updated, err := h.SendToTask(ctx, member.ID, msg); err == nil && updated != nil {
+				member = *updated
+			}
 		}
 	}
 	return &member, nil
@@ -1597,10 +1687,13 @@ func (h *Hub) RetireRippleMember(ctx context.Context, rippleID, alias string, fo
 			member = cur
 		}
 		h.tasksMu.Unlock()
+		_, _ = h.store.MarkDeliveriesDead(state.DeliveryTargetTask, member.ID)
 		_, _ = h.store.AppendBotTaskEvent(member.ID, member.BotID, state.TaskEventStatus, map[string]any{
 			"status": member.Status,
 		})
 		h.broadcast(Event{Type: "task_completed", BotID: member.BotID, Payload: member})
+	} else {
+		_, _ = h.store.MarkDeliveriesDead(state.DeliveryTargetTask, member.ID)
 	}
 
 	if isRemoteAgentTask(member.Kind, member.DeviceID) {
@@ -1639,26 +1732,6 @@ func (h *Hub) RetireRippleMember(ctx context.Context, rippleID, alias string, fo
 
 // --- Internal helpers called from tasks.go and hub.go ---
 
-func (h *Hub) setPendingRippleBrief(taskID, brief string) {
-	h.rippleMu.Lock()
-	if h.ripplePendingBrief == nil {
-		h.ripplePendingBrief = make(map[string]string)
-	}
-	h.ripplePendingBrief[taskID] = brief
-	h.rippleMu.Unlock()
-}
-
-func (h *Hub) takePendingRippleBrief(taskID string) string {
-	h.rippleMu.Lock()
-	defer h.rippleMu.Unlock()
-	if h.ripplePendingBrief == nil {
-		return ""
-	}
-	v := h.ripplePendingBrief[taskID]
-	delete(h.ripplePendingBrief, taskID)
-	return v
-}
-
 func (h *Hub) shouldRippleMemberWait(rippleID string) bool {
 	if h.store == nil || strings.TrimSpace(rippleID) == "" {
 		return false
@@ -1689,23 +1762,25 @@ func (h *Hub) pauseRippleTaskForQuota(task *state.BotTask, errMsg string) {
 	})
 	h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: *task})
 	_, _ = h.PostRippleBoard(context.Background(), task.RippleID, RipplePostRequest{
-		AuthorKind:  state.RippleAuthorSystem,
-		AuthorID:    "system",
-		AuthorAlias: "system",
-		Kind:        state.RipplePostKindSystem,
-		Mentions:    []string{"coordinator"},
-		Body:        fmt.Sprintf("@coordinator Member @%s paused due to model quota/rate limit (`%s/%s`): %s\nSwitch its model or harness (`pebble ripple model --id %s --alias %s --model <model>`) to resume.", task.Alias, task.Harness, task.Model, firstLineSummary(errMsg, 180), task.RippleID, task.Alias),
+		AuthorKind:           state.RippleAuthorSystem,
+		AuthorID:             "system",
+		AuthorAlias:          "system",
+		Kind:                 state.RipplePostKindSystem,
+		Mentions:             []string{"coordinator"},
+		ExplicitMentionsOnly: true,
+		Body:                 fmt.Sprintf("@coordinator Member @%s paused due to model quota/rate limit (`%s/%s`): %s\nSwitch its model or harness (`pebble ripple model --id %s --alias %s --model <model>`) to resume.", task.Alias, task.Harness, task.Model, firstLineSummary(errMsg, 180), task.RippleID, task.Alias),
 	})
 }
 
 func (h *Hub) notifyRippleWorkerFailed(task state.BotTask, errMsg string) {
 	_, _ = h.PostRippleBoard(context.Background(), task.RippleID, RipplePostRequest{
-		AuthorKind:  state.RippleAuthorSystem,
-		AuthorID:    "system",
-		AuthorAlias: "system",
-		Kind:        state.RipplePostKindSystem,
-		Mentions:    []string{"coordinator"},
-		Body:        fmt.Sprintf("@coordinator Member @%s failed: %s", task.Alias, firstLineSummary(errMsg, 200)),
+		AuthorKind:           state.RippleAuthorSystem,
+		AuthorID:             "system",
+		AuthorAlias:          "system",
+		Kind:                 state.RipplePostKindSystem,
+		Mentions:             []string{"coordinator"},
+		ExplicitMentionsOnly: true,
+		Body:                 fmt.Sprintf("@coordinator Member @%s failed: %s", task.Alias, firstLineSummary(errMsg, 200)),
 	})
 }
 

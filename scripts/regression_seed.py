@@ -2878,18 +2878,41 @@ def validate_png(path: Path) -> tuple[bool, int, str]:
     return True, size, ""
 
 
-def detect_booted_simulator(kind: str, simctl_json: str | None = None) -> str:
-    """Return UDID of the first booted iPhone or iPad simulator, or empty string."""
+DEFAULT_PREFERRED_SIMULATORS: dict[str, str] = {
+    "iphone": "iPhone 17 Pro",
+    "ipad": "iPad Pro 11-inch (M5)",
+}
+
+SIMULATOR_NAME_ENV_VARS: dict[str, str] = {
+    "iphone": "PEBBLE_IOS_SIM_NAME",
+    "ipad": "PEBBLE_IPAD_SIM_NAME",
+}
+
+
+def detect_booted_simulator(
+    kind: str,
+    simctl_json: str | None = None,
+    preferred_name: str | None = None,
+    warn_stream: Any = None,
+) -> str:
+    """Return UDID of a booted iPhone or iPad simulator, preferring the canonical model.
+
+    Emits a warning to ``warn_stream`` (defaulting to ``sys.stderr``) when multiple
+    booted simulators of the same kind exist so operators can shut down idle extras.
+    """
     kind_norm = kind.strip().lower()
     if kind_norm not in ("iphone", "ipad"):
         raise ValueError(f"unsupported simulator kind: {kind!r}")
     if simctl_json is None:
-        proc = subprocess.run(
-            ["xcrun", "simctl", "list", "devices", "booted", "-j"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(
+                ["xcrun", "simctl", "list", "devices", "booted", "-j"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except OSError:
+            return ""
         if proc.returncode != 0:
             return ""
         simctl_json = proc.stdout
@@ -2902,6 +2925,8 @@ def detect_booted_simulator(kind: str, simctl_json: str | None = None) -> str:
     devices_map = data.get("devices", {})
     if not isinstance(devices_map, dict):
         return ""
+
+    candidates: list[tuple[str, str]] = []
     for runtime in sorted(devices_map.keys(), reverse=True):
         devs = devices_map.get(runtime) or []
         for dev in devs:
@@ -2909,12 +2934,49 @@ def detect_booted_simulator(kind: str, simctl_json: str | None = None) -> str:
                 continue
             if dev.get("state") != "Booted":
                 continue
-            name = str(dev.get("name", "")).lower()
-            if kind_norm == "ipad" and "ipad" in name:
-                return str(dev.get("udid", ""))
-            if kind_norm == "iphone" and "iphone" in name:
-                return str(dev.get("udid", ""))
-    return ""
+            name = str(dev.get("name", "")).strip()
+            udid = str(dev.get("udid", "")).strip()
+            if not udid:
+                continue
+            lname = name.lower()
+            if kind_norm == "ipad" and "ipad" in lname:
+                candidates.append((name, udid))
+            elif kind_norm == "iphone" and "iphone" in lname:
+                candidates.append((name, udid))
+
+    if not candidates:
+        return ""
+
+    if preferred_name is not None:
+        pref = preferred_name.strip()
+    else:
+        pref = (
+            os.environ.get(SIMULATOR_NAME_ENV_VARS[kind_norm], "").strip()
+            or DEFAULT_PREFERRED_SIMULATORS[kind_norm]
+        )
+
+    chosen_name, chosen_udid = candidates[0]
+    if pref:
+        pref_lower = pref.lower()
+        exact = [c for c in candidates if c[0].lower() == pref_lower]
+        if exact:
+            chosen_name, chosen_udid = exact[0]
+        else:
+            partial = [c for c in candidates if pref_lower in c[0].lower()]
+            if partial:
+                chosen_name, chosen_udid = partial[0]
+
+    if len(candidates) > 1:
+        stream = sys.stderr if warn_stream is None else warn_stream
+        if stream:
+            listing = ", ".join(f"{n} ({u})" for n, u in candidates)
+            stream.write(
+                f"WARN: detected {len(candidates)} booted {kind_norm} simulators "
+                f"({listing}); selected {chosen_name} ({chosen_udid}). "
+                f"Shut down idle extra simulators with 'xcrun simctl shutdown <udid>'.\n"
+            )
+
+    return chosen_udid
 
 
 def parse_agent_desktop_window_ids(raw_json: str) -> list[str]:
@@ -3170,8 +3232,16 @@ def main(argv: list[str] | None = None) -> int:
         help="Append ephemeral=1 so native clients do not overwrite persisted Hub pairing",
     )
 
-    p_sim = sub.add_parser("detect-sim", help="Detect first booted iPhone or iPad simulator UDID")
+    p_sim = sub.add_parser(
+        "detect-sim",
+        help="Detect booted iPhone or iPad simulator UDID (prefers canonical model)",
+    )
     p_sim.add_argument("--kind", required=True, choices=("iphone", "ipad"))
+    p_sim.add_argument(
+        "--preferred-name",
+        default=None,
+        help="Preferred simulator device name (defaults to PEBBLE_IOS_SIM_NAME / PEBBLE_IPAD_SIM_NAME or canonical model)",
+    )
 
     sub.add_parser("window-ids", help="Extract window IDs from agent-desktop list-windows JSON on stdin")
 
@@ -3246,7 +3316,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
     if args.cmd == "detect-sim":
-        print(detect_booted_simulator(args.kind))
+        print(detect_booted_simulator(args.kind, preferred_name=args.preferred_name))
         return 0
     if args.cmd == "window-ids":
         for wid in parse_agent_desktop_window_ids(sys.stdin.read()):

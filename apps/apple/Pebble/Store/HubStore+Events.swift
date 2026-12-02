@@ -289,6 +289,12 @@ extension HubStore {
                     }
                 }
             }
+        case "resync_required":
+            let seq = connSeq
+            Task { [weak self] in
+                guard let self, self.connSeq == seq else { return }
+                await self.resyncSnapshot()
+            }
         default: break
         }
     }

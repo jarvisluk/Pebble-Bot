@@ -26,7 +26,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
+import ai.pebble.android.ui.theme.pebbleTopAppBarColors
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -81,14 +83,15 @@ fun CollabSheetView(
         MediaPreviewDialog(store = store, media = media, onDismiss = { previewMedia = null })
     }
 
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+
     Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = p.page,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = p.page,
-                    titleContentColor = p.text,
-                ),
+                scrollBehavior = scrollBehavior,
+                colors = pebbleTopAppBarColors(containerColor = p.page, scrolledContainerColor = p.card),
                 navigationIcon = {
                     IconButton(onClick = onClose) {
                         Icon(painterResource(PebbleIcons.Close), contentDescription = store.t("close"), tint = p.text)

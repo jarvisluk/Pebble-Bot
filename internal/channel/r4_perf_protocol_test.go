@@ -209,7 +209,13 @@ func TestSSEReplayPreEncodedAndDisconnectAbort(t *testing.T) {
 		t.Fatal("handleEvents did not exit promptly after context cancel")
 	}
 	body := rec1.buf.String()
-	for _, want := range []string{"event: ready\ndata: {}\n\n", "id: 198\nevent: replay_evt\ndata: ", "id: 199\nevent: replay_evt\ndata: ", "id: 200\nevent: replay_evt\ndata: "} {
+	epoch := h.Epoch()
+	for _, want := range []string{
+		": epoch=" + epoch + "\nevent: ready\ndata: {}\n\n",
+		"id: " + epoch + ":198\nevent: replay_evt\ndata: ",
+		"id: " + epoch + ":199\nevent: replay_evt\ndata: ",
+		"id: " + epoch + ":200\nevent: replay_evt\ndata: ",
+	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing expected SSE frame %q in output:\n%s", want, body)
 		}

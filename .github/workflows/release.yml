@@ -113,9 +113,9 @@ jobs:
       - name: Build Web UI
         run: cd web && npm ci && npm run build
 
-      - name: Build Linux CLI tarballs
+      - name: Build Linux and Windows CLI archives
         env:
-          PLATFORMS: linux/amd64 linux/arm64
+          PLATFORMS: linux/amd64 linux/arm64 windows/amd64 windows/arm64
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: ./scripts/release/build-cli.sh --skip-web --version "$RELEASE_VERSION"
 

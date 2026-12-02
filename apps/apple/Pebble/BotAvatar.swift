@@ -273,6 +273,7 @@ struct BotAvatar: View {
     var avatar: String? = nil
     var color: String? = nil
     var busy = false
+    var showBusyDot = true
     var subBot = false
     var bounceTrigger: Int = 0
     @State private var pulse = false
@@ -366,7 +367,7 @@ struct BotAvatar: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if busy && !subBot {
+            if busy && showBusyDot && !subBot {
                 let d = max(9, (size * 0.24).rounded())
                 Circle().fill(p.busy)
                     .frame(width: d, height: d)

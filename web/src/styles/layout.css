@@ -134,7 +134,7 @@ body.resizing-side, body.resizing-side * { cursor: col-resize !important; user-s
   .set-body { padding: 8px 12px 28px; }
   .bubble { max-width: 92%; }
   .msg.me .bubble { max-width: 85%; }
-  .composer-wrap { padding: 0 12px max(12px, env(safe-area-inset-bottom)); }
+  .composer-wrap { padding: 24px 12px max(12px, env(safe-area-inset-bottom)); }
 }
 
 @media (max-width: 520px) {

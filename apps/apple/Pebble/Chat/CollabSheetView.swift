@@ -68,7 +68,7 @@ struct CollabSheetView: View {
             }
             .padding(16)
         }
-        .background(p.page)
+        .background(p.page.ignoresSafeArea())
         .toolbar {
             ToolbarItem(placement: .principal) {
                 HStack(spacing: 8) {

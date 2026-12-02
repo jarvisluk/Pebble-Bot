@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"io"
 	"os"
+	"runtime"
 	"testing"
 )
 
@@ -95,7 +96,7 @@ func TestWriteXAuthorityFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat %s: %v", p1, err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
+	if perm := info.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o600 {
 		t.Fatalf("xauth file mode = %o, want 0600", perm)
 	}
 	raw1, err := os.ReadFile(p1)

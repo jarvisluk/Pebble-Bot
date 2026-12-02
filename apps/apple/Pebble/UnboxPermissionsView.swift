@@ -35,19 +35,6 @@ struct UnboxPermissionsView: View {
     var body: some View {
         let maxW: CGFloat = compact ? 420 : 620
         VStack(spacing: 0) {
-            if let onBack {
-                HStack {
-                    Button(hub.t("backBtn"), action: onBack)
-                        .font(.system(size: AppFont.body, weight: .medium))
-                        .foregroundStyle(p.text2)
-                        .buttonStyle(.plain)
-                    Spacer()
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 14)
-                .padding(.bottom, 6)
-            }
-
             ScrollView {
                 VStack(spacing: 20) {
                     VStack(spacing: 10) {
@@ -133,6 +120,20 @@ struct UnboxPermissionsView: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 12)
                 .frame(maxWidth: .infinity)
+            }
+            .hubSafeAreaBar(edge: .top, fadeColor: p.page) {
+                if let onBack {
+                    HStack {
+                        Button(hub.t("backBtn"), action: onBack)
+                            .font(.system(size: AppFont.body, weight: .medium))
+                            .foregroundStyle(p.text2)
+                            .buttonStyle(.plain)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 14)
+                    .padding(.bottom, 6)
+                }
             }
 
             Rectangle()

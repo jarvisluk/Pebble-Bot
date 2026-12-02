@@ -141,8 +141,8 @@ struct BotListView: View {
             .refreshable {
                 if hub.isConnected { try? await hub.refreshBots() } else { await hub.reconnect() }
             }
-            .safeAreaInset(edge: .top, spacing: 0) { sidebarSearchSortBar }
-            .safeAreaInset(edge: .bottom, spacing: 0) { sidebarFooterBar }
+            .hubSafeAreaBar(edge: .top) { sidebarSearchSortBar }
+            .hubSafeAreaBar(edge: .bottom) { sidebarFooterBar }
             .frame(minWidth: 0, maxWidth: .infinity)
             .navigationTitle("")
             .inlineNavTitle()
@@ -153,7 +153,7 @@ struct BotListView: View {
     @ViewBuilder
     private var sidebarSearchSortBar: some View {
         HStack(spacing: 6) {
-            HubSearchBar(text: $query, placeholder: hub.t("searchBot"))
+            HubSearchBar(text: $query, placeholder: hub.t("searchBot"), floatingGlass: true)
                 .frame(minWidth: 0, maxWidth: .infinity)
             Menu {
                 Picker(hub.t("sortBots"), selection: $sortModeRaw) {

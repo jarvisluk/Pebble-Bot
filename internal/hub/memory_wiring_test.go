@@ -158,6 +158,28 @@ func TestFrozenSnapshotFirstTurnOnlyClaudeEnvAndRoutineRecursionGuard(t *testing
 	if strings.Contains(capH.calls[5].Prompt, "<pebble_memory_snapshot") {
 		t.Fatalf("memory_flush must skip snapshot injection:\n%s", capH.calls[5].Prompt)
 	}
+	botA, _ := h.GetBot("a")
+	for _, idx := range []int{4, 5} {
+		c := capH.calls[idx]
+		if !c.TextOnly || !c.SkipWorkspaceWrites {
+			t.Fatalf("call[%d] expected TextOnly=true & SkipWorkspaceWrites=true, got %+v", idx, c)
+		}
+		if len(c.MCPCommand) != 0 || len(c.MCPEnv) != 0 {
+			t.Fatalf("call[%d] expected zero MCP wiring for text-only memory run, got cmd=%v env=%v", idx, c.MCPCommand, c.MCPEnv)
+		}
+		if c.PlatformInstructionsPath != "" || c.SystemPromptAppend != "" {
+			t.Fatalf("call[%d] expected empty platform instructions for text-only memory run, got path=%q append=%q", idx, c.PlatformInstructionsPath, c.SystemPromptAppend)
+		}
+		if c.Bot.Workspace == "" || evalCleanPath(c.Bot.Workspace) == evalCleanPath(botA.Workspace) {
+			t.Fatalf("call[%d] expected isolated empty temp workspace distinct from bot workspace %q, got %q", idx, botA.Workspace, c.Bot.Workspace)
+		}
+		if _, hasBrowser := c.ExtraEnv["AGENT_BROWSER_SESSION"]; hasBrowser {
+			t.Fatalf("call[%d] text-only memory run must not inject browser session env: %+v", idx, c.ExtraEnv)
+		}
+		if c.ExtraEnv["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] != "1" {
+			t.Fatalf("call[%d] expected CLAUDE_CODE_DISABLE_AUTO_MEMORY=1, got %+v", idx, c.ExtraEnv)
+		}
+	}
 }
 
 func TestPrivateBotMemoryIsolationAndSettingsPersistence(t *testing.T) {
@@ -381,4 +403,118 @@ func TestMemoryDreamAndSessionRotateFlushWiring(t *testing.T) {
 	}
 	raw, _ := os.ReadFile(dailyPath)
 	t.Fatalf("expected async session flush note in %s, got %q", dailyPath, string(raw))
+}
+
+func TestMemoryDreamAndFlushRequireDreamModelForAutoRuns(t *testing.T) {
+	var overflowNext atomic.Bool
+	capH := &memoryCaptureHarness{
+		dreamOut: `{"summary":"manual forced dream","operations":[]}`,
+		flushOut: "- should not run without dreamModel",
+	}
+	// Wrap memoryCaptureHarness to optionally simulate a fatal context overflow on a single turn.
+	var mu sync.Mutex
+	var calls []harness.RunOptions
+	th := &taskTestHarness{
+		kind: "memcap-gate",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			mu.Lock()
+			calls = append(calls, opts)
+			mu.Unlock()
+			if !opts.Ephemeral && overflowNext.CompareAndSwap(true, false) {
+				return nil, errors.New("prompt is too long: context_length_exceeded")
+			}
+			if opts.Ephemeral && strings.Contains(opts.Prompt, "Dream memory consolidation engine") {
+				return &harness.TurnResult{BotID: opts.Bot.ID, Text: capH.dreamOut}, nil
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_gate_1", Text: "ok"}, nil
+		},
+	}
+
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "state", "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(th)
+	dreamOn := true
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "state", "sessions.json"),
+		Memory: &config.MemoryConfig{
+			Dream: &config.MemoryDreamConfig{
+				Enabled:        &dreamOn,
+				Model:          "", // explicitly unset
+				MinNewMessages: 2,
+			},
+		},
+		Bots: []config.BotConfig{
+			{ID: "a", Name: "A", Harness: "memcap-gate", Model: "expensive-main", Workspace: filepath.Join(tmp, "workspaces", "a")},
+		},
+	}
+	_ = os.MkdirAll(filepath.Join(cfg.Bots[0].Workspace, "memory", "items"), 0o755)
+	_ = os.MkdirAll(filepath.Join(cfg.SharedDir, "memory", "items"), 0o755)
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+
+	// Seed 3 turns (= 6 messages >= minNewMessages=2 and >= 3 turns for rotate flush).
+	for i := 0; i < 3; i++ {
+		if _, err := h.Send(context.Background(), "a", "turn msg", SendOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Non-forced Dream skips when dreamModel is empty (zero hidden main-model calls).
+	resSkip, err := h.RunMemoryDream(context.Background(), "a", false)
+	if err != nil || len(resSkip) != 1 || !resSkip[0].Skipped || !strings.Contains(resSkip[0].Reason, "dream model") {
+		t.Fatalf("expected non-forced dream skip without dreamModel, got %+v err=%v", resSkip, err)
+	}
+
+	// 2. RotateSession (>=3 turns) must NOT trigger background memory_flush without dreamModel.
+	mu.Lock()
+	beforeRotate := len(calls)
+	mu.Unlock()
+	if _, err := h.RotateSession("a", "", false); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	mu.Lock()
+	afterRotate := len(calls)
+	mu.Unlock()
+	if afterRotate != beforeRotate {
+		t.Fatalf("expected 0 background flush calls on RotateSession without dreamModel, got %d", afterRotate-beforeRotate)
+	}
+
+	// 3. Session overflow recovery must NOT trigger background memory_flush without dreamModel.
+	if _, err := h.Send(context.Background(), "a", "establish session", SendOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	beforeOverflow := len(calls)
+	mu.Unlock()
+	overflowNext.Store(true)
+	if _, err := h.Send(context.Background(), "a", "trigger overflow", SendOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	mu.Lock()
+	afterOverflow := len(calls)
+	mu.Unlock()
+	// Expect exactly 2 calls (1 failed overflow + 1 clean retry), zero background flush calls.
+	if afterOverflow-beforeOverflow != 2 {
+		t.Fatalf("expected exactly 2 calls (overflow + retry) and 0 background flushes without dreamModel, got %d", afterOverflow-beforeOverflow)
+	}
+
+	// 4. Explicit manual force=true Dream STILL executes in lightweight TextOnly mode.
+	resForced, err := h.RunMemoryDream(context.Background(), "a", true)
+	if err != nil || len(resForced) != 1 || resForced[0].Skipped || resForced[0].Error != "" || resForced[0].Summary != "manual forced dream" {
+		t.Fatalf("expected explicit force=true dream to run, got %+v err=%v", resForced, err)
+	}
+	mu.Lock()
+	last := calls[len(calls)-1]
+	mu.Unlock()
+	if !last.TextOnly || !last.SkipWorkspaceWrites || len(last.MCPCommand) != 0 {
+		t.Fatalf("expected forced dream to run in TextOnly mode, got %+v", last)
+	}
 }

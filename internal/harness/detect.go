@@ -160,7 +160,7 @@ func defaultExtraBinDirs() []string {
 			filepath.Join(home, ".grok", "bin"),
 		)
 	}
-	dirs = append(dirs, "/opt/homebrew/bin", "/usr/local/bin")
+	dirs = append(dirs, platformExtraBinDirs()...)
 	return dirs
 }
 
@@ -171,10 +171,13 @@ func findBinary(bin string) (string, bool) {
 	if p, err := lookPathFunc(bin); err == nil && p != "" {
 		return p, true
 	}
+	names := binaryCandidateNames(bin)
 	for _, dir := range extraBinDirsFunc() {
-		candidate := filepath.Join(dir, bin)
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate, true
+		for _, name := range names {
+			candidate := filepath.Join(dir, name)
+			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+				return candidate, true
+			}
 		}
 	}
 	return "", false

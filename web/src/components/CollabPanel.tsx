@@ -129,7 +129,7 @@ export const CollabPanel: React.FC<CollabPanelProps> = ({
           </button>
         </div>
 
-        <div ref={bodyRef} className="panel-body collab-body">
+        <div ref={bodyRef} className="panel-b collab-body">
           {loading && items.length === 0 ? (
             <div className="collab-empty">{t('loading')}</div>
           ) : items.length === 0 ? (

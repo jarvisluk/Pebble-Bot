@@ -721,8 +721,15 @@ func (h *Hub) MessageBot(ctx context.Context, fromBotID, toBotID, message string
 }
 
 // MessageBotAsync dispatches a cross-bot message asynchronously via a worker BotTask
-// and returns immediately without blocking the caller.
+// and returns immediately without blocking the caller. Replies are durably persisted
+// onto fromBotID's chat timeline via bot_tasks.reply_to_bot_id.
 func (h *Hub) MessageBotAsync(ctx context.Context, fromBotID, toBotID, message string, hop int) (*state.BotTask, error) {
+	return h.MessageBotAsyncWithDelivery(ctx, fromBotID, toBotID, message, hop, state.TaskReplyDeliveryRecord)
+}
+
+// MessageBotAsyncWithDelivery dispatches an asynchronous cross-bot message via a
+// worker BotTask with an explicit durable reply delivery mode ("record" or "wake").
+func (h *Hub) MessageBotAsyncWithDelivery(ctx context.Context, fromBotID, toBotID, message string, hop int, replyDelivery string) (*state.BotTask, error) {
 	if fromBotID == toBotID {
 		return nil, fmt.Errorf("bot %q cannot message itself", fromBotID)
 	}
@@ -732,6 +739,16 @@ func (h *Hub) MessageBotAsync(ctx context.Context, fromBotID, toBotID, message s
 	}
 	if _, ok := h.GetBot(toBotID); !ok {
 		return nil, fmt.Errorf("target bot %q not found", toBotID)
+	}
+
+	replyMode := strings.ToLower(strings.TrimSpace(replyDelivery))
+	if replyMode == "" {
+		replyMode = state.TaskReplyDeliveryRecord
+	}
+	switch replyMode {
+	case state.TaskReplyDeliveryRecord, state.TaskReplyDeliveryWake:
+	default:
+		return nil, fmt.Errorf("invalid replyDelivery %q (expected record or wake)", replyDelivery)
 	}
 
 	var fromSessID string
@@ -758,38 +775,15 @@ func (h *Hub) MessageBotAsync(ctx context.Context, fromBotID, toBotID, message s
 
 	wrappedPrompt := fmt.Sprintf("[Message from bot:%s]\n%s", fromBotID, message)
 	return h.SpawnTask(ctx, TaskSpawnRequest{
-		BotID:       toBotID,
-		CallerBotID: fromBotID,
-		Kind:        state.TaskKindWorker,
-		Title:       fmt.Sprintf("Message from %s", fromBotID),
-		Prompt:      wrappedPrompt,
-		Delivery:    state.TaskDeliverySilent,
-		Hop:         hop + 1,
-		OnFinished: func(t state.BotTask) {
-			if fromBotID == "" {
-				return
-			}
-			if _, ok := h.GetBot(fromBotID); !ok {
-				return
-			}
-			replyText := strings.TrimSpace(t.Output)
-			if replyText == "" && t.Error != "" {
-				replyText = "Error: " + t.Error
-			}
-			if replyText != "" {
-				h.appendMessage(state.ChatMessage{
-					BotID:      fromBotID,
-					SessionID:  fromSessID,
-					Turn:       fromTurn,
-					Role:       "bot_in",
-					From:       "bot:" + toBotID,
-					To:         "bot:" + fromBotID,
-					Text:       replyText,
-					DurationMs: t.DurationMs,
-					CostUSD:    t.CostUSD,
-				})
-			}
-		},
+		BotID:         toBotID,
+		CallerBotID:   fromBotID,
+		Kind:          state.TaskKindWorker,
+		Title:         fmt.Sprintf("Message from %s", fromBotID),
+		Prompt:        wrappedPrompt,
+		Delivery:      state.TaskDeliverySilent,
+		ReplyToBotID:  strings.TrimSpace(fromBotID),
+		ReplyDelivery: replyMode,
+		Hop:           hop + 1,
 	})
 }
 

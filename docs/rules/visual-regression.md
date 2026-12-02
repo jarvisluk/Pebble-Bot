@@ -71,6 +71,7 @@
   2. 隔离打包：`make web && make app-wails APP=<tmp>/Pebble-wails.app`（**严禁覆盖 `bin/Pebble.app`**）；
   3. 后台无焦点启动并截屏：`open -g -n <tmp>/Pebble-wails.app` 配合 `agent-desktop` 截取窗口（或 `./scripts/ui-regress.sh --targets wails --wails-app <tmp>/Pebble-wails.app ...`），重点核对 `/desktop-setup` 引导向导、`DragBar` 与 macOS 红绿灯安全区，以及系统托盘图标状态；
   4. 收尾时**仅终止该临时 Wails 进程**并删除 `<tmp>` 目录。
+- **Windows & Linux 按需 Parallels VM 回归**：涉及 Windows/Linux 跨平台改动、Wails（WebView2 / GTK4+WebKitGTK）桌面壳或 `internal/desktop/` 跨平台捕获链路时，使用 [`scripts/parallels-regress.sh`](../../scripts/parallels-regress.sh)（`make regress-parallels`）按需唤醒宿主机 Parallels VM（默认 `Windows 11` 与 `Pebble Linux`），在 VM 内隔离临时目录与随机端口实测单测、`pebble` 服务、桌面捕获（Windows `fallback-win32`、Linux 原生 X11 `fallback_linux.go` 与虚拟 `Xvfb` `virtual_linux.go`）及 Wails 窗口截屏，并在结束/异常时自动清理临时进程并将 VM 恢复原挂起状态（`suspended`）。
 
 ### macOS 原生端（`apps/apple` UI 改动）
 
@@ -81,6 +82,10 @@
 
 ### iPhone & iPad 模拟器（`apps/apple` UI 改动）
 
+- **唯一标准测试机型与生命周期（常驻 1+1，临时机用完即关）**：
+  - 默认统一固定使用 **`iPhone 17 Pro`** + **`iPad Pro 11-inch (M5)`**（各 1 台）；`scripts/regression_seed.py detect-sim` 与 `scripts/ui-regress.sh` 默认按这两个标准机型优先匹配（可通过环境变量 `PEBBLE_IOS_SIM_NAME` / `PEBBLE_IPAD_SIM_NAME` 或 `--ios-udid` / `--ipad-udid` 覆盖），并在检测到同类型多台 `Booted` 模拟器时向 `stderr` 输出清理警告。
+  - 日常回归一律**优先复用已启动的标准 1+1 机型**，不要随手从 `device_list` 中另开不同芯片或尺寸型号（如同时开 M4 与 M5 两款 iPad）。
+  - 仅当并发会话占用导致不可复用，或任务明确要求验证其他尺寸时，才可额外拉起临时模拟器；**本会话额外拉起的非标准机型在收尾时必须显式关机**（`device_close(..., shutdown=true)` 或 `xcrun simctl shutdown <udid>`），绝不抢占或关闭其他并发会话正在使用的模拟器。
 - 使用 `make ios-sim` 增量编译模拟器包，配合 `xcrun simctl list devices booted`、`xcrun simctl install`、`xcrun simctl launch` 安装并启动最新 `Pebble.app`（或在 `ui-regress.sh` 中加 `--build` 自动完成）。
 - 通过 `pebble://connect?...&ephemeral=1` 临时连接沙盒（不覆盖真实配对）并直达目标改动页面/主题；默认经 `xcrun simctl openurl` 与 `xcrun simctl io <udid> screenshot` 驱动，也可通过 `--ios-agent-device` / `--ipad-agent-device` 切换至 `agent-device` 驱动。
 - 若连有 `xcrun devicectl list devices` 可见的 iOS 真机，同步通过 `xcrun devicectl device install app` 覆盖验证。
@@ -120,3 +125,4 @@
 
 - 遇到系统锁屏、系统隐私授权弹窗等门禁时停下交由人工处理。
 - 回归完成后，必须终止隔离测试服务（及临时 macOS/Wails 回归进程）、清理临时数据、确认测试端口已释放，并将测试期间临时调整的设备常亮或 `adb reverse` 端口转发恢复原状。
+- 模拟器收尾遵循「**常驻标准 1+1，临时机用完即关**」：保留标准机型（`iPhone 17 Pro` + `iPad Pro 11-inch (M5)`）以便复用，但必须将本会话额外启动的非标准模拟器显式关机（注意 T3 `device_close` 默认 `shutdown=false`，关机须传 `shutdown=true`），避免后台堆积多套模拟器。

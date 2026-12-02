@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -739,6 +740,66 @@ class RouteAndUtilityTests(unittest.TestCase):
         )
         self.assertEqual(rs.detect_booted_simulator("iphone", sim_payload), "IPHONE-UDID-1")
         self.assertEqual(rs.detect_booted_simulator("ipad", sim_payload), "IPAD-UDID-2")
+
+        multi_payload = json.dumps(
+            {
+                "devices": {
+                    "com.apple.CoreSimulator.SimRuntime.iOS-26-5": [
+                        {"udid": "IPHONE-BASE", "name": "iPhone 17", "state": "Booted"},
+                        {"udid": "IPHONE-PRO", "name": "iPhone 17 Pro", "state": "Booted"},
+                        {"udid": "IPAD-AIR", "name": "iPad Air 13-inch (M4)", "state": "Booted"},
+                        {"udid": "IPAD-PRO-11", "name": "iPad Pro 11-inch (M5)", "state": "Booted"},
+                    ]
+                }
+            }
+        )
+        warn_ios = io.StringIO()
+        self.assertEqual(
+            rs.detect_booted_simulator("iphone", multi_payload, warn_stream=warn_ios),
+            "IPHONE-PRO",
+        )
+        self.assertIn("detected 2 booted iphone simulators", warn_ios.getvalue())
+        self.assertIn("IPHONE-PRO", warn_ios.getvalue())
+
+        warn_ipad = io.StringIO()
+        self.assertEqual(
+            rs.detect_booted_simulator("ipad", multi_payload, warn_stream=warn_ipad),
+            "IPAD-PRO-11",
+        )
+        self.assertIn("detected 2 booted ipad simulators", warn_ipad.getvalue())
+        self.assertIn("IPAD-PRO-11", warn_ipad.getvalue())
+
+        # Custom preferred name (including substring match) and env override.
+        warn_custom = io.StringIO()
+        self.assertEqual(
+            rs.detect_booted_simulator(
+                "ipad",
+                multi_payload,
+                preferred_name="iPad Air 13-inch",
+                warn_stream=warn_custom,
+            ),
+            "IPAD-AIR",
+        )
+        old_env = os.environ.get("PEBBLE_IPAD_SIM_NAME")
+        try:
+            os.environ["PEBBLE_IPAD_SIM_NAME"] = "iPad Air 13-inch (M4)"
+            self.assertEqual(
+                rs.detect_booted_simulator("ipad", multi_payload, warn_stream=io.StringIO()),
+                "IPAD-AIR",
+            )
+        finally:
+            if old_env is None:
+                os.environ.pop("PEBBLE_IPAD_SIM_NAME", None)
+            else:
+                os.environ["PEBBLE_IPAD_SIM_NAME"] = old_env
+
+        # Single booted simulator emits no warning even when it is a fallback model.
+        warn_single = io.StringIO()
+        self.assertEqual(
+            rs.detect_booted_simulator("ipad", sim_payload, warn_stream=warn_single),
+            "IPAD-UDID-2",
+        )
+        self.assertEqual(warn_single.getvalue(), "")
 
         win_env = json.dumps(
             {

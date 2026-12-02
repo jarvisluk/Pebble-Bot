@@ -415,6 +415,7 @@ func (s *HTTPServer) handleDesktopTask(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		BotID      string `json:"botId"`
 		NodeID     string `json:"nodeId"`
+		Mode       string `json:"mode"`
 		Goal       string `json:"goal"`
 		App        string `json:"app"`
 		TimeoutSec int    `json:"timeoutSec"`
@@ -429,6 +430,7 @@ func (s *HTTPServer) handleDesktopTask(w http.ResponseWriter, r *http.Request) {
 	res, err := s.hub.RunDesktopTask(r.Context(), hub.DesktopTaskRequest{
 		BotID:      body.BotID,
 		Target:     body.NodeID,
+		Mode:       body.Mode,
 		Goal:       body.Goal,
 		App:        body.App,
 		TimeoutSec: body.TimeoutSec,
@@ -448,7 +450,7 @@ func (s *HTTPServer) handleDesktopTask(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusForbidden
 		case errors.Is(err, hub.ErrBoundDesktopOffline):
 			status = http.StatusServiceUnavailable
-		case strings.Contains(err.Error(), "goal is required"):
+		case strings.Contains(err.Error(), "goal is required"), strings.Contains(err.Error(), "invalid mode"):
 			status = http.StatusBadRequest
 		}
 		writeJSON(w, status, map[string]any{"error": err.Error()})
@@ -458,6 +460,8 @@ func (s *HTTPServer) handleDesktopTask(w http.ResponseWriter, r *http.Request) {
 		"ok":         true,
 		"botId":      res.BotID,
 		"sessionId":  res.SessionID,
+		"harness":    res.Provider,
+		"model":      res.Model,
 		"text":       res.Text,
 		"tools":      res.Tools,
 		"durationMs": res.DurationMs,

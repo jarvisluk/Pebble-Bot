@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -847,7 +846,7 @@ func (m *Manager) finishStagedApply(
 			BackupPath: backupPath,
 			NewVersion: targetVer,
 			Exec: func() error {
-				execErr := syscall.Exec(targetPath, os.Args, os.Environ())
+				execErr := replaceCurrentProcess(targetPath, os.Args, os.Environ())
 				if execErr != nil && backupPath != "" {
 					_ = os.Rename(backupPath, targetPath)
 				}

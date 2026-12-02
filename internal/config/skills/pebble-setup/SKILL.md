@@ -133,7 +133,7 @@ By default (`PEBBLE_MCP_TOOLSET=core`, when unset), `tools/list` exposes **10 co
 - `search_history(query, botId?, sessionId?, before?, after?, limit?, maxChars?)`: Full-text search across rotated and active conversation sessions to retrieve older decisions, commands, or details.
 - `recall_session(sessionId?, botId?, tail?, offset?, limit?, query?, maxChars?, messageId?)`: Read sliced messages from `previous`, `active`, or `<sessionId>` (keep slices small; fetch oversized single messages via `messageId`).
 - `open_stage(kind, path?, taskId?, title?, subtitle?, url?, target?, autoOpen?)`: Submit a side tab in the user's Stage UI (`file` | `files` | `desktop` | `task` | `browser` | `artifact` | `mcp-app`) and post a clickable jump card in chat (`autoOpen` defaults to `false`).
-- `desktop_task(goal, nodeId?, app?, timeoutSec?)`: Delegate multi-step visible desktop GUI or visible-browser tasks to an isolated computer-use worker (omit `nodeId` to use this bot's bound `desktopTarget` or the active desktop target).
+- `desktop_task(goal, mode?, nodeId?, app?, timeoutSec?)`: Delegate multi-step desktop GUI (`mode="desktop"`, visible screen) or background web/browser (`mode="browser"`, headless/tab-attached without locking the screen) tasks to an isolated computer-use worker (omit `nodeId` to use this bot's bound `desktopTarget` or the active desktop target).
 - `request_takeover(reason, nodeId?, app?)`: Pause automation and request human intervention in Remote Desktop (QR login, 2FA, CAPTCHA, payment) until resumed.
 
 **Toolsets & Role Policy**:
@@ -217,7 +217,7 @@ By default (`PEBBLE_MCP_TOOLSET=core`, when unset), `tools/list` exposes **10 co
   - `pebble node file [--node <id>] --op read|write|list --path <path> [--content "..." | --content-file <path>] [--append]`
   - `pebble desktop focus` (inspect which device/screen the user is currently viewing in Stage or the sidebar)
   - `pebble desktop targets`
-  - `pebble desktop task --goal <goal> [--node <target>] [--app <app>] [--timeout N]`
+  - `pebble desktop task --goal <goal> [--mode desktop|browser] [--node <target>] [--app <app>] [--timeout N]`
   - `pebble desktop takeover --reason <reason> [--node <target>] [--app <app>] [--timeout N]` (auto-propagates `PEBBLE_TASK_ID` and `PEBBLE_DEVICE_ID`)
   - `pebble desktop setup [--node local|<id>]`
   - `pebble desktop power [--node <target>] --action wake|freeze|stop|keep_awake|allow_sleep`

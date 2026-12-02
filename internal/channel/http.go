@@ -791,6 +791,13 @@ func writeSSEBytes(w http.ResponseWriter, guard *sseDeadlineGuard, data []byte) 
 	return err
 }
 
+func formatSSEReadyFrame(epoch string) []byte {
+	if epoch == "" {
+		return sseReadyFrame
+	}
+	return []byte(": epoch=" + epoch + "\nevent: ready\ndata: {}\n\n")
+}
+
 func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if !s.enforceClientProtocol(w, r) {
 		return
@@ -799,25 +806,32 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
+	if s.hub == nil {
+		http.Error(w, "hub unavailable", http.StatusServiceUnavailable)
+		return
+	}
 
-	replay := false
-	var since uint64
+	var lastEventID string
 	if r.URL.Query().Has("since") {
 		rawSince := strings.TrimSpace(r.URL.Query().Get("since"))
 		if rawSince == "" {
-			replay = true
-		} else if v, err := strconv.ParseUint(rawSince, 10, 64); err == nil {
-			since = v
-			replay = true
+			// Preserve historical behavior: ?since= (empty) replays from seq 0.
+			lastEventID = "0"
 		} else {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid since cursor"})
+			if _, err := hub.ParseSSECursor(rawSince); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid since cursor"})
+				return
+			}
+			lastEventID = rawSince
+		}
+	} else if rawLastID := strings.TrimSpace(r.URL.Query().Get("lastEventId")); rawLastID != "" {
+		if _, err := hub.ParseSSECursor(rawLastID); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid lastEventId cursor"})
 			return
 		}
-	} else if lastID := strings.TrimSpace(r.Header.Get("Last-Event-ID")); lastID != "" {
-		if v, err := strconv.ParseUint(lastID, 10, 64); err == nil {
-			since = v
-			replay = true
-		}
+		lastEventID = rawLastID
+	} else {
+		lastEventID = strings.TrimSpace(r.Header.Get("Last-Event-ID"))
 	}
 
 	rc := http.NewResponseController(w)
@@ -836,14 +850,26 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	subID, ch, missed := s.hub.SubscribeSSESince(since, replay)
+	subID, ch, resume := s.hub.SubscribeSSEWithResume(lastEventID)
 	defer s.hub.Unsubscribe(subID)
 
-	// Send an initial ping so clients mark connected immediately.
-	if err := writeSSEBytes(w, guard, sseReadyFrame); err != nil {
+	// Send an initial ready frame (with hub epoch comment) so clients mark connected immediately.
+	if err := writeSSEBytes(w, guard, formatSSEReadyFrame(resume.Epoch)); err != nil {
 		return
 	}
-	for _, frame := range missed {
+	if resume.NeedsResync && len(resume.ResyncFrame.Wire) > 0 {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-resetCh:
+			return
+		default:
+		}
+		if err := writeSSEBytes(w, guard, resume.ResyncFrame.Wire); err != nil {
+			return
+		}
+	}
+	for _, frame := range resume.Missed {
 		select {
 		case <-r.Context().Done():
 			return

@@ -23,6 +23,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.derivedStateOf
+import ai.pebble.android.ui.theme.ScrollEdgeDivider
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -519,6 +522,21 @@ internal fun StageRippleView(
             }
         }
 
+        val boardListState = rememberLazyListState()
+        val membersScrollState = rememberScrollState()
+        val graphScrollState = rememberScrollState()
+        val scrolledTop by remember(tab) {
+            derivedStateOf {
+                when (tab) {
+                    RippleSubTab.BOARD -> boardListState.canScrollBackward
+                    RippleSubTab.MEMBERS -> membersScrollState.canScrollBackward
+                    RippleSubTab.GRAPH -> graphScrollState.canScrollBackward
+                }
+            }
+        }
+
+        ScrollEdgeDivider(visible = scrolledTop)
+
         if (landConflicts.isNotEmpty()) {
             WorktreeLandConflictBanner(
                 store = store,
@@ -536,42 +554,45 @@ internal fun StageRippleView(
         when (tab) {
             RippleSubTab.BOARD -> {
                 val aliases = listOf("coordinator") + members.mapNotNull { it.alias?.trim()?.takeIf { a -> a.isNotEmpty() } }
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    item(key = "filter_all") {
-                        FilterChip(
-                            selected = memberFilter.isEmpty(),
-                            onClick = { memberFilter = "" },
-                            label = { Text(store.t("rippleFilterAll"), fontSize = PebbleFont.caption) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = pal.soft,
-                                selectedLabelColor = pal.accent,
-                            ),
-                        )
-                    }
-                    items(aliases, key = { "filter_$it" }) { alias ->
-                        FilterChip(
-                            selected = memberFilter == alias,
-                            onClick = { memberFilter = alias },
-                            label = { Text("@$alias", fontSize = PebbleFont.caption) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = pal.soft,
-                                selectedLabelColor = pal.accent,
-                            ),
-                        )
-                    }
-                }
 
                 LazyColumn(
+                    state = boardListState,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    item(key = "filter_chips") {
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            item(key = "filter_all") {
+                                FilterChip(
+                                    selected = memberFilter.isEmpty(),
+                                    onClick = { memberFilter = "" },
+                                    label = { Text(store.t("rippleFilterAll"), fontSize = PebbleFont.caption) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = pal.soft,
+                                        selectedLabelColor = pal.accent,
+                                    ),
+                                )
+                            }
+                            items(aliases, key = { "filter_$it" }) { alias ->
+                                FilterChip(
+                                    selected = memberFilter == alias,
+                                    onClick = { memberFilter = alias },
+                                    label = { Text("@$alias", fontSize = PebbleFont.caption) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = pal.soft,
+                                        selectedLabelColor = pal.accent,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+
                     if (filteredPosts.isEmpty()) {
                         item(key = "empty_board") {
                             Box(
@@ -637,7 +658,7 @@ internal fun StageRippleView(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(membersScrollState)
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -865,7 +886,7 @@ internal fun StageRippleView(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(graphScrollState)
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {

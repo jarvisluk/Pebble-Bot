@@ -682,7 +682,8 @@ func (h *Hub) ValidateBotUpdate(ctx context.Context, botID string, upd BotUpdate
 
 // UpdateBot changes a bot's name, description, harness, model or instructions
 // (AGENTS.md), persists it, and applies it from the bot's next turn. Switching
-// harness starts a new session, since sessions do not carry across harnesses.
+// harness preserves the continuous logical session while switching the active
+// per-harness runtime binding.
 func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 	if err := h.normalizeBotUpdate(&upd); err != nil {
 		return nil, err
@@ -694,6 +695,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		return nil, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
 	}
 	bot := lane.bot
+	prevHarness := bot.Harness
 	harnessChanged := upd.Harness != nil && *upd.Harness != bot.Harness
 	prevPermMode := bot.EffectivePermissionMode()
 	if upd.Name != nil {
@@ -827,12 +829,18 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 			_ = config.EnsureWorkspaceSkill(&bot)
 		}
 		lane.sessionGen.Add(1)
-		if prev, existed, _ := h.store.ArchiveActive(botID, "harness_changed", "", ""); existed {
-			h.InvalidateBotStatusCache(botID)
-			h.appendMessage(state.ChatMessage{
-				BotID: botID, SessionID: prev.ID, Role: "system", From: "system",
-				Text: fmt.Sprintf("Switched to %s and started a new session (previous: %s).", bot.Harness, prev.SessionID),
-			})
+		if h.store != nil {
+			if switched, existed, _ := h.store.SwitchActiveSessionHarness(botID, prevHarness, bot.Harness, bot.Model); existed {
+				h.InvalidateBotStatusCache(botID)
+				text := fmt.Sprintf("Switched harness to %s (continuing session %s).", bot.Harness, switched.ID)
+				if prevHarness != "" {
+					text = fmt.Sprintf("Switched harness from %s to %s (continuing session %s).", prevHarness, bot.Harness, switched.ID)
+				}
+				h.appendMessage(state.ChatMessage{
+					BotID: botID, SessionID: switched.ID, Role: "system", From: "system",
+					Text: text,
+				})
+			}
 		}
 		st, _ = h.statusOne(botID)
 	} else {

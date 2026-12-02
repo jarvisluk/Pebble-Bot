@@ -98,6 +98,7 @@ type AgentContextFile struct {
 // AgentStartRequest starts a remote agent turn on a node.
 type AgentStartRequest struct {
 	TaskID         string             `json:"taskId"`
+	DispatchSeq    int64              `json:"dispatchSeq,omitempty"`
 	BotID          string             `json:"botId"`
 	BotName        string             `json:"botName,omitempty"`
 	Harness        string             `json:"harness,omitempty"`
@@ -119,6 +120,7 @@ type AgentStartRequest struct {
 // AgentSendRequest delivers a follow-up prompt to an existing remote task.
 type AgentSendRequest struct {
 	TaskID         string            `json:"taskId"`
+	DispatchSeq    int64             `json:"dispatchSeq,omitempty"`
 	Prompt         string            `json:"prompt"`
 	PermissionMode string            `json:"permissionMode,omitempty"`
 	TimeoutSec     int               `json:"timeoutSec,omitempty"`
@@ -127,8 +129,9 @@ type AgentSendRequest struct {
 
 // AgentCancelRequest requests cancellation of an active remote task.
 type AgentCancelRequest struct {
-	TaskID string `json:"taskId"`
-	Reason string `json:"reason,omitempty"`
+	TaskID      string `json:"taskId"`
+	DispatchSeq int64  `json:"dispatchSeq,omitempty"`
+	Reason      string `json:"reason,omitempty"`
 }
 
 const (
@@ -141,17 +144,18 @@ const (
 
 // AgentEvent streams progress and terminal outcomes for a remote task back to the Hub.
 type AgentEvent struct {
-	TaskID     string         `json:"taskId"`
-	Type       string         `json:"type"` // "chunk" | "tool_use" | "status" | "done" | "error"
-	Chunk      string         `json:"chunk,omitempty"`
-	ToolName   string         `json:"toolName,omitempty"`
-	Status     string         `json:"status,omitempty"`
-	Text       string         `json:"text,omitempty"`
-	SessionID  string         `json:"sessionId,omitempty"`
-	Tools      []string       `json:"tools,omitempty"`
-	DurationMs int64          `json:"durationMs,omitempty"`
-	Usage      *harness.Usage `json:"usage,omitempty"`
-	Error      string         `json:"error,omitempty"`
+	TaskID      string         `json:"taskId"`
+	DispatchSeq int64          `json:"dispatchSeq,omitempty"`
+	Type        string         `json:"type"` // "chunk" | "tool_use" | "status" | "done" | "error"
+	Chunk       string         `json:"chunk,omitempty"`
+	ToolName    string         `json:"toolName,omitempty"`
+	Status      string         `json:"status,omitempty"`
+	Text        string         `json:"text,omitempty"`
+	SessionID   string         `json:"sessionId,omitempty"`
+	Tools       []string       `json:"tools,omitempty"`
+	DurationMs  int64          `json:"durationMs,omitempty"`
+	Usage       *harness.Usage `json:"usage,omitempty"`
+	Error       string         `json:"error,omitempty"`
 }
 
 // AgentApprovalRequest bridges a harness OnPermission prompt from a node to the Hub.
@@ -317,9 +321,10 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 	for _, task := range orphanedTasks {
 		if task.cb.OnEvent != nil {
 			task.cb.OnEvent(AgentEvent{
-				TaskID: task.taskID,
-				Type:   AgentEventError,
-				Error:  "remote task lost after node reconnect",
+				TaskID:      task.taskID,
+				DispatchSeq: task.dispatchSeq,
+				Type:        AgentEventError,
+				Error:       "remote task lost after node reconnect",
 			})
 		}
 	}
@@ -662,14 +667,18 @@ func (r *Registry) StartAgentTask(ctx context.Context, nodeID string, req AgentS
 	if e.activeTasks == nil {
 		e.activeTasks = make(map[string]struct{})
 	}
+	if prev := r.agentTasks[taskID]; prev != nil && prev.cancel != nil {
+		prev.cancel()
+	}
 	taskCtx, taskCancel := context.WithCancel(context.Background())
 	entry := &agentTaskEntry{
-		nodeID:  targetID,
-		taskID:  taskID,
-		cb:      cb,
-		running: true,
-		ctx:     taskCtx,
-		cancel:  taskCancel,
+		nodeID:      targetID,
+		taskID:      taskID,
+		dispatchSeq: req.DispatchSeq,
+		cb:          cb,
+		running:     true,
+		ctx:         taskCtx,
+		cancel:      taskCancel,
 	}
 	r.agentTasks[taskID] = entry
 	e.activeTasks[taskID] = struct{}{}
@@ -681,8 +690,8 @@ func (r *Registry) StartAgentTask(ctx context.Context, nodeID string, req AgentS
 		if cur, ok := r.agentTasks[taskID]; ok && cur == entry {
 			cur.running = false
 			delete(r.agentTasks, taskID)
+			delete(e.activeTasks, taskID)
 		}
-		delete(e.activeTasks, taskID)
 		r.mu.Unlock()
 		taskCancel()
 		return err
@@ -728,6 +737,7 @@ func (r *Registry) SendAgentTask(ctx context.Context, nodeID string, req AgentSe
 	taskCtx, taskCancel := context.WithCancel(context.Background())
 	task.ctx = taskCtx
 	task.cancel = taskCancel
+	task.dispatchSeq = req.DispatchSeq
 	task.running = true
 	task.doneAt = time.Time{}
 	e.activeTasks[taskID] = struct{}{}
@@ -736,10 +746,10 @@ func (r *Registry) SendAgentTask(ctx context.Context, nodeID string, req AgentSe
 
 	if err := wsc.writeFrame(ctx, FrameAgentSend, req); err != nil {
 		r.mu.Lock()
-		if cur, ok := r.agentTasks[taskID]; ok && cur == task {
+		if cur, ok := r.agentTasks[taskID]; ok && cur == task && cur.dispatchSeq == req.DispatchSeq {
 			cur.running = false
+			delete(e.activeTasks, taskID)
 		}
-		delete(e.activeTasks, taskID)
 		r.mu.Unlock()
 		taskCancel()
 		return err
@@ -749,6 +759,12 @@ func (r *Registry) SendAgentTask(ctx context.Context, nodeID string, req AgentSe
 
 // CancelAgentTask cancels an active remote agent task on nodeID.
 func (r *Registry) CancelAgentTask(ctx context.Context, nodeID, taskID, reason string) error {
+	return r.CancelAgentTaskWithDispatch(ctx, nodeID, taskID, 0, reason)
+}
+
+// CancelAgentTaskWithDispatch cancels an active remote agent task on nodeID,
+// optionally fencing the cancellation to a specific dispatchSeq.
+func (r *Registry) CancelAgentTaskWithDispatch(ctx context.Context, nodeID, taskID string, dispatchSeq int64, reason string) error {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
 		return errors.New("taskId is required")
@@ -766,12 +782,19 @@ func (r *Registry) CancelAgentTask(ctx context.Context, nodeID, taskID, reason s
 		wsc = e.ws
 	}
 	if wsc == nil {
-		// Node already offline/in-grace: clean up locally so callers unblock.
+		// Node already offline/in-grace: clean up locally so callers unblock,
+		// unless this cancel targets a stale dispatchSeq.
+		if task != nil && dispatchSeq > 0 && task.dispatchSeq > 0 && task.dispatchSeq != dispatchSeq {
+			r.mu.Unlock()
+			return nil
+		}
 		var notifyErr bool
+		var taskSeq int64
 		if e != nil {
 			delete(e.activeTasks, taskID)
 		}
 		if task != nil {
+			taskSeq = task.dispatchSeq
 			delete(r.agentTasks, taskID)
 			if task.running {
 				task.running = false
@@ -787,15 +810,16 @@ func (r *Registry) CancelAgentTask(ctx context.Context, nodeID, taskID, reason s
 			if msg == "" {
 				msg = "task cancelled"
 			}
-			task.cb.OnEvent(AgentEvent{TaskID: taskID, Type: AgentEventError, Error: msg})
+			task.cb.OnEvent(AgentEvent{TaskID: taskID, DispatchSeq: taskSeq, Type: AgentEventError, Error: msg})
 		}
 		return nil
 	}
 	r.mu.Unlock()
 
 	return wsc.writeFrame(ctx, FrameAgentCancel, AgentCancelRequest{
-		TaskID: taskID,
-		Reason: reason,
+		TaskID:      taskID,
+		DispatchSeq: dispatchSeq,
+		Reason:      reason,
 	})
 }
 
@@ -836,6 +860,10 @@ func (r *Registry) handleAgentEvent(nodeID string, evt AgentEvent) {
 	r.mu.Lock()
 	task := r.agentTasks[evt.TaskID]
 	if task == nil || task.nodeID != nodeID {
+		r.mu.Unlock()
+		return
+	}
+	if task.dispatchSeq > 0 && evt.DispatchSeq > 0 && evt.DispatchSeq != task.dispatchSeq {
 		r.mu.Unlock()
 		return
 	}

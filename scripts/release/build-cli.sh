@@ -54,7 +54,7 @@ if [ -n "$GO_TAGS" ]; then
   GO_TAG_ARGS=(-tags="$GO_TAGS")
 fi
 
-PLATFORMS="${PLATFORMS:-linux/amd64 linux/arm64 darwin/arm64 darwin/amd64}"
+PLATFORMS="${PLATFORMS:-linux/amd64 linux/arm64 darwin/arm64 darwin/amd64 windows/amd64 windows/arm64}"
 HOST_OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 
 WORK="$(mktemp -d)"

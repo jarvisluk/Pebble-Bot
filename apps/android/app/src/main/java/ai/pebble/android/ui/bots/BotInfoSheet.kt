@@ -63,6 +63,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import ai.pebble.android.ui.theme.pebbleTopAppBarColors
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -302,14 +304,15 @@ fun BotInfoSheet(
 
     ConfirmAlertDialog(item = confirm, onDismiss = { confirm = null })
 
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+
     Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = p.page,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = p.page,
-                    titleContentColor = p.text,
-                ),
+                scrollBehavior = scrollBehavior,
+                colors = pebbleTopAppBarColors(containerColor = p.page, scrolledContainerColor = p.card),
                 navigationIcon = {
                     IconButton(onClick = onClose) {
                         Icon(painterResource(PebbleIcons.Close), contentDescription = store.t("close"), tint = p.text)

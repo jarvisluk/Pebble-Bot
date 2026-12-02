@@ -290,6 +290,26 @@ export function reconcileLiveTailWithPersisted(
 }
 
 /**
+ * Extracts the numeric sequence component from an SSE event id formatted as
+ * `"<epoch>:<seq>"`, legacy `"<seq>"`, or a finite non-negative number.
+ * Returns `NaN` when the input does not carry a valid non-negative integer seq.
+ */
+export function parseSseEventSeq(rawId: unknown): number {
+  if (typeof rawId === 'number') {
+    return Number.isSafeInteger(rawId) && rawId >= 0 ? rawId : Number.NaN;
+  }
+  if (typeof rawId !== 'string') return Number.NaN;
+  const trimmed = rawId.trim();
+  if (!trimmed) return Number.NaN;
+  const sep = trimmed.indexOf(':');
+  if (sep === 0) return Number.NaN;
+  const seqPart = sep > 0 ? trimmed.slice(sep + 1) : trimmed;
+  if (!/^\d+$/.test(seqPart)) return Number.NaN;
+  const parsed = Number(seqPart);
+  return Number.isSafeInteger(parsed) ? parsed : Number.NaN;
+}
+
+/**
  * Advances the SSE event sequence cursor and detects hub restarts where the
  * server's monotonic sequence counter resets below the previously seen cursor.
  */
@@ -297,14 +317,15 @@ export function advanceEventSeqCursor(
   prevSeq: number,
   rawId: unknown
 ): { nextCursor: number; regressed: boolean } {
-  if (typeof rawId !== 'number' || !Number.isFinite(rawId) || rawId <= 0) {
+  const seq = parseSseEventSeq(rawId);
+  if (!Number.isFinite(seq) || seq <= 0) {
     return { nextCursor: prevSeq, regressed: false };
   }
-  if (prevSeq > 0 && rawId < prevSeq) {
-    return { nextCursor: rawId, regressed: true };
+  if (prevSeq > 0 && seq < prevSeq) {
+    return { nextCursor: seq, regressed: true };
   }
-  if (rawId > prevSeq) {
-    return { nextCursor: rawId, regressed: false };
+  if (seq > prevSeq) {
+    return { nextCursor: seq, regressed: false };
   }
   return { nextCursor: prevSeq, regressed: false };
 }

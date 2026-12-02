@@ -9,10 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -936,6 +936,9 @@ func TestOpenCodeLateInterruptedDoesNotAbortNextTurn(t *testing.T) {
 }
 
 func TestOpenCodeEnsureDoesNotBlockCloseAndEscalatesSIGKILL(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell signal test")
+	}
 	t.Parallel()
 	acquireShellSlot(t)
 
@@ -982,7 +985,7 @@ func TestOpenCodeEnsureDoesNotBlockCloseAndEscalatesSIGKILL(t *testing.T) {
 	// Subtest 2: terminateProcessGroup escalates SIGTERM -> SIGKILL when child ignores SIGTERM.
 	t.Run("SIGKILL escalation when child ignores SIGTERM", func(t *testing.T) {
 		cmd := exec.Command("/bin/sh", "-c", `trap '' TERM; sleep 30`)
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		configureProcessGroup(cmd)
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -1767,4 +1770,92 @@ func TestOpenCodeAgentSwitchErrorAndFormRepliedNestedID(t *testing.T) {
 			t.Fatal("form.replied with nested form.id did not cancel active OnQuestion context")
 		}
 	})
+}
+
+func TestOpenCodeExternalServerIsolationBoundary(t *testing.T) {
+	acquireShellSlot(t)
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "ws")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var extHits atomic.Int32
+	extSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		extHits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer extSrv.Close()
+
+	// 1. needsIsolatedServer enforces strict isolation even when external URL is configured.
+	hNoBin := NewOpenCodeHarness(extSrv.URL)
+	hNoBin.binary = filepath.Join(tmp, "nonexistent-opencode")
+	t.Setenv("OPENCODE_BIN", hNoBin.binary)
+	defer hNoBin.Close()
+
+	if hNoBin.needsIsolatedServer(RunOptions{Bot: config.BotConfig{ID: "b1", Workspace: ws}}) {
+		t.Fatal("plain main-lane turn should reuse external opencode server")
+	}
+	if hNoBin.needsIsolatedServer(RunOptions{Bot: config.BotConfig{ID: "b1", Workspace: ws}, NoPool: true}) {
+		t.Fatal("plain NoPool turn without role/task/probe/text-only should reuse external opencode server")
+	}
+	strictCases := []struct {
+		name string
+		opts RunOptions
+	}{
+		{"computer_use", RunOptions{Bot: config.BotConfig{ID: "b1", Workspace: ws}, Ephemeral: true, MCPEnv: map[string]string{"PEBBLE_MCP_ROLE": "computer_use"}}},
+		{"probe", RunOptions{Bot: config.BotConfig{ID: "b1", Workspace: ws}, NoPool: true, ProbeMode: true}},
+		{"text_only", RunOptions{Bot: config.BotConfig{ID: "b1", Workspace: ws}, Ephemeral: true, NoPool: true, TextOnly: true}},
+		{"task_id", RunOptions{Bot: config.BotConfig{ID: "b1", Workspace: ws}, NoPool: true, ExtraEnv: map[string]string{"PEBBLE_TASK_ID": "tsk_1"}}},
+	}
+	for _, tc := range strictCases {
+		if !hNoBin.needsIsolatedServer(tc.opts) {
+			t.Fatalf("%s must require isolated server even with external URL", tc.name)
+		}
+		if _, err := hNoBin.RunTurn(context.Background(), tc.opts); err == nil || !strings.Contains(err.Error(), "cannot enforce isolated") {
+			t.Fatalf("%s without local opencode binary must fail closed, got err=%v", tc.name, err)
+		}
+	}
+	if extHits.Load() != 0 {
+		t.Fatalf("strict isolated turns bypassed isolation and hit external server %d times", extHits.Load())
+	}
+
+	// 2. When a local opencode binary IS present, strict isolated turns spawn an isolated server
+	// instead of touching the shared external server.
+	captureFile := filepath.Join(tmp, "capture-ext-iso.jsonl")
+	testBin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapper := filepath.Join(tmp, "fake-opencode")
+	sh := fmt.Sprintf("#!/bin/sh\nexport PEBBLE_TEST_OC_HELPER=1\nexport PEBBLE_TEST_OC_CAPTURE=%q\nexec %q -test.run='^TestHelperOpenCodeServer$' -- \"$@\"\n", captureFile, testBin)
+	if err := os.WriteFile(wrapper, []byte(sh), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPENCODE_BIN", wrapper)
+	hWithBin := NewOpenCodeHarness(extSrv.URL)
+	hWithBin.killGrace = 100 * time.Millisecond
+	defer hWithBin.Close()
+
+	res, err := hWithBin.RunTurn(context.Background(), RunOptions{
+		Bot:        config.BotConfig{ID: "b1", Workspace: ws},
+		Ephemeral:  true,
+		NoPool:     true,
+		TextOnly:   true,
+		Prompt:     "summarize",
+		MCPCommand: []string{"/usr/local/bin/pebble", "mcp"},
+	})
+	if err != nil || res.Text != "isolated ok" {
+		t.Fatalf("TextOnly isolated server turn failed: res=%+v err=%v", res, err)
+	}
+	if extHits.Load() != 0 {
+		t.Fatalf("TextOnly turn hit external server %d times instead of isolated local server", extHits.Load())
+	}
+	raw, err := os.ReadFile(captureFile)
+	if err != nil {
+		t.Fatalf("read capture file: %v", err)
+	}
+	if !strings.Contains(string(raw), `\"servers\":{}`) {
+		t.Fatalf("expected empty MCP servers in TextOnly isolated opencode config, got:\n%s", raw)
+	}
 }

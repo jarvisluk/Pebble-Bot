@@ -15,6 +15,7 @@
 | iOS / iPadOS 原生应用（`apps/apple`） | 模拟器快速增量构建 `make ios-sim`（自动复用 `make ios-tunnel` 缓存与当前架构编译缓存）；真机编译仍走 `xcodebuild` + `xcrun devicectl`；提交前静态门禁 `make check-native` |
 | Android 原生应用（`apps/android`） | 本地视觉/功能回归 `make android-fast`（`fastRelease`：保留 `ai.pebble.android` 包名与签名，关闭 R8 并默认单 ABI `arm64-v8a`）；单测 `cd apps/android && ./gradlew :app:testDebugUnitTest`；合入 `main` 与正式发包用全量 `make android-native`（`:app:assembleRelease`）；静态门禁 `make check-native` |
 | Wails 桌面壳（`cmd/bot-hub-desktop/`） | 无头门禁 `make verify-wails`（若仓库含 `scripts/verify-wails.sh` 会自动调用；Linux 下通过 `-tags purego` 无头执行免装 GTK/WebKit 头文件，macOS 下校验真实 Cocoa/WebKit cgo 并支持 `--bundle`）；隔离窗口打包 `make web && make app-wails APP=<tmp>/Pebble-wails.app`（严禁覆盖 `bin/Pebble.app`） |
+| Windows & Linux 跨平台实机回归（Parallels Desktop） | 按需唤醒并测完自动恢复原状态（如 `suspended`）：`make regress-parallels PARALLELS_ARGS="--targets windows,linux --out <Artifact>/scratch --gallery <Artifact>/parallels_regression_gallery.md"`（底层为 [`scripts/parallels-regress.sh`](../../scripts/parallels-regress.sh)）；首次创建轻量 Debian 13 ARM64 Linux VM 可用 `make provision-linux-vm`（[`scripts/parallels-provision-linux.sh`](../../scripts/parallels-provision-linux.sh)） |
 
 ## 2. 隔离运行实例（联调 / 性能基准 / 回归）
 

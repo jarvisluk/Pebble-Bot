@@ -209,7 +209,10 @@ final class HubStore {
                     await refreshMobileTailscale(includePeers: true)
                 }
             }
-            if let target { Task { await connectProfile(target) } }
+            if let target {
+                connState = .connecting
+                Task { await connectProfile(target) }
+            }
         }
     }
 

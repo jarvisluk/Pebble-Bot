@@ -196,3 +196,71 @@ button.mp:hover { background: var(--s2); color: var(--text); }
     transition: none !important;
   }
 }
+
+/* ---------- native CSS scroll-driven soft edge fades ---------- */
+@property --scroll-fade-t {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@property --scroll-fade-b {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@keyframes scroll-edge-top {
+  from { --scroll-fade-t: 0px; }
+  to { --scroll-fade-t: 18px; }
+}
+@keyframes scroll-edge-bottom {
+  from { --scroll-fade-b: 18px; }
+  to { --scroll-fade-b: 0px; }
+}
+@supports (animation-timeline: scroll()) {
+  .scroll,
+  .list,
+  .panel-b,
+  .dlg-b {
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0,
+      #000 var(--scroll-fade-t),
+      #000 calc(100% - var(--scroll-fade-b)),
+      transparent 100%
+    );
+    animation:
+      scroll-edge-top linear both,
+      scroll-edge-bottom linear both;
+    animation-timeline: scroll(self y);
+    animation-range:
+      0px 24px,
+      calc(100% - 24px) 100%;
+  }
+  /* Chat threads already have .composer-wrap bottom fade, so only soften the top edge */
+  .chat-col > .scroll {
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0,
+      #000 var(--scroll-fade-t),
+      #000 100%
+    );
+    animation: scroll-edge-top linear both;
+    animation-timeline: scroll(self y);
+    animation-range: 0px 24px;
+  }
+  /* Stage sidebar chat already has a hairline border under .chat-hd */
+  .desk-chat-pane .scroll {
+    mask-image: none;
+    animation: none;
+  }
+}
+@supports not (animation-timeline: scroll()) {
+  .dlg-h,
+  .panel-hd {
+    border-bottom: 1px solid var(--s2);
+  }
+  .dlg-f,
+  .panel-f {
+    border-top: 1px solid var(--s2);
+  }
+}

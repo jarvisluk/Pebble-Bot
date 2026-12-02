@@ -57,7 +57,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import ai.pebble.android.ui.theme.pebbleTopAppBarColors
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -265,21 +267,89 @@ fun ConnectScreen(
     ConfirmAlertDialog(item = confirm, onDismiss = { confirm = null })
 
     if (isConnectingGate) {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .background(p.page)
-                .windowInsetsPadding(WindowInsets.statusBars),
-            contentAlignment = Alignment.Center,
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .navigationBarsPadding(),
         ) {
+            val minH = maxHeight
             Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                CircularProgressIndicator(color = p.accent)
-                Text(store.t("connectingHost"), color = p.text2, fontSize = PebbleFont.body)
-                OutlinedButton(onClick = { showFormWhileConnecting = true }) {
-                    Text(store.t("switchHost"), color = p.text)
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 408.dp)
+                        .fillMaxWidth()
+                        .heightIn(min = minH)
+                        .padding(horizontal = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Spacer(Modifier.height(24.dp))
+                    Spacer(Modifier.weight(1f))
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(24.dp),
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            BotAvatar(
+                                id = "assistant",
+                                size = 104.dp,
+                                color = PEBBLE_COLOR_HEX,
+                                busy = true,
+                                showBusyDot = false,
+                                interactive = true,
+                            )
+                            Text(
+                                text = "Pebble",
+                                color = p.text,
+                                fontSize = PebbleFont.hero,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = store.t("onboardHeroSub"),
+                                color = p.text2,
+                                fontSize = PebbleFont.body,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(vertical = 12.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.5.dp,
+                                color = p.accent,
+                            )
+                            Text(
+                                text = store.t("connectingHost"),
+                                color = p.text2,
+                                fontSize = PebbleFont.secondary,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.weight(1f))
+                    Spacer(Modifier.height(24.dp))
+
+                    OutlinedButton(
+                        onClick = { showFormWhileConnecting = true },
+                        modifier = Modifier.padding(bottom = 24.dp),
+                    ) {
+                        Text(store.t("switchHost"), color = p.text)
+                    }
                 }
             }
         }
@@ -474,14 +544,15 @@ fun ConnectScreen(
     // Form Content (gate manual mode or modal management sheet)
     val norm = remember(address) { normalizeAddress(address) }
 
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+
     Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = p.page,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = p.page,
-                    titleContentColor = p.text,
-                ),
+                scrollBehavior = scrollBehavior,
+                colors = pebbleTopAppBarColors(containerColor = p.page, scrolledContainerColor = p.card),
                 title = {
                     Text(
                         text = if (isGate) "Pebble" else store.t("connectHost"),

@@ -46,3 +46,50 @@ func TestBuildTurnPromptIncludesCrossHostHandoff(t *testing.T) {
 		t.Fatalf("expected cross-host handoff context in prompt, got:\n%s", got)
 	}
 }
+
+func TestBuildTurnPromptSeedsLegacyHarnessChangedFallback(t *testing.T) {
+	t.Parallel()
+	h := newTestHubForDesktop(t)
+
+	sess, err := h.store.EnsureActiveSession("assistant", "codex", "gpt-5.4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.AppendMessage(state.ChatMessage{
+		BotID:     "assistant",
+		SessionID: sess.ID,
+		Turn:      1,
+		Role:      "user",
+		From:      "web",
+		Text:      "Legacy codex architectural decision: use WAL mode.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.AppendMessage(state.ChatMessage{
+		BotID:     "assistant",
+		SessionID: sess.ID,
+		Turn:      1,
+		Role:      "agent_reply",
+		From:      "bot:assistant",
+		Text:      "Confirmed WAL mode with busy_timeout=5000.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.store.ArchiveActive("assistant", "harness_changed", "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	bot := config.BotConfig{
+		ID:        "assistant",
+		Name:      "Assistant",
+		Harness:   "claude",
+		Workspace: filepath.Join(h.cfg.ProjectRoot, "workspaces", "assistant"),
+	}
+	got := h.buildTurnPrompt(bot, "Proceed with migration", true, "", nil, "")
+	if !strings.Contains(got, "status=harness_changed") ||
+		!strings.Contains(got, "[Recent conversation window]") ||
+		!strings.Contains(got, "Legacy codex architectural decision: use WAL mode.") ||
+		!strings.Contains(got, "Confirmed WAL mode with busy_timeout=5000.") {
+		t.Fatalf("expected legacy harness_changed archive to seed recent conversation, got:\n%s", got)
+	}
+}

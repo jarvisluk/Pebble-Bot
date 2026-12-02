@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"bot-hub/internal/config"
@@ -108,7 +107,7 @@ func startLineProcWithLimit(cmd *exec.Cmd, maxLineBytes int) (*lineProc, error) 
 		stderr: &tailWriter{},
 	}
 	cmd.Stderr = p.stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureProcessGroup(cmd)
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start %s: %w", cmd.Path, err)
 	}
@@ -186,7 +185,7 @@ func (p *lineProc) kill() {
 	}
 	if !p.reaped && !p.killed && p.cmd != nil && p.cmd.Process != nil {
 		p.killed = true
-		_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+		_ = killProcessGroup(p.cmd)
 	}
 	p.killMu.Unlock()
 	if firstStop && p.stdin != nil {

@@ -51,12 +51,195 @@ func (s *Store) GetSessionByID(sessionID string) (SessionRecord, bool) {
 	if rec, err := scanSessionRow(row); err == nil {
 		return rec, true
 	}
+	row = s.reader().QueryRow(`
+		SELECT `+sessionSelectCols+`
+		FROM sessions
+		WHERE id = (
+			SELECT owner_id
+			FROM harness_bindings
+			WHERE owner_kind = ? AND runtime_session_id = ?
+			ORDER BY updated_at DESC LIMIT 1
+		)
+		LIMIT 1
+	`, HarnessBindingOwnerSession, sessionID)
+	if rec, err := scanSessionRow(row); err == nil {
+		return rec, true
+	}
 	return SessionRecord{}, false
+}
+
+func switchSessionHarnessTx(tx *sql.Tx, existing SessionRecord, prevHarnessFallback, nextHarness, nextModel, now string) (SessionRecord, error) {
+	outgoingHarness := strings.TrimSpace(nonEmpty(existing.Harness, prevHarnessFallback))
+	nextHarness = strings.TrimSpace(nextHarness)
+	nextModel = strings.TrimSpace(nextModel)
+
+	if outgoingHarness != "" && outgoingHarness != nextHarness && strings.TrimSpace(existing.RuntimeSessionID) != "" {
+		prevBinding, hasPrev, err := getHarnessBindingTx(tx, HarnessBindingOwnerSession, existing.ID, outgoingHarness)
+		if err != nil {
+			return SessionRecord{}, err
+		}
+		needsSave := !hasPrev ||
+			prevBinding.RuntimeSessionID != strings.TrimSpace(existing.RuntimeSessionID) ||
+			(existing.LastCacheTouchAt != "" && existing.LastCacheTouchAt > prevBinding.LastCacheTouchAt)
+		if needsSave {
+			latestSeq, err := latestSessionMessageSeqTx(tx, existing.ID)
+			if err != nil {
+				return SessionRecord{}, err
+			}
+			seq := latestSeq
+			if hasPrev && prevBinding.LastSyncedSeq > seq {
+				seq = prevBinding.LastSyncedSeq
+			}
+			if err := upsertHarnessBindingTx(tx, HarnessBinding{
+				OwnerKind:        HarnessBindingOwnerSession,
+				OwnerID:          existing.ID,
+				Harness:          outgoingHarness,
+				RuntimeSessionID: existing.RuntimeSessionID,
+				LastSyncedSeq:    seq,
+				LastModel:        nonEmpty(existing.Model, prevBinding.LastModel),
+				LastCacheTouchAt: nonEmpty(existing.LastCacheTouchAt, prevBinding.LastCacheTouchAt),
+				UpdatedAt:        now,
+			}); err != nil {
+				return SessionRecord{}, err
+			}
+		}
+	}
+
+	incoming, hasIncoming, err := getHarnessBindingTx(tx, HarnessBindingOwnerSession, existing.ID, nextHarness)
+	if err != nil {
+		return SessionRecord{}, err
+	}
+	nextRuntime := ""
+	nextCacheTouch := ""
+	resolvedModel := nextModel
+	if hasIncoming {
+		nextRuntime = incoming.RuntimeSessionID
+		nextCacheTouch = incoming.LastCacheTouchAt
+		if resolvedModel == "" {
+			resolvedModel = incoming.LastModel
+		}
+	}
+
+	if _, err := tx.Exec(`
+		UPDATE sessions
+		SET harness = ?, provider = '', model = ?, runtime_session_id = ?,
+		    last_cache_read_tokens = 0, last_cache_write_tokens = 0,
+		    last_context_tokens = 0, last_context_window_tokens = 0,
+		    last_cache_touch_at = ?
+		WHERE id = ?
+	`, nextHarness, resolvedModel, nextRuntime, nextCacheTouch, existing.ID); err != nil {
+		return SessionRecord{}, err
+	}
+
+	existing.Harness = nextHarness
+	existing.Provider = ""
+	existing.Model = resolvedModel
+	existing.RuntimeSessionID = nextRuntime
+	existing.SessionID = nonEmpty(nextRuntime, existing.ID)
+	existing.LastCacheReadTokens = 0
+	existing.LastCacheWriteTokens = 0
+	existing.LastContextTokens = 0
+	existing.LastContextWindowTokens = 0
+	existing.LastCacheTouchAt = nextCacheTouch
+	return existing, nil
+}
+
+// SwitchActiveSessionHarness updates the bot's active logical session in place
+// to point at nextHarness without archiving the session. The outgoing harness's
+// binding is preserved in harness_bindings and any existing binding for
+// nextHarness is loaded back onto the session row.
+func (s *Store) SwitchActiveSessionHarness(botID, prevHarness, nextHarness, nextModel string) (SessionRecord, bool, error) {
+	if s == nil || s.db == nil {
+		return SessionRecord{}, false, nil
+	}
+	nextHarness = strings.TrimSpace(nextHarness)
+	nextModel = strings.TrimSpace(nextModel)
+	now := formatFixedUTC(time.Now())
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return SessionRecord{}, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	row := tx.QueryRow(`
+		SELECT `+sessionSelectCols+`
+		FROM sessions
+		WHERE bot_id = ? AND status = 'active'
+		ORDER BY rowid DESC LIMIT 1
+	`, botID)
+	existing, err := scanSessionRow(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SessionRecord{}, false, nil
+	}
+	if err != nil {
+		return SessionRecord{}, false, err
+	}
+
+	if existing.Harness != "" && nextHarness != "" && existing.Harness == nextHarness {
+		if nextModel != "" && existing.Model != nextModel {
+			if _, err := tx.Exec(`UPDATE sessions SET model = ? WHERE id = ?`, nextModel, existing.ID); err != nil {
+				return SessionRecord{}, false, err
+			}
+			existing.Model = nextModel
+		}
+		if err := tx.Commit(); err != nil {
+			return SessionRecord{}, false, err
+		}
+		return existing, true, nil
+	}
+
+	updated, err := switchSessionHarnessTx(tx, existing, prevHarness, nextHarness, nextModel, now)
+	if err != nil {
+		return SessionRecord{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return SessionRecord{}, false, err
+	}
+	return updated, true, nil
+}
+
+// ClearSessionHarnessRuntime clears the stored native runtime session ID and
+// sync cursor for (sessionID, harness) so the next turn retries cleanly with a
+// fresh native harness session on the same logical session.
+func (s *Store) ClearSessionHarnessRuntime(sessionID, harness string) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	harness = strings.TrimSpace(harness)
+	if sessionID == "" || harness == "" {
+		return nil
+	}
+	now := formatFixedUTC(time.Now())
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(`
+		UPDATE harness_bindings
+		SET runtime_session_id = '', last_synced_seq = 0, last_cache_touch_at = '', updated_at = ?
+		WHERE owner_kind = ? AND owner_id = ? AND harness = ?
+	`, now, HarnessBindingOwnerSession, sessionID, harness); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+		UPDATE sessions
+		SET runtime_session_id = '', last_cache_touch_at = ''
+		WHERE id = ? AND harness = ?
+	`, sessionID, harness); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // EnsureActiveSession returns the active session for botID, creating a new Hub
 // session row if none exists. If an active session exists on a different
-// harness, it is archived as harness_changed first.
+// harness, it switches the active harness binding in place while keeping the
+// logical session continuous.
 func (s *Store) EnsureActiveSession(botID, harness, model string) (SessionRecord, error) {
 	now := time.Now().UTC().Format(time.RFC3339)
 
@@ -75,26 +258,26 @@ func (s *Store) EnsureActiveSession(botID, harness, model string) (SessionRecord
 	existing, err := scanSessionRow(row)
 	if err == nil {
 		if existing.Harness != "" && harness != "" && existing.Harness != harness {
-			if _, err := tx.Exec(`
-				UPDATE sessions
-				SET status = 'harness_changed', ended_at = ?
-				WHERE id = ?
-			`, now, existing.ID); err != nil {
+			updated, err := switchSessionHarnessTx(tx, existing, existing.Harness, harness, model, formatFixedUTC(time.Now()))
+			if err != nil {
 				return SessionRecord{}, err
-			}
-		} else {
-			if (existing.Harness == "" && harness != "") || (model != "" && existing.Model != model) {
-				nextHarness := nonEmpty(existing.Harness, harness)
-				nextModel := nonEmpty(model, existing.Model)
-				_, _ = tx.Exec(`UPDATE sessions SET harness = ?, model = ? WHERE id = ?`, nextHarness, nextModel, existing.ID)
-				existing.Harness = nextHarness
-				existing.Model = nextModel
 			}
 			if err := tx.Commit(); err != nil {
 				return SessionRecord{}, err
 			}
-			return existing, nil
+			return updated, nil
 		}
+		if (existing.Harness == "" && harness != "") || (model != "" && existing.Model != model) {
+			nextHarness := nonEmpty(existing.Harness, harness)
+			nextModel := nonEmpty(model, existing.Model)
+			_, _ = tx.Exec(`UPDATE sessions SET harness = ?, model = ? WHERE id = ?`, nextHarness, nextModel, existing.ID)
+			existing.Harness = nextHarness
+			existing.Model = nextModel
+		}
+		if err := tx.Commit(); err != nil {
+			return SessionRecord{}, err
+		}
+		return existing, nil
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return SessionRecord{}, err
 	}

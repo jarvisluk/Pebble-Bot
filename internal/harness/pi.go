@@ -324,12 +324,13 @@ func (h *PiHarness) proc(opts RunOptions, sessionID string) (*piProc, func(), er
 func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, ephemeral bool) (*piProc, error) {
 	bot := opts.Bot
 	avoidMutation := shouldAvoidWorkspaceMutation(opts)
+	textOnly := opts.isTextOnly()
 	var isoAgentDir, isoSessionDir string
 	if !avoidMutation {
 		if err := h.writePiMCPConfig(bot.Workspace, opts); err != nil {
 			return nil, err
 		}
-	} else if !opts.ProbeMode && len(opts.MCPCommand) > 0 {
+	} else if !textOnly && len(opts.MCPCommand) > 0 {
 		var err error
 		isoAgentDir, isoSessionDir, err = buildIsolatedPiAgentDir(opts, ephemeral)
 		if err != nil {
@@ -350,6 +351,8 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 	if opts.ProbeMode {
 		// Isolate probe turns from tools, MCP servers, and ~/.pi/agent/sessions/.
 		args = append(args, "--no-tools", "--no-mcp", "--session-dir", filepath.Join(bot.Workspace, ".pi-sessions"))
+	} else if opts.TextOnly {
+		args = append(args, "--no-tools", "--no-mcp")
 	} else if suppressProjectApprove {
 		args = append(args, "--no-approve")
 	} else {
@@ -366,9 +369,13 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 	if bot.Model != "" {
 		args = append(args, "--model", bot.Model)
 	}
-	if !opts.ProbeMode && opts.PlatformInstructionsPath != "" {
-		if info, err := os.Stat(opts.PlatformInstructionsPath); err == nil && !info.IsDir() {
-			args = append(args, "--append-system-prompt", opts.PlatformInstructionsPath)
+	if !textOnly {
+		if appendPrompt := strings.TrimSpace(opts.SystemPromptAppend); appendPrompt != "" {
+			args = append(args, "--append-system-prompt", appendPrompt)
+		} else if opts.PlatformInstructionsPath != "" {
+			if info, err := os.Stat(opts.PlatformInstructionsPath); err == nil && !info.IsDir() {
+				args = append(args, "--append-system-prompt", opts.PlatformInstructionsPath)
+			}
 		}
 	}
 	cmd := exec.Command(bin, args...)

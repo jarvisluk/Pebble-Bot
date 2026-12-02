@@ -34,11 +34,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import ai.pebble.android.ui.theme.ScrollEdgeDivider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -262,6 +264,8 @@ internal fun ChatSettingsSheet(
         containerColor = p.page,
         sheetState = sheetState,
     ) {
+        val scrollState = rememberScrollState()
+        val scrolledTop by remember { derivedStateOf { scrollState.canScrollBackward } }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -320,6 +324,8 @@ internal fun ChatSettingsSheet(
                 }
             }
 
+            ScrollEdgeDivider(visible = scrolledTop)
+
             if (err.isNotEmpty()) {
                 StatusTextBanner(
                     text = err,
@@ -334,7 +340,7 @@ internal fun ChatSettingsSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {

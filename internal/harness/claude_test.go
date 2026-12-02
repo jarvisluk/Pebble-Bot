@@ -462,3 +462,145 @@ done
 		t.Fatalf("expected main-lane turn to create CLAUDE.md in bot workspace, got err=%v", err)
 	}
 }
+
+func TestClaudeSkipWorkspaceWritesAndTextOnlyIsolation(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	tmp := t.TempDir()
+	argsLog := filepath.Join(tmp, "claude-args.log")
+	fakeClaude := filepath.Join(tmp, "claude")
+
+	script := `#!/bin/sh
+{
+  printf 'RUN:'
+  for a in "$@"; do
+    printf '[%s] ' "$a"
+  done
+  printf '\n'
+} >> "` + argsLog + `"
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      printf '{"type":"result","session_id":"cl-iso-1","is_error":false,"result":"ok"}\n'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeClaude, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	platFile := filepath.Join(tmp, "PEBBLE.md")
+	if err := os.WriteFile(platFile, []byte("# Platform Guide From File\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	h := &ClaudeHarness{binary: fakeClaude, cmdCache: make(map[string][]SlashCommand)}
+	defer h.Close()
+
+	assertCleanDir := func(t *testing.T, dir string) {
+		t.Helper()
+		if _, err := os.Stat(filepath.Join(dir, "CLAUDE.md")); !os.IsNotExist(err) {
+			t.Fatalf("expected no CLAUDE.md in %s, stat err=%v", dir, err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".claude")); !os.IsNotExist(err) {
+			t.Fatalf("expected no .claude dir in %s, stat err=%v", dir, err)
+		}
+	}
+
+	// 1. SkipWorkspaceWrites + SystemPromptAppend -> clean worktree, passes --append-system-prompt + MCP.
+	wsWT := filepath.Join(tmp, "wt")
+	_ = os.MkdirAll(wsWT, 0o755)
+	if _, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:                 config.BotConfig{ID: "c-iso", Workspace: wsWT, PermissionMode: config.PermissionModeAuto},
+		Prompt:              "work in worktree",
+		NoPool:              true,
+		SkipWorkspaceWrites: true,
+		SystemPromptAppend:  "# Slim Worker Guide",
+		MCPCommand:          []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "c-iso"},
+		MCPEnv:              map[string]string{"PEBBLE_TASK_ID": "tsk_1"},
+	}); err != nil {
+		t.Fatalf("worktree RunTurn failed: %v", err)
+	}
+	assertCleanDir(t, wsWT)
+
+	// 2. SkipWorkspaceWrites + PlatformInstructionsPath fallback -> clean dir, reads file into --append-system-prompt.
+	wsFallback := filepath.Join(tmp, "fallback")
+	_ = os.MkdirAll(wsFallback, 0o755)
+	if _, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:                      config.BotConfig{ID: "c-iso", Workspace: wsFallback, PermissionMode: config.PermissionModeAuto},
+		Prompt:                   "fallback prompt",
+		NoPool:                   true,
+		SkipWorkspaceWrites:      true,
+		PlatformInstructionsPath: platFile,
+	}); err != nil {
+		t.Fatalf("fallback RunTurn failed: %v", err)
+	}
+	assertCleanDir(t, wsFallback)
+
+	// 3. computer_use role (even without SkipWorkspaceWrites) -> clean dir, no --append-system-prompt from PEBBLE.md.
+	wsCU := filepath.Join(tmp, "cu")
+	_ = os.MkdirAll(wsCU, 0o755)
+	if _, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:                      config.BotConfig{ID: "c-iso", Workspace: wsCU, PermissionMode: config.PermissionModeAuto},
+		Prompt:                   "desktop goal",
+		Ephemeral:                true,
+		NoPool:                   true,
+		PlatformInstructionsPath: platFile,
+		MCPEnv:                   map[string]string{"PEBBLE_MCP_ROLE": "computer_use"},
+	}); err != nil {
+		t.Fatalf("computer_use RunTurn failed: %v", err)
+	}
+	assertCleanDir(t, wsCU)
+
+	// 4. TextOnly + Ephemeral (memory_dream / memory_flush) -> clean dir, no tools, strict empty MCP, no prompt tool, no probeSessions entry.
+	wsText := filepath.Join(tmp, "textonly")
+	_ = os.MkdirAll(wsText, 0o755)
+	if _, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:                      config.BotConfig{ID: "c-iso", Workspace: wsText, PermissionMode: config.PermissionModePlan},
+		Prompt:                   "summarize",
+		Ephemeral:                true,
+		NoPool:                   true,
+		TextOnly:                 true,
+		PlatformInstructionsPath: platFile,
+		SystemPromptAppend:       "must-be-ignored",
+		MCPCommand:               []string{"/usr/local/bin/pebble", "mcp"},
+	}); err != nil {
+		t.Fatalf("TextOnly RunTurn failed: %v", err)
+	}
+	assertCleanDir(t, wsText)
+	h.mu.Lock()
+	probeLen := len(h.probeSessions)
+	h.mu.Unlock()
+	if probeLen != 0 {
+		t.Fatalf("TextOnly must not record into probeSessions, got %d", probeLen)
+	}
+
+	rawArgs, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(rawArgs)), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("expected 4 claude runs, got %d:\n%s", len(lines), rawArgs)
+	}
+	if !strings.Contains(lines[0], "[--append-system-prompt] [# Slim Worker Guide]") || !strings.Contains(lines[0], "[--mcp-config]") {
+		t.Fatalf("run 1 missing expected --append-system-prompt or --mcp-config:\n%s", lines[0])
+	}
+	if !strings.Contains(lines[1], "[--append-system-prompt] [# Platform Guide From File]") {
+		t.Fatalf("run 2 missing PlatformInstructionsPath fallback in --append-system-prompt:\n%s", lines[1])
+	}
+	if strings.Contains(lines[2], "--append-system-prompt") {
+		t.Fatalf("computer_use run must not inject PEBBLE.md via --append-system-prompt:\n%s", lines[2])
+	}
+	for _, want := range []string{`[--no-session-persistence]`, `[--mcp-config] [{"mcpServers":{}}]`, `[--strict-mcp-config]`, `[--tools] []`} {
+		if !strings.Contains(lines[3], want) {
+			t.Fatalf("TextOnly run missing %s:\n%s", want, lines[3])
+		}
+	}
+	for _, forbidden := range []string{"--permission-prompt-tool", "--append-system-prompt", "must-be-ignored"} {
+		if strings.Contains(lines[3], forbidden) {
+			t.Fatalf("TextOnly run must not contain %q:\n%s", forbidden, lines[3])
+		}
+	}
+}

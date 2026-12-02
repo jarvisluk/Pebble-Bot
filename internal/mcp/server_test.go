@@ -376,10 +376,16 @@ func TestMCPDesktopTaskAndStrictComputerUseAllowlist(t *testing.T) {
 	}
 
 	var unexpectedHit atomic.Int32
+	var gotDesktopMode string
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/desktop/task":
+			var body struct {
+				Mode string `json:"mode"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			gotDesktopMode = body.Mode
 			_, _ = w.Write([]byte(`{"ok":true,"text":"opened Safari and logged in"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/nodes/_default/call":
 			_, _ = w.Write([]byte(`{"callId":"1","nodeId":"macbook","ok":true,"exitCode":0,"output":"cu-exec-ok"}`))
@@ -392,10 +398,10 @@ func TestMCPDesktopTaskAndStrictComputerUseAllowlist(t *testing.T) {
 	}))
 	defer api.Close()
 
-	// 1. Main role exposes desktop_task.
+	// 1. Main role exposes desktop_task (including mode=browser).
 	mainInput := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`,
-		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_task","arguments":{"goal":"open Safari"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_task","arguments":{"goal":"open Safari","mode":"browser"}}}`,
 		"",
 	}, "\n")
 	var mainOut bytes.Buffer
@@ -404,11 +410,11 @@ func TestMCPDesktopTaskAndStrictComputerUseAllowlist(t *testing.T) {
 		t.Fatal(err)
 	}
 	mainLines := strings.Split(strings.TrimSpace(mainOut.String()), "\n")
-	if !strings.Contains(mainLines[0], `"desktop_task"`) {
-		t.Fatalf("expected desktop_task visible:\n%s", mainLines[0])
+	if !strings.Contains(mainLines[0], `"desktop_task"`) || !strings.Contains(mainLines[0], `"browser"`) {
+		t.Fatalf("expected desktop_task with mode=browser visible:\n%s", mainLines[0])
 	}
-	if !strings.Contains(mainLines[1], "opened Safari and logged in") {
-		t.Fatalf("expected desktop_task output, got %s", mainLines[1])
+	if !strings.Contains(mainLines[1], "opened Safari and logged in") || gotDesktopMode != "browser" {
+		t.Fatalf("expected desktop_task output and mode=browser, got mode=%q line=%s", gotDesktopMode, mainLines[1])
 	}
 
 	// 2. computer_use role exposes ONLY 3 tools and strictly blocks EVERY other tool in tools/call.

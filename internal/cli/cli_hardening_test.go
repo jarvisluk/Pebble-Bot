@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -253,6 +254,9 @@ func TestRunMCPContextAndSignalCancellation(t *testing.T) {
 	})
 
 	t.Run("sigterm_exits_cleanly_while_stdin_open", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX SIGTERM delivery is unsupported on windows")
+		}
 		cmd := exec.Command(os.Args[0], "-test.run=^TestRunMCPContextAndSignalCancellation$")
 		cmd.Env = append(os.Environ(), "PEBBLE_TEST_MCP_SIGNAL_HELPER=1")
 		stdin, err := cmd.StdinPipe()

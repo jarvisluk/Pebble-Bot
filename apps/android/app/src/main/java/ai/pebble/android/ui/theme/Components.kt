@@ -4,6 +4,7 @@ import ai.pebble.android.ui.theme.PebbleFont
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -32,13 +34,19 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarColors
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import ai.pebble.android.i18n.L
 import androidx.compose.ui.res.painterResource
@@ -252,6 +260,66 @@ fun CardDivider() {
         modifier = Modifier.padding(horizontal = 16.dp),
         thickness = 0.5.dp,
         color = p.s2,
+    )
+}
+
+/**
+ * Material 3 原生顶栏配色：未滚动时与底色无缝融合，内容向上滚入顶栏后自然过渡至抬升面色阶。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun pebbleTopAppBarColors(
+    containerColor: Color? = null,
+    scrolledContainerColor: Color? = null,
+): TopAppBarColors {
+    val p = LocalPalette.current
+    val base = containerColor ?: p.page
+    val scrolled = scrolledContainerColor ?: if (base == p.card) p.s1 else p.card
+    return TopAppBarDefaults.topAppBarColors(
+        containerColor = base,
+        scrolledContainerColor = scrolled,
+        titleContentColor = p.text,
+    )
+}
+
+/**
+ * 非 TopAppBar 固定栏（如弹窗标题栏、侧栏搜索/底栏）的滚动边界细线：仅在内容滚入栏下时平滑淡入。
+ */
+@Composable
+fun ScrollEdgeDivider(
+    visible: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalPalette.current
+    val alpha by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        label = "scroll_edge_divider",
+    )
+    HorizontalDivider(
+        modifier = modifier.alpha(alpha),
+        thickness = 0.5.dp,
+        color = p.s2,
+    )
+}
+
+/**
+ * 悬浮底部输入栏后方的柔和渐隐层，随停靠栏（含任务条与输入框）实际高度自适应，避免滚动消息透出杂乱叠加或被硬截断。
+ */
+fun Modifier.bottomFadeScrim(
+    color: Color,
+    fadeHeight: Dp = 32.dp,
+): Modifier = drawBehind {
+    val h = size.height
+    if (h <= 0f) return@drawBehind
+    val fadeEnd = (fadeHeight.toPx() / h).coerceIn(0.05f, 1f)
+    drawRect(
+        brush = Brush.verticalGradient(
+            colorStops = arrayOf(
+                0f to Color.Transparent,
+                fadeEnd to color,
+                1f to color,
+            ),
+        ),
     )
 }
 

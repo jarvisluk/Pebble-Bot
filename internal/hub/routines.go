@@ -18,6 +18,7 @@ type IsolatedOptions struct {
 	PermissionMode string
 	MCPRole        string
 	TimeoutSec     int
+	TextOnly       bool
 	ExtraEnv       map[string]string
 	OnToolUse      func(toolName string)
 }
@@ -100,63 +101,95 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 		h.flushPendingReload(bot.Harness)
 	}()
 
-	platPath := h.platformInstructionsPath()
+	role := strings.TrimSpace(opts.MCPRole)
+	isComputerUse := strings.EqualFold(role, "computer_use")
+	isTextOnly := opts.TextOnly || opts.Source == "memory_dream" || opts.Source == "memory_flush"
+
+	if isTextOnly {
+		// Run single-turn text summarization in an empty temp dir with no tools,
+		// no MCP server, and no PEBBLE.md / AGENTS.md / skills overhead.
+		tmpDir, mkErr := os.MkdirTemp("", "pebble-textonly-*")
+		if mkErr != nil {
+			return nil, fmt.Errorf("create text-only workspace: %w", mkErr)
+		}
+		defer os.RemoveAll(tmpDir)
+		bot.Workspace = tmpDir
+	}
+
+	var platPath string
+	if !isTextOnly && !isComputerUse {
+		platPath = h.platformInstructionsPath()
+	}
 	effectivePrompt := prompt
-	if opts.Source != "memory_dream" && opts.Source != "memory_flush" && !strings.HasPrefix(strings.TrimSpace(prompt), "/") {
+	if !isTextOnly && !strings.HasPrefix(strings.TrimSpace(prompt), "/") {
 		if snap := h.buildMemorySnapshot(ctx, bot, min(h.memorySnapshotMaxChars(), 4000)); snap != "" {
 			effectivePrompt = snap + "\n\n" + effectivePrompt
 		}
 	}
-	if bot.Harness == "dsh" && platPath != "" {
+	if !isTextOnly && bot.Harness == "dsh" && platPath != "" {
 		if raw, err := os.ReadFile(platPath); err == nil && len(raw) > 0 {
 			effectivePrompt = strings.TrimSpace(string(raw)) + "\n\n" + effectivePrompt
 		}
 	}
 
-	role := strings.TrimSpace(opts.MCPRole)
-	scopedTok := h.IssueScopedToken(ScopedTokenClaims{
-		BotID:      bot.ID,
-		DeviceID:   strings.TrimSpace(opts.ExtraEnv["PEBBLE_DEVICE_ID"]),
-		Role:       role,
-		CanApprove: false,
-	})
-	defer h.RevokeScopedToken(scopedTok)
-
-	extraEnv := make(map[string]string, len(opts.ExtraEnv)+8)
-	for k, v := range h.botBrowserEnv(bot) {
-		if k != "" && v != "" {
-			extraEnv[k] = v
-		}
-	}
-	for k, v := range opts.ExtraEnv {
-		if k != "" && v != "" {
-			extraEnv[k] = v
-		}
-	}
-	extraEnv["PEBBLE_URL"] = hubURL
-	extraEnv["PEBBLE_BOT_ID"] = bot.ID
-	extraEnv["PEBBLE_HOP"] = "0"
-	if cfgPath != "" && !strings.EqualFold(role, "computer_use") {
-		extraEnv["PEBBLE_CONFIG"] = cfgPath
-	} else {
-		delete(extraEnv, "PEBBLE_CONFIG")
-	}
-	if h.memoryDisableClaudeAutoMemory() {
-		if _, overridden := bot.Env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]; !overridden {
-			extraEnv["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
-		}
-	}
+	var scopedTok string
 	var mcpEnv map[string]string
-	if scopedTok != "" {
-		extraEnv["PEBBLE_API_TOKEN"] = scopedTok
-		mcpEnv = map[string]string{"PEBBLE_API_TOKEN": scopedTok}
-	}
-	if role != "" {
-		extraEnv["PEBBLE_MCP_ROLE"] = role
-		if mcpEnv == nil {
-			mcpEnv = make(map[string]string, 1)
+	extraEnv := make(map[string]string, len(opts.ExtraEnv)+8)
+	if isTextOnly {
+		mcpCmd = nil
+		for k, v := range opts.ExtraEnv {
+			if k != "" && v != "" {
+				extraEnv[k] = v
+			}
 		}
-		mcpEnv["PEBBLE_MCP_ROLE"] = role
+		if h.memoryDisableClaudeAutoMemory() {
+			if _, overridden := bot.Env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]; !overridden {
+				extraEnv["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
+			}
+		}
+	} else {
+		scopedTok = h.IssueScopedToken(ScopedTokenClaims{
+			BotID:      bot.ID,
+			DeviceID:   strings.TrimSpace(opts.ExtraEnv["PEBBLE_DEVICE_ID"]),
+			Role:       role,
+			CanApprove: false,
+		})
+		defer h.RevokeScopedToken(scopedTok)
+
+		for k, v := range h.botBrowserEnv(bot) {
+			if k != "" && v != "" {
+				extraEnv[k] = v
+			}
+		}
+		for k, v := range opts.ExtraEnv {
+			if k != "" && v != "" {
+				extraEnv[k] = v
+			}
+		}
+		extraEnv["PEBBLE_URL"] = hubURL
+		extraEnv["PEBBLE_BOT_ID"] = bot.ID
+		extraEnv["PEBBLE_HOP"] = "0"
+		if cfgPath != "" && !isComputerUse {
+			extraEnv["PEBBLE_CONFIG"] = cfgPath
+		} else {
+			delete(extraEnv, "PEBBLE_CONFIG")
+		}
+		if h.memoryDisableClaudeAutoMemory() {
+			if _, overridden := bot.Env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]; !overridden {
+				extraEnv["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
+			}
+		}
+		if scopedTok != "" {
+			extraEnv["PEBBLE_API_TOKEN"] = scopedTok
+			mcpEnv = map[string]string{"PEBBLE_API_TOKEN": scopedTok}
+		}
+		if role != "" {
+			extraEnv["PEBBLE_MCP_ROLE"] = role
+			if mcpEnv == nil {
+				mcpEnv = make(map[string]string, 1)
+			}
+			mcpEnv["PEBBLE_MCP_ROLE"] = role
+		}
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
@@ -176,6 +209,8 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 		SessionID:                "",
 		Ephemeral:                true,
 		NoPool:                   true,
+		TextOnly:                 isTextOnly,
+		SkipWorkspaceWrites:      isTextOnly || isComputerUse,
 		PermissionMode:           permMode,
 		PlatformInstructionsPath: platPath,
 		MCPCommand:               mcpCmd,

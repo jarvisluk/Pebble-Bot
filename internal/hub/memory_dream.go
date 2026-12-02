@@ -64,8 +64,22 @@ func (h *Hub) RunMemoryDream(ctx context.Context, botID string, force bool) ([]D
 	return results, nil
 }
 
+func (h *Hub) memoryDreamModel() string {
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	if h.cfg == nil {
+		return ""
+	}
+	return h.cfg.Memory.EffectiveDreamModel()
+}
+
 func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, dreamModel string, minNew int, force bool) DreamRunResult {
 	res := DreamRunResult{BotID: bot.ID}
+	if !force && strings.TrimSpace(dreamModel) == "" {
+		res.Skipped = true
+		res.Reason = "dream model not configured"
+		return res
+	}
 	h.dreamMu.Lock()
 	if h.dreamActive[bot.ID] {
 		h.dreamMu.Unlock()
@@ -119,6 +133,7 @@ func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, dreamMod
 		Model:          dreamModel,
 		PermissionMode: config.PermissionModePlan,
 		TimeoutSec:     180,
+		TextOnly:       true,
 	})
 	if err != nil {
 		res.Error = err.Error()
@@ -327,9 +342,9 @@ func (h *Hub) collectDismissedHints(botID string) []string {
 
 func (h *Hub) triggerSessionFlushAsync(botID, sessionID, reason string) {
 	// Only run background LLM session flush when automatic memory consolidation
-	// (memory.dream.enabled) is explicitly enabled (off by default to prevent
-	// silent background token spend on /reset or session overflow).
-	if h.memory == nil || h.store == nil || !h.memoryDreamEnabled() {
+	// (memory.dream.enabled) is explicitly enabled AND a dedicated dreamModel is
+	// configured (prevents silent background spend on expensive main models).
+	if h.memory == nil || h.store == nil || !h.memoryDreamEnabled() || h.memoryDreamModel() == "" {
 		return
 	}
 	h.closeMu.Lock()
@@ -370,9 +385,10 @@ func (h *Hub) triggerSessionFlushAsync(botID, sessionID, reason string) {
 			return
 		}
 
-		h.lanesMu.RLock()
-		dreamModel := h.cfg.Memory.EffectiveDreamModel()
-		h.lanesMu.RUnlock()
+		dreamModel := h.memoryDreamModel()
+		if dreamModel == "" {
+			return
+		}
 
 		prompt := memory.BuildFlushPrompt(botID, reason, strings.Join(lines, "\n"))
 		turnRes, err := h.RunIsolated(ctx, botID, prompt, IsolatedOptions{
@@ -380,6 +396,7 @@ func (h *Hub) triggerSessionFlushAsync(botID, sessionID, reason string) {
 			Model:          dreamModel,
 			PermissionMode: config.PermissionModePlan,
 			TimeoutSec:     60,
+			TextOnly:       true,
 		})
 		if err != nil || turnRes == nil {
 			if err != nil && ctx.Err() == nil {

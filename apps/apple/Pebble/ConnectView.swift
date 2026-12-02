@@ -43,14 +43,10 @@ struct ConnectView: View {
     var body: some View {
         ZStack {
             if isConnectingGate {
-                VStack(spacing: 14) {
-                    ProgressView(hub.t("connectingHost"))
-                    Button(hub.t("switchHost")) { showFormWhileConnecting = true }
-                        .buttonStyle(.bordered)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(p.page)
-                .transition(.opacity)
+                connectingGateContent
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(p.page)
+                    .transition(.opacity)
             } else if showFreshHero {
                 freshHeroContent
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -128,6 +124,47 @@ struct ConnectView: View {
             if st == .error || st == .unauthorized {
                 submitting = false
                 err = hub.connError.isEmpty ? hub.t("connFailed") : hub.connError
+            }
+        }
+    }
+
+    private var connectingGateContent: some View {
+        GeometryReader { geo in
+            ScrollView {
+                VStack(spacing: 0) {
+                    Spacer(minLength: 24)
+
+                    VStack(spacing: 24) {
+                        VStack(spacing: 14) {
+                            BotAvatar(id: "assistant", size: 104, color: pebbleColor, busy: true, showBusyDot: false)
+                            Text("Pebble")
+                                .font(.system(size: AppFont.hero, weight: .bold))
+                                .foregroundStyle(p.text)
+                            Text(hub.t("onboardHeroSub"))
+                                .font(.system(size: AppFont.body))
+                                .foregroundStyle(p.text2)
+                                .multilineTextAlignment(.center)
+                        }
+
+                        VStack(spacing: 10) {
+                            ProgressView()
+                            Text(hub.t("connectingHost"))
+                                .font(.system(size: AppFont.secondary))
+                                .foregroundStyle(p.text2)
+                                .multilineTextAlignment(.center)
+                        }
+                        .padding(.vertical, 12)
+                    }
+
+                    Spacer(minLength: 24)
+
+                    Button(hub.t("switchHost")) { showFormWhileConnecting = true }
+                        .buttonStyle(.bordered)
+                        .padding(.bottom, 24)
+                }
+                .padding(.horizontal, 24)
+                .frame(maxWidth: 408)
+                .frame(maxWidth: .infinity, minHeight: geo.size.height)
             }
         }
     }

@@ -40,13 +40,18 @@ type remoteAgentTask struct {
 
 	turnMu sync.Mutex
 
-	mu           sync.Mutex
-	running      bool
-	inTurn       bool
-	cancelled    bool
-	lastActiveAt time.Time
-	sessionID    string
-	activeCancel context.CancelFunc
+	mu                sync.Mutex
+	running           bool
+	inTurn            bool
+	cancelled         bool
+	lastActiveAt      time.Time
+	sessionID         string
+	activeCancel      context.CancelFunc
+	activeTurnID      uint64
+	nextTurnID        uint64
+	activeDispatchSeq int64
+	latestDispatchSeq int64
+	cancelledSeq      int64
 
 	scratchOnce sync.Once
 }
@@ -293,11 +298,12 @@ func (a *Agent) sendAgentWSFrame(frameType string, payload any, queueIfOffline b
 	}
 }
 
-func (a *Agent) sendAgentError(taskID, msg string) {
+func (a *Agent) sendAgentError(taskID string, dispatchSeq int64, msg string) {
 	a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{
-		TaskID: taskID,
-		Type:   AgentEventError,
-		Error:  msg,
+		TaskID:      taskID,
+		DispatchSeq: dispatchSeq,
+		Type:        AgentEventError,
+		Error:       msg,
 	}, true)
 }
 
@@ -641,12 +647,12 @@ func (a *Agent) handleAgentStart(req AgentStartRequest) {
 		return
 	}
 	if !a.hasPerm(PermAgent) {
-		a.sendAgentError(taskID, fmt.Sprintf("%q permission is not enabled on this host", PermLabel(PermAgent)))
+		a.sendAgentError(taskID, req.DispatchSeq, fmt.Sprintf("%q permission is not enabled on this host", PermLabel(PermAgent)))
 		return
 	}
 	workdir, scratchDir, err := a.resolveTaskWorkdir(req.WorkspaceID, req.Workdir, taskID)
 	if err != nil {
-		a.sendAgentError(taskID, err.Error())
+		a.sendAgentError(taskID, req.DispatchSeq, err.Error())
 		return
 	}
 	cleanupEarlyScratch := func() {
@@ -658,13 +664,13 @@ func (a *Agent) handleAgentStart(req AgentStartRequest) {
 	runner, err := reg.Get(strings.TrimSpace(req.Harness))
 	if err != nil {
 		cleanupEarlyScratch()
-		a.sendAgentError(taskID, err.Error())
+		a.sendAgentError(taskID, req.DispatchSeq, err.Error())
 		return
 	}
 	contextDir, contextPaths, err := materializeContextFiles(taskID, req.ContextFiles)
 	if err != nil {
 		cleanupEarlyScratch()
-		a.sendAgentError(taskID, err.Error())
+		a.sendAgentError(taskID, req.DispatchSeq, err.Error())
 		return
 	}
 	if contextDir != "" {
@@ -691,23 +697,35 @@ func (a *Agent) handleAgentStart(req AgentStartRequest) {
 	}
 
 	task := &remoteAgentTask{
-		taskID:         taskID,
-		bot:            bot,
-		harnessKind:    runner.Kind(),
-		workdir:        workdir,
-		scratchDir:     scratchDir,
-		mcpHubURL:      mcpHubURL,
-		extraEnv:       filterAgentExtraEnv(req.ExtraEnv),
-		permissionMode: effectiveMode,
-		lastActiveAt:   time.Now(),
-		sessionID:      strings.TrimSpace(req.SessionID),
+		taskID:            taskID,
+		bot:               bot,
+		harnessKind:       runner.Kind(),
+		workdir:           workdir,
+		scratchDir:        scratchDir,
+		mcpHubURL:         mcpHubURL,
+		extraEnv:          filterAgentExtraEnv(req.ExtraEnv),
+		permissionMode:    effectiveMode,
+		lastActiveAt:      time.Now(),
+		sessionID:         strings.TrimSpace(req.SessionID),
+		latestDispatchSeq: req.DispatchSeq,
 	}
 
 	a.pruneIdleTasks(time.Now())
 	var replaced *remoteAgentTask
+	var prevCancel context.CancelFunc
 	a.tasksMu.Lock()
 	if prev := a.tasks[taskID]; prev != nil && prev != task {
 		prev.mu.Lock()
+		if req.DispatchSeq > 0 && prev.latestDispatchSeq > req.DispatchSeq {
+			prev.mu.Unlock()
+			a.tasksMu.Unlock()
+			cleanupEarlyScratch()
+			return
+		}
+		prevCancel = prev.activeCancel
+		if req.DispatchSeq > prev.latestDispatchSeq {
+			prev.latestDispatchSeq = req.DispatchSeq
+		}
 		if !prev.running && !prev.inTurn {
 			replaced = prev
 		}
@@ -715,12 +733,15 @@ func (a *Agent) handleAgentStart(req AgentStartRequest) {
 	}
 	a.tasks[taskID] = task
 	a.tasksMu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
 	if replaced != nil {
 		replaced.cleanupScratch()
 	}
 
 	prompt := buildRemotePrompt(req.Prompt, req.ContextSummary, contextPaths)
-	a.executeAgentTurn(task, runner, prompt, effectiveMode, req.TimeoutSec, nil)
+	a.executeAgentTurn(task, runner, prompt, effectiveMode, req.TimeoutSec, nil, req.DispatchSeq)
 }
 
 func (a *Agent) handleAgentSend(req AgentSendRequest) {
@@ -729,28 +750,46 @@ func (a *Agent) handleAgentSend(req AgentSendRequest) {
 		return
 	}
 	if !a.hasPerm(PermAgent) {
-		a.sendAgentError(taskID, fmt.Sprintf("%q permission is not enabled on this host", PermLabel(PermAgent)))
+		a.sendAgentError(taskID, req.DispatchSeq, fmt.Sprintf("%q permission is not enabled on this host", PermLabel(PermAgent)))
 		return
 	}
 	a.tasksMu.Lock()
 	task := a.tasks[taskID]
 	a.tasksMu.Unlock()
 	if task == nil {
-		a.sendAgentError(taskID, fmt.Sprintf("unknown remote task %q", taskID))
+		a.sendAgentError(taskID, req.DispatchSeq, fmt.Sprintf("unknown remote task %q", taskID))
 		return
 	}
 	reg, _ := a.ensureHarnessRegistry()
 	runner, err := reg.Get(task.harnessKind)
 	if err != nil {
-		a.sendAgentError(taskID, err.Error())
+		a.sendAgentError(taskID, req.DispatchSeq, err.Error())
 		return
+	}
+	if req.DispatchSeq > 0 {
+		task.mu.Lock()
+		if req.DispatchSeq < task.latestDispatchSeq {
+			task.mu.Unlock()
+			return
+		}
+		var prevCancel context.CancelFunc
+		if req.DispatchSeq > task.latestDispatchSeq {
+			task.latestDispatchSeq = req.DispatchSeq
+			if task.running && task.activeDispatchSeq < req.DispatchSeq {
+				prevCancel = task.activeCancel
+			}
+		}
+		task.mu.Unlock()
+		if prevCancel != nil {
+			prevCancel()
+		}
 	}
 	reqMode := strings.TrimSpace(req.PermissionMode)
 	if reqMode == "" {
 		reqMode = task.permissionMode
 	}
 	effectiveMode := IntersectPermissionMode(reqMode, a.snapshotMaxPermissionMode())
-	a.executeAgentTurn(task, runner, req.Prompt, effectiveMode, req.TimeoutSec, req.ExtraEnv)
+	a.executeAgentTurn(task, runner, req.Prompt, effectiveMode, req.TimeoutSec, req.ExtraEnv, req.DispatchSeq)
 }
 
 func (a *Agent) handleAgentCancel(req AgentCancelRequest) {
@@ -760,32 +799,51 @@ func (a *Agent) handleAgentCancel(req AgentCancelRequest) {
 	}
 	a.tasksMu.Lock()
 	task := a.tasks[taskID]
-	if task != nil {
-		delete(a.tasks, taskID)
-	}
 	a.tasksMu.Unlock()
 	if task == nil {
 		return
 	}
+	var cancel context.CancelFunc
+	var removeTask bool
+	var inTurn bool
 	task.mu.Lock()
-	task.cancelled = true
-	cancel := task.activeCancel
-	inTurn := task.inTurn
+	if req.DispatchSeq > 0 {
+		if req.DispatchSeq == task.activeDispatchSeq && task.activeCancel != nil {
+			cancel = task.activeCancel
+		} else if req.DispatchSeq == task.latestDispatchSeq && req.DispatchSeq > task.activeDispatchSeq {
+			if req.DispatchSeq > task.cancelledSeq {
+				task.cancelledSeq = req.DispatchSeq
+			}
+		} else {
+			task.mu.Unlock()
+			return
+		}
+		inTurn = task.inTurn
+	} else {
+		task.cancelled = true
+		cancel = task.activeCancel
+		inTurn = task.inTurn
+		removeTask = true
+	}
 	task.mu.Unlock()
+	if removeTask && !inTurn {
+		a.tasksMu.Lock()
+		if a.tasks[taskID] == task {
+			delete(a.tasks, taskID)
+		}
+		a.tasksMu.Unlock()
+		task.cleanupScratch()
+	}
 	if cancel != nil {
 		cancel()
-	}
-	if !inTurn {
-		task.cleanupScratch()
 	}
 }
 
 func (a *Agent) cancelAllTasks(_ string) {
 	a.tasksMu.Lock()
 	tasks := make([]*remoteAgentTask, 0, len(a.tasks))
-	for tid, t := range a.tasks {
+	for _, t := range a.tasks {
 		tasks = append(tasks, t)
-		delete(a.tasks, tid)
 	}
 	a.tasksMu.Unlock()
 
@@ -795,24 +853,35 @@ func (a *Agent) cancelAllTasks(_ string) {
 		cancel := t.activeCancel
 		inTurn := t.inTurn
 		t.mu.Unlock()
+		if !inTurn {
+			a.tasksMu.Lock()
+			if a.tasks[t.taskID] == t {
+				delete(a.tasks, t.taskID)
+			}
+			a.tasksMu.Unlock()
+			t.cleanupScratch()
+		}
 		if cancel != nil {
 			cancel()
-		}
-		if !inTurn {
-			t.cleanupScratch()
 		}
 	}
 }
 
-func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, prompt, effectiveMode string, timeoutSec int, turnExtraEnv map[string]string) {
+func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, prompt, effectiveMode string, timeoutSec int, turnExtraEnv map[string]string, dispatchSeq int64) {
 	task.turnMu.Lock()
 	defer task.turnMu.Unlock()
 
+	a.tasksMu.Lock()
+	curRegistered := a.tasks[task.taskID]
+	a.tasksMu.Unlock()
+	if curRegistered != task {
+		return
+	}
 	task.mu.Lock()
 	if task.cancelled {
 		task.mu.Unlock()
 		task.cleanupScratch()
-		a.sendAgentError(task.taskID, "task cancelled")
+		a.sendAgentError(task.taskID, dispatchSeq, "task cancelled")
 		return
 	}
 	task.inTurn = true
@@ -838,23 +907,46 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 		if cancelled {
 			task.cleanupScratch()
 		}
-		a.sendAgentError(task.taskID, "node agent stopped")
+		a.sendAgentError(task.taskID, dispatchSeq, "node agent stopped")
 		return
 	}
 	turnCtx, cancel := context.WithTimeout(baseCtx, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
 
 	task.mu.Lock()
+	if dispatchSeq > 0 && task.latestDispatchSeq > dispatchSeq {
+		task.inTurn = false
+		task.lastActiveAt = time.Now()
+		task.mu.Unlock()
+		return
+	}
+	if dispatchSeq > 0 && task.cancelledSeq >= dispatchSeq {
+		task.inTurn = false
+		task.lastActiveAt = time.Now()
+		task.mu.Unlock()
+		a.sendAgentError(task.taskID, dispatchSeq, "task cancelled")
+		return
+	}
+	task.nextTurnID++
+	turnID := task.nextTurnID
 	task.running = true
+	task.activeTurnID = turnID
+	task.activeDispatchSeq = dispatchSeq
+	if dispatchSeq > task.latestDispatchSeq {
+		task.latestDispatchSeq = dispatchSeq
+	}
 	task.activeCancel = cancel
 	sessionID := task.sessionID
 	task.mu.Unlock()
 
 	defer func() {
 		task.mu.Lock()
-		task.running = false
+		if task.activeTurnID == turnID {
+			task.running = false
+			task.activeCancel = nil
+			task.activeDispatchSeq = 0
+		}
 		task.inTurn = false
-		task.activeCancel = nil
 		task.lastActiveAt = time.Now()
 		cancelled := task.cancelled
 		task.mu.Unlock()
@@ -867,6 +959,19 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 			task.cleanupScratch()
 		}
 	}()
+
+	isCurrentTurn := func() bool {
+		a.tasksMu.Lock()
+		curTask := a.tasks[task.taskID]
+		a.tasksMu.Unlock()
+		if curTask != task {
+			return false
+		}
+		task.mu.Lock()
+		ok := task.running && task.activeTurnID == turnID && (dispatchSeq == 0 || task.latestDispatchSeq <= dispatchSeq)
+		task.mu.Unlock()
+		return ok
+	}
 
 	pebbleBin := resolveNodePebbleBinary()
 	var mcpCmd []string
@@ -894,16 +999,17 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 	if apiToken != "" {
 		mcpEnv["PEBBLE_API_TOKEN"] = apiToken
 	}
-	for _, key := range []string{
+	for _, k := range []string{
 		"PEBBLE_MCP_ROLE",
 		"PEBBLE_MCP_TOOLSET",
+		"PEBBLE_TASK_KIND",
+		"PEBBLE_DEVICE_ID",
 		"PEBBLE_RIPPLE_ID",
 		"PEBBLE_RIPPLE_ALIAS",
 		"PEBBLE_RIPPLE_ROLE",
-		"PEBBLE_TASK_KIND",
 	} {
-		if val := strings.TrimSpace(extraEnv[key]); val != "" {
-			mcpEnv[key] = val
+		if v := strings.TrimSpace(extraEnv[k]); v != "" {
+			mcpEnv[k] = v
 		}
 	}
 
@@ -911,38 +1017,42 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 	botCopy.PermissionMode = effectiveMode
 
 	a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{
-		TaskID: task.taskID,
-		Type:   AgentEventStatus,
-		Status: "running",
+		TaskID:      task.taskID,
+		DispatchSeq: dispatchSeq,
+		Type:        AgentEventStatus,
+		Status:      "running",
 	}, false)
 
 	res, err := runner.RunTurn(turnCtx, harness.RunOptions{
-		Bot:            botCopy,
-		Prompt:         prompt,
-		SessionID:      sessionID,
-		PermissionMode: effectiveMode,
-		NoPool:         true,
-		MCPCommand:     mcpCmd,
-		MCPEnv:         mcpEnv,
-		ExtraEnv:       extraEnv,
+		Bot:                 botCopy,
+		Prompt:              prompt,
+		SessionID:           sessionID,
+		PermissionMode:      effectiveMode,
+		NoPool:              true,
+		SkipWorkspaceWrites: true,
+		MCPCommand:          mcpCmd,
+		MCPEnv:              mcpEnv,
+		ExtraEnv:            extraEnv,
 		OnText: func(chunk string) {
-			if chunk == "" {
+			if chunk == "" || !isCurrentTurn() {
 				return
 			}
 			a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{
-				TaskID: task.taskID,
-				Type:   AgentEventChunk,
-				Chunk:  chunk,
+				TaskID:      task.taskID,
+				DispatchSeq: dispatchSeq,
+				Type:        AgentEventChunk,
+				Chunk:       chunk,
 			}, false)
 		},
 		OnToolUse: func(toolName string) {
-			if toolName == "" {
+			if toolName == "" || !isCurrentTurn() {
 				return
 			}
 			a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{
-				TaskID:   task.taskID,
-				Type:     AgentEventToolUse,
-				ToolName: toolName,
+				TaskID:      task.taskID,
+				DispatchSeq: dispatchSeq,
+				Type:        AgentEventToolUse,
+				ToolName:    toolName,
 			}, false)
 		},
 		OnPermission: func(pCtx context.Context, req harness.PermissionRequest) (harness.PermissionResponse, error) {
@@ -953,21 +1063,31 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 		},
 	})
 	if err != nil {
+		if !isCurrentTurn() {
+			return
+		}
 		msg := err.Error()
 		if errors.Is(err, context.Canceled) {
 			msg = "task cancelled"
 		}
-		a.sendAgentError(task.taskID, msg)
+		a.sendAgentError(task.taskID, dispatchSeq, msg)
+		return
+	}
+
+	if !isCurrentTurn() {
 		return
 	}
 
 	var doneEvt AgentEvent
 	doneEvt.TaskID = task.taskID
+	doneEvt.DispatchSeq = dispatchSeq
 	doneEvt.Type = AgentEventDone
 	if res != nil {
 		if res.SessionID != "" {
 			task.mu.Lock()
-			task.sessionID = res.SessionID
+			if task.activeTurnID == turnID && (dispatchSeq == 0 || task.latestDispatchSeq <= dispatchSeq) {
+				task.sessionID = res.SessionID
+			}
 			task.mu.Unlock()
 		}
 		doneEvt.Text = res.Text

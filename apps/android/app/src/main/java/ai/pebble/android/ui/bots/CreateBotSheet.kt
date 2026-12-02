@@ -37,7 +37,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.painterResource
+import ai.pebble.android.ui.theme.pebbleTopAppBarColors
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -179,14 +181,15 @@ fun CreateBotSheet(
     val ph = per.ifEmpty { resolveDefaultModel(store.settings?.defaultModel.orEmpty(), harness) }
     val cands = store.models[harness].orEmpty()
 
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+
     Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = p.page,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = p.page,
-                    titleContentColor = p.text,
-                ),
+                scrollBehavior = scrollBehavior,
+                colors = pebbleTopAppBarColors(containerColor = p.page, scrolledContainerColor = p.card),
                 navigationIcon = {
                     IconButton(onClick = onClose) {
                         Icon(painterResource(PebbleIcons.Close), contentDescription = store.t("close"), tint = p.text)

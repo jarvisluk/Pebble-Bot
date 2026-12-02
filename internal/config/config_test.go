@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -176,7 +177,7 @@ func TestPlatformInstructionsAndOpenCodeSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected .pebble/context.json: %v", err)
 	}
-	if ctxInfo.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && ctxInfo.Mode().Perm() != 0o600 {
 		t.Fatalf("expected 0600 permissions on .pebble/context.json, got %o", ctxInfo.Mode().Perm())
 	}
 	wsCtx, ok := ReadWorkspaceContext(cfg.Bots[0].Workspace)

@@ -39,9 +39,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import ai.pebble.android.ui.theme.pebbleTopAppBarColors
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.ui.nav.PebbleRouter
 import ai.pebble.android.ui.theme.CardDivider
@@ -71,6 +73,7 @@ enum class SettingsTab(val titleKey: String, @DrawableRes val icon: Int) {
     REMOTE("tabRemote", PebbleIcons.Devices),
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsSidebar(
     store: PebbleStore,
@@ -80,18 +83,18 @@ fun SettingsSidebar(
     onBack: () -> Unit,
 ) {
     val p = LocalPalette.current
+    val baseColor = if (compact) p.page else p.card
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (compact) p.page else p.card),
+            .background(baseColor)
+            .nestedScroll(scrollBehavior.nestedScrollConnection),
     ) {
-        @OptIn(ExperimentalMaterial3Api::class)
         TopAppBar(
-            colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = if (compact) p.page else p.card,
-                titleContentColor = p.text,
-            ),
+            scrollBehavior = scrollBehavior,
+            colors = pebbleTopAppBarColors(containerColor = baseColor),
             navigationIcon = {
                 IconButton(onClick = onBack) {
                     Icon(painterResource(PebbleIcons.ArrowBack), contentDescription = store.t("backToChat"), tint = p.text)
@@ -340,14 +343,15 @@ fun SettingsDetailScreen(
         )
     }
 
+    val detailScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+
     Scaffold(
+        modifier = Modifier.nestedScroll(detailScrollBehavior.nestedScrollConnection),
         containerColor = p.page,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = p.page,
-                    titleContentColor = p.text,
-                ),
+                scrollBehavior = detailScrollBehavior,
+                colors = pebbleTopAppBarColors(containerColor = p.page, scrolledContainerColor = p.card),
                 navigationIcon = {
                     if (compact) {
                         IconButton(onClick = onBack, enabled = !saving) {

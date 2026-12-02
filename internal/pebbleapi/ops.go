@@ -29,6 +29,7 @@ type NodeFileRequest struct {
 
 type DesktopTaskRequest struct {
 	Goal       string
+	Mode       string // "" | "desktop" | "browser"
 	NodeID     string
 	App        string
 	TimeoutSec int
@@ -298,13 +299,17 @@ func (c *Client) DesktopTask(ctx context.Context, req DesktopTaskRequest) ([]byt
 	if strings.TrimSpace(req.Goal) == "" {
 		return nil, errors.New("goal is required")
 	}
-	return c.DoJSON(ctx, http.MethodPost, "/api/desktop/task", map[string]any{
+	payload := map[string]any{
 		"botId":      c.selfBotID,
 		"nodeId":     req.NodeID,
 		"goal":       req.Goal,
 		"app":        req.App,
 		"timeoutSec": req.TimeoutSec,
-	})
+	}
+	if mode := strings.TrimSpace(req.Mode); mode != "" {
+		payload["mode"] = mode
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/api/desktop/task", payload)
 }
 
 func (c *Client) DesktopTakeover(ctx context.Context, req DesktopTakeoverRequest) ([]byte, error) {

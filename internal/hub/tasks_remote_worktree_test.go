@@ -282,6 +282,9 @@ func TestRemoteBotTaskLifecycleApprovalsFollowUpAndCancel(t *testing.T) {
 	if firstOpts.ExtraEnv["PEBBLE_URL"] != "http://127.0.0.1:3799" {
 		t.Fatalf("expected MCPHubURL propagated to remote PEBBLE_URL, got %v", firstOpts.ExtraEnv)
 	}
+	if firstOpts.ExtraEnv["AGENT_BROWSER_SESSION"] != "bot-ops" {
+		t.Fatalf("expected AGENT_BROWSER_SESSION=bot-ops propagated to remote worker, got %v", firstOpts.ExtraEnv)
+	}
 
 	// Verify wake delivery fired.
 	select {
@@ -665,5 +668,245 @@ func TestBotTaskWorktreeIsolationCheckpointDiffAndRollback(t *testing.T) {
 	// Verify errors.Is works cleanly with ErrTaskNotFound.
 	if _, err := h.GetTaskDiff(context.Background(), "nonexistent"); !errors.Is(err, state.ErrTaskNotFound) {
 		t.Fatalf("expected ErrTaskNotFound, got %v", err)
+	}
+}
+
+func TestSubtaskIsolationEnvBrowserSessionPromptsAndRemoteRipple(t *testing.T) {
+	t.Parallel()
+	repo := initTestGitRepo(t)
+
+	var (
+		mu       sync.Mutex
+		captured = make(map[string]harness.RunOptions)
+	)
+	localH := &taskTestHarness{
+		kind: "isofake",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			tid := opts.ExtraEnv["PEBBLE_TASK_ID"]
+			mu.Lock()
+			captured[tid] = opts
+			mu.Unlock()
+			if strings.Contains(opts.Prompt, "edit-in-wt") {
+				if err := os.WriteFile(filepath.Join(opts.Bot.Workspace, "feature.txt"), []byte("clean\n"), 0o644); err != nil {
+					return nil, err
+				}
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s-" + tid, Text: "ok"}, nil
+		},
+	}
+
+	h, _ := newTaskTestHub(t, localH, func(cfg *config.HubConfig) {
+		cfg.HTTP = config.HTTPConfig{Host: "127.0.0.1", Port: 3798}
+		cfg.Bots[0].Workspace = repo
+		cfg.Bots = append(cfg.Bots, config.BotConfig{
+			ID:        "custom",
+			Name:      "Custom",
+			Workspace: filepath.Join(cfg.ProjectRoot, "workspaces", "custom"),
+			Harness:   "isofake",
+			Env: map[string]string{
+				"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "0",
+				"AGENT_BROWSER_SESSION":           "pinned-custom-session",
+			},
+		})
+		_ = os.MkdirAll(cfg.Bots[1].Workspace, 0o755)
+	})
+
+	// 1. Two parallel local worktree workers get SkipWorkspaceWrites=true, slim worker prompt,
+	// CLAUDE_CODE_DISABLE_AUTO_MEMORY=1, distinct per-task AGENT_BROWSER_SESSION, and clean git diff.
+	wt1, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:     "ops",
+		Kind:      state.TaskKindWorker,
+		Prompt:    "edit-in-wt 1",
+		Isolation: state.TaskIsolationWorktree,
+		Delivery:  state.TaskDeliverySilent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt2, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:     "ops",
+		Kind:      state.TaskKindWorker,
+		Prompt:    "worktree 2",
+		Isolation: state.TaskIsolationWorktree,
+		Delivery:  state.TaskDeliverySilent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rtTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:     "ops",
+		Kind:      state.TaskKindRoutine,
+		Prompt:    "routine check",
+		Isolation: state.TaskIsolationTempDir,
+		Delivery:  state.TaskDeliverySilent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deskTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:    "ops",
+		Kind:     state.TaskKindDesktop,
+		Prompt:   "desktop check",
+		MCPRole:  "computer_use",
+		Delivery: state.TaskDeliverySilent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	overrideTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:    "custom",
+		Kind:     state.TaskKindWorker,
+		Prompt:   "respect bot env overrides",
+		Delivery: state.TaskDeliverySilent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqEnvOverrideTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:    "ops",
+		Kind:     state.TaskKindWorker,
+		Prompt:   "respect req extraEnv override",
+		ExtraEnv: map[string]string{"AGENT_BROWSER_SESSION": "explicit-req-sess"},
+		Delivery: state.TaskDeliverySilent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range []string{wt1.ID, wt2.ID, rtTask.ID, deskTask.ID, overrideTask.ID, reqEnvOverrideTask.ID} {
+		done, err := h.WaitTask(context.Background(), id)
+		if err != nil || done.Status != state.TaskStatusCompleted {
+			t.Fatalf("task %s failed: %+v err=%v", id, done, err)
+		}
+	}
+
+	mu.Lock()
+	o1 := captured[wt1.ID]
+	o2 := captured[wt2.ID]
+	oRt := captured[rtTask.ID]
+	oDesk := captured[deskTask.ID]
+	oCustom := captured[overrideTask.ID]
+	oReqOv := captured[reqEnvOverrideTask.ID]
+	mu.Unlock()
+
+	if !o1.SkipWorkspaceWrites || !o2.SkipWorkspaceWrites || !oRt.SkipWorkspaceWrites || !oDesk.SkipWorkspaceWrites {
+		t.Fatalf("expected SkipWorkspaceWrites=true for worktree/temp_dir/desktop: wt1=%v wt2=%v rt=%v desk=%v",
+			o1.SkipWorkspaceWrites, o2.SkipWorkspaceWrites, oRt.SkipWorkspaceWrites, oDesk.SkipWorkspaceWrites)
+	}
+	if o1.PlatformInstructionsPath != "" || !strings.Contains(o1.SystemPromptAppend, "# Pebble Sub-bot Worker Guide") || strings.Contains(o1.SystemPromptAppend, "proactively start a Ripple") {
+		t.Fatalf("expected slim worker SystemPromptAppend without Main Bot PEBBLE.md, got path=%q append=%q", o1.PlatformInstructionsPath, o1.SystemPromptAppend)
+	}
+	if oRt.PlatformInstructionsPath != "" || !strings.Contains(oRt.SystemPromptAppend, "# Pebble Routine Task Guide") {
+		t.Fatalf("expected slim routine SystemPromptAppend, got path=%q append=%q", oRt.PlatformInstructionsPath, oRt.SystemPromptAppend)
+	}
+	if oDesk.PlatformInstructionsPath != "" || oDesk.SystemPromptAppend != "" {
+		t.Fatalf("expected no PEBBLE.md / SystemPromptAppend for computer_use desktop task, got path=%q append=%q", oDesk.PlatformInstructionsPath, oDesk.SystemPromptAppend)
+	}
+
+	// Browser session isolation: parallel workers & routines get task-<id>; desktop keeps bot-<id>; overrides preserved.
+	if o1.ExtraEnv["AGENT_BROWSER_SESSION"] != "task-"+wt1.ID || o2.ExtraEnv["AGENT_BROWSER_SESSION"] != "task-"+wt2.ID || o1.ExtraEnv["AGENT_BROWSER_SESSION"] == o2.ExtraEnv["AGENT_BROWSER_SESSION"] {
+		t.Fatalf("expected distinct task-scoped AGENT_BROWSER_SESSION, got wt1=%q wt2=%q", o1.ExtraEnv["AGENT_BROWSER_SESSION"], o2.ExtraEnv["AGENT_BROWSER_SESSION"])
+	}
+	if oRt.ExtraEnv["AGENT_BROWSER_SESSION"] != "task-"+rtTask.ID {
+		t.Fatalf("expected routine AGENT_BROWSER_SESSION=task-%s, got %q", rtTask.ID, oRt.ExtraEnv["AGENT_BROWSER_SESSION"])
+	}
+	if oDesk.ExtraEnv["AGENT_BROWSER_SESSION"] != "bot-ops" {
+		t.Fatalf("expected desktop task to keep bot-ops browser session, got %q", oDesk.ExtraEnv["AGENT_BROWSER_SESSION"])
+	}
+	if _, exists := oCustom.ExtraEnv["AGENT_BROWSER_SESSION"]; exists {
+		t.Fatalf("expected bot.Env AGENT_BROWSER_SESSION override to avoid ExtraEnv overwrite, got %+v", oCustom.ExtraEnv)
+	}
+	if oReqOv.ExtraEnv["AGENT_BROWSER_SESSION"] != "explicit-req-sess" {
+		t.Fatalf("expected req.ExtraEnv AGENT_BROWSER_SESSION preserved, got %q", oReqOv.ExtraEnv["AGENT_BROWSER_SESSION"])
+	}
+
+	// Auto-memory disable env injected on local task unless overridden in bot.Env.
+	if o1.ExtraEnv["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] != "1" {
+		t.Fatalf("expected CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 on local task, got %+v", o1.ExtraEnv)
+	}
+	if _, exists := oCustom.ExtraEnv["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]; exists {
+		t.Fatalf("expected bot.Env CLAUDE_CODE_DISABLE_AUTO_MEMORY override respected, got %+v", oCustom.ExtraEnv)
+	}
+
+	// Worktree diff contains ONLY feature.txt (no CLAUDE.md / .claude/skills pollution).
+	diffRes, err := h.GetTaskDiff(context.Background(), wt1.ID)
+	if err != nil {
+		t.Fatalf("GetTaskDiff failed: %v", err)
+	}
+	if len(diffRes.Files) != 1 || diffRes.Files[0].Path != "feature.txt" {
+		t.Fatalf("expected clean worktree diff with only feature.txt, got %+v", diffRes.Files)
+	}
+
+	// 2. Remote Ripple worker receives PEBBLE_TASK_KIND, PEBBLE_RIPPLE_*, CLAUDE_CODE_DISABLE_AUTO_MEMORY, and SkipWorkspaceWrites=true.
+	srv := startTestNodeWSServer(t, h, nil)
+	var (
+		remMu   sync.Mutex
+		remOpts harness.RunOptions
+	)
+	remFake := &taskTestHarness{
+		kind: "isofake",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			remMu.Lock()
+			remOpts = opts
+			remMu.Unlock()
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rem-rpl-1", Text: "done"}, nil
+		},
+	}
+	remReg := harness.NewRegistry()
+	remReg.Register(remFake)
+	remAgent := node.NewAgent(node.AgentOptions{
+		NodeID:          "remote-rpl-node",
+		BaseURL:         srv.URL,
+		Permissions:     []string{node.PermAgent},
+		Enabled:         true,
+		HarnessRegistry: remReg,
+	})
+	defer remAgent.Close()
+	waitForHubCondition(t, 5*time.Second, func() bool {
+		info, ok := h.Nodes().Get("remote-rpl-node")
+		return ok && info.Connected && info.Transport == "ws"
+	}, "remote-rpl-node connected")
+	time.Sleep(25 * time.Millisecond)
+
+	remTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:    "ops",
+		Kind:     state.TaskKindWorker,
+		Prompt:   "remote ripple slice",
+		DeviceID: "remote-rpl-node",
+		RippleID: "rpl_remote_1",
+		Alias:    "builder",
+		Role:     state.TaskRoleWorker,
+		Delivery: state.TaskDeliverySilent,
+	})
+	if err != nil {
+		t.Fatalf("SpawnTask remote ripple failed: %v", err)
+	}
+	doneRem, err := h.WaitTask(context.Background(), remTask.ID)
+	if err != nil || doneRem.Status != state.TaskStatusCompleted {
+		t.Fatalf("remote ripple task failed: %+v err=%v", doneRem, err)
+	}
+	remMu.Lock()
+	gotRem := remOpts
+	remMu.Unlock()
+
+	if !gotRem.SkipWorkspaceWrites {
+		t.Fatal("expected SkipWorkspaceWrites=true on remote ripple worker")
+	}
+	for k, want := range map[string]string{
+		"PEBBLE_TASK_KIND":    state.TaskKindWorker,
+		"PEBBLE_DEVICE_ID":    "remote-rpl-node",
+		"PEBBLE_RIPPLE_ID":    "rpl_remote_1",
+		"PEBBLE_RIPPLE_ALIAS": "builder",
+		"PEBBLE_RIPPLE_ROLE":  state.TaskRoleWorker,
+	} {
+		if gotRem.ExtraEnv[k] != want {
+			t.Fatalf("remote ExtraEnv[%q] = %q, want %q", k, gotRem.ExtraEnv[k], want)
+		}
+		if gotRem.MCPEnv[k] != want {
+			t.Fatalf("remote MCPEnv[%q] = %q, want %q", k, gotRem.MCPEnv[k], want)
+		}
+	}
+	if gotRem.ExtraEnv["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] != "1" {
+		t.Fatalf("expected remote CLAUDE_CODE_DISABLE_AUTO_MEMORY=1, got %+v", gotRem.ExtraEnv)
 	}
 }

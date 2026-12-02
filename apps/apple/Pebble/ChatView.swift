@@ -110,34 +110,32 @@ struct ChatView: View {
             }
             topBanners(pal)
             thread(pal)
-            if !inDesktopSidebar {
-                BotChatTaskStrip(
-                    botId: botId,
-                    pal: pal,
-                    onSelectTask: { task in
-                        router.openTask(botId: botId, task: task)
-                    },
-                    onSelectRipple: { ripple in
-                        router.openRipple(botId: botId, ripple: ripple)
+                .hubSafeAreaBar(edge: .bottom, fadeColor: inDesktopSidebar ? p.card : p.page) {
+                    VStack(spacing: 0) {
+                        if !inDesktopSidebar {
+                            BotChatTaskStrip(
+                                botId: botId,
+                                pal: pal,
+                                onSelectTask: { task in
+                                    router.openTask(botId: botId, task: task)
+                                },
+                                onSelectRipple: { ripple in
+                                    router.openRipple(botId: botId, ripple: ripple)
+                                }
+                            )
+                        }
+                        ChatComposerView(
+                            botId: botId,
+                            name: name,
+                            isBusy: bot?.isBusy ?? false,
+                            inDesktopSidebar: inDesktopSidebar,
+                            pal: pal,
+                            commands: commands,
+                            pendingDrop: pendingDrop,
+                            sendErr: $sendErr
+                        )
                     }
-                )
-            }
-            ChatComposerView(
-                botId: botId,
-                name: name,
-                isBusy: bot?.isBusy ?? false,
-                inDesktopSidebar: inDesktopSidebar,
-                pal: pal,
-                commands: commands,
-                pendingDrop: pendingDrop,
-                sendErr: $sendErr
-            )
-            .background(inDesktopSidebar ? Color.clear : p.page)
-            .overlay(alignment: .top) {
-                if inDesktopSidebar {
-                    Rectangle().fill(p.s2).frame(height: 0.5)
                 }
-            }
         }
             .task(id: botId) {
                 commands = []

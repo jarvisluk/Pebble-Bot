@@ -243,5 +243,12 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             val st = runCatching { HubJson.decodeFromJsonElement<UpdateStatus>(p) }.getOrNull() ?: return
             updateStatus = st
         }
+        "resync_required" -> {
+            scope.launch {
+                if (seq == connSeq) {
+                    resyncSnapshotImpl(url, tok, seq)
+                }
+            }
+        }
     }
 }

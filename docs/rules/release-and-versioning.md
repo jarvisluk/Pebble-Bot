@@ -81,13 +81,11 @@ git push origin main v0.2.0
 
 | 产物 | 生成入口 | 说明 |
 |---|---|---|
-| `pebble_<ver>_linux_amd64.tar.gz`<br>`pebble_<ver>_linux_arm64.tar.gz`<br>`pebble_<ver>_darwin_arm64.tar.gz`<br>`pebble_<ver>_darwin_amd64.tar.gz` | `make release-cli` | 独立 `pebble` CLI / Server（内嵌 Web UI，支持 `pebble version [--json]`） |
+| `pebble_<ver>_linux_amd64.tar.gz`<br>`pebble_<ver>_linux_arm64.tar.gz`<br>`pebble_<ver>_darwin_arm64.tar.gz`<br>`pebble_<ver>_darwin_amd64.tar.gz`<br>`pebble_<ver>_windows_amd64.zip`<br>`pebble_<ver>_windows_arm64.zip` | `make release-cli` | 独立 `pebble` CLI / Server（内嵌 Web UI，支持 `pebble version [--json]`） |
 | `Pebble_<ver>_macos_<arch>.dmg`<br>`Pebble_<ver>_macos_<arch>.zip` | `make release-macos` | macOS 原生 `Pebble.app`（内置 `pebble` sidecar、`agent-desktop`、`agent-browser`） |
 | `Pebble_<ver>_android.apk` | `make release-android` | Android Release APK（含 `libbothub.so` 隧道库与单测门禁） |
 | `SHA256SUMS.txt` | `make release-checksums` | 全量发布产物 SHA-256 校验清单 |
 | `Pebble-iOS-<ver>.xcarchive` | `make release-ios` | 仅本地 Xcode Archive / TestFlight 分发（不向 GitHub Release 传未签名 IPA） |
-
-> 注：`windows/amd64` 独立 CLI 暂未纳入默认发布矩阵，因当前 `internal/harness` 仍依赖 Unix 进程组系统调用（`Setpgid` / `syscall.Kill`）。待进程管理层跨平台抽象完成后，可在 `PLATFORMS` 中补充 `windows/amd64`。
 
 ### 4.3 本地兜底发布 & iOS TestFlight
 

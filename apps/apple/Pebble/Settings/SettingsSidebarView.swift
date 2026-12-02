@@ -76,7 +76,7 @@ struct SettingsSidebarView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 12)
             }
-            .safeAreaInset(edge: .top, spacing: 0) {
+            .hubSafeAreaBar(edge: .top) {
                 HStack {
                     Button {
                         router.requestExitSettings()

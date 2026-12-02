@@ -642,7 +642,7 @@
 .sug.g { background: var(--sage); color: var(--sage-ink); }
 .sug.n { background: var(--card); color: var(--text-2); }
 
-.composer-wrap { position: absolute; left: 0; right: 0; bottom: 0; z-index: 10; padding: 0 24px 8px; pointer-events: none; }
+.composer-wrap { position: absolute; left: 0; right: 0; bottom: 0; z-index: 10; padding: 28px 24px 8px; pointer-events: none; background: linear-gradient(to bottom, transparent 0, var(--composer-fade, var(--page)) 36px); }
 .composer-attachments { max-width: 760px; margin: 0 auto 8px; display: flex; flex-wrap: wrap; gap: 8px; pointer-events: auto; }
 .att-chip { position: relative; display: inline-flex; align-items: center; gap: 8px; background: var(--card); border: 1px solid var(--s2); border-radius: var(--r-row); padding: 6px 26px 6px 8px; max-width: 240px; min-height: 40px; }
 .att-chip.is-img { padding: 4px; width: 56px; height: 56px; justify-content: center; }

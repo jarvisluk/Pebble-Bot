@@ -22,24 +22,29 @@ import (
 )
 
 func TestAppendPathIfMissing(t *testing.T) {
-	got := AppendPathIfMissing("/usr/bin:/bin", "/App/Contents/Resources/bin")
-	want := "/usr/bin:/bin:/App/Contents/Resources/bin"
+	sep := string(os.PathListSeparator)
+	base := "/usr/bin" + sep + "/bin"
+	extra := filepath.FromSlash("/App/Contents/Resources/bin")
+	got := AppendPathIfMissing(base, extra)
+	want := "/usr/bin" + sep + "/bin" + sep + extra
 	if got != want {
 		t.Fatalf("AppendPathIfMissing = %q, want %q", got, want)
 	}
-	dup := AppendPathIfMissing("/usr/bin:/App/Contents/Resources/bin:/bin", "/App/Contents/Resources/bin/")
-	if dup != "/usr/bin:/App/Contents/Resources/bin:/bin" {
+	withDup := "/usr/bin" + sep + extra + sep + "/bin"
+	dup := AppendPathIfMissing(withDup, extra+string(os.PathSeparator))
+	if dup != withDup {
 		t.Fatalf("expected deduplicated PATH, got %q", dup)
 	}
 }
 
 func TestChromiumExecutableFromHandlers(t *testing.T) {
-	edge := "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
-	chrome := "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-	arc := "/Users/u/Applications/Arc.app/Contents/MacOS/Arc"
+	edge := filepath.FromSlash("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge")
+	chrome := filepath.FromSlash("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+	arc := filepath.FromSlash("/Users/u/Applications/Arc.app/Contents/MacOS/Arc")
+	home := filepath.FromSlash("/Users/u")
 
 	plistChrome := []byte(`{"LSHandlers":[{"LSHandlerURLScheme":"https","LSHandlerRoleAll":"com.google.chrome"}]}`)
-	got := ChromiumExecutableFromHandlers(plistChrome, "/Users/u", func(p string) bool {
+	got := ChromiumExecutableFromHandlers(plistChrome, home, func(p string) bool {
 		return p == edge || p == chrome
 	})
 	if got != chrome {
@@ -47,7 +52,7 @@ func TestChromiumExecutableFromHandlers(t *testing.T) {
 	}
 
 	plistArc := []byte(`{"LSHandlers":[{"LSHandlerContentType":"com.apple.default-app.web-browser","LSHandlerRoleAll":"company.thebrowser.browser"}]}`)
-	got = ChromiumExecutableFromHandlers(plistArc, "/Users/u", func(p string) bool {
+	got = ChromiumExecutableFromHandlers(plistArc, home, func(p string) bool {
 		return p == filepath.Clean(arc) || p == chrome
 	})
 	if got != arc {
@@ -55,14 +60,14 @@ func TestChromiumExecutableFromHandlers(t *testing.T) {
 	}
 
 	plistSafari := []byte(`{"LSHandlers":[{"LSHandlerURLScheme":"https","LSHandlerRoleAll":"com.apple.safari"}]}`)
-	got = ChromiumExecutableFromHandlers(plistSafari, "/Users/u", func(p string) bool {
+	got = ChromiumExecutableFromHandlers(plistSafari, home, func(p string) bool {
 		return p == chrome
 	})
 	if got != chrome {
 		t.Fatalf("expected fallback to Chrome when Safari is default, got %q", got)
 	}
 
-	got = ChromiumExecutableFromHandlers(nil, "/Users/u", func(string) bool { return false })
+	got = ChromiumExecutableFromHandlers(nil, home, func(string) bool { return false })
 	if got != "" {
 		t.Fatalf("expected empty when no Chromium installed, got %q", got)
 	}

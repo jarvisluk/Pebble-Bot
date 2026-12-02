@@ -16,7 +16,7 @@
 3. **临时隔离 Bot**：通过 `POST /api/bots?validate=1` 在远端创建带 `e2e-reg-` 前缀、`privateSessions=true`、`permissionMode=auto` 的临时 Bot，绝不触碰生产 Bot。
 4. **真实客户端直连并执行任务**：
    - **macOS**：以临时 `PEBBLE_DATA_DIR` + `PEBBLE_E2E_SKIP_UNBOX=1` + `PEBBLE_E2E_BOT_ID` 隔离拉起新包，**不覆盖本机日常 `~/Library/Application Support/pebble/desktop.json`**，通过 `agent-desktop` 驱动真实输入框发送任务；
-   - **iOS / iPadOS**：通过组合 Deep Link `pebble://connect?link=<encoded>&bot=<id>` 直连远端并自动进入临时 Bot，使用 `agent-device` 驱动发送；
+   - **iOS / iPadOS**：优先复用标准 1+1 模拟器（`iPhone 17 Pro` + `iPad Pro 11-inch (M5)`；若本会话额外启动了其他型号，收尾时须显式 `device_close(shutdown=true)` 关机），通过组合 Deep Link `pebble://connect?link=<encoded>&bot=<id>` 直连远端并自动进入临时 Bot，使用 `agent-device` 驱动发送；
    - **Android**：`adb install -r` 安装最新 Release APK，通过 `ACTION_VIEW` 打开组合 Deep Link，用 `uiautomator` + `testTag` 定位并驱动发送；
    - **Web**：经 `pebble connect` 真实 Tailcat 代理打开 `/?bot=<id>`，`/api/login` 登录，使用 `agent-browser` 驱动发送。
 5. **双源校验与自动清理**：

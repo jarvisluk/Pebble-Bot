@@ -299,18 +299,20 @@ type NodeAgentDispatcher interface {
 	StartAgentTask(ctx context.Context, nodeID string, req AgentStartRequest, cb AgentTaskCallbacks) error
 	SendAgentTask(ctx context.Context, nodeID string, req AgentSendRequest) error
 	CancelAgentTask(ctx context.Context, nodeID, taskID, reason string) error
+	CancelAgentTaskWithDispatch(ctx context.Context, nodeID, taskID string, dispatchSeq int64, reason string) error
 }
 
 const defaultMaxIdleAgentTasks = 64
 
 type agentTaskEntry struct {
-	nodeID  string
-	taskID  string
-	cb      AgentTaskCallbacks
-	running bool
-	doneAt  time.Time
-	ctx     context.Context
-	cancel  context.CancelFunc
+	nodeID      string
+	taskID      string
+	dispatchSeq int64
+	cb          AgentTaskCallbacks
+	running     bool
+	doneAt      time.Time
+	ctx         context.Context
+	cancel      context.CancelFunc
 }
 
 var _ NodeAgentDispatcher = (*Registry)(nil)
@@ -741,9 +743,10 @@ func (r *Registry) notifyLostTasks(nodeID string, lost []*agentTaskEntry, offlin
 		lostIDs = append(lostIDs, task.taskID)
 		if task.cb.OnEvent != nil {
 			task.cb.OnEvent(AgentEvent{
-				TaskID: task.taskID,
-				Type:   AgentEventError,
-				Error:  reason,
+				TaskID:      task.taskID,
+				DispatchSeq: task.dispatchSeq,
+				Type:        AgentEventError,
+				Error:       reason,
 			})
 		}
 	}

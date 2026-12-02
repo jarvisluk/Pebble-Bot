@@ -246,6 +246,26 @@ extension HubStore {
         }
     }
 
+    /// Refreshes hub snapshot state after an SSE resync_required signal without restarting the active stream.
+    func resyncSnapshot() async {
+        guard !baseURL.isEmpty, connState == .connected else { return }
+        let seq = connSeq
+        guard let d: BotsResp = try? await callAPI("/api/bots"), seq == connSeq else { return }
+        serverInfo = d.server
+        let list = d.bots ?? []
+        bots = list
+        LiveActivityManager.shared.syncBots(list)
+        if let bid = activeChat {
+            if let m: MessagesResp = try? await callAPI("/api/bots/\(enc(bid))/messages?limit=200"),
+               seq == connSeq {
+                let loaded = m.messages ?? []
+                msgs[bid] = loaded
+                if let prev = pickLastPreviewMessage(from: loaded) { last[bid] = prev }
+            }
+        }
+        refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat)
+    }
+
     /// Connects to a temporary Hub endpoint strictly in memory without writing
     /// servers, credentials, or preferences to Keychain/SecureStore or UserDefaults.
     func connectEphemeralServer(address: String, token: String) async throws {

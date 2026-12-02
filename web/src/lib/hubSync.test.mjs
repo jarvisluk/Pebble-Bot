@@ -10,6 +10,7 @@ import {
   mergeMessageUpdate,
   mergeTaskEventsBySeq,
   nextSseReconnectDelayMs,
+  parseSseEventSeq,
   reconcileLiveTailWithPersisted,
 } from './hubSync.ts';
 
@@ -144,6 +145,13 @@ test('advanceEventSeqCursor advances monotonically and flags hub-restart sequenc
   assert.deepEqual(advanceEventSeqCursor(15, 1), { nextCursor: 1, regressed: true });
   assert.deepEqual(advanceEventSeqCursor(15, 0), { nextCursor: 15, regressed: false });
   assert.deepEqual(advanceEventSeqCursor(15, Number.NaN), { nextCursor: 15, regressed: false });
+  assert.deepEqual(advanceEventSeqCursor(10, 'a1b2c3d4:18'), { nextCursor: 18, regressed: false });
+  assert.deepEqual(advanceEventSeqCursor(18, 'newepoch:2'), { nextCursor: 2, regressed: true });
+  assert.equal(parseSseEventSeq('a1b2c3d4:0'), 0);
+  assert.equal(parseSseEventSeq('42'), 42);
+  assert.equal(Number.isNaN(parseSseEventSeq('a1b2c3d4:bad')), true);
+  assert.equal(Number.isNaN(parseSseEventSeq(':5')), true);
+  assert.equal(Number.isNaN(parseSseEventSeq('')), true);
 });
 
 test('nextSseReconnectDelayMs applies capped exponential backoff', () => {

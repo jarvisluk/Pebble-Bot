@@ -290,6 +290,62 @@ internal suspend fun PebbleStore.resumeImpl() {
     }
 }
 
+internal suspend fun PebbleStore.resyncSnapshotImpl(url: String, tok: String, seq: Int) {
+    if (url.isEmpty() || seq != connSeq) return
+    val client = ApiClient(url, tok)
+    val d = runCatching { client.call<BotsResp>("/api/bots") }.getOrNull() ?: return
+    if (seq != connSeq) return
+    serverInfo = d.server
+    val botList = d.bots.orEmpty()
+    bots = botList
+    syncBackgroundService()
+    activeChat?.let { bid ->
+        val m = runCatching { client.call<MessagesResp>("/api/bots/${encodeURIComponent(bid)}/messages?limit=200") }.getOrNull()
+        if (seq != connSeq) return
+        if (m != null) {
+            val list = m.messages.orEmpty()
+            msgs[bid] = list
+            pickLastPreviewMessage(list)?.let { last[bid] = it }
+        }
+    }
+    for (b in botList) {
+        scope.launch {
+            runCatching { client.call<TasksResp>("/api/bots/${encodeURIComponent(b.id)}/tasks?limit=50") }
+                .getOrNull()?.tasks?.let { t ->
+                    if (seq == connSeq) tasks[b.id] = t
+                }
+        }
+        scope.launch {
+            runCatching { client.call<RipplesResp>("/api/bots/${encodeURIComponent(b.id)}/ripples?limit=20") }
+                .getOrNull()?.ripples?.let { r ->
+                    if (seq == connSeq) ripples[b.id] = r
+                }
+        }
+        if (b.id != activeChat) {
+            scope.launch {
+                runCatching { client.call<MessagesResp>("/api/bots/${encodeURIComponent(b.id)}/messages?limit=10") }
+                    .getOrNull()?.messages?.let { pickLastPreviewMessage(it) }?.let { m ->
+                        if (seq == connSeq) last[b.id] = m
+                    }
+            }
+        }
+    }
+    scope.launch { runCatching { client.call<SettingsData>("/api/settings") }.getOrNull()?.let { if (seq == connSeq) settings = it } }
+    scope.launch { runCatching { client.call<ApprovalsResp>("/api/approvals") }.getOrNull()?.items?.let { if (seq == connSeq) approvals = it } }
+    scope.launch { runCatching { client.call<QuestionsResp>("/api/questions") }.getOrNull()?.items?.let { if (seq == connSeq) questions = it } }
+    scope.launch { runCatching { client.call<TakeoversResp>("/api/desktop/takeovers") }.getOrNull()?.items?.let { if (seq == connSeq) takeovers = it } }
+    scope.launch { runCatching { client.call<NodesResp>("/api/nodes") }.getOrNull()?.nodes?.let { if (seq == connSeq) nodes = it } }
+    scope.launch {
+        runCatching { client.call<TargetsResp>("/api/desktop/targets") }.getOrNull()?.let { t ->
+            if (seq == connSeq) {
+                desktopTargets = t.targets.orEmpty()
+                t.activeTarget?.let { activeDesktopTarget = it }
+            }
+        }
+    }
+    scope.launch { runCatching { client.call<UpdateStatus>("/api/update") }.getOrNull()?.let { if (seq == connSeq) updateStatus = it } }
+}
+
 internal suspend fun PebbleStore.connectEphemeralServerImpl(
     label: String,
     address: String,

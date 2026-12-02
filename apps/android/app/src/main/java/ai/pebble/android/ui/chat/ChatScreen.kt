@@ -53,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -353,10 +354,13 @@ fun ChatScreen(
         }
     }
 
+    val topBarScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (inDesktopSidebar) p.card else p.page),
+            .background(if (inDesktopSidebar) p.card else p.page)
+            .then(if (!inDesktopSidebar) Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection) else Modifier),
     ) {
         ChatTopBar(
             store = store,
@@ -374,6 +378,7 @@ fun ChatScreen(
             onOpenBotInfo = onOpenBotInfo,
             onSelectBot = onSelectBot,
             onCloseSidebar = onCloseSidebar,
+            scrollBehavior = if (inDesktopSidebar) null else topBarScrollBehavior,
         )
 
         ChatStatusBanners(

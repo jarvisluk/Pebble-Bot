@@ -102,6 +102,9 @@ func TestCLIUpdateCommands(t *testing.T) {
 }
 
 func TestCLIUpdateApplyAndStatusOffline(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("in-place binary self-update is unix-only")
+	}
 	tmp := t.TempDir()
 	targetBin := tmp + "/pebble"
 	if err := os.WriteFile(targetBin, []byte("#!/bin/sh\necho '{\"version\":\"0.1.0\"}'\n"), 0o755); err != nil {

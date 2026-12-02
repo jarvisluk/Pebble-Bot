@@ -300,6 +300,7 @@ fun BotAvatar(
     avatar: String? = null,
     color: String? = null,
     busy: Boolean = false,
+    showBusyDot: Boolean = true,
     subBot: Boolean = false,
     interactive: Boolean = false,
 ) {
@@ -415,7 +416,7 @@ fun BotAvatar(
                 subBot = subBot,
             )
         }
-        if (busy && !subBot) {
+        if (busy && showBusyDot && !subBot) {
             val dotSize = max(9f, (size.value * 0.24f)).dp
             val dotAlpha = if (isStarted && !reduceMotion) {
                 val inf = rememberInfiniteTransition(label = "busyDot")

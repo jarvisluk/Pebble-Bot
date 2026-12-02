@@ -73,6 +73,7 @@ import ai.pebble.android.ui.theme.PebbleDimens
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.TagPill
+import ai.pebble.android.ui.theme.bottomFadeScrim
 
 @Composable
 internal fun BoxScope.ChatComposer(
@@ -160,19 +161,28 @@ internal fun BoxScope.ChatComposer(
     Column(
         modifier = Modifier
             .align(Alignment.BottomCenter)
-            .widthIn(max = 840.dp)
             .fillMaxWidth()
-            .background(if (inDesktopSidebar) p.card else Color.Transparent),
+            .then(
+                if (inDesktopSidebar) {
+                    Modifier.background(p.card)
+                } else {
+                    Modifier.bottomFadeScrim(p.page, fadeHeight = 32.dp)
+                },
+            ),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (inDesktopSidebar) {
             HorizontalDivider(thickness = 0.5.dp, color = p.s2)
         }
         Column(
             modifier = Modifier
+                .widthIn(max = 840.dp)
                 .fillMaxWidth()
                 .padding(
-                    horizontal = if (inDesktopSidebar) 12.dp else if (compact) 10.dp else 14.dp,
-                    vertical = if (inDesktopSidebar) 10.dp else 8.dp,
+                    start = if (inDesktopSidebar) 12.dp else if (compact) 10.dp else 14.dp,
+                    end = if (inDesktopSidebar) 12.dp else if (compact) 10.dp else 14.dp,
+                    top = if (inDesktopSidebar) 10.dp else 24.dp,
+                    bottom = if (inDesktopSidebar) 10.dp else 8.dp,
                 ),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {

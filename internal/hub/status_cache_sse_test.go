@@ -201,8 +201,8 @@ func TestBotStatusCacheInvalidationAccuracy(t *testing.T) {
 	}
 	nextH := "mock-b"
 	updSt, err := h.UpdateBot("gamma", BotUpdate{Harness: &nextH})
-	if err != nil || updSt.Harness != "mock-b" || updSt.Session != nil || updSt.ArchivedSessions != 1 {
-		t.Fatalf("expected harness switch to archive session cleanly, got %+v err=%v", updSt, err)
+	if err != nil || updSt.Harness != "mock-b" || updSt.Session == nil || updSt.Session.Harness != "mock-b" || updSt.ArchivedSessions != 0 {
+		t.Fatalf("expected harness switch to keep logical session active on mock-b, got %+v err=%v", updSt, err)
 	}
 	if err := h.DeleteBot("gamma"); err != nil {
 		t.Fatalf("DeleteBot: %v", err)
@@ -277,8 +277,9 @@ func TestSubscribeSSESincePreEncodedReuseAndRingWrap(t *testing.T) {
 			t.Fatalf("expected replay frame %d to share identical backing []byte across subscribers", i)
 		}
 		wireStr := string(missed1[i].Wire)
-		if !strings.HasPrefix(wireStr, fmt.Sprintf("id: %d\nevent: ping\ndata: ", missed1[i].Seq)) || !strings.HasSuffix(wireStr, "\n\n") {
-			t.Fatalf("unexpected SSE wire format: %q", wireStr)
+		wantPrefix := fmt.Sprintf("id: %s:%d\nevent: ping\ndata: ", h.Epoch(), missed1[i].Seq)
+		if !strings.HasPrefix(wireStr, wantPrefix) || !strings.HasSuffix(wireStr, "\n\n") {
+			t.Fatalf("unexpected SSE wire format: got %q, want prefix %q", wireStr, wantPrefix)
 		}
 		jsonLine := strings.TrimSuffix(strings.SplitN(wireStr, "data: ", 2)[1], "\n\n")
 		var decoded Event
@@ -334,5 +335,206 @@ func TestSubscribeSSESincePreEncodedReuseAndRingWrap(t *testing.T) {
 	defer h.Unsubscribe(subNone)
 	if len(missedNone) != 0 {
 		t.Fatalf("expected 0 frames when since == latest seq, got %d", len(missedNone))
+	}
+}
+
+func TestHubEpochUniquenessAndSSECursorParsing(t *testing.T) {
+	t.Parallel()
+	h1, _ := newStatusCacheTestHub(t)
+	h2, _ := newStatusCacheTestHub(t)
+
+	if h1.Epoch() == "" || h2.Epoch() == "" {
+		t.Fatalf("expected non-empty hub epochs, got %q and %q", h1.Epoch(), h2.Epoch())
+	}
+	if h1.Epoch() == h2.Epoch() {
+		t.Fatalf("expected distinct epochs for independent hubs, both got %q", h1.Epoch())
+	}
+
+	validCases := []struct {
+		raw      string
+		epoch    string
+		seq      uint64
+		hasEpoch bool
+	}{
+		{raw: "0", seq: 0, hasEpoch: false},
+		{raw: "42", seq: 42, hasEpoch: false},
+		{raw: "  99  ", seq: 99, hasEpoch: false},
+		{raw: "ep1:0", epoch: "ep1", seq: 0, hasEpoch: true},
+		{raw: "a1b2c3d4:500", epoch: "a1b2c3d4", seq: 500, hasEpoch: true},
+	}
+	for _, tc := range validCases {
+		got, err := ParseSSECursor(tc.raw)
+		if err != nil {
+			t.Fatalf("ParseSSECursor(%q) unexpected error: %v", tc.raw, err)
+		}
+		if got.Epoch != tc.epoch || got.Seq != tc.seq || got.HasEpoch != tc.hasEpoch {
+			t.Fatalf("ParseSSECursor(%q) = %+v, want epoch=%q seq=%d hasEpoch=%v", tc.raw, got, tc.epoch, tc.seq, tc.hasEpoch)
+		}
+	}
+
+	invalidCases := []string{
+		"",
+		"   ",
+		"abc",
+		"-1",
+		":5",
+		"ep:",
+		"ep:abc",
+		"ep:1:2",
+		"bad epoch:5",
+		"bad\nepoch:5",
+		strings.Repeat("x", 129) + ":1",
+	}
+	for _, raw := range invalidCases {
+		if got, err := ParseSSECursor(raw); err == nil {
+			t.Fatalf("ParseSSECursor(%q) succeeded with %+v, want error", raw, got)
+		}
+	}
+}
+
+func decodeResyncFrame(t *testing.T, wire []byte) (string, ResyncRequiredPayload) {
+	t.Helper()
+	var id, evType, dataLine string
+	for _, line := range strings.Split(string(wire), "\n") {
+		switch {
+		case strings.HasPrefix(line, "id: "):
+			id = strings.TrimPrefix(line, "id: ")
+		case strings.HasPrefix(line, "event: "):
+			evType = strings.TrimPrefix(line, "event: ")
+		case strings.HasPrefix(line, "data: "):
+			dataLine = strings.TrimPrefix(line, "data: ")
+		}
+	}
+	if evType != SSEEventResyncRequired {
+		t.Fatalf("expected event %q, got %q (wire=%q)", SSEEventResyncRequired, evType, string(wire))
+	}
+	var env struct {
+		Type    string                `json:"type"`
+		Payload ResyncRequiredPayload `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(dataLine), &env); err != nil {
+		t.Fatalf("unmarshal resync frame %q: %v", dataLine, err)
+	}
+	if env.Type != SSEEventResyncRequired {
+		t.Fatalf("envelope type = %q, want %q", env.Type, SSEEventResyncRequired)
+	}
+	return id, env.Payload
+}
+
+func TestSubscribeSSEWithResumeGapAndEpochDetection(t *testing.T) {
+	t.Parallel()
+	h, _ := newStatusCacheTestHub(t)
+	epoch := h.Epoch()
+
+	// 1. Fresh connect before any events must not emit resync_required.
+	subFresh, chFresh, resFresh := h.SubscribeSSEWithResume("")
+	defer h.Unsubscribe(subFresh)
+	if resFresh.NeedsResync || len(resFresh.Missed) != 0 || resFresh.Epoch != epoch || resFresh.LatestSeq != 0 {
+		t.Fatalf("unexpected fresh resume result: %+v", resFresh)
+	}
+
+	// Reconnect on epoch:0 when eventSeq == 0 is caught up without resync.
+	subZero, _, resZero := h.SubscribeSSEWithResume(FormatSSEEventID(epoch, 0))
+	defer h.Unsubscribe(subZero)
+	if resZero.NeedsResync || len(resZero.Missed) != 0 {
+		t.Fatalf("expected caught-up epoch:0 resume, got %+v", resZero)
+	}
+
+	// Emit 4 events and verify live delivery on fresh subscriber.
+	for i := 1; i <= 4; i++ {
+		h.BroadcastEvent("ping", "alpha", map[string]any{"i": i})
+	}
+	if f := <-chFresh; f.Seq != 1 || !strings.HasPrefix(string(f.Wire), fmt.Sprintf("id: %s:1\n", epoch)) {
+		t.Fatalf("unexpected live frame on fresh sub: seq=%d wire=%q", f.Seq, string(f.Wire))
+	}
+
+	// 2. Normal reconnect within ring using both <epoch>:<seq> and legacy <seq>.
+	for _, cursor := range []string{FormatSSEEventID(epoch, 2), "2"} {
+		sub, _, res := h.SubscribeSSEWithResume(cursor)
+		h.Unsubscribe(sub)
+		if res.NeedsResync {
+			t.Fatalf("cursor %q unexpectedly triggered resync: %+v", cursor, res)
+		}
+		if len(res.Missed) != 2 || res.Missed[0].Seq != 3 || res.Missed[1].Seq != 4 {
+			t.Fatalf("cursor %q missed = %+v, want seqs [3,4]", cursor, res.Missed)
+		}
+	}
+
+	// 3. Mismatched epoch triggers resync_required(epoch_mismatch) even when seq is in range,
+	//    and still streams subsequent live events.
+	subMismatch, chMismatch, resMismatch := h.SubscribeSSEWithResume("deadbeef00000000:2")
+	defer h.Unsubscribe(subMismatch)
+	if !resMismatch.NeedsResync || resMismatch.ResyncReason != ResyncReasonEpochMismatch || len(resMismatch.Missed) != 0 {
+		t.Fatalf("expected epoch_mismatch resync without missed frames, got %+v", resMismatch)
+	}
+	gotID, gotPayload := decodeResyncFrame(t, resMismatch.ResyncFrame.Wire)
+	if gotID != FormatSSEEventID(epoch, 4) || gotPayload.Epoch != epoch || gotPayload.LatestSeq != 4 || gotPayload.Reason != ResyncReasonEpochMismatch {
+		t.Fatalf("unexpected epoch_mismatch frame: id=%q payload=%+v", gotID, gotPayload)
+	}
+	h.BroadcastEvent("live_after_mismatch", "alpha", map[string]any{"ok": true})
+	if f := <-chMismatch; f.Seq != 5 {
+		t.Fatalf("expected live seq 5 after epoch_mismatch resync, got %d", f.Seq)
+	}
+
+	// 4. Legacy numeric cursor > current eventSeq (hub restart) triggers epoch_mismatch.
+	subFuture, _, resFuture := h.SubscribeSSEWithResume("500")
+	defer h.Unsubscribe(subFuture)
+	if !resFuture.NeedsResync || resFuture.ResyncReason != ResyncReasonEpochMismatch || len(resFuture.Missed) != 0 {
+		t.Fatalf("expected epoch_mismatch for legacy cursor > latestSeq, got %+v", resFuture)
+	}
+	_, futurePayload := decodeResyncFrame(t, resFuture.ResyncFrame.Wire)
+	if futurePayload.LatestSeq != 5 || futurePayload.Reason != ResyncReasonEpochMismatch {
+		t.Fatalf("unexpected legacy restart payload: %+v", futurePayload)
+	}
+
+	// 5. Malformed non-empty cursor triggers epoch_mismatch rather than silently ignoring.
+	subBad, _, resBad := h.SubscribeSSEWithResume("unparseable-foreign-id")
+	defer h.Unsubscribe(subBad)
+	if !resBad.NeedsResync || resBad.ResyncReason != ResyncReasonEpochMismatch {
+		t.Fatalf("expected epoch_mismatch for malformed cursor, got %+v", resBad)
+	}
+
+	// 6. Ring eviction detection (ring cap 4, broadcast 10 -> ring holds [7,8,9,10]).
+	h.subsMu.Lock()
+	h.eventRingCap = 4
+	h.eventRing = nil
+	h.eventRingHead = 0
+	h.eventRingCount = 0
+	h.eventSeq = 0
+	h.subsMu.Unlock()
+
+	for i := 1; i <= 10; i++ {
+		h.BroadcastEvent("wrap", "alpha", map[string]any{"i": i})
+	}
+
+	// Exact boundary since == oldestSeq - 1 (6) replays [7,8,9,10] without resync.
+	for _, cursor := range []string{FormatSSEEventID(epoch, 6), "6"} {
+		sub, _, res := h.SubscribeSSEWithResume(cursor)
+		h.Unsubscribe(sub)
+		if res.NeedsResync || len(res.Missed) != 4 || res.Missed[0].Seq != 7 || res.Missed[3].Seq != 10 {
+			t.Fatalf("cursor %q expected exact replay [7..10] without resync, got needsResync=%v len=%d", cursor, res.NeedsResync, len(res.Missed))
+		}
+	}
+
+	// Evicted cursors (5, 0) trigger ring_evicted and still stream live seq 11 afterward.
+	for _, cursor := range []string{FormatSSEEventID(epoch, 5), "5", FormatSSEEventID(epoch, 0), "0"} {
+		sub, _, res := h.SubscribeSSEWithResume(cursor)
+		h.Unsubscribe(sub)
+		if !res.NeedsResync || res.ResyncReason != ResyncReasonRingEvicted || len(res.Missed) != 0 {
+			t.Fatalf("cursor %q expected ring_evicted resync, got %+v", cursor, res)
+		}
+		evID, evPayload := decodeResyncFrame(t, res.ResyncFrame.Wire)
+		if evID != FormatSSEEventID(epoch, 10) || evPayload.Epoch != epoch || evPayload.LatestSeq != 10 || evPayload.Reason != ResyncReasonRingEvicted {
+			t.Fatalf("cursor %q unexpected resync frame: id=%q payload=%+v", cursor, evID, evPayload)
+		}
+	}
+	subEvictLive, chEvictLive, resEvictLive := h.SubscribeSSEWithResume(FormatSSEEventID(epoch, 5))
+	defer h.Unsubscribe(subEvictLive)
+	if !resEvictLive.NeedsResync || resEvictLive.ResyncReason != ResyncReasonRingEvicted {
+		t.Fatalf("expected ring_evicted before live broadcast, got %+v", resEvictLive)
+	}
+	h.BroadcastEvent("after_evict", "alpha", map[string]any{"i": 11})
+	if f := <-chEvictLive; f.Seq != 11 {
+		t.Fatalf("expected live seq 11 after ring_evicted, got %d", f.Seq)
 	}
 }

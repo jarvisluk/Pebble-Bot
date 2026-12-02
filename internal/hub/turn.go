@@ -8,9 +8,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -247,10 +250,10 @@ func (h *Hub) buildTurnPromptForSession(bot config.BotConfig, prompt string, isF
 			recentLimit := sc.EffectiveRecentMessages()
 			prev, hasPrev := h.store.LatestArchivedSession(bot.ID)
 			// Only carry recent conversation messages into the fresh session on
-			// automatic cache rotation or cross-host handoff. Explicit /reset and
-			// error-overflow recovery intentionally start clean without re-seeding
-			// up to 28K of prior history.
-			allowRecentSeed := !hasPrev || prev.Status == "cache_rotated"
+			// automatic cache rotation, legacy harness-switch archives, or cross-host
+			// handoff. Explicit /reset and error-overflow recovery intentionally
+			// start clean without re-seeding up to 28K of prior history.
+			allowRecentSeed := !hasPrev || prev.Status == "cache_rotated" || prev.Status == "harness_changed"
 			var recentMsgs []state.ChatMessage
 			if recentLimit > 0 && allowRecentSeed {
 				recentMsgs = h.loadRecentSeedMessages(bot.ID, recentLimit, excludeMsgID)
@@ -361,13 +364,16 @@ func formatRecentSeedMessages(msgs []state.ChatMessage, maxChars int) string {
 }
 
 func formatRecentSeedMessagesWithCount(msgs []state.ChatMessage, maxChars int) (string, int) {
+	return formatSeedWindowWithCount("[Recent conversation window]", msgs, maxChars)
+}
+
+func formatSeedWindowWithCount(header string, msgs []state.ChatMessage, maxChars int) (string, int) {
 	if len(msgs) == 0 {
 		return "", 0
 	}
 	if maxChars <= 0 {
 		maxChars = config.DefaultSessionSeedMaxChars
 	}
-	header := "[Recent conversation window]"
 	budget := maxChars - utf8.RuneCountInString(header) - 1
 	if budget <= 0 {
 		return "", 0
@@ -401,6 +407,261 @@ func formatRecentSeedMessagesWithCount(msgs []state.ChatMessage, maxChars int) (
 		lines = append(lines, keptRev[i])
 	}
 	return strings.Join(lines, "\n"), len(keptRev)
+}
+
+type harnessHandoffKind int
+
+const (
+	handoffNone  harnessHandoffKind = iota // Normal turn (or initial Turn 0 of a fresh logical session)
+	handoffDelta                           // Returning to a previously bound harness with unseen delta messages
+	handoffSeed                            // First switch to a harness (or cleared stale binding) on an existing logical session
+)
+
+const (
+	workspaceGitStatusTimeout = 2 * time.Second
+	workspaceModifiedMaxFiles = 30
+	workspaceWalkMaxDepth     = 4
+	workspaceWalkMaxEntries   = 500
+)
+
+var workspaceMtimeSkipDirs = map[string]bool{
+	".git":         true,
+	".claude":      true,
+	".opencode":    true,
+	".pebble":      true,
+	".venv":        true,
+	".cache":       true,
+	"venv":         true,
+	"vendor":       true,
+	"node_modules": true,
+	"dist":         true,
+	"build":        true,
+	"target":       true,
+	"__pycache__":  true,
+}
+
+func gitChangedWorkspaceFiles(ctx context.Context, workspace string) (entries []string, paths []string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	gitCtx, cancel := context.WithTimeout(ctx, workspaceGitStatusTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(gitCtx, "git", "-C", workspace, "-c", "status.relativePaths=true", "status", "--short", "--untracked-files=normal", "--", ".")
+	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+	out, err := cmd.Output()
+	if err != nil || len(out) == 0 {
+		return nil, nil
+	}
+	for _, rawLine := range strings.Split(string(out), "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		if len(line) < 4 {
+			continue
+		}
+		status := strings.TrimSpace(line[:2])
+		pathPart := strings.TrimSpace(line[3:])
+		if idx := strings.LastIndex(pathPart, " -> "); idx >= 0 {
+			pathPart = strings.TrimSpace(pathPart[idx+4:])
+		}
+		pathPart = strings.Trim(pathPart, `"`)
+		pathPart = filepath.ToSlash(pathPart)
+		if pathPart == "" {
+			continue
+		}
+		entry := pathPart
+		if status != "" {
+			entry = status + " " + pathPart
+		}
+		entries = append(entries, entry)
+		paths = append(paths, pathPart)
+	}
+	return entries, paths
+}
+
+func mtimeModifiedWorkspaceFiles(workspace string, since time.Time) []string {
+	if since.IsZero() {
+		return nil
+	}
+	var modified []string
+	inspected := 0
+	_ = filepath.WalkDir(workspace, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if p == workspace {
+			return nil
+		}
+		inspected++
+		if inspected > workspaceWalkMaxEntries {
+			return fs.SkipAll
+		}
+		rel, relErr := filepath.Rel(workspace, p)
+		if relErr != nil || rel == "." {
+			return nil
+		}
+		relSlash := filepath.ToSlash(rel)
+		if d.IsDir() {
+			if workspaceMtimeSkipDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			if strings.Count(relSlash, "/") >= workspaceWalkMaxDepth {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		info, infoErr := d.Info()
+		if infoErr != nil {
+			return nil
+		}
+		if info.ModTime().After(since) {
+			modified = append(modified, relSlash)
+		}
+		return nil
+	})
+	sort.Strings(modified)
+	return modified
+}
+
+func workspaceChangedFilesNote(ctx context.Context, workspace string, since time.Time, forResume bool) string {
+	workspace = strings.TrimSpace(workspace)
+	if workspace == "" {
+		return ""
+	}
+	info, err := os.Stat(workspace)
+	if err != nil || !info.IsDir() {
+		return ""
+	}
+
+	var entries []string
+	seenPaths := make(map[string]struct{})
+
+	if gitEntries, gitPaths := gitChangedWorkspaceFiles(ctx, workspace); len(gitEntries) > 0 {
+		for i, entry := range gitEntries {
+			entries = append(entries, entry)
+			if i < len(gitPaths) && gitPaths[i] != "" {
+				seenPaths[gitPaths[i]] = struct{}{}
+			}
+		}
+	}
+
+	if !since.IsZero() {
+		for _, rel := range mtimeModifiedWorkspaceFiles(workspace, since) {
+			if _, dup := seenPaths[rel]; dup {
+				continue
+			}
+			seenPaths[rel] = struct{}{}
+			entries = append(entries, rel)
+		}
+	}
+
+	if len(entries) == 0 {
+		return ""
+	}
+	omitted := 0
+	if len(entries) > workspaceModifiedMaxFiles {
+		omitted = len(entries) - workspaceModifiedMaxFiles
+		entries = entries[:workspaceModifiedMaxFiles]
+	}
+
+	header := "[Workspace modified files]"
+	if forResume {
+		header = "[Workspace files modified since your last turn — re-read before editing or assuming prior contents]"
+	}
+	lines := make([]string, 0, len(entries)+2)
+	lines = append(lines, header)
+	for _, e := range entries {
+		lines = append(lines, "- "+e)
+	}
+	if omitted > 0 {
+		lines = append(lines, fmt.Sprintf("- ... and %d more files", omitted))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (h *Hub) buildDeltaHandoffPrompt(
+	bot config.BotConfig,
+	sessionID string,
+	prompt string,
+	deltaMsgs []state.ChatMessage,
+	maxChars int,
+	workspaceNote string,
+	pendingReceipts []state.RoutineRun,
+	pendingTasks []state.BotTask,
+) string {
+	if strings.HasPrefix(strings.TrimSpace(prompt), "/") {
+		return prompt
+	}
+	var prefixParts []string
+	prefixParts = append(prefixParts, fmt.Sprintf(
+		"[System Note: Resuming your %s session on continuous logical session %s. Another harness handled the following turns since your last turn; catch up from this delta without repeating completed work.]",
+		bot.Harness, sessionID,
+	))
+	if block, _ := formatSeedWindowWithCount("[Delta conversation since your last turn]", deltaMsgs, maxChars); block != "" {
+		prefixParts = append(prefixParts, block)
+	}
+	if strings.TrimSpace(workspaceNote) != "" {
+		prefixParts = append(prefixParts, strings.TrimSpace(workspaceNote))
+	}
+	if len(pendingReceipts) > 0 {
+		prefixParts = append(prefixParts, formatRoutineReceiptsPrefix(pendingReceipts))
+	}
+	if len(pendingTasks) > 0 {
+		prefixParts = append(prefixParts, formatTaskReceiptsPrefix(pendingTasks))
+	}
+	return strings.Join(prefixParts, "\n\n") + "\n\n" + prompt
+}
+
+func (h *Hub) buildCrossHarnessSeedPrompt(
+	bot config.BotConfig,
+	sessionID string,
+	prompt string,
+	seedMsgs []state.ChatMessage,
+	maxChars int,
+	workspaceNote string,
+	platPath string,
+	pendingReceipts []state.RoutineRun,
+	pendingTasks []state.BotTask,
+	memorySnapshot string,
+) string {
+	if strings.HasPrefix(strings.TrimSpace(prompt), "/") {
+		return prompt
+	}
+	var prefixParts []string
+	if strings.TrimSpace(memorySnapshot) != "" {
+		prefixParts = append(prefixParts, strings.TrimSpace(memorySnapshot))
+	}
+	if len(seedMsgs) > 0 {
+		prefixParts = append(prefixParts, fmt.Sprintf(
+			"[System Note: Cross-harness handoff — continuing logical session %s on %s in a fresh native session. Recent messages from this session are seeded below; use search_history or recall_session if you need earlier context.]",
+			sessionID, bot.Harness,
+		))
+		if block := formatRecentSeedMessages(seedMsgs, maxChars); block != "" {
+			prefixParts = append(prefixParts, block)
+		}
+	} else {
+		prefixParts = append(prefixParts, fmt.Sprintf(
+			"[System Note: Cross-harness handoff — continuing logical session %s on %s in a fresh native session. Use search_history or recall_session if you need earlier context.]",
+			sessionID, bot.Harness,
+		))
+	}
+	if strings.TrimSpace(workspaceNote) != "" {
+		prefixParts = append(prefixParts, strings.TrimSpace(workspaceNote))
+	}
+	if bot.Harness == "dsh" && platPath != "" {
+		if raw, err := os.ReadFile(platPath); err == nil && len(raw) > 0 {
+			prefixParts = append(prefixParts, strings.TrimSpace(string(raw)))
+		}
+	}
+	if len(pendingReceipts) > 0 {
+		prefixParts = append(prefixParts, formatRoutineReceiptsPrefix(pendingReceipts))
+	}
+	if len(pendingTasks) > 0 {
+		prefixParts = append(prefixParts, formatTaskReceiptsPrefix(pendingTasks))
+	}
+	return strings.Join(prefixParts, "\n\n") + "\n\n" + prompt
 }
 
 // estimateTextTokens approximates BPE token counts for mixed ASCII/CJK text.
@@ -828,19 +1089,88 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		prevTarget := cachewindow.NormalizeTarget(bot.Harness, sess.Provider, sess.Model, bot.Model)
 
 		turnNum := sess.TurnCount + 1
-		// Only inject Turn-0 Frozen Memory Snapshot + Recent Seed when the underlying
-		// runtime session has not yet been created (prevents double-seeding if Turn 0
-		// failed/cancelled after obtaining a RuntimeSessionID).
-		isFreshSession := sess.TurnCount == 0 && sess.RuntimeSessionID == ""
+
+		var (
+			binding                   state.HarnessBinding
+			hasBinding                bool
+			effectiveRuntimeSessionID string
+			handoffKind               = handoffNone
+			deltaMsgs                 []state.ChatMessage
+			seedMsgs                  []state.ChatMessage
+			workspaceNote             string
+		)
+		if h.store != nil && sess.ID != "" && bot.Harness != "" {
+			binding, hasBinding, _ = h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sess.ID, bot.Harness)
+			if hasBinding {
+				effectiveRuntimeSessionID = strings.TrimSpace(binding.RuntimeSessionID)
+			} else if sess.RuntimeSessionID != "" && (sess.Harness == "" || sess.Harness == bot.Harness) {
+				effectiveRuntimeSessionID = strings.TrimSpace(sess.RuntimeSessionID)
+			}
+		} else {
+			effectiveRuntimeSessionID = strings.TrimSpace(sess.RuntimeSessionID)
+		}
+
+		if h.store != nil && !isSlashCmd && !isAutoCompact && sess.ID != "" {
+			if hasBinding && effectiveRuntimeSessionID != "" {
+				// Case A: Existing binding on this harness — check whether newer
+				// conversational turns occurred on another harness after last_synced_seq.
+				if msgs, qErr := h.store.SessionContextMessagesAfterSeq(sess.ID, binding.LastSyncedSeq, userMsgID); qErr == nil && len(msgs) > 0 {
+					handoffKind = handoffDelta
+					deltaMsgs = msgs
+					var since time.Time
+					if t, ok := parseTimestamp(binding.UpdatedAt); ok {
+						since = t
+					} else if t, ok := parseTimestamp(binding.LastCacheTouchAt); ok {
+						since = t
+					}
+					workspaceNote = workspaceChangedFilesNote(ctx, bot.Workspace, since, true)
+				}
+			} else if effectiveRuntimeSessionID == "" && sess.TurnCount > 0 {
+				// Case B: No native runtime session ID for this harness on an active
+				// continuous logical session with prior turns. Seed when this harness
+				// has no binding yet (first switch), its binding was cleared, or newer
+				// conversational messages occurred since its last sync. Skip re-seeding
+				// on consecutive same-harness turns when a stateless harness returns an
+				// empty SessionID.
+				needsSeed := !hasBinding || binding.LastSyncedSeq == 0
+				if !needsSeed {
+					if unseen, qErr := h.store.SessionContextMessagesAfterSeq(sess.ID, binding.LastSyncedSeq, userMsgID); qErr == nil && len(unseen) > 0 {
+						needsSeed = true
+					}
+				}
+				if needsSeed {
+					handoffKind = handoffSeed
+					if recentLimit := sc.EffectiveRecentMessages(); recentLimit > 0 {
+						seedMsgs, _ = h.store.RecentSessionContextMessagesBefore(sess.ID, recentLimit, userMsgID)
+					}
+					workspaceNote = workspaceChangedFilesNote(ctx, bot.Workspace, time.Time{}, false)
+				}
+			}
+		}
+
+		// Only inject Turn-0 Frozen Memory Snapshot when the underlying native
+		// runtime session has not yet been created (fresh logical session OR Case B
+		// fresh harness session; prevents double-seeding if Turn 0 failed/cancelled
+		// after obtaining a RuntimeSessionID).
+		isFreshSession := sess.TurnCount == 0 && effectiveRuntimeSessionID == ""
 		var memSnapshot string
-		if isFreshSession && !isSlashCmd {
+		if (isFreshSession || handoffKind == handoffSeed) && !isSlashCmd && !isAutoCompact {
 			if hasPrebuiltMemSnapshot {
 				memSnapshot = prebuiltMemSnapshot
 			} else {
 				memSnapshot = h.buildMemorySnapshot(ctx, bot, 0)
 			}
 		}
-		effectivePrompt := h.buildTurnPromptForSession(bot, prompt, isFreshSession, userMsgID, platPath, pendingReceipts, pendingTasks, memSnapshot)
+
+		var effectivePrompt string
+		switch handoffKind {
+		case handoffDelta:
+			effectivePrompt = h.buildDeltaHandoffPrompt(bot, sess.ID, prompt, deltaMsgs, sc.EffectiveSeedMaxChars(), workspaceNote, pendingReceipts, pendingTasks)
+		case handoffSeed:
+			effectivePrompt = h.buildCrossHarnessSeedPrompt(bot, sess.ID, prompt, seedMsgs, sc.EffectiveSeedMaxChars(), workspaceNote, platPath, pendingReceipts, pendingTasks, memSnapshot)
+		default:
+			effectivePrompt = h.buildTurnPromptForSession(bot, prompt, isFreshSession, userMsgID, platPath, pendingReceipts, pendingTasks, memSnapshot)
+		}
 
 		var toolMu sync.Mutex
 		var toolOrder []string
@@ -869,7 +1199,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			Bot:                      bot,
 			Prompt:                   effectivePrompt,
 			Attachments:              attachments,
-			SessionID:                sess.RuntimeSessionID,
+			SessionID:                effectiveRuntimeSessionID,
 			PermissionMode:           bot.EffectivePermissionMode(),
 			PlatformInstructionsPath: platPath,
 			MCPCommand:               mcpCmd,
@@ -927,12 +1257,34 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			resetMidFlight := gen != lane.sessionGen.Load()
 			if resetMidFlight {
 				if res != nil && res.SessionID != "" && h.store != nil {
-					_, _ = h.store.RecordTurnDetail(sess.ID, state.TurnRecordUpdate{
-						RuntimeSessionID: res.SessionID,
-						Harness:          bot.Harness,
-						Model:            bot.Model,
-						PromptTitle:      prompt,
-					})
+					switchedMidFlight := false
+					if curSess, ok := h.store.GetSessionByID(sess.ID); ok && curSess.Status == "active" && curSess.Harness != "" && curSess.Harness != bot.Harness {
+						switchedMidFlight = true
+					}
+					if !switchedMidFlight {
+						_, _ = h.store.RecordTurnDetail(sess.ID, state.TurnRecordUpdate{
+							RuntimeSessionID: res.SessionID,
+							Harness:          bot.Harness,
+							Model:            bot.Model,
+							PromptTitle:      prompt,
+						})
+					}
+					if sess.ID != "" && bot.Harness != "" {
+						seq := binding.LastSyncedSeq
+						if effectiveRuntimeSessionID == "" {
+							seq, _ = h.store.LatestSessionMessageSeq(sess.ID)
+						}
+						_ = h.store.UpsertHarnessBinding(state.HarnessBinding{
+							OwnerKind:        state.HarnessBindingOwnerSession,
+							OwnerID:          sess.ID,
+							Harness:          bot.Harness,
+							RuntimeSessionID: res.SessionID,
+							LastSyncedSeq:    seq,
+							LastModel:        bot.Model,
+							LastCacheTouchAt: binding.LastCacheTouchAt,
+							UpdatedAt:        h.now().UTC().Format(state.FixedWidthUTCFormat),
+						})
+					}
 					h.InvalidateBotStatusCache(bot.ID)
 				}
 				if userStopped {
@@ -950,13 +1302,29 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 
 			if errors.Is(ctx.Err(), context.Canceled) {
-				if res != nil && res.SessionID != "" && res.SessionID != sess.RuntimeSessionID && h.store != nil {
+				if res != nil && res.SessionID != "" && res.SessionID != effectiveRuntimeSessionID && h.store != nil {
 					_, _ = h.store.RecordTurnDetail(sess.ID, state.TurnRecordUpdate{
 						RuntimeSessionID: res.SessionID,
 						Harness:          bot.Harness,
 						Model:            bot.Model,
 						PromptTitle:      prompt,
 					})
+					if sess.ID != "" && bot.Harness != "" {
+						seq := binding.LastSyncedSeq
+						if effectiveRuntimeSessionID == "" {
+							seq, _ = h.store.LatestSessionMessageSeq(sess.ID)
+						}
+						_ = h.store.UpsertHarnessBinding(state.HarnessBinding{
+							OwnerKind:        state.HarnessBindingOwnerSession,
+							OwnerID:          sess.ID,
+							Harness:          bot.Harness,
+							RuntimeSessionID: res.SessionID,
+							LastSyncedSeq:    seq,
+							LastModel:        bot.Model,
+							LastCacheTouchAt: binding.LastCacheTouchAt,
+							UpdatedAt:        h.now().UTC().Format(state.FixedWidthUTCFormat),
+						})
+					}
 					h.InvalidateBotStatusCache(bot.ID)
 				}
 				if res != nil && strings.TrimSpace(res.Text) != "" {
@@ -986,8 +1354,29 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				return nil, err
 			}
 
+			// Case A resumed cross-harness binding hit a fatal/stale session error:
+			// clear only this harness's stale binding and retry cleanly as Case B
+			// (fresh native session + cross-harness seed) without archiving the logical session.
+			if attempt == 0 && h.store != nil && handoffKind == handoffDelta && effectiveRuntimeSessionID != "" && isFatalSessionError(err) {
+				if res != nil && strings.TrimSpace(res.Text) != "" {
+					h.appendInternalMessage(state.ChatMessage{
+						BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
+						From: "bot:" + bot.ID, Text: res.Text,
+					})
+				}
+				_ = h.store.ClearSessionHarnessRuntime(sess.ID, bot.Harness)
+				h.InvalidateBotStatusCache(bot.ID)
+				h.appendMessage(state.ChatMessage{
+					BotID: bot.ID, SessionID: sess.ID, Turn: turnNum,
+					Role: "system", From: "system",
+					Text: fmt.Sprintf("Previous %s runtime session (%s) could not be resumed; retrying in a fresh %s session with handoff context.", bot.Harness, effectiveRuntimeSessionID, bot.Harness),
+				})
+				h.emitStatus(lane)
+				continue
+			}
+
 			// D2-A: Fatal session corruption/overflow on an existing session -> archive & retry once cleanly.
-			if attempt == 0 && h.store != nil && sess.RuntimeSessionID != "" && isFatalSessionError(err) {
+			if attempt == 0 && h.store != nil && effectiveRuntimeSessionID != "" && isFatalSessionError(err) {
 				if res != nil && strings.TrimSpace(res.Text) != "" {
 					h.appendInternalMessage(state.ChatMessage{
 						BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
@@ -1011,13 +1400,29 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				continue
 			}
 
-			if res != nil && res.SessionID != "" && res.SessionID != sess.RuntimeSessionID && h.store != nil {
+			if res != nil && res.SessionID != "" && res.SessionID != effectiveRuntimeSessionID && h.store != nil {
 				_, _ = h.store.RecordTurnDetail(sess.ID, state.TurnRecordUpdate{
 					RuntimeSessionID: res.SessionID,
 					Harness:          bot.Harness,
 					Model:            bot.Model,
 					PromptTitle:      prompt,
 				})
+				if sess.ID != "" && bot.Harness != "" {
+					seq := binding.LastSyncedSeq
+					if effectiveRuntimeSessionID == "" {
+						seq, _ = h.store.LatestSessionMessageSeq(sess.ID)
+					}
+					_ = h.store.UpsertHarnessBinding(state.HarnessBinding{
+						OwnerKind:        state.HarnessBindingOwnerSession,
+						OwnerID:          sess.ID,
+						Harness:          bot.Harness,
+						RuntimeSessionID: res.SessionID,
+						LastSyncedSeq:    seq,
+						LastModel:        bot.Model,
+						LastCacheTouchAt: binding.LastCacheTouchAt,
+						UpdatedAt:        h.now().UTC().Format(state.FixedWidthUTCFormat),
+					})
+				}
 				h.InvalidateBotStatusCache(bot.ID)
 			}
 			if res != nil && strings.TrimSpace(res.Text) != "" {
@@ -1041,27 +1446,53 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		if modelToSave == "" {
 			modelToSave = bot.Model
 		}
+		touchAtTime := h.now().UTC()
+		touchAtRFC3339 := touchAtTime.Format(time.RFC3339)
+		hasLLMUsage := actualContextTokens > 0 || res.Usage.InputTokens > 0 || res.Usage.CacheReadTokens > 0 || res.Usage.CacheWriteTokens > 0
+
+		switchedMidFlight := false
+		if h.store != nil && sess.ID != "" && gen != lane.sessionGen.Load() {
+			if curSess, ok := h.store.GetSessionByID(sess.ID); ok && curSess.Status == "active" && curSess.Harness != "" && curSess.Harness != bot.Harness {
+				switchedMidFlight = true
+			}
+		}
+
+		bindingCacheTouchAt := binding.LastCacheTouchAt
+		if hasLLMUsage && !isAutoCompact {
+			bindingCacheTouchAt = touchAtRFC3339
+		}
+
 		if h.store != nil && sess.ID != "" {
-			updatedSess, saveErr := h.store.RecordTurnDetail(sess.ID, state.TurnRecordUpdate{
-				RuntimeSessionID:    res.SessionID,
-				Harness:             bot.Harness,
-				Provider:            target.Provider,
-				Model:               modelToSave,
-				PromptTitle:         prompt,
-				CostUSD:             res.Usage.CostUSD,
-				InputTokens:         res.Usage.InputTokens,
-				CacheReadTokens:     res.Usage.CacheReadTokens,
-				CacheWriteTokens:    res.Usage.CacheWriteTokens,
-				ContextTokens:       actualContextTokens,
-				ContextWindowTokens: res.Usage.ContextWindowTokens,
-				ContextUnknown:      contextUnknown,
-				TouchAt:             h.now().UTC().Format(time.RFC3339),
-				IncrementTurn:       !isAutoCompact,
-			})
+			turnUpd := state.TurnRecordUpdate{
+				PromptTitle:   prompt,
+				CostUSD:       res.Usage.CostUSD,
+				TouchAt:       touchAtRFC3339,
+				IncrementTurn: !isAutoCompact,
+			}
+			if !switchedMidFlight {
+				turnUpd.RuntimeSessionID = res.SessionID
+				turnUpd.Harness = bot.Harness
+				turnUpd.Provider = target.Provider
+				turnUpd.Model = modelToSave
+				turnUpd.InputTokens = res.Usage.InputTokens
+				turnUpd.CacheReadTokens = res.Usage.CacheReadTokens
+				turnUpd.CacheWriteTokens = res.Usage.CacheWriteTokens
+				turnUpd.ContextTokens = actualContextTokens
+				turnUpd.ContextWindowTokens = res.Usage.ContextWindowTokens
+				turnUpd.ContextUnknown = contextUnknown
+			}
+			updatedSess, saveErr := h.store.RecordTurnDetail(sess.ID, turnUpd)
 			if saveErr != nil {
 				return res, fmt.Errorf("turn succeeded but failed to persist session: %w", saveErr)
 			}
-			h.updateCachedBotSession(bot.ID, updatedSess, bot.Harness, bot.Model)
+			if switchedMidFlight {
+				h.InvalidateBotStatusCache(bot.ID)
+			} else {
+				h.updateCachedBotSession(bot.ID, updatedSess, bot.Harness, bot.Model)
+				if updatedSess.LastCacheTouchAt != "" {
+					bindingCacheTouchAt = updatedSess.LastCacheTouchAt
+				}
+			}
 		}
 
 		if isAutoCompact {
@@ -1083,20 +1514,35 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					ContextTokens:    actualContextTokens,
 				})
 			}
+			if h.store != nil && sess.ID != "" && bot.Harness != "" {
+				boundRuntimeID := strings.TrimSpace(res.SessionID)
+				if boundRuntimeID == "" {
+					boundRuntimeID = effectiveRuntimeSessionID
+				}
+				latestSeq, _ := h.store.LatestSessionMessageSeq(sess.ID)
+				if hasBinding && binding.LastSyncedSeq > latestSeq {
+					latestSeq = binding.LastSyncedSeq
+				}
+				_ = h.store.UpsertHarnessBinding(state.HarnessBinding{
+					OwnerKind:        state.HarnessBindingOwnerSession,
+					OwnerID:          sess.ID,
+					Harness:          bot.Harness,
+					RuntimeSessionID: boundRuntimeID,
+					LastSyncedSeq:    latestSeq,
+					LastModel:        modelToSave,
+					LastCacheTouchAt: bindingCacheTouchAt,
+					UpdatedAt:        h.now().UTC().Format(state.FixedWidthUTCFormat),
+				})
+			}
 			h.finishAutoCompact(lane, bot, sess, target, modelToSave, autoCompactBeforeTokens, actualContextTokens)
 			return res, nil
 		}
 
-		// Only run an asynchronous memory flush for cache_rotate after Turn 0 succeeds
-		// AND only when an explicit low-cost dreamModel is configured (zero hidden
-		// main-model cold-start LLM spend in default configuration).
+		// Run asynchronous memory flush for cache_rotate after Turn 0 succeeds.
+		// triggerSessionFlushAsync uniformly enforces both memory.dream.enabled
+		// and a configured dreamModel so there is zero hidden main-model spend.
 		if rotatedPrevSessionID != "" && rotatedPrevTurns >= 3 {
-			h.lanesMu.RLock()
-			hasDreamModel := h.cfg != nil && h.cfg.Memory.EffectiveDreamModel() != ""
-			h.lanesMu.RUnlock()
-			if hasDreamModel {
-				h.triggerSessionFlushAsync(bot.ID, rotatedPrevSessionID, "cache_rotate")
-			}
+			h.triggerSessionFlushAsync(bot.ID, rotatedPrevSessionID, "cache_rotate")
 		}
 
 		// Backfill actual Turn-1 Step-1 context tokens and honest net saved tokens for a freshly rotated session.
@@ -1272,6 +1718,24 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 		}
 
+		if h.store != nil && sess.ID != "" && bot.Harness != "" {
+			boundRuntimeID := strings.TrimSpace(res.SessionID)
+			if boundRuntimeID == "" {
+				boundRuntimeID = effectiveRuntimeSessionID
+			}
+			latestSeq, _ := h.store.LatestSessionMessageSeq(sess.ID)
+			_ = h.store.UpsertHarnessBinding(state.HarnessBinding{
+				OwnerKind:        state.HarnessBindingOwnerSession,
+				OwnerID:          sess.ID,
+				Harness:          bot.Harness,
+				RuntimeSessionID: boundRuntimeID,
+				LastSyncedSeq:    latestSeq,
+				LastModel:        modelToSave,
+				LastCacheTouchAt: bindingCacheTouchAt,
+				UpdatedAt:        h.now().UTC().Format(state.FixedWidthUTCFormat),
+			})
+		}
+
 		lane.rotateMu.Lock()
 		doRotate := lane.pendingRotate
 		handoff := lane.pendingHandoff
@@ -1296,7 +1760,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		} else if gen == lane.sessionGen.Load() {
 			effectiveRuntimeID := strings.TrimSpace(res.SessionID)
 			if effectiveRuntimeID == "" {
-				effectiveRuntimeID = sess.RuntimeSessionID
+				effectiveRuntimeID = effectiveRuntimeSessionID
 			}
 			reportedWindow := res.Usage.ContextWindowTokens
 			if reportedWindow <= 0 {

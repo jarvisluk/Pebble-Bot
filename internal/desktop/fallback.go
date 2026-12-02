@@ -59,7 +59,7 @@ JSON.stringify({x: b.origin.x, y: b.origin.y, width: b.size.width, height: b.siz
 		return displayBounds{Width: 1440, Height: 900}
 
 	case "windows":
-		ps := `Add-Type -AssemblyName System.Windows.Forms; $b=[System.Windows.Forms.SystemInformation]::VirtualScreen; @{x=$b.Left;y=$b.Top;width=$b.Width;height=$b.Height} | ConvertTo-Json -Compress`
+		ps := `try { Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public static class Dpi { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }'; [void][Dpi]::SetProcessDPIAware() } catch {}; Add-Type -AssemblyName System.Windows.Forms; $b=[System.Windows.Forms.SystemInformation]::VirtualScreen; @{x=$b.Left;y=$b.Top;width=$b.Width;height=$b.Height} | ConvertTo-Json -Compress`
 		out, err := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", ps).Output()
 		if err == nil {
 			var b displayBounds
@@ -146,6 +146,7 @@ func captureFallbackFrame(ctx context.Context, extraEnv []string, windowID strin
 	case "windows":
 		jpgPath := filepath.Join(tmpDir, "frame.jpg")
 		ps := `
+try { Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public static class Dpi { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }'; [void][Dpi]::SetProcessDPIAware() } catch {}
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
 $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height

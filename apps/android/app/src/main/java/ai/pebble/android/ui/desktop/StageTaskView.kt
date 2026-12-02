@@ -801,31 +801,34 @@ internal fun StageTaskView(
         HorizontalDivider(thickness = 0.5.dp, color = p.s2)
 
         // Bubble-less standard AI session stream + dual-row ChatComposer
-        Column(
+        val showComposer = task != null && task.status != "cancelled"
+        val floatComposer = showComposer && !inWideStage
+        Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
         ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.TopCenter,
-            ) {
-                Column(
+            Column(modifier = Modifier.fillMaxSize()) {
+                Box(
                     modifier = Modifier
-                        .widthIn(max = 760.dp)
-                        .fillMaxWidth()
-                        .verticalScroll(scrollState)
-                        .padding(
-                            start = 16.dp,
-                            end = 16.dp,
-                            top = 16.dp,
-                            bottom = 20.dp,
-                        ),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.TopCenter,
                 ) {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = 760.dp)
+                            .fillMaxWidth()
+                            .verticalScroll(scrollState)
+                            .padding(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 16.dp,
+                                bottom = if (floatComposer) 112.dp else 20.dp,
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
                     if (err.isNotEmpty()) StatusTextBanner(err)
                     if (landConflicts.isNotEmpty()) {
                         WorktreeLandConflictBanner(
@@ -1183,7 +1186,7 @@ internal fun StageTaskView(
                         ),
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(bottom = 12.dp)
+                            .padding(bottom = if (floatComposer) 118.dp else 12.dp)
                             .size(34.dp),
                     ) {
                         Icon(
@@ -1195,7 +1198,7 @@ internal fun StageTaskView(
                 }
             }
 
-            if (task != null && task.status != "cancelled") {
+            if (showComposer && inWideStage && task != null) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1208,8 +1211,8 @@ internal fun StageTaskView(
                         bot = virtualBot,
                         botName = displayName,
                         pal = subPal,
-                        compact = !inWideStage,
-                        inDesktopSidebar = inWideStage,
+                        compact = false,
+                        inDesktopSidebar = true,
                         input = input,
                         sending = sending,
                         showStop = showStop,
@@ -1242,6 +1245,49 @@ internal fun StageTaskView(
                         },
                     )
                 }
+            }
+            }
+
+            if (floatComposer && task != null) {
+                ChatComposer(
+                    store = store,
+                    botId = task.id,
+                    bot = virtualBot,
+                    botName = displayName,
+                    pal = subPal,
+                    compact = true,
+                    inDesktopSidebar = false,
+                    input = input,
+                    sending = sending,
+                    showStop = showStop,
+                    slashQuery = slashQuery,
+                    filteredCommands = filteredCommands,
+                    activeMentionRange = activeMentionRange,
+                    mentions = mentions,
+                    pendingAttachments = pendingAttachments,
+                    onInputChange = ::onInputChange,
+                    onUpdateInput = { input = it },
+                    onDismissAutocomplete = { acDismissed = true },
+                    onRemoveAttachment = { id ->
+                        val target = pendingAttachments.firstOrNull { it.id == id }
+                        if (target?.isImage == true) {
+                            val imgIdx = pendingAttachments.filter { it.isImage }.indexOfFirst { it.id == id } + 1
+                            if (imgIdx > 0) input = removeImageTokenFromDraft(input, imgIdx)
+                        }
+                        pendingAttachments.removeAll { it.id == id }
+                    },
+                    onPickPhotos = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    onPickFiles = { filePicker.launch(arrayOf("*/*")) },
+                    onInterrupt = ::cancelCurrentTask,
+                    onSubmit = ::submitFollowUp,
+                    onError = { err = it },
+                    placeholderOverride = store.t("subBotComposerPh", mapOf("name" to displayName)),
+                    openSettingsTrigger = openSettingsTrigger,
+                    onCustomUpdateRuntime = { patch ->
+                        val updated = store.updateTask(taskId, patch)
+                        fallbackTask = updated
+                    },
+                )
             }
         }
     }

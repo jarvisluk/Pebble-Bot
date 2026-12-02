@@ -194,6 +194,16 @@ type RunOptions struct {
 	// this to disable built-in tools/MCP servers, skip workspace skill bridging,
 	// and isolate temporary session storage so probes stay minimal and clean.
 	ProbeMode bool
+	// TextOnly marks a lightweight single-turn text-only call (such as memory
+	// consolidation or session flush) that needs no tools, no MCP servers, and
+	// no workspace instruction/skill bridging, while keeping ProbeMode's probe
+	// session tracking untouched.
+	TextOnly bool
+	// SkipWorkspaceWrites instructs harnesses not to create or mutate bridge,
+	// skill, or rule files (e.g. CLAUDE.md, .claude/skills, .agents/rules)
+	// inside Bot.Workspace so isolated worktrees/temp dirs and external repos
+	// stay clean.
+	SkipWorkspaceWrites      bool
 	PermissionMode           string
 	PlatformInstructionsPath string
 	// ConfigWorkspace optionally holds the bot's home workspace when Bot.Workspace
@@ -201,6 +211,10 @@ type RunOptions struct {
 	// different from Bot.Workspace, harnesses read base config from ConfigWorkspace
 	// without mutating Bot.Workspace.
 	ConfigWorkspace string
+	// SystemPromptAppend provides inline platform instructions appended via
+	// non-file harness flags (e.g. --append-system-prompt) instead of writing
+	// files into Bot.Workspace.
+	SystemPromptAppend string
 	// MCPCommand/MCPEnv describe the bot-hub MCP server for harnesses that
 	// take MCP config per process rather than from the workspace.
 	MCPCommand   []string
@@ -210,6 +224,21 @@ type RunOptions struct {
 	OnToolUse    func(toolName string)
 	OnQuestion   func(ctx context.Context, req QuestionRequest) (QuestionResponse, error)
 	OnPermission func(ctx context.Context, req PermissionRequest) (PermissionResponse, error)
+}
+
+func (o RunOptions) isTextOnly() bool {
+	return o.ProbeMode || o.TextOnly
+}
+
+func (o RunOptions) mcpRole() string {
+	if r := strings.TrimSpace(o.MCPEnv["PEBBLE_MCP_ROLE"]); r != "" {
+		return r
+	}
+	return strings.TrimSpace(o.ExtraEnv["PEBBLE_MCP_ROLE"])
+}
+
+func (o RunOptions) isComputerUseRole() bool {
+	return strings.EqualFold(o.mcpRole(), "computer_use")
 }
 
 type PermissionCapabilities struct {
@@ -315,7 +344,7 @@ func isExternalWorkspace(opts RunOptions) bool {
 // shouldAvoidWorkspaceMutation reports whether a harness must avoid writing
 // Pebble-managed config, rule, or skill files into opts.Bot.Workspace.
 func shouldAvoidWorkspaceMutation(opts RunOptions) bool {
-	return opts.ProbeMode || opts.Ephemeral || opts.NoPool || isExternalWorkspace(opts)
+	return opts.isTextOnly() || opts.Ephemeral || opts.NoPool || opts.SkipWorkspaceWrites || opts.isComputerUseRole() || isExternalWorkspace(opts)
 }
 
 // readPlatformInstructions reads and trims opts.PlatformInstructionsPath,

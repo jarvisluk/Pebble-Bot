@@ -10,7 +10,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -193,8 +192,7 @@ func ApplyAppSwapHelper(opts AppSwapHelperOptions) error {
 			continue
 		}
 		for {
-			err := syscall.Kill(pid, 0)
-			if errors.Is(err, syscall.ESRCH) {
+			if !isProcessAlive(pid) {
 				break
 			}
 			if !time.Now().Before(deadline) {
@@ -208,7 +206,7 @@ func ApplyAppSwapHelper(opts AppSwapHelperOptions) error {
 		if pid <= 1 || pid == os.Getpid() {
 			continue
 		}
-		if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+		if isProcessAlive(pid) {
 			return fmt.Errorf("process %d is still running; refusing to swap app bundle", pid)
 		}
 	}
@@ -274,7 +272,7 @@ func spawnDetachedAppSwapHelper(stagedApp, targetApp, stageDir, logDir string, w
 	}
 
 	cmd := exec.Command(helperBin, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	configureDetachedProcess(cmd)
 	cmd.Stdin = nil
 	if logDir != "" {
 		_ = os.MkdirAll(logDir, 0o755)

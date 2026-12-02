@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -491,7 +490,7 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 	}
 	cmd.Env = mergedEnv(bot.Env, opts.ExtraEnv)
 	cmd.Stdin = strings.NewReader(AppendAttachmentContext(opts.Prompt, opts.Attachments))
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureProcessGroup(cmd)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -512,7 +511,7 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 		case <-ctx.Done():
 			killMu.Lock()
 			if !reaped && cmd.Process != nil {
-				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+				_ = killProcessGroup(cmd)
 			}
 			killMu.Unlock()
 		case <-doneWatch:
@@ -543,7 +542,7 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 			errMsg = fmt.Sprintf("stdout line exceeded %d bytes limit", maxLineProcBytes)
 			killMu.Lock()
 			if !reaped && cmd.Process != nil {
-				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+				_ = killProcessGroup(cmd)
 			}
 			killMu.Unlock()
 			break

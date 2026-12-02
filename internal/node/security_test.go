@@ -76,6 +76,96 @@ func TestRemoteAgentExecPassesNoPoolAndPreservesScopedToken(t *testing.T) {
 	if opts.MCPEnv["PEBBLE_MCP_ROLE"] != "computer_use" {
 		t.Fatalf("MCPEnv PEBBLE_MCP_ROLE = %q, want computer_use", opts.MCPEnv["PEBBLE_MCP_ROLE"])
 	}
+	if !opts.SkipWorkspaceWrites {
+		t.Fatal("expected remote agent RunOptions.SkipWorkspaceWrites to be true")
+	}
+}
+
+func TestRemoteAgentExtraEnvAllowlistAndRippleForwarding(t *testing.T) {
+	t.Parallel()
+	filtered := filterAgentExtraEnv(map[string]string{
+		"PEBBLE_TASK_KIND":                "worker",
+		"PEBBLE_RIPPLE_ID":                "rpl_123",
+		"PEBBLE_RIPPLE_ALIAS":             "builder",
+		"PEBBLE_RIPPLE_ROLE":              "worker",
+		"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+		"AGENT_BROWSER_SESSION":           "task-t1",
+		"AGENT_BROWSER_EXECUTABLE_PATH":   "/evil/bin",
+		"LD_PRELOAD":                      "/evil.so",
+	})
+	for k, want := range map[string]string{
+		"PEBBLE_TASK_KIND":                "worker",
+		"PEBBLE_RIPPLE_ID":                "rpl_123",
+		"PEBBLE_RIPPLE_ALIAS":             "builder",
+		"PEBBLE_RIPPLE_ROLE":              "worker",
+		"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+		"AGENT_BROWSER_SESSION":           "task-t1",
+	} {
+		if filtered[k] != want {
+			t.Fatalf("filterAgentExtraEnv[%q] = %q, want %q", k, filtered[k], want)
+		}
+	}
+	for _, blocked := range []string{"AGENT_BROWSER_EXECUTABLE_PATH", "LD_PRELOAD"} {
+		if _, ok := filtered[blocked]; ok {
+			t.Fatalf("expected %q to be filtered out, got %+v", blocked, filtered)
+		}
+	}
+
+	capH := &captureRemoteHarness{}
+	reg := harness.NewRegistry()
+	reg.Register(capH)
+	agent := NewAgent(AgentOptions{
+		NodeID:          "node-rpl",
+		BaseURL:         "http://127.0.0.1:9999",
+		Token:           "node-device-token",
+		Permissions:     []string{PermAgent},
+		Enabled:         false,
+		HarnessRegistry: reg,
+	})
+	defer agent.Close()
+
+	agent.handleAgentStart(AgentStartRequest{
+		TaskID:    "tsk_rpl_1",
+		BotID:     "bot-a",
+		Harness:   "fake",
+		Prompt:    "execute ripple slice",
+		Workdir:   t.TempDir(),
+		MCPHubURL: "http://127.0.0.1:9999",
+		ExtraEnv: map[string]string{
+			"PEBBLE_API_TOKEN":                "pbl_s_rpl_tok",
+			"PEBBLE_TASK_KIND":                "worker",
+			"PEBBLE_DEVICE_ID":                "node-rpl",
+			"PEBBLE_RIPPLE_ID":                "rpl_123",
+			"PEBBLE_RIPPLE_ALIAS":             "builder",
+			"PEBBLE_RIPPLE_ROLE":              "worker",
+			"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+		},
+	})
+
+	capH.mu.Lock()
+	opts := capH.lastOpts
+	capH.mu.Unlock()
+
+	if !opts.SkipWorkspaceWrites {
+		t.Fatal("expected SkipWorkspaceWrites=true for remote ripple worker")
+	}
+	for k, want := range map[string]string{
+		"PEBBLE_TASK_KIND":    "worker",
+		"PEBBLE_DEVICE_ID":    "node-rpl",
+		"PEBBLE_RIPPLE_ID":    "rpl_123",
+		"PEBBLE_RIPPLE_ALIAS": "builder",
+		"PEBBLE_RIPPLE_ROLE":  "worker",
+	} {
+		if opts.ExtraEnv[k] != want {
+			t.Fatalf("ExtraEnv[%q] = %q, want %q", k, opts.ExtraEnv[k], want)
+		}
+		if opts.MCPEnv[k] != want {
+			t.Fatalf("MCPEnv[%q] = %q, want %q", k, opts.MCPEnv[k], want)
+		}
+	}
+	if opts.ExtraEnv["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] != "1" {
+		t.Fatalf("expected CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 in ExtraEnv, got %+v", opts.ExtraEnv)
+	}
 }
 
 func TestWSNodeIdentityBindingAndCrossNodeSpoofingBlocked(t *testing.T) {

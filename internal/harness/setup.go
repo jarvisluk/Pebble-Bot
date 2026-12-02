@@ -6,13 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"regexp"
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -36,17 +34,6 @@ type setupEntry struct {
 	done   chan struct{}
 }
 
-func killProcessGroup(cmd *exec.Cmd) error {
-	if cmd == nil || cmd.Process == nil {
-		return nil
-	}
-	err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	if errors.Is(err, syscall.ESRCH) {
-		return os.ErrProcessDone
-	}
-	return err
-}
-
 var (
 	setupMu    sync.Mutex
 	setupTasks = make(map[string]*setupEntry)
@@ -65,6 +52,11 @@ func defaultOpenBrowser(u string) error {
 		cmd = exec.Command("open", u)
 	case "linux":
 		cmd = exec.Command("xdg-open", u)
+	case "windows":
+		if !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
+			return errors.New("unsupported browser URL scheme")
+		}
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", u)
 	default:
 		return errors.New("unsupported OS for opening browser")
 	}
@@ -234,7 +226,7 @@ func StartInstall(target string) (SetupTask, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = augmentedEnv(nil)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureProcessGroup(cmd)
 	cmd.Cancel = func() error { return killProcessGroup(cmd) }
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -354,7 +346,7 @@ func StartLogin(kind string) (SetupTask, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = augmentedEnv(nil)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureProcessGroup(cmd)
 	cmd.Cancel = func() error { return killProcessGroup(cmd) }
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

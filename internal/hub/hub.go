@@ -10,6 +10,8 @@ import (
 	"bot-hub/internal/push"
 	"bot-hub/internal/state"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -67,22 +69,100 @@ type SSEFrame struct {
 	Wire []byte
 }
 
-// EncodeSSEFrame encodes evt into its complete SSE wire representation
-// ("id: <seq>\nevent: <type>\ndata: <json>\n\n", omitting id when Seq == 0).
-// The returned byte slice is immutable and may be written directly to any number of subscribers.
-func EncodeSSEFrame(evt Event) ([]byte, error) {
+const (
+	SSEEventResyncRequired = "resync_required"
+
+	ResyncReasonEpochMismatch = "epoch_mismatch"
+	ResyncReasonRingEvicted   = "ring_evicted"
+)
+
+// ResyncRequiredPayload is emitted in a resync_required SSE event whenever a
+// reconnecting client's cursor cannot be replayed losslessly from the current hub ring.
+type ResyncRequiredPayload struct {
+	Epoch     string `json:"epoch"`
+	LatestSeq uint64 `json:"latestSeq"`
+	Reason    string `json:"reason"`
+}
+
+// SSECursor represents a parsed SSE resume cursor from Last-Event-ID or query parameters.
+// Supported wire formats are "<epoch>:<seq>" and legacy bare "<seq>".
+type SSECursor struct {
+	Epoch    string
+	Seq      uint64
+	HasEpoch bool
+}
+
+// SSEResumeResult captures the atomic replay or resync decision returned when
+// subscribing to the hub SSE stream.
+type SSEResumeResult struct {
+	Missed       []SSEFrame
+	NeedsResync  bool
+	ResyncReason string
+	ResyncFrame  SSEFrame
+	Epoch        string
+	LatestSeq    uint64
+}
+
+// FormatSSEEventID formats an SSE event id as "<epoch>:<seq>", or bare "<seq>" when epoch is empty.
+func FormatSSEEventID(epoch string, seq uint64) string {
+	if epoch == "" {
+		return strconv.FormatUint(seq, 10)
+	}
+	return epoch + ":" + strconv.FormatUint(seq, 10)
+}
+
+// ParseSSECursor parses an SSE resume cursor in "<epoch>:<seq>" or legacy "<seq>" format.
+func ParseSSECursor(raw string) (SSECursor, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return SSECursor{}, errors.New("empty sse cursor")
+	}
+	if idx := strings.IndexByte(s, ':'); idx >= 0 {
+		epoch := s[:idx]
+		seqStr := s[idx+1:]
+		if epoch == "" || len(epoch) > 128 || seqStr == "" {
+			return SSECursor{}, errors.New("invalid sse cursor")
+		}
+		for i := 0; i < len(epoch); i++ {
+			c := epoch[i]
+			if c <= 0x20 || c >= 0x7f || c == ':' {
+				return SSECursor{}, errors.New("invalid sse epoch")
+			}
+		}
+		seq, err := strconv.ParseUint(seqStr, 10, 64)
+		if err != nil {
+			return SSECursor{}, err
+		}
+		return SSECursor{Epoch: epoch, Seq: seq, HasEpoch: true}, nil
+	}
+	seq, err := strconv.ParseUint(s, 10, 64)
+	if err != nil {
+		return SSECursor{}, err
+	}
+	return SSECursor{Seq: seq}, nil
+}
+
+func generateHubEpoch() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return hex.EncodeToString(b[:])
+	}
+	return strconv.FormatInt(time.Now().UnixNano(), 36)
+}
+
+func encodeSSEFrameWithID(id string, evt Event) ([]byte, error) {
 	raw, err := json.Marshal(evt)
 	if err != nil {
 		return nil, err
 	}
 	n := len("event: ") + len(evt.Type) + len("\ndata: ") + len(raw) + len("\n\n")
-	if evt.Seq > 0 {
-		n += len("id: ") + 20 + 1
+	if id != "" {
+		n += len("id: ") + len(id) + 1
 	}
 	buf := make([]byte, 0, n)
-	if evt.Seq > 0 {
+	if id != "" {
 		buf = append(buf, "id: "...)
-		buf = strconv.AppendUint(buf, evt.Seq, 10)
+		buf = append(buf, id...)
 		buf = append(buf, '\n')
 	}
 	buf = append(buf, "event: "...)
@@ -91,6 +171,44 @@ func EncodeSSEFrame(evt Event) ([]byte, error) {
 	buf = append(buf, raw...)
 	buf = append(buf, '\n', '\n')
 	return buf, nil
+}
+
+// EncodeSSEFrameWithEpoch encodes evt into its complete SSE wire representation
+// ("id: <epoch>:<seq>\nevent: <type>\ndata: <json>\n\n", falling back to
+// "id: <seq>" when epoch is empty, and omitting id when Seq == 0).
+// The returned byte slice is immutable and may be written directly to any number of subscribers.
+func EncodeSSEFrameWithEpoch(epoch string, evt Event) ([]byte, error) {
+	id := ""
+	if evt.Seq > 0 {
+		id = FormatSSEEventID(epoch, evt.Seq)
+	}
+	return encodeSSEFrameWithID(id, evt)
+}
+
+// EncodeSSEFrame encodes evt into its complete SSE wire representation
+// ("id: <seq>\nevent: <type>\ndata: <json>\n\n", omitting id when Seq == 0).
+// The returned byte slice is immutable and may be written directly to any number of subscribers.
+func EncodeSSEFrame(evt Event) ([]byte, error) {
+	return EncodeSSEFrameWithEpoch("", evt)
+}
+
+// EncodeResyncRequiredFrame encodes a resync_required SSE control frame carrying
+// the current hub epoch, latest sequence number, and resync reason.
+func EncodeResyncRequiredFrame(epoch string, latestSeq uint64, reason string) ([]byte, error) {
+	id := ""
+	if epoch != "" {
+		id = FormatSSEEventID(epoch, latestSeq)
+	} else if latestSeq > 0 {
+		id = strconv.FormatUint(latestSeq, 10)
+	}
+	return encodeSSEFrameWithID(id, Event{
+		Type: SSEEventResyncRequired,
+		Payload: ResyncRequiredPayload{
+			Epoch:     epoch,
+			LatestSeq: latestSeq,
+			Reason:    reason,
+		},
+	})
 }
 
 type eventRingEntry struct {
@@ -130,8 +248,9 @@ type Hub struct {
 	isolatedCancels   map[string]map[uint64]context.CancelFunc
 	isolatedSeq       atomic.Uint64
 
-	desktopTaskMu      sync.Mutex
-	activeDesktopTasks map[string]string // target -> botID
+	desktopTaskMu         sync.Mutex
+	activeDesktopTasks    map[string]string // target -> botID
+	closeBrowserSessionFn func(session string)
 
 	desktopTargetMu      sync.Mutex
 	activeDesktopTarget  string
@@ -145,6 +264,7 @@ type Hub struct {
 	subs           map[uint64]chan Event
 	sseSubs        map[uint64]chan SSEFrame
 	subSeq         atomic.Uint64
+	hubEpoch       string
 	eventSeq       uint64
 	eventRing      []eventRingEntry
 	eventRingHead  int
@@ -158,14 +278,14 @@ type Hub struct {
 	taskRuns       map[string]*activeTaskRun
 	taskWaiters    map[string][]chan struct{}
 	remoteTasks    map[string]*remoteTaskBridge
-	taskOps        map[string]string // taskID -> exclusive op ("land" | "rollback" | "retire" | "prune")
+	taskOps        map[string]string        // taskID -> exclusive op ("land" | "rollback" | "retire" | "prune")
+	taskOpDone     map[string]chan struct{} // taskID -> closed when exclusive op finishes
 
 	repoLocksMu sync.Mutex
 	repoLocks   map[string]*sync.Mutex
 
 	rippleMu            sync.Mutex
 	rippleStallNotified map[string]int64
-	ripplePendingBrief  map[string]string // taskId -> handoff brief for next turn after harness switch
 
 	push *push.Manager
 
@@ -277,6 +397,7 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		activeDesktopTasks: make(map[string]string),
 		subs:               make(map[uint64]chan Event),
 		sseSubs:            make(map[uint64]chan SSEFrame),
+		hubEpoch:           generateHubEpoch(),
 		eventRingCap:       2048,
 		taskBaseCtx:        taskBaseCtx,
 		taskBaseCancel:     taskBaseCancel,
@@ -284,9 +405,9 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		taskWaiters:         make(map[string][]chan struct{}),
 		remoteTasks:         make(map[string]*remoteTaskBridge),
 		taskOps:             make(map[string]string),
+		taskOpDone:          make(map[string]chan struct{}),
 		repoLocks:           make(map[string]*sync.Mutex),
 		rippleStallNotified: make(map[string]int64),
-		ripplePendingBrief:  make(map[string]string),
 		hops:               make(map[string]int),
 		taskHops:           make(map[string]int),
 		botTaskHops:        make(map[string]map[string]int),
@@ -319,6 +440,7 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 	}
 	if store != nil {
 		_, _ = store.SettleInterruptedTasks("interrupted by hub restart")
+		_, _ = store.RecoverInFlightDeliveries()
 	}
 	h.nodes = node.NewRegistry(func() {
 		h.reconcileActiveDesktopTarget()
@@ -647,6 +769,45 @@ func (h *Hub) SubscribeSince(since uint64, replay bool) (uint64, <-chan Event, [
 	return id, ch, missed
 }
 
+// Epoch returns this hub process's unique SSE epoch identifier.
+// It rotates on every Hub instance creation so reconnecting clients can detect restarts.
+func (h *Hub) Epoch() string {
+	if h == nil {
+		return ""
+	}
+	return h.hubEpoch
+}
+
+func (h *Hub) collectMissedSSELocked(since uint64) []SSEFrame {
+	if h.eventRingCount <= 0 {
+		return nil
+	}
+	n := h.eventRingCount
+	ringLen := len(h.eventRing)
+	start := sort.Search(n, func(i int) bool {
+		return h.eventRing[(h.eventRingHead+i)%ringLen].evt.Seq > since
+	})
+	if start >= n {
+		return nil
+	}
+	missed := make([]SSEFrame, 0, n-start)
+	for i := start; i < n; i++ {
+		entry := &h.eventRing[(h.eventRingHead+i)%ringLen]
+		if entry.wire == nil {
+			wire, err := EncodeSSEFrameWithEpoch(h.hubEpoch, entry.evt)
+			if err != nil {
+				continue
+			}
+			entry.wire = wire
+		}
+		missed = append(missed, SSEFrame{
+			Seq:  entry.evt.Seq,
+			Wire: entry.wire,
+		})
+	}
+	return missed
+}
+
 // SubscribeSSESince registers an SSE subscriber that receives pre-serialized wire frames.
 // When replay is true, buffered events with Seq > since are returned as pre-encoded frames
 // atomically before live delivery begins, caching encoded bytes in the replay ring so
@@ -656,27 +817,61 @@ func (h *Hub) SubscribeSSESince(since uint64, replay bool) (uint64, <-chan SSEFr
 	ch := make(chan SSEFrame, 128)
 	h.subsMu.Lock()
 	var missed []SSEFrame
-	if replay && h.eventRingCount > 0 {
-		n := h.eventRingCount
-		ringLen := len(h.eventRing)
-		start := sort.Search(n, func(i int) bool {
-			return h.eventRing[(h.eventRingHead+i)%ringLen].evt.Seq > since
-		})
-		if start < n {
-			missed = make([]SSEFrame, 0, n-start)
-			for i := start; i < n; i++ {
-				entry := &h.eventRing[(h.eventRingHead+i)%ringLen]
-				if entry.wire == nil {
-					wire, err := EncodeSSEFrame(entry.evt)
-					if err != nil {
-						continue
-					}
-					entry.wire = wire
+	if replay {
+		missed = h.collectMissedSSELocked(since)
+	}
+	if h.sseSubs == nil {
+		h.sseSubs = make(map[uint64]chan SSEFrame)
+	}
+	h.sseSubs[id] = ch
+	h.subsMu.Unlock()
+	return id, ch, missed
+}
+
+// SubscribeSSEWithResume registers an SSE subscriber and atomically evaluates
+// lastEventID ("<epoch>:<seq>" or legacy "<seq>") against the hub epoch and replay ring
+// before live delivery begins. Empty lastEventID represents a fresh connection and
+// neither replays buffered events nor requests a resync.
+func (h *Hub) SubscribeSSEWithResume(lastEventID string) (uint64, <-chan SSEFrame, SSEResumeResult) {
+	id := h.subSeq.Add(1)
+	ch := make(chan SSEFrame, 128)
+	h.subsMu.Lock()
+	res := SSEResumeResult{
+		Epoch:     h.hubEpoch,
+		LatestSeq: h.eventSeq,
+	}
+	if raw := strings.TrimSpace(lastEventID); raw != "" {
+		cursor, err := ParseSSECursor(raw)
+		switch {
+		case err != nil:
+			res.NeedsResync = true
+			res.ResyncReason = ResyncReasonEpochMismatch
+		case cursor.HasEpoch && cursor.Epoch != h.hubEpoch:
+			res.NeedsResync = true
+			res.ResyncReason = ResyncReasonEpochMismatch
+		case cursor.Seq > h.eventSeq:
+			res.NeedsResync = true
+			res.ResyncReason = ResyncReasonEpochMismatch
+		case cursor.Seq < h.eventSeq:
+			if h.eventRingCount == 0 {
+				res.NeedsResync = true
+				res.ResyncReason = ResyncReasonRingEvicted
+			} else {
+				oldestSeq := h.eventRing[h.eventRingHead].evt.Seq
+				if oldestSeq > 1 && cursor.Seq < oldestSeq-1 {
+					res.NeedsResync = true
+					res.ResyncReason = ResyncReasonRingEvicted
+				} else {
+					res.Missed = h.collectMissedSSELocked(cursor.Seq)
 				}
-				missed = append(missed, SSEFrame{
-					Seq:  entry.evt.Seq,
-					Wire: entry.wire,
-				})
+			}
+		}
+		if res.NeedsResync {
+			if wire, encErr := EncodeResyncRequiredFrame(h.hubEpoch, h.eventSeq, res.ResyncReason); encErr == nil {
+				res.ResyncFrame = SSEFrame{
+					Seq:  h.eventSeq,
+					Wire: wire,
+				}
 			}
 		}
 	}
@@ -685,7 +880,7 @@ func (h *Hub) SubscribeSSESince(since uint64, replay bool) (uint64, <-chan SSEFr
 	}
 	h.sseSubs[id] = ch
 	h.subsMu.Unlock()
-	return id, ch, missed
+	return id, ch, res
 }
 
 func (h *Hub) Unsubscribe(id uint64) {
@@ -707,7 +902,7 @@ func (h *Hub) broadcast(evt Event) {
 	evt.Seq = h.eventSeq
 	var wire []byte
 	if len(h.sseSubs) > 0 {
-		if encoded, err := EncodeSSEFrame(evt); err == nil {
+		if encoded, err := EncodeSSEFrameWithEpoch(h.hubEpoch, evt); err == nil {
 			wire = encoded
 		}
 	}

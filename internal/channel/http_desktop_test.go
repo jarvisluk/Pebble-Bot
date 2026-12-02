@@ -129,13 +129,33 @@ func TestDesktopTaskAndSettingsRoutes(t *testing.T) {
 		t.Fatalf("PUT /api/settings desktop failed: %d %s", putRec.Code, putRec.Body.String())
 	}
 
-	// POST /api/desktop/task succeeds
+	// POST /api/desktop/task succeeds and reports actual harness/model
 	taskReq := httptest.NewRequest(http.MethodPost, "/api/desktop/task", bytes.NewBufferString(`{"botId":"ops","nodeId":"local","goal":"open Settings"}`))
 	taskReq.Host = "127.0.0.1:3789"
 	taskRec := httptest.NewRecorder()
 	mux.ServeHTTP(taskRec, taskReq)
-	if taskRec.Code != http.StatusOK || !strings.Contains(taskRec.Body.String(), `"desktop done"`) {
+	if taskRec.Code != http.StatusOK ||
+		!strings.Contains(taskRec.Body.String(), `"desktop done"`) ||
+		!strings.Contains(taskRec.Body.String(), `"harness":"opencode"`) ||
+		!strings.Contains(taskRec.Body.String(), `"model":"anthropic/claude-haiku-4-5"`) {
 		t.Fatalf("POST /api/desktop/task failed: %d %s", taskRec.Code, taskRec.Body.String())
+	}
+
+	// POST /api/desktop/task supports mode="browser" and rejects invalid mode with 400
+	browserReq := httptest.NewRequest(http.MethodPost, "/api/desktop/task", bytes.NewBufferString(`{"botId":"ops","nodeId":"local","mode":"browser","goal":"read status page"}`))
+	browserReq.Host = "127.0.0.1:3789"
+	browserRec := httptest.NewRecorder()
+	mux.ServeHTTP(browserRec, browserReq)
+	if browserRec.Code != http.StatusOK || !strings.Contains(browserRec.Body.String(), `"model":"anthropic/claude-haiku-4-5"`) {
+		t.Fatalf("POST /api/desktop/task mode=browser failed: %d %s", browserRec.Code, browserRec.Body.String())
+	}
+
+	badModeReq := httptest.NewRequest(http.MethodPost, "/api/desktop/task", bytes.NewBufferString(`{"botId":"ops","mode":"bogus","goal":"read status page"}`))
+	badModeReq.Host = "127.0.0.1:3789"
+	badModeRec := httptest.NewRecorder()
+	mux.ServeHTTP(badModeRec, badModeReq)
+	if badModeRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid mode, got %d %s", badModeRec.Code, badModeRec.Body.String())
 	}
 }
 

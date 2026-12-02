@@ -53,6 +53,21 @@ jobs:
       - name: Verify Wails desktop shell
         run: make verify-wails
 
+      - name: Cross-compile and vet Windows & Linux ARM64 targets
+        run: |
+          set -euo pipefail
+          GO_TAGS=$(grep -v '^#' scripts/go-build-tags.txt | grep -v '^$' | paste -sd, -)
+          TMP_DIR=$(mktemp -d)
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=windows GOARCH="$arch" go build -trimpath -tags="$GO_TAGS" -o "$TMP_DIR/pebble-windows-$arch.exe" ./cmd/pebble
+            CGO_ENABLED=0 GOOS=windows GOARCH="$arch" go build -trimpath -tags="$GO_TAGS" -o "$TMP_DIR/bot-hub-desktop-windows-$arch.exe" ./cmd/bot-hub-desktop
+            CGO_ENABLED=0 GOOS=windows GOARCH="$arch" go vet -tags="$GO_TAGS" ./internal/... ./cmd/pebble ./cmd/bot-hub-desktop
+          done
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go test -tags="$GO_TAGS" -exec=true ./internal/... ./cmd/pebble ./cmd/bot-hub-desktop
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -tags="$GO_TAGS" -o "$TMP_DIR/pebble-linux-arm64" ./cmd/pebble
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -tags="$GO_TAGS,purego" -o "$TMP_DIR/bot-hub-desktop-linux-arm64" ./cmd/bot-hub-desktop
+
       - name: Run release and regression script unit tests
         run: |
           python3 -m unittest discover -s scripts -p 'test_*.py' -v
@@ -80,3 +95,30 @@ jobs:
 
       - name: Verify Wails desktop shell
         run: make verify-wails
+
+  verify-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build and test Windows binaries and core packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tags = (Get-Content scripts/go-build-tags.txt | Where-Object { $_.Trim() -and -not $_.Trim().StartsWith("#") }) -join ","
+          $tmp = Join-Path $env:RUNNER_TEMP "pebble-win-ci"
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          $env:CGO_ENABLED = "0"
+          go build -trimpath "-tags=$tags" -o (Join-Path $tmp "pebble.exe") ./cmd/pebble
+          go build -trimpath "-tags=$tags" -o (Join-Path $tmp "bot-hub-desktop.exe") ./cmd/bot-hub-desktop
+          & (Join-Path $tmp "pebble.exe") version --json
+          & (Join-Path $tmp "bot-hub-desktop.exe") version --json
+          go test -count=1 "-tags=$tags" `
+            ./internal/harness -run 'TestKillProcessGroupKillsDescendantsCrossPlatform|TestTerminateProcessGroupCrossPlatform|TestBinaryCandidateNamesAndExtraDirLookup|TestProcPool'
+          go test -count=1 "-tags=$tags" `
+            ./internal/update ./internal/desktop ./internal/desktophost ./internal/config ./internal/state ./internal/cli ./cmd/bot-hub-desktop

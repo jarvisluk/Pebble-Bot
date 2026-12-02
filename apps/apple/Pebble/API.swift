@@ -356,17 +356,17 @@ final class EventStream {
         stop()
         task = Task.detached {
             var delay = 1.0
-            var lastSeq: UInt64 = 0
+            var lastEventId = ""
             while !Task.isCancelled {
                 do {
-                    let eventPath = lastSeq > 0 ? "/api/events?since=\(lastSeq)" : "/api/events"
+                    let eventPath = lastEventId.isEmpty ? "/api/events" : "/api/events?since=\(enc(lastEventId))"
                     guard let url = URL(string: base + eventPath) else { return }
                     var req = URLRequest(url: url)
                     req.timeoutInterval = 70
                     APIClient.attachClientHeaders(&req)
                     req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-                    if lastSeq > 0 {
-                        req.setValue("\(lastSeq)", forHTTPHeaderField: "Last-Event-ID")
+                    if !lastEventId.isEmpty {
+                        req.setValue(lastEventId, forHTTPHeaderField: "Last-Event-ID")
                     }
                     if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
                     let (bytes, resp) = try await hubAPISession.bytes(for: req)
@@ -381,7 +381,7 @@ final class EventStream {
                     if code != 200 { throw HubError(message: "HTTP \(code)") }
                     var buf: [UInt8] = []
                     var event = "message"
-                    var eventId: UInt64 = 0
+                    var eventId = ""
                     var dataLines: [String] = []
                     for try await byte in bytes {
                         if Task.isCancelled { return }
@@ -396,23 +396,23 @@ final class EventStream {
                                 await onStatus(true)
                             } else if !dataLines.isEmpty,
                                       let obj = try? JSONSerialization.jsonObject(with: Data(dataLines.joined(separator: "\n").utf8)) as? [String: Any] {
-                                if eventId > 0 {
-                                    lastSeq = eventId
+                                if !eventId.isEmpty {
+                                    lastEventId = eventId
                                 } else if let seqNum = obj["seq"] as? NSNumber, seqNum.uint64Value > 0 {
-                                    lastSeq = seqNum.uint64Value
+                                    lastEventId = "\(seqNum.uint64Value)"
                                 }
                                 let payload = (obj["payload"] as? [String: Any]) ?? obj
                                 await onEvent(event, payload)
                             }
                             event = "message"
-                            eventId = 0
+                            eventId = ""
                             dataLines = []
                         } else if line.hasPrefix(":") {
                             continue
                         } else if line.hasPrefix("id:") {
                             let rawId = line.dropFirst(3).trimmingCharacters(in: .whitespaces)
-                            if let parsed = UInt64(rawId), parsed > 0 {
-                                eventId = parsed
+                            if !rawId.isEmpty {
+                                eventId = rawId
                             }
                         } else if line.hasPrefix("event:") {
                             event = line.dropFirst(6).trimmingCharacters(in: .whitespaces)

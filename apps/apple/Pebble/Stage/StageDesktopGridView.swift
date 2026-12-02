@@ -47,23 +47,8 @@ struct StageDesktopGridView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if !compact && screens.count > 2 {
-                HStack {
-                    Spacer()
-                    HubSegmentedPicker(
-                        selection: $splitMode,
-                        options: [
-                            (value: false, label: hub.t("stageGridLayout")),
-                            (value: true, label: hub.t("stageSplitLayout")),
-                        ]
-                    )
-                    .frame(width: 190)
-                }
-                .padding(.horizontal, 12)
-                .padding(.top, 8)
-            }
-
+        let pageBg = inWideStage ? p.card : p.page
+        Group {
             if visibleScreens.isEmpty {
                 VStack {
                     Spacer()
@@ -84,7 +69,24 @@ struct StageDesktopGridView: View {
                 }
             }
         }
-        .background(inWideStage ? p.card : p.page)
+        .hubSafeAreaBar(edge: .top, fadeColor: pageBg) {
+            if !compact && screens.count > 2 {
+                HStack {
+                    Spacer()
+                    HubSegmentedPicker(
+                        selection: $splitMode,
+                        options: [
+                            (value: false, label: hub.t("stageGridLayout")),
+                            (value: true, label: hub.t("stageSplitLayout")),
+                        ]
+                    )
+                    .frame(width: 190)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+        }
+        .background(pageBg)
         .task(id: "\(isActive)-\(windowVisible)") {
             guard isActive, windowVisible else {
                 client.disconnect()

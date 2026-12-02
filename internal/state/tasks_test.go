@@ -1,6 +1,7 @@
 package state
 
 import (
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -413,5 +414,262 @@ func TestBotTaskTargetedWorktreeUpdatesAndListing(t *testing.T) {
 	opsWT, err := st.ListBotTasksWithWorktree("ops")
 	if err != nil || len(opsWT) != 1 || opsWT[0].ID != t3.ID {
 		t.Fatalf("ListBotTasksWithWorktree ops: %+v err=%v", opsWT, err)
+	}
+}
+
+func TestBotTaskDispatchSeqBumpAndFencedUpdate(t *testing.T) {
+	t.Parallel()
+	st, err := NewStore(filepath.Join(t.TempDir(), "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Nil store guards.
+	var nilStore *Store
+	if _, err := nilStore.BumpBotTaskDispatchSeq("tsk_x"); err == nil {
+		t.Fatal("expected error bumping dispatch_seq on nil store")
+	}
+	if _, err := nilStore.UpdateBotTaskFenced(BotTask{ID: "tsk_x"}, 1); err == nil {
+		t.Fatal("expected error in UpdateBotTaskFenced on nil store")
+	}
+
+	// Missing / empty task ID.
+	if _, err := st.BumpBotTaskDispatchSeq(""); !errors.Is(err, ErrTaskNotFound) {
+		t.Fatalf("expected ErrTaskNotFound for empty taskID, got %v", err)
+	}
+	if _, err := st.BumpBotTaskDispatchSeq("tsk_missing"); !errors.Is(err, ErrTaskNotFound) {
+		t.Fatalf("expected ErrTaskNotFound for missing taskID, got %v", err)
+	}
+	if updated, err := st.UpdateBotTaskFenced(BotTask{ID: "tsk_missing", Status: TaskStatusCompleted}, 0); err != nil || updated {
+		t.Fatalf("expected updated=false err=nil for missing task, got updated=%v err=%v", updated, err)
+	}
+
+	created, err := st.CreateBotTask(BotTask{
+		BotID:  "dev",
+		Prompt: "run fenced task",
+		Status: TaskStatusQueued,
+	})
+	if err != nil {
+		t.Fatalf("CreateBotTask: %v", err)
+	}
+	if created.DispatchSeq != 0 {
+		t.Fatalf("expected initial DispatchSeq=0, got %d", created.DispatchSeq)
+	}
+
+	seq1, err := st.BumpBotTaskDispatchSeq(created.ID)
+	if err != nil || seq1 != 1 {
+		t.Fatalf("BumpBotTaskDispatchSeq #1: seq=%d err=%v, want 1", seq1, err)
+	}
+	got, ok, err := st.GetBotTask(created.ID)
+	if err != nil || !ok || got.DispatchSeq != 1 {
+		t.Fatalf("expected DispatchSeq=1 in DB, got %+v ok=%v err=%v", got, ok, err)
+	}
+
+	// Matching expectedDispatchSeq succeeds.
+	got.Status = TaskStatusRunning
+	got.Output = "turn-1-running"
+	updated, err := st.UpdateBotTaskFenced(got, seq1)
+	if err != nil || !updated {
+		t.Fatalf("UpdateBotTaskFenced(matching=%d): updated=%v err=%v", seq1, updated, err)
+	}
+
+	// Bump again to seq 2 (simulating a newer turn/re-dispatch).
+	seq2, err := st.BumpBotTaskDispatchSeq(created.ID)
+	if err != nil || seq2 != 2 {
+		t.Fatalf("BumpBotTaskDispatchSeq #2: seq=%d err=%v, want 2", seq2, err)
+	}
+
+	// Stale seq1 write MUST return updated=false without modifying DB.
+	stale := got
+	stale.Status = TaskStatusCompleted
+	stale.Output = "stale-turn-1-output"
+	updated, err = st.UpdateBotTaskFenced(stale, seq1)
+	if err != nil || updated {
+		t.Fatalf("expected stale UpdateBotTaskFenced(seq=%d) rejected, got updated=%v err=%v", seq1, updated, err)
+	}
+	afterStale, ok, err := st.GetBotTask(created.ID)
+	if err != nil || !ok {
+		t.Fatalf("GetBotTask after stale write: ok=%v err=%v", ok, err)
+	}
+	if afterStale.Status != TaskStatusRunning || afterStale.Output != "turn-1-running" || afterStale.DispatchSeq != 2 {
+		t.Fatalf("DB modified by stale fenced write: %+v", afterStale)
+	}
+
+	// Non-fenced metadata UpdateBotTask must NOT regress dispatch_seq even if caller holds stale DispatchSeq.
+	meta := afterStale
+	meta.DispatchSeq = 1
+	meta.Title = "Updated Title"
+	if err := st.UpdateBotTask(meta); err != nil {
+		t.Fatalf("UpdateBotTask: %v", err)
+	}
+	afterMeta, ok, err := st.GetBotTask(created.ID)
+	if err != nil || !ok || afterMeta.Title != "Updated Title" || afterMeta.DispatchSeq != 2 {
+		t.Fatalf("expected UpdateBotTask to preserve dispatch_seq=2, got %+v ok=%v err=%v", afterMeta, ok, err)
+	}
+
+	// Matching seq2 write succeeds.
+	afterMeta.Status = TaskStatusCompleted
+	afterMeta.Output = "turn-2-output"
+	updated, err = st.UpdateBotTaskFenced(afterMeta, seq2)
+	if err != nil || !updated {
+		t.Fatalf("UpdateBotTaskFenced(matching=%d): updated=%v err=%v", seq2, updated, err)
+	}
+	finalTask, _, _ := st.GetBotTask(created.ID)
+	if finalTask.Status != TaskStatusCompleted || finalTask.Output != "turn-2-output" || finalTask.DispatchSeq != 2 {
+		t.Fatalf("unexpected final task: %+v", finalTask)
+	}
+}
+
+func TestOpenSQLiteMigratesLegacyBotTasksDispatchSeq(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "legacy_tasks.db")
+	legacyDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = legacyDB.Exec(`
+CREATE TABLE bot_tasks (
+  id                 TEXT PRIMARY KEY,
+  bot_id             TEXT NOT NULL,
+  kind               TEXT NOT NULL DEFAULT 'worker',
+  title              TEXT NOT NULL DEFAULT '',
+  prompt             TEXT NOT NULL DEFAULT '',
+  status             TEXT NOT NULL DEFAULT 'queued',
+  device_id          TEXT NOT NULL DEFAULT 'local',
+  harness            TEXT NOT NULL DEFAULT '',
+  model              TEXT NOT NULL DEFAULT '',
+  permission_mode    TEXT NOT NULL DEFAULT '',
+  workdir            TEXT NOT NULL DEFAULT '',
+  workspace_id       TEXT NOT NULL DEFAULT '',
+  isolation          TEXT NOT NULL DEFAULT '',
+  worktree_branch    TEXT NOT NULL DEFAULT '',
+  worktree_path      TEXT NOT NULL DEFAULT '',
+  checkpoint_ref     TEXT NOT NULL DEFAULT '',
+  base_ref           TEXT NOT NULL DEFAULT '',
+  ripple_id          TEXT NOT NULL DEFAULT '',
+  alias              TEXT NOT NULL DEFAULT '',
+  role               TEXT NOT NULL DEFAULT '',
+  group_name         TEXT NOT NULL DEFAULT '',
+  last_read_seq      INTEGER NOT NULL DEFAULT 0,
+  forked_from        TEXT NOT NULL DEFAULT '',
+  delivery           TEXT NOT NULL DEFAULT 'receipt',
+  depends_on_json    TEXT NOT NULL DEFAULT '[]',
+  parent_task_id     TEXT NOT NULL DEFAULT '',
+  routine_id         TEXT NOT NULL DEFAULT '',
+  routine_name       TEXT NOT NULL DEFAULT '',
+  trigger            TEXT NOT NULL DEFAULT '',
+  slot_key           TEXT NOT NULL DEFAULT '',
+  runtime_session_id TEXT NOT NULL DEFAULT '',
+  output             TEXT NOT NULL DEFAULT '',
+  error              TEXT NOT NULL DEFAULT '',
+  tools_json         TEXT NOT NULL DEFAULT '[]',
+  duration_ms        INTEGER NOT NULL DEFAULT 0,
+  cost_usd           REAL NOT NULL DEFAULT 0,
+  input_tokens       INTEGER NOT NULL DEFAULT 0,
+  output_tokens      INTEGER NOT NULL DEFAULT 0,
+  created_at         TEXT NOT NULL,
+  started_at         TEXT NOT NULL DEFAULT '',
+  finished_at        TEXT NOT NULL DEFAULT '',
+  injected_at        TEXT NOT NULL DEFAULT ''
+);
+INSERT INTO bot_tasks(id, bot_id, prompt, status, created_at)
+VALUES ('tsk_legacy_1', 'dev', 'legacy prompt', 'completed', '2026-11-25T10:00:00.000000000Z');
+`)
+	if err != nil {
+		_ = legacyDB.Close()
+		t.Fatal(err)
+	}
+	_ = legacyDB.Close()
+
+	// Open with NewStore (triggers schema init + ALTER TABLE migration).
+	st, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatalf("NewStore failed on legacy bot_tasks DB: %v", err)
+	}
+
+	got, ok, err := st.GetBotTask("tsk_legacy_1")
+	if err != nil || !ok {
+		_ = st.Close()
+		t.Fatalf("GetBotTask legacy row failed: ok=%v err=%v", ok, err)
+	}
+	if got.DispatchSeq != 0 || got.Prompt != "legacy prompt" {
+		_ = st.Close()
+		t.Fatalf("unexpected migrated legacy task: %+v", got)
+	}
+	nextSeq, err := st.BumpBotTaskDispatchSeq("tsk_legacy_1")
+	if err != nil || nextSeq != 1 {
+		_ = st.Close()
+		t.Fatalf("BumpBotTaskDispatchSeq on migrated row failed: seq=%d err=%v", nextSeq, err)
+	}
+	_ = st.Close()
+
+	// Reopening must be completely idempotent and preserve dispatch_seq.
+	st2, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatalf("second NewStore open failed: %v", err)
+	}
+	defer st2.Close()
+
+	got2, ok, err := st2.GetBotTask("tsk_legacy_1")
+	if err != nil || !ok || got2.DispatchSeq != 1 {
+		t.Fatalf("expected persisted DispatchSeq=1 after reopen, got %+v ok=%v err=%v", got2, ok, err)
+	}
+	if got2.ReplyToBotID != "" || got2.ReplyDelivery != "" {
+		t.Fatalf("expected empty default reply columns on legacy row, got %+v", got2)
+	}
+}
+
+func TestBotTaskReplyColumnsClaimAndMessageEventHelpers(t *testing.T) {
+	t.Parallel()
+	st, err := NewStore(filepath.Join(t.TempDir(), "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	tk, err := st.CreateBotTask(BotTask{
+		BotID:         "worker",
+		Prompt:        "check logs",
+		Delivery:      TaskDeliverySilent,
+		ReplyToBotID:  "sender",
+		ReplyDelivery: TaskReplyDeliveryWake,
+	})
+	if err != nil {
+		t.Fatalf("CreateBotTask: %v", err)
+	}
+	got, ok, err := st.GetBotTask(tk.ID)
+	if err != nil || !ok {
+		t.Fatalf("GetBotTask: ok=%v err=%v", ok, err)
+	}
+	if got.ReplyToBotID != "sender" || got.ReplyDelivery != TaskReplyDeliveryWake {
+		t.Fatalf("unexpected reply columns: %+v", got)
+	}
+
+	// ClaimTaskReplyDelivery succeeds once and rejects duplicate claims.
+	claimed, err := st.ClaimTaskReplyDelivery(tk.ID)
+	if err != nil || !claimed {
+		t.Fatalf("first ClaimTaskReplyDelivery: claimed=%v err=%v", claimed, err)
+	}
+	claimedAgain, err := st.ClaimTaskReplyDelivery(tk.ID)
+	if err != nil || claimedAgain {
+		t.Fatalf("duplicate ClaimTaskReplyDelivery must return false: claimed=%v err=%v", claimedAgain, err)
+	}
+
+	// Message event seq helpers filter strictly to event_type='message'.
+	if seq, err := st.LatestBotTaskMessageEventSeq(tk.ID); err != nil || seq != 0 {
+		t.Fatalf("expected 0 before message events, got %d err=%v", seq, err)
+	}
+	_, _ = st.AppendBotTaskEvent(tk.ID, "worker", TaskEventStatus, map[string]any{"status": TaskStatusRunning})
+	m1, _ := st.AppendBotTaskEvent(tk.ID, "worker", TaskEventMessage, map[string]any{"role": "assistant", "text": "hello"})
+	_, _ = st.AppendBotTaskEvent(tk.ID, "worker", TaskEventToolUse, map[string]any{"tool": "bash"})
+	m2, _ := st.AppendBotTaskEvent(tk.ID, "worker", TaskEventMessage, map[string]any{"role": "user", "text": "next"})
+
+	if latestSeq, err := st.LatestBotTaskMessageEventSeq(tk.ID); err != nil || latestSeq != m2.Seq {
+		t.Fatalf("expected latest message seq=%d, got %d err=%v", m2.Seq, latestSeq, err)
+	}
+	delta, err := st.ListBotTaskMessageEventsAfter(tk.ID, m1.Seq, 10)
+	if err != nil || len(delta) != 1 || delta[0].Seq != m2.Seq {
+		t.Fatalf("ListBotTaskMessageEventsAfter: got %+v err=%v", delta, err)
 	}
 }

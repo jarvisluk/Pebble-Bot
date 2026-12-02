@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -203,19 +202,24 @@ func (h *OpenCodeHarness) opencodeEnv(extra map[string]string) []string {
 	return filtered
 }
 
-func (h *OpenCodeHarness) needsIsolatedServer(opts RunOptions) bool {
-	if h.external != "" {
-		return false
-	}
-	if opts.ProbeMode || opts.Ephemeral || opts.NoPool || isExternalWorkspace(opts) {
+func (h *OpenCodeHarness) requiresStrictIsolation(opts RunOptions) bool {
+	if opts.isTextOnly() {
 		return true
 	}
-	if strings.TrimSpace(opts.MCPEnv["PEBBLE_MCP_ROLE"]) != "" ||
-		strings.TrimSpace(opts.ExtraEnv["PEBBLE_MCP_ROLE"]) != "" ||
-		strings.TrimSpace(opts.ExtraEnv["PEBBLE_TASK_ID"]) != "" {
+	if opts.mcpRole() != "" || strings.TrimSpace(opts.ExtraEnv["PEBBLE_TASK_ID"]) != "" {
 		return true
 	}
 	return false
+}
+
+func (h *OpenCodeHarness) needsIsolatedServer(opts RunOptions) bool {
+	if h.requiresStrictIsolation(opts) {
+		return true
+	}
+	if h.external != "" {
+		return false
+	}
+	return opts.Ephemeral || opts.NoPool || opts.SkipWorkspaceWrites || isExternalWorkspace(opts)
 }
 
 // buildIsolatedOpenCodeConfig writes a temporary 0600 opencode.json inside a
@@ -233,12 +237,10 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 	doc := map[string]any{
 		"$schema": "https://opencode.ai/config.json",
 	}
-	role := strings.TrimSpace(opts.MCPEnv["PEBBLE_MCP_ROLE"])
-	if role == "" {
-		role = strings.TrimSpace(opts.ExtraEnv["PEBBLE_MCP_ROLE"])
-	}
+	textOnly := opts.isTextOnly()
+	isComputerUse := opts.isComputerUseRole()
 	loadedFromConfigWS := false
-	if !opts.ProbeMode && role != "computer_use" {
+	if !textOnly && !isComputerUse {
 		var raw []byte
 		var rerr error
 		if opts.Bot.Workspace != "" {
@@ -266,8 +268,8 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 			hasPlatFile = true
 		}
 	}
-	externalOrIsolated := isExternalWorkspace(opts) || opts.NoPool || opts.Ephemeral
-	if !opts.ProbeMode && role != "computer_use" && (loadedFromConfigWS || (externalOrIsolated && hasPlatFile)) {
+	externalOrIsolated := shouldAvoidWorkspaceMutation(opts)
+	if !opts.ProbeMode && !textOnly && !isComputerUse && (loadedFromConfigWS || (externalOrIsolated && hasPlatFile)) {
 		var nextInstr []string
 		seenInstr := map[string]bool{}
 		addInstr := func(p string) {
@@ -320,7 +322,7 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 	delete(mcpMap, config.MCPServerName)
 
 	servers := map[string]any{}
-	if !opts.ProbeMode && role != "computer_use" {
+	if !textOnly && !isComputerUse {
 		if existing, ok := mcpMap["servers"].(map[string]any); ok {
 			for k, v := range existing {
 				if k == config.MCPServerName || k == config.LegacyMCPServerName {
@@ -330,7 +332,7 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 			}
 		}
 	}
-	if !opts.ProbeMode && len(opts.MCPCommand) > 0 {
+	if !textOnly && len(opts.MCPCommand) > 0 {
 		srvCfg := map[string]any{
 			"type":    "local",
 			"command": opts.MCPCommand,
@@ -398,45 +400,6 @@ func (h *OpenCodeHarness) effectiveInterruptWait() time.Duration {
 	return 500 * time.Millisecond
 }
 
-func terminateProcessGroup(cmd *exec.Cmd, exited <-chan struct{}, grace time.Duration) {
-	if cmd == nil || cmd.Process == nil {
-		return
-	}
-	if exited != nil {
-		select {
-		case <-exited:
-			return
-		default:
-		}
-	}
-	pid := cmd.Process.Pid
-	if grace > 0 && exited != nil {
-		_ = syscall.Kill(-pid, syscall.SIGTERM)
-		timer := time.NewTimer(grace)
-		defer timer.Stop()
-		select {
-		case <-exited:
-			return
-		case <-timer.C:
-		}
-		// Re-check before SIGKILL to avoid signaling a reused PID.
-		select {
-		case <-exited:
-			return
-		default:
-		}
-	}
-	_ = syscall.Kill(-pid, syscall.SIGKILL)
-	if exited != nil {
-		waitTimer := time.NewTimer(2 * time.Second)
-		defer waitTimer.Stop()
-		select {
-		case <-exited:
-		case <-waitTimer.C:
-		}
-	}
-}
-
 func (h *OpenCodeHarness) ensureChannelsLocked() (closeCh, reloadCh <-chan struct{}, gen uint64) {
 	if h.closeCh == nil {
 		h.closeCh = make(chan struct{})
@@ -502,7 +465,7 @@ func (h *OpenCodeHarness) ensure(ctx context.Context) (*ocServer, error) {
 		cmd = exec.Command(bin, "serve", "--hostname", "127.0.0.1", "--port", fmt.Sprint(port))
 		cmd.Env = h.opencodeEnv(map[string]string{"OPENCODE_SERVER_PASSWORD": pw})
 		// Own process group so Close also stops the MCP servers it spawns.
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		configureProcessGroup(cmd)
 		if err := cmd.Start(); err != nil {
 			return nil, fmt.Errorf("start opencode serve: %w", err)
 		}
@@ -643,6 +606,14 @@ func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptio
 		return nil, nil, err
 	}
 
+	bin, ok := h.resolveBinary()
+	if !ok {
+		if h.external != "" {
+			return nil, nil, errors.New("opencode external server cannot enforce isolated role/task/probe/text-only mode without a local opencode binary")
+		}
+		bin = h.binary
+	}
+
 	tmpDir, cfgPath, cfgJSON, err := buildIsolatedOpenCodeConfig(opts)
 	if err != nil {
 		return nil, nil, err
@@ -654,10 +625,6 @@ func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptio
 	}
 	pw := randHex(16)
 	base := fmt.Sprintf("http://127.0.0.1:%d", port)
-	bin, ok := h.resolveBinary()
-	if !ok {
-		bin = h.binary
-	}
 
 	extra := make(map[string]string, len(opts.Bot.Env)+len(opts.MCPEnv)+len(opts.ExtraEnv)+4)
 	for k, v := range opts.Bot.Env {
@@ -672,7 +639,7 @@ func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptio
 	extra["OPENCODE_SERVER_PASSWORD"] = pw
 	extra["OPENCODE_CONFIG"] = cfgPath
 	extra["OPENCODE_CONFIG_CONTENT"] = string(cfgJSON)
-	if opts.Ephemeral || opts.ProbeMode {
+	if opts.Ephemeral || opts.isTextOnly() {
 		extra["OPENCODE_DB"] = filepath.Join(tmpDir, "opencode.db")
 	}
 
@@ -681,7 +648,7 @@ func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptio
 		cmd.Dir = opts.Bot.Workspace
 	}
 	cmd.Env = h.opencodeEnv(extra)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureProcessGroup(cmd)
 	if err := cmd.Start(); err != nil {
 		_ = os.RemoveAll(tmpDir)
 		return nil, nil, fmt.Errorf("start isolated opencode serve: %w", err)

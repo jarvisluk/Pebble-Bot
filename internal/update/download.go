@@ -78,8 +78,12 @@ func SelectAssetForTarget(sums map[string]string, version, installKind, goos, go
 			fmt.Sprintf("Pebble_%s_macos_universal.zip", ver),
 		}
 	case InstallKindBinary:
+		ext := "tar.gz"
+		if goos == "windows" {
+			ext = "zip"
+		}
 		candidates = []string{
-			fmt.Sprintf("pebble_%s_%s_%s.tar.gz", ver, goos, goarch),
+			fmt.Sprintf("pebble_%s_%s_%s.%s", ver, goos, goarch, ext),
 		}
 	default:
 		return "", "", false

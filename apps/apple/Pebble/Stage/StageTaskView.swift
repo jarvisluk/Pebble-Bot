@@ -615,37 +615,37 @@ struct StageTaskView: View {
                 .onChange(of: liveStream) { _, _ in
                     proxy.scrollTo("__subchat_bottom__", anchor: .bottom)
                 }
-            }
-
-            if t?.status != "cancelled" {
-                ChatComposerView(
-                    botId: botId,
-                    name: displayName,
-                    isBusy: running,
-                    inDesktopSidebar: inWideStage,
-                    pal: subPal,
-                    commands: commands,
-                    pendingDrop: pendingDrop,
-                    sendErr: $err,
-                    runtimeOverride: runtimeOverride,
-                    placeholderOverride: hub.t("subBotComposerPh", ["name": displayName]),
-                    openSettingsTrigger: openSettingsTrigger,
-                    onCustomSend: { text, mediaIds in
-                        let updated = try await hub.sendToTask(taskId, message: text, mediaIds: mediaIds)
-                        fallbackTask = updated
-                        await refreshEventsIncremental()
-                    },
-                    onCustomStop: {
-                        let updated = try await hub.cancelTask(taskId)
-                        fallbackTask = updated
-                        await refreshEventsIncremental()
-                    },
-                    onCustomUpdateRuntime: { patch in
-                        let updated = try await hub.updateTask(taskId, patch)
-                        fallbackTask = updated
+                .hubSafeAreaBar(edge: .bottom, fadeColor: inWideStage ? p.card : p.page) {
+                    if t?.status != "cancelled" {
+                        ChatComposerView(
+                            botId: botId,
+                            name: displayName,
+                            isBusy: running,
+                            inDesktopSidebar: inWideStage,
+                            pal: subPal,
+                            commands: commands,
+                            pendingDrop: pendingDrop,
+                            sendErr: $err,
+                            runtimeOverride: runtimeOverride,
+                            placeholderOverride: hub.t("subBotComposerPh", ["name": displayName]),
+                            openSettingsTrigger: openSettingsTrigger,
+                            onCustomSend: { text, mediaIds in
+                                let updated = try await hub.sendToTask(taskId, message: text, mediaIds: mediaIds)
+                                fallbackTask = updated
+                                await refreshEventsIncremental()
+                            },
+                            onCustomStop: {
+                                let updated = try await hub.cancelTask(taskId)
+                                fallbackTask = updated
+                                await refreshEventsIncremental()
+                            },
+                            onCustomUpdateRuntime: { patch in
+                                let updated = try await hub.updateTask(taskId, patch)
+                                fallbackTask = updated
+                            }
+                        )
                     }
-                )
-                .background(inWideStage ? Color.clear : p.page)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

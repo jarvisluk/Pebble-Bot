@@ -198,7 +198,7 @@ func (s *Scheduler) Sync() {
 		started++
 		log.Printf("[scheduler] armed %s (%s)", key, describeSchedule(want.spec))
 	}
-	s.syncDreamJobLocked(memCfg.Enabled && memCfg.Dream.Enabled, memCfg.Dream.DailyAt)
+	s.syncDreamJobLocked(memCfg.Enabled && memCfg.Dream.Enabled && strings.TrimSpace(memCfg.Dream.Model) != "", memCfg.Dream.DailyAt)
 	total := len(s.jobs)
 	dreamArmed := s.dreamJob != nil
 	s.mu.Unlock()

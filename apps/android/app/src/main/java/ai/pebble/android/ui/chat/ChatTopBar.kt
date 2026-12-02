@@ -53,6 +53,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.TopAppBarScrollBehavior
+import ai.pebble.android.ui.theme.pebbleTopAppBarColors
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -181,6 +183,7 @@ internal fun ChatTopBar(
     onOpenBotInfo: (() -> Unit)?,
     onSelectBot: ((String) -> Unit)?,
     onCloseSidebar: (() -> Unit)?,
+    scrollBehavior: TopAppBarScrollBehavior? = null,
 ) {
     val p = LocalPalette.current
     var botSwitcherOpen by remember { mutableStateOf(false) }
@@ -260,10 +263,8 @@ internal fun ChatTopBar(
         HorizontalDivider(thickness = 0.5.dp, color = p.s2)
     } else {
         TopAppBar(
-            colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = p.page,
-                titleContentColor = p.text,
-            ),
+            scrollBehavior = scrollBehavior,
+            colors = pebbleTopAppBarColors(containerColor = p.page, scrolledContainerColor = p.card),
             navigationIcon = {
                 if (compact && onBack != null) {
                     IconButton(onClick = onBack) {

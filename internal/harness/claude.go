@@ -218,7 +218,7 @@ func (h *ClaudeHarness) proc(opts RunOptions) (*claudeProc, func(), error) {
 	bot := opts.Bot
 	bin := h.effectiveBinary()
 	mode := EffectivePermissionMode(opts)
-	needPromptTool := mode != config.PermissionModeAuto && !opts.ProbeMode
+	needPromptTool := mode != config.PermissionModeAuto && !opts.isTextOnly()
 	return h.pool.acquire(
 		bot.ID,
 		func(p *claudeProc) bool {
@@ -272,10 +272,12 @@ func (h *ClaudeHarness) CleanupSession(_ context.Context, sessionID string) erro
 func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (*claudeProc, error) {
 	bot := opts.Bot
 	mode := EffectivePermissionMode(opts)
-	needPromptTool := mode != config.PermissionModeAuto && !opts.ProbeMode
+	textOnly := opts.isTextOnly()
+	isComputerUse := opts.isComputerUseRole()
+	skipWorkspaceWrites := shouldAvoidWorkspaceMutation(opts)
+	needPromptTool := mode != config.PermissionModeAuto && !textOnly
 
-	avoidMutation := shouldAvoidWorkspaceMutation(opts)
-	if !avoidMutation {
+	if !skipWorkspaceWrites {
 		// Claude Code reads CLAUDE.md; bridge _shared/PEBBLE.md and @AGENTS.md
 		// unless the user already customized CLAUDE.md (auto-migrating legacy BOT_HUB.md bridge).
 		claudeMD := filepath.Join(bot.Workspace, "CLAUDE.md")
@@ -302,14 +304,18 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 	if needPromptTool {
 		args = append(args, "--permission-prompt-tool", "stdio")
 	}
-	if !opts.ProbeMode && avoidMutation {
-		if text := readPlatformInstructions(opts.PlatformInstructionsPath); text != "" {
-			args = append(args, "--append-system-prompt", text)
+	if !textOnly {
+		appendPrompt := strings.TrimSpace(opts.SystemPromptAppend)
+		if appendPrompt == "" && skipWorkspaceWrites && !isComputerUse {
+			appendPrompt = readPlatformInstructions(opts.PlatformInstructionsPath)
+		}
+		if appendPrompt != "" {
+			args = append(args, "--append-system-prompt", appendPrompt)
 		}
 	}
-	if opts.ProbeMode {
-		// Isolate probe turns from user global MCP servers and built-in tools so
-		// probes stay minimal (~5k tokens) and cannot invoke multi-step tool calls.
+	if textOnly {
+		// Isolate probe / lightweight text-only turns from user global MCP servers
+		// and built-in tools so they stay minimal and cannot invoke tool calls.
 		args = append(args, "--mcp-config", `{"mcpServers":{}}`, "--strict-mcp-config", "--tools", "")
 	} else if len(opts.MCPCommand) > 0 {
 		mcp, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{

@@ -23,6 +23,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import ai.pebble.android.ui.theme.ScrollEdgeDivider
+import ai.pebble.android.ui.theme.pebbleTopAppBarColors
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -151,17 +155,21 @@ fun BotListScreen(
 
     ConfirmAlertDialog(item = confirm, onDismiss = { confirm = null })
 
+    val listState = rememberLazyListState()
+    val scrolledTop by remember { derivedStateOf { listState.canScrollBackward } }
+    val scrolledBottom by remember { derivedStateOf { listState.canScrollForward } }
+    val topBarScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (compact) p.page else p.card),
+            .background(if (compact) p.page else p.card)
+            .then(if (compact) Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection) else Modifier),
     ) {
         if (compact) {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = p.page,
-                    titleContentColor = p.text,
-                ),
+                scrollBehavior = topBarScrollBehavior,
+                colors = pebbleTopAppBarColors(containerColor = p.page, scrolledContainerColor = p.card),
                 navigationIcon = {
                     Box {
                         IconButton(onClick = { sortMenuOpen = true }) {
@@ -296,6 +304,10 @@ fun BotListScreen(
             }
         }
 
+        if (!compact) {
+            ScrollEdgeDivider(visible = scrolledTop)
+        }
+
         PullToRefreshBox(
             isRefreshing = refreshing,
             onRefresh = {
@@ -310,6 +322,7 @@ fun BotListScreen(
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxSize()
                     .let { if (compact) it.navigationBarsPadding() else it },
@@ -582,6 +595,7 @@ fun BotListScreen(
             }
         }
         if (!compact) {
+            ScrollEdgeDivider(visible = scrolledBottom)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

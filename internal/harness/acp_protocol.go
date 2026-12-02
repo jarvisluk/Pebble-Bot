@@ -107,7 +107,7 @@ func acpPermissionCapabilities() PermissionCapabilities {
 }
 
 func acpMCPServers(opts RunOptions) []any {
-	if len(opts.MCPCommand) == 0 {
+	if opts.isTextOnly() || len(opts.MCPCommand) == 0 {
 		return []any{}
 	}
 	env := []map[string]string{}

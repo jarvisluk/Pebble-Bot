@@ -170,7 +170,7 @@ struct HubMenuPicker<Selection: Hashable>: View {
 
 /// 跨平台无缝弹窗与 Inspector 顶栏外壳：
 /// - iOS / iPadOS：使用原生 `NavigationStack` + `.toolbar`，获得系统原生顶栏与按钮形态（含 iOS 26 Liquid Glass）。
-/// - macOS：保留顶部一体化栏位（避免系统把模态操作压到底部灰条），按钮采用系统原生样式。
+/// - macOS：保留顶部一体化栏位（避免系统把模态操作压到底部灰条），在 macOS 26+ 使用原生 `.safeAreaBar` + `.scrollEdgeEffectStyle(.soft, for: .top)` 让滚动内容柔和渐隐穿过顶栏。
 struct HubSheetScaffold<Content: View>: View {
     @Environment(\.palette) private var p
     var title: String
@@ -187,42 +187,9 @@ struct HubSheetScaffold<Content: View>: View {
     var searchIdentifier: String? = nil
     @ViewBuilder var content: () -> Content
 
-    var body: some View {
-        #if os(iOS)
-        NavigationStack {
-            let root = content()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(p.page.ignoresSafeArea())
-                .navigationTitle(title)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    if let onClose {
-                        ToolbarItem(placement: .cancellationAction) {
-                            let closeBtn = Button(closeTitle, action: onClose)
-                            if enableCancelShortcut {
-                                closeBtn.keyboardShortcut(.cancelAction)
-                            } else {
-                                closeBtn
-                            }
-                        }
-                    }
-                    if let actionTitle, let onAction {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button(action: onAction) {
-                                HubLoadingLabel(loading: loading) { Text(actionTitle) }
-                            }
-                            .disabled(actionDisabled || loading)
-                            .accessibilityIdentifier(actionIdentifier ?? "")
-                        }
-                    }
-                }
-            if let searchText {
-                root.searchable(text: searchText, prompt: searchPrompt)
-            } else {
-                root
-            }
-        }
-        #else
+    #if !os(iOS)
+    @ViewBuilder
+    private var macHeaderBar: some View {
         VStack(spacing: 0) {
             ZStack {
                 Text(title)
@@ -265,16 +232,103 @@ struct HubSheetScaffold<Content: View>: View {
             .padding(.bottom, 10)
 
             if let searchText {
-                HubSearchBar(text: searchText, placeholder: searchPrompt, identifier: searchIdentifier)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 8)
+                HubSearchBar(
+                    text: searchText,
+                    placeholder: searchPrompt,
+                    identifier: searchIdentifier,
+                    floatingGlass: true
+                )
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
             }
-
-            content()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(p.page.ignoresSafeArea())
+    }
+    #endif
+
+    var body: some View {
+        #if os(iOS)
+        NavigationStack {
+            let root = content()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(p.page.ignoresSafeArea())
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    if let onClose {
+                        ToolbarItem(placement: .cancellationAction) {
+                            let closeBtn = Button(closeTitle, action: onClose)
+                            if enableCancelShortcut {
+                                closeBtn.keyboardShortcut(.cancelAction)
+                            } else {
+                                closeBtn
+                            }
+                        }
+                    }
+                    if let actionTitle, let onAction {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(action: onAction) {
+                                HubLoadingLabel(loading: loading) { Text(actionTitle) }
+                            }
+                            .disabled(actionDisabled || loading)
+                            .accessibilityIdentifier(actionIdentifier ?? "")
+                        }
+                    }
+                }
+            if let searchText {
+                root.searchable(text: searchText, prompt: searchPrompt)
+            } else {
+                root
+            }
+        }
+        #else
+        content()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .hubSafeAreaBar(edge: .top, fadeColor: p.page) {
+                macHeaderBar
+            }
+            .background(p.page.ignoresSafeArea())
         #endif
+    }
+}
+
+extension View {
+    /// 原生浮栏边缘容器：
+    /// - iOS 26+ / macOS 26+：使用原生 `.safeAreaBar` + `.scrollEdgeEffectStyle(.soft)`，滚动内容柔和渐隐穿过栏位。
+    /// - 旧系统回退：使用 `.safeAreaInset`；传入 `fadeColor` 时附带从底色到透明的柔和渐变。
+    @ViewBuilder
+    func hubSafeAreaBar<Bar: View>(
+        edge: VerticalEdge,
+        fadeColor: Color? = nil,
+        @ViewBuilder content: () -> Bar
+    ) -> some View {
+        let edgeSet: Edge.Set = edge == .top ? .top : .bottom
+        if #available(iOS 26.0, macOS 26.0, *) {
+            self
+                .scrollEdgeEffectStyle(.soft, for: edgeSet)
+                .safeAreaBar(edge: edge, spacing: 0) {
+                    content()
+                }
+        } else {
+            self.safeAreaInset(edge: edge, spacing: 0) {
+                if let fadeColor {
+                    content()
+                        .background(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: fadeColor, location: 0),
+                                    .init(color: fadeColor, location: 0.78),
+                                    .init(color: fadeColor.opacity(0), location: 1),
+                                ],
+                                startPoint: edge == .top ? .top : .bottom,
+                                endPoint: edge == .top ? .bottom : .top
+                            )
+                            .ignoresSafeArea(edges: edgeSet)
+                        )
+                } else {
+                    content()
+                }
+            }
+        }
     }
 }
 
@@ -284,10 +338,11 @@ struct HubSearchBar: View {
     @Binding var text: String
     var placeholder: String
     var identifier: String? = nil
+    var floatingGlass: Bool = false
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        HStack(spacing: 6) {
+        let field = HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: AppFont.secondary))
                 .foregroundStyle(.secondary)
@@ -311,9 +366,18 @@ struct HubSearchBar: View {
         }
         .padding(.horizontal, 10)
         .frame(height: 32)
-        .background(Color.primary.opacity(p.dark ? 0.12 : 0.07), in: Capsule())
         .onReceive(NotificationCenter.default.publisher(for: .hubFocusSearch)) { _ in
             isFocused = true
+        }
+
+        if floatingGlass {
+            if #available(iOS 26.0, macOS 26.0, *) {
+                field.glassEffect(.regular.interactive(), in: Capsule())
+            } else {
+                field.background(Color.primary.opacity(p.dark ? 0.12 : 0.07), in: Capsule())
+            }
+        } else {
+            field.background(Color.primary.opacity(p.dark ? 0.12 : 0.07), in: Capsule())
         }
     }
 }

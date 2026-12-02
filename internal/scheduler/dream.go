@@ -134,7 +134,7 @@ func (s *Scheduler) executeMemoryDream(ctx context.Context, scheduledAt time.Tim
 	defer s.finishRun(memoryDreamJobKey)
 
 	memCfg := s.hub.MemoryConfig()
-	if !memCfg.Enabled || !memCfg.Dream.Enabled {
+	if !memCfg.Enabled || !memCfg.Dream.Enabled || strings.TrimSpace(memCfg.Dream.Model) == "" {
 		return false, nil
 	}
 

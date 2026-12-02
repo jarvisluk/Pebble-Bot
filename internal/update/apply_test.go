@@ -75,11 +75,15 @@ badline
 }
 
 func TestDetectInstallTarget(t *testing.T) {
-	// Default go test binary should report dev_build when not overridden.
+	// Default go test binary should report dev_build on unix (unsupported_platform on windows).
 	t.Setenv("PEBBLE_SELF_UPDATE_TARGET", "")
 	dev := DetectInstallTarget("")
-	if dev.Supported || dev.Reason != ReasonDevBuild {
-		t.Fatalf("expected dev_build for go test binary, got %+v", dev)
+	wantReason := ReasonDevBuild
+	if runtime.GOOS == "windows" {
+		wantReason = ReasonUnsupportedPlatform
+	}
+	if dev.Supported || dev.Reason != wantReason {
+		t.Fatalf("expected %s for go test binary, got %+v", wantReason, dev)
 	}
 
 	// Writable standalone binary.
@@ -89,7 +93,7 @@ func TestDetectInstallTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := detectInstallTargetFor(bin, "linux")
-	if !got.Supported || got.Kind != InstallKindBinary || got.Path != bin {
+	if !got.Supported || got.Kind != InstallKindBinary || !samePathOrFile(got.Path, bin) {
 		t.Fatalf("expected writable binary target, got %+v", got)
 	}
 
@@ -104,12 +108,15 @@ func TestDetectInstallTarget(t *testing.T) {
 	}
 	appTarget := detectInstallTargetFor(appBin, "darwin")
 	wantApp := filepath.Join(tmp, "Pebble.app")
-	if !appTarget.Supported || appTarget.Kind != InstallKindMacOSApp || appTarget.Path != wantApp {
+	if !appTarget.Supported || appTarget.Kind != InstallKindMacOSApp || !samePathOrFile(appTarget.Path, wantApp) {
 		t.Fatalf("expected writable macOS app target %s, got %+v", wantApp, appTarget)
 	}
 }
 
 func TestManagerApplyBinaryWithGracefulDrain(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("in-place binary self-update is unix-only")
+	}
 	tmp := t.TempDir()
 	targetBin := filepath.Join(tmp, "pebble")
 	if err := os.WriteFile(targetBin, []byte("#!/bin/sh\necho '{\"version\":\"0.1.0\"}'\n"), 0o755); err != nil {
@@ -234,6 +241,9 @@ func TestManagerApplyBinaryWithGracefulDrain(t *testing.T) {
 }
 
 func TestManagerApplyChecksumMismatchNeverDrains(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("in-place binary self-update is unix-only")
+	}
 	t.Parallel()
 	tmp := t.TempDir()
 	targetBin := filepath.Join(tmp, "pebble")
@@ -286,6 +296,9 @@ func TestManagerApplyChecksumMismatchNeverDrains(t *testing.T) {
 }
 
 func TestManagerCancelDuringDrainRestoresHub(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("in-place binary self-update is unix-only")
+	}
 	tmp := t.TempDir()
 	targetBin := filepath.Join(tmp, "pebble")
 	if err := os.WriteFile(targetBin, []byte("#!/bin/sh\necho '{\"version\":\"0.1.0\"}'\n"), 0o755); err != nil {
@@ -408,6 +421,9 @@ func TestApplyAppSwapHelperAtomicSwap(t *testing.T) {
 }
 
 func TestApplyLocalBinaryWithIdleWaitAndSupersede(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("in-place binary self-update is unix-only")
+	}
 	tmp := t.TempDir()
 	targetBin := filepath.Join(tmp, "pebble")
 	if err := os.WriteFile(targetBin, []byte("#!/bin/sh\necho '{\"version\":\"0.4.5\",\"commit\":\"old0000\"}'\n"), 0o755); err != nil {
@@ -570,6 +586,9 @@ func TestApplyLocalMacOSAppStagingAndSwap(t *testing.T) {
 }
 
 func TestApplyWaitingIdleCancelCleansUpStagedFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("in-place binary self-update is unix-only")
+	}
 	tmp := t.TempDir()
 	targetBin := filepath.Join(tmp, "pebble")
 	if err := os.WriteFile(targetBin, []byte("#!/bin/sh\necho '{\"version\":\"0.4.5\"}'\n"), 0o755); err != nil {
@@ -837,6 +856,9 @@ func TestApplyAppSwapHelperGuardsTimeoutRollbackAndPathInvariants(t *testing.T) 
 }
 
 func TestManagerOnRestartNilDoesNotWedgeAndEndsDrain(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("in-place binary self-update is unix-only")
+	}
 	tmp := t.TempDir()
 	targetBin := filepath.Join(tmp, "pebble")
 	if err := os.WriteFile(targetBin, []byte("#!/bin/sh\necho '{\"version\":\"0.1.0\"}'\n"), 0o755); err != nil {
@@ -877,6 +899,9 @@ func TestManagerOnRestartNilDoesNotWedgeAndEndsDrain(t *testing.T) {
 }
 
 func TestDowngradeGuardChannelOverrideIsolationAndPrereleaseRejection(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("in-place binary self-update is unix-only")
+	}
 	t.Parallel()
 	tmp := t.TempDir()
 	targetBin := filepath.Join(tmp, "pebble")
