@@ -103,11 +103,13 @@ func (h *Hub) ApplyPortableBundle(bundle config.PortableBundle) (changed bool, a
 
 	prevBots := cloneBotsSlice(h.cfg.Bots)
 	prevMem := cloneMemoryConfig(h.cfg.Memory)
+	prevProjects := config.CloneProjects(h.cfg.Projects)
 
 	changed, added, updated, err = config.ApplyPortable(h.cfg, bundle)
 	if err != nil {
 		h.cfg.Bots = prevBots
 		h.cfg.Memory = prevMem
+		h.cfg.Projects = prevProjects
 		h.lanesMu.Unlock()
 		return false, nil, nil, nil, err
 	}
@@ -161,6 +163,7 @@ func (h *Hub) ApplyPortableBundle(bundle config.PortableBundle) (changed bool, a
 	cfgSnap = &config.HubConfig{
 		ProjectRoot: h.cfg.ProjectRoot,
 		SharedDir:   h.cfg.SharedDir,
+		Projects:    config.CloneProjects(h.cfg.Projects),
 		Bots:        cloneBotsSlice(h.cfg.Bots),
 	}
 	h.lanesMu.Unlock()

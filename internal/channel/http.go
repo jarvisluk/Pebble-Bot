@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/node"
+	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/scheduler"
 	"bot-hub/internal/state"
@@ -57,7 +58,9 @@ type HTTPServer struct {
 	fallbackEngine   *desktop.EnginePool
 	syncOnce         sync.Once
 	syncSvc          *syncer.Syncer
-	fleetOnce    sync.Once
+	gitHandlerOnce   sync.Once
+	gitHandler       *project.SmartHTTPHandler
+	fleetOnce        sync.Once
 	fleetRt      *cluster.FleetRuntime
 	fleetObsMu   sync.Mutex
 	fleetPeerObs map[string]cluster.PeerObservation
@@ -361,6 +364,21 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/nodes/disconnect", s.handleNodeDisconnect)
 	mux.HandleFunc("POST /api/nodes/{id}/call", s.handleNodeCall)
 
+	// Projects & Git Smart HTTP v2
+	mux.HandleFunc("GET /api/projects", s.handleListProjects)
+	mux.HandleFunc("POST /api/projects", s.handleCreateProject)
+	mux.HandleFunc("GET /api/projects/{id}", s.handleGetProject)
+	mux.HandleFunc("PATCH /api/projects/{id}", s.handleUpdateProject)
+	mux.HandleFunc("DELETE /api/projects/{id}", s.handleDeleteProject)
+	mux.HandleFunc("POST /api/projects/{id}/attach", s.handleAttachProject)
+	mux.HandleFunc("POST /api/projects/{id}/checkout", s.handleCheckoutProject)
+	mux.HandleFunc("POST /api/projects/{id}/sync", s.handleSyncProject)
+	mux.HandleFunc("GET /api/projects/{id}/status", s.handleProjectStatus)
+	mux.HandleFunc("GET /api/projects/{id}/log", s.handleProjectLog)
+	mux.HandleFunc("GET /api/projects/{id}/diff", s.handleProjectDiff)
+	mux.HandleFunc("GET /api/git/{rest...}", s.handleGitSmartHTTP)
+	mux.HandleFunc("POST /api/git/{rest...}", s.handleGitSmartHTTP)
+
 	// Multi-host cluster, sync & optional WebDAV
 	mux.HandleFunc("GET /api/cluster/status", s.handleClusterStatus)
 	mux.HandleFunc("POST /api/cluster/hosts/reorder", s.handleClusterHostsReorder)
@@ -387,6 +405,9 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /hooks/{id}", s.handleWebhook)
 	mux.HandleFunc("POST /hooks/{id}/routines/{routineId}", s.handleRoutineWebhook)
 
+	if h != nil {
+		h.SetStandbyMirrorSyncFunc(s.syncStandbyProjectMirrors)
+	}
 	s.srv = &http.Server{
 		Addr:              fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
 		Handler:           s.guard(mux),
@@ -1010,13 +1031,37 @@ func writeHubErr(w http.ResponseWriter, err error) {
 		return
 	}
 	status := http.StatusBadRequest
+	code := project.ErrorCode(err)
 	switch {
-	case errors.Is(err, hub.ErrBotNotFound), errors.Is(err, hub.ErrRoutineNotFound), errors.Is(err, state.ErrTaskNotFound), errors.Is(err, state.ErrRippleNotFound):
+	case errors.Is(err, hub.ErrProjectNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, hub.ErrForbidden):
-		status = http.StatusForbidden
-	case errors.Is(err, scheduler.ErrRoutineAlreadyRunning), errors.Is(err, hub.ErrLandConflict):
+		if code == "" {
+			code = "project_not_found"
+		}
+	case errors.Is(err, hub.ErrProjectExists):
 		status = http.StatusConflict
+		if code == "" {
+			code = "project_exists"
+		}
+	case errors.Is(err, hub.ErrNodeOffline):
+		status = http.StatusServiceUnavailable
+		if code == "" {
+			code = "node_offline"
+		}
+	case errors.Is(err, hub.ErrBotNotFound), errors.Is(err, hub.ErrRoutineNotFound), errors.Is(err, state.ErrTaskNotFound), errors.Is(err, state.ErrRippleNotFound), errors.Is(err, project.ErrMirrorNotFound):
+		status = http.StatusNotFound
+	case errors.Is(err, hub.ErrForbidden), errors.Is(err, project.ErrRefForbidden), errors.Is(err, project.ErrWriteForbidden):
+		status = http.StatusForbidden
+	case errors.Is(err, scheduler.ErrRoutineAlreadyRunning), errors.Is(err, hub.ErrLandConflict), errors.Is(err, project.ErrRootCommitMismatch), errors.Is(err, project.ErrRepoBusy):
+		status = http.StatusConflict
+	case errors.Is(err, project.ErrPayloadTooLarge):
+		status = http.StatusRequestEntityTooLarge
+	case code == project.ErrCodeUpstreamSyncFailed:
+		status = http.StatusBadGateway
 	}
-	writeJSON(w, status, map[string]any{"error": err.Error()})
+	payload := map[string]any{"error": err.Error()}
+	if code != "" {
+		payload["code"] = code
+	}
+	writeJSON(w, status, payload)
 }

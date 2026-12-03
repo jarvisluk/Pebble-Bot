@@ -124,11 +124,18 @@ func NormalizeWorkspaces(in []NodeWorkspace, homeDir string) []NodeWorkspace {
 			}
 		}
 		out = append(out, NodeWorkspace{
-			ID:            id,
-			Name:          name,
-			Path:          p,
-			IsGit:         isGit,
-			DefaultBranch: strings.TrimSpace(ws.DefaultBranch),
+			ID:              id,
+			Name:            name,
+			Path:            p,
+			IsGit:           isGit,
+			DefaultBranch:   strings.TrimSpace(ws.DefaultBranch),
+			ProjectID:       strings.TrimSpace(ws.ProjectID),
+			SyncEnabled:     cloneBoolPtr(ws.SyncEnabled),
+			AutoFastForward: strings.ToLower(strings.TrimSpace(ws.AutoFastForward)),
+			ShadowWIP:       cloneBoolPtr(ws.ShadowWIP),
+			RootCommit:      strings.TrimSpace(ws.RootCommit),
+			CanonicalOrigin: strings.TrimSpace(ws.CanonicalOrigin),
+			UpstreamURL:     strings.TrimSpace(ws.UpstreamURL),
 		})
 	}
 	return out
@@ -143,7 +150,7 @@ func (a *Agent) snapshotMaxPermissionMode() string {
 func (a *Agent) snapshotWorkspaces() []NodeWorkspace {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return append([]NodeWorkspace(nil), a.workspaces...)
+	return cloneNodeWorkspaces(a.workspaces)
 }
 
 func (a *Agent) ensureHarnessRegistry() (*harness.Registry, bool) {
@@ -218,11 +225,10 @@ func (a *Agent) activeTaskIDs() []string {
 func (a *Agent) buildHelloPayload(ctx context.Context) WSHelloPayload {
 	name, perms, _ := a.snapshot()
 	var harnesses []NodeHarnessInfo
-	var workspaces []NodeWorkspace
 	if a.hasPerm(PermAgent) {
 		harnesses = a.probeLocalHarnesses(ctx)
-		workspaces = a.snapshotWorkspaces()
 	}
+	workspaces := a.snapshotWorkspaces()
 	return WSHelloPayload{
 		ID:                a.nodeID,
 		Name:              name,
@@ -355,7 +361,7 @@ func isAllowedAgentExtraEnvKey(k string) bool {
 	switch k {
 	case "PEBBLE_URL", "PEBBLE_BOT_ID", "PEBBLE_HOP", "PEBBLE_TASK_ID", "PEBBLE_TASK_KIND",
 		"PEBBLE_DEVICE_ID", "PEBBLE_API_TOKEN", "PEBBLE_MCP_ROLE", "PEBBLE_MCP_TOOLSET",
-		"PEBBLE_RIPPLE_ID", "PEBBLE_RIPPLE_ALIAS", "PEBBLE_RIPPLE_ROLE",
+		"PEBBLE_RIPPLE_ID", "PEBBLE_RIPPLE_ALIAS", "PEBBLE_RIPPLE_ROLE", "PEBBLE_PROJECT_ID",
 		"CLAUDE_CODE_DISABLE_AUTO_MEMORY":
 		return true
 	}

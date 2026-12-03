@@ -54,6 +54,8 @@ type RippleAddMembersRequest struct {
 	Workdir        string   `json:"workdir,omitempty"`
 	DeviceID       string   `json:"deviceId,omitempty"`
 	WorkspaceID    string   `json:"workspaceId,omitempty"`
+	ProjectID      string   `json:"projectId,omitempty"`
+	FromRef        string   `json:"fromRef,omitempty"`
 	PermissionMode string   `json:"permissionMode,omitempty"`
 	ForkFrom       string   `json:"forkFrom,omitempty"` // "coordinator" or an existing member alias
 	TimeoutSec     int      `json:"timeoutSec,omitempty"`
@@ -586,6 +588,8 @@ func (h *Hub) AddRippleMembers(ctx context.Context, rippleID string, req RippleA
 			Prompt:         workerPrompt,
 			DeviceID:       req.DeviceID,
 			WorkspaceID:    req.WorkspaceID,
+			ProjectID:      req.ProjectID,
+			FromRef:        req.FromRef,
 			Isolation:      isolation,
 			IncludeDirty:   includeDirty,
 			RippleID:       r.ID,

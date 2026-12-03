@@ -301,6 +301,17 @@ func (h *Hub) executeRemoteBotTaskTurn(
 	contextSummary := ""
 	if !isFollowUp && strings.TrimSpace(task.RuntimeSessionID) == "" {
 		contextSummary = h.buildRemoteContextSummary(bot)
+		if pid := strings.TrimSpace(req.ProjectID); pid != "" {
+			projNote := fmt.Sprintf("Synced Project: %s", pid)
+			if ref := strings.TrimSpace(req.FromRef); ref != "" {
+				projNote += fmt.Sprintf(" (fetched starting ref: %s; relay tracking refs available under refs/remotes/pebble/* and refs/remotes/pebble-upstream/*)", ref)
+			}
+			if contextSummary != "" {
+				contextSummary += "\n\n" + projNote
+			} else {
+				contextSummary = projNote
+			}
+		}
 	}
 	startRemote := func() error {
 		return h.nodes.StartAgentTask(turnCtx, task.DeviceID, node.AgentStartRequest{
@@ -571,6 +582,7 @@ func (h *Hub) handleRemoteNodeOffline(nodeID string, activeTaskIDs []string) {
 
 func (h *Hub) handleRemoteNodeReconnected(nodeID string, info node.NodeInfo, activeTaskIDs []string) {
 	log.Printf("[tasks] remote node %s (%s) reconnected (activeTaskIds=%v)", nodeID, info.Name, activeTaskIDs)
+	h.onNodeReconnectedProjects(nodeID, info)
 	activeSet := make(map[string]bool, len(activeTaskIDs))
 	for _, tid := range activeTaskIDs {
 		if tid != "" {

@@ -32,13 +32,14 @@ var wsMaxConcurrentPrompts = 16
 // WebSocket JSON frame types between remote nodes and the Primary Hub.
 const (
 	// Node -> Hub
-	FrameHello            = "hello"
-	FramePing             = "ping"
-	FramePong             = "pong"
-	FrameRPCResult        = "rpc_result"
-	FrameAgentEvent       = "agent_event"
-	FrameAgentApprovalReq = "agent_approval_req"
-	FrameAgentQuestionReq = "agent_question_req"
+	FrameHello             = "hello"
+	FramePing              = "ping"
+	FramePong              = "pong"
+	FrameRPCResult         = "rpc_result"
+	FrameAgentEvent        = "agent_event"
+	FrameAgentApprovalReq  = "agent_approval_req"
+	FrameAgentQuestionReq  = "agent_question_req"
+	FrameProjectSyncPushed = "project_sync_pushed"
 
 	// Hub -> Node
 	FrameHelloAck          = "hello_ack"
@@ -48,6 +49,7 @@ const (
 	FrameAgentCancel       = "agent_cancel"
 	FrameAgentApprovalResp = "agent_approval_resp"
 	FrameAgentQuestionResp = "agent_question_resp"
+	FrameProjectSyncNotify = "project_sync_notify"
 )
 
 // WSFrame is the JSON envelope sent over /api/nodes/ws.
@@ -87,6 +89,39 @@ type WSHelloAckPayload struct {
 // WSPingPayload is used for ping and pong frames.
 type WSPingPayload struct {
 	Timestamp int64 `json:"ts,omitempty"`
+}
+
+// ProjectSyncNotifyPayload is sent by the Hub to wake peer nodes to fetch new project refs
+// and keep their cached relay/sync metadata up to date.
+type ProjectSyncNotifyPayload struct {
+	ProjectID       string   `json:"projectId"`
+	SourceNodeID    string   `json:"sourceNodeId,omitempty"`
+	Source          string   `json:"source,omitempty"` // "node" | "upstream" | "reconnect" | "config"
+	RefNamespace    string   `json:"refNamespace,omitempty"`
+	RelayMode       string   `json:"relayMode,omitempty"` // "hub_mirror" | "external"
+	RelayURL        string   `json:"relayUrl,omitempty"`
+	CredEnvVar      string   `json:"credEnvVar,omitempty"`
+	AutoPush        *bool    `json:"autoPush,omitempty"`
+	AutoFetch       *bool    `json:"autoFetch,omitempty"`
+	IntervalSec     int      `json:"intervalSec,omitempty"`
+	ShadowWIP       *bool    `json:"shadowWip,omitempty"`
+	AutoFastForward string   `json:"autoFastForward,omitempty"`
+	ExpectedRoot    string   `json:"expectedRoot,omitempty"`
+	UpdatedRefs     []string `json:"updatedRefs,omitempty"`
+	Timestamp       int64    `json:"ts,omitempty"`
+}
+
+// ProjectSyncPushedPayload is sent by a Node to the Hub after pushing local refs
+// (especially when using an external Git relay) so peer nodes can fetch immediately.
+type ProjectSyncPushedPayload struct {
+	ProjectID   string   `json:"projectId"`
+	NodeID      string   `json:"nodeId,omitempty"`
+	WorkspaceID string   `json:"workspaceId,omitempty"`
+	RefsDigest  string   `json:"refsDigest,omitempty"`
+	PushedRefs  []string `json:"pushedRefs,omitempty"`
+	WIPRef      string   `json:"wipRef,omitempty"`
+	RootCommit  string   `json:"rootCommit,omitempty"`
+	Timestamp   int64    `json:"ts,omitempty"`
 }
 
 // AgentContextFile carries an optional context file provided by the Hub for a remote task.
@@ -308,7 +343,7 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 		OK:              true,
 		NodeID:          nodeID,
 		ProtocolVersion: protocol.CurrentProtocol,
-		Capabilities:    protocol.NormalizeCapabilities([]string{protocol.CapNodeWS, protocol.CapNodeAgentExec, protocol.CapNodeWorkspaces}),
+		Capabilities:    protocol.NormalizeCapabilities([]string{protocol.CapNodeWS, protocol.CapNodeAgentExec, protocol.CapNodeWorkspaces, protocol.CapNodeProjectSync}),
 		GracePeriodSec:  graceSec,
 	}); err != nil {
 		r.handleWSDisconnect(nodeID, wsc)
@@ -424,6 +459,18 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 					})
 				}
 			}
+		case FrameProjectSyncPushed:
+			var pushed ProjectSyncPushedPayload
+			if json.Unmarshal(frame.Payload, &pushed) == nil && strings.TrimSpace(pushed.ProjectID) != "" {
+				pushed.ProjectID = strings.TrimSpace(pushed.ProjectID)
+				pushed.NodeID = nodeID
+				r.mu.Lock()
+				hook := r.hooks.OnProjectSyncPushed
+				r.mu.Unlock()
+				if hook != nil {
+					go hook(nodeID, pushed)
+				}
+			}
 		}
 	}
 }
@@ -491,7 +538,7 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 		!slices.Equal(e.info.Capabilities, caps) ||
 		!slices.Equal(e.info.Permissions, perms) ||
 		len(e.info.Harnesses) != len(hello.Harnesses) ||
-		len(e.info.Workspaces) != len(hello.Workspaces)
+		!equalNodeWorkspaces(e.info.Workspaces, hello.Workspaces)
 
 	e.info = NodeInfo{
 		ID:                id,
@@ -505,7 +552,7 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 		Capabilities:      caps,
 		Version:           ver,
 		Harnesses:         append([]NodeHarnessInfo(nil), hello.Harnesses...),
-		Workspaces:        append([]NodeWorkspace(nil), hello.Workspaces...),
+		Workspaces:        cloneNodeWorkspaces(hello.Workspaces),
 		MaxPermissionMode: maxPerm,
 		ActiveTaskIDs:     append([]string(nil), hello.ActiveTaskIDs...),
 	}
@@ -642,6 +689,65 @@ func (r *Registry) sendWSFrameToNode(ctx context.Context, nodeID, frameType stri
 		return fmt.Errorf("node %q is not connected via WebSocket", nodeID)
 	}
 	return wsc.writeFrame(ctx, frameType, payload)
+}
+
+// SendProjectSyncNotify delivers a project_sync_notify frame to a specific connected WS node.
+func (r *Registry) SendProjectSyncNotify(ctx context.Context, nodeID string, payload ProjectSyncNotifyPayload) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if payload.Timestamp == 0 {
+		payload.Timestamp = time.Now().Unix()
+	}
+	return r.sendWSFrameToNode(ctx, strings.TrimSpace(nodeID), FrameProjectSyncNotify, payload)
+}
+
+// BroadcastProjectSyncNotify sends a project_sync_notify frame to every connected WS node
+// that has a sync-enabled workspace bound to payload.ProjectID, excluding excludeNodeID.
+// Returns the number of nodes successfully notified.
+func (r *Registry) BroadcastProjectSyncNotify(ctx context.Context, payload ProjectSyncNotifyPayload, excludeNodeID string) int {
+	projectID := strings.TrimSpace(payload.ProjectID)
+	if projectID == "" {
+		return 0
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if payload.Timestamp == 0 {
+		payload.Timestamp = time.Now().Unix()
+	}
+	exclude := strings.TrimSpace(excludeNodeID)
+
+	type target struct {
+		nodeID string
+		wsc    *wsConn
+	}
+	r.mu.Lock()
+	var targets []target
+	for id, e := range r.nodes {
+		if id == exclude || e.ws == nil || !e.connected {
+			continue
+		}
+		matched := false
+		for _, ws := range e.info.Workspaces {
+			if strings.TrimSpace(ws.ProjectID) == projectID && ws.IsSyncEnabled() {
+				matched = true
+				break
+			}
+		}
+		if matched {
+			targets = append(targets, target{nodeID: id, wsc: e.ws})
+		}
+	}
+	r.mu.Unlock()
+
+	sent := 0
+	for _, t := range targets {
+		if err := t.wsc.writeFrame(ctx, FrameProjectSyncNotify, payload); err == nil {
+			sent++
+		}
+	}
+	return sent
 }
 
 // StartAgentTask dispatches an agent_start command to nodeID (or the sole

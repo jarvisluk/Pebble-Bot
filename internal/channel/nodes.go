@@ -203,6 +203,15 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			enforcedSlot = allowedSlot
+		} else {
+			switch strings.TrimSpace(req.Action) {
+			case "project_attach", "project_checkout":
+				writeJSON(w, http.StatusForbidden, map[string]any{
+					"error": "action requires admin privileges",
+					"code":  "forbidden",
+				})
+				return
+			}
 		}
 	}
 	timeout := time.Duration(req.TimeoutSec) * time.Second
