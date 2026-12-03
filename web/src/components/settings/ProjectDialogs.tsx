@@ -112,7 +112,7 @@ export const ProjectFormDialog: React.FC<ProjectFormDialogProps> = ({
   const [id, setId] = useState('');
   const [idTouched, setIdTouched] = useState(false);
   const [description, setDescription] = useState('');
-  const [defaultBranch, setDefaultBranch] = useState('main');
+  const [defaultBranch, setDefaultBranch] = useState('');
 
   // Initial mount (create + local mode)
   const [mountNodeId, setMountNodeId] = useState('local');
@@ -158,7 +158,7 @@ export const ProjectFormDialog: React.FC<ProjectFormDialogProps> = ({
       setId(cfg.id);
       setIdTouched(true);
       setDescription(cfg.description || '');
-      setDefaultBranch(cfg.defaultBranch || 'main');
+      setDefaultBranch(cfg.defaultBranch || '');
       setUpstreamUrl(cfg.upstream?.url || '');
       setUpstreamCredEnv(cfg.upstream?.credEnvVar || '');
       setUpstreamMirrorFetch(cfg.upstream?.mirrorFetch !== false);
@@ -179,7 +179,7 @@ export const ProjectFormDialog: React.FC<ProjectFormDialogProps> = ({
       setId('');
       setIdTouched(false);
       setDescription('');
-      setDefaultBranch('main');
+      setDefaultBranch('');
       setMountNodeId('local');
       setMountWorkspaceId('');
       setMountPath('');
@@ -301,13 +301,13 @@ export const ProjectFormDialog: React.FC<ProjectFormDialogProps> = ({
         const patch: UpdateProjectRequest = {
           name: name.trim(),
           description: description.trim(),
-          defaultBranch: defaultBranch.trim() || 'main',
+          defaultBranch: defaultBranch.trim(),
           relay: relayPayload,
           sync: syncPayload,
           ...(upstreamPayload
             ? { upstream: upstreamPayload }
             : hadUpstream
-              ? { upstream: { url: '' } }
+              ? { upstream: { url: '' }, clearUpstream: true }
               : {}),
         };
         const updated = await updateProject(editProject.config.id, patch);
@@ -317,7 +317,7 @@ export const ProjectFormDialog: React.FC<ProjectFormDialogProps> = ({
           id: cleanId,
           name: name.trim() || cleanId,
           description: description.trim(),
-          defaultBranch: defaultBranch.trim() || 'main',
+          defaultBranch: defaultBranch.trim() || undefined,
           relay: relayPayload,
           sync: syncPayload,
           ...(upstreamPayload ? { upstream: upstreamPayload } : {}),
