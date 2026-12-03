@@ -1,6 +1,6 @@
 ---
 name: pebble-setup
-description: Configure and operate Pebble via its `pebble` CLI and MCP tools — switch a bot's model or harness, update global defaults (default harness/model, per-harness default models, desktop worker, shared USER.md), and manage bots, sessions, routines, remote nodes, and desktop/browser automation safely. Use when the user asks to configure Pebble (配置 Pebble / 设置模型 / 切换默认模型 / 全局设置 / 管理 bot / 定时任务 / 远程节点 / 桌面控制) or asks how to use Pebble's interfaces.
+description: Configure and operate Pebble via its `pebble` CLI and MCP tools — switch a bot's model or harness, update global defaults (default harness/model, per-harness default models, desktop worker, shared USER.md), and manage bots, sessions, routines, synced Git projects, remote nodes, and desktop/browser automation safely. Use when the user asks to configure Pebble (配置 Pebble / 设置模型 / 切换默认模型 / 全局设置 / 管理 bot / 定时任务 / 项目同步 / 远程节点 / 桌面控制) or asks how to use Pebble's interfaces.
 ---
 
 # Pebble Setup & Interface Guide
@@ -32,7 +32,7 @@ pebble settings get                  # [Admin-only] Global defaults (defaultHarn
 pebble settings get --fresh          # [Admin-only] Refresh cached harness auth status
 ```
 
-> **Scoped Bot Token vs Admin CLI**: Inside bot turns, Pebble injects a hub-issued bot-scoped token (`pbl_s_...`). Bot-scoped tokens can read bots, models (`pebble settings models`), desktop focus/targets (`pebble desktop focus`, `pebble desktop targets`), memory, sessions, tasks, and manage the bot's own routines. Commands that mutate hub/bot configuration (`pebble settings get|set`, `pebble bot create|update|delete`, `pebble memory dream|reindex|embed`, `pebble cache probe|cancel|delete`, `pebble desktop setup|power`, and `pebble update ...`) are **admin-only** (they require operator credentials / master `http.apiToken` and return `403` under a `pbl_s_` bot token). When running inside a bot turn, guide the user or provide the exact operator command rather than bypassing `403`.
+> **Scoped Bot Token vs Admin CLI**: Inside bot turns, Pebble injects a hub-issued bot-scoped token (`pbl_s_...`). Bot-scoped tokens can read bots, models (`pebble settings models`), desktop focus/targets (`pebble desktop focus`, `pebble desktop targets`), memory, sessions, tasks, inspect synced Git projects (`pebble project list|get|status|log|diff`), trigger safe relay sync (`pebble project sync`), and manage the bot's own routines. Commands that mutate hub/bot/project configuration (`pebble settings get|set`, `pebble bot create|update|delete`, `pebble project create|add|init|update|delete|remove|attach|checkout`, `pebble memory dream|reindex|embed`, `pebble cache probe|cancel|delete`, `pebble desktop setup|power`, and `pebble update ...`) are **admin-only** (they require operator credentials / master `http.apiToken` and return `403` under a `pbl_s_` bot token). When running inside a bot turn, guide the user or provide the exact operator command rather than bypassing `403`.
 
 ## Safety & Risk Guardrails
 
@@ -119,6 +119,32 @@ pebble settings set --shared-user-md-file /path/to/merged-user.md
 
 Note: `pebble settings set` rejects empty strings for `--default-harness`, `--default-model`, `--desktop-harness`, and `--desktop-model`; use the explicit `--clear-*` flags to clear fields safely.
 
+## Projects & Cross-Node Git History Sync
+
+Pebble syncs Git branches, tags, and optional Shadow WIP snapshots across Hub and remote nodes through per-node isolated ref namespaces (`refs/nodes/<nodeId>/*`) and a read-only upstream mirror (`refs/upstream/*`), preserving every machine's `origin` remote and never clobbering uncommitted local work.
+
+```sh
+# 1. Inspect synced projects and cross-node branch state (works even when source nodes are offline via Hub mirror)
+pebble project list
+pebble project status --id <projectId>
+pebble project log --id <projectId> --ref refs/nodes/<nodeId>/heads/<branch> --limit 20
+pebble project diff --id <projectId> --from refs/upstream/heads/main --to refs/nodes/<nodeId>/heads/<branch>
+
+# 2. Trigger a safe relay sync across mounted online nodes (bot-accessible)
+pebble project sync --id <projectId>
+pebble project sync --id <projectId> --node <nodeId> --direction both --no-upstream
+
+# 3. Cross-node handoff into an isolated worktree starting from another node's synced ref
+pebble task spawn --project <projectId> --from-ref refs/nodes/<srcNode>/heads/<branch> --device <targetNode> --isolation worktree --prompt "..."
+pebble ripple add --id <rippleId> --alias worker --project <projectId> --from-ref refs/nodes/<srcNode>/heads/<branch> --device <targetNode> --isolation worktree --brief "..."
+```
+
+### Project Sync Guardrails
+
+- **Scoped Bot vs Admin Boundary**: Bot-scoped tokens (`pbl_s_...`) may call `pebble project list|get|status|log|diff` and `pebble project sync`. Registering, attaching, checking out, updating, or removing projects (`pebble project create|add|init|attach|checkout|update|delete|remove`) is **admin-only** (`403` under bot tokens). Inside `PEBBLE_MCP_ROLE=computer_use`, all `pebble project` commands are denied.
+- **Never Auto-Push to Upstream**: Pebble mirrors `upstream.url` read-only into `refs/upstream/*` and **never** pushes to GitHub or any upstream remote automatically. Pushing upstream remains an explicit user/repository action.
+- **Credential Hygiene**: Never embed tokens or passwords in `--upstream-url` or `--relay-url`; pass environment variable *names* via `--upstream-cred-env` / `--relay-cred-env` instead.
+
 ## Complete Pebble Interface Reference
 
 ### 1. Built-in MCP Tools (`pebble` MCP)
@@ -180,7 +206,7 @@ By default (`PEBBLE_MCP_TOOLSET=core`, when unset), `tools/list` exposes **10 co
 - **Tasks (Background Workers & Approvals)**:
   - `pebble task list [--bot <id>] [--kind worker|routine|desktop] [--status <s>] [--limit N]`
   - `pebble task get --id <taskId>`
-  - `pebble task spawn [--bot <id>] [--title <t>] --prompt "..." [--prompt-file <p>] [--kind worker|desktop] [--device <id>] [--workspace-id <wid>] [--isolation current|worktree|temp_dir] [--harness <h>] [--model <m>] [--permission-mode auto|ask|plan] [--workdir <dir>] [--delivery wake|receipt|silent] [--depends-on <tid>] [--parent-task <tid>] [--timeout N]`
+  - `pebble task spawn [--bot <id>] [--title <t>] --prompt "..." [--prompt-file <p>] [--kind worker|desktop] [--device <id>] [--workspace-id <wid>] [--project <projectId>] [--from-ref <ref>] [--isolation current|worktree|temp_dir] [--harness <h>] [--model <m>] [--permission-mode auto|ask|plan] [--workdir <dir>] [--delivery wake|receipt|silent] [--depends-on <tid>] [--parent-task <tid>] [--timeout N]`
   - `pebble task read --id <taskId> [--after-seq N] [--limit N]`
   - `pebble task send --id <taskId> --message "..."`
   - `pebble task cancel --id <taskId>`
@@ -192,7 +218,7 @@ By default (`PEBBLE_MCP_TOOLSET=core`, when unset), `tools/list` exposes **10 co
   - `pebble ripple start [--bot <id>] [--title <t>] --goal "..." [--max-turns N] [--stall-sec N]`
   - `pebble ripple list [--bot <id>] [--status active|paused|completed|cancelled] [--limit N]`
   - `pebble ripple status --id <rippleId>`
-  - `pebble ripple add --id <rippleId> --alias <name> [--role worker|verifier|reviewer] --brief "..." [--count N | --slice "..."] [--harness <h>] [--model <m>] [--isolation current|worktree|temp_dir] [--no-dirty] [--fork-from <alias|coordinator>] [--device <id>]`
+  - `pebble ripple add --id <rippleId> --alias <name> [--role worker|verifier|reviewer] --brief "..." [--count N | --slice "..."] [--harness <h>] [--model <m>] [--isolation current|worktree|temp_dir] [--no-dirty] [--fork-from <alias|coordinator>] [--device <id>] [--workspace-id <wid>] [--project <projectId>] [--from-ref <ref>]`
   - `pebble ripple post --id <rippleId> --body "..." [--kind brief|update|question|review|decision] [--mention <alias>]`
   - `pebble ripple read --id <rippleId> [--after-seq N] [--limit N] [--member <alias>]`
   - `pebble ripple model --id <rippleId> --alias <name> [--harness <h>] [--model <m>] [--reason "..."] [--no-resume]`
@@ -204,6 +230,18 @@ By default (`PEBBLE_MCP_TOOLSET=core`, when unset), `tools/list` exposes **10 co
   - `pebble routine upsert [--bot <id>] [--id <rid>] --name <name> --prompt <prompt> [--every-minutes N | --daily-at HH:MM | --cron "<expr>"] [--webhook-trigger] [--webhook-secret <s>] [--webhook-url <url>] [--model <m>] [--main-delivery receipt|notify|none] [--enabled=true|false]`
   - `pebble routine run [--bot <id>] --id <rid>`
   - `pebble routine delete [--bot <id>] --id <rid>`
+- **Projects (Cross-Node Git History Sync)**:
+  - `pebble project list`
+  - `pebble project get --id <projectId>`
+  - `pebble project status --id <projectId>` (offline-capable Hub mirror inspection across nodes and upstream)
+  - `pebble project log --id <projectId> --ref <ref> [--limit 20]`
+  - `pebble project diff --id <projectId> --from <ref> --to <ref> [--max-bytes 2097152]`
+  - `pebble project sync --id <projectId> [--node <nodeId>] [--direction both|push|fetch] [--no-upstream] [--auto-ff off|non_current|clean_current]`
+  - `pebble project create|add|init --id <projectId> [--name <name>] [--description <desc>] [--default-branch <b>] [--upstream-url <url>] [--upstream-cred-env <VAR>] [--upstream-interval <sec>] [--mirror-fetch=true|false] [--relay-mode hub_mirror|external] [--relay-url <url>] [--ref-namespace <ns>] [--relay-cred-env <VAR>] [--auto-push=true|false] [--auto-fetch=true|false] [--interval <sec>] [--auto-ff off|non_current|clean_current] [--shadow-wip] [--attach-path <dir>] [--attach-node <nodeId>] [--attach-workspace-id <wsId>]` (admin-only)
+  - `pebble project update --id <projectId> [--name ...] [--description ...] [--default-branch ...] [--relay-mode ...] [--relay-url ...] [--ref-namespace ...] [--relay-cred-env ...] [--upstream-url ...] [--upstream-cred-env ...] [--upstream-interval ...] [--mirror-fetch=true|false] [--auto-push=true|false] [--auto-fetch=true|false] [--interval ...] [--auto-ff ...] [--shadow-wip=true|false]` (admin-only)
+  - `pebble project delete|remove --id <projectId> [--delete-mirror]` (admin-only)
+  - `pebble project attach --id <projectId> [--node <nodeId>] [--workspace-id <wsId>] [--path <dir>] [--sync-enabled=true|false] [--auto-ff <mode>] [--shadow-wip=true|false]` (admin-only)
+  - `pebble project checkout --id <projectId> --dir <targetDir> [--node <nodeId>] [--workspace-name <name>] [--from-ref <ref>] [--branch <name>] [--no-upstream] [--no-register]` (admin-only)
 - **Nodes & Desktop**:
   - `pebble node list`
   - `pebble node exec [--node <id>] --command <cmd> [--cwd <dir>] [--timeout N]`

@@ -24,6 +24,8 @@ type TaskSpawnRequest struct {
 	Kind           string
 	DeviceID       string
 	WorkspaceID    string
+	ProjectID      string `json:"projectId,omitempty"`
+	FromRef        string `json:"fromRef,omitempty"`
 	Isolation      string
 	Harness        string
 	Model          string
@@ -120,6 +122,12 @@ func (c *Client) SpawnTask(ctx context.Context, req TaskSpawnRequest) ([]byte, e
 	}
 	if strings.TrimSpace(req.WorkspaceID) != "" {
 		payload["workspaceId"] = strings.TrimSpace(req.WorkspaceID)
+	}
+	if strings.TrimSpace(req.ProjectID) != "" {
+		payload["projectId"] = strings.TrimSpace(req.ProjectID)
+	}
+	if strings.TrimSpace(req.FromRef) != "" {
+		payload["fromRef"] = strings.TrimSpace(req.FromRef)
 	}
 	if strings.TrimSpace(req.Isolation) != "" {
 		payload["isolation"] = strings.TrimSpace(req.Isolation)
