@@ -388,7 +388,7 @@ enum SettingsGroup: String, CaseIterable, Identifiable {
     var tabs: [SettingsTab] {
         switch self {
         case .app: return [.general]
-        case .host: return [.models, .context, .memory, .desktop, .remote]
+        case .host: return [.models, .context, .memory, .desktop, .remote, .projects]
         }
     }
 }
@@ -400,13 +400,14 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case memory
     case desktop
     case remote
+    case projects
 
     var id: String { rawValue }
 
     var group: SettingsGroup {
         switch self {
         case .general: return .app
-        case .models, .context, .memory, .desktop, .remote: return .host
+        case .models, .context, .memory, .desktop, .remote, .projects: return .host
         }
     }
 
@@ -418,6 +419,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .memory: return "tabMemory"
         case .desktop: return "tabDesktop"
         case .remote: return "tabRemote"
+        case .projects: return "tabProjects"
         }
     }
 
@@ -429,6 +431,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .memory: return "brain"
         case .desktop: return "display"
         case .remote: return "network"
+        case .projects: return "arrow.triangle.branch"
         }
     }
 }
