@@ -1311,6 +1311,7 @@ export interface UpdateProjectRequest {
   defaultBranch?: string;
   relay?: ProjectRelay;
   upstream?: ProjectUpstream | null;
+  clearUpstream?: boolean;
   sync?: ProjectSyncPolicy;
 }
 

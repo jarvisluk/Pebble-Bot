@@ -266,11 +266,18 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
       if (fetchingUpstreamId === id || syncingId === id) return;
       setFetchingUpstreamId(id);
       try {
-        await syncProject(id, {
+        const res = await syncProject(id, {
           direction: 'fetch',
           fetchUpstream: true,
         });
-        onToast(t('projectUpstreamFetchedToast'));
+        const outcome = summarizeProjectSyncResponse(res);
+        if (outcome.failedCount > 0) {
+          onToast(t('projectSyncPartialToast', { failed: outcome.failedCount }));
+        } else if (outcome.deferredBusyOp) {
+          onToast(t('projectSyncDeferredToast', { op: outcome.deferredBusyOp }));
+        } else {
+          onToast(t('projectUpstreamFetchedToast'));
+        }
         await loadList(true);
       } catch (err) {
         onToast(formatProjectError(err, t));
