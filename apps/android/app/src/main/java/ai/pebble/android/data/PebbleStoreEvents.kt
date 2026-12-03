@@ -111,6 +111,33 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             val arr = p["nodes"] as? JsonArray ?: return
             nodes = runCatching { HubJson.decodeFromJsonElement<List<NodeInfo>>(arr) }.getOrDefault(nodes)
         }
+        "projects_changed", "project_updated" -> {
+            val projectId = p["projectId"]?.asDisplayString().orEmpty()
+            val action = p["action"]?.asDisplayString().orEmpty()
+            scope.launch {
+                if (seq != connSeq || !supports("projects")) return@launch
+                if (action == "deleted" && projectId.isNotBlank()) {
+                    projects = projects.filterNot { it.config.id == projectId }
+                    projectStatuses.remove(projectId)
+                }
+                runCatching { refreshProjects() }
+                if (projectId.isNotBlank() && action != "deleted" && projectStatuses.containsKey(projectId)) {
+                    runCatching { fetchProjectStatus(projectId) }
+                }
+            }
+        }
+        "project_synced" -> {
+            val projectId = p["projectId"]?.asDisplayString().orEmpty()
+            scope.launch {
+                if (seq != connSeq || !supports("projects")) return@launch
+                if (projectId.isNotBlank()) {
+                    runCatching { refreshProject(projectId) }
+                    runCatching { fetchProjectStatus(projectId) }
+                } else {
+                    runCatching { refreshProjects() }
+                }
+            }
+        }
         "desktop_target" -> {
             val at = runCatching { HubJson.decodeFromJsonElement<ActiveDesktopTarget>(p) }.getOrNull() ?: return
             activeDesktopTarget = at

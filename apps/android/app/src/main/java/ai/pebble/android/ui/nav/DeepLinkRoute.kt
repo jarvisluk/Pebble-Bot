@@ -261,6 +261,7 @@ data class DeepLinkRoute(
             "context" -> SettingsTab.CONTEXT
             "memory" -> SettingsTab.MEMORY
             "desktop" -> SettingsTab.DESKTOP
+            "projects" -> SettingsTab.PROJECTS
             "remote" -> SettingsTab.REMOTE
             else -> null
         }
