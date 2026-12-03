@@ -26,6 +26,8 @@ type TaskSpawnRequest struct {
 	Prompt          string            `json:"prompt"`
 	DeviceID        string            `json:"deviceId,omitempty"`       // default "local"
 	WorkspaceID     string            `json:"workspaceId,omitempty"`
+	ProjectID       string            `json:"projectId,omitempty"`
+	FromRef         string            `json:"fromRef,omitempty"`
 	Isolation       string            `json:"isolation,omitempty"`      // "" | "current" | "worktree" | "temp_dir"
 	IncludeDirty    bool              `json:"includeDirty,omitempty"`
 	RippleID        string            `json:"rippleId,omitempty"`
@@ -273,6 +275,14 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	}
 
 	workdir := strings.TrimSpace(req.Workdir)
+	if strings.TrimSpace(req.ProjectID) != "" {
+		resolvedWSID, resolvedWorkdir, projErr := h.prepareTaskProjectContext(ctx, req.ProjectID, req.FromRef, deviceID, req.WorkspaceID, workdir)
+		if projErr != nil {
+			return nil, projErr
+		}
+		req.WorkspaceID = resolvedWSID
+		workdir = resolvedWorkdir
+	}
 	if !remote {
 		if workdir == "" {
 			workdir = bot.Workspace
@@ -380,7 +390,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	h.tasksMu.Unlock()
 	h.notifyDrainState()
 
-	if err := h.prepareTaskIsolation(ctx, &task, req.IncludeDirty); err != nil {
+	if err := h.prepareTaskIsolation(ctx, &task, req.IncludeDirty, req.ProjectID, req.FromRef); err != nil {
 		h.tasksMu.Lock()
 		if cur, ok := h.taskRuns[task.ID]; ok && cur == run {
 			delete(h.taskRuns, task.ID)
@@ -2245,6 +2255,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			Payload: task,
 		})
 		h.broadcastRippleUpdated(task.RippleID)
+		h.triggerBestEffortProjectPush(req.ProjectID, task.DeviceID, task.WorkspaceID, task.Workdir)
 		run.invokeOnFinished(task)
 		return
 	}
@@ -2281,6 +2292,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		h.deliverTaskResult(task, run.hop)
 	}
 	h.deliverTaskBotReply(task, run.hop)
+	h.triggerBestEffortProjectPush(req.ProjectID, task.DeviceID, task.WorkspaceID, task.Workdir)
 	run.invokeOnFinished(task)
 }
 
@@ -2603,6 +2615,9 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	extraEnv["PEBBLE_TASK_ID"] = task.ID
 	extraEnv["PEBBLE_TASK_KIND"] = task.Kind
 	extraEnv["PEBBLE_DEVICE_ID"] = task.DeviceID
+	if pid := strings.TrimSpace(req.ProjectID); pid != "" {
+		extraEnv["PEBBLE_PROJECT_ID"] = pid
+	}
 	if task.RippleID != "" {
 		extraEnv["PEBBLE_RIPPLE_ID"] = task.RippleID
 		if task.Alias != "" {

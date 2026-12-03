@@ -7,6 +7,7 @@ import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/memory"
 	"bot-hub/internal/node"
+	"bot-hub/internal/project"
 	"bot-hub/internal/push"
 	"bot-hub/internal/state"
 	"context"
@@ -224,8 +225,19 @@ type Hub struct {
 	mediaDir      string
 	registry      *harness.Registry
 	nodes         *node.Registry
+	mirrors       *project.MirrorManager
 	localDeskPool *desktop.EnginePool
 	desktop       *desktop.Coordinator
+
+	projectsMu               sync.Mutex
+	projectMounts            map[string]*projectMountRuntime
+	projectUpstreamLastFetch map[string]time.Time
+	projectStandbyLastSync   time.Time
+	projectSyncWake          chan struct{}
+	projectPollInterval      time.Duration
+	projectDebounce          time.Duration
+	projectStandbyInterval   time.Duration
+	standbyMirrorSyncFn      func(ctx context.Context)
 
 	bgCtx       context.Context
 	bgCancel    context.CancelCauseFunc
@@ -395,8 +407,11 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		sseSubs:            make(map[uint64]chan SSEFrame),
 		hubEpoch:           generateHubEpoch(),
 		eventRingCap:       2048,
-		taskBaseCtx:        taskBaseCtx,
-		taskBaseCancel:     taskBaseCancel,
+		taskBaseCtx:              taskBaseCtx,
+		taskBaseCancel:           taskBaseCancel,
+		projectMounts:            make(map[string]*projectMountRuntime),
+		projectUpstreamLastFetch: make(map[string]time.Time),
+		projectSyncWake:          make(chan struct{}, 1),
 		taskRuns:            make(map[string]*activeTaskRun),
 		taskWaiters:         make(map[string][]chan struct{}),
 		remoteTasks:         make(map[string]*remoteTaskBridge),
@@ -422,6 +437,7 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		push:               push.NewManager(cfg, store),
 		drainNotify:        make(chan struct{}, 1),
 	}
+	h.mirrors = project.NewMirrorManagerFromStateDir(h.stateDir())
 	h.probeRunner = newHubProbeRunner(h)
 	h.cacheProber = cachewindow.NewProber(h.probeRunner)
 	if h.memory != nil && h.memory.LocalLlama() != nil {
@@ -444,8 +460,9 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		})
 	})
 	h.nodes.SetLifecycleHooks(node.NodeLifecycleHooks{
-		OnNodeReconnected: h.handleRemoteNodeReconnected,
-		OnNodeOffline:     h.handleRemoteNodeOffline,
+		OnNodeReconnected:   h.handleRemoteNodeReconnected,
+		OnNodeOffline:       h.handleRemoteNodeOffline,
+		OnProjectSyncPushed: h.handleProjectSyncPushed,
 	})
 	h.desktop = desktop.NewCoordinator(
 		func(st desktop.ScreenState) {
@@ -470,6 +487,7 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		h.syncBotWorkspaceTokenLocked(&cfg.Bots[i])
 	}
 	h.startRippleWatchdog()
+	h.startProjectSyncLoops()
 	return h
 }
 

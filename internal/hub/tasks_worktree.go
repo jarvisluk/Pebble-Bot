@@ -313,7 +313,7 @@ func snapshotWorkingTreeRef(ctx context.Context, repoRoot, refName, parentSHA, c
 	return nil
 }
 
-func (h *Hub) prepareTaskIsolation(ctx context.Context, task *state.BotTask, includeDirty bool) error {
+func (h *Hub) prepareTaskIsolation(ctx context.Context, task *state.BotTask, includeDirty bool, projectID, fromRef string) error {
 	if task == nil || isRemoteAgentTask(task.Kind, task.DeviceID) {
 		return nil
 	}
@@ -328,24 +328,34 @@ func (h *Hub) prepareTaskIsolation(ctx context.Context, task *state.BotTask, inc
 		if !ok {
 			return fmt.Errorf("isolation %q requires workdir %q to be inside a git repository", state.TaskIsolationWorktree, baseDir)
 		}
-		headSHA, err := runGit(ctx, repoRoot, nil, "rev-parse", "--verify", "HEAD")
-		if err != nil || headSHA == "" {
-			return fmt.Errorf("git repository %q has no HEAD commit for worktree isolation: %w", repoRoot, err)
-		}
 		wtRoot := filepath.Join(h.stateDir(), "worktrees")
 		if err := os.MkdirAll(wtRoot, 0o755); err != nil {
 			return err
 		}
 		wtPath := filepath.Join(wtRoot, seg)
 		branch := "pebble/task-" + seg
-		startRef := headSHA
-		baseRef := headSHA
+		var startRef, baseRef string
+		if trimmedFrom := strings.TrimSpace(fromRef); trimmedFrom != "" {
+			resolvedSHA, err := resolveTaskFromRef(ctx, repoRoot, trimmedFrom, h.ProjectRefNamespace(projectID))
+			if err != nil {
+				return err
+			}
+			startRef = resolvedSHA
+			baseRef = resolvedSHA
+		} else {
+			headSHA, err := runGit(ctx, repoRoot, nil, "rev-parse", "--verify", "HEAD")
+			if err != nil || headSHA == "" {
+				return fmt.Errorf("git repository %q has no HEAD commit for worktree isolation: %w", repoRoot, err)
+			}
+			startRef = headSHA
+			baseRef = headSHA
 
-		if includeDirty {
-			if statusOut, serr := runGit(ctx, repoRoot, nil, "status", "--porcelain"); serr == nil && strings.TrimSpace(statusOut) != "" {
-				if snapRef, snapErr := captureDirtyBaseRef(ctx, repoRoot, headSHA, seg); snapErr == nil && snapRef != "" {
-					startRef = snapRef
-					baseRef = snapRef
+			if includeDirty {
+				if statusOut, serr := runGit(ctx, repoRoot, nil, "status", "--porcelain"); serr == nil && strings.TrimSpace(statusOut) != "" {
+					if snapRef, snapErr := captureDirtyBaseRef(ctx, repoRoot, headSHA, seg); snapErr == nil && snapRef != "" {
+						startRef = snapRef
+						baseRef = snapRef
+					}
 				}
 			}
 		}
@@ -990,6 +1000,9 @@ func (h *Hub) LandTask(ctx context.Context, taskID string, removeWorktree bool) 
 		BotID:   task.BotID,
 		Payload: task,
 	})
+	if res.Landed {
+		h.triggerBestEffortProjectPush("", task.DeviceID, task.WorkspaceID, task.Workdir)
+	}
 	return res, nil
 }
 

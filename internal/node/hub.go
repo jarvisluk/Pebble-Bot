@@ -74,7 +74,8 @@ func PermLabel(p string) string {
 // RequiredPerm maps a node command action to its required permission scope.
 func RequiredPerm(action string) (string, error) {
 	switch action {
-	case "file_read", "file_write", "file_list":
+	case "file_read", "file_write", "file_list",
+		"project_probe", "project_attach", "project_sync", "project_checkout":
 		return PermFiles, nil
 	case "exec", "osascript":
 		return PermExec, nil
@@ -178,11 +179,82 @@ type NodeHarnessInfo struct {
 
 // NodeWorkspace describes a user-authorized directory or git repository on a remote node.
 type NodeWorkspace struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Path          string `json:"path"`
-	IsGit         bool   `json:"isGit,omitempty"`
-	DefaultBranch string `json:"defaultBranch,omitempty"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Path            string `json:"path"`
+	IsGit           bool   `json:"isGit,omitempty"`
+	DefaultBranch   string `json:"defaultBranch,omitempty"`
+	ProjectID       string `json:"projectId,omitempty"`
+	SyncEnabled     *bool  `json:"syncEnabled,omitempty"`
+	AutoFastForward string `json:"autoFastForward,omitempty"`
+	ShadowWIP       *bool  `json:"shadowWip,omitempty"`
+	RootCommit      string `json:"rootCommit,omitempty"`
+	CanonicalOrigin string `json:"canonicalOrigin,omitempty"`
+	UpstreamURL     string `json:"upstreamUrl,omitempty"`
+}
+
+// IsSyncEnabled reports whether project Git sync is active for this workspace mount.
+func (w NodeWorkspace) IsSyncEnabled() bool {
+	return strings.TrimSpace(w.ProjectID) != "" && (w.SyncEnabled == nil || *w.SyncEnabled)
+}
+
+func cloneBoolPtr(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func equalBoolPtr(a, b *bool) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+func cloneNodeWorkspace(ws NodeWorkspace) NodeWorkspace {
+	cp := ws
+	cp.SyncEnabled = cloneBoolPtr(ws.SyncEnabled)
+	cp.ShadowWIP = cloneBoolPtr(ws.ShadowWIP)
+	return cp
+}
+
+func cloneNodeWorkspaces(in []NodeWorkspace) []NodeWorkspace {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]NodeWorkspace, len(in))
+	for i, ws := range in {
+		out[i] = cloneNodeWorkspace(ws)
+	}
+	return out
+}
+
+func equalNodeWorkspaces(a, b []NodeWorkspace) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID ||
+			a[i].Name != b[i].Name ||
+			a[i].Path != b[i].Path ||
+			a[i].IsGit != b[i].IsGit ||
+			a[i].DefaultBranch != b[i].DefaultBranch ||
+			a[i].ProjectID != b[i].ProjectID ||
+			!equalBoolPtr(a[i].SyncEnabled, b[i].SyncEnabled) ||
+			a[i].AutoFastForward != b[i].AutoFastForward ||
+			!equalBoolPtr(a[i].ShadowWIP, b[i].ShadowWIP) ||
+			a[i].RootCommit != b[i].RootCommit ||
+			a[i].CanonicalOrigin != b[i].CanonicalOrigin ||
+			a[i].UpstreamURL != b[i].UpstreamURL {
+			return false
+		}
+	}
+	return true
 }
 
 // NodeInfo describes a connected or recently seen remote device node.
@@ -280,10 +352,12 @@ type nodeEntry struct {
 }
 
 // NodeLifecycleHooks receives asynchronous notifications when a WS node
-// connects/reconnects or becomes permanently offline after its grace period.
+// connects/reconnects, reports a project push, or becomes permanently offline
+// after its grace period.
 type NodeLifecycleHooks struct {
-	OnNodeReconnected func(nodeID string, info NodeInfo, activeTaskIDs []string)
-	OnNodeOffline     func(nodeID string, activeTaskIDs []string)
+	OnNodeReconnected   func(nodeID string, info NodeInfo, activeTaskIDs []string)
+	OnNodeOffline       func(nodeID string, activeTaskIDs []string)
+	OnProjectSyncPushed func(nodeID string, payload ProjectSyncPushedPayload)
 }
 
 // AgentTaskCallbacks receives streaming events and interactive prompts from a remote agent task.
@@ -460,7 +534,7 @@ func snapshotInfoLocked(e *nodeEntry, now time.Time) NodeInfo {
 	info.Permissions = append([]string(nil), e.info.Permissions...)
 	info.Capabilities = append([]string(nil), e.info.Capabilities...)
 	info.Harnesses = append([]NodeHarnessInfo(nil), e.info.Harnesses...)
-	info.Workspaces = append([]NodeWorkspace(nil), e.info.Workspaces...)
+	info.Workspaces = cloneNodeWorkspaces(e.info.Workspaces)
 	if len(e.activeTasks) > 0 {
 		ids := make([]string, 0, len(e.activeTasks))
 		for tid := range e.activeTasks {
@@ -558,7 +632,8 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 		e.info.Version != ver ||
 		e.info.MaxPermissionMode != maxPerm ||
 		!slices.Equal(e.info.Capabilities, caps) ||
-		!slices.Equal(e.info.Permissions, perms)
+		!slices.Equal(e.info.Permissions, perms) ||
+		!equalNodeWorkspaces(e.info.Workspaces, req.Workspaces)
 
 	if e.offlineTimer != nil {
 		e.offlineTimer.Stop()
@@ -582,7 +657,7 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 		Capabilities:      caps,
 		Version:           ver,
 		Harnesses:         append([]NodeHarnessInfo(nil), req.Harnesses...),
-		Workspaces:        append([]NodeWorkspace(nil), req.Workspaces...),
+		Workspaces:        cloneNodeWorkspaces(req.Workspaces),
 		MaxPermissionMode: maxPerm,
 	}
 	e.connected = true

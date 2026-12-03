@@ -24,8 +24,9 @@ type Prefs struct {
 	NodeID              string   `json:"nodeId,omitempty"`
 	NodeName            string   `json:"nodeName,omitempty"`
 	AllowNode           bool     `json:"allowNode,omitempty"`
-	NodePerms           []string `json:"nodePerms"`
-	TailscaleBound      bool     `json:"tailscaleBound,omitempty"`
+	NodePerms           []string             `json:"nodePerms"`
+	NodeWorkspaces      []node.NodeWorkspace `json:"nodeWorkspaces,omitempty"`
+	TailscaleBound      bool                 `json:"tailscaleBound,omitempty"`
 	TailscaleControlURL string   `json:"tailscaleControlUrl,omitempty"`
 }
 

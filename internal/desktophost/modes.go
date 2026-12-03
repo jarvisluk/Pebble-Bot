@@ -344,6 +344,7 @@ func (h *Host) startRemote(ctx context.Context, rawLink, overrideToken string, d
 		tok = h.prefs.RemoteToken
 	}
 	perms := append([]string(nil), h.prefs.NodePerms...)
+	workspaces := append([]node.NodeWorkspace(nil), h.prefs.NodeWorkspaces...)
 	h.mu.Unlock()
 
 	agent := node.NewAgent(node.AgentOptions{
@@ -352,9 +353,17 @@ func (h *Host) startRemote(ctx context.Context, rawLink, overrideToken string, d
 		BaseURL:     localURL,
 		Token:       tok,
 		Permissions: perms,
+		Workspaces:  workspaces,
 		Enabled:     allowNode,
 		HTTPClient:  &http.Client{Transport: tr},
 		OnState:     func() { h.notify() },
+		OnWorkspacesChanged: func(ws []node.NodeWorkspace) {
+			h.mu.Lock()
+			h.prefs.NodeWorkspaces = append([]node.NodeWorkspace(nil), ws...)
+			h.mu.Unlock()
+			h.Save()
+			h.notify()
+		},
 	})
 	h.mu.Lock()
 	h.nodeAgent = agent
