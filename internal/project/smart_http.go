@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -15,8 +16,9 @@ import (
 )
 
 const (
-	maxReceivePackHeaderBytes = 4 << 20 // 4 MiB cap on pkt-line command section
-	maxReceivePackStatusBytes = 1 << 20 // 1 MiB cap for sniffing report-status stdout
+	maxReceivePackHeaderBytes = 4 << 20  // 4 MiB cap on pkt-line command section
+	maxReceivePackStatusBytes = 1 << 20  // 1 MiB cap for sniffing report-status stdout
+	maxUploadPackBodyBytes    = 16 << 20 // 16 MiB cap on buffered upload-pack negotiation payload
 	maxPktLineLen             = 65520
 )
 
@@ -277,7 +279,8 @@ func (h *SmartHTTPHandler) handleInfoRefs(w http.ResponseWriter, r *http.Request
 	}
 
 	args := []string{
-		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.hooksPath=" + os.DevNull,
+		"-c", "core.fsmonitor=false",
 		"-c", "protocol.ext.allow=never",
 		"-c", "uploadpack.allowFilter=true",
 		"-c", "uploadpack.allowAnySHA1InWant=true",
@@ -332,24 +335,28 @@ func (l *limitedBodyReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (h *SmartHTTPHandler) openRequestBody(r *http.Request) (io.Reader, *limitedBodyReader, *limitedBodyReader, func(), error) {
-	if r.ContentLength > h.maxBodyBytes {
+func (h *SmartHTTPHandler) openRequestBody(r *http.Request, maxBytes int64) (io.Reader, *limitedBodyReader, *limitedBodyReader, func(), error) {
+	if r.ContentLength > maxBytes {
 		return nil, nil, nil, nil, newError(ErrCodePayloadTooLarge, "request body exceeds maximum allowed size", ErrPayloadTooLarge)
 	}
-	rawLim := &limitedBodyReader{r: r.Body, remaining: h.maxBodyBytes}
+	rawLim := &limitedBodyReader{r: r.Body, remaining: maxBytes}
 	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Content-Encoding")), "gzip") {
 		gz, err := gzip.NewReader(rawLim)
 		if err != nil {
 			return nil, rawLim, nil, nil, newError(ErrCodeInvalidGitRequest, "invalid gzip request body", err)
 		}
-		decompLim := &limitedBodyReader{r: gz, remaining: h.maxBodyBytes}
+		decompLim := &limitedBodyReader{r: gz, remaining: maxBytes}
 		return decompLim, rawLim, decompLim, func() { _ = gz.Close() }, nil
 	}
 	return rawLim, rawLim, nil, func() {}, nil
 }
 
 func (h *SmartHTTPHandler) handleUploadPack(w http.ResponseWriter, r *http.Request, mirrorPath string) {
-	bodyReader, rawLim, decompLim, closeBody, err := h.openRequestBody(r)
+	uploadLimit := h.maxBodyBytes
+	if uploadLimit > maxUploadPackBodyBytes {
+		uploadLimit = maxUploadPackBodyBytes
+	}
+	bodyReader, rawLim, decompLim, closeBody, err := h.openRequestBody(r, uploadLimit)
 	if err != nil {
 		if errors.Is(err, ErrPayloadTooLarge) {
 			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
@@ -360,8 +367,8 @@ func (h *SmartHTTPHandler) handleUploadPack(w http.ResponseWriter, r *http.Reque
 	}
 	defer closeBody()
 
-	// Buffer upload-pack requests (small negotiation payloads) so size-limit violations
-	// always return HTTP 413 cleanly before response headers are committed.
+	// Buffer upload-pack requests (bounded negotiation payloads <= 16 MiB) so size-limit
+	// violations always return HTTP 413 cleanly before response headers are committed.
 	reqBytes, err := io.ReadAll(bodyReader)
 	if err != nil {
 		if errors.Is(err, ErrPayloadTooLarge) || rawLim.exceeded || (decompLim != nil && decompLim.exceeded) {
@@ -378,7 +385,8 @@ func (h *SmartHTTPHandler) handleUploadPack(w http.ResponseWriter, r *http.Reque
 	}
 
 	args := []string{
-		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.hooksPath=" + os.DevNull,
+		"-c", "core.fsmonitor=false",
 		"-c", "protocol.ext.allow=never",
 		"-c", "uploadpack.allowFilter=true",
 		"-c", "uploadpack.allowAnySHA1InWant=true",
@@ -408,7 +416,7 @@ func (h *SmartHTTPHandler) handleUploadPack(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Request, projectID, mirrorPath string, auth SmartHTTPAuth) {
-	bodyReader, rawLim, decompLim, closeBody, err := h.openRequestBody(r)
+	bodyReader, rawLim, decompLim, closeBody, err := h.openRequestBody(r, h.maxBodyBytes)
 	if err != nil {
 		if errors.Is(err, ErrPayloadTooLarge) {
 			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
@@ -440,7 +448,14 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 	// Stream the verified command header + remaining PACK data directly to git receive-pack
 	// without buffering the entire packfile in memory, while protecting against body limits.
 	unlock := h.mirrors.lockProject(projectID)
-	defer unlock()
+	unlocked := false
+	releaseLock := func() {
+		if !unlocked {
+			unlocked = true
+			unlock()
+		}
+	}
+	defer releaseLock()
 
 	runCtx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -451,7 +466,8 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 	}
 
 	args := []string{
-		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.hooksPath=" + os.DevNull,
+		"-c", "core.fsmonitor=false",
 		"-c", "protocol.ext.allow=never",
 		"-c", "receive.denyNonFastForwards=false",
 		"-c", "receive.denyDeletes=false",
@@ -491,6 +507,9 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 
 	copyErr := <-copyErrCh
 	waitErr := cmd.Wait()
+	// Release per-project lock BEFORE writing the HTTP response or invoking OnPush so
+	// callbacks touching MirrorManager on projectID cannot self-deadlock.
+	releaseLock()
 
 	if errors.Is(copyErr, ErrPayloadTooLarge) || rawLim.exceeded || (decompLim != nil && decompLim.exceeded) {
 		http.Error(w, ErrPayloadTooLarge.Error(), http.StatusRequestEntityTooLarge)
@@ -522,6 +541,25 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 	}
 }
 
+func parseStrictPktLineLen(lenBuf [4]byte) (int, bool) {
+	var val int
+	for _, b := range lenBuf {
+		var d int
+		switch {
+		case b >= '0' && b <= '9':
+			d = int(b - '0')
+		case b >= 'a' && b <= 'f':
+			d = int(b-'a') + 10
+		case b >= 'A' && b <= 'F':
+			d = int(b-'A') + 10
+		default:
+			return 0, false
+		}
+		val = (val << 4) | d
+	}
+	return val, true
+}
+
 // parseReceivePackCommands reads the pkt-line command section up to and including the
 // terminating "0000" flush packet, returning both parsed RefUpdates and raw header bytes.
 func parseReceivePackCommands(r io.Reader, maxHeaderBytes int) ([]RefUpdate, []byte, error) {
@@ -535,7 +573,7 @@ func parseReceivePackCommands(r io.Reader, maxHeaderBytes int) ([]RefUpdate, []b
 				return nil, nil, ErrPayloadTooLarge
 			}
 			if errors.Is(err, io.EOF) && raw.Len() == 0 {
-				return nil, nil, nil
+				return nil, nil, newError(ErrCodeInvalidGitRequest, "empty receive-pack request body", nil)
 			}
 			return nil, nil, newError(ErrCodeInvalidGitRequest, "truncated receive-pack pkt-line header", err)
 		}
@@ -548,12 +586,12 @@ func parseReceivePackCommands(r io.Reader, maxHeaderBytes int) ([]RefUpdate, []b
 			return updates, raw.Bytes(), nil
 		}
 
-		pktLen, err := strconv.ParseInt(string(lenBuf[:]), 16, 32)
-		if err != nil || pktLen < 4 || pktLen > maxPktLineLen {
-			return nil, nil, newError(ErrCodeInvalidGitRequest, fmt.Sprintf("invalid receive-pack pkt-line length %q", string(lenBuf[:])), err)
+		pktLen, ok := parseStrictPktLineLen(lenBuf)
+		if !ok || pktLen < 4 || pktLen > maxPktLineLen {
+			return nil, nil, newError(ErrCodeInvalidGitRequest, fmt.Sprintf("invalid receive-pack pkt-line length %q", string(lenBuf[:])), nil)
 		}
 
-		payloadLen := int(pktLen) - 4
+		payloadLen := pktLen - 4
 		if raw.Len()+payloadLen > maxHeaderBytes {
 			return nil, nil, newError(ErrCodePayloadTooLarge, "receive-pack command header exceeds limit", ErrPayloadTooLarge)
 		}
@@ -566,7 +604,8 @@ func parseReceivePackCommands(r io.Reader, maxHeaderBytes int) ([]RefUpdate, []b
 		}
 		raw.Write(payload)
 
-		line := string(payload)
+		// Match Git's packet_read: strip trailing LF before splitting capabilities on NUL.
+		line := strings.TrimSuffix(string(payload), "\n")
 		var cmdPart string
 		if len(updates) == 0 {
 			cmdPart, _, _ = strings.Cut(line, "\x00")
@@ -576,7 +615,6 @@ func parseReceivePackCommands(r io.Reader, maxHeaderBytes int) ([]RefUpdate, []b
 			}
 			cmdPart = line
 		}
-		cmdPart = strings.TrimSuffix(cmdPart, "\n")
 
 		// Reject push-cert or malformed directives; require strict "<old-sha> <new-sha> <ref>".
 		fields := strings.Split(cmdPart, " ")

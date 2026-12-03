@@ -33,9 +33,12 @@ func prepareGitAuth(auth gitAuthConfig) (*gitExecEnv, error) {
 	}
 
 	var cfgPairs [][2]string
-	if tok := strings.TrimSpace(auth.BearerToken); tok != "" {
-		cfgPairs = append(cfgPairs, [2]string{"http.extraHeader", "Authorization: Bearer " + tok})
-		env.secrets = append(env.secrets, tok)
+	if rawTok := strings.TrimSpace(auth.BearerToken); rawTok != "" {
+		if strings.ContainsAny(rawTok, "\r\n\x00") {
+			return nil, newError(ErrCodeInvalidConfig, "bearer token contains invalid newline or control characters", nil)
+		}
+		cfgPairs = append(cfgPairs, [2]string{"http.extraHeader", "Authorization: Bearer " + rawTok})
+		env.secrets = append(env.secrets, rawTok)
 	}
 
 	if envName := strings.TrimSpace(auth.CredEnvVar); envName != "" {
@@ -43,12 +46,18 @@ func prepareGitAuth(auth gitAuthConfig) (*gitExecEnv, error) {
 			return nil, err
 		}
 		if rawVal := strings.TrimSpace(os.Getenv(envName)); rawVal != "" {
+			if strings.ContainsAny(rawVal, "\r\n\x00") {
+				return nil, newError(ErrCodeInvalidConfig, "credential env value contains invalid newline or control characters", nil)
+			}
 			user := "x-access-token"
 			pass := rawVal
 			if u, p, ok := strings.Cut(rawVal, ":"); ok && u != "" && p != "" {
 				user = u
 				pass = p
 				env.secrets = append(env.secrets, rawVal, p)
+				if !isGenericGitUsername(u) {
+					env.secrets = append(env.secrets, u)
+				}
 			} else {
 				env.secrets = append(env.secrets, rawVal)
 			}
@@ -59,35 +68,29 @@ func prepareGitAuth(auth gitAuthConfig) (*gitExecEnv, error) {
 			}
 			_ = os.Chmod(tmpDir, 0o700)
 
-			var scriptPath string
-			var scriptBody string
-			if runtime.GOOS == "windows" {
-				scriptPath = filepath.Join(tmpDir, "askpass.cmd")
-				scriptBody = "@echo off\r\n" +
-					"echo %~1 | findstr /I \"Username\" >nul\r\n" +
-					"if %ERRORLEVEL%==0 (\r\n" +
-					"  echo %PEBBLE_GIT_ASKPASS_USER%\r\n" +
-					") else (\r\n" +
-					"  echo %PEBBLE_GIT_ASKPASS_PASS%\r\n" +
-					")\r\n"
-			} else {
-				scriptPath = filepath.Join(tmpDir, "askpass.sh")
-				scriptBody = "#!/bin/sh\n" +
-					"case \"$1\" in\n" +
-					"  *Username*|*username*) printf '%s\\n' \"$PEBBLE_GIT_ASKPASS_USER\" ;;\n" +
-					"  *) printf '%s\\n' \"$PEBBLE_GIT_ASKPASS_PASS\" ;;\n" +
-					"esac\n"
-			}
+			// Use an injection-safe POSIX shell script on all platforms (Git for Windows executes
+			// #!/bin/sh scripts via its bundled POSIX sh, avoiding cmd.exe %VAR% injection).
+			scriptPath := filepath.Join(tmpDir, "askpass.sh")
+			scriptBody := "#!/bin/sh\n" +
+				"case \"$1\" in\n" +
+				"  *Username*|*username*) printf '%s\\n' \"$PEBBLE_GIT_ASKPASS_USER\" ;;\n" +
+				"  *) printf '%s\\n' \"$PEBBLE_GIT_ASKPASS_PASS\" ;;\n" +
+				"esac\n"
 			if err := os.WriteFile(scriptPath, []byte(scriptBody), 0o700); err != nil {
 				_ = os.RemoveAll(tmpDir)
 				return nil, fmt.Errorf("write askpass script: %w", err)
+			}
+
+			askpassEnvPath := scriptPath
+			if runtime.GOOS == "windows" {
+				askpassEnvPath = filepath.ToSlash(scriptPath)
 			}
 
 			// Disable credential.helper only when an explicit credential env var is active
 			// so git uses GIT_ASKPASS immediately instead of prompting system keychains.
 			cfgPairs = append(cfgPairs, [2]string{"credential.helper", ""})
 			env.extraEnv = append(env.extraEnv,
-				"GIT_ASKPASS="+scriptPath,
+				"GIT_ASKPASS="+askpassEnvPath,
 				"PEBBLE_GIT_ASKPASS_USER="+user,
 				"PEBBLE_GIT_ASKPASS_PASS="+pass,
 			)
@@ -109,6 +112,15 @@ func prepareGitAuth(auth gitAuthConfig) (*gitExecEnv, error) {
 	return env, nil
 }
 
+func isGenericGitUsername(u string) bool {
+	switch strings.ToLower(strings.TrimSpace(u)) {
+	case "git", "x-access-token", "oauth2", "x-oauth-basic", "token", "user", "username":
+		return true
+	default:
+		return false
+	}
+}
+
 func redactSecrets(s string, secrets []string) string {
 	out := s
 	for _, sec := range secrets {
@@ -120,10 +132,11 @@ func redactSecrets(s string, secrets []string) string {
 }
 
 func buildSafeGitArgs(dir string, args ...string) []string {
-	full := make([]string, 0, len(args)+8)
+	full := make([]string, 0, len(args)+10)
 	full = append(full,
 		"-c", "core.quotepath=false",
-		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.hooksPath="+os.DevNull,
+		"-c", "core.fsmonitor=false",
 		"-c", "protocol.ext.allow=never",
 	)
 	if strings.TrimSpace(dir) != "" {
@@ -136,12 +149,15 @@ func buildSafeGitArgs(dir string, args ...string) []string {
 func mergeGitEnv(extraEnv []string) []string {
 	base := os.Environ()
 	filtered := make([]string, 0, len(base)+len(extraEnv)+2)
-	// Strip inherited GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE / GIT_CONFIG_* to prevent ambient interference.
+	// Strip ambient Git environment variables that can hijack repo paths, inject config,
+	// execute external diff helpers, or leak Authorization headers into curl traces.
 	for _, kv := range base {
 		k, _, _ := strings.Cut(kv, "=")
 		switch {
 		case k == "GIT_DIR", k == "GIT_WORK_TREE", k == "GIT_INDEX_FILE", k == "GIT_OBJECT_DIRECTORY",
-			k == "GIT_ALTERNATE_OBJECT_DIRECTORIES", k == "GIT_TERMINAL_PROMPT", k == "GIT_CONFIG_COUNT",
+			k == "GIT_ALTERNATE_OBJECT_DIRECTORIES", k == "GIT_TERMINAL_PROMPT",
+			k == "GIT_CONFIG_COUNT", k == "GIT_CONFIG_PARAMETERS", k == "GIT_EXTERNAL_DIFF",
+			k == "GIT_CURL_VERBOSE", k == "GIT_TRACE_CURL", k == "GIT_TRACE_CURL_NO_DATA",
 			strings.HasPrefix(k, "GIT_CONFIG_KEY_"), strings.HasPrefix(k, "GIT_CONFIG_VALUE_"):
 			continue
 		}

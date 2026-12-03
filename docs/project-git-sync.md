@@ -32,7 +32,7 @@ This document is the canonical contract shared across the Go Hub, remote Node Ag
   - Local branches and working trees are untouched by default (`autoFastForward = "off"`).
 - **Non-invasive safety guards**:
   - Read-only commands pass `GIT_OPTIONAL_LOCKS=0`.
-  - All git invocations pass `-c core.quotepath=false -c core.hooksPath=/dev/null -c protocol.ext.allow=never` and `GIT_TERMINAL_PROMPT=0`.
+  - All git invocations pass `-c core.quotepath=false -c core.hooksPath=<os.DevNull> -c core.fsmonitor=false -c protocol.ext.allow=never` and `GIT_TERMINAL_PROMPT=0` (and `git diff` passes `--no-ext-diff --no-textconv`).
   - Active locks or interactive Git ops (`index.lock`, `rebase-merge`, `rebase-apply`, `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `BISECT_LOG`, `packed-refs.lock`, `shallow.lock`) cause push/fetch to return a clean `{deferred: true, busyOp}` state instead of failing or contending.
   - Root commit verification (`VerifyRootCommit`) prevents unrelated repositories from colliding under the same project ID.
 
@@ -283,7 +283,7 @@ Notes:
 
 ### 4.3 Node RPC Actions (`POST /api/nodes/{id}/call` & WS `rpc_call`)
 
-All four actions require `node.PermFiles` (enforced on both Hub `Registry.Call` and Node `Agent.execute`), and operate strictly via `internal/project` helpers with `-c core.hooksPath=/dev/null -c protocol.ext.allow=never`.
+All four actions require `node.PermFiles` (enforced on both Hub `Registry.Call` and Node `Agent.execute`), and operate strictly via `internal/project` helpers with `-c core.hooksPath=<os.DevNull> -c core.fsmonitor=false -c protocol.ext.allow=never`.
 
 | Action | Request Args JSON | Result Data JSON |
 |---|---|---|
@@ -349,7 +349,7 @@ pebble project diff     --id <projectId> --from <ref> --to <ref> [--max-bytes 20
 ### Credential Hygiene Checklist
 1. Never persist bearer tokens, PATs, or passwords into `.git/config`, bare mirror configs, `bots.json`, or `portable.json`.
 2. Reject HTTP(S) URLs containing `userinfo@` (`ValidateRemoteURL`).
-3. Reject `ext::` / `fd::` remote helper URLs and enforce `-c protocol.ext.allow=never -c core.hooksPath=/dev/null` on every Git subprocess.
+3. Reject `ext::` / `fd::` remote helper URLs and enforce `-c protocol.ext.allow=never -c core.hooksPath=<os.DevNull> -c core.fsmonitor=false` on every Git subprocess (plus `--no-ext-diff --no-textconv` on `git diff`).
 4. Inject `BearerToken` solely via `GIT_CONFIG_COUNT` env vars and `CredEnvVar` solely via `0700` ephemeral `GIT_ASKPASS` scripts reading secrets from subprocess env vars, immediately cleaned up on command exit.
 5. Redact active secrets from any Git error messages before returning or logging them.
 

@@ -88,11 +88,11 @@ func ProbeRepo(ctx context.Context, dir string) (*RepoProbe, error) {
 	probe.DefaultBranch = detectLocalDefaultBranch(ctx, repoRoot, probe.CurrentBranch)
 
 	if probe.HeadSHA != "" {
-		if roots, err := runGitReadOnly(ctx, repoRoot, "rev-list", "--max-parents=0", "--first-parent", "HEAD"); err == nil {
+		if roots, err := runGitReadOnly(ctx, repoRoot, "rev-list", "--max-parents=0", "--first-parent", "HEAD", "--"); err == nil {
 			probe.RootCommit = lastNonEmptyLine(roots)
 		}
 		if probe.RootCommit == "" {
-			if roots, err := runGitReadOnly(ctx, repoRoot, "rev-list", "--max-parents=0", "HEAD"); err == nil {
+			if roots, err := runGitReadOnly(ctx, repoRoot, "rev-list", "--max-parents=0", "HEAD", "--"); err == nil {
 				probe.RootCommit = lastNonEmptyLine(roots)
 			}
 		}
@@ -326,7 +326,7 @@ func PushNodeRefs(ctx context.Context, opts PushOptions) (*PushResult, error) {
 	res := &PushResult{
 		RefsDigest: digest,
 	}
-	if roots, rErr := runGitReadOnly(ctx, opts.Dir, "rev-list", "--max-parents=0", "--first-parent", "HEAD"); rErr == nil {
+	if roots, rErr := runGitReadOnly(ctx, opts.Dir, "rev-list", "--max-parents=0", "--first-parent", "HEAD", "--"); rErr == nil {
 		res.RootCommit = lastNonEmptyLine(roots)
 	}
 
@@ -364,7 +364,7 @@ func PushNodeRefs(ctx context.Context, opts PushOptions) (*PushResult, error) {
 func verifyLocalRootCommit(ctx context.Context, dir, expectedRoot string) error {
 	out, err := runGitReadOnly(ctx, dir, "rev-list", "--max-parents=0", "--all")
 	if err != nil {
-		return nil
+		return err
 	}
 	roots := strings.Fields(out)
 	if len(roots) == 0 {
@@ -410,22 +410,32 @@ func collectLocalNodePushTargets(ctx context.Context, dir, ns, nodeID string, in
 }
 
 // captureShadowWIP snapshots tracked dirty working-tree modifications into
-// refs/pebble/wip/<branch> using an isolated temp GIT_INDEX_FILE, strictly excluding
-// untracked files and sensitive paths (IsSensitiveGitPath). Never touches the user's
-// working tree or real Git index.
+// refs/pebble/wip/<branch> using an isolated temp GIT_INDEX_FILE rooted at the repository
+// toplevel, strictly excluding untracked files and sensitive paths (IsSensitiveGitPath).
+// Never touches the user's working tree or real Git index.
 func captureShadowWIP(ctx context.Context, dir, nodeID string) (wipRef string, skippedSensitive int, created bool, err error) {
-	headSHA, headErr := runGitReadOnly(ctx, dir, "rev-parse", "--verify", "HEAD")
+	repoRoot, err := runGitReadOnly(ctx, dir, "rev-parse", "--show-toplevel")
+	if err != nil || strings.TrimSpace(repoRoot) == "" {
+		return "", 0, false, newError(ErrCodeNotGitRepo, fmt.Sprintf("%q is not inside a git work tree", dir), ErrNotGitRepo)
+	}
+	repoRoot = evalCleanPath(strings.TrimSpace(repoRoot))
+
+	headSHA, headErr := runGitReadOnly(ctx, repoRoot, "rev-parse", "--verify", "HEAD")
 	if headErr != nil || strings.TrimSpace(headSHA) == "" {
 		return "", 0, false, nil
 	}
 	headSHA = strings.TrimSpace(headSHA)
 
-	branch, bErr := runGitReadOnly(ctx, dir, "symbolic-ref", "--short", "-q", "HEAD")
+	branch, bErr := runGitReadOnly(ctx, repoRoot, "symbolic-ref", "--short", "-q", "HEAD")
 	branch = strings.TrimSpace(branch)
 	if bErr != nil || branch == "" || ValidateRefName(LocalWIPRefPrefix+"/"+branch) != nil {
 		branch = "detached"
 	}
 	wipRef = LocalWIPRefPrefix + "/" + branch
+
+	// Prune stale WIP refs for inactive branches and any D/F-conflicting ancestor/descendant
+	// refs (e.g. switching between "feat" and "feat/sub") before writing wipRef.
+	pruneStaleAndConflictingWIPRefs(ctx, repoRoot, branch)
 
 	tmpDir, err := os.MkdirTemp("", "pebble-wip-*")
 	if err != nil {
@@ -436,24 +446,28 @@ func captureShadowWIP(ctx context.Context, dir, nodeID string) (wipRef string, s
 
 	gitEnv := []string{
 		"GIT_INDEX_FILE=" + filepath.Join(tmpDir, "index"),
+		"GIT_LITERAL_PATHSPECS=1",
 		"GIT_AUTHOR_NAME=Pebble WIP",
 		"GIT_AUTHOR_EMAIL=pebble@local",
 		"GIT_COMMITTER_NAME=Pebble WIP",
 		"GIT_COMMITTER_EMAIL=pebble@local",
 	}
 
-	if _, err := runGit(ctx, dir, gitEnv, nil, "read-tree", headSHA); err != nil {
+	if _, err := runGit(ctx, repoRoot, gitEnv, nil, "read-tree", headSHA); err != nil {
 		return "", 0, false, err
 	}
 	// Stage ONLY tracked modifications/deletions (`git add -u`); untracked files are never included.
-	if _, err := runGit(ctx, dir, gitEnv, nil, "add", "-u"); err != nil {
+	if _, err := runGit(ctx, repoRoot, gitEnv, nil, "add", "-u"); err != nil {
 		return "", 0, false, err
 	}
 
-	// Inspect modified tracked paths and revert any sensitive files back to HEAD in the temp index.
-	diffOut, _, err := runGitRaw(ctx, dir, gitEnv, 4<<20, "diff", "--cached", "--name-only", "-z", headSHA)
+	// Inspect modified tracked paths and fail closed if the diff list exceeds our safety cap.
+	diffOut, truncated, err := runGitRaw(ctx, repoRoot, gitEnv, 4<<20, "diff", "--no-ext-diff", "--no-textconv", "--cached", "--name-only", "-z", headSHA)
 	if err != nil {
 		return "", 0, false, err
+	}
+	if truncated {
+		return "", 0, false, newError(ErrCodePayloadTooLarge, "shadow wip changed file list exceeded safety cap; refusing snapshot", ErrPayloadTooLarge)
 	}
 	var blocked []string
 	for _, raw := range bytes.Split(diffOut, []byte{0}) {
@@ -468,35 +482,80 @@ func captureShadowWIP(ctx context.Context, dir, nodeID string) (wipRef string, s
 	if len(blocked) > 0 {
 		skippedSensitive = len(blocked)
 		resetArgs := append([]string{"reset", "-q", headSHA, "--"}, blocked...)
-		if _, err := runGit(ctx, dir, gitEnv, nil, resetArgs...); err != nil {
+		if _, err := runGit(ctx, repoRoot, gitEnv, nil, resetArgs...); err != nil {
 			return "", skippedSensitive, false, err
 		}
 	}
 
 	// Check if any non-sensitive tracked changes remain relative to HEAD.
-	remOut, _, err := runGitRaw(ctx, dir, gitEnv, 1<<20, "diff", "--cached", "--name-only", headSHA)
+	remOut, _, err := runGitRaw(ctx, repoRoot, gitEnv, 1<<20, "diff", "--no-ext-diff", "--no-textconv", "--cached", "--name-only", headSHA)
 	if err != nil {
 		return "", skippedSensitive, false, err
 	}
 	if len(bytes.TrimSpace(remOut)) == 0 {
 		// Working tree has no non-sensitive tracked changes; clean up any stale local WIP ref.
-		_, _ = runGit(ctx, dir, nil, nil, "update-ref", "-d", wipRef)
+		_, _ = runGit(ctx, repoRoot, nil, nil, "update-ref", "-d", wipRef)
 		return wipRef, skippedSensitive, false, nil
 	}
 
-	treeSHA, err := runGit(ctx, dir, gitEnv, nil, "write-tree")
+	treeSHA, err := runGit(ctx, repoRoot, gitEnv, nil, "write-tree")
 	if err != nil {
 		return "", skippedSensitive, false, err
 	}
 	commitMsg := fmt.Sprintf("pebble wip snapshot (%s)", nodeID)
-	commitSHA, err := runGit(ctx, dir, gitEnv, nil, "commit-tree", treeSHA, "-p", headSHA, "-m", commitMsg)
+	commitSHA, err := runGit(ctx, repoRoot, gitEnv, nil, "commit-tree", treeSHA, "-p", headSHA, "-m", commitMsg)
 	if err != nil {
 		return "", skippedSensitive, false, err
 	}
-	if _, err := runGit(ctx, dir, nil, nil, "update-ref", wipRef, commitSHA); err != nil {
+	if _, err := runGit(ctx, repoRoot, nil, nil, "update-ref", wipRef, commitSHA); err != nil {
 		return "", skippedSensitive, false, err
 	}
 	return wipRef, skippedSensitive, true, nil
+}
+
+func pruneStaleAndConflictingWIPRefs(ctx context.Context, repoRoot, activeBranch string) {
+	activeBranches := listAllCheckedOutWorktreeBranches(ctx, repoRoot)
+	activeBranches[activeBranch] = true
+
+	out, err := runGitReadOnly(ctx, repoRoot, "for-each-ref", "--format=%(refname)", LocalWIPRefPrefix)
+	if err != nil || strings.TrimSpace(out) == "" {
+		return
+	}
+	strip := LocalWIPRefPrefix + "/"
+	for _, line := range strings.Split(out, "\n") {
+		ref := strings.TrimSpace(line)
+		if !strings.HasPrefix(ref, strip) {
+			continue
+		}
+		b := strings.TrimPrefix(ref, strip)
+		if b == activeBranch {
+			continue
+		}
+		dfConflict := strings.HasPrefix(b, activeBranch+"/") || strings.HasPrefix(activeBranch, b+"/")
+		if dfConflict || !activeBranches[b] {
+			_, _ = runGit(ctx, repoRoot, nil, nil, "update-ref", "-d", ref)
+		}
+	}
+}
+
+func listAllCheckedOutWorktreeBranches(ctx context.Context, dir string) map[string]bool {
+	res := make(map[string]bool)
+	out, err := runGitReadOnly(ctx, dir, "worktree", "list", "--porcelain")
+	if err != nil {
+		return res
+	}
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "branch refs/heads/"):
+			if b := strings.TrimPrefix(line, "branch refs/heads/"); b != "" {
+				res[b] = true
+			}
+		case line == "detached":
+			res["detached"] = true
+		}
+	}
+	return res
 }
 
 // FetchOptions configures FetchNodeRefs.
@@ -956,7 +1015,7 @@ func CheckoutProject(ctx context.Context, opts CheckoutOptions) (*CheckoutResult
 		}
 	}
 	if opts.Branch != "" {
-		if err := ValidateRefName("refs/heads/" + strings.TrimSpace(opts.Branch)); err != nil {
+		if err := ValidateBranchName(strings.TrimSpace(opts.Branch)); err != nil {
 			return nil, err
 		}
 	}
@@ -1009,7 +1068,7 @@ func CheckoutProject(ctx context.Context, opts CheckoutOptions) (*CheckoutResult
 			upEnv.cleanup()
 			return nil, err
 		}
-		_, cloneErr := runGit(ctx, "", upEnv.extraEnv, upEnv.secrets, "clone", upstreamURL, targetDir)
+		_, cloneErr := runGit(ctx, "", upEnv.extraEnv, upEnv.secrets, "clone", "--", upstreamURL, targetDir)
 		upEnv.cleanup()
 		if cloneErr == nil {
 			clonedFrom = "upstream"
@@ -1040,14 +1099,20 @@ func CheckoutProject(ctx context.Context, opts CheckoutOptions) (*CheckoutResult
 		clonedFrom = "relay"
 	}
 
+	fetchedIncludingSelf := false
 	if relayURL != "" {
 		if err := EnsureSyncRemote(ctx, targetDir, remoteName, relayURL); err != nil {
 			cleanupTarget()
 			return nil, err
 		}
+		fetchSelfID := opts.SelfNodeID
+		if fromRefTargetsNode(strings.TrimSpace(opts.FromRef), ns, opts.SelfNodeID) {
+			fetchSelfID = ""
+			fetchedIncludingSelf = true
+		}
 		if _, err := FetchNodeRefs(ctx, FetchOptions{
 			Dir:          targetDir,
-			SelfNodeID:   opts.SelfNodeID,
+			SelfNodeID:   fetchSelfID,
 			RemoteName:   remoteName,
 			RefNamespace: ns,
 			BearerToken:  opts.BearerToken,
@@ -1056,6 +1121,22 @@ func CheckoutProject(ctx context.Context, opts CheckoutOptions) (*CheckoutResult
 			if clonedFrom == "relay" {
 				cleanupTarget()
 				return nil, newError(ErrCodeCheckoutFailed, fmt.Sprintf("fetch from relay failed: %s", err.Error()), err)
+			}
+		}
+		// If cloning from relay with no explicit FromRef and only SelfNodeID has refs on the relay,
+		// fetch including SelfNodeID temporarily so the initial checkout can succeed.
+		if clonedFrom == "relay" && strings.TrimSpace(opts.FromRef) == "" && fetchSelfID != "" {
+			if _, _, ok := pickDefaultRelayCheckout(ctx, targetDir); !ok {
+				if _, err := FetchNodeRefs(ctx, FetchOptions{
+					Dir:          targetDir,
+					SelfNodeID:   "",
+					RemoteName:   remoteName,
+					RefNamespace: ns,
+					BearerToken:  opts.BearerToken,
+					CredEnvVar:   opts.RelayCredEnv,
+				}); err == nil {
+					fetchedIncludingSelf = true
+				}
 			}
 		}
 	}
@@ -1078,12 +1159,12 @@ func CheckoutProject(ctx context.Context, opts CheckoutOptions) (*CheckoutResult
 			targetBranch = inferredBranch
 		}
 		if targetBranch != "" {
-			if _, err := runGit(ctx, targetDir, nil, nil, "checkout", "-B", targetBranch, resolvedSHA); err != nil {
+			if _, err := runGit(ctx, targetDir, nil, nil, "checkout", "-B", targetBranch, resolvedSHA, "--"); err != nil {
 				cleanupTarget()
 				return nil, newError(ErrCodeCheckoutFailed, fmt.Sprintf("checkout branch %q at %s failed: %s", targetBranch, fromRef, err.Error()), err)
 			}
 		} else {
-			if _, err := runGit(ctx, targetDir, nil, nil, "checkout", "--detach", resolvedSHA); err != nil {
+			if _, err := runGit(ctx, targetDir, nil, nil, "checkout", "--detach", resolvedSHA, "--"); err != nil {
 				cleanupTarget()
 				return nil, newError(ErrCodeCheckoutFailed, fmt.Sprintf("checkout %s failed: %s", fromRef, err.Error()), err)
 			}
@@ -1093,11 +1174,15 @@ func CheckoutProject(ctx context.Context, opts CheckoutOptions) (*CheckoutResult
 			if opts.Branch != "" {
 				branch = strings.TrimSpace(opts.Branch)
 			}
-			if _, err := runGit(ctx, targetDir, nil, nil, "checkout", "-B", branch, ref); err != nil {
+			if _, err := runGit(ctx, targetDir, nil, nil, "checkout", "-B", branch, ref, "--"); err != nil {
 				cleanupTarget()
 				return nil, newError(ErrCodeCheckoutFailed, fmt.Sprintf("initial relay checkout failed: %s", err.Error()), err)
 			}
 		}
+	}
+
+	if fetchedIncludingSelf && opts.SelfNodeID != "" {
+		pruneLocalRefPrefix(ctx, targetDir, LocalNodeTrackingBase+"/"+opts.SelfNodeID)
 	}
 
 	probe, err := ProbeRepo(ctx, targetDir)
@@ -1153,14 +1238,13 @@ func resolveCheckoutRef(ctx context.Context, dir, fromRef, ns string) (sha strin
 		}
 	}
 
-	// Fallback: search refs/remotes/pebble/*/heads/<fromRef> if unique.
+	// Fallback: search refs/remotes/pebble/*/heads/<fromRef> using exact branch name match.
 	if !strings.HasPrefix(fromRef, "refs/") {
 		if out, rErr := runGitReadOnly(ctx, dir, "for-each-ref", "--format=%(refname) %(objectname)", LocalNodeTrackingBase); rErr == nil {
-			suffix := "/heads/" + fromRef
 			var matchSHA string
 			for _, line := range strings.Split(out, "\n") {
 				fields := strings.Fields(line)
-				if len(fields) == 2 && strings.HasSuffix(fields[0], suffix) {
+				if len(fields) == 2 && inferBranchFromRef(fields[0]) == fromRef {
 					if matchSHA == "" {
 						matchSHA = fields[1]
 					} else if matchSHA != fields[1] {
@@ -1175,6 +1259,15 @@ func resolveCheckoutRef(ctx context.Context, dir, fromRef, ns string) (sha strin
 	}
 
 	return "", "", newError(ErrCodeInvalidRef, fmt.Sprintf("ref %q could not be resolved", fromRef), errors.New("ref not found"))
+}
+
+func fromRefTargetsNode(fromRef, ns, nodeID string) bool {
+	if fromRef == "" || nodeID == "" {
+		return false
+	}
+	return strings.HasPrefix(fromRef, ns+"/"+nodeID+"/") ||
+		strings.HasPrefix(fromRef, LocalNodeTrackingBase+"/"+nodeID+"/") ||
+		strings.HasPrefix(fromRef, "pebble/"+nodeID+"/")
 }
 
 func inferBranchFromRef(ref string) string {

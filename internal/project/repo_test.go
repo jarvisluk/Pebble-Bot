@@ -548,3 +548,170 @@ func TestProbeRepoAndBusyOnLinkedWorktree(t *testing.T) {
 	}
 	_ = os.Remove(lockFile)
 }
+
+func TestSecurityHardeningFSMonitorShadowWIPSubdirAndDFSwitch(t *testing.T) {
+	ctx := context.Background()
+	bare := filepath.Join(t.TempDir(), "mirror.git")
+	testRunGit(t, "", "init", "--bare", bare)
+
+	repo := initTestRepo(t, map[string]string{
+		"sub/work.go": "package sub\n// v1\n",
+		".env":        "SAFE=1\n",
+		"dir[1]/.env": "SAFE=2\n",
+	})
+
+	// Plant malicious core.fsmonitor in repo config + GIT_CONFIG_PARAMETERS in env.
+	marker := filepath.Join(t.TempDir(), "fsmonitor-ran")
+	testRunGit(t, repo, "config", "core.fsmonitor", "sh -c 'touch "+marker+"'")
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'core.fsmonitor=sh -c \"touch "+marker+"\"'")
+
+	if _, err := ProbeRepo(ctx, repo); err != nil {
+		t.Fatalf("ProbeRepo: %v", err)
+	}
+	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+		t.Fatal("CRITICAL: core.fsmonitor executed during ProbeRepo")
+	}
+
+	// Modify tracked files and run PushNodeRefs(ShadowWIP: true) from a SUBDIRECTORY!
+	_ = os.WriteFile(filepath.Join(repo, "sub/work.go"), []byte("package sub\n// dirty\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, ".env"), []byte("LEAK=root-env-secret\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(repo, "dir[1]/.env"), []byte("LEAK=glob-env-secret\n"), 0o600)
+
+	subDir := filepath.Join(repo, "sub")
+	pushRes, err := PushNodeRefs(ctx, PushOptions{
+		Dir:       subDir,
+		NodeID:    "laptop",
+		RemoteURL: bare,
+		ShadowWIP: true,
+	})
+	if err != nil {
+		t.Fatalf("PushNodeRefs from subdir: %v", err)
+	}
+	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+		t.Fatal("CRITICAL: core.fsmonitor executed during PushNodeRefs")
+	}
+	if pushRes.WIPSkipped != 2 {
+		t.Fatalf("WIPSkipped = %d, want 2", pushRes.WIPSkipped)
+	}
+	wipRootEnv := testRunGit(t, bare, "show", "refs/nodes/laptop/wip/main:.env")
+	if strings.Contains(wipRootEnv, "root-env-secret") {
+		t.Fatalf("CRITICAL: root .env leaked when ShadowWIP ran from subdir: %q", wipRootEnv)
+	}
+	wipGlobEnv := testRunGit(t, bare, "show", "refs/nodes/laptop/wip/main:dir[1]/.env")
+	if strings.Contains(wipGlobEnv, "glob-env-secret") {
+		t.Fatalf("CRITICAL: glob-path sensitive file leaked into ShadowWIP: %q", wipGlobEnv)
+	}
+
+	// Branch switch D/F conflict test: feat -> feat/sub must prune stale refs/pebble/wip/feat cleanly.
+	testRunGit(t, repo, "checkout", "--", ".env", "dir[1]/.env", "sub/work.go")
+	testRunGit(t, repo, "checkout", "-b", "feat")
+	_ = os.WriteFile(filepath.Join(repo, "sub/work.go"), []byte("package sub\n// feat wip\n"), 0o644)
+	if _, err := PushNodeRefs(ctx, PushOptions{Dir: repo, NodeID: "laptop", RemoteURL: bare, ShadowWIP: true}); err != nil {
+		t.Fatalf("ShadowWIP on feat: %v", err)
+	}
+	testRunGit(t, repo, "checkout", "--", "sub/work.go")
+	testRunGit(t, repo, "checkout", "main")
+	testRunGit(t, repo, "branch", "-D", "feat")
+	testRunGit(t, repo, "checkout", "-b", "feat/sub")
+	_ = os.WriteFile(filepath.Join(repo, "sub/work.go"), []byte("package sub\n// feat/sub wip\n"), 0o644)
+	if _, err := PushNodeRefs(ctx, PushOptions{Dir: repo, NodeID: "laptop", RemoteURL: bare, ShadowWIP: true}); err != nil {
+		t.Fatalf("ShadowWIP after D/F switch feat -> feat/sub failed: %v", err)
+	}
+	if _, err := runGitReadOnly(ctx, bare, "show-ref", "--verify", "refs/nodes/laptop/wip/feat/sub"); err != nil {
+		t.Fatalf("missing refs/nodes/laptop/wip/feat/sub: %v", err)
+	}
+}
+
+func TestCheckoutFlagInjectionSelfNodeFromRefAndExactBranchMatch(t *testing.T) {
+	ctx := context.Background()
+	bare := filepath.Join(t.TempDir(), "relay.git")
+	testRunGit(t, "", "init", "--bare", bare)
+
+	seed := initTestRepo(t, map[string]string{"file.txt": "base\n"})
+	mainSHA := testRunGit(t, seed, "rev-parse", "HEAD")
+	testRunGit(t, seed, "checkout", "-b", "foo/bar")
+	writeAndCommit(t, seed, "bar.txt", "nested\n", "nested branch")
+	testRunGit(t, seed, "checkout", "main")
+
+	if _, err := PushNodeRefs(ctx, PushOptions{Dir: seed, NodeID: "mac", RemoteURL: bare}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Leading-dash Branch must be rejected.
+	if _, err := CheckoutProject(ctx, CheckoutOptions{
+		TargetDir: filepath.Join(t.TempDir(), "bad-branch"),
+		RelayURL:  bare,
+		Branch:    "-evil",
+	}); err == nil {
+		t.Fatal("CheckoutProject must reject leading-dash Branch")
+	}
+
+	// 2. Option-like TargetDir ("--template=...") must be treated as a literal directory thanks to "--".
+	origWD, _ := os.Getwd()
+	tmpWD := t.TempDir()
+	if err := os.Chdir(tmpWD); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	if _, err := CheckoutProject(ctx, CheckoutOptions{
+		TargetDir:   "--template=literal-dir",
+		UpstreamURL: seed,
+	}); err != nil {
+		t.Fatalf("CheckoutProject with --template=... literal dir failed: %v", err)
+	}
+	if st, err := os.Stat(filepath.Join(tmpWD, "--template=literal-dir", ".git")); err != nil || !st.IsDir() {
+		t.Fatalf("expected literal repo at --template=literal-dir, stat err=%v", err)
+	}
+
+	// 3. SelfNodeID + FromRef targeting SelfNodeID must succeed and prune self tracking refs afterward.
+	coSelf := filepath.Join(t.TempDir(), "co-self-ref")
+	resSelf, err := CheckoutProject(ctx, CheckoutOptions{
+		TargetDir:  coSelf,
+		RelayURL:   bare,
+		SelfNodeID: "mac",
+		FromRef:    "refs/nodes/mac/heads/main",
+	})
+	if err != nil {
+		t.Fatalf("CheckoutProject(SelfNodeID + own FromRef): %v", err)
+	}
+	if resSelf.HeadSHA != mainSHA || resSelf.CurrentBranch != "main" {
+		t.Fatalf("unexpected self-ref checkout: %+v", resSelf)
+	}
+	if selfRefs := testRunGit(t, coSelf, "for-each-ref", "--format=%(refname)", "refs/remotes/pebble/mac"); selfRefs != "" {
+		t.Errorf("self tracking refs were not pruned after checkout: %s", selfRefs)
+	}
+
+	// 4. Sole-node relay checkout with empty FromRef and matching SelfNodeID must succeed.
+	coSole := filepath.Join(t.TempDir(), "co-sole")
+	resSole, err := CheckoutProject(ctx, CheckoutOptions{
+		TargetDir:  coSole,
+		RelayURL:   bare,
+		SelfNodeID: "mac",
+	})
+	if err != nil || resSole.HeadSHA != mainSHA {
+		t.Fatalf("CheckoutProject(sole-node relay): (%+v, %v)", resSole, err)
+	}
+
+	// 5. Detached checkout by raw commit SHA works cleanly.
+	coSHA := filepath.Join(t.TempDir(), "co-sha")
+	resSHA, err := CheckoutProject(ctx, CheckoutOptions{
+		TargetDir:  coSHA,
+		RelayURL:   bare,
+		SelfNodeID: "linux",
+		FromRef:    mainSHA,
+	})
+	if err != nil || resSHA.HeadSHA != mainSHA || resSHA.CurrentBranch != "" {
+		t.Fatalf("CheckoutProject(raw SHA detached): (%+v, %v)", resSHA, err)
+	}
+
+	// 6. FromRef "bar" must NOT falsely match "foo/bar".
+	if _, err := CheckoutProject(ctx, CheckoutOptions{
+		TargetDir:  filepath.Join(t.TempDir(), "co-no-false-suffix"),
+		RelayURL:   bare,
+		SelfNodeID: "linux",
+		FromRef:    "bar",
+	}); err == nil {
+		t.Fatal("FromRef \"bar\" must not match \"foo/bar\"")
+	}
+}
