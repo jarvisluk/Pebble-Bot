@@ -143,6 +143,10 @@ func normalizeTaskIsolation(raw string) (string, error) {
 	}
 }
 
+// evalCleanPath returns an absolute, cleaned path with symlinks resolved for the
+// deepest existing ancestor (e.g. /var -> /private/var on macOS) and the remaining
+// non-existent components appended verbatim, so paths that do not exist yet still
+// normalize the same way as their existing parents.
 func evalCleanPath(p string) string {
 	p = strings.TrimSpace(p)
 	if p == "" {
@@ -155,14 +159,22 @@ func evalCleanPath(p string) string {
 	if real, err := filepath.EvalSymlinks(abs); err == nil {
 		return filepath.Clean(real)
 	}
-	// Resolve symlinked parent even when leaf does not exist yet (e.g. /var -> /private/var on macOS).
-	parent := filepath.Dir(abs)
-	if parent != abs {
-		if realParent, err := filepath.EvalSymlinks(parent); err == nil {
-			return filepath.Clean(filepath.Join(realParent, filepath.Base(abs)))
+	rest := ""
+	for cur := abs; ; {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(abs)
+		}
+		if rest == "" {
+			rest = filepath.Base(cur)
+		} else {
+			rest = filepath.Join(filepath.Base(cur), rest)
+		}
+		cur = parent
+		if realParent, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Clean(filepath.Join(realParent, rest))
 		}
 	}
-	return filepath.Clean(abs)
 }
 
 func isPathWithinDir(parent, child string) bool {
