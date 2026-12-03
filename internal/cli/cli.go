@@ -70,7 +70,7 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 		return 0
 	}
 	switch sub {
-	case "bot", "stage", "settings", "session", "cache", "routine", "task", "ripple", "memory", "node", "desktop", "update":
+	case "bot", "stage", "settings", "session", "cache", "routine", "task", "ripple", "memory", "node", "project", "desktop", "update":
 		return runCommand(context.Background(), args, cwd, stdout, stderr)
 	case "serve", "chat", "status":
 		// Validated before flag parsing and load() so unknown subcommands never mutate CWD.
@@ -157,6 +157,7 @@ func usageText() string {
   pebble ripple   <start|list|status|add|post|read|model|land|retire|close> [flags] Coordinate parallel named sub-sessions over a shared board
   pebble memory   <search|list|get|save|forget|status|dream|reindex|import-magpie|embed> [flags] Manage native Pebble memories
   pebble node     <list|exec|file> [flags]                       List or invoke remote computer nodes
+  pebble project  <list|get|create|update|delete|attach|checkout|sync|status|log|diff> [flags] Manage and inspect cross-node synced Git projects
   pebble desktop  <task|takeover|setup|power|targets|focus> [flags] Delegate desktop GUI tasks, inspect viewer focus/targets, setup, or power
   pebble update   [check|apply|cancel|status|auto|channel|proxy] [flags] Check, apply (graceful drain + restart), and configure updates
   pebble version  [--json]                                       Print Pebble version and build metadata`
