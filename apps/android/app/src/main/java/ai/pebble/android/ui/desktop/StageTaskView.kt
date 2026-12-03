@@ -207,7 +207,7 @@ internal fun StageTaskView(
     var patchOpen by remember(botId, taskId) { mutableStateOf(false) }
     var inspectorOpen by remember(botId, taskId) { mutableStateOf(false) }
     var showLandConfirm by remember(botId, taskId) { mutableStateOf(false) }
-    var landRemoveWorktree by remember(botId, taskId) { mutableStateOf(false) }
+    var landRemoveWorktree by remember(botId, taskId) { mutableStateOf(true) }
     var showRollbackConfirm by remember(botId, taskId) { mutableStateOf(false) }
     var rollbackRemoveWorktree by remember(botId, taskId) { mutableStateOf(false) }
     var expandedSteps by remember(botId, taskId) { mutableStateOf<Set<String>>(emptySet()) }
@@ -495,7 +495,7 @@ internal fun StageTaskView(
     }
 
     fun openLandConfirm() {
-        landRemoveWorktree = task?.isTerminal == true
+        landRemoveWorktree = true
         showLandConfirm = true
     }
 

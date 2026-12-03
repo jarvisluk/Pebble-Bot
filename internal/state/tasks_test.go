@@ -353,6 +353,17 @@ func TestBotTaskTargetedWorktreeUpdatesAndListing(t *testing.T) {
 		Prompt:        "checkpoint only",
 		Status:        TaskStatusCompleted,
 		CheckpointRef: "refs/pebble/checkpoints/t3",
+		Workdir:       "/ext/repo-a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t4, err := st.CreateBotTask(BotTask{
+		BotID:   "ops",
+		Prompt:  "base ref only",
+		Status:  TaskStatusFailed,
+		BaseRef: "refs/pebble/base/t4",
+		Workdir: "/ext/repo-b",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -402,9 +413,9 @@ func TestBotTaskTargetedWorktreeUpdatesAndListing(t *testing.T) {
 		t.Fatalf("expected ErrTaskNotFound, got %v", err)
 	}
 
-	// ListBotTasksWithWorktree filters properly.
+	// ListBotTasksWithWorktree filters properly (including base_ref-only rows).
 	allWT, err := st.ListBotTasksWithWorktree("")
-	if err != nil || len(allWT) != 2 {
+	if err != nil || len(allWT) != 3 {
 		t.Fatalf("ListBotTasksWithWorktree all: len=%d err=%v", len(allWT), err)
 	}
 	devWT, err := st.ListBotTasksWithWorktree("dev")
@@ -412,8 +423,24 @@ func TestBotTaskTargetedWorktreeUpdatesAndListing(t *testing.T) {
 		t.Fatalf("ListBotTasksWithWorktree dev: %+v err=%v", devWT, err)
 	}
 	opsWT, err := st.ListBotTasksWithWorktree("ops")
-	if err != nil || len(opsWT) != 1 || opsWT[0].ID != t3.ID {
+	if err != nil || len(opsWT) != 2 {
 		t.Fatalf("ListBotTasksWithWorktree ops: %+v err=%v", opsWT, err)
+	}
+	seenOps := map[string]bool{opsWT[0].ID: true, opsWT[1].ID: true}
+	if !seenOps[t3.ID] || !seenOps[t4.ID] {
+		t.Fatalf("expected t3 and t4 in opsWT, got %+v", opsWT)
+	}
+
+	dirs, err := st.ListDistinctKnownRepoDirs(50)
+	if err != nil {
+		t.Fatalf("ListDistinctKnownRepoDirs: %v", err)
+	}
+	dirSet := make(map[string]bool, len(dirs))
+	for _, d := range dirs {
+		dirSet[d] = true
+	}
+	if !dirSet["/ext/repo-a"] || !dirSet["/ext/repo-b"] {
+		t.Fatalf("expected external repo dirs in ListDistinctKnownRepoDirs, got %v", dirs)
 	}
 }
 

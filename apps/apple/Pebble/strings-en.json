@@ -702,7 +702,7 @@
   "rippleAuthorUser": "You",
   "rippleBoardEmpty": "No board posts yet",
   "rippleCloseBtn": "Close",
-  "rippleCloseCleanupWorktrees": "Clean up remaining worktrees",
+  "rippleCloseCleanupWorktrees": "Clean up clean worktrees (keep unlanded)",
   "rippleCloseConfirmDesc": "Marks this Ripple closed and stops further member wakeups.",
   "rippleCloseConfirmTitle": "Close Ripple \"{title}\"?",
   "rippleFilterAll": "All",

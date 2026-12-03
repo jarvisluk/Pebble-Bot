@@ -379,7 +379,7 @@ func (s *Store) UpdateBotTaskLastReadSeq(taskID string, seq int64) error {
 }
 
 // ListBotTasksWithWorktree returns all BotTasks that hold a worktree path, worktree branch,
-// or checkpoint ref, optionally filtered by botID (no row limit).
+// base ref, or checkpoint ref, optionally filtered by botID (no row limit).
 func (s *Store) ListBotTasksWithWorktree(botID string) ([]BotTask, error) {
 	if s == nil || s.reader() == nil {
 		return []BotTask{}, nil
@@ -393,14 +393,14 @@ func (s *Store) ListBotTasksWithWorktree(botID string) ([]BotTask, error) {
 			SELECT `+botTaskSelectCols+`
 			FROM bot_tasks
 			WHERE bot_id = ?
-			  AND (worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != '')
+			  AND (worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != '' OR base_ref != '')
 			ORDER BY created_at DESC, rowid DESC
 		`, b)
 	} else {
 		rows, err = s.reader().Query(`
 			SELECT ` + botTaskSelectCols + `
 			FROM bot_tasks
-			WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != ''
+			WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != '' OR base_ref != ''
 			ORDER BY created_at DESC, rowid DESC
 		`)
 	}
@@ -416,6 +416,43 @@ func (s *Store) ListBotTasksWithWorktree(botID string) ([]BotTask, error) {
 			return nil, err
 		}
 		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// ListDistinctKnownRepoDirs returns distinct non-empty repository/working directories
+// referenced by historical Ripples or local BotTasks (capped for bounded GC scans).
+func (s *Store) ListDistinctKnownRepoDirs(limit int) ([]string, error) {
+	if s == nil || s.reader() == nil {
+		return []string{}, nil
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := s.reader().Query(`
+		SELECT dir FROM (
+			SELECT repo_root AS dir FROM ripples WHERE repo_root != ''
+			UNION
+			SELECT workdir AS dir FROM ripples WHERE workdir != ''
+			UNION
+			SELECT workdir AS dir FROM bot_tasks WHERE workdir != '' AND (device_id = '' OR device_id = 'local')
+		)
+		LIMIT ?
+	`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []string{}
+	for rows.Next() {
+		var dir string
+		if err := rows.Scan(&dir); err != nil {
+			return nil, err
+		}
+		if d := strings.TrimSpace(dir); d != "" {
+			out = append(out, d)
+		}
 	}
 	return out, rows.Err()
 }

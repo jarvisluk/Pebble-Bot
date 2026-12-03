@@ -369,7 +369,7 @@
     "resetTokenTitle": "重置访问口令？",
     "resumeAI": "恢复 AI",
     "rippleBoardEmpty": "公告板暂无消息",
-    "rippleCloseCleanupWorktrees": "同时清理剩余 Worktree",
+    "rippleCloseCleanupWorktrees": "清理无未合入改动的 Worktree",
     "rippleCloseConfirmDesc": "关闭后将不再自动唤醒成员响应公告板消息。",
     "rippleCloseConfirmTitle": "关闭涟漪「{title}」？",
     "rippleFilterAll": "全部",

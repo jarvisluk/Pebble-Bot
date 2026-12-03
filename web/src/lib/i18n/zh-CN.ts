@@ -720,7 +720,7 @@ export const zhCN: Record<string, string> = {
   rippleBoardEmpty: '公告板暂无消息。',
   rippleBriefPh: '职责说明、文件边界与完成标准...',
   rippleCloseAction: '结束涟漪',
-  rippleCloseCleanupWorktrees: '同时清理剩余 Worktree',
+  rippleCloseCleanupWorktrees: '清理无未合入改动的 Worktree',
   rippleCloseConfirmDesc: '关闭后将不再自动唤醒成员响应公告板消息。',
   rippleCloseConfirmTitle: '关闭涟漪「{title}」？',
   rippleFilterAll: '全部成员',

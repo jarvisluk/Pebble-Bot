@@ -703,7 +703,7 @@ internal val enStrings: Map<String, String> = mapOf(
     "rippleAuthorUser" to "You",
     "rippleBoardEmpty" to "No board posts yet",
     "rippleCloseBtn" to "Close",
-    "rippleCloseCleanupWorktrees" to "Clean up remaining worktrees",
+    "rippleCloseCleanupWorktrees" to "Clean up clean worktrees (keep unlanded)",
     "rippleCloseConfirmDesc" to "Marks this Ripple closed and stops further member wakeups.",
     "rippleCloseConfirmTitle" to "Close Ripple \"{title}\"?",
     "rippleFilterAll" to "All",

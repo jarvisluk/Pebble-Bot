@@ -274,12 +274,14 @@ type Hub struct {
 	taskBaseCtx    context.Context
 	taskBaseCancel context.CancelFunc
 	taskWg         sync.WaitGroup
-	tasksMu        sync.Mutex
-	taskRuns       map[string]*activeTaskRun
-	taskWaiters    map[string][]chan struct{}
-	remoteTasks    map[string]*remoteTaskBridge
-	taskOps        map[string]string        // taskID -> exclusive op ("land" | "rollback" | "retire" | "prune")
-	taskOpDone     map[string]chan struct{} // taskID -> closed when exclusive op finishes
+	tasksMu              sync.Mutex
+	taskRuns             map[string]*activeTaskRun
+	taskWaiters          map[string][]chan struct{}
+	remoteTasks          map[string]*remoteTaskBridge
+	taskOps              map[string]string        // taskID -> exclusive op ("land" | "rollback" | "retire" | "prune")
+	taskOpDone           map[string]chan struct{} // taskID -> closed when exclusive op finishes
+	inFlightWorktreeDirs map[string]int           // managed dir basename -> active creator refcount
+	startupGCDone        chan struct{}            // closed once initial startup worktree GC pass completes
 
 	repoLocksMu sync.Mutex
 	repoLocks   map[string]*sync.Mutex
@@ -401,11 +403,13 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		eventRingCap:       2048,
 		taskBaseCtx:        taskBaseCtx,
 		taskBaseCancel:     taskBaseCancel,
-		taskRuns:            make(map[string]*activeTaskRun),
-		taskWaiters:         make(map[string][]chan struct{}),
-		remoteTasks:         make(map[string]*remoteTaskBridge),
-		taskOps:             make(map[string]string),
-		taskOpDone:          make(map[string]chan struct{}),
+		taskRuns:             make(map[string]*activeTaskRun),
+		taskWaiters:          make(map[string][]chan struct{}),
+		remoteTasks:          make(map[string]*remoteTaskBridge),
+		taskOps:              make(map[string]string),
+		taskOpDone:           make(map[string]chan struct{}),
+		inFlightWorktreeDirs: make(map[string]int),
+		startupGCDone:        make(chan struct{}),
 		repoLocks:           make(map[string]*sync.Mutex),
 		rippleStallNotified: make(map[string]int64),
 		hops:               make(map[string]int),
@@ -476,16 +480,7 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		h.syncBotWorkspaceTokenLocked(&cfg.Bots[i])
 	}
 	h.startRippleWatchdog()
-	if h.store != nil {
-		h.GoBackground(func() {
-			gcCtx, cancel := context.WithTimeout(h.bgCtx, 30*time.Second)
-			defer cancel()
-			_, _ = h.PruneWorktrees(gcCtx, WorktreePruneRequest{
-				OrphanOnly:   true,
-				IncludeDirty: false,
-			})
-		})
-	}
+	h.startWorktreeGC()
 	return h
 }
 

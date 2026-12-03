@@ -1007,6 +1007,25 @@ func TestCLITaskRippleAndWorktreeWave2Commands(t *testing.T) {
 		t.Fatalf("ripple diff failed: code=%d method=%s path=%q err=%s", code, lastMethod, lastPath, errOut)
 	}
 
+	// ripple close defaults cleanupWorktrees=true, supports --cleanup-worktrees=false and --force; pause defaults false.
+	if _, errOut, code := runCLI("ripple", "close", "--id", "rip_1", "--summary", "done"); code != 0 ||
+		lastMethod != http.MethodPatch || lastPath != "/api/ripples/rip_1" ||
+		lastBody["status"] != "completed" || lastBody["cleanupWorktrees"] != true || lastBody["forceCleanupWorktrees"] != nil {
+		t.Fatalf("ripple close default failed: code=%d method=%s path=%q body=%#v err=%s", code, lastMethod, lastPath, lastBody, errOut)
+	}
+	if _, errOut, code := runCLI("ripple", "close", "--id", "rip_1", "--cleanup-worktrees=false"); code != 0 ||
+		lastBody["status"] != "completed" || lastBody["cleanupWorktrees"] != nil {
+		t.Fatalf("ripple close --cleanup-worktrees=false failed: code=%d body=%#v err=%s", code, lastBody, errOut)
+	}
+	if _, errOut, code := runCLI("ripple", "close", "--id", "rip_1", "--force"); code != 0 ||
+		lastBody["cleanupWorktrees"] != true || lastBody["forceCleanupWorktrees"] != true {
+		t.Fatalf("ripple close --force failed: code=%d body=%#v err=%s", code, lastBody, errOut)
+	}
+	if _, errOut, code := runCLI("ripple", "pause", "--id", "rip_1"); code != 0 ||
+		lastBody["status"] != "paused" || lastBody["cleanupWorktrees"] != nil {
+		t.Fatalf("ripple pause failed: code=%d body=%#v err=%s", code, lastBody, errOut)
+	}
+
 	// worktree list | prune | remove via runMain
 	if _, errOut, code := runCLI("worktree", "list", "--bot", "ops", "--repo", "/repo", "--status", "terminal_clean"); code != 0 ||
 		lastMethod != http.MethodGet || !strings.HasPrefix(lastPath, "/api/worktrees?") || !strings.Contains(lastPath, "status=terminal_clean") {

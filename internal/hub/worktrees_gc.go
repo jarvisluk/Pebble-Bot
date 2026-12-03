@@ -23,6 +23,12 @@ const (
 	WorktreeStateTerminalClean = "terminal_clean"
 	WorktreeStateTerminalDirty = "terminal_dirty"
 	WorktreeStateOrphan        = "orphan"
+
+	defaultWorktreeGCInterval      = 30 * time.Minute
+	defaultWorktreeGCGracePeriod   = 1 * time.Hour
+	defaultWorktreeGCOrphanGrace   = 15 * time.Minute
+	defaultWorktreeGCTempDirTTL    = 24 * time.Hour
+	defaultWorktreeGCCurrentRefTTL = 24 * time.Hour
 )
 
 // ErrWorktreeNotFound indicates that the requested worktree entry does not exist.
@@ -43,6 +49,7 @@ type WorktreeEntry struct {
 	State        string `json:"state"` // active | waiting | terminal_clean | terminal_dirty | orphan
 	DirtyFiles   int    `json:"dirtyFiles"`
 	CreatedAt    string `json:"createdAt,omitempty"`
+	FinishedAt   string `json:"finishedAt,omitempty"`
 }
 
 // WorktreePruneRequest configures selective or bulk worktree garbage collection.
@@ -56,16 +63,110 @@ type WorktreePruneRequest struct {
 	OrphanOnly     bool     `json:"orphanOnly,omitempty"`
 }
 
-// WorktreePruneResult summarizes entries removed, skipped, and any errors encountered during pruning.
+// WorktreePruneResult summarizes entries removed, skipped, cleaned hidden refs, and any errors encountered during pruning.
 type WorktreePruneResult struct {
-	Removed []WorktreeEntry `json:"removed"`
-	Skipped []WorktreeEntry `json:"skipped"`
-	Errors  []string        `json:"errors,omitempty"`
+	Removed     []WorktreeEntry `json:"removed"`
+	Skipped     []WorktreeEntry `json:"skipped"`
+	CleanedRefs int             `json:"cleanedRefs,omitempty"`
+	Errors      []string        `json:"errors,omitempty"`
+}
+
+type worktreeInventoryMeta struct {
+	knownRepos            map[string]bool
+	prunableRepos         map[string]bool
+	rippleTargetBranches  map[string]bool
+	terminalTargetRipples []state.Ripple
+}
+
+type worktreePruneOpts struct {
+	now           time.Time
+	extraRepos    []string
+	backgroundGC  bool
+	startup       bool
+	cleanGrace    time.Duration
+	orphanGrace   time.Duration
+	tempDirTTL    time.Duration
+	currentRefTTL time.Duration
+}
+
+// startWorktreeGC launches startup and periodic background garbage collection for
+// clean orphans, terminal_clean worktrees, expired temp_dirs, stale terminal target
+// integration worktrees, and terminal/orphan refs/pebble/* snapshots.
+// It never touches active, waiting, or dirty worktrees.
+func (h *Hub) startWorktreeGC() {
+	if h == nil || h.store == nil {
+		if h != nil && h.startupGCDone != nil {
+			close(h.startupGCDone)
+		}
+		return
+	}
+	started := h.GoBackground(func() {
+		startupCtx, cancel := context.WithTimeout(h.bgCtx, 30*time.Second)
+		_, _ = h.runWorktreeGCPassAt(startupCtx, h.now().UTC(), true)
+		cancel()
+		if h.startupGCDone != nil {
+			close(h.startupGCDone)
+		}
+
+		ticker := time.NewTicker(defaultWorktreeGCInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-h.bgCtx.Done():
+				return
+			case <-ticker.C:
+				if h.isClosed() || h.IsDraining() {
+					continue
+				}
+				gcCtx, gcCancel := context.WithTimeout(h.bgCtx, 60*time.Second)
+				_, _ = h.runWorktreeGCPassAt(gcCtx, h.now().UTC(), false)
+				gcCancel()
+			}
+		}
+	})
+	if !started && h.startupGCDone != nil {
+		close(h.startupGCDone)
+	}
+}
+
+func (h *Hub) waitStartupGC() {
+	if h == nil || h.startupGCDone == nil {
+		return
+	}
+	<-h.startupGCDone
+}
+
+func (h *Hub) runWorktreeGCPassAt(ctx context.Context, now time.Time, startup bool) (*WorktreePruneResult, error) {
+	if h == nil || h.isClosed() || h.store == nil {
+		return &WorktreePruneResult{Removed: []WorktreeEntry{}, Skipped: []WorktreeEntry{}}, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if now.IsZero() {
+		now = h.now().UTC()
+	}
+	return h.pruneWorktreesInternal(ctx, WorktreePruneRequest{
+		IncludeDirty: false,
+	}, worktreePruneOpts{
+		now:           now.UTC(),
+		backgroundGC:  true,
+		startup:       startup,
+		cleanGrace:    defaultWorktreeGCGracePeriod,
+		orphanGrace:   defaultWorktreeGCOrphanGrace,
+		tempDirTTL:    defaultWorktreeGCTempDirTTL,
+		currentRefTTL: defaultWorktreeGCCurrentRefTTL,
+	})
 }
 
 // ListWorktrees inventories managed worktrees, temp_dirs, and crash-orphans by cross-referencing
 // SQLite bot_tasks, <stateDir>/worktrees/*, <stateDir>/task-dirs/*, and git branches/refs.
 func (h *Hub) ListWorktrees(ctx context.Context, botID, repoRoot, statusFilter string) ([]WorktreeEntry, error) {
+	entries, _, err := h.listWorktreesWithMeta(ctx, botID, repoRoot, statusFilter, nil)
+	return entries, err
+}
+
+func (h *Hub) listWorktreesWithMeta(ctx context.Context, botID, repoRoot, statusFilter string, extraRepos []string) ([]WorktreeEntry, worktreeInventoryMeta, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -83,43 +184,64 @@ func (h *Hub) ListWorktrees(ctx context.Context, botID, repoRoot, statusFilter s
 	knownTaskPaths := make(map[string]bool)
 	knownTaskBranches := make(map[string]bool)
 	knownRepos := make(map[string]bool)
+	prunableRepos := make(map[string]bool)
 	rippleTargetPaths := make(map[string]bool)
 	rippleTargetBranches := make(map[string]bool)
+	var terminalTargetRipples []state.Ripple
 	activeTaskSegs := h.snapshotActiveTaskSegments()
+	inFlightDirs := h.snapshotInFlightManagedDirs()
+
+	addKnownRepo := func(dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			return
+		}
+		if mr, ok := gitMainRepoRoot(ctx, dir); ok {
+			knownRepos[mr] = true
+		}
+	}
 
 	if h.store != nil {
 		if ripples, err := h.store.ListRipplesWithTargetWorktree(); err == nil {
 			for _, r := range ripples {
 				if p := strings.TrimSpace(r.TargetWorktreePath); p != "" {
 					rippleTargetPaths[evalCleanPath(p)] = true
+					if state.IsRippleTerminalStatus(r.Status) {
+						terminalTargetRipples = append(terminalTargetRipples, r)
+					}
 				}
 				if b := strings.TrimSpace(r.TargetBranch); b != "" {
 					rippleTargetBranches[b] = true
 				}
-				if rr := strings.TrimSpace(r.RepoRoot); rr != "" {
-					if mr, ok := gitMainRepoRoot(ctx, rr); ok {
-						knownRepos[mr] = true
-					}
-				}
+				addKnownRepo(r.RepoRoot)
+				addKnownRepo(r.Workdir)
+			}
+		}
+		if dirs, err := h.store.ListDistinctKnownRepoDirs(200); err == nil {
+			for _, d := range dirs {
+				addKnownRepo(d)
 			}
 		}
 	}
 
 	h.lanesMu.RLock()
+	var botWorkspaces []string
 	if h.cfg != nil {
 		for _, b := range h.cfg.Bots {
 			if ws := strings.TrimSpace(b.Workspace); ws != "" {
-				if mr, ok := gitMainRepoRoot(ctx, ws); ok {
-					knownRepos[mr] = true
-				}
+				botWorkspaces = append(botWorkspaces, ws)
 			}
 		}
 	}
 	h.lanesMu.RUnlock()
+	for _, ws := range botWorkspaces {
+		addKnownRepo(ws)
+	}
+	for _, er := range extraRepos {
+		addKnownRepo(er)
+	}
 	if repoFilter != "" {
-		if mr, ok := gitMainRepoRoot(ctx, repoFilter); ok {
-			knownRepos[mr] = true
-		}
+		addKnownRepo(repoFilter)
 	}
 
 	var entries []WorktreeEntry
@@ -128,7 +250,7 @@ func (h *Hub) ListWorktrees(ctx context.Context, botID, repoRoot, statusFilter s
 	if h.store != nil {
 		allTasks, err := h.store.ListBotTasksWithWorktree("")
 		if err != nil {
-			return nil, err
+			return nil, worktreeInventoryMeta{}, err
 		}
 		for _, t := range allTasks {
 			if t.WorktreePath != "" {
@@ -137,9 +259,12 @@ func (h *Hub) ListWorktrees(ctx context.Context, botID, repoRoot, statusFilter s
 			if t.WorktreeBranch != "" {
 				knownTaskBranches[t.WorktreeBranch] = true
 			}
-			// Skip pure current-isolation tasks that only carry a hidden checkpoint ref.
-			if t.WorktreePath == "" && t.WorktreeBranch == "" &&
-				t.Isolation != state.TaskIsolationWorktree && t.Isolation != state.TaskIsolationTempDir {
+			// Skip pure current-isolation tasks that only carry hidden refs;
+			// their hidden refs are cleaned separately by pruneCurrentAndOrphanTaskRefs.
+			if isPureCurrentRefTask(t) {
+				if t.Workdir != "" {
+					addKnownRepo(t.Workdir)
+				}
 				continue
 			}
 
@@ -155,14 +280,31 @@ func (h *Hub) ListWorktrees(ctx context.Context, botID, repoRoot, statusFilter s
 			}
 
 			dirty := 0
-			if t.WorktreePath != "" {
+			if t.Isolation == state.TaskIsolationTempDir {
+				// temp_dir is ephemeral scratch space with no git "land" workflow;
+				// do not classify files created inside temp_dir as unlanded dirty code.
+				// Background GC applies a dedicated 24h TTL before removing non-empty temp_dirs.
+				dirty = 0
+			} else if t.WorktreePath != "" {
 				if info, serr := os.Stat(t.WorktreePath); serr == nil && info.IsDir() {
-					if t.Isolation == state.TaskIsolationTempDir {
-						dirty = countTempDirFiles(t.WorktreePath)
-					} else {
-						dirty = countGitWorktreeDirtyFiles(ctx, t.WorktreePath, t.BaseRef, taskBaseRefName(t.ID))
+					n, derr := countGitWorktreeDirtyFilesStrict(ctx, t.WorktreePath, t.BaseRef, taskBaseRefName(t.ID))
+					if derr != nil && n == 0 {
+						n = 1 // fail closed on inspection error
 					}
+					dirty = n
+				} else if t.WorktreeBranch != "" && taskRepo != "" {
+					n, derr := countBranchUnlandedCommitsStrict(ctx, taskRepo, t.WorktreeBranch, t.BaseRef, taskBaseRefName(t.ID))
+					if derr != nil && n == 0 {
+						n = 1
+					}
+					dirty = n
 				}
+			} else if t.WorktreeBranch != "" && taskRepo != "" {
+				n, derr := countBranchUnlandedCommitsStrict(ctx, taskRepo, t.WorktreeBranch, t.BaseRef, taskBaseRefName(t.ID))
+				if derr != nil && n == 0 {
+					n = 1
+				}
+				dirty = n
 			}
 
 			wtState := h.classifyTaskWorktreeState(t, dirty)
@@ -180,6 +322,7 @@ func (h *Hub) ListWorktrees(ctx context.Context, botID, repoRoot, statusFilter s
 				State:        wtState,
 				DirtyFiles:   dirty,
 				CreatedAt:    t.CreatedAt,
+				FinishedAt:   t.FinishedAt,
 			}
 			if matchesWorktreeFilters(entry, botFilter, repoFilter, stFilter) {
 				entries = append(entries, entry)
@@ -197,7 +340,7 @@ func (h *Hub) ListWorktrees(ctx context.Context, botID, repoRoot, statusFilter s
 			name := de.Name()
 			fullPath := filepath.Join(wtRoot, name)
 			cleanPath := evalCleanPath(fullPath)
-			if knownTaskPaths[cleanPath] || rippleTargetPaths[cleanPath] || activeTaskSegs[name] || h.isInFlightManagedDir(name) {
+			if knownTaskPaths[cleanPath] || rippleTargetPaths[cleanPath] || activeTaskSegs[name] || inFlightDirs[name] || h.isInFlightManagedDir(name) {
 				if b, berr := runGit(ctx, fullPath, nil, "symbolic-ref", "--short", "HEAD"); berr == nil && strings.TrimSpace(b) != "" {
 					knownTaskBranches[strings.TrimSpace(b)] = true
 				}
@@ -215,7 +358,10 @@ func (h *Hub) ListWorktrees(ctx context.Context, botID, repoRoot, statusFilter s
 					knownTaskBranches[branch] = true
 				}
 			}
-			dirty := countGitWorktreeDirtyFiles(ctx, fullPath, "", "refs/pebble/base/"+sanitizeTaskPathSegment(name))
+			dirty, derr := countGitWorktreeDirtyFilesStrict(ctx, fullPath, "", "refs/pebble/base/"+sanitizeTaskPathSegment(name))
+			if derr != nil && dirty == 0 {
+				dirty = 1 // fail closed on inspection error
+			}
 			createdAt := dirModTimeUTC(de)
 
 			entry := WorktreeEntry{
@@ -244,16 +390,15 @@ func (h *Hub) ListWorktrees(ctx context.Context, botID, repoRoot, statusFilter s
 			name := de.Name()
 			fullPath := filepath.Join(tdRoot, name)
 			cleanPath := evalCleanPath(fullPath)
-			if knownTaskPaths[cleanPath] || activeTaskSegs[name] || h.isInFlightManagedDir(name) {
+			if knownTaskPaths[cleanPath] || activeTaskSegs[name] || inFlightDirs[name] || h.isInFlightManagedDir(name) {
 				continue
 			}
-			dirty := countTempDirFiles(fullPath)
 			entry := WorktreeEntry{
 				ID:           "orphan:tempdir:" + name,
 				WorktreePath: fullPath,
 				Isolation:    state.TaskIsolationTempDir,
 				State:        WorktreeStateOrphan,
-				DirtyFiles:   dirty,
+				DirtyFiles:   0,
 				CreatedAt:    dirModTimeUTC(de),
 			}
 			if matchesWorktreeFilters(entry, botFilter, repoFilter, stFilter) {
@@ -262,7 +407,7 @@ func (h *Hub) ListWorktrees(ctx context.Context, botID, repoRoot, statusFilter s
 		}
 	}
 
-	// 4. Scan known git repos for dangling pebble/* branches not checked out in any worktree
+	// 4. Scan known git repos for dangling pebble/* branches not checked out in any live worktree
 	//    and not belonging to any DB task or Ripple targetBranch.
 	repoList := make([]string, 0, len(knownRepos))
 	for rr := range knownRepos {
@@ -273,6 +418,10 @@ func (h *Hub) ListWorktrees(ctx context.Context, botID, repoRoot, statusFilter s
 		checkedOut := make(map[string]bool)
 		if porc, perr := runGit(ctx, rr, nil, "worktree", "list", "--porcelain"); perr == nil {
 			for _, wt := range parseGitWorktreeListPorcelain(porc) {
+				if wt.Prunable {
+					prunableRepos[rr] = true
+					continue
+				}
 				if strings.HasPrefix(wt.BranchRef, "refs/heads/") {
 					checkedOut[strings.TrimPrefix(wt.BranchRef, "refs/heads/")] = true
 				}
@@ -302,6 +451,8 @@ func (h *Hub) ListWorktrees(ctx context.Context, botID, repoRoot, statusFilter s
 				if n, nerr := strconv.Atoi(strings.TrimSpace(cntOut)); nerr == nil && n > 0 {
 					dirty = n
 				}
+			} else {
+				dirty = 1 // fail closed if rev-list fails
 			}
 			entry := WorktreeEntry{
 				ID:         "orphan:branch:" + repoTag + ":" + branch,
@@ -321,21 +472,41 @@ func (h *Hub) ListWorktrees(ctx context.Context, botID, repoRoot, statusFilter s
 	if entries == nil {
 		entries = []WorktreeEntry{}
 	}
-	return entries, nil
+	meta := worktreeInventoryMeta{
+		knownRepos:            knownRepos,
+		prunableRepos:         prunableRepos,
+		rippleTargetBranches:  rippleTargetBranches,
+		terminalTargetRipples: terminalTargetRipples,
+	}
+	return entries, meta, nil
 }
 
-// PruneWorktrees removes eligible terminal or orphan worktrees according to req.
-// Active/waiting worktrees are never pruned; dirty worktrees are preserved unless IncludeDirty is true.
+// PruneWorktrees removes eligible terminal or orphan worktrees, expired/clean temp_dirs,
+// stale terminal Ripple integration worktrees, and terminal/orphan refs/pebble/* snapshots
+// according to req. Active/waiting worktrees are never pruned; dirty git worktrees are
+// preserved unless IncludeDirty is true.
 func (h *Hub) PruneWorktrees(ctx context.Context, req WorktreePruneRequest) (*WorktreePruneResult, error) {
+	return h.pruneWorktreesInternal(ctx, req, worktreePruneOpts{
+		now: h.now().UTC(),
+	})
+}
+
+func (h *Hub) pruneWorktreesInternal(ctx context.Context, req WorktreePruneRequest, opts worktreePruneOpts) (*WorktreePruneResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	now := opts.now
+	if now.IsZero() {
+		now = h.now().UTC()
+	}
+	now = now.UTC()
+
 	res := &WorktreePruneResult{
 		Removed: []WorktreeEntry{},
 		Skipped: []WorktreeEntry{},
 	}
 
-	entries, err := h.ListWorktrees(ctx, req.BotID, req.RepoRoot, "")
+	entries, meta, err := h.listWorktreesWithMeta(ctx, req.BotID, req.RepoRoot, "", opts.extraRepos)
 	if err != nil {
 		return nil, err
 	}
@@ -350,9 +521,34 @@ func (h *Hub) PruneWorktrees(ctx context.Context, req WorktreePruneRequest) (*Wo
 		}
 	}
 
-	var cutoff time.Time
+	repoFilter := strings.TrimSpace(req.RepoRoot)
+	if repoFilter != "" {
+		if mr, ok := gitMainRepoRoot(ctx, repoFilter); ok {
+			repoFilter = mr
+		} else {
+			repoFilter = evalCleanPath(repoFilter)
+		}
+	}
+	botFilter := strings.TrimSpace(req.BotID)
+
+	var explicitCutoff time.Time
 	if req.OlderThanHours > 0 {
-		cutoff = time.Now().UTC().Add(-time.Duration(req.OlderThanHours) * time.Hour)
+		explicitCutoff = now.Add(-time.Duration(req.OlderThanHours) * time.Hour)
+	}
+
+	// Prune stale git worktree administrative metadata upfront when !DryRun so
+	// externally-deleted worktrees do not block `git branch -D` on orphan branches.
+	if !req.DryRun && len(meta.prunableRepos) > 0 {
+		cleanCtx, cancel := detachedGitContext(ctx, taskCleanupTimeout)
+		for rr := range meta.prunableRepos {
+			if repoFilter != "" && evalCleanPath(rr) != repoFilter {
+				continue
+			}
+			unlockRepo := h.lockRepos(rr)
+			_, _ = runGit(cleanCtx, rr, nil, "worktree", "prune")
+			unlockRepo()
+		}
+		cancel()
 	}
 
 	touchedRepos := make(map[string]bool)
@@ -368,13 +564,11 @@ func (h *Hub) PruneWorktrees(ctx context.Context, req WorktreePruneRequest) (*Wo
 			res.Skipped = append(res.Skipped, entry)
 			continue
 		}
-		if !cutoff.IsZero() && entry.CreatedAt != "" {
-			if ts, ok := parseWorktreeTimestamp(entry.CreatedAt); ok && ts.After(cutoff) {
-				res.Skipped = append(res.Skipped, entry)
-				continue
-			}
-		}
 		if entry.DirtyFiles > 0 && !req.IncludeDirty {
+			res.Skipped = append(res.Skipped, entry)
+			continue
+		}
+		if !h.worktreeEntryEligibleByAge(entry, now, explicitCutoff, opts) {
 			res.Skipped = append(res.Skipped, entry)
 			continue
 		}
@@ -384,7 +578,7 @@ func (h *Hub) PruneWorktrees(ctx context.Context, req WorktreePruneRequest) (*Wo
 			continue
 		}
 
-		if rerr := h.removeWorktreeEntry(ctx, entry); rerr != nil {
+		if rerr := h.removeWorktreeEntry(ctx, entry, meta.rippleTargetBranches); rerr != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", entry.ID, rerr))
 			res.Skipped = append(res.Skipped, entry)
 			continue
@@ -395,7 +589,78 @@ func (h *Hub) PruneWorktrees(ctx context.Context, req WorktreePruneRequest) (*Wo
 		}
 	}
 
-	if !req.DryRun {
+	// Clean stale temporary integration worktree directories left on already-terminal Ripples
+	// (always preserving TargetBranch).
+	if !req.OrphanOnly && len(idFilter) == 0 && len(meta.terminalTargetRipples) > 0 {
+		for _, r := range meta.terminalTargetRipples {
+			if botFilter != "" && r.BotID != botFilter {
+				continue
+			}
+			rr := strings.TrimSpace(r.RepoRoot)
+			if rr != "" {
+				if mr, ok := gitMainRepoRoot(ctx, rr); ok {
+					rr = mr
+				} else {
+					rr = evalCleanPath(rr)
+				}
+			}
+			if repoFilter != "" && rr != repoFilter {
+				continue
+			}
+			ageRef := firstNonEmpty(r.FinishedAt, r.UpdatedAt, r.CreatedAt)
+			if opts.backgroundGC {
+				if ts, ok := parseWorktreeTimestamp(ageRef); ok && now.Sub(ts) < opts.cleanGrace {
+					continue
+				}
+			} else if !explicitCutoff.IsZero() {
+				if ts, ok := parseWorktreeTimestamp(ageRef); ok && ts.After(explicitCutoff) {
+					continue
+				}
+			}
+
+			wtPath := strings.TrimSpace(r.TargetWorktreePath)
+			if wtPath == "" {
+				continue
+			}
+			dirExists := false
+			if info, serr := os.Stat(wtPath); serr == nil && info.IsDir() {
+				dirExists = true
+				dirty, derr := countGitWorktreeDirtyFilesStrict(ctx, wtPath, "", "")
+				if derr != nil && dirty == 0 {
+					dirty = 1
+				}
+				if dirty > 0 && !req.IncludeDirty {
+					continue
+				}
+			}
+			if req.DryRun {
+				continue
+			}
+			if dirExists {
+				if cerr := h.CleanupRippleTargetWorktree(ctx, r.RepoRoot, wtPath); cerr != nil {
+					res.Errors = append(res.Errors, fmt.Sprintf("ripple:%s target worktree: %v", r.ID, cerr))
+					continue
+				}
+			}
+			if fresh, found, gerr := h.store.GetRipple(r.ID); gerr == nil && found && state.IsRippleTerminalStatus(fresh.Status) {
+				fresh.TargetWorktreePath = ""
+				_ = h.store.UpdateRipple(fresh)
+			}
+			if rr != "" {
+				touchedRepos[rr] = true
+			}
+		}
+	}
+
+	// Clean hidden refs/pebble/* snapshots for terminal current-isolation tasks and orphan refs.
+	cleanedRefs, refRepos, refErrs := h.pruneCurrentAndOrphanTaskRefs(ctx, req, opts, botFilter, repoFilter, idFilter, explicitCutoff, meta.knownRepos)
+	res.CleanedRefs = cleanedRefs
+	res.Errors = append(res.Errors, refErrs...)
+	for rr := range refRepos {
+		touchedRepos[rr] = true
+	}
+
+	if !req.DryRun && len(touchedRepos) > 0 {
 		cleanCtx, cancel := detachedGitContext(ctx, taskCleanupTimeout)
 		for rr := range touchedRepos {
 			unlockRepo := h.lockRepos(rr)
@@ -408,6 +673,272 @@ func (h *Hub) PruneWorktrees(ctx context.Context, req WorktreePruneRequest) (*Wo
 	return res, nil
 }
 
+func (h *Hub) worktreeEntryEligibleByAge(entry WorktreeEntry, now, explicitCutoff time.Time, opts worktreePruneOpts) bool {
+	if !opts.backgroundGC {
+		if explicitCutoff.IsZero() {
+			return true
+		}
+		ageStr := entryAgeTimestampString(entry)
+		if ageStr == "" {
+			return true
+		}
+		ts, ok := parseWorktreeTimestamp(ageStr)
+		return !ok || !ts.After(explicitCutoff)
+	}
+
+	// Background GC policy:
+	// - Non-empty temp_dir (terminal or orphan): wait for tempDirTTL (24h) after max(FinishedAt/CreatedAt, newest file mtime).
+	// - Empty temp_dir: orphan uses 0 (startup) / orphanGrace (periodic); terminal uses cleanGrace (1h).
+	// - Git orphan worktree/branch: 0 on startup, orphanGrace (15m) periodic.
+	// - Git terminal_clean worktree: cleanGrace (1h) after FinishedAt (fallback CreatedAt).
+	baseTS, hasBaseTS := parseWorktreeTimestamp(entryAgeTimestampString(entry))
+	if entry.Isolation == state.TaskIsolationTempDir {
+		lastMod, fileCount := tempDirLastActivityUTC(entry.WorktreePath)
+		effectiveTS := baseTS
+		hasTS := hasBaseTS
+		if !lastMod.IsZero() && (!hasTS || lastMod.After(effectiveTS)) {
+			effectiveTS = lastMod
+			hasTS = true
+		}
+		if fileCount > 0 {
+			return !hasTS || now.Sub(effectiveTS) >= opts.tempDirTTL
+		}
+		if entry.State == WorktreeStateOrphan {
+			if opts.startup {
+				return true
+			}
+			return !hasTS || now.Sub(effectiveTS) >= opts.orphanGrace
+		}
+		return !hasTS || now.Sub(effectiveTS) >= opts.cleanGrace
+	}
+
+	if entry.State == WorktreeStateOrphan {
+		if opts.startup {
+			return true
+		}
+		return !hasBaseTS || now.Sub(baseTS) >= opts.orphanGrace
+	}
+	return !hasBaseTS || now.Sub(baseTS) >= opts.cleanGrace
+}
+
+func (h *Hub) pruneCurrentAndOrphanTaskRefs(
+	ctx context.Context,
+	req WorktreePruneRequest,
+	opts worktreePruneOpts,
+	botFilter, repoFilter string,
+	idFilter map[string]bool,
+	explicitCutoff time.Time,
+	knownRepos map[string]bool,
+) (int, map[string]bool, []string) {
+	cleaned := 0
+	touchedRepos := make(map[string]bool)
+	var errs []string
+	now := opts.now
+	if now.IsZero() {
+		now = h.now().UTC()
+	}
+
+	cleanCtx, cancel := detachedGitContext(ctx, taskCleanupTimeout)
+	defer cancel()
+
+	// Part 1: DB-backed terminal current-isolation tasks holding refs/pebble/* metadata.
+	if h.store != nil && !req.OrphanOnly {
+		tasks, err := h.store.ListBotTasksWithWorktree(botFilter)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("list tasks for ref cleanup: %v", err))
+		} else {
+			for _, t := range tasks {
+				if !isPureCurrentRefTask(t) {
+					continue
+				}
+				if t.CheckpointRef == "" && t.BaseRef == "" {
+					continue
+				}
+				if len(idFilter) > 0 && !idFilter[t.ID] {
+					continue
+				}
+				if !state.IsTaskTerminalStatus(t.Status) || h.isTaskRunActive(t.ID) {
+					continue
+				}
+				ageRef := firstNonEmpty(t.FinishedAt, t.CreatedAt)
+				if opts.backgroundGC {
+					if ts, ok := parseWorktreeTimestamp(ageRef); ok && now.Sub(ts) < opts.currentRefTTL {
+						continue
+					}
+				} else if !explicitCutoff.IsZero() {
+					if ts, ok := parseWorktreeTimestamp(ageRef); ok && ts.After(explicitCutoff) {
+						continue
+					}
+				}
+
+				mainRepo := h.resolveCurrentTaskMainRepo(cleanCtx, t, opts.extraRepos)
+				if repoFilter != "" && evalCleanPath(mainRepo) != repoFilter {
+					continue
+				}
+
+				if req.DryRun {
+					cleaned++
+					continue
+				}
+
+				releaseOp, opErr := h.AcquireTaskOp(t.ID, "prune", true)
+				if opErr != nil {
+					continue
+				}
+				// Re-check fresh task row under exclusive op so we never race with rollback/status updates.
+				fresh, found, gerr := h.store.GetBotTask(t.ID)
+				if gerr != nil || !found || !state.IsTaskTerminalStatus(fresh.Status) || !isPureCurrentRefTask(fresh) || (fresh.CheckpointRef == "" && fresh.BaseRef == "") {
+					releaseOp()
+					continue
+				}
+				if mainRepo != "" {
+					unlockRepo := h.lockRepos(mainRepo)
+					deleteTaskRefs(cleanCtx, mainRepo, fresh)
+					unlockRepo()
+					touchedRepos[mainRepo] = true
+				}
+				if uerr := h.store.UpdateBotTaskWorktree(fresh.ID, "", "", "", ""); uerr != nil && !errors.Is(uerr, state.ErrTaskNotFound) {
+					errs = append(errs, fmt.Sprintf("%s: clear refs metadata: %v", fresh.ID, uerr))
+					releaseOp()
+					continue
+				}
+				releaseOp()
+				cleaned++
+			}
+		}
+	}
+
+	// Part 2: Orphan refs/pebble/* in knownRepos with no live DB task reference.
+	// Only runs on unfiltered global prune / background GC so scoped bot prunes never touch other bots.
+	if botFilter == "" && len(idFilter) == 0 && len(knownRepos) > 0 {
+		protectedSegs := h.snapshotActiveTaskSegments()
+		for seg := range h.snapshotInFlightManagedDirs() {
+			protectedSegs[seg] = true
+		}
+		if h.store != nil {
+			if remTasks, err := h.store.ListBotTasksWithWorktree(""); err == nil {
+				for _, t := range remTasks {
+					protectedSegs[sanitizeTaskPathSegment(t.ID)] = true
+				}
+			}
+		}
+
+		repoList := make([]string, 0, len(knownRepos))
+		for rr := range knownRepos {
+			if repoFilter != "" && evalCleanPath(rr) != repoFilter {
+				continue
+			}
+			repoList = append(repoList, rr)
+		}
+		sort.Strings(repoList)
+
+		for _, rr := range repoList {
+			out, rerr := runGit(cleanCtx, rr, nil, "for-each-ref", "--format=%(refname)\t%(committerdate:iso-strict)", "refs/pebble/")
+			if rerr != nil || strings.TrimSpace(out) == "" {
+				continue
+			}
+			var staleRefs []string
+			for _, line := range strings.Split(out, "\n") {
+				line = strings.TrimSpace(line)
+				if line == "" {
+					continue
+				}
+				parts := strings.SplitN(line, "\t", 2)
+				refName := strings.TrimSpace(parts[0])
+				refDate := ""
+				if len(parts) == 2 {
+					refDate = strings.TrimSpace(parts[1])
+				}
+				seg, ok := parsePebbleHiddenRefSegment(refName)
+				if !ok {
+					continue
+				}
+				if protectedSegs[seg] || h.isInFlightManagedDir(seg) {
+					continue
+				}
+				if opts.backgroundGC {
+					if !opts.startup {
+						if ts, ok := parseWorktreeTimestamp(refDate); ok && now.Sub(ts) < opts.orphanGrace {
+							continue
+						}
+					}
+				} else if !explicitCutoff.IsZero() {
+					if ts, ok := parseWorktreeTimestamp(refDate); ok && ts.After(explicitCutoff) {
+						continue
+					}
+				}
+				staleRefs = append(staleRefs, refName)
+			}
+			if len(staleRefs) == 0 {
+				continue
+			}
+			if req.DryRun {
+				cleaned += len(staleRefs)
+				continue
+			}
+			unlockRepo := h.lockRepos(rr)
+			for _, refName := range staleRefs {
+				// Re-check under repo lock that no task just claimed this segment.
+				if seg, ok := parsePebbleHiddenRefSegment(refName); ok && (h.snapshotActiveTaskSegments()[seg] || h.isInFlightManagedDir(seg)) {
+					continue
+				}
+				if _, derr := runGit(cleanCtx, rr, nil, "update-ref", "-d", refName); derr == nil {
+					cleaned++
+				}
+			}
+			unlockRepo()
+			touchedRepos[rr] = true
+		}
+	}
+
+	return cleaned, touchedRepos, errs
+}
+
+func parsePebbleHiddenRefSegment(refName string) (string, bool) {
+	for _, prefix := range []string{
+		"refs/pebble/base/",
+		"refs/pebble/bases/",
+		"refs/pebble/checkpoints/",
+	} {
+		if strings.HasPrefix(refName, prefix) {
+			seg := strings.TrimPrefix(refName, prefix)
+			if seg != "" && !strings.Contains(seg, "/") {
+				return seg, true
+			}
+		}
+	}
+	return "", false
+}
+
+func isPureCurrentRefTask(t state.BotTask) bool {
+	return t.WorktreePath == "" && t.WorktreeBranch == "" &&
+		t.Isolation != state.TaskIsolationWorktree && t.Isolation != state.TaskIsolationTempDir
+}
+
+func (h *Hub) resolveCurrentTaskMainRepo(ctx context.Context, t state.BotTask, extraRepos []string) string {
+	if strings.TrimSpace(t.Workdir) != "" {
+		if mr, ok := gitMainRepoRoot(ctx, t.Workdir); ok {
+			return mr
+		}
+	}
+	if strings.TrimSpace(t.BotID) != "" {
+		if bot, ok := h.GetBot(t.BotID); ok && strings.TrimSpace(bot.Workspace) != "" {
+			if mr, ok := gitMainRepoRoot(ctx, bot.Workspace); ok {
+				return mr
+			}
+		}
+	}
+	for _, candidate := range extraRepos {
+		if strings.TrimSpace(candidate) == "" {
+			continue
+		}
+		if mr, ok := gitMainRepoRoot(ctx, candidate); ok {
+			return mr
+		}
+	}
+	return ""
+}
+
 // RemoveWorktree removes a single worktree entry identified by entry.ID or entry.TaskID.
 // Active tasks are always rejected; waiting or dirty entries require force=true.
 func (h *Hub) RemoveWorktree(ctx context.Context, id string, force bool) (*WorktreeEntry, error) {
@@ -418,7 +949,7 @@ func (h *Hub) RemoveWorktree(ctx context.Context, id string, force bool) (*Workt
 	if id == "" {
 		return nil, ErrWorktreeNotFound
 	}
-	entries, err := h.ListWorktrees(ctx, "", "", "")
+	entries, meta, err := h.listWorktreesWithMeta(ctx, "", "", "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -442,13 +973,13 @@ func (h *Hub) RemoveWorktree(ctx context.Context, id string, force bool) (*Workt
 	if target.DirtyFiles > 0 && !force {
 		return nil, fmt.Errorf("worktree %q has %d dirty file(s); pass force=true to remove anyway", id, target.DirtyFiles)
 	}
-	if err := h.removeWorktreeEntry(ctx, *target); err != nil {
+	if err := h.removeWorktreeEntry(ctx, *target, meta.rippleTargetBranches); err != nil {
 		return nil, err
 	}
 	return target, nil
 }
 
-func (h *Hub) removeWorktreeEntry(ctx context.Context, entry WorktreeEntry) error {
+func (h *Hub) removeWorktreeEntry(ctx context.Context, entry WorktreeEntry, protectedBranches map[string]bool) error {
 	cleanCtx, cancel := detachedGitContext(ctx, taskCleanupTimeout)
 	defer cancel()
 
@@ -506,8 +1037,8 @@ func (h *Hub) removeWorktreeEntry(ctx context.Context, entry WorktreeEntry) erro
 				if branch == "" {
 					branch = task.WorktreeBranch
 				}
-				if branch != "" && strings.HasPrefix(branch, "pebble/") {
-					_, _ = runGit(cleanCtx, mainRepo, nil, "branch", "-D", branch)
+				if branch != "" && strings.HasPrefix(branch, "pebble/") && !protectedBranches[branch] {
+					deleteGitBranchForce(cleanCtx, mainRepo, branch)
 				}
 				if task.ID == "" {
 					task.ID = entry.TaskID
@@ -522,13 +1053,26 @@ func (h *Hub) removeWorktreeEntry(ctx context.Context, entry WorktreeEntry) erro
 				return err
 			}
 		}
+		releaseOp()
+
+		if h.store != nil {
+			if latest, ok, gerr := h.store.GetBotTask(entry.TaskID); gerr == nil && ok {
+				h.broadcast(Event{
+					Type:    "task_updated",
+					BotID:   latest.BotID,
+					Payload: latest,
+				})
+			}
+		}
 		return nil
 	}
 
 	// Orphan directory or branch removal.
 	// Re-check that no in-flight task/ripple claimed this directory since ListWorktrees ran.
+	isRippleOrphanDir := false
 	if entry.WorktreePath != "" {
 		dirName := filepath.Base(entry.WorktreePath)
+		isRippleOrphanDir = strings.HasPrefix(dirName, "ripple-")
 		if h.snapshotActiveTaskSegments()[dirName] || h.isInFlightManagedDir(dirName) {
 			return fmt.Errorf("worktree directory %q is now owned by an active task or ripple", dirName)
 		}
@@ -558,8 +1102,10 @@ func (h *Hub) removeWorktreeEntry(ctx context.Context, entry WorktreeEntry) erro
 	}
 
 	if mainRepo != "" {
-		if entry.Branch != "" && strings.HasPrefix(entry.Branch, "pebble/") {
-			_, _ = runGit(cleanCtx, mainRepo, nil, "branch", "-D", entry.Branch)
+		// Never delete Ripple integration target branches when removing an orphan ripple-* directory
+		// or any branch referenced as a Ripple TargetBranch.
+		if !isRippleOrphanDir && entry.Branch != "" && strings.HasPrefix(entry.Branch, "pebble/") && !protectedBranches[entry.Branch] {
+			deleteGitBranchForce(cleanCtx, mainRepo, entry.Branch)
 		}
 		if entry.WorktreePath != "" {
 			seg := sanitizeTaskPathSegment(filepath.Base(entry.WorktreePath))
@@ -569,6 +1115,52 @@ func (h *Hub) removeWorktreeEntry(ctx context.Context, entry WorktreeEntry) erro
 		}
 	}
 	return nil
+}
+
+func (h *Hub) acquireInFlightManagedDir(dirName string) func() {
+	dirName = strings.TrimSpace(dirName)
+	if h == nil || dirName == "" {
+		return func() {}
+	}
+	h.tasksMu.Lock()
+	if h.inFlightWorktreeDirs == nil {
+		h.inFlightWorktreeDirs = make(map[string]int)
+	}
+	h.inFlightWorktreeDirs[dirName]++
+	h.tasksMu.Unlock()
+
+	released := false
+	return func() {
+		h.tasksMu.Lock()
+		if !released {
+			released = true
+			if n := h.inFlightWorktreeDirs[dirName] - 1; n <= 0 {
+				delete(h.inFlightWorktreeDirs, dirName)
+			} else {
+				h.inFlightWorktreeDirs[dirName] = n
+			}
+		}
+		h.tasksMu.Unlock()
+	}
+}
+
+func (h *Hub) snapshotInFlightManagedDirs() map[string]bool {
+	h.tasksMu.Lock()
+	defer h.tasksMu.Unlock()
+	out := make(map[string]bool, len(h.inFlightWorktreeDirs))
+	for k, n := range h.inFlightWorktreeDirs {
+		if n > 0 {
+			out[k] = true
+		}
+	}
+	return out
+}
+
+func (h *Hub) isTaskRunActive(taskID string) bool {
+	h.tasksMu.Lock()
+	_, active := h.taskRuns[taskID]
+	h.tasksMu.Unlock()
+	return active
 }
 
 func (h *Hub) snapshotActiveTaskSegments() map[string]bool {
@@ -582,7 +1174,16 @@ func (h *Hub) snapshotActiveTaskSegments() map[string]bool {
 }
 
 func (h *Hub) isInFlightManagedDir(dirName string) bool {
-	if h.store == nil || dirName == "" {
+	if dirName == "" {
+		return false
+	}
+	h.tasksMu.Lock()
+	inFlight := h.inFlightWorktreeDirs[dirName] > 0
+	h.tasksMu.Unlock()
+	if inFlight {
+		return true
+	}
+	if h.store == nil {
 		return false
 	}
 	if t, ok, err := h.store.GetBotTask(dirName); err == nil && ok {
@@ -602,10 +1203,7 @@ func (h *Hub) isInFlightManagedDir(dirName string) bool {
 }
 
 func (h *Hub) classifyTaskWorktreeState(t state.BotTask, dirtyFiles int) string {
-	h.tasksMu.Lock()
-	_, activeRun := h.taskRuns[t.ID]
-	h.tasksMu.Unlock()
-	if activeRun {
+	if h.isTaskRunActive(t.ID) {
 		return WorktreeStateActive
 	}
 	switch t.Status {
@@ -648,9 +1246,17 @@ func matchesWorktreeFilters(entry WorktreeEntry, botFilter, repoFilter, statusFi
 }
 
 func countGitWorktreeDirtyFiles(ctx context.Context, wtPath, taskBaseRef, fallbackBaseRef string) int {
+	n, err := countGitWorktreeDirtyFilesStrict(ctx, wtPath, taskBaseRef, fallbackBaseRef)
+	if err != nil && n == 0 {
+		return 1
+	}
+	return n
+}
+
+func countGitWorktreeDirtyFilesStrict(ctx context.Context, wtPath, taskBaseRef, fallbackBaseRef string) (int, error) {
 	if _, ok := gitRepoTopLevel(ctx, wtPath); !ok {
 		// Directory exists on disk but is no longer a valid git worktree; treat non-empty contents as dirty.
-		return countTempDirFiles(wtPath)
+		return countTempDirFiles(wtPath), nil
 	}
 	headSHA, herr := runGit(ctx, wtPath, nil, "rev-parse", "--verify", "HEAD")
 	var baseSHA string
@@ -665,9 +1271,9 @@ func countGitWorktreeDirtyFiles(ctx context.Context, wtPath, taskBaseRef, fallba
 	if herr == nil && headSHA != "" && (baseSHA == "" || baseSHA == headSHA) {
 		raw, _, err := runGitRaw(ctx, wtPath, nil, 0, "status", "--porcelain", "-unormal", "-z")
 		if err != nil {
-			return 0
+			return 1, err
 		}
-		return countPorcelainZDirtyPaths(raw)
+		return countPorcelainZDirtyPaths(raw), nil
 	}
 
 	// Worktree HEAD moved ahead of baseRef (or incremental baseRef exists): exact diff via temp intent-to-add index.
@@ -675,11 +1281,14 @@ func countGitWorktreeDirtyFiles(ctx context.Context, wtPath, taskBaseRef, fallba
 		baseSHA = headSHA
 	}
 	if baseSHA == "" {
-		return 0
+		if herr != nil {
+			return 1, herr
+		}
+		return 0, nil
 	}
 	tmpDir, idxPath, err := prepareIntentToAddIndex(ctx, wtPath)
 	if err != nil {
-		return 0
+		return 1, err
 	}
 	defer os.RemoveAll(tmpDir)
 	gitEnv := []string{"GIT_INDEX_FILE=" + idxPath}
@@ -689,7 +1298,7 @@ func countGitWorktreeDirtyFiles(ctx context.Context, wtPath, taskBaseRef, fallba
 	)
 	raw, _, err := runGitRaw(ctx, wtPath, gitEnv, 0, diffArgs...)
 	if err != nil {
-		return 0
+		return 1, err
 	}
 	seen := make(map[string]bool)
 	for _, tok := range bytes.Split(raw, []byte{0}) {
@@ -698,7 +1307,41 @@ func countGitWorktreeDirtyFiles(ctx context.Context, wtPath, taskBaseRef, fallba
 			seen[p] = true
 		}
 	}
-	return len(seen)
+	return len(seen), nil
+}
+
+func countBranchUnlandedCommitsStrict(ctx context.Context, mainRepo, branch, taskBaseRef, fallbackBaseRef string) (int, error) {
+	mainRepo = strings.TrimSpace(mainRepo)
+	branch = strings.TrimSpace(branch)
+	if mainRepo == "" || branch == "" {
+		return 0, nil
+	}
+	if _, err := runGit(ctx, mainRepo, nil, "show-ref", "--verify", "--quiet", "refs/heads/"+branch); err != nil {
+		// Branch already deleted from git.
+		return 0, nil
+	}
+	var baseSHA string
+	if strings.TrimSpace(taskBaseRef) != "" {
+		baseSHA, _ = runGit(ctx, mainRepo, nil, "rev-parse", "--verify", strings.TrimSpace(taskBaseRef))
+	}
+	if baseSHA == "" && strings.TrimSpace(fallbackBaseRef) != "" {
+		baseSHA, _ = runGit(ctx, mainRepo, nil, "rev-parse", "--verify", strings.TrimSpace(fallbackBaseRef))
+	}
+	if baseSHA == "" {
+		baseSHA = "HEAD"
+	}
+	cntOut, err := runGit(ctx, mainRepo, nil, "rev-list", "--count", baseSHA+".."+branch)
+	if err != nil {
+		return 1, err
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(cntOut))
+	if err != nil {
+		return 1, err
+	}
+	if n < 0 {
+		n = 0
+	}
+	return n, nil
 }
 
 func countPorcelainZDirtyPaths(raw []byte) int {
@@ -726,6 +1369,21 @@ func countPorcelainZDirtyPaths(raw []byte) int {
 }
 
 func countTempDirFiles(dir string) int {
+	_, count := tempDirLastActivityUTC(dir)
+	return count
+}
+
+func tempDirLastActivityUTC(dir string) (time.Time, int) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return time.Time{}, 0
+	}
+	var newest time.Time
+	if info, err := os.Stat(dir); err == nil {
+		newest = info.ModTime().UTC()
+	} else {
+		return time.Time{}, 0
+	}
 	count := 0
 	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -750,12 +1408,30 @@ func countTempDirFiles(dir string) int {
 			}
 			return nil
 		}
+		if info, ierr := d.Info(); ierr == nil {
+			if mt := info.ModTime().UTC(); mt.After(newest) {
+				newest = mt
+			}
+		}
 		if !d.IsDir() {
 			count++
 		}
 		return nil
 	})
-	return count
+	return newest, count
+}
+
+func entryAgeTimestampString(entry WorktreeEntry) string {
+	return firstNonEmpty(entry.FinishedAt, entry.CreatedAt)
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 func dirModTimeUTC(de os.DirEntry) string {

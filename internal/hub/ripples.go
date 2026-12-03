@@ -66,11 +66,12 @@ type RippleCreateRequest struct {
 
 // RippleUpdateRequest updates a Ripple's metadata or lifecycle status.
 type RippleUpdateRequest struct {
-	Title            *string `json:"title,omitempty"`
-	Goal             *string `json:"goal,omitempty"`
-	Status           *string `json:"status,omitempty"` // active | paused | completed | cancelled
-	Summary          string  `json:"summary,omitempty"`
-	CleanupWorktrees bool    `json:"cleanupWorktrees,omitempty"`
+	Title                 *string `json:"title,omitempty"`
+	Goal                  *string `json:"goal,omitempty"`
+	Status                *string `json:"status,omitempty"` // active | paused | completed | cancelled
+	Summary               string  `json:"summary,omitempty"`
+	CleanupWorktrees      bool    `json:"cleanupWorktrees,omitempty"`
+	ForceCleanupWorktrees bool    `json:"forceCleanupWorktrees,omitempty"`
 }
 
 // RippleAddMembersRequest adds one named member or a numbered group to a Ripple.
@@ -314,6 +315,8 @@ func (h *Hub) CreateRipple(ctx context.Context, req RippleCreateRequest) (*state
 			return nil, errors.New("targetBranch requires workdir to be inside a git repository")
 		}
 		rippleID = generateRippleID()
+		releaseInFlight := h.acquireInFlightManagedDir("ripple-" + sanitizeTaskPathSegment(rippleID))
+		defer releaseInFlight()
 		wtPath, createdBr, wtErr := h.EnsureRippleTargetWorktree(ctx, repoRoot, rippleID, targetBranch)
 		if wtErr != nil {
 			return nil, wtErr
@@ -484,32 +487,177 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 		return nil, err
 	}
 
-	cleanupMemberWorktrees := func() {
+	type preservedDirtyMember struct {
+		alias      string
+		taskID     string
+		branch     string
+		dirtyFiles int
+	}
+
+	cleanupMemberWorktrees := func(force bool) []preservedDirtyMember {
 		members, _ := h.store.ListRippleMembers(r.ID)
+		protectedBranches := make(map[string]bool)
+		if tb := strings.TrimSpace(r.TargetBranch); tb != "" {
+			protectedBranches[tb] = true
+		}
+		cleanCtx, cancel := detachedGitContext(ctx, taskCleanupTimeout)
+		defer cancel()
+
+		touchedRepos := make(map[string]bool)
+		var preserved []preservedDirtyMember
+
 		for _, m := range members {
-			if !state.IsTaskTerminalStatus(m.Status) || isRemoteAgentTask(m.Kind, m.DeviceID) {
+			if isRemoteAgentTask(m.Kind, m.DeviceID) {
 				continue
 			}
-			if m.WorktreePath == "" && m.WorktreeBranch == "" && m.CheckpointRef == "" {
+			h.waitTaskRunStopped(m.ID, 5*time.Second)
+			if fresh, found, gerr := h.store.GetBotTask(m.ID); gerr == nil && found {
+				m = fresh
+			}
+			if !state.IsTaskTerminalStatus(m.Status) {
 				continue
 			}
-			if m.Isolation == state.TaskIsolationWorktree || m.Isolation == state.TaskIsolationTempDir ||
-				m.WorktreePath != "" || m.WorktreeBranch != "" {
-				h.waitTaskRunStopped(m.ID, 5*time.Second)
-				_, _ = h.RollbackTask(ctx, m.ID, true)
-			} else if m.CheckpointRef != "" {
-				// Current-isolation member: remove only hidden refs without reverting user workspace edits.
-				cleanCtx, cancel := detachedGitContext(ctx, taskCleanupTimeout)
+			if m.WorktreePath == "" && m.WorktreeBranch == "" && m.CheckpointRef == "" && m.BaseRef == "" {
+				continue
+			}
+
+			switch {
+			case m.Isolation == state.TaskIsolationTempDir:
+				entry := WorktreeEntry{
+					ID:           m.ID,
+					TaskID:       m.ID,
+					BotID:        m.BotID,
+					RippleID:     m.RippleID,
+					Alias:        m.Alias,
+					WorktreePath: m.WorktreePath,
+					Isolation:    state.TaskIsolationTempDir,
+					TaskStatus:   m.Status,
+					State:        WorktreeStateTerminalClean,
+				}
+				_ = h.removeWorktreeEntry(cleanCtx, entry, protectedBranches)
+
+			case m.Isolation == state.TaskIsolationWorktree || m.WorktreePath != "" || m.WorktreeBranch != "":
+				var taskRepo string
 				if m.Workdir != "" {
-					if mainRepo, isGit := gitMainRepoRoot(cleanCtx, m.Workdir); isGit {
-						unlockRepo := h.lockRepos(mainRepo)
-						deleteTaskRefs(cleanCtx, mainRepo, m)
-						unlockRepo()
+					taskRepo, _ = gitMainRepoRoot(cleanCtx, m.Workdir)
+				}
+				if taskRepo == "" && m.WorktreePath != "" {
+					taskRepo, _ = gitMainRepoRoot(cleanCtx, m.WorktreePath)
+				}
+				if taskRepo == "" && r.RepoRoot != "" {
+					taskRepo, _ = gitMainRepoRoot(cleanCtx, r.RepoRoot)
+				}
+
+				if !force {
+					dirty := 0
+					if m.WorktreePath != "" {
+						if info, serr := os.Stat(m.WorktreePath); serr == nil && info.IsDir() {
+							n, derr := countGitWorktreeDirtyFilesStrict(cleanCtx, m.WorktreePath, m.BaseRef, taskBaseRefName(m.ID))
+							if derr != nil && n == 0 {
+								n = 1 // fail closed: never silently drop edits on inspection error
+							}
+							dirty = n
+						} else if m.WorktreeBranch != "" && taskRepo != "" {
+							n, derr := countBranchUnlandedCommitsStrict(cleanCtx, taskRepo, m.WorktreeBranch, m.BaseRef, taskBaseRefName(m.ID))
+							if derr != nil && n == 0 {
+								n = 1
+							}
+							dirty = n
+						}
+					} else if m.WorktreeBranch != "" && taskRepo != "" {
+						n, derr := countBranchUnlandedCommitsStrict(cleanCtx, taskRepo, m.WorktreeBranch, m.BaseRef, taskBaseRefName(m.ID))
+						if derr != nil && n == 0 {
+							n = 1
+						}
+						dirty = n
+					}
+					if dirty > 0 {
+						alias := strings.TrimSpace(m.Alias)
+						if alias == "" {
+							alias = m.ID
+						}
+						preserved = append(preserved, preservedDirtyMember{
+							alias:      alias,
+							taskID:     m.ID,
+							branch:     m.WorktreeBranch,
+							dirtyFiles: dirty,
+						})
+						continue
 					}
 				}
-				cancel()
+
+				entry := WorktreeEntry{
+					ID:           m.ID,
+					TaskID:       m.ID,
+					BotID:        m.BotID,
+					RippleID:     m.RippleID,
+					Alias:        m.Alias,
+					RepoRoot:     taskRepo,
+					WorktreePath: m.WorktreePath,
+					Branch:       m.WorktreeBranch,
+					Isolation:    state.TaskIsolationWorktree,
+					TaskStatus:   m.Status,
+					State:        WorktreeStateTerminalClean,
+				}
+				if err := h.removeWorktreeEntry(cleanCtx, entry, protectedBranches); err == nil && taskRepo != "" {
+					touchedRepos[taskRepo] = true
+				}
+
+			default:
+				// Current-isolation member: remove only hidden refs/pebble/* without touching user workspace files.
+				releaseOp, opErr := h.AcquireTaskOp(m.ID, "prune", true)
+				if opErr != nil {
+					continue
+				}
+				mainRepo := h.resolveCurrentTaskMainRepo(cleanCtx, m, []string{r.RepoRoot, r.Workdir})
+				if mainRepo != "" {
+					unlockRepo := h.lockRepos(mainRepo)
+					deleteTaskRefs(cleanCtx, mainRepo, m)
+					unlockRepo()
+				}
 				_ = h.store.UpdateBotTaskWorktree(m.ID, "", "", "", "")
+				releaseOp()
 			}
+		}
+
+		for rr := range touchedRepos {
+			unlockRepo := h.lockRepos(rr)
+			_, _ = runGit(cleanCtx, rr, nil, "worktree", "prune")
+			unlockRepo()
+		}
+		return preserved
+	}
+
+	postPreservedDirtyNotice := func(preserved []preservedDirtyMember) {
+		if len(preserved) == 0 {
+			return
+		}
+		parts := make([]string, 0, len(preserved))
+		for _, item := range preserved {
+			if item.branch != "" {
+				parts = append(parts, fmt.Sprintf("@%s (`%s`, %d file(s))", item.alias, item.branch, item.dirtyFiles))
+			} else {
+				parts = append(parts, fmt.Sprintf("@%s (%d file(s))", item.alias, item.dirtyFiles))
+			}
+		}
+		notice := fmt.Sprintf(
+			"Preserved %d dirty member worktree(s) with unlanded changes: %s. Land them first, or remove explicitly via `pebble ripple close --id %s --cleanup-worktrees --force` or `pebble worktree remove --id <taskId> --force`.",
+			len(preserved), strings.Join(parts, ", "), r.ID,
+		)
+		if p, pErr := h.store.AppendRipplePost(state.RipplePost{
+			RippleID:    r.ID,
+			BotID:       r.BotID,
+			AuthorKind:  state.RippleAuthorSystem,
+			AuthorID:    "system",
+			AuthorAlias: "system",
+			Kind:        state.RipplePostKindSystem,
+			Body:        notice,
+		}); pErr == nil {
+			h.broadcast(Event{
+				Type:    "ripple_post",
+				BotID:   r.BotID,
+				Payload: p,
+			})
 		}
 	}
 
@@ -522,6 +670,8 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 			_ = h.store.UpdateRipple(r)
 		}
 	}
+
+	doCleanup := req.CleanupWorktrees || req.ForceCleanupWorktrees
 
 	if closing {
 		members, _ := h.store.ListRippleMembers(r.ID)
@@ -559,13 +709,14 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 				}
 			} else {
 				_, _ = h.CancelTask(m.ID)
-				if req.CleanupWorktrees || m.WorktreePath != "" {
+				if doCleanup || m.WorktreePath != "" {
 					h.waitTaskRunStopped(m.ID, 5*time.Second)
 				}
 			}
 		}
-		if req.CleanupWorktrees {
-			cleanupMemberWorktrees()
+		var preservedDirty []preservedDirtyMember
+		if doCleanup {
+			preservedDirty = cleanupMemberWorktrees(req.ForceCleanupWorktrees)
 		}
 		// Always remove the temporary target integration worktree directory on close
 		// while preserving TargetBranch so the user can checkout/merge/PR it cleanly.
@@ -591,10 +742,12 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 				Payload: post,
 			})
 		}
-	} else if req.CleanupWorktrees && state.IsRippleTerminalStatus(r.Status) {
+		postPreservedDirtyNotice(preservedDirty)
+	} else if doCleanup && state.IsRippleTerminalStatus(r.Status) {
 		// Idempotent post-close worktree cleanup on an already-terminal Ripple.
-		cleanupMemberWorktrees()
+		preservedDirty := cleanupMemberWorktrees(req.ForceCleanupWorktrees)
 		cleanupTargetWorktree()
+		postPreservedDirtyNotice(preservedDirty)
 	}
 
 	hydrated := h.hydrateRipple(r, true)
@@ -888,6 +1041,15 @@ func (h *Hub) AddRippleMembers(ctx context.Context, rippleID string, req RippleA
 				h.waitTaskRunStopped(prev.ID, 5*time.Second)
 				if prev.WorktreePath != "" || prev.WorktreeBranch != "" {
 					_, _ = h.RollbackTask(ctx, prev.ID, true)
+				} else if prev.BaseRef != "" || prev.CheckpointRef != "" {
+					cleanCtx, cleanCancel := detachedGitContext(ctx, taskCleanupTimeout)
+					if mainRepo := h.resolveCurrentTaskMainRepo(cleanCtx, prev, []string{r.RepoRoot, r.Workdir}); mainRepo != "" {
+						unlockRepo := h.lockRepos(mainRepo)
+						deleteTaskRefs(cleanCtx, mainRepo, prev)
+						unlockRepo()
+					}
+					cleanCancel()
+					_ = h.store.UpdateBotTaskWorktree(prev.ID, "", "", "", "")
 				}
 			}
 			h.broadcastRippleUpdated(r.ID)
@@ -1326,8 +1488,8 @@ func (h *Hub) wakeRippleCoordinator(r state.Ripple, latest state.RipplePost) {
 	}
 	digest := h.buildRippleUnreadDigest(r, r.CoordinatorReadSeq, latest.Seq)
 	coordinatorPrompt := fmt.Sprintf(
-		"%s\n\n[Coordinator Reminder: You are coordinating Ripple %s (%s). Review board updates, inspect diffs (`pebble ripple diff --id %s --alias <worker>`), delegate follow-ups or verification on the board (`pebble ripple post --id %s --body \"...\"`), land verified worktrees (`pebble ripple land`), and close the Ripple (`pebble ripple close --cleanup-worktrees`) before reporting to the user via `send_message`.]",
-		digest, r.ID, r.Title, r.ID, r.ID,
+		"%s\n\n[Coordinator Reminder: You are coordinating Ripple %s (%s). Review board updates, inspect diffs (`pebble ripple diff --id %s --alias <worker>`), delegate follow-ups or verification on the board (`pebble ripple post --id %s --body \"...\"`), land verified worktrees (`pebble ripple land --id %s --alias <worker> --remove-worktree`), and close the Ripple (`pebble ripple close --id %s --cleanup-worktrees`) before reporting to the user via `send_message`.]",
+		digest, r.ID, r.Title, r.ID, r.ID, r.ID, r.ID,
 	)
 	if _, err := h.SendAsync(r.BotID, coordinatorPrompt, SendOptions{Source: "ripple:" + r.ID}); err != nil {
 		log.Printf("[ripple] wake coordinator bot=%s for ripple=%s failed: %v", r.BotID, r.ID, err)
@@ -1516,6 +1678,39 @@ func (h *Hub) SwitchRippleMemberModel(ctx context.Context, rippleID, alias strin
 	return &member, nil
 }
 
+func (h *Hub) completeRippleMemberAfterWorktreeRemoval(taskID, rippleID string) {
+	if h.store == nil || strings.TrimSpace(taskID) == "" {
+		return
+	}
+	var completed *state.BotTask
+	h.tasksMu.Lock()
+	if cur, found, gerr := h.store.GetBotTask(taskID); gerr == nil && found &&
+		(cur.Status == state.TaskStatusWaiting || cur.Status == state.TaskStatusPausedQuota) {
+		cur.Status = state.TaskStatusCompleted
+		cur.Error = ""
+		if cur.FinishedAt == "" {
+			cur.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		}
+		_ = h.store.UpdateBotTask(cur)
+		completed = &cur
+	}
+	h.tasksMu.Unlock()
+	if completed != nil {
+		_, _ = h.store.MarkDeliveriesDead(state.DeliveryTargetTask, completed.ID)
+		_, _ = h.store.AppendBotTaskEvent(completed.ID, completed.BotID, state.TaskEventStatus, map[string]any{
+			"status": state.TaskStatusCompleted,
+		})
+		h.broadcast(Event{
+			Type:    "task_completed",
+			BotID:   completed.BotID,
+			Payload: *completed,
+		})
+		if strings.TrimSpace(rippleID) != "" {
+			h.broadcastRippleUpdated(rippleID)
+		}
+	}
+}
+
 // LandRippleMember applies a Ripple member's isolated worktree changes into the main workspace
 // (or the Ripple's target branch integration worktree when configured).
 func (h *Hub) LandRippleMember(ctx context.Context, rippleID, alias string, removeWorktree bool) (*TaskLandResult, error) {
@@ -1538,32 +1733,10 @@ func (h *Hub) LandRippleMember(ctx context.Context, rippleID, alias string, remo
 	}
 	res, landErr := h.LandTask(ctx, member.ID, removeWorktree)
 
-	// When landing succeeded and removed the worktree, transition idle/paused members to
-	// completed so no zombie waiting member lingers without a workspace.
+	// LandTask already transitions idle/paused Ripple members to completed when removeWorktree=true;
+	// keep this call idempotent as a belt-and-suspenders guard.
 	if landErr == nil && removeWorktree {
-		var completed *state.BotTask
-		h.tasksMu.Lock()
-		if cur, found, gerr := h.store.GetBotTask(member.ID); gerr == nil && found &&
-			(cur.Status == state.TaskStatusWaiting || cur.Status == state.TaskStatusPausedQuota) {
-			cur.Status = state.TaskStatusCompleted
-			cur.Error = ""
-			if cur.FinishedAt == "" {
-				cur.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
-			}
-			_ = h.store.UpdateBotTask(cur)
-			completed = &cur
-		}
-		h.tasksMu.Unlock()
-		if completed != nil {
-			_, _ = h.store.AppendBotTaskEvent(completed.ID, completed.BotID, state.TaskEventStatus, map[string]any{
-				"status": state.TaskStatusCompleted,
-			})
-			h.broadcast(Event{
-				Type:    "task_completed",
-				BotID:   completed.BotID,
-				Payload: *completed,
-			})
-		}
+		h.completeRippleMemberAfterWorktreeRemoval(member.ID, r.ID)
 	}
 
 	var body string
@@ -1857,8 +2030,9 @@ func (h *Hub) checkStalledRipplesAt(now time.Time) {
 		if _, botExists := h.GetBot(r.BotID); !botExists {
 			cancelled := state.RippleStatusCancelled
 			_, _ = h.UpdateRipple(context.Background(), r.ID, RippleUpdateRequest{
-				Status:  &cancelled,
-				Summary: "Ripple cancelled automatically because owning bot no longer exists.",
+				Status:           &cancelled,
+				Summary:          "Ripple cancelled automatically because owning bot no longer exists.",
+				CleanupWorktrees: true,
 			})
 			h.rippleMu.Lock()
 			delete(h.rippleStallNotified, r.ID)
@@ -1921,7 +2095,7 @@ func (h *Hub) checkStalledRipplesAt(now time.Time) {
 	}
 }
 
-func (h *Hub) cleanupBotRipplesAndWorktrees(botID string) {
+func (h *Hub) cleanupBotRipplesAndWorktrees(botID, botWorkspace string) {
 	if h.store == nil || strings.TrimSpace(botID) == "" {
 		return
 	}
@@ -1969,10 +2143,18 @@ func (h *Hub) cleanupBotRipplesAndWorktrees(botID string) {
 		}
 	}
 
-	// 3. Prune clean worktrees/branches/refs belonging to botID while preserving any dirty worktrees.
-	_, _ = h.PruneWorktrees(ctx, WorktreePruneRequest{
+	// 3. Prune clean worktrees, terminal temp_dirs, branches, and current-isolation hidden refs
+	//    belonging to botID while preserving any dirty git worktrees.
+	var extraRepos []string
+	if ws := strings.TrimSpace(botWorkspace); ws != "" {
+		extraRepos = append(extraRepos, ws)
+	}
+	_, _ = h.pruneWorktreesInternal(ctx, WorktreePruneRequest{
 		BotID:        botID,
 		IncludeDirty: false,
+	}, worktreePruneOpts{
+		now:        h.now().UTC(),
+		extraRepos: extraRepos,
 	})
 }
 

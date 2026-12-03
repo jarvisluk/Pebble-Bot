@@ -311,7 +311,7 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 	case "land":
 		fs := newSubFlagSet("task land", stderr, &co)
 		id := fs.String("id", "", "task ID")
-		removeWorktree := fs.Bool("remove-worktree", false, "remove the isolated worktree after landing")
+		removeWorktree := fs.Bool("remove-worktree", false, "remove the isolated worktree and branch after landing cleanly (recommended when no further turns are needed)")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}

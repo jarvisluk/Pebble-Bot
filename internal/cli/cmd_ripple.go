@@ -281,7 +281,7 @@ func runRippleCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 		fs := newSubFlagSet("ripple land", stderr, &co)
 		id := fs.String("id", "", "ripple ID (defaults to PEBBLE_RIPPLE_ID)")
 		alias := fs.String("alias", "", "member alias whose worktree to land")
-		removeWorktree := fs.Bool("remove-worktree", false, "remove the member's worktree after landing")
+		removeWorktree := fs.Bool("remove-worktree", false, "remove the member's worktree and branch after landing and complete the member (recommended when no further turns are needed)")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -318,7 +318,9 @@ func runRippleCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 		id := fs.String("id", "", "ripple ID (defaults to PEBBLE_RIPPLE_ID)")
 		status := fs.String("status", "", "target status (completed|cancelled|paused|active)")
 		summary := fs.String("summary", "", "closing summary posted to board")
-		cleanup := fs.Bool("cleanup-worktrees", false, "remove remaining isolated worktrees on close")
+		cleanupDefault := action == "close"
+		cleanup := fs.Bool("cleanup-worktrees", cleanupDefault, "remove clean/landed member worktrees, temp_dirs, and hidden refs on close (default true for close; preserves dirty worktrees unless --force)")
+		force := fs.Bool("force", false, "also remove dirty member worktrees with unlanded changes when cleaning up")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -338,10 +340,11 @@ func runRippleCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 		}
 		c := resolveClient(co, cwd)
 		resp, err := c.UpdateRipple(ctx, pebbleapi.RippleUpdateRequest{
-			RippleID:         *id,
-			Status:           &targetStatus,
-			Summary:          *summary,
-			CleanupWorktrees: *cleanup,
+			RippleID:              *id,
+			Status:                &targetStatus,
+			Summary:               *summary,
+			CleanupWorktrees:      *cleanup || *force,
+			ForceCleanupWorktrees: *force,
 		})
 		if err != nil {
 			return err

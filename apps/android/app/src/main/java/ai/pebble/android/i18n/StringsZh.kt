@@ -703,7 +703,7 @@ internal val zhStrings: Map<String, String> = mapOf(
     "rippleAuthorUser" to "你",
     "rippleBoardEmpty" to "公告板暂无消息",
     "rippleCloseBtn" to "关闭",
-    "rippleCloseCleanupWorktrees" to "同时清理剩余 Worktree",
+    "rippleCloseCleanupWorktrees" to "清理无未合入改动的 Worktree",
     "rippleCloseConfirmDesc" to "关闭后将不再自动唤醒成员响应公告板消息。",
     "rippleCloseConfirmTitle" to "关闭涟漪「{title}」？",
     "rippleFilterAll" to "全部",

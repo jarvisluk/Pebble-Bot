@@ -155,14 +155,25 @@ func evalCleanPath(p string) string {
 	if real, err := filepath.EvalSymlinks(abs); err == nil {
 		return filepath.Clean(real)
 	}
-	// Resolve symlinked parent even when leaf does not exist yet (e.g. /var -> /private/var on macOS).
-	parent := filepath.Dir(abs)
-	if parent != abs {
-		if realParent, err := filepath.EvalSymlinks(parent); err == nil {
-			return filepath.Clean(filepath.Join(realParent, filepath.Base(abs)))
+	// Resolve the deepest existing ancestor so partially materialized paths stay comparable
+	// (e.g. /var -> /private/var on macOS while <state>/worktrees/tsk_1 does not exist yet).
+	tail := []string{}
+	cur := abs
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(abs)
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			resolved := real
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return filepath.Clean(resolved)
 		}
 	}
-	return filepath.Clean(abs)
 }
 
 func isPathWithinDir(parent, child string) bool {
@@ -765,7 +776,7 @@ func (h *Hub) cleanupTaskIsolation(ctx context.Context, task state.BotTask) {
 		}
 		if mainRepo != "" {
 			if task.WorktreeBranch != "" {
-				_, _ = runGit(cleanCtx, mainRepo, nil, "branch", "-D", task.WorktreeBranch)
+				deleteGitBranchForce(cleanCtx, mainRepo, task.WorktreeBranch)
 			}
 			deleteTaskRefs(cleanCtx, mainRepo, task)
 		}
@@ -780,11 +791,24 @@ func (h *Hub) cleanupTaskIsolation(ctx context.Context, task state.BotTask) {
 	}
 }
 
+func deleteGitBranchForce(ctx context.Context, mainRepo, branch string) {
+	mainRepo = strings.TrimSpace(mainRepo)
+	branch = strings.TrimSpace(branch)
+	if mainRepo == "" || branch == "" {
+		return
+	}
+	if _, err := runGit(ctx, mainRepo, nil, "branch", "-D", branch); err != nil {
+		// If a stale prunable worktree record still pins the branch, prune and retry once.
+		_, _ = runGit(ctx, mainRepo, nil, "worktree", "prune")
+		_, _ = runGit(ctx, mainRepo, nil, "branch", "-D", branch)
+	}
+}
+
 func deleteTaskRefs(ctx context.Context, mainRepo string, task state.BotTask) {
 	if mainRepo == "" {
 		return
 	}
-	if task.CheckpointRef != "" {
+	if strings.HasPrefix(task.CheckpointRef, "refs/pebble/") {
 		_, _ = runGit(ctx, mainRepo, nil, "update-ref", "-d", task.CheckpointRef)
 	}
 	_, _ = runGit(ctx, mainRepo, nil, "update-ref", "-d", taskCheckpointRefName(task.ID))
@@ -1332,7 +1356,7 @@ func (h *Hub) RollbackTask(ctx context.Context, taskID string, removeWorktree bo
 			}
 			if mainRepo != "" {
 				if task.WorktreeBranch != "" {
-					_, _ = runGit(rbCtx, mainRepo, nil, "branch", "-D", task.WorktreeBranch)
+					deleteGitBranchForce(rbCtx, mainRepo, task.WorktreeBranch)
 				}
 				deleteTaskRefs(rbCtx, mainRepo, task)
 			}
@@ -1867,7 +1891,7 @@ func (h *Hub) LandTaskToTarget(ctx context.Context, taskID string, removeWorktre
 			res.RemovedWorktree = true
 		}
 		if task.WorktreeBranch != "" {
-			_, _ = runGit(cleanCtx, canonicalMain, nil, "branch", "-D", task.WorktreeBranch)
+			deleteGitBranchForce(cleanCtx, canonicalMain, task.WorktreeBranch)
 		}
 		deleteTaskRefs(cleanCtx, canonicalMain, task)
 		cleanCancel()
@@ -1884,6 +1908,12 @@ func (h *Hub) LandTaskToTarget(ctx context.Context, taskID string, removeWorktre
 		return nil, err
 	}
 	releaseOp()
+
+	// When landing succeeded and removed a Ripple member's worktree, transition idle/paused
+	// members to completed so no zombie waiting member lingers without a workspace.
+	if removeWorktree && res.Landed && strings.TrimSpace(task.RippleID) != "" {
+		h.completeRippleMemberAfterWorktreeRemoval(task.ID, task.RippleID)
+	}
 
 	if latest, ok, gerr := h.store.GetBotTask(task.ID); gerr == nil && ok {
 		task = latest

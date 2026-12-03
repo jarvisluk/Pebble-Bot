@@ -899,7 +899,7 @@ func toolDefinitions() []map[string]any {
 					},
 					"removeWorktree": map[string]any{
 						"type":        "boolean",
-						"description": "Remove the isolated worktree and branch after landing cleanly.",
+						"description": "Remove the isolated worktree and branch after landing cleanly (default false; set true when no follow-up turns are needed).",
 					},
 				},
 				"required": []string{"taskId"},
@@ -1084,9 +1084,12 @@ func toolDefinitions() []map[string]any {
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"rippleId":       map[string]any{"type": "string"},
-					"alias":          map[string]any{"type": "string"},
-					"removeWorktree": map[string]any{"type": "boolean"},
+					"rippleId": map[string]any{"type": "string"},
+					"alias":    map[string]any{"type": "string"},
+					"removeWorktree": map[string]any{
+						"type":        "boolean",
+						"description": "Remove the member's worktree and branch after landing cleanly and mark idle member completed (default false; set true when no follow-up turns are needed).",
+					},
 				},
 				"required": []string{"alias"},
 			},
@@ -1106,14 +1109,21 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "ripple_close",
-			"description": "Close (complete or cancel) a Ripple and retire its idle members.",
+			"description": "Close (complete or cancel) a Ripple and retire its idle members. Safely cleans clean/landed member worktrees and hidden git refs by default while preserving dirty unlanded worktrees unless forceCleanupWorktrees=true.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"rippleId":         map[string]any{"type": "string"},
-					"status":           map[string]any{"type": "string", "enum": []string{"completed", "cancelled", "paused", "active"}},
-					"summary":          map[string]any{"type": "string"},
-					"cleanupWorktrees": map[string]any{"type": "boolean"},
+					"rippleId": map[string]any{"type": "string"},
+					"status":   map[string]any{"type": "string", "enum": []string{"completed", "cancelled", "paused", "active"}},
+					"summary":  map[string]any{"type": "string"},
+					"cleanupWorktrees": map[string]any{
+						"type":        "boolean",
+						"description": "Clean up clean/landed member worktrees, temp_dirs, and hidden git refs on close (default true when closing; preserves dirty unlanded worktrees unless forceCleanupWorktrees=true).",
+					},
+					"forceCleanupWorktrees": map[string]any{
+						"type":        "boolean",
+						"description": "Also remove dirty member worktrees that still have unlanded changes when cleaning up (default false).",
+					},
 				},
 			},
 		},
@@ -1831,10 +1841,11 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 
 	case "ripple_close":
 		var args struct {
-			RippleID         string `json:"rippleId"`
-			Status           string `json:"status"`
-			Summary          string `json:"summary"`
-			CleanupWorktrees bool   `json:"cleanupWorktrees"`
+			RippleID              string `json:"rippleId"`
+			Status                string `json:"status"`
+			Summary               string `json:"summary"`
+			CleanupWorktrees      *bool  `json:"cleanupWorktrees"`
+			ForceCleanupWorktrees bool   `json:"forceCleanupWorktrees"`
 		}
 		if len(rawArgs) > 0 && string(rawArgs) != "null" {
 			_ = json.Unmarshal(rawArgs, &args)
@@ -1843,11 +1854,19 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if st == "" {
 			st = "completed"
 		}
+		cleanup := st == "completed" || st == "cancelled"
+		if args.CleanupWorktrees != nil {
+			cleanup = *args.CleanupWorktrees
+		}
+		if args.ForceCleanupWorktrees {
+			cleanup = true
+		}
 		body, err := s.client.UpdateRipple(ctx, pebbleapi.RippleUpdateRequest{
-			RippleID:         args.RippleID,
-			Status:           &st,
-			Summary:          args.Summary,
-			CleanupWorktrees: args.CleanupWorktrees,
+			RippleID:              args.RippleID,
+			Status:                &st,
+			Summary:               args.Summary,
+			CleanupWorktrees:      cleanup,
+			ForceCleanupWorktrees: args.ForceCleanupWorktrees,
 		})
 		if err != nil {
 			return formatToolError(err), true

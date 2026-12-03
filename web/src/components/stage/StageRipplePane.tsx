@@ -100,10 +100,10 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
   const [err, setErr] = useState('');
   const [landConflict, setLandConflict] = useState<LandConflictInfo | null>(null);
   const [landPrompt, setLandPrompt] = useState<{ alias: string; branch?: string } | null>(null);
-  const [landRemoveWorktree, setLandRemoveWorktree] = useState(false);
+  const [landRemoveWorktree, setLandRemoveWorktree] = useState(true);
   const [retireForcePrompt, setRetireForcePrompt] = useState<RetireForcePrompt | null>(null);
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
-  const [closeCleanupWorktrees, setCloseCleanupWorktrees] = useState(false);
+  const [closeCleanupWorktrees, setCloseCleanupWorktrees] = useState(true);
 
   // Add member inline form state
   const [addOpen, setAddOpen] = useState(false);
@@ -164,10 +164,10 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
     setErr('');
     setLandConflict(null);
     setLandPrompt(null);
-    setLandRemoveWorktree(false);
+    setLandRemoveWorktree(true);
     setRetireForcePrompt(null);
     setCloseConfirmOpen(false);
-    setCloseCleanupWorktrees(false);
+    setCloseCleanupWorktrees(true);
     void loadAll(true);
   }, [rippleId, loadAll]);
 
@@ -358,7 +358,7 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
 
   const openLandPrompt = (m: BotTask) => {
     if (!ripple || busyAction) return;
-    setLandRemoveWorktree(false);
+    setLandRemoveWorktree(true);
     setLandPrompt({
       alias: m.alias || m.id,
       branch: m.worktreeBranch || m.branch,
@@ -534,7 +534,7 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
                   className="btn ghost-bad ripple-mini-btn"
                   disabled={busyAction}
                   onClick={() => {
-                    setCloseCleanupWorktrees(false);
+                    setCloseCleanupWorktrees(true);
                     setCloseConfirmOpen(true);
                   }}
                 >

@@ -1002,7 +1002,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
 
   const openLandConfirm = () => {
     if (!task || landing || !canLand) return;
-    setRemoveWorktreeOpt(false);
+    setRemoveWorktreeOpt(true);
     setActionConfirm('land');
   };
 
