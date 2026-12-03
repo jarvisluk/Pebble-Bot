@@ -901,6 +901,13 @@ func (h *Hub) AddRippleMembers(ctx context.Context, rippleID string, req RippleA
 
 	resolvedWorkdir := workdir
 	if !remote {
+		if strings.TrimSpace(req.ProjectID) != "" {
+			if _, projectWorkdir, perr := h.prepareTaskProjectContext(ctx, req.ProjectID, req.FromRef, deviceID, req.WorkspaceID, resolvedWorkdir); perr != nil {
+				return nil, perr
+			} else if projectWorkdir != "" {
+				resolvedWorkdir = projectWorkdir
+			}
+		}
 		if resolvedWorkdir == "" {
 			resolvedWorkdir = bot.Workspace
 		} else if !filepath.IsAbs(resolvedWorkdir) && bot.Workspace != "" {
