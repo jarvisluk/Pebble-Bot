@@ -1092,6 +1092,7 @@ export default function App() {
           bots={bots}
           settings={settings}
           models={modelsMap}
+          modelNames={modelNamesMap}
           lang={lang}
           onClose={() => setUnboxOpen(false)}
           onToast={showToast}
@@ -1369,6 +1370,7 @@ export default function App() {
             canCheckUpdate={canCheckUpdate}
             canApplyUpdate={canApplyUpdate}
             models={modelsMap}
+            modelNames={modelNamesMap}
             nodesFromEvents={nodesFromEvents}
             clusterRefreshSeq={clusterRefreshSeq}
             cacheProbeEvent={cacheProbeEvent}
@@ -1543,6 +1545,7 @@ export default function App() {
         tasksMap={tasksMap}
         settings={settings}
         modelsMap={modelsMap}
+        modelNames={modelNamesMap}
         routineRefreshSeq={routineRefreshSeq}
         lang={lang}
         canBindDesktop={hasServerCap('bot.desktop_binding')}

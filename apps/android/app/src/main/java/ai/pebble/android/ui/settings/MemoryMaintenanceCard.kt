@@ -287,15 +287,18 @@ internal fun MemoryMaintenanceCard(
                 modifier = Modifier.fillMaxWidth(),
             )
             Text(store.t("memDreamModel"), color = p.text2, fontSize = PebbleFont.caption)
-            OutlinedTextField(
+            val memHarnesses = installedHarnessList(store)
+            val memDefHarness = store.settings?.defaultHarness?.takeIf { it.isNotEmpty() }
+                ?: memHarnesses.firstOrNull()?.id.orEmpty()
+            GlobalModelInputWithMenu(
                 value = dreamModel,
+                placeholder = store.t("memDreamModelPh"),
+                harnesses = orderedGlobalHarnesses(memHarnesses, memDefHarness, store.models),
+                defaultHarness = memDefHarness,
+                modelsByHarness = store.models,
                 onValueChange = onDreamModelChange,
-                placeholder = { Text(store.t("memDreamModelPh"), fontFamily = MonoFont, fontSize = PebbleFont.secondary) },
-                singleLine = true,
-                textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary),
-                shape = PebbleDimens.rowShape,
-                colors = pebbleFieldColors(),
-                modifier = Modifier.fillMaxWidth(),
+                store = store,
+                title = store.t("memDreamModel"),
             )
 
             // Maintenance actions (Run Dream / Reindex)

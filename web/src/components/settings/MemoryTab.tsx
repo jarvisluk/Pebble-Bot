@@ -23,12 +23,15 @@ import { MemorySettingsCard } from '../memory/MemorySettingsCard';
 interface MemoryTabProps {
   active: boolean;
   settings: SettingsData | null;
+  models: Record<string, string[]>;
+  modelNames?: Record<string, Record<string, string>>;
   localEmbedEvent: LocalEmbedStatusEvent | null;
   lang: ResolvedLang;
   onToast: (msg: string) => void;
   onConfirm: (opts: ConfirmOptions) => void;
   onSettingsUpdated: (s: SettingsData) => void;
   onReloadSettings: (fresh?: boolean) => Promise<SettingsData>;
+  onLoadModels: (harness: string, force?: boolean) => Promise<string[]>;
   onDirtyChange: (dirty: boolean) => void;
   saveRef: React.MutableRefObject<(() => Promise<boolean>) | null>;
   resetRef: React.MutableRefObject<(() => void) | null>;
@@ -45,12 +48,15 @@ const STATUS_TABS: readonly [MemoryStatusFilter, string][] = [
 export const MemoryTab: React.FC<MemoryTabProps> = ({
   active,
   settings,
+  models,
+  modelNames = {},
   localEmbedEvent,
   lang,
   onToast,
   onConfirm,
   onSettingsUpdated,
   onReloadSettings,
+  onLoadModels,
   onDirtyChange,
   saveRef,
   resetRef,
@@ -453,6 +459,8 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
       <MemorySettingsCard
         active={active}
         settings={settings}
+        models={models}
+        modelNames={modelNames}
         memStatus={memStatusData}
         localEmbedEvent={localEmbedEvent}
         lang={lang}
@@ -460,6 +468,7 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
         onConfirm={onConfirm}
         onSettingsUpdated={onSettingsUpdated}
         onReloadSettings={onReloadSettings}
+        onLoadModels={onLoadModels}
         onRefreshAll={refreshAll}
         onConfigDirtyChange={setMemConfigDirty}
         saveConfigRef={memConfigSaveRef}

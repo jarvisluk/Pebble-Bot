@@ -826,13 +826,45 @@ struct StageRippleView: View {
                     }
                 }
                 Section {
-                    HubFormField(label: hub.t("taskHarnessLabel")) {
-                        TextField(hub.t("taskFollowBot"), text: $addHarness)
-                            .monoInput()
-                    }
+                    let rippleHarnesses = installedHarnessList(from: hub)
+                    let effectiveAddHarness = addHarness.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? (bot?.harness ?? hub.settings?.defaultHarness ?? "")
+                        : addHarness.trimmingCharacters(in: .whitespacesAndNewlines)
+                    HubMenuPicker(
+                        title: hub.t("taskHarnessLabel"),
+                        selection: Binding(
+                            get: { addHarness },
+                            set: { next in
+                                guard next != addHarness else { return }
+                                addHarness = next
+                                addModel = ""
+                                if !next.isEmpty { Task { _ = try? await hub.loadModels(next) } }
+                            }
+                        ),
+                        options: [("", hub.t("taskFollowBot"))] + rippleHarnesses.map { ($0.id, $0.title) },
+                        fallbackLabel: addHarness.isEmpty ? hub.t("taskFollowBot") : harnessLabelForSelection(addHarness, from: hub)
+                    )
                     HubFormField(label: hub.t("taskModelLabel")) {
-                        TextField(hub.t("taskModelPh"), text: $addModel)
-                            .monoInput()
+                        if effectiveAddHarness.isEmpty {
+                            GlobalModelFieldRow(
+                                title: hub.t("taskModelLabel"),
+                                defaultHarness: hub.settings?.defaultHarness ?? rippleHarnesses.first?.id ?? "",
+                                harnesses: rippleHarnesses,
+                                text: $addModel,
+                                placeholder: hub.t("taskModelPh"),
+                                accentColor: pal.accent,
+                                onError: { addErr = $0 }
+                            )
+                        } else {
+                            ModelFieldRow(
+                                title: hub.t("taskModelLabel"),
+                                harness: effectiveAddHarness,
+                                text: $addModel,
+                                placeholder: hub.t("taskModelPh"),
+                                accentColor: pal.accent,
+                                onError: { addErr = $0 }
+                            )
+                        }
                     }
                 }
                 Section {
@@ -864,13 +896,47 @@ struct StageRippleView: View {
                     }
                 }
                 Section {
-                    HubFormField(label: hub.t("taskHarnessLabel")) {
-                        TextField(hub.t("taskFollowBot"), text: $switchHarness)
-                            .monoInput()
-                    }
+                    let rippleHarnesses = installedHarnessList(from: hub)
+                    let effectiveSwitchHarness = switchHarness.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? (member.harness ?? bot?.harness ?? hub.settings?.defaultHarness ?? "")
+                        : switchHarness.trimmingCharacters(in: .whitespacesAndNewlines)
+                    HubMenuPicker(
+                        title: hub.t("taskHarnessLabel"),
+                        selection: Binding(
+                            get: { switchHarness },
+                            set: { next in
+                                guard next != switchHarness else { return }
+                                switchHarness = next
+                                switchModel = ""
+                                if !next.isEmpty { Task { _ = try? await hub.loadModels(next) } }
+                            }
+                        ),
+                        options: [("", hub.t("taskFollowBot"))] + rippleHarnesses.map { ($0.id, $0.title) },
+                        fallbackLabel: switchHarness.isEmpty ? hub.t("taskFollowBot") : harnessLabelForSelection(switchHarness, from: hub)
+                    )
                     HubFormField(label: hub.t("taskModelLabel")) {
-                        TextField(hub.t("taskModelPh"), text: $switchModel)
-                            .monoInput()
+                        if effectiveSwitchHarness.isEmpty {
+                            GlobalModelFieldRow(
+                                title: hub.t("taskModelLabel"),
+                                defaultHarness: hub.settings?.defaultHarness ?? rippleHarnesses.first?.id ?? "",
+                                harnesses: rippleHarnesses,
+                                text: $switchModel,
+                                placeholder: hub.t("taskModelPh"),
+                                allowDefault: false,
+                                accentColor: pal.accent,
+                                onError: { switchErr = $0 }
+                            )
+                        } else {
+                            ModelFieldRow(
+                                title: hub.t("taskModelLabel"),
+                                harness: effectiveSwitchHarness,
+                                text: $switchModel,
+                                placeholder: hub.t("taskModelPh"),
+                                allowDefault: false,
+                                accentColor: pal.accent,
+                                onError: { switchErr = $0 }
+                            )
+                        }
                     }
                     HubFormField(label: hub.t("rippleSwitchReasonLabel")) {
                         TextField(hub.t("rippleSwitchReasonPh"), text: $switchReason)

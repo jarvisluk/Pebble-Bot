@@ -682,6 +682,90 @@
 .send svg { width: 16px; height: 16px; }
 .send.stop { background: var(--text); color: var(--float); }
 
+/* ---------- unified form model picker trigger & portal popover ---------- */
+.mpick {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  background-color: var(--s1);
+  border: 1px solid transparent;
+  border-radius: var(--r-row);
+  transition: border-color var(--dur-fast);
+}
+.mpick:hover { border-color: var(--s2); }
+.mpick.open,
+.mpick:focus-within { border-color: var(--accent); }
+.mpick-btn {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 12px;
+  text-align: left;
+  outline: none;
+  background: transparent;
+}
+.mpick-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mpick-level {
+  flex: none;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--mute);
+  white-space: nowrap;
+}
+.mpick-placeholder {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  color: var(--mute);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mpick-clear,
+.mpick-toggle {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--mute);
+  background: transparent;
+  transition: background var(--dur-fast), color var(--dur-fast);
+}
+.mpick-clear {
+  font-size: var(--fs-md);
+  line-height: 1;
+}
+.mpick-toggle {
+  margin-right: 6px;
+}
+@media (hover: hover) {
+  .mpick-clear:hover,
+  .mpick-toggle:hover {
+    color: var(--text);
+    background: var(--s2);
+  }
+}
+.mpick.open .mpick-toggle svg {
+  transform: rotate(180deg);
+}
+
 /* ---------- chat settings popover / mobile sheet ---------- */
 .cset-layer {
   position: absolute;
@@ -690,6 +774,12 @@
   z-index: 25;
   width: min(360px, calc(100vw - 32px), 100%);
   pointer-events: auto;
+}
+.cset-layer-portal {
+  position: fixed;
+  right: auto;
+  bottom: auto;
+  z-index: 50;
 }
 .cset-backdrop { display: none; }
 .cset-pop {
@@ -1014,13 +1104,12 @@
 }
 
 @media (max-width: 640px) {
-  .cset-layer {
+  .cset-layer,
+  .cset-layer-portal {
     position: fixed;
-    inset: 0;
-    z-index: var(--z-modal);
-    width: auto;
-    bottom: 0;
-    right: 0;
+    inset: 0 !important;
+    z-index: 50;
+    width: auto !important;
     display: flex;
     align-items: flex-end;
     justify-content: center;

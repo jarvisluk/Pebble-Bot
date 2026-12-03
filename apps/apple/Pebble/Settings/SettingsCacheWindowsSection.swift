@@ -221,6 +221,7 @@ extension SettingsContextTab {
                     harness: probeHarness,
                     text: $probeModel,
                     placeholder: hub.t("cacheProbeModelPh"),
+                    allowDefault: false,
                     onError: { error = $0 }
                 )
             }

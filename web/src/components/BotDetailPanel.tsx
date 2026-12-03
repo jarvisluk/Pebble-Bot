@@ -41,6 +41,7 @@ interface BotDetailPanelProps {
   nodes: NodeInfo[];
   settings: SettingsData | null;
   models: Record<string, string[]>;
+  modelNames?: Record<string, Record<string, string>>;
   routineRefreshSeq: number;
   lang: ResolvedLang;
   canBindDesktop?: boolean;
@@ -67,6 +68,7 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
   nodes,
   settings,
   models,
+  modelNames = {},
   routineRefreshSeq,
   lang,
   canBindDesktop = true,
@@ -491,6 +493,7 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
               detail={detail}
               settings={settings}
               models={models}
+              modelNames={modelNames}
               desktopTargets={desktopTargets}
               editHarness={editHarness}
               editModel={editModel}

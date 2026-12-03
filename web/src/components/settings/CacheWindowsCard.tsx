@@ -14,6 +14,7 @@ import {
 } from '../../lib/api';
 import { installedHarnesses as getInstalledHarnesses } from '../../lib/harnesses';
 import { translate } from '../../lib/i18n';
+import { ModelPickerField } from '../ModelPickerField';
 
 export interface CacheProbeEvent {
   seq: number;
@@ -23,6 +24,8 @@ export interface CacheProbeEvent {
 interface CacheWindowsCardProps {
   active: boolean;
   settings: SettingsData | null;
+  models: Record<string, string[]>;
+  modelNames?: Record<string, Record<string, string>>;
   lang: ResolvedLang;
   cacheProbeEvent: CacheProbeEvent | null;
   onToast: (msg: string) => void;
@@ -89,6 +92,8 @@ function statusLabelKey(status: string): string {
 export const CacheWindowsCard: React.FC<CacheWindowsCardProps> = ({
   active,
   settings,
+  models,
+  modelNames = {},
   lang,
   cacheProbeEvent,
   onToast,
@@ -461,17 +466,19 @@ export const CacheWindowsCard: React.FC<CacheWindowsCardProps> = ({
           </div>
           <div className="fld">
             <label htmlFor="cwProbeModel">{t('cacheProbeModel')}</label>
-            <input
+            <ModelPickerField
               id="cwProbeModel"
-              className="mono"
-              list={probeHarness ? `models-${probeHarness}` : undefined}
-              spellCheck={false}
-              placeholder={t('cacheProbeModelPh')}
+              title={t('cacheProbeModel')}
               value={probeModel}
-              onFocus={() => {
-                if (probeHarness) void onLoadModels(probeHarness);
-              }}
-              onChange={(e) => setProbeModel(e.target.value)}
+              onChange={setProbeModel}
+              harness={probeHarness}
+              harnesses={settings?.harnesses}
+              models={models}
+              modelNames={modelNames}
+              lang={lang}
+              placeholder={t('cacheProbeModelPh')}
+              allowDefault={false}
+              onLoadModels={onLoadModels}
             />
           </div>
           <button

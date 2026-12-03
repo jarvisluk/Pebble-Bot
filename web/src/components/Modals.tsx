@@ -1,21 +1,23 @@
 import React, { useEffect, useState } from 'react';
 import type { BotStatus, ConfirmOptions, PermissionMode, ResolvedLang, SettingsData } from '../types';
 import { api } from '../lib/api';
-import { clampPermissionMode, resolveHarnessPermissionModes } from '../lib/composerModel';
+import { clampPermissionMode, resolveDefaultModel, resolveHarnessPermissionModes } from '../lib/composerModel';
 import { installedHarnesses } from '../lib/harnesses';
 import { translate } from '../lib/i18n';
 import { BotAppearancePicker } from './BotAppearancePicker';
 import { BotAvatar } from './BotAvatar';
+import { ModelPickerField } from './ModelPickerField';
 
 interface CreateBotModalProps {
   open: boolean;
   bots: BotStatus[];
   settings: SettingsData | null;
   models: Record<string, string[]>;
+  modelNames?: Record<string, Record<string, string>>;
   lang: ResolvedLang;
   onClose: () => void;
   onCreated: (st: BotStatus) => Promise<void>;
-  onLoadModels: (harness: string) => Promise<unknown>;
+  onLoadModels: (harness: string, force?: boolean) => Promise<unknown>;
 }
 
 export const CreateBotModal: React.FC<CreateBotModalProps> = ({
@@ -23,6 +25,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
   bots,
   settings,
   models,
+  modelNames = {},
   lang,
   onClose,
   onCreated,
@@ -66,8 +69,11 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
   }, [open]);
 
   const selectedHarness = installed.find((h) => h.id === harness);
-  const defModel = settings?.defaultModels?.[harness]?.trim() || selectedHarness?.defaultModel || '';
-  const modelList = models[harness] || [];
+  const defModel =
+    settings?.defaultModels?.[harness]?.trim() ||
+    resolveDefaultModel((settings?.defaultModel || '').trim(), harness) ||
+    selectedHarness?.defaultModel ||
+    '';
   const supportedModes = resolveHarnessPermissionModes(harness, installed);
   const effectivePermMode = clampPermissionMode(permMode, supportedModes);
 
@@ -206,22 +212,21 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
               )}
             </div>
             <div className="fld">
-              <label dangerouslySetInnerHTML={{ __html: t('modelDefaultOptional') }} />
-              <input
+              <label htmlFor="fModel" dangerouslySetInnerHTML={{ __html: t('modelDefaultOptional') }} />
+              <ModelPickerField
                 id="fModel"
-                className="mono"
-                list="createModelsList"
-                placeholder={defModel ? t('defaultModelPh', { model: defModel }) : 'provider/model'}
-                spellCheck={false}
+                title={t('model')}
                 value={model}
-                onFocus={() => void onLoadModels(harness)}
-                onChange={(e) => setModel(e.target.value)}
+                onChange={setModel}
+                harness={harness}
+                harnesses={settings?.harnesses}
+                models={models}
+                modelNames={modelNames}
+                lang={lang}
+                placeholder={t('inheritGlobalPh')}
+                resolvedDefaultModel={defModel}
+                onLoadModels={onLoadModels}
               />
-              <datalist id="createModelsList">
-                {modelList.map((m) => (
-                  <option key={m} value={m} />
-                ))}
-              </datalist>
             </div>
           </div>
           <div className="fld">

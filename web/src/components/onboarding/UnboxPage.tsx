@@ -30,6 +30,7 @@ export interface UnboxPageProps {
   bots: BotStatus[];
   settings: SettingsData | null;
   models: Record<string, string[]>;
+  modelNames?: Record<string, Record<string, string>>;
   lang: ResolvedLang;
   onClose: () => void;
   onToast: (msg: string) => void;
@@ -47,6 +48,7 @@ export const UnboxPage: React.FC<UnboxPageProps> = ({
   bots,
   settings,
   models,
+  modelNames = {},
   lang,
   onClose,
   onToast,
@@ -336,6 +338,8 @@ export const UnboxPage: React.FC<UnboxPageProps> = ({
                   defaultModel={defaultModel}
                   onChangeDefaultModel={setDefaultModel}
                   models={models}
+                  modelNames={modelNames}
+                  lang={lang}
                   loadingModels={loadingModels}
                   busy={busy}
                   onRecheck={() => void recheck()}

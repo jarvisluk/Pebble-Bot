@@ -44,8 +44,16 @@ extension SettingsMemoryTab {
                         .monoInput()
                 }
                 HubFormField(label: hub.t("memDreamModel")) {
-                    TextField(hub.t("memDreamModel"), text: cfgBinding($cfgDreamModel), prompt: Text(hub.t("memDreamModelPh")))
-                        .monoInput()
+                    let memHarnesses = installedHarnessList(from: hub)
+                    let memDefHarness = hub.settings?.defaultHarness ?? memHarnesses.first?.id ?? ""
+                    GlobalModelFieldRow(
+                        title: hub.t("memDreamModel"),
+                        defaultHarness: memDefHarness,
+                        harnesses: memHarnesses,
+                        text: cfgBinding($cfgDreamModel),
+                        placeholder: hub.t("memDreamModelPh"),
+                        onError: { error = $0 }
+                    )
                 }
                 HubInlineField(label: hub.t("memDreamMinMsgs")) {
                     TextField(hub.t("memDreamMinMsgs"), text: cfgBinding($cfgDreamMinMsgs), prompt: Text(hub.t("memDreamMinMsgsPh")))

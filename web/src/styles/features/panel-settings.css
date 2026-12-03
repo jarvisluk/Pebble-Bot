@@ -183,7 +183,7 @@
 @media (max-width: 820px) {
   .two { grid-template-columns: minmax(0, 1fr); }
   .brow { grid-template-columns: 28px minmax(0, 1fr) 132px; }
-  .brow input { grid-column: 2 / -1; }
+  .brow input, .brow .mpick { grid-column: 2 / -1; }
 }
 
 .prov-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 0; }

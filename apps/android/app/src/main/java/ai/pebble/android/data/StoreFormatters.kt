@@ -222,6 +222,68 @@ fun splitCompactModelDisplay(
     return CompactModelDisplay(label, null)
 }
 
+fun formatCompactModelSummary(
+    rawModel: String?,
+    catalogModels: List<String>?,
+    displayNames: Map<String, String>? = null,
+    fallback: String = "",
+    t: (String) -> String = { L.t(it) },
+): String {
+    val split = splitCompactModelDisplay(rawModel, catalogModels, fallback, displayNames)
+    val lvl = split.thinkingLevel
+    return if (!lvl.isNullOrEmpty()) {
+        "${split.label} · ${t("thinkingLevel_$lvl")}"
+    } else {
+        split.label
+    }
+}
+
+data class ResolvedModelCatalog(
+    val catalog: List<String>,
+    val displayNames: Map<String, String>?,
+    val matchedHarnessId: String?,
+)
+
+fun resolveCatalogForModel(
+    rawModel: String?,
+    harness: String?,
+    harnesses: List<HarnessInfo>,
+    models: Map<String, List<String>>,
+    modelNames: Map<String, Map<String, String>>,
+): ResolvedModelCatalog {
+    val h = harness.orEmpty().trim()
+    if (h.isNotEmpty()) {
+        return ResolvedModelCatalog(
+            catalog = models[h].orEmpty(),
+            displayNames = modelNames[h],
+            matchedHarnessId = h,
+        )
+    }
+    val trimmed = rawModel.orEmpty().trim()
+    if (trimmed.isNotEmpty()) {
+        for (info in harnesses) {
+            val cat = models[info.id].orEmpty()
+            if (cat.isNotEmpty() && findGroupedModel(groupModelVariants(cat), trimmed) != null) {
+                return ResolvedModelCatalog(
+                    catalog = cat,
+                    displayNames = modelNames[info.id],
+                    matchedHarnessId = info.id,
+                )
+            }
+        }
+    }
+    val first = harnesses.firstOrNull()
+    return if (first != null) {
+        ResolvedModelCatalog(
+            catalog = models[first.id].orEmpty(),
+            displayNames = modelNames[first.id],
+            matchedHarnessId = first.id,
+        )
+    } else {
+        ResolvedModelCatalog(emptyList(), null, null)
+    }
+}
+
 private val parenThinkingRegex = Regex("\\s*\\((?:off|minimal|low|medium|high|xhigh|extra|max)\\)\\s*$", RegexOption.IGNORE_CASE)
 private val sizeTokenRegex = Regex("^\\d+(?:\\.\\d+)?[bkmt]$", RegexOption.IGNORE_CASE)
 private val versionPrefixTokenRegex = Regex("^[vmrk]\\d+(?:\\.\\d+)*$", RegexOption.IGNORE_CASE)

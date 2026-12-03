@@ -9,6 +9,7 @@ import type {
 import {
   clampPermissionMode,
   findGroupedModel,
+  formatCompactModelSummary,
   formatModelDisplayName,
   groupModelVariants,
   pickModelVariant,
@@ -305,7 +306,7 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
 
     const resolvedDefRaw = resolveHarnessDefaultModel(h.id, settings);
     const resolvedDefDisplay = resolvedDefRaw
-      ? formatModelDisplayName(resolvedDefRaw, hNames, true)
+      ? formatCompactModelSummary(resolvedDefRaw, models[h.id], hNames, t)
       : '';
     const defaultLabel = t('defaultModelLabel');
     const showDefaultRow =

@@ -410,12 +410,15 @@ internal fun CacheWindowsCard(
                 ModelInputWithMenu(
                     value = probeModel,
                     placeholder = store.t("cacheProbeModelPh"),
+                    harness = probeHarness,
                     candidates = store.models[probeHarness].orEmpty(),
                     loading = probeHarness in loadingModelsFor,
                     onLoadCandidates = { onLoadCandidates(probeHarness, false) },
                     onRefreshCandidates = { onLoadCandidates(probeHarness, true) },
                     onValueChange = { probeModel = it },
                     store = store,
+                    title = store.t("cacheProbeModel"),
+                    allowDefault = false,
                 )
 
                 Row(
