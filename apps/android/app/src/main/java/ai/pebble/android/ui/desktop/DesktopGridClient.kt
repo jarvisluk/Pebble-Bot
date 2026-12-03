@@ -3,6 +3,7 @@ package ai.pebble.android.ui.desktop
 import android.graphics.BitmapFactory
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -15,6 +16,8 @@ import ai.pebble.android.data.asDisplayString
 import ai.pebble.android.data.asStringList
 import ai.pebble.android.data.mapToJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -47,6 +50,10 @@ internal sealed interface GridServerEvent {
         val target: String,
         val state: String,
         val idx: Int? = null,
+    ) : GridServerEvent
+
+    data class Pong(
+        val ts: Long = 0L,
     ) : GridServerEvent
 }
 
@@ -81,6 +88,10 @@ internal fun parseGridTextMessage(text: String): GridServerEvent? = runCatching 
             val idx = obj["idx"]?.asDisplayString()?.toIntOrNull()
             GridServerEvent.TargetState(target = target, state = state, idx = idx)
         }
+        "pong" -> {
+            val ts = obj["ts"]?.jsonPrimitive?.longOrNull ?: 0L
+            GridServerEvent.Pong(ts = ts)
+        }
         else -> null
     }
 }.getOrNull()
@@ -110,7 +121,8 @@ internal fun parseGridBinaryFrame(raw: ByteArray, subscribedTargets: List<String
 
 /**
  * Lightweight multiplexed thumbnail stream client for `/api/desktop/grid/ws`.
- * Uses zero MediaCodec instances — decodes JPEG tiles off the main thread.
+ * Uses zero MediaCodec instances — decodes JPEG tiles off the main thread,
+ * and enforces a 5s connect timeout plus 15s liveness/pong watchdog.
  */
 class DesktopGridClient {
     var connected by mutableStateOf(false)
@@ -134,7 +146,14 @@ class DesktopGridClient {
     private var wantedTargets: List<String> = emptyList()
     private var wantedFps: Int = 2
     private var wantedMaxDim: Int = 480
+    private var expectsAppPong: Boolean = false
+    private var sawAppPong: Boolean = false
+    private var sawSubscribed: Boolean = false
+    private var openedAtMs: Long = 0L
+    private var lastActivityMs: Long = 0L
     private var isPaused: Boolean = false
+    private var connectTimeoutRunnable: Runnable? = null
+    private var livenessRunnable: Runnable? = null
     private var reconnectRunnable: Runnable? = null
 
     fun sync(
@@ -144,10 +163,12 @@ class DesktopGridClient {
         active: Boolean,
         fps: Int = 2,
         maxDim: Int = 480,
+        expectAppPong: Boolean = false,
     ) {
         wantedTargets = targets
         wantedFps = fps
         wantedMaxDim = maxDim
+        expectsAppPong = expectAppPong
 
         if (!active || url.isNullOrBlank() || targets.isEmpty()) {
             pause()
@@ -177,17 +198,18 @@ class DesktopGridClient {
     }
 
     fun disconnect() {
-        reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
-        reconnectRunnable = null
+        cancelTimers()
         val prevWs: WebSocket?
         val prevExec: ExecutorService?
         synchronized(stateLock) {
-            connGen += 1
+            connGen += 1L
             prevWs = ws
             ws = null
             prevExec = decodeExec
             decodeExec = null
             subscribedTargets = emptyList()
+            sawAppPong = false
+            sawSubscribed = false
         }
         prevWs?.cancel()
         prevExec?.shutdownNow()
@@ -201,6 +223,15 @@ class DesktopGridClient {
         disconnect()
     }
 
+    private fun cancelTimers() {
+        connectTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        connectTimeoutRunnable = null
+        livenessRunnable?.let { mainHandler.removeCallbacks(it) }
+        livenessRunnable = null
+        reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
+        reconnectRunnable = null
+    }
+
     private fun ensureDecodeExecLocked(): ExecutorService {
         val cur = decodeExec
         if (cur != null && !cur.isShutdown) return cur
@@ -208,8 +239,7 @@ class DesktopGridClient {
     }
 
     private fun connect(url: String, token: String) {
-        reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
-        reconnectRunnable = null
+        cancelTimers()
         val myGen: Long
         val prevWs: WebSocket?
         val exec: ExecutorService
@@ -218,6 +248,10 @@ class DesktopGridClient {
             prevWs = ws
             ws = null
             subscribedTargets = wantedTargets.toList()
+            sawAppPong = false
+            sawSubscribed = false
+            openedAtMs = 0L
+            lastActivityMs = SystemClock.elapsedRealtime()
             exec = ensureDecodeExecLocked()
         }
         prevWs?.cancel()
@@ -234,24 +268,38 @@ class DesktopGridClient {
         val socket = SharedHttp.wsClient.newWebSocket(reqBuilder.build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (connGen != myGen) return
+                val now = SystemClock.elapsedRealtime()
+                synchronized(stateLock) {
+                    if (connGen != myGen) return
+                    openedAtMs = now
+                    lastActivityMs = now
+                }
                 mainHandler.post {
                     if (connGen != myGen) return@post
+                    connectTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+                    connectTimeoutRunnable = null
                     connected = true
                     if (!isPaused) {
                         sendSubscribe(webSocket)
                     } else {
                         webSocket.send("""{"type":"pause"}""")
                     }
+                    startLivenessWatchdog(myGen, webSocket, attemptEnded)
                 }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (connGen != myGen) return
+                synchronized(stateLock) {
+                    if (connGen != myGen) return
+                    lastActivityMs = SystemClock.elapsedRealtime()
+                }
                 when (val ev = parseGridTextMessage(text)) {
                     is GridServerEvent.Subscribed -> {
                         synchronized(stateLock) {
                             if (connGen == myGen) {
                                 subscribedTargets = ev.targets
+                                sawSubscribed = true
                             }
                         }
                     }
@@ -263,12 +311,23 @@ class DesktopGridClient {
                             targetStates = next
                         }
                     }
+                    is GridServerEvent.Pong -> {
+                        synchronized(stateLock) {
+                            if (connGen == myGen) {
+                                sawAppPong = true
+                            }
+                        }
+                    }
                     null -> Unit
                 }
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                 if (connGen != myGen) return
+                synchronized(stateLock) {
+                    if (connGen != myGen) return
+                    lastActivityMs = SystemClock.elapsedRealtime()
+                }
                 val raw = bytes.toByteArray()
                 val targetsSnapshot = synchronized(stateLock) { subscribedTargets }
                 val frame = parseGridBinaryFrame(raw, targetsSnapshot) ?: return
@@ -311,7 +370,54 @@ class DesktopGridClient {
         }
         if (!stillCurrent) {
             socket.cancel()
+            return
         }
+
+        val timeoutTask = Runnable {
+            if (connGen != myGen) return@Runnable
+            if (!connected) {
+                socket.cancel()
+                handleDrop(socket, myGen, attemptEnded)
+            }
+        }
+        connectTimeoutRunnable = timeoutTask
+        mainHandler.postDelayed(timeoutTask, DesktopV2Protocol.WS_CONNECT_TIMEOUT_MS)
+    }
+
+    private fun startLivenessWatchdog(
+        myGen: Long,
+        socket: WebSocket,
+        attemptEnded: AtomicBoolean,
+    ) {
+        livenessRunnable?.let { mainHandler.removeCallbacks(it) }
+        val task = object : Runnable {
+            override fun run() {
+                if (connGen != myGen) return
+                val now = SystemClock.elapsedRealtime()
+                val stale = synchronized(stateLock) {
+                    if (connGen != myGen || ws !== socket) return
+                    val idleMs = now - lastActivityMs
+                    val openMs = if (openedAtMs > 0L) now - openedAtMs else 0L
+                    when {
+                        isPaused -> false
+                        (expectsAppPong || sawAppPong) && idleMs > DesktopV2Protocol.PONG_TIMEOUT_MS -> true
+                        !sawSubscribed && openMs > DesktopV2Protocol.PONG_TIMEOUT_MS -> true
+                        else -> false
+                    }
+                }
+                if (stale) {
+                    socket.cancel()
+                    handleDrop(socket, myGen, attemptEnded)
+                    return
+                }
+                if (!isPaused) {
+                    socket.send(buildControlPingJson(System.currentTimeMillis()))
+                }
+                mainHandler.postDelayed(this, DesktopV2Protocol.PING_INTERVAL_MS)
+            }
+        }
+        livenessRunnable = task
+        mainHandler.postDelayed(task, DesktopV2Protocol.PING_INTERVAL_MS)
     }
 
     private fun handleDrop(webSocket: WebSocket, myGen: Long, attemptEnded: AtomicBoolean) {
@@ -322,6 +428,10 @@ class DesktopGridClient {
         }
         mainHandler.post {
             if (connGen != myGen) return@post
+            connectTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            connectTimeoutRunnable = null
+            livenessRunnable?.let { mainHandler.removeCallbacks(it) }
+            livenessRunnable = null
             connected = false
             if (!isPaused && activeUrl.isNotBlank() && wantedTargets.isNotEmpty()) {
                 val urlCopy = activeUrl

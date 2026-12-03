@@ -91,6 +91,7 @@ final class HubStore {
     var questions: [PendingQuestion] = []
     var approvals: [PendingApproval] = []
     var desktopTargets: [DesktopTarget] = []
+    var clusterActiveHostId: String = ""
     var activeDesktopTarget = ActiveDesktopTarget(target: "local", name: nil, temporary: false, expiresAt: nil)
     var usingStandby = false
     var managedMode = false
@@ -131,10 +132,19 @@ final class HubStore {
     @ObservationIgnored var sseGen: Int = 0
     @ObservationIgnored var persistCacheTasks: [String: Task<Void, Never>] = [:]
 
+    private static let explicitOptInCaps: Set<String> = [
+        "desktop.v2",
+        "desktop.v2_hevc",
+        "desktop.v2_remote_video",
+    ]
+
     func supports(_ cap: String) -> Bool {
         if unsupportedCaps.contains(cap) { return false }
         if let info = serverInfo {
             return info.capabilities?.contains(cap) ?? false
+        }
+        if Self.explicitOptInCaps.contains(cap) {
+            return false
         }
         return true
     }
@@ -186,8 +196,28 @@ final class HubStore {
         }
     }
 
-    static func isLocalDesktopTarget(_ target: String) -> Bool {
-        target.isEmpty || target == "local" || target.hasPrefix("virtual:") || target.hasPrefix("local:virtual:")
+    static func isLocalDesktopTarget(
+        _ target: String,
+        selfHostId: String = "",
+        clusterActiveHostId: String = ""
+    ) -> Bool {
+        DesktopTargetResolver.isLocal(
+            target: target,
+            selfHostId: selfHostId,
+            clusterActiveHostId: clusterActiveHostId
+        )
+    }
+
+    func isLocalDesktopTarget(_ target: String) -> Bool {
+        let descriptors = desktopTargets.map {
+            DesktopTargetDescriptor(id: $0.id, canonicalId: $0.canonicalId, local: $0.local)
+        }
+        return DesktopTargetResolver.isLocal(
+            target: target,
+            targets: descriptors,
+            selfHostId: serverInfo?.hostId ?? "",
+            clusterActiveHostId: clusterActiveHostId
+        )
     }
 
     init(

@@ -12,9 +12,21 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-func createTestWebRTCOffer(t *testing.T) (string, func()) {
+func createTestWebRTCOfferPeer(t *testing.T, highProfile bool) (*webrtc.PeerConnection, string, func()) {
 	t.Helper()
-	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	var (
+		pc  *webrtc.PeerConnection
+		err error
+	)
+	if highProfile {
+		api, aerr := newDesktopWebRTCAPI()
+		if aerr != nil {
+			t.Fatalf("newDesktopWebRTCAPI: %v", aerr)
+		}
+		pc, err = api.NewPeerConnection(webrtc.Configuration{})
+	} else {
+		pc, err = webrtc.NewPeerConnection(webrtc.Configuration{})
+	}
 	if err != nil {
 		t.Fatalf("NewPeerConnection: %v", err)
 	}
@@ -44,7 +56,13 @@ func createTestWebRTCOffer(t *testing.T) (string, func()) {
 		_ = pc.Close()
 		t.Fatal("timed out gathering client ICE candidates")
 	}
-	return pc.LocalDescription().SDP, func() { _ = pc.Close() }
+	return pc, pc.LocalDescription().SDP, func() { _ = pc.Close() }
+}
+
+func createTestWebRTCOffer(t *testing.T) (string, func()) {
+	t.Helper()
+	_, sdp, closeFn := createTestWebRTCOfferPeer(t, false)
+	return sdp, closeFn
 }
 
 func newStubWebRTCEngine(t *testing.T, startCounter *atomic.Int32) *Engine {
@@ -73,6 +91,9 @@ func newStubWebRTCEngine(t *testing.T, startCounter *atomic.Int32) *Engine {
 		if onReady != nil {
 			onReady(&stubStreamCtrl{})
 		}
+		if onChunk != nil {
+			_ = onChunk(H264Chunk{Data: []byte{0x00, 0x00, 0x00, 0x01, 0x65, 0x88}, Key: true})
+		}
 		<-ctx.Done()
 		return ctx.Err()
 	})
@@ -93,9 +114,9 @@ func TestWebRTCSessionCapSharedEncoderAndCleanClose(t *testing.T) {
 	eng := newStubWebRTCEngine(t, &startCalls)
 	eng.maxWebRTCSessions = 2
 
-	offer1, close1 := createTestWebRTCOffer(t)
+	pc1, offer1, close1 := createTestWebRTCOfferPeer(t, true)
 	defer close1()
-	offer2, close2 := createTestWebRTCOffer(t)
+	pc2, offer2, close2 := createTestWebRTCOfferPeer(t, false)
 	defer close2()
 	offer3, close3 := createTestWebRTCOffer(t)
 	defer close3()
@@ -108,6 +129,16 @@ func TestWebRTCSessionCapSharedEncoderAndCleanClose(t *testing.T) {
 	if !strings.HasPrefix(res1.Session, "rtc_") || res1.SDP == "" || res1.Codec != "h264" {
 		t.Fatalf("unexpected StreamOffer #1 result: %+v", res1)
 	}
+	// Verify High Profile H.264 SDP alignment when offered.
+	if !strings.Contains(res1.SDP, "profile-level-id=6400") {
+		t.Fatalf("expected High Profile H.264 fmtp in answer SDP, got:\n%s", res1.SDP)
+	}
+
+	// Stream must be deferred until PeerConnectionStateConnected!
+	time.Sleep(40 * time.Millisecond)
+	if got := startCalls.Load(); got != 0 {
+		t.Fatalf("expected SubscribeVideoStream deferred before ICE/DTLS connect, got %d starts", got)
+	}
 
 	res2, err := eng.StreamOffer(ctx, offer2, "", 30, 1280, 6_000_000)
 	if err != nil {
@@ -117,13 +148,20 @@ func TestWebRTCSessionCapSharedEncoderAndCleanClose(t *testing.T) {
 		t.Fatalf("active sessions = %d, want 2", eng.activeWebRTCSessionCount())
 	}
 
-	// Wait briefly for both sessions to attach to StreamHub and verify they share 1 encoder.
-	deadline := time.Now().Add(2 * time.Second)
+	// Complete SDP handshake on both loopback peers -> both transition to Connected and share 1 encoder!
+	if err := pc1.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: res1.SDP}); err != nil {
+		t.Fatalf("pc1 SetRemoteDescription: %v", err)
+	}
+	if err := pc2.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: res2.SDP}); err != nil {
+		t.Fatalf("pc2 SetRemoteDescription: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) && startCalls.Load() == 0 {
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(15 * time.Millisecond)
 	}
 	if got := startCalls.Load(); got != 1 {
-		t.Fatalf("expected 1 shared StreamHub encoder for 2 WebRTC sessions, got %d", got)
+		t.Fatalf("expected 1 shared StreamHub encoder for 2 connected WebRTC sessions, got %d", got)
 	}
 
 	// 3rd offer must be rejected cleanly with ErrMaxWebRTCSessions.
@@ -246,5 +284,30 @@ func TestWebRTCPresetAndInputToggle(t *testing.T) {
 		if _, err := eng.StreamOffer(context.Background(), "v=0", "", 30, 1280, 4_000_000); !errors.Is(err, ErrScreenRecordingDenied) {
 			t.Fatalf("expected ErrScreenRecordingDenied, got %v", err)
 		}
+	}
+}
+
+func TestWebRTCDisconnectGraceTimerCancellationOnReconnect(t *testing.T) {
+	t.Parallel()
+	sess := &nativeWebRTCSession{
+		id:          "rtc_test",
+		connectedCh: make(chan struct{}),
+	}
+	reconnected := sess.markConnected()
+	if reconnected {
+		t.Fatal("first markConnected should report reconnected=false")
+	}
+	var tornDown atomic.Bool
+	sess.setDisconnectTimer(time.AfterFunc(80*time.Millisecond, func() {
+		tornDown.Store(true)
+	}))
+	// Reconnecting before grace timeout cancels disconnect timer.
+	reconnected = sess.markConnected()
+	if !reconnected {
+		t.Fatal("second markConnected should report reconnected=true")
+	}
+	time.Sleep(130 * time.Millisecond)
+	if tornDown.Load() {
+		t.Fatal("disconnect grace timer fired despite reconnect")
 	}
 }

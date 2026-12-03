@@ -34,6 +34,9 @@ var macBoundsCache struct {
 func fallbackBounds(ctx context.Context) displayBounds {
 	switch runtime.GOOS {
 	case "darwin":
+		if _, _, b, ok := mainDisplayMetrics(ctx); ok && b.Width > 0 && b.Height > 0 {
+			return b
+		}
 		macBoundsCache.mu.Lock()
 		if time.Since(macBoundsCache.fetched) < 5*time.Second && macBoundsCache.bounds.Width > 0 {
 			b := macBoundsCache.bounds
@@ -261,7 +264,7 @@ func injectFallbackInput(ctx context.Context, extraEnv []string, ev UnifiedInput
 		return injectLinuxFallbackInput(ctx, extraEnv, ev)
 	}
 	if runtime.GOOS == "darwin" {
-		return injectMacOSInput(ctx, ev)
+		return injectMacOSNativeInput(ctx, ev)
 	}
 	return errors.New("desktop input requires bot-host on this platform")
 }
@@ -318,6 +321,9 @@ function run(argv) {
 	case "wheel", "scroll":
 		dx := int(-ev.DX)
 		dy := int(-ev.DY)
+		if dx == 0 && ev.DeltaX != 0 {
+			dx = int(ev.DeltaX * 24)
+		}
 		if dy == 0 && ev.DeltaY != 0 {
 			dy = int(ev.DeltaY * 24)
 		}
@@ -400,92 +406,447 @@ function run(argv) {
 }
 
 func macOSKeyCode(keyName, webCode string) (int, bool) {
-	switch strings.ToLower(strings.TrimSpace(keyName)) {
+	kc, _, ok := macOSKeyCodeDetailed(keyName, webCode)
+	return kc, ok
+}
+
+// macOSKeyCodeDetailed resolves a Web key name or KeyboardEvent.code to a macOS Carbon/HID
+// virtual keycode and reports whether the key character implies Shift (e.g., "!", "@", "{").
+func macOSKeyCodeDetailed(keyName, webCode string) (int, bool, bool) {
+	// Prefer explicit KeyboardEvent.code for physical keys when provided (handles left/right modifiers, digits, punctuation).
+	if code := strings.TrimSpace(webCode); code != "" {
+		if kc, ok := macOSKeyCodeByWebCode(code); ok {
+			return kc, false, true
+		}
+	}
+	trimmed := strings.TrimSpace(keyName)
+	if keyName == " " {
+		return 0x31, false, true
+	}
+	// Check shifted ANSI punctuation characters before lowercasing.
+	switch trimmed {
+	case "!":
+		return 0x12, true, true
+	case "@":
+		return 0x13, true, true
+	case "#":
+		return 0x14, true, true
+	case "$":
+		return 0x15, true, true
+	case "%":
+		return 0x17, true, true
+	case "^":
+		return 0x16, true, true
+	case "&":
+		return 0x1A, true, true
+	case "*":
+		return 0x1C, true, true
+	case "(":
+		return 0x19, true, true
+	case ")":
+		return 0x1D, true, true
+	case "_":
+		return 0x1B, true, true
+	case "+":
+		return 0x18, true, true
+	case "{":
+		return 0x21, true, true
+	case "}":
+		return 0x1E, true, true
+	case "|":
+		return 0x2A, true, true
+	case ":":
+		return 0x29, true, true
+	case "\"":
+		return 0x27, true, true
+	case "<":
+		return 0x2B, true, true
+	case ">":
+		return 0x2F, true, true
+	case "?":
+		return 0x2C, true, true
+	case "~":
+		return 0x32, true, true
+	}
+	// Preserve uppercase single ASCII letter shift intent when no explicit webCode was given.
+	if len(trimmed) == 1 && trimmed[0] >= 'A' && trimmed[0] <= 'Z' && webCode == "" {
+		if kc, ok := macOSLetterKeyCode(trimmed[0] + ('a' - 'A')); ok {
+			return kc, false, true
+		}
+	}
+
+	switch strings.ToLower(trimmed) {
 	case "return", "enter":
-		return 0x24, true
+		return 0x24, false, true
 	case "tab":
-		return 0x30, true
+		return 0x30, false, true
 	case " ", "space", "spacebar":
-		return 0x31, true
+		return 0x31, false, true
 	case "backspace":
-		return 0x33, true
+		return 0x33, false, true
 	case "escape", "esc":
-		return 0x35, true
-	case "delete", "forwarddelete":
-		return 0x75, true
+		return 0x35, false, true
+	case "delete", "del", "forwarddelete":
+		return 0x75, false, true
+	case "help", "insert":
+		return 0x72, false, true
 	case "left", "arrowleft":
-		return 0x7B, true
+		return 0x7B, false, true
 	case "right", "arrowright":
-		return 0x7C, true
+		return 0x7C, false, true
 	case "down", "arrowdown":
-		return 0x7D, true
+		return 0x7D, false, true
 	case "up", "arrowup":
-		return 0x7E, true
+		return 0x7E, false, true
 	case "home":
-		return 0x73, true
+		return 0x73, false, true
 	case "end":
-		return 0x77, true
+		return 0x77, false, true
 	case "pageup":
-		return 0x74, true
+		return 0x74, false, true
 	case "pagedown":
-		return 0x79, true
-	case "a":
+		return 0x79, false, true
+	// Standalone modifiers
+	case "meta", "metaleft", "cmd", "command", "super", "os", "osleft":
+		return 0x37, false, true
+	case "metaright", "rightcommand", "osright":
+		return 0x36, false, true
+	case "shift", "shiftleft":
+		return 0x38, false, true
+	case "shiftright":
+		return 0x3C, false, true
+	case "capslock":
+		return 0x39, false, true
+	case "alt", "altleft", "option", "opt":
+		return 0x3A, false, true
+	case "altright", "rightoption":
+		return 0x3D, false, true
+	case "control", "controlleft", "ctrl":
+		return 0x3B, false, true
+	case "controlright", "rightcontrol":
+		return 0x3E, false, true
+	case "fn", "function":
+		return 0x3F, false, true
+	// Digits 0-9
+	case "0":
+		return 0x1D, false, true
+	case "1":
+		return 0x12, false, true
+	case "2":
+		return 0x13, false, true
+	case "3":
+		return 0x14, false, true
+	case "4":
+		return 0x15, false, true
+	case "5":
+		return 0x17, false, true
+	case "6":
+		return 0x16, false, true
+	case "7":
+		return 0x1A, false, true
+	case "8":
+		return 0x1C, false, true
+	case "9":
+		return 0x19, false, true
+	// ANSI unshifted punctuation
+	case "=":
+		return 0x18, false, true
+	case "-":
+		return 0x1B, false, true
+	case "]":
+		return 0x1E, false, true
+	case "[":
+		return 0x21, false, true
+	case "'":
+		return 0x27, false, true
+	case ";":
+		return 0x29, false, true
+	case "\\":
+		return 0x2A, false, true
+	case ",":
+		return 0x2B, false, true
+	case "/":
+		return 0x2C, false, true
+	case ".":
+		return 0x2F, false, true
+	case "`":
+		return 0x32, false, true
+	// Function keys F1-F20
+	case "f1":
+		return 0x7A, false, true
+	case "f2":
+		return 0x78, false, true
+	case "f3":
+		return 0x63, false, true
+	case "f4":
+		return 0x76, false, true
+	case "f5":
+		return 0x60, false, true
+	case "f6":
+		return 0x61, false, true
+	case "f7":
+		return 0x62, false, true
+	case "f8":
+		return 0x64, false, true
+	case "f9":
+		return 0x65, false, true
+	case "f10":
+		return 0x6D, false, true
+	case "f11":
+		return 0x67, false, true
+	case "f12":
+		return 0x6F, false, true
+	case "f13":
+		return 0x69, false, true
+	case "f14":
+		return 0x6B, false, true
+	case "f15":
+		return 0x71, false, true
+	case "f16":
+		return 0x6A, false, true
+	case "f17":
+		return 0x40, false, true
+	case "f18":
+		return 0x4F, false, true
+	case "f19":
+		return 0x50, false, true
+	case "f20":
+		return 0x5A, false, true
+	}
+
+	if len(trimmed) == 1 {
+		ch := trimmed[0]
+		if ch >= 'A' && ch <= 'Z' {
+			ch = ch + ('a' - 'A')
+		}
+		if kc, ok := macOSLetterKeyCode(ch); ok {
+			return kc, false, true
+		}
+	}
+	return 0, false, false
+}
+
+func macOSLetterKeyCode(lower byte) (int, bool) {
+	switch lower {
+	case 'a':
 		return 0x00, true
-	case "s":
+	case 's':
 		return 0x01, true
-	case "d":
+	case 'd':
 		return 0x02, true
-	case "f":
+	case 'f':
 		return 0x03, true
-	case "h":
+	case 'h':
 		return 0x04, true
-	case "g":
+	case 'g':
 		return 0x05, true
-	case "z":
+	case 'z':
 		return 0x06, true
-	case "x":
+	case 'x':
 		return 0x07, true
-	case "c":
+	case 'c':
 		return 0x08, true
-	case "v":
+	case 'v':
 		return 0x09, true
-	case "b":
+	case 'b':
 		return 0x0B, true
-	case "q":
+	case 'q':
 		return 0x0C, true
-	case "w":
+	case 'w':
 		return 0x0D, true
-	case "e":
+	case 'e':
 		return 0x0E, true
-	case "r":
+	case 'r':
 		return 0x0F, true
-	case "y":
+	case 'y':
 		return 0x10, true
-	case "t":
+	case 't':
 		return 0x11, true
-	case "l":
-		return 0x25, true
-	case "j":
-		return 0x26, true
-	case "k":
-		return 0x28, true
-	case "n":
-		return 0x2D, true
-	case "m":
-		return 0x2E, true
-	case "o":
+	case 'o':
 		return 0x1F, true
-	case "u":
+	case 'u':
 		return 0x20, true
-	case "i":
+	case 'i':
 		return 0x22, true
-	case "p":
+	case 'p':
 		return 0x23, true
+	case 'l':
+		return 0x25, true
+	case 'j':
+		return 0x26, true
+	case 'k':
+		return 0x28, true
+	case 'n':
+		return 0x2D, true
+	case 'm':
+		return 0x2E, true
+	default:
+		return 0, false
 	}
-	if strings.HasPrefix(webCode, "Key") && len(webCode) == 4 {
-		return macOSKeyCode(webCode[3:], "")
+}
+
+func macOSKeyCodeByWebCode(code string) (int, bool) {
+	if strings.HasPrefix(code, "Key") && len(code) == 4 {
+		ch := code[3]
+		if ch >= 'A' && ch <= 'Z' {
+			ch = ch + ('a' - 'A')
+		}
+		return macOSLetterKeyCode(ch)
 	}
-	return 0, false
+	if strings.HasPrefix(code, "Digit") && len(code) == 6 {
+		switch code[5] {
+		case '0':
+			return 0x1D, true
+		case '1':
+			return 0x12, true
+		case '2':
+			return 0x13, true
+		case '3':
+			return 0x14, true
+		case '4':
+			return 0x15, true
+		case '5':
+			return 0x17, true
+		case '6':
+			return 0x16, true
+		case '7':
+			return 0x1A, true
+		case '8':
+			return 0x1C, true
+		case '9':
+			return 0x19, true
+		}
+	}
+	switch code {
+	case "Minus":
+		return 0x1B, true
+	case "Equal":
+		return 0x18, true
+	case "BracketLeft":
+		return 0x21, true
+	case "BracketRight":
+		return 0x1E, true
+	case "Backslash":
+		return 0x2A, true
+	case "Semicolon":
+		return 0x29, true
+	case "Quote":
+		return 0x27, true
+	case "Backquote":
+		return 0x32, true
+	case "Comma":
+		return 0x2B, true
+	case "Period":
+		return 0x2F, true
+	case "Slash":
+		return 0x2C, true
+	case "Enter":
+		return 0x24, true
+	case "NumpadEnter":
+		return 0x4C, true
+	case "Tab":
+		return 0x30, true
+	case "Space":
+		return 0x31, true
+	case "Backspace":
+		return 0x33, true
+	case "Escape":
+		return 0x35, true
+	case "Delete":
+		return 0x75, true
+	case "ArrowLeft":
+		return 0x7B, true
+	case "ArrowRight":
+		return 0x7C, true
+	case "ArrowDown":
+		return 0x7D, true
+	case "ArrowUp":
+		return 0x7E, true
+	case "Home":
+		return 0x73, true
+	case "End":
+		return 0x77, true
+	case "PageUp":
+		return 0x74, true
+	case "PageDown":
+		return 0x79, true
+	case "MetaLeft", "OSLeft":
+		return 0x37, true
+	case "MetaRight", "OSRight":
+		return 0x36, true
+	case "ShiftLeft":
+		return 0x38, true
+	case "ShiftRight":
+		return 0x3C, true
+	case "CapsLock":
+		return 0x39, true
+	case "AltLeft":
+		return 0x3A, true
+	case "AltRight":
+		return 0x3D, true
+	case "ControlLeft":
+		return 0x3B, true
+	case "ControlRight":
+		return 0x3E, true
+	case "F1":
+		return 0x7A, true
+	case "F2":
+		return 0x78, true
+	case "F3":
+		return 0x63, true
+	case "F4":
+		return 0x76, true
+	case "F5":
+		return 0x60, true
+	case "F6":
+		return 0x61, true
+	case "F7":
+		return 0x62, true
+	case "F8":
+		return 0x64, true
+	case "F9":
+		return 0x65, true
+	case "F10":
+		return 0x6D, true
+	case "F11":
+		return 0x67, true
+	case "F12":
+		return 0x6F, true
+	case "Numpad0":
+		return 0x52, true
+	case "Numpad1":
+		return 0x53, true
+	case "Numpad2":
+		return 0x54, true
+	case "Numpad3":
+		return 0x55, true
+	case "Numpad4":
+		return 0x56, true
+	case "Numpad5":
+		return 0x57, true
+	case "Numpad6":
+		return 0x58, true
+	case "Numpad7":
+		return 0x59, true
+	case "Numpad8":
+		return 0x5B, true
+	case "Numpad9":
+		return 0x5C, true
+	case "NumpadDecimal":
+		return 0x41, true
+	case "NumpadMultiply":
+		return 0x43, true
+	case "NumpadAdd":
+		return 0x45, true
+	case "NumpadDivide":
+		return 0x4B, true
+	case "NumpadSubtract":
+		return 0x4E, true
+	case "NumpadEqual":
+		return 0x51, true
+	default:
+		return 0, false
+	}
 }
 
 func classifyScreencaptureError(msg string) error {

@@ -81,7 +81,7 @@ internal fun StageDesktopGridView(
 
     val liveActive = isActive && isStarted
 
-    LaunchedEffect(liveActive, onlineIds, store.baseURL, store.authToken) {
+    LaunchedEffect(liveActive, onlineIds, store.baseURL, store.authToken, store.serverInfo) {
         client.sync(
             url = store.makeDesktopGridWsUrl(),
             token = store.authToken,
@@ -89,6 +89,7 @@ internal fun StageDesktopGridView(
             active = liveActive,
             fps = 2,
             maxDim = 480,
+            expectAppPong = store.supports("desktop.v2"),
         )
     }
 

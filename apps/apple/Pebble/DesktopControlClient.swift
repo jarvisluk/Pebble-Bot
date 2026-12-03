@@ -1,0 +1,477 @@
+import Foundation
+import Observation
+
+struct DesktopDisplayMetrics: Equatable, Sendable {
+    var logicalX: Double = 0
+    var logicalY: Double = 0
+    var logicalWidth: Double = 0
+    var logicalHeight: Double = 0
+    var pixelWidth: Double = 0
+    var pixelHeight: Double = 0
+
+    var isValid: Bool {
+        logicalWidth > 0 && logicalHeight > 0
+    }
+}
+
+struct DesktopPermissionsState: Equatable, Sendable {
+    var screenRecording: String = ""
+    var accessibility: String = ""
+}
+
+@MainActor
+@Observable
+final class DesktopControlClient {
+    var connected: Bool = false
+    var canonicalTarget: String = ""
+    var platform: String = ""
+    var targetState: String = ""
+    var targetStateCode: String = ""
+    var targetStateError: String = ""
+    var targetStateSeq: Int = 0
+    var displayMetrics: DesktopDisplayMetrics? = nil
+    var inputEnabled: Bool = true
+    var permissions = DesktopPermissionsState()
+    var screenState: ScreenState? = nil
+    var accessibilityDenied: Bool = false
+    var screenRecordingDenied: Bool = false
+    var lastInputErrorCode: String = ""
+    var lastInputErrorMessage: String = ""
+    var lastInputErrorSeq: Int = 0
+
+    @ObservationIgnored private var task: URLSessionWebSocketTask?
+    @ObservationIgnored private var taskDelegate: HubWebSocketTaskDelegate?
+    @ObservationIgnored private var receiveLoop: Task<Void, Never>?
+    @ObservationIgnored private var connectTimer: Task<Void, Never>?
+    @ObservationIgnored private var heartbeatLoop: Task<Void, Never>?
+    @ObservationIgnored private var reconnectTask: Task<Void, Never>?
+    @ObservationIgnored private var moveFlushTask: Task<Void, Never>?
+
+    @ObservationIgnored private var generation: Int = 0
+    @ObservationIgnored private var activeRequest: URLRequest?
+    @ObservationIgnored private var activeTarget: String = ""
+    @ObservationIgnored private var reconnectAttempt: Int = 0
+    @ObservationIgnored private var connectedSince: Date?
+    @ObservationIgnored private var lastAliveAt: Date = Date()
+    @ObservationIgnored private var nextInputId: Int = 1
+
+    @ObservationIgnored private var pendingMoveEvent: [String: Any]?
+    @ObservationIgnored private var lastMoveSentAt: Date = .distantPast
+    @ObservationIgnored private let moveCoalesceInterval: TimeInterval = 0.016
+
+    var isRunningForTarget: String { activeTarget }
+
+    func connect(request: URLRequest, target: String) {
+        if activeTarget == target,
+           activeRequest?.url == request.url,
+           activeRequest?.value(forHTTPHeaderField: "Authorization") == request.value(forHTTPHeaderField: "Authorization"),
+           (task != nil || reconnectTask != nil) {
+            return
+        }
+        disconnect()
+        activeRequest = request
+        activeTarget = target
+        reconnectAttempt = 0
+        openSocket(request: request)
+    }
+
+    func disconnect() {
+        generation += 1
+        activeRequest = nil
+        activeTarget = ""
+        reconnectAttempt = 0
+        connectedSince = nil
+        cancelActiveSocketAndTimers()
+        if connected { connected = false }
+        canonicalTarget = ""
+        platform = ""
+        targetState = ""
+        targetStateCode = ""
+        targetStateError = ""
+        displayMetrics = nil
+        inputEnabled = true
+        permissions = DesktopPermissionsState()
+        screenState = nil
+        accessibilityDenied = false
+        screenRecordingDenied = false
+        lastInputErrorCode = ""
+        lastInputErrorMessage = ""
+    }
+
+    func clearTransientInputError() {
+        if !lastInputErrorCode.isEmpty { lastInputErrorCode = "" }
+        if !lastInputErrorMessage.isEmpty { lastInputErrorMessage = "" }
+    }
+
+    /// Sends an input event over the decoupled Control WS.
+    /// Returns `true` if queued/dispatched on the live Control WS; `false` if Control WS is not open.
+    @discardableResult
+    func sendInput(_ rawEvent: [String: Any]) -> Bool {
+        guard connected, task != nil else { return false }
+        let event = Self.normalizeV2Event(rawEvent)
+        let kind = (event["kind"] as? String) ?? ""
+
+        if kind == "move" {
+            let now = Date()
+            if now.timeIntervalSince(lastMoveSentAt) >= moveCoalesceInterval && pendingMoveEvent == nil {
+                lastMoveSentAt = now
+                sendControlJSON(["type": "input", "id": 0, "event": event])
+            } else {
+                pendingMoveEvent = event
+                scheduleMoveFlush()
+            }
+            return true
+        }
+
+        // Clear any stale pending move before a positioned discrete event to prevent click jump-back.
+        if event["nx"] != nil || event["ny"] != nil || event["x"] != nil || event["y"] != nil {
+            pendingMoveEvent = nil
+            moveFlushTask?.cancel()
+            moveFlushTask = nil
+        }
+
+        let id = nextInputId
+        nextInputId += 1
+        sendControlJSON(["type": "input", "id": id, "event": event])
+        return true
+    }
+
+    func sendBlur() {
+        pendingMoveEvent = nil
+        moveFlushTask?.cancel()
+        moveFlushTask = nil
+        guard connected, task != nil else { return }
+        sendControlJSON(["type": "blur"])
+    }
+
+    // MARK: - Socket Lifecycle
+
+    private func cancelActiveSocketAndTimers() {
+        connectTimer?.cancel()
+        connectTimer = nil
+        heartbeatLoop?.cancel()
+        heartbeatLoop = nil
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        receiveLoop?.cancel()
+        receiveLoop = nil
+        moveFlushTask?.cancel()
+        moveFlushTask = nil
+        pendingMoveEvent = nil
+        task?.cancel(with: .goingAway, reason: nil)
+        task = nil
+        taskDelegate = nil
+    }
+
+    private func openSocket(request: URLRequest) {
+        cancelActiveSocketAndTimers()
+        generation += 1
+        let gen = generation
+        lastAliveAt = Date()
+        connectedSince = nil
+
+        let ws = hubWebSocketSession.webSocketTask(with: request)
+        let del = HubWebSocketTaskDelegate(
+            onOpen: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == gen, self.task === ws else { return }
+                    self.lastAliveAt = Date()
+                    self.connectTimer?.cancel()
+                    self.connectTimer = nil
+                    if !self.connected {
+                        self.connected = true
+                        self.connectedSince = Date()
+                    }
+                }
+            }
+        )
+        ws.delegate = del
+        taskDelegate = del
+        task = ws
+        ws.resume()
+
+        // 5s WS connect handshake watchdog (per §6.1).
+        let connectTimeoutNs = UInt64(DesktopSessionTiming.wsConnectTimeoutMs) * 1_000_000
+        connectTimer = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: connectTimeoutNs)
+            guard let self, !Task.isCancelled, self.generation == gen, !self.connected else { return }
+            self.handleSocketDrop(gen: gen)
+        }
+
+        // 5s / 15s application-level ping/pong liveness watchdog.
+        let pingIntervalNs = UInt64(DesktopSessionTiming.pingIntervalMs) * 1_000_000
+        let pongTimeoutSec = Double(DesktopSessionTiming.pongTimeoutMs) / 1000.0
+        let stabilityResetSec = Double(DesktopSessionTiming.streamingResetMs) / 1000.0
+        heartbeatLoop = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: pingIntervalNs)
+                guard let self, !Task.isCancelled, self.generation == gen, self.task === ws else { break }
+                if self.connected {
+                    if let since = self.connectedSince, Date().timeIntervalSince(since) >= stabilityResetSec {
+                        self.reconnectAttempt = 0
+                    }
+                    if Date().timeIntervalSince(self.lastAliveAt) >= pongTimeoutSec {
+                        self.handleSocketDrop(gen: gen)
+                        break
+                    }
+                    let ts = Int64(Date().timeIntervalSince1970 * 1000)
+                    self.sendControlJSON(["type": "ping", "ts": ts], over: ws)
+                }
+            }
+        }
+
+        receiveLoop = Task.detached(priority: .userInitiated) { [weak self, ws] in
+            await self?.runReceive(ws: ws, gen: gen)
+        }
+    }
+
+    private nonisolated func runReceive(ws: URLSessionWebSocketTask, gen: Int) async {
+        while !Task.isCancelled {
+            do {
+                let message = try await ws.receive()
+                if Task.isCancelled { break }
+                switch message {
+                case .string(let text):
+                    await MainActor.run { [weak self] in
+                        guard let self, self.generation == gen, self.task === ws else { return }
+                        self.lastAliveAt = Date()
+                        self.handleText(text, gen: gen)
+                    }
+                case .data:
+                    await MainActor.run { [weak self] in
+                        guard let self, self.generation == gen, self.task === ws else { return }
+                        self.lastAliveAt = Date()
+                    }
+                @unknown default:
+                    break
+                }
+            } catch {
+                break
+            }
+        }
+        guard !Task.isCancelled else { return }
+        await MainActor.run { [weak self] in
+            guard let self, self.generation == gen, self.task === ws else { return }
+            self.handleSocketDrop(gen: gen)
+        }
+    }
+
+    private func handleSocketDrop(gen: Int) {
+        guard generation == gen else { return }
+        if let since = connectedSince,
+           Date().timeIntervalSince(since) >= Double(DesktopSessionTiming.streamingResetMs) / 1000.0 {
+            reconnectAttempt = 0
+        }
+        connectTimer?.cancel()
+        connectTimer = nil
+        heartbeatLoop?.cancel()
+        heartbeatLoop = nil
+        moveFlushTask?.cancel()
+        moveFlushTask = nil
+        pendingMoveEvent = nil
+        task?.cancel(with: .goingAway, reason: nil)
+        task = nil
+        connectedSince = nil
+        if connected { connected = false }
+
+        guard let req = activeRequest else { return }
+        let delayMs = DesktopSessionTiming.backoffDelayMs(attempt: reconnectAttempt)
+        reconnectAttempt += 1
+        let expectedGen = generation
+        reconnectTask?.cancel()
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
+            guard let self, !Task.isCancelled, self.generation == expectedGen, self.activeRequest != nil else { return }
+            self.openSocket(request: req)
+        }
+    }
+
+    private func scheduleMoveFlush() {
+        guard moveFlushTask == nil else { return }
+        let elapsed = Date().timeIntervalSince(lastMoveSentAt)
+        let waitSec = max(0.002, moveCoalesceInterval - elapsed)
+        let gen = generation
+        moveFlushTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(waitSec * 1_000_000_000))
+            guard let self, !Task.isCancelled, self.generation == gen else { return }
+            self.moveFlushTask = nil
+            guard let move = self.pendingMoveEvent, self.connected, self.task != nil else {
+                self.pendingMoveEvent = nil
+                return
+            }
+            self.pendingMoveEvent = nil
+            self.lastMoveSentAt = Date()
+            self.sendControlJSON(["type": "input", "id": 0, "event": move])
+        }
+    }
+
+    private func sendControlJSON(_ obj: [String: Any], over wsOverride: URLSessionWebSocketTask? = nil) {
+        guard let ws = wsOverride ?? task,
+              JSONSerialization.isValidJSONObject(obj),
+              let data = try? JSONSerialization.data(withJSONObject: obj),
+              let text = String(data: data, encoding: .utf8) else { return }
+        ws.send(.string(text)) { _ in }
+    }
+
+    // MARK: - Incoming JSON Handling (§4.3B)
+
+    private func handleText(_ text: String, gen: Int) {
+        guard gen == generation,
+              let data = text.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let type = obj["type"] as? String else { return }
+
+        if !connected {
+            connected = true
+            connectedSince = Date()
+            connectTimer?.cancel()
+            connectTimer = nil
+        }
+
+        switch type {
+        case "hello":
+            if let ct = obj["canonicalTarget"] as? String, !ct.isEmpty {
+                canonicalTarget = ct
+            }
+            if let plat = obj["platform"] as? String {
+                platform = plat
+            }
+            if let ts = obj["targetState"] as? String, !ts.isEmpty {
+                applyTargetState(state: ts, code: "", error: "")
+            }
+            if let metricsObj = obj["displayMetrics"] as? [String: Any] {
+                applyDisplayMetrics(metricsObj)
+            }
+            if let enabled = obj["inputEnabled"] as? Bool {
+                inputEnabled = enabled
+            }
+            if let permsObj = obj["permissions"] as? [String: Any] {
+                applyPermissions(permsObj)
+            }
+            if let screenObj = obj["screen"] as? [String: Any],
+               let decoded: ScreenState = decodeAny(screenObj) {
+                screenState = decoded
+            }
+
+        case "display_metrics":
+            applyDisplayMetrics(obj)
+
+        case "permissions":
+            applyPermissions(obj)
+
+        case "input_ack":
+            let ok = (obj["ok"] as? Bool) ?? true
+            if ok {
+                if accessibilityDenied { accessibilityDenied = false }
+                if !lastInputErrorCode.isEmpty || !lastInputErrorMessage.isEmpty {
+                    lastInputErrorCode = ""
+                    lastInputErrorMessage = ""
+                }
+            } else {
+                let code = (obj["code"] as? String) ?? ""
+                let msg = (obj["error"] as? String) ?? ""
+                if code == "accessibility_denied" {
+                    accessibilityDenied = true
+                }
+                if code == "input_disabled" {
+                    inputEnabled = false
+                }
+                lastInputErrorCode = code
+                lastInputErrorMessage = msg
+                lastInputErrorSeq += 1
+            }
+
+        case "target_state":
+            let state = (obj["state"] as? String) ?? ""
+            let code = (obj["code"] as? String) ?? ""
+            let err = (obj["error"] as? String) ?? ""
+            applyTargetState(state: state, code: code, error: err)
+
+        case "screen_state":
+            if let decoded: ScreenState = decodeAny(obj) {
+                screenState = decoded
+            }
+
+        case "error":
+            let code = (obj["code"] as? String) ?? ""
+            let msg = (obj["error"] as? String) ?? ""
+            if code == "screen_recording_denied" {
+                screenRecordingDenied = true
+            } else if code == "accessibility_denied" {
+                accessibilityDenied = true
+            } else if code == "input_disabled" {
+                inputEnabled = false
+            }
+            lastInputErrorCode = code
+            lastInputErrorMessage = msg
+            lastInputErrorSeq += 1
+
+        case "pong":
+            lastAliveAt = Date()
+
+        default:
+            break
+        }
+    }
+
+    private func applyDisplayMetrics(_ obj: [String: Any]) {
+        let m = DesktopDisplayMetrics(
+            logicalX: (obj["logicalX"] as? NSNumber)?.doubleValue ?? displayMetrics?.logicalX ?? 0,
+            logicalY: (obj["logicalY"] as? NSNumber)?.doubleValue ?? displayMetrics?.logicalY ?? 0,
+            logicalWidth: (obj["logicalWidth"] as? NSNumber)?.doubleValue ?? displayMetrics?.logicalWidth ?? 0,
+            logicalHeight: (obj["logicalHeight"] as? NSNumber)?.doubleValue ?? displayMetrics?.logicalHeight ?? 0,
+            pixelWidth: (obj["pixelWidth"] as? NSNumber)?.doubleValue ?? displayMetrics?.pixelWidth ?? 0,
+            pixelHeight: (obj["pixelHeight"] as? NSNumber)?.doubleValue ?? displayMetrics?.pixelHeight ?? 0
+        )
+        if m.isValid {
+            displayMetrics = m
+        }
+    }
+
+    private func applyPermissions(_ obj: [String: Any]) {
+        let sr = (obj["screenRecording"] as? String) ?? permissions.screenRecording
+        let ax = (obj["accessibility"] as? String) ?? permissions.accessibility
+        permissions = DesktopPermissionsState(screenRecording: sr, accessibility: ax)
+        screenRecordingDenied = (sr == "denied")
+        if ax == "denied" {
+            accessibilityDenied = true
+        } else if ax == "granted" {
+            accessibilityDenied = false
+        }
+    }
+
+    private func applyTargetState(state: String, code: String, error: String) {
+        targetState = state
+        targetStateCode = code
+        targetStateError = error
+        targetStateSeq += 1
+        if state == "permission_denied" || code == "screen_recording_denied" {
+            screenRecordingDenied = true
+        } else if state == "live" && screenRecordingDenied && permissions.screenRecording != "denied" {
+            screenRecordingDenied = false
+        }
+    }
+
+    private static func normalizeV2Event(_ raw: [String: Any]) -> [String: Any] {
+        var ev = raw
+        if let kind = ev["kind"] as? String {
+            switch kind {
+            case "scroll":
+                ev["kind"] = "wheel"
+            case "type":
+                ev["kind"] = "text"
+            default:
+                break
+            }
+        }
+        if ev["dx"] == nil, let dx = ev["deltaX"] {
+            ev["dx"] = dx
+        }
+        ev.removeValue(forKey: "deltaX")
+        if ev["dy"] == nil, let dy = ev["deltaY"] {
+            ev["dy"] = dy
+        }
+        ev.removeValue(forKey: "deltaY")
+        return ev
+    }
+}

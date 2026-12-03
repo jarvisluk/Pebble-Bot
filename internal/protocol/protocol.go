@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -63,6 +64,9 @@ const (
 	CapDesktopGridWS        = "desktop.grid_ws"
 	CapDesktopControlV2     = "desktop.control_v2"
 	CapDesktopRemoteWSVideo = "desktop.remote_ws_video"
+	CapDesktopV2            = "desktop.v2"
+	CapDesktopV2HEVC        = "desktop.v2_hevc"
+	CapDesktopV2RemoteVideo = "desktop.v2_remote_video"
 	CapClusterFleet         = "cluster.fleet"
 	CapSyncV2               = "sync.v2"
 	CapStageFiles           = "stage.files"
@@ -80,6 +84,7 @@ const (
 	CapNodeBrowserProfile     = "node.browser_profile"
 	CapNodeDesktopPermissions = "node.desktop_permissions"
 	CapNodeDesktopPower       = "node.desktop_power"
+	CapNodeDesktopV2Video     = "node.desktop_v2_video"
 	CapNodeVirtualSlots       = "node.virtual_slots"
 	CapNodeWS                 = "node.ws"
 	CapNodeAgentExec          = "node.agent_exec"
@@ -99,8 +104,8 @@ type ServerInfo struct {
 	ProtocolVersion   int      `json:"protocolVersion"`
 	MinClientProtocol int      `json:"minClientProtocol"`
 	MinNodeProtocol   int      `json:"minNodeProtocol"`
-	Version           string   `json:"version,omitempty"`
 	HostID            string   `json:"hostId,omitempty"`
+	Version           string   `json:"version,omitempty"`
 	Capabilities      []string `json:"capabilities,omitempty"`
 }
 
@@ -215,6 +220,14 @@ func HostSupportsDesktopWSHEVC() bool {
 	return defaultDesktopWSHEVCSupported
 }
 
+// DesktopV2Enabled reports whether Split-Channel Binary WS v2 capabilities are
+// advertised. Setting PEBBLE_DESKTOP_V2=0 (or "false"/"off") disables v2
+// advertisement immediately for rollback to v1.
+func DesktopV2Enabled() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("PEBBLE_DESKTOP_V2")))
+	return v != "0" && v != "false" && v != "off"
+}
+
 // ServerCapabilitiesOptions controls dynamic host-dependent server capabilities.
 type ServerCapabilitiesOptions struct {
 	VirtualSupported bool
@@ -249,6 +262,12 @@ func ServerCapabilitiesWithOptions(opts ServerCapabilitiesOptions) []string {
 	}
 	if opts.HEVCSupported {
 		caps = append(caps, CapDesktopWSHEVC)
+	}
+	if DesktopV2Enabled() {
+		caps = append(caps, CapDesktopV2, CapDesktopV2RemoteVideo)
+		if opts.HEVCSupported {
+			caps = append(caps, CapDesktopV2HEVC)
+		}
 	}
 	return NormalizeCapabilities(caps)
 }

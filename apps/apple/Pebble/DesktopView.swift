@@ -21,6 +21,8 @@ struct DesktopView: View {
 
     @State private var streaming = true
     @State private var streamMode: StageDesktopCanvas.StreamMode = .wsHEVC
+    @State private var sessionState: DesktopSessionState = .disconnected
+    @State private var captureShortcuts = false
     @State private var fallbackImage: PlatformImage?
     @State private var frameFps = 0
     @State private var error = ""
@@ -99,7 +101,7 @@ struct DesktopView: View {
             ? [DesktopTarget(id: "local", name: hub.t("localDesktopName"), local: true, supported: true)]
             : hub.desktopTargets
         if !target.isEmpty, !list.contains(where: { $0.id == target }) {
-            list.append(DesktopTarget(id: target, name: target, local: !target.contains(":virtual:") || target.hasPrefix("virtual:"), supported: true))
+            list.append(DesktopTarget(id: target, name: target, local: hub.isLocalDesktopTarget(target), supported: true))
         }
         return list
     }
@@ -271,11 +273,13 @@ struct DesktopView: View {
                     isActive: activeTab.kind == .desktop,
                     resolvedBotId: resolvedBotId,
                     inWideStage: isWide,
+                    captureShortcuts: captureShortcuts,
                     target: $target,
                     streaming: $streaming,
                     showText: $showText,
                     draft: $draft,
                     streamMode: $streamMode,
+                    sessionState: $sessionState,
                     fallbackImage: $fallbackImage,
                     frameFps: $frameFps,
                     error: $error,
@@ -453,14 +457,20 @@ struct DesktopView: View {
                     )) {
                         Label(hub.t("aaInput"), systemImage: "keyboard")
                     }
+                    if platformSupportsCaptureShortcuts {
+                        Toggle(isOn: $captureShortcuts) {
+                            Label(hub.t("deskCaptureShortcuts"), systemImage: "command")
+                        }
+                    }
                     Divider()
-                    Button(hub.t("keyEnter")) { sendDesktop(["kind": "key", "key": "Return"]) }
-                    Button(hub.t("keyBackspace")) { sendDesktop(["kind": "key", "key": "Backspace"]) }
-                    Button("Esc") { sendDesktop(["kind": "key", "key": "Escape"]) }
-                    Button("Tab") { sendDesktop(["kind": "key", "key": "Tab"]) }
+                    Button(hub.t("keyEnter")) { sendDesktop(["kind": "key", "key": "Return", "code": "Enter"]) }
+                    Button(hub.t("keyBackspace")) { sendDesktop(["kind": "key", "key": "Backspace", "code": "Backspace"]) }
+                    Button("Delete") { sendDesktop(["kind": "key", "key": "Delete", "code": "Delete"]) }
+                    Button("Esc") { sendDesktop(["kind": "key", "key": "Escape", "code": "Escape"]) }
+                    Button("Tab") { sendDesktop(["kind": "key", "key": "Tab", "code": "Tab"]) }
                     Divider()
-                    Button(hub.t("keyScrollUp")) { sendDesktop(["kind": "scroll", "deltaY": 8]) }
-                    Button(hub.t("keyScrollDown")) { sendDesktop(["kind": "scroll", "deltaY": -8]) }
+                    Button(hub.t("keyScrollUp")) { sendDesktop(["kind": "wheel", "dx": 0, "dy": 8]) }
+                    Button(hub.t("keyScrollDown")) { sendDesktop(["kind": "wheel", "dx": 0, "dy": -8]) }
                 } label: {
                     Label(hub.t("aaInput"), systemImage: "keyboard").labelStyle(.iconOnly)
                 }
@@ -501,14 +511,22 @@ struct DesktopView: View {
                         }
                         Divider()
                     }
-                    if streamMode == .framePolling && fallbackImage != nil {
+                    if sessionState == .degradedPolling && fallbackImage != nil {
                         Section {
                             Text(hub.t("deskFrameModeLabel", ["fps": "\(frameFps)"]))
                         }
-                    } else if streamCtrl.connected {
-                        let codecLabel = streamCtrl.meta?.codec == "hevc" ? "HEVC" : "H.264"
+                    } else if sessionState == .streaming {
+                        let codecLabel: String = switch streamCtrl.meta?.codec {
+                        case "hevc": "HEVC"
+                        case "jpeg": "JPEG"
+                        default: "H.264"
+                        }
                         Section {
                             Text("\(codecLabel) · \(streamCtrl.fps) fps")
+                        }
+                    } else if let stateKey = DesktopV2ErrorMapper.stateI18nKey(for: sessionState) {
+                        Section {
+                            Text(hub.t(stateKey))
                         }
                     }
                     if targets.count > 1 {
@@ -527,8 +545,17 @@ struct DesktopView: View {
     }
 
     private func sendDesktop(_ body: [String: Any]) {
-        if streamCtrl.connected {
+        if hub.desktopStream.controlClient.sendInput(body) {
+            return
+        }
+        if streamCtrl.connected && !streamCtrl.isV2Mode {
             streamCtrl.sendInput(body)
+            return
+        }
+        let kind = (body["kind"] as? String) ?? ""
+        guard kind != "move",
+              sessionState == .degradedPolling,
+              fallbackImage != nil else {
             return
         }
         var b = body

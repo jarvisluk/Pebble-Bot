@@ -17,23 +17,27 @@ import (
 )
 
 const (
-	defaultMaxWebRTCSessions    = 4
-	defaultWebRTCConnectTimeout = 30 * time.Second
-	maxWebRTCDataChannelMsg     = 64 * 1024
+	defaultMaxWebRTCSessions      = 4
+	defaultWebRTCConnectTimeout   = 30 * time.Second
+	defaultWebRTCDisconnectGrace  = 5 * time.Second
+	maxWebRTCDataChannelMsg       = 64 * 1024
 )
 
 // ErrMaxWebRTCSessions indicates the concurrent Pion WebRTC session cap has been reached.
 var ErrMaxWebRTCSessions = errors.New("maximum concurrent WebRTC sessions reached")
 
 type nativeWebRTCSession struct {
-	id           string
-	pc           *webrtc.PeerConnection
-	cancel       context.CancelFunc
-	connected    atomic.Bool
-	mu           sync.Mutex
-	ctrl         StreamControl
-	connectTimer *time.Timer
-	closed       bool
+	id              string
+	pc              *webrtc.PeerConnection
+	cancel          context.CancelFunc
+	connected       atomic.Bool
+	connectedCh     chan struct{}
+	connectedOnce   sync.Once
+	mu              sync.Mutex
+	ctrl            StreamControl
+	connectTimer    *time.Timer
+	disconnectTimer *time.Timer
+	closed          bool
 }
 
 func (s *nativeWebRTCSession) setControl(c StreamControl) {
@@ -62,15 +66,52 @@ func (s *nativeWebRTCSession) setConnectTimer(t *time.Timer) {
 	s.mu.Unlock()
 }
 
-func (s *nativeWebRTCSession) markConnected() {
-	s.connected.Store(true)
+func (s *nativeWebRTCSession) setDisconnectTimer(t *time.Timer) {
 	s.mu.Lock()
-	t := s.connectTimer
-	s.connectTimer = nil
+	if s.closed {
+		s.mu.Unlock()
+		if t != nil {
+			t.Stop()
+		}
+		return
+	}
+	if s.disconnectTimer != nil {
+		s.disconnectTimer.Stop()
+	}
+	s.disconnectTimer = t
+	s.mu.Unlock()
+}
+
+func (s *nativeWebRTCSession) clearDisconnectTimer() {
+	s.mu.Lock()
+	t := s.disconnectTimer
+	s.disconnectTimer = nil
 	s.mu.Unlock()
 	if t != nil {
 		t.Stop()
 	}
+}
+
+func (s *nativeWebRTCSession) markConnected() (reconnected bool) {
+	wasConnected := s.connected.Swap(true)
+	s.mu.Lock()
+	ct := s.connectTimer
+	s.connectTimer = nil
+	dt := s.disconnectTimer
+	s.disconnectTimer = nil
+	s.mu.Unlock()
+	if ct != nil {
+		ct.Stop()
+	}
+	if dt != nil {
+		dt.Stop()
+	}
+	s.connectedOnce.Do(func() {
+		if s.connectedCh != nil {
+			close(s.connectedCh)
+		}
+	})
+	return wasConnected
 }
 
 func (s *nativeWebRTCSession) close() {
@@ -82,12 +123,17 @@ func (s *nativeWebRTCSession) close() {
 	s.closed = true
 	cancel := s.cancel
 	pc := s.pc
-	timer := s.connectTimer
+	ct := s.connectTimer
 	s.connectTimer = nil
+	dt := s.disconnectTimer
+	s.disconnectTimer = nil
 	s.mu.Unlock()
 
-	if timer != nil {
-		timer.Stop()
+	if ct != nil {
+		ct.Stop()
+	}
+	if dt != nil {
+		dt.Stop()
 	}
 	if cancel != nil {
 		cancel()
@@ -111,6 +157,13 @@ func (e *Engine) webrtcConnectDeadline() time.Duration {
 	return defaultWebRTCConnectTimeout
 }
 
+func (e *Engine) webrtcDisconnectGraceDuration() time.Duration {
+	if e != nil && e.webrtcDisconnectGrace > 0 {
+		return e.webrtcDisconnectGrace
+	}
+	return defaultWebRTCDisconnectGrace
+}
+
 func (e *Engine) activeWebRTCSessionCount() int {
 	if e == nil {
 		return 0
@@ -125,6 +178,42 @@ func newWebRTCSessionID() string {
 	var b [6]byte
 	_, _ = rand.Read(b[:])
 	return "rtc_" + hex.EncodeToString(b[:])
+}
+
+func newDesktopWebRTCAPI() (*webrtc.API, error) {
+	me := &webrtc.MediaEngine{}
+	videoRTCPFeedback := []webrtc.RTCPFeedback{
+		{Type: "goog-remb", Parameter: ""},
+		{Type: "ccm", Parameter: "fir"},
+		{Type: "nack", Parameter: ""},
+		{Type: "nack", Parameter: "pli"},
+	}
+	// Register High Profile H.264 first (matching VideoToolbox/libx264 output), followed by
+	// Constrained Baseline / Baseline so peers that only advertise Baseline still negotiate cleanly.
+	h264Fmtps := []struct {
+		payloadType webrtc.PayloadType
+		fmtp        string
+	}{
+		{102, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640032"},
+		{104, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64001f"},
+		{106, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"},
+		{108, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f"},
+	}
+	for _, entry := range h264Fmtps {
+		if err := me.RegisterCodec(webrtc.RTPCodecParameters{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:     webrtc.MimeTypeH264,
+				ClockRate:    90000,
+				Channels:     0,
+				SDPFmtpLine:  entry.fmtp,
+				RTCPFeedback: videoRTCPFeedback,
+			},
+			PayloadType: entry.payloadType,
+		}, webrtc.RTPCodecTypeVideo); err != nil {
+			return nil, err
+		}
+	}
+	return webrtc.NewAPI(webrtc.WithMediaEngine(me)), nil
 }
 
 func (e *Engine) startPionWebRTC(
@@ -150,9 +239,15 @@ func (e *Engine) startPionWebRTC(
 	}
 	e.webrtcMu.Unlock()
 
-	e.wakeMacDisplay(false)
+	if macDisplayIsAsleep() {
+		e.wakeMacDisplay(true)
+	}
 
-	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	api, err := newDesktopWebRTCAPI()
+	if err != nil {
+		return nil, err
+	}
+	pc, err := api.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
 		return nil, err
 	}
@@ -176,9 +271,10 @@ func (e *Engine) startPionWebRTC(
 	sctx, scancel := context.WithCancel(context.Background())
 	id := newWebRTCSessionID()
 	sess := &nativeWebRTCSession{
-		id:     id,
-		pc:     pc,
-		cancel: scancel,
+		id:          id,
+		pc:          pc,
+		cancel:      scancel,
+		connectedCh: make(chan struct{}),
 	}
 
 	e.webrtcMu.Lock()
@@ -200,13 +296,28 @@ func (e *Engine) startPionWebRTC(
 	e.webrtcSessions[id] = sess
 	e.webrtcMu.Unlock()
 
-	cleanup := func() {
-		e.webrtcMu.Lock()
-		if e.webrtcSessions[id] == sess {
-			delete(e.webrtcSessions, id)
+	inputSess := NewInputSession()
+	releaseHeldInput := func() {
+		if rels := inputSess.ReleaseEvents(); len(rels) > 0 {
+			rctx, rcancel := context.WithTimeout(context.Background(), 2*time.Second)
+			for _, ev := range rels {
+				_ = e.SendInput(rctx, ev)
+			}
+			rcancel()
 		}
-		e.webrtcMu.Unlock()
-		sess.close()
+	}
+
+	var cleanupOnce sync.Once
+	cleanup := func() {
+		cleanupOnce.Do(func() {
+			e.webrtcMu.Lock()
+			if e.webrtcSessions[id] == sess {
+				delete(e.webrtcSessions, id)
+			}
+			e.webrtcMu.Unlock()
+			sess.close()
+			releaseHeldInput()
+		})
 	}
 
 	sess.setConnectTimer(time.AfterFunc(e.webrtcConnectDeadline(), func() {
@@ -215,9 +326,9 @@ func (e *Engine) startPionWebRTC(
 		}
 	}))
 
-	// Adaptive bitrate state for WebRTC (2 Mbps ~ 35 Mbps, starting at 20 Mbps).
+	// Adaptive bitrate state for WebRTC (2 Mbps ~ 35 Mbps, starting conservatively at 3 Mbps unless specified).
 	var abrMu sync.Mutex
-	curKbps := 20000
+	curKbps := 3000
 	if bitrate > 0 {
 		curKbps = min(35000, max(2000, bitrate/1000))
 	}
@@ -310,14 +421,16 @@ func (e *Engine) startPionWebRTC(
 		}
 	}()
 
-	// Handle DataChannel input, client RTT/loss telemetry, and keyframe requests.
+	// Handle DataChannel input, client RTT/loss telemetry, blur, and keyframe requests.
 	inputCh := make(chan UnifiedInput, 128)
 	go func() {
+		defer releaseHeldInput()
 		for {
 			select {
 			case <-sctx.Done():
 				return
 			case ev := <-inputCh:
+				inputSess.Track(ev)
 				ictx, icancel := context.WithTimeout(sctx, 4*time.Second)
 				_ = e.SendInput(ictx, ev)
 				icancel()
@@ -331,22 +444,26 @@ func (e *Engine) startPionWebRTC(
 				return
 			}
 			var raw struct {
-				Type    string   `json:"type"`
-				RTTMs   float64  `json:"rttMs"`
-				LossPct float64  `json:"lossPct"`
-				X       *float64 `json:"x"`
-				Y       *float64 `json:"y"`
-				Button  string   `json:"button"`
-				DX      float64  `json:"dx"`
-				DY      float64  `json:"dy"`
-				DeltaY  float64  `json:"deltaY"`
-				Key     string   `json:"key"`
-				Code    string   `json:"code"`
-				Shift   bool     `json:"shift"`
-				Ctrl    bool     `json:"ctrl"`
-				Alt     bool     `json:"alt"`
-				Meta    bool     `json:"meta"`
-				Text    string   `json:"text"`
+				Type       string   `json:"type"`
+				RTTMs      float64  `json:"rttMs"`
+				LossPct    float64  `json:"lossPct"`
+				X          *float64 `json:"x"`
+				Y          *float64 `json:"y"`
+				NX         *float64 `json:"nx"`
+				NY         *float64 `json:"ny"`
+				Button     string   `json:"button"`
+				ClickCount int      `json:"clickCount"`
+				DX         float64  `json:"dx"`
+				DY         float64  `json:"dy"`
+				DeltaX     float64  `json:"deltaX"`
+				DeltaY     float64  `json:"deltaY"`
+				Key        string   `json:"key"`
+				Code       string   `json:"code"`
+				Shift      bool     `json:"shift"`
+				Ctrl       bool     `json:"ctrl"`
+				Alt        bool     `json:"alt"`
+				Meta       bool     `json:"meta"`
+				Text       string   `json:"text"`
 			}
 			if json.Unmarshal(msg.Data, &raw) != nil {
 				return
@@ -355,6 +472,15 @@ func (e *Engine) startPionWebRTC(
 			case "keyframe":
 				if ctrl := sess.getControl(); ctrl != nil {
 					ctrl.ForceKeyframe()
+				}
+				return
+			case "blur":
+				for _, rel := range inputSess.ReleaseEvents() {
+					select {
+					case inputCh <- rel:
+					case <-sctx.Done():
+						return
+					}
 				}
 				return
 			case "stats":
@@ -373,20 +499,24 @@ func (e *Engine) startPionWebRTC(
 				return
 			}
 			ev := UnifiedInput{
-				Kind:   raw.Type,
-				X:      raw.X,
-				Y:      raw.Y,
-				Button: raw.Button,
-				DX:     raw.DX,
-				DY:     raw.DY,
-				DeltaY: raw.DeltaY,
-				Key:    raw.Key,
-				Code:   raw.Code,
-				Shift:  raw.Shift,
-				Ctrl:   raw.Ctrl,
-				Alt:    raw.Alt,
-				Meta:   raw.Meta,
-				Text:   raw.Text,
+				Kind:       raw.Type,
+				X:          raw.X,
+				Y:          raw.Y,
+				NX:         raw.NX,
+				NY:         raw.NY,
+				Button:     raw.Button,
+				ClickCount: raw.ClickCount,
+				DX:         raw.DX,
+				DY:         raw.DY,
+				DeltaX:     raw.DeltaX,
+				DeltaY:     raw.DeltaY,
+				Key:        raw.Key,
+				Code:       raw.Code,
+				Shift:      raw.Shift,
+				Ctrl:       raw.Ctrl,
+				Alt:        raw.Alt,
+				Meta:       raw.Meta,
+				Text:       raw.Text,
 			}
 			select {
 			case inputCh <- ev:
@@ -404,8 +534,22 @@ func (e *Engine) startPionWebRTC(
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		switch state {
 		case webrtc.PeerConnectionStateConnected:
-			sess.markConnected()
-		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed, webrtc.PeerConnectionStateDisconnected:
+			reconnected := sess.markConnected()
+			if reconnected {
+				if ctrl := sess.getControl(); ctrl != nil {
+					ctrl.ForceKeyframe()
+				}
+			}
+		case webrtc.PeerConnectionStateDisconnected:
+			// Release held modifiers/buttons immediately, but tolerate transient disconnects
+			// for a grace window before tearing down the PeerConnection.
+			go releaseHeldInput()
+			sess.setDisconnectTimer(time.AfterFunc(e.webrtcDisconnectGraceDuration(), func() {
+				if pc.ConnectionState() == webrtc.PeerConnectionStateDisconnected {
+					cleanup()
+				}
+			}))
+		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
 			cleanup()
 		}
 	})
@@ -462,8 +606,15 @@ func (e *Engine) startPionWebRTC(
 		backendName = "pion/sck"
 	}
 
+	// Defer SubscribeVideoStream until PeerConnectionStateConnected so the initial static-screen
+	// IDR is never dropped into a pre-DTLS RTP sender.
 	go func() {
 		defer cleanup()
+		select {
+		case <-sess.connectedCh:
+		case <-sctx.Done():
+			return
+		}
 		_ = e.SubscribeVideoStream(
 			sctx,
 			preset,

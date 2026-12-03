@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -66,30 +67,84 @@ type StreamOfferResult struct {
 	Backend string `json:"backend,omitempty"`
 }
 
+// DisplayMetrics describes live primary display logical and physical geometry.
+type DisplayMetrics struct {
+	LogicalX      float64 `json:"logicalX"`
+	LogicalY      float64 `json:"logicalY"`
+	LogicalWidth  float64 `json:"logicalWidth"`
+	LogicalHeight float64 `json:"logicalHeight"`
+	PixelWidth    int     `json:"pixelWidth"`
+	PixelHeight   int     `json:"pixelHeight"`
+}
+
 // UnifiedInput represents a mouse, scroll, keyboard, or text event.
 type UnifiedInput struct {
-	Kind     string   `json:"kind"` // move, down, up, click, double_click, right_click, wheel, scroll, key, keydown, keyup, type, text
-	X        *float64 `json:"x,omitempty"`
-	Y        *float64 `json:"y,omitempty"`
-	Button   string   `json:"button,omitempty"`
-	DX       float64  `json:"dx,omitempty"`
-	DY       float64  `json:"dy,omitempty"`
-	DeltaY   float64  `json:"deltaY,omitempty"`
-	Key      string   `json:"key,omitempty"`
-	Code     string   `json:"code,omitempty"`
-	Shift    bool     `json:"shift,omitempty"`
-	Ctrl     bool     `json:"ctrl,omitempty"`
-	Alt      bool     `json:"alt,omitempty"`
-	Meta     bool     `json:"meta,omitempty"`
-	Text     string   `json:"text,omitempty"`
-	WindowID string   `json:"windowId,omitempty"`
-	App      string   `json:"app,omitempty"`
+	Kind       string   `json:"kind"` // move, down, up, click, double_click, right_click, wheel, scroll, key, keydown, keyup, type, text
+	X          *float64 `json:"x,omitempty"`
+	Y          *float64 `json:"y,omitempty"`
+	NX         *float64 `json:"nx,omitempty"`
+	NY         *float64 `json:"ny,omitempty"`
+	Button     string   `json:"button,omitempty"`
+	ClickCount int      `json:"clickCount,omitempty"`
+	DX         float64  `json:"dx,omitempty"`
+	DY         float64  `json:"dy,omitempty"`
+	DeltaX     float64  `json:"deltaX,omitempty"`
+	DeltaY     float64  `json:"deltaY,omitempty"`
+	Key        string   `json:"key,omitempty"`
+	Code       string   `json:"code,omitempty"`
+	Shift      bool     `json:"shift,omitempty"`
+	Ctrl       bool     `json:"ctrl,omitempty"`
+	Alt        bool     `json:"alt,omitempty"`
+	Meta       bool     `json:"meta,omitempty"`
+	Text       string   `json:"text,omitempty"`
+	WindowID   string   `json:"windowId,omitempty"`
+	App        string   `json:"app,omitempty"`
 }
 
 // ErrScreenRecordingDenied indicates macOS Screen Recording permission is not granted.
 var ErrScreenRecordingDenied = errors.New("macOS Screen Recording permission is denied; allow Pebble in System Settings -> Privacy & Security -> Screen & System Audio Recording and retry")
 
+// ErrAccessibilityDenied indicates macOS Accessibility permission is required to inject input.
+var ErrAccessibilityDenied = errors.New("macOS Accessibility permission is required to inject input")
+
+// ErrInputDisabled indicates remote input is currently disabled on the host engine.
+var ErrInputDisabled = errors.New("remote input is temporarily disabled on this host")
+
+// ErrCaptureStalled indicates host screen capture produced no frames before the watchdog deadline.
+var ErrCaptureStalled = errors.New("host screen capture stopped responding")
+
+// ErrCaptureInterrupted indicates host screen capture was interrupted (e.g. screen lock or topology change).
+var ErrCaptureInterrupted = errors.New("host screen capture was interrupted")
+
 var screenRecordingGrantedFn = nativeScreenRecordingGranted
+
+// IsAccessibilityDeniedError reports whether err indicates macOS Accessibility permission denial.
+func IsAccessibilityDeniedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrAccessibilityDenied) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "accessibility_denied") ||
+		(strings.Contains(msg, "accessibility") && (strings.Contains(msg, "denied") || strings.Contains(msg, "required")))
+}
+
+// IsInputDisabledError reports whether err indicates remote input is disabled on the host.
+func IsInputDisabledError(err error) bool {
+	return err != nil && errors.Is(err, ErrInputDisabled)
+}
+
+// IsCaptureStalledError reports whether err indicates capture failed to emit frames before the watchdog timeout.
+func IsCaptureStalledError(err error) bool {
+	return err != nil && errors.Is(err, ErrCaptureStalled)
+}
+
+// IsCaptureInterruptedError reports whether err indicates capture stopped unexpectedly.
+func IsCaptureInterruptedError(err error) bool {
+	return err != nil && errors.Is(err, ErrCaptureInterrupted)
+}
 
 // IsScreenRecordingDeniedError reports whether err indicates macOS Screen Recording permission denial.
 func IsScreenRecordingDeniedError(err error) bool {
@@ -129,9 +184,11 @@ type Engine struct {
 	webrtcMu             sync.Mutex
 	webrtcSessions       map[string]*nativeWebRTCSession
 	webrtcClosed         bool
-	maxWebRTCSessions    int
-	webrtcConnectTimeout time.Duration
-	streamInputDisabled  atomic.Bool
+	maxWebRTCSessions     int
+	webrtcConnectTimeout  time.Duration
+	webrtcDisconnectGrace time.Duration
+	streamInputDisabled   atomic.Bool
+	displayMetricsFn      func(context.Context) DisplayMetrics
 }
 
 func NewEngine() *Engine {
@@ -532,11 +589,101 @@ func (e *Engine) Frame(ctx context.Context, windowID string, maxDim, quality int
 	return captureFallbackFrame(ctx, e.Env(), windowID, maxDim, quality)
 }
 
+// DisplayMetrics returns live logical and pixel geometry for the primary display.
+func (e *Engine) DisplayMetrics(ctx context.Context) DisplayMetrics {
+	if e != nil && e.displayMetricsFn != nil {
+		return e.displayMetricsFn(ctx)
+	}
+	var env []string
+	if e != nil {
+		env = e.Env()
+	}
+	if pw, ph, b, ok := mainDisplayMetricsWithEnv(ctx, env); ok && b.Width > 0 && b.Height > 0 {
+		return DisplayMetrics{
+			LogicalX:      b.X,
+			LogicalY:      b.Y,
+			LogicalWidth:  b.Width,
+			LogicalHeight: b.Height,
+			PixelWidth:    pw,
+			PixelHeight:   ph,
+		}
+	}
+	if e != nil && e.vm != nil {
+		vst := e.vm.Status()
+		if vst.Virtual {
+			if vw, vh, ok := parseWxH(e.vm.cfg.Resolution); ok {
+				return DisplayMetrics{
+					LogicalX:      0,
+					LogicalY:      0,
+					LogicalWidth:  float64(vw),
+					LogicalHeight: float64(vh),
+					PixelWidth:    vw,
+					PixelHeight:   vh,
+				}
+			}
+		}
+	}
+	b := fallbackBounds(ctx)
+	return DisplayMetrics{
+		LogicalX:      b.X,
+		LogicalY:      b.Y,
+		LogicalWidth:  b.Width,
+		LogicalHeight: b.Height,
+		PixelWidth:    int(math.Round(b.Width)),
+		PixelHeight:   int(math.Round(b.Height)),
+	}
+}
+
+// StreamInputEnabled reports whether remote input injection is currently enabled on this Engine.
+func (e *Engine) StreamInputEnabled() bool {
+	if e == nil {
+		return false
+	}
+	return !e.streamInputDisabled.Load()
+}
+
+func resolveInputCoordinates(ctx context.Context, ev UnifiedInput, metricsFn func(context.Context) DisplayMetrics) UnifiedInput {
+	hasNorm := ev.NX != nil && ev.NY != nil &&
+		!math.IsNaN(*ev.NX) && !math.IsInf(*ev.NX, 0) &&
+		!math.IsNaN(*ev.NY) && !math.IsInf(*ev.NY, 0)
+	hasAbs := ev.X != nil && ev.Y != nil &&
+		!math.IsNaN(*ev.X) && !math.IsInf(*ev.X, 0) &&
+		!math.IsNaN(*ev.Y) && !math.IsInf(*ev.Y, 0)
+	if !hasNorm && !hasAbs {
+		return ev
+	}
+	if metricsFn == nil {
+		return ev
+	}
+	m := metricsFn(ctx)
+	if m.LogicalWidth <= 0 || m.LogicalHeight <= 0 {
+		return ev
+	}
+	if hasNorm {
+		nx := math.Max(0, math.Min(1, *ev.NX))
+		ny := math.Max(0, math.Min(1, *ev.NY))
+		x := m.LogicalX + nx*m.LogicalWidth
+		y := m.LogicalY + ny*m.LogicalHeight
+		ev.X = &x
+		ev.Y = &y
+		return ev
+	}
+	x := math.Max(m.LogicalX, math.Min(m.LogicalX+m.LogicalWidth, *ev.X))
+	y := math.Max(m.LogicalY, math.Min(m.LogicalY+m.LogicalHeight, *ev.Y))
+	ev.X = &x
+	ev.Y = &y
+	return ev
+}
+
 func (e *Engine) SendInput(ctx context.Context, ev UnifiedInput) error {
+	if e != nil && e.streamInputDisabled.Load() {
+		return ErrInputDisabled
+	}
 	if err := e.prepareActive(ctx); err != nil {
 		return err
 	}
-	if e.host.Available() {
+	ev = resolveInputCoordinates(ctx, ev, e.DisplayMetrics)
+	if e.host != nil && e.host.Available() {
 		events, ok := toBotHostEvents(ev)
 		if ok {
 			if ev.App != "" && strings.ToLower(ev.Kind) != "move" {
@@ -742,6 +889,9 @@ func toBotHostEvents(ev UnifiedInput) ([]map[string]any, bool) {
 	case "wheel", "scroll":
 		dy := ev.DY
 		dx := ev.DX
+		if dx == 0 && ev.DeltaX != 0 {
+			dx = -ev.DeltaX * 24
+		}
 		if dy == 0 && ev.DeltaY != 0 {
 			dy = -ev.DeltaY * 24
 		}

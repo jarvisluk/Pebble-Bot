@@ -152,6 +152,16 @@ struct StageDesktopGridView: View {
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if client.images[sc.id] == nil {
+                    VStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(pillText)
+                        Text(hub.t("deskStateConnecting"))
+                            .font(.system(size: AppFont.caption))
+                            .foregroundStyle(pillMute)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
 
                 LinearGradient(

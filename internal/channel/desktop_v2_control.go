@@ -1,0 +1,1331 @@
+package channel
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"math"
+	"net"
+	"net/http"
+	"net/url"
+	"os/exec"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"bot-hub/internal/desktop"
+	"bot-hub/internal/protocol"
+)
+
+const (
+	v2ControlReadLimit       = 300 << 10 // 256 KiB clipboard payload + JSON framing headroom
+	v2MaxClipboardBytes      = 256 << 10
+	v2ControlWriteTimeout    = 5 * time.Second
+	v2ControlMonitorInterval = 3 * time.Second
+	v2InputDiscreteQueueCap  = 64
+	v2InputSendTimeout       = 4 * time.Second
+)
+
+// desktopV2LocalHooks provides optional test-only seams for fault-injection integration tests
+// without modifying production capture/input paths. Nil in production.
+type desktopV2LocalHooks struct {
+	streamHub      *desktop.StreamHub
+	sendInput      func(ctx context.Context, slot string, ev desktop.UnifiedInput) error
+	displayMetrics func(ctx context.Context, slot string) desktop.DisplayMetrics
+	permissions    func(ctx context.Context, slot string) V2PermissionsState
+	frame          func(ctx context.Context, slot string, maxDim, quality int) (*desktop.FrameResult, error)
+	clipboardGet   func(ctx context.Context, slot string) (string, error)
+	clipboardSet   func(ctx context.Context, slot string, text string) error
+	qosFactory     func(opts desktop.QoSOptions) *desktop.QoSController
+	writeTimeout   time.Duration
+}
+
+// classifyTransportClass infers the network transport tier for conservative QoS initialization.
+func classifyTransportClass(r *http.Request) desktop.TransportClass {
+	if r == nil {
+		return desktop.TransportWAN
+	}
+	if viaTailcat(r) {
+		return desktop.TransportTailcat
+	}
+	if viaTailscale(r) {
+		return desktop.TransportTailscale
+	}
+	host := strings.TrimSpace(r.RemoteAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	if ip == nil {
+		return desktop.TransportWAN
+	}
+	if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+		return desktop.TransportTailscale
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
+		return desktop.TransportLAN
+	}
+	return desktop.TransportWAN
+}
+
+// mapDesktopErrorCode maps backend desktop/peer errors into canonical structured v2 error codes.
+func mapDesktopErrorCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	if desktop.IsScreenRecordingDeniedError(err) {
+		return ErrCodeScreenRecordingDenied
+	}
+	if desktop.IsAccessibilityDeniedError(err) {
+		return ErrCodeAccessibilityDenied
+	}
+	if desktop.IsInputDisabledError(err) {
+		return ErrCodeInputDisabled
+	}
+	if desktop.IsCaptureStalledError(err) {
+		return ErrCodeCaptureStalled
+	}
+	if desktop.IsCaptureInterruptedError(err) {
+		return ErrCodeCaptureInterrupted
+	}
+	var pe *peerHTTPError
+	if errors.As(err, &pe) && strings.TrimSpace(pe.Code) != "" {
+		return strings.TrimSpace(pe.Code)
+	}
+	if errors.Is(err, desktop.ErrMaxVirtualSlots) {
+		return ErrCodeUnsupportedSlot
+	}
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, ErrCodePeerViewDisabled):
+		return ErrCodePeerViewDisabled
+	case strings.Contains(msg, ErrCodePeerControlDisabled):
+		return ErrCodePeerControlDisabled
+	case strings.Contains(msg, ErrCodeTooManyViewers):
+		return ErrCodeTooManyViewers
+	case strings.Contains(msg, ErrCodeUnsupportedSlot),
+		strings.Contains(msg, "does not support dedicated virtual screens"),
+		strings.Contains(msg, "invalid virtual screen slot"):
+		return ErrCodeUnsupportedSlot
+	case strings.Contains(msg, ErrCodeInputDisabled):
+		return ErrCodeInputDisabled
+	case strings.Contains(msg, ErrCodeInputOverloaded):
+		return ErrCodeInputOverloaded
+	case strings.Contains(msg, ErrCodeCaptureStalled):
+		return ErrCodeCaptureStalled
+	case strings.Contains(msg, ErrCodeCaptureInterrupted):
+		return ErrCodeCaptureInterrupted
+	case strings.Contains(msg, ErrCodeTargetOffline),
+		strings.Contains(msg, "not connected"),
+		strings.Contains(msg, "not configured"):
+		return ErrCodeTargetOffline
+	default:
+		return ""
+	}
+}
+
+func v2ErrorDetail(code string, err error) string {
+	if err != nil {
+		if msg := strings.TrimSpace(err.Error()); msg != "" {
+			return msg
+		}
+	}
+	return V2ErrorMessage(code)
+}
+
+func writeV2DisabledResponse(w http.ResponseWriter) {
+	writeJSON(w, http.StatusNotImplemented, map[string]any{
+		"error": "desktop v2 streaming is disabled on this server",
+		"code":  protocol.ErrCodeCapabilityUnsupported,
+	})
+}
+
+func readPeerErrorResponse(resp *http.Response) (code, msg string) {
+	if resp == nil || resp.Body == nil {
+		return "", ""
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+	if err != nil || len(raw) == 0 {
+		return "", ""
+	}
+	var payload struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(raw, &payload) == nil {
+		return strings.TrimSpace(payload.Code), strings.TrimSpace(payload.Error)
+	}
+	return "", ""
+}
+
+// queuedInput represents a single discrete or move input waiting in inputDispatcher.
+type queuedInput struct {
+	id       uint64
+	event    desktop.UnifiedInput
+	isBlur   bool
+	hasCoord bool
+}
+
+// inputDispatcher executes pointer/keyboard events on a single ordered worker without
+// ever blocking the WebSocket reader goroutine:
+//   - High-frequency "move" events overwrite a single atomic slot (pendingMove).
+//   - Discrete events enqueue non-blockingly into a cap-64 channel (discreteCh).
+//   - The worker always prioritizes discrete events over moves and clears stale
+//     pendingMove before executing any discrete event carrying coordinates.
+//   - Blur and Close deterministically inject synthetic release events for all held
+//     modifiers and mouse buttons via desktop.InputSession.
+type inputDispatcher struct {
+	ctx      context.Context
+	cancel   context.CancelFunc
+	sendFn   func(context.Context, desktop.UnifiedInput) error
+	onResult func(id uint64, isMove bool, err error)
+	sess     *desktop.InputSession
+
+	mu          sync.Mutex
+	pendingMove *queuedInput
+	moveWake    chan struct{}
+	discreteCh  chan queuedInput
+	blurPending atomic.Bool
+	done        chan struct{}
+	closeOnce   sync.Once
+}
+
+func newInputDispatcher(
+	parentCtx context.Context,
+	sendFn func(context.Context, desktop.UnifiedInput) error,
+	onResult func(id uint64, isMove bool, err error),
+) *inputDispatcher {
+	ctx, cancel := context.WithCancel(parentCtx)
+	d := &inputDispatcher{
+		ctx:        ctx,
+		cancel:     cancel,
+		sendFn:     sendFn,
+		onResult:   onResult,
+		sess:       desktop.NewInputSession(),
+		moveWake:   make(chan struct{}, 1),
+		discreteCh: make(chan queuedInput, v2InputDiscreteQueueCap),
+		done:       make(chan struct{}),
+	}
+	go d.run()
+	return d
+}
+
+// Enqueue schedules ev without blocking the caller. Returns false only if a discrete
+// event arrives while discreteCh is full (caller should return input_overloaded).
+func (d *inputDispatcher) Enqueue(id uint64, ev desktop.UnifiedInput) bool {
+	if d == nil {
+		return false
+	}
+	hasCoord := ev.X != nil || ev.Y != nil || ev.NX != nil || ev.NY != nil
+	if strings.EqualFold(strings.TrimSpace(ev.Kind), "move") {
+		d.mu.Lock()
+		d.pendingMove = &queuedInput{id: id, event: ev, hasCoord: hasCoord}
+		d.mu.Unlock()
+		select {
+		case d.moveWake <- struct{}{}:
+		default:
+		}
+		return true
+	}
+	select {
+	case d.discreteCh <- queuedInput{id: id, event: ev, hasCoord: hasCoord}:
+		return true
+	default:
+		return false
+	}
+}
+
+// EnqueueBlur clears any stale pending move and schedules a deterministic release of
+// all currently held buttons and modifier keys without blocking the caller.
+func (d *inputDispatcher) EnqueueBlur() {
+	if d == nil {
+		return
+	}
+	d.clearPendingMove()
+	select {
+	case d.discreteCh <- queuedInput{isBlur: true}:
+	default:
+		d.blurPending.Store(true)
+		select {
+		case d.moveWake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (d *inputDispatcher) clearPendingMove() {
+	d.mu.Lock()
+	d.pendingMove = nil
+	d.mu.Unlock()
+}
+
+func (d *inputDispatcher) takePendingMove() *queuedInput {
+	d.mu.Lock()
+	mv := d.pendingMove
+	d.pendingMove = nil
+	d.mu.Unlock()
+	return mv
+}
+
+func (d *inputDispatcher) sendWithTimeout(parent context.Context, ev desktop.UnifiedInput) error {
+	if d.sendFn == nil {
+		return nil
+	}
+	ictx, icancel := context.WithTimeout(parent, v2InputSendTimeout)
+	defer icancel()
+	return d.sendFn(ictx, ev)
+}
+
+func (d *inputDispatcher) releaseHeld(parent context.Context) {
+	rels := d.sess.ReleaseEvents()
+	if len(rels) == 0 || d.sendFn == nil {
+		return
+	}
+	rctx, rcancel := context.WithTimeout(parent, 2*time.Second)
+	defer rcancel()
+	for _, ev := range rels {
+		_ = d.sendFn(rctx, ev)
+	}
+}
+
+func (d *inputDispatcher) processDiscrete(item queuedInput) {
+	if item.isBlur {
+		d.clearPendingMove()
+		d.releaseHeld(d.ctx)
+		return
+	}
+	// Drop any stale queued pointer move before executing a coordinate-bearing discrete
+	// action (click/down/up/wheel) so the cursor never jumps backward.
+	if item.hasCoord {
+		d.clearPendingMove()
+	}
+	d.sess.Track(item.event)
+	err := d.sendWithTimeout(d.ctx, item.event)
+	if d.onResult != nil {
+		d.onResult(item.id, false, err)
+	}
+}
+
+func (d *inputDispatcher) processMove(item queuedInput) {
+	err := d.sendWithTimeout(d.ctx, item.event)
+	if d.onResult != nil {
+		d.onResult(item.id, true, err)
+	}
+}
+
+func (d *inputDispatcher) run() {
+	defer close(d.done)
+	for {
+		// Always prioritize discrete events and blur releases over coalesced moves.
+		select {
+		case <-d.ctx.Done():
+			return
+		case item := <-d.discreteCh:
+			d.processDiscrete(item)
+			continue
+		default:
+		}
+		if d.blurPending.Swap(false) {
+			d.clearPendingMove()
+			d.releaseHeld(d.ctx)
+			continue
+		}
+		if mv := d.takePendingMove(); mv != nil {
+			d.processMove(*mv)
+			continue
+		}
+		select {
+		case <-d.ctx.Done():
+			return
+		case item := <-d.discreteCh:
+			d.processDiscrete(item)
+		case <-d.moveWake:
+		}
+	}
+}
+
+// Close stops the dispatcher worker and deterministically releases any held buttons/modifiers.
+func (d *inputDispatcher) Close() {
+	if d == nil {
+		return
+	}
+	d.closeOnce.Do(func() {
+		d.cancel()
+		<-d.done
+		d.releaseHeld(context.Background())
+	})
+}
+
+func displayMetricsToV2(m desktop.DisplayMetrics) V2DisplayMetrics {
+	return V2DisplayMetrics{
+		LogicalX:      m.LogicalX,
+		LogicalY:      m.LogicalY,
+		LogicalWidth:  m.LogicalWidth,
+		LogicalHeight: m.LogicalHeight,
+		PixelWidth:    m.PixelWidth,
+		PixelHeight:   m.PixelHeight,
+	}
+}
+
+func permissionsFromResponse(resp *desktop.PermissionsResponse) V2PermissionsState {
+	out := V2PermissionsState{
+		ScreenRecording: "unsupported",
+		Accessibility:   "unsupported",
+	}
+	if resp == nil {
+		return out
+	}
+	for _, it := range resp.Items {
+		st := strings.TrimSpace(it.Status)
+		if st == "" {
+			continue
+		}
+		switch it.ID {
+		case "screen_recording":
+			out.ScreenRecording = st
+		case "accessibility":
+			out.Accessibility = st
+		}
+	}
+	return out
+}
+
+func permissionsFromHostStatus(st desktop.HostStatus) V2PermissionsState {
+	out := V2PermissionsState{
+		ScreenRecording: "unsupported",
+		Accessibility:   "unsupported",
+	}
+	if sr := strings.TrimSpace(st.ScreenRecording); sr != "" {
+		out.ScreenRecording = sr
+	}
+	if ax := strings.TrimSpace(st.Accessibility); ax != "" {
+		out.Accessibility = ax
+	}
+	return out
+}
+
+func v2ScreenStateFromCoord(sc desktop.ScreenState, target string) V2ScreenState {
+	t := strings.TrimSpace(sc.Target)
+	if t == "" {
+		t = target
+	}
+	owner := strings.TrimSpace(sc.Owner)
+	if owner == "" {
+		owner = desktop.OwnerIdle
+	}
+	return V2ScreenState{
+		Target: t,
+		Owner:  owner,
+	}
+}
+
+func (s *HTTPServer) localDisplayMetricsV2(ctx context.Context, eng *desktop.Engine, slot string) V2DisplayMetrics {
+	if hooks := s.v2LocalHooks; hooks != nil && hooks.displayMetrics != nil {
+		return displayMetricsToV2(hooks.displayMetrics(ctx, slot))
+	}
+	if eng == nil {
+		return V2DisplayMetrics{}
+	}
+	return displayMetricsToV2(eng.DisplayMetrics(ctx))
+}
+
+func (s *HTTPServer) localPermissionsV2(ctx context.Context, eng *desktop.Engine, slot string) V2PermissionsState {
+	if hooks := s.v2LocalHooks; hooks != nil && hooks.permissions != nil {
+		return hooks.permissions(ctx, slot)
+	}
+	if eng == nil {
+		return V2PermissionsState{ScreenRecording: "unsupported", Accessibility: "unsupported"}
+	}
+	resp, err := eng.Permissions(ctx)
+	if err != nil {
+		return V2PermissionsState{ScreenRecording: "unsupported", Accessibility: "unsupported"}
+	}
+	return permissionsFromResponse(resp)
+}
+
+func (s *HTTPServer) localSendInputV2(ctx context.Context, eng *desktop.Engine, slot string, ev desktop.UnifiedInput) error {
+	if eng != nil && !eng.StreamInputEnabled() {
+		return desktop.ErrInputDisabled
+	}
+	if hooks := s.v2LocalHooks; hooks != nil && hooks.sendInput != nil {
+		return hooks.sendInput(ctx, slot, ev)
+	}
+	if eng == nil {
+		return errors.New("desktop engine unavailable")
+	}
+	return eng.SendInput(ctx, ev)
+}
+
+func (s *HTTPServer) localClipboardGet(ctx context.Context, eng *desktop.Engine, slot string) (string, error) {
+	if hooks := s.v2LocalHooks; hooks != nil && hooks.clipboardGet != nil {
+		return hooks.clipboardGet(ctx, slot)
+	}
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var env []string
+	if eng != nil {
+		env = eng.Env()
+	}
+	return readLocalClipboardText(cctx, env)
+}
+
+func (s *HTTPServer) localClipboardSet(ctx context.Context, eng *desktop.Engine, slot string, text string) error {
+	if hooks := s.v2LocalHooks; hooks != nil && hooks.clipboardSet != nil {
+		return hooks.clipboardSet(ctx, slot, text)
+	}
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var env []string
+	if eng != nil {
+		env = eng.Env()
+	}
+	return writeLocalClipboardText(cctx, env, text)
+}
+
+func readLocalClipboardText(ctx context.Context, extraEnv []string) (string, error) {
+	runCmd := func(name string, args ...string) (string, error) {
+		cmd := exec.CommandContext(ctx, name, args...)
+		if len(extraEnv) > 0 {
+			cmd.Env = extraEnv
+		}
+		var out bytes.Buffer
+		cmd.Stdout = &limitedWriter{w: &out, rem: v2MaxClipboardBytes}
+		if err := cmd.Run(); err != nil {
+			return "", err
+		}
+		return out.String(), nil
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		return runCmd("/usr/bin/pbpaste")
+	case "linux":
+		if _, err := exec.LookPath("wl-paste"); err == nil {
+			if txt, rerr := runCmd("wl-paste", "--no-newline"); rerr == nil {
+				return txt, nil
+			}
+		}
+		if _, err := exec.LookPath("xclip"); err == nil {
+			return runCmd("xclip", "-o", "-selection", "clipboard")
+		}
+		if _, err := exec.LookPath("xsel"); err == nil {
+			return runCmd("xsel", "--clipboard", "--output")
+		}
+		return "", errors.New("clipboard tool not available on this host")
+	default:
+		return "", errors.New("clipboard read is not supported on this platform")
+	}
+}
+
+func writeLocalClipboardText(ctx context.Context, extraEnv []string, text string) error {
+	runCmd := func(name string, args ...string) error {
+		cmd := exec.CommandContext(ctx, name, args...)
+		if len(extraEnv) > 0 {
+			cmd.Env = extraEnv
+		}
+		cmd.Stdin = strings.NewReader(text)
+		return cmd.Run()
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		return runCmd("/usr/bin/pbcopy")
+	case "linux":
+		if _, err := exec.LookPath("wl-copy"); err == nil {
+			if werr := runCmd("wl-copy"); werr == nil {
+				return nil
+			}
+		}
+		if _, err := exec.LookPath("xclip"); err == nil {
+			return runCmd("xclip", "-i", "-selection", "clipboard")
+		}
+		if _, err := exec.LookPath("xsel"); err == nil {
+			return runCmd("xsel", "--clipboard", "--input")
+		}
+		return errors.New("clipboard tool not available on this host")
+	default:
+		return errors.New("clipboard write is not supported on this platform")
+	}
+}
+
+type limitedWriter struct {
+	w   io.Writer
+	rem int
+}
+
+func (l *limitedWriter) Write(p []byte) (int, error) {
+	if l.rem <= 0 {
+		return len(p), nil
+	}
+	n := len(p)
+	if n > l.rem {
+		n = l.rem
+	}
+	_, err := l.w.Write(p[:n])
+	l.rem -= n
+	if err != nil {
+		return n, err
+	}
+	return len(p), nil
+}
+
+// watchWSReset closes conn with StatusPolicyViolation ("token rotated") and cancels ctx
+// as soon as resetCh closes (API token rotation or server shutdown), bounding close-handshake
+// wait time so unresponsive half-open peers cannot stall graceful shutdown.
+func watchWSReset(ctx context.Context, cancel context.CancelFunc, resetCh <-chan struct{}, conn *websocket.Conn) {
+	go func() {
+		select {
+		case <-resetCh:
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_ = conn.Close(websocket.StatusPolicyViolation, "token rotated")
+			}()
+			select {
+			case <-done:
+			case <-time.After(500 * time.Millisecond):
+			}
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+}
+
+// handleDesktopV2ControlWS serves the independent Control & Input WebSocket:
+// GET /api/desktop/v2/control/ws?target=<id>
+func (s *HTTPServer) handleDesktopV2ControlWS(w http.ResponseWriter, r *http.Request) {
+	if !s.enforceClientProtocol(w, r) {
+		return
+	}
+	if !protocol.DesktopV2Enabled() {
+		writeV2DisabledResponse(w)
+		return
+	}
+	resetCh := s.sseResetChan()
+	select {
+	case <-resetCh:
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "token rotated"})
+		return
+	default:
+	}
+
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		InsecureSkipVerify: true, // Origin is verified by s.guard.
+	})
+	if err != nil {
+		return
+	}
+	conn.SetReadLimit(v2ControlReadLimit)
+	s.wsWG.Add(1)
+	defer s.wsWG.Done()
+	defer conn.CloseNow()
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	watchWSReset(ctx, cancel, resetCh, conn)
+
+	target := s.resolveDesktopTarget(r, "")
+	spec := desktop.ParseTarget(target)
+	selfHostID := s.selfHostID()
+	canonicalTarget := desktop.CanonicalTarget(target, selfHostID)
+
+	if spec.IsLocalFor(selfHostID) {
+		s.serveLocalDesktopV2ControlWS(ctx, conn, target, canonicalTarget, spec.VirtualSlot, false)
+		return
+	}
+	if spec.IsPeerHost(selfHostID) {
+		s.servePeerDesktopV2ControlWS(ctx, conn, target, canonicalTarget, spec)
+		return
+	}
+	s.serveNodeDesktopV2ControlWS(ctx, conn, target, canonicalTarget, spec)
+}
+
+// handlePeerDesktopV2ControlWS serves the peer-only Control & Input WebSocket:
+// GET /api/peer/desktop/v2/control/ws?slot=<slot>
+// Enforces local peerView ceiling on connect and peerControl ceiling on input/clipboard writes.
+func (s *HTTPServer) handlePeerDesktopV2ControlWS(w http.ResponseWriter, r *http.Request) {
+	if !s.enforceClientProtocol(w, r) {
+		return
+	}
+	if !protocol.DesktopV2Enabled() {
+		writeV2DisabledResponse(w)
+		return
+	}
+	if !s.peerDesktopViewAllowed() {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": V2ErrorMessage(ErrCodePeerViewDisabled),
+			"code":  ErrCodePeerViewDisabled,
+		})
+		return
+	}
+	resetCh := s.sseResetChan()
+	select {
+	case <-resetCh:
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "token rotated"})
+		return
+	default:
+	}
+
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		InsecureSkipVerify: true, // Origin is verified by s.guard.
+	})
+	if err != nil {
+		return
+	}
+	conn.SetReadLimit(v2ControlReadLimit)
+	s.wsWG.Add(1)
+	defer s.wsWG.Done()
+	defer conn.CloseNow()
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	watchWSReset(ctx, cancel, resetCh, conn)
+
+	slot := strings.TrimSpace(r.URL.Query().Get("slot"))
+	if slot == "" {
+		if rawTarget := strings.TrimSpace(r.URL.Query().Get("target")); rawTarget != "" {
+			slot = desktop.ParseTarget(rawTarget).VirtualSlot
+		}
+	}
+	selfHostID := s.selfHostID()
+	target := "local"
+	if slot != "" {
+		target = "virtual:" + slot
+	}
+	canonicalTarget := desktop.CanonicalTarget(target, selfHostID)
+	s.serveLocalDesktopV2ControlWS(ctx, conn, target, canonicalTarget, slot, true)
+}
+
+func (s *HTTPServer) serveLocalDesktopV2ControlWS(
+	ctx context.Context,
+	conn *websocket.Conn,
+	target string,
+	canonicalTarget string,
+	slot string,
+	peerMode bool,
+) {
+	var writeMu sync.Mutex
+	writeJSONMsg := func(v any) error {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		wctx, wcancel := context.WithTimeout(ctx, v2ControlWriteTimeout)
+		defer wcancel()
+		return conn.Write(wctx, websocket.MessageText, b)
+	}
+
+	eng, err := s.localDeskPool().ForSlot(slot)
+	if err != nil {
+		code := mapDesktopErrorCode(err)
+		if code == "" {
+			code = ErrCodeUnsupportedSlot
+		}
+		_ = writeJSONMsg(NewV2ErrorMsg(code, err.Error()))
+		_ = conn.Close(websocket.StatusUnsupportedData, "unsupported slot")
+		return
+	}
+
+	// Build and send hello immediately without waiting for any video frame.
+	initCtx, initCancel := context.WithTimeout(ctx, 2*time.Second)
+	metrics := s.localDisplayMetricsV2(initCtx, eng, slot)
+	perms := s.localPermissionsV2(initCtx, eng, slot)
+	initCancel()
+
+	targetState := "live"
+	if vst := eng.VirtualStatus(); vst.Virtual && vst.PowerState != "" && vst.PowerState != desktop.PowerRunning {
+		targetState = string(vst.PowerState)
+	}
+	inputEnabled := eng.StreamInputEnabled() && (!peerMode || s.peerDesktopControlAllowed())
+	screenState := v2ScreenStateFromCoord(s.desktopCoord().ScreenState(target), target)
+
+	var metricsMu sync.RWMutex
+	curMetrics := metrics
+	getMetrics := func() V2DisplayMetrics {
+		metricsMu.RLock()
+		defer metricsMu.RUnlock()
+		return curMetrics
+	}
+	setMetrics := func(m V2DisplayMetrics) {
+		metricsMu.Lock()
+		curMetrics = m
+		metricsMu.Unlock()
+	}
+
+	hello := V2ControlHelloMsg{
+		Type:            "hello",
+		Target:          target,
+		CanonicalTarget: canonicalTarget,
+		Platform:        runtime.GOOS,
+		TargetState:     targetState,
+		DisplayMetrics:  metrics,
+		InputEnabled:    inputEnabled,
+		Permissions:     perms,
+		Screen:          screenState,
+	}
+	if err := writeJSONMsg(hello); err != nil {
+		return
+	}
+
+	// Lightweight background state watcher pushes display/permission/screen diffs.
+	go func() {
+		ticker := time.NewTicker(v2ControlMonitorInterval)
+		defer ticker.Stop()
+		lastMetrics := metrics
+		lastPerms := perms
+		lastScreen := screenState
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			pctx, pcancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			nextMetrics := s.localDisplayMetricsV2(pctx, eng, slot)
+			nextPerms := s.localPermissionsV2(pctx, eng, slot)
+			pcancel()
+			if nextMetrics != lastMetrics && (nextMetrics.LogicalWidth > 0 || nextMetrics.PixelWidth > 0) {
+				lastMetrics = nextMetrics
+				setMetrics(nextMetrics)
+				_ = writeJSONMsg(V2DisplayMetricsMsg{
+					Type:          "display_metrics",
+					LogicalX:      nextMetrics.LogicalX,
+					LogicalY:      nextMetrics.LogicalY,
+					LogicalWidth:  nextMetrics.LogicalWidth,
+					LogicalHeight: nextMetrics.LogicalHeight,
+					PixelWidth:    nextMetrics.PixelWidth,
+					PixelHeight:   nextMetrics.PixelHeight,
+				})
+			}
+			if nextPerms != lastPerms {
+				lastPerms = nextPerms
+				_ = writeJSONMsg(V2PermissionsMsg{
+					Type:            "permissions",
+					ScreenRecording: nextPerms.ScreenRecording,
+					Accessibility:   nextPerms.Accessibility,
+				})
+			}
+			nextScreen := v2ScreenStateFromCoord(s.desktopCoord().ScreenState(target), target)
+			if nextScreen != lastScreen {
+				lastScreen = nextScreen
+				_ = writeJSONMsg(V2ScreenStateMsg{
+					Type:   "screen_state",
+					Target: nextScreen.Target,
+					Owner:  nextScreen.Owner,
+				})
+			}
+		}
+	}()
+
+	dispatcher := newInputDispatcher(
+		ctx,
+		func(ictx context.Context, ev desktop.UnifiedInput) error {
+			if peerMode && !s.peerDesktopControlAllowed() {
+				return errors.New(ErrCodePeerControlDisabled)
+			}
+			return s.localSendInputV2(ictx, eng, slot, ev)
+		},
+		func(id uint64, isMove bool, err error) {
+			if err != nil {
+				code := mapDesktopErrorCode(err)
+				_ = writeJSONMsg(V2InputAckMsg{
+					Type:  "input_ack",
+					ID:    id,
+					OK:    false,
+					Code:  code,
+					Error: v2ErrorDetail(code, err),
+				})
+				return
+			}
+			if !isMove && id > 0 {
+				_ = writeJSONMsg(V2InputAckMsg{
+					Type: "input_ack",
+					ID:   id,
+					OK:   true,
+				})
+			}
+		},
+	)
+	defer dispatcher.Close()
+
+	for {
+		_, data, rerr := conn.Read(ctx)
+		if rerr != nil {
+			return
+		}
+		var msg V2ControlClientMsg
+		if json.Unmarshal(data, &msg) != nil {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(msg.Type)) {
+		case "ping":
+			_ = writeJSONMsg(V2PongMsg{Type: "pong", TS: msg.TS})
+
+		case "blur":
+			dispatcher.EnqueueBlur()
+
+		case "input":
+			if msg.Event == nil {
+				if msg.ID > 0 {
+					_ = writeJSONMsg(V2InputAckMsg{
+						Type:  "input_ack",
+						ID:    msg.ID,
+						OK:    false,
+						Error: "missing input event",
+					})
+				}
+				continue
+			}
+			if peerMode && !s.peerDesktopControlAllowed() {
+				_ = writeJSONMsg(V2InputAckMsg{
+					Type:  "input_ack",
+					ID:    msg.ID,
+					OK:    false,
+					Code:  ErrCodePeerControlDisabled,
+					Error: V2ErrorMessage(ErrCodePeerControlDisabled),
+				})
+				continue
+			}
+			ev := v2EventToUnified(*msg.Event, getMetrics())
+			if !dispatcher.Enqueue(msg.ID, ev) {
+				_ = writeJSONMsg(V2InputAckMsg{
+					Type:  "input_ack",
+					ID:    msg.ID,
+					OK:    false,
+					Code:  ErrCodeInputOverloaded,
+					Error: V2ErrorMessage(ErrCodeInputOverloaded),
+				})
+			}
+
+		case "clipboard_get":
+			if peerMode && !s.peerDesktopViewAllowed() {
+				_ = writeJSONMsg(V2ClipboardDataMsg{
+					Type:  "clipboard_data",
+					ID:    msg.ID,
+					OK:    false,
+					Code:  ErrCodePeerViewDisabled,
+					Error: V2ErrorMessage(ErrCodePeerViewDisabled),
+				})
+				continue
+			}
+			txt, cerr := s.localClipboardGet(ctx, eng, slot)
+			if cerr != nil {
+				_ = writeJSONMsg(V2ClipboardDataMsg{
+					Type:  "clipboard_data",
+					ID:    msg.ID,
+					OK:    false,
+					Error: cerr.Error(),
+				})
+				continue
+			}
+			if len(txt) > v2MaxClipboardBytes {
+				txt = txt[:v2MaxClipboardBytes]
+			}
+			_ = writeJSONMsg(V2ClipboardDataMsg{
+				Type: "clipboard_data",
+				ID:   msg.ID,
+				OK:   true,
+				Text: txt,
+			})
+
+		case "clipboard_set":
+			if peerMode && !s.peerDesktopControlAllowed() {
+				_ = writeJSONMsg(V2ClipboardDataMsg{
+					Type:  "clipboard_data",
+					ID:    msg.ID,
+					OK:    false,
+					Code:  ErrCodePeerControlDisabled,
+					Error: V2ErrorMessage(ErrCodePeerControlDisabled),
+				})
+				continue
+			}
+			if !eng.StreamInputEnabled() {
+				_ = writeJSONMsg(V2ClipboardDataMsg{
+					Type:  "clipboard_data",
+					ID:    msg.ID,
+					OK:    false,
+					Code:  ErrCodeInputDisabled,
+					Error: V2ErrorMessage(ErrCodeInputDisabled),
+				})
+				continue
+			}
+			if len(msg.Text) > v2MaxClipboardBytes {
+				_ = writeJSONMsg(V2ClipboardDataMsg{
+					Type:  "clipboard_data",
+					ID:    msg.ID,
+					OK:    false,
+					Code:  "clipboard_too_large",
+					Error: "clipboard text exceeds 256 KiB limit",
+				})
+				continue
+			}
+			if cerr := s.localClipboardSet(ctx, eng, slot, msg.Text); cerr != nil {
+				_ = writeJSONMsg(V2ClipboardDataMsg{
+					Type:  "clipboard_data",
+					ID:    msg.ID,
+					OK:    false,
+					Error: cerr.Error(),
+				})
+				continue
+			}
+			_ = writeJSONMsg(V2ClipboardDataMsg{
+				Type: "clipboard_data",
+				ID:   msg.ID,
+				OK:   true,
+			})
+		}
+	}
+}
+
+func v2EventToUnified(ev V2InputEvent, metrics V2DisplayMetrics) desktop.UnifiedInput {
+	u := ev.ToUnifiedInput(metrics)
+	u.ClickCount = ev.ClickCount
+	if u.X == nil && ev.NX != nil && ev.NY != nil && !math.IsNaN(*ev.NX) && !math.IsInf(*ev.NX, 0) && !math.IsNaN(*ev.NY) && !math.IsInf(*ev.NY, 0) {
+		nx := clampFloat64(*ev.NX, 0, 1)
+		ny := clampFloat64(*ev.NY, 0, 1)
+		u.NX = &nx
+		u.NY = &ny
+	}
+	return u
+}
+
+func (s *HTTPServer) servePeerDesktopV2ControlWS(
+	ctx context.Context,
+	conn *websocket.Conn,
+	target string,
+	canonicalTarget string,
+	spec desktop.TargetSpec,
+) {
+	endpoint := "/api/peer/desktop/v2/control/ws"
+	if spec.VirtualSlot != "" {
+		endpoint += "?slot=" + url.QueryEscape(spec.VirtualSlot)
+	}
+	peerConn, resp, cleanup, err := s.dialPeerWebSocket(ctx, spec.HostID, endpoint, nil)
+	if err == nil {
+		defer cleanup()
+		defer peerConn.CloseNow()
+		_ = splicePeerWebSockets(ctx, conn, peerConn, v2ControlReadLimit, 512<<10)
+		return
+	}
+
+	var writeMu sync.Mutex
+	writeJSONMsg := func(v any) error {
+		b, merr := json.Marshal(v)
+		if merr != nil {
+			return merr
+		}
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		wctx, wcancel := context.WithTimeout(ctx, v2ControlWriteTimeout)
+		defer wcancel()
+		return conn.Write(wctx, websocket.MessageText, b)
+	}
+
+	if resp != nil && resp.StatusCode == http.StatusForbidden {
+		code, detail := readPeerErrorResponse(resp)
+		if code == "" {
+			code = ErrCodePeerViewDisabled
+		}
+		_ = writeJSONMsg(NewV2ErrorMsg(code, detail))
+		_ = conn.Close(websocket.StatusPolicyViolation, code)
+		return
+	}
+
+	// Legacy peer without /api/peer/desktop/v2/control/ws (404 / 501): bridge over pooled peer HTTP APIs.
+	if resp != nil && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusNotImplemented) {
+		s.serveLegacyPeerDesktopV2ControlWS(ctx, conn, target, canonicalTarget, spec, writeJSONMsg)
+		return
+	}
+
+	// Peer unreachable / offline.
+	_ = writeJSONMsg(V2ControlHelloMsg{
+		Type:            "hello",
+		Target:          target,
+		CanonicalTarget: canonicalTarget,
+		TargetState:     "offline",
+		InputEnabled:    false,
+		Permissions:     V2PermissionsState{ScreenRecording: "unsupported", Accessibility: "unsupported"},
+		Screen:          v2ScreenStateFromCoord(s.desktopCoord().ScreenState(target), target),
+	})
+	_ = writeJSONMsg(V2TargetStateMsg{
+		Type:   "target_state",
+		Target: target,
+		State:  "offline",
+		Code:   ErrCodeTargetOffline,
+		Error:  v2ErrorDetail(ErrCodeTargetOffline, err),
+	})
+	_ = writeJSONMsg(NewV2ErrorMsg(ErrCodeTargetOffline, err.Error()))
+	_ = conn.Close(websocket.StatusGoingAway, "peer offline")
+}
+
+func (s *HTTPServer) serveLegacyPeerDesktopV2ControlWS(
+	ctx context.Context,
+	conn *websocket.Conn,
+	target string,
+	canonicalTarget string,
+	spec desktop.TargetSpec,
+	writeJSONMsg func(any) error,
+) {
+	q := ""
+	if spec.VirtualSlot != "" {
+		q = "?slot=" + url.QueryEscape(spec.VirtualSlot)
+	}
+	var peerState struct {
+		Status           desktop.HostStatus `json:"status"`
+		AllowPeerView    bool               `json:"allowPeerView"`
+		AllowPeerControl bool               `json:"allowPeerControl"`
+	}
+	stCtx, stCancel := context.WithTimeout(ctx, 4*time.Second)
+	stErr := s.callPeerDesktopJSON(stCtx, spec.HostID, http.MethodGet, "/api/peer/desktop/state"+q, nil, &peerState)
+	stCancel()
+
+	if stErr != nil {
+		code := mapDesktopErrorCode(stErr)
+		if code == "" {
+			code = ErrCodeTargetOffline
+		}
+		_ = writeJSONMsg(NewV2ErrorMsg(code, stErr.Error()))
+		_ = conn.Close(websocket.StatusGoingAway, code)
+		return
+	}
+
+	metrics := V2DisplayMetrics{
+		LogicalX:      peerState.Status.LogicalX,
+		LogicalY:      peerState.Status.LogicalY,
+		LogicalWidth:  peerState.Status.LogicalWidth,
+		LogicalHeight: peerState.Status.LogicalHeight,
+		PixelWidth:    int(math.Round(peerState.Status.LogicalWidth)),
+		PixelHeight:   int(math.Round(peerState.Status.LogicalHeight)),
+	}
+	targetState := "live"
+	if peerState.Status.Virtual && peerState.Status.PowerState != "" && peerState.Status.PowerState != string(desktop.PowerRunning) {
+		targetState = peerState.Status.PowerState
+	}
+
+	if err := writeJSONMsg(V2ControlHelloMsg{
+		Type:            "hello",
+		Target:          target,
+		CanonicalTarget: canonicalTarget,
+		Platform:        peerState.Status.Platform,
+		TargetState:     targetState,
+		DisplayMetrics:  metrics,
+		InputEnabled:    peerState.AllowPeerControl,
+		Permissions:     permissionsFromHostStatus(peerState.Status),
+		Screen:          v2ScreenStateFromCoord(s.desktopCoord().ScreenState(target), target),
+	}); err != nil {
+		return
+	}
+
+	dispatcher := newInputDispatcher(
+		ctx,
+		func(ictx context.Context, ev desktop.UnifiedInput) error {
+			return s.callPeerDesktopJSON(ictx, spec.HostID, http.MethodPost, "/api/peer/desktop/input", withSlotInput(ev, spec.VirtualSlot), nil)
+		},
+		func(id uint64, isMove bool, err error) {
+			if err != nil {
+				code := mapDesktopErrorCode(err)
+				_ = writeJSONMsg(V2InputAckMsg{
+					Type:  "input_ack",
+					ID:    id,
+					OK:    false,
+					Code:  code,
+					Error: v2ErrorDetail(code, err),
+				})
+				return
+			}
+			if !isMove && id > 0 {
+				_ = writeJSONMsg(V2InputAckMsg{
+					Type: "input_ack",
+					ID:   id,
+					OK:   true,
+				})
+			}
+		},
+	)
+	defer dispatcher.Close()
+
+	for {
+		_, data, rerr := conn.Read(ctx)
+		if rerr != nil {
+			return
+		}
+		var msg V2ControlClientMsg
+		if json.Unmarshal(data, &msg) != nil {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(msg.Type)) {
+		case "ping":
+			_ = writeJSONMsg(V2PongMsg{Type: "pong", TS: msg.TS})
+		case "blur":
+			dispatcher.EnqueueBlur()
+		case "input":
+			if msg.Event == nil {
+				continue
+			}
+			ev := v2EventToUnified(*msg.Event, metrics)
+			if !dispatcher.Enqueue(msg.ID, ev) {
+				_ = writeJSONMsg(V2InputAckMsg{
+					Type:  "input_ack",
+					ID:    msg.ID,
+					OK:    false,
+					Code:  ErrCodeInputOverloaded,
+					Error: V2ErrorMessage(ErrCodeInputOverloaded),
+				})
+			}
+		case "clipboard_get", "clipboard_set":
+			_ = writeJSONMsg(V2ClipboardDataMsg{
+				Type:  "clipboard_data",
+				ID:    msg.ID,
+				OK:    false,
+				Error: "clipboard sync requires desktop v2 on peer host",
+			})
+		}
+	}
+}
+
+func (s *HTTPServer) serveNodeDesktopV2ControlWS(
+	ctx context.Context,
+	conn *websocket.Conn,
+	target string,
+	canonicalTarget string,
+	spec desktop.TargetSpec,
+) {
+	var writeMu sync.Mutex
+	writeJSONMsg := func(v any) error {
+		b, merr := json.Marshal(v)
+		if merr != nil {
+			return merr
+		}
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		wctx, wcancel := context.WithTimeout(ctx, v2ControlWriteTimeout)
+		defer wcancel()
+		return conn.Write(wctx, websocket.MessageText, b)
+	}
+
+	if _, msg, _, ok := s.checkRemoteDesktopCapability(spec.NodeID, spec.VirtualSlot, ""); !ok {
+		_ = writeJSONMsg(NewV2ErrorMsg(ErrCodeUnsupportedSlot, msg))
+		_ = conn.Close(websocket.StatusUnsupportedData, "unsupported slot")
+		return
+	}
+
+	n, found := s.nodes().Get(spec.NodeID)
+	online := found && n.Connected
+	platform := n.OS
+	targetState := "offline"
+	var metrics V2DisplayMetrics
+	perms := V2PermissionsState{ScreenRecording: "unsupported", Accessibility: "unsupported"}
+
+	if online {
+		targetState = "live"
+		var st desktop.HostStatus
+		stCtx, stCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+		if err := s.callRemoteDesktop(stCtx, spec.NodeID, "desktop_status", withSlotArg(map[string]any{}, spec.VirtualSlot), 2500*time.Millisecond, &st); err == nil {
+			if st.Platform != "" {
+				platform = st.Platform
+			}
+			metrics = V2DisplayMetrics{
+				LogicalX:      st.LogicalX,
+				LogicalY:      st.LogicalY,
+				LogicalWidth:  st.LogicalWidth,
+				LogicalHeight: st.LogicalHeight,
+				PixelWidth:    int(math.Round(st.LogicalWidth)),
+				PixelHeight:   int(math.Round(st.LogicalHeight)),
+			}
+			perms = permissionsFromHostStatus(st)
+			if st.Virtual && st.PowerState != "" && st.PowerState != string(desktop.PowerRunning) {
+				targetState = st.PowerState
+			}
+		}
+		stCancel()
+	}
+
+	if err := writeJSONMsg(V2ControlHelloMsg{
+		Type:            "hello",
+		Target:          target,
+		CanonicalTarget: canonicalTarget,
+		Platform:        platform,
+		TargetState:     targetState,
+		DisplayMetrics:  metrics,
+		InputEnabled:    online,
+		Permissions:     perms,
+		Screen:          v2ScreenStateFromCoord(s.desktopCoord().ScreenState(target), target),
+	}); err != nil {
+		return
+	}
+
+	dispatcher := newInputDispatcher(
+		ctx,
+		func(ictx context.Context, ev desktop.UnifiedInput) error {
+			return s.callRemoteDesktop(ictx, spec.NodeID, "desktop_input", withSlotInput(ev, spec.VirtualSlot), v2InputSendTimeout, nil)
+		},
+		func(id uint64, isMove bool, err error) {
+			if err != nil {
+				code := mapDesktopErrorCode(err)
+				_ = writeJSONMsg(V2InputAckMsg{
+					Type:  "input_ack",
+					ID:    id,
+					OK:    false,
+					Code:  code,
+					Error: v2ErrorDetail(code, err),
+				})
+				return
+			}
+			if !isMove && id > 0 {
+				_ = writeJSONMsg(V2InputAckMsg{
+					Type: "input_ack",
+					ID:   id,
+					OK:   true,
+				})
+			}
+		},
+	)
+	defer dispatcher.Close()
+
+	for {
+		_, data, rerr := conn.Read(ctx)
+		if rerr != nil {
+			return
+		}
+		var msg V2ControlClientMsg
+		if json.Unmarshal(data, &msg) != nil {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(msg.Type)) {
+		case "ping":
+			_ = writeJSONMsg(V2PongMsg{Type: "pong", TS: msg.TS})
+		case "blur":
+			dispatcher.EnqueueBlur()
+		case "input":
+			if msg.Event == nil {
+				continue
+			}
+			ev := v2EventToUnified(*msg.Event, metrics)
+			if !dispatcher.Enqueue(msg.ID, ev) {
+				_ = writeJSONMsg(V2InputAckMsg{
+					Type:  "input_ack",
+					ID:    msg.ID,
+					OK:    false,
+					Code:  ErrCodeInputOverloaded,
+					Error: V2ErrorMessage(ErrCodeInputOverloaded),
+				})
+			}
+		case "clipboard_get", "clipboard_set":
+			_ = writeJSONMsg(V2ClipboardDataMsg{
+				Type:  "clipboard_data",
+				ID:    msg.ID,
+				OK:    false,
+				Error: "clipboard sync is not supported on execution nodes yet",
+			})
+		}
+	}
+}

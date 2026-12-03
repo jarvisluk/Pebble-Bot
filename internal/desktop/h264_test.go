@@ -2,6 +2,8 @@ package desktop
 
 import (
 	"bytes"
+	"encoding/hex"
+	"strings"
 	"testing"
 )
 
@@ -127,5 +129,141 @@ func TestHighBitratePresetsAndCodec(t *testing.T) {
 	}
 	if NormalizeVideoCodec("") != "h264" {
 		t.Fatalf("expected default h264 normalization")
+	}
+}
+
+func TestAnnexBToAVCCAndGoldenAVCCConfig(t *testing.T) {
+	t.Parallel()
+	// Exact SPS/PPS from docs/remote-desktop-v2.md §4.2 Golden Example.
+	sps := []byte{0x67, 0x64, 0x00, 0x28, 0xAC}
+	pps := []byte{0x68, 0xCE, 0x38, 0x80}
+	idr := []byte{0x65, 0x88, 0x84, 0x21}
+
+	var annexB bytes.Buffer
+	annexB.Write([]byte{0x00, 0x00, 0x00, 0x01})
+	annexB.Write(sps)
+	annexB.Write([]byte{0x00, 0x00, 0x01})
+	annexB.Write(pps)
+	annexB.Write([]byte{0x00, 0x00, 0x00, 0x01})
+	annexB.Write(idr)
+
+	avcc, paramSets, hasIDR := AnnexBToAVCC(annexB.Bytes(), false)
+	if !hasIDR {
+		t.Fatal("expected hasIDR=true")
+	}
+	if len(paramSets) != 2 || !bytes.Equal(paramSets[0], sps) || !bytes.Equal(paramSets[1], pps) {
+		t.Fatalf("unexpected paramSets: %x", paramSets)
+	}
+	wantAVCC := []byte{0x00, 0x00, 0x00, 0x04, 0x65, 0x88, 0x84, 0x21}
+	if !bytes.Equal(avcc, wantAVCC) {
+		t.Fatalf("AVCC = %x, want %x", avcc, wantAVCC)
+	}
+
+	avcC, codecStr, err := BuildAVCCConfig(sps, pps)
+	if err != nil {
+		t.Fatalf("BuildAVCCConfig: %v", err)
+	}
+	if codecStr != "avc1.640028" {
+		t.Fatalf("codecStr = %q, want avc1.640028", codecStr)
+	}
+	wantAVCCBox, _ := hex.DecodeString("01640028ffe1000567640028ac01000468ce3880")
+	if !bytes.Equal(avcC, wantAVCCBox) {
+		t.Fatalf("avcC = %x, want %x", avcC, wantAVCCBox)
+	}
+
+	// Verify CodecConfigV2.EncodePayload matches the 50-byte Golden Payload in §4.2 byte-for-byte.
+	cfg := CodecConfigV2{
+		Codec:       "h264",
+		CodecString: codecStr,
+		Description: avcC,
+		ParamSets:   paramSets,
+	}
+	payload := cfg.EncodePayload()
+	wantPayloadHex := "0b617663312e363430303238" +
+		"001401640028ffe1000567640028ac01000468ce3880" +
+		"02" +
+		"07000567640028ac" +
+		"08000468ce3880"
+	wantPayload, _ := hex.DecodeString(wantPayloadHex)
+	if !bytes.Equal(payload, wantPayload) {
+		t.Fatalf("CodecConfig payload mismatch:\n got: %x\nwant: %x", payload, wantPayload)
+	}
+}
+
+func TestBuildHVCCConfigAndHEVCAnnexBToAVCC(t *testing.T) {
+	t.Parallel()
+	// Synthetic HEVC VPS (type 32 -> 0x40, 0x01), SPS (type 33 -> 0x42, 0x01), PPS (type 34 -> 0x44, 0x01).
+	// SPS RBSP:
+	//   byte 0: vps_id=0 (4b), max_sub_layers_minus1=0 (3b), temporal_id_nesting=1 (1b) -> 0x01
+	//   byte 1: profile_space=0 (2b), tier_flag=0 (1b), profile_idc=1 (5b) -> 0x01
+	//   bytes 2..5: profile_compatibility_flags = 0x60000000 (Main + Main10 -> reversed = 0x6)
+	//   bytes 6..11: constraint_indicator_flags = 90 00 00 00 00 00 (includes 00 00 03 emulation prevention test!)
+	//   byte 12: general_level_idc = 120 (0x78 -> L120)
+	vps := []byte{0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x01, 0x60}
+	sps := []byte{
+		0x42, 0x01, // HEVC NAL header (type 33)
+		0x01,                   // vps=0, maxSubLayersMinus1=0, temporalNesting=1
+		0x01,                   // space=0, tier=0, profile=1 (Main)
+		0x60, 0x00, 0x00, 0x03, 0x00, // 0x60 0x00 0x00 [EPB 0x03] 0x00 -> 0x60000000
+		0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, // 90 00 00 00 00 00 with EPBs
+		0x78, // general_level_idc = 120
+	}
+	pps := []byte{0x44, 0x01, 0xC1, 0x72, 0xB4, 0x62, 0x40}
+	idr := []byte{0x26, 0x01, 0xAF, 0x09, 0x40} // IDR_W_RADL (type 19 -> (19<<1)=0x26)
+
+	var annexB bytes.Buffer
+	for _, nal := range [][]byte{vps, sps, pps, idr} {
+		annexB.Write([]byte{0x00, 0x00, 0x00, 0x01})
+		annexB.Write(nal)
+	}
+	hvccAU, paramSets, hasIDR := AnnexBToAVCC(annexB.Bytes(), true)
+	if !hasIDR || len(paramSets) != 3 {
+		t.Fatalf("HEVC AnnexBToAVCC: hasIDR=%v paramSets=%d", hasIDR, len(paramSets))
+	}
+	if len(hvccAU) != 4+len(idr) {
+		t.Fatalf("unexpected HVCC AU len=%d, want %d", len(hvccAU), 4+len(idr))
+	}
+
+	hvcC, codecStr, err := BuildHVCCConfig(vps, sps, pps)
+	if err != nil {
+		t.Fatalf("BuildHVCCConfig: %v", err)
+	}
+	if codecStr != "hvc1.1.6.L120.90" {
+		t.Fatalf("HEVC codecStr = %q, want hvc1.1.6.L120.90", codecStr)
+	}
+	parsedCodec, err := ParseCodecStringFromHVCC(hvcC)
+	if err != nil || parsedCodec != codecStr {
+		t.Fatalf("ParseCodecStringFromHVCC = (%q, %v), want %q", parsedCodec, err, codecStr)
+	}
+	if hvcC[0] != 0x01 || hvcC[22] != 3 {
+		t.Fatalf("unexpected hvcC header: version=%d numArrays=%d", hvcC[0], hvcC[22])
+	}
+}
+
+func TestBuildFFmpegLinuxArgsX11GrabAndVAAPI(t *testing.T) {
+	t.Setenv("DISPLAY", ":42")
+	cfg := VideoPresetConfig{FPS: 30, MaxDim: 1600, BitrateKbps: 3000}
+
+	// 1. Native DISPLAY honored from os.Getenv("DISPLAY") + -video_size passed.
+	args := buildFFmpegH264ArgsForOS("linux", "libx264", nil, 1920, 1080, 1600, 900, cfg)
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "-f x11grab -framerate 30 -video_size 1920x1080 -i :42") {
+		t.Fatalf("missing x11grab video_size or DISPLAY from env: %s", joined)
+	}
+
+	// 2. Explicit extraEnv DISPLAY overrides process DISPLAY, and h264_vaapi uses VAAPI encoder (not libx264).
+	vaapiArgs := buildFFmpegH264ArgsForOS("linux", "h264_vaapi", []string{"DISPLAY=:99"}, 1920, 1080, 1600, 900, cfg)
+	vaapiJoined := strings.Join(vaapiArgs, " ")
+	if !strings.Contains(vaapiJoined, "-vaapi_device /dev/dri/renderD128") {
+		t.Fatalf("missing -vaapi_device for h264_vaapi: %s", vaapiJoined)
+	}
+	if !strings.Contains(vaapiJoined, "-i :99") {
+		t.Fatalf("expected extraEnv DISPLAY=:99 to override process DISPLAY: %s", vaapiJoined)
+	}
+	if !strings.Contains(vaapiJoined, "-c:v h264_vaapi") || strings.Contains(vaapiJoined, "libx264") {
+		t.Fatalf("h264_vaapi fell through to libx264: %s", vaapiJoined)
+	}
+	if !strings.Contains(vaapiJoined, "-vf scale=1600:900:flags=fast_bilinear,format=nv12,hwupload") {
+		t.Fatalf("expected combined VAAPI -vf filter: %s", vaapiJoined)
 	}
 }

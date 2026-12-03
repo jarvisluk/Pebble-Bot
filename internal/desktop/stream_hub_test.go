@@ -215,3 +215,544 @@ func TestCanonicalTargetGrammarAndInputSession(t *testing.T) {
 		t.Fatal("expected second ReleaseEvents() call to be empty")
 	}
 }
+
+func makeTestAnnexBIDR(sps, pps, idr []byte) []byte {
+	var out []byte
+	for _, nal := range [][]byte{sps, pps, idr} {
+		out = append(out, 0x00, 0x00, 0x00, 0x01)
+		out = append(out, nal...)
+	}
+	return out
+}
+
+func makeTestAnnexBDelta(tag byte) []byte {
+	return []byte{0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, tag, 0x11}
+}
+
+func TestStreamHubV2StaticScreenLateJoinReplayUnder100ms(t *testing.T) {
+	t.Parallel()
+	sps := []byte{0x67, 0x64, 0x00, 0x28, 0xAC}
+	pps := []byte{0x68, 0xCE, 0x38, 0x80}
+	idr := []byte{0x65, 0x88, 0x84, 0x21}
+	deltaTrigger := make(chan struct{}, 1)
+
+	ctrl := &fakeStreamControl{}
+	hub := NewStreamHub(func(
+		ctx context.Context,
+		preset, codec string,
+		onMeta func(H264Meta) error,
+		onReady func(StreamControl),
+		onChunk func(H264Chunk) error,
+	) error {
+		_ = onMeta(H264Meta{Width: 1920, Height: 1080, LogicalWidth: 1920, LogicalHeight: 1080, FPS: 30, Preset: preset, Codec: codec, Backend: "fake"})
+		if onReady != nil {
+			onReady(ctrl)
+		}
+		// Emit exactly 1 IDR then stay completely idle (static screen) until deltaTrigger or cancel.
+		if err := onChunk(H264Chunk{Data: makeTestAnnexBIDR(sps, pps, idr), Key: true, PTSUs: 1000}); err != nil {
+			return err
+		}
+		select {
+		case <-deltaTrigger:
+			_ = onChunk(H264Chunk{Data: makeTestAnnexBDelta(0x01), Key: false, PTSUs: 2000})
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	defer hub.Close()
+
+	// Viewer 1: cold start.
+	v1Ctx, v1Cancel := context.WithCancel(context.Background())
+	defer v1Cancel()
+	v1Pkts := make(chan VideoPacketV2, 8)
+	go func() {
+		_ = hub.SubscribeV2(v1Ctx, "medium", "h264", nil, nil, func(p VideoPacketV2) error {
+			v1Pkts <- p
+			return nil
+		})
+	}()
+	for i, wantKind := range []PacketKind{PacketCodecConfig, PacketVideoFrame} {
+		select {
+		case p := <-v1Pkts:
+			if p.Kind != wantKind || p.Epoch != 1 {
+				t.Fatalf("viewer 1 pkt[%d] = (%v, epoch=%d), want (%v, 1)", i, p.Kind, p.Epoch, wantKind)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("viewer 1 timed out on pkt[%d]", i)
+		}
+	}
+
+	// Viewer 2: late join on completely static screen -> must receive cached [CodecConfig, IDR] in <100ms!
+	v2Ctx, v2Cancel := context.WithCancel(context.Background())
+	defer v2Cancel()
+	v2Pkts := make(chan VideoPacketV2, 8)
+	t0 := time.Now()
+	go func() {
+		_ = hub.SubscribeV2(v2Ctx, "medium", "h264", nil, nil, func(p VideoPacketV2) error {
+			v2Pkts <- p
+			return nil
+		})
+	}()
+	var v2Cfg, v2IDR VideoPacketV2
+	select {
+	case v2Cfg = <-v2Pkts:
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("late-join viewer 2 did not receive cached CodecConfig within 100ms")
+	}
+	select {
+	case v2IDR = <-v2Pkts:
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("late-join viewer 2 did not receive cached IDR within 100ms")
+	}
+	if elapsed := time.Since(t0); elapsed >= 100*time.Millisecond {
+		t.Fatalf("late-join replay took %v, want <100ms", elapsed)
+	}
+	if v2Cfg.Kind != PacketCodecConfig || v2Cfg.Config == nil || v2Cfg.Config.CodecString != "avc1.640028" {
+		t.Fatalf("unexpected replayed CodecConfig: %+v", v2Cfg)
+	}
+	if v2IDR.Kind != PacketVideoFrame || v2IDR.Flags&FlagIDR == 0 || v2IDR.Flags&FlagIdleHeartbeat == 0 {
+		t.Fatalf("expected replayed IDR with FlagIDR|FlagIdleHeartbeat, got flags=0x%02x", v2IDR.Flags)
+	}
+
+	// Because screen was static (lastSeq == lastIDRSeq), the next live delta is directly decodable by viewer 2.
+	deltaTrigger <- struct{}{}
+	select {
+	case d := <-v2Pkts:
+		if d.Kind != PacketVideoFrame || d.Flags&FlagIDR != 0 || d.Seq <= v2IDR.Seq {
+			t.Fatalf("expected valid next delta after static replay, got %+v (prev seq %d)", d, v2IDR.Seq)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("viewer 2 did not receive subsequent live delta")
+	}
+}
+
+func TestStreamHubV2LateJoinWhileLiveAheadMarksDiscontinuity(t *testing.T) {
+	t.Parallel()
+	sps := []byte{0x67, 0x64, 0x00, 0x28, 0xAC}
+	pps := []byte{0x68, 0xCE, 0x38, 0x80}
+	idr := []byte{0x65, 0x88, 0x84, 0x21}
+
+	keyReqCh := make(chan struct{}, 4)
+	ctrl := &callbackStreamControl{
+		onKey: func() {
+			select {
+			case keyReqCh <- struct{}{}:
+			default:
+			}
+		},
+	}
+	deltasSent := make(chan struct{})
+
+	hub := NewStreamHub(func(
+		ctx context.Context,
+		preset, codec string,
+		onMeta func(H264Meta) error,
+		onReady func(StreamControl),
+		onChunk func(H264Chunk) error,
+	) error {
+		_ = onMeta(H264Meta{Width: 1280, Height: 720, LogicalWidth: 1280, LogicalHeight: 720, FPS: 30, Preset: preset, Codec: codec})
+		if onReady != nil {
+			onReady(ctrl)
+		}
+		_ = onChunk(H264Chunk{Data: makeTestAnnexBIDR(sps, pps, idr), Key: true, PTSUs: 100})
+		_ = onChunk(H264Chunk{Data: makeTestAnnexBDelta(1), Key: false, PTSUs: 200})
+		_ = onChunk(H264Chunk{Data: makeTestAnnexBDelta(2), Key: false, PTSUs: 300})
+		close(deltasSent)
+
+		select {
+		case <-keyReqCh:
+			// Emit one intervening delta (must be dropped by late joiner) then the live IDR.
+			_ = onChunk(H264Chunk{Data: makeTestAnnexBDelta(3), Key: false, PTSUs: 400})
+			_ = onChunk(H264Chunk{Data: makeTestAnnexBIDR(sps, pps, idr), Key: true, PTSUs: 500})
+			_ = onChunk(H264Chunk{Data: makeTestAnnexBDelta(4), Key: false, PTSUs: 600})
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	defer hub.Close()
+
+	// Keep stream alive with viewer 1.
+	v1Ctx, v1Cancel := context.WithCancel(context.Background())
+	defer v1Cancel()
+	go func() {
+		_ = hub.SubscribeV2(v1Ctx, "medium", "h264", nil, nil, func(VideoPacketV2) error { return nil })
+	}()
+	<-deltasSent
+
+	// Viewer 2 joins when lastSeq > lastIDRSeq.
+	v2Ctx, v2Cancel := context.WithCancel(context.Background())
+	defer v2Cancel()
+	v2Pkts := make(chan VideoPacketV2, 16)
+	go func() {
+		_ = hub.SubscribeV2(v2Ctx, "medium", "h264", nil, nil, func(p VideoPacketV2) error {
+			v2Pkts <- p
+			return nil
+		})
+	}()
+
+	var seqs []uint32
+	var gotDiscontinuityIDR bool
+	var gotPostIDRDelta bool
+	deadline := time.After(2 * time.Second)
+	for !gotPostIDRDelta {
+		select {
+		case p := <-v2Pkts:
+			if len(seqs) > 0 && p.Seq <= seqs[len(seqs)-1] {
+				t.Fatalf("non-monotonic seq: got %d after %d", p.Seq, seqs[len(seqs)-1])
+			}
+			seqs = append(seqs, p.Seq)
+			if p.Kind == PacketVideoFrame && p.Flags&FlagIDR != 0 && p.Flags&FlagDiscontinuity != 0 {
+				gotDiscontinuityIDR = true
+			} else if gotDiscontinuityIDR && p.Kind == PacketVideoFrame && p.Flags&FlagIDR == 0 {
+				gotPostIDRDelta = true
+			} else if !gotDiscontinuityIDR && p.Kind == PacketVideoFrame && p.Flags&FlagIDR == 0 {
+				t.Fatalf("late joiner received unreferenceable delta before live IDR: %+v", p)
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for live discontinuity IDR + delta; received seqs=%v", seqs)
+		}
+	}
+	if !gotDiscontinuityIDR {
+		t.Fatal("expected live recovery IDR to carry FlagDiscontinuity")
+	}
+}
+
+type callbackStreamControl struct {
+	mu      sync.Mutex
+	bitrate int
+	onKey   func()
+}
+
+func (c *callbackStreamControl) SetBitrate(kbps int) {
+	c.mu.Lock()
+	c.bitrate = kbps
+	c.mu.Unlock()
+}
+
+func (c *callbackStreamControl) Bitrate() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.bitrate
+}
+
+func (c *callbackStreamControl) ForceKeyframe() {
+	if c.onKey != nil {
+		c.onKey()
+	}
+}
+
+func TestStreamHubV2SlowViewerDropToIDRAndFastViewerIsolation(t *testing.T) {
+	t.Parallel()
+	sps := []byte{0x67, 0x64, 0x00, 0x28, 0xAC}
+	pps := []byte{0x68, 0xCE, 0x38, 0x80}
+	idr := []byte{0x65, 0x88, 0x84, 0x21}
+
+	ctrl := &callbackStreamControl{}
+	startEmit := make(chan struct{})
+	emitDone := make(chan struct{})
+	fastAck := make(chan uint32, 32)
+	slowBlocked := make(chan struct{})
+	unblockSlow := make(chan struct{})
+
+	hub := NewStreamHub(func(
+		ctx context.Context,
+		preset, codec string,
+		onMeta func(H264Meta) error,
+		onReady func(StreamControl),
+		onChunk func(H264Chunk) error,
+	) error {
+		_ = onMeta(H264Meta{Width: 1920, Height: 1080, LogicalWidth: 1920, LogicalHeight: 1080, FPS: 60, Preset: preset, Codec: codec})
+		if onReady != nil {
+			onReady(ctrl)
+		}
+		<-startEmit
+		waitFast := func(wantSeq uint32) {
+			for {
+				select {
+				case s := <-fastAck:
+					if s >= wantSeq {
+						return
+					}
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+		// Initial IDR (seq 2 after CodecConfig seq 1): wait for fast viewer to consume AND slow viewer to block.
+		_ = onChunk(H264Chunk{Data: makeTestAnnexBIDR(sps, pps, idr), Key: true, PTSUs: 1})
+		waitFast(2)
+		select {
+		case <-slowBlocked:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		// Push 12 deltas (exceeding subQueueDeltaCap=4) while slow viewer is blocked.
+		for i := 1; i <= 12; i++ {
+			_ = onChunk(H264Chunk{Data: makeTestAnnexBDelta(byte(i)), Key: false, PTSUs: uint64(i + 1)})
+			waitFast(uint32(2 + i))
+		}
+		// Push recovery IDR (seq 15) + 3 deltas (seq 16..18).
+		_ = onChunk(H264Chunk{Data: makeTestAnnexBIDR(sps, pps, idr), Key: true, PTSUs: 100})
+		waitFast(15)
+		for i := 1; i <= 3; i++ {
+			_ = onChunk(H264Chunk{Data: makeTestAnnexBDelta(byte(100 + i)), Key: false, PTSUs: uint64(100 + i)})
+			waitFast(uint32(15 + i))
+		}
+		close(emitDone)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	defer hub.Close()
+
+	// Fast viewer: never blocks, requests 12 Mbps.
+	fastCtx, fastCancel := context.WithCancel(context.Background())
+	defer fastCancel()
+	var fastMu sync.Mutex
+	var fastPkts []VideoPacketV2
+	fastReady := make(chan StreamControl, 1)
+	go func() {
+		_ = hub.SubscribeV2(fastCtx, "high", "h264", nil, func(c StreamControl) {
+			fastReady <- c
+		}, func(p VideoPacketV2) error {
+			fastMu.Lock()
+			fastPkts = append(fastPkts, p)
+			fastMu.Unlock()
+			select {
+			case fastAck <- p.Seq:
+			default:
+			}
+			return nil
+		})
+	}()
+
+	// Slow viewer: blocks on first video frame until all bursts are pushed, requests 5 Mbps.
+	slowCtx, slowCancel := context.WithCancel(context.Background())
+	defer slowCancel()
+	var slowMu sync.Mutex
+	var slowPkts []VideoPacketV2
+	slowReady := make(chan StreamControl, 1)
+	go func() {
+		blockedOnce := false
+		_ = hub.SubscribeV2(slowCtx, "high", "h264", nil, func(c StreamControl) {
+			slowReady <- c
+		}, func(p VideoPacketV2) error {
+			slowMu.Lock()
+			slowPkts = append(slowPkts, p)
+			slowMu.Unlock()
+			if p.Kind == PacketVideoFrame && !blockedOnce {
+				blockedOnce = true
+				close(slowBlocked)
+				<-unblockSlow
+			}
+			return nil
+		})
+	}()
+
+	// Wait for both viewers to register, then verify fast viewer bitrate is never lowered by slow viewer.
+	var fCtrl, sCtrl StreamControl
+	select {
+	case fCtrl = <-fastReady:
+	case <-time.After(time.Second):
+		t.Fatal("fast viewer not ready")
+	}
+	select {
+	case sCtrl = <-slowReady:
+	case <-time.After(time.Second):
+		t.Fatal("slow viewer not ready")
+	}
+	fCtrl.SetBitrate(12000)
+	sCtrl.SetBitrate(5000)
+	if got := ctrl.Bitrate(); got != 12000 {
+		t.Fatalf("slow viewer lowered fast viewer bitrate: got %d, want 12000", got)
+	}
+
+	close(startEmit)
+	select {
+	case <-emitDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for encoder burst")
+	}
+	fastMu.Lock()
+	if len(fastPkts) != 18 {
+		t.Fatalf("fast viewer received %d packets, want 18", len(fastPkts))
+	}
+	for i := 1; i < len(fastPkts); i++ {
+		if fastPkts[i].Seq <= fastPkts[i-1].Seq {
+			t.Fatalf("fast viewer non-monotonic seq at %d: %d <= %d", i, fastPkts[i].Seq, fastPkts[i-1].Seq)
+		}
+	}
+	fastMu.Unlock()
+
+	// Unblock slow viewer and verify strict Seq monotonicity and FlagDiscontinuity on recovery IDR.
+	close(unblockSlow)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		slowMu.Lock()
+		var lastSeq uint32
+		if len(slowPkts) > 0 {
+			lastSeq = slowPkts[len(slowPkts)-1].Seq
+		}
+		slowMu.Unlock()
+		if lastSeq == 18 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	slowMu.Lock()
+	defer slowMu.Unlock()
+	if len(slowPkts) < 3 {
+		t.Fatalf("slow viewer got too few packets: %d", len(slowPkts))
+	}
+	sawDiscontinuity := false
+	for i := 1; i < len(slowPkts); i++ {
+		if slowPkts[i].Seq <= slowPkts[i-1].Seq {
+			t.Fatalf("slow viewer non-monotonic seq: %+v -> %+v", slowPkts[i-1], slowPkts[i])
+		}
+		if slowPkts[i].Flags&FlagDiscontinuity != 0 && slowPkts[i].Flags&FlagIDR != 0 {
+			sawDiscontinuity = true
+		}
+	}
+	if !sawDiscontinuity {
+		t.Fatalf("expected slow viewer recovery IDR to set FlagDiscontinuity; pkts=%+v", slowPkts)
+	}
+}
+
+func TestStreamHubV2ConfigChangeBumpsEpochAndWatchdogEviction(t *testing.T) {
+	t.Parallel()
+	sps1 := []byte{0x67, 0x64, 0x00, 0x28, 0xAC}
+	sps2 := []byte{0x67, 0x64, 0x00, 0x33, 0xBB}
+	pps := []byte{0x68, 0xCE, 0x38, 0x80}
+	idr := []byte{0x65, 0x88, 0x84, 0x21}
+
+	// 1. Config change bumps Epoch and resets Seq to 1.
+	epoch2Trigger := make(chan struct{})
+	hub := NewStreamHub(func(
+		ctx context.Context,
+		preset, codec string,
+		onMeta func(H264Meta) error,
+		onReady func(StreamControl),
+		onChunk func(H264Chunk) error,
+	) error {
+		_ = onMeta(H264Meta{Width: 1920, Height: 1080, FPS: 30, Preset: preset, Codec: codec})
+		_ = onChunk(H264Chunk{Data: makeTestAnnexBIDR(sps1, pps, idr), Key: true})
+		_ = onChunk(H264Chunk{Data: makeTestAnnexBDelta(1), Key: false})
+		select {
+		case <-epoch2Trigger:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		_ = onChunk(H264Chunk{Data: makeTestAnnexBIDR(sps2, pps, idr), Key: true})
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	defer hub.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pkts := make(chan VideoPacketV2, 8)
+	go func() {
+		_ = hub.SubscribeV2(ctx, "medium", "h264", nil, nil, func(p VideoPacketV2) error {
+			pkts <- p
+			return nil
+		})
+	}()
+
+	var got []VideoPacketV2
+	for len(got) < 3 {
+		select {
+		case p := <-pkts:
+			got = append(got, p)
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for epoch 1 packets; got %d", len(got))
+		}
+	}
+	close(epoch2Trigger)
+	for len(got) < 5 {
+		select {
+		case p := <-pkts:
+			got = append(got, p)
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for epoch 2 packets; got %d", len(got))
+		}
+	}
+	if got[0].Epoch != 1 || got[0].Seq != 1 || got[0].Kind != PacketCodecConfig ||
+		got[1].Epoch != 1 || got[1].Seq != 2 || got[2].Epoch != 1 || got[2].Seq != 3 ||
+		got[3].Epoch != 2 || got[3].Seq != 1 || got[3].Kind != PacketCodecConfig ||
+		got[4].Epoch != 2 || got[4].Seq != 2 || got[4].Flags&FlagIDR == 0 {
+		t.Fatalf("unexpected epoch/seq progression: %+v", got)
+	}
+
+	// 2. First-frame watchdog evicts stalled capture with ErrCaptureStalled.
+	stalledHub := NewStreamHub(func(
+		ctx context.Context,
+		preset, codec string,
+		onMeta func(H264Meta) error,
+		onReady func(StreamControl),
+		onChunk func(H264Chunk) error,
+	) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	stalledHub.SetFirstFrameTimeout(80 * time.Millisecond)
+	defer stalledHub.Close()
+
+	err := stalledHub.SubscribeV2(context.Background(), "medium", "h264", nil, nil, func(VideoPacketV2) error { return nil })
+	if !errors.Is(err, ErrCaptureStalled) || !IsCaptureStalledError(err) {
+		t.Fatalf("expected ErrCaptureStalled, got %v", err)
+	}
+	if stalledHub.ActiveStreamCount() != 0 {
+		t.Fatalf("expected stalled stream evicted, active=%d", stalledHub.ActiveStreamCount())
+	}
+
+	// 3. Interrupted stream error evicts entry and next subscriber restarts cleanly.
+	var starts atomic.Int32
+	flakyHub := NewStreamHub(func(
+		ctx context.Context,
+		preset, codec string,
+		onMeta func(H264Meta) error,
+		onReady func(StreamControl),
+		onChunk func(H264Chunk) error,
+	) error {
+		n := starts.Add(1)
+		if n == 1 {
+			return ErrCaptureInterrupted
+		}
+		_ = onChunk(H264Chunk{Data: makeTestAnnexBIDR(sps1, pps, idr), Key: true})
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	defer flakyHub.Close()
+
+	if err := flakyHub.SubscribeV2(context.Background(), "medium", "h264", nil, nil, func(VideoPacketV2) error { return nil }); !errors.Is(err, ErrCaptureInterrupted) {
+		t.Fatalf("expected ErrCaptureInterrupted on first start, got %v", err)
+	}
+	if flakyHub.ActiveStreamCount() != 0 {
+		t.Fatalf("expected interrupted stream evicted, active=%d", flakyHub.ActiveStreamCount())
+	}
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	gotFrame := make(chan struct{}, 1)
+	go func() {
+		_ = flakyHub.SubscribeV2(ctx2, "medium", "h264", nil, nil, func(p VideoPacketV2) error {
+			if p.Kind == PacketVideoFrame {
+				select {
+				case gotFrame <- struct{}{}:
+				default:
+				}
+				cancel2()
+			}
+			return nil
+		})
+	}()
+	select {
+	case <-gotFrame:
+	case <-time.After(time.Second):
+		t.Fatal("restarted stream did not deliver frame after eviction")
+	}
+	if starts.Load() != 2 {
+		t.Fatalf("expected 2 encoder starts after eviction, got %d", starts.Load())
+	}
+}

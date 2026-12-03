@@ -25,3 +25,11 @@ func mainDisplayMetrics(_ context.Context) (nativeW, nativeH int, bounds display
 		Height: float64(r.size.height),
 	}, true
 }
+
+func mainDisplayMetricsWithEnv(ctx context.Context, _ []string) (nativeW, nativeH int, bounds displayBounds, ok bool) {
+	return mainDisplayMetrics(ctx)
+}
+
+func macDisplayIsAsleep() bool {
+	return C.CGDisplayIsAsleep(C.CGMainDisplayID()) != 0
+}

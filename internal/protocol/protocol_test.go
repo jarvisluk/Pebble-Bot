@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -169,5 +170,89 @@ func TestWriteErrorPayload(t *testing.T) {
 	if payload["error"] != "upgrade node" || payload["code"] != ErrCodeNodeUpgradeRequired ||
 		payload["requiredCapability"] != CapNodeVirtualSlots || payload["minProtocol"] != CurrentProtocol {
 		t.Fatalf("unexpected error payload: %+v", payload)
+	}
+}
+
+func TestDesktopV2CapabilitiesAndRollbackSwitch(t *testing.T) {
+	if CapDesktopV2 != "desktop.v2" ||
+		CapDesktopV2HEVC != "desktop.v2_hevc" ||
+		CapDesktopV2RemoteVideo != "desktop.v2_remote_video" ||
+		CapNodeDesktopV2Video != "node.desktop_v2_video" {
+		t.Fatalf("unexpected desktop v2 capability constants")
+	}
+
+	// Default (env unset): desktop.v2 and desktop.v2_remote_video emitted; desktop.v2_hevc gated on HEVCSupported.
+	t.Setenv("PEBBLE_DESKTOP_V2", "")
+	if !DesktopV2Enabled() {
+		t.Fatal("expected DesktopV2Enabled()=true when PEBBLE_DESKTOP_V2 is empty")
+	}
+	noHEVC := ServerCapabilitiesWithOptions(ServerCapabilitiesOptions{VirtualSupported: false, HEVCSupported: false})
+	if !HasCapability(noHEVC, CapDesktopV2) || !HasCapability(noHEVC, CapDesktopV2RemoteVideo) {
+		t.Fatalf("expected v2 capabilities by default, got %v", noHEVC)
+	}
+	if HasCapability(noHEVC, CapDesktopV2HEVC) {
+		t.Fatalf("did not expect %s when HEVCSupported=false: %v", CapDesktopV2HEVC, noHEVC)
+	}
+
+	withHEVC := ServerCapabilitiesWithOptions(ServerCapabilitiesOptions{VirtualSupported: true, HEVCSupported: true})
+	for _, want := range []string{CapDesktopV2, CapDesktopV2HEVC, CapDesktopV2RemoteVideo, CapDesktopVirtualSlots} {
+		if !HasCapability(withHEVC, want) {
+			t.Fatalf("expected capability %q in %v", want, withHEVC)
+		}
+	}
+
+	// Instant rollback switch: PEBBLE_DESKTOP_V2=0 suppresses all desktop.v2* capabilities while keeping v1 intact.
+	for _, offVal := range []string{"0", "false", "OFF", " 0 "} {
+		t.Setenv("PEBBLE_DESKTOP_V2", offVal)
+		if DesktopV2Enabled() {
+			t.Fatalf("expected DesktopV2Enabled()=false for PEBBLE_DESKTOP_V2=%q", offVal)
+		}
+		rolledBack := ServerCapabilitiesWithOptions(ServerCapabilitiesOptions{VirtualSupported: true, HEVCSupported: true})
+		for _, suppressed := range []string{CapDesktopV2, CapDesktopV2HEVC, CapDesktopV2RemoteVideo} {
+			if HasCapability(rolledBack, suppressed) {
+				t.Fatalf("expected %q to be suppressed when PEBBLE_DESKTOP_V2=%q, got %v", suppressed, offVal, rolledBack)
+			}
+		}
+		for _, v1Keep := range []string{CapDesktopWSH264, CapDesktopWSHEVC, CapDesktopRemoteWSVideo} {
+			if !HasCapability(rolledBack, v1Keep) {
+				t.Fatalf("expected v1 capability %q to remain when PEBBLE_DESKTOP_V2=%q, got %v", v1Keep, offVal, rolledBack)
+			}
+		}
+	}
+
+	// Explicit enablement re-advertises desktop.v2.
+	t.Setenv("PEBBLE_DESKTOP_V2", "1")
+	if !DesktopV2Enabled() {
+		t.Fatal("expected DesktopV2Enabled()=true when PEBBLE_DESKTOP_V2=1")
+	}
+	reEnabled := BuildServerInfoWithOptions(ServerCapabilitiesOptions{HEVCSupported: true})
+	if !HasCapability(reEnabled.Capabilities, CapDesktopV2) || !HasCapability(reEnabled.Capabilities, CapDesktopV2HEVC) {
+		t.Fatalf("expected v2 capabilities re-enabled, got %v", reEnabled.Capabilities)
+	}
+
+	// ServerInfo exposes HostID as JSON "hostId" with omitempty.
+	rawEmpty, err := json.Marshal(reEnabled)
+	if err != nil {
+		t.Fatalf("marshal ServerInfo without HostID: %v", err)
+	}
+	var mEmpty map[string]any
+	if err := json.Unmarshal(rawEmpty, &mEmpty); err != nil {
+		t.Fatalf("unmarshal ServerInfo without HostID: %v", err)
+	}
+	if _, exists := mEmpty["hostId"]; exists {
+		t.Fatalf("expected hostId to be omitted when empty, got %s", string(rawEmpty))
+	}
+
+	reEnabled.HostID = "macbook-pro"
+	rawWithHost, err := json.Marshal(reEnabled)
+	if err != nil {
+		t.Fatalf("marshal ServerInfo with HostID: %v", err)
+	}
+	var decoded ServerInfo
+	if err := json.Unmarshal(rawWithHost, &decoded); err != nil {
+		t.Fatalf("unmarshal ServerInfo with HostID: %v", err)
+	}
+	if decoded.HostID != "macbook-pro" {
+		t.Fatalf("decoded HostID = %q, want %q (json=%s)", decoded.HostID, "macbook-pro", string(rawWithHost))
 	}
 }

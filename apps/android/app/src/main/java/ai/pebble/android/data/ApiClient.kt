@@ -327,6 +327,12 @@ object SharedHttp {
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 
+    val framePollClient: OkHttpClient = apiClient.newBuilder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
+        .build()
+
     val sseClient: OkHttpClient = baseBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(75, TimeUnit.SECONDS)
@@ -439,11 +445,16 @@ class ApiClient(
         method: String = "GET",
         body: Map<String, Any?>? = null,
         longTimeout: Boolean = false,
+        framePollTimeout: Boolean = false,
         requireSameOrigin: Boolean = false,
     ): ByteArray =
         withContext(Dispatchers.IO) {
             val request = buildRequest(path, method = method, body = body, requireSameOrigin = requireSameOrigin)
-            val httpClient = if (longTimeout) SharedHttp.longApiClient else SharedHttp.apiClient
+            val httpClient = when {
+                framePollTimeout -> SharedHttp.framePollClient
+                longTimeout -> SharedHttp.longApiClient
+                else -> SharedHttp.apiClient
+            }
             httpClient.newCall(request).execute().use { resp ->
                 val code = resp.code
                 val bytes = resp.body?.bytes() ?: ByteArray(0)
@@ -470,16 +481,18 @@ class ApiClient(
         method: String = "GET",
         body: Map<String, Any?>? = null,
         longTimeout: Boolean = false,
+        framePollTimeout: Boolean = false,
     ): String =
-        String(rawBytes(path, method, body, longTimeout = longTimeout), Charsets.UTF_8)
+        String(rawBytes(path, method, body, longTimeout = longTimeout, framePollTimeout = framePollTimeout), Charsets.UTF_8)
 
     suspend inline fun <reified T> call(
         path: String,
         method: String = "GET",
         body: Map<String, Any?>? = null,
         longTimeout: Boolean = false,
+        framePollTimeout: Boolean = false,
     ): T {
-        val text = rawText(path, method, body, longTimeout = longTimeout).ifBlank { "{}" }
+        val text = rawText(path, method, body, longTimeout = longTimeout, framePollTimeout = framePollTimeout).ifBlank { "{}" }
         return HubJson.decodeFromString(text)
     }
 

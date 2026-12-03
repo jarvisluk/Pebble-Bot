@@ -1,0 +1,526 @@
+{
+  "schemaVersion": 1,
+  "protocolVersion": 2,
+  "videoMessages": [
+    {
+      "name": "video_ready_hevc_lan",
+      "direction": "server_to_client",
+      "type": "video_ready",
+      "payload": {
+        "type": "video_ready",
+        "streamEpoch": 1,
+        "codec": "hevc",
+        "preset": "medium",
+        "fps": 30,
+        "bitrateKbps": 3000,
+        "backend": "sck/hevc",
+        "transportClass": "lan"
+      }
+    },
+    {
+      "name": "video_qos_stepdown",
+      "direction": "server_to_client",
+      "type": "video_qos",
+      "payload": {
+        "type": "video_qos",
+        "streamEpoch": 1,
+        "preset": "medium",
+        "fps": 30,
+        "bitrateKbps": 2250
+      }
+    },
+    {
+      "name": "video_target_state_offline",
+      "direction": "server_to_client",
+      "type": "target_state",
+      "payload": {
+        "type": "target_state",
+        "target": "node:mac-mini",
+        "state": "offline",
+        "code": "target_offline",
+        "error": "Target desktop is offline."
+      }
+    },
+    {
+      "name": "video_error_screen_recording_denied",
+      "direction": "server_to_client",
+      "type": "error",
+      "payload": {
+        "type": "error",
+        "code": "screen_recording_denied",
+        "error": "macOS Screen Recording permission is denied. Enable Pebble in System Settings → Privacy & Security → Screen & System Audio Recording, then retry.",
+        "retryable": false
+      }
+    },
+    {
+      "name": "video_pong",
+      "direction": "server_to_client",
+      "type": "pong",
+      "payload": {
+        "type": "pong",
+        "ts": 1733180000000
+      }
+    },
+    {
+      "name": "video_client_keyframe",
+      "direction": "client_to_server",
+      "type": "keyframe",
+      "payload": {
+        "type": "keyframe"
+      }
+    },
+    {
+      "name": "video_client_profile",
+      "direction": "client_to_server",
+      "type": "profile",
+      "payload": {
+        "type": "profile",
+        "preset": "auto",
+        "maxWidth": 1920,
+        "maxHeight": 1080
+      }
+    },
+    {
+      "name": "video_client_qos_feedback",
+      "direction": "client_to_server",
+      "type": "qos_feedback",
+      "payload": {
+        "type": "qos_feedback",
+        "rttMs": 24,
+        "decodeMs": 3.8,
+        "decodedFps": 30,
+        "droppedFrames": 0,
+        "queueDepth": 1
+      }
+    },
+    {
+      "name": "video_client_pause",
+      "direction": "client_to_server",
+      "type": "pause",
+      "payload": {
+        "type": "pause"
+      }
+    },
+    {
+      "name": "video_client_resume",
+      "direction": "client_to_server",
+      "type": "resume",
+      "payload": {
+        "type": "resume"
+      }
+    },
+    {
+      "name": "video_client_ping",
+      "direction": "client_to_server",
+      "type": "ping",
+      "payload": {
+        "type": "ping",
+        "ts": 1733180000000
+      }
+    }
+  ],
+  "controlMessages": [
+    {
+      "name": "control_hello_local_darwin",
+      "direction": "server_to_client",
+      "type": "hello",
+      "payload": {
+        "type": "hello",
+        "target": "local",
+        "canonicalTarget": "host:macbook-pro",
+        "platform": "darwin",
+        "targetState": "live",
+        "displayMetrics": {
+          "logicalX": 0,
+          "logicalY": 0,
+          "logicalWidth": 1512,
+          "logicalHeight": 982,
+          "pixelWidth": 3024,
+          "pixelHeight": 1964
+        },
+        "inputEnabled": true,
+        "permissions": {
+          "screenRecording": "granted",
+          "accessibility": "granted"
+        },
+        "screen": {
+          "target": "local",
+          "owner": "idle"
+        }
+      }
+    },
+    {
+      "name": "control_display_metrics_update",
+      "direction": "server_to_client",
+      "type": "display_metrics",
+      "payload": {
+        "type": "display_metrics",
+        "logicalX": -1920,
+        "logicalY": 0,
+        "logicalWidth": 1920,
+        "logicalHeight": 1080,
+        "pixelWidth": 3840,
+        "pixelHeight": 2160
+      }
+    },
+    {
+      "name": "control_input_ack_ok",
+      "direction": "server_to_client",
+      "type": "input_ack",
+      "payload": {
+        "type": "input_ack",
+        "id": 42,
+        "ok": true
+      }
+    },
+    {
+      "name": "control_input_ack_accessibility_denied",
+      "direction": "server_to_client",
+      "type": "input_ack",
+      "payload": {
+        "type": "input_ack",
+        "id": 43,
+        "ok": false,
+        "code": "accessibility_denied",
+        "error": "Accessibility permission is required for mouse and keyboard control."
+      }
+    },
+    {
+      "name": "control_permissions_update",
+      "direction": "server_to_client",
+      "type": "permissions",
+      "payload": {
+        "type": "permissions",
+        "screenRecording": "granted",
+        "accessibility": "denied"
+      }
+    },
+    {
+      "name": "control_target_state_live",
+      "direction": "server_to_client",
+      "type": "target_state",
+      "payload": {
+        "type": "target_state",
+        "target": "host:standby-mac",
+        "state": "live",
+        "code": "",
+        "error": ""
+      }
+    },
+    {
+      "name": "control_screen_state",
+      "direction": "server_to_client",
+      "type": "screen_state",
+      "payload": {
+        "type": "screen_state",
+        "target": "local",
+        "owner": "user"
+      }
+    },
+    {
+      "name": "control_clipboard_data",
+      "direction": "server_to_client",
+      "type": "clipboard_data",
+      "payload": {
+        "type": "clipboard_data",
+        "id": 44,
+        "ok": true,
+        "text": "copied text"
+      }
+    },
+    {
+      "name": "control_pong",
+      "direction": "server_to_client",
+      "type": "pong",
+      "payload": {
+        "type": "pong",
+        "ts": 1733180005000
+      }
+    },
+    {
+      "name": "control_input_click_normalized",
+      "direction": "client_to_server",
+      "type": "input",
+      "payload": {
+        "type": "input",
+        "id": 42,
+        "event": {
+          "kind": "click",
+          "nx": 0.512,
+          "ny": 0.341,
+          "x": 774.1,
+          "y": 334.9,
+          "button": "left",
+          "clickCount": 1
+        }
+      }
+    },
+    {
+      "name": "control_input_wheel_2d",
+      "direction": "client_to_server",
+      "type": "input",
+      "payload": {
+        "type": "input",
+        "id": 43,
+        "event": {
+          "kind": "wheel",
+          "nx": 0.5,
+          "ny": 0.5,
+          "dx": -24,
+          "dy": -120
+        }
+      }
+    },
+    {
+      "name": "control_input_cmd_shortcut",
+      "direction": "client_to_server",
+      "type": "input",
+      "payload": {
+        "type": "input",
+        "id": 44,
+        "event": {
+          "kind": "keydown",
+          "key": "c",
+          "code": "KeyC",
+          "meta": true
+        }
+      }
+    },
+    {
+      "name": "control_input_forward_delete",
+      "direction": "client_to_server",
+      "type": "input",
+      "payload": {
+        "type": "input",
+        "id": 45,
+        "event": {
+          "kind": "keydown",
+          "key": "Delete",
+          "code": "Delete"
+        }
+      }
+    },
+    {
+      "name": "control_input_ime_unicode_text",
+      "direction": "client_to_server",
+      "type": "input",
+      "payload": {
+        "type": "input",
+        "id": 46,
+        "event": {
+          "kind": "text",
+          "text": "你好世界 こんにちは café"
+        }
+      }
+    },
+    {
+      "name": "control_blur",
+      "direction": "client_to_server",
+      "type": "blur",
+      "payload": {
+        "type": "blur"
+      }
+    },
+    {
+      "name": "control_ping",
+      "direction": "client_to_server",
+      "type": "ping",
+      "payload": {
+        "type": "ping",
+        "ts": 1733180005000
+      }
+    },
+    {
+      "name": "control_clipboard_get",
+      "direction": "client_to_server",
+      "type": "clipboard_get",
+      "payload": {
+        "type": "clipboard_get",
+        "id": 44
+      }
+    },
+    {
+      "name": "control_clipboard_set",
+      "direction": "client_to_server",
+      "type": "clipboard_set",
+      "payload": {
+        "type": "clipboard_set",
+        "id": 45,
+        "text": "hello clipboard"
+      }
+    }
+  ],
+  "coordinateResolutionCases": [
+    {
+      "name": "normalized_prefers_nx_ny_over_xy",
+      "metrics": {
+        "logicalX": 0,
+        "logicalY": 0,
+        "logicalWidth": 1512,
+        "logicalHeight": 982,
+        "pixelWidth": 3024,
+        "pixelHeight": 1964
+      },
+      "event": {
+        "kind": "click",
+        "nx": 0.5,
+        "ny": 0.25,
+        "x": 10,
+        "y": 20
+      },
+      "expectedX": 756,
+      "expectedY": 245.5,
+      "hasCoordinates": true
+    },
+    {
+      "name": "normalized_clamped_on_negative_multi_monitor",
+      "metrics": {
+        "logicalX": -1920,
+        "logicalY": -120,
+        "logicalWidth": 1920,
+        "logicalHeight": 1080,
+        "pixelWidth": 1920,
+        "pixelHeight": 1080
+      },
+      "event": {
+        "kind": "move",
+        "nx": -0.2,
+        "ny": 1.5
+      },
+      "expectedX": -1920,
+      "expectedY": 960,
+      "hasCoordinates": true
+    },
+    {
+      "name": "absolute_xy_clamped_to_logical_bounds",
+      "metrics": {
+        "logicalX": 100,
+        "logicalY": 50,
+        "logicalWidth": 1000,
+        "logicalHeight": 800,
+        "pixelWidth": 2000,
+        "pixelHeight": 1600
+      },
+      "event": {
+        "kind": "down",
+        "x": 1500,
+        "y": 10
+      },
+      "expectedX": 1100,
+      "expectedY": 50,
+      "hasCoordinates": true
+    },
+    {
+      "name": "keyboard_event_has_no_coordinates",
+      "metrics": {
+        "logicalX": 0,
+        "logicalY": 0,
+        "logicalWidth": 1512,
+        "logicalHeight": 982,
+        "pixelWidth": 3024,
+        "pixelHeight": 1964
+      },
+      "event": {
+        "kind": "keydown",
+        "key": "a",
+        "code": "KeyA"
+      },
+      "expectedX": 0,
+      "expectedY": 0,
+      "hasCoordinates": false
+    }
+  ],
+  "errorCodes": [
+    {
+      "code": "screen_recording_denied",
+      "producer": "server",
+      "i18nKey": "deskScreenRecordingDenied",
+      "retryable": false,
+      "defaultEnglishMessage": "macOS Screen Recording permission is denied. Enable Pebble in System Settings → Privacy & Security → Screen & System Audio Recording, then retry."
+    },
+    {
+      "code": "accessibility_denied",
+      "producer": "server",
+      "i18nKey": "deskAccessibilityDenied",
+      "retryable": false,
+      "defaultEnglishMessage": "Accessibility permission is required for mouse and keyboard control."
+    },
+    {
+      "code": "capture_stalled",
+      "producer": "server",
+      "i18nKey": "deskCaptureStalled",
+      "retryable": true,
+      "defaultEnglishMessage": "Host screen capture stopped responding."
+    },
+    {
+      "code": "capture_interrupted",
+      "producer": "server",
+      "i18nKey": "deskCaptureInterrupted",
+      "retryable": true,
+      "defaultEnglishMessage": "Host screen capture was interrupted; reconnecting…"
+    },
+    {
+      "code": "stream_timeout",
+      "producer": "client",
+      "i18nKey": "deskStreamTimeout",
+      "retryable": true,
+      "defaultEnglishMessage": "Timed out waiting for video stream."
+    },
+    {
+      "code": "decoder_failed",
+      "producer": "client",
+      "i18nKey": "deskDecoderFailed",
+      "retryable": true,
+      "defaultEnglishMessage": "Video decoder failed; switching to compatibility mode."
+    },
+    {
+      "code": "target_offline",
+      "producer": "server",
+      "i18nKey": "deskTargetOffline",
+      "retryable": true,
+      "defaultEnglishMessage": "Target desktop is offline."
+    },
+    {
+      "code": "input_disabled",
+      "producer": "server",
+      "i18nKey": "deskInputDisabled",
+      "retryable": false,
+      "defaultEnglishMessage": "Remote input is temporarily disabled on this host."
+    },
+    {
+      "code": "input_overloaded",
+      "producer": "server",
+      "i18nKey": "deskInputOverloaded",
+      "retryable": true,
+      "defaultEnglishMessage": "Input queue is busy; retry your action."
+    },
+    {
+      "code": "too_many_viewers",
+      "producer": "server",
+      "i18nKey": "deskTooManyViewers",
+      "retryable": true,
+      "defaultEnglishMessage": "Too many active viewers on this desktop."
+    },
+    {
+      "code": "unsupported_slot",
+      "producer": "server",
+      "i18nKey": "deskUnsupportedSlot",
+      "retryable": false,
+      "defaultEnglishMessage": "Virtual screen slot is not supported on this host."
+    },
+    {
+      "code": "peer_view_disabled",
+      "producer": "server",
+      "i18nKey": "deskPeerViewDisabled",
+      "retryable": false,
+      "defaultEnglishMessage": "Peer screen viewing is disabled on this host."
+    },
+    {
+      "code": "peer_control_disabled",
+      "producer": "server",
+      "i18nKey": "deskPeerControlDisabled",
+      "retryable": false,
+      "defaultEnglishMessage": "Peer desktop control is disabled on this host."
+    }
+  ]
+}

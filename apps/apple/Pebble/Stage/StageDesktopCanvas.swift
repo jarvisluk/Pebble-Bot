@@ -1,4 +1,333 @@
+import Observation
 import SwiftUI
+
+@MainActor
+@Observable
+final class DesktopStageCoordinator {
+    var fsm = DesktopSessionFSM()
+    var fallbackImage: PlatformImage?
+    var fallbackMeta: H264StreamMeta?
+    var frameFps: Int = 0
+    var lastTargetState: String = ""
+    var wakingTarget: Bool = false
+
+    @ObservationIgnored private var connectTimerTask: Task<Void, Never>?
+    @ObservationIgnored private var firstFrameWatchdogTask: Task<Void, Never>?
+    @ObservationIgnored private var reconnectTimerTask: Task<Void, Never>?
+    @ObservationIgnored private var stabilityTimerTask: Task<Void, Never>?
+    @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private weak var hub: HubStore?
+    @ObservationIgnored private var activeTarget: String = "local"
+    @ObservationIgnored private var wsReconnectSeq: Int = 0
+
+    func bind(hub: HubStore, target: String) {
+        self.hub = hub
+        self.activeTarget = target.isEmpty ? "local" : target
+    }
+
+    func capabilities(for hub: HubStore, target: String) -> DesktopSessionCapabilities {
+        DesktopSessionCapabilities(
+            supportsV2: hub.supports("desktop.v2"),
+            supportsV2HEVC: hub.supports("desktop.v2_hevc"),
+            supportsV1H264: hub.supports("desktop.ws_h264"),
+            supportsV1HEVC: hub.supports("desktop.ws_hevc"),
+            isLocalTarget: hub.isLocalDesktopTarget(target),
+            clientHWHEVC: platformSupportsHardwareHEVC
+        )
+    }
+
+    func open(hub: HubStore, target: String) {
+        bind(hub: hub, target: target)
+        lastTargetState = ""
+        if let cached = hub.desktopStream.cachedFallback(for: activeTarget) {
+            fallbackImage = cached.image
+            fallbackMeta = cached.meta
+        } else {
+            fallbackImage = nil
+            fallbackMeta = nil
+        }
+        frameFps = 0
+        let caps = capabilities(for: hub, target: activeTarget)
+        dispatch(.open(capabilities: caps))
+    }
+
+    func manualRetry() {
+        guard let hub else { return }
+        lastTargetState = ""
+        fallbackImage = nil
+        fallbackMeta = nil
+        frameFps = 0
+        let caps = capabilities(for: hub, target: activeTarget)
+        dispatch(.manualRetry(capabilities: caps))
+    }
+
+    func switchCompat() {
+        dispatch(.switchCompat)
+    }
+
+    func pause() {
+        hub?.desktopStream.controller.sendPause()
+        dispatch(.pause)
+    }
+
+    func resume() {
+        dispatch(.resume)
+    }
+
+    func disconnect(clearImage: Bool = false) {
+        cancelAllTasks()
+        let effects = fsm.handle(.disconnect)
+        apply(effects: effects, clearImageOnStop: clearImage)
+    }
+
+    func notifyPermissionDenied(message: String) {
+        let aid = fsm.attemptId
+        dispatch(.serverError(attemptId: aid, code: "screen_recording_denied", message: message, retryable: false))
+    }
+
+    func notifyControlTargetState(state: String, code: String, error: String) {
+        let clean = state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !clean.isEmpty {
+            lastTargetState = clean
+        }
+        let aid = fsm.attemptId
+        dispatch(.targetStateChanged(attemptId: aid, state: clean, code: code, message: error))
+    }
+
+    func wakeAndRetry() async {
+        guard let hub, !wakingTarget else { return }
+        wakingTarget = true
+        defer { wakingTarget = false }
+        try? await hub.wakeDesktopTarget(activeTarget)
+        manualRetry()
+    }
+
+    func dispatch(_ event: DesktopSessionEvent) {
+        let effects = fsm.handle(event)
+        apply(effects: effects, clearImageOnStop: false)
+    }
+
+    private func nowMs() -> Int64 {
+        Int64(Date().timeIntervalSince1970 * 1000)
+    }
+
+    private func cancelAllTasks() {
+        connectTimerTask?.cancel()
+        connectTimerTask = nil
+        firstFrameWatchdogTask?.cancel()
+        firstFrameWatchdogTask = nil
+        reconnectTimerTask?.cancel()
+        reconnectTimerTask = nil
+        stabilityTimerTask?.cancel()
+        stabilityTimerTask = nil
+        pollTask?.cancel()
+        pollTask = nil
+    }
+
+    private func apply(effects: [DesktopSessionEffect], clearImageOnStop: Bool) {
+        for effect in effects {
+            switch effect {
+            case .cancelTimers:
+                connectTimerTask?.cancel()
+                connectTimerTask = nil
+                firstFrameWatchdogTask?.cancel()
+                firstFrameWatchdogTask = nil
+                reconnectTimerTask?.cancel()
+                reconnectTimerTask = nil
+
+            case .stopTransport:
+                pollTask?.cancel()
+                pollTask = nil
+                stabilityTimerTask?.cancel()
+                stabilityTimerTask = nil
+                let shouldClear = clearImageOnStop || fsm.state == .disconnected
+                hub?.desktopStream.release(owner: .stage, hub: hub, immediate: true, clearImage: shouldClear)
+
+            case .requestKeyframe:
+                hub?.desktopStream.controller.requestKeyframe()
+
+            case .startVideoWS(let attemptId, let tier, let connectTimeoutMs):
+                startVideoWS(attemptId: attemptId, tier: tier, connectTimeoutMs: connectTimeoutMs)
+
+            case .startFirstFrameWatchdog(let attemptId, let timeoutMs):
+                startFirstFrameWatchdog(attemptId: attemptId, timeoutMs: timeoutMs)
+
+            case .startPolling(let attemptId):
+                startPolling(attemptId: attemptId)
+
+            case .scheduleReconnect(let attemptId, let delayMs):
+                scheduleReconnect(attemptId: attemptId, delayMs: delayMs)
+            }
+        }
+    }
+
+    private func startVideoWS(attemptId: Int, tier: DesktopTransportTier, connectTimeoutMs: Int) {
+        guard let hub else { return }
+        pollTask?.cancel()
+        pollTask = nil
+        wsReconnectSeq += 1
+        let preserveLast = (fsm.state == .reconnecting || fsm.hasRenderedFrameInSession)
+
+        connectTimerTask?.cancel()
+        connectTimerTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(connectTimeoutMs) * 1_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.dispatch(.wsConnectTimeout(attemptId: attemptId))
+        }
+
+        let callbacks = DesktopStreamCallbacks(
+            onWSOpened: { [weak self] aid in
+                self?.connectTimerTask?.cancel()
+                self?.connectTimerTask = nil
+                self?.dispatch(.wsOpened(attemptId: aid))
+            },
+            onFirstFrame: { [weak self] aid in
+                guard let self else { return }
+                self.dispatch(.firstFrameRendered(attemptId: aid, nowMs: self.nowMs()))
+                self.scheduleStreamingStabilityReset(attemptId: aid)
+            },
+            onDecodeFailure: { [weak self] aid, detail in
+                self?.dispatch(.decoderFailed(attemptId: aid, message: detail))
+            },
+            onServerError: { [weak self] aid, code, msg, retryable in
+                self?.dispatch(.serverError(attemptId: aid, code: code, message: msg, retryable: retryable))
+            },
+            onTargetState: { [weak self] aid, state, code, msg in
+                guard let self else { return }
+                let clean = state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !clean.isEmpty { self.lastTargetState = clean }
+                self.dispatch(.targetStateChanged(attemptId: aid, state: clean, code: code, message: msg))
+            },
+            onStreamDropped: { [weak self] aid, code, msg in
+                guard let self else { return }
+                self.dispatch(.streamDropped(attemptId: aid, code: code, message: msg, nowMs: self.nowMs()))
+            },
+            onPongTimeout: { [weak self] aid in
+                guard let self else { return }
+                self.dispatch(.pongTimeout(attemptId: aid, nowMs: self.nowMs()))
+            },
+            onEpochChanged: { [weak self] aid, _ in
+                self?.startFirstFrameWatchdog(
+                    attemptId: aid,
+                    timeoutMs: DesktopSessionTiming.firstFrameWatchdogMs
+                )
+            }
+        )
+
+        hub.desktopStream.acquire(
+            owner: .stage,
+            hub: hub,
+            target: activeTarget,
+            codec: tier.codecQuery,
+            preset: "auto",
+            isV2: tier.isV2,
+            trackFPS: true,
+            reconnectGen: wsReconnectSeq,
+            attemptId: attemptId,
+            preserveDisplayedFrame: preserveLast,
+            callbacks: callbacks
+        )
+    }
+
+    private func startFirstFrameWatchdog(attemptId: Int, timeoutMs: Int) {
+        firstFrameWatchdogTask?.cancel()
+        firstFrameWatchdogTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(timeoutMs) * 1_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.dispatch(.firstFrameTimeout(attemptId: attemptId))
+        }
+    }
+
+    private func scheduleStreamingStabilityReset(attemptId: Int) {
+        stabilityTimerTask?.cancel()
+        let delayNs = UInt64(DesktopSessionTiming.streamingResetMs) * 1_000_000
+        stabilityTimerTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: delayNs)
+            guard let self, !Task.isCancelled else { return }
+            self.dispatch(.streamingHeartbeat(attemptId: attemptId, nowMs: self.nowMs()))
+        }
+    }
+
+    private func scheduleReconnect(attemptId: Int, delayMs: Int) {
+        reconnectTimerTask?.cancel()
+        reconnectTimerTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.dispatch(.reconnectTimerFired(attemptId: attemptId))
+        }
+    }
+
+    private func startPolling(attemptId: Int) {
+        guard let hub else { return }
+        pollTask?.cancel()
+        if fallbackImage == nil, let cached = hub.desktopStream.cachedFallback(for: activeTarget) {
+            fallbackImage = cached.image
+            fallbackMeta = cached.meta
+        }
+        let target = activeTarget
+        pollTask = Task { [weak self] in
+            await self?.runPollLoop(hub: hub, target: target, attemptId: attemptId)
+        }
+    }
+
+    private func runPollLoop(hub: HubStore, target: String, attemptId: Int) async {
+        var windowFrames = 0
+        var fpsWindowStart = Date()
+        while !Task.isCancelled && fsm.attemptId == attemptId && fsm.state == .degradedPolling {
+            let t0 = Date()
+            var sleepNs: UInt64 = 350_000_000
+            do {
+                let fr = try await hub.fetchDesktopFrame(target)
+                guard !Task.isCancelled, fsm.attemptId == attemptId, fsm.state == .degradedPolling else { break }
+                let decoded: PlatformImage? = await Task.detached(priority: .userInitiated) {
+                    guard !fr.jpegBase64.isEmpty,
+                          let data = Data(base64Encoded: fr.jpegBase64) else { return nil }
+                    return PlatformImage(data: data)
+                }.value
+                guard !Task.isCancelled, fsm.attemptId == attemptId, fsm.state == .degradedPolling else { break }
+                if let img = decoded {
+                    let iw = (fr.imageWidth ?? 0) > 0 ? fr.imageWidth! : Double(img.size.width)
+                    let ih = (fr.imageHeight ?? 0) > 0 ? fr.imageHeight! : Double(img.size.height)
+                    let nextMeta = H264StreamMeta(
+                        imageWidth: iw,
+                        imageHeight: ih,
+                        logicalX: fr.logicalX ?? 0,
+                        logicalY: fr.logicalY ?? 0,
+                        logicalWidth: (fr.logicalWidth ?? 0) > 0 ? fr.logicalWidth! : 1440,
+                        logicalHeight: (fr.logicalHeight ?? 0) > 0 ? fr.logicalHeight! : 900,
+                        fps: max(1, frameFps),
+                        codec: "jpeg",
+                        preset: "frame",
+                        bitrateKbps: 0
+                    )
+                    fallbackMeta = nextMeta
+                    fallbackImage = img
+                    hub.desktopStream.cacheFallbackFrame(target: target, image: img, meta: nextMeta)
+                    windowFrames += 1
+                    let elapsedWindow = Date().timeIntervalSince(fpsWindowStart)
+                    if elapsedWindow >= 1.0 {
+                        frameFps = max(1, Int((Double(windowFrames) / elapsedWindow).rounded()))
+                        windowFrames = 0
+                        fpsWindowStart = Date()
+                    }
+                    dispatch(.pollFrameRendered(attemptId: attemptId))
+                }
+                let elapsedNs = UInt64(max(0, Date().timeIntervalSince(t0)) * 1_000_000_000)
+                sleepNs = elapsedNs >= 230_000_000 ? 120_000_000 : (350_000_000 - elapsedNs)
+            } catch {
+                if Task.isCancelled { break }
+                let code = (error as? HubError)?.code ?? ""
+                let msg = errText(error, hub.t("connFailed"))
+                dispatch(.pollError(attemptId: attemptId, code: code, message: msg))
+                if fsm.state != .degradedPolling {
+                    break
+                }
+                sleepNs = 1_200_000_000
+            }
+            try? await Task.sleep(nanoseconds: sleepNs)
+        }
+    }
+}
 
 struct StageDesktopCanvas: View {
     @Environment(HubStore.self) private var hub
@@ -8,11 +337,13 @@ struct StageDesktopCanvas: View {
     var isActive: Bool
     var resolvedBotId: String?
     var inWideStage: Bool
+    var captureShortcuts: Bool = false
     @Binding var target: String
     @Binding var streaming: Bool
     @Binding var showText: Bool
     @Binding var draft: String
     @Binding var streamMode: StreamMode
+    @Binding var sessionState: DesktopSessionState
     @Binding var fallbackImage: PlatformImage?
     @Binding var frameFps: Int
     @Binding var error: String
@@ -25,16 +356,21 @@ struct StageDesktopCanvas: View {
     enum StreamMode: Equatable {
         case wsHEVC
         case wsH264
+        case wsJPEG
         case framePolling
     }
 
-    @State private var fallbackMeta: H264StreamMeta?
-    @State private var retrySeq = 0
+    @State private var coordinator = DesktopStageCoordinator()
+    @State private var accessibilityBannerDismissed = false
 
     private let stageBg = Color.black
     private let pillBg = Color(hex: "#1f1d1b")
     private let pillText = Color(hex: "#f3f1ee")
     private let pillMute = Color(hex: "#a6a09a")
+
+    private var controlClient: DesktopControlClient {
+        hub.desktopStream.controlClient
+    }
 
     private var hasBoundTarget: Bool {
         guard let bid = resolvedBotId,
@@ -49,14 +385,30 @@ struct StageDesktopCanvas: View {
         hub.takeovers.first { $0.target == target }
     }
 
-    private var preferredStreamMode: StreamMode {
-        if !HubStore.isLocalDesktopTarget(target) || !hub.supports("desktop.ws_h264") {
-            return .framePolling
+    private var activeStreamMode: StreamMode {
+        switch coordinator.fsm.currentTier {
+        case .v2HEVC, .v1HEVC: return .wsHEVC
+        case .v2H264, .v1H264: return .wsH264
+        case .v2JPEG: return .wsJPEG
+        case .degradedPolling: return .framePolling
         }
-        if !hub.supports("desktop.ws_hevc") {
-            return .wsH264
+    }
+
+    private var showAccessibilityBanner: Bool {
+        controlClient.accessibilityDenied
+            && !accessibilityBannerDismissed
+            && coordinator.fsm.state != .blockedPermission
+    }
+
+    private var transientInputToastText: String {
+        let code = controlClient.lastInputErrorCode
+        guard code == "input_disabled" || code == "input_overloaded" || code == "peer_control_disabled" else {
+            return ""
         }
-        return .wsHEVC
+        if let key = DesktopV2ErrorMapper.i18nKey(for: code) {
+            return hub.t(key)
+        }
+        return controlClient.lastInputErrorMessage
     }
 
     var body: some View {
@@ -91,6 +443,11 @@ struct StageDesktopCanvas: View {
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
             }
+            if showAccessibilityBanner {
+                accessibilityBanner
+                    .padding(.horizontal, 12)
+                    .padding(.top, 8)
+            }
 
             stageView
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -102,27 +459,6 @@ struct StageDesktopCanvas: View {
             }
         }
         .background(stageBg)
-        .onAppear {
-            streamMode = preferredStreamMode
-            if fallbackImage == nil, let cached = hub.desktopStream.cachedFallback(for: target) {
-                fallbackImage = cached.image
-                fallbackMeta = cached.meta
-            }
-            if isActive && streaming && windowVisible && streamMode != .framePolling
-                && HubStore.isLocalDesktopTarget(target) && hub.supports("desktop.ws_h264")
-            {
-                let codec = streamMode == .wsHEVC ? "hevc" : "h264"
-                hub.desktopStream.acquire(
-                    owner: .stage,
-                    hub: hub,
-                    target: target,
-                    codec: codec,
-                    preset: "auto",
-                    trackFPS: true,
-                    reconnectGen: retrySeq
-                )
-            }
-        }
         .onChange(of: hub.activeDesktopTarget.target) { _, newTarget in
             guard !hasBoundTarget else { return }
             let next = newTarget.isEmpty ? "local" : newTarget
@@ -130,129 +466,361 @@ struct StageDesktopCanvas: View {
                 target = next
             }
         }
-        .onChange(of: target) { _, newTarget in
-            let next = newTarget.isEmpty ? "local" : newTarget
-            if let cached = hub.desktopStream.cachedFallback(for: next) {
-                fallbackImage = cached.image
-                fallbackMeta = cached.meta
-            } else {
-                fallbackImage = nil
-                fallbackMeta = nil
-            }
-            frameFps = 0
-            error = ""
-            streamMode = preferredStreamMode
+        .onChange(of: target) { _, _ in
+            accessibilityBannerDismissed = false
         }
-        .task(id: "\(target)-\(streaming)-\(isActive)-\(windowVisible)") {
+        .onChange(of: coordinator.fsm.state) { _, next in
+            syncBoundState()
+            if next == .blockedPermission && streaming {
+                streaming = false
+            }
+        }
+        .onChange(of: coordinator.fsm.currentTier) { _, _ in
+            syncBoundState()
+        }
+        .onChange(of: coordinator.fallbackImage) { _, img in
+            fallbackImage = img
+        }
+        .onChange(of: coordinator.frameFps) { _, nextFps in
+            frameFps = nextFps
+        }
+        .onChange(of: coordinator.fsm.lastErrorCode) { _, _ in
+            syncBoundState()
+        }
+        .onChange(of: coordinator.fsm.lastErrorMessage) { _, _ in
+            syncBoundState()
+        }
+        .onChange(of: controlClient.screenRecordingDenied) { _, denied in
+            if denied {
+                coordinator.notifyPermissionDenied(message: hub.t("deskScreenRecordingDenied"))
+            }
+        }
+        .onChange(of: controlClient.targetStateSeq) { _, _ in
+            if !controlClient.targetState.isEmpty {
+                coordinator.notifyControlTargetState(
+                    state: controlClient.targetState,
+                    code: controlClient.targetStateCode,
+                    error: controlClient.targetStateError
+                )
+            }
+        }
+        .onChange(of: controlClient.accessibilityDenied) { _, denied in
+            if denied {
+                accessibilityBannerDismissed = false
+            }
+        }
+        .onChange(of: streaming) { _, shouldStream in
             guard isActive, windowVisible else { return }
+            if !shouldStream {
+                if coordinator.fsm.state != .blockedPermission && coordinator.fsm.state != .paused {
+                    coordinator.pause()
+                }
+            } else {
+                if coordinator.fsm.state == .paused {
+                    coordinator.resume()
+                } else if coordinator.fsm.state == .blockedPermission || coordinator.fsm.state == .error || coordinator.fsm.state == .disconnected {
+                    coordinator.manualRetry()
+                }
+            }
+        }
+        // Independent Control WS lifecycle (parallel with Video WS on v2 hubs).
+        .task(id: "ctrl-\(target)-\(isActive)-\(windowVisible)-\(hub.supports("desktop.v2"))-\(hub.baseURL)-\(hub.authToken)") {
+            guard isActive, windowVisible, hub.supports("desktop.v2"),
+                  let req = hub.makeDesktopV2ControlWSRequest(target: target) else {
+                controlClient.disconnect()
+                return
+            }
+            controlClient.connect(request: req, target: target)
+        }
+        // Video session lifecycle driven by unified 9-state FSM.
+        .task(id: "video-\(target)-\(isActive)-\(windowVisible)-\(hub.supports("desktop.v2"))-\(hub.supports("desktop.v2_hevc"))-\(hub.serverInfo?.hostId ?? "")-\(hub.baseURL)") {
+            guard isActive, windowVisible else {
+                coordinator.disconnect(clearImage: false)
+                return
+            }
+            if streaming {
+                coordinator.open(hub: hub, target: target)
+            } else {
+                coordinator.bind(hub: hub, target: target)
+                coordinator.pause()
+            }
+            syncBoundState()
+        }
+        // Fallback state polling for v1 hubs that do not provide Control WS permissions push.
+        .task(id: "state-\(target)-\(streaming)-\(isActive)-\(windowVisible)-\(hub.supports("desktop.v2"))") {
+            guard isActive, windowVisible, !hub.supports("desktop.v2") else { return }
             try? await Task.sleep(nanoseconds: 80_000_000)
             guard !Task.isCancelled, isActive, windowVisible else { return }
-            await pollState()
-        }
-        .task(id: "\(target)-\(streaming)-\(streamMode)-\(isActive)-\(windowVisible)-\(retrySeq)") {
-            if !isActive || !streaming || !windowVisible {
-                hub.desktopStream.release(owner: .stage, hub: hub, immediate: true)
-                return
-            }
-            if !streamCtrl.connected {
-                try? await Task.sleep(nanoseconds: 80_000_000)
-                guard !Task.isCancelled, isActive, streaming, windowVisible else { return }
-            }
-
-            if streamMode != .framePolling && (!HubStore.isLocalDesktopTarget(target) || !hub.supports("desktop.ws_h264")) {
-                streamMode = .framePolling
-                return
-            }
-
-            switch streamMode {
-            case .wsHEVC, .wsH264:
-                fallbackImage = nil
-                fallbackMeta = nil
-                frameFps = 0
-                let codec = streamMode == .wsHEVC ? "hevc" : "h264"
-                hub.desktopStream.acquire(
-                    owner: .stage,
-                    hub: hub,
-                    target: target,
-                    codec: codec,
-                    preset: "auto",
-                    trackFPS: true,
-                    reconnectGen: retrySeq
-                )
-            case .framePolling:
-                hub.desktopStream.release(owner: .stage, hub: hub, immediate: true)
-                if fallbackImage == nil, let cached = hub.desktopStream.cachedFallback(for: target) {
-                    fallbackImage = cached.image
-                    fallbackMeta = cached.meta
-                }
-                await pollFrameLoop()
-            }
+            await pollV1State()
         }
         .onDisappear {
-            hub.desktopStream.release(owner: .stage, hub: hub, immediate: false)
-        }
-        .onChange(of: streamCtrl.screenRecordingDenied) { _, denied in
-            if denied {
-                streaming = false
-                error = hub.t("deskScreenRecordingDenied")
-            }
-        }
-        .onChange(of: streamCtrl.preFirstFrameFailureSeq) { _, _ in
-            guard isActive, streaming, windowVisible else { return }
-            if streamMode == .wsHEVC {
-                streamMode = .wsH264
-            } else if streamMode == .wsH264 {
-                streamMode = .framePolling
-            }
+            coordinator.disconnect(clearImage: false)
+            controlClient.disconnect()
         }
 
         canvas
     }
 
+    private var accessibilityBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "hand.raised.slash")
+                .font(.system(size: AppFont.body, weight: .semibold))
+                .foregroundStyle(pillText)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(hub.t("deskAccessibilityDenied"))
+                    .font(.system(size: AppFont.secondary, weight: .semibold))
+                    .foregroundStyle(pillText)
+                    .lineLimit(2)
+                if !platformSupportsAppRelaunch {
+                    Text(hub.t("deskRestartToApplyPerm"))
+                        .font(.system(size: AppFont.caption))
+                        .foregroundStyle(pillMute)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            Button(hub.t("deskPermOpenSettings")) {
+                platformOpenDesktopPrivacySettings(permission: "accessibility", hub: hub, target: target)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            if platformSupportsAppRelaunch {
+                Button(hub.t("deskRestartToApplyPerm")) {
+                    platformRelaunchPebbleApp()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(pillText)
+            }
+            Button {
+                accessibilityBannerDismissed = true
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: AppFont.caption, weight: .semibold))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .tint(pillMute)
+            .accessibilityLabel(hub.t("close"))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(pillBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
     private var stageView: some View {
         GeometryReader { geo in
-            let isFrameReady = streamMode == .framePolling && fallbackImage != nil
-            let isDisplayReady = isFrameReady || streamCtrl.connected
-            let displayErr = !error.isEmpty ? error : (streamMode == .framePolling ? "" : streamCtrl.error)
+            let state = coordinator.fsm.state
+            let isPolling = (state == .degradedPolling || coordinator.fsm.currentTier.isPolling)
+            let showCenterOverlay = shouldShowCenterOverlay(for: state)
+            let overlayHasCTA = state.hasActiveOverlayCTA
+
             ZStack {
                 stageBg
+
                 HubDesktopStageSurface(
                     controller: streamCtrl,
                     isActive: isActive,
-                    isFramePolling: streamMode == .framePolling,
-                    fallbackImage: fallbackImage,
+                    captureShortcuts: captureShortcuts,
+                    isFramePolling: isPolling,
+                    fallbackImage: coordinator.fallbackImage,
                     boxSize: geo.size,
                     mapPoint: { pt, size, clamp in map(pt, in: size, clamp: clamp) },
-                    onInput: { send($0) }
+                    onInput: { send($0) },
+                    onBlur: { controlClient.sendBlur() }
                 )
-                if !isDisplayReady {
-                    VStack(spacing: 10) {
-                        ProgressView().tint(pillText)
-                        Text(displayErr.isEmpty ? hub.t("deskH264Connecting") : displayErr)
-                            .font(.system(size: AppFont.body)).foregroundStyle(pillMute).multilineTextAlignment(.center)
-                        if !displayErr.isEmpty {
-                            Button(hub.t("retry")) {
-                                error = ""
-                                fallbackImage = nil
-                                streamMode = preferredStreamMode
-                                streaming = true
-                                retrySeq += 1
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                        }
-                    }
-                    .padding(20)
+
+                if state == .paused {
+                    Color.black.opacity(0.45)
+                        .allowsHitTesting(false)
                 }
-                if isDisplayReady, !displayErr.isEmpty {
+
+                if showCenterOverlay {
+                    centerStateOverlay(for: state)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .allowsHitTesting(overlayHasCTA)
+                }
+
+                if state == .reconnecting {
                     VStack {
                         Spacer()
-                        Text(displayErr).font(.system(size: AppFont.secondary)).foregroundStyle(pillText)
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(pillBg, in: Capsule())
+                        HStack(spacing: 10) {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(pillText)
+                            Text(hub.t("deskStateReconnecting"))
+                                .font(.system(size: AppFont.secondary, weight: .medium))
+                                .foregroundStyle(pillText)
+                            Button(hub.t("retry")) {
+                                streaming = true
+                                coordinator.manualRetry()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .tint(pillText)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(pillBg.opacity(0.92), in: Capsule())
+                        .padding(14)
+                    }
+                } else if !transientInputToastText.isEmpty && (state == .streaming || state == .degradedPolling) {
+                    VStack {
+                        Spacer()
+                        Text(transientInputToastText)
+                            .font(.system(size: AppFont.secondary))
+                            .foregroundStyle(pillText)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(pillBg.opacity(0.92), in: Capsule())
                             .padding(10)
                     }
+                    .allowsHitTesting(false)
                 }
+            }
+        }
+    }
+
+    private func shouldShowCenterOverlay(for state: DesktopSessionState) -> Bool {
+        switch state {
+        case .connecting, .waitingFirstFrame, .paused, .blockedPermission, .error:
+            return true
+        case .degradedPolling:
+            return coordinator.fallbackImage == nil
+        case .disconnected, .streaming, .reconnecting:
+            return false
+        }
+    }
+
+    @ViewBuilder
+    private func centerStateOverlay(for state: DesktopSessionState) -> some View {
+        switch state {
+        case .connecting, .degradedPolling:
+            VStack(spacing: 10) {
+                ProgressView().tint(pillText)
+                Text(hub.t("deskStateConnecting"))
+                    .font(.system(size: AppFont.body))
+                    .foregroundStyle(pillMute)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(20)
+
+        case .waitingFirstFrame:
+            VStack(spacing: 10) {
+                ProgressView().tint(pillText)
+                Text(hub.t("deskStateWaitingFrame"))
+                    .font(.system(size: AppFont.body))
+                    .foregroundStyle(pillMute)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(20)
+
+        case .paused:
+            VStack(spacing: 12) {
+                Text(hub.t("deskStatePaused"))
+                    .font(.system(size: AppFont.cardTitle, weight: .semibold))
+                    .foregroundStyle(pillText)
+                Button(hub.t("connect")) {
+                    streaming = true
+                    coordinator.resume()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            .padding(20)
+            .background(pillBg.opacity(0.88), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+        case .blockedPermission:
+            VStack(spacing: 12) {
+                Image(systemName: "lock.shield")
+                    .font(.system(size: AppFont.hero))
+                    .foregroundStyle(pillText)
+                Text(hub.t("deskScreenRecordingDenied"))
+                    .font(.system(size: AppFont.body))
+                    .foregroundStyle(pillText)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
+                if !platformSupportsAppRelaunch {
+                    Text(hub.t("deskRestartToApplyPerm"))
+                        .font(.system(size: AppFont.secondary))
+                        .foregroundStyle(pillMute)
+                        .multilineTextAlignment(.center)
+                }
+                HStack(spacing: 8) {
+                    Button(hub.t("deskPermOpenSettings")) {
+                        platformOpenDesktopPrivacySettings(permission: "screen_recording", hub: hub, target: target)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+
+                    if platformSupportsAppRelaunch {
+                        Button(hub.t("deskRestartToApplyPerm")) {
+                            platformRelaunchPebbleApp()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .tint(pillText)
+                    }
+
+                    Button(hub.t("retry")) {
+                        streaming = true
+                        coordinator.manualRetry()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(pillText)
+                }
+            }
+            .padding(24)
+            .background(pillBg.opacity(0.92), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(20)
+
+        case .error:
+            let errMessage = localizedErrorText()
+            let canSwitchCompat = !DesktopV2ErrorMapper.isTerminalTargetError(coordinator.fsm.lastErrorCode)
+                && coordinator.fsm.currentTier != .degradedPolling
+            let isAsleep = coordinator.lastTargetState == "frozen" || coordinator.lastTargetState == "stopped"
+            VStack(spacing: 12) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: AppFont.hero))
+                    .foregroundStyle(pillMute)
+                Text(errMessage)
+                    .font(.system(size: AppFont.body))
+                    .foregroundStyle(pillText)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
+                HStack(spacing: 8) {
+                    Button(hub.t("retry")) {
+                        streaming = true
+                        coordinator.manualRetry()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+
+                    if isAsleep {
+                        Button(hub.t("stageScreenWake")) {
+                            Task {
+                                streaming = true
+                                await coordinator.wakeAndRetry()
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .tint(pillText)
+                        .disabled(coordinator.wakingTarget)
+                    }
+
+                    if canSwitchCompat {
+                        Button(hub.t("deskSwitchCompat")) {
+                            streaming = true
+                            coordinator.switchCompat()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .tint(pillText)
+                    }
+                }
+            }
             }
             .overlay(alignment: .bottomTrailing) {
                 if fullscreenMode != .none {
@@ -260,6 +828,36 @@ struct StageDesktopCanvas: View {
                         .padding(12)
                 }
             }
+            .padding(24)
+            .background(pillBg.opacity(0.92), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(20)
+
+        case .disconnected, .streaming, .reconnecting:
+            EmptyView()
+        }
+    }
+
+    private func localizedErrorText() -> String {
+        let code = coordinator.fsm.lastErrorCode
+        if !code.isEmpty, let key = DesktopV2ErrorMapper.i18nKey(for: code) {
+            return hub.t(key)
+        }
+        if !coordinator.fsm.lastErrorMessage.isEmpty {
+            return coordinator.fsm.lastErrorMessage
+        }
+        return hub.t("connFailed")
+    }
+
+    private func syncBoundState() {
+        let nextState = coordinator.fsm.state
+        if sessionState != nextState { sessionState = nextState }
+        let nextMode = activeStreamMode
+        if streamMode != nextMode { streamMode = nextMode }
+        if nextState == .error || nextState == .blockedPermission {
+            let msg = localizedErrorText()
+            if error != msg { error = msg }
+        } else if !error.isEmpty {
+            error = ""
         }
     }
 
@@ -379,11 +977,45 @@ struct StageDesktopCanvas: View {
         row.glassRowContainer(spacing: 10)
     }
 
-    private func map(_ loc: CGPoint, in box: CGSize, clamp: Bool = false) -> CGPoint? {
-        let meta = streamMode == .framePolling ? fallbackMeta : streamCtrl.meta
-        guard let m = meta, m.imageWidth > 0, m.imageHeight > 0, box.width > 0, box.height > 0 else { return nil }
-        let scale = min(box.width / m.imageWidth, box.height / m.imageHeight)
-        let dw = m.imageWidth * scale, dh = m.imageHeight * scale
+    private func map(_ loc: CGPoint, in box: CGSize, clamp: Bool = false) -> DesktopMappedPoint? {
+        guard box.width > 0, box.height > 0 else { return nil }
+
+        let imageW: Double
+        let imageH: Double
+        let logicalX: Double
+        let logicalY: Double
+        let logicalW: Double
+        let logicalH: Double
+
+        let activeMeta = coordinator.fsm.currentTier.isPolling ? coordinator.fallbackMeta : streamCtrl.meta
+        if let m = activeMeta, m.imageWidth > 0, m.imageHeight > 0 {
+            imageW = m.imageWidth
+            imageH = m.imageHeight
+            if let dm = controlClient.displayMetrics, dm.isValid {
+                logicalX = dm.logicalX
+                logicalY = dm.logicalY
+                logicalW = dm.logicalWidth
+                logicalH = dm.logicalHeight
+            } else {
+                logicalX = m.logicalX
+                logicalY = m.logicalY
+                logicalW = m.logicalWidth
+                logicalH = m.logicalHeight
+            }
+        } else if let dm = controlClient.displayMetrics, dm.isValid {
+            imageW = dm.pixelWidth > 0 ? dm.pixelWidth : dm.logicalWidth
+            imageH = dm.pixelHeight > 0 ? dm.pixelHeight : dm.logicalHeight
+            logicalX = dm.logicalX
+            logicalY = dm.logicalY
+            logicalW = dm.logicalWidth
+            logicalH = dm.logicalHeight
+        } else {
+            return nil
+        }
+
+        let scale = min(box.width / imageW, box.height / imageH)
+        let dw = imageW * scale
+        let dh = imageH * scale
         var rx = (loc.x - (box.width - dw) / 2) / dw
         var ry = (loc.y - (box.height - dh) / 2) / dh
         if !(0...1).contains(rx) || !(0...1).contains(ry) {
@@ -391,19 +1023,36 @@ struct StageDesktopCanvas: View {
             rx = min(max(rx, 0), 1)
             ry = min(max(ry, 0), 1)
         }
-        return CGPoint(x: m.logicalX + rx * m.logicalWidth, y: m.logicalY + ry * m.logicalHeight)
+        return DesktopMappedPoint(
+            x: logicalX + rx * logicalW,
+            y: logicalY + ry * logicalH,
+            nx: rx,
+            ny: ry
+        )
     }
 
     func send(_ body: [String: Any]) {
         guard isActive else { return }
-        if streamCtrl.connected {
+        if controlClient.sendInput(body) {
+            return
+        }
+        if streamCtrl.connected && !streamCtrl.isV2Mode {
             streamCtrl.sendInput(body)
+            return
+        }
+        // Never fall back to HTTP POST for ephemeral mouseMoved or while video is connecting/unconnected.
+        let kind = (body["kind"] as? String) ?? ""
+        guard kind != "move",
+              coordinator.fsm.state == .degradedPolling,
+              coordinator.fallbackImage != nil else {
             return
         }
         var b = body
         b["target"] = target
         Task {
-            do { try await hub.sendDesktopInput(b) } catch { self.error = errText(error, hub.t("opFailed")) }
+            do { try await hub.sendDesktopInput(b) } catch {
+                self.error = errText(error, hub.t("opFailed"))
+            }
         }
     }
 
@@ -411,87 +1060,19 @@ struct StageDesktopCanvas: View {
         guard !draft.isEmpty else { return }
         let txt = draft
         draft = ""
-        send(["kind": "type", "text": txt])
+        send(["kind": "text", "text": txt])
     }
 
-    private func pollFrameLoop() async {
-        var consecErrors = 0
-        var windowFrames = 0
-        var fpsWindowStart = Date()
-        while !Task.isCancelled && streaming && windowVisible && isActive && streamMode == .framePolling {
-            let t0 = Date()
-            var sleepNs: UInt64 = 350_000_000
-            do {
-                let fr = try await hub.fetchDesktopFrame(target)
-                if Task.isCancelled || !streaming || !windowVisible || !isActive || streamMode != .framePolling {
-                    break
-                }
-                let decoded: PlatformImage? = await Task.detached(priority: .userInitiated) {
-                    guard !fr.jpegBase64.isEmpty,
-                          let data = Data(base64Encoded: fr.jpegBase64) else { return nil }
-                    return PlatformImage(data: data)
-                }.value
-                if Task.isCancelled || !streaming || !windowVisible || !isActive || streamMode != .framePolling {
-                    break
-                }
-                if let img = decoded {
-                    let iw = (fr.imageWidth ?? 0) > 0 ? fr.imageWidth! : Double(img.size.width)
-                    let ih = (fr.imageHeight ?? 0) > 0 ? fr.imageHeight! : Double(img.size.height)
-                    let nextMeta = H264StreamMeta(
-                        imageWidth: iw,
-                        imageHeight: ih,
-                        logicalX: fr.logicalX ?? 0,
-                        logicalY: fr.logicalY ?? 0,
-                        logicalWidth: (fr.logicalWidth ?? 0) > 0 ? fr.logicalWidth! : 1440,
-                        logicalHeight: (fr.logicalHeight ?? 0) > 0 ? fr.logicalHeight! : 900,
-                        fps: max(1, frameFps),
-                        codec: "jpeg",
-                        preset: "frame",
-                        bitrateKbps: 0
-                    )
-                    fallbackMeta = nextMeta
-                    fallbackImage = img
-                    hub.desktopStream.cacheFallbackFrame(target: target, image: img, meta: nextMeta)
-                    consecErrors = 0
-                    windowFrames += 1
-                    let elapsedWindow = Date().timeIntervalSince(fpsWindowStart)
-                    if elapsedWindow >= 1.0 {
-                        frameFps = max(1, Int((Double(windowFrames) / elapsedWindow).rounded()))
-                        windowFrames = 0
-                        fpsWindowStart = Date()
-                    }
-                    if !error.isEmpty { error = "" }
-                }
-                let elapsedNs = UInt64(max(0, Date().timeIntervalSince(t0)) * 1_000_000_000)
-                sleepNs = elapsedNs >= 230_000_000 ? 120_000_000 : (350_000_000 - elapsedNs)
-            } catch {
-                if Task.isCancelled { break }
-                if let he = error as? HubError, he.code == "screen_recording_denied" {
-                    streaming = false
-                    self.error = hub.t("deskScreenRecordingDenied")
-                    break
-                }
-                consecErrors += 1
-                if fallbackImage == nil && consecErrors >= 3 {
-                    self.error = errText(error, hub.t("connFailed"))
-                }
-                sleepNs = 1_200_000_000
-            }
-            try? await Task.sleep(nanoseconds: sleepNs)
-        }
-    }
-
-    private func pollState() async {
-        while !Task.isCancelled && streaming && windowVisible && isActive {
+    private func pollV1State() async {
+        while !Task.isCancelled && streaming && windowVisible && isActive && !hub.supports("desktop.v2") {
             if let st = try? await hub.fetchDesktopState(target) {
                 if st.status?.screenRecording == "denied" {
-                    streaming = false
-                    error = hub.t("deskScreenRecordingDenied")
-                } else if error == hub.t("deskScreenRecordingDenied") {
-                    error = ""
+                    coordinator.notifyPermissionDenied(message: hub.t("deskScreenRecordingDenied"))
+                    break
                 }
             }
-            let ready = streamCtrl.connected || (streamMode == .framePolling && fallbackImage != nil)
+            let ready = (coordinator.fsm.state == .streaming)
+                || (coordinator.fsm.state == .degradedPolling && coordinator.fallbackImage != nil)
             let interval: UInt64 = ready ? 10_000_000_000 : 2_000_000_000
             try? await Task.sleep(nanoseconds: interval)
         }

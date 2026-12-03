@@ -34,6 +34,7 @@ type PermissionRequestResult struct {
 }
 
 func (e *Engine) resetPermissionCache() {
+	invalidateAccessibilityCache()
 	if e == nil {
 		return
 	}
@@ -46,6 +47,7 @@ func (e *Engine) resetPermissionCache() {
 // ListPermissions inspects host OS permissions relevant to remote desktop and automation
 // without requiring a live capture Engine instance.
 func ListPermissions(ctx context.Context) (*PermissionsResponse, error) {
+	invalidateAccessibilityCache()
 	items := platformPermissions(ctx)
 	if items == nil {
 		items = []PermissionItem{}
@@ -59,8 +61,10 @@ func ListPermissions(ctx context.Context) (*PermissionsResponse, error) {
 // RequestSystemPermission triggers a native system permission prompt and/or opens System Settings
 // for the given permission ID (or "all" for batch prompting) without requiring a capture Engine.
 func RequestSystemPermission(ctx context.Context, id string, openSettings bool) (*PermissionRequestResult, error) {
+	invalidateAccessibilityCache()
 	id = strings.TrimSpace(id)
 	res, err := requestPlatformPermission(ctx, id, openSettings)
+	invalidateAccessibilityCache()
 	if err != nil {
 		return nil, err
 	}

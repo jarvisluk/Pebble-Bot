@@ -9,9 +9,12 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include "sck_darwin.h"
 
-extern void goSCKOnFrame(uintptr_t handle, void *data, int len, int isKey);
+extern void goSCKOnConfig(uintptr_t handle, void *descPtr, int descLen, void *psBlobPtr, int psBlobLen);
+extern void goSCKOnFrame(uintptr_t handle, void *data, int len, int isKey, int64_t ptsUs, int idleHeartbeat);
+extern void goSCKOnError(uintptr_t handle, char *msg, int errCode);
 
 static const void *kBHSampleQueueKey = &kBHSampleQueueKey;
 
@@ -21,18 +24,149 @@ static void bh_set_err(char **errOut, NSString *msg) {
     *errOut = strdup(utf8);
 }
 
+static inline double bh_host_now_sec(void) {
+    CMTime t = CMClockGetTime(CMClockGetHostTimeClock());
+    if (!CMTIME_IS_VALID(t)) {
+        return 0.0;
+    }
+    return CMTimeGetSeconds(t);
+}
+
 @interface BHScreenCapturer : NSObject <SCStreamOutput, SCStreamDelegate> {
 @public
     atomic_bool _forceKey;
     atomic_bool _stopped;
+    atomic_bool _tearingDown;
+    atomic_int _activeCallbacks;
+    atomic_int _vtErrors;
+    atomic_uintptr_t _goHandle;
+    CVPixelBufferRef _lastPixelBuffer;
+    CMTime _lastPTS;
+    double _lastEncodeSec;
+    BOOL _receivedAnyFrame;
+    int _encodeErrors;
 }
-@property (nonatomic, assign) uintptr_t goHandle;
 @property (nonatomic, strong) SCStream *stream;
+@property (nonatomic, strong) SCContentFilter *contentFilter;
+@property (nonatomic, strong) SCStreamConfiguration *streamConfig;
 @property (nonatomic, assign) VTCompressionSessionRef vtSession;
 @property (nonatomic, strong) dispatch_queue_t sampleQueue;
+@property (nonatomic, assign) int targetWidth;
+@property (nonatomic, assign) int targetHeight;
 @property (nonatomic, assign) int fps;
 @property (nonatomic, assign) int isHEVC;
+@property (nonatomic, strong) NSData *lastConfigBlob;
+- (void)encodePixelBuffer:(CVPixelBufferRef)pixelBuffer pts:(CMTime)pts forceKey:(BOOL)forceKey idleHeartbeat:(BOOL)idleHeartbeat;
 @end
+
+static inline BOOL bh_enter_cb(BHScreenCapturer *cap, uintptr_t *outHandle) {
+    if (!cap || atomic_load(&cap->_tearingDown)) {
+        return NO;
+    }
+    atomic_fetch_add(&cap->_activeCallbacks, 1);
+    if (atomic_load(&cap->_tearingDown)) {
+        atomic_fetch_sub(&cap->_activeCallbacks, 1);
+        return NO;
+    }
+    uintptr_t h = atomic_load(&cap->_goHandle);
+    if (h == 0) {
+        atomic_fetch_sub(&cap->_activeCallbacks, 1);
+        return NO;
+    }
+    *outHandle = h;
+    return YES;
+}
+
+static inline void bh_leave_cb(BHScreenCapturer *cap) {
+    atomic_fetch_sub(&cap->_activeCallbacks, 1);
+}
+
+static void bh_emit_error(BHScreenCapturer *cap, NSString *msg, int errCode) {
+    if (!cap) return;
+    if (atomic_exchange(&cap->_stopped, true)) {
+        return;
+    }
+    uintptr_t h = 0;
+    if (!bh_enter_cb(cap, &h)) {
+        return;
+    }
+    const char *utf8 = msg ? msg.UTF8String : "ScreenCaptureKit capture error";
+    if (!utf8) utf8 = "ScreenCaptureKit capture error";
+    goSCKOnError(h, (char *)utf8, errCode);
+    bh_leave_cb(cap);
+}
+
+static void bh_maybe_emit_config(BHScreenCapturer *cap, uintptr_t handle, CMFormatDescriptionRef fmt) {
+    if (!cap || !fmt) return;
+
+    NSMutableData *psBlob = [[NSMutableData alloc] initWithCapacity:128];
+    uint8_t countByte = 0;
+    [psBlob appendBytes:&countByte length:1];
+
+    size_t paramCount = 0;
+    uint8_t emitted = 0;
+    if (cap.isHEVC) {
+        if (CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(fmt, 0, NULL, NULL, &paramCount, NULL) == noErr) {
+            for (size_t i = 0; i < paramCount && emitted < 16; i++) {
+                const uint8_t *ps = NULL;
+                size_t psSize = 0;
+                if (CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(fmt, i, &ps, &psSize, NULL, NULL) == noErr && ps && psSize > 0 && psSize <= 0xFFFF) {
+                    uint16_t beLen = CFSwapInt16HostToBig((uint16_t)psSize);
+                    [psBlob appendBytes:&beLen length:2];
+                    [psBlob appendBytes:ps length:psSize];
+                    emitted++;
+                }
+            }
+        }
+    } else {
+        if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, 0, NULL, NULL, &paramCount, NULL) == noErr) {
+            for (size_t i = 0; i < paramCount && emitted < 16; i++) {
+                const uint8_t *ps = NULL;
+                size_t psSize = 0;
+                if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, i, &ps, &psSize, NULL, NULL) == noErr && ps && psSize > 0 && psSize <= 0xFFFF) {
+                    uint16_t beLen = CFSwapInt16HostToBig((uint16_t)psSize);
+                    [psBlob appendBytes:&beLen length:2];
+                    [psBlob appendBytes:ps length:psSize];
+                    emitted++;
+                }
+            }
+        }
+    }
+    if (emitted == 0) {
+        return;
+    }
+    ((uint8_t *)psBlob.mutableBytes)[0] = emitted;
+
+    NSData *descData = nil;
+    CFDictionaryRef atoms = (CFDictionaryRef)CMFormatDescriptionGetExtension(
+        fmt,
+        kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms
+    );
+    if (atoms && CFGetTypeID(atoms) == CFDictionaryGetTypeID()) {
+        CFStringRef atomKey = cap.isHEVC ? CFSTR("hvcC") : CFSTR("avcC");
+        CFDataRef atomVal = (CFDataRef)CFDictionaryGetValue(atoms, atomKey);
+        if (atomVal && CFGetTypeID(atomVal) == CFDataGetTypeID() && CFDataGetLength(atomVal) > 0) {
+            descData = [NSData dataWithBytes:CFDataGetBytePtr(atomVal) length:(NSUInteger)CFDataGetLength(atomVal)];
+        }
+    }
+
+    NSMutableData *fingerprint = [[NSMutableData alloc] initWithCapacity:4 + descData.length + psBlob.length];
+    uint32_t dLen = (uint32_t)descData.length;
+    [fingerprint appendBytes:&dLen length:4];
+    if (descData.length > 0) {
+        [fingerprint appendData:descData];
+    }
+    [fingerprint appendData:psBlob];
+
+    if (cap.lastConfigBlob && [cap.lastConfigBlob isEqualToData:fingerprint]) {
+        return;
+    }
+    cap.lastConfigBlob = fingerprint;
+
+    void *descPtr = descData.length > 0 ? (void *)descData.bytes : NULL;
+    int descLen = (int)descData.length;
+    goSCKOnConfig(handle, descPtr, descLen, (void *)psBlob.mutableBytes, (int)psBlob.length);
+}
 
 static void bh_vt_output_callback(
     void *outputCallbackRefCon,
@@ -41,13 +175,28 @@ static void bh_vt_output_callback(
     VTEncodeInfoFlags infoFlags,
     CMSampleBufferRef sampleBuffer
 ) {
-    (void)sourceFrameRefCon;
     (void)infoFlags;
-    if (status != noErr || !sampleBuffer || !CMSampleBufferDataIsReady(sampleBuffer)) {
-        return;
-    }
     BHScreenCapturer *cap = (__bridge BHScreenCapturer *)outputCallbackRefCon;
     if (!cap || atomic_load(&cap->_stopped)) {
+        return;
+    }
+
+    if (status != noErr) {
+        int errs = atomic_fetch_add(&cap->_vtErrors, 1) + 1;
+        if (errs >= 3) {
+            NSString *msg = [NSString stringWithFormat:@"VideoToolbox output callback failed: %d", (int)status];
+            bh_emit_error(cap, msg, (int)status);
+        }
+        return;
+    }
+    atomic_store(&cap->_vtErrors, 0);
+
+    if (!sampleBuffer || !CMSampleBufferDataIsReady(sampleBuffer)) {
+        return;
+    }
+
+    uintptr_t handle = 0;
+    if (!bh_enter_cb(cap, &handle)) {
         return;
     }
 
@@ -63,68 +212,167 @@ static void bh_vt_output_callback(
         }
     }
 
-    CMBlockBufferRef dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer);
-    if (!dataBuffer) return;
+    if (isKey || !cap.lastConfigBlob) {
+        CMFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sampleBuffer);
+        if (fmt) {
+            bh_maybe_emit_config(cap, handle, fmt);
+        }
+    }
 
-    size_t totalLength = 0;
-    char *dataPointer = NULL;
-    if (CMBlockBufferGetDataPointer(dataBuffer, 0, NULL, &totalLength, &dataPointer) != kCMBlockBufferNoErr || !dataPointer || totalLength == 0) {
+    CMBlockBufferRef dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer);
+    if (!dataBuffer) {
+        bh_leave_cb(cap);
         return;
     }
 
-    NSMutableData *annexB = [[NSMutableData alloc] initWithCapacity:totalLength + 256];
-    static const uint8_t startCode[4] = {0x00, 0x00, 0x00, 0x01};
+    size_t totalLength = CMBlockBufferGetDataLength(dataBuffer);
+    if (totalLength == 0) {
+        bh_leave_cb(cap);
+        return;
+    }
 
-    if (isKey) {
-        CMFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sampleBuffer);
-        if (fmt) {
-            size_t paramCount = 0;
-            if (cap.isHEVC) {
-                if (CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(fmt, 0, NULL, NULL, &paramCount, NULL) == noErr) {
-                    for (size_t i = 0; i < paramCount; i++) {
-                        const uint8_t *ps = NULL;
-                        size_t psSize = 0;
-                        if (CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(fmt, i, &ps, &psSize, NULL, NULL) == noErr && ps && psSize > 0) {
-                            [annexB appendBytes:startCode length:4];
-                            [annexB appendBytes:ps length:psSize];
-                        }
-                    }
-                }
-            } else {
-                if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, 0, NULL, NULL, &paramCount, NULL) == noErr) {
-                    for (size_t i = 0; i < paramCount; i++) {
-                        const uint8_t *ps = NULL;
-                        size_t psSize = 0;
-                        if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, i, &ps, &psSize, NULL, NULL) == noErr && ps && psSize > 0) {
-                            [annexB appendBytes:startCode length:4];
-                            [annexB appendBytes:ps length:psSize];
-                        }
-                    }
-                }
-            }
+    // Ensure contiguous 4-byte length-prefixed AVCC/HVCC buffer; fall back to copy
+    // when VideoToolbox emits multi-segment block buffers (common on large keyframes).
+    const uint8_t *avccBytes = NULL;
+    NSMutableData *copiedData = nil;
+    if (CMBlockBufferIsRangeContiguous(dataBuffer, 0, totalLength)) {
+        char *ptr = NULL;
+        size_t lenAtOffset = 0;
+        if (CMBlockBufferGetDataPointer(dataBuffer, 0, &lenAtOffset, &totalLength, &ptr) == kCMBlockBufferNoErr &&
+            ptr != NULL && lenAtOffset >= totalLength) {
+            avccBytes = (const uint8_t *)ptr;
+        }
+    }
+    if (!avccBytes) {
+        copiedData = [NSMutableData dataWithLength:totalLength];
+        if (!copiedData || CMBlockBufferCopyDataBytes(dataBuffer, 0, totalLength, copiedData.mutableBytes) != kCMBlockBufferNoErr) {
+            bh_leave_cb(cap);
+            return;
+        }
+        avccBytes = (const uint8_t *)copiedData.bytes;
+    }
+
+    int64_t ptsUs = 0;
+    CMTime pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
+    if (CMTIME_IS_VALID(pts) && pts.timescale > 0) {
+        double sec = CMTimeGetSeconds(pts);
+        if (sec > 0.0) {
+            ptsUs = (int64_t)(sec * 1000000.0);
+        }
+    }
+    if (ptsUs <= 0) {
+        double nowSec = bh_host_now_sec();
+        if (nowSec > 0.0) {
+            ptsUs = (int64_t)(nowSec * 1000000.0);
         }
     }
 
-    size_t offset = 0;
-    while (offset + 4 <= totalLength) {
-        uint32_t nalLen = 0;
-        memcpy(&nalLen, dataPointer + offset, 4);
-        nalLen = CFSwapInt32BigToHost(nalLen);
-        offset += 4;
-        if (nalLen == 0 || offset + nalLen > totalLength) {
-            break;
-        }
-        [annexB appendBytes:startCode length:4];
-        [annexB appendBytes:(dataPointer + offset) length:nalLen];
-        offset += nalLen;
+    int idleHeartbeat = (sourceFrameRefCon != NULL) ? 1 : 0;
+    if (!atomic_load(&cap->_stopped)) {
+        goSCKOnFrame(handle, (void *)avccBytes, (int)totalLength, isKey ? 1 : 0, ptsUs, idleHeartbeat);
     }
 
-    if (annexB.length > 0 && !atomic_load(&cap->_stopped)) {
-        goSCKOnFrame(cap.goHandle, (void *)annexB.bytes, (int)annexB.length, isKey ? 1 : 0);
+    bh_leave_cb(cap);
+}
+
+static CVPixelBufferRef bh_pixel_buffer_from_cgimage(CGImageRef img, int width, int height) {
+    if (!img || width <= 0 || height <= 0) return NULL;
+    NSDictionary *attrs = @{
+        (__bridge NSString *)kCVPixelBufferCGImageCompatibilityKey: @YES,
+        (__bridge NSString *)kCVPixelBufferCGBitmapContextCompatibilityKey: @YES,
+        (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{}
+    };
+    CVPixelBufferRef pb = NULL;
+    CVReturn cr = CVPixelBufferCreate(
+        kCFAllocatorDefault,
+        (size_t)width,
+        (size_t)height,
+        kCVPixelFormatType_32BGRA,
+        (__bridge CFDictionaryRef)attrs,
+        &pb
+    );
+    if (cr != kCVReturnSuccess || !pb) {
+        return NULL;
     }
+    CVPixelBufferLockBaseAddress(pb, 0);
+    void *base = CVPixelBufferGetBaseAddress(pb);
+    size_t bytesPerRow = CVPixelBufferGetBytesPerRow(pb);
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef cg = CGBitmapContextCreate(
+        base,
+        (size_t)width,
+        (size_t)height,
+        8,
+        bytesPerRow,
+        cs,
+        kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst
+    );
+    BOOL ok = NO;
+    if (cg) {
+        CGContextSetInterpolationQuality(cg, kCGInterpolationMedium);
+        CGContextDrawImage(cg, CGRectMake(0, 0, (CGFloat)width, (CGFloat)height), img);
+        CGContextRelease(cg);
+        ok = YES;
+    }
+    if (cs) {
+        CGColorSpaceRelease(cs);
+    }
+    CVPixelBufferUnlockBaseAddress(pb, 0);
+    if (!ok) {
+        CVPixelBufferRelease(pb);
+        return NULL;
+    }
+    return pb;
 }
 
 @implementation BHScreenCapturer
+
+- (void)encodePixelBuffer:(CVPixelBufferRef)pixelBuffer pts:(CMTime)pts forceKey:(BOOL)forceKey idleHeartbeat:(BOOL)idleHeartbeat {
+    if (atomic_load(&_stopped) || !_vtSession || !pixelBuffer) {
+        return;
+    }
+    if (atomic_exchange(&_forceKey, false)) {
+        forceKey = YES;
+    }
+    if (!CMTIME_IS_VALID(pts)) {
+        double nowSec = bh_host_now_sec();
+        pts = CMTimeMakeWithSeconds(nowSec > 0 ? nowSec : 0.001, 1000000);
+    }
+    if (CMTIME_IS_VALID(_lastPTS) && CMTimeCompare(pts, _lastPTS) <= 0) {
+        pts = CMTimeAdd(_lastPTS, CMTimeMake(1, 1000));
+    }
+    CMTime dur = CMTimeMake(1, _fps > 0 ? _fps : 30);
+
+    NSDictionary *frameProps = nil;
+    if (forceKey) {
+        frameProps = @{(__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES};
+    }
+
+    void *frameRefCon = idleHeartbeat ? (void *)(uintptr_t)1 : NULL;
+    OSStatus status = VTCompressionSessionEncodeFrame(
+        _vtSession,
+        pixelBuffer,
+        pts,
+        dur,
+        (__bridge CFDictionaryRef)frameProps,
+        frameRefCon,
+        NULL
+    );
+    if (status != noErr) {
+        if (forceKey) {
+            atomic_store(&_forceKey, true);
+        }
+        _encodeErrors++;
+        if (_encodeErrors >= 3) {
+            NSString *msg = [NSString stringWithFormat:@"VTCompressionSessionEncodeFrame failed: %d", (int)status];
+            bh_emit_error(self, msg, (int)status);
+        }
+        return;
+    }
+    _encodeErrors = 0;
+    _lastPTS = pts;
+    _lastEncodeSec = bh_host_now_sec();
+}
 
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type {
     (void)stream;
@@ -135,32 +383,24 @@ static void bh_vt_output_callback(
     if (!imageBuffer) {
         return;
     }
+    CVPixelBufferRef pb = (CVPixelBufferRef)imageBuffer;
+    if (_lastPixelBuffer != pb) {
+        if (_lastPixelBuffer) {
+            CVPixelBufferRelease(_lastPixelBuffer);
+        }
+        _lastPixelBuffer = CVPixelBufferRetain(pb);
+    }
+    _receivedAnyFrame = YES;
+
     CMTime pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
-    if (!CMTIME_IS_VALID(pts)) {
-        pts = CMTimeMake(0, _fps > 0 ? _fps : 60);
-    }
-    CMTime dur = CMTimeMake(1, _fps > 0 ? _fps : 60);
-
-    NSDictionary *frameProps = nil;
-    if (atomic_exchange(&_forceKey, false)) {
-        frameProps = @{(__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES};
-    }
-
-    VTCompressionSessionEncodeFrame(
-        _vtSession,
-        imageBuffer,
-        pts,
-        dur,
-        (__bridge CFDictionaryRef)frameProps,
-        NULL,
-        NULL
-    );
+    [self encodePixelBuffer:pb pts:pts forceKey:NO idleHeartbeat:NO];
 }
 
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
     (void)stream;
-    (void)error;
-    atomic_store(&_stopped, true);
+    int errCode = error ? (int)error.code : 0;
+    NSString *msg = error ? error.localizedDescription : @"ScreenCaptureKit stream stopped";
+    bh_emit_error(self, msg, errCode);
 }
 
 @end
@@ -173,7 +413,10 @@ static void bh_apply_vt_bitrate(VTCompressionSessionRef session, int bitrateKbps
         VTSessionSetProperty(session, kVTCompressionPropertyKey_AverageBitRate, avgNum);
         CFRelease(avgNum);
     }
-    int64_t peakBytesPerSec = (avgBps * 3) / 16; // 1.5x average bitrate in bytes/sec
+    int64_t peakBytesPerSec = (avgBps * 3) / 16; // 1.5x average bitrate in bytes/sec (VBV cap)
+    if (peakBytesPerSec < 32768) {
+        peakBytesPerSec = 32768;
+    }
     double oneSec = 1.0;
     CFNumberRef limitBytes = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &peakBytesPerSec);
     CFNumberRef limitSec = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &oneSec);
@@ -192,6 +435,7 @@ static void bh_apply_vt_bitrate(VTCompressionSessionRef session, int bitrateKbps
 static void bh_sck_teardown(BHScreenCapturer *cap) {
     if (!cap) return;
     atomic_store(&cap->_stopped, true);
+    atomic_store(&cap->_tearingDown, true);
     if (@available(macOS 12.3, *)) {
         SCStream *stream = cap.stream;
         if (stream) {
@@ -217,7 +461,18 @@ static void bh_sck_teardown(BHScreenCapturer *cap) {
         CFRelease(cap.vtSession);
         cap.vtSession = NULL;
     }
-    cap.goHandle = 0;
+    // Wait for any in-flight C->Go callback (e.g., delegate didStopWithError) before releasing goHandle.
+    for (int i = 0; i < 2000 && atomic_load(&cap->_activeCallbacks) > 0; i++) {
+        usleep(1000);
+    }
+    if (cap->_lastPixelBuffer) {
+        CVPixelBufferRelease(cap->_lastPixelBuffer);
+        cap->_lastPixelBuffer = NULL;
+    }
+    cap.contentFilter = nil;
+    cap.streamConfig = nil;
+    cap.lastConfigBlob = nil;
+    atomic_store(&cap->_goHandle, 0);
 }
 
 void *bh_sck_start(uintptr_t handle, int width, int height, int fps, int bitrateKbps, int isHEVC, char **errOut) {
@@ -252,11 +507,21 @@ void *bh_sck_start(uintptr_t handle, int width, int height, int fps, int bitrate
         }
 
         BHScreenCapturer *cap = [[BHScreenCapturer alloc] init];
-        cap.goHandle = handle;
-        cap.fps = fps > 0 ? fps : 60;
-        cap.isHEVC = isHEVC ? 1 : 0;
+        atomic_init(&cap->_goHandle, handle);
         atomic_init(&cap->_forceKey, true);
         atomic_init(&cap->_stopped, false);
+        atomic_init(&cap->_tearingDown, false);
+        atomic_init(&cap->_activeCallbacks, 0);
+        atomic_init(&cap->_vtErrors, 0);
+        cap->_lastPixelBuffer = NULL;
+        cap->_lastPTS = kCMTimeInvalid;
+        cap->_lastEncodeSec = 0.0;
+        cap->_receivedAnyFrame = NO;
+        cap->_encodeErrors = 0;
+        cap.targetWidth = width;
+        cap.targetHeight = height;
+        cap.fps = fps > 0 ? fps : 60;
+        cap.isHEVC = isHEVC ? 1 : 0;
         cap.sampleQueue = dispatch_queue_create("bothub.sck.sample", DISPATCH_QUEUE_SERIAL);
         dispatch_queue_set_specific(cap.sampleQueue, kBHSampleQueueKey, (__bridge void *)cap, NULL);
 
@@ -292,6 +557,12 @@ void *bh_sck_start(uintptr_t handle, int width, int height, int fps, int bitrate
             VTSessionSetProperty(vt, kVTCompressionPropertyKey_MaxKeyFrameInterval, gopNum);
             CFRelease(gopNum);
         }
+        double maxKeyDurSec = 2.0;
+        CFNumberRef maxDurNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &maxKeyDurSec);
+        if (maxDurNum) {
+            VTSessionSetProperty(vt, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, maxDurNum);
+            CFRelease(maxDurNum);
+        }
         bh_apply_vt_bitrate(vt, bitrateKbps);
         VTCompressionSessionPrepareToEncodeFrames(vt);
         cap.vtSession = vt;
@@ -307,6 +578,8 @@ void *bh_sck_start(uintptr_t handle, int width, int height, int fps, int bitrate
         if (@available(macOS 13.0, *)) {
             cfg.capturesAudio = NO;
         }
+        cap.contentFilter = filter;
+        cap.streamConfig = cfg;
 
         NSError *addErr = nil;
         SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:cap];
@@ -330,6 +603,55 @@ void *bh_sck_start(uintptr_t handle, int width, int height, int fps, int bitrate
             return NULL;
         }
 
+        // Static startup seed (300ms): if SCStream has not delivered a dirty frame yet on a
+        // completely idle desktop, seed Frame #1 IDR via SCScreenshotManager (macOS 14+) or
+        // SCStream.updateConfiguration (macOS 12.3-13). Never call obsolete CGDisplayCreateImage.
+        __weak BHScreenCapturer *weakCap = cap;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), cap.sampleQueue, ^{
+            BHScreenCapturer *strongCap = weakCap;
+            if (!strongCap || atomic_load(&strongCap->_stopped) || strongCap->_receivedAnyFrame) {
+                return;
+            }
+            if (@available(macOS 14.0, *)) {
+                SCContentFilter *seedFilter = strongCap.contentFilter;
+                SCStreamConfiguration *seedCfg = strongCap.streamConfig;
+                if (!seedFilter || !seedCfg) {
+                    return;
+                }
+                [SCScreenshotManager captureImageWithFilter:seedFilter
+                                              configuration:seedCfg
+                                          completionHandler:^(CGImageRef _Nullable sampleImage, NSError * _Nullable error) {
+                    (void)error;
+                    if (!sampleImage) {
+                        return;
+                    }
+                    CGImageRetain(sampleImage);
+                    dispatch_async(strongCap.sampleQueue, ^{
+                        if (!atomic_load(&strongCap->_stopped) && !strongCap->_receivedAnyFrame && strongCap.vtSession) {
+                            CVPixelBufferRef pb = bh_pixel_buffer_from_cgimage(sampleImage, strongCap.targetWidth, strongCap.targetHeight);
+                            if (pb) {
+                                if (strongCap->_lastPixelBuffer) {
+                                    CVPixelBufferRelease(strongCap->_lastPixelBuffer);
+                                }
+                                strongCap->_lastPixelBuffer = pb; // already retained (+1) by CVPixelBufferCreate
+                                strongCap->_receivedAnyFrame = YES;
+                                [strongCap encodePixelBuffer:pb pts:kCMTimeInvalid forceKey:YES idleHeartbeat:YES];
+                            }
+                        }
+                        CGImageRelease(sampleImage);
+                    });
+                }];
+            } else {
+                SCStream *s = strongCap.stream;
+                SCStreamConfiguration *c = strongCap.streamConfig;
+                if (s && c) {
+                    [s updateConfiguration:c completionHandler:^(NSError * _Nullable error) {
+                        (void)error;
+                    }];
+                }
+            }
+        });
+
         return (void *)CFBridgingRetain(cap);
     } else {
         bh_set_err(errOut, @"macOS 12.3+ is required for ScreenCaptureKit");
@@ -349,6 +671,20 @@ void bh_sck_force_keyframe(void *ctx) {
     BHScreenCapturer *cap = (__bridge BHScreenCapturer *)ctx;
     if (atomic_load(&cap->_stopped)) return;
     atomic_store(&cap->_forceKey, true);
+    dispatch_queue_t q = cap.sampleQueue;
+    if (!q) return;
+    BHScreenCapturer *strongCap = cap;
+    dispatch_async(q, ^{
+        if (atomic_load(&strongCap->_stopped) || !strongCap.vtSession) {
+            return;
+        }
+        if (strongCap->_lastPixelBuffer != NULL) {
+            double now = bh_host_now_sec();
+            if (strongCap->_lastEncodeSec == 0.0 || (now - strongCap->_lastEncodeSec) >= 0.016) {
+                [strongCap encodePixelBuffer:strongCap->_lastPixelBuffer pts:kCMTimeInvalid forceKey:YES idleHeartbeat:YES];
+            }
+        }
+    });
 }
 
 void bh_sck_stop(void *ctx) {

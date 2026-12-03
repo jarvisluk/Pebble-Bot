@@ -14,10 +14,14 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
+	"bot-hub/internal/protocol"
 	"bot-hub/internal/tunnel"
 )
 
@@ -103,33 +107,664 @@ func (s *HTTPServer) findPeerHost(hostID string) (config.SyncPeerConfig, bool) {
 	return config.SyncPeerConfig{}, false
 }
 
+const (
+	defaultPeerPoolIdleTTL       = 2 * time.Minute
+	defaultPeerPoolSweepInterval = 30 * time.Second
+	defaultPeerPoolDialTimeout   = 30 * time.Second
+)
+
+type peerTailcatConnectFunc func(ctx context.Context, link string) (dial func(context.Context) (net.Conn, error), closeFn func() error, err error)
+
+type peerTunnelPoolOptions struct {
+	baseCtx        context.Context
+	idleTTL        time.Duration
+	sweepInterval  time.Duration
+	dialTimeout    time.Duration
+	tailcatConnect peerTailcatConnectFunc
+	tailscaleDial  func(ctx context.Context, addr string) (net.Conn, error)
+	now            func() time.Time
+}
+
+type peerTunnelEntry struct {
+	key       string
+	baseURL   string
+	transport *http.Transport
+	closeFn   func() error
+
+	active   int
+	lastUsed time.Time
+	evicted  bool
+	closed   bool
+}
+
+func (e *peerTunnelEntry) closeNow() {
+	if e == nil {
+		return
+	}
+	if e.transport != nil {
+		e.transport.CloseIdleConnections()
+	}
+	if e.closeFn != nil {
+		_ = e.closeFn()
+	}
+}
+
+type peerDialCall struct {
+	done  chan struct{}
+	entry *peerTunnelEntry
+	err   error
+}
+
+// peerTunnelPool caches persistent peer HTTP/WS transports and Tailcat tunnels
+// keyed by canonical peer URL, with idle TTL eviction, singleflight dialing,
+// dial/transport failure eviction, and clean close on server shutdown.
+type peerTunnelPool struct {
+	ctx            context.Context
+	cancel         context.CancelFunc
+	idleTTL        time.Duration
+	sweepInterval  time.Duration
+	dialTimeout    time.Duration
+	tailcatConnect peerTailcatConnectFunc
+	tailscaleDial  func(ctx context.Context, addr string) (net.Conn, error)
+	now            func() time.Time
+
+	mu         sync.Mutex
+	closed     bool
+	entries    map[string]*peerTunnelEntry
+	inflight   map[string]*peerDialCall
+	sweepTimer *time.Timer
+}
+
+func newPeerTunnelPool(opts peerTunnelPoolOptions) *peerTunnelPool {
+	baseCtx := opts.baseCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	ctx, cancel := context.WithCancel(baseCtx)
+	idleTTL := opts.idleTTL
+	if idleTTL <= 0 {
+		idleTTL = defaultPeerPoolIdleTTL
+	}
+	sweepInterval := opts.sweepInterval
+	if sweepInterval <= 0 {
+		sweepInterval = defaultPeerPoolSweepInterval
+	}
+	if sweepInterval > idleTTL {
+		sweepInterval = idleTTL
+	}
+	dialTimeout := opts.dialTimeout
+	if dialTimeout <= 0 {
+		dialTimeout = defaultPeerPoolDialTimeout
+	}
+	tailcatConnect := opts.tailcatConnect
+	if tailcatConnect == nil {
+		tailcatConnect = tunnel.Connect
+	}
+	nowFn := opts.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	return &peerTunnelPool{
+		ctx:            ctx,
+		cancel:         cancel,
+		idleTTL:        idleTTL,
+		sweepInterval:  sweepInterval,
+		dialTimeout:    dialTimeout,
+		tailcatConnect: tailcatConnect,
+		tailscaleDial:  opts.tailscaleDial,
+		now:            nowFn,
+		entries:        make(map[string]*peerTunnelEntry),
+		inflight:       make(map[string]*peerDialCall),
+	}
+}
+
+func normalizePeerTarget(peer config.SyncPeerConfig) (key, kind, dialTarget, baseURL, token string, err error) {
+	rawURL := strings.TrimSpace(peer.URL)
+	if rawURL == "" {
+		return "", "", "", "", "", errors.New("peer url is empty")
+	}
+	cleanLink, linkTok := tunnel.ExtractTokenFromLink(rawURL)
+	cleanLink = strings.TrimRight(strings.TrimSpace(cleanLink), "/")
+	token = strings.TrimSpace(peer.Token)
+	if token == "" {
+		token = strings.TrimSpace(linkTok)
+	}
+	lower := strings.ToLower(cleanLink)
+	if strings.HasPrefix(lower, "tailcat://") {
+		return cleanLink, "tailcat", cleanLink, "http://tailcat.local", token, nil
+	}
+	if strings.HasPrefix(lower, "tailscale://") {
+		addr, perr := tunnel.ParseTailscaleLink(cleanLink)
+		if perr != nil {
+			return "", "", "", "", "", perr
+		}
+		return "tailscale://" + strings.ToLower(addr), "tailscale", addr, "http://" + addr, token, nil
+	}
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		u, uerr := url.Parse(cleanLink)
+		if uerr != nil || u.Host == "" {
+			return "", "", "", "", "", fmt.Errorf("invalid peer url: %s", cleanLink)
+		}
+		canon := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host) + strings.TrimRight(u.Path, "/")
+		return canon, "http", "", cleanLink, token, nil
+	}
+	return cleanLink, "http", "", cleanLink, token, nil
+}
+
+func (p *peerTunnelPool) ensureSweepTimerLocked() {
+	if p.closed || len(p.entries) == 0 || p.sweepTimer != nil {
+		return
+	}
+	p.sweepTimer = time.AfterFunc(p.sweepInterval, p.sweepIdle)
+}
+
+func (p *peerTunnelPool) collectExpiredLocked() []*peerTunnelEntry {
+	now := p.now()
+	var expired []*peerTunnelEntry
+	for k, e := range p.entries {
+		if e.active == 0 && !e.lastUsed.IsZero() && now.Sub(e.lastUsed) >= p.idleTTL {
+			delete(p.entries, k)
+			e.evicted = true
+			if !e.closed {
+				e.closed = true
+				expired = append(expired, e)
+			}
+		}
+	}
+	return expired
+}
+
+func (p *peerTunnelPool) sweepIdle() {
+	p.mu.Lock()
+	p.sweepTimer = nil
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	expired := p.collectExpiredLocked()
+	if len(p.entries) > 0 {
+		p.ensureSweepTimerLocked()
+	}
+	p.mu.Unlock()
+
+	for _, e := range expired {
+		e.closeNow()
+	}
+}
+
+func (p *peerTunnelPool) dialEntry(kind, key, dialTarget, baseURL string) (*peerTunnelEntry, error) {
+	dialCtx, cancel := context.WithTimeout(p.ctx, p.dialTimeout)
+	defer cancel()
+
+	switch kind {
+	case "tailcat":
+		dial, closeFn, err := p.tailcatConnect(dialCtx, dialTarget)
+		if err != nil {
+			return nil, err
+		}
+		tr := &http.Transport{
+			DialContext:         func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) },
+			MaxIdleConns:        16,
+			MaxIdleConnsPerHost: 8,
+			IdleConnTimeout:     90 * time.Second,
+		}
+		return &peerTunnelEntry{
+			key:       key,
+			baseURL:   baseURL,
+			transport: tr,
+			closeFn:   closeFn,
+			lastUsed:  p.now(),
+		}, nil
+
+	case "tailscale":
+		tr := &http.Transport{
+			MaxIdleConns:        16,
+			MaxIdleConnsPerHost: 8,
+			IdleConnTimeout:     90 * time.Second,
+		}
+		if p.tailscaleDial != nil {
+			targetAddr := dialTarget
+			dialFn := p.tailscaleDial
+			tr.DialContext = func(dctx context.Context, _, _ string) (net.Conn, error) {
+				return dialFn(dctx, targetAddr)
+			}
+		}
+		return &peerTunnelEntry{
+			key:       key,
+			baseURL:   baseURL,
+			transport: tr,
+			lastUsed:  p.now(),
+		}, nil
+
+	default:
+		tr := &http.Transport{
+			MaxIdleConns:        16,
+			MaxIdleConnsPerHost: 8,
+			IdleConnTimeout:     90 * time.Second,
+		}
+		return &peerTunnelEntry{
+			key:       key,
+			baseURL:   baseURL,
+			transport: tr,
+			lastUsed:  p.now(),
+		}, nil
+	}
+}
+
+func (p *peerTunnelPool) acquire(ctx context.Context, peer config.SyncPeerConfig) (*peerTunnelEntry, string, error) {
+	key, kind, dialTarget, baseURL, token, err := normalizePeerTarget(peer)
+	if err != nil {
+		return nil, "", err
+	}
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return nil, "", errors.New("peer tunnel pool is closed")
+		}
+		expired := p.collectExpiredLocked()
+
+		if e := p.entries[key]; e != nil && !e.evicted {
+			e.active++
+			e.lastUsed = p.now()
+			p.mu.Unlock()
+			for _, ex := range expired {
+				ex.closeNow()
+			}
+			return e, token, nil
+		}
+
+		call := p.inflight[key]
+		leader := false
+		if call == nil {
+			call = &peerDialCall{done: make(chan struct{})}
+			p.inflight[key] = call
+			leader = true
+		}
+		p.mu.Unlock()
+
+		for _, ex := range expired {
+			ex.closeNow()
+		}
+
+		if leader {
+			go func() {
+				entry, derr := p.dialEntry(kind, key, dialTarget, baseURL)
+				var closeAfterUnlock *peerTunnelEntry
+
+				p.mu.Lock()
+				delete(p.inflight, key)
+				if derr != nil {
+					call.err = derr
+				} else if p.closed {
+					entry.evicted = true
+					entry.closed = true
+					closeAfterUnlock = entry
+					call.err = errors.New("peer tunnel pool is closed")
+				} else {
+					entry.lastUsed = p.now()
+					p.entries[key] = entry
+					p.ensureSweepTimerLocked()
+					call.entry = entry
+				}
+				close(call.done)
+				p.mu.Unlock()
+
+				if closeAfterUnlock != nil {
+					closeAfterUnlock.closeNow()
+				}
+			}()
+		}
+
+		select {
+		case <-call.done:
+			if call.err != nil {
+				return nil, "", call.err
+			}
+			// Loop to safely borrow the cached entry under p.mu (handles race if evicted immediately).
+		case <-ctx.Done():
+			return nil, "", ctx.Err()
+		case <-p.ctx.Done():
+			return nil, "", errors.New("peer tunnel pool is closed")
+		}
+	}
+}
+
+func (p *peerTunnelPool) release(entry *peerTunnelEntry) {
+	if p == nil || entry == nil {
+		return
+	}
+	var shouldClose bool
+	p.mu.Lock()
+	if entry.active > 0 {
+		entry.active--
+	}
+	entry.lastUsed = p.now()
+	if entry.evicted && entry.active == 0 && !entry.closed {
+		entry.closed = true
+		shouldClose = true
+	}
+	p.mu.Unlock()
+
+	if shouldClose {
+		entry.closeNow()
+	}
+}
+
+func (p *peerTunnelPool) evict(entry *peerTunnelEntry) {
+	if p == nil || entry == nil {
+		return
+	}
+	var shouldClose bool
+	p.mu.Lock()
+	if p.entries[entry.key] == entry {
+		delete(p.entries, entry.key)
+	}
+	entry.evicted = true
+	if entry.active == 0 && !entry.closed {
+		entry.closed = true
+		shouldClose = true
+	}
+	if len(p.entries) == 0 && p.sweepTimer != nil {
+		p.sweepTimer.Stop()
+		p.sweepTimer = nil
+	}
+	p.mu.Unlock()
+
+	if shouldClose {
+		entry.closeNow()
+	}
+}
+
+func (p *peerTunnelPool) Close() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	p.closed = true
+	if p.sweepTimer != nil {
+		p.sweepTimer.Stop()
+		p.sweepTimer = nil
+	}
+	toClose := make([]*peerTunnelEntry, 0, len(p.entries))
+	for k, e := range p.entries {
+		delete(p.entries, k)
+		e.evicted = true
+		if !e.closed {
+			e.closed = true
+			toClose = append(toClose, e)
+		}
+	}
+	p.mu.Unlock()
+
+	p.cancel()
+	for _, e := range toClose {
+		e.closeNow()
+	}
+}
+
+func (p *peerTunnelPool) len() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.entries)
+}
+
+type peerRoundTripper struct {
+	pool  *peerTunnelPool
+	entry *peerTunnelEntry
+}
+
+func (rt *peerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := rt.entry.transport.RoundTrip(req)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		rt.pool.evict(rt.entry)
+	}
+	return resp, err
+}
+
+var (
+	serverPeerPoolsMu sync.Mutex
+	serverPeerPools   = make(map[*HTTPServer]*peerTunnelPool)
+)
+
+func (s *HTTPServer) peerPool() *peerTunnelPool {
+	serverPeerPoolsMu.Lock()
+	if p := serverPeerPools[s]; p != nil {
+		serverPeerPoolsMu.Unlock()
+		return p
+	}
+	baseCtx := s.serverBaseContext()
+	p := newPeerTunnelPool(peerTunnelPoolOptions{
+		baseCtx: baseCtx,
+		tailscaleDial: func(ctx context.Context, addr string) (net.Conn, error) {
+			s.tailscale.mu.Lock()
+			n := s.tailscale.node
+			s.tailscale.mu.Unlock()
+			if n != nil {
+				return n.Dial(ctx, addr)
+			}
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", addr)
+		},
+	})
+	serverPeerPools[s] = p
+	serverPeerPoolsMu.Unlock()
+
+	// Automatically close and unregister the pool when HTTPServer.Shutdown cancels baseCtx.
+	go func() {
+		<-baseCtx.Done()
+		p.Close()
+		serverPeerPoolsMu.Lock()
+		if serverPeerPools[s] == p {
+			delete(serverPeerPools, s)
+		}
+		serverPeerPoolsMu.Unlock()
+	}()
+	return p
+}
+
+// setPeerPoolForTest swaps the server's peerTunnelPool in unit tests and returns a restore cleanup.
+func (s *HTTPServer) setPeerPoolForTest(p *peerTunnelPool) func() {
+	serverPeerPoolsMu.Lock()
+	prev := serverPeerPools[s]
+	serverPeerPools[s] = p
+	serverPeerPoolsMu.Unlock()
+	return func() {
+		p.Close()
+		serverPeerPoolsMu.Lock()
+		if serverPeerPools[s] == p {
+			if prev != nil {
+				serverPeerPools[s] = prev
+			} else {
+				delete(serverPeerPools, s)
+			}
+		}
+		serverPeerPoolsMu.Unlock()
+	}
+}
+
 func (s *HTTPServer) dialPeerHTTP(ctx context.Context, peer config.SyncPeerConfig, timeout time.Duration) (*http.Client, string, string, func(), error) {
 	if timeout <= 0 {
 		timeout = 6 * time.Second
 	}
-	peerURL := strings.TrimRight(strings.TrimSpace(peer.URL), "/")
-	peerToken := strings.TrimSpace(peer.Token)
-	if peerURL == "" {
-		return nil, "", "", func() {}, errors.New("peer url is empty")
+	pool := s.peerPool()
+	entry, peerToken, err := pool.acquire(ctx, peer)
+	if err != nil {
+		return nil, "", "", func() {}, err
 	}
-	if strings.HasPrefix(peerURL, "tailcat://") {
-		link, linkTok := tunnel.ExtractTokenFromLink(peerURL)
-		if peerToken == "" {
-			peerToken = linkTok
-		}
-		dial, closeClient, err := tunnel.Connect(ctx, link)
-		if err != nil {
-			return nil, "", "", func() {}, err
-		}
-		cli := &http.Client{
-			Timeout: timeout,
-			Transport: &http.Transport{
-				DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) },
-			},
-		}
-		return cli, "http://tailcat.local", peerToken, func() { _ = closeClient() }, nil
+	cli := &http.Client{
+		Timeout: timeout,
+		Transport: &peerRoundTripper{
+			pool:  pool,
+			entry: entry,
+		},
 	}
-	return &http.Client{Timeout: timeout}, peerURL, peerToken, func() {}, nil
+	var releaseOnce sync.Once
+	cleanup := func() {
+		releaseOnce.Do(func() {
+			pool.release(entry)
+		})
+	}
+	return cli, entry.baseURL, peerToken, cleanup, nil
+}
+
+// dialPeerWebSocket dials a WebSocket endpoint on a configured peer host using
+// the server's pooled tunnel transport. Callers MUST invoke cleanup after closing
+// conn so the pool refcount is released cleanly.
+func (s *HTTPServer) dialPeerWebSocket(
+	ctx context.Context,
+	hostID string,
+	endpointPath string,
+	extraHeaders http.Header,
+) (*websocket.Conn, *http.Response, func(), error) {
+	peer, ok := s.findPeerHost(hostID)
+	if !ok {
+		return nil, nil, func() {}, fmt.Errorf("peer host %q not configured", hostID)
+	}
+	return s.dialPeerWebSocketConfig(ctx, peer, endpointPath, extraHeaders)
+}
+
+func (s *HTTPServer) dialPeerWebSocketConfig(
+	ctx context.Context,
+	peer config.SyncPeerConfig,
+	endpointPath string,
+	extraHeaders http.Header,
+) (*websocket.Conn, *http.Response, func(), error) {
+	pool := s.peerPool()
+	entry, peerToken, err := pool.acquire(ctx, peer)
+	if err != nil {
+		return nil, nil, func() {}, err
+	}
+	hdr := make(http.Header, len(extraHeaders)+2)
+	for k, vals := range extraHeaders {
+		hdr[k] = append([]string(nil), vals...)
+	}
+	if hdr.Get(protocol.HeaderProtocol) == "" {
+		hdr.Set(protocol.HeaderProtocol, strconv.Itoa(protocol.CurrentProtocol))
+	}
+	if peerToken != "" && hdr.Get("Authorization") == "" {
+		hdr.Set("Authorization", "Bearer "+peerToken)
+	}
+	if endpointPath != "" && !strings.HasPrefix(endpointPath, "/") {
+		endpointPath = "/" + endpointPath
+	}
+	// Do NOT set http.Client.Timeout on the WebSocket HTTPClient, as net/http
+	// applies Client.Timeout to the entire upgraded connection lifetime.
+	wsClient := &http.Client{
+		Transport: entry.transport,
+	}
+	conn, resp, err := websocket.Dial(ctx, entry.baseURL+endpointPath, &websocket.DialOptions{
+		HTTPClient: wsClient,
+		HTTPHeader: hdr,
+	})
+	if err != nil {
+		if resp == nil && !errors.Is(err, context.Canceled) {
+			pool.evict(entry)
+		}
+		pool.release(entry)
+		return nil, resp, func() {}, err
+	}
+	var releaseOnce sync.Once
+	cleanup := func() {
+		releaseOnce.Do(func() {
+			pool.release(entry)
+		})
+	}
+	return conn, resp, cleanup, nil
+}
+
+// splicePeerWebSockets bidirectionally forwards all binary and text WebSocket
+// frames between clientConn and peerConn until either side closes or ctx is done.
+func splicePeerWebSockets(ctx context.Context, clientConn, peerConn *websocket.Conn, clientReadLimit, peerReadLimit int64) error {
+	if clientReadLimit > 0 {
+		clientConn.SetReadLimit(clientReadLimit)
+	}
+	if peerReadLimit > 0 {
+		peerConn.SetReadLimit(peerReadLimit)
+	}
+
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	type pumpResult struct {
+		err      error
+		fromPeer bool
+	}
+	resCh := make(chan pumpResult, 2)
+
+	pump := func(src, dst *websocket.Conn, fromPeer bool) {
+		for {
+			typ, data, err := src.Read(sctx)
+			if err != nil {
+				resCh <- pumpResult{err: err, fromPeer: fromPeer}
+				return
+			}
+			if werr := dst.Write(sctx, typ, data); werr != nil {
+				resCh <- pumpResult{err: werr, fromPeer: fromPeer}
+				return
+			}
+		}
+	}
+
+	go pump(peerConn, clientConn, true)
+	go pump(clientConn, peerConn, false)
+
+	first := <-resCh
+	if code := websocket.CloseStatus(first.err); isValidWireCloseCode(code) {
+		var dst *websocket.Conn
+		if first.fromPeer {
+			dst = clientConn
+		} else {
+			dst = peerConn
+		}
+		doneClose := make(chan struct{})
+		go func() {
+			defer close(doneClose)
+			_ = dst.Close(code, "")
+		}()
+		select {
+		case <-doneClose:
+		case <-time.After(300 * time.Millisecond):
+			_ = dst.CloseNow()
+			<-doneClose
+		}
+	}
+	cancel()
+	_ = clientConn.CloseNow()
+	_ = peerConn.CloseNow()
+	<-resCh
+
+	if ctx.Err() != nil {
+		return nil
+	}
+	if code := websocket.CloseStatus(first.err); code == websocket.StatusNormalClosure || code == websocket.StatusGoingAway {
+		return nil
+	}
+	return first.err
+}
+
+func isValidWireCloseCode(code websocket.StatusCode) bool {
+	switch code {
+	case websocket.StatusNormalClosure,
+		websocket.StatusGoingAway,
+		websocket.StatusProtocolError,
+		websocket.StatusUnsupportedData,
+		websocket.StatusPolicyViolation,
+		websocket.StatusMessageTooBig,
+		websocket.StatusInternalError:
+		return true
+	default:
+		return code >= 3000 && code <= 4999
+	}
 }
 
 type peerHTTPError struct {

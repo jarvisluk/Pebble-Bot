@@ -1476,8 +1476,11 @@ export default function App() {
         activeDeskTarget={activeDeskTarget}
         screenSeq={screenSeq}
         liveScreen={liveScreen}
+        supportsV2={hasServerCap('desktop.v2')}
+        supportsV2HEVC={hasServerCap('desktop.v2_hevc')}
         supportsWS={hasServerCap('desktop.ws_h264')}
         supportsHEVC={hasServerCap('desktop.ws_hevc')}
+        selfHostId={serverInfo?.hostId || ''}
         onUnsupportedCap={markCapUnsupported}
         setDeskOpen={setDeskOpen}
         setDeskChatOpen={setDeskChatOpen}

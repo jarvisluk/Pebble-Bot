@@ -58,7 +58,13 @@ struct HubError: LocalizedError, Equatable {
 }
 
 func errText(_ error: Error, _ fallback: String) -> String {
-    if let e = error as? HubError { return e.message.isEmpty ? fallback : e.message }
+    if let e = error as? HubError {
+        if !e.code.isEmpty, let i18nKey = DesktopV2ErrorMapper.i18nKey(for: e.code) {
+            let localized = L.t(i18nKey)
+            if localized != i18nKey { return localized }
+        }
+        return e.message.isEmpty ? fallback : e.message
+    }
     // 系统网络错误的文案语言跟随系统，不一定与 App 语言一致，统一用自己的文案。
     if let u = error as? URLError {
         switch u.code {
@@ -181,6 +187,39 @@ let hubWebSocketSession: URLSession = {
     cfg.urlCredentialStorage = nil
     return URLSession(configuration: cfg)
 }()
+
+/// Lightweight per-task delegate so WebSocket clients observe HTTP 101 open and close events
+/// immediately for exact 5s connect / 4s first-frame watchdogs.
+final class HubWebSocketTaskDelegate: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
+    private let onOpenHandler: @Sendable () -> Void
+    private let onCloseHandler: (@Sendable (URLSessionWebSocketTask.CloseCode, String?) -> Void)?
+
+    init(
+        onOpen: @escaping @Sendable () -> Void,
+        onClose: (@Sendable (URLSessionWebSocketTask.CloseCode, String?) -> Void)? = nil
+    ) {
+        self.onOpenHandler = onOpen
+        self.onCloseHandler = onClose
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        webSocketTask: URLSessionWebSocketTask,
+        didOpenWithProtocol protocol: String?
+    ) {
+        onOpenHandler()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        webSocketTask: URLSessionWebSocketTask,
+        didCloseWith closeCode: URLSessionWebSocketTask.CloseCode,
+        reason: Data?
+    ) {
+        let reasonStr = reason.flatMap { String(data: $0, encoding: .utf8) }
+        onCloseHandler?(closeCode, reasonStr)
+    }
+}
 
 struct APIClient {
     var base: String

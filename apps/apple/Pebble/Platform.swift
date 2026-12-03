@@ -2,6 +2,7 @@ import ImageIO
 import LocalAuthentication
 import Observation
 import SwiftUI
+import VideoToolbox
 #if canImport(UIKit)
 import UIKit
 typealias PlatformImage = UIImage
@@ -1399,4 +1400,58 @@ func platformAuthenticateLocal(reason: String) async -> Bool {
             cont.resume(returning: ok)
         }
     }
+}
+
+var platformSupportsHardwareHEVC: Bool {
+    VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
+}
+
+var platformSupportsAppRelaunch: Bool {
+    #if os(macOS)
+    return true
+    #else
+    return false
+    #endif
+}
+
+var platformSupportsCaptureShortcuts: Bool {
+    #if os(macOS)
+    return true
+    #else
+    return false
+    #endif
+}
+
+@MainActor
+func platformOpenDesktopPrivacySettings(permission: String, hub: HubStore, target: String) {
+    Task {
+        _ = try? await hub.requestDesktopPermission(target: target, permission: permission, openSettings: true)
+    }
+    #if os(macOS)
+    if hub.isLocalDesktopTarget(target) {
+        let pane: String
+        switch permission {
+        case "accessibility":
+            pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        default:
+            pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+        }
+        if let url = URL(string: pane) {
+            openSystemSettingsURL(url)
+        }
+    }
+    #endif
+}
+
+@MainActor
+func platformRelaunchPebbleApp() {
+    #if os(macOS)
+    let bundlePath = Bundle.main.bundleURL.path
+    DesktopHostManager.shared.shutdown()
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+    proc.arguments = ["-c", "sleep 0.4; /usr/bin/open -n \"$1\"", "_", bundlePath]
+    try? proc.run()
+    NSApp.terminate(nil)
+    #endif
 }

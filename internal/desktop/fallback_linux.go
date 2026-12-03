@@ -196,11 +196,15 @@ func injectLinuxFallbackInput(ctx context.Context, extraEnv []string, ev Unified
 	case "up":
 		return nil
 	case "wheel", "scroll":
+		dx := ev.DX
+		if dx == 0 && ev.DeltaX != 0 {
+			dx = -ev.DeltaX * 24
+		}
 		dy := ev.DY
 		if dy == 0 {
 			dy = ev.DeltaY
 		}
-		dxLines := int(math.Round(ev.DX / 40))
+		dxLines := int(math.Round(dx / 40))
 		dyLines := int(math.Round(-dy / 40))
 		if dxLines == 0 && dyLines == 0 {
 			if dy > 0 {

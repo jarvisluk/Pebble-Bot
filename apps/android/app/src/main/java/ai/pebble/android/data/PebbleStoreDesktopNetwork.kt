@@ -151,27 +151,38 @@ internal suspend fun PebbleStore.requestDesktopPermissionImpl(
     )
 
 internal suspend fun PebbleStore.fetchDesktopFrameImpl(target: String): DesktopFrame =
-    api.call("/api/desktop/frame?target=${encodeURIComponent(target)}&windowId=&maxDim=1280&quality=72")
+    api.call("/api/desktop/frame?target=${encodeURIComponent(target)}&windowId=&maxDim=1280&quality=72", framePollTimeout = true)
 
-internal fun PebbleStore.makeDesktopWsUrlImpl(target: String, preset: String? = null, codec: String = "hevc"): String? {
+private fun PebbleStore.wsBaseUrl(): String? {
     if (baseURL.isBlank()) return null
-    val wsBase = when {
+    return when {
         baseURL.startsWith("https://", ignoreCase = true) -> "wss://" + baseURL.substring(8)
         baseURL.startsWith("http://", ignoreCase = true) -> "ws://" + baseURL.substring(7)
-        else -> return null
+        else -> null
     }
+}
+
+internal fun PebbleStore.makeDesktopWsUrlImpl(target: String, preset: String? = null, codec: String = "hevc"): String? {
+    val wsBase = wsBaseUrl() ?: return null
     val resolvedCodec = codec.ifBlank { "hevc" }
     val presetPart = if (!preset.isNullOrBlank()) "&preset=${encodeURIComponent(preset)}" else ""
     return "$wsBase/api/desktop/stream/ws?target=${encodeURIComponent(target)}&codec=${encodeURIComponent(resolvedCodec)}$presetPart"
 }
 
+internal fun PebbleStore.makeDesktopV2VideoWsUrlImpl(target: String, codec: String = "auto", preset: String? = null): String? {
+    val wsBase = wsBaseUrl() ?: return null
+    val resolvedCodec = codec.ifBlank { "auto" }
+    val resolvedPreset = preset?.takeIf { it.isNotBlank() } ?: "auto"
+    return "$wsBase/api/desktop/v2/video/ws?target=${encodeURIComponent(target)}&codec=${encodeURIComponent(resolvedCodec)}&preset=${encodeURIComponent(resolvedPreset)}"
+}
+
+internal fun PebbleStore.makeDesktopV2ControlWsUrlImpl(target: String): String? {
+    val wsBase = wsBaseUrl() ?: return null
+    return "$wsBase/api/desktop/v2/control/ws?target=${encodeURIComponent(target)}"
+}
+
 internal fun PebbleStore.makeDesktopGridWsUrlImpl(): String? {
-    if (baseURL.isBlank()) return null
-    val wsBase = when {
-        baseURL.startsWith("https://", ignoreCase = true) -> "wss://" + baseURL.substring(8)
-        baseURL.startsWith("http://", ignoreCase = true) -> "ws://" + baseURL.substring(7)
-        else -> return null
-    }
+    val wsBase = wsBaseUrl() ?: return null
     return "$wsBase/api/desktop/grid/ws"
 }
 

@@ -729,6 +729,7 @@ struct TakeoverRequest: Codable, Identifiable, Hashable {
 
 struct DesktopTarget: Codable, Identifiable, Hashable {
     var id: String
+    var canonicalId: String?
     var name: String?
     var local: Bool?
     var hostId: String?

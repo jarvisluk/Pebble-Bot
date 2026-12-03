@@ -23,11 +23,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -59,14 +61,26 @@ import ai.pebble.android.ui.theme.PebbleIcons
 import kotlin.math.abs
 import kotlin.math.hypot
 
-internal fun mapDesktopCanvasPoint(
+enum class DesktopInputMode {
+    DIRECT_TOUCH,
+    TRACKPAD,
+}
+
+data class MappedDesktopPoint(
+    val x: Double,
+    val y: Double,
+    val nx: Double,
+    val ny: Double,
+)
+
+internal fun mapDesktopCanvasPointFull(
     posX: Float,
     posY: Float,
     boxW: Float,
     boxH: Float,
     meta: DesktopStreamMeta?,
     clamp: Boolean = false,
-): Pair<Double, Double>? {
+): MappedDesktopPoint? {
     val m = meta ?: return null
     if (m.imageWidth <= 0 || m.imageHeight <= 0 || boxW <= 0f || boxH <= 0f) return null
     val scale = minOf(boxW / m.imageWidth.toFloat(), boxH / m.imageHeight.toFloat())
@@ -79,7 +93,26 @@ internal fun mapDesktopCanvasPoint(
         rx = rx.coerceIn(0f, 1f)
         ry = ry.coerceIn(0f, 1f)
     }
-    return (m.logicalX + rx * m.logicalWidth) to (m.logicalY + ry * m.logicalHeight)
+    val nx = rx.toDouble().coerceIn(0.0, 1.0)
+    val ny = ry.toDouble().coerceIn(0.0, 1.0)
+    return MappedDesktopPoint(
+        x = m.logicalX + nx * m.logicalWidth,
+        y = m.logicalY + ny * m.logicalHeight,
+        nx = nx,
+        ny = ny,
+    )
+}
+
+internal fun mapDesktopCanvasPoint(
+    posX: Float,
+    posY: Float,
+    boxW: Float,
+    boxH: Float,
+    meta: DesktopStreamMeta?,
+    clamp: Boolean = false,
+): Pair<Double, Double>? {
+    val pt = mapDesktopCanvasPointFull(posX, posY, boxW, boxH, meta, clamp) ?: return null
+    return pt.x to pt.y
 }
 
 @Composable
@@ -87,19 +120,26 @@ internal fun StageDesktopCanvas(
     store: PebbleStore,
     target: String,
     preset: String,
-    streaming: Boolean,
-    isStarted: Boolean,
+    sessionState: DesktopSessionState,
+    activeTier: DesktopTransportTier,
+    attemptId: Long,
+    videoActive: Boolean,
     reconnectGen: Int = 0,
-    streamMode: DesktopStreamMode,
     wsUrl: String,
     wsStreamKey: String,
     desktopStream: DesktopStreamHub,
     fallbackBitmap: ImageBitmap?,
     streamMeta: DesktopStreamMeta?,
     streamConnected: Boolean,
+    controlConnected: Boolean,
+    controlWarningCode: String,
+    controlWarningMessage: String,
+    accessibilityDenied: Boolean,
     streamCtrl: H264StreamController,
-    displayErr: String,
+    errorCode: String,
+    errorMessage: String,
     activeTakeover: TakeoverRequest?,
+    inputMode: DesktopInputMode = DesktopInputMode.DIRECT_TOUCH,
     showText: Boolean,
     draft: String,
     isFullscreen: Boolean = false,
@@ -109,15 +149,27 @@ internal fun StageDesktopCanvas(
     onDraftChange: (String) -> Unit,
     onCloseText: () -> Unit,
     onSendText: () -> Unit,
-    onSendInput: (Map<String, Any?>) -> Unit,
+    onSendControlMove: (DesktopControlInputEvent) -> Unit,
+    onSendControlEvent: (DesktopControlInputEvent) -> Unit,
+    onSendLegacyInput: (Map<String, Any?>) -> Unit,
     onSwitchBackLocal: () -> Unit,
     onResolveTakeover: (String) -> Unit,
+    onWsOpen: (Long) -> Unit,
+    onFrameRendered: (Long, Boolean, String) -> Unit,
     onMeta: (DesktopStreamMeta) -> Unit,
     onStreamStatus: (Boolean, Int) -> Unit,
-    onStreamError: (String, String) -> Unit,
+    onStreamError: (Long, String, String, Boolean) -> Unit,
+    onDecodeError: (Long, String) -> Unit,
     onRetryConnect: () -> Unit,
+    onResumeStream: () -> Unit,
+    onSwitchCompatMode: () -> Unit,
+    onWakeTarget: () -> Unit,
+    onOpenPermissionSettings: (String) -> Unit,
+    onDismissControlWarning: () -> Unit,
+    onRetryControlPermission: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val p = LocalPalette.current
     val stageBg = Color.Black
     val pillBg = Color(0xFF1F1D1B)
     val pillText = Color(0xFFF3F1EE)
@@ -202,10 +254,13 @@ internal fun StageDesktopCanvas(
             val currentBoxH by rememberUpdatedState(boxH)
             val currentMeta by rememberUpdatedState(streamMeta)
             val currentStreamConnected by rememberUpdatedState(streamConnected)
-            val currentOnSendInput by rememberUpdatedState(onSendInput)
+            val currentControlConnected by rememberUpdatedState(controlConnected)
+            val currentOnSendControlMove by rememberUpdatedState(onSendControlMove)
+            val currentOnSendControlEvent by rememberUpdatedState(onSendControlEvent)
+            val currentOnSendLegacyInput by rememberUpdatedState(onSendLegacyInput)
 
-            fun mapPoint(pos: Offset, clamp: Boolean = false): Pair<Double, Double>? =
-                mapDesktopCanvasPoint(
+            fun mapPoint(pos: Offset, clamp: Boolean = false): MappedDesktopPoint? =
+                mapDesktopCanvasPointFull(
                     posX = pos.x,
                     posY = pos.y,
                     boxW = currentBoxW,
@@ -214,18 +269,79 @@ internal fun StageDesktopCanvas(
                     clamp = clamp,
                 )
 
-            fun emitInput(body: Map<String, Any?>) {
-                if (currentStreamConnected) {
-                    streamCtrl.sendInput(body)
+            fun emitMove(pt: MappedDesktopPoint) {
+                if (currentControlConnected) {
+                    currentOnSendControlMove(
+                        DesktopControlInputEvent(
+                            kind = "move",
+                            nx = pt.nx,
+                            ny = pt.ny,
+                            x = pt.x,
+                            y = pt.y,
+                        ),
+                    )
+                } else if (currentStreamConnected) {
+                    streamCtrl.sendInput(mapOf("kind" to "move", "x" to pt.x, "y" to pt.y))
+                }
+                // Never fall back to HTTP POST for ephemeral moves while disconnected.
+            }
+
+            fun emitPointerDiscrete(kind: String, pt: MappedDesktopPoint, button: String? = null, clickCount: Int? = null) {
+                if (currentControlConnected) {
+                    currentOnSendControlEvent(
+                        DesktopControlInputEvent(
+                            kind = kind,
+                            nx = pt.nx,
+                            ny = pt.ny,
+                            x = pt.x,
+                            y = pt.y,
+                            button = button,
+                            clickCount = clickCount,
+                        ),
+                    )
+                } else if (currentStreamConnected) {
+                    val map = LinkedHashMap<String, Any?>()
+                    map["kind"] = kind
+                    map["x"] = pt.x
+                    map["y"] = pt.y
+                    if (button != null) map["button"] = button
+                    streamCtrl.sendInput(map)
                 } else {
-                    currentOnSendInput(body)
+                    val map = LinkedHashMap<String, Any?>()
+                    map["kind"] = kind
+                    map["x"] = pt.x
+                    map["y"] = pt.y
+                    if (button != null) map["button"] = button
+                    currentOnSendLegacyInput(map)
+                }
+            }
+
+            fun emitWheel(dxPx: Float, dyPx: Float) {
+                if (currentControlConnected) {
+                    currentOnSendControlEvent(
+                        DesktopControlInputEvent(
+                            kind = "wheel",
+                            dx = (dxPx * 1.5).coerceIn(-120.0, 120.0),
+                            dy = (dyPx * 1.5).coerceIn(-120.0, 120.0),
+                        ),
+                    )
+                } else {
+                    val deltaY = (dyPx / 12f).toInt().coerceIn(-10, 10)
+                    val deltaX = (dxPx / 12f).toInt().coerceIn(-10, 10)
+                    val body = mapOf("kind" to "scroll", "deltaX" to deltaX, "deltaY" to deltaY)
+                    if (currentStreamConnected) {
+                        streamCtrl.sendInput(body)
+                    } else {
+                        currentOnSendLegacyInput(body)
+                    }
                 }
             }
 
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(streamMeta, target) {
+                    // Stable key (target, inputMode) — never includes streamMeta so resolution updates never cancel drags!
+                    .pointerInput(target, inputMode) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val downTime = System.currentTimeMillis()
@@ -233,7 +349,7 @@ internal fun StageDesktopCanvas(
                             var isDragging = false
                             var lastMoveSent = 0L
                             var lastPos = startPos
-                            var lastMappedPoint: Pair<Double, Double>? = null
+                            var lastMappedPoint: MappedDesktopPoint? = null
                             var isScroll = false
 
                             try {
@@ -247,31 +363,32 @@ internal fun StageDesktopCanvas(
                                             isDragging = false
                                             val releasePt = mapPoint(lastPos, clamp = true) ?: lastMappedPoint
                                             if (releasePt != null) {
-                                                emitInput(mapOf("kind" to "up", "x" to releasePt.first, "y" to releasePt.second, "button" to "left"))
+                                                emitPointerDiscrete("up", releasePt, button = "left")
                                             }
                                         }
                                         isScroll = true
                                         val p0 = pressed[0]
+                                        val dx = p0.position.x - p0.previousPosition.x
                                         val dy = p0.position.y - p0.previousPosition.y
-                                        if (abs(dy) > 2f) {
-                                            emitInput(mapOf("kind" to "scroll", "deltaY" to (dy / 12f).toInt().coerceIn(-10, 10)))
+                                        if (abs(dx) > 2f || abs(dy) > 2f) {
+                                            emitWheel(dx, dy)
                                         }
                                     } else {
                                         val ch = pressed.first()
                                         lastPos = ch.position
                                         if (!isScroll && !isDragging && hypot(lastPos.x - startPos.x, lastPos.y - startPos.y) >= 14f) {
-                                            mapPoint(startPos, clamp = false)?.let { (lx, ly) ->
+                                            mapPoint(startPos, clamp = false)?.let { pt ->
                                                 isDragging = true
-                                                lastMappedPoint = lx to ly
-                                                emitInput(mapOf("kind" to "down", "x" to lx, "y" to ly, "button" to "left"))
+                                                lastMappedPoint = pt
+                                                emitPointerDiscrete("down", pt, button = "left", clickCount = 1)
                                             }
                                         } else if (isDragging) {
                                             val now = System.currentTimeMillis()
                                             if (now - lastMoveSent >= 16L) {
                                                 lastMoveSent = now
-                                                mapPoint(lastPos, clamp = true)?.let { (lx, ly) ->
-                                                    lastMappedPoint = lx to ly
-                                                    emitInput(mapOf("kind" to "move", "x" to lx, "y" to ly))
+                                                mapPoint(lastPos, clamp = true)?.let { pt ->
+                                                    lastMappedPoint = pt
+                                                    emitMove(pt)
                                                 }
                                             }
                                         }
@@ -282,21 +399,25 @@ internal fun StageDesktopCanvas(
                                     isDragging = false
                                     val releasePt = mapPoint(lastPos, clamp = true) ?: lastMappedPoint
                                     if (releasePt != null) {
-                                        emitInput(mapOf("kind" to "up", "x" to releasePt.first, "y" to releasePt.second, "button" to "left"))
+                                        emitPointerDiscrete("up", releasePt, button = "left")
                                     }
                                 }
                             }
 
                             if (!isScroll && lastMappedPoint == null) {
-                                val kind = if (System.currentTimeMillis() - downTime > 500L) "right_click" else "click"
-                                mapPoint(startPos, clamp = false)?.let { (lx, ly) ->
-                                    emitInput(mapOf("kind" to kind, "x" to lx, "y" to ly))
+                                val isRightClick = System.currentTimeMillis() - downTime > 500L
+                                val kind = if (isRightClick) "right_click" else "click"
+                                val button = if (isRightClick) "right" else "left"
+                                mapPoint(startPos, clamp = false)?.let { pt ->
+                                    emitPointerDiscrete(kind, pt, button = button, clickCount = 1)
                                 }
                             }
                         }
                     },
             ) {
-                if (streamMode == DesktopStreamMode.FRAME_POLLING) {
+                // Canvas layer: keep H264SurfaceView mounted under stable key(target) so last frame stays
+                // frozen cleanly across Reconnecting, Paused, and codec step-downs without black flicker.
+                if (activeTier == DesktopTransportTier.DEGRADED_POLLING) {
                     fallbackBitmap?.let { bmp ->
                         Image(
                             bitmap = bmp,
@@ -306,64 +427,374 @@ internal fun StageDesktopCanvas(
                         )
                     }
                 } else if (wsUrl.isNotEmpty()) {
-                    key(target, streamMode) {
+                    key(target) {
                         H264SurfaceView(
                             url = wsUrl,
                             token = store.authToken,
                             streamKey = wsStreamKey,
                             preset = preset,
-                            active = streaming && isStarted,
+                            isV2 = activeTier.isV2,
+                            attemptId = attemptId,
+                            active = videoActive,
                             reconnectGen = reconnectGen,
                             owner = DesktopStreamOwner.STAGE,
                             streamHub = desktopStream,
                             controller = streamCtrl,
+                            onWsOpen = onWsOpen,
+                            onFrameRendered = onFrameRendered,
                             onMeta = onMeta,
                             onStatus = onStreamStatus,
                             onStreamError = onStreamError,
+                            onDecodeError = onDecodeError,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
                 }
 
-                val isReady = if (streamMode == DesktopStreamMode.FRAME_POLLING) fallbackBitmap != null else streamConnected
-                if (!isReady) {
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        CircularProgressIndicator(color = pillText, strokeWidth = 2.dp)
-                        Text(
-                            text = displayErr.ifEmpty { store.t("deskH264Connecting") },
-                            color = pillMute,
-                            fontSize = PebbleFont.body,
-                            textAlign = TextAlign.Center,
-                        )
-                        if (displayErr.isNotEmpty()) {
-                            Button(
-                                onClick = onRetryConnect,
-                                colors = ButtonDefaults.buttonColors(containerColor = pillText, contentColor = stageBg),
+                // Unified 9-state overlay mapping (docs/remote-desktop-v2.md §6.1)
+                when (sessionState) {
+                    DesktopSessionState.Connecting -> {
+                        // Click-through spinner (no blocking scrim)
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(color = pillText, strokeWidth = 2.dp)
+                            Text(
+                                text = store.t("deskStateConnecting"),
+                                color = pillMute,
+                                fontSize = PebbleFont.body,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                    DesktopSessionState.WaitingFirstFrame -> {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(color = pillText, strokeWidth = 2.dp)
+                            Text(
+                                text = store.t("deskStateWaitingFrame"),
+                                color = pillMute,
+                                fontSize = PebbleFont.body,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                    DesktopSessionState.DegradedPolling -> {
+                        if (fallbackBitmap == null) {
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .padding(20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Text(store.t("retryConnect"), fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold)
+                                CircularProgressIndicator(color = pillText, strokeWidth = 2.dp)
+                                Text(
+                                    text = store.t("deskStateWaitingFrame"),
+                                    color = pillMute,
+                                    fontSize = PebbleFont.body,
+                                    textAlign = TextAlign.Center,
+                                )
                             }
                         }
                     }
-                } else if (displayErr.isNotEmpty()) {
+                    DesktopSessionState.Reconnecting -> {
+                        Surface(
+                            color = pillBg,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(12.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    color = pillText,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = store.t("deskStateReconnecting"),
+                                    color = pillText,
+                                    fontSize = PebbleFont.secondary,
+                                )
+                                TextButton(
+                                    onClick = onRetryConnect,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = store.t("retry"),
+                                        color = pillText,
+                                        fontSize = PebbleFont.caption,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    DesktopSessionState.Paused -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.56f))
+                                .pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            awaitPointerEvent().changes.forEach { it.consume() }
+                                        }
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text(
+                                    text = store.t("deskStatePaused"),
+                                    color = pillText,
+                                    fontSize = PebbleFont.cardTitle,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Button(
+                                    onClick = onResumeStream,
+                                    colors = ButtonDefaults.buttonColors(containerColor = pillText, contentColor = stageBg),
+                                ) {
+                                    Text(store.t("resume"), fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                    DesktopSessionState.BlockedPermission -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.80f))
+                                .pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            awaitPointerEvent().changes.forEach { it.consume() }
+                                        }
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .widthIn(max = 380.dp)
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(PebbleIcons.Warning),
+                                    contentDescription = null,
+                                    tint = p.busy,
+                                    modifier = Modifier.size(30.dp),
+                                )
+                                Text(
+                                    text = DesktopV2Protocol.resolveErrorMessage(
+                                        errorCode.ifBlank { DesktopV2Protocol.ERR_SCREEN_RECORDING_DENIED },
+                                        errorMessage,
+                                        store::t,
+                                    ),
+                                    color = pillText,
+                                    fontSize = PebbleFont.body,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Text(
+                                    text = store.t("deskRestartToApplyPerm"),
+                                    color = pillMute,
+                                    fontSize = PebbleFont.secondary,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Button(
+                                        onClick = { onOpenPermissionSettings("screen_recording") },
+                                        colors = ButtonDefaults.buttonColors(containerColor = pillText, contentColor = stageBg),
+                                    ) {
+                                        Text(
+                                            store.t("deskPermOpenSettings"),
+                                            fontSize = PebbleFont.secondary,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                    FilledTonalButton(onClick = onRetryConnect) {
+                                        Text(store.t("retry"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                                TextButton(onClick = onSwitchCompatMode) {
+                                    Text(store.t("deskSwitchCompat"), color = pillMute, fontSize = PebbleFont.caption)
+                                }
+                            }
+                        }
+                    }
+                    DesktopSessionState.Error -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.80f))
+                                .pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            awaitPointerEvent().changes.forEach { it.consume() }
+                                        }
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .widthIn(max = 380.dp)
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(PebbleIcons.Warning),
+                                    contentDescription = null,
+                                    tint = p.danger,
+                                    modifier = Modifier.size(30.dp),
+                                )
+                                Text(
+                                    text = DesktopV2Protocol.resolveErrorMessage(errorCode, errorMessage, store::t),
+                                    color = pillText,
+                                    fontSize = PebbleFont.body,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Button(
+                                        onClick = onRetryConnect,
+                                        colors = ButtonDefaults.buttonColors(containerColor = pillText, contentColor = stageBg),
+                                    ) {
+                                        Text(store.t("retry"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    if (activeTier != DesktopTransportTier.DEGRADED_POLLING) {
+                                        FilledTonalButton(onClick = onSwitchCompatMode) {
+                                            Text(store.t("deskSwitchCompat"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                    if (errorCode == DesktopV2Protocol.ERR_TARGET_OFFLINE) {
+                                        OutlinedButton(onClick = onWakeTarget) {
+                                            Text(store.t("screenWake"), color = pillText, fontSize = PebbleFont.secondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    DesktopSessionState.Streaming,
+                    DesktopSessionState.Disconnected,
+                    -> Unit
+                }
+
+                // Non-blocking input / accessibility warning banner (never blocks video streaming!)
+                val effectiveWarnCode = if (accessibilityDenied) DesktopV2Protocol.ERR_ACCESSIBILITY_DENIED else controlWarningCode
+                val showControlWarning = effectiveWarnCode.isNotEmpty() &&
+                    sessionState != DesktopSessionState.BlockedPermission &&
+                    sessionState != DesktopSessionState.Error
+                if (showControlWarning) {
+                    val bottomPad = if (sessionState == DesktopSessionState.Reconnecting) 60.dp else 12.dp
                     Surface(
                         color = pillBg,
-                        shape = CircleShape,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(10.dp),
+                            .padding(start = 12.dp, end = 12.dp, bottom = bottomPad)
+                            .widthIn(max = 520.dp),
                     ) {
-                        Text(
-                            text = displayErr,
-                            color = pillText,
-                            fontSize = PebbleFont.secondary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(PebbleIcons.Warning),
+                                    contentDescription = null,
+                                    tint = p.busy,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = DesktopV2Protocol.resolveErrorMessage(
+                                            effectiveWarnCode,
+                                            controlWarningMessage,
+                                            store::t,
+                                        ),
+                                        color = pillText,
+                                        fontSize = PebbleFont.secondary,
+                                    )
+                                    if (accessibilityDenied) {
+                                        Text(
+                                            text = store.t("deskRestartToApplyPerm"),
+                                            color = pillMute,
+                                            fontSize = PebbleFont.caption,
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = onDismissControlWarning,
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(PebbleIcons.Close),
+                                        contentDescription = store.t("dismiss"),
+                                        tint = pillMute,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                            if (accessibilityDenied) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = { onOpenPermissionSettings("accessibility") },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    ) {
+                                        Text(store.t("deskPermOpenSettings"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    TextButton(
+                                        onClick = onRetryControlPermission,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    ) {
+                                        Text(store.t("retry"), color = pillText, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    if (activeTier != DesktopTransportTier.DEGRADED_POLLING) {
+                                        TextButton(
+                                            onClick = onSwitchCompatMode,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        ) {
+                                            Text(store.t("deskSwitchCompat"), color = pillMute, fontSize = PebbleFont.caption)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 

@@ -21,7 +21,9 @@ func TestSCKNullSafetyAndAvailability(t *testing.T) {
 	cgoSCKSetBitrate(nil, 4000)
 	cgoSCKForceKeyframe(nil)
 	cgoSCKStop(nil)
-	goSCKOnFrame(0, nil, 0, 0)
+	goSCKOnConfig(0, nil, 0, nil, 0)
+	goSCKOnFrame(0, nil, 0, 0, 0, 0)
+	goSCKOnError(0, nil, 0)
 }
 
 func TestSCKSessionConcurrentControlAndStopSerialization(t *testing.T) {
@@ -283,5 +285,143 @@ func TestSCKSessionFrameErrorAndStartFailure(t *testing.T) {
 	sess.deliverFrame([]byte{4, 5, 6}, false)
 	if chunksSeen.Load() != 1 || stopCount.Load() != 1 {
 		t.Fatalf("unexpected counts: chunks=%d stops=%d", chunksSeen.Load(), stopCount.Load())
+	}
+}
+
+func TestSCKSessionErrorEvictionAndConfigAVCCDelivery(t *testing.T) {
+	origStart := sckStartFn
+	origStop := sckStopFn
+	defer func() {
+		sckStartFn = origStart
+		sckStopFn = origStop
+	}()
+
+	var (
+		capturedHandle cgo.Handle
+		dummy          int
+		gotChunks      []H264Chunk
+		mu             sync.Mutex
+	)
+	sckStartFn = func(handle cgo.Handle, w, h, fps, bitrateKbps, isHEVC int) (unsafe.Pointer, error) {
+		capturedHandle = handle
+		return unsafe.Pointer(&dummy), nil
+	}
+	sckStopFn = func(unsafe.Pointer) {}
+
+	readyCh := make(chan struct{}, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- startNativeVideoStream(
+			context.Background(),
+			1920, 1080, 30, 3000, "h264",
+			func(StreamControl) { readyCh <- struct{}{} },
+			func(c H264Chunk) error {
+				mu.Lock()
+				gotChunks = append(gotChunks, c)
+				mu.Unlock()
+				return nil
+			},
+		)
+	}()
+
+	select {
+	case <-readyCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for onReady")
+	}
+
+	sess := capturedHandle.Value().(*sckSession)
+	sps := []byte{0x67, 0x64, 0x00, 0x28, 0xAC}
+	pps := []byte{0x68, 0xCE, 0x38, 0x80}
+	avcC, _, err := BuildAVCCConfig(sps, pps)
+	if err != nil {
+		t.Fatalf("BuildAVCCConfig: %v", err)
+	}
+	// Pack parameter sets blob: [count=2][u16 len][sps][u16 len][pps]
+	psBlob := []byte{0x02, 0x00, byte(len(sps))}
+	psBlob = append(psBlob, sps...)
+	psBlob = append(psBlob, 0x00, byte(len(pps)))
+	psBlob = append(psBlob, pps...)
+	parsedPS := parseSCKParamSetsBlob(psBlob)
+	if len(parsedPS) != 2 {
+		t.Fatalf("parseSCKParamSetsBlob returned %d sets, want 2", len(parsedPS))
+	}
+	sess.setConfig(avcC, parsedPS)
+
+	// Deliver raw 4-byte length-prefixed IDR NALU with idleHeartbeat=true.
+	idrNAL := []byte{0x65, 0x88, 0x84, 0x21}
+	avccFrame := []byte{0x00, 0x00, 0x00, byte(len(idrNAL))}
+	avccFrame = append(avccFrame, idrNAL...)
+	sess.deliverAVCCFrame(avccFrame, true, 1234567, true)
+
+	// Inject SCStream interruption error via deliverError (mirrors goSCKOnError from didStopWithError:).
+	t0 := time.Now()
+	sess.deliverError("display stream stopped", -3808)
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, ErrCaptureInterrupted) {
+			t.Fatalf("expected ErrCaptureInterrupted, got %v", err)
+		}
+		if elapsed := time.Since(t0); elapsed > 200*time.Millisecond {
+			t.Fatalf("SCStream error eviction took too long: %v", elapsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for SCStream error propagation")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(gotChunks) != 1 {
+		t.Fatalf("expected 1 chunk, got %d", len(gotChunks))
+	}
+	c := gotChunks[0]
+	if !c.Key || !c.IdleHeartbeat || c.PTSUs != 1234567 {
+		t.Fatalf("unexpected chunk metadata: key=%v idle=%v pts=%d", c.Key, c.IdleHeartbeat, c.PTSUs)
+	}
+	if len(c.AVCCData) != len(avccFrame) || len(c.ParamSets) != 2 || len(c.CodecDesc) != len(avcC) {
+		t.Fatalf("unexpected AVCC/config fields: avcc=%d ps=%d desc=%d", len(c.AVCCData), len(c.ParamSets), len(c.CodecDesc))
+	}
+	if len(c.Data) == 0 {
+		t.Fatal("expected Annex-B Data populated alongside AVCCData")
+	}
+
+	// Verify SCStreamErrorUserDeclined (-3801) maps to ErrScreenRecordingDenied.
+	if err := classifySCKError("user declined", -3801); !errors.Is(err, ErrScreenRecordingDenied) {
+		t.Fatalf("expected ErrScreenRecordingDenied for -3801, got %v", err)
+	}
+}
+
+func TestStartVideoStreamDoesNotEmitMetaBeforeCaptureInit(t *testing.T) {
+	origStart := sckStartFn
+	origSR := screenRecordingGrantedFn
+	defer func() {
+		sckStartFn = origStart
+		screenRecordingGrantedFn = origSR
+	}()
+	screenRecordingGrantedFn = func() (bool, bool) { return true, true }
+	sckStartFn = func(cgo.Handle, int, int, int, int, int) (unsafe.Pointer, error) {
+		return nil, errors.New("The user declined TCCs for display capture")
+	}
+
+	eng := NewEngine()
+	eng.host = nil
+	var metaCalls atomic.Int32
+	err := eng.StartVideoStream(
+		context.Background(),
+		"medium",
+		"h264",
+		func(H264Meta) error {
+			metaCalls.Add(1)
+			return nil
+		},
+		nil,
+		nil,
+	)
+	if !errors.Is(err, ErrScreenRecordingDenied) {
+		t.Fatalf("expected ErrScreenRecordingDenied, got %v", err)
+	}
+	if got := metaCalls.Load(); got != 0 {
+		t.Fatalf("onMeta must not be called when bh_sck_start fails; got %d calls", got)
 	}
 }

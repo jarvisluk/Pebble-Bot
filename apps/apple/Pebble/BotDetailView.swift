@@ -10,15 +10,9 @@ struct BotDetailView: View {
     var botId: String
     @Binding var isPresented: Bool
 
-    @State private var previewUseFrame = false
-    @State private var previewFrameImage: PlatformImage?
-    @State private var previewFrameError = ""
+    @State private var previewGrid = DesktopGridClient()
     @State private var selectedPreviewTarget: String? = nil
     @State private var viewerClientId = "apple-side-\(UUID().uuidString.prefix(8))"
-
-    private var previewStream: H264StreamController {
-        hub.desktopStream.controller
-    }
 
     private var effectiveTarget: String {
         if let manual = selectedPreviewTarget, !manual.isEmpty {
@@ -34,8 +28,12 @@ struct BotDetailView: View {
         return active.isEmpty ? "local" : active
     }
 
-    private var shouldUsePreviewFrame: Bool {
-        !HubStore.isLocalDesktopTarget(effectiveTarget) || !hub.supports("desktop.ws_h264") || previewUseFrame
+    private var previewImage: PlatformImage? {
+        previewGrid.images[effectiveTarget] ?? previewGrid.images.values.first
+    }
+
+    private var previewState: String {
+        previewGrid.states[effectiveTarget] ?? previewGrid.states.values.first ?? "connecting"
     }
 
     private var targetBadgeLabel: String {
@@ -47,10 +45,8 @@ struct BotDetailView: View {
 
     private var previewAspectRatio: CGFloat {
         let raw: CGFloat
-        if shouldUsePreviewFrame, let img = previewFrameImage, img.size.width > 0, img.size.height > 0 {
+        if let img = previewImage, img.size.width > 0, img.size.height > 0 {
             raw = img.size.width / img.size.height
-        } else if let m = previewStream.meta, m.imageWidth > 0, m.imageHeight > 0 {
-            raw = CGFloat(m.imageWidth / m.imageHeight)
         } else {
             raw = 16.0 / 10.0
         }
@@ -150,96 +146,33 @@ struct BotDetailView: View {
                 try? await Task.sleep(nanoseconds: 45_000_000_000)
             }
         }
-        .onChange(of: effectiveTarget) { _, nextTarget in
-            previewUseFrame = false
-            previewFrameImage = hub.desktopStream.cachedFallback(for: nextTarget)?.image
-            previewFrameError = ""
-        }
-        .onChange(of: previewStream.preFirstFrameFailureSeq) { _, _ in
-            if windowVisible && hub.isConnected && !shouldUsePreviewFrame {
-                previewUseFrame = true
-            }
-        }
-        .task(id: "\(botId)-\(hub.isConnected)-\(windowVisible)-\(effectiveTarget)-\(shouldUsePreviewFrame)") {
-            guard windowVisible, hub.isConnected else {
-                hub.desktopStream.release(owner: .sidebar, hub: hub, immediate: true)
+        .task(id: "\(botId)-\(hub.isConnected)-\(windowVisible)-\(effectiveTarget)-\(hub.baseURL)-\(hub.authToken)") {
+            guard windowVisible, hub.isConnected, let req = hub.makeDesktopGridWSRequest() else {
+                previewGrid.disconnect()
                 return
             }
-            if shouldUsePreviewFrame {
-                hub.desktopStream.release(owner: .sidebar, hub: hub, immediate: true)
-                if previewFrameImage == nil, let cached = hub.desktopStream.cachedFallback(for: effectiveTarget) {
-                    previewFrameImage = cached.image
-                }
-                await pollPreviewFrames()
-                return
-            }
-            previewFrameImage = nil
-            previewFrameError = ""
-            let codec = hub.supports("desktop.ws_hevc") ? "hevc" : "h264"
-            hub.desktopStream.acquire(
-                owner: .sidebar,
-                hub: hub,
-                target: effectiveTarget,
-                codec: codec,
-                preset: "preview",
-                trackFPS: false
-            )
+            previewGrid.connect(request: req, targets: [effectiveTarget], maxDim: 640, maxFps: 2.0)
         }
         .onDisappear {
-            hub.desktopStream.release(owner: .sidebar, hub: hub, immediate: false)
+            previewGrid.disconnect()
             let cid = viewerClientId
             Task { await hub.reportViewerFocus(clientId: cid, clear: true) }
         }
     }
 
-    private func pollPreviewFrames() async {
-        while !Task.isCancelled && windowVisible && hub.isConnected && shouldUsePreviewFrame {
-            do {
-                let fr = try await hub.fetchDesktopFrame(effectiveTarget)
-                if Task.isCancelled || !windowVisible { break }
-                let img: PlatformImage? = await Task.detached(priority: .utility) {
-                    guard !fr.jpegBase64.isEmpty, let data = Data(base64Encoded: fr.jpegBase64) else { return nil }
-                    return PlatformImage(data: data)
-                }.value
-                if Task.isCancelled || !windowVisible { break }
-                if let img {
-                    previewFrameImage = img
-                    let iw = (fr.imageWidth ?? 0) > 0 ? fr.imageWidth! : Double(img.size.width)
-                    let ih = (fr.imageHeight ?? 0) > 0 ? fr.imageHeight! : Double(img.size.height)
-                    let meta = H264StreamMeta(
-                        imageWidth: iw,
-                        imageHeight: ih,
-                        logicalX: fr.logicalX ?? 0,
-                        logicalY: fr.logicalY ?? 0,
-                        logicalWidth: (fr.logicalWidth ?? 0) > 0 ? fr.logicalWidth! : 1440,
-                        logicalHeight: (fr.logicalHeight ?? 0) > 0 ? fr.logicalHeight! : 900,
-                        fps: 1,
-                        codec: "jpeg",
-                        preset: "frame",
-                        bitrateKbps: 0
-                    )
-                    hub.desktopStream.cacheFallbackFrame(target: effectiveTarget, image: img, meta: meta)
-                    if !previewFrameError.isEmpty { previewFrameError = "" }
-                }
-            } catch {
-                if Task.isCancelled { break }
-                if let he = error as? HubError, he.code == "screen_recording_denied" {
-                    previewFrameError = hub.t("deskScreenRecordingDenied")
-                    break
-                }
-                if previewFrameImage == nil {
-                    previewFrameError = errText(error, hub.t("connFailed"))
-                }
-            }
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
-        }
-    }
-
     private var desktopPreviewCard: some View {
-        let hasFrame = shouldUsePreviewFrame && previewFrameImage != nil
-        let isStreamReady = !shouldUsePreviewFrame && previewStream.connected
-        let isReady = hasFrame || isStreamReady
-        let displayErr = shouldUsePreviewFrame ? previewFrameError : previewStream.error
+        let img = previewImage
+        let st = previewState
+        let statusMessage: String? = switch st {
+        case "permission_denied":
+            hub.t("deskScreenRecordingDenied")
+        case "frozen", "stopped":
+            hub.t("stageScreenFrozen")
+        case "offline":
+            hub.t("deskTargetOffline")
+        default:
+            nil
+        }
         let cardSurface = p.dark ? Color(hex: "#1c1c1e") : p.s1
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
 
@@ -248,22 +181,18 @@ struct BotDetailView: View {
         } label: {
             ZStack {
                 cardSurface
-                if !shouldUsePreviewFrame {
-                    H264DisplayView(controller: previewStream, owner: .sidebar, cornerRadius: 16)
-                        .opacity(isStreamReady ? 1 : 0)
-                }
-                if let img = previewFrameImage, shouldUsePreviewFrame {
+                if let img {
                     Image(platform: img)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
                 }
-                if !isReady {
+                if img == nil {
                     VStack(spacing: 6) {
-                        if !displayErr.isEmpty {
+                        if let statusMessage {
                             Image(systemName: "display")
                                 .font(.system(size: AppFont.hero))
                                 .foregroundStyle(.secondary)
-                            Text(displayErr)
+                            Text(statusMessage)
                                 .font(.system(size: AppFont.caption))
                                 .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.center)

@@ -95,10 +95,8 @@ import ai.pebble.android.ui.settings.settingsHarnessList
 import ai.pebble.android.ui.chat.BotTasksBlock
 import ai.pebble.android.ui.chat.ContextUsageDetailBlock
 import ai.pebble.android.ui.chat.rememberContextThermal
+import ai.pebble.android.ui.desktop.DesktopGridClient
 import ai.pebble.android.ui.desktop.DesktopStreamHub
-import ai.pebble.android.ui.desktop.DesktopStreamMeta
-import ai.pebble.android.ui.desktop.DesktopStreamOwner
-import ai.pebble.android.ui.desktop.H264SurfaceView
 import ai.pebble.android.ui.theme.BotAppearancePicker
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.BotAvatar
@@ -139,11 +137,8 @@ fun BotDetailScreen(
     val scope = rememberCoroutineScope()
 
     var err by remember(botId) { mutableStateOf("") }
-    var previewConnected by remember(botId) { mutableStateOf(false) }
-    var previewMeta by remember(botId) { mutableStateOf<DesktopStreamMeta?>(null) }
-    var previewError by remember(botId) { mutableStateOf("") }
-    var previewUseFrame by remember(botId) { mutableStateOf(false) }
-    var previewBitmap by remember(botId) { mutableStateOf<ImageBitmap?>(null) }
+    val previewGridClient = remember(botId) { DesktopGridClient() }
+    var previewFallbackBitmap by remember(botId) { mutableStateOf<ImageBitmap?>(null) }
     var previewFrameError by remember(botId) { mutableStateOf("") }
     var selectedPreviewTarget by remember(botId) { mutableStateOf<String?>(null) }
     var targetMenuOpen by remember(botId) { mutableStateOf(false) }
@@ -185,10 +180,8 @@ fun BotDetailScreen(
         ?: "local"
     val previewBadgeLabel = store.desktopTargets.firstOrNull { it.id == previewTarget }?.name?.takeIf { it.isNotEmpty() }
         ?: previewTarget
-    val shouldUsePreviewFrame = !PebbleStore.isLocalDesktopTarget(previewTarget) || !store.supports("desktop.ws_h264") || previewUseFrame
-    val previewCodec = if (store.supports("desktop.ws_hevc")) "hevc" else "h264"
-    val previewStreamKey = "${store.baseURL}|$previewTarget|$previewCodec"
-    val previewWsUrl = store.makeDesktopWsUrl(previewTarget, preset = "preview", codec = previewCodec).orEmpty()
+    val previewGridWsUrl = store.makeDesktopGridWsUrl()
+    val useGridPreview = !previewGridWsUrl.isNullOrBlank()
     val lifecycleOwner = LocalLifecycleOwner.current
     var isStarted by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
@@ -217,22 +210,34 @@ fun BotDetailScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            previewGridClient.dispose()
             store.scope.launch { store.reportViewerFocus(clientId = viewerClientId, clear = true) }
         }
     }
 
-    LaunchedEffect(previewTarget, previewStreamKey) {
-        previewUseFrame = false
-        previewConnected = desktopStream.isConnectedFor(previewStreamKey)
-        previewMeta = desktopStream.currentMetaFor(previewStreamKey)
-        previewError = ""
-        previewBitmap = desktopStream.cachedFallback(previewTarget)?.first
+    // Lightweight single-target `/api/desktop/grid/ws` preview (maxDim=640, maxFps=2):
+    // zero MediaCodec slots and zero contention with Stage DesktopStreamHub!
+    LaunchedEffect(store.isConnected, isStarted, previewGridWsUrl, store.authToken, previewTarget, store.serverInfo) {
+        previewGridClient.sync(
+            url = previewGridWsUrl,
+            token = store.authToken,
+            targets = listOf(previewTarget),
+            active = store.isConnected && isStarted && useGridPreview,
+            fps = 2,
+            maxDim = 640,
+            expectAppPong = store.supports("desktop.v2"),
+        )
+    }
+
+    LaunchedEffect(previewTarget) {
+        previewFallbackBitmap = desktopStream.cachedFallback(previewTarget)?.first
         previewFrameError = ""
     }
 
-    LaunchedEffect(botId, previewTarget, store.isConnected, isStarted, shouldUsePreviewFrame) {
-        if (!store.isConnected || !isStarted || !shouldUsePreviewFrame) return@LaunchedEffect
-        while (isActive && store.isConnected && isStarted && shouldUsePreviewFrame) {
+    // Fallback HTTP polling ONLY when grid WS URL is unavailable.
+    LaunchedEffect(botId, previewTarget, store.isConnected, isStarted, useGridPreview) {
+        if (!store.isConnected || !isStarted || useGridPreview) return@LaunchedEffect
+        while (isActive && store.isConnected && isStarted && !useGridPreview) {
             runCatching {
                 val fr = store.fetchDesktopFrame(previewTarget)
                 val bmp = withContext(Dispatchers.IO) {
@@ -240,25 +245,11 @@ fun BotDetailScreen(
                     val raw = Base64.decode(fr.jpegBase64, Base64.DEFAULT)
                     BitmapFactory.decodeByteArray(raw, 0, raw.size)?.asImageBitmap()
                 }
-                fr to bmp
-            }.onSuccess { (fr, bmp) ->
+                bmp
+            }.onSuccess { bmp ->
                 if (!isActive || !isStarted) return@onSuccess
                 if (bmp != null) {
-                    previewBitmap = bmp
-                    val iw = (fr.imageWidth ?: 0.0).let { if (it > 0) it else bmp.width.toDouble() }
-                    val ih = (fr.imageHeight ?: 0.0).let { if (it > 0) it else bmp.height.toDouble() }
-                    val meta = DesktopStreamMeta(
-                        imageWidth = iw,
-                        imageHeight = ih,
-                        logicalX = fr.logicalX ?: 0.0,
-                        logicalY = fr.logicalY ?: 0.0,
-                        logicalWidth = (fr.logicalWidth ?: 0.0).let { if (it > 0) it else 1440.0 },
-                        logicalHeight = (fr.logicalHeight ?: 0.0).let { if (it > 0) it else 900.0 },
-                        preset = "frame",
-                        bitrateKbps = 0,
-                    )
-                    previewMeta = meta
-                    desktopStream.cacheFallbackFrame(previewTarget, bmp, meta)
+                    previewFallbackBitmap = bmp
                     if (previewFrameError.isNotEmpty()) previewFrameError = ""
                 }
             }.onFailure { err ->
@@ -267,7 +258,7 @@ fun BotDetailScreen(
                     previewFrameError = store.t("deskScreenRecordingDenied")
                     return@LaunchedEffect
                 }
-                if (previewBitmap == null) {
+                if (previewFallbackBitmap == null) {
                     previewFrameError = errText(err, store.t("connFailed"))
                 }
             }
@@ -339,19 +330,32 @@ fun BotDetailScreen(
                 }
             }
 
-            // Borderless Live Remote Desktop Thumbnail Preview
-            if (store.isConnected && (shouldUsePreviewFrame || previewWsUrl.isNotEmpty())) {
-                val hasPreview = previewConnected || (shouldUsePreviewFrame && previewBitmap != null)
-                val displayPreviewErr = if (shouldUsePreviewFrame) previewFrameError else previewError
+            // Borderless Live Remote Desktop Thumbnail Preview (single-target grid/ws)
+            if (store.isConnected) {
+                val previewThumb = if (useGridPreview) {
+                    previewGridClient.thumbs[previewTarget] ?: previewFallbackBitmap
+                } else {
+                    previewFallbackBitmap
+                }
+                val liveGridState = previewGridClient.targetStates[previewTarget]
+                val displayPreviewErr = when {
+                    liveGridState == "permission_denied" -> store.t("deskScreenRecordingDenied")
+                    liveGridState == "frozen" || liveGridState == "stopped" -> store.t("screenStatusAsleep")
+                    liveGridState == "offline" -> store.t("deskTargetOffline")
+                    else -> previewFrameError
+                }
+                val hasPreview = previewThumb != null &&
+                    liveGridState != "permission_denied" &&
+                    liveGridState != "offline" &&
+                    liveGridState != "frozen" &&
+                    liveGridState != "stopped"
                 val cardSurface = if (p.dark) Color(0xFF1C1C1E) else p.s1
                 val cardBorder = if (p.dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
                 val previewRatio = run {
-                    val raw = when {
-                        shouldUsePreviewFrame && previewBitmap != null && previewBitmap!!.width > 0 && previewBitmap!!.height > 0 ->
-                            previewBitmap!!.width.toFloat() / previewBitmap!!.height.toFloat()
-                        previewMeta != null && previewMeta!!.imageWidth > 0 && previewMeta!!.imageHeight > 0 ->
-                            (previewMeta!!.imageWidth / previewMeta!!.imageHeight).toFloat()
-                        else -> 16f / 10f
+                    val raw = if (previewThumb != null && previewThumb.width > 0 && previewThumb.height > 0) {
+                        previewThumb.width.toFloat() / previewThumb.height.toFloat()
+                    } else {
+                        16f / 10f
                     }
                     raw.coerceIn(1.25f, 2.2f)
                 }
@@ -364,40 +368,14 @@ fun BotDetailScreen(
                         .border(0.5.dp, cardBorder, PebbleDimens.cardShape)
                         .clickable { onOpenDesktop(previewTarget) },
                 ) {
-                    if (shouldUsePreviewFrame) {
-                        previewBitmap?.let { bmp ->
-                            Image(
-                                bitmap = bmp,
-                                contentDescription = null,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
+                    if (hasPreview) {
+                        Image(
+                            bitmap = previewThumb,
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     } else {
-                        key(previewTarget, previewCodec) {
-                            H264SurfaceView(
-                                url = previewWsUrl,
-                                token = store.authToken,
-                                streamKey = previewStreamKey,
-                                preset = "preview",
-                                active = isStarted,
-                                trackFps = false,
-                                owner = DesktopStreamOwner.SIDEBAR,
-                                streamHub = desktopStream,
-                                onMeta = { previewMeta = it },
-                                onStatus = { connected, _ -> previewConnected = connected },
-                                onStreamError = { code, msg ->
-                                    if (!previewConnected && code != "screen_recording_denied") {
-                                        previewUseFrame = true
-                                    } else {
-                                        previewError = msg
-                                    }
-                                },
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                    }
-                    if (!hasPreview) {
                         Column(
                             modifier = Modifier
                                 .align(Alignment.Center)

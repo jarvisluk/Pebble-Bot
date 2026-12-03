@@ -14,6 +14,7 @@ extension HubStore {
         connState = .connecting
         connError = ""
         serverInfo = nil
+        clusterActiveHostId = ""
         unsupportedCaps = []
         dismissedCompatProto = 0
         updateStatus = nil
@@ -236,6 +237,7 @@ extension HubStore {
             guard seq == self.connSeq else { return }
             if let d: TargetsResp = try? await self.callAPI("/api/desktop/targets"), seq == self.connSeq {
                 self.desktopTargets = d.targets ?? []
+                if let activeHost = d.clusterActiveHostId { self.clusterActiveHostId = activeHost }
                 if let at = d.activeTarget { self.activeDesktopTarget = at }
             }
         }
@@ -555,6 +557,7 @@ extension HubStore {
         projectsSyncingAll = false
         settings = nil
         serverInfo = nil
+        clusterActiveHostId = ""
         unsupportedCaps = []
         dismissedCompatProto = 0
         updateStatus = nil

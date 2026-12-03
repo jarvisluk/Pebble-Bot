@@ -665,6 +665,7 @@ export interface TakeoverRequest {
 
 export interface DesktopTarget {
   id: string;
+  canonicalId?: string;
   name: string;
   local?: boolean;
   hostId?: string;

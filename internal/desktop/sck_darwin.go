@@ -12,8 +12,11 @@ import "C"
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"runtime/cgo"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -26,6 +29,10 @@ type sckSession struct {
 	closed  atomic.Bool
 	onChunk func(H264Chunk) error
 	errCh   chan error
+
+	cfgMu     sync.RWMutex
+	paramSets [][]byte
+	codecDesc []byte
 
 	setBitrateFn    func(unsafe.Pointer, int)
 	forceKeyframeFn func(unsafe.Pointer)
@@ -73,8 +80,54 @@ func cgoSCKStop(ptr unsafe.Pointer) {
 	C.bh_sck_stop(ptr)
 }
 
+func parseSCKParamSetsBlob(blob []byte) [][]byte {
+	if len(blob) < 1 {
+		return nil
+	}
+	count := int(blob[0])
+	if count <= 0 {
+		return nil
+	}
+	out := make([][]byte, 0, count)
+	off := 1
+	for i := 0; i < count && off+2 <= len(blob); i++ {
+		n := int(binary.BigEndian.Uint16(blob[off : off+2]))
+		off += 2
+		if n <= 0 || off+n > len(blob) {
+			break
+		}
+		cp := make([]byte, n)
+		copy(cp, blob[off:off+n])
+		out = append(out, cp)
+		off += n
+	}
+	return out
+}
+
+//export goSCKOnConfig
+func goSCKOnConfig(handle C.uintptr_t, descPtr unsafe.Pointer, descLen C.int, psBlobPtr unsafe.Pointer, psBlobLen C.int) {
+	if handle == 0 || psBlobPtr == nil || psBlobLen <= 0 {
+		return
+	}
+	h := cgo.Handle(handle)
+	sess, ok := h.Value().(*sckSession)
+	if !ok || sess == nil || sess.closed.Load() {
+		return
+	}
+	var desc []byte
+	if descPtr != nil && descLen > 0 {
+		desc = C.GoBytes(descPtr, descLen)
+	}
+	psBlob := C.GoBytes(psBlobPtr, psBlobLen)
+	paramSets := parseSCKParamSetsBlob(psBlob)
+	if len(paramSets) == 0 {
+		return
+	}
+	sess.setConfig(desc, paramSets)
+}
+
 //export goSCKOnFrame
-func goSCKOnFrame(handle C.uintptr_t, data unsafe.Pointer, length C.int, isKey C.int) {
+func goSCKOnFrame(handle C.uintptr_t, data unsafe.Pointer, length C.int, isKey C.int, ptsUs C.int64_t, idleHeartbeat C.int) {
 	if handle == 0 || data == nil || length <= 0 {
 		return
 	}
@@ -83,10 +136,82 @@ func goSCKOnFrame(handle C.uintptr_t, data unsafe.Pointer, length C.int, isKey C
 	if !ok || sess == nil || sess.closed.Load() {
 		return
 	}
-	buf := C.GoBytes(data, length)
-	sess.deliverFrame(buf, isKey != 0)
+	avccBuf := C.GoBytes(data, length)
+	var pts uint64
+	if ptsUs > 0 {
+		pts = uint64(ptsUs)
+	}
+	sess.deliverAVCCFrame(avccBuf, isKey != 0, pts, idleHeartbeat != 0)
 }
 
+//export goSCKOnError
+func goSCKOnError(handle C.uintptr_t, msg *C.char, errCode C.int) {
+	if handle == 0 {
+		return
+	}
+	h := cgo.Handle(handle)
+	sess, ok := h.Value().(*sckSession)
+	if !ok || sess == nil || sess.closed.Load() {
+		return
+	}
+	text := "ScreenCaptureKit stream interrupted"
+	if msg != nil {
+		if s := strings.TrimSpace(C.GoString(msg)); s != "" {
+			text = s
+		}
+	}
+	sess.deliverError(text, int(errCode))
+}
+
+func (s *sckSession) setConfig(desc []byte, paramSets [][]byte) {
+	s.cfgMu.Lock()
+	s.codecDesc = desc
+	s.paramSets = paramSets
+	s.cfgMu.Unlock()
+}
+
+func (s *sckSession) snapshotConfig() (desc []byte, paramSets [][]byte) {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	if len(s.codecDesc) > 0 {
+		desc = s.codecDesc
+	}
+	if len(s.paramSets) > 0 {
+		paramSets = make([][]byte, len(s.paramSets))
+		copy(paramSets, s.paramSets)
+	}
+	return desc, paramSets
+}
+
+func (s *sckSession) deliverError(msg string, errCode int) {
+	s.cbMu.RLock()
+	defer s.cbMu.RUnlock()
+	if s.closed.Load() {
+		return
+	}
+	err := classifySCKError(msg, errCode)
+	select {
+	case s.errCh <- err:
+	default:
+	}
+}
+
+func classifySCKError(msg string, errCode int) error {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	// SCStreamErrorUserDeclined == -3801
+	if errCode == -3801 ||
+		strings.Contains(lower, "declined") ||
+		strings.Contains(lower, "permission") ||
+		strings.Contains(lower, "tcc") {
+		return fmt.Errorf("%w: %s", ErrScreenRecordingDenied, msg)
+	}
+	if errCode != 0 {
+		return fmt.Errorf("%w: %s (code %d)", ErrCaptureInterrupted, msg, errCode)
+	}
+	return fmt.Errorf("%w: %s", ErrCaptureInterrupted, msg)
+}
+
+// deliverFrame remains available for Annex-B unit tests and legacy callers.
 func (s *sckSession) deliverFrame(buf []byte, isKey bool) {
 	s.cbMu.RLock()
 	defer s.cbMu.RUnlock()
@@ -97,6 +222,35 @@ func (s *sckSession) deliverFrame(buf []byte, isKey bool) {
 		Data: buf,
 		Key:  isKey,
 	}); err != nil {
+		select {
+		case s.errCh <- err:
+		default:
+		}
+	}
+}
+
+func (s *sckSession) deliverAVCCFrame(avccBuf []byte, isKey bool, ptsUs uint64, idleHeartbeat bool) {
+	s.cbMu.RLock()
+	defer s.cbMu.RUnlock()
+	if s.closed.Load() || s.onChunk == nil {
+		return
+	}
+	var desc []byte
+	var paramSets [][]byte
+	if isKey {
+		desc, paramSets = s.snapshotConfig()
+	}
+	annexB := avccToAnnexB(avccBuf, paramSets)
+	chunk := H264Chunk{
+		Data:          annexB,
+		Key:           isKey,
+		AVCCData:      avccBuf,
+		ParamSets:     paramSets,
+		CodecDesc:     desc,
+		PTSUs:         ptsUs,
+		IdleHeartbeat: idleHeartbeat,
+	}
+	if err := s.onChunk(chunk); err != nil {
 		select {
 		case s.errCh <- err:
 		default:
@@ -138,7 +292,7 @@ func (s *sckSession) ForceKeyframe() {
 
 func (s *sckSession) stop() {
 	s.closed.Store(true)
-	// Drain any in-flight goSCKOnFrame -> onChunk callbacks before acquiring s.mu
+	// Drain any in-flight goSCKOnFrame/goSCKOnError callbacks before acquiring s.mu
 	// so re-entrant ForceKeyframe/SetBitrate calls from onChunk cannot deadlock
 	// against bh_sck_stop draining sampleQueue and VideoToolbox.
 	s.cbMu.Lock()

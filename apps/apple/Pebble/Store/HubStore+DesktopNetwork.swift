@@ -112,6 +112,9 @@ extension HubStore {
     func refreshDesktopTargets() async throws -> [DesktopTarget] {
         let d: TargetsResp = try await callAPI("/api/desktop/targets")
         desktopTargets = d.targets ?? []
+        if let activeHost = d.clusterActiveHostId {
+            clusterActiveHostId = activeHost
+        }
         if let at = d.activeTarget {
             activeDesktopTarget = at
         }
@@ -142,7 +145,10 @@ extension HubStore {
     }
 
     func fetchDesktopFrame(_ target: String) async throws -> DesktopFrame {
-        try await callAPI("/api/desktop/frame?target=\(enc(target))&windowId=&maxDim=1280&quality=72")
+        try await callAPI(
+            "/api/desktop/frame?target=\(enc(target))&windowId=&maxDim=1280&quality=72",
+            timeout: TimeInterval(DesktopSessionTiming.framePollTimeoutMs) / 1000.0
+        )
     }
 
     func makeDesktopWSRequest(target: String, preset: String? = nil, codec: String = "hevc") -> URLRequest? {
@@ -157,6 +163,42 @@ extension HubStore {
             q.append(URLQueryItem(name: "preset", value: preset))
         }
         comps.queryItems = q
+        guard let url = comps.url else { return nil }
+        var req = URLRequest(url: url)
+        APIClient.attachClientHeaders(&req)
+        if !authToken.isEmpty {
+            req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
+        }
+        return req
+    }
+
+    func makeDesktopV2VideoWSRequest(target: String, preset: String? = "auto", codec: String = "hevc") -> URLRequest? {
+        guard !baseURL.isEmpty, var comps = URLComponents(string: baseURL) else { return nil }
+        comps.scheme = (comps.scheme?.lowercased() == "https") ? "wss" : "ws"
+        comps.path = "/api/desktop/v2/video/ws"
+        var q = [
+            URLQueryItem(name: "target", value: target),
+            URLQueryItem(name: "codec", value: codec.isEmpty ? "auto" : codec),
+        ]
+        let cleanPreset = (preset ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanPreset.isEmpty {
+            q.append(URLQueryItem(name: "preset", value: cleanPreset))
+        }
+        comps.queryItems = q
+        guard let url = comps.url else { return nil }
+        var req = URLRequest(url: url)
+        APIClient.attachClientHeaders(&req)
+        if !authToken.isEmpty {
+            req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
+        }
+        return req
+    }
+
+    func makeDesktopV2ControlWSRequest(target: String) -> URLRequest? {
+        guard !baseURL.isEmpty, var comps = URLComponents(string: baseURL) else { return nil }
+        comps.scheme = (comps.scheme?.lowercased() == "https") ? "wss" : "ws"
+        comps.path = "/api/desktop/v2/control/ws"
+        comps.queryItems = [URLQueryItem(name: "target", value: target)]
         guard let url = comps.url else { return nil }
         var req = URLRequest(url: url)
         APIClient.attachClientHeaders(&req)
@@ -182,6 +224,7 @@ extension HubStore {
     func fetchDesktopDirectory() async throws -> TargetsResp {
         let d: TargetsResp = try await callAPI("/api/desktop/targets")
         desktopTargets = d.targets ?? []
+        if let activeHost = d.clusterActiveHostId { clusterActiveHostId = activeHost }
         if let at = d.activeTarget { activeDesktopTarget = at }
         takeovers = d.takeovers ?? []
         return d

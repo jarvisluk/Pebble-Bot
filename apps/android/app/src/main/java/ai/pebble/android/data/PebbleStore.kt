@@ -159,14 +159,8 @@ class PebbleStore(context: Context) {
     var pendingChatInsert by mutableStateOf<PendingChatInsert?>(null)
         internal set
 
-    fun supports(cap: String): Boolean {
-        if (cap in unsupportedCaps) return false
-        val info = serverInfo
-        if (info != null) {
-            return info.capabilities?.contains(cap) == true
-        }
-        return true
-    }
+    fun supports(cap: String): Boolean =
+        Companion.supportsCapability(cap, serverInfo = serverInfo, unsupportedCaps = unsupportedCaps)
 
     fun markUnsupported(cap: String) {
         if (cap !in unsupportedCaps) {
@@ -215,11 +209,59 @@ class PebbleStore(context: Context) {
         }
     }
 
+    val effectiveSelfHostId: String
+        get() = serverInfo?.hostId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: clusterStatus?.selfHostId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: clusterStatus?.activeHostId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: ""
+
+    fun isLocalDesktopTarget(target: String): Boolean =
+        Companion.isLocalDesktopTarget(
+            target = target,
+            selfHostId = effectiveSelfHostId,
+            targets = desktopTargets,
+        )
+
     companion object {
         fun isSemVerNewer(candidate: String, current: String): Boolean = isSemVerNewerImpl(candidate, current)
 
-        fun isLocalDesktopTarget(target: String): Boolean =
-            target.isEmpty() || target == "local" || target.startsWith("virtual:") || target.startsWith("local:virtual:")
+        fun supportsCapability(
+            cap: String,
+            serverInfo: ServerInfo?,
+            unsupportedCaps: Set<String> = emptySet(),
+        ): Boolean {
+            if (cap in unsupportedCaps) return false
+            if (serverInfo != null) {
+                return serverInfo.capabilities?.contains(cap) == true
+            }
+            if (cap == "desktop.v2" || cap.startsWith("desktop.v2_")) {
+                return false
+            }
+            return true
+        }
+
+        fun isLocalDesktopTarget(
+            target: String,
+            selfHostId: String? = null,
+            targets: List<DesktopTarget> = emptyList(),
+        ): Boolean {
+            val trimmed = target.trim()
+            if (trimmed.isEmpty() || trimmed == "local" || trimmed.startsWith("virtual:") || trimmed.startsWith("local:virtual:")) {
+                return true
+            }
+            val matched = targets.firstOrNull { it.id == trimmed }
+            if (matched?.local != null) {
+                return matched.local
+            }
+            val hostId = selfHostId?.trim().orEmpty()
+            if (hostId.isNotEmpty()) {
+                val canonicalHost = "host:$hostId"
+                if (trimmed == canonicalHost || trimmed.startsWith("$canonicalHost:virtual:")) {
+                    return true
+                }
+            }
+            return false
+        }
     }
 
     // UI Callback for opening external URLs (Tailscale auth)
@@ -822,6 +864,9 @@ class PebbleStore(context: Context) {
     ) : DesktopPermissionRequestResp = requestDesktopPermissionImpl(target, permission, openSettings)
     suspend fun fetchDesktopFrame(target: String) : DesktopFrame = fetchDesktopFrameImpl(target)
     fun makeDesktopWsUrl(target: String, preset: String? = null, codec: String = "hevc") : String? = makeDesktopWsUrlImpl(target, preset, codec)
+    fun makeDesktopV2VideoWsUrl(target: String, codec: String = "auto", preset: String? = null) : String? =
+        makeDesktopV2VideoWsUrlImpl(target, codec, preset)
+    fun makeDesktopV2ControlWsUrl(target: String) : String? = makeDesktopV2ControlWsUrlImpl(target)
     suspend fun sendDesktopInput(body: Map<String, Any?>) = sendDesktopInputImpl(body)
     suspend fun resolveTakeover(id: String) = resolveTakeoverImpl(id)
     suspend fun replyQuestion(id: String, answers: Map<String, Any?>, cancelled: Boolean) = replyQuestionImpl(id, answers, cancelled)

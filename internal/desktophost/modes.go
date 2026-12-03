@@ -372,39 +372,11 @@ func (h *Host) startRemote(ctx context.Context, rawLink, overrideToken string, d
 	}
 	h.mu.Unlock()
 
-	rp := &httputil.ReverseProxy{
-		Transport:     tr,
-		FlushInterval: -1,
-		Rewrite: func(pr *httputil.ProxyRequest) {
-			if upstream != nil {
-				pr.Out.URL.Scheme = upstream.Scheme
-				pr.Out.URL.Host = upstream.Host
-				pr.Out.Host = upstream.Host
-				return
-			}
-			pr.Out.URL.Scheme = "http"
-			pr.Out.URL.Host = pr.In.Host
-			pr.Out.Host = pr.In.Host
-		},
-		ModifyResponse: func(resp *http.Response) error {
+	srv := &http.Server{
+		Handler: newRemoteProxyHandler(upstream, tr, func(resp *http.Response) error {
 			h.syncRemoteTokenFromResponse(resp)
 			return nil
-		},
-	}
-
-	mux := http.NewServeMux()
-	// Never expose local-node mutation or proxy upstream /api/local-node on the
-	// untrusted remote-Hub origin; local-node control lives exclusively on the
-	// authenticated daemon /control/local-node API or native Go tray/bindings.
-	mux.HandleFunc("/api/local-node", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(`{"error":"local-node control is not exposed on remote proxy"}`))
-	})
-	mux.Handle("/", rp)
-
-	srv := &http.Server{
-		Handler:           requireLoopbackHost(mux),
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -433,6 +405,64 @@ func (h *Host) startRemote(ctx context.Context, rawLink, overrideToken string, d
 		}
 	}()
 	return localURL + "/", tok, nil
+}
+
+// requireSameOrigin guards the local remote-mode proxy against cross-site
+// requests and CSWSH upgrades before forwarding to ReverseProxy. Requests with
+// no Origin header (e.g. native Apple/Android clients) pass through unchanged.
+func requireSameOrigin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if origin := r.Header.Get("Origin"); origin != "" {
+			u, err := url.Parse(origin)
+			if err != nil || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host != r.Host {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"error":"cross-origin request rejected"}`))
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// newRemoteProxyHandler builds the loopback-guarded, CSWSH-safe HTTP/WebSocket
+// reverse proxy handler used in desktop remote mode.
+func newRemoteProxyHandler(upstream *url.URL, tr http.RoundTripper, modifyResponse func(*http.Response) error) http.Handler {
+	rp := &httputil.ReverseProxy{
+		Transport:     tr,
+		FlushInterval: -1,
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			if upstream != nil {
+				pr.Out.URL.Scheme = upstream.Scheme
+				pr.Out.URL.Host = upstream.Host
+				pr.Out.Host = upstream.Host
+				// Only rewrite Origin when the caller originally sent one (validated
+				// by requireSameOrigin above); never inject a synthetic Origin for
+				// native clients that omit the header.
+				if pr.In.Header.Get("Origin") != "" {
+					pr.Out.Header.Set("Origin", upstream.Scheme+"://"+upstream.Host)
+				}
+				return
+			}
+			pr.Out.URL.Scheme = "http"
+			pr.Out.URL.Host = pr.In.Host
+			pr.Out.Host = pr.In.Host
+		},
+		ModifyResponse: modifyResponse,
+	}
+
+	mux := http.NewServeMux()
+	// Never expose local-node mutation or proxy upstream /api/local-node on the
+	// untrusted remote-Hub origin; local-node control lives exclusively on the
+	// authenticated daemon /control/local-node API or native Go tray/bindings.
+	mux.HandleFunc("/api/local-node", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":"local-node control is not exposed on remote proxy"}`))
+	})
+	mux.Handle("/", rp)
+
+	return requireLoopbackHost(requireSameOrigin(mux))
 }
 
 // syncRemoteTokenFromResponse adopts a browser login token strictly from a

@@ -23,9 +23,13 @@ import {
   requestElementFullscreen,
 } from '../lib/desktopFullscreen';
 import { translate } from '../lib/i18n';
+import {
+  desktopErrorCodeToI18nKey,
+  desktopStateToI18nKey,
+} from './desktop/desktopV2Protocol';
+import { useDesktopControl } from './desktop/useDesktopControl';
 import { useDesktopInput } from './desktop/useDesktopInput';
 import { useDesktopStream, type DesktopStreamSession } from './desktop/useDesktopStream';
-import { isLocalTarget, type DesktopMode } from './desktop/wsH264Client';
 
 interface DesktopStageProps {
   open: boolean;
@@ -39,8 +43,11 @@ interface DesktopStageProps {
   fullscreenMode?: DesktopFullscreenMode;
   activeBotName?: string;
   lang: ResolvedLang;
+  supportsV2?: boolean;
+  supportsV2HEVC?: boolean;
   supportsWS?: boolean;
   supportsHEVC?: boolean;
+  selfHostId?: string;
   onUnsupportedCap?: (cap: string) => void;
   onFullscreenModeChange?: (mode: DesktopFullscreenMode) => void;
   onChangeTarget: (target: string) => void;
@@ -64,8 +71,11 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   fullscreenMode = 'none',
   activeBotName,
   lang,
+  supportsV2 = false,
+  supportsV2HEVC = false,
   supportsWS = true,
   supportsHEVC = true,
+  selfHostId = '',
   onUnsupportedCap,
   onFullscreenModeChange,
   onChangeTarget,
@@ -78,10 +88,6 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
 
-  const [mode, setMode] = useState<DesktopMode>('idle');
-  const [centerText, setCenterText] = useState('');
-  const [showRetry, setShowRetry] = useState(false);
-  const [showCenterMsg, setShowCenterMsg] = useState(false);
   const [targets, setTargets] = useState<DesktopTarget[]>([]);
   const [windows, setWindows] = useState<DesktopWindow[]>([]);
   const [selectedWindowId, setSelectedWindowId] = useState('');
@@ -97,6 +103,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   const [screen, setScreen] = useState<ScreenState>({ target: 'local', owner: 'idle' });
   const [hostStatus, setHostStatus] = useState<DesktopHostStatus | null>(null);
   const [setupBusy, setSetupBusy] = useState(false);
+  const [setupErr, setSetupErr] = useState('');
   const [installCmdHint, setInstallCmdHint] = useState('');
   const [supportsDisplayFs, setSupportsDisplayFs] = useState(false);
 
@@ -117,10 +124,10 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   const statsTimerRef = useRef<number | null>(null);
   const hostStatusRef = useRef<DesktopHostStatus | null>(null);
   const frameRef = useRef<DesktopFrame | null>(null);
-  const modeRef = useRef(mode);
   const openRef = useRef(open);
   const targetRef = useRef(target);
   const selectedWindowIdRef = useRef(selectedWindowId);
+  const targetsRef = useRef(targets);
   const windowsRef = useRef(windows);
   const lastMoveRef = useRef(0);
   const wheelAccRef = useRef({ dx: 0, dy: 0 });
@@ -129,15 +136,21 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   const frameAbortRef = useRef<AbortController | null>(null);
   const streamGenRef = useRef(0);
 
-  modeRef.current = mode;
+  const notifyTargetStateRef = useRef<(state: string, code?: string, error?: string) => void>(
+    () => {}
+  );
+  const notifyScreenRecordingDeniedRef = useRef<(error?: string) => void>(() => {});
+
   openRef.current = open;
   targetRef.current = target;
   selectedWindowIdRef.current = selectedWindowId;
+  targetsRef.current = targets;
   windowsRef.current = windows;
 
   useEffect(() => {
     setSelectedWindowId('');
     selectedWindowIdRef.current = '';
+    setSetupErr('');
     frameRef.current = null;
   }, [target]);
 
@@ -212,15 +225,49 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     };
   }, []);
 
-  const { stopStreams, refreshWindows, startStream } = useDesktopStream({
+  const control = useDesktopControl({
+    open,
+    enabled: supportsV2,
+    target,
+    onScreenState: setScreen,
+    onTargetState: (msg) => {
+      notifyTargetStateRef.current(msg.state, msg.code, msg.error);
+    },
+    onPermissionsChange: (perms) => {
+      if (perms.screenRecording === 'denied') {
+        notifyScreenRecordingDeniedRef.current();
+      }
+    },
+    onUnsupportedCap,
+  });
+
+  const {
+    session,
+    transportMode,
+    hasRenderedFrame,
+    mode,
+    modeRef,
+    stopStreams,
+    refreshWindows,
+    startStream,
+    manualRetry,
+    switchToCompatMode,
+    resumeStream,
+    markSleeping,
+    notifyTargetState,
+    notifyScreenRecordingDenied,
+  } = useDesktopStream({
     open,
     target,
+    supportsV2,
+    supportsV2HEVC,
     supportsWS,
     supportsHEVC,
+    selfHostId,
     openRef,
     targetRef,
     selectedWindowIdRef,
-    modeRef,
+    targetsRef,
     streamGenRef,
     statsTimerRef,
     frameTimerRef,
@@ -236,10 +283,6 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     canvasRef,
     frameRef,
     hostStatusRef,
-    setMode,
-    setCenterText,
-    setShowRetry,
-    setShowCenterMsg,
     setTargets,
     setWindows,
     setFps,
@@ -257,6 +300,21 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     t,
   });
 
+  notifyTargetStateRef.current = notifyTargetState;
+  notifyScreenRecordingDeniedRef.current = notifyScreenRecordingDenied;
+
+  // Auto-expire transient input errors (like input_overloaded) after 4s.
+  useEffect(() => {
+    const err = control.inputError;
+    if (!err || err.code === 'accessibility_denied' || err.code === 'screen_recording_denied') {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      control.clearInputError();
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [control.inputError, control.clearInputError]);
+
   const { sendInput, mediaHandlers } = useDesktopInput({
     mode,
     openRef,
@@ -273,27 +331,165 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     lastMoveRef,
     wheelAccRef,
     wheelTimerRef,
+    control,
+    isV2ControlActive: control.connected,
   });
 
   const activeTakeover = takeovers.find((to) => to.target === target) || null;
+  const effectiveRtt = rtt || control.controlRttMs;
+  const effectiveRes =
+    resLabel && resLabel !== '—'
+      ? resLabel
+      : control.displayMetrics &&
+          control.displayMetrics.pixelWidth > 0 &&
+          control.displayMetrics.pixelHeight > 0
+        ? `${control.displayMetrics.pixelWidth}×${control.displayMetrics.pixelHeight}`
+        : '—';
+
+  const codecBadge =
+    session.activeCodec === 'hevc'
+      ? 'HEVC'
+      : session.activeCodec === 'h264'
+        ? 'H.264'
+        : session.activeCodec === 'jpeg'
+          ? 'JPEG'
+          : session.activeCodec === 'webrtc'
+            ? 'WebRTC'
+            : transportMode === 'webrtc'
+              ? 'WebRTC'
+              : 'H.264';
+
   const dotClass =
-    mode === 'webrtc' || mode === 'ws-h264' || mode === 'frame'
+    session.state === 'streaming' ||
+    (session.state === 'degraded_polling' && hasRenderedFrame)
       ? 'd-dot ok'
-      : mode === 'error'
-        ? 'd-dot err'
-        : 'd-dot';
-  const statusLabel =
-    mode === 'webrtc'
-      ? `WebRTC · ${fps || 0} fps`
-      : mode === 'ws-h264'
-        ? t('deskWsH264Label', { fps: fps || 0 })
-        : mode === 'frame'
+      : session.state === 'waiting_first_frame' || session.state === 'reconnecting'
+        ? 'd-dot warn'
+        : session.state === 'blocked_permission' || session.state === 'error'
+          ? 'd-dot err'
+          : 'd-dot';
+
+  const statusLabel = (() => {
+    switch (session.state) {
+      case 'streaming':
+        return `${codecBadge} · ${fps || 0} fps`;
+      case 'degraded_polling':
+        return hasRenderedFrame
           ? t('deskFrameModeLabel', { fps: fps || 0 })
-          : mode === 'sleeping'
-            ? t('deskSleeping')
-            : mode === 'error'
-              ? t('deskBlocked')
-              : t('deskConnectingShort');
+          : t('deskConnectingShort');
+      case 'reconnecting':
+        return t('deskStateReconnecting');
+      case 'paused':
+        return t('deskStatePaused');
+      case 'blocked_permission':
+        return t('deskBlocked');
+      case 'error':
+        return session.errorCode === 'asleep' ? t('deskSleeping') : t('deskBlocked');
+      case 'waiting_first_frame':
+        return t('deskStateWaitingFrame');
+      default:
+        return t('deskConnectingShort');
+    }
+  })();
+
+  const modeDetailsLabel = (() => {
+    if (transportMode === 'webrtc') return 'WebRTC H.264';
+    if (session.state === 'degraded_polling' || transportMode === 'polling') {
+      return t('deskFrameModeShort');
+    }
+    if (transportMode === 'v2-ws') {
+      const presetInfo = activePreset
+        ? ` (${activePreset}${bitrateKbps ? ` · ${bitrateKbps}k` : ''})`
+        : '';
+      return `v2 ${codecBadge}${presetInfo}`;
+    }
+    if (transportMode === 'v1-ws') {
+      const presetInfo = activePreset
+        ? ` (${activePreset}${bitrateKbps ? ` · ${bitrateKbps}k` : ''})`
+        : '';
+      return `${t('deskWsH264Mode')}${presetInfo}`;
+    }
+    return session.state;
+  })();
+
+  const isPassiveLoading =
+    session.state === 'connecting' ||
+    session.state === 'waiting_first_frame' ||
+    (session.state === 'degraded_polling' && !hasRenderedFrame);
+
+  const isInteractiveOverlay =
+    session.state === 'paused' ||
+    session.state === 'blocked_permission' ||
+    session.state === 'error';
+
+  const showCenterOverlay = isPassiveLoading || isInteractiveOverlay;
+
+  const centerMessageText = (() => {
+    if (setupBusy) return t('deskInstalling');
+    if (setupErr) return setupErr;
+    if (session.state === 'connecting') return t('deskStateConnecting');
+    if (session.state === 'waiting_first_frame') return t('deskStateWaitingFrame');
+    if (session.state === 'degraded_polling') return t('deskStateConnecting');
+    if (session.state === 'paused') return t('deskStatePaused');
+    if (session.state === 'blocked_permission') return t('deskScreenRecordingDenied');
+    if (session.state === 'error') {
+      if (session.errorCode === 'asleep') return t('deskSleeping');
+      if (session.errorCode === 'missing_deps') {
+        return t('deskMissingDepsHint', { deps: session.errorMessage || 'Xvfb, openbox' });
+      }
+      const key = desktopErrorCodeToI18nKey(session.errorCode);
+      if (key) return t(key);
+      return session.errorMessage || t('deskConnectFailed');
+    }
+    return t(desktopStateToI18nKey(session.state));
+  })();
+
+  const showAccessibilityBanner =
+    (control.accessibilityDenied || hostStatus?.accessibility === 'denied') &&
+    !control.accessibilityDismissed &&
+    session.state !== 'blocked_permission';
+
+  const transientInputError =
+    control.inputError &&
+    control.inputError.code !== 'accessibility_denied' &&
+    control.inputError.code !== 'screen_recording_denied' &&
+    session.state !== 'blocked_permission'
+      ? control.inputError
+      : null;
+
+  const transientInputErrorText = transientInputError
+    ? (() => {
+        const key = desktopErrorCodeToI18nKey(transientInputError.code);
+        return key ? t(key) : transientInputError.message || t('deskConnectFailed');
+      })()
+    : '';
+
+  const showDimmedCanvas =
+    hasRenderedFrame && (session.state === 'paused' || session.state === 'error');
+
+  const isWebRtcActive = transportMode === 'webrtc';
+  const windowScopeDisabled =
+    transportMode === 'v2-ws' || transportMode === 'v1-ws';
+
+  const handleManualRetry = () => {
+    setSetupErr('');
+    void manualRetry();
+    control.reconnectControl();
+  };
+
+  const handleWakeVirtual = async () => {
+    try {
+      const res = await api<{ status?: DesktopHostStatus }>('/api/desktop/power', {
+        method: 'POST',
+        body: { target: targetRef.current, action: 'wake' },
+      });
+      if (res.status) {
+        hostStatusRef.current = res.status;
+        setHostStatus(res.status);
+      }
+      handleManualRetry();
+    } catch {}
+  };
 
   const submitText = () => {
     if (!typeDraft) return;
@@ -314,194 +510,260 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
             playsInline
             tabIndex={0}
             data-desk-stage=""
-            hidden={mode !== 'webrtc'}
+            hidden={!isWebRtcActive}
             {...mediaHandlers}
           />
           <canvas
             ref={canvasRef}
             id="deskCanvas"
-            className="desk-media"
+            className={`desk-media${showDimmedCanvas ? ' dimmed' : ''}`}
             tabIndex={0}
             data-desk-stage=""
-            hidden={mode !== 'ws-h264' && mode !== 'frame'}
+            hidden={isWebRtcActive}
             {...mediaHandlers}
           />
         </div>
 
-        <div id="deskCenterMsg" className="d-center-msg" hidden={!showCenterMsg}>
-          <div id="deskCenterText">{centerText}</div>
-          {hostStatus?.installable && hostStatus?.supported === false && (
-            <div className="desk-setup-box">
-              <button
-                type="button"
-                id="deskSetupBtn"
-                className="btn go"
-                disabled={setupBusy}
-                onClick={async () => {
-                  setSetupBusy(true);
-                  setCenterText(t('deskInstalling'));
-                  try {
-                    await api('/api/desktop/setup', { method: 'POST', body: { target: targetRef.current } });
-                    void startStream();
-                  } catch (err) {
-                    setCenterText(err instanceof Error ? err.message : t('deskConnectFailed'));
-                  } finally {
-                    setSetupBusy(false);
-                  }
-                }}
-              >
-                {setupBusy ? t('deskInstalling') : t('deskSetupBtn')}
-              </button>
-              {installCmdHint && (
-                <code className="desk-setup-cmd">
-                  {installCmdHint}
-                </code>
+        <div
+          id="deskCenterMsg"
+          className={`d-center-msg${isInteractiveOverlay ? ' interactive' : ' passthrough'}`}
+          hidden={!showCenterOverlay}
+        >
+          <div className="d-center-head">
+            {(isPassiveLoading || setupBusy) && <span className="d-spinner" aria-hidden="true" />}
+            <div id="deskCenterText">{centerMessageText}</div>
+          </div>
+
+          {session.state === 'blocked_permission' && (
+            <div className="d-hint">{t('deskRestartToApplyPerm')}</div>
+          )}
+
+          {session.state === 'error' &&
+            hostStatus?.installable &&
+            hostStatus?.supported === false && (
+              <div className="desk-setup-box">
+                <button
+                  type="button"
+                  id="deskSetupBtn"
+                  className="btn go"
+                  disabled={setupBusy}
+                  onClick={async () => {
+                    setSetupBusy(true);
+                    setSetupErr('');
+                    try {
+                      await api('/api/desktop/setup', {
+                        method: 'POST',
+                        body: { target: targetRef.current },
+                      });
+                      handleManualRetry();
+                    } catch (err) {
+                      setSetupErr(err instanceof Error ? err.message : t('deskConnectFailed'));
+                    } finally {
+                      setSetupBusy(false);
+                    }
+                  }}
+                >
+                  {setupBusy ? t('deskInstalling') : t('deskSetupBtn')}
+                </button>
+                {installCmdHint && <code className="desk-setup-cmd">{installCmdHint}</code>}
+              </div>
+            )}
+
+          {isInteractiveOverlay && (
+            <div className="row-inline-sm row-wrap d-center-actions">
+              {session.state === 'paused' && (
+                <button
+                  type="button"
+                  id="deskResumeBtn"
+                  className="btn go"
+                  onClick={() => resumeStream()}
+                >
+                  {t('rippleResumeAction')}
+                </button>
               )}
+
+              {session.state === 'blocked_permission' && onOpenPermissions && (
+                <button
+                  type="button"
+                  id="deskGoPermsBtn"
+                  className="btn go"
+                  onClick={onOpenPermissions}
+                >
+                  {t('deskPermOpenSettings')}
+                </button>
+              )}
+
+              {session.state === 'error' &&
+                session.errorCode === 'asleep' &&
+                hostStatus?.virtual && (
+                  <button
+                    type="button"
+                    id="deskWakeOverlayBtn"
+                    className="btn go"
+                    onClick={() => void handleWakeVirtual()}
+                  >
+                    {t('deskWakeBtn')}
+                  </button>
+                )}
+
+              {(session.state === 'blocked_permission' || session.state === 'error') && (
+                <button
+                  type="button"
+                  id="deskRetryBtn"
+                  className={session.state === 'error' ? 'btn go' : 'btn'}
+                  onClick={handleManualRetry}
+                >
+                  {t('retryConnect')}
+                </button>
+              )}
+
+              {session.state === 'error' &&
+                session.errorCode !== 'asleep' &&
+                session.errorCode !== 'missing_deps' && (
+                  <button
+                    type="button"
+                    id="deskCompatBtn"
+                    className="btn"
+                    onClick={() => switchToCompatMode()}
+                  >
+                    {t('deskSwitchCompat')}
+                  </button>
+                )}
             </div>
           )}
-          <div className="row-inline-sm row-wrap">
-            {hostStatus?.screenRecording === 'denied' && onOpenPermissions && (
-              <button
-                type="button"
-                id="deskGoPermsBtn"
-                className="btn go"
-                onClick={onOpenPermissions}
-              >
-                {t('deskGoPermissions')}
-              </button>
-            )}
-            <button type="button" id="deskRetryBtn" className="btn" hidden={!showRetry} onClick={() => void startStream()}>
-              {t('retryConnect')}
-            </button>
-          </div>
         </div>
 
         <div className="d-top-stack">
           <div className="d-top-row">
             <div className="d-pill tl">
-            <div className="d-tl-row">
-              <button
-                type="button"
-                id="deskStatusBtn"
-                className="d-status-btn"
-                title={t('deskToggleDetails')}
-                onClick={() => setDetailsOpen((v) => !v)}
-              >
-                <span id="deskStatusDot" className={dotClass} />
-                <span id="deskStatusLabel">{statusLabel}</span>
-              </button>
-              <select
-                id="deskTarget"
-                className="d-sel"
-                aria-label={t('deskTarget')}
-                value={target}
-                onChange={(e) => {
-                  setSelectedWindowId('');
-                  onChangeTarget(e.target.value);
-                }}
-              >
-                {targets.map((tr) => (
-                  <option key={tr.id} value={tr.id}>
-                    {tr.id === 'local' ? t('localDesktopName') : tr.name}
-                  </option>
-                ))}
-                {target && !targets.some((tr) => tr.id === target) && (
-                  <option key={target} value={target}>
-                    {target}
-                  </option>
+              <div className="d-tl-row">
+                <button
+                  type="button"
+                  id="deskStatusBtn"
+                  className="d-status-btn"
+                  title={t('deskToggleDetails')}
+                  onClick={() => setDetailsOpen((v) => !v)}
+                >
+                  <span id="deskStatusDot" className={dotClass} />
+                  <span id="deskStatusLabel">{statusLabel}</span>
+                </button>
+                <select
+                  id="deskTarget"
+                  className="d-sel"
+                  aria-label={t('deskTarget')}
+                  value={target}
+                  onChange={(e) => {
+                    setSelectedWindowId('');
+                    onChangeTarget(e.target.value);
+                  }}
+                >
+                  {targets.map((tr) => (
+                    <option key={tr.id} value={tr.id}>
+                      {tr.id === 'local' ? t('localDesktopName') : tr.name}
+                    </option>
+                  ))}
+                  {target && !targets.some((tr) => tr.id === target) && (
+                    <option key={target} value={target}>
+                      {target}
+                    </option>
+                  )}
+                </select>
+                <select
+                  id="deskWindow"
+                  className="d-sel"
+                  aria-label={t('deskWindow')}
+                  disabled={windowScopeDisabled}
+                  value={windowScopeDisabled ? '' : selectedWindowId}
+                  onChange={(e) => {
+                    const wid = e.target.value;
+                    selectedWindowIdRef.current = wid;
+                    frameRef.current = null;
+                    setSelectedWindowId(wid);
+                    const app = windows.find((w) => w.id === wid)?.app || '';
+                    if (app) {
+                      api('/api/desktop/focus', {
+                        method: 'POST',
+                        body: { target, app, windowId: wid },
+                      }).catch(() => {});
+                    }
+                    if (isWebRtcActive) void startStream();
+                  }}
+                >
+                  <option value="">{t('entireScreen')}</option>
+                  {windows.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {(w.app || '') + (w.title ? `: ${w.title.slice(0, 22)}` : '')}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <dl id="deskDetails" className="d-details" hidden={!detailsOpen}>
+                <dt>{t('deskMode')}</dt>
+                <dd id="ddMode">{modeDetailsLabel}</dd>
+                <dt>{t('deskLatency')}</dt>
+                <dd id="ddRtt">{effectiveRtt ? `${effectiveRtt} ms` : '—'}</dd>
+                <dt>{t('deskResolution')}</dt>
+                <dd id="ddRes">{effectiveRes}</dd>
+                <dt>{t('deskLockState')}</dt>
+                <dd id="ddLock">{screen?.owner === 'human' ? t('deskHumanCtrl') : t('idle')}</dd>
+                {hostStatus?.virtual && (
+                  <>
+                    <dt>{t('deskPowerState')}</dt>
+                    <dd id="ddPower">
+                      {hostStatus.powerState === 'frozen'
+                        ? t('deskPowerFrozen')
+                        : hostStatus.powerState === 'stopped'
+                          ? t('deskPowerStopped')
+                          : t('deskPowerRunning')}
+                    </dd>
+                  </>
                 )}
-              </select>
-              <select
-                id="deskWindow"
-                className="d-sel"
-                aria-label={t('deskWindow')}
-                disabled={mode === 'ws-h264'}
-                value={mode === 'ws-h264' ? '' : selectedWindowId}
-                onChange={(e) => {
-                  const wid = e.target.value;
-                  selectedWindowIdRef.current = wid;
-                  frameRef.current = null;
-                  setSelectedWindowId(wid);
-                  const app = windows.find((w) => w.id === wid)?.app || '';
-                  if (app) {
-                    api('/api/desktop/focus', {
-                      method: 'POST',
-                      body: { target, app, windowId: wid },
-                    }).catch(() => {});
-                  }
-                  if (mode === 'webrtc') void startStream();
-                }}
-              >
-                <option value="">{t('entireScreen')}</option>
-                {windows.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {(w.app || '') + (w.title ? `: ${w.title.slice(0, 22)}` : '')}
-                  </option>
-                ))}
-              </select>
+              </dl>
             </div>
-            <dl id="deskDetails" className="d-details" hidden={!detailsOpen}>
-              <dt>{t('deskMode')}</dt>
-              <dd id="ddMode">
-                {mode === 'webrtc'
-                  ? 'WebRTC H.264'
-                  : mode === 'ws-h264'
-                    ? `${t('deskWsH264Mode')}${activePreset ? ` (${activePreset}${bitrateKbps ? ` · ${bitrateKbps}k` : ''})` : ''}`
-                    : mode === 'frame'
-                      ? t('deskFrameModeShort')
-                      : mode}
-              </dd>
-              <dt>{t('deskLatency')}</dt>
-              <dd id="ddRtt">{rtt ? `${rtt} ms` : '—'}</dd>
-              <dt>{t('deskResolution')}</dt>
-              <dd id="ddRes">{resLabel || '—'}</dd>
-              <dt>{t('deskLockState')}</dt>
-              <dd id="ddLock">{screen?.owner === 'human' ? t('deskHumanCtrl') : t('idle')}</dd>
-              {hostStatus?.virtual && (
-                <>
-                  <dt>{t('deskPowerState')}</dt>
-                  <dd id="ddPower">
-                    {hostStatus.powerState === 'frozen'
-                      ? t('deskPowerFrozen')
-                      : hostStatus.powerState === 'stopped'
-                        ? t('deskPowerStopped')
-                        : t('deskPowerRunning')}
-                  </dd>
-                </>
-              )}
-            </dl>
-          </div>
 
-          {!embeddedInStage && (
-          <div className="d-pill tr">
-            <div className="d-tools">
-              <button
-                type="button"
-                id="deskChatBtn"
-                className={`d-btn d-chat-btn${chatOpen ? ' on' : ''}`}
-                title={t('deskChatSidebarTitle')}
-                onClick={onToggleChat}
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-                </svg>
-                <span>{activeBotName ? activeBotName : t('deskChatSidebar')}</span>
-              </button>
-              <button
-                type="button"
-                id="deskCloseTopBtn"
-                className="d-btn"
-                title={t('closeDesktop')}
-                onClick={onClose}
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                  <path d="M6 6l12 12M18 6 6 18" />
-                </svg>
-              </button>
-            </div>
+            {!embeddedInStage && (
+              <div className="d-pill tr">
+                <div className="d-tools">
+                  <button
+                    type="button"
+                    id="deskChatBtn"
+                    className={`d-btn d-chat-btn${chatOpen ? ' on' : ''}`}
+                    title={t('deskChatSidebarTitle')}
+                    onClick={onToggleChat}
+                  >
+                    <svg
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.9"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                    </svg>
+                    <span>{activeBotName ? activeBotName : t('deskChatSidebar')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="deskCloseTopBtn"
+                    className="d-btn"
+                    title={t('closeDesktop')}
+                    onClick={onClose}
+                  >
+                    <svg
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                    >
+                      <path d="M6 6l12 12M18 6 6 18" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
-          )}
-        </div>
 
           {activeDeskTarget?.temporary && (
             <div className="d-pill top-alert temp-target">
@@ -521,12 +783,87 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
               <span id="deskAlertText" className="text-wrap-word">
                 {t('deskAlertTakeover', { reason: activeTakeover.reason })}
               </span>
-              <button type="button" id="deskAlertBtn" className="btn go" onClick={() => void onResolveTakeover(activeTakeover)}>
+              <button
+                type="button"
+                id="deskAlertBtn"
+                className="btn go"
+                onClick={() => void onResolveTakeover(activeTakeover)}
+              >
                 {t('resumeAI')}
               </button>
             </div>
           )}
         </div>
+
+        {(session.state === 'reconnecting' || showAccessibilityBanner || transientInputError) && (
+          <div className="d-bottom-stack">
+            {session.state === 'reconnecting' && (
+              <div id="deskReconnectBar" className="d-pill bottom-bar">
+                <span className="d-spinner" aria-hidden="true" />
+                <span>{t('deskStateReconnecting')}</span>
+                <button type="button" className="btn" onClick={handleManualRetry}>
+                  {t('retryConnect')}
+                </button>
+              </div>
+            )}
+
+            {showAccessibilityBanner && (
+              <div id="deskAccessibilityBar" className="d-pill bottom-bar warn">
+                <div className="d-bottom-text">
+                  <span>{t('deskAccessibilityDenied')}</span>
+                  <span className="d-hint">{t('deskRestartToApplyPerm')}</span>
+                </div>
+                <div className="row-inline-sm">
+                  {onOpenPermissions && (
+                    <button type="button" className="btn go" onClick={onOpenPermissions}>
+                      {t('deskPermOpenSettings')}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="d-btn"
+                    title={t('dismiss')}
+                    aria-label={t('dismiss')}
+                    onClick={control.dismissAccessibilityBanner}
+                  >
+                    <svg
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                    >
+                      <path d="M6 6l12 12M18 6 6 18" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {transientInputError && (
+              <div id="deskInputErrBar" className="d-pill bottom-bar">
+                <span className="text-wrap-word">{transientInputErrorText}</span>
+                <button
+                  type="button"
+                  className="d-btn"
+                  title={t('dismiss')}
+                  aria-label={t('dismiss')}
+                  onClick={control.clearInputError}
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                  >
+                    <path d="M6 6l12 12M18 6 6 18" />
+                  </svg>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="d-pill br">
           <div id="deskTypePop" className="d-type-pop" hidden={!typePopOpen}>
@@ -592,12 +929,9 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
                     }
                     if (act === 'freeze') {
                       stopStreams();
-                      setMode('sleeping');
-                      setCenterText(t('deskSleeping'));
-                      setShowRetry(false);
-                      setShowCenterMsg(true);
+                      markSleeping();
                     } else {
-                      void startStream();
+                      handleManualRetry();
                     }
                   } catch {}
                 }}
@@ -612,10 +946,16 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
               title={t('refreshStream')}
               onClick={() => {
                 void refreshWindows();
-                void startStream();
+                handleManualRetry();
               }}
             >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+              >
                 <path d="M21 12a9 9 0 1 1-2.64-6.36" />
                 <path d="M21 3v6h-6" />
               </svg>

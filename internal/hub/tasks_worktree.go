@@ -157,21 +157,20 @@ func evalCleanPath(p string) string {
 	}
 	// Resolve the deepest existing ancestor so partially materialized paths stay comparable
 	// (e.g. /var -> /private/var on macOS while <state>/worktrees/tsk_1 does not exist yet).
-	tail := []string{}
-	cur := abs
-	for {
+	rest := ""
+	for cur := abs; ; {
 		parent := filepath.Dir(cur)
 		if parent == cur {
 			return filepath.Clean(abs)
 		}
-		tail = append(tail, filepath.Base(cur))
+		if rest == "" {
+			rest = filepath.Base(cur)
+		} else {
+			rest = filepath.Join(filepath.Base(cur), rest)
+		}
 		cur = parent
-		if real, err := filepath.EvalSymlinks(cur); err == nil {
-			resolved := real
-			for i := len(tail) - 1; i >= 0; i-- {
-				resolved = filepath.Join(resolved, tail[i])
-			}
-			return filepath.Clean(resolved)
+		if realParent, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Clean(filepath.Join(realParent, rest))
 		}
 	}
 }

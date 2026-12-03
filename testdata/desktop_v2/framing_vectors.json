@@ -1,0 +1,332 @@
+{
+  "schemaVersion": 1,
+  "wireVersion": 2,
+  "headerSize": 36,
+  "constants": {
+    "version": 2,
+    "msgTypes": {
+      "codecConfig": 1,
+      "videoFrame": 2,
+      "stillJPEG": 3
+    },
+    "codecs": {
+      "h264": 1,
+      "hevc": 2,
+      "jpeg": 3
+    },
+    "flags": {
+      "key": 1,
+      "configChanged": 2,
+      "discontinuity": 4,
+      "remoteFallback": 8,
+      "idleHeartbeat": 16
+    }
+  },
+  "validFrames": [
+    {
+      "name": "h264_codec_config_golden_86b",
+      "description": "Canonical 86-byte H.264 1920x1080 CodecConfig matching docs/remote-desktop-v2.md section 4.2 byte-for-byte",
+      "hex": "020101020001000000000000000f424000000001000000320780043807800438000000000b617663312e363430303238001401640028ffe1000567640028ac01000468ce38800207000567640028ac08000468ce3880",
+      "header": {
+        "ver": 2,
+        "msgType": 1,
+        "codec": 1,
+        "flags": 2,
+        "streamEpoch": 1,
+        "reserved": 0,
+        "ptsUs": 1000000,
+        "seq": 1,
+        "payloadLen": 50,
+        "width": 1920,
+        "height": 1080,
+        "logicalW": 1920,
+        "logicalH": 1080,
+        "logicalX": 0,
+        "logicalY": 0
+      },
+      "codecConfig": {
+        "codecStr": "avc1.640028",
+        "descriptionHex": "01640028ffe1000567640028ac01000468ce3880",
+        "paramSets": [
+          {
+            "nalType": 7,
+            "dataHex": "67640028ac"
+          },
+          {
+            "nalType": 8,
+            "dataHex": "68ce3880"
+          }
+        ]
+      }
+    },
+    {
+      "name": "h264_idr_keyframe",
+      "description": "H.264 IDR keyframe carrying two 4-byte BE length-prefixed AVCC NALUs (SEI + IDR slice)",
+      "hex": "020201010001000000000000000fc475000000020000001307800438078004380000000000000003060501000000086588840010fffe01",
+      "header": {
+        "ver": 2,
+        "msgType": 2,
+        "codec": 1,
+        "flags": 1,
+        "streamEpoch": 1,
+        "reserved": 0,
+        "ptsUs": 1033333,
+        "seq": 2,
+        "payloadLen": 19,
+        "width": 1920,
+        "height": 1080,
+        "logicalW": 1920,
+        "logicalH": 1080,
+        "logicalX": 0,
+        "logicalY": 0
+      },
+      "nalusHex": [
+        "060501",
+        "6588840010fffe01"
+      ]
+    },
+    {
+      "name": "h264_delta_frame",
+      "description": "H.264 non-IDR delta frame carrying a single AVCC slice NALU",
+      "hex": "020201000001000000000000001046aa000000030000000a07800438078004380000000000000006419a246c0180",
+      "header": {
+        "ver": 2,
+        "msgType": 2,
+        "codec": 1,
+        "flags": 0,
+        "streamEpoch": 1,
+        "reserved": 0,
+        "ptsUs": 1066666,
+        "seq": 3,
+        "payloadLen": 10,
+        "width": 1920,
+        "height": 1080,
+        "logicalW": 1920,
+        "logicalH": 1080,
+        "logicalX": 0,
+        "logicalY": 0
+      },
+      "nalusHex": [
+        "419a246c0180"
+      ]
+    },
+    {
+      "name": "hevc_codec_config_hvcc",
+      "description": "HEVC CodecConfig with Retina pixel vs logical bounds, ISO BMFF hvcC description, and VPS/SPS/PPS parameter sets",
+      "hex": "020102020002000000000000001e848000000001000000630bd007ac05e803d60000000010687663312e312e362e4c3132302e3930003601016000000090000000000078f000fcfdf8f800000f03a00001000640010c01ffffa100010006420101016000a2000100044401c1730320000640010c01ffff2100064201010160002200044401c173",
+      "header": {
+        "ver": 2,
+        "msgType": 1,
+        "codec": 2,
+        "flags": 2,
+        "streamEpoch": 2,
+        "reserved": 0,
+        "ptsUs": 2000000,
+        "seq": 1,
+        "payloadLen": 99,
+        "width": 3024,
+        "height": 1964,
+        "logicalW": 1512,
+        "logicalH": 982,
+        "logicalX": 0,
+        "logicalY": 0
+      },
+      "codecConfig": {
+        "codecStr": "hvc1.1.6.L120.90",
+        "descriptionHex": "01016000000090000000000078f000fcfdf8f800000f03a00001000640010c01ffffa100010006420101016000a2000100044401c173",
+        "paramSets": [
+          {
+            "nalType": 32,
+            "dataHex": "40010c01ffff"
+          },
+          {
+            "nalType": 33,
+            "dataHex": "420101016000"
+          },
+          {
+            "nalType": 34,
+            "dataHex": "4401c173"
+          }
+        ]
+      }
+    },
+    {
+      "name": "hevc_idr_discontinuity_negative_origin",
+      "description": "HEVC IDR after late-join or drop-to-IDR with FlagDiscontinuity (0x04) and signed negative multi-display logical origin",
+      "hex": "020202050002000000000000002625a00000000f0000000b0780043807800438f880ff88000000072601af08400001",
+      "header": {
+        "ver": 2,
+        "msgType": 2,
+        "codec": 2,
+        "flags": 5,
+        "streamEpoch": 2,
+        "reserved": 0,
+        "ptsUs": 2500000,
+        "seq": 15,
+        "payloadLen": 11,
+        "width": 1920,
+        "height": 1080,
+        "logicalW": 1920,
+        "logicalH": 1080,
+        "logicalX": -1920,
+        "logicalY": -120
+      },
+      "nalusHex": [
+        "2601af08400001"
+      ]
+    },
+    {
+      "name": "h264_idr_idle_heartbeat",
+      "description": "H.264 static screen seed / forced re-encode carrying FlagKey | FlagIdleHeartbeat (0x11) so clients render without inflating active FPS",
+      "hex": "0202011100010000000000000013d620000000040000000a0780043807800438000000000000000665888040001f",
+      "header": {
+        "ver": 2,
+        "msgType": 2,
+        "codec": 1,
+        "flags": 17,
+        "streamEpoch": 1,
+        "reserved": 0,
+        "ptsUs": 1300000,
+        "seq": 4,
+        "payloadLen": 10,
+        "width": 1920,
+        "height": 1080,
+        "logicalW": 1920,
+        "logicalH": 1080,
+        "logicalX": 0,
+        "logicalY": 0
+      },
+      "nalusHex": [
+        "65888040001f"
+      ]
+    },
+    {
+      "name": "remote_still_jpeg_fallback",
+      "description": "Remote StillJPEG frame (msgType=0x03, codec=0x03, flags=0x08 FlagRemoteFallback) with full pixel and logical display geometry",
+      "hex": "020303080003000000000000002dc6c00000000100000010050002d00a0005a007800000ffd8ffe000084a46494600010100ffd9",
+      "header": {
+        "ver": 2,
+        "msgType": 3,
+        "codec": 3,
+        "flags": 8,
+        "streamEpoch": 3,
+        "reserved": 0,
+        "ptsUs": 3000000,
+        "seq": 1,
+        "payloadLen": 16,
+        "width": 1280,
+        "height": 720,
+        "logicalW": 2560,
+        "logicalH": 1440,
+        "logicalX": 1920,
+        "logicalY": 0
+      },
+      "jpegHex": "ffd8ffe000084a46494600010100ffd9"
+    }
+  ],
+  "forwardCompatFrames": [
+    {
+      "name": "reserved_nonzero_ignored_on_decode",
+      "description": "Parsers MUST ignore non-zero reserved bytes (offset 6..7) for forward compatibility; encoders always write 0x0000",
+      "hex": "020201000001abcd00000000003d09000000000500000008050002d0050002d00000000000000004419a246c",
+      "normalizedEncodeHex": "020201000001000000000000003d09000000000500000008050002d0050002d00000000000000004419a246c",
+      "header": {
+        "ver": 2,
+        "msgType": 2,
+        "codec": 1,
+        "flags": 0,
+        "streamEpoch": 1,
+        "reserved": 43981,
+        "ptsUs": 4000000,
+        "seq": 5,
+        "payloadLen": 8,
+        "width": 1280,
+        "height": 720,
+        "logicalW": 1280,
+        "logicalH": 720,
+        "logicalX": 0,
+        "logicalY": 0
+      },
+      "nalusHex": [
+        "419a246c"
+      ]
+    }
+  ],
+  "invalidFrames": [
+    {
+      "name": "empty_message",
+      "errorKind": "truncated_header",
+      "hex": ""
+    },
+    {
+      "name": "truncated_header_35b",
+      "errorKind": "truncated_header",
+      "hex": "020201010001000000000000000f424000000001000000000780043807800438000000"
+    },
+    {
+      "name": "bad_version_v1",
+      "errorKind": "invalid_version",
+      "hex": "010201010001000000000000000f424000000001000000050780043807800438000000000000000165"
+    },
+    {
+      "name": "bad_version_v3",
+      "errorKind": "invalid_version",
+      "hex": "030201010001000000000000000f424000000001000000050780043807800438000000000000000165"
+    },
+    {
+      "name": "unknown_msg_type_0",
+      "errorKind": "unknown_msg_type",
+      "hex": "020001010001000000000000000f424000000001000000050780043807800438000000000000000165"
+    },
+    {
+      "name": "unknown_msg_type_ff",
+      "errorKind": "unknown_msg_type",
+      "hex": "02ff01010001000000000000000f424000000001000000050780043807800438000000000000000165"
+    },
+    {
+      "name": "unknown_codec_0",
+      "errorKind": "unknown_codec",
+      "hex": "020200010001000000000000000f424000000001000000050780043807800438000000000000000165"
+    },
+    {
+      "name": "codec_mismatch_video_frame_jpeg",
+      "errorKind": "codec_mismatch",
+      "hex": "020203010001000000000000000f424000000001000000050780043807800438000000000000000165"
+    },
+    {
+      "name": "codec_mismatch_still_jpeg_h264",
+      "errorKind": "codec_mismatch",
+      "hex": "020301080001000000000000000f42400000000100000004078004380780043800000000ffd8ffd9"
+    },
+    {
+      "name": "payload_len_short_truncated",
+      "errorKind": "payload_length_mismatch",
+      "hex": "020201010001000000000000000f424000000001000000140780043807800438000000000000000665888040001f"
+    },
+    {
+      "name": "payload_len_trailing_bytes",
+      "errorKind": "payload_length_mismatch",
+      "hex": "020201010001000000000000000f424000000001000000050780043807800438000000000000000165dead"
+    },
+    {
+      "name": "zero_dimensions",
+      "errorKind": "invalid_dimensions",
+      "hex": "020201010001000000000000000f424000000001000000050000043807800438000000000000000165"
+    },
+    {
+      "name": "codec_config_truncated_param_set",
+      "errorKind": "invalid_codec_config",
+      "hex": "020101020001000000000000000f424000000001000000130780043807800438000000000b617663312e36343030323800000107000567"
+    },
+    {
+      "name": "video_frame_nal_overflow",
+      "errorKind": "invalid_video_payload",
+      "hex": "020201010001000000000000000f42400000000200000006078004380780043800000000000000086588"
+    },
+    {
+      "name": "video_frame_nal_zero_len",
+      "errorKind": "invalid_video_payload",
+      "hex": "020201010001000000000000000f4240000000020000000407800438078004380000000000000000"
+    }
+  ]
+}

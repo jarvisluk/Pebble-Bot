@@ -325,8 +325,13 @@ func TestSpawnTaskAndRippleWithProjectAndFromRef(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnTask with ProjectID+FromRef failed: %v", err)
 	}
-	if task.BaseRef != macFeatureSHA {
-		t.Fatalf("expected task.BaseRef=%s, got %q", macFeatureSHA, task.BaseRef)
+	expectedBaseRef := "refs/pebble/base/" + task.ID
+	if task.BaseRef != expectedBaseRef {
+		t.Fatalf("expected task.BaseRef=%s, got %q", expectedBaseRef, task.BaseRef)
+	}
+	baseSHA := runHubTestGit(t, hubRepo, "rev-parse", "--verify", task.BaseRef)
+	if baseSHA != macFeatureSHA {
+		t.Fatalf("expected base ref %s to resolve to %s, got %q", task.BaseRef, macFeatureSHA, baseSHA)
 	}
 
 	waitForHubCondition(t, 5*time.Second, func() bool {
@@ -378,8 +383,9 @@ func TestSpawnTaskAndRippleWithProjectAndFromRef(t *testing.T) {
 	if err != nil || len(members) != 1 {
 		t.Fatalf("AddRippleMembers failed: err=%v members=%d", err, len(members))
 	}
-	if members[0].BaseRef != macFeatureSHA {
-		t.Fatalf("expected ripple member BaseRef=%s, got %q", macFeatureSHA, members[0].BaseRef)
+	expectedMemberBaseRef := "refs/pebble/base/" + members[0].ID
+	if members[0].BaseRef != expectedMemberBaseRef {
+		t.Fatalf("expected ripple member BaseRef=%s, got %q", expectedMemberBaseRef, members[0].BaseRef)
 	}
 }
 

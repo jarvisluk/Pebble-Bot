@@ -1,0 +1,949 @@
+{
+  "schemaVersion": 1,
+  "states": [
+    "Disconnected",
+    "Connecting",
+    "WaitingFirstFrame",
+    "Streaming",
+    "Reconnecting",
+    "DegradedPolling",
+    "Paused",
+    "BlockedPermission",
+    "Error"
+  ],
+  "tiers": [
+    "v2-hevc",
+    "v2-h264",
+    "v2-jpeg",
+    "degraded-polling"
+  ],
+  "constants": {
+    "wsConnectTimeoutMs": 5000,
+    "firstFrameWatchdogMs": 4000,
+    "pingIntervalMs": 5000,
+    "pongTimeoutMs": 15000,
+    "reconnectBackoffMs": [500, 1000, 2000, 4000, 8000],
+    "reconnectJitterFraction": 0.2,
+    "backoffResetStreamingMs": 10000,
+    "framePollTimeoutMs": 10000,
+    "framePollMaxConsecutiveErrors": 2,
+    "reconnectTierStepDownFailures": 3,
+    "reconnectMaxTotalFailures": 5,
+    "streamingDecodeFailureLimit": 3
+  },
+  "localTargetCases": [
+    {
+      "name": "empty_target_is_local",
+      "target": "",
+      "selfHostId": "macbook-pro",
+      "targetLocalFlag": false,
+      "expectedLocal": true
+    },
+    {
+      "name": "literal_local_is_local",
+      "target": "local",
+      "selfHostId": "macbook-pro",
+      "targetLocalFlag": false,
+      "expectedLocal": true
+    },
+    {
+      "name": "virtual_slot_is_local",
+      "target": "virtual:1",
+      "selfHostId": "macbook-pro",
+      "targetLocalFlag": false,
+      "expectedLocal": true
+    },
+    {
+      "name": "local_virtual_slot_is_local",
+      "target": "local:virtual:2",
+      "selfHostId": "macbook-pro",
+      "targetLocalFlag": false,
+      "expectedLocal": true
+    },
+    {
+      "name": "self_host_id_is_local",
+      "target": "host:macbook-pro",
+      "selfHostId": "macbook-pro",
+      "targetLocalFlag": false,
+      "expectedLocal": true
+    },
+    {
+      "name": "self_host_id_virtual_slot_is_local",
+      "target": "host:macbook-pro:virtual:1",
+      "selfHostId": "macbook-pro",
+      "targetLocalFlag": false,
+      "expectedLocal": true
+    },
+    {
+      "name": "other_peer_host_is_remote",
+      "target": "host:mac-mini",
+      "selfHostId": "macbook-pro",
+      "targetLocalFlag": false,
+      "expectedLocal": false
+    },
+    {
+      "name": "node_target_is_remote",
+      "target": "node:linux-box",
+      "selfHostId": "macbook-pro",
+      "targetLocalFlag": false,
+      "expectedLocal": false
+    },
+    {
+      "name": "explicit_target_list_local_flag_wins",
+      "target": "host:alias-name",
+      "selfHostId": "macbook-pro",
+      "targetLocalFlag": true,
+      "expectedLocal": true
+    }
+  ],
+  "scenarios": [
+    {
+      "name": "happy_path_local_hevc_pause_resume",
+      "description": "Normal local HEVC connect, first-frame render, pause, and resume lifecycle",
+      "capabilities": {
+        "supportsV2": true,
+        "supportsV2HEVC": true,
+        "isLocalTarget": true,
+        "clientHWHEVC": true
+      },
+      "initialState": "Disconnected",
+      "steps": [
+        {
+          "event": "userOpen",
+          "atMs": 0,
+          "expect": {
+            "state": "Connecting",
+            "tier": "v2-hevc",
+            "attemptId": 1
+          }
+        },
+        {
+          "event": "videoWsOpen",
+          "atMs": 60,
+          "attemptId": 1,
+          "expect": {
+            "state": "WaitingFirstFrame",
+            "tier": "v2-hevc",
+            "attemptId": 1
+          }
+        },
+        {
+          "event": "frameRendered",
+          "atMs": 140,
+          "attemptId": 1,
+          "expect": {
+            "state": "Streaming",
+            "tier": "v2-hevc",
+            "attemptId": 1
+          }
+        },
+        {
+          "event": "userPause",
+          "atMs": 5000,
+          "expect": {
+            "state": "Paused",
+            "tier": "v2-hevc",
+            "attemptId": 1
+          }
+        },
+        {
+          "event": "userResume",
+          "atMs": 8000,
+          "expect": {
+            "state": "Connecting",
+            "tier": "v2-hevc",
+            "attemptId": 2
+          }
+        },
+        {
+          "event": "videoWsOpen",
+          "atMs": 8050,
+          "attemptId": 2,
+          "expect": {
+            "state": "WaitingFirstFrame",
+            "tier": "v2-hevc",
+            "attemptId": 2
+          }
+        },
+        {
+          "event": "frameRendered",
+          "atMs": 8110,
+          "attemptId": 2,
+          "expect": {
+            "state": "Streaming",
+            "tier": "v2-hevc",
+            "attemptId": 2
+          }
+        }
+      ]
+    },
+    {
+      "name": "stale_attempt_callbacks_ignored",
+      "description": "Monotonic attemptId prevents stale connect/watchdog callbacks from double-stepping tiers or corrupting active attempts",
+      "capabilities": {
+        "supportsV2": true,
+        "supportsV2HEVC": true,
+        "isLocalTarget": true,
+        "clientHWHEVC": true
+      },
+      "initialState": "Disconnected",
+      "steps": [
+        {
+          "event": "userOpen",
+          "atMs": 0,
+          "expect": {
+            "state": "Connecting",
+            "tier": "v2-hevc",
+            "attemptId": 1
+          }
+        },
+        {
+          "event": "connectTimeout",
+          "atMs": 5000,
+          "attemptId": 1,
+          "expect": {
+            "state": "Connecting",
+            "tier": "v2-h264",
+            "attemptId": 2
+          }
+        },
+        {
+          "event": "connectTimeout",
+          "atMs": 5010,
+          "attemptId": 1,
+          "expect": {
+            "state": "Connecting",
+            "tier": "v2-h264",
+            "attemptId": 2
+          }
+        },
+        {
+          "event": "videoWsOpen",
+          "atMs": 5020,
+          "attemptId": 1,
+          "expect": {
+            "state": "Connecting",
+            "tier": "v2-h264",
+            "attemptId": 2
+          }
+        },
+        {
+          "event": "videoWsOpen",
+          "atMs": 5100,
+          "attemptId": 2,
+          "expect": {
+            "state": "WaitingFirstFrame",
+            "tier": "v2-h264",
+            "attemptId": 2
+          }
+        },
+        {
+          "event": "frameRendered",
+          "atMs": 5180,
+          "attemptId": 2,
+          "expect": {
+            "state": "Streaming",
+            "tier": "v2-h264",
+            "attemptId": 2
+          }
+        }
+      ]
+    },
+    {
+      "name": "full_fallback_ladder_zero_infinite_spinner",
+      "description": "Deterministic step-down across v2-hevc -> v2-h264 -> v2-jpeg -> DegradedPolling -> Error terminates in bounded time (zero infinite spinner)",
+      "capabilities": {
+        "supportsV2": true,
+        "supportsV2HEVC": true,
+        "isLocalTarget": true,
+        "clientHWHEVC": true
+      },
+      "initialState": "Disconnected",
+      "steps": [
+        {
+          "event": "userOpen",
+          "atMs": 0,
+          "expect": {
+            "state": "Connecting",
+            "tier": "v2-hevc",
+            "attemptId": 1
+          }
+        },
+        {
+          "event": "videoWsOpen",
+          "atMs": 100,
+          "attemptId": 1,
+          "expect": {
+            "state": "WaitingFirstFrame",
+            "tier": "v2-hevc",
+            "attemptId": 1
+          }
+        },
+        {
+          "event": "decoderFailed",
+          "atMs": 200,
+          "attemptId": 1,
+          "code": "decoder_failed",
+          "expect": {
+            "state": "Connecting",
+            "tier": "v2-h264",
+            "attemptId": 2
+          }
+        },
+        {
+          "event": "videoWsOpen",
+          "atMs": 300,
+          "attemptId": 2,
+          "expect": {
+            "state": "WaitingFirstFrame",
+            "tier": "v2-h264",
+            "attemptId": 2
+          }
+        },
+        {
+          "event": "firstFrameWatchdogTimeout",
+          "atMs": 4300,
+          "attemptId": 2,
+          "code": "stream_timeout",
+          "expect": {
+            "state": "Connecting",
+            "tier": "v2-jpeg",
+            "attemptId": 3
+          }
+        },
+        {
+          "event": "videoWsOpen",
+          "atMs": 4400,
+          "attemptId": 3,
+          "expect": {
+            "state": "WaitingFirstFrame",
+            "tier": "v2-jpeg",
+            "attemptId": 3
+          }
+        },
+        {
+          "event": "firstFrameWatchdogTimeout",
+          "atMs": 8400,
+          "attemptId": 3,
+          "code": "stream_timeout",
+          "expect": {
+            "state": "DegradedPolling",
+            "tier": "degraded-polling",
+            "attemptId": 4
+          }
+        },
+        {
+          "event": "httpPollError",
+          "atMs": 18400,
+          "attemptId": 4,
+          "expect": {
+            "state": "DegradedPolling",
+            "tier": "degraded-polling",
+            "attemptId": 4
+          }
+        },
+        {
+          "event": "httpPollError",
+          "atMs": 28400,
+          "attemptId": 4,
+          "expect": {
+            "state": "Error",
+            "tier": "degraded-polling",
+            "attemptId": 4,
+            "errorCode": "stream_timeout"
+          }
+        }
+      ]
+    },
+    {
+      "name": "connect_timeout_5s_step_down_and_manual_retry",
+      "description": "5s connect timeouts step down v2-h264 -> v2-jpeg -> DegradedPolling; manualRetry resets to top tier",
+      "capabilities": {
+        "supportsV2": true,
+        "supportsV2HEVC": false,
+        "isLocalTarget": true,
+        "clientHWHEVC": false
+      },
+      "initialState": "Disconnected",
+      "steps": [
+        {
+          "event": "userOpen",
+          "atMs": 0,
+          "expect": {
+            "state": "Connecting",
+            "tier": "v2-h264",
+            "attemptId": 1
+          }
+        },
+        {
+          "event": "connectTimeout",
+          "atMs": 5000,
+          "attemptId": 1,
+          "expect": {
+            "state": "Connecting",
+            "tier": "v2-jpeg",
+            "attemptId": 2
+          }
+        },
+        {
+          "event": "connectTimeout",
+          "atMs": 10000,
+          "attemptId": 2,
+          "expect": {
+            "state": "DegradedPolling",
+            "tier": "degraded-polling",
+            "attemptId": 3
+          }
+        },
+        {
+          "event": "httpPollFrame",
+          "atMs": 10200,
+          "attemptId": 3,
+          "expect": {
+            "state": "DegradedPolling",
+            "tier": "degraded-polling",
+            "attemptId": 3
+          }
+        },
+        {
+          "event": "manualRetry",
+          "atMs": 15000,
+          "expect": {
+            "state": "Connecting",
+            "tier": "v2-h264",
+            "attemptId": 4
+          }
+        }
+      ]
+    },
+    {
+      "name": "reconnect_backoff_resets_after_10s_streaming",
+      "description": "Reconnect backoff advances across rapid drops and resets to index 0 only after 10000ms of continuous Streaming",
+      "capabilities": {
+        "supportsV2": true,
+        "supportsV2HEVC": false,
+        "isLocalTarget": true,
+        "clientHWHEVC": false
+      },
+      "initialState": "Disconnected",
+      "steps": [
+        {
+          "event": "userOpen",
+          "atMs": 0,
+          "expect": {
+            "state": "Connecting",
+            "tier": "v2-h264",
+            "attemptId": 1
+          }
+        },
+        {
+          "event": "videoWsOpen",
+          "atMs": 50,
+          "attemptId": 1,
+          "expect": {
+            "state": "WaitingFirstFrame",
+            "tier": "v2-h264",
+            "attemptId": 1
+          }
+        },
+        {
+          "event": "frameRendered",
+          "atMs": 100,
+          "attemptId": 1,
+          "expect": {
+            "state": "Streaming",
+            "tier": "v2-h264",
+            "attemptId": 1,
+            "backoffIndex": 0
+          }
+        },
+        {
+          "event": "wsDropped",
+          "atMs": 2000,
+          "attemptId": 1,
+          "expect": {
+            "state": "Reconnecting",
+            "tier": "v2-h264",
+            "attemptId": 2,
+            "backoffIndex": 0,
+            "nextBackoffMs": 500,
+            "totalReconnectFailures": 1
+          }
+        },
+        {
+          "event": "reconnectAttemptFailed",
+          "atMs": 2600,
+          "attemptId": 2,
+          "expect": {
+            "state": "Reconnecting",
+            "tier": "v2-h264",
+            "attemptId": 3,
+            "backoffIndex": 1,
+            "nextBackoffMs": 1000,
+            "totalReconnectFailures": 2
+          }
+        },
+        {
+          "event": "reconnectedAndFrameRendered",
+          "atMs": 3800,
+          "attemptId": 3,
+          "expect": {
+            "state": "Streaming",
+            "tier": "v2-h264",
+            "attemptId": 3,
+            "backoffIndex": 1,
+            "totalReconnectFailures": 2
+          }
+        },
+        {
+          "event": "wsDropped",
+          "atMs": 8000,
+          "attemptId": 3,
+          "expect": {
+            "state": "Reconnecting",
+            "tier": "v2-h264",
+            "attemptId": 4,
+            "backoffIndex": 2,
+            "nextBackoffMs": 2000,
+            "totalReconnectFailures": 3
+          }
+        },
+        {
+          "event": "reconnectedAndFrameRendered",
+          "atMs": 10200,
+          "attemptId": 4,
+          "expect": {
+            "state": "Streaming",
+            "tier": "v2-h264",
+            "attemptId": 4,
+            "backoffIndex": 2,
+            "totalReconnectFailures": 3
+          }
+        },
+        {
+          "event": "tick",
+          "atMs": 20200,
+          "expect": {
+            "state": "Streaming",
+            "tier": "v2-h264",
+            "attemptId": 4,
+            "backoffIndex": 0,
+            "totalReconnectFailures": 0
+          }
+        },
+        {
+          "event": "wsDropped",
+          "atMs": 21000,
+          "attemptId": 4,
+          "expect": {
+            "state": "Reconnecting",
+            "tier": "v2-h264",
+            "attemptId": 5,
+            "backoffIndex": 0,
+            "nextBackoffMs": 500,
+            "totalReconnectFailures": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "reconnect_3x_step_down_and_5x_terminal_error",
+      "description": "3 reconnect failures on one tier step down to next tier; 5 total reconnect failures transition to Error; userSwitchCompat enters DegradedPolling",
+      "capabilities": {
+        "supportsV2": true,
+        "supportsV2HEVC": true,
+        "isLocalTarget": true,
+        "clientHWHEVC": true
+      },
+      "initialState": "Disconnected",
+      "steps": [
+        {
+          "event": "userOpen",
+          "atMs": 0,
+          "expect": {
+            "state": "Connecting",
+            "tier": "v2-hevc",
+            "attemptId": 1
+          }
+        },
+        {
+          "event": "videoWsOpen",
+          "atMs": 40,
+          "attemptId": 1,
+          "expect": {
+            "state": "WaitingFirstFrame",
+            "tier": "v2-hevc",
+            "attemptId": 1
+          }
+        },
+        {
+          "event": "frameRendered",
+          "atMs": 80,
+          "attemptId": 1,
+          "expect": {
+            "state": "Streaming",
+            "tier": "v2-hevc",
+            "attemptId": 1
+          }
+        },
+        {
+          "event": "wsDropped",
+          "atMs": 1000,
+          "attemptId": 1,
+          "expect": {
+            "state": "Reconnecting",
+            "tier": "v2-hevc",
+            "attemptId": 2,
+            "backoffIndex": 0,
+            "nextBackoffMs": 500,
+            "totalReconnectFailures": 1
+          }
+        },
+        {
+          "event": "reconnectAttemptFailed",
+          "atMs": 1600,
+          "attemptId": 2,
+          "expect": {
+            "state": "Reconnecting",
+            "tier": "v2-hevc",
+            "attemptId": 3,
+            "backoffIndex": 1,
+            "nextBackoffMs": 1000,
+            "totalReconnectFailures": 2
+          }
+        },
+        {
+          "event": "reconnectAttemptFailed",
+          "atMs": 2700,
+          "attemptId": 3,
+          "expect": {
+            "state": "Connecting",
+            "tier": "v2-h264",
+            "attemptId": 4,
+            "totalReconnectFailures": 3
+          }
+        },
+        {
+          "event": "videoWsOpen",
+          "atMs": 2800,
+          "attemptId": 4,
+          "expect": {
+            "state": "WaitingFirstFrame",
+            "tier": "v2-h264",
+            "attemptId": 4
+          }
+        },
+        {
+          "event": "frameRendered",
+          "atMs": 2900,
+          "attemptId": 4,
+          "expect": {
+            "state": "Streaming",
+            "tier": "v2-h264",
+            "attemptId": 4
+          }
+        },
+        {
+          "event": "wsDropped",
+          "atMs": 3500,
+          "attemptId": 4,
+          "expect": {
+            "state": "Reconnecting",
+            "tier": "v2-h264",
+            "attemptId": 5,
+            "backoffIndex": 3,
+            "nextBackoffMs": 4000,
+            "totalReconnectFailures": 4
+          }
+        },
+        {
+          "event": "reconnectAttemptFailed",
+          "atMs": 7600,
+          "attemptId": 5,
+          "expect": {
+            "state": "Error",
+            "tier": "v2-h264",
+            "attemptId": 5,
+            "totalReconnectFailures": 5,
+            "errorCode": "capture_interrupted"
+          }
+        },
+        {
+          "event": "userSwitchCompat",
+          "atMs": 9000,
+          "expect": {
+            "state": "DegradedPolling",
+            "tier": "degraded-polling",
+            "attemptId": 6
+          }
+        }
+      ]
+    },
+    {
+      "name": "permission_blocked_and_accessibility_nonblocking",
+      "description": "screen_recording_denied enters BlockedPermission; accessibility_denied does NOT interrupt Streaming",
+      "capabilities": {
+        "supportsV2": true,
+        "supportsV2HEVC": true,
+        "isLocalTarget": true,
+        "clientHWHEVC": true
+      },
+      "initialState": "Disconnected",
+      "steps": [
+        {
+          "event": "userOpen",
+          "atMs": 0,
+          "expect": {
+            "state": "Connecting",
+            "tier": "v2-hevc",
+            "attemptId": 1
+          }
+        },
+        {
+          "event": "videoWsOpen",
+          "atMs": 50,
+          "attemptId": 1,
+          "expect": {
+            "state": "WaitingFirstFrame",
+            "tier": "v2-hevc",
+            "attemptId": 1
+          }
+        },
+        {
+          "event": "serverError",
+          "atMs": 120,
+          "attemptId": 1,
+          "code": "screen_recording_denied",
+          "expect": {
+            "state": "BlockedPermission",
+            "tier": "v2-hevc",
+            "attemptId": 1,
+            "errorCode": "screen_recording_denied"
+          }
+        },
+        {
+          "event": "permGranted",
+          "atMs": 5000,
+          "expect": {
+            "state": "Connecting",
+            "tier": "v2-hevc",
+            "attemptId": 2
+          }
+        },
+        {
+          "event": "videoWsOpen",
+          "atMs": 5050,
+          "attemptId": 2,
+          "expect": {
+            "state": "WaitingFirstFrame",
+            "tier": "v2-hevc",
+            "attemptId": 2
+          }
+        },
+        {
+          "event": "frameRendered",
+          "atMs": 5120,
+          "attemptId": 2,
+          "expect": {
+            "state": "Streaming",
+            "tier": "v2-hevc",
+            "attemptId": 2
+          }
+        },
+        {
+          "event": "accessibilityDenied",
+          "atMs": 5300,
+          "code": "accessibility_denied",
+          "expect": {
+            "state": "Streaming",
+            "tier": "v2-hevc",
+            "attemptId": 2,
+            "accessibilityBlocked": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "remote_target_direct_v2_jpeg_and_offline",
+      "description": "Remote targets start directly at v2-jpeg without attempting local HEVC/H.264; offline target transitions directly to Error",
+      "capabilities": {
+        "supportsV2": true,
+        "supportsV2HEVC": true,
+        "isLocalTarget": false,
+        "clientHWHEVC": true
+      },
+      "initialState": "Disconnected",
+      "steps": [
+        {
+          "event": "userOpen",
+          "atMs": 0,
+          "expect": {
+            "state": "Connecting",
+            "tier": "v2-jpeg",
+            "attemptId": 1
+          }
+        },
+        {
+          "event": "videoWsOpen",
+          "atMs": 120,
+          "attemptId": 1,
+          "expect": {
+            "state": "WaitingFirstFrame",
+            "tier": "v2-jpeg",
+            "attemptId": 1
+          }
+        },
+        {
+          "event": "targetState",
+          "atMs": 180,
+          "attemptId": 1,
+          "targetState": "offline",
+          "code": "target_offline",
+          "expect": {
+            "state": "Error",
+            "tier": "v2-jpeg",
+            "attemptId": 1,
+            "errorCode": "target_offline"
+          }
+        },
+        {
+          "event": "manualRetry",
+          "atMs": 3000,
+          "expect": {
+            "state": "Connecting",
+            "tier": "v2-jpeg",
+            "attemptId": 2
+          }
+        }
+      ]
+    },
+    {
+      "name": "legacy_server_degraded_polling",
+      "description": "Server without desktop.v2 capability falls back immediately to DegradedPolling",
+      "capabilities": {
+        "supportsV2": false,
+        "supportsV2HEVC": false,
+        "isLocalTarget": true,
+        "clientHWHEVC": true
+      },
+      "initialState": "Disconnected",
+      "steps": [
+        {
+          "event": "userOpen",
+          "atMs": 0,
+          "expect": {
+            "state": "Connecting",
+            "tier": "degraded-polling",
+            "attemptId": 1
+          }
+        },
+        {
+          "event": "v2WsUnavailable",
+          "atMs": 10,
+          "attemptId": 1,
+          "expect": {
+            "state": "DegradedPolling",
+            "tier": "degraded-polling",
+            "attemptId": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "streaming_pong_timeout_and_3x_decode_failure",
+      "description": "15s pong timeout or 3 consecutive decode failures while Streaming trigger Reconnecting",
+      "capabilities": {
+        "supportsV2": true,
+        "supportsV2HEVC": false,
+        "isLocalTarget": true,
+        "clientHWHEVC": false
+      },
+      "initialState": "Disconnected",
+      "steps": [
+        {
+          "event": "userOpen",
+          "atMs": 0,
+          "expect": {
+            "state": "Connecting",
+            "tier": "v2-h264",
+            "attemptId": 1
+          }
+        },
+        {
+          "event": "videoWsOpen",
+          "atMs": 30,
+          "attemptId": 1,
+          "expect": {
+            "state": "WaitingFirstFrame",
+            "tier": "v2-h264",
+            "attemptId": 1
+          }
+        },
+        {
+          "event": "frameRendered",
+          "atMs": 90,
+          "attemptId": 1,
+          "expect": {
+            "state": "Streaming",
+            "tier": "v2-h264",
+            "attemptId": 1
+          }
+        },
+        {
+          "event": "pongTimeout",
+          "atMs": 15090,
+          "attemptId": 1,
+          "expect": {
+            "state": "Reconnecting",
+            "tier": "v2-h264",
+            "attemptId": 2,
+            "backoffIndex": 0,
+            "nextBackoffMs": 500
+          }
+        },
+        {
+          "event": "reconnectedAndFrameRendered",
+          "atMs": 15700,
+          "attemptId": 2,
+          "expect": {
+            "state": "Streaming",
+            "tier": "v2-h264",
+            "attemptId": 2
+          }
+        },
+        {
+          "event": "decodeError",
+          "atMs": 16000,
+          "attemptId": 2,
+          "expect": {
+            "state": "Streaming",
+            "tier": "v2-h264",
+            "attemptId": 2
+          }
+        },
+        {
+          "event": "decodeError",
+          "atMs": 16100,
+          "attemptId": 2,
+          "expect": {
+            "state": "Streaming",
+            "tier": "v2-h264",
+            "attemptId": 2
+          }
+        },
+        {
+          "event": "decodeError",
+          "atMs": 16200,
+          "attemptId": 2,
+          "expect": {
+            "state": "Reconnecting",
+            "tier": "v2-h264",
+            "attemptId": 3,
+            "backoffIndex": 1,
+            "nextBackoffMs": 1000
+          }
+        }
+      ]
+    }
+  ]
+}

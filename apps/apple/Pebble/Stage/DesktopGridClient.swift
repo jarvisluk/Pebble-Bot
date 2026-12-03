@@ -24,9 +24,13 @@ private final class GridSubscribedTargetsBox: @unchecked Sendable {
 final class DesktopGridClient {
     var images: [String: PlatformImage] = [:]
     var states: [String: String] = [:]
+    var connectionState: String = "disconnected"
 
     @ObservationIgnored private var task: URLSessionWebSocketTask?
+    @ObservationIgnored private var taskDelegate: HubWebSocketTaskDelegate?
     @ObservationIgnored private var receiveLoop: Task<Void, Never>?
+    @ObservationIgnored private var connectTimer: Task<Void, Never>?
+    @ObservationIgnored private var heartbeatLoop: Task<Void, Never>?
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
     @ObservationIgnored private var connGen: Int = 0
     @ObservationIgnored private var reconnectAttempt: Int = 0
@@ -37,6 +41,8 @@ final class DesktopGridClient {
     @ObservationIgnored private var subscribedTargets: [String] = []
     @ObservationIgnored private let targetsBox = GridSubscribedTargetsBox()
     @ObservationIgnored private var isPaused = false
+    @ObservationIgnored private var wsOpen = false
+    @ObservationIgnored private var lastAliveAt: Date = Date()
 
     func connect(request: URLRequest, targets: [String], maxDim: Int = 640, maxFps: Double = 2.0) {
         disconnect()
@@ -49,6 +55,10 @@ final class DesktopGridClient {
         targetsBox.set(targets)
         isPaused = false
         reconnectAttempt = 0
+        for t in targets {
+            states[t] = "connecting"
+        }
+        connectionState = "connecting"
 
         openSocket(request: request, targets: targets, maxDim: maxDim, maxFps: maxFps)
     }
@@ -61,6 +71,7 @@ final class DesktopGridClient {
             reconnectTask = nil
             sendJSON(["type": "pause"])
         } else if task != nil {
+            lastAliveAt = Date()
             sendJSON(["type": "resume"])
         } else if let req = activeRequest, !wantedTargets.isEmpty {
             reconnectAttempt = 0
@@ -71,38 +82,109 @@ final class DesktopGridClient {
     func disconnect() {
         connGen += 1
         reconnectAttempt = 0
+        wsOpen = false
+        connectTimer?.cancel()
+        connectTimer = nil
+        heartbeatLoop?.cancel()
+        heartbeatLoop = nil
         reconnectTask?.cancel()
         reconnectTask = nil
         receiveLoop?.cancel()
         receiveLoop = nil
         task?.cancel(with: .goingAway, reason: nil)
         task = nil
+        taskDelegate = nil
         activeRequest = nil
         wantedTargets = []
         subscribedTargets = []
         targetsBox.set([])
+        images.removeAll()
+        states.removeAll()
+        connectionState = "disconnected"
     }
 
     private func openSocket(request: URLRequest, targets: [String], maxDim: Int, maxFps: Double) {
+        connectTimer?.cancel()
+        connectTimer = nil
+        heartbeatLoop?.cancel()
+        heartbeatLoop = nil
         reconnectTask?.cancel()
         reconnectTask = nil
         receiveLoop?.cancel()
         receiveLoop = nil
         task?.cancel(with: .goingAway, reason: nil)
         task = nil
+        taskDelegate = nil
 
         connGen += 1
         let gen = connGen
+        wsOpen = false
+        lastAliveAt = Date()
         subscribedTargets = targets
         targetsBox.set(targets)
+        if connectionState != "reconnecting" {
+            connectionState = "connecting"
+        }
 
         let ws = hubWebSocketSession.webSocketTask(with: request)
+        let del = HubWebSocketTaskDelegate(
+            onOpen: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.connGen == gen, self.task === ws else { return }
+                    self.wsOpen = true
+                    self.lastAliveAt = Date()
+                    self.connectionState = "connected"
+                    self.connectTimer?.cancel()
+                    self.connectTimer = nil
+                }
+            }
+        )
+        ws.delegate = del
+        taskDelegate = del
         task = ws
         ws.resume()
+
         if isPaused {
             sendJSON(["type": "pause"], over: ws)
         } else {
             sendSubscribe(targets: targets, maxDim: maxDim, maxFps: maxFps, over: ws)
+        }
+
+        // 5s WS handshake connect timeout.
+        let connectTimeoutNs = UInt64(DesktopSessionTiming.wsConnectTimeoutMs) * 1_000_000
+        connectTimer = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: connectTimeoutNs)
+            guard let self, !Task.isCancelled, self.connGen == gen, self.task === ws, !self.wsOpen else { return }
+            self.handleSocketLost(ws: ws, gen: gen)
+        }
+
+        // 5s ping / 15s liveness watchdog.
+        let pingIntervalNs = UInt64(DesktopSessionTiming.pingIntervalMs) * 1_000_000
+        let pongTimeoutSec = Double(DesktopSessionTiming.pongTimeoutMs) / 1000.0
+        heartbeatLoop = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: pingIntervalNs)
+                guard let self, !Task.isCancelled, self.connGen == gen, self.task === ws else { break }
+                if self.isPaused {
+                    self.lastAliveAt = Date()
+                    continue
+                }
+                if Date().timeIntervalSince(self.lastAliveAt) >= pongTimeoutSec {
+                    self.handleSocketLost(ws: ws, gen: gen)
+                    break
+                }
+                ws.sendPing { [weak self] err in
+                    guard err == nil else { return }
+                    Task { @MainActor [weak self] in
+                        guard let self, self.connGen == gen, self.task === ws else { return }
+                        self.lastAliveAt = Date()
+                        if !self.wsOpen {
+                            self.wsOpen = true
+                            self.connectionState = "connected"
+                        }
+                    }
+                }
+            }
         }
 
         receiveLoop = Task.detached(priority: .userInitiated) { [weak self, ws, targetsBox] in
@@ -148,18 +230,28 @@ final class DesktopGridClient {
                 case .string(let text):
                     await MainActor.run { [weak self] in
                         guard let self, self.connGen == gen, self.task === ws else { return }
+                        self.wsOpen = true
+                        self.lastAliveAt = Date()
+                        self.connectionState = "connected"
+                        self.connectTimer?.cancel()
+                        self.connectTimer = nil
                         self.reconnectAttempt = 0
                         self.handleText(text)
                     }
                 case .data(let data):
-                    guard data.count > 7, data[0] == 0x10 else { continue }
-                    let idx = Int(data[1])
+                    guard data.count > 7, data[data.startIndex] == 0x10 else { continue }
+                    let idx = Int(data[data.startIndex + 1])
                     guard let target = targetsBox.target(at: idx) else { continue }
-                    let payload = data.subdata(in: 7..<data.count)
+                    let payload = Data(data[(data.startIndex + 7)..<data.endIndex])
                     guard let img = PlatformImage(data: payload) else { continue }
                     if Task.isCancelled { break }
                     await MainActor.run { [weak self] in
                         guard let self, self.connGen == gen, self.task === ws else { return }
+                        self.wsOpen = true
+                        self.lastAliveAt = Date()
+                        self.connectionState = "connected"
+                        self.connectTimer?.cancel()
+                        self.connectTimer = nil
                         self.reconnectAttempt = 0
                         self.states[target] = "live"
                         self.images[target] = img
@@ -174,9 +266,30 @@ final class DesktopGridClient {
         guard !Task.isCancelled else { return }
         await MainActor.run { [weak self] in
             guard let self, self.connGen == gen, self.task === ws else { return }
-            self.task = nil
-            self.scheduleReconnect(expectedGen: gen)
+            self.handleSocketLost(ws: ws, gen: gen)
         }
+    }
+
+    private func handleSocketLost(ws: URLSessionWebSocketTask, gen: Int) {
+        guard connGen == gen, task === ws else { return }
+        connectTimer?.cancel()
+        connectTimer = nil
+        heartbeatLoop?.cancel()
+        heartbeatLoop = nil
+        ws.cancel(with: .goingAway, reason: nil)
+        task = nil
+        taskDelegate = nil
+        wsOpen = false
+        connectionState = "reconnecting"
+
+        let fallbackState = reconnectAttempt >= 2 ? "offline" : "connecting"
+        for t in wantedTargets {
+            let cur = states[t] ?? ""
+            if cur != "frozen" && cur != "stopped" && cur != "permission_denied" {
+                states[t] = fallbackState
+            }
+        }
+        scheduleReconnect(expectedGen: gen)
     }
 
     private func scheduleReconnect(expectedGen: Int) {
@@ -186,10 +299,9 @@ final class DesktopGridClient {
               !wantedTargets.isEmpty
         else { return }
         reconnectTask?.cancel()
-        let exp = min(reconnectAttempt, 4)
-        let delaySec = min(15.0, 1.5 * pow(2.0, Double(exp)))
+        let delayMs = DesktopSessionTiming.backoffDelayMs(attempt: reconnectAttempt)
         reconnectAttempt += 1
-        let delayNs = UInt64(delaySec * 1_000_000_000)
+        let delayNs = UInt64(delayMs) * 1_000_000
         reconnectTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: delayNs)
             guard let self,
@@ -221,6 +333,15 @@ final class DesktopGridClient {
                   let st = json["state"] as? String
         {
             states[target] = st
+        } else if type == "error",
+                  let code = json["code"] as? String,
+                  code == "screen_recording_denied"
+        {
+            for t in subscribedTargets {
+                states[t] = "permission_denied"
+            }
+        } else if type == "pong" {
+            lastAliveAt = Date()
         }
     }
 }
