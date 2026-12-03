@@ -105,6 +105,13 @@ class PebbleStore(context: Context) {
         internal set
     var nodes by mutableStateOf<List<NodeInfo>>(emptyList())
         internal set
+    var projects by mutableStateOf<List<ProjectView>>(emptyList())
+        internal set
+    val projectStatuses = mutableStateMapOf<String, ProjectStatus>()
+    var projectsLoading by mutableStateOf(false)
+        internal set
+    var projectsBusy by mutableStateOf<Set<String>>(emptySet())
+        internal set
     var tailcat by mutableStateOf<TailcatStatus?>(null)
         internal set
     var mobileTailscale by mutableStateOf<MobileTailscaleStatus?>(null)
@@ -751,6 +758,26 @@ class PebbleStore(context: Context) {
     suspend fun getHarnessLoginStatus(harness: String) : SetupTaskStatus = getHarnessLoginStatusImpl(harness)
     suspend fun setDesktopWorker(harness: String, model: String) = setDesktopWorkerImpl(harness, model)
     suspend fun refreshNodes() = refreshNodesImpl()
+
+    suspend fun refreshProjects(): List<ProjectView> = refreshProjectsImpl()
+    suspend fun refreshProject(id: String): ProjectView = refreshProjectImpl(id)
+    suspend fun createProject(req: CreateProjectRequest): ProjectView = createProjectImpl(req)
+    suspend fun updateProject(id: String, req: UpdateProjectRequest): ProjectView = updateProjectImpl(id, req)
+    suspend fun deleteProject(id: String, deleteMirror: Boolean = false) = deleteProjectImpl(id, deleteMirror)
+    suspend fun attachProject(id: String, req: AttachProjectRequest): ProjectAttachResult = attachProjectImpl(id, req)
+    suspend fun checkoutProject(id: String, req: CheckoutProjectRequest): ProjectCheckoutResult = checkoutProjectImpl(id, req)
+    suspend fun syncProject(id: String, req: SyncProjectRequest = SyncProjectRequest()): ProjectSyncResult = syncProjectImpl(id, req)
+    suspend fun syncAllProjects(): Pair<Int, Int> = syncAllProjectsImpl()
+    suspend fun fetchProjectStatus(id: String): ProjectStatus = fetchProjectStatusImpl(id)
+    suspend fun fetchProjectLog(id: String, ref: String, limit: Int = 20): ProjectLogResp = fetchProjectLogImpl(id, ref, limit)
+    suspend fun fetchProjectDiff(
+        id: String,
+        fromRef: String,
+        toRef: String,
+        maxBytes: Int? = null,
+    ): ProjectDiffResult = fetchProjectDiffImpl(id, fromRef, toRef, maxBytes)
+    fun projectErrorText(error: Throwable, fallbackKey: String = "projectErrGeneric"): String =
+        projectErrorTextImpl(error, fallbackKey)
 
     suspend fun refreshTailcat() = refreshTailcatImpl()
     suspend fun revealTailcatToken() : String = revealTailcatTokenImpl()

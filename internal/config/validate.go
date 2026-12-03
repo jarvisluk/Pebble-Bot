@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bot-hub/internal/project"
 	"errors"
 	"fmt"
 	"net/url"
@@ -386,6 +387,128 @@ func ValidateSessionContextConfig(sc *SessionContextConfig) error {
 			if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
 				return fmt.Errorf("sessionContext autoCompactHarnesses entry %q contains invalid characters", h)
 			}
+		}
+	}
+	return nil
+}
+
+// ValidateProjectConfig checks a ProjectConfig while allowing `${VAR}` environment
+// references in relay.url and upstream.url (never expanding env refs on API input).
+func ValidateProjectConfig(p project.ProjectConfig) error {
+	if err := project.ValidateProjectID(p.ID); err != nil {
+		return err
+	}
+	if p.RootCommit != "" {
+		if err := project.ValidateRootCommit(p.RootCommit); err != nil {
+			return err
+		}
+	}
+	if p.DefaultBranch != "" {
+		branch := strings.TrimSpace(p.DefaultBranch)
+		if strings.HasPrefix(branch, "-") || project.ValidateRefName("refs/heads/"+branch) != nil {
+			return &project.Error{
+				Code:    project.ErrCodeInvalidConfig,
+				Message: fmt.Sprintf("invalid defaultBranch %q", p.DefaultBranch),
+			}
+		}
+	}
+	mode := strings.ToLower(strings.TrimSpace(p.Relay.Mode))
+	switch mode {
+	case "", project.RelayModeHubMirror:
+	case project.RelayModeExternal:
+		rawURL := strings.TrimSpace(p.Relay.URL)
+		if rawURL == "" {
+			return &project.Error{
+				Code:    project.ErrCodeInvalidConfig,
+				Message: "relay.url is required when relay.mode is external",
+			}
+		}
+		if !ContainsEnvRef(rawURL) {
+			if err := project.ValidateRemoteURL(rawURL); err != nil {
+				return err
+			}
+		}
+	default:
+		return &project.Error{
+			Code:    project.ErrCodeInvalidConfig,
+			Message: fmt.Sprintf("invalid relay.mode %q (expected hub_mirror or external)", p.Relay.Mode),
+		}
+	}
+	if rawURL := strings.TrimSpace(p.Relay.URL); rawURL != "" && mode != project.RelayModeExternal && !ContainsEnvRef(rawURL) {
+		if err := project.ValidateRemoteURL(rawURL); err != nil {
+			return err
+		}
+	}
+	if _, err := project.NormalizeRefNamespace(p.Relay.RefNamespace); err != nil {
+		return err
+	}
+	if err := project.ValidateCredEnvVar(p.Relay.CredEnvVar); err != nil {
+		return err
+	}
+	if p.Upstream != nil {
+		if rawURL := strings.TrimSpace(p.Upstream.URL); rawURL != "" && !ContainsEnvRef(rawURL) {
+			if err := project.ValidateRemoteURL(rawURL); err != nil {
+				return err
+			}
+		}
+		if err := project.ValidateCredEnvVar(p.Upstream.CredEnvVar); err != nil {
+			return err
+		}
+		if p.Upstream.IntervalSec < 0 {
+			return &project.Error{
+				Code:    project.ErrCodeInvalidConfig,
+				Message: "upstream.intervalSec must be >= 0",
+			}
+		}
+	}
+	if p.Sync.IntervalSec < 0 {
+		return &project.Error{
+			Code:    project.ErrCodeInvalidConfig,
+			Message: "sync.intervalSec must be >= 0",
+		}
+	}
+	if err := project.ValidateAutoFastForward(p.Sync.AutoFastForward); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ValidateProjects checks all ProjectConfig entries and rejects duplicate IDs.
+func ValidateProjects(projects []project.ProjectConfig) error {
+	seen := make(map[string]struct{}, len(projects))
+	for _, p := range projects {
+		if err := ValidateProjectConfig(p); err != nil {
+			return err
+		}
+		if _, dup := seen[p.ID]; dup {
+			return &project.Error{
+				Code:    project.ErrCodeInvalidConfig,
+				Message: fmt.Sprintf("duplicate project id %q", p.ID),
+			}
+		}
+		seen[p.ID] = struct{}{}
+	}
+	return nil
+}
+
+// ValidateNodeWorkspaceConfig validates optional project sync binding fields on a workspace.
+func ValidateNodeWorkspaceConfig(ws NodeWorkspaceConfig) error {
+	if pid := strings.TrimSpace(ws.ProjectID); pid != "" {
+		if err := project.ValidateProjectID(pid); err != nil {
+			return err
+		}
+	}
+	if err := project.ValidateAutoFastForward(ws.AutoFastForward); err != nil {
+		return err
+	}
+	if rc := strings.TrimSpace(ws.RootCommit); rc != "" {
+		if err := project.ValidateRootCommit(rc); err != nil {
+			return err
+		}
+	}
+	if u := strings.TrimSpace(ws.UpstreamURL); u != "" && !ContainsEnvRef(u) {
+		if err := project.ValidateRemoteURL(u); err != nil {
+			return err
 		}
 	}
 	return nil

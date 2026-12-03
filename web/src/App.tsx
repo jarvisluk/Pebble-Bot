@@ -169,6 +169,7 @@ export default function App() {
   const [collabPeerId, setCollabPeerId] = useState<string | null>(null);
   const [routineRefreshSeq, setRoutineRefreshSeq] = useState(0);
   const [clusterRefreshSeq, setClusterRefreshSeq] = useState(0);
+  const [projectRefreshSeq, setProjectRefreshSeq] = useState(0);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [unboxOpen, setUnboxOpen] = useState(false);
@@ -760,6 +761,7 @@ export default function App() {
     setApprovals,
     setRoutineRefreshSeq,
     setClusterRefreshSeq,
+    setProjectRefreshSeq,
     setUpdateStatus,
     setCacheProbeEvent,
     setLocalEmbedEvent,
@@ -1383,8 +1385,10 @@ export default function App() {
             canApplyUpdate={canApplyUpdate}
             models={modelsMap}
             modelNames={modelNamesMap}
+            nodes={effectiveNodes}
             nodesFromEvents={nodesFromEvents}
             clusterRefreshSeq={clusterRefreshSeq}
+            projectRefreshSeq={projectRefreshSeq}
             cacheProbeEvent={cacheProbeEvent}
             localEmbedEvent={localEmbedEvent}
             lang={lang}

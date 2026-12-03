@@ -136,6 +136,7 @@ extension HubStore {
             tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]
             ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]
             cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil
+            projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false
             resetModelsCache()
             await hydrateChatCache(scope: nextScope, bots: list, seq: seq)
             guard seq == connSeq else { return }
@@ -411,6 +412,7 @@ extension HubStore {
             PushManager.shared.configureConnection(base: "", token: "")
             bots = []; msgs = [:]; last = [:]
             cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil
+            projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false
             serverInfo = nil; unsupportedCaps = []; dismissedCompatProto = 0
             connState = .idle
             connError = ""
@@ -484,6 +486,7 @@ extension HubStore {
             tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]
             ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]
             cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil
+            projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false
             resetModelsCache()
             await hydrateChatCache(scope: nextScope, bots: list, seq: seq)
             guard seq == connSeq else { return }
@@ -545,6 +548,11 @@ extension HubStore {
         cacheWindowProfiles = []
         activeCacheProbes = []
         contextStats = nil
+        projects = []
+        projectStatuses = [:]
+        projectsLoading = false
+        projectsSyncingIds = []
+        projectsSyncingAll = false
         settings = nil
         serverInfo = nil
         unsupportedCaps = []

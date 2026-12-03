@@ -69,6 +69,7 @@ const (
 	CapStageTabs            = "stage.tabs"
 	CapQuestions            = "questions"
 	CapRoutines             = "routines"
+	CapProjects             = "projects"
 	CapUpdateCheck          = "update.check"
 	CapUpdateApply          = "update.apply"
 )
@@ -83,6 +84,7 @@ const (
 	CapNodeWS                 = "node.ws"
 	CapNodeAgentExec          = "node.agent_exec"
 	CapNodeWorkspaces         = "node.workspaces"
+	CapNodeProjectSync        = "node.project_sync"
 )
 
 // Local desktop host-daemon capabilities advertised in the stdout handshake.
@@ -233,6 +235,7 @@ func ServerCapabilitiesWithOptions(opts ServerCapabilitiesOptions) []string {
 		CapDesktopPermissions,
 		CapDesktopRemoteWSVideo,
 		CapDesktopWSH264,
+		CapProjects,
 		CapQuestions,
 		CapRoutines,
 		CapStageFiles,

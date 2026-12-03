@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bot-hub/internal/project"
 	"bufio"
 	"encoding/json"
 	"errors"
@@ -174,8 +175,16 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 			ws.Name = strings.TrimSpace(ws.Name)
 			ws.Path = strings.TrimSpace(expandEnv(ws.Path))
 			ws.DefaultBranch = strings.TrimSpace(ws.DefaultBranch)
+			ws.ProjectID = strings.TrimSpace(ws.ProjectID)
+			ws.AutoFastForward = strings.ToLower(strings.TrimSpace(ws.AutoFastForward))
+			ws.RootCommit = strings.TrimSpace(ws.RootCommit)
+			ws.CanonicalOrigin = strings.TrimSpace(ws.CanonicalOrigin)
+			ws.UpstreamURL = strings.TrimSpace(expandEnv(ws.UpstreamURL))
 			if ws.Path != "" && !filepath.IsAbs(ws.Path) && !strings.HasPrefix(ws.Path, "~/") && ws.Path != "~" {
 				ws.Path = absFrom(projectRoot, ws.Path)
+			}
+			if err := ValidateNodeWorkspaceConfig(*ws); err != nil {
+				return nil, cfgPath, fmt.Errorf("node workspace %q: %w", ws.ID, err)
 			}
 		}
 	}
@@ -227,6 +236,38 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 	}
 	if err := ValidateSessionContextConfig(cfg.SessionContext); err != nil {
 		return nil, cfgPath, err
+	}
+
+	if err := ValidateProjects(cfg.Projects); err != nil {
+		return nil, cfgPath, fmt.Errorf("projects: %w", err)
+	}
+	for i := range cfg.Projects {
+		p := &cfg.Projects[i]
+		p.ID = strings.TrimSpace(p.ID)
+		p.Name = strings.TrimSpace(p.Name)
+		p.Description = strings.TrimSpace(p.Description)
+		p.DefaultBranch = strings.TrimSpace(p.DefaultBranch)
+		p.RootCommit = strings.TrimSpace(p.RootCommit)
+		p.CanonicalOrigin = strings.TrimSpace(p.CanonicalOrigin)
+		p.Relay.Mode = p.Relay.EffectiveMode()
+		p.Relay.URL = strings.TrimSpace(expandEnv(p.Relay.URL))
+		if p.Relay.URL != "" {
+			if err := project.ValidateRemoteURL(p.Relay.URL); err != nil {
+				return nil, cfgPath, fmt.Errorf("project %q relay.url: %w", p.ID, err)
+			}
+		}
+		p.Relay.RefNamespace = p.Relay.EffectiveRefNamespace()
+		p.Relay.CredEnvVar = strings.TrimSpace(p.Relay.CredEnvVar)
+		if p.Upstream != nil {
+			p.Upstream.URL = strings.TrimSpace(expandEnv(p.Upstream.URL))
+			if p.Upstream.URL != "" {
+				if err := project.ValidateRemoteURL(p.Upstream.URL); err != nil {
+					return nil, cfgPath, fmt.Errorf("project %q upstream.url: %w", p.ID, err)
+				}
+			}
+			p.Upstream.CredEnvVar = strings.TrimSpace(p.Upstream.CredEnvVar)
+		}
+		p.Sync.AutoFastForward = p.Sync.EffectiveAutoFastForward()
 	}
 
 	if cfg.SharedDir == "" {

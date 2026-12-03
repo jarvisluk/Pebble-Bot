@@ -77,6 +77,8 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 		kind := fs.String("kind", "", "task kind (worker|desktop)")
 		device := fs.String("device", "", "target device ID (default local)")
 		workspaceID := fs.String("workspace-id", "", "optional authorized workspace ID on a remote node")
+		projectID := fs.String("project", "", "optional synced project ID")
+		fromRef := fs.String("from-ref", "", "optional starting Git ref for worktree handoff (e.g. refs/nodes/<node>/heads/<branch>)")
 		isolation := fs.String("isolation", "", "optional code isolation mode (current|worktree|temp_dir)")
 		includeDirty := fs.Bool("include-dirty", true, "copy uncommitted main workspace changes into isolated worktree (default true)")
 		setupCmd := fs.String("setup-cmd", "", "optional shell command to bootstrap a fresh isolated worktree")
@@ -132,6 +134,8 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 			Kind:           *kind,
 			DeviceID:       *device,
 			WorkspaceID:    *workspaceID,
+			ProjectID:      *projectID,
+			FromRef:        *fromRef,
 			Isolation:      *isolation,
 			IncludeDirty:   includeDirtyPtr,
 			SetupCmd:       *setupCmd,

@@ -31,19 +31,23 @@ const (
 
 // AgentOptions configures a remote device node worker.
 type AgentOptions struct {
-	NodeID            string
-	Name              string
-	BaseURL           string
-	Token             string
-	Permissions       []string
-	Enabled           bool
-	HTTPClient        *http.Client
-	OnState           func()
-	Workspaces        []NodeWorkspace
-	MaxPermissionMode string
-	HarnessRegistry   *harness.Registry
-	DisableWS         bool
-	ProbeHarnesses    func(context.Context, *harness.Registry) []NodeHarnessInfo
+	NodeID                       string
+	Name                         string
+	BaseURL                      string
+	Token                        string
+	Permissions                  []string
+	Enabled                      bool
+	HTTPClient                   *http.Client
+	OnState                      func()
+	OnWorkspacesChanged          func([]NodeWorkspace)
+	Workspaces                   []NodeWorkspace
+	MaxPermissionMode            string
+	HarnessRegistry              *harness.Registry
+	DisableWS                    bool
+	ProbeHarnesses               func(context.Context, *harness.Registry) []NodeHarnessInfo
+	ProjectSyncPollInterval      time.Duration
+	ProjectSyncDebounce          time.Duration
+	ProjectSyncReconcileInterval time.Duration
 }
 
 // AgentStatus describes the live connection state of the local node agent.
@@ -100,10 +104,15 @@ type Agent struct {
 	baseURL        string
 	hostname       string
 	homeDir        string
-	client         *http.Client
-	onState        func()
-	disableWS      bool
-	probeHarnesses func(context.Context, *harness.Registry) []NodeHarnessInfo
+	client              *http.Client
+	onState             func()
+	onWorkspacesChanged func([]NodeWorkspace)
+	disableWS           bool
+	probeHarnesses      func(context.Context, *harness.Registry) []NodeHarnessInfo
+
+	projPollInterval      time.Duration
+	projDebounce          time.Duration
+	projReconcileInterval time.Duration
 
 	mu                sync.Mutex
 	enabled           bool
@@ -139,6 +148,11 @@ type Agent struct {
 
 	deskMu sync.Mutex
 	desk   *desktop.EnginePool
+
+	projSyncMu   sync.Mutex
+	projRelays   map[string]nodeProjectRelayMeta
+	projStates   map[string]*nodeWorkspaceSyncState
+	projSyncWake chan struct{}
 }
 
 // NewAgent initializes a node Agent and starts connecting if opts.Enabled is true.
@@ -165,24 +179,31 @@ func NewAgent(opts AgentOptions) *Agent {
 		baseURL:           strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/"),
 		hostname:          host,
 		homeDir:           home,
-		client:            client,
-		onState:           opts.OnState,
-		disableWS:         opts.DisableWS,
-		probeHarnesses:    opts.ProbeHarnesses,
-		enabled:           opts.Enabled,
-		name:              name,
-		perms:             perms,
-		token:             strings.TrimSpace(opts.Token),
-		status:            "disabled",
-		workspaces:        NormalizeWorkspaces(opts.Workspaces, home),
-		maxPermissionMode: normalizeCeilingMode(opts.MaxPermissionMode),
-		harnessRegistry:   opts.HarnessRegistry,
-		taskBaseCtx:       taskCtx,
-		taskBaseCancel:    taskCancel,
-		wakeCh:            make(chan struct{}, 1),
-		tasks:             make(map[string]*remoteAgentTask),
-		pendingApprovals:  make(map[string]chan AgentApprovalResponse),
-		pendingQuestions:  make(map[string]chan AgentQuestionResponse),
+		client:                client,
+		onState:               opts.OnState,
+		onWorkspacesChanged:   opts.OnWorkspacesChanged,
+		disableWS:             opts.DisableWS,
+		probeHarnesses:        opts.ProbeHarnesses,
+		projPollInterval:      opts.ProjectSyncPollInterval,
+		projDebounce:          opts.ProjectSyncDebounce,
+		projReconcileInterval: opts.ProjectSyncReconcileInterval,
+		enabled:               opts.Enabled,
+		name:                  name,
+		perms:                 perms,
+		token:                 strings.TrimSpace(opts.Token),
+		status:                "disabled",
+		workspaces:            NormalizeWorkspaces(opts.Workspaces, home),
+		maxPermissionMode:     normalizeCeilingMode(opts.MaxPermissionMode),
+		harnessRegistry:       opts.HarnessRegistry,
+		taskBaseCtx:           taskCtx,
+		taskBaseCancel:        taskCancel,
+		wakeCh:                make(chan struct{}, 1),
+		tasks:                 make(map[string]*remoteAgentTask),
+		pendingApprovals:      make(map[string]chan AgentApprovalResponse),
+		pendingQuestions:      make(map[string]chan AgentQuestionResponse),
+		projRelays:            make(map[string]nodeProjectRelayMeta),
+		projStates:            make(map[string]*nodeWorkspaceSyncState),
+		projSyncWake:          make(chan struct{}, 1),
 	}
 	if opts.Enabled {
 		a.Configure(true, name, perms)
@@ -210,7 +231,7 @@ func (a *Agent) Status() AgentStatus {
 		Name:              a.name,
 		Permissions:       append([]string(nil), a.perms...),
 		Harnesses:         append([]NodeHarnessInfo(nil), a.harnesses...),
-		Workspaces:        append([]NodeWorkspace(nil), a.workspaces...),
+		Workspaces:        cloneNodeWorkspaces(a.workspaces),
 		MaxPermissionMode: a.maxPermissionMode,
 	}
 }
@@ -222,8 +243,12 @@ func (a *Agent) SetWorkspaces(ws []NodeWorkspace) {
 	a.workspaces = norm
 	connected := a.connected
 	a.mu.Unlock()
+	a.wakeProjectSync()
 	if connected {
 		a.pushLiveHello()
+	}
+	if a.onWorkspacesChanged != nil {
+		go a.onWorkspacesChanged(cloneNodeWorkspaces(norm))
 	}
 }
 
@@ -434,6 +459,12 @@ func (a *Agent) closeActiveWS(reason string) {
 
 func (a *Agent) loop(ctx context.Context, done chan struct{}) {
 	defer close(done)
+	syncDone := make(chan struct{})
+	go func() {
+		defer close(syncDone)
+		a.runProjectSyncLoop(ctx)
+	}()
+	defer func() { <-syncDone }()
 	if a.disableWS {
 		a.runPollLoop(ctx)
 		return
@@ -616,6 +647,7 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 
 	a.setTransport("ws")
 	a.setState("connected", true, "")
+	a.onProjectSyncReconnect()
 
 	for _, f := range queued {
 		if werr := wsc.writeRawFrame(ctx, f); werr != nil {
@@ -681,6 +713,11 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 			if json.Unmarshal(frame.Payload, &resp) == nil {
 				a.deliverQuestionResponse(resp)
 			}
+		case FrameProjectSyncNotify:
+			var notify ProjectSyncNotifyPayload
+			if json.Unmarshal(frame.Payload, &notify) == nil && strings.TrimSpace(notify.ProjectID) != "" {
+				a.handleProjectSyncNotify(notify)
+			}
 		}
 	}
 }
@@ -715,6 +752,9 @@ func (a *Agent) capabilities() []string {
 	if a.hasPerm(PermAgent) {
 		caps = append(caps, protocol.CapNodeAgentExec, protocol.CapNodeWorkspaces)
 	}
+	if a.hasPerm(PermFiles) {
+		caps = append(caps, protocol.CapNodeWorkspaces, protocol.CapNodeProjectSync)
+	}
 	if runtime.GOOS == "linux" && a.desktopPool().VirtualSupported() {
 		caps = append(caps, protocol.CapNodeVirtualSlots)
 	}
@@ -734,6 +774,7 @@ func (a *Agent) pollOnce(ctx context.Context) (*Command, int, error) {
 		ProtocolVersion: protocol.CurrentProtocol,
 		Capabilities:    a.capabilities(),
 		Version:         protocol.AppVersion,
+		Workspaces:      a.snapshotWorkspaces(),
 	})
 	reqCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
@@ -846,6 +887,14 @@ func (a *Agent) execute(ctx context.Context, cmd Command) Result {
 		return a.fileWrite(cmd.Args)
 	case "file_list":
 		return a.fileList(cmd.Args)
+	case "project_probe":
+		return a.rpcProjectProbe(ctx, cmd.Args)
+	case "project_attach":
+		return a.rpcProjectAttach(ctx, cmd.Args)
+	case "project_sync":
+		return a.rpcProjectSync(ctx, cmd.Args)
+	case "project_checkout":
+		return a.rpcProjectCheckout(ctx, cmd.Args)
 	case "screenshot":
 		return a.takeScreenshot(ctx, cmd.Args)
 	case "osascript":

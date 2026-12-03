@@ -4,10 +4,19 @@ import {
   APIError,
   CLIENT_PROTOCOL,
   api,
+  attachProject,
   checkAuthStatus,
   fetchBotMessages,
+  checkoutProject,
+  createProject,
+  deleteProject,
   fetchBotTasks,
   fetchContextStats,
+  fetchProject,
+  fetchProjectDiff,
+  fetchProjectLog,
+  fetchProjectStatus,
+  fetchProjects,
   fetchTaskEvents,
   fetchWorkspaceFiles,
   isLandConflictError,
@@ -20,6 +29,8 @@ import {
   safeHttpsUrl,
   setUnauthorizedHandler,
   updateRipple,
+  syncProject,
+  updateProject,
   uploadBotAttachment,
   withProtocolQuery,
   workspaceFileRawURL,
@@ -468,4 +479,63 @@ test('fetchBotMessages sends If-None-Match, handles 304 Not Modified, and parses
     (err) => err instanceof APIError && err.status === 401
   );
   assert.equal(unauthorized, 1);
+});
+
+test('project API helpers encode project IDs, query params, HTTP methods, and payloads', async (t) => {
+  const seen = [];
+  mockFetch(t, async (path, init) => {
+    seen.push({ path, init });
+    return jsonResponse({ projects: [], commits: [], files: [], patch: '' });
+  });
+
+  const list = await fetchProjects();
+  assert.deepEqual(list, []);
+  assert.equal(seen[0].path, '/api/projects');
+
+  await fetchProject('org/app');
+  assert.equal(seen[1].path, '/api/projects/org%2Fapp');
+
+  await createProject({ id: 'pebble-app', name: 'Pebble App' });
+  assert.equal(seen[2].path, '/api/projects');
+  assert.equal(seen[2].init.method, 'POST');
+  assert.equal(seen[2].init.body, JSON.stringify({ id: 'pebble-app', name: 'Pebble App' }));
+
+  await updateProject('pebble-app', { name: 'Renamed' });
+  assert.equal(seen[3].path, '/api/projects/pebble-app');
+  assert.equal(seen[3].init.method, 'PATCH');
+
+  await deleteProject('pebble-app');
+  assert.equal(seen[4].path, '/api/projects/pebble-app');
+  assert.equal(seen[4].init.method, 'DELETE');
+
+  await deleteProject('pebble-app', { deleteMirror: true });
+  assert.equal(seen[5].path, '/api/projects/pebble-app?deleteMirror=true');
+  assert.equal(seen[5].init.method, 'DELETE');
+
+  await attachProject('pebble-app', { nodeId: 'mac', path: '/repo' });
+  assert.equal(seen[6].path, '/api/projects/pebble-app/attach');
+  assert.equal(seen[6].init.method, 'POST');
+
+  await checkoutProject('pebble-app', { nodeId: 'linux', targetDir: '/srv/repo' });
+  assert.equal(seen[7].path, '/api/projects/pebble-app/checkout');
+  assert.equal(seen[7].init.method, 'POST');
+
+  await syncProject('pebble-app', { direction: 'both', fetchUpstream: true });
+  assert.equal(seen[8].path, '/api/projects/pebble-app/sync');
+  assert.equal(seen[8].init.method, 'POST');
+
+  await fetchProjectStatus('pebble-app');
+  assert.equal(seen[9].path, '/api/projects/pebble-app/status');
+
+  await fetchProjectLog('pebble-app', 'refs/nodes/mac/heads/main', 50);
+  assert.equal(
+    seen[10].path,
+    '/api/projects/pebble-app/log?ref=refs%2Fnodes%2Fmac%2Fheads%2Fmain&limit=50'
+  );
+
+  await fetchProjectDiff('pebble-app', 'refs/upstream/heads/main', 'refs/nodes/mac/heads/main', 1024);
+  assert.equal(
+    seen[11].path,
+    '/api/projects/pebble-app/diff?from=refs%2Fupstream%2Fheads%2Fmain&to=refs%2Fnodes%2Fmac%2Fheads%2Fmain&maxBytes=1024'
+  );
 });

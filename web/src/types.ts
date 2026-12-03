@@ -1,7 +1,7 @@
 export type LangPref = 'system' | 'zh-CN' | 'en';
 export type ResolvedLang = 'zh-CN' | 'en';
 export type ThemePref = 'system' | 'light' | 'dark';
-export type SettingsTab = 'general' | 'models' | 'context' | 'memory' | 'desktop' | 'remote';
+export type SettingsTab = 'general' | 'models' | 'context' | 'memory' | 'desktop' | 'remote' | 'projects';
 export type PermissionMode = 'auto' | 'ask' | 'plan';
 
 export interface PermissionCapabilities {
@@ -321,6 +321,12 @@ export interface NodeWorkspace {
   path: string;
   isGit?: boolean;
   defaultBranch?: string;
+  projectId?: string;
+  syncEnabled?: boolean | null;
+  autoFastForward?: ProjectAutoFastForward | string;
+  shadowWip?: boolean | null;
+  rootCommit?: string;
+  canonicalOrigin?: string;
 }
 
 export interface NodeInfo {
@@ -878,6 +884,8 @@ export interface SpawnTaskRequest {
   delivery?: BotTaskDelivery | string;
   dependsOn?: string[];
   parentTaskId?: string;
+  projectId?: string;
+  fromRef?: string;
 }
 
 export interface TaskDiffFile {
@@ -1163,4 +1171,277 @@ export interface StageOpenEvent {
   closable?: boolean;
   autoOpen?: boolean;
   createdAt?: string;
+}
+
+export type ProjectRelayMode = 'hub_mirror' | 'external';
+export type ProjectAutoFastForward = 'off' | 'non_current' | 'clean_current';
+export type ProjectSyncDirection = 'both' | 'push' | 'fetch';
+export type ProjectBranchSyncStatus =
+  | 'synced'
+  | 'ahead'
+  | 'behind'
+  | 'diverged'
+  | 'busy'
+  | 'offline'
+  | 'error'
+  | 'deferred';
+
+export interface ProjectRelay {
+  mode?: ProjectRelayMode | string;
+  url?: string;
+  refNamespace?: string;
+  credEnvVar?: string;
+}
+
+export interface ProjectUpstream {
+  url: string;
+  mirrorFetch?: boolean | null;
+  intervalSec?: number;
+  credEnvVar?: string;
+}
+
+export interface ProjectSyncPolicy {
+  autoPush?: boolean | null;
+  autoFetch?: boolean | null;
+  intervalSec?: number;
+  shadowWip?: boolean;
+  autoFastForward?: ProjectAutoFastForward | string;
+}
+
+export interface ProjectConfig {
+  id: string;
+  name?: string;
+  description?: string;
+  defaultBranch?: string;
+  rootCommit?: string;
+  canonicalOrigin?: string;
+  relay?: ProjectRelay;
+  upstream?: ProjectUpstream | null;
+  sync?: ProjectSyncPolicy;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ProjectMount {
+  nodeId: string;
+  nodeName?: string;
+  online: boolean;
+  workspaceId?: string;
+  path: string;
+  currentBranch?: string;
+  dirty?: boolean;
+  syncEnabled?: boolean;
+  lastSyncAt?: string;
+  lastError?: string;
+}
+
+export interface ProjectBranchRef {
+  name: string;
+  fullRef: string;
+  sha: string;
+  shortSha: string;
+  author?: string;
+  subject?: string;
+  committedAt?: string;
+}
+
+export interface ProjectNodeStatus {
+  nodeId: string;
+  branches: ProjectBranchRef[];
+  tags?: ProjectBranchRef[];
+  wipRefs?: ProjectBranchRef[];
+  updatedAt?: string;
+}
+
+export interface ProjectUpstreamMirrorState {
+  url?: string;
+  defaultBranch?: string;
+  branches: ProjectBranchRef[];
+  tags?: ProjectBranchRef[];
+  updatedAt?: string;
+}
+
+export interface ProjectBranchNodeComparison {
+  nodeId: string;
+  fullRef: string;
+  sha: string;
+  shortSha: string;
+  ahead: number;
+  behind: number;
+  status: ProjectBranchSyncStatus | string;
+  committedAt?: string;
+}
+
+export interface ProjectBranchComparison {
+  branch: string;
+  baselineRef: string;
+  baselineName: string;
+  baselineSha: string;
+  diverged: boolean;
+  nodes: ProjectBranchNodeComparison[];
+}
+
+export interface ProjectStatus {
+  projectId: string;
+  exists: boolean;
+  defaultBranch?: string;
+  rootCommit?: string;
+  updatedAt?: string;
+  upstream?: ProjectUpstreamMirrorState | null;
+  nodes: ProjectNodeStatus[];
+  comparisons?: ProjectBranchComparison[];
+}
+
+export interface ProjectSummary {
+  config: ProjectConfig;
+  mounts?: ProjectMount[];
+  mirror?: ProjectStatus | null;
+}
+
+export interface ProjectInitialMountRequest {
+  nodeId: string;
+  workspaceId?: string;
+  path?: string;
+}
+
+export interface CreateProjectRequest {
+  id: string;
+  name?: string;
+  description?: string;
+  defaultBranch?: string;
+  relay?: ProjectRelay;
+  upstream?: ProjectUpstream | null;
+  sync?: ProjectSyncPolicy;
+  initialMount?: ProjectInitialMountRequest | null;
+}
+
+export interface UpdateProjectRequest {
+  name?: string;
+  description?: string;
+  defaultBranch?: string;
+  relay?: ProjectRelay;
+  upstream?: ProjectUpstream | null;
+  clearUpstream?: boolean;
+  sync?: ProjectSyncPolicy;
+}
+
+export interface AttachProjectRequest {
+  nodeId: string;
+  workspaceId?: string;
+  path?: string;
+  syncEnabled?: boolean;
+  autoFastForward?: ProjectAutoFastForward | string;
+  shadowWip?: boolean | null;
+}
+
+export interface CheckoutProjectRequest {
+  nodeId: string;
+  targetDir: string;
+  workspaceName?: string;
+  fromRef?: string;
+  branch?: string;
+  allowUpstream?: boolean;
+  registerWorkspace?: boolean;
+}
+
+export interface ProjectCheckoutResult {
+  targetDir: string;
+  clonedFrom: 'upstream' | 'relay' | string;
+  originUrl?: string;
+  relayUrl?: string;
+  currentBranch?: string;
+  headSha?: string;
+  rootCommit?: string;
+  workspaceId?: string;
+}
+
+export interface SyncProjectRequest {
+  nodeIds?: string[];
+  direction?: ProjectSyncDirection;
+  fetchUpstream?: boolean;
+  autoFastForward?: ProjectAutoFastForward | string;
+}
+
+export interface ProjectUpstreamFetchResult {
+  projectId: string;
+  upstreamUrl: string;
+  defaultBranch?: string;
+  rootCommit?: string;
+  branchCount: number;
+  tagCount: number;
+  changed: boolean;
+  updatedAt: string;
+}
+
+export interface ProjectFastForwardAction {
+  branch: string;
+  fromSha: string;
+  toSha: string;
+  source: string;
+}
+
+export interface ProjectPushResult {
+  pushed: boolean;
+  deferred?: boolean;
+  busyOp?: string;
+  refsDigest?: string;
+  pushedRefs?: string[];
+  wipRef?: string;
+  wipSkippedSensitive?: number;
+  rootCommit?: string;
+}
+
+export interface ProjectFetchResult {
+  fetched: boolean;
+  deferred?: boolean;
+  busyOp?: string;
+  updatedRefs?: string[];
+  fastForwarded?: ProjectFastForwardAction[];
+  skippedFf?: string[];
+}
+
+export interface ProjectNodeSyncResult {
+  nodeId: string;
+  ok: boolean;
+  push?: ProjectPushResult | null;
+  fetch?: ProjectFetchResult | null;
+  error?: string;
+  errorCode?: string;
+}
+
+export interface ProjectSyncResponse {
+  projectId: string;
+  upstream?: ProjectUpstreamFetchResult | null;
+  nodes?: ProjectNodeSyncResult[];
+}
+
+export interface ProjectLogEntry {
+  sha: string;
+  shortSha: string;
+  author: string;
+  email: string;
+  date: string;
+  subject: string;
+}
+
+export interface ProjectLogResponse {
+  projectId: string;
+  ref: string;
+  commits: ProjectLogEntry[];
+}
+
+export interface ProjectDiffFile {
+  path: string;
+  status?: string;
+  additions?: number;
+  deletions?: number;
+}
+
+export interface ProjectDiffResult {
+  projectId: string;
+  fromRef: string;
+  toRef: string;
+  files: ProjectDiffFile[];
+  patch: string;
+  truncated?: boolean;
 }

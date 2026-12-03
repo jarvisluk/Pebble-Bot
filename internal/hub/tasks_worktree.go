@@ -630,7 +630,7 @@ func runWorktreeSetupCmd(ctx context.Context, wtPath, setupCmd string) error {
 	return nil
 }
 
-func (h *Hub) prepareTaskIsolation(ctx context.Context, task *state.BotTask, includeDirty bool, setupCmd string) error {
+func (h *Hub) prepareTaskIsolation(ctx context.Context, task *state.BotTask, includeDirty bool, setupCmd, projectID, fromRef string) error {
 	if task == nil || isRemoteAgentTask(task.Kind, task.DeviceID) {
 		return nil
 	}
@@ -651,10 +651,10 @@ func (h *Hub) prepareTaskIsolation(ctx context.Context, task *state.BotTask, inc
 		}
 
 		unlockRepo := h.lockRepos(mainRepo)
+		defer unlockRepo()
 
 		headSHA, err := runGit(ctx, repoRoot, nil, "rev-parse", "--verify", "HEAD")
 		if err != nil || headSHA == "" {
-			unlockRepo()
 			return fmt.Errorf("git repository %q has no HEAD commit for worktree isolation: %w", repoRoot, err)
 		}
 		wtRoot := filepath.Join(h.stateDir(), "worktrees")
@@ -667,7 +667,13 @@ func (h *Hub) prepareTaskIsolation(ctx context.Context, task *state.BotTask, inc
 		baseRefName := taskBaseRefName(task.ID)
 		startSHA := headSHA
 
-		if includeDirty {
+		if trimmedFrom := strings.TrimSpace(fromRef); trimmedFrom != "" {
+			resolvedSHA, err := resolveTaskFromRef(ctx, repoRoot, trimmedFrom, h.ProjectRefNamespace(projectID))
+			if err != nil {
+				return err
+			}
+			startSHA = resolvedSHA
+		} else if includeDirty {
 			if statusOut, serr := runGit(ctx, repoRoot, nil, "status", "--porcelain", "-unormal"); serr == nil && strings.TrimSpace(statusOut) != "" {
 				if dirtyTree, terr := snapshotWorkingTreeTree(ctx, repoRoot, headSHA); terr == nil && dirtyTree != "" {
 					headTree, _ := runGit(ctx, repoRoot, nil, "rev-parse", "--verify", headSHA+"^{tree}")
@@ -1932,6 +1938,9 @@ func (h *Hub) LandTaskToTarget(ctx context.Context, taskID string, removeWorktre
 		BotID:   task.BotID,
 		Payload: task,
 	})
+	if res.Landed {
+		h.triggerBestEffortProjectPush("", task.DeviceID, task.WorkspaceID, task.Workdir)
+	}
 	return res, nil
 }
 

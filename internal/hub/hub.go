@@ -7,6 +7,7 @@ import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/memory"
 	"bot-hub/internal/node"
+	"bot-hub/internal/project"
 	"bot-hub/internal/push"
 	"bot-hub/internal/state"
 	"context"
@@ -224,8 +225,19 @@ type Hub struct {
 	mediaDir      string
 	registry      *harness.Registry
 	nodes         *node.Registry
+	mirrors       *project.MirrorManager
 	localDeskPool *desktop.EnginePool
 	desktop       *desktop.Coordinator
+
+	projectsMu               sync.Mutex
+	projectMounts            map[string]*projectMountRuntime
+	projectUpstreamLastFetch map[string]time.Time
+	projectStandbyLastSync   time.Time
+	projectSyncWake          chan struct{}
+	projectPollInterval      time.Duration
+	projectDebounce          time.Duration
+	projectStandbyInterval   time.Duration
+	standbyMirrorSyncFn      func(ctx context.Context)
 
 	bgCtx       context.Context
 	bgCancel    context.CancelCauseFunc
@@ -278,6 +290,7 @@ type Hub struct {
 	taskRuns             map[string]*activeTaskRun
 	taskWaiters          map[string][]chan struct{}
 	remoteTasks          map[string]*remoteTaskBridge
+	rollingBackTasks     map[string]chan struct{}
 	taskOps              map[string]string        // taskID -> exclusive op ("land" | "rollback" | "retire" | "prune")
 	taskOpDone           map[string]chan struct{} // taskID -> closed when exclusive op finishes
 	inFlightWorktreeDirs map[string]int           // managed dir basename -> active creator refcount
@@ -401,16 +414,20 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		sseSubs:            make(map[uint64]chan SSEFrame),
 		hubEpoch:           generateHubEpoch(),
 		eventRingCap:       2048,
-		taskBaseCtx:        taskBaseCtx,
-		taskBaseCancel:     taskBaseCancel,
-		taskRuns:             make(map[string]*activeTaskRun),
-		taskWaiters:          make(map[string][]chan struct{}),
-		remoteTasks:          make(map[string]*remoteTaskBridge),
-		taskOps:              make(map[string]string),
-		taskOpDone:           make(map[string]chan struct{}),
-		inFlightWorktreeDirs: make(map[string]int),
-		startupGCDone:        make(chan struct{}),
-		repoLocks:           make(map[string]*sync.Mutex),
+		taskBaseCtx:              taskBaseCtx,
+		taskBaseCancel:           taskBaseCancel,
+		projectMounts:            make(map[string]*projectMountRuntime),
+		projectUpstreamLastFetch: make(map[string]time.Time),
+		projectSyncWake:          make(chan struct{}, 1),
+		taskRuns:                 make(map[string]*activeTaskRun),
+		taskWaiters:              make(map[string][]chan struct{}),
+		remoteTasks:              make(map[string]*remoteTaskBridge),
+		rollingBackTasks:         make(map[string]chan struct{}),
+		taskOps:                  make(map[string]string),
+		taskOpDone:               make(map[string]chan struct{}),
+		inFlightWorktreeDirs:     make(map[string]int),
+		startupGCDone:            make(chan struct{}),
+		repoLocks:                make(map[string]*sync.Mutex),
 		rippleStallNotified: make(map[string]int64),
 		hops:               make(map[string]int),
 		taskHops:           make(map[string]int),
@@ -432,6 +449,7 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		push:               push.NewManager(cfg, store),
 		drainNotify:        make(chan struct{}, 1),
 	}
+	h.mirrors = project.NewMirrorManagerFromStateDir(h.stateDir())
 	h.probeRunner = newHubProbeRunner(h)
 	h.cacheProber = cachewindow.NewProber(h.probeRunner)
 	if h.memory != nil && h.memory.LocalLlama() != nil {
@@ -454,8 +472,9 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		})
 	})
 	h.nodes.SetLifecycleHooks(node.NodeLifecycleHooks{
-		OnNodeReconnected: h.handleRemoteNodeReconnected,
-		OnNodeOffline:     h.handleRemoteNodeOffline,
+		OnNodeReconnected:   h.handleRemoteNodeReconnected,
+		OnNodeOffline:       h.handleRemoteNodeOffline,
+		OnProjectSyncPushed: h.handleProjectSyncPushed,
 	})
 	h.desktop = desktop.NewCoordinator(
 		func(st desktop.ScreenState) {
@@ -481,6 +500,7 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 	}
 	h.startRippleWatchdog()
 	h.startWorktreeGC()
+	h.startProjectSyncLoops()
 	return h
 }
 

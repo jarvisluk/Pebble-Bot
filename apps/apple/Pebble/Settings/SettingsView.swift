@@ -38,6 +38,8 @@ struct SettingsView: View {
                 SettingsDesktopTab(error: $error, saved: $saved)
             case .remote:
                 SettingsNetworkTab(error: $error, saved: $saved, confirm: $confirm)
+            case .projects:
+                SettingsProjectsTab(error: $error, saved: $saved, confirm: $confirm)
             }
         }
         .hubSettingsForm()

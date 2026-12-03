@@ -545,6 +545,9 @@ func (s *HTTPServer) handleSyncNow(w http.ResponseWriter, r *http.Request) {
 			totalFiles += sum.FilesSynced
 			totalConflicts += len(sum.Conflicts)
 		}
+		mctx, mcancel := context.WithTimeout(r.Context(), 30*time.Second)
+		_, _ = s.syncPeerProjectMirrors(mctx, p)
+		mcancel()
 	}
 	if totalMsgs > 0 || totalFiles > 0 || totalConflicts > 0 {
 		s.hub.BroadcastEvent("sync_merged", "", map[string]any{

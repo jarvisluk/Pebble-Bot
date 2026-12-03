@@ -71,6 +71,21 @@ func errText(_ error: Error, _ fallback: String) -> String {
     return fallback
 }
 
+func projectErrText(_ error: Error, fallback: String? = nil) -> String {
+    let resolvedFallback = fallback ?? L.t("projectErrGeneric")
+    if let e = error as? HubError {
+        let code = e.code.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !code.isEmpty {
+            let key = "projectErr_\(code)"
+            if enStrings[key] != nil || zhStrings[key] != nil {
+                return L.t(key)
+            }
+        }
+        return e.message.isEmpty ? resolvedFallback : e.message
+    }
+    return errText(error, resolvedFallback)
+}
+
 /// 路径段编码（与 encodeURIComponent 一致）。
 func enc(_ s: String) -> String {
     var allowed = CharacterSet.alphanumerics
@@ -368,6 +383,111 @@ struct APIClient {
         comps.queryItems = items
         let qs = comps.percentEncodedQuery.map { "?\($0)" } ?? ""
         return try await call("/api/context-stats\(qs)")
+    }
+
+    // MARK: - Project Git History Sync
+
+    func rawEncodable<B: Encodable>(
+        _ path: String,
+        method: String = "POST",
+        body: B,
+        timeout: TimeInterval = 45,
+        requireSameOrigin: Bool = false
+    ) async throws -> Data {
+        let target = try resolveRequestTarget(path, requireSameOrigin: requireSameOrigin)
+        var req = URLRequest(url: target.url)
+        req.httpMethod = method
+        req.timeoutInterval = timeout
+        Self.attachClientHeaders(&req)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONEncoder().encode(body)
+        if !token.isEmpty && target.attachAuth {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        let (data, resp) = try await hubAPISession.data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }
+        if !(200..<300).contains(code) {
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            throw HubError(
+                message: (obj?["error"] as? String) ?? "HTTP \(code)",
+                status: code,
+                code: (obj?["code"] as? String) ?? ""
+            )
+        }
+        return data
+    }
+
+    func callEncodable<B: Encodable, T: Decodable>(
+        _ path: String,
+        method: String = "POST",
+        body: B,
+        timeout: TimeInterval = 45,
+        as: T.Type = T.self
+    ) async throws -> T {
+        let data = try await rawEncodable(path, method: method, body: body, timeout: timeout)
+        return try JSONDecoder().decode(T.self, from: data.isEmpty ? Data("{}".utf8) : data)
+    }
+
+    func listProjects() async throws -> ProjectsListResponse {
+        try await call("/api/projects")
+    }
+
+    func getProject(id: String) async throws -> ProjectItem {
+        try await call("/api/projects/\(enc(id))")
+    }
+
+    func createProject(_ request: ProjectCreateRequest) async throws -> ProjectItem {
+        try await callEncodable("/api/projects", method: "POST", body: request, timeout: 120)
+    }
+
+    func updateProject(id: String, _ request: ProjectUpdateRequest) async throws -> ProjectItem {
+        try await callEncodable("/api/projects/\(enc(id))", method: "PATCH", body: request, timeout: 60)
+    }
+
+    func deleteProject(id: String, deleteMirror: Bool = false) async throws {
+        let qs = deleteMirror ? "?deleteMirror=true" : ""
+        _ = try await raw("/api/projects/\(enc(id))\(qs)", method: "DELETE", timeout: 60)
+    }
+
+    func attachProject(id: String, _ request: ProjectAttachRequest) async throws -> ProjectItem {
+        try await callEncodable("/api/projects/\(enc(id))/attach", method: "POST", body: request, timeout: 120)
+    }
+
+    func checkoutProject(id: String, _ request: ProjectCheckoutRequest) async throws -> ProjectCheckoutResult {
+        try await callEncodable("/api/projects/\(enc(id))/checkout", method: "POST", body: request, timeout: 180)
+    }
+
+    func syncProject(id: String, _ request: ProjectSyncRequest) async throws -> ProjectSyncResponse {
+        try await callEncodable("/api/projects/\(enc(id))/sync", method: "POST", body: request, timeout: 180)
+    }
+
+    func getProjectStatus(id: String) async throws -> ProjectStatus {
+        try await call("/api/projects/\(enc(id))/status")
+    }
+
+    func getProjectLog(id: String, ref: String, limit: Int = 20) async throws -> ProjectLogResponse {
+        var comps = URLComponents()
+        comps.queryItems = [
+            URLQueryItem(name: "ref", value: ref),
+            URLQueryItem(name: "limit", value: "\(limit)"),
+        ]
+        let qs = comps.percentEncodedQuery.map { "?\($0)" } ?? ""
+        return try await call("/api/projects/\(enc(id))/log\(qs)")
+    }
+
+    func getProjectDiff(id: String, from: String, to: String, maxBytes: Int? = nil) async throws -> ProjectDiffResult {
+        var items = [
+            URLQueryItem(name: "from", value: from),
+            URLQueryItem(name: "to", value: to),
+        ]
+        if let maxBytes, maxBytes > 0 {
+            items.append(URLQueryItem(name: "maxBytes", value: "\(maxBytes)"))
+        }
+        var comps = URLComponents()
+        comps.queryItems = items
+        let qs = comps.percentEncodedQuery.map { "?\($0)" } ?? ""
+        return try await call("/api/projects/\(enc(id))/diff\(qs)", timeout: 90)
     }
 }
 

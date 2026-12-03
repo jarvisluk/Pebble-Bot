@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bot-hub/internal/project"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -37,20 +38,23 @@ type PortableMemoryConfig struct {
 // PortableBundle is the versioned portable snapshot exchanged across hosts or
 // committed to the checkpoint repository.
 type PortableBundle struct {
-	Version    int                   `json:"version"`
-	UpdatedAt  string                `json:"updatedAt"`
-	SourceHost string                `json:"sourceHost,omitempty"`
-	Memory     *PortableMemoryConfig `json:"memory,omitempty"`
-	Bots       []PortableBotConfig   `json:"bots"`
+	Version    int                     `json:"version"`
+	UpdatedAt  string                  `json:"updatedAt"`
+	SourceHost string                  `json:"sourceHost,omitempty"`
+	Memory     *PortableMemoryConfig   `json:"memory,omitempty"`
+	Projects   []project.ProjectConfig `json:"projects,omitempty"`
+	Bots       []PortableBotConfig     `json:"bots"`
 }
 
-// ExportPortable extracts only portable bot definitions and non-secret memory config from cfg.
+// ExportPortable extracts only portable bot definitions, project sync definitions,
+// and non-secret memory config from cfg.
 func ExportPortable(cfg *HubConfig, sourceHost string) PortableBundle {
 	out := PortableBundle{
 		Version:    1,
 		UpdatedAt:  time.Now().UTC().Format(time.RFC3339),
 		SourceHost: strings.TrimSpace(sourceHost),
 		Memory:     exportPortableMemory(cfg.Memory),
+		Projects:   exportPortableProjects(cfg.Projects),
 		Bots:       make([]PortableBotConfig, 0, len(cfg.Bots)),
 	}
 	for _, b := range cfg.Bots {
@@ -296,6 +300,13 @@ func ApplyPortable(cfg *HubConfig, bundle PortableBundle) (changed bool, added [
 		}
 	}
 
+	if len(bundle.Projects) > 0 {
+		if nextProjs, projChanged := mergePortableProjects(cfg.Projects, bundle.Projects); projChanged {
+			cfg.Projects = nextProjs
+			changed = true
+		}
+	}
+
 	if !changed || strings.TrimSpace(cfg.ConfigPath) == "" {
 		return changed, added, updated, nil
 	}
@@ -304,6 +315,11 @@ func ApplyPortable(cfg *HubConfig, bundle PortableBundle) (changed bool, added [
 		if bundle.Memory != nil {
 			if nextMem, _ := applyPortableMemory(raw.Memory, bundle.Memory); nextMem != nil {
 				raw.Memory = nextMem
+			}
+		}
+		if len(bundle.Projects) > 0 {
+			if nextProjs, projChanged := mergePortableProjects(raw.Projects, bundle.Projects); projChanged {
+				raw.Projects = nextProjs
 			}
 		}
 		rawIdx := make(map[string]int, len(raw.Bots))
@@ -397,4 +413,97 @@ func mergeSchedules(local, remote []ScheduleConfig, deletedIDs []string) []Sched
 		}
 	}
 	return out
+}
+
+func sanitizePortableProjectURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || ContainsEnvRef(s) {
+		return s
+	}
+	// Strip machine-local filesystem URLs/paths so portable configs never leak local paths.
+	if strings.HasPrefix(strings.ToLower(s), "file://") || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "~/") {
+		return ""
+	}
+	if len(s) >= 2 && s[1] == ':' && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) {
+		return ""
+	}
+	return project.SanitizeURL(s)
+}
+
+func exportPortableProjects(in []project.ProjectConfig) []project.ProjectConfig {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]project.ProjectConfig, 0, len(in))
+	for _, p := range in {
+		cp := CloneProjectConfig(p)
+		cp.Relay.URL = sanitizePortableProjectURL(cp.Relay.URL)
+		if cp.Relay.EffectiveMode() == project.RelayModeExternal && cp.Relay.URL == "" {
+			// Fall back to hub_mirror when external relay pointed at a machine-local path.
+			cp.Relay.Mode = project.RelayModeHubMirror
+		}
+		if cp.Upstream != nil {
+			cp.Upstream.URL = sanitizePortableProjectURL(cp.Upstream.URL)
+			if cp.Upstream.URL == "" && cp.Upstream.CredEnvVar == "" {
+				cp.Upstream = nil
+			}
+		}
+		out = append(out, cp)
+	}
+	return out
+}
+
+func mergePortableProjects(local, remote []project.ProjectConfig) ([]project.ProjectConfig, bool) {
+	out := CloneProjects(local)
+	idxByID := make(map[string]int, len(out))
+	for i, p := range out {
+		idxByID[p.ID] = i
+	}
+	changed := false
+	for _, rp := range remote {
+		cand := CloneProjectConfig(rp)
+		cand.ID = strings.TrimSpace(cand.ID)
+		if err := ValidateProjectConfig(cand); err != nil {
+			continue
+		}
+		if cand.Name == "" {
+			cand.Name = cand.ID
+		}
+		if idx, exists := idxByID[cand.ID]; exists {
+			cur := out[idx]
+			// Strictly preserve local ${VAR} references on relay/upstream URLs.
+			if ContainsEnvRef(cur.Relay.URL) {
+				cand.Relay.URL = cur.Relay.URL
+			}
+			if cur.Upstream != nil && ContainsEnvRef(cur.Upstream.URL) {
+				if cand.Upstream == nil {
+					u := *cur.Upstream
+					cand.Upstream = &u
+				} else {
+					cand.Upstream.URL = cur.Upstream.URL
+				}
+			}
+			if cand.CreatedAt == "" {
+				cand.CreatedAt = cur.CreatedAt
+			}
+			if cand.RootCommit == "" {
+				cand.RootCommit = cur.RootCommit
+			}
+			if cand.CanonicalOrigin == "" {
+				cand.CanonicalOrigin = cur.CanonicalOrigin
+			}
+			if !reflect.DeepEqual(cur, cand) {
+				out[idx] = cand
+				changed = true
+			}
+		} else {
+			idxByID[cand.ID] = len(out)
+			out = append(out, cand)
+			changed = true
+		}
+	}
+	if !changed {
+		return local, false
+	}
+	return out, true
 }

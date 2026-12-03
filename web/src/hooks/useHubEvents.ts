@@ -83,6 +83,7 @@ export interface UseHubEventsOpts {
   setApprovals: React.Dispatch<React.SetStateAction<PendingApproval[]>>;
   setRoutineRefreshSeq: React.Dispatch<React.SetStateAction<number>>;
   setClusterRefreshSeq?: React.Dispatch<React.SetStateAction<number>>;
+  setProjectRefreshSeq?: React.Dispatch<React.SetStateAction<number>>;
   setUpdateStatus: React.Dispatch<React.SetStateAction<UpdateStatus | null>>;
   setCacheProbeEvent: React.Dispatch<React.SetStateAction<{ seq: number; job: CacheProbeJob } | null>>;
   setLocalEmbedEvent: React.Dispatch<React.SetStateAction<LocalEmbedStatusEvent | null>>;
@@ -131,6 +132,7 @@ export function useHubEvents(opts: UseHubEventsOpts) {
         cur.refreshUpdateStatus(),
       ]);
       cur.setClusterRefreshSeq?.((n) => n + 1);
+      cur.setProjectRefreshSeq?.((n) => n + 1);
     } finally {
       resyncInFlightRef.current = false;
     }
@@ -488,6 +490,18 @@ export function useHubEvents(opts: UseHubEventsOpts) {
 
     on('sync_conflict_resolved', () => {
       optsRef.current.setClusterRefreshSeq?.((n) => n + 1);
+    });
+
+    on('projects_changed', () => {
+      optsRef.current.setProjectRefreshSeq?.((n) => n + 1);
+    });
+
+    on('project_updated', () => {
+      optsRef.current.setProjectRefreshSeq?.((n) => n + 1);
+    });
+
+    on('project_synced', () => {
+      optsRef.current.setProjectRefreshSeq?.((n) => n + 1);
     });
 
     on('sync_merged', ({ payload }: { payload?: { messagesSynced?: number } }) => {

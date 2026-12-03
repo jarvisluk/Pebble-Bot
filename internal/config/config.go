@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bot-hub/internal/project"
 	"fmt"
 	"strings"
 	"time"
@@ -194,11 +195,57 @@ type DeviceTokenConfig struct {
 
 // NodeWorkspaceConfig defines an authorized workspace directory exposed by a node.
 type NodeWorkspaceConfig struct {
-	ID            string `json:"id"`
-	Name          string `json:"name,omitempty"`
-	Path          string `json:"path"`
-	IsGit         bool   `json:"isGit,omitempty"`
-	DefaultBranch string `json:"defaultBranch,omitempty"`
+	ID              string `json:"id"`
+	Name            string `json:"name,omitempty"`
+	Path            string `json:"path"`
+	IsGit           bool   `json:"isGit,omitempty"`
+	DefaultBranch   string `json:"defaultBranch,omitempty"`
+	ProjectID       string `json:"projectId,omitempty"`
+	SyncEnabled     *bool  `json:"syncEnabled,omitempty"`
+	AutoFastForward string `json:"autoFastForward,omitempty"`
+	ShadowWIP       *bool  `json:"shadowWip,omitempty"`
+	RootCommit      string `json:"rootCommit,omitempty"`
+	CanonicalOrigin string `json:"canonicalOrigin,omitempty"`
+	UpstreamURL     string `json:"upstreamUrl,omitempty"`
+}
+
+// IsSyncEnabled reports whether project Git sync is enabled for this workspace mount.
+func (w NodeWorkspaceConfig) IsSyncEnabled() bool {
+	return strings.TrimSpace(w.ProjectID) != "" && (w.SyncEnabled == nil || *w.SyncEnabled)
+}
+
+// CloneProjectConfig returns a deep copy of p so callers can mutate pointers safely.
+func CloneProjectConfig(p project.ProjectConfig) project.ProjectConfig {
+	cp := p
+	if p.Upstream != nil {
+		u := *p.Upstream
+		if p.Upstream.MirrorFetch != nil {
+			v := *p.Upstream.MirrorFetch
+			u.MirrorFetch = &v
+		}
+		cp.Upstream = &u
+	}
+	if p.Sync.AutoPush != nil {
+		v := *p.Sync.AutoPush
+		cp.Sync.AutoPush = &v
+	}
+	if p.Sync.AutoFetch != nil {
+		v := *p.Sync.AutoFetch
+		cp.Sync.AutoFetch = &v
+	}
+	return cp
+}
+
+// CloneProjects returns a deep copy of a ProjectConfig slice.
+func CloneProjects(in []project.ProjectConfig) []project.ProjectConfig {
+	if in == nil {
+		return nil
+	}
+	out := make([]project.ProjectConfig, len(in))
+	for i, p := range in {
+		out[i] = CloneProjectConfig(p)
+	}
+	return out
 }
 
 // NodeConfig configures local node agent capabilities when acting as a remote executor.
@@ -824,10 +871,11 @@ type HubConfig struct {
 	SharedDir           string                `json:"sharedDir,omitempty"`
 	StateFile           string                `json:"stateFile,omitempty"`
 	MessagesDir         string                `json:"messagesDir,omitempty"`
-	HTTP                HTTPConfig            `json:"http,omitempty"`
-	Node                *NodeConfig           `json:"node,omitempty"`
-	Sync                *SyncConfig           `json:"sync,omitempty"`
-	Push                PushConfig            `json:"push,omitempty"`
+	HTTP                HTTPConfig              `json:"http,omitempty"`
+	Node                *NodeConfig             `json:"node,omitempty"`
+	Sync                *SyncConfig             `json:"sync,omitempty"`
+	Projects            []project.ProjectConfig `json:"projects,omitempty"`
+	Push                PushConfig              `json:"push,omitempty"`
 	Memory              *MemoryConfig         `json:"memory,omitempty"`
 	SessionContext      *SessionContextConfig `json:"sessionContext,omitempty"`
 	Bots                []BotConfig           `json:"bots"`

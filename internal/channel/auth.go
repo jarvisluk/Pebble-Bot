@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/node"
+	"bot-hub/internal/project"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -256,6 +257,44 @@ func isNodeAgentRoute(method, reqPath string) bool {
 	}
 }
 
+func isGitSmartHTTPRoute(method, reqPath string) bool {
+	projectID, subPath, ok := project.ParseSmartHTTPRoute("/api/git/", cleanAPIPath(reqPath))
+	if !ok || project.ValidateProjectID(projectID) != nil {
+		return false
+	}
+	switch subPath {
+	case "info/refs":
+		return method == http.MethodGet
+	case "git-upload-pack", "git-receive-pack":
+		return method == http.MethodPost
+	default:
+		return false
+	}
+}
+
+func isScopedProjectRoute(method, reqPath string) bool {
+	p := cleanAPIPath(reqPath)
+	if p == "/api/projects" {
+		return method == http.MethodGet
+	}
+	if !strings.HasPrefix(p, "/api/projects/") {
+		return false
+	}
+	parts := strings.Split(strings.TrimPrefix(p, "/api/projects/"), "/")
+	if len(parts) == 1 && isSingleSegment(parts[0]) {
+		return method == http.MethodGet
+	}
+	if len(parts) == 2 && isSingleSegment(parts[0]) {
+		switch parts[1] {
+		case "status", "log", "diff":
+			return method == http.MethodGet
+		case "sync":
+			return method == http.MethodPost
+		}
+	}
+	return false
+}
+
 func nodeCallTargetFromPath(method, reqPath string) (string, bool) {
 	if method != http.MethodPost {
 		return "", false
@@ -462,11 +501,11 @@ func deviceTokenAllowsRequest(scopes []string, method, reqPath string) bool {
 		case "*", "all", "api", "hub":
 			return true
 		case "node", "nodes", "node:ws":
-			if isNodeAgentRoute(method, reqPath) {
+			if isNodeAgentRoute(method, reqPath) || isGitSmartHTTPRoute(method, reqPath) {
 				return true
 			}
 		case "node:agent", "agent":
-			if isNodeAgentRoute(method, reqPath) || isMCPRoute(method, reqPath) {
+			if isNodeAgentRoute(method, reqPath) || isGitSmartHTTPRoute(method, reqPath) || isMCPRoute(method, reqPath) {
 				return true
 			}
 		case "mcp":
@@ -547,7 +586,7 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 		return false
 	}
 
-	if isMCPRoute(method, cp) {
+	if isMCPRoute(method, cp) || isScopedProjectRoute(method, cp) {
 		return true
 	}
 

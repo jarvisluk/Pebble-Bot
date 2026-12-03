@@ -118,6 +118,7 @@ func TestUnifiedPolicyAllowlistAndCoordinatorApprove(t *testing.T) {
 		CapTaskRead, CapTaskMutate, CapTaskApprove,
 		CapMemoryRead, CapMemoryMutate,
 		CapNodeList,
+		CapProjectRead, CapProjectSync, CapProjectAdmin,
 		CapDesktopRead, CapDesktopTask, CapDesktopAdmin,
 		CapStageOpen, CapUpdate,
 	}

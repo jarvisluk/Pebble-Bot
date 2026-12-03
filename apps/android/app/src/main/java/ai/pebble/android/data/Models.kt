@@ -563,6 +563,12 @@ data class NodeWorkspace(
     val path: String,
     val isGit: Boolean? = null,
     val defaultBranch: String? = null,
+    val projectId: String? = null,
+    val syncEnabled: Boolean? = null,
+    val autoFastForward: String? = null,
+    val shadowWip: Boolean? = null,
+    val rootCommit: String? = null,
+    val canonicalOrigin: String? = null,
 )
 
 @Serializable
@@ -1378,6 +1384,441 @@ data class UpdateStatus(
 ) {
     val isApplying: Boolean
         get() = state == "downloading" || state == "verifying" || state == "waiting_idle" || state == "draining" || state == "restarting"
+}
+
+// MARK: Project Git History Sync
+
+@Serializable
+data class ProjectRelay(
+    val mode: String = "hub_mirror",
+    val url: String = "",
+    val refNamespace: String = "refs/nodes",
+    val credEnvVar: String = "",
+) {
+    val effectiveMode: String
+        get() = if (mode.trim().lowercase() == "external") "external" else "hub_mirror"
+
+    val effectiveRefNamespace: String
+        get() = refNamespace.trim().ifEmpty { "refs/nodes" }
+
+    fun toBodyMap(): Map<String, Any?> = buildMap {
+        put("mode", effectiveMode)
+        if (url.trim().isNotEmpty()) put("url", url.trim())
+        put("refNamespace", effectiveRefNamespace)
+        if (credEnvVar.trim().isNotEmpty()) put("credEnvVar", credEnvVar.trim())
+    }
+}
+
+@Serializable
+data class ProjectUpstream(
+    val url: String = "",
+    val mirrorFetch: Boolean? = null,
+    val intervalSec: Int = 0,
+    val credEnvVar: String = "",
+) {
+    val shouldMirrorFetch: Boolean
+        get() = url.trim().isNotEmpty() && (mirrorFetch != false)
+
+    val effectiveIntervalSec: Int
+        get() = if (intervalSec > 0) intervalSec else 300
+
+    fun toBodyMap(): Map<String, Any?> = buildMap {
+        put("url", url.trim())
+        mirrorFetch?.let { put("mirrorFetch", it) }
+        if (intervalSec > 0) put("intervalSec", intervalSec)
+        if (credEnvVar.trim().isNotEmpty()) put("credEnvVar", credEnvVar.trim())
+    }
+}
+
+@Serializable
+data class ProjectSyncPolicy(
+    val autoPush: Boolean? = null,
+    val autoFetch: Boolean? = null,
+    val intervalSec: Int = 0,
+    val shadowWip: Boolean = false,
+    val autoFastForward: String = "off",
+) {
+    val isAutoPush: Boolean get() = autoPush != false
+    val isAutoFetch: Boolean get() = autoFetch != false
+    val effectiveIntervalSec: Int get() = if (intervalSec > 0) intervalSec else 60
+    val effectiveAutoFastForward: String
+        get() = when (autoFastForward.trim().lowercase()) {
+            "non_current" -> "non_current"
+            "clean_current" -> "clean_current"
+            else -> "off"
+        }
+
+    fun toBodyMap(): Map<String, Any?> = buildMap {
+        put("autoPush", isAutoPush)
+        put("autoFetch", isAutoFetch)
+        put("intervalSec", effectiveIntervalSec)
+        put("shadowWip", shadowWip)
+        put("autoFastForward", effectiveAutoFastForward)
+    }
+}
+
+@Serializable
+data class ProjectConfig(
+    val id: String = "",
+    val name: String = "",
+    val description: String = "",
+    val defaultBranch: String = "",
+    val rootCommit: String = "",
+    val canonicalOrigin: String = "",
+    val relay: ProjectRelay = ProjectRelay(),
+    val upstream: ProjectUpstream? = null,
+    val sync: ProjectSyncPolicy = ProjectSyncPolicy(),
+    val createdAt: String = "",
+    val updatedAt: String = "",
+) {
+    val displayName: String get() = name.trim().ifEmpty { id }
+    val hasUpstream: Boolean get() = upstream?.url?.trim()?.isNotEmpty() == true
+}
+
+@Serializable
+data class ProjectMount(
+    val nodeId: String = "",
+    val nodeName: String = "",
+    val online: Boolean = false,
+    val workspaceId: String = "",
+    val path: String = "",
+    val currentBranch: String = "",
+    val dirty: Boolean = false,
+    val syncEnabled: Boolean = true,
+    val lastSyncAt: String = "",
+    val lastError: String = "",
+    val autoFastForward: String? = null,
+    val shadowWip: Boolean? = null,
+) {
+    val displayNodeName: String get() = nodeName.trim().ifEmpty { nodeId }
+}
+
+@Serializable
+data class ProjectBranchRef(
+    val name: String = "",
+    val fullRef: String = "",
+    val sha: String = "",
+    val shortSha: String = "",
+    val author: String = "",
+    val subject: String = "",
+    val committedAt: String = "",
+) {
+    val displayShortSha: String get() = shortSha.ifEmpty { sha.take(7) }
+}
+
+@Serializable
+data class ProjectNodeStatus(
+    val nodeId: String = "",
+    val branches: List<ProjectBranchRef> = emptyList(),
+    val tags: List<ProjectBranchRef> = emptyList(),
+    val wipRefs: List<ProjectBranchRef> = emptyList(),
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class ProjectUpstreamMirrorState(
+    val url: String = "",
+    val defaultBranch: String = "",
+    val branches: List<ProjectBranchRef> = emptyList(),
+    val tags: List<ProjectBranchRef> = emptyList(),
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class ProjectBranchNodeComparison(
+    val nodeId: String = "",
+    val fullRef: String = "",
+    val sha: String = "",
+    val shortSha: String = "",
+    val ahead: Int = 0,
+    val behind: Int = 0,
+    val status: String = "synced",
+    val committedAt: String = "",
+) {
+    val displayShortSha: String get() = shortSha.ifEmpty { sha.take(7) }
+}
+
+@Serializable
+data class ProjectBranchComparison(
+    val branch: String = "",
+    val baselineRef: String = "",
+    val baselineName: String = "",
+    val baselineSha: String = "",
+    val diverged: Boolean = false,
+    val nodes: List<ProjectBranchNodeComparison> = emptyList(),
+)
+
+@Serializable
+data class ProjectStatus(
+    val projectId: String = "",
+    val exists: Boolean = false,
+    val defaultBranch: String = "",
+    val rootCommit: String = "",
+    val updatedAt: String = "",
+    val upstream: ProjectUpstreamMirrorState? = null,
+    val nodes: List<ProjectNodeStatus> = emptyList(),
+    val comparisons: List<ProjectBranchComparison> = emptyList(),
+)
+
+@Serializable
+data class ProjectView(
+    val config: ProjectConfig = ProjectConfig(),
+    val mounts: List<ProjectMount> = emptyList(),
+    val mirror: ProjectStatus? = null,
+) {
+    val id: String get() = config.id
+}
+
+@Serializable
+data class ProjectsResp(
+    val projects: List<ProjectView> = emptyList(),
+)
+
+@Serializable
+data class ProjectLogEntry(
+    val sha: String = "",
+    val shortSha: String = "",
+    val author: String = "",
+    val email: String = "",
+    val date: String = "",
+    val subject: String = "",
+) {
+    val displayShortSha: String get() = shortSha.ifEmpty { sha.take(7) }
+}
+
+@Serializable
+data class ProjectLogResp(
+    val projectId: String = "",
+    val ref: String = "",
+    val commits: List<ProjectLogEntry> = emptyList(),
+)
+
+@Serializable
+data class ProjectDiffFile(
+    val path: String = "",
+    val status: String = "",
+    val additions: Int = 0,
+    val deletions: Int = 0,
+)
+
+@Serializable
+data class ProjectDiffResult(
+    val projectId: String = "",
+    val fromRef: String = "",
+    val toRef: String = "",
+    val files: List<ProjectDiffFile> = emptyList(),
+    val patch: String = "",
+    val truncated: Boolean = false,
+)
+
+@Serializable
+data class ProjectUpstreamFetchResult(
+    val projectId: String = "",
+    val upstreamUrl: String = "",
+    val defaultBranch: String = "",
+    val rootCommit: String = "",
+    val branchCount: Int = 0,
+    val tagCount: Int = 0,
+    val changed: Boolean = false,
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class ProjectPushResult(
+    val pushed: Boolean = false,
+    val deferred: Boolean = false,
+    val busyOp: String = "",
+    val refsDigest: String = "",
+    val pushedRefs: List<String> = emptyList(),
+    val wipRef: String = "",
+    val wipSkippedSensitive: Int = 0,
+    val rootCommit: String = "",
+)
+
+@Serializable
+data class ProjectFastForwardAction(
+    val branch: String = "",
+    val fromSha: String = "",
+    val toSha: String = "",
+    val source: String = "",
+)
+
+@Serializable
+data class ProjectFetchResult(
+    val fetched: Boolean = false,
+    val deferred: Boolean = false,
+    val busyOp: String = "",
+    val updatedRefs: List<String> = emptyList(),
+    val fastForwarded: List<ProjectFastForwardAction> = emptyList(),
+    val skippedFf: List<String> = emptyList(),
+)
+
+@Serializable
+data class ProjectNodeSyncResult(
+    val nodeId: String = "",
+    val ok: Boolean = false,
+    val push: ProjectPushResult? = null,
+    val fetch: ProjectFetchResult? = null,
+    val error: String = "",
+)
+
+@Serializable
+data class ProjectSyncResult(
+    val projectId: String = "",
+    val upstream: ProjectUpstreamFetchResult? = null,
+    val nodes: List<ProjectNodeSyncResult> = emptyList(),
+)
+
+@Serializable
+data class ProjectRepoProbe(
+    val isGit: Boolean = false,
+    val repoRoot: String = "",
+    val commonDir: String = "",
+    val gitDir: String = "",
+    val rootCommit: String = "",
+    val canonicalOrigin: String = "",
+    val originUrl: String = "",
+    val defaultBranch: String = "",
+    val currentBranch: String = "",
+    val headSha: String = "",
+    val dirty: Boolean = false,
+    val busyOp: String = "",
+)
+
+@Serializable
+data class ProjectAttachResult(
+    val attached: Boolean? = null,
+    val workspaceId: String = "",
+    val probe: ProjectRepoProbe? = null,
+    val config: ProjectConfig? = null,
+    val mounts: List<ProjectMount>? = null,
+    val mirror: ProjectStatus? = null,
+)
+
+@Serializable
+data class ProjectCheckoutResult(
+    val targetDir: String = "",
+    val clonedFrom: String = "",
+    val originUrl: String = "",
+    val relayUrl: String = "",
+    val currentBranch: String = "",
+    val headSha: String = "",
+    val rootCommit: String = "",
+    val workspaceId: String = "",
+)
+
+@Serializable
+data class ProjectInitialMountRequest(
+    val nodeId: String = "local",
+    val workspaceId: String = "",
+    val path: String = "",
+) {
+    fun toBodyMap(): Map<String, Any?> = buildMap {
+        put("nodeId", nodeId.trim().ifEmpty { "local" })
+        if (workspaceId.trim().isNotEmpty()) put("workspaceId", workspaceId.trim())
+        if (path.trim().isNotEmpty()) put("path", path.trim())
+    }
+}
+
+@Serializable
+data class CreateProjectRequest(
+    val id: String,
+    val name: String = "",
+    val description: String = "",
+    val defaultBranch: String = "",
+    val relay: ProjectRelay = ProjectRelay(),
+    val upstream: ProjectUpstream? = null,
+    val sync: ProjectSyncPolicy = ProjectSyncPolicy(),
+    val initialMount: ProjectInitialMountRequest? = null,
+) {
+    fun toBodyMap(): Map<String, Any?> = buildMap {
+        put("id", id.trim())
+        if (name.trim().isNotEmpty()) put("name", name.trim())
+        if (description.trim().isNotEmpty()) put("description", description.trim())
+        if (defaultBranch.trim().isNotEmpty()) put("defaultBranch", defaultBranch.trim())
+        put("relay", relay.toBodyMap())
+        upstream?.let { u ->
+            if (u.url.trim().isNotEmpty()) {
+                put("upstream", u.toBodyMap())
+            }
+        }
+        put("sync", sync.toBodyMap())
+        initialMount?.let { put("initialMount", it.toBodyMap()) }
+    }
+}
+
+@Serializable
+data class UpdateProjectRequest(
+    val name: String? = null,
+    val description: String? = null,
+    val defaultBranch: String? = null,
+    val relay: ProjectRelay? = null,
+    val upstream: ProjectUpstream? = null,
+    val sync: ProjectSyncPolicy? = null,
+) {
+    fun toBodyMap(): Map<String, Any?> = buildMap {
+        name?.let { put("name", it.trim()) }
+        description?.let { put("description", it.trim()) }
+        defaultBranch?.let { put("defaultBranch", it.trim()) }
+        relay?.let { put("relay", it.toBodyMap()) }
+        upstream?.let { put("upstream", it.toBodyMap()) }
+        sync?.let { put("sync", it.toBodyMap()) }
+    }
+}
+
+@Serializable
+data class AttachProjectRequest(
+    val nodeId: String = "local",
+    val workspaceId: String = "",
+    val path: String = "",
+    val syncEnabled: Boolean = true,
+    val autoFastForward: String = "",
+    val shadowWip: Boolean? = null,
+) {
+    fun toBodyMap(): Map<String, Any?> = buildMap {
+        put("nodeId", nodeId.trim().ifEmpty { "local" })
+        if (workspaceId.trim().isNotEmpty()) put("workspaceId", workspaceId.trim())
+        if (path.trim().isNotEmpty()) put("path", path.trim())
+        put("syncEnabled", syncEnabled)
+        if (autoFastForward.trim().isNotEmpty()) put("autoFastForward", autoFastForward.trim())
+        shadowWip?.let { put("shadowWip", it) }
+    }
+}
+
+@Serializable
+data class CheckoutProjectRequest(
+    val nodeId: String = "local",
+    val targetDir: String,
+    val workspaceName: String = "",
+    val fromRef: String = "",
+    val branch: String = "",
+    val allowUpstream: Boolean = true,
+    val registerWorkspace: Boolean = true,
+) {
+    fun toBodyMap(): Map<String, Any?> = buildMap {
+        put("nodeId", nodeId.trim().ifEmpty { "local" })
+        put("targetDir", targetDir.trim())
+        if (workspaceName.trim().isNotEmpty()) put("workspaceName", workspaceName.trim())
+        if (fromRef.trim().isNotEmpty()) put("fromRef", fromRef.trim())
+        if (branch.trim().isNotEmpty()) put("branch", branch.trim())
+        put("allowUpstream", allowUpstream)
+        put("registerWorkspace", registerWorkspace)
+    }
+}
+
+@Serializable
+data class SyncProjectRequest(
+    val nodeIds: List<String> = emptyList(),
+    val direction: String = "both",
+    val fetchUpstream: Boolean? = null,
+    val autoFastForward: String = "",
+) {
+    fun toBodyMap(): Map<String, Any?> = buildMap {
+        if (nodeIds.isNotEmpty()) put("nodeIds", nodeIds)
+        put("direction", direction.trim().ifEmpty { "both" })
+        fetchUpstream?.let { put("fetchUpstream", it) }
+        if (autoFastForward.trim().isNotEmpty()) put("autoFastForward", autoFastForward.trim())
+    }
 }
 
 fun JsonElement?.asDisplayString(): String? {

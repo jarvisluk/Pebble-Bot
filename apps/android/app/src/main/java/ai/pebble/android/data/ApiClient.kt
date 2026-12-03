@@ -11,6 +11,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
 import okhttp3.Call
 import okhttp3.HttpUrl
@@ -623,6 +624,89 @@ class ApiClient(
         dest.writeBytes(bytes)
         dest
     }
+
+    // MARK: Project Git History Sync
+
+    suspend fun listProjects(): ProjectsResp = call("/api/projects")
+
+    suspend fun getProject(id: String): ProjectView =
+        call("/api/projects/${encodeURIComponent(id)}")
+
+    suspend fun createProject(req: CreateProjectRequest): ProjectView =
+        call("/api/projects", method = "POST", body = req.toBodyMap(), longTimeout = true)
+
+    suspend fun updateProject(id: String, req: UpdateProjectRequest): ProjectView {
+        val text = rawText(
+            "/api/projects/${encodeURIComponent(id)}",
+            method = "PATCH",
+            body = req.toBodyMap(),
+        ).ifBlank { "{}" }
+        val obj = HubJson.parseToJsonElement(text).jsonObject
+        return if (obj["config"] is JsonObject) {
+            HubJson.decodeFromJsonElement(obj)
+        } else {
+            ProjectView(config = HubJson.decodeFromJsonElement(obj))
+        }
+    }
+
+    suspend fun deleteProject(id: String, deleteMirror: Boolean = false) {
+        val qs = if (deleteMirror) "?deleteMirror=true" else ""
+        rawText("/api/projects/${encodeURIComponent(id)}$qs", method = "DELETE")
+    }
+
+    suspend fun attachProject(id: String, req: AttachProjectRequest): ProjectAttachResult =
+        call(
+            "/api/projects/${encodeURIComponent(id)}/attach",
+            method = "POST",
+            body = req.toBodyMap(),
+            longTimeout = true,
+        )
+
+    suspend fun checkoutProject(id: String, req: CheckoutProjectRequest): ProjectCheckoutResult =
+        call(
+            "/api/projects/${encodeURIComponent(id)}/checkout",
+            method = "POST",
+            body = req.toBodyMap(),
+            longTimeout = true,
+        )
+
+    suspend fun syncProject(id: String, req: SyncProjectRequest = SyncProjectRequest()): ProjectSyncResult =
+        call(
+            "/api/projects/${encodeURIComponent(id)}/sync",
+            method = "POST",
+            body = req.toBodyMap(),
+            longTimeout = true,
+        )
+
+    suspend fun getProjectStatus(id: String): ProjectStatus {
+        val text = rawText("/api/projects/${encodeURIComponent(id)}/status").ifBlank { "{}" }
+        val obj = HubJson.parseToJsonElement(text).jsonObject
+        val target = (obj["mirror"] as? JsonObject) ?: obj
+        return HubJson.decodeFromJsonElement(target)
+    }
+
+    suspend fun getProjectLog(id: String, ref: String, limit: Int = 20): ProjectLogResp {
+        val params = mutableListOf<String>()
+        if (ref.isNotBlank()) params.add("ref=${encodeURIComponent(ref)}")
+        if (limit > 0) params.add("limit=$limit")
+        val qs = if (params.isEmpty()) "" else "?" + params.joinToString("&")
+        return call("/api/projects/${encodeURIComponent(id)}/log$qs")
+    }
+
+    suspend fun getProjectDiff(
+        id: String,
+        fromRef: String,
+        toRef: String,
+        maxBytes: Int? = null,
+    ): ProjectDiffResult {
+        val params = mutableListOf(
+            "from=${encodeURIComponent(fromRef)}",
+            "to=${encodeURIComponent(toRef)}",
+        )
+        if (maxBytes != null && maxBytes > 0) params.add("maxBytes=$maxBytes")
+        return call("/api/projects/${encodeURIComponent(id)}/diff?${params.joinToString("&")}")
+    }
+
 }
 
 class EventStream {

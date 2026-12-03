@@ -20,6 +20,7 @@ import { GeneralTab } from './GeneralTab';
 import { MemoryTab } from './MemoryTab';
 import { ModelsTab } from './ModelsTab';
 import { NetworkTab } from './NetworkTab';
+import { ProjectsTab } from './ProjectsTab';
 import type { CacheProbeEvent } from './CacheWindowsCard';
 
 interface SettingsViewProps {
@@ -37,8 +38,10 @@ interface SettingsViewProps {
   canApplyUpdate: boolean;
   models: Record<string, string[]>;
   modelNames?: Record<string, Record<string, string>>;
+  nodes: NodeInfo[];
   nodesFromEvents: NodeInfo[] | null;
   clusterRefreshSeq?: number;
+  projectRefreshSeq?: number;
   cacheProbeEvent: CacheProbeEvent | null;
   localEmbedEvent: LocalEmbedStatusEvent | null;
   lang: ResolvedLang;
@@ -80,8 +83,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   canApplyUpdate,
   models,
   modelNames = {},
+  nodes,
   nodesFromEvents,
   clusterRefreshSeq = 0,
+  projectRefreshSeq = 0,
   cacheProbeEvent,
   localEmbedEvent,
   lang,
@@ -174,17 +179,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   );
 
   const titleKey =
-    tab === 'remote'
-      ? 'tabRemote'
-      : tab === 'desktop'
-        ? 'tabDesktop'
-        : tab === 'memory'
-          ? 'tabMemory'
-          : tab === 'context'
-            ? 'tabContext'
-            : tab === 'general'
-              ? 'tabGeneral'
-              : 'tabModels';
+    tab === 'projects'
+      ? 'tabProjects'
+      : tab === 'remote'
+        ? 'tabRemote'
+        : tab === 'desktop'
+          ? 'tabDesktop'
+          : tab === 'memory'
+            ? 'tabMemory'
+            : tab === 'context'
+              ? 'tabContext'
+              : tab === 'general'
+                ? 'tabGeneral'
+                : 'tabModels';
 
   const activePane = !hidden;
 
@@ -331,6 +338,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onToast={onToast}
               onConfirm={onConfirm}
               onOpenDesktopTarget={onOpenDesktopTarget}
+            />
+          )}
+          {tab === 'projects' && (
+            <ProjectsTab
+              active={activePane}
+              projectRefreshSeq={projectRefreshSeq}
+              nodes={nodes}
+              lang={lang}
+              onToast={onToast}
             />
           )}
         </div>

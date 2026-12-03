@@ -120,6 +120,8 @@ func runRippleCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 		setupCmd := fs.String("setup-cmd", "", "optional shell command to bootstrap fresh worktrees")
 		device := fs.String("device", "", "optional target device ID (default local)")
 		workspaceID := fs.String("workspace-id", "", "optional remote workspace ID")
+		projectID := fs.String("project", "", "optional synced project ID")
+		fromRef := fs.String("from-ref", "", "optional starting Git ref for worktree handoff (e.g. refs/nodes/<node>/heads/<branch>)")
 		permMode := fs.String("permission-mode", "", "optional permission mode (auto|ask|plan)")
 		forkFrom := fs.String("fork-from", "", "optional source member alias or 'coordinator' to fork context from")
 		timeout := fs.Int("timeout", 0, "optional per-turn timeout in seconds")
@@ -157,6 +159,8 @@ func runRippleCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 			SetupCmd:       *setupCmd,
 			DeviceID:       *device,
 			WorkspaceID:    *workspaceID,
+			ProjectID:      *projectID,
+			FromRef:        *fromRef,
 			PermissionMode: *permMode,
 			ForkFrom:       *forkFrom,
 			TimeoutSec:     *timeout,

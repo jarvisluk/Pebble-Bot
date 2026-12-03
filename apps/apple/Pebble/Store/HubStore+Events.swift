@@ -192,6 +192,23 @@ extension HubStore {
             if let bid = (p["id"] as? String) ?? (p["botId"] as? String) { removeBotState(bid) }
         case "nodes_changed":
             if let arr = p["nodes"], let list = decodeAny(arr, as: [NodeInfo].self) { nodes = list }
+        case "projects_changed", "project_updated", "project_synced":
+            let projectId = (p["projectId"] as? String) ?? (p["id"] as? String) ?? ""
+            let action = (p["action"] as? String) ?? ""
+            let seq = connSeq
+            Task { [weak self] in
+                guard let self, self.connSeq == seq else { return }
+                if !projectId.isEmpty,
+                   action != "deleted",
+                   self.projects.contains(where: { $0.id == projectId }) {
+                    _ = try? await self.refreshProject(id: projectId)
+                    if self.projectStatuses[projectId] != nil {
+                        _ = try? await self.refreshProjectStatus(id: projectId)
+                    }
+                } else {
+                    _ = try? await self.refreshProjects(quiet: true)
+                }
+            }
         case "desktop_target":
             if let at = decodeAny(p, as: ActiveDesktopTarget.self) { activeDesktopTarget = at }
         case "stage_open":

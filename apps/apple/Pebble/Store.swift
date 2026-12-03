@@ -78,6 +78,11 @@ final class HubStore {
     var modelNames: [String: [String: String]] = [:]
     var modelsGeneration = 0
     var nodes: [NodeInfo] = []
+    var projects: [ProjectItem] = []
+    var projectStatuses: [String: ProjectStatus] = [:]
+    var projectsLoading = false
+    var projectsSyncingIds: Set<String> = []
+    var projectsSyncingAll = false
     var tailcat: TailcatStatus?
     var mobileTailscale: MobileTailscaleStatus?
     var hostTailscale: HostTailscaleStatus?
