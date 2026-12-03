@@ -144,9 +144,9 @@ internal fun StageRippleView(
     var landConflictBranch by remember(botId, rippleId) { mutableStateOf<String?>(null) }
     var confirm by remember(botId, rippleId) { mutableStateOf<ConfirmItem?>(null) }
     var showCloseDialog by remember(botId, rippleId) { mutableStateOf(false) }
-    var closeCleanupWorktrees by remember(botId, rippleId) { mutableStateOf(false) }
+    var closeCleanupWorktrees by remember(botId, rippleId) { mutableStateOf(true) }
     var landMemberTarget by remember(botId, rippleId) { mutableStateOf<BotTask?>(null) }
-    var landMemberRemoveWorktree by remember(botId, rippleId) { mutableStateOf(false) }
+    var landMemberRemoveWorktree by remember(botId, rippleId) { mutableStateOf(true) }
     var forceRetireTarget by remember(botId, rippleId) { mutableStateOf<Pair<String, List<String>>?>(null) }
 
     // Add Member modal sheet state
@@ -481,7 +481,7 @@ internal fun StageRippleView(
                     }
                     OutlinedButton(
                         onClick = {
-                            closeCleanupWorktrees = false
+                            closeCleanupWorktrees = true
                             showCloseDialog = true
                         },
                         enabled = !busyAction,
@@ -807,7 +807,7 @@ internal fun StageRippleView(
                                         if (rawAlias.isNotEmpty() && taskCanLand(member)) {
                                             Button(
                                                 onClick = {
-                                                    landMemberRemoveWorktree = member.isTerminal
+                                                    landMemberRemoveWorktree = true
                                                     landMemberTarget = member
                                                 },
                                                 enabled = !busyAction,

@@ -201,7 +201,7 @@ By default (`PEBBLE_MCP_TOOLSET=core`, when unset), `tools/list` exposes **10 co
   - `pebble ripple model --id <rippleId> --alias <name> [--harness <h>] [--model <m>] [--reason "..."] [--no-resume]`
   - `pebble ripple land --id <rippleId> --alias <name> [--remove-worktree]`
   - `pebble ripple retire --id <rippleId> --alias <name> [--force]`
-  - `pebble ripple close|pause|resume --id <rippleId> [--summary "..."] [--cleanup-worktrees]`
+  - `pebble ripple close|pause|resume --id <rippleId> [--summary "..."] [--cleanup-worktrees=true|false] [--force]` (`close` defaults to `--cleanup-worktrees=true`, cleaning clean/landed worktrees & hidden refs while preserving dirty worktrees unless `--force`)
 - **Worktrees (Isolated Worktree Inventory & Garbage Collection)**:
   - `pebble worktree list [--bot <id>] [--repo <path>] [--status active|waiting|terminal_clean|terminal_dirty|orphan]`
   - `pebble worktree prune [--bot <id>] [--repo <path>] [--dry-run] [--include-dirty] [--older-than <hours>] [--orphan-only]`

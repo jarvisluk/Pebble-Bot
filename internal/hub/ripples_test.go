@@ -594,7 +594,24 @@ func TestRippleProjectScopedWorkdirTargetBranchSetupCmdAndCleanup(t *testing.T) 
 		t.Fatalf("expected system board post with targetBranch and commit SHA, posts=%+v", posts)
 	}
 
-	// Add a failing worker so it becomes already-terminal (failed) WITH a leftover worktree.
+	// Add a clean worker (no edits) AND a failing dirty worker (scratch.txt) so we verify safe clean-only cleanup vs explicit force.
+	cMembers, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{
+		Alias: "cleanw",
+		Role:  state.TaskRoleWorker,
+		Brief: "Inspect without editing",
+	})
+	if err != nil || len(cMembers) != 1 {
+		t.Fatalf("AddRippleMembers cleanw: %v", err)
+	}
+	waitCondition(t, 4*time.Second, "cleanw waiting", func() bool {
+		tk, err := h.GetTask(cMembers[0].ID)
+		return err == nil && tk.Status == state.TaskStatusWaiting
+	})
+	cleanWTPath := cMembers[0].WorktreePath
+	if cleanWTPath == "" {
+		t.Fatalf("expected cleanw to have worktree path")
+	}
+
 	fMembers, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{
 		Alias: "leftover",
 		Role:  state.TaskRoleWorker,
@@ -630,12 +647,39 @@ func TestRippleProjectScopedWorkdirTargetBranchSetupCmdAndCleanup(t *testing.T) 
 		t.Fatalf("expected temporary target worktree directory removed on close, stat err=%v", err)
 	}
 
-	// Idempotent post-close UpdateRipple(cleanupWorktrees=true) cleans up already-terminal leftover member worktree!
+	// Idempotent post-close UpdateRipple(cleanupWorktrees=true) MUST safely clean cleanw + qa's hidden refs
+	// while PRESERVING dirty leftover (scratch.txt) and posting a warning notice!
 	if _, err := h.UpdateRipple(ctx, r.ID, RippleUpdateRequest{CleanupWorktrees: true}); err != nil {
 		t.Fatalf("idempotent post-close UpdateRipple(cleanupWorktrees=true): %v", err)
 	}
+	if _, err := os.Stat(cleanWTPath); !os.IsNotExist(err) {
+		t.Fatalf("expected clean member worktree cleaned up, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(leftoverWTPath, "scratch.txt")); err != nil {
+		t.Fatalf("dirty leftover worktree must be preserved without ForceCleanupWorktrees: %v", err)
+	}
+	qaAfter, _ := h.GetTask(vMembers[0].ID)
+	if qaAfter.BaseRef != "" || qaAfter.CheckpointRef != "" {
+		t.Fatalf("expected current-isolation qa hidden refs cleared on cleanup, got %+v", qaAfter)
+	}
+	postsAfterClean, _ := h.ListRipplePosts(r.ID, state.RipplePostFilter{})
+	sawPreservedNotice := false
+	for _, p := range postsAfterClean {
+		if p.AuthorKind == state.RippleAuthorSystem && strings.Contains(p.Body, "@leftover") && strings.Contains(p.Body, "--force") {
+			sawPreservedNotice = true
+			break
+		}
+	}
+	if !sawPreservedNotice {
+		t.Fatalf("expected system notice about preserved dirty @leftover worktree, posts=%+v", postsAfterClean)
+	}
+
+	// Explicit ForceCleanupWorktrees=true removes the dirty leftover member worktree.
+	if _, err := h.UpdateRipple(ctx, r.ID, RippleUpdateRequest{CleanupWorktrees: true, ForceCleanupWorktrees: true}); err != nil {
+		t.Fatalf("post-close UpdateRipple(ForceCleanupWorktrees=true): %v", err)
+	}
 	if _, err := os.Stat(leftoverWTPath); !os.IsNotExist(err) {
-		t.Fatalf("expected leftover terminal member worktree cleaned up, stat err=%v", err)
+		t.Fatalf("expected dirty leftover member worktree cleaned up with ForceCleanupWorktrees=true, stat err=%v", err)
 	}
 	failedAfter, _ := h.GetTask(fMembers[0].ID)
 	if failedAfter.WorktreePath != "" || failedAfter.WorktreeBranch != "" {
@@ -1254,5 +1298,127 @@ func TestRipplePromptsUseCLIToolsNotNonCoreMCP(t *testing.T) {
 		if !strings.Contains(text, "pebble ripple post") {
 			t.Fatalf("prompt %s should instruct accurate CLI `pebble ripple post`, got:\n%s", name, text)
 		}
+	}
+}
+
+func TestRippleCloseSafeCleanupAndCoordinatorReminder(t *testing.T) {
+	t.Parallel()
+	repo := initWorktreeTestRepo(t, map[string][]byte{"base.txt": []byte("v1\n")})
+
+	var mu sync.Mutex
+	var coordPrompts []string
+	th := &taskTestHarness{
+		kind: "safeclose",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			switch opts.ExtraEnv["PEBBLE_RIPPLE_ALIAS"] {
+			case "landedw":
+				_ = os.WriteFile(filepath.Join(opts.Bot.Workspace, "landed.txt"), []byte("ok\n"), 0o644)
+			case "dirtyw":
+				_ = os.WriteFile(filepath.Join(opts.Bot.Workspace, "unlanded.txt"), []byte("keep\n"), 0o644)
+			case "tempw":
+				_ = os.WriteFile(filepath.Join(opts.Bot.Workspace, "tmp.txt"), []byte("scratch\n"), 0o644)
+			case "":
+				mu.Lock()
+				coordPrompts = append(coordPrompts, opts.Prompt)
+				mu.Unlock()
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s1", Text: "done"}, nil
+		},
+	}
+
+	h, _ := newTaskTestHub(t, th, func(cfg *config.HubConfig) {
+		cfg.Bots[0].Workspace = repo
+	})
+	ctx := context.Background()
+
+	r, err := h.CreateRipple(ctx, RippleCreateRequest{
+		BotID:   "ops",
+		Title:   "Safe Close",
+		Goal:    "Verify clean vs dirty cleanup on close",
+		Workdir: repo,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mLanded, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{Alias: "landedw", Role: state.TaskRoleWorker, Brief: "edit landed.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mDirty, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{Alias: "dirtyw", Role: state.TaskRoleWorker, Brief: "edit unlanded.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mTemp, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{Alias: "tempw", Role: state.TaskRoleWorker, Isolation: state.TaskIsolationTempDir, Brief: "write temp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mCur, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{Alias: "qa", Role: state.TaskRoleVerifier, Brief: "verify"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range []string{mLanded[0].ID, mDirty[0].ID, mTemp[0].ID, mCur[0].ID} {
+		waitCondition(t, 4*time.Second, "member waiting: "+id, func() bool {
+			tk, gerr := h.GetTask(id)
+			return gerr == nil && tk.Status == state.TaskStatusWaiting
+		})
+	}
+
+	// Verify Coordinator Reminder includes --remove-worktree and --cleanup-worktrees.
+	if _, err := h.PostRippleBoard(ctx, r.ID, RipplePostRequest{
+		AuthorKind:  state.RippleAuthorWorker,
+		AuthorID:    mCur[0].ID,
+		AuthorAlias: "qa",
+		Body:        "@coordinator ready to land",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitCondition(t, 4*time.Second, "coordinator woken with reminder", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(coordPrompts) > 0
+	})
+	mu.Lock()
+	gotCoordPrompt := coordPrompts[len(coordPrompts)-1]
+	mu.Unlock()
+	if !strings.Contains(gotCoordPrompt, "--remove-worktree") || !strings.Contains(gotCoordPrompt, "--cleanup-worktrees") {
+		t.Fatalf("expected Coordinator Reminder to include --remove-worktree and --cleanup-worktrees, got:\n%s", gotCoordPrompt)
+	}
+
+	// Land landedw WITHOUT removeWorktree so its worktree stays on disk, now clean (baseRef advanced).
+	if res, err := h.LandRippleMember(ctx, r.ID, "landedw", false); err != nil || !res.Landed || res.RemovedWorktree {
+		t.Fatalf("LandRippleMember(removeWorktree=false): res=%+v err=%v", res, err)
+	}
+
+	// Close Ripple directly with CleanupWorktrees=true (ForceCleanupWorktrees=false):
+	// - landedw (clean) -> REMOVED
+	// - tempw (temp_dir) -> REMOVED
+	// - qa (current hidden refs) -> refs REMOVED, repo files UNTOUCHED
+	// - dirtyw (unlanded.txt) -> PRESERVED
+	completed := state.RippleStatusCompleted
+	if _, err := h.UpdateRipple(ctx, r.ID, RippleUpdateRequest{
+		Status:           &completed,
+		Summary:          "Wrapped up",
+		CleanupWorktrees: true,
+	}); err != nil {
+		t.Fatalf("UpdateRipple close with safe cleanup: %v", err)
+	}
+
+	if _, err := os.Stat(mLanded[0].WorktreePath); !os.IsNotExist(err) {
+		t.Fatalf("expected clean landed member worktree removed on close, stat err=%v", err)
+	}
+	if _, err := os.Stat(mTemp[0].WorktreePath); !os.IsNotExist(err) {
+		t.Fatalf("expected temp_dir member removed on close, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(mDirty[0].WorktreePath, "unlanded.txt")); err != nil {
+		t.Fatalf("expected dirty member worktree preserved on safe close: %v", err)
+	}
+	qaAfter, _ := h.GetTask(mCur[0].ID)
+	if qaAfter.BaseRef != "" || qaAfter.CheckpointRef != "" {
+		t.Fatalf("expected current verifier hidden refs cleared on close, got %+v", qaAfter)
+	}
+	if got, _ := os.ReadFile(filepath.Join(repo, "landed.txt")); string(got) != "ok\n" {
+		t.Fatalf("expected landed.txt in main repo intact, got %q", string(got))
 	}
 }

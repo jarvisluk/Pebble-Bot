@@ -76,12 +76,13 @@ type RippleModelSwitchRequest struct {
 }
 
 type RippleUpdateRequest struct {
-	RippleID         string
-	Title            *string
-	Goal             *string
-	Status           *string
-	Summary          string
-	CleanupWorktrees bool
+	RippleID              string
+	Title                 *string
+	Goal                  *string
+	Status                *string
+	Summary               string
+	CleanupWorktrees      bool
+	ForceCleanupWorktrees bool
 }
 
 func (c *Client) ResolveRippleID(explicit string) string {
@@ -193,6 +194,9 @@ func (c *Client) UpdateRipple(ctx context.Context, req RippleUpdateRequest) ([]b
 	}
 	if req.CleanupWorktrees {
 		payload["cleanupWorktrees"] = true
+	}
+	if req.ForceCleanupWorktrees {
+		payload["forceCleanupWorktrees"] = true
 	}
 	return c.DoJSON(ctx, http.MethodPatch, "/api/ripples/"+url.PathEscape(rid), payload)
 }

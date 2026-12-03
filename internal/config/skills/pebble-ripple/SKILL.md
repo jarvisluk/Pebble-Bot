@@ -70,8 +70,9 @@ pebble ripple model --id <rid> --alias orders-api --harness claude --model sonne
 pebble ripple land --id <rid> --alias users-api --remove-worktree
 pebble ripple land --id <rid> --alias orders-api --remove-worktree
 
-# 7. Close the Ripple with --cleanup-worktrees (removes leftover worker worktrees and the temporary
-#    integration worktree while preserving --target-branch for review/PR) and report via send_message
+# 7. Close the Ripple (defaults to --cleanup-worktrees=true: safely removes clean/landed member
+#    worktrees, temp_dirs, hidden git refs, and the temporary integration worktree while preserving
+#    --target-branch and any unlanded dirty member worktrees; pass --force only to discard dirty worktrees)
 pebble ripple close --id <rid> --cleanup-worktrees \
   --summary "All handlers validated, verified, and landed on feat/api-validation."
 
@@ -86,5 +87,5 @@ pebble worktree prune
 - Always pass `--workdir <project-path>` when operating on an external project so workers and verifiers resolve the right git repository and isolation defaults.
 - Always verify diffs (`pebble ripple diff`) and run real checks inside the worker's `worktreePath` (or `targetWorktreePath`) before calling `pebble ripple land`.
 - Never force-retire (`--force`) a member with unlanded worktree changes unless intentionally discarding its work; retiring without `--force` returns a structured `409 worktree_unlanded_changes` error listing unlanded files.
-- Always pass `--remove-worktree` on `pebble ripple land` and `--cleanup-worktrees` on `pebble ripple close`, and periodically inspect `pebble worktree list` / `pebble worktree prune` to avoid disk buildup.
+- Always pass `--remove-worktree` on `pebble ripple land` when a worker has no further turns, and close finished Ripples via `pebble ripple close --cleanup-worktrees` (`close` safely cleans clean/landed worktrees and hidden git refs by default while preserving dirty unlanded worktrees unless `--force` is passed). Background GC also periodically reclaims expired clean/orphan worktrees, `temp_dir` scratch folders, and terminal hidden refs, and you can inspect/prune anytime with `pebble worktree list` / `pebble worktree prune`.
 - Keep board posts concise and evidence-backed (file paths, test commands, exit codes, diff summaries, commit SHAs).

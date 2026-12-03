@@ -27,9 +27,9 @@ struct StageRippleView: View {
     @State private var notice = ""
     @State private var confirm: ConfirmItem?
     @State private var showCloseConfirm = false
-    @State private var closeCleanupWorktrees = false
+    @State private var closeCleanupWorktrees = true
     @State private var landingMember: BotTask?
-    @State private var landRemoveWorktree = false
+    @State private var landRemoveWorktree = true
 
     // Add Member sheet state
     @State private var showAddMember = false
@@ -327,7 +327,7 @@ struct StageRippleView: View {
                     .disabled(busyAction)
 
                     Button(hub.t("rippleCloseBtn"), role: .destructive) {
-                        closeCleanupWorktrees = false
+                        closeCleanupWorktrees = true
                         showCloseConfirm = true
                     }
                     .buttonStyle(.bordered)
@@ -618,10 +618,10 @@ struct StageRippleView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
 
-                if let memberAlias = member.alias, !memberAlias.isEmpty, live {
+                if let memberAlias = member.alias, !memberAlias.isEmpty {
                     if canLand {
                         Button(hub.t("taskLandBtn")) {
-                            landRemoveWorktree = false
+                            landRemoveWorktree = true
                             landingMember = member
                         }
                         .buttonStyle(.borderedProminent)
@@ -630,31 +630,33 @@ struct StageRippleView: View {
                         .disabled(busyAction)
                     }
 
-                    if member.status == "waiting" || member.status == "paused_quota" {
-                        Button(hub.t("rippleSwitchModelBtn")) {
-                            switchHarness = member.harness ?? ""
-                            switchModel = member.model ?? ""
-                            switchReason = ""
-                            switchErr = ""
-                            switchingMember = member
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(busyAction)
-                    }
-
-                    if !member.isTerminal {
-                        Button(hub.t("rippleRetireBtn"), role: .destructive) {
-                            confirm = ConfirmItem(
-                                title: hub.t("rippleRetireConfirmTitle", ["alias": alias]),
-                                message: hub.t("rippleRetireConfirmDesc")
-                            ) {
-                                await performRetireMember(alias: memberAlias, force: false)
+                    if live {
+                        if member.status == "waiting" || member.status == "paused_quota" {
+                            Button(hub.t("rippleSwitchModelBtn")) {
+                                switchHarness = member.harness ?? ""
+                                switchModel = member.model ?? ""
+                                switchReason = ""
+                                switchErr = ""
+                                switchingMember = member
                             }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(busyAction)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(busyAction)
+
+                        if !member.isTerminal {
+                            Button(hub.t("rippleRetireBtn"), role: .destructive) {
+                                confirm = ConfirmItem(
+                                    title: hub.t("rippleRetireConfirmTitle", ["alias": alias]),
+                                    message: hub.t("rippleRetireConfirmDesc")
+                                ) {
+                                    await performRetireMember(alias: memberAlias, force: false)
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(busyAction)
+                        }
                     }
                 }
             }
@@ -1116,7 +1118,7 @@ struct StageRippleView: View {
             fallbackRipple = try await hub.updateRipple(
                 rippleId,
                 status: "completed",
-                cleanupWorktrees: cleanupWorktrees ? true : nil
+                cleanupWorktrees: cleanupWorktrees
             )
             await refreshIncremental()
         } catch {

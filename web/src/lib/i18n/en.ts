@@ -715,7 +715,7 @@ export const en: Record<string, string> = {
   rippleBoardEmpty: 'No board posts yet.',
   rippleBriefPh: 'Assignment brief and boundaries...',
   rippleCloseAction: 'Close',
-  rippleCloseCleanupWorktrees: 'Clean up remaining worktrees',
+  rippleCloseCleanupWorktrees: 'Clean up clean worktrees (keep unlanded)',
   rippleCloseConfirmDesc: 'Marks this Ripple closed and stops further member wakeups.',
   rippleCloseConfirmTitle: 'Close Ripple "{title}"?',
   rippleFilterAll: 'All members',

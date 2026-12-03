@@ -32,7 +32,7 @@ struct StageTaskView: View {
     @State private var inspectorOpen = false
     @State private var mainWorktreeConfirm: WorktreeConfirmAction?
     @State private var inspectorWorktreeConfirm: WorktreeConfirmAction?
-    @State private var landRemoveWorktree = false
+    @State private var landRemoveWorktree = true
     @State private var rollbackRemoveWorktree = false
     @State private var expandedSteps: Set<String> = []
     @State private var previewMedia: MessageMedia?
@@ -313,7 +313,7 @@ struct StageTaskView: View {
 
                     if canLand {
                         Button(hub.t("taskLandBtn")) {
-                            landRemoveWorktree = false
+                            landRemoveWorktree = true
                             mainWorktreeConfirm = .land
                         }
                         .buttonStyle(.borderedProminent)
@@ -942,7 +942,7 @@ struct StageTaskView: View {
 
                                 if canLand {
                                     Button(hub.t("taskLandBtn")) {
-                                        landRemoveWorktree = false
+                                        landRemoveWorktree = true
                                         inspectorWorktreeConfirm = .land
                                     }
                                     .buttonStyle(.borderedProminent)

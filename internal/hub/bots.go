@@ -887,6 +887,7 @@ func (h *Hub) DeleteBot(botID string) error {
 		}
 	}
 
+	deletedWorkspace := strings.TrimSpace(lane.bot.Workspace)
 	delete(h.lanes, botID)
 	nextOrder := make([]string, 0, len(h.order)-1)
 	for _, id := range h.order {
@@ -909,7 +910,7 @@ func (h *Hub) DeleteBot(botID string) error {
 
 	h.cancelIsolatedByBot(botID)
 	h.cancelTasksByBot(botID)
-	h.cleanupBotRipplesAndWorktrees(botID)
+	h.cleanupBotRipplesAndWorktrees(botID, deletedWorkspace)
 	if h.desktop != nil {
 		h.desktop.CancelTakeoversByBot(botID)
 	}

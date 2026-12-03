@@ -1032,6 +1032,7 @@ func TestMCPSubBotHidesAndRejectsSendMessage(t *testing.T) {
 
 func TestMCPWave2TaskToolsSubBotGuardAndStructured409(t *testing.T) {
 	var gotRippleStart, gotRippleAdd, gotTaskUpdate map[string]any
+	var gotRippleCloses []map[string]any
 	var hitCount atomic.Int32
 
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1054,13 +1055,18 @@ func TestMCPWave2TaskToolsSubBotGuardAndStructured409(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/ripples/rip_1/members":
 			_ = json.NewDecoder(r.Body).Decode(&gotRippleAdd)
 			_, _ = w.Write([]byte(`{"members":[{"id":"tsk_m1","alias":"fix-1"}]}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/ripples/rip_1":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			gotRippleCloses = append(gotRippleCloses, body)
+			_, _ = w.Write([]byte(`{"id":"rip_1","status":"completed"}`))
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer api.Close()
 
-	// 1. Coordinator invokes new task tools & relaxed ripple_start (title-only) / ripple_add (tasks-only) schemas + structured 409.
+	// 1. Coordinator invokes new task tools & relaxed ripple_start (title-only) / ripple_add (tasks-only) schemas + structured 409 + ripple_close defaults.
 	t.Setenv("PEBBLE_TASK_ID", "")
 	t.Setenv("PEBBLE_MCP_ROLE", "")
 	coordInput := strings.Join([]string{
@@ -1070,6 +1076,9 @@ func TestMCPWave2TaskToolsSubBotGuardAndStructured409(t *testing.T) {
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"task_update","arguments":{"taskId":"tsk_1","harness":"codex","model":"gpt-5","permissionMode":"ask"}}}`,
 		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"ripple_start","arguments":{"title":"Title Only","workdir":"/repo","targetBranch":"feat/int","setupCmd":"npm ci"}}}`,
 		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"ripple_add","arguments":{"rippleId":"rip_1","alias":"fix","tasks":["pkg/a","pkg/b"],"setupCmd":"go mod download"}}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"ripple_close","arguments":{"rippleId":"rip_1","summary":"done"}}}`,
+		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"ripple_close","arguments":{"rippleId":"rip_1","cleanupWorktrees":false}}}`,
+		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"ripple_close","arguments":{"rippleId":"rip_1","forceCleanupWorktrees":true}}}`,
 		"",
 	}, "\n")
 
@@ -1079,8 +1088,8 @@ func TestMCPWave2TaskToolsSubBotGuardAndStructured409(t *testing.T) {
 		t.Fatalf("ServeStdio coordinator failed: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 6 {
-		t.Fatalf("expected 6 responses, got %d:\n%s", len(lines), out.String())
+	if len(lines) != 9 {
+		t.Fatalf("expected 9 responses, got %d:\n%s", len(lines), out.String())
 	}
 	if strings.Contains(lines[0], `"isError":true`) || !strings.Contains(lines[0], "a.go") {
 		t.Fatalf("unexpected task_diff output: %s", lines[0])
@@ -1100,6 +1109,12 @@ func TestMCPWave2TaskToolsSubBotGuardAndStructured409(t *testing.T) {
 	}
 	if strings.Contains(lines[5], `"isError":true`) || gotRippleAdd["alias"] != "fix" || gotRippleAdd["setupCmd"] != "go mod download" {
 		t.Fatalf("unexpected ripple_add output=%s payload=%#v", lines[5], gotRippleAdd)
+	}
+	if len(gotRippleCloses) != 3 ||
+		gotRippleCloses[0]["cleanupWorktrees"] != true || gotRippleCloses[0]["forceCleanupWorktrees"] != nil ||
+		gotRippleCloses[1]["cleanupWorktrees"] != nil ||
+		gotRippleCloses[2]["cleanupWorktrees"] != true || gotRippleCloses[2]["forceCleanupWorktrees"] != true {
+		t.Fatalf("unexpected ripple_close payloads: %#v", gotRippleCloses)
 	}
 
 	// 2. Sub-bot (PEBBLE_TASK_ID != "") hides and rejects all 10 coordinator-only tools without hitting the Hub.
