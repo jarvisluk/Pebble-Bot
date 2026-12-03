@@ -117,7 +117,13 @@ func TestManagerApplyBinaryWithGracefulDrain(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("in-place binary self-update is unix-only")
 	}
-	tmp := t.TempDir()
+	// DetectInstallTarget resolves symlinks, and macOS t.TempDir() lives under
+	// /var which resolves to /private/var; align the expected path so the
+	// TargetPath assertion below compares like with like.
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("resolve temp dir: %v", err)
+	}
 	targetBin := filepath.Join(tmp, "pebble")
 	if err := os.WriteFile(targetBin, []byte("#!/bin/sh\necho '{\"version\":\"0.1.0\"}'\n"), 0o755); err != nil {
 		t.Fatal(err)
