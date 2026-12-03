@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   ActiveDesktopTarget,
   DesktopFrame,
@@ -10,6 +10,18 @@ import type {
   TakeoverRequest,
 } from '../types';
 import { api } from '../lib/api';
+import {
+  type DesktopFullscreenAction,
+  type DesktopFullscreenMode,
+  type DesktopFullscreenState,
+  type FullscreenDocumentLike,
+  type FullscreenElementLike,
+  exitDocumentFullscreen,
+  getFullscreenElement,
+  isDisplayFullscreenSupported,
+  reduceDesktopFullscreen,
+  requestElementFullscreen,
+} from '../lib/desktopFullscreen';
 import { translate } from '../lib/i18n';
 import { useDesktopInput } from './desktop/useDesktopInput';
 import { useDesktopStream, type DesktopStreamSession } from './desktop/useDesktopStream';
@@ -24,11 +36,13 @@ interface DesktopStageProps {
   takeovers: TakeoverRequest[];
   chatOpen: boolean;
   embeddedInStage?: boolean;
+  fullscreenMode?: DesktopFullscreenMode;
   activeBotName?: string;
   lang: ResolvedLang;
   supportsWS?: boolean;
   supportsHEVC?: boolean;
   onUnsupportedCap?: (cap: string) => void;
+  onFullscreenModeChange?: (mode: DesktopFullscreenMode) => void;
   onChangeTarget: (target: string) => void;
   onActiveTargetSync?: (active: ActiveDesktopTarget) => void;
   onTakeoversChange: (items: TakeoverRequest[]) => void;
@@ -47,11 +61,13 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   takeovers,
   chatOpen,
   embeddedInStage = false,
+  fullscreenMode = 'none',
   activeBotName,
   lang,
   supportsWS = true,
   supportsHEVC = true,
   onUnsupportedCap,
+  onFullscreenModeChange,
   onChangeTarget,
   onActiveTargetSync,
   onTakeoversChange,
@@ -82,11 +98,16 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   const [hostStatus, setHostStatus] = useState<DesktopHostStatus | null>(null);
   const [setupBusy, setSetupBusy] = useState(false);
   const [installCmdHint, setInstallCmdHint] = useState('');
+  const [supportsDisplayFs, setSupportsDisplayFs] = useState(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const typeInRef = useRef<HTMLInputElement>(null);
+  const fsStateRef = useRef<DesktopFullscreenState>({
+    mode: fullscreenMode,
+    pendingAfterDisplayExit: null,
+  });
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const dcRef = useRef<RTCDataChannel | null>(null);
@@ -125,6 +146,71 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
       setScreen(liveScreen);
     }
   }, [liveScreen, open, screenUpdateSeq, target]);
+
+  useEffect(() => {
+    fsStateRef.current = {
+      ...fsStateRef.current,
+      mode: fullscreenMode,
+    };
+  }, [fullscreenMode]);
+
+  const applyFullscreenAction = useCallback(
+    (action: DesktopFullscreenAction) => {
+      const el = stageRef.current as unknown as FullscreenElementLike | null;
+      const doc = document as unknown as FullscreenDocumentLike;
+      const displayActive = Boolean(stageRef.current) && getFullscreenElement(doc) === stageRef.current;
+      const { next, effect } = reduceDesktopFullscreen(fsStateRef.current, action, {
+        supportsDisplay: isDisplayFullscreenSupported(doc, el),
+        displayActive,
+      });
+      fsStateRef.current = next;
+      onFullscreenModeChange?.(next.mode);
+      if (effect === 'enter_display') {
+        void requestElementFullscreen(el).then((ok) => {
+          if (!ok) {
+            const failed = reduceDesktopFullscreen(fsStateRef.current, 'display_failed');
+            fsStateRef.current = failed.next;
+            onFullscreenModeChange?.(failed.next.mode);
+          }
+        });
+      } else if (effect === 'exit_display') {
+        void exitDocumentFullscreen(doc);
+      }
+    },
+    [onFullscreenModeChange]
+  );
+
+  useEffect(() => {
+    const doc = document as unknown as FullscreenDocumentLike;
+    const el = stageRef.current as unknown as FullscreenElementLike | null;
+    setSupportsDisplayFs(isDisplayFullscreenSupported(doc, el));
+
+    const onFullscreenChange = () => {
+      const active = Boolean(stageRef.current) && getFullscreenElement(doc) === stageRef.current;
+      applyFullscreenAction(active ? 'display_entered' : 'display_exited');
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', onFullscreenChange as EventListener);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', onFullscreenChange as EventListener);
+    };
+  }, [applyFullscreenAction, open]);
+
+  useEffect(() => {
+    if (!open) {
+      applyFullscreenAction('reset');
+    }
+  }, [open, applyFullscreenAction]);
+
+  useEffect(() => {
+    return () => {
+      const doc = document as unknown as FullscreenDocumentLike;
+      if (stageRef.current && getFullscreenElement(doc) === stageRef.current) {
+        void exitDocumentFullscreen(doc);
+      }
+    };
+  }, []);
 
   const { stopStreams, refreshWindows, startStream } = useDesktopStream({
     open,
@@ -536,21 +622,56 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
             </button>
             <button
               type="button"
-              id="deskFsBtn"
+              id="deskPageFsBtn"
+              className={`d-btn${fullscreenMode === 'page' ? ' on' : ''}`}
+              title={fullscreenMode === 'page' ? t('deskExitPageFullscreen') : t('deskPageFullscreen')}
+              aria-label={fullscreenMode === 'page' ? t('deskExitPageFullscreen') : t('deskPageFullscreen')}
+              aria-pressed={fullscreenMode === 'page'}
+              onClick={() => applyFullscreenAction('toggle_page')}
+            >
+              {fullscreenMode === 'page' ? (
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="2.5" y="4.5" width="19" height="15" rx="2.5" />
+                  <path d="M16.5 11.5h-3v-3M7.5 12.5h3v3" />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="2.5" y="4.5" width="19" height="15" rx="2.5" />
+                  <path d="M13.5 8.5h3.5V12M10.5 15.5H7V12" />
+                </svg>
+              )}
+            </button>
+            {supportsDisplayFs && (
+              <button
+                type="button"
+                id="deskFsBtn"
+                className={`d-btn${fullscreenMode === 'display' ? ' on' : ''}`}
+                title={fullscreenMode === 'display' ? t('deskExitDisplayFullscreen') : t('deskDisplayFullscreen')}
+                aria-label={fullscreenMode === 'display' ? t('deskExitDisplayFullscreen') : t('deskDisplayFullscreen')}
+                aria-pressed={fullscreenMode === 'display'}
+                onClick={() => applyFullscreenAction('toggle_display')}
+              >
+                {fullscreenMode === 'display' ? (
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />
+                  </svg>
+                ) : (
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
+                  </svg>
+                )}
+              </button>
+            )}
+            <button
+              type="button"
+              id="deskCloseBtn"
               className="d-btn"
-              title={t('fullscreen')}
+              title={t('closeDesktop')}
               onClick={() => {
-                const el = stageRef.current;
-                if (!el) return;
-                if (document.fullscreenElement === el) document.exitFullscreen?.();
-                else el.requestFullscreen?.();
+                applyFullscreenAction('reset');
+                onClose();
               }}
             >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
-              </svg>
-            </button>
-            <button type="button" id="deskCloseBtn" className="d-btn" title={t('closeDesktop')} onClick={onClose}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
                 <path d="M6 6l12 12M18 6 6 18" />
               </svg>

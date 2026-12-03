@@ -350,3 +350,127 @@ enum StageStateOps {
         return state
     }
 }
+
+enum DesktopFullscreenMode: Equatable, Sendable {
+    case none
+    case page
+    case display
+}
+
+enum DesktopFullscreenAction: Equatable, Sendable {
+    case togglePage
+    case toggleDisplay
+    case systemFullscreenChanged(Bool)
+    case reset
+}
+
+enum DesktopFullscreenWindowEffect: Equatable, Sendable {
+    case none
+    case enterSystemFullscreen
+    case exitSystemFullscreen
+}
+
+struct DesktopFullscreenState: Equatable, Sendable {
+    var mode: DesktopFullscreenMode = .none
+    var enteredSystemByStage: Bool = false
+    var pendingModeAfterSystemExit: DesktopFullscreenMode? = nil
+}
+
+struct DesktopFullscreenTransition: Equatable, Sendable {
+    var next: DesktopFullscreenState
+    var effect: DesktopFullscreenWindowEffect
+}
+
+enum DesktopFullscreenReducer {
+    static func reduce(
+        state: DesktopFullscreenState,
+        action: DesktopFullscreenAction,
+        supportsDisplay: Bool,
+        windowIsSystemFullscreen: Bool
+    ) -> DesktopFullscreenTransition {
+        switch action {
+        case .togglePage:
+            switch state.mode {
+            case .none:
+                return DesktopFullscreenTransition(
+                    next: DesktopFullscreenState(mode: .page),
+                    effect: .none
+                )
+            case .page:
+                return DesktopFullscreenTransition(
+                    next: DesktopFullscreenState(mode: .none),
+                    effect: .none
+                )
+            case .display:
+                if state.enteredSystemByStage && windowIsSystemFullscreen {
+                    return DesktopFullscreenTransition(
+                        next: DesktopFullscreenState(
+                            mode: .page,
+                            enteredSystemByStage: false,
+                            pendingModeAfterSystemExit: .page
+                        ),
+                        effect: .exitSystemFullscreen
+                    )
+                }
+                return DesktopFullscreenTransition(
+                    next: DesktopFullscreenState(mode: .page),
+                    effect: .none
+                )
+            }
+
+        case .toggleDisplay:
+            guard supportsDisplay else {
+                return reduce(
+                    state: state,
+                    action: .togglePage,
+                    supportsDisplay: false,
+                    windowIsSystemFullscreen: windowIsSystemFullscreen
+                )
+            }
+            if state.mode == .display {
+                let shouldExit = state.enteredSystemByStage && windowIsSystemFullscreen
+                return DesktopFullscreenTransition(
+                    next: DesktopFullscreenState(mode: .none),
+                    effect: shouldExit ? .exitSystemFullscreen : .none
+                )
+            }
+            if windowIsSystemFullscreen {
+                return DesktopFullscreenTransition(
+                    next: DesktopFullscreenState(mode: .display, enteredSystemByStage: false),
+                    effect: .none
+                )
+            }
+            return DesktopFullscreenTransition(
+                next: DesktopFullscreenState(mode: .display, enteredSystemByStage: true),
+                effect: .enterSystemFullscreen
+            )
+
+        case let .systemFullscreenChanged(isSystem):
+            if !isSystem {
+                if let pending = state.pendingModeAfterSystemExit {
+                    return DesktopFullscreenTransition(
+                        next: DesktopFullscreenState(mode: pending),
+                        effect: .none
+                    )
+                }
+                if state.mode == .display {
+                    return DesktopFullscreenTransition(
+                        next: DesktopFullscreenState(mode: .none),
+                        effect: .none
+                    )
+                }
+                var next = state
+                next.enteredSystemByStage = false
+                return DesktopFullscreenTransition(next: next, effect: .none)
+            }
+            return DesktopFullscreenTransition(next: state, effect: .none)
+
+        case .reset:
+            let shouldExit = state.enteredSystemByStage && windowIsSystemFullscreen
+            return DesktopFullscreenTransition(
+                next: DesktopFullscreenState(mode: .none),
+                effect: shouldExit ? .exitSystemFullscreen : .none
+            )
+        }
+    }
+}

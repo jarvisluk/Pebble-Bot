@@ -164,6 +164,9 @@ func (d *desktop) run() {
 		JS:               "if(/Mac/.test(navigator.platform)){window.__bothubMacShell=true;document.documentElement.classList.add('mac-app');}",
 		Mac: application.MacWindow{
 			TitleBar: application.MacTitleBarHiddenInset,
+			WebviewPreferences: application.MacWebviewPreferences{
+				FullscreenEnabled: application.Enabled,
+			},
 		},
 	})
 	d.win.RegisterHook(events.Mac.WindowDidOrderOnScreen, func(*application.WindowEvent) {

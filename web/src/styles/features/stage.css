@@ -75,6 +75,13 @@
   justify-content: center;
   user-select: none;
 }
+.desk-stage:fullscreen,
+.desk-stage:-webkit-full-screen {
+  width: 100vw;
+  height: 100vh;
+  border-radius: 0;
+  background: var(--stage);
+}
 .desk-viewport { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .desk-viewport.zoom1 { overflow: auto; align-items: flex-start; justify-content: flex-start; }
 .desk-media {
@@ -91,9 +98,9 @@
 
 .d-top-stack {
   position: absolute;
-  top: 10px;
-  left: 10px;
-  right: 10px;
+  top: max(10px, env(safe-area-inset-top));
+  left: max(10px, env(safe-area-inset-left));
+  right: max(10px, env(safe-area-inset-right));
   z-index: 4;
   display: flex;
   flex-direction: column;
@@ -183,8 +190,8 @@
 .d-pill.br {
   position: absolute;
   z-index: 4;
-  bottom: 10px;
-  right: 10px;
+  bottom: max(10px, env(safe-area-inset-bottom));
+  right: max(10px, env(safe-area-inset-right));
   padding: 4px;
   display: flex;
   flex-direction: column;
@@ -207,6 +214,7 @@
 }
 .d-btn:hover { background: rgba(255, 255, 255, .12); color: var(--stage-text); }
 .d-btn.on { background: var(--accent); color: var(--accent-text); }
+.desk-stage .d-btn.on,
 .desk-fs-shell .d-btn.on { background: var(--stage-text); color: #171717; }
 .d-btn svg { width: 15px; height: 15px; }
 

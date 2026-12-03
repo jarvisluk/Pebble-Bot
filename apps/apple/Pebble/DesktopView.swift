@@ -29,6 +29,8 @@ struct DesktopView: View {
     @State private var showHiddenFiles = false
     @State private var filesRefreshSeq = 0
     @State private var viewerClientId = "apple-stage-\(UUID().uuidString.prefix(8))"
+    @State private var fsState = DesktopFullscreenState()
+    @State private var windowFsCtrl = PlatformWindowFullscreenController()
     @FocusState private var draftFocused: Bool
 
     private var streamCtrl: H264StreamController {
@@ -64,6 +66,34 @@ struct DesktopView: View {
         stageState.tabs.contains(where: { $0.kind == .desktop })
     }
 
+    private var isDesktopFullscreen: Bool {
+        activeTab.kind == .desktop && fsState.mode != .none
+    }
+
+    private func applyFullscreen(_ action: DesktopFullscreenAction, animated: Bool = true) {
+        let transition = DesktopFullscreenReducer.reduce(
+            state: fsState,
+            action: action,
+            supportsDisplay: platformSupportsDisplayFullscreen,
+            windowIsSystemFullscreen: windowFsCtrl.currentWindowFullscreen
+        )
+        if animated {
+            withAnimation(Self.chatSidebarAnimation) {
+                fsState = transition.next
+            }
+        } else {
+            fsState = transition.next
+        }
+        switch transition.effect {
+        case .none:
+            break
+        case .enterSystemFullscreen:
+            windowFsCtrl.setSystemFullscreen(true)
+        case .exitSystemFullscreen:
+            windowFsCtrl.setSystemFullscreen(false)
+        }
+    }
+
     private var targets: [DesktopTarget] {
         var list = hub.desktopTargets.isEmpty
             ? [DesktopTarget(id: "local", name: hub.t("localDesktopName"), local: true, supported: true)]
@@ -87,9 +117,10 @@ struct DesktopView: View {
     }
 
     var body: some View {
+        let desktopFullscreen = isDesktopFullscreen
         NavigationStack {
             HStack(spacing: 0) {
-                if isWide && showChatSidebar {
+                if !desktopFullscreen && isWide && showChatSidebar {
                     sidebarChatView(closable: false)
                         .frame(width: 340)
                         .background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -100,38 +131,52 @@ struct DesktopView: View {
                 }
 
                 VStack(spacing: 0) {
-                    StageTabBar(
-                        tabs: stageState.tabs,
-                        activeTabId: activeTab.id,
-                        inCard: isWide,
-                        onSelect: { tabId in
-                            router.selectStageTab(botId: resolvedBotId, tabId: tabId, newTabTitle: hub.t("stageNewTab"))
-                        },
-                        onClose: { tabId in
-                            router.closeStageTab(botId: resolvedBotId, tabId: tabId, newTabTitle: hub.t("stageNewTab"))
-                        },
-                        onNewTab: {
-                            let tab = StageStateOps.newTab(title: hub.t("stageNewTab"))
-                            router.openStage(botId: resolvedBotId, tab: tab, replaceNew: false)
-                        }
-                    )
+                    if !desktopFullscreen {
+                        StageTabBar(
+                            tabs: stageState.tabs,
+                            activeTabId: activeTab.id,
+                            inCard: isWide,
+                            onSelect: { tabId in
+                                router.selectStageTab(botId: resolvedBotId, tabId: tabId, newTabTitle: hub.t("stageNewTab"))
+                            },
+                            onClose: { tabId in
+                                router.closeStageTab(botId: resolvedBotId, tabId: tabId, newTabTitle: hub.t("stageNewTab"))
+                            },
+                            onNewTab: {
+                                let tab = StageStateOps.newTab(title: hub.t("stageNewTab"))
+                                router.openStage(botId: resolvedBotId, tab: tab, replaceNew: false)
+                            }
+                        )
+                    }
 
                     stageBody
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-                .background(isWide ? p.card : p.page, in: RoundedRectangle(cornerRadius: isWide ? 20 : 0, style: .continuous))
-                .clipShape(RoundedRectangle(cornerRadius: isWide ? 20 : 0, style: .continuous))
-                .padding(.leading, isWide ? 12 : 0)
-                .padding(.trailing, isWide ? 12 : 0)
-                .padding(.vertical, isWide ? 12 : 0)
+                .background(
+                    desktopFullscreen ? Color.black : (isWide ? p.card : p.page),
+                    in: RoundedRectangle(cornerRadius: (isWide && !desktopFullscreen) ? 20 : 0, style: .continuous)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: (isWide && !desktopFullscreen) ? 20 : 0, style: .continuous))
+                .padding(.leading, (isWide && !desktopFullscreen) ? 12 : 0)
+                .padding(.trailing, (isWide && !desktopFullscreen) ? 12 : 0)
+                .padding(.vertical, (isWide && !desktopFullscreen) ? 12 : 0)
             }
             .clipped()
-            .background(p.page.ignoresSafeArea())
+            .background((desktopFullscreen ? Color.black : p.page).ignoresSafeArea())
             .macSeamlessWindowToolbar()
             .navigationTitle("")
             .inlineNavTitle()
+            .hubDesktopChromeHidden(desktopFullscreen)
             .toolbar { stageToolbar }
+            .hubBindWindowFullscreen(controller: windowFsCtrl) { isSystemFs in
+                applyFullscreen(.systemFullscreenChanged(isSystemFs))
+            }
+            .onKeyPress(.escape) {
+                guard fsState.mode == .page, !draftFocused else { return .ignored }
+                applyFullscreen(.togglePage)
+                return .handled
+            }
         }
         .sheet(isPresented: $showChatSheet) {
             sidebarChatView(closable: true)
@@ -156,6 +201,9 @@ struct DesktopView: View {
             }
         }
         .onChange(of: activeTab.id) { _, _ in
+            if activeTab.kind != .desktop && fsState.mode != .none {
+                applyFullscreen(.reset)
+            }
             if activeTab.kind == .desktop, let t = activeTab.target, !t.isEmpty, target != t {
                 target = t
             }
@@ -209,6 +257,7 @@ struct DesktopView: View {
             }
         }
         .onDisappear {
+            applyFullscreen(.reset, animated: false)
             let cid = viewerClientId
             Task { await hub.reportViewerFocus(clientId: cid, clear: true) }
         }
@@ -231,7 +280,10 @@ struct DesktopView: View {
                     frameFps: $frameFps,
                     error: $error,
                     streamCtrl: streamCtrl,
-                    draftFocused: $draftFocused
+                    draftFocused: $draftFocused,
+                    fullscreenMode: fsState.mode,
+                    onTogglePageFullscreen: { applyFullscreen(.togglePage) },
+                    onToggleDisplayFullscreen: { applyFullscreen(.toggleDisplay) }
                 )
                 .opacity(activeTab.kind == .desktop ? 1 : 0)
                 .allowsHitTesting(activeTab.kind == .desktop)
@@ -336,6 +388,7 @@ struct DesktopView: View {
     private var stageToolbar: some ToolbarContent {
         HubSplitLeadingToolbar {
             Button {
+                applyFullscreen(.reset, animated: false)
                 if let onClose { onClose() } else { dismiss() }
             } label: {
                 Label(isWide ? hub.t("backToChat") : hub.t("close"), systemImage: isWide ? "chevron.backward" : "xmark")
@@ -412,6 +465,34 @@ struct DesktopView: View {
                     Label(hub.t("aaInput"), systemImage: "keyboard").labelStyle(.iconOnly)
                 }
                 .menuIndicator(.hidden)
+
+                Button {
+                    applyFullscreen(.togglePage)
+                } label: {
+                    Label(
+                        platformSupportsDisplayFullscreen ? hub.t("deskPageFullscreen") : hub.t("fullscreen"),
+                        systemImage: platformSupportsDisplayFullscreen
+                            ? "arrow.up.left.and.arrow.down.right.square"
+                            : "arrow.up.left.and.arrow.down.right"
+                    )
+                    .labelStyle(.iconOnly)
+                }
+                .help(platformSupportsDisplayFullscreen ? hub.t("deskPageFullscreen") : hub.t("fullscreen"))
+                .accessibilityLabel(platformSupportsDisplayFullscreen ? hub.t("deskPageFullscreen") : hub.t("fullscreen"))
+
+                if platformSupportsDisplayFullscreen {
+                    Button {
+                        applyFullscreen(.toggleDisplay)
+                    } label: {
+                        Label(
+                            hub.t("deskDisplayFullscreen"),
+                            systemImage: "arrow.up.left.and.arrow.down.right"
+                        )
+                        .labelStyle(.iconOnly)
+                    }
+                    .help(hub.t("deskDisplayFullscreen"))
+                    .accessibilityLabel(hub.t("deskDisplayFullscreen"))
+                }
 
                 Menu {
                     if compact {

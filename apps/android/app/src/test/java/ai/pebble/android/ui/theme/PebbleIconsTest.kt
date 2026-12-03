@@ -23,6 +23,7 @@ class PebbleIconsTest {
             PebbleIcons.CheckCircle,
             PebbleIcons.ChevronRight,
             PebbleIcons.Close,
+            PebbleIcons.CloseFullscreen,
             PebbleIcons.Code,
             PebbleIcons.Computer,
             PebbleIcons.ContentPaste,
@@ -76,7 +77,7 @@ class PebbleIconsTest {
             PebbleIcons.VpnKey,
             PebbleIcons.Warning,
         )
-        assertEquals(67, all.size)
+        assertEquals(68, all.size)
         assertTrue(all.all { it != 0 })
         assertEquals(all.size, all.toSet().size)
     }

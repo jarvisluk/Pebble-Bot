@@ -75,6 +75,16 @@ body.resizing-side, body.resizing-side * { cursor: col-resize !important; user-s
   color: var(--text);
 }
 .desk-fs-shell[hidden] { display: none; }
+.desk-fs-shell.desk-page-fs,
+.desk-fs-shell.desk-page-fs .desk-fs-main,
+.desk-fs-shell.desk-page-fs .stage-body {
+  background: var(--stage);
+}
+.desk-fs-shell.desk-page-fs .desk-chat-side,
+.desk-fs-shell.desk-page-fs .desk-chat-shade,
+.desk-fs-shell.desk-page-fs .stage-topbar {
+  display: none;
+}
 .desk-fs-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; background: var(--card); }
 .desk-fs-shell .desk-stage { border-radius: 0; }
 .desk-chat-shade { display: none; }
@@ -147,6 +157,9 @@ html.mac-app .side-hd h2 { visibility: hidden; }
 html.mac-app .app.side-collapsed:not(.in-settings) .chat-hd { padding-left: 84px; }
 html.mac-app .desk-fs-shell:not(.chat-open) .stage-topbar { padding-left: 84px; }
 html.mac-app .desk-fs-shell.chat-open .desk-chat-side .chat-hd { padding-left: 84px; }
+html.mac-app .desk-fs-shell.desk-page-fs .d-top-stack { left: 84px; }
+html.mac-app .desk-fs-shell .desk-stage:fullscreen .d-top-stack,
+html.mac-app .desk-fs-shell .desk-stage:-webkit-full-screen .d-top-stack { left: 10px; }
 html.mac-app .dlg-wrap { padding-top: 52px; }
 @media (max-width: 820px) {
   html.mac-app .chat-hd, html.mac-app .set-hd { padding-left: 84px; }

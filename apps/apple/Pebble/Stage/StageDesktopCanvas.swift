@@ -18,6 +18,9 @@ struct StageDesktopCanvas: View {
     @Binding var error: String
     var streamCtrl: H264StreamController
     var draftFocused: FocusState<Bool>.Binding
+    var fullscreenMode: DesktopFullscreenMode = .none
+    var onTogglePageFullscreen: (() -> Void)? = nil
+    var onToggleDisplayFullscreen: (() -> Void)? = nil
 
     enum StreamMode: Equatable {
         case wsHEVC
@@ -251,7 +254,92 @@ struct StageDesktopCanvas: View {
                     }
                 }
             }
+            .overlay(alignment: .bottomTrailing) {
+                if fullscreenMode != .none {
+                    fullscreenFloatingBar
+                        .padding(12)
+                }
+            }
         }
+    }
+
+    @ViewBuilder
+    private var fullscreenFloatingBar: some View {
+        HStack(spacing: 4) {
+            stagePillButton(
+                systemImage: streaming ? "pause.fill" : "play.fill",
+                label: streaming ? hub.t("collapse") : hub.t("connect"),
+                active: false
+            ) {
+                streaming.toggle()
+            }
+
+            stagePillButton(
+                systemImage: "keyboard",
+                label: hub.t("aaInput"),
+                active: showText
+            ) {
+                showText.toggle()
+                if showText { draftFocused.wrappedValue = true }
+            }
+
+            if platformSupportsDisplayFullscreen {
+                let pageActive = fullscreenMode == .page
+                stagePillButton(
+                    systemImage: pageActive
+                        ? "arrow.down.right.and.arrow.up.left.square"
+                        : "arrow.up.left.and.arrow.down.right.square",
+                    label: pageActive ? hub.t("deskExitPageFullscreen") : hub.t("deskPageFullscreen"),
+                    active: pageActive
+                ) {
+                    onTogglePageFullscreen?()
+                }
+
+                let displayActive = fullscreenMode == .display
+                stagePillButton(
+                    systemImage: displayActive
+                        ? "arrow.down.right.and.arrow.up.left"
+                        : "arrow.up.left.and.arrow.down.right",
+                    label: displayActive ? hub.t("deskExitDisplayFullscreen") : hub.t("deskDisplayFullscreen"),
+                    active: displayActive
+                ) {
+                    onToggleDisplayFullscreen?()
+                }
+            } else {
+                stagePillButton(
+                    systemImage: "arrow.down.right.and.arrow.up.left",
+                    label: hub.t("deskExitFullscreen"),
+                    active: true
+                ) {
+                    onTogglePageFullscreen?()
+                }
+            }
+        }
+        .padding(4)
+        .background(pillBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .shadow(color: Color.black.opacity(0.35), radius: 12, x: 0, y: 4)
+    }
+
+    private func stagePillButton(
+        systemImage: String,
+        label: String,
+        active: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: AppFont.secondary, weight: .semibold))
+                .foregroundStyle(active ? stageBg : pillMute)
+                .frame(width: 30, height: 30)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(active ? pillText : Color.clear)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.borderless)
+        .help(label)
+        .accessibilityLabel(label)
     }
 
     @ViewBuilder

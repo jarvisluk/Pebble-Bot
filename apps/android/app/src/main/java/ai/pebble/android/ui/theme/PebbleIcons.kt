@@ -19,6 +19,7 @@ object PebbleIcons {
     @DrawableRes val CheckCircle: Int = R.drawable.ms_check_circle
     @DrawableRes val ChevronRight: Int = R.drawable.ms_chevron_right
     @DrawableRes val Close: Int = R.drawable.ms_close
+    @DrawableRes val CloseFullscreen: Int = R.drawable.ms_close_fullscreen
     @DrawableRes val Code: Int = R.drawable.ms_code
     @DrawableRes val Computer: Int = R.drawable.ms_computer
     @DrawableRes val ContentPaste: Int = R.drawable.ms_content_paste

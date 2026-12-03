@@ -838,7 +838,238 @@ extension View {
         modifier(IOSWindowVisibilityModifier())
         #endif
     }
+
+    @ViewBuilder
+    func hubDesktopChromeHidden(_ hidden: Bool) -> some View {
+        #if os(macOS)
+        self.toolbar(hidden ? .hidden : .visible, for: .windowToolbar)
+        #elseif os(iOS)
+        self
+            .toolbar(hidden ? .hidden : .visible, for: .navigationBar)
+            .statusBarHidden(hidden)
+            .persistentSystemOverlays(hidden ? .hidden : .automatic)
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder
+    func hubBindWindowFullscreen(
+        controller: PlatformWindowFullscreenController,
+        onSystemChange: @escaping (Bool) -> Void
+    ) -> some View {
+        #if os(macOS)
+        self.background(
+            MacWindowFullscreenBridge(
+                controller: controller,
+                onSystemChange: onSystemChange
+            )
+        )
+        #else
+        self
+        #endif
+    }
 }
+
+var platformSupportsDisplayFullscreen: Bool {
+    #if os(macOS)
+    return true
+    #else
+    return false
+    #endif
+}
+
+@MainActor
+@Observable
+final class PlatformWindowFullscreenController {
+    private(set) var isSystemFullscreen: Bool = false
+    fileprivate var onApply: ((Bool) -> Void)?
+    fileprivate var readWindowFullscreen: (() -> Bool)?
+
+    var currentWindowFullscreen: Bool {
+        readWindowFullscreen?() ?? isSystemFullscreen
+    }
+
+    func setSystemFullscreen(_ active: Bool) {
+        onApply?(active)
+    }
+
+    fileprivate func syncFromWindow(_ active: Bool) {
+        if isSystemFullscreen != active {
+            isSystemFullscreen = active
+        }
+    }
+}
+
+#if os(macOS)
+private final class MacWindowFullscreenObserverView: NSView {
+    weak var controller: PlatformWindowFullscreenController? {
+        didSet { bindController() }
+    }
+    var onSystemChange: ((Bool) -> Void)?
+
+    private weak var observedWindow: NSWindow?
+    private var tokens: [NSObjectProtocol] = []
+    private var isTransitioning = false
+    private var isEnteringFullScreen = false
+    private var desiredFullScreen: Bool?
+    private var transitionFallbackWork: DispatchWorkItem?
+
+    deinit {
+        transitionFallbackWork?.cancel()
+        removeObservers()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        bindWindow(window)
+        bindController()
+        let current = isWindowFullScreen
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                self?.controller?.syncFromWindow(current)
+                self?.reconcileDesiredIfNeeded()
+            }
+        }
+    }
+
+    private var isWindowFullScreen: Bool {
+        guard let win = window else { return false }
+        return win.styleMask.contains(.fullScreen)
+    }
+
+    private var effectiveWindowFullScreen: Bool {
+        if isTransitioning {
+            return isEnteringFullScreen
+        }
+        return isWindowFullScreen
+    }
+
+    private func bindController() {
+        guard let controller else { return }
+        controller.onApply = { [weak self] want in
+            self?.applyDesiredFullScreen(want)
+        }
+        controller.readWindowFullscreen = { [weak self] in
+            self?.effectiveWindowFullScreen ?? false
+        }
+        controller.syncFromWindow(isWindowFullScreen)
+    }
+
+    private func removeObservers() {
+        let nc = NotificationCenter.default
+        for t in tokens { nc.removeObserver(t) }
+        tokens.removeAll()
+        observedWindow = nil
+    }
+
+    private func scheduleTransitionFallback() {
+        transitionFallbackWork?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.isTransitioning else { return }
+                self.isTransitioning = false
+                self.isEnteringFullScreen = false
+                self.desiredFullScreen = nil
+                let active = self.isWindowFullScreen
+                self.controller?.syncFromWindow(active)
+                self.onSystemChange?(active)
+            }
+        }
+        transitionFallbackWork = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: item)
+    }
+
+    private func bindWindow(_ win: NSWindow?) {
+        guard win !== observedWindow || tokens.isEmpty else { return }
+        removeObservers()
+        observedWindow = win
+        guard let win else { return }
+        let nc = NotificationCenter.default
+        tokens.append(nc.addObserver(forName: NSWindow.willEnterFullScreenNotification, object: win, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.isTransitioning = true
+                self.isEnteringFullScreen = true
+                self.scheduleTransitionFallback()
+            }
+        })
+        tokens.append(nc.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: win, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.transitionFallbackWork?.cancel()
+                self.transitionFallbackWork = nil
+                self.isTransitioning = false
+                self.isEnteringFullScreen = false
+                self.controller?.syncFromWindow(true)
+                self.onSystemChange?(true)
+                self.reconcileDesiredIfNeeded()
+            }
+        })
+        tokens.append(nc.addObserver(forName: NSWindow.willExitFullScreenNotification, object: win, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.isTransitioning = true
+                self.isEnteringFullScreen = false
+                self.scheduleTransitionFallback()
+            }
+        })
+        tokens.append(nc.addObserver(forName: NSWindow.didExitFullScreenNotification, object: win, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.transitionFallbackWork?.cancel()
+                self.transitionFallbackWork = nil
+                self.isTransitioning = false
+                self.isEnteringFullScreen = false
+                self.controller?.syncFromWindow(false)
+                self.onSystemChange?(false)
+                self.reconcileDesiredIfNeeded()
+            }
+        })
+    }
+
+    private func applyDesiredFullScreen(_ want: Bool) {
+        desiredFullScreen = want
+        reconcileDesiredIfNeeded()
+    }
+
+    private func reconcileDesiredIfNeeded() {
+        guard let want = desiredFullScreen, let win = window else { return }
+        if isTransitioning { return }
+        let current = win.styleMask.contains(.fullScreen)
+        if current == want {
+            desiredFullScreen = nil
+            controller?.syncFromWindow(current)
+            return
+        }
+        desiredFullScreen = nil
+        isTransitioning = true
+        isEnteringFullScreen = want
+        scheduleTransitionFallback()
+        if want && !win.collectionBehavior.contains(.fullScreenPrimary) && !win.collectionBehavior.contains(.fullScreenAuxiliary) {
+            win.collectionBehavior.insert(.fullScreenPrimary)
+        }
+        win.toggleFullScreen(nil)
+    }
+}
+
+private struct MacWindowFullscreenBridge: NSViewRepresentable {
+    var controller: PlatformWindowFullscreenController
+    var onSystemChange: (Bool) -> Void
+
+    func makeNSView(context: Context) -> MacWindowFullscreenObserverView {
+        let view = MacWindowFullscreenObserverView()
+        view.controller = controller
+        view.onSystemChange = onSystemChange
+        return view
+    }
+
+    func updateNSView(_ nsView: MacWindowFullscreenObserverView, context: Context) {
+        nsView.controller = controller
+        nsView.onSystemChange = onSystemChange
+    }
+}
+#endif
 
 var platformInspectorUsesWindowToolbarTitle: Bool {
     #if os(macOS)

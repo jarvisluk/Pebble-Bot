@@ -19,6 +19,7 @@ import type {
   TakeoverRequest,
 } from '../types';
 import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../lib/contextStats';
+import type { DesktopFullscreenMode } from '../lib/desktopFullscreen';
 import type { HashRouteScrollRequest } from '../lib/hashRoute';
 import { translate } from '../lib/i18n';
 import {
@@ -196,6 +197,7 @@ export const StageShell: React.FC<StageShellProps> = ({
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const [gridLayout, setGridLayout] = useState<GridLayoutMode>('grid');
+  const [deskFullscreenMode, setDeskFullscreenMode] = useState<DesktopFullscreenMode>('none');
   const viewerClientIdRef = useRef(`web-${Math.random().toString(36).slice(2, 10)}`);
   const stageBodyRef = useRef<HTMLDivElement>(null);
   const appliedStageScrollSeqRef = useRef(0);
@@ -209,6 +211,30 @@ export const StageShell: React.FC<StageShellProps> = ({
   const hasDesktopTab = stageState.tabs.some((x) => x.kind === 'desktop');
   const activeDesktopTarget =
     (activeTab?.kind === 'desktop' && activeTab.target) || deskTarget || 'local';
+  const isDesktopPageFullscreen =
+    deskOpen && activeTab?.kind === 'desktop' && deskFullscreenMode === 'page';
+
+  useEffect(() => {
+    if (!deskOpen || activeTab?.kind !== 'desktop') {
+      setDeskFullscreenMode('none');
+    }
+  }, [deskOpen, activeTab?.kind]);
+
+  useEffect(() => {
+    if (!isDesktopPageFullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (document.activeElement?.hasAttribute('data-desk-stage')) return;
+      if (document.querySelector('.dlg-wrap.open')) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setDeskFullscreenMode('none');
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [isDesktopPageFullscreen]);
 
   // Report current Stage screen focus so bots can inspect via `pebble desktop focus`.
   useEffect(() => {
@@ -338,7 +364,7 @@ export const StageShell: React.FC<StageShellProps> = ({
   return (
     <div
       id="deskShell"
-      className={`desk-fs-shell stage-shell${deskChatOpen ? ' chat-open' : ''}`}
+      className={`desk-fs-shell stage-shell${deskChatOpen ? ' chat-open' : ''}${isDesktopPageFullscreen ? ' desk-page-fs' : ''}`}
       data-surface="adaptive"
       hidden={!deskOpen}
     >
@@ -463,11 +489,13 @@ export const StageShell: React.FC<StageShellProps> = ({
                   takeovers={takeovers}
                   chatOpen={deskChatOpen}
                   embeddedInStage
+                  fullscreenMode={deskFullscreenMode}
                   activeBotName={activeBot?.name}
                   lang={lang}
                   supportsWS={supportsWS}
                   supportsHEVC={supportsHEVC}
                   onUnsupportedCap={onUnsupportedCap}
+                  onFullscreenModeChange={setDeskFullscreenMode}
                   onChangeTarget={(next) => {
                     setDeskTarget(next);
                     onOpenStageTab(createDesktopTab(t, next), false);

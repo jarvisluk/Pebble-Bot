@@ -1,7 +1,11 @@
 package ai.pebble.android.ui.desktop
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.BitmapFactory
 import android.util.Base64
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -17,6 +21,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
@@ -35,6 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -55,10 +61,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -80,6 +89,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal enum class DesktopStreamMode { WS_HEVC, WS_H264, FRAME_POLLING }
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 private fun preferredDesktopStreamMode(store: PebbleStore, target: String): DesktopStreamMode = when {
     !PebbleStore.isLocalDesktopTarget(target) || !store.supports("desktop.ws_h264") -> DesktopStreamMode.FRAME_POLLING
@@ -131,6 +146,7 @@ fun DesktopScreen(
     var showHiddenFiles by remember { mutableStateOf(false) }
     var filesRefreshSeq by remember { mutableIntStateOf(0) }
     var retrySeq by remember { mutableIntStateOf(0) }
+    var isFullscreen by remember { mutableStateOf(false) }
 
     var streamMode by remember { mutableStateOf(preferredDesktopStreamMode(store, target)) }
     val initCodec = if (streamMode == DesktopStreamMode.WS_HEVC) "hevc" else "h264"
@@ -164,6 +180,9 @@ fun DesktopScreen(
     }
 
     LaunchedEffect(activeTab?.id, activeTab?.target) {
+        if (activeKind != StageKind.DESKTOP && isFullscreen) {
+            isFullscreen = false
+        }
         if (activeKind == StageKind.DESKTOP) {
             val tabTarget = activeTab?.target?.trim().orEmpty().ifEmpty { initialTarget.ifEmpty { "local" } }
             if (target != tabTarget) {
@@ -375,16 +394,42 @@ fun DesktopScreen(
     val wsStreamKey = "${store.baseURL}|$target|$wsCodec"
     val wsUrl = if (streamMode == DesktopStreamMode.FRAME_POLLING) "" else store.makeDesktopWsUrl(target, codec = wsCodec).orEmpty()
     val displayErr = error.ifEmpty { if (streamMode == DesktopStreamMode.FRAME_POLLING) "" else streamErr }
+    val deskFullscreen = isFullscreen && activeKind == StageKind.DESKTOP
+
+    BackHandler(enabled = deskFullscreen) {
+        isFullscreen = false
+    }
+
+    val hostView = LocalView.current
+    DisposableEffect(hostView, deskFullscreen) {
+        val window = hostView.context.findActivity()?.window
+        if (window != null) {
+            val controller = WindowInsetsControllerCompat(window, hostView)
+            if (deskFullscreen) {
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose {
+            if (deskFullscreen) {
+                hostView.context.findActivity()?.window?.let { w ->
+                    WindowInsetsControllerCompat(w, hostView).show(WindowInsetsCompat.Type.systemBars())
+                }
+            }
+        }
+    }
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(p.page),
+            .background(if (deskFullscreen) Color.Black else p.page),
     ) {
         val isWide = maxWidth >= 840.dp
         val showChatSidebar = if (isWide) showChatSidebarWide else showChatSidebarCompact
 
-        if (!isWide && showChatSidebarCompact) {
+        if (!deskFullscreen && !isWide && showChatSidebarCompact) {
             ModalBottomSheet(
                 onDismissRequest = { showChatSidebarCompact = false },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -416,8 +461,10 @@ fun DesktopScreen(
 
         Scaffold(
             modifier = Modifier.fillMaxSize(),
-            containerColor = p.page,
+            containerColor = if (deskFullscreen) Color.Black else p.page,
+            contentWindowInsets = if (deskFullscreen) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
             topBar = {
+                if (!deskFullscreen) {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = p.page,
@@ -478,13 +525,15 @@ fun DesktopScreen(
                                 }
                             }
                             StageKind.DESKTOP -> {
-                                IconButton(onClick = { streaming = !streaming }, modifier = Modifier.size(36.dp)) {
-                                    Icon(
-                                        painter = painterResource(if (streaming) PebbleIcons.Pause else PebbleIcons.PlayArrow),
-                                        contentDescription = store.t(if (streaming) "pause" else "resume"),
-                                        tint = p.text,
-                                        modifier = Modifier.size(20.dp),
-                                    )
+                                if (isWide) {
+                                    IconButton(onClick = { streaming = !streaming }, modifier = Modifier.size(36.dp)) {
+                                        Icon(
+                                            painter = painterResource(if (streaming) PebbleIcons.Pause else PebbleIcons.PlayArrow),
+                                            contentDescription = store.t(if (streaming) "pause" else "resume"),
+                                            tint = p.text,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
                                 }
                                 Box {
                                     IconButton(onClick = { keyMenuOpen = true }, modifier = Modifier.size(36.dp)) {
@@ -533,6 +582,17 @@ fun DesktopScreen(
                                         )
                                     }
                                 }
+                                IconButton(
+                                    onClick = { isFullscreen = true },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(PebbleIcons.OpenInFull),
+                                        contentDescription = store.t("fullscreen"),
+                                        tint = p.text,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
                                 Box {
                                     IconButton(onClick = { settingsMenuOpen = true }, modifier = Modifier.size(36.dp)) {
                                         Icon(painterResource(PebbleIcons.Tune), contentDescription = store.t("settings"), tint = p.text, modifier = Modifier.size(20.dp))
@@ -542,6 +602,24 @@ fun DesktopScreen(
                                         onDismissRequest = { settingsMenuOpen = false },
                                         containerColor = p.card,
                                     ) {
+                                        if (!isWide) {
+                                            DropdownMenuItem(
+                                                text = { Text(store.t(if (streaming) "pause" else "resume"), color = p.text) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        painter = painterResource(if (streaming) PebbleIcons.Pause else PebbleIcons.PlayArrow),
+                                                        contentDescription = null,
+                                                        tint = p.text,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                },
+                                                onClick = {
+                                                    streaming = !streaming
+                                                    settingsMenuOpen = false
+                                                },
+                                            )
+                                            HorizontalDivider(color = p.s2)
+                                        }
                                         if (streamMode == DesktopStreamMode.FRAME_POLLING && fallbackBitmap != null) {
                                             DropdownMenuItem(
                                                 text = { Text(store.t("deskFrameModeLabel", mapOf("fps" to "$frameFps")), color = p.mute, fontSize = PebbleFont.secondary) },
@@ -599,6 +677,7 @@ fun DesktopScreen(
                         }
                     },
                 )
+                }
             },
         ) { innerPadding ->
             Row(
@@ -606,10 +685,10 @@ fun DesktopScreen(
                     .fillMaxSize()
                     .padding(innerPadding)
                     .imePadding()
-                    .navigationBarsPadding(),
+                    .then(if (deskFullscreen) Modifier else Modifier.navigationBarsPadding()),
             ) {
                 AnimatedVisibility(
-                    visible = isWide && showChatSidebarWide && resolvedBotId != null,
+                    visible = !deskFullscreen && isWide && showChatSidebarWide && resolvedBotId != null,
                     enter = expandHorizontally(tween(240, easing = FastOutSlowInEasing), expandFrom = Alignment.Start) +
                         slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it / 3 } +
                         fadeIn(tween(200)),
@@ -643,15 +722,17 @@ fun DesktopScreen(
 
                 val rightPaneContent: @Composable () -> Unit = {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        StageTabBar(
-                            store = store,
-                            tabs = stageState.tabs,
-                            activeTabId = activeTab?.id.orEmpty(),
-                            inCard = isWide,
-                            onSelect = { tabId -> router.selectStageTab(stageBotKey, tabId) },
-                            onClose = { tabId -> router.closeStageTab(stageBotKey, tabId) },
-                            onNewTab = { router.openNewStageTab(stageBotKey) },
-                        )
+                        if (!deskFullscreen) {
+                            StageTabBar(
+                                store = store,
+                                tabs = stageState.tabs,
+                                activeTabId = activeTab?.id.orEmpty(),
+                                inCard = isWide,
+                                onSelect = { tabId -> router.selectStageTab(stageBotKey, tabId) },
+                                onClose = { tabId -> router.closeStageTab(stageBotKey, tabId) },
+                                onNewTab = { router.openNewStageTab(stageBotKey) },
+                            )
+                        }
 
                         Box(
                             modifier = Modifier
@@ -761,6 +842,10 @@ fun DesktopScreen(
                                     activeTakeover = activeTakeover,
                                     showText = showText,
                                     draft = draft,
+                                    isFullscreen = deskFullscreen,
+                                    onToggleStreaming = { streaming = !streaming },
+                                    onToggleText = { showText = !showText },
+                                    onExitFullscreen = { isFullscreen = false },
                                     onDraftChange = { draft = it },
                                     onCloseText = { showText = false },
                                     onSendText = ::sendText,
@@ -840,12 +925,12 @@ fun DesktopScreen(
 
                 if (isWide) {
                     Surface(
-                        color = p.card,
-                        shape = RoundedCornerShape(20.dp),
+                        color = if (deskFullscreen) Color.Black else p.card,
+                        shape = RoundedCornerShape(if (deskFullscreen) 0.dp else 20.dp),
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .padding(12.dp),
+                            .padding(if (deskFullscreen) 0.dp else 12.dp),
                     ) {
                         rightPaneContent()
                     }

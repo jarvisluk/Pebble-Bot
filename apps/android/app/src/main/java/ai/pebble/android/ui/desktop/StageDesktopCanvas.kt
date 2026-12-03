@@ -102,6 +102,10 @@ internal fun StageDesktopCanvas(
     activeTakeover: TakeoverRequest?,
     showText: Boolean,
     draft: String,
+    isFullscreen: Boolean = false,
+    onToggleStreaming: () -> Unit = {},
+    onToggleText: () -> Unit = {},
+    onExitFullscreen: () -> Unit = {},
     onDraftChange: (String) -> Unit,
     onCloseText: () -> Unit,
     onSendText: () -> Unit,
@@ -360,6 +364,63 @@ internal fun StageDesktopCanvas(
                             fontSize = PebbleFont.secondary,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
+                    }
+                }
+
+                if (isFullscreen) {
+                    Surface(
+                        color = pillBg,
+                        shape = RoundedCornerShape(16.dp),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            IconButton(
+                                onClick = onToggleStreaming,
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(if (streaming) PebbleIcons.Pause else PebbleIcons.PlayArrow),
+                                    contentDescription = store.t(if (streaming) "pause" else "resume"),
+                                    tint = pillMute,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = onToggleText,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (showText) pillText else Color.Transparent),
+                            ) {
+                                Icon(
+                                    painter = painterResource(PebbleIcons.Keyboard),
+                                    contentDescription = store.t("aaInput"),
+                                    tint = if (showText) stageBg else pillMute,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = onExitFullscreen,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(pillText),
+                            ) {
+                                Icon(
+                                    painter = painterResource(PebbleIcons.CloseFullscreen),
+                                    contentDescription = store.t("deskExitFullscreen"),
+                                    tint = stageBg,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
