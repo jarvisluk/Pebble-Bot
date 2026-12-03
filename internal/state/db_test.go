@@ -281,6 +281,125 @@ CREATE TABLE bot_tasks (
 			t.Fatalf("expected migrated column %q on bot_tasks", want)
 		}
 	}
+
+	idxRows, err := db.Query(`PRAGMA index_list(bot_tasks)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasWorktreeIdx := false
+	for idxRows.Next() {
+		var seq, unique, partial int
+		var name, origin string
+		if err := idxRows.Scan(&seq, &name, &unique, &origin, &partial); err != nil {
+			_ = idxRows.Close()
+			t.Fatal(err)
+		}
+		if name == "idx_bot_tasks_worktree" && partial == 1 {
+			hasWorktreeIdx = true
+		}
+	}
+	_ = idxRows.Close()
+	if !hasWorktreeIdx {
+		t.Fatal("expected partial index idx_bot_tasks_worktree on bot_tasks")
+	}
+}
+
+func TestOpenSQLiteMigratesLegacyRipplesWorktreeColumns(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "state.db")
+	legacyDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = legacyDB.Exec(`
+CREATE TABLE ripples (
+  id                   TEXT PRIMARY KEY,
+  bot_id               TEXT NOT NULL,
+  title                TEXT NOT NULL DEFAULT '',
+  goal                 TEXT NOT NULL DEFAULT '',
+  status               TEXT NOT NULL DEFAULT 'active',
+  coordinator_read_seq INTEGER NOT NULL DEFAULT 0,
+  max_turns            INTEGER NOT NULL DEFAULT 80,
+  total_turns          INTEGER NOT NULL DEFAULT 0,
+  total_cost_usd       REAL NOT NULL DEFAULT 0,
+  stall_timeout_sec    INTEGER NOT NULL DEFAULT 60,
+  created_at           TEXT NOT NULL,
+  updated_at           TEXT NOT NULL,
+  finished_at          TEXT NOT NULL DEFAULT ''
+);`)
+	if err != nil {
+		_ = legacyDB.Close()
+		t.Fatal(err)
+	}
+	_ = legacyDB.Close()
+
+	st, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatalf("NewStore failed on legacy ripples table: %v", err)
+	}
+	defer st.Close()
+
+	rows, err := st.DB().Query(`PRAGMA table_info(ripples)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cols := map[string]bool{}
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, ctyp string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			t.Fatal(err)
+		}
+		cols[name] = true
+	}
+	_ = rows.Close()
+	for _, want := range []string{"workdir", "repo_root", "target_branch", "target_worktree_path", "setup_cmd"} {
+		if !cols[want] {
+			t.Fatalf("expected migrated column %q on ripples", want)
+		}
+	}
+
+	created, err := st.CreateRipple(Ripple{
+		BotID:              "dev",
+		Title:              "Target Branch Ripple",
+		Goal:               "Integrate cleanly",
+		Workdir:            "/repo/sub",
+		RepoRoot:           "/repo",
+		TargetBranch:       "feat/ripple-int",
+		TargetWorktreePath: "/state/worktrees/ripple-1",
+		SetupCmd:           "npm ci",
+	})
+	if err != nil {
+		t.Fatalf("CreateRipple: %v", err)
+	}
+	got, ok, err := st.GetRipple(created.ID)
+	if err != nil || !ok {
+		t.Fatalf("GetRipple: ok=%v err=%v", ok, err)
+	}
+	if got.Workdir != "/repo/sub" || got.RepoRoot != "/repo" || got.TargetBranch != "feat/ripple-int" ||
+		got.TargetWorktreePath != "/state/worktrees/ripple-1" || got.SetupCmd != "npm ci" {
+		t.Fatalf("unexpected round-trip ripple: %+v", got)
+	}
+
+	got.TargetWorktreePath = ""
+	got.SetupCmd = "make deps"
+	if err := st.UpdateRipple(got); err != nil {
+		t.Fatalf("UpdateRipple: %v", err)
+	}
+	got2, _, err := st.GetRipple(created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got2.TargetWorktreePath != "" || got2.SetupCmd != "make deps" || got2.TargetBranch != "feat/ripple-int" {
+		t.Fatalf("unexpected updated ripple: %+v", got2)
+	}
+
+	withTarget, err := st.ListRipplesWithTargetWorktree()
+	if err != nil || len(withTarget) != 1 || withTarget[0].ID != created.ID {
+		t.Fatalf("ListRipplesWithTargetWorktree: %+v err=%v", withTarget, err)
+	}
 }
 
 func TestStageMessageAndBotLatestStagePersistence(t *testing.T) {

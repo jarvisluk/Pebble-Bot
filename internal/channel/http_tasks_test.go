@@ -547,3 +547,110 @@ func TestHTTPTaskUpdateAndSendWithMedia(t *testing.T) {
 		t.Fatalf("expected media metadata in task events, got %d %s", evRec.Code, evRec.Body.String())
 	}
 }
+
+func TestHTTPSpawnTaskDownwardPermissionClampAndPrivateDeviceToken(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(&taskHTTPHarness{})
+
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots: []config.BotConfig{
+			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "ops"), Harness: "opencode", PermissionMode: config.PermissionModeAuto},
+			{ID: "secret", Name: "Secret", Workspace: filepath.Join(tmp, "secret"), Harness: "opencode", PrivateSessions: true},
+		},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+
+	srv := NewHTTPServer(h, config.HTTPConfig{
+		Host:     "127.0.0.1",
+		APIToken: "master-secret",
+		DeviceTokens: []config.DeviceTokenConfig{
+			{ID: "mcp-dev", Token: "dev-mcp-tok", Scopes: []string{"mcp"}},
+		},
+	})
+	defer srv.Shutdown(t.Context())
+	mux := srv.srv.Handler
+
+	doReq := func(method, path, tok, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Host = "127.0.0.1:3789"
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Create a parent task in "plan" mode and another in "ask" mode.
+	planParentRec := doReq(http.MethodPost, "/api/bots/ops/tasks", "master-secret", `{"prompt":"parent plan","permissionMode":"plan","delivery":"silent"}`)
+	if planParentRec.Code != http.StatusCreated {
+		t.Fatalf("spawn plan parent = %d %s", planParentRec.Code, planParentRec.Body.String())
+	}
+	var planParent state.BotTask
+	_ = json.Unmarshal(planParentRec.Body.Bytes(), &planParent)
+	_, _ = h.WaitTask(context.Background(), planParent.ID)
+
+	planWorkerTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops", TaskID: planParent.ID})
+	defer h.RevokeScopedToken(planWorkerTok)
+
+	// Plan worker requesting auto child must be clamped downward to plan.
+	childRec := doReq(http.MethodPost, "/api/bots/ops/tasks", planWorkerTok, `{"prompt":"child attempt","permissionMode":"auto","delivery":"silent"}`)
+	if childRec.Code != http.StatusCreated {
+		t.Fatalf("plan worker spawn child = %d %s", childRec.Code, childRec.Body.String())
+	}
+	var child state.BotTask
+	_ = json.Unmarshal(childRec.Body.Bytes(), &child)
+	if child.PermissionMode != config.PermissionModePlan {
+		t.Fatalf("expected child permissionMode clamped to plan, got %q", child.PermissionMode)
+	}
+	_, _ = h.WaitTask(context.Background(), child.ID)
+
+	// Ask worker requesting auto child must be clamped downward to ask.
+	askParentRec := doReq(http.MethodPost, "/api/bots/ops/tasks", "master-secret", `{"prompt":"parent ask","permissionMode":"ask","delivery":"silent"}`)
+	var askParent state.BotTask
+	_ = json.Unmarshal(askParentRec.Body.Bytes(), &askParent)
+	_, _ = h.WaitTask(context.Background(), askParent.ID)
+
+	askWorkerTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops", TaskID: askParent.ID})
+	defer h.RevokeScopedToken(askWorkerTok)
+	askChildRec := doReq(http.MethodPost, "/api/bots/ops/tasks", askWorkerTok, `{"prompt":"ask child","permissionMode":"auto","delivery":"silent"}`)
+	if askChildRec.Code != http.StatusCreated {
+		t.Fatalf("ask worker spawn child = %d %s", askChildRec.Code, askChildRec.Body.String())
+	}
+	var askChild state.BotTask
+	_ = json.Unmarshal(askChildRec.Body.Bytes(), &askChild)
+	if askChild.PermissionMode != config.PermissionModeAsk {
+		t.Fatalf("expected ask child permissionMode clamped to ask, got %q", askChild.PermissionMode)
+	}
+	_, _ = h.WaitTask(context.Background(), askChild.ID)
+
+	// Restricted device token (mcp) cannot read/list/spawn tasks for PrivateSessions=true bot.
+	secRec := doReq(http.MethodPost, "/api/bots/secret/tasks", "master-secret", `{"prompt":"secret task","delivery":"silent"}`)
+	var secTask state.BotTask
+	_ = json.Unmarshal(secRec.Body.Bytes(), &secTask)
+	_, _ = h.WaitTask(context.Background(), secTask.ID)
+
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/api/bots/secret/tasks", ""},
+		{http.MethodGet, "/api/tasks/" + secTask.ID, ""},
+		{http.MethodPost, "/api/bots/secret/tasks", `{"prompt":"snooping"}`},
+	} {
+		if rec := doReq(tc.method, tc.path, "dev-mcp-tok", tc.body); rec.Code != http.StatusForbidden {
+			t.Fatalf("restricted device token %s %s = %d (%s), want 403", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+}

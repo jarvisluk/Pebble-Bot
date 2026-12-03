@@ -39,10 +39,37 @@ class HubException(
     val status: Int = 0,
     val isKey: Boolean = false,
     val code: String = "",
+    val conflicts: List<String> = emptyList(),
+    val files: List<String> = emptyList(),
+    val branch: String? = null,
 ) : Exception(message) {
     val isUnsupportedCapability: Boolean
         get() = status == 404 || status == 405 || status == 501 || code == "capability_unsupported"
 }
+
+internal data class ParsedHubError(
+    val message: String? = null,
+    val code: String = "",
+    val conflicts: List<String> = emptyList(),
+    val files: List<String> = emptyList(),
+    val branch: String? = null,
+)
+
+internal fun parseHubErrorDetails(bytes: ByteArray): ParsedHubError = runCatching {
+    val obj = HubJson.parseToJsonElement(String(bytes, Charsets.UTF_8)).jsonObject
+    val msg = obj["error"]?.asDisplayString()?.takeIf { it.isNotBlank() }
+    val code = obj["code"]?.asDisplayString()?.trim().orEmpty()
+    val conflicts = obj["conflicts"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty()
+    val files = obj["files"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty()
+    val branch = obj["branch"]?.asDisplayString()?.trim()?.takeIf { it.isNotEmpty() }
+    ParsedHubError(
+        message = msg,
+        code = code,
+        conflicts = conflicts,
+        files = files,
+        branch = branch,
+    )
+}.getOrDefault(ParsedHubError())
 
 fun errText(error: Throwable, fallback: String): String {
     if (error is HubException) {
@@ -423,8 +450,15 @@ class ApiClient(
                     throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401)
                 }
                 if (code !in 200..299) {
-                    val (errText, errCode) = extractErrorDetails(bytes)
-                    throw HubException(errText ?: "HTTP $code", status = code, code = errCode)
+                    val details = parseHubErrorDetails(bytes)
+                    throw HubException(
+                        message = details.message ?: "HTTP $code",
+                        status = code,
+                        code = details.code,
+                        conflicts = details.conflicts,
+                        files = details.files,
+                        branch = details.branch,
+                    )
                 }
                 bytes
             }
@@ -446,6 +480,58 @@ class ApiClient(
     ): T {
         val text = rawText(path, method, body, longTimeout = longTimeout).ifBlank { "{}" }
         return HubJson.decodeFromString(text)
+    }
+
+    sealed class MessagesFetchResult {
+        data class NotModified(val etag: String) : MessagesFetchResult()
+        data class Modified(val messages: List<ChatMessage>, val etag: String) : MessagesFetchResult()
+    }
+
+    suspend fun fetchMessages(
+        botId: String,
+        limit: Int = 200,
+        etag: String = "",
+    ): MessagesFetchResult = withContext(Dispatchers.IO) {
+        val path = "/api/bots/${encodeURIComponent(botId)}/messages?limit=$limit"
+        val target = resolveRequestTarget(path)
+        val builder = attachClientHeaders(Request.Builder().url(target.url))
+        if (token.isNotEmpty() && target.attachAuth) {
+            builder.header("Authorization", "Bearer $token")
+        }
+        if (etag.isNotEmpty()) {
+            builder.header("If-None-Match", etag)
+        }
+        val request = builder.get().build()
+        SharedHttp.apiClient.newCall(request).execute().use { resp ->
+            val code = resp.code
+            if (code == 401) {
+                throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401)
+            }
+            val responseEtag = resp.header("ETag").orEmpty()
+            if (code == 304) {
+                return@withContext MessagesFetchResult.NotModified(
+                    etag = responseEtag.ifEmpty { etag },
+                )
+            }
+            val bytes = resp.body?.bytes() ?: ByteArray(0)
+            if (code !in 200..299) {
+                val details = parseHubErrorDetails(bytes)
+                throw HubException(
+                    message = details.message ?: "HTTP $code",
+                    status = code,
+                    code = details.code,
+                    conflicts = details.conflicts,
+                    files = details.files,
+                    branch = details.branch,
+                )
+            }
+            val text = String(bytes, Charsets.UTF_8).ifBlank { "{}" }
+            val decoded = HubJson.decodeFromString<MessagesResp>(text)
+            MessagesFetchResult.Modified(
+                messages = decoded.messages.orEmpty(),
+                etag = responseEtag,
+            )
+        }
     }
 
     suspend fun uploadAttachment(
@@ -480,8 +566,15 @@ class ApiClient(
                 throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401)
             }
             if (code !in 200..299) {
-                val (errText, errCode) = extractErrorDetails(respBytes)
-                throw HubException(errText ?: "HTTP $code", status = code, code = errCode)
+                val details = parseHubErrorDetails(respBytes)
+                throw HubException(
+                    message = details.message ?: "HTTP $code",
+                    status = code,
+                    code = details.code,
+                    conflicts = details.conflicts,
+                    files = details.files,
+                    branch = details.branch,
+                )
             }
             HubJson.decodeFromString(String(respBytes, Charsets.UTF_8))
         }
@@ -530,13 +623,6 @@ class ApiClient(
         dest.writeBytes(bytes)
         dest
     }
-
-    private fun extractErrorDetails(bytes: ByteArray): Pair<String?, String> = runCatching {
-        val obj = HubJson.parseToJsonElement(String(bytes, Charsets.UTF_8)).jsonObject
-        val msg = obj["error"]?.asDisplayString()
-        val code = obj["code"]?.asDisplayString().orEmpty()
-        msg to code
-    }.getOrDefault(null to "")
 }
 
 class EventStream {

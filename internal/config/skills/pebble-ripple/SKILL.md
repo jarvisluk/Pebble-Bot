@@ -15,58 +15,76 @@ In Pebble, the **main bot session is always the Coordinator**. Instead of blocki
 
 ## 2. Roles
 
-- **Coordinator (Main Bot — always-on)**: Understands user intent, scopes non-overlapping file ownership boundaries, proactively starts Ripples and spawns named members, monitors board escalations, judges verification reports, lands verified worktrees, closes the Ripple, and reports concisely to the user via `send_message`. **Do not edit project implementation files directly or run long builds/tests in the main session.**
-- **Workers (`--role worker`)**: Execute focused, non-overlapping slices in isolated contexts. When editing files, run inside `--isolation worktree` (inherits uncommitted main workspace changes automatically so `diff` only shows the worker's incremental edits).
-- **Verifiers / Reviewers (`--role verifier` / `--role reviewer`)**: Independently inspect diffs (`pebble task diff --id <taskId>`), run real test suites, and bounce issues directly to the responsible `@worker` on the board. Prefer a different `--harness` or `--model` from the workers when available for cross-model blind verification.
+- **Coordinator (Main Bot — always-on)**: Understands user intent, scopes non-overlapping file ownership boundaries, proactively starts Ripples (targeting external project directories with `--workdir` and optional `--target-branch`), spawns named members, monitors board escalations, judges verification reports, lands verified worktrees, closes the Ripple with cleanup, and reports concisely to the user via `send_message`. **Do not edit project implementation files directly or run long builds/tests in the main session.**
+- **Workers (`--role worker`)**: Execute focused, non-overlapping slices in isolated contexts. Workers inherit the Ripple's `--workdir` and `--setup-cmd` automatically and default to `--isolation worktree` whenever `--workdir` is inside a git repository (falling back cleanly to `--isolation current` outside git repos). Worktrees inherit uncommitted changes by default so `diff` only shows the worker's incremental edits.
+- **Verifiers / Reviewers (`--role verifier` / `--role reviewer`)**: Default to `--isolation current` (read-only over the project) and independently inspect diffs (`pebble ripple diff --id <rid> --alias <worker>` or `pebble task diff --id <taskId>`). **Always run verification builds and tests inside each worker's `worktreePath` (or in `targetWorktreePath` after landing onto `targetBranch`) — never assume tests run in the unmodified main repository reflect a worker's isolated edits.** Bounce issues directly to the responsible `@worker` on the board. Prefer a different `--harness` or `--model` from the workers when available for cross-model blind verification.
 
 ## 3. Shared Board Protocol
 
 - All assignments, questions, diff summaries, and review verdicts go onto the public board via `ripple_post` (or `pebble ripple post --id <rippleId> --body "..."`).
 - Mention recipients with `@alias`, `@group`, or `@coordinator`. Idle members sleep at `waiting` with **zero token cost** and wake automatically when mentioned.
 - Only the Coordinator or the user may use `@all`.
+- Sub-bot members (`PEBBLE_TASK_ID` set) cannot invoke coordinator-only mutations (`ripple start|add|model|land|retire|close`, `task land|rollback|cancel|update`, `worktree prune|remove`) and always post under their own verified member alias.
 - If a member hits a model quota/rate limit (`paused_quota`), it pauses without blind retries and alerts `@coordinator`. Move it onto another model or harness via `pebble ripple model --id <id> --alias <alias> --harness <h> --model <m>` to resume cleanly.
 
-## 4. Standard Coordinator Workflow
+## 4. External Project & Standard Coordinator Workflow
+
+Whenever working on an external codebase (outside the bot's own workspace), **always pass `--workdir <project-path>`** to `pebble ripple start`. Pass `--target-branch <branch>` when you want verified worker changes landed as clean commits onto a dedicated integration branch without touching the user's active working tree, and `--setup-cmd "<cmd>"` when fresh worktrees need dependency/bootstrap setup (e.g. `npm ci`, `go mod download`, symlinked `.env`).
 
 ```sh
-# 1. Proactively start a Ripple (automatically submits the Ripple Stage card to chat)
-pebble ripple start --title "API validation" --goal "Add validation and tests for 3 handlers"
+# 1. Proactively start a project-scoped Ripple (auto-opens the Ripple Stage card)
+pebble ripple start \
+  --title "API validation" \
+  --workdir /path/to/project \
+  --target-branch feat/api-validation \
+  --setup-cmd "npm ci --prefer-offline" \
+  --goal "Add validation and tests for 3 handlers without modifying the user's active checkout"
 
-# 2. Add named workers (use --isolation worktree for edits; --isolation current for read-only research)
-pebble ripple add --id <rid> --alias users-api --role worker --isolation worktree \
+# 2. Add named workers (inherit --workdir & --setup-cmd; workers default to --isolation worktree in git repos)
+pebble ripple add --id <rid> --alias users-api --role worker \
   --brief "Add input validation + unit tests for routes/users.go. Do not touch orders or products. When done, post summary mentioning @verifier."
 
-pebble ripple add --id <rid> --alias orders-api --role worker --isolation worktree \
+pebble ripple add --id <rid> --alias orders-api --role worker \
   --brief "Add input validation + unit tests for routes/orders.go. Do not touch users or products. When done, post summary mentioning @verifier."
 
 # Optional: spawn a sharded worker group (@fix-1 .. @fix-3)
-pebble ripple add --id <rid> --alias fix --role worker --isolation worktree \
+pebble ripple add --id <rid> --alias fix --role worker \
   --brief "Fix failing package tests without weakening assertions." \
   --slice "pkg/auth" --slice "pkg/billing" --slice "pkg/sync"
 
-# 3. Add an independent verifier (optionally on a different harness/model)
-pebble ripple add --id <rid> --alias verifier --role verifier --isolation current \
+# 3. Add an independent verifier (defaults to --isolation current; inspects diffs & tests inside worker worktreePath)
+pebble ripple add --id <rid> --alias verifier --role verifier \
   --harness codex --model gpt-5.4 \
-  --brief "Inspect diffs for @users-api and @orders-api (`pebble task diff`), run full tests, bounce bugs directly to the author on the board, and notify @coordinator when clean."
+  --brief "Inspect diffs via 'pebble ripple diff --id <rid> --alias <worker>', run real test suites INSIDE each worker's worktreePath (and in targetWorktreePath after landing onto targetBranch), bounce bugs directly to the author on the board, and notify @coordinator when clean."
 
 # 4. Inform the user briefly via send_message that work is underway, then end the turn.
 #    You will be woken automatically when a member mentions @coordinator or if a stall/quota alert fires.
 
-# 5. Monitor, steer, or switch models if needed
+# 5. Monitor, inspect diffs, steer, or switch models if needed
 pebble ripple read --id <rid> --after-seq 0
+pebble ripple diff --id <rid> --alias users-api
 pebble ripple post --id <rid> --body "@users-api Also handle empty payload edge case."
 pebble ripple model --id <rid> --alias orders-api --harness claude --model sonnet --reason "quota failover"
 
-# 6. Land verified worktrees in order (dry-run conflict check before applying)
+# 6. Land verified worktrees in order (commits onto --target-branch when set, or applies to main workspace)
 pebble ripple land --id <rid> --alias users-api --remove-worktree
 pebble ripple land --id <rid> --alias orders-api --remove-worktree
 
-# 7. Close the Ripple and report final summary to user via send_message
-pebble ripple close --id <rid> --summary "All handlers validated, verified, and landed."
+# 7. Close the Ripple with --cleanup-worktrees (removes leftover worker worktrees and the temporary
+#    integration worktree while preserving --target-branch for review/PR) and report via send_message
+pebble ripple close --id <rid> --cleanup-worktrees \
+  --summary "All handlers validated, verified, and landed on feat/api-validation."
+
+# 8. Worktree hygiene (inspect or garbage-collect leftover/orphan worktrees anytime)
+pebble worktree list
+pebble worktree prune --dry-run
+pebble worktree prune
 ```
 
 ## 5. Guardrails
 
-- Always verify diffs and run real checks before calling `pebble ripple land`.
-- Never force-retire (`--force`) a member with unlanded worktree changes unless intentionally discarding its work.
-- Keep board posts concise and evidence-backed (file paths, test commands, exit codes, diff summaries).
+- Always pass `--workdir <project-path>` when operating on an external project so workers and verifiers resolve the right git repository and isolation defaults.
+- Always verify diffs (`pebble ripple diff`) and run real checks inside the worker's `worktreePath` (or `targetWorktreePath`) before calling `pebble ripple land`.
+- Never force-retire (`--force`) a member with unlanded worktree changes unless intentionally discarding its work; retiring without `--force` returns a structured `409 worktree_unlanded_changes` error listing unlanded files.
+- Always pass `--remove-worktree` on `pebble ripple land` and `--cleanup-worktrees` on `pebble ripple close`, and periodically inspect `pebble worktree list` / `pebble worktree prune` to avoid disk buildup.
+- Keep board posts concise and evidence-backed (file paths, test commands, exit codes, diff summaries, commit SHAs).

@@ -6,15 +6,55 @@ import PebbleTunnelC
 import Darwin
 #endif
 
-struct HubError: LocalizedError {
+struct HubError: LocalizedError, Equatable {
     var message: String
     var unauthorized = false
     var status = 0
     var code = ""
+    var conflicts: [String]? = nil
+    var files: [String]? = nil
+    var branch: String? = nil
     var isUnsupportedCapability: Bool {
         status == 404 || status == 405 || status == 501 || code == "capability_unsupported"
     }
+    var isUnlandedWorktreeChanges: Bool {
+        code == "worktree_unlanded_changes"
+    }
+    var isLandConflict: Bool {
+        code == "land_conflict" || (status == 409 && !(conflicts ?? []).isEmpty)
+    }
     var errorDescription: String? { message }
+
+    static func fromHTTPResponse(status: Int, data: Data) -> HubError {
+        let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let rawMessage = (obj?["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawCode = (obj?["code"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let conflicts = (obj?["conflicts"] as? [Any])?
+            .compactMap { $0 as? String }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let files = (obj?["files"] as? [Any])?
+            .compactMap { $0 as? String }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let rawBranch = (obj?["branch"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let branch = (rawBranch?.isEmpty == false) ? rawBranch : nil
+        let effectiveCode: String = {
+            if !rawCode.isEmpty { return rawCode }
+            if status == 409, let conflicts, !conflicts.isEmpty {
+                return "land_conflict"
+            }
+            return ""
+        }()
+        return HubError(
+            message: (rawMessage?.isEmpty == false) ? rawMessage! : "HTTP \(status)",
+            status: status,
+            code: effectiveCode,
+            conflicts: (conflicts?.isEmpty == false) ? conflicts : nil,
+            files: (files?.isEmpty == false) ? files : nil,
+            branch: branch
+        )
+    }
 }
 
 func errText(_ error: Error, _ fallback: String) -> String {
@@ -174,12 +214,7 @@ struct APIClient {
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }
         if !(200..<300).contains(code) {
-            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            throw HubError(
-                message: (obj?["error"] as? String) ?? "HTTP \(code)",
-                status: code,
-                code: (obj?["code"] as? String) ?? ""
-            )
+            throw HubError.fromHTTPResponse(status: code, data: data)
         }
         return data
     }
@@ -187,6 +222,32 @@ struct APIClient {
     func call<T: Decodable>(_ path: String, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 45, as: T.Type = T.self) async throws -> T {
         let data = try await raw(path, method: method, body: body, timeout: timeout)
         return try JSONDecoder().decode(T.self, from: data.isEmpty ? Data("{}".utf8) : data)
+    }
+
+    enum MessagesFetchResult {
+        case notModified(etag: String)
+        case modified(messages: [ChatMessage], etag: String)
+    }
+
+    func fetchMessages(botId: String, limit: Int = 200, etag: String = "") async throws -> MessagesFetchResult {
+        var req = try buildRequest("/api/bots/\(enc(botId))/messages?limit=\(limit)")
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        if !etag.isEmpty {
+            req.setValue(etag, forHTTPHeaderField: "If-None-Match")
+        }
+        let (data, resp) = try await hubAPISession.data(for: req)
+        let httpResp = resp as? HTTPURLResponse
+        let code = httpResp?.statusCode ?? 0
+        if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }
+        let responseEtag = httpResp?.value(forHTTPHeaderField: "ETag") ?? ""
+        if code == 304 {
+            return .notModified(etag: responseEtag.isEmpty ? etag : responseEtag)
+        }
+        if !(200..<300).contains(code) {
+            throw HubError.fromHTTPResponse(status: code, data: data)
+        }
+        let decoded = try JSONDecoder().decode(MessagesResp.self, from: data.isEmpty ? Data("{}".utf8) : data)
+        return .modified(messages: decoded.messages ?? [], etag: responseEtag)
     }
 
     func uploadAttachment(_ path: String, data: Data, filename: String, mimeType: String) async throws -> InboundAttachmentResponse {
@@ -214,12 +275,7 @@ struct APIClient {
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }
         if !(200..<300).contains(code) {
-            let obj = try? JSONSerialization.jsonObject(with: respData) as? [String: Any]
-            throw HubError(
-                message: (obj?["error"] as? String) ?? "HTTP \(code)",
-                status: code,
-                code: (obj?["code"] as? String) ?? ""
-            )
+            throw HubError.fromHTTPResponse(status: code, data: respData)
         }
         return try JSONDecoder().decode(InboundAttachmentResponse.self, from: respData)
     }

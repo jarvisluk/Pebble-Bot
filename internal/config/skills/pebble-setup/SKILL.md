@@ -137,7 +137,8 @@ By default (`PEBBLE_MCP_TOOLSET=core`, when unset), `tools/list` exposes **10 co
 - `request_takeover(reason, nodeId?, app?)`: Pause automation and request human intervention in Remote Desktop (QR login, 2FA, CAPTCHA, payment) until resumed.
 
 **Toolsets & Role Policy**:
-- **Full MCP toolset (`PEBBLE_MCP_TOOLSET=full` or `pebble mcp --toolset full`)**: Exposes all 18 tools (19 when `PEBBLE_COORDINATOR_CAN_APPROVE=1`), adding `forget_memory`, `node_exec`, `node_file`, `task_spawn`, `task_status`, `task_read`, `task_send`, `task_cancel`, and conditional `task_approve`. In normal role, all full-set tools remain callable via `tools/call` even when `PEBBLE_MCP_TOOLSET=core` for backward compatibility, though the `pebble` CLI is preferred for management, remote nodes, and background tasks.
+- **Full MCP toolset (`PEBBLE_MCP_TOOLSET=full` or `pebble mcp --toolset full`)**: Exposes all 31 unconditional tools (32 when `PEBBLE_COORDINATOR_CAN_APPROVE=1`), adding `forget_memory`, `node_exec`, `node_file`, `task_spawn`, `task_status`, `task_read`, `task_send`, `task_cancel`, `task_diff`, `task_land`, `task_rollback`, `task_update`, `ripple_start`, `ripple_status`, `ripple_add`, `ripple_post`, `ripple_read`, `ripple_model`, `ripple_land`, `ripple_retire`, `ripple_close`, and conditional `task_approve`. In normal coordinator role, full-set tools remain callable via `tools/call` even when `PEBBLE_MCP_TOOLSET=core` for backward compatibility, though the `pebble` CLI is preferred for management, remote nodes, background tasks, Ripples, and worktrees.
+- **Sub-bot task scope (`PEBBLE_TASK_ID` set)**: Coordinator-only mutations (`ripple_start`, `ripple_add`, `ripple_model`, `ripple_land`, `ripple_retire`, `ripple_close`, `task_land`, `task_rollback`, `task_cancel`, `task_update`) are hidden from `tools/list` and rejected by both MCP and HTTP APIs; interactive sub-bots also hide/reject `send_message`, and `ripple_post` always uses the member's verified alias.
 - **Computer-use worker allowlist (`PEBBLE_MCP_ROLE=computer_use`)**: Overrides `PEBBLE_MCP_TOOLSET`. MCP allows **only** `{node_exec, node_file, request_takeover}`; CLI allows **only** `{pebble node exec, pebble node file, pebble desktop takeover}`. All other tools and subcommands are rejected.
 - **Coordinator approval guard (`PEBBLE_COORDINATOR_CAN_APPROVE=1`)**: When acting as a bot (`PEBBLE_BOT_ID` set), both MCP `task_approve` and CLI `pebble task approve` require `PEBBLE_COORDINATOR_CAN_APPROVE=1`.
 
@@ -178,9 +179,9 @@ By default (`PEBBLE_MCP_TOOLSET=core`, when unset), `tools/list` exposes **10 co
 - **Stage**:
   - `pebble stage open --kind <file|files|desktop|task|ripple|browser|artifact|mcp-app> [--path <p>] [--task-id <id>] [--ripple-id <id>] [--title <t>] [--subtitle <s>] [--url <u>] [--target <t>] [--auto-open]`
 - **Tasks (Background Workers & Approvals)**:
-  - `pebble task list [--bot <id>] [--kind worker|routine|desktop] [--status <s>] [--limit N]`
+  - `pebble task list [--bot <id>] [--kind worker|routine|desktop] [--status <s>] [--ripple <rid>] [--limit N]`
   - `pebble task get --id <taskId>`
-  - `pebble task spawn [--bot <id>] [--title <t>] --prompt "..." [--prompt-file <p>] [--kind worker|desktop] [--device <id>] [--workspace-id <wid>] [--isolation current|worktree|temp_dir] [--harness <h>] [--model <m>] [--permission-mode auto|ask|plan] [--workdir <dir>] [--delivery wake|receipt|silent] [--depends-on <tid>] [--parent-task <tid>] [--timeout N]`
+  - `pebble task spawn [--bot <id>] [--title <t>] --prompt "..." [--prompt-file <p>] [--kind worker|desktop] [--device <id>] [--workspace-id <wid>] [--isolation current|worktree|temp_dir] [--include-dirty=true|false] [--setup-cmd "..."] [--harness <h>] [--model <m>] [--permission-mode auto|ask|plan] [--workdir <dir>] [--delivery wake|receipt|silent] [--depends-on <tid>] [--parent-task <tid>] [--timeout N]`
   - `pebble task read --id <taskId> [--after-seq N] [--limit N]`
   - `pebble task send --id <taskId> --message "..."`
   - `pebble task cancel --id <taskId>`
@@ -188,17 +189,23 @@ By default (`PEBBLE_MCP_TOOLSET=core`, when unset), `tools/list` exposes **10 co
   - `pebble task diff --id <taskId>`
   - `pebble task rollback --id <taskId> [--remove-worktree]`
   - `pebble task land --id <taskId> [--remove-worktree]`
+  - `pebble task update --id <taskId> [--harness <h>] [--model <m>] [--permission-mode auto|ask|plan]`
 - **Ripples (Parallel Named Sub-Sessions + Shared Board)**:
-  - `pebble ripple start [--bot <id>] [--title <t>] --goal "..." [--max-turns N] [--stall-sec N]`
-  - `pebble ripple list [--bot <id>] [--status active|paused|completed|cancelled] [--limit N]`
+  - `pebble ripple start [--bot <id>] [--title <t>] --goal "..." [--workdir <dir>] [--target-branch <branch>] [--setup-cmd "..."] [--max-turns N] [--stall-sec N]`
+  - `pebble ripple list [--bot <id>] [--all] [--status active|paused|completed|cancelled] [--limit N]`
   - `pebble ripple status --id <rippleId>`
-  - `pebble ripple add --id <rippleId> --alias <name> [--role worker|verifier|reviewer] --brief "..." [--count N | --slice "..."] [--harness <h>] [--model <m>] [--isolation current|worktree|temp_dir] [--no-dirty] [--fork-from <alias|coordinator>] [--device <id>]`
+  - `pebble ripple add --id <rippleId> --alias <name> [--role worker|verifier|reviewer] --brief "..." [--count N | --slice "..."] [--harness <h>] [--model <m>] [--isolation current|worktree|temp_dir] [--no-dirty] [--workdir <dir>] [--setup-cmd "..."] [--fork-from <alias|coordinator>] [--device <id>]`
   - `pebble ripple post --id <rippleId> --body "..." [--kind brief|update|question|review|decision] [--mention <alias>]`
   - `pebble ripple read --id <rippleId> [--after-seq N] [--limit N] [--member <alias>]`
+  - `pebble ripple diff --id <rippleId> --alias <name>`
   - `pebble ripple model --id <rippleId> --alias <name> [--harness <h>] [--model <m>] [--reason "..."] [--no-resume]`
   - `pebble ripple land --id <rippleId> --alias <name> [--remove-worktree]`
   - `pebble ripple retire --id <rippleId> --alias <name> [--force]`
   - `pebble ripple close|pause|resume --id <rippleId> [--summary "..."] [--cleanup-worktrees]`
+- **Worktrees (Isolated Worktree Inventory & Garbage Collection)**:
+  - `pebble worktree list [--bot <id>] [--repo <path>] [--status active|waiting|terminal_clean|terminal_dirty|orphan]`
+  - `pebble worktree prune [--bot <id>] [--repo <path>] [--dry-run] [--include-dirty] [--older-than <hours>] [--orphan-only]`
+  - `pebble worktree remove --id <id> [--force]`
 - **Routines (Schedules & Webhooks)**:
   - `pebble routine list [--bot <id>]`
   - `pebble routine upsert [--bot <id>] [--id <rid>] --name <name> --prompt <prompt> [--every-minutes N | --daily-at HH:MM | --cron "<expr>"] [--webhook-trigger] [--webhook-secret <s>] [--webhook-url <url>] [--model <m>] [--main-delivery receipt|notify|none] [--enabled=true|false]`

@@ -1028,3 +1028,169 @@ done
 		}
 	})
 }
+
+func TestAgyExternalAndIsolatedZeroPollutionAndWiring(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	tmp := t.TempDir()
+	instPath := filepath.Join(tmp, "PEBBLE.md")
+	if err := os.WriteFile(instPath, []byte("# Pebble Guide\nAlways use ripple_post.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgWS := filepath.Join(tmp, "bot-home")
+	if err := os.MkdirAll(cfgWS, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. ACP mode: NoPool, Ephemeral, and ConfigWorkspace!=Bot.Workspace never create .agents/,
+	// while still sending mcpServers in session/new and injecting platform instructions on fresh sessions.
+	acpLog := filepath.Join(tmp, "acp-ext.log")
+	fakeACP := filepath.Join(tmp, "agy-acp-ext")
+	acpScript := `#!/bin/sh
+if [ "$1" = "acp" ] && [ "$2" = "--help" ]; then
+  echo "Agent Client Protocol"
+  exit 0
+fi
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/resume"'*)
+      printf 'RESUME:%s\n' "$line" >> "` + acpLog + `"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-ext-1"}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf 'NEW:%s\n' "$line" >> "` + acpLog + `"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-ext-1"}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf 'PROMPT:%s\n' "$line" >> "` + acpLog + `"
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"acp ext ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeACP, []byte(acpScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hACP := &AgyHarness{binary: fakeACP, acpSupported: map[string]bool{fakeACP: true}}
+	defer hACP.Close()
+
+	extACP := filepath.Join(tmp, "ext-acp")
+	if err := os.MkdirAll(extACP, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Turn 1: NoPool fresh session in external project worktree.
+	res1, err := hACP.RunTurn(context.Background(), RunOptions{
+		Bot:                      config.BotConfig{ID: "agy-ext", Workspace: extACP, PermissionMode: config.PermissionModeAuto},
+		ConfigWorkspace:          cfgWS,
+		NoPool:                   true,
+		Prompt:                   "implement feature",
+		PlatformInstructionsPath: instPath,
+		MCPCommand:               []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "agy-ext"},
+		MCPEnv:                   map[string]string{"PEBBLE_API_TOKEN": "pbl_s_agy_ext_1", "PEBBLE_RIPPLE_ID": "rip-1"},
+	})
+	if err != nil || res1.Text != "acp ext ok" {
+		t.Fatalf("ACP Turn 1 failed: res=%+v err=%v", res1, err)
+	}
+	if _, err := os.Stat(filepath.Join(extACP, ".agents")); !os.IsNotExist(err) {
+		t.Fatalf("ACP NoPool polluted external workspace with .agents/ (err=%v)", err)
+	}
+
+	// Turn 2: NoPool follow-up with SessionID should NOT duplicate platform instructions or create .agents/.
+	if _, err := hACP.RunTurn(context.Background(), RunOptions{
+		Bot:                      config.BotConfig{ID: "agy-ext", Workspace: extACP, PermissionMode: config.PermissionModeAuto},
+		ConfigWorkspace:          cfgWS,
+		NoPool:                   true,
+		SessionID:                res1.SessionID,
+		Prompt:                   "follow-up turn",
+		PlatformInstructionsPath: instPath,
+		MCPCommand:               []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "agy-ext"},
+		MCPEnv:                   map[string]string{"PEBBLE_API_TOKEN": "pbl_s_agy_ext_2"},
+	}); err != nil {
+		t.Fatalf("ACP Turn 2 failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(extACP, ".agents")); !os.IsNotExist(err) {
+		t.Fatalf("ACP Turn 2 polluted external workspace with .agents/ (err=%v)", err)
+	}
+
+	rawACP, err := os.ReadFile(acpLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acpLines := strings.Split(strings.TrimSpace(string(rawACP)), "\n")
+	var promptLines []string
+	var sawNewMCP, sawResumeMCP bool
+	for _, ln := range acpLines {
+		if strings.HasPrefix(ln, "NEW:") && strings.Contains(ln, "pbl_s_agy_ext_1") && strings.Contains(ln, `"PEBBLE_RIPPLE_ID"`) {
+			sawNewMCP = true
+		}
+		if strings.HasPrefix(ln, "RESUME:") && strings.Contains(ln, "pbl_s_agy_ext_2") {
+			sawResumeMCP = true
+		}
+		if strings.HasPrefix(ln, "PROMPT:") {
+			promptLines = append(promptLines, ln)
+		}
+	}
+	if !sawNewMCP || !sawResumeMCP {
+		t.Fatalf("expected ACP session/new and session/resume to carry scoped mcpServers:\n%s", rawACP)
+	}
+	if len(promptLines) != 2 {
+		t.Fatalf("expected 2 ACP prompts, got %d:\n%s", len(promptLines), rawACP)
+	}
+	if !strings.Contains(promptLines[0], "Always use ripple_post.") || !strings.Contains(promptLines[0], "implement feature") {
+		t.Fatalf("Turn 1 prompt missing injected platform instructions:\n%s", promptLines[0])
+	}
+	if strings.Contains(promptLines[1], "Always use ripple_post.") {
+		t.Fatalf("Turn 2 follow-up prompt should not duplicate platform instructions:\n%s", promptLines[1])
+	}
+
+	// 2. Legacy stream-json mode: zero workspace mutation + prompt instructions + MCPEnv.
+	streamLog := filepath.Join(tmp, "stream-ext.log")
+	fakeStream := filepath.Join(tmp, "agy-stream-ext")
+	streamScript := `#!/bin/sh
+printf 'ENV:%s\n' "$PEBBLE_API_TOKEN" >> "` + streamLog + `"
+while IFS= read -r line; do
+  printf 'IN:%s\n' "$line" >> "` + streamLog + `"
+  echo '{"event":"result","result":{"conversation_id":"conv-ext","status":"SUCCESS","response":"stream ext ok"}}'
+done
+`
+	if err := os.WriteFile(fakeStream, []byte(streamScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hStream := &AgyHarness{binary: fakeStream, acpSupported: map[string]bool{fakeStream: false}}
+	defer hStream.Close()
+
+	extStream := filepath.Join(tmp, "ext-stream")
+	if err := os.MkdirAll(extStream, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resS, err := hStream.RunTurn(context.Background(), RunOptions{
+		Bot:                      config.BotConfig{ID: "agy-ext-s", Workspace: extStream, PermissionMode: config.PermissionModeAuto},
+		ConfigWorkspace:          cfgWS,
+		Ephemeral:                true,
+		SessionID:                "ignored-for-ephemeral",
+		Prompt:                   "check repo",
+		PlatformInstructionsPath: instPath,
+		MCPCommand:               []string{"/usr/local/bin/pebble", "mcp"},
+		MCPEnv:                   map[string]string{"PEBBLE_API_TOKEN": "pbl_s_stream_ext"},
+	})
+	if err != nil || resS.Text != "stream ext ok" {
+		t.Fatalf("stream-json Turn failed: res=%+v err=%v", resS, err)
+	}
+	if _, err := os.Stat(filepath.Join(extStream, ".agents")); !os.IsNotExist(err) {
+		t.Fatalf("stream-json Ephemeral polluted external workspace with .agents/ (err=%v)", err)
+	}
+	rawStream, err := os.ReadFile(streamLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sStream := string(rawStream)
+	if !strings.Contains(sStream, "ENV:pbl_s_stream_ext") || !strings.Contains(sStream, "Always use ripple_post.") {
+		t.Fatalf("expected stream-json env and injected platform instructions:\n%s", sStream)
+	}
+}

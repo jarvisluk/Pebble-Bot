@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,6 +30,7 @@ import ai.pebble.android.ui.theme.ScrollEdgeDivider
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -74,6 +76,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.BotTask
+import ai.pebble.android.data.HubException
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.Ripple
 import ai.pebble.android.data.RipplePost
@@ -102,6 +105,7 @@ import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.StatusTextBanner
 import ai.pebble.android.ui.theme.TagPill
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -144,7 +148,14 @@ internal fun StageRippleView(
     var busyAction by remember(botId, rippleId) { mutableStateOf(false) }
     var err by remember(botId, rippleId) { mutableStateOf("") }
     var notice by remember(botId, rippleId) { mutableStateOf("") }
+    var landConflicts by remember(botId, rippleId) { mutableStateOf<List<String>>(emptyList()) }
+    var landConflictBranch by remember(botId, rippleId) { mutableStateOf<String?>(null) }
     var confirm by remember(botId, rippleId) { mutableStateOf<ConfirmItem?>(null) }
+    var showCloseDialog by remember(botId, rippleId) { mutableStateOf(false) }
+    var closeCleanupWorktrees by remember(botId, rippleId) { mutableStateOf(false) }
+    var landMemberTarget by remember(botId, rippleId) { mutableStateOf<BotTask?>(null) }
+    var landMemberRemoveWorktree by remember(botId, rippleId) { mutableStateOf(false) }
+    var forceRetireTarget by remember(botId, rippleId) { mutableStateOf<Pair<String, List<String>>?>(null) }
 
     // Add Member modal sheet state
     var showAddMember by remember(botId, rippleId) { mutableStateOf(false) }
@@ -204,6 +215,8 @@ internal fun StageRippleView(
     LaunchedEffect(botId, rippleId) {
         err = ""
         notice = ""
+        landConflicts = emptyList()
+        landConflictBranch = null
         if (rippleId.isEmpty()) return@LaunchedEffect
         runCatching {
             val fetched = store.fetchRipple(rippleId)
@@ -257,6 +270,8 @@ internal fun StageRippleView(
         posting = true
         err = ""
         notice = ""
+        landConflicts = emptyList()
+        landConflictBranch = null
         scope.launch {
             runCatching { store.postRippleBoard(rippleId, text) }
                 .onSuccess { graphStep = store.ripplePosts[rippleId].orEmpty().size }
@@ -268,26 +283,54 @@ internal fun StageRippleView(
         }
     }
 
-    fun retireMember(alias: String, force: Boolean) {
+    fun performLandMember(alias: String, removeWorktree: Boolean) {
+        if (busyAction || alias.isEmpty()) return
+        busyAction = true
         err = ""
         notice = ""
+        landConflicts = emptyList()
+        landConflictBranch = null
         scope.launch {
-            runCatching { store.retireRippleMember(rippleId, alias, force = force) }
-                .onSuccess { refreshIncremental() }
-                .onFailure { ex ->
-                    val msg = errText(ex, store.t("opFailed"))
-                    if (!force && msg.lowercase().contains("unlanded")) {
-                        confirm = ConfirmItem(
-                            title = store.t("rippleRetireForceTitle", mapOf("alias" to "@$alias")),
-                            message = store.t("rippleRetireForceDesc"),
-                            destructive = true,
-                        ) {
-                            retireMember(alias, force = true)
-                        }
-                    } else {
-                        err = msg
-                    }
+            try {
+                val res = store.landRippleMember(rippleId, alias, removeWorktree = removeWorktree)
+                notice = formatLandSuccessMessage(res, store::t)
+                refreshIncremental()
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Throwable) {
+                val hubEx = ex as? HubException
+                landConflicts = hubEx?.conflicts.orEmpty()
+                landConflictBranch = hubEx?.branch
+                err = errText(ex, store.t("taskLandFailed"))
+            } finally {
+                busyAction = false
+            }
+        }
+    }
+
+    fun retireMember(alias: String, force: Boolean) {
+        if (busyAction || alias.isEmpty()) return
+        busyAction = true
+        err = ""
+        notice = ""
+        landConflicts = emptyList()
+        landConflictBranch = null
+        scope.launch {
+            try {
+                store.retireRippleMember(rippleId, alias, force = force)
+                refreshIncremental()
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Throwable) {
+                if (!force && isUnlandedWorktreeError(ex)) {
+                    val unlandedFiles = (ex as? HubException)?.files.orEmpty()
+                    forceRetireTarget = alias to unlandedFiles
+                } else {
+                    err = errText(ex, store.t("opFailed"))
                 }
+            } finally {
+                busyAction = false
+            }
         }
     }
 
@@ -344,6 +387,65 @@ internal fun StageRippleView(
                 )
             }
 
+            val projectDir = ripple?.workdir?.trim()?.takeIf { it.isNotEmpty() }
+                ?: ripple?.repoRoot?.trim()?.takeIf { it.isNotEmpty() }
+            val targetBranch = ripple?.targetBranch?.trim()?.takeIf { it.isNotEmpty() }
+            if (projectDir != null || targetBranch != null) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    if (projectDir != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = store.t("rippleProjectDir"),
+                                color = p.mute,
+                                fontSize = PebbleFont.caption,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = projectDir,
+                                color = p.text2,
+                                fontFamily = MonoFont,
+                                fontSize = PebbleFont.caption,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    if (targetBranch != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = store.t("rippleTargetBranch"),
+                                color = p.mute,
+                                fontSize = PebbleFont.caption,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Surface(color = p.s1, shape = CircleShape) {
+                                Text(
+                                    text = targetBranch,
+                                    color = p.text2,
+                                    fontFamily = MonoFont,
+                                    fontSize = PebbleFont.caption,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -365,6 +467,8 @@ internal fun StageRippleView(
                                 busyAction = true
                                 err = ""
                                 notice = ""
+                                landConflicts = emptyList()
+                                landConflictBranch = null
                                 val next = if (ripple.status == "paused") "active" else "paused"
                                 scope.launch {
                                     runCatching { store.updateRipple(rippleId, status = next) }
@@ -385,23 +489,8 @@ internal fun StageRippleView(
                     }
                     OutlinedButton(
                         onClick = {
-                            confirm = ConfirmItem(
-                                title = store.t("rippleCloseConfirmTitle", mapOf("title" to (ripple?.displayTitle ?: rippleId))),
-                                message = store.t("rippleCloseConfirmDesc"),
-                                destructive = true,
-                            ) {
-                                if (!busyAction) {
-                                    busyAction = true
-                                    err = ""
-                                    notice = ""
-                                    scope.launch {
-                                        runCatching { store.updateRipple(rippleId, status = "completed") }
-                                            .onSuccess { fallbackRipple = it }
-                                            .onFailure { err = errText(it, store.t("opFailed")) }
-                                        busyAction = false
-                                    }
-                                }
-                            }
+                            closeCleanupWorktrees = false
+                            showCloseDialog = true
                         },
                         enabled = !busyAction,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
@@ -456,7 +545,15 @@ internal fun StageRippleView(
 
         ScrollEdgeDivider(visible = scrolledTop)
 
-        if (err.isNotEmpty()) {
+        if (landConflicts.isNotEmpty()) {
+            WorktreeLandConflictBanner(
+                store = store,
+                errorText = err,
+                conflicts = landConflicts,
+                branch = landConflictBranch,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        } else if (err.isNotEmpty()) {
             StatusTextBanner(text = err, error = true, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         } else if (notice.isNotEmpty()) {
             StatusTextBanner(text = notice, error = false, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
@@ -640,7 +737,7 @@ internal fun StageRippleView(
                                     member.harness?.takeIf { it.isNotEmpty() },
                                     member.model?.takeIf { it.isNotEmpty() },
                                     member.isolation?.takeIf { it.isNotEmpty() },
-                                    member.branch?.takeIf { it.isNotEmpty() },
+                                    member.effectiveWorktreeBranch?.takeIf { it.isNotEmpty() },
                                 ).joinToString(" · ")
 
                                 Column(
@@ -715,36 +812,20 @@ internal fun StageRippleView(
                                         }
 
                                         val rawAlias = member.alias.orEmpty()
-                                        if (rawAlias.isNotEmpty() && live) {
-                                            if (member.isolation == "worktree" &&
-                                                (member.status == "waiting" || member.status == "completed" || member.status == "paused_quota")
+                                        if (rawAlias.isNotEmpty() && taskCanLand(member)) {
+                                            Button(
+                                                onClick = {
+                                                    landMemberRemoveWorktree = member.isTerminal
+                                                    landMemberTarget = member
+                                                },
+                                                enabled = !busyAction,
+                                                colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                             ) {
-                                                Button(
-                                                    onClick = {
-                                                        confirm = ConfirmItem(
-                                                            title = store.t("taskLandConfirmTitle", mapOf("title" to alias)),
-                                                            message = store.t("taskLandConfirmDesc"),
-                                                            destructive = false,
-                                                        ) {
-                                                            err = ""
-                                                            notice = ""
-                                                            scope.launch {
-                                                                runCatching { store.landRippleMember(rippleId, rawAlias) }
-                                                                    .onSuccess { res ->
-                                                                        notice = store.t("taskLandDone", mapOf("n" to (res.files?.size ?: 0)))
-                                                                        refreshIncremental()
-                                                                    }
-                                                                    .onFailure { err = errText(it, store.t("taskLandFailed")) }
-                                                            }
-                                                        }
-                                                    },
-                                                    colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent),
-                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                ) {
-                                                    Text(store.t("taskLandBtn"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
-                                                }
+                                                Text(store.t("taskLandBtn"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
                                             }
-
+                                        }
+                                        if (rawAlias.isNotEmpty() && live) {
                                             if (member.status == "waiting" || member.status == "paused_quota") {
                                                 OutlinedButton(
                                                     onClick = {
@@ -754,6 +835,7 @@ internal fun StageRippleView(
                                                         switchErr = ""
                                                         switchingMember = member
                                                     },
+                                                    enabled = !busyAction,
                                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                                 ) {
                                                     Text(store.t("rippleSwitchModelBtn"), color = p.text, fontSize = PebbleFont.caption)
@@ -771,6 +853,7 @@ internal fun StageRippleView(
                                                             retireMember(rawAlias, force = false)
                                                         }
                                                     },
+                                                    enabled = !busyAction,
                                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                                 ) {
                                                     Text(store.t("rippleRetireBtn"), color = p.danger, fontSize = PebbleFont.caption)
@@ -1025,6 +1108,175 @@ internal fun StageRippleView(
     }
 
     ConfirmAlertDialog(item = confirm, onDismiss = { confirm = null })
+
+    if (showCloseDialog) {
+        AlertDialog(
+            onDismissRequest = { showCloseDialog = false },
+            containerColor = p.card,
+            titleContentColor = p.text,
+            textContentColor = p.text2,
+            title = {
+                Text(
+                    text = store.t("rippleCloseConfirmTitle", mapOf("title" to (ripple?.displayTitle ?: rippleId))),
+                    fontSize = PebbleFont.title,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(store.t("rippleCloseConfirmDesc"), fontSize = PebbleFont.body)
+                    DialogCheckboxRow(
+                        checked = closeCleanupWorktrees,
+                        label = store.t("rippleCloseCleanupWorktrees"),
+                        onCheckedChange = { closeCleanupWorktrees = it },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val cleanup = closeCleanupWorktrees
+                        showCloseDialog = false
+                        if (!busyAction) {
+                            busyAction = true
+                            err = ""
+                            notice = ""
+                            landConflicts = emptyList()
+                            landConflictBranch = null
+                            scope.launch {
+                                runCatching {
+                                    store.updateRipple(
+                                        rippleId = rippleId,
+                                        status = "completed",
+                                        cleanupWorktrees = cleanup,
+                                    )
+                                }
+                                    .onSuccess {
+                                        fallbackRipple = it
+                                        refreshIncremental()
+                                    }
+                                    .onFailure { err = errText(it, store.t("opFailed")) }
+                                busyAction = false
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = p.danger),
+                ) {
+                    Text(store.t("confirm"), fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCloseDialog = false }) {
+                    Text(store.t("cancel"), color = p.text2)
+                }
+            },
+        )
+    }
+
+    landMemberTarget?.let { target ->
+        val rawAlias = target.alias.orEmpty()
+        val targetLabel = if (rawAlias.isNotEmpty()) "@$rawAlias" else target.displayTitle
+        AlertDialog(
+            onDismissRequest = { landMemberTarget = null },
+            containerColor = p.card,
+            titleContentColor = p.text,
+            textContentColor = p.text2,
+            title = {
+                Text(
+                    text = store.t("taskLandConfirmTitle", mapOf("title" to targetLabel)),
+                    fontSize = PebbleFont.title,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(store.t("taskLandConfirmDesc"), fontSize = PebbleFont.body)
+                    DialogCheckboxRow(
+                        checked = landMemberRemoveWorktree,
+                        label = store.t("taskLandRemoveWorktree"),
+                        onCheckedChange = { landMemberRemoveWorktree = it },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val remove = landMemberRemoveWorktree
+                        landMemberTarget = null
+                        performLandMember(rawAlias, removeWorktree = remove)
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = pal.accent),
+                ) {
+                    Text(store.t("taskLandBtn"), fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { landMemberTarget = null }) {
+                    Text(store.t("cancel"), color = p.text2)
+                }
+            },
+        )
+    }
+
+    forceRetireTarget?.let { (rawAlias, unlandedFiles) ->
+        AlertDialog(
+            onDismissRequest = { forceRetireTarget = null },
+            containerColor = p.card,
+            titleContentColor = p.text,
+            textContentColor = p.text2,
+            title = {
+                Text(
+                    text = store.t("rippleRetireForceTitle", mapOf("alias" to "@$rawAlias")),
+                    fontSize = PebbleFont.title,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(store.t("rippleRetireForceDesc"), fontSize = PebbleFont.body)
+                    if (unlandedFiles.isNotEmpty()) {
+                        SelectionContainer {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 140.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(p.s1)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                unlandedFiles.forEach { filePath ->
+                                    Text(
+                                        text = filePath,
+                                        color = p.text,
+                                        fontFamily = MonoFont,
+                                        fontSize = PebbleFont.caption,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        forceRetireTarget = null
+                        retireMember(rawAlias, force = true)
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = p.danger),
+                ) {
+                    Text(store.t("confirm"), fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { forceRetireTarget = null }) {
+                    Text(store.t("cancel"), color = p.text2)
+                }
+            },
+        )
+    }
 
     if (showAddMember) {
         ModalBottomSheet(

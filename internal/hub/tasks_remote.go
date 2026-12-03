@@ -140,8 +140,11 @@ func (h *Hub) getOrCreateRemoteBridge(taskID, nodeID string, bot config.BotConfi
 		h.remoteTasks = make(map[string]*remoteTaskBridge)
 	}
 	if b, ok := h.remoteTasks[taskID]; ok && b.nodeID == nodeID {
-		b.setTurnContext(bot, permMode, dispatchSeq)
-		return b, true
+		prevBot, _ := b.snapshotBot()
+		if prevBot.Harness == bot.Harness && prevBot.Model == bot.Model {
+			b.setTurnContext(bot, permMode, dispatchSeq)
+			return b, true
+		}
 	}
 	b := newRemoteTaskBridge(taskID, nodeID, bot, permMode, dispatchSeq)
 	h.remoteTasks[taskID] = b
@@ -155,6 +158,12 @@ func (h *Hub) removeRemoteBridge(taskID string) {
 	if h.nodes != nil {
 		h.nodes.RemoveAgentTask(taskID)
 	}
+}
+
+// evictRemoteBridge drops any cached remote task bridge so the next turn re-sends
+// AgentStartRequest with updated harness/model settings.
+func (h *Hub) evictRemoteBridge(taskID string) {
+	h.removeRemoteBridge(taskID)
 }
 
 func (h *Hub) markRemoteBridgeIdle(taskID string) {

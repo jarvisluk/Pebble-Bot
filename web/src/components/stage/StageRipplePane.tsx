@@ -1,9 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { BotStatus, BotTask, ResolvedLang, Ripple, RipplePost } from '../../types';
+import type {
+  BotStatus,
+  BotTask,
+  ResolvedLang,
+  Ripple,
+  RipplePost,
+  TaskLandResult,
+} from '../../types';
 import {
+  APIError,
   addRippleMembers,
   fetchRipple,
   fetchRipplePosts,
+  isWorktreeUnlandedError,
   landRippleMember,
   postRippleBoard,
   retireRippleMember,
@@ -41,6 +50,34 @@ interface GraphEdge {
   latest: boolean;
 }
 
+interface LandConflictInfo {
+  alias: string;
+  message: string;
+  conflicts: string[];
+  branch?: string;
+}
+
+interface RetireForcePrompt {
+  alias: string;
+  files: string[];
+  branch?: string;
+}
+
+function formatLandSuccessToast(
+  res: TaskLandResult,
+  t: (k: string, vars?: Record<string, string | number>) => string
+): string {
+  if (res.clean) return t('taskLandClean');
+  const count = res.appliedFiles?.length ?? 0;
+  if (res.targetBranch) {
+    return t('taskLandDoneBranch', { n: count, branch: res.targetBranch });
+  }
+  if (Array.isArray(res.appliedFiles)) {
+    return t('taskLandDone', { n: count });
+  }
+  return t('taskLandOk');
+}
+
 export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
   rippleId,
   ripple: initialRipple,
@@ -61,6 +98,12 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
   const [posting, setPosting] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
   const [err, setErr] = useState('');
+  const [landConflict, setLandConflict] = useState<LandConflictInfo | null>(null);
+  const [landPrompt, setLandPrompt] = useState<{ alias: string; branch?: string } | null>(null);
+  const [landRemoveWorktree, setLandRemoveWorktree] = useState(false);
+  const [retireForcePrompt, setRetireForcePrompt] = useState<RetireForcePrompt | null>(null);
+  const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
+  const [closeCleanupWorktrees, setCloseCleanupWorktrees] = useState(false);
 
   // Add member inline form state
   const [addOpen, setAddOpen] = useState(false);
@@ -119,8 +162,28 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
     lastSeqRef.current = 0;
     setPosts([]);
     setErr('');
+    setLandConflict(null);
+    setLandPrompt(null);
+    setLandRemoveWorktree(false);
+    setRetireForcePrompt(null);
+    setCloseConfirmOpen(false);
+    setCloseCleanupWorktrees(false);
     void loadAll(true);
   }, [rippleId, loadAll]);
+
+  useEffect(() => {
+    if (!landPrompt && !retireForcePrompt && !closeConfirmOpen) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busyAction) {
+        e.stopPropagation();
+        setLandPrompt(null);
+        setRetireForcePrompt(null);
+        setCloseConfirmOpen(false);
+      }
+    };
+    document.addEventListener('keydown', onEsc, true);
+    return () => document.removeEventListener('keydown', onEsc, true);
+  }, [landPrompt, retireForcePrompt, closeConfirmOpen, busyAction]);
 
   useEffect(() => {
     if (rippleRefreshSeq > 0) {
@@ -249,6 +312,27 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
     }
   };
 
+  const handleCloseRipple = async (cleanupWorktrees: boolean) => {
+    if (!ripple || busyAction) return;
+    setBusyAction(true);
+    setErr('');
+    try {
+      const updated = await updateRipple(ripple.id, {
+        status: 'completed',
+        cleanupWorktrees,
+      });
+      setCloseConfirmOpen(false);
+      setRipple(updated);
+      onRippleUpdated(updated);
+      await loadAll(false);
+    } catch (ex) {
+      setCloseConfirmOpen(false);
+      if (ex instanceof Error && ex.message !== 'unauthorized') setErr(ex.message);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
   const handleAddMember = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ripple || busyAction || !newAlias.trim() || !newBrief.trim()) return;
@@ -272,29 +356,62 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
     }
   };
 
-  const handleLand = async (alias: string) => {
+  const openLandPrompt = (m: BotTask) => {
+    if (!ripple || busyAction) return;
+    setLandRemoveWorktree(false);
+    setLandPrompt({
+      alias: m.alias || m.id,
+      branch: m.worktreeBranch || m.branch,
+    });
+  };
+
+  const executeLand = async (alias: string, removeWorktree: boolean, fallbackBranch?: string) => {
     if (!ripple || busyAction) return;
     setBusyAction(true);
     setErr('');
+    setLandConflict(null);
     try {
-      const res = await landRippleMember(ripple.id, alias, false);
-      onToast(res.clean ? t('taskLandClean') : t('taskLandOk'));
+      const res = await landRippleMember(ripple.id, alias, removeWorktree);
+      setLandPrompt(null);
+      onToast(formatLandSuccessToast(res, t));
       await loadAll(false);
     } catch (ex) {
+      setLandPrompt(null);
+      if (ex instanceof APIError && ex.message === 'unauthorized') return;
+      if (ex instanceof APIError && ex.conflicts && ex.conflicts.length > 0) {
+        setLandConflict({
+          alias,
+          message: ex.message,
+          conflicts: ex.conflicts,
+          branch: ex.branch || fallbackBranch,
+        });
+        return;
+      }
       if (ex instanceof Error && ex.message !== 'unauthorized') setErr(ex.message);
     } finally {
       setBusyAction(false);
     }
   };
 
-  const handleRetire = async (alias: string) => {
+  const handleRetire = async (alias: string, force = false, fallbackBranch?: string) => {
     if (!ripple || busyAction) return;
     setBusyAction(true);
     setErr('');
     try {
-      await retireRippleMember(ripple.id, alias, false);
+      await retireRippleMember(ripple.id, alias, force);
+      if (force) setRetireForcePrompt(null);
       await loadAll(false);
     } catch (ex) {
+      if (ex instanceof APIError && ex.message === 'unauthorized') return;
+      if (!force && isWorktreeUnlandedError(ex)) {
+        setRetireForcePrompt({
+          alias,
+          files: ex instanceof APIError && ex.files ? ex.files : [],
+          branch: (ex instanceof APIError && ex.branch) || fallbackBranch,
+        });
+        return;
+      }
+      if (force) setRetireForcePrompt(null);
       if (ex instanceof Error && ex.message !== 'unauthorized') setErr(ex.message);
     } finally {
       setBusyAction(false);
@@ -315,15 +432,18 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
       : t(statusKey)
     : '';
   const live = ripple ? isRippleActive(ripple.status) : false;
+  const projectDir = ripple?.workdir || ripple?.repoRoot || '';
 
   const renderMemberRow = (m: BotTask) => {
     const tone = taskStatusTone(m.status);
     const sKey = `taskStatus_${m.status}`;
     const sLbl = translate(lang, sKey) === sKey ? m.status : t(sKey);
     const canLand =
-      (m.isolation === 'worktree' || Boolean(m.worktreePath)) &&
+      m.isolation === 'worktree' &&
+      Boolean(m.worktreePath) &&
       (m.status === 'waiting' || m.status === 'completed' || m.status === 'paused_quota');
     const canRetire = !isTaskTerminal(m.status);
+    const memberBranch = m.worktreeBranch || m.branch || '';
 
     return (
       <div key={m.id} className="ripple-member-row">
@@ -341,6 +461,11 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
               <span className="ripple-member-alias">@{m.alias || m.title || m.id}</span>
               {m.role && <span className="ripple-tag">{m.role}</span>}
               {m.isolation === 'worktree' && <span className="ripple-tag">worktree</span>}
+              {memberBranch && (
+                <span className="ripple-tag ripple-branch-tag" title={memberBranch}>
+                  {memberBranch}
+                </span>
+              )}
               <span className={`task-pill ${tone}`}>
                 {!isTaskTerminal(m.status) && m.status !== 'waiting' && <span className="task-dot pulse" />}
                 <span>{sLbl}</span>
@@ -358,7 +483,7 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
               type="button"
               className="mp ok"
               disabled={busyAction}
-              onClick={() => void handleLand(m.alias || m.id)}
+              onClick={() => openLandPrompt(m)}
             >
               {t('rippleLandAction')}
             </button>
@@ -368,7 +493,7 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
               type="button"
               className="mp bad"
               disabled={busyAction}
-              onClick={() => void handleRetire(m.alias || m.id)}
+              onClick={() => void handleRetire(m.alias || m.id, false, memberBranch || undefined)}
             >
               {t('rippleRetireAction')}
             </button>
@@ -408,7 +533,10 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
                   type="button"
                   className="btn ghost-bad ripple-mini-btn"
                   disabled={busyAction}
-                  onClick={() => void handleStatusChange('completed')}
+                  onClick={() => {
+                    setCloseCleanupWorktrees(false);
+                    setCloseConfirmOpen(true);
+                  }}
                 >
                   {t('rippleCloseAction')}
                 </button>
@@ -416,6 +544,22 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
             )}
           </div>
           {ripple?.goal && <p className="ripple-hd-goal">{ripple.goal}</p>}
+          {ripple && (projectDir || ripple.targetBranch) && (
+            <div className="ripple-hd-meta">
+              {projectDir && (
+                <span className="ripple-hd-meta-item" title={projectDir}>
+                  <span className="ripple-hd-meta-lbl">{t('rippleProjectDir')}</span>
+                  <span className="ripple-hd-meta-val">{projectDir}</span>
+                </span>
+              )}
+              {ripple.targetBranch && (
+                <span className="ripple-hd-meta-item" title={ripple.targetBranch}>
+                  <span className="ripple-hd-meta-lbl">{t('rippleTargetBranch')}</span>
+                  <span className="ripple-tag ripple-branch-tag">{ripple.targetBranch}</span>
+                </span>
+              )}
+            </div>
+          )}
           {ripple && (
             <div className="ripple-hd-stats">
               <span>
@@ -480,6 +624,48 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
         </div>
 
         {err && <div className="ripple-err">{err}</div>}
+
+        {landConflict && (
+          <div className="worktree-conflict" role="alert">
+            <div className="worktree-conflict-hd">
+              <div className="row-inline-sm row-wrap flex-1">
+                <span className="worktree-conflict-title">
+                  {t('taskLandConflictTitle', { n: landConflict.conflicts.length })}
+                </span>
+                <span className="worktree-conflict-branch">@{landConflict.alias}</span>
+                {landConflict.branch && (
+                  <span className="worktree-conflict-branch" title={landConflict.branch}>
+                    {landConflict.branch}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="worktree-conflict-close"
+                aria-label={t('close')}
+                onClick={() => setLandConflict(null)}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                >
+                  <path d="M18 6 6 18M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+            <ul className="worktree-conflict-files">
+              {landConflict.conflicts.map((filePath) => (
+                <li key={filePath}>{filePath}</li>
+              ))}
+            </ul>
+            {landConflict.message && landConflict.message !== 'HTTP 409' && (
+              <div className="worktree-conflict-detail">{landConflict.message}</div>
+            )}
+          </div>
+        )}
 
         {tab === 'board' && (
           <div className="ripple-board-wrap">
@@ -772,6 +958,174 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
           </div>
         )}
       </div>
+
+      {landPrompt && ripple && (
+        <div
+          className="dlg-wrap open"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="rippleLandConfirmTitle"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !busyAction) setLandPrompt(null);
+          }}
+        >
+          <div className="dlg sm">
+            <div className="dlg-h">
+              <div>
+                <h3 id="rippleLandConfirmTitle">
+                  {t('taskLandConfirmTitle', { title: landPrompt.alias })}
+                </h3>
+              </div>
+            </div>
+            <div className="dlg-b">
+              <p>{t('taskLandConfirmDesc')}</p>
+              <label className="worktree-check">
+                <input
+                  type="checkbox"
+                  checked={landRemoveWorktree}
+                  disabled={busyAction}
+                  onChange={(e) => setLandRemoveWorktree(e.target.checked)}
+                />
+                <span>{t('taskLandRemoveWorktree')}</span>
+              </label>
+            </div>
+            <div className="dlg-f">
+              <button
+                type="button"
+                className="btn"
+                disabled={busyAction}
+                onClick={() => setLandPrompt(null)}
+              >
+                {t('cancel')}
+              </button>
+              <button
+                type="button"
+                className="btn go"
+                disabled={busyAction}
+                onClick={() =>
+                  void executeLand(landPrompt.alias, landRemoveWorktree, landPrompt.branch)
+                }
+              >
+                {t('rippleLandAction')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {retireForcePrompt && ripple && (
+        <div
+          className="dlg-wrap open"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="rippleRetireForceTitle"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !busyAction) setRetireForcePrompt(null);
+          }}
+        >
+          <div className="dlg sm">
+            <div className="dlg-h">
+              <div>
+                <h3 id="rippleRetireForceTitle">
+                  {t('rippleRetireForceTitle', {
+                    alias: retireForcePrompt.alias.startsWith('@')
+                      ? retireForcePrompt.alias
+                      : `@${retireForcePrompt.alias}`,
+                  })}
+                </h3>
+              </div>
+            </div>
+            <div className="dlg-b">
+              <p>{t('rippleRetireForceDesc')}</p>
+              {retireForcePrompt.branch && (
+                <div className="worktree-dlg-meta">
+                  <span>{t('taskWorktreeBranch')}</span>
+                  <span className="ripple-tag ripple-branch-tag">{retireForcePrompt.branch}</span>
+                </div>
+              )}
+              {retireForcePrompt.files.length > 0 && (
+                <ul className="worktree-dlg-files">
+                  {retireForcePrompt.files.map((filePath) => (
+                    <li key={filePath}>{filePath}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <div className="dlg-f">
+              <button
+                type="button"
+                className="btn"
+                disabled={busyAction}
+                onClick={() => setRetireForcePrompt(null)}
+              >
+                {t('cancel')}
+              </button>
+              <button
+                type="button"
+                className="btn bad"
+                disabled={busyAction}
+                onClick={() =>
+                  void handleRetire(retireForcePrompt.alias, true, retireForcePrompt.branch)
+                }
+              >
+                {t('rippleRetireAction')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {closeConfirmOpen && ripple && (
+        <div
+          className="dlg-wrap open"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="rippleCloseConfirmTitle"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !busyAction) setCloseConfirmOpen(false);
+          }}
+        >
+          <div className="dlg sm">
+            <div className="dlg-h">
+              <div>
+                <h3 id="rippleCloseConfirmTitle">
+                  {t('rippleCloseConfirmTitle', { title: ripple.title || ripple.id })}
+                </h3>
+              </div>
+            </div>
+            <div className="dlg-b">
+              <p>{t('rippleCloseConfirmDesc')}</p>
+              <label className="worktree-check">
+                <input
+                  type="checkbox"
+                  checked={closeCleanupWorktrees}
+                  disabled={busyAction}
+                  onChange={(e) => setCloseCleanupWorktrees(e.target.checked)}
+                />
+                <span>{t('rippleCloseCleanupWorktrees')}</span>
+              </label>
+            </div>
+            <div className="dlg-f">
+              <button
+                type="button"
+                className="btn"
+                disabled={busyAction}
+                onClick={() => setCloseConfirmOpen(false)}
+              >
+                {t('cancel')}
+              </button>
+              <button
+                type="button"
+                className="btn bad"
+                disabled={busyAction}
+                onClick={() => void handleCloseRipple(closeCleanupWorktrees)}
+              >
+                {t('rippleCloseAction')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

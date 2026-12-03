@@ -14,6 +14,9 @@ type RippleCreateRequest struct {
 	BotID           string
 	Title           string
 	Goal            string
+	Workdir         string
+	TargetBranch    string
+	SetupCmd        string
 	MaxTurns        int
 	StallTimeoutSec int
 	OpenStage       *bool
@@ -23,6 +26,7 @@ type RippleListRequest struct {
 	BotID  string
 	Status string
 	Limit  int
+	All    bool
 }
 
 type RippleAddMembersRequest struct {
@@ -37,6 +41,7 @@ type RippleAddMembersRequest struct {
 	Isolation      string
 	IncludeDirty   *bool
 	Workdir        string
+	SetupCmd       string
 	DeviceID       string
 	WorkspaceID    string
 	PermissionMode string
@@ -101,6 +106,15 @@ func (c *Client) CreateRipple(ctx context.Context, req RippleCreateRequest) ([]b
 	if strings.TrimSpace(req.Goal) != "" {
 		payload["goal"] = strings.TrimSpace(req.Goal)
 	}
+	if strings.TrimSpace(req.Workdir) != "" {
+		payload["workdir"] = strings.TrimSpace(req.Workdir)
+	}
+	if strings.TrimSpace(req.TargetBranch) != "" {
+		payload["targetBranch"] = strings.TrimSpace(req.TargetBranch)
+	}
+	if strings.TrimSpace(req.SetupCmd) != "" {
+		payload["setupCmd"] = strings.TrimSpace(req.SetupCmd)
+	}
 	if req.MaxTurns > 0 {
 		payload["maxTurns"] = req.MaxTurns
 	}
@@ -117,16 +131,26 @@ func (c *Client) ListRipples(ctx context.Context, req RippleListRequest) ([]byte
 	if err := c.Check(CapRippleRead, "ripple list"); err != nil {
 		return nil, err
 	}
-	target := c.ResolveBotID(req.BotID)
-	if target == "" {
-		return nil, errors.New("botId is required")
-	}
 	q := url.Values{}
 	if strings.TrimSpace(req.Status) != "" {
 		q.Set("status", strings.TrimSpace(req.Status))
 	}
 	if req.Limit > 0 {
 		q.Set("limit", strconv.Itoa(req.Limit))
+	}
+	if req.All {
+		if explicitBot := strings.TrimSpace(req.BotID); explicitBot != "" {
+			q.Set("botId", explicitBot)
+		}
+		apiPath := "/api/ripples"
+		if enc := q.Encode(); enc != "" {
+			apiPath += "?" + enc
+		}
+		return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
+	}
+	target := c.ResolveBotID(req.BotID)
+	if target == "" {
+		return nil, errors.New("botId is required")
 	}
 	apiPath := "/api/bots/" + url.PathEscape(target) + "/ripples"
 	if enc := q.Encode(); enc != "" {
@@ -208,6 +232,9 @@ func (c *Client) AddRippleMembers(ctx context.Context, req RippleAddMembersReque
 	}
 	if strings.TrimSpace(req.Workdir) != "" {
 		payload["workdir"] = strings.TrimSpace(req.Workdir)
+	}
+	if strings.TrimSpace(req.SetupCmd) != "" {
+		payload["setupCmd"] = strings.TrimSpace(req.SetupCmd)
 	}
 	if strings.TrimSpace(req.DeviceID) != "" {
 		payload["deviceId"] = strings.TrimSpace(req.DeviceID)
@@ -378,4 +405,19 @@ func (c *Client) RetireRippleMember(ctx context.Context, rippleID, alias string,
 	return c.DoJSON(ctx, http.MethodPost, "/api/ripples/"+url.PathEscape(rid)+"/members/"+url.PathEscape(al)+"/retire", map[string]any{
 		"force": force,
 	})
+}
+
+func (c *Client) RippleMemberDiff(ctx context.Context, rippleID, alias string) ([]byte, error) {
+	if err := c.Check(CapRippleRead, "ripple diff"); err != nil {
+		return nil, err
+	}
+	rid := c.ResolveRippleID(rippleID)
+	if rid == "" {
+		return nil, errors.New("rippleId is required")
+	}
+	al := strings.TrimSpace(strings.TrimPrefix(alias, "@"))
+	if al == "" {
+		return nil, errors.New("alias is required")
+	}
+	return c.DoJSON(ctx, http.MethodGet, "/api/ripples/"+url.PathEscape(rid)+"/members/"+url.PathEscape(al)+"/diff", nil)
 }

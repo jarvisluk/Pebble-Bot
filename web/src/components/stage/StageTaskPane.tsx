@@ -16,8 +16,10 @@ import type {
   SettingsData,
   TakeoverRequest,
   TaskDiffResult,
+  TaskLandResult,
 } from '../../types';
 import {
+  APIError,
   cancelTask,
   fetchTask,
   fetchTaskDiff,
@@ -114,6 +116,27 @@ interface StepEntry {
   isError: boolean;
 }
 
+interface LandConflictInfo {
+  message: string;
+  conflicts: string[];
+  branch?: string;
+}
+
+function formatLandSuccessToast(
+  res: TaskLandResult,
+  t: (k: string, vars?: Record<string, string | number>) => string
+): string {
+  if (res.clean) return t('taskLandClean');
+  const count = res.appliedFiles?.length ?? 0;
+  if (res.targetBranch) {
+    return t('taskLandDoneBranch', { n: count, branch: res.targetBranch });
+  }
+  if (Array.isArray(res.appliedFiles)) {
+    return t('taskLandDone', { n: count });
+  }
+  return t('taskLandOk');
+}
+
 type ChatStreamItem =
   | {
       kind: 'user';
@@ -198,6 +221,9 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
   const [diff, setDiff] = useState<TaskDiffResult | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffErr, setDiffErr] = useState('');
+  const [landConflict, setLandConflict] = useState<LandConflictInfo | null>(null);
+  const [actionConfirm, setActionConfirm] = useState<'land' | 'rollback' | null>(null);
+  const [removeWorktreeOpt, setRemoveWorktreeOpt] = useState(false);
   const [rollingBack, setRollingBack] = useState(false);
   const [landing, setLanding] = useState(false);
   const [patchOpen, setPatchOpen] = useState(false);
@@ -250,16 +276,25 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
 
   const active = Boolean(task && isTaskActive(task.status));
   const running = Boolean(task && isSubBotRunning(task.status));
+  const hasActiveWorktree = Boolean(
+    task && task.isolation === 'worktree' && Boolean(task.worktreePath)
+  );
   const hasWorktreeInfo = Boolean(
-    task && (task.isolation === 'worktree' || task.checkpointRef || task.worktreePath)
+    task &&
+      task.isolation !== 'temp_dir' &&
+      (hasActiveWorktree ||
+        (task.isolation !== 'worktree' && Boolean(task.checkpointRef || task.baseRef)))
   );
   const canLand = Boolean(
     task &&
+      hasActiveWorktree &&
       (task.status === 'waiting' ||
         task.status === 'completed' ||
-        task.status === 'paused_quota') &&
-      (task.isolation === 'worktree' || Boolean(task.worktreePath))
+        task.status === 'paused_quota')
   );
+  const worktreeBranch = diff?.branch || task?.worktreeBranch || task?.branch || '';
+  const worktreePath =
+    task?.isolation === 'worktree' ? diff?.worktreePath || task?.worktreePath || '' : '';
 
   const avatarSeed = task ? subBotAvatarSeed(task) : taskId;
   const parentBotId = task?.botId || '';
@@ -348,6 +383,18 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
   }, [previewImg]);
 
   useEffect(() => {
+    if (!actionConfirm) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !landing && !rollingBack) {
+        e.stopPropagation();
+        setActionConfirm(null);
+      }
+    };
+    document.addEventListener('keydown', onEsc, true);
+    return () => document.removeEventListener('keydown', onEsc, true);
+  }, [actionConfirm, landing, rollingBack]);
+
+  useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
       if (!target) return;
@@ -432,6 +479,9 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
     setInspectorOpen(false);
     setExpandedSteps({});
     setPreviewImg(null);
+    setLandConflict(null);
+    setActionConfirm(null);
+    setRemoveWorktreeOpt(false);
     setDraft('');
     setCursorPos(0);
     setAcDismissed(false);
@@ -485,15 +535,6 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
         }
       }),
     ])
-      .then(([fresh]) => {
-        if (
-          !cancelled &&
-          fresh &&
-          (fresh.isolation === 'worktree' || fresh.checkpointRef || fresh.worktreePath)
-        ) {
-          void loadDiff();
-        }
-      })
       .catch((e) => {
         if (!cancelled) {
           initialLoadedRef.current = true;
@@ -510,7 +551,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
       cancelled = true;
       diffSeqRef.current += 1;
     };
-  }, [taskId, loadDiff, setAcDismissed]);
+  }, [taskId, setAcDismissed]);
 
   useEffect(() => {
     if (!taskId || taskRefreshSeq <= 0) return;
@@ -553,10 +594,24 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
   }, [taskId, taskRefreshSeq, initialLoadEpoch]);
 
   useEffect(() => {
-    if (hasWorktreeInfo && !running) {
-      void loadDiff();
+    if (!taskId || !hasWorktreeInfo) {
+      setDiff(null);
+      setDiffErr('');
+      setPatchOpen(false);
+      return;
     }
-  }, [hasWorktreeInfo, running, task?.status, loadDiff]);
+    if (running) return;
+    void loadDiff();
+  }, [
+    taskId,
+    hasWorktreeInfo,
+    running,
+    task?.status,
+    task?.baseRef,
+    task?.checkpointRef,
+    task?.worktreePath,
+    loadDiff,
+  ]);
 
   useEffect(() => {
     if (!taskId) return;
@@ -932,42 +987,137 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
     [task, currentMode, modeBusy, handleUpdateRuntime]
   );
 
-  const handleRollback = () => {
-    if (!task || rollingBack) return;
-    onConfirm({
-      title: t('taskRollbackTitle'),
-      text: t('taskRollbackDesc'),
-      okText: t('taskRollbackBtn'),
-      okClass: 'bad',
-      onOk: async () => {
-        setRollingBack(true);
-        setDiffErr('');
-        try {
-          await rollbackTask(task.id, false);
-          onToast(t('taskRollbackDone'));
-          await loadDiff();
-        } catch (ex) {
-          if (ex instanceof Error && ex.message !== 'unauthorized') setDiffErr(ex.message);
-        } finally {
-          setRollingBack(false);
-        }
-      },
-    });
+  const openInspector = () => {
+    setInspectorOpen(true);
+    if (hasWorktreeInfo && !diff && !diffLoading) {
+      void loadDiff();
+    }
   };
 
-  const handleLand = async () => {
+  const openRollbackConfirm = () => {
+    if (!task || rollingBack) return;
+    setRemoveWorktreeOpt(false);
+    setActionConfirm('rollback');
+  };
+
+  const openLandConfirm = () => {
+    if (!task || landing || !canLand) return;
+    setRemoveWorktreeOpt(false);
+    setActionConfirm('land');
+  };
+
+  const executeRollback = async (removeWorktree: boolean) => {
+    if (!task || rollingBack) return;
+    setRollingBack(true);
+    setDiffErr('');
+    setLandConflict(null);
+    try {
+      const res = await rollbackTask(task.id, removeWorktree);
+      setActionConfirm(null);
+      onToast(t('taskRollbackDone'));
+      if (res.removedWorktree) {
+        setDiff(null);
+        setPatchOpen(false);
+      }
+      try {
+        const fresh = await fetchTask(task.id);
+        onTaskUpdated(fresh);
+      } catch {
+        // ignore refresh failure; live events will reconcile
+      }
+      if (!res.removedWorktree) {
+        await loadDiff();
+      }
+    } catch (ex) {
+      setActionConfirm(null);
+      if (ex instanceof Error && ex.message !== 'unauthorized') setDiffErr(ex.message);
+    } finally {
+      setRollingBack(false);
+    }
+  };
+
+  const executeLand = async (removeWorktree: boolean) => {
     if (!task || landing) return;
     setLanding(true);
     setDiffErr('');
+    setLandConflict(null);
     try {
-      const res = await landTask(task.id, false);
-      onToast(res.clean ? t('taskLandClean') : t('taskLandOk'));
-      await loadDiff();
+      const res = await landTask(task.id, removeWorktree);
+      setActionConfirm(null);
+      onToast(formatLandSuccessToast(res, t));
+      if (res.removedWorktree) {
+        setDiff(null);
+        setPatchOpen(false);
+      }
+      try {
+        const fresh = await fetchTask(task.id);
+        onTaskUpdated(fresh);
+      } catch {
+        // ignore refresh failure; live events will reconcile
+      }
+      if (!res.removedWorktree) {
+        await loadDiff();
+      }
     } catch (ex) {
+      setActionConfirm(null);
+      if (ex instanceof APIError && ex.message === 'unauthorized') return;
+      if (ex instanceof APIError && ex.conflicts && ex.conflicts.length > 0) {
+        setLandConflict({
+          message: ex.message,
+          conflicts: ex.conflicts,
+          branch: ex.branch || worktreeBranch || undefined,
+        });
+        return;
+      }
       if (ex instanceof Error && ex.message !== 'unauthorized') setDiffErr(ex.message);
     } finally {
       setLanding(false);
     }
+  };
+
+  const renderLandConflictBanner = () => {
+    if (!landConflict) return null;
+    const showDetail =
+      Boolean(landConflict.message) &&
+      landConflict.message !== 'HTTP 409';
+    return (
+      <div className="worktree-conflict" role="alert">
+        <div className="worktree-conflict-hd">
+          <div className="row-inline-sm row-wrap flex-1">
+            <span className="worktree-conflict-title">
+              {t('taskLandConflictTitle', { n: landConflict.conflicts.length })}
+            </span>
+            {landConflict.branch && (
+              <span className="worktree-conflict-branch" title={landConflict.branch}>
+                {landConflict.branch}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            className="worktree-conflict-close"
+            aria-label={t('close')}
+            onClick={() => setLandConflict(null)}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+            >
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+        <ul className="worktree-conflict-files">
+          {landConflict.conflicts.map((filePath) => (
+            <li key={filePath}>{filePath}</li>
+          ))}
+        </ul>
+        {showDetail && <div className="worktree-conflict-detail">{landConflict.message}</div>}
+      </div>
+    );
   };
 
   const handleCopyReply = (id: string, text: string) => {
@@ -1054,7 +1204,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
               <button
                 type="button"
                 className="mp"
-                onClick={() => setInspectorOpen(true)}
+                onClick={openInspector}
               >
                 {diffCount > 0
                   ? t('subBotChangesCount', { n: diffCount })
@@ -1066,7 +1216,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
                 type="button"
                 className="mp ok"
                 disabled={landing}
-                onClick={() => void handleLand()}
+                onClick={openLandConfirm}
               >
                 {t('taskLandAction')}
               </button>
@@ -1087,7 +1237,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
                 className="ghost"
                 aria-label={t('subBotDetailsBtn')}
                 title={t('subBotDetailsBtn')}
-                onClick={() => setInspectorOpen(true)}
+                onClick={openInspector}
               >
                 <svg
                   viewBox="0 0 24 24"
@@ -1114,6 +1264,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
                 <>
                   {err && <div className="msg-err">{err}</div>}
                   {diffErr && <div className="msg-err">{diffErr}</div>}
+                  {renderLandConflictBanner()}
 
                   {chatItems.map((item) => {
                     let stampEl: React.ReactNode = null;
@@ -1512,7 +1663,10 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
                           type="button"
                           className="mp"
                           disabled={diffLoading}
-                          onClick={() => void loadDiff()}
+                          onClick={() => {
+                            setLandConflict(null);
+                            void loadDiff();
+                          }}
                         >
                           {t('taskDiffRefresh')}
                         </button>
@@ -1521,17 +1675,17 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
                             type="button"
                             className="mp ok"
                             disabled={landing}
-                            onClick={() => void handleLand()}
+                            onClick={openLandConfirm}
                           >
                             {t('taskLandAction')}
                           </button>
                         )}
-                        {!active && (diff?.checkpointRef || task.checkpointRef) && (
+                        {!active && (hasActiveWorktree || Boolean(diff?.checkpointRef || task.checkpointRef)) && (
                           <button
                             type="button"
                             className="mp bad"
                             disabled={rollingBack}
-                            onClick={handleRollback}
+                            onClick={openRollbackConfirm}
                           >
                             {t('taskRollbackBtn')}
                           </button>
@@ -1539,12 +1693,16 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
                       </div>
                     </div>
                     {diffErr && <div className="msg-err">{diffErr}</div>}
+                    {renderLandConflictBanner()}
                     {diffLoading && !diff ? (
                       <div className="task-drawer-empty">{t('loadingEllipsis')}</div>
                     ) : !diff || (diff.files.length === 0 && !diff.patch) ? (
                       <div className="task-drawer-empty">{t('taskDiffEmpty')}</div>
                     ) : (
                       <div className="stage-diff-box">
+                        {diff.truncated && (
+                          <div className="stage-diff-truncated">{t('taskDiffTruncated')}</div>
+                        )}
                         {diff.files.length > 0 && (
                           <div className="stage-diff-files">
                             {diff.files.map((f) => (
@@ -1552,12 +1710,18 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
                                 <span className="stage-diff-st">{f.status || 'M'}</span>
                                 <span className="stage-diff-path">{f.path}</span>
                                 <span className="stage-diff-stat">
-                                  {typeof f.additions === 'number' && f.additions > 0
-                                    ? `+${f.additions}`
-                                    : ''}
-                                  {typeof f.deletions === 'number' && f.deletions > 0
-                                    ? ` -${f.deletions}`
-                                    : ''}
+                                  {f.binary ? (
+                                    'BIN'
+                                  ) : (
+                                    <>
+                                      {typeof f.additions === 'number' && f.additions > 0
+                                        ? `+${f.additions}`
+                                        : ''}
+                                      {typeof f.deletions === 'number' && f.deletions > 0
+                                        ? ` -${f.deletions}`
+                                        : ''}
+                                    </>
+                                  )}
                                 </span>
                               </div>
                             ))}
@@ -1614,10 +1778,16 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
                       <dd>{task.isolation}</dd>
                     </div>
                   )}
-                  {(diff?.branch || task.branch) && (
+                  {worktreeBranch && (
                     <div>
-                      <dt>{t('taskMetaBranch')}</dt>
-                      <dd className="mono">{diff?.branch || task.branch}</dd>
+                      <dt>{t('taskWorktreeBranch')}</dt>
+                      <dd className="mono">{worktreeBranch}</dd>
+                    </div>
+                  )}
+                  {worktreePath && (
+                    <div>
+                      <dt>{t('taskWorktreePath')}</dt>
+                      <dd className="mono">{worktreePath}</dd>
                     </div>
                   )}
                   {task.workdir && (
@@ -1649,6 +1819,76 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
                     </div>
                   )}
                 </dl>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {actionConfirm && task && (
+          <div
+            className="dlg-wrap open"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="taskActionConfirmTitle"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget && !landing && !rollingBack) {
+                setActionConfirm(null);
+              }
+            }}
+          >
+            <div className="dlg sm">
+              <div className="dlg-h">
+                <div>
+                  <h3 id="taskActionConfirmTitle">
+                    {actionConfirm === 'land'
+                      ? t('taskLandConfirmTitle', { title: task.title || task.alias || task.id })
+                      : t('taskRollbackConfirmTitle', { title: task.title || task.id })}
+                  </h3>
+                </div>
+              </div>
+              <div className="dlg-b">
+                <p>
+                  {actionConfirm === 'land'
+                    ? t('taskLandConfirmDesc')
+                    : t('taskRollbackConfirmDesc')}
+                </p>
+                {hasActiveWorktree && (
+                  <label className="worktree-check">
+                    <input
+                      type="checkbox"
+                      checked={removeWorktreeOpt}
+                      disabled={landing || rollingBack}
+                      onChange={(e) => setRemoveWorktreeOpt(e.target.checked)}
+                    />
+                    <span>
+                      {actionConfirm === 'land'
+                        ? t('taskLandRemoveWorktree')
+                        : t('taskRollbackRemoveWorktree')}
+                    </span>
+                  </label>
+                )}
+              </div>
+              <div className="dlg-f">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={landing || rollingBack}
+                  onClick={() => setActionConfirm(null)}
+                >
+                  {t('cancel')}
+                </button>
+                <button
+                  type="button"
+                  className={`btn ${actionConfirm === 'land' ? 'go' : 'bad'}`}
+                  disabled={landing || rollingBack}
+                  onClick={() =>
+                    actionConfirm === 'land'
+                      ? void executeLand(hasActiveWorktree && removeWorktreeOpt)
+                      : void executeRollback(hasActiveWorktree && removeWorktreeOpt)
+                  }
+                >
+                  {actionConfirm === 'land' ? t('taskLandAction') : t('taskRollbackBtn')}
+                </button>
               </div>
             </div>
           </div>

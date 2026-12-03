@@ -11,10 +11,11 @@ import (
 )
 
 type TaskListRequest struct {
-	BotID  string
-	Kind   string
-	Status string
-	Limit  int
+	BotID    string
+	Kind     string
+	Status   string
+	RippleID string
+	Limit    int
 }
 
 type TaskSpawnRequest struct {
@@ -25,6 +26,8 @@ type TaskSpawnRequest struct {
 	DeviceID       string
 	WorkspaceID    string
 	Isolation      string
+	IncludeDirty   *bool
+	SetupCmd       string
 	Harness        string
 	Model          string
 	PermissionMode string
@@ -34,6 +37,13 @@ type TaskSpawnRequest struct {
 	ParentTaskID   string
 	TimeoutSec     int
 	Hop            *int
+}
+
+type TaskUpdateRequest struct {
+	TaskID         string
+	Harness        *string
+	Model          *string
+	PermissionMode *string
 }
 
 type TaskReadRequest struct {
@@ -63,6 +73,9 @@ func (c *Client) ListTasks(ctx context.Context, req TaskListRequest) ([]byte, er
 	}
 	if strings.TrimSpace(req.Status) != "" {
 		q.Set("status", strings.TrimSpace(req.Status))
+	}
+	if strings.TrimSpace(req.RippleID) != "" {
+		q.Set("rippleId", strings.TrimSpace(req.RippleID))
 	}
 	if req.Limit > 0 {
 		q.Set("limit", strconv.Itoa(req.Limit))
@@ -123,6 +136,12 @@ func (c *Client) SpawnTask(ctx context.Context, req TaskSpawnRequest) ([]byte, e
 	}
 	if strings.TrimSpace(req.Isolation) != "" {
 		payload["isolation"] = strings.TrimSpace(req.Isolation)
+	}
+	if req.IncludeDirty != nil {
+		payload["includeDirty"] = *req.IncludeDirty
+	}
+	if strings.TrimSpace(req.SetupCmd) != "" {
+		payload["setupCmd"] = strings.TrimSpace(req.SetupCmd)
 	}
 	if strings.TrimSpace(req.Harness) != "" {
 		payload["harness"] = strings.TrimSpace(req.Harness)
@@ -271,4 +290,28 @@ func (c *Client) TaskLand(ctx context.Context, taskID string, removeWorktree boo
 	return c.DoJSON(ctx, http.MethodPost, "/api/tasks/"+url.PathEscape(tid)+"/land", map[string]any{
 		"removeWorktree": removeWorktree,
 	})
+}
+
+func (c *Client) TaskUpdate(ctx context.Context, req TaskUpdateRequest) ([]byte, error) {
+	if err := c.Check(CapTaskMutate, "task update"); err != nil {
+		return nil, err
+	}
+	tid := strings.TrimSpace(req.TaskID)
+	if tid == "" {
+		return nil, errors.New("taskId is required")
+	}
+	payload := map[string]any{}
+	if req.Harness != nil {
+		payload["harness"] = strings.TrimSpace(*req.Harness)
+	}
+	if req.Model != nil {
+		payload["model"] = strings.TrimSpace(*req.Model)
+	}
+	if req.PermissionMode != nil {
+		payload["permissionMode"] = strings.TrimSpace(*req.PermissionMode)
+	}
+	if len(payload) == 0 {
+		return nil, errors.New("at least one field (harness, model, permissionMode) is required")
+	}
+	return c.DoJSON(ctx, http.MethodPatch, "/api/tasks/"+url.PathEscape(tid), payload)
 }

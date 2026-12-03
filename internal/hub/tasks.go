@@ -28,6 +28,7 @@ type TaskSpawnRequest struct {
 	WorkspaceID     string            `json:"workspaceId,omitempty"`
 	Isolation       string            `json:"isolation,omitempty"`      // "" | "current" | "worktree" | "temp_dir"
 	IncludeDirty    bool              `json:"includeDirty,omitempty"`
+	SetupCmd        string            `json:"setupCmd,omitempty"`
 	RippleID        string            `json:"rippleId,omitempty"`
 	Alias           string            `json:"alias,omitempty"`
 	Role            string            `json:"role,omitempty"`
@@ -247,6 +248,9 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	}
 	remote := isRemoteAgentTask(kind, deviceID)
 	if remote {
+		if isolation == state.TaskIsolationWorktree || isolation == state.TaskIsolationTempDir {
+			return nil, fmt.Errorf("isolation %q is not supported for remote device %q", isolation, deviceID)
+		}
 		if _, err := h.validateRemoteAgentNode(deviceID); err != nil {
 			return nil, err
 		}
@@ -272,12 +276,23 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		}
 	}
 
+	callerBotID := strings.TrimSpace(req.CallerBotID)
+	if callerBotID == "" {
+		callerBotID = callerBotIDFromContext(ctx)
+	}
+
+	explicitWorkdir := strings.TrimSpace(req.Workdir) != ""
 	workdir := strings.TrimSpace(req.Workdir)
 	if !remote {
 		if workdir == "" {
 			workdir = bot.Workspace
 		} else if !filepath.IsAbs(workdir) && bot.Workspace != "" {
 			workdir = filepath.Join(bot.Workspace, workdir)
+		}
+		if callerBotID != "" && explicitWorkdir {
+			if err := h.checkPrivateBotWorkdirAccess(callerBotID, workdir); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -309,10 +324,6 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	parentID := strings.TrimSpace(req.ParentTaskID)
 	if parentID == "" {
 		parentID = callerTaskIDFromContext(ctx)
-	}
-	callerBotID := strings.TrimSpace(req.CallerBotID)
-	if callerBotID == "" {
-		callerBotID = callerBotIDFromContext(ctx)
 	}
 	hopBotID := callerBotID
 	if hopBotID == "" {
@@ -380,15 +391,28 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	h.tasksMu.Unlock()
 	h.notifyDrainState()
 
-	if err := h.prepareTaskIsolation(ctx, &task, req.IncludeDirty); err != nil {
+	setupCmd := strings.TrimSpace(req.SetupCmd)
+	if setupCmd == "" && strings.TrimSpace(req.RippleID) != "" {
+		if r, rOk, _ := h.store.GetRipple(strings.TrimSpace(req.RippleID)); rOk {
+			setupCmd = strings.TrimSpace(r.SetupCmd)
+		}
+	}
+
+	if err := h.prepareTaskIsolation(ctx, &task, req.IncludeDirty, setupCmd); err != nil {
 		h.tasksMu.Lock()
 		if cur, ok := h.taskRuns[task.ID]; ok && cur == run {
 			delete(h.taskRuns, task.ID)
 		}
-		task.Status = state.TaskStatusFailed
-		task.Error = err.Error()
-		task.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
-		_ = h.store.UpdateBotTask(task)
+		cur, hasCur, _ := h.store.GetBotTask(task.ID)
+		if !hasCur || cur.Status != state.TaskStatusCancelled {
+			if hasCur {
+				task = cur
+			}
+			task.Status = state.TaskStatusFailed
+			task.Error = err.Error()
+			task.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+			_ = h.store.UpdateBotTask(task)
+		}
 		h.tasksMu.Unlock()
 		close(run.done)
 		h.notifyTaskWaiters(task.ID)
@@ -396,17 +420,45 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		h.taskWg.Done()
 		return nil, err
 	}
+
+	// Atomically verify the task was not cancelled while prepareTaskIsolation ran.
+	// If cancelled, clean up the newly created worktree/branch/refs without emitting
+	// task_created or launching runBotTask.
+	h.tasksMu.Lock()
+	cur, hasCur, gErr := h.store.GetBotTask(task.ID)
+	wasCancelled := run.isCancelled() || (gErr == nil && hasCur && cur.Status == state.TaskStatusCancelled)
+	if wasCancelled {
+		if activeRun, ok := h.taskRuns[task.ID]; ok && activeRun == run {
+			delete(h.taskRuns, task.ID)
+		}
+		h.tasksMu.Unlock()
+
+		h.cleanupTaskIsolation(ctx, task)
+		_ = h.store.UpdateBotTaskWorktree(task.ID, "", "", "", "")
+		close(run.done)
+		h.notifyTaskWaiters(task.ID)
+		h.notifyDrainState()
+		h.taskWg.Done()
+		if hasCur {
+			cur.WorktreePath = ""
+			cur.WorktreeBranch = ""
+			cur.BaseRef = ""
+			cur.CheckpointRef = ""
+			return &cur, nil
+		}
+		return nil, context.Canceled
+	}
 	if task.WorktreePath != "" || task.WorktreeBranch != "" || task.BaseRef != "" {
-		h.tasksMu.Lock()
-		if cur, ok, gErr := h.store.GetBotTask(task.ID); gErr == nil && ok && cur.Status != state.TaskStatusCancelled {
+		_ = h.store.UpdateBotTaskWorktree(task.ID, task.WorktreePath, task.WorktreeBranch, task.BaseRef, task.CheckpointRef)
+		if gErr == nil && hasCur {
 			cur.WorktreePath = task.WorktreePath
 			cur.WorktreeBranch = task.WorktreeBranch
 			cur.BaseRef = task.BaseRef
-			_ = h.store.UpdateBotTask(cur)
+			cur.CheckpointRef = task.CheckpointRef
 			task = cur
 		}
-		h.tasksMu.Unlock()
 	}
+	h.tasksMu.Unlock()
 
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
 		"status": state.TaskStatusQueued,
@@ -420,6 +472,90 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 
 	go h.runBotTask(run, task, prompt, req, false, false, 0)
 	return &task, nil
+}
+
+// AcquireTaskOp registers an exclusive per-task operation (e.g. "land", "rollback", "retire", "prune")
+// under tasksMu. When requireNotRunning is true, it rejects if the task currently has an active run.
+// The returned release function is idempotent.
+func (h *Hub) AcquireTaskOp(taskID, op string, requireNotRunning bool) (func(), error) {
+	taskID = strings.TrimSpace(taskID)
+	h.tasksMu.Lock()
+	if requireNotRunning {
+		if _, active := h.taskRuns[taskID]; active {
+			h.tasksMu.Unlock()
+			return nil, fmt.Errorf("cannot %s active task; cancel it first", op)
+		}
+	}
+	if existing := h.taskOps[taskID]; existing != "" {
+		h.tasksMu.Unlock()
+		return nil, fmt.Errorf("task %s already has %s in progress", taskID, existing)
+	}
+	if h.taskOps == nil {
+		h.taskOps = make(map[string]string)
+	}
+	if h.taskOpDone == nil {
+		h.taskOpDone = make(map[string]chan struct{})
+	}
+	doneCh := make(chan struct{})
+	h.taskOps[taskID] = op
+	h.taskOpDone[taskID] = doneCh
+	h.tasksMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			h.tasksMu.Lock()
+			if h.taskOps[taskID] == op {
+				delete(h.taskOps, taskID)
+			}
+			if h.taskOpDone[taskID] == doneCh {
+				delete(h.taskOpDone, taskID)
+			}
+			h.tasksMu.Unlock()
+			close(doneCh)
+		})
+	}, nil
+}
+
+func (h *Hub) checkPrivateBotWorkdirAccess(callerBotID, workdir string) error {
+	cleanDir := evalCleanPath(workdir)
+	if cleanDir == "" {
+		return nil
+	}
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	if h.cfg == nil {
+		return nil
+	}
+	for _, b := range h.cfg.Bots {
+		if !b.PrivateSessions || b.ID == callerBotID || strings.TrimSpace(b.Workspace) == "" {
+			continue
+		}
+		if isPathWithinDir(evalCleanPath(b.Workspace), cleanDir) {
+			return fmt.Errorf("workdir falls inside private bot %q workspace: %w", b.ID, ErrForbidden)
+		}
+	}
+	return nil
+}
+
+func mergeExternalTaskFields(dst *state.BotTask, cur state.BotTask) {
+	if cur.LastReadSeq > dst.LastReadSeq {
+		dst.LastReadSeq = cur.LastReadSeq
+	}
+	if cur.Harness != "" && cur.Harness != dst.Harness {
+		dst.Harness = cur.Harness
+		dst.RuntimeSessionID = cur.RuntimeSessionID
+	} else if dst.RuntimeSessionID == "" {
+		dst.RuntimeSessionID = cur.RuntimeSessionID
+	}
+	dst.Model = cur.Model
+	dst.PermissionMode = cur.PermissionMode
+	dst.WorktreePath = cur.WorktreePath
+	dst.WorktreeBranch = cur.WorktreeBranch
+	dst.BaseRef = cur.BaseRef
+	if dst.CheckpointRef == "" {
+		dst.CheckpointRef = cur.CheckpointRef
+	}
 }
 
 func (h *Hub) registerTaskRunLocked(task state.BotTask, hop int, req TaskSpawnRequest) *activeTaskRun {
@@ -497,6 +633,9 @@ func (h *Hub) SendToTaskWithOptions(ctx context.Context, taskID, message string,
 		return nil, errors.New("cannot send message to cancelled task")
 	}
 	if isRemoteAgentTask(task.Kind, task.DeviceID) {
+		if task.Isolation == state.TaskIsolationWorktree || task.Isolation == state.TaskIsolationTempDir {
+			return nil, fmt.Errorf("isolation %q is not supported for remote device %q", task.Isolation, task.DeviceID)
+		}
 		if _, err := h.validateRemoteAgentNode(task.DeviceID); err != nil {
 			return nil, err
 		}
@@ -525,16 +664,23 @@ func (h *Hub) SendToTaskWithOptions(ctx context.Context, taskID, message string,
 		source = "followup"
 	}
 
+	// Pre-check isolated workspace directory outside tasksMu so filesystem stat never runs under lock.
+	checkedWTPath := ""
+	if !isRemoteAgentTask(task.Kind, task.DeviceID) && (task.Isolation == state.TaskIsolationWorktree || task.Isolation == state.TaskIsolationTempDir) {
+		if strings.TrimSpace(task.WorktreePath) == "" {
+			return nil, errors.New("cannot send follow-up message to task whose isolated workspace was removed")
+		}
+		if info, statErr := os.Stat(task.WorktreePath); statErr != nil || !info.IsDir() {
+			return nil, errors.New("cannot send follow-up message: isolated task workspace is missing")
+		}
+		checkedWTPath = task.WorktreePath
+	}
+
 	for {
 		h.tasksMu.Lock()
-		if waitRollback, rolling := h.rollingBackTasks[taskID]; rolling {
+		if op := h.taskOps[taskID]; op != "" {
 			h.tasksMu.Unlock()
-			select {
-			case <-waitRollback:
-				continue
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
+			return nil, fmt.Errorf("cannot send message while task %s is in progress", op)
 		}
 		if run, active := h.taskRuns[taskID]; active {
 			run.mu.Lock()
@@ -601,19 +747,35 @@ func (h *Hub) SendToTaskWithOptions(ctx context.Context, taskID, message string,
 			h.tasksMu.Unlock()
 			return nil, errors.New("cannot send message to cancelled task")
 		}
-		if latest.Isolation == state.TaskIsolationWorktree || latest.Isolation == state.TaskIsolationTempDir {
+		if isRemoteAgentTask(latest.Kind, latest.DeviceID) && (latest.Isolation == state.TaskIsolationWorktree || latest.Isolation == state.TaskIsolationTempDir) {
+			h.tasksMu.Unlock()
+			return nil, fmt.Errorf("isolation %q is not supported for remote device %q", latest.Isolation, latest.DeviceID)
+		}
+		if !isRemoteAgentTask(latest.Kind, latest.DeviceID) && (latest.Isolation == state.TaskIsolationWorktree || latest.Isolation == state.TaskIsolationTempDir) {
 			if strings.TrimSpace(latest.WorktreePath) == "" {
 				h.tasksMu.Unlock()
 				return nil, errors.New("cannot send follow-up message to task whose isolated workspace was removed")
 			}
-			if info, statErr := os.Stat(latest.WorktreePath); statErr != nil || !info.IsDir() {
+			if latest.WorktreePath != checkedWTPath {
+				wtToCheck := latest.WorktreePath
 				h.tasksMu.Unlock()
-				return nil, errors.New("cannot send follow-up message: isolated task workspace is missing")
+				if info, statErr := os.Stat(wtToCheck); statErr != nil || !info.IsDir() {
+					return nil, errors.New("cannot send follow-up message: isolated task workspace is missing")
+				}
+				checkedWTPath = wtToCheck
+				continue
 			}
 		}
 		if !h.tryAddTask() {
 			h.tasksMu.Unlock()
 			return nil, ErrHubClosed
+		}
+
+		// Clear stale checkpoint_ref via field-scoped update so active/subsequent diffs
+		// inspect the live worktree instead of a previous turn's checkpoint.
+		if latest.CheckpointRef != "" {
+			_ = h.store.UpdateBotTaskCheckpoint(latest.ID, "")
+			latest.CheckpointRef = ""
 		}
 
 		priorPending, _ := h.store.ListPendingDeliveries(state.DeliveryTargetTask, latest.ID, 1000)
@@ -634,7 +796,6 @@ func (h *Hub) SendToTaskWithOptions(ctx context.Context, taskID, message string,
 			h.taskWg.Done()
 			return nil, enqErr
 		}
-
 		latest.Status = state.TaskStatusQueued
 		latest.Error = ""
 		latest.FinishedAt = ""
@@ -715,10 +876,10 @@ func (h *Hub) enqueueRippleTaskDeliveryAndWake(ctx context.Context, taskID, ripp
 
 	for {
 		h.tasksMu.Lock()
-		if waitRollback, rolling := h.rollingBackTasks[taskID]; rolling {
+		if waitOp, busy := h.taskOpDone[taskID]; busy {
 			h.tasksMu.Unlock()
 			select {
-			case <-waitRollback:
+			case <-waitOp:
 				continue
 			case <-ctx.Done():
 				return ctx.Err()
@@ -785,7 +946,7 @@ func (h *Hub) enqueueRippleTaskDeliveryAndWake(ctx context.Context, taskID, ripp
 				return err
 			}
 		}
-		if latest.Isolation == state.TaskIsolationWorktree || latest.Isolation == state.TaskIsolationTempDir {
+		if !isRemoteAgentTask(latest.Kind, latest.DeviceID) && (latest.Isolation == state.TaskIsolationWorktree || latest.Isolation == state.TaskIsolationTempDir) {
 			if strings.TrimSpace(latest.WorktreePath) == "" {
 				h.tasksMu.Unlock()
 				return errors.New("isolated task workspace was removed")
@@ -804,6 +965,7 @@ func (h *Hub) enqueueRippleTaskDeliveryAndWake(ctx context.Context, taskID, ripp
 		latest.Error = ""
 		latest.FinishedAt = ""
 		latest.InjectedAt = ""
+		latest.CheckpointRef = ""
 		if uerr := h.store.UpdateBotTask(latest); uerr != nil {
 			h.tasksMu.Unlock()
 			h.taskWg.Done()
@@ -864,10 +1026,10 @@ func (h *Hub) wakeTaskForDeliveries(ctx context.Context, taskID string) (*state.
 	}
 	for {
 		h.tasksMu.Lock()
-		if waitRollback, rolling := h.rollingBackTasks[taskID]; rolling {
+		if waitOp, busy := h.taskOpDone[taskID]; busy {
 			h.tasksMu.Unlock()
 			select {
-			case <-waitRollback:
+			case <-waitOp:
 				continue
 			case <-ctx.Done():
 				return nil, ctx.Err()
@@ -929,7 +1091,7 @@ func (h *Hub) wakeTaskForDeliveries(ctx context.Context, taskID string) (*state.
 				return nil, err
 			}
 		}
-		if latest.Isolation == state.TaskIsolationWorktree || latest.Isolation == state.TaskIsolationTempDir {
+		if !isRemoteAgentTask(latest.Kind, latest.DeviceID) && (latest.Isolation == state.TaskIsolationWorktree || latest.Isolation == state.TaskIsolationTempDir) {
 			if strings.TrimSpace(latest.WorktreePath) == "" {
 				h.tasksMu.Unlock()
 				return nil, errors.New("isolated task workspace was removed")
@@ -948,6 +1110,7 @@ func (h *Hub) wakeTaskForDeliveries(ctx context.Context, taskID string) (*state.
 		latest.Error = ""
 		latest.FinishedAt = ""
 		latest.InjectedAt = ""
+		latest.CheckpointRef = ""
 		if uerr := h.store.UpdateBotTask(latest); uerr != nil {
 			h.tasksMu.Unlock()
 			h.taskWg.Done()
@@ -1052,14 +1215,11 @@ func (h *Hub) UpdateTask(_ context.Context, taskID string, patch TaskUpdate) (*s
 	if taskID == "" {
 		return nil, state.ErrTaskNotFound
 	}
+	var requestedHarness string
 	if patch.Harness != nil {
-		if hk := strings.TrimSpace(*patch.Harness); hk != "" {
-			if _, err := h.registry.Get(hk); err != nil {
-				return nil, fmt.Errorf("harness %q unavailable: %w", hk, err)
-			}
-		}
+		requestedHarness = strings.TrimSpace(*patch.Harness)
 	}
-	var normPermMode string
+	var validatedPermMode string
 	if patch.PermissionMode != nil {
 		rawMode := strings.TrimSpace(*patch.PermissionMode)
 		if rawMode != "" {
@@ -1067,11 +1227,15 @@ func (h *Hub) UpdateTask(_ context.Context, taskID string, patch TaskUpdate) (*s
 			if err != nil || norm == "" {
 				return nil, fmt.Errorf("invalid permission mode %q", rawMode)
 			}
-			normPermMode = norm
+			validatedPermMode = norm
 		}
 	}
 
 	h.tasksMu.Lock()
+	if op := h.taskOps[taskID]; op != "" {
+		h.tasksMu.Unlock()
+		return nil, fmt.Errorf("cannot update task while %s is in progress", op)
+	}
 	task, ok, err := h.store.GetBotTask(taskID)
 	if err != nil {
 		h.tasksMu.Unlock()
@@ -1086,16 +1250,25 @@ func (h *Hub) UpdateTask(_ context.Context, taskID string, patch TaskUpdate) (*s
 		return nil, errors.New("cannot update cancelled task")
 	}
 
+	remote := isRemoteAgentTask(task.Kind, task.DeviceID)
+	validatedHarness := ""
+	if requestedHarness != "" {
+		if !remote {
+			if _, err := h.registry.Get(requestedHarness); err != nil {
+				h.tasksMu.Unlock()
+				return nil, fmt.Errorf("harness %q unavailable: %w", requestedHarness, err)
+			}
+		}
+		validatedHarness = requestedHarness
+	}
+
 	prevHarness := strings.TrimSpace(task.Harness)
 	prevModel := strings.TrimSpace(task.Model)
 	changedModelOrHarness := false
 
-	if patch.Harness != nil {
-		hk := strings.TrimSpace(*patch.Harness)
-		if hk != "" && hk != prevHarness {
-			h.switchTaskHarnessBinding(&task, prevHarness, prevModel, hk)
-			changedModelOrHarness = true
-		}
+	if validatedHarness != "" && validatedHarness != prevHarness {
+		h.switchTaskHarnessBinding(&task, prevHarness, prevModel, validatedHarness)
+		changedModelOrHarness = true
 	}
 	if patch.Model != nil {
 		m := strings.TrimSpace(*patch.Model)
@@ -1104,8 +1277,8 @@ func (h *Hub) UpdateTask(_ context.Context, taskID string, patch TaskUpdate) (*s
 			changedModelOrHarness = true
 		}
 	}
-	if normPermMode != "" {
-		task.PermissionMode = normPermMode
+	if validatedPermMode != "" {
+		task.PermissionMode = validatedPermMode
 	}
 	if changedModelOrHarness && task.Status == state.TaskStatusPausedQuota {
 		task.Status = state.TaskStatusWaiting
@@ -1117,6 +1290,9 @@ func (h *Hub) UpdateTask(_ context.Context, taskID string, patch TaskUpdate) (*s
 	}
 	h.tasksMu.Unlock()
 
+	if remote && changedModelOrHarness {
+		h.evictRemoteBridge(task.ID)
+	}
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
 		"status":         task.Status,
 		"harness":        task.Harness,
@@ -1924,10 +2100,15 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		}
 
 		now := time.Now().UTC().Format(time.RFC3339Nano)
+		if hasLatest {
+			mergeExternalTaskFields(&task, latest)
+		}
 		task.Status = state.TaskStatusRunning
 		if task.StartedAt == "" {
 			task.StartedAt = now
 		}
+		// Clear stale checkpoint_ref while executing so live diff inspects the worktree.
+		task.CheckpointRef = ""
 		updated, uErr := h.store.UpdateBotTaskFenced(task, dispatchSeq)
 		h.tasksMu.Unlock()
 		if uErr != nil || !updated {
@@ -2007,6 +2188,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		}
 		dbCancelled := hasLatestAfter && latestAfter.Status == state.TaskStatusCancelled
 		if run.isCancelled() || errors.Is(taskCtx.Err(), context.Canceled) || dbCancelled {
+			if hasLatestAfter {
+				mergeExternalTaskFields(&task, latestAfter)
+			}
 			if dbCancelled {
 				task.Status = state.TaskStatusCancelled
 				if latestAfter.FinishedAt != "" {
@@ -2186,6 +2370,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 	h.tasksMu.Lock()
 	cur, hasCur, _ := h.store.GetBotTask(task.ID)
 	if (hasCur && cur.Status == state.TaskStatusCancelled) || run.isCancelled() {
+		if hasCur {
+			mergeExternalTaskFields(&task, cur)
+		}
 		task.Status = state.TaskStatusCancelled
 		if hasCur && cur.FinishedAt != "" {
 			task.FinishedAt = cur.FinishedAt
@@ -2209,10 +2396,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		return
 	}
 	if hasCur {
-		if cur.LastReadSeq > task.LastReadSeq {
-			task.LastReadSeq = cur.LastReadSeq
-		}
-		task.BaseRef = cur.BaseRef
+		mergeExternalTaskFields(&task, cur)
 		if cur.Harness != "" && cur.Harness != task.Harness {
 			task.Harness = cur.Harness
 			task.RuntimeSessionID = cur.RuntimeSessionID
@@ -2286,6 +2470,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 
 func (h *Hub) finalizeTaskCancelled(task *state.BotTask, run *activeTaskRun, req TaskSpawnRequest, dispatchSeq int64) {
 	h.tasksMu.Lock()
+	if cur, ok, _ := h.store.GetBotTask(task.ID); ok {
+		mergeExternalTaskFields(task, cur)
+	}
 	task.Status = state.TaskStatusCancelled
 	if task.FinishedAt == "" {
 		task.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
@@ -2335,6 +2522,7 @@ func (h *Hub) finalizeTaskPausedQuota(task *state.BotTask, errMsg string, dispat
 			h.tasksMu.Unlock()
 			return nil
 		}
+		mergeExternalTaskFields(task, cur)
 	}
 	task.Status = state.TaskStatusPausedQuota
 	task.Error = errMsg
@@ -2390,6 +2578,7 @@ func (h *Hub) finalizeTaskFailed(task *state.BotTask, errMsg string, run *active
 			}
 			return false
 		}
+		mergeExternalTaskFields(task, cur)
 	}
 	task.Status = state.TaskStatusFailed
 	task.Error = errMsg
@@ -2703,6 +2892,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			NoPool:              true,
 			SkipWorkspaceWrites: skipWorkspaceWrites,
 			PermissionMode:      permMode,
+			ConfigWorkspace:     origWorkspace,
 			SystemPromptAppend:  sysPromptAppend,
 			MCPCommand:          mcpCmd,
 			MCPEnv:              mcpEnv,
@@ -2778,15 +2968,15 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		}
 		break
 	}
-	if ctx.Err() == nil {
-		baseCtx := h.taskBaseCtx
-		if baseCtx == nil {
-			baseCtx = context.Background()
-		}
-		ckptCtx, ckptCancel := context.WithTimeout(baseCtx, 15*time.Second)
-		_ = h.captureTaskCheckpoint(ckptCtx, task)
-		ckptCancel()
+	// Always capture checkpoint even when the turn failed or was cancelled so
+	// current-isolation rollback and post-cancel diff inspection still work.
+	ckptTimeout := 10 * time.Second
+	if h.isClosed() {
+		ckptTimeout = 2 * time.Second
 	}
+	ckptCtx, ckptCancel := detachedGitContext(ctx, ckptTimeout)
+	_ = h.captureTaskCheckpoint(ckptCtx, task)
+	ckptCancel()
 	return res, err
 }
 

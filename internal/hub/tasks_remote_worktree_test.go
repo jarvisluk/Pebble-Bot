@@ -349,7 +349,29 @@ drainSSE:
 	}
 	mu.Unlock()
 
-	// 5. CancelTask cancels active remote task.
+	// 5. Remote tasks reject worktree/temp_dir isolation and local git diff/land/rollback.
+	for _, iso := range []string{state.TaskIsolationWorktree, state.TaskIsolationTempDir} {
+		if _, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+			BotID:     "ops",
+			Prompt:    "unsupported remote iso",
+			DeviceID:  "mac-studio",
+			Isolation: iso,
+			Delivery:  state.TaskDeliverySilent,
+		}); err == nil || !strings.Contains(err.Error(), "not supported for remote device") {
+			t.Fatalf("expected remote isolation %q error, got %v", iso, err)
+		}
+	}
+	if _, err := h.GetTaskDiff(context.Background(), tk.ID); err == nil || !strings.Contains(err.Error(), "not supported for remote device") {
+		t.Fatalf("expected GetTaskDiff remote error, got %v", err)
+	}
+	if _, err := h.RollbackTask(context.Background(), tk.ID, false); err == nil || !strings.Contains(err.Error(), "not supported for remote device") {
+		t.Fatalf("expected RollbackTask remote error, got %v", err)
+	}
+	if _, err := h.LandTask(context.Background(), tk.ID, false); err == nil || !strings.Contains(err.Error(), "not supported for remote device") {
+		t.Fatalf("expected LandTask remote error, got %v", err)
+	}
+
+	// 6. CancelTask cancels active remote task.
 	_ = blockCancelTurn
 	cTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:    "ops",

@@ -532,3 +532,135 @@ func TestClientBotsMemoryOpsSessionsTasksMethods(t *testing.T) {
 		t.Fatal("expected TaskRollback empty taskID error")
 	}
 }
+
+func TestClientWave2StructuredErrorsRipplesTasksAndWorktrees(t *testing.T) {
+	t.Setenv("PEBBLE_MCP_ROLE", "")
+	t.Setenv("PEBBLE_COORDINATOR_CAN_APPROVE", "")
+
+	var lastMethod, lastPath string
+	var lastBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastMethod = r.Method
+		lastPath = r.URL.RequestURI()
+		lastBody = nil
+		if r.Body != nil {
+			var m map[string]any
+			if json.NewDecoder(r.Body).Decode(&m) == nil {
+				lastBody = m
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/tasks/tsk_conflict/land":
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"code":"land_conflict","error":"worktree changes conflict with main workspace","branch":"pebble/t1","conflicts":["a.go","b.go"]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/ripples/rip_1/members/w1/retire":
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"code":"worktree_unlanded_changes","error":"member has unlanded changes","alias":"w1","branch":"pebble/w1","files":["x.go"]}`))
+		default:
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+	c := NewClient(Options{HubURL: srv.URL, BotID: "ops", Token: "master-tok"})
+
+	// 1. Structured 409 APIError / HTTPStatusError parsing & formatting.
+	_, err := c.TaskLand(ctx, "tsk_conflict", false)
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusConflict || apiErr.Code != "land_conflict" ||
+		apiErr.Branch != "pebble/t1" || len(apiErr.Conflicts) != 2 || len(apiErr.RawBody) == 0 {
+		t.Fatalf("unexpected land_conflict APIError: %#v err=%v", apiErr, err)
+	}
+	if !strings.Contains(apiErr.Error(), "land_conflict") || !strings.Contains(apiErr.Error(), "a.go") {
+		t.Fatalf("expected structured details in Error(), got %q", apiErr.Error())
+	}
+
+	_, err = c.RetireRippleMember(ctx, "rip_1", "w1", false)
+	apiErr = nil
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusConflict || apiErr.Code != "worktree_unlanded_changes" ||
+		len(apiErr.Files) != 1 || apiErr.Files[0] != "x.go" {
+		t.Fatalf("unexpected retire 409 APIError: %#v err=%v", apiErr, err)
+	}
+
+	// 2. TaskUpdate, ListTasks(RippleID), SpawnTask(IncludeDirty, SetupCmd).
+	if _, err := c.ListTasks(ctx, TaskListRequest{RippleID: "rip_1"}); err != nil || lastPath != "/api/bots/ops/tasks?rippleId=rip_1" {
+		t.Fatalf("ListTasks(RippleID) path=%q err=%v", lastPath, err)
+	}
+	falseVal := false
+	if _, err := c.SpawnTask(ctx, TaskSpawnRequest{
+		Prompt:       "build",
+		Isolation:    "worktree",
+		IncludeDirty: &falseVal,
+		SetupCmd:     "npm ci",
+	}); err != nil || lastBody["includeDirty"] != false || lastBody["setupCmd"] != "npm ci" {
+		t.Fatalf("SpawnTask payload=%#v err=%v", lastBody, err)
+	}
+	hName, mName, pMode := "codex", "gpt-5", "plan"
+	if _, err := c.TaskUpdate(ctx, TaskUpdateRequest{
+		TaskID:         "tsk_1",
+		Harness:        &hName,
+		Model:          &mName,
+		PermissionMode: &pMode,
+	}); err != nil || lastMethod != http.MethodPatch || lastPath != "/api/tasks/tsk_1" ||
+		lastBody["harness"] != "codex" || lastBody["model"] != "gpt-5" || lastBody["permissionMode"] != "plan" {
+		t.Fatalf("TaskUpdate method=%s path=%s body=%#v err=%v", lastMethod, lastPath, lastBody, err)
+	}
+
+	// 3. RippleCreateRequest(Workdir, TargetBranch, SetupCmd), ListRipples(All), AddRippleMembers(SetupCmd), RippleMemberDiff.
+	if _, err := c.CreateRipple(ctx, RippleCreateRequest{
+		Title:        "Proj",
+		Workdir:      "/repo",
+		TargetBranch: "feat/x",
+		SetupCmd:     "go mod download",
+	}); err != nil || lastBody["workdir"] != "/repo" || lastBody["targetBranch"] != "feat/x" || lastBody["setupCmd"] != "go mod download" {
+		t.Fatalf("CreateRipple body=%#v err=%v", lastBody, err)
+	}
+	if _, err := c.ListRipples(ctx, RippleListRequest{All: true, Status: "active", Limit: 10}); err != nil || lastPath != "/api/ripples?limit=10&status=active" {
+		t.Fatalf("ListRipples(All) path=%q err=%v", lastPath, err)
+	}
+	if _, err := c.AddRippleMembers(ctx, RippleAddMembersRequest{
+		RippleID: "rip_1",
+		Alias:    "w1",
+		Brief:    "work",
+		SetupCmd: "make init",
+	}); err != nil || lastBody["setupCmd"] != "make init" {
+		t.Fatalf("AddRippleMembers body=%#v err=%v", lastBody, err)
+	}
+	if _, err := c.RippleMemberDiff(ctx, "rip_1", "@w1"); err != nil || lastMethod != http.MethodGet || lastPath != "/api/ripples/rip_1/members/w1/diff" {
+		t.Fatalf("RippleMemberDiff method=%s path=%q err=%v", lastMethod, lastPath, err)
+	}
+
+	// 4. Worktrees methods including slash-containing orphan branch ID and computer_use policy block.
+	if _, err := c.ListWorktrees(ctx, WorktreeListRequest{BotID: "ops", RepoRoot: "/repo", Status: "orphan"}); err != nil ||
+		!strings.HasPrefix(lastPath, "/api/worktrees?") || !strings.Contains(lastPath, "status=orphan") {
+		t.Fatalf("ListWorktrees path=%q err=%v", lastPath, err)
+	}
+	if _, err := c.PruneWorktrees(ctx, WorktreePruneRequest{
+		BotID:          "ops",
+		RepoRoot:       "/repo",
+		DryRun:         true,
+		IncludeDirty:   true,
+		OlderThanHours: 12,
+		OrphanOnly:     true,
+		TaskIDs:        []string{"tsk_1"},
+	}); err != nil || lastMethod != http.MethodPost || lastPath != "/api/worktrees/prune" || lastBody["olderThanHours"] != float64(12) {
+		t.Fatalf("PruneWorktrees method=%s path=%q body=%#v err=%v", lastMethod, lastPath, lastBody, err)
+	}
+	if _, err := c.RemoveWorktree(ctx, "orphan:branch:tag:pebble/foo", true); err != nil ||
+		lastMethod != http.MethodDelete || lastPath != "/api/worktrees/orphan:branch:tag:pebble/foo?force=1" {
+		t.Fatalf("RemoveWorktree method=%s path=%q err=%v", lastMethod, lastPath, err)
+	}
+
+	cuClient := NewClient(Options{HubURL: srv.URL, BotID: "ops", Role: RoleComputerUse})
+	if _, err := cuClient.ListWorktrees(ctx, WorktreeListRequest{}); err == nil {
+		t.Fatal("expected computer_use to reject ListWorktrees")
+	}
+	if _, err := cuClient.PruneWorktrees(ctx, WorktreePruneRequest{}); err == nil {
+		t.Fatal("expected computer_use to reject PruneWorktrees")
+	}
+	if _, err := cuClient.RemoveWorktree(ctx, "tsk_1", false); err == nil {
+		t.Fatal("expected computer_use to reject RemoveWorktree")
+	}
+}

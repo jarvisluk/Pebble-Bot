@@ -593,3 +593,175 @@ done
 		t.Fatalf("expected separate pi spawns for ws1 and ws2, got:\n%s", s)
 	}
 }
+
+func TestPiIsolatedExternalWorktreeZeroPollutionAndMCP(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	tmp := t.TempDir()
+
+	// Seed a synthetic user global ~/.pi/agent directory.
+	baseAgentDir := filepath.Join(tmp, "pi-agent")
+	if err := os.MkdirAll(filepath.Join(baseAgentDir, "sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(baseAgentDir, "auth.json"), []byte(`{"ok":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(baseAgentDir, "models.json"), []byte(`{"models":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	globalMCP := `{"autoEnableCodemode":true,"mcpServers":{"global-srv":{"command":"echo","args":["global"]},"pebble":{"command":"old","env":{"PEBBLE_API_TOKEN":"old-global"}}}}`
+	if err := os.WriteFile(filepath.Join(baseAgentDir, "mcp.json"), []byte(globalMCP), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed bot home ConfigWorkspace with .pi/mcp.json containing main token + bot-home server.
+	cfgWS := filepath.Join(tmp, "bot-home")
+	if err := os.MkdirAll(filepath.Join(cfgWS, ".pi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgMCP := `{"mcpServers":{"bot-home-srv":{"command":"echo","args":["home"]},"pebble":{"command":"pebble","args":["mcp"],"env":{"PEBBLE_API_TOKEN":"main-bot-token"}}}}`
+	if err := os.WriteFile(filepath.Join(cfgWS, ".pi", "mcp.json"), []byte(cfgMCP), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	instPath := filepath.Join(tmp, "PEBBLE.md")
+	if err := os.WriteFile(instPath, []byte("# Pebble Guide\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	extWS := filepath.Join(tmp, "ext-repo")
+	if err := os.MkdirAll(extWS, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	captureFile := filepath.Join(tmp, "capture.txt")
+	mcpDumpFile := filepath.Join(tmp, "iso-mcp.json")
+	script := filepath.Join(tmp, "fake-pi-iso.sh")
+	sh := fmt.Sprintf(`#!/bin/sh
+CAPTURE=%q
+MCPDUMP=%q
+printf 'ARGS=%%s\nAGENT_DIR=%%s\nHAS_AUTH=%%s\nHAS_SESSIONS=%%s\n' "$*" "$PI_CODING_AGENT_DIR" "$(test -e "$PI_CODING_AGENT_DIR/auth.json" && echo yes || echo no)" "$(test -L "$PI_CODING_AGENT_DIR/sessions" && echo yes || echo no)" > "$CAPTURE"
+if [ -f "$PI_CODING_AGENT_DIR/mcp.json" ]; then
+  cp "$PI_CODING_AGENT_DIR/mcp.json" "$MCPDUMP"
+fi
+while IFS= read -r line; do
+  id=$(printf '%%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"type":"get_commands"'*)
+      printf '{"type":"response","id":"%%s","command":"get_commands","success":true,"data":{"commands":[]}}\n' "$id"
+      ;;
+    *'"type":"prompt"'*)
+      printf '{"type":"response","id":"%%s","command":"prompt","success":true}\n' "$id"
+      printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"ext pi ok"}]}}\n'
+      printf '{"type":"agent_settled"}\n'
+      ;;
+  esac
+done
+`, captureFile, mcpDumpFile)
+	if err := os.WriteFile(script, []byte(sh), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
+	defer h.Close()
+
+	// 1. External project worktree with NoPool: zero .pi/ creation, isolated PI_CODING_AGENT_DIR with scoped pebble + inherited servers.
+	res, err := h.RunTurn(context.Background(), RunOptions{
+		Bot: config.BotConfig{
+			ID:        "pi-ext",
+			Workspace: extWS,
+			Env:       map[string]string{"PI_CODING_AGENT_DIR": baseAgentDir},
+		},
+		ConfigWorkspace:          cfgWS,
+		NoPool:                   true,
+		Prompt:                   "work on external repo",
+		PlatformInstructionsPath: instPath,
+		MCPCommand:               []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "pi-ext"},
+		MCPEnv:                   map[string]string{"PEBBLE_API_TOKEN": "pbl_s_pi_worker", "PEBBLE_RIPPLE_ID": "rip-pi"},
+	})
+	if err != nil || res.Text != "ext pi ok" {
+		t.Fatalf("external Pi RunTurn failed: res=%+v err=%v", res, err)
+	}
+
+	if _, err := os.Stat(filepath.Join(extWS, ".pi")); !os.IsNotExist(err) {
+		t.Fatalf("Pi NoPool polluted external workspace with .pi/ (err=%v)", err)
+	}
+	if afterGlobal, err := os.ReadFile(filepath.Join(baseAgentDir, "mcp.json")); err != nil || string(afterGlobal) != globalMCP {
+		t.Fatalf("baseAgentDir/mcp.json was modified: err=%v content=%s", err, afterGlobal)
+	}
+	if afterCfg, err := os.ReadFile(filepath.Join(cfgWS, ".pi", "mcp.json")); err != nil || string(afterCfg) != cfgMCP {
+		t.Fatalf("ConfigWorkspace/.pi/mcp.json was modified: err=%v content=%s", err, afterCfg)
+	}
+
+	capRaw, err := os.ReadFile(captureFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	capStr := string(capRaw)
+	if !strings.Contains(capStr, "--approve") || !strings.Contains(capStr, "--append-system-prompt "+instPath) {
+		t.Fatalf("unexpected CLI args for external worktree:\n%s", capStr)
+	}
+	if !strings.Contains(capStr, "HAS_AUTH=yes") || !strings.Contains(capStr, "HAS_SESSIONS=yes") {
+		t.Fatalf("isolated PI_CODING_AGENT_DIR missing auth/sessions symlinks:\n%s", capStr)
+	}
+	var isoDir string
+	for _, line := range strings.Split(capStr, "\n") {
+		if strings.HasPrefix(line, "AGENT_DIR=") {
+			isoDir = strings.TrimPrefix(line, "AGENT_DIR=")
+		}
+	}
+	if isoDir == "" || isoDir == baseAgentDir {
+		t.Fatalf("expected isolated temp PI_CODING_AGENT_DIR != %q, got %q", baseAgentDir, isoDir)
+	}
+	if _, err := os.Stat(isoDir); !os.IsNotExist(err) {
+		t.Fatalf("expected isolated PI_CODING_AGENT_DIR %q cleaned up after RunTurn, err=%v", isoDir, err)
+	}
+
+	mcpDump, err := os.ReadFile(mcpDumpFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		AutoEnableCodemode bool                      `json:"autoEnableCodemode"`
+		MCPServers         map[string]map[string]any `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(mcpDump, &parsed); err != nil {
+		t.Fatalf("parse isolated mcp.json: %v\n%s", err, mcpDump)
+	}
+	if !parsed.AutoEnableCodemode {
+		t.Fatalf("expected top-level global setting preserved: %s", mcpDump)
+	}
+	if parsed.MCPServers["global-srv"] == nil || parsed.MCPServers["bot-home-srv"] == nil || parsed.MCPServers["pebble"] == nil {
+		t.Fatalf("expected global-srv, bot-home-srv, and pebble in isolated mcp.json:\n%s", mcpDump)
+	}
+	if strings.Contains(string(mcpDump), "main-bot-token") || strings.Contains(string(mcpDump), "old-global") {
+		t.Fatalf("isolated mcp.json leaked old/main token:\n%s", mcpDump)
+	}
+	if !strings.Contains(string(mcpDump), "pbl_s_pi_worker") || !strings.Contains(string(mcpDump), "rip-pi") {
+		t.Fatalf("isolated mcp.json missing scoped MCPEnv:\n%s", mcpDump)
+	}
+
+	// 2. When Bot.Workspace already defines pebble in .pi/mcp.json (e.g. main bot workspace),
+	// NoPool passes --no-approve so project .pi/mcp.json cannot override the scoped pebble server.
+	if _, err := h.RunTurn(context.Background(), RunOptions{
+		Bot: config.BotConfig{
+			ID:        "pi-same",
+			Workspace: cfgWS,
+			Env:       map[string]string{"PI_CODING_AGENT_DIR": baseAgentDir},
+		},
+		NoPool:     true,
+		Prompt:     "worker in main ws",
+		MCPCommand: []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "pi-same"},
+		MCPEnv:     map[string]string{"PEBBLE_API_TOKEN": "pbl_s_scoped_override"},
+	}); err != nil {
+		t.Fatalf("main-ws NoPool RunTurn failed: %v", err)
+	}
+	capRaw2, err := os.ReadFile(captureFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(capRaw2), "--no-approve") {
+		t.Fatalf("expected --no-approve when workspace .pi/mcp.json defines pebble, got:\n%s", capRaw2)
+	}
+}

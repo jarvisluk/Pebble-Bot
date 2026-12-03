@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -29,12 +30,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
@@ -63,6 +67,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,13 +75,16 @@ import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.BotStatus
 import ai.pebble.android.data.BotTask
 import ai.pebble.android.data.BotTaskEvent
+import ai.pebble.android.data.HubException
 import ai.pebble.android.data.MentionCandidate
 import ai.pebble.android.data.MessageMedia
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.PendingAttachment
 import ai.pebble.android.data.SlashCommandItem
 import ai.pebble.android.data.TaskDiffResult
+import ai.pebble.android.data.TaskLandResult
 import ai.pebble.android.data.asDisplayString
+import ai.pebble.android.data.encodeURIComponent
 import ai.pebble.android.data.errText
 import ai.pebble.android.data.formatClockTime
 import ai.pebble.android.data.formatShortTime
@@ -102,8 +110,6 @@ import ai.pebble.android.ui.chat.taskKindText
 import ai.pebble.android.ui.chat.taskStatusColors
 import ai.pebble.android.ui.chat.taskStatusText
 import ai.pebble.android.ui.theme.BotAvatar
-import ai.pebble.android.ui.theme.ConfirmAlertDialog
-import ai.pebble.android.ui.theme.ConfirmItem
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleFont
@@ -192,11 +198,18 @@ internal fun StageTaskView(
     var diff by remember(botId, taskId) { mutableStateOf<TaskDiffResult?>(null) }
     var diffLoading by remember(botId, taskId) { mutableStateOf(false) }
     var diffErr by remember(botId, taskId) { mutableStateOf("") }
+    var landConflicts by remember(botId, taskId) { mutableStateOf<List<String>>(emptyList()) }
+    var landConflictBranch by remember(botId, taskId) { mutableStateOf<String?>(null) }
+    var diffRefreshSeq by remember(botId, taskId) { mutableIntStateOf(0) }
     var rollingBack by remember(botId, taskId) { mutableStateOf(false) }
     var landing by remember(botId, taskId) { mutableStateOf(false) }
     var landMsg by remember(botId, taskId) { mutableStateOf("") }
     var patchOpen by remember(botId, taskId) { mutableStateOf(false) }
     var inspectorOpen by remember(botId, taskId) { mutableStateOf(false) }
+    var showLandConfirm by remember(botId, taskId) { mutableStateOf(false) }
+    var landRemoveWorktree by remember(botId, taskId) { mutableStateOf(false) }
+    var showRollbackConfirm by remember(botId, taskId) { mutableStateOf(false) }
+    var rollbackRemoveWorktree by remember(botId, taskId) { mutableStateOf(false) }
     var expandedSteps by remember(botId, taskId) { mutableStateOf<Set<String>>(emptySet()) }
     var commands by remember(botId) { mutableStateOf<List<SlashCommandItem>>(emptyList()) }
     var mentions by remember(botId, taskId) { mutableStateOf<List<MentionCandidate>>(emptyList()) }
@@ -206,7 +219,6 @@ internal fun StageTaskView(
     var previewMedia by remember(botId, taskId) { mutableStateOf<MessageMedia?>(null) }
     var copiedId by remember(botId, taskId) { mutableStateOf<String?>(null) }
     var openSettingsTrigger by remember(botId, taskId) { mutableIntStateOf(0) }
-    var confirm by remember(botId, taskId) { mutableStateOf<ConfirmItem?>(null) }
     var err by remember(botId, taskId) { mutableStateOf("") }
 
     val task = store.tasks[botId]?.firstOrNull { it.id == taskId } ?: fallbackTask
@@ -242,14 +254,13 @@ internal fun StageTaskView(
         ?: if (task?.status == "waiting_takeover") store.takeovers.firstOrNull { it.botId == resolvedBotId } else null
 
     val hasWorktreeInfo = remember(task?.isolation, task?.checkpointRef, task?.worktreePath) {
-        val t = task ?: return@remember false
-        t.isolation == "worktree" || !t.checkpointRef.isNullOrEmpty() || !t.worktreePath.isNullOrEmpty()
+        taskHasWorktreeInfo(task)
     }
     val canLand = remember(task?.status, task?.isolation, task?.worktreePath) {
-        val t = task ?: return@remember false
-        val ready = t.status == "waiting" || t.status == "completed" || t.status == "paused_quota"
-        val wt = t.isolation == "worktree" || !t.worktreePath.isNullOrEmpty()
-        ready && wt
+        taskCanLand(task)
+    }
+    val canRollback = remember(task?.status, task?.isolation, task?.worktreePath, task?.checkpointRef, diff?.checkpointRef) {
+        taskCanRollback(task, diff)
     }
 
     val liveTool = if (running) store.taskTools[taskId].orEmpty() else ""
@@ -267,6 +278,20 @@ internal fun StageTaskView(
         runCatching { store.fetchTaskEvents(taskId, afterSeq = lastSeq) }
     }
 
+    suspend fun refreshCurrentTask(): BotTask? {
+        if (taskId.isBlank()) return null
+        return try {
+            store.api.call<BotTask>("/api/tasks/${encodeURIComponent(taskId)}").also {
+                fallbackTask = it
+                store.upsertBotTask(it)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            task
+        }
+    }
+
     suspend fun loadDiff() {
         val targetTaskId = taskId
         if (targetTaskId.isBlank()) return
@@ -276,6 +301,8 @@ internal fun StageTaskView(
             if (taskId != targetTaskId) return
             diff = fetched
             diffErr = ""
+            landConflicts = emptyList()
+            landConflictBranch = null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -291,33 +318,44 @@ internal fun StageTaskView(
         diff = null
         diffErr = ""
         landMsg = ""
+        landConflicts = emptyList()
+        landConflictBranch = null
         patchOpen = false
         err = ""
-        val loadedTask = task ?: try {
-            store.api.call<BotTask>("/api/tasks/$taskId").also {
-                fallbackTask = it
-                store.upsertBotTask(it)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            null
-        }
+        val loadedTask = task ?: refreshCurrentTask()
         runCatching { store.fetchTaskEvents(taskId) }
         val cmdBotId = resolvedBotId.ifEmpty { loadedTask?.botId.orEmpty() }
         if (cmdBotId.isNotEmpty()) {
             commands = runCatching { store.fetchCommands(cmdBotId) }.getOrDefault(emptyList())
         }
-        val wt = loadedTask?.let {
-            it.isolation == "worktree" || !it.checkpointRef.isNullOrEmpty() || !it.worktreePath.isNullOrEmpty()
-        } ?: false
-        if (wt) loadDiff()
     }
 
-    LaunchedEffect(task?.status, store.taskTools[taskId]) {
+    LaunchedEffect(taskId, task?.status, store.taskTools[taskId]) {
         if (taskId.isBlank()) return@LaunchedEffect
-        refreshEventsIncremental()
-        if (hasWorktreeInfo && !running) loadDiff()
+        if (store.taskEvents[taskId] != null) {
+            refreshEventsIncremental()
+        }
+    }
+
+    LaunchedEffect(
+        taskId,
+        hasWorktreeInfo,
+        running,
+        task?.status,
+        task?.baseRef,
+        task?.checkpointRef,
+        task?.worktreePath,
+        diffRefreshSeq,
+    ) {
+        if (taskId.isBlank()) return@LaunchedEffect
+        if (!hasWorktreeInfo) {
+            diff = null
+            patchOpen = false
+            return@LaunchedEffect
+        }
+        if (!running) {
+            loadDiff()
+        }
     }
 
     LaunchedEffect(streamItems.size, liveStream.length) {
@@ -456,17 +494,41 @@ internal fun StageTaskView(
         }
     }
 
-    fun performLand() {
+    fun openLandConfirm() {
+        landRemoveWorktree = task?.isTerminal == true
+        showLandConfirm = true
+    }
+
+    fun openRollbackConfirm() {
+        rollbackRemoveWorktree = false
+        showRollbackConfirm = true
+    }
+
+    fun performLand(removeWorktree: Boolean) {
         if (landing || taskId.isBlank()) return
         landing = true
         diffErr = ""
+        landMsg = ""
+        landConflicts = emptyList()
+        landConflictBranch = null
         scope.launch {
             try {
-                val res = store.landTask(taskId, removeWorktree = false)
-                landMsg = store.t("taskLandDone", mapOf("n" to (res.files?.size ?: 0)))
-                loadDiff()
+                val res = store.landTask(taskId, removeWorktree = removeWorktree)
+                landMsg = formatLandSuccessMessage(res, store::t)
+                val refreshed = refreshCurrentTask()
+                if (res.removedWorktree == true || !taskHasWorktreeInfo(refreshed)) {
+                    diff = null
+                    patchOpen = false
+                } else {
+                    diffRefreshSeq += 1
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 landMsg = ""
+                val hubEx = e as? HubException
+                landConflicts = hubEx?.conflicts.orEmpty()
+                landConflictBranch = hubEx?.branch
                 diffErr = errText(e, store.t("taskLandFailed"))
             } finally {
                 landing = false
@@ -474,14 +536,25 @@ internal fun StageTaskView(
         }
     }
 
-    fun performRollback() {
+    fun performRollback(removeWorktree: Boolean) {
         if (rollingBack || taskId.isBlank()) return
         rollingBack = true
         diffErr = ""
+        landMsg = ""
+        landConflicts = emptyList()
+        landConflictBranch = null
         scope.launch {
             try {
-                store.rollbackTask(taskId, removeWorktree = false)
-                loadDiff()
+                val res = store.rollbackTask(taskId, removeWorktree = removeWorktree)
+                val refreshed = refreshCurrentTask()
+                if (res.removedWorktree == true || !taskHasWorktreeInfo(refreshed)) {
+                    diff = null
+                    patchOpen = false
+                } else {
+                    diffRefreshSeq += 1
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 diffErr = errText(e, store.t("opFailed"))
             } finally {
@@ -490,7 +563,95 @@ internal fun StageTaskView(
         }
     }
 
-    ConfirmAlertDialog(item = confirm, onDismiss = { confirm = null })
+    if (showLandConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLandConfirm = false },
+            containerColor = p.card,
+            titleContentColor = p.text,
+            textContentColor = p.text2,
+            title = {
+                Text(
+                    text = store.t("taskLandConfirmTitle", mapOf("title" to displayName)),
+                    fontSize = PebbleFont.title,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(store.t("taskLandConfirmDesc"), fontSize = PebbleFont.body)
+                    DialogCheckboxRow(
+                        checked = landRemoveWorktree,
+                        label = store.t("taskLandRemoveWorktree"),
+                        onCheckedChange = { landRemoveWorktree = it },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val remove = landRemoveWorktree
+                        showLandConfirm = false
+                        performLand(removeWorktree = remove)
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = subPal.accent),
+                ) {
+                    Text(store.t("taskLandBtn"), fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLandConfirm = false }) {
+                    Text(store.t("cancel"), color = p.text2)
+                }
+            },
+        )
+    }
+
+    if (showRollbackConfirm) {
+        val hasRemovableWorktree = task?.isolation == "worktree" && !task.worktreePath.isNullOrBlank()
+        AlertDialog(
+            onDismissRequest = { showRollbackConfirm = false },
+            containerColor = p.card,
+            titleContentColor = p.text,
+            textContentColor = p.text2,
+            title = {
+                Text(
+                    text = store.t("taskRollbackConfirmTitle", mapOf("title" to displayName)),
+                    fontSize = PebbleFont.title,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(store.t("taskRollbackConfirmDesc"), fontSize = PebbleFont.body)
+                    if (hasRemovableWorktree) {
+                        DialogCheckboxRow(
+                            checked = rollbackRemoveWorktree,
+                            label = store.t("taskRollbackRemoveWorktree"),
+                            onCheckedChange = { rollbackRemoveWorktree = it },
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val remove = hasRemovableWorktree && rollbackRemoveWorktree
+                        showRollbackConfirm = false
+                        performRollback(removeWorktree = remove)
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = p.danger),
+                ) {
+                    Text(store.t("taskRollbackBtn"), fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRollbackConfirm = false }) {
+                    Text(store.t("cancel"), color = p.text2)
+                }
+            },
+        )
+    }
+
     previewMedia?.let { media ->
         MediaPreviewDialog(store = store, media = media, onDismiss = { previewMedia = null })
     }
@@ -613,12 +774,7 @@ internal fun StageTaskView(
 
                     if (canLand) {
                         Button(
-                            onClick = {
-                                confirm = ConfirmItem(
-                                    title = store.t("taskLandConfirmTitle", mapOf("title" to displayName)),
-                                    message = store.t("taskLandConfirmDesc"),
-                                ) { performLand() }
-                            },
+                            onClick = ::openLandConfirm,
                             enabled = !landing,
                             colors = ButtonDefaults.buttonColors(containerColor = subPal.accent, contentColor = subPal.onAccent),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
@@ -674,8 +830,18 @@ internal fun StageTaskView(
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                     if (err.isNotEmpty()) StatusTextBanner(err)
+                    if (landConflicts.isNotEmpty()) {
+                        WorktreeLandConflictBanner(
+                            store = store,
+                            errorText = diffErr,
+                            conflicts = landConflicts,
+                            branch = landConflictBranch ?: diff?.branch ?: task?.effectiveWorktreeBranch,
+                        )
+                    } else if (diffErr.isNotEmpty()) {
+                        StatusTextBanner(diffErr)
+                    }
                     if (landMsg.isNotEmpty()) {
-                        TagPill(text = landMsg, bg = p.sage, fg = p.sageInk)
+                        StatusTextBanner(text = landMsg, error = false)
                     }
 
                     streamItems.forEachIndexed { idx, item ->
@@ -1160,6 +1326,20 @@ internal fun StageTaskView(
                     }
                 }
 
+                if (landConflicts.isNotEmpty()) {
+                    WorktreeLandConflictBanner(
+                        store = store,
+                        errorText = diffErr,
+                        conflicts = landConflicts,
+                        branch = landConflictBranch ?: diff?.branch ?: task.effectiveWorktreeBranch,
+                    )
+                } else if (diffErr.isNotEmpty()) {
+                    StatusTextBanner(diffErr)
+                }
+                if (landMsg.isNotEmpty()) {
+                    StatusTextBanner(text = landMsg, error = false)
+                }
+
                 if (hasWorktreeInfo) {
                     Column(
                         modifier = Modifier
@@ -1170,21 +1350,51 @@ internal fun StageTaskView(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(store.t("taskDiffTitle"), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
-                        if (diffErr.isNotEmpty()) StatusTextBanner(diffErr)
+                        if (diff?.truncated == true) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(p.s1)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(PebbleIcons.Warning),
+                                    contentDescription = null,
+                                    tint = p.busy,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = store.t("taskDiffTruncated"),
+                                    color = p.text,
+                                    fontSize = PebbleFont.caption,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
                         if (diffLoading && diff == null) {
                             CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                         } else if (files.isEmpty() && patch.isEmpty()) {
                             Text(store.t("taskDiffEmpty"), color = p.text2, fontSize = PebbleFont.secondary)
                         } else {
                             files.forEach { f ->
+                                val statusCode = f.status?.ifEmpty { "M" } ?: "M"
+                                val statusColor = when (statusCode.firstOrNull()?.uppercaseChar()) {
+                                    'A' -> p.sageInk
+                                    'D' -> p.danger
+                                    'R' -> p.lilacInk
+                                    else -> p.text2
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        text = f.status?.ifEmpty { "M" } ?: "M",
-                                        color = p.text2,
+                                        text = statusCode,
+                                        color = statusColor,
                                         fontFamily = MonoFont,
                                         fontSize = PebbleFont.caption,
                                         fontWeight = FontWeight.Bold,
@@ -1198,13 +1408,32 @@ internal fun StageTaskView(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    if ((f.additions ?: 0) > 0 || (f.deletions ?: 0) > 0) {
+                                    if (f.binary == true) {
                                         Text(
-                                            text = "+${f.additions ?: 0} -${f.deletions ?: 0}",
+                                            text = "BIN",
                                             color = p.mute,
                                             fontFamily = MonoFont,
                                             fontSize = PebbleFont.caption,
                                         )
+                                    } else if ((f.additions ?: 0) > 0 || (f.deletions ?: 0) > 0) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            if ((f.additions ?: 0) > 0) {
+                                                Text(
+                                                    text = "+${f.additions}",
+                                                    color = p.sageInk,
+                                                    fontFamily = MonoFont,
+                                                    fontSize = PebbleFont.caption,
+                                                )
+                                            }
+                                            if ((f.deletions ?: 0) > 0) {
+                                                Text(
+                                                    text = "-${f.deletions}",
+                                                    color = p.danger,
+                                                    fontFamily = MonoFont,
+                                                    fontSize = PebbleFont.caption,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1221,8 +1450,10 @@ internal fun StageTaskView(
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .heightIn(max = 320.dp)
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .background(p.s1)
+                                                .verticalScroll(rememberScrollState())
                                                 .horizontalScroll(rememberScrollState())
                                                 .padding(10.dp),
                                         ) {
@@ -1245,16 +1476,16 @@ internal fun StageTaskView(
                             }
                             if (canLand) {
                                 Button(
-                                    onClick = { performLand() },
+                                    onClick = ::openLandConfirm,
                                     enabled = !landing,
                                     colors = ButtonDefaults.buttonColors(containerColor = subPal.accent, contentColor = subPal.onAccent),
                                 ) {
                                     Text(store.t("taskLandBtn"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
                                 }
                             }
-                            if (!task.isActive && (!diff?.checkpointRef.isNullOrEmpty() || !task.checkpointRef.isNullOrEmpty())) {
+                            if (canRollback) {
                                 OutlinedButton(
-                                    onClick = { performRollback() },
+                                    onClick = ::openRollbackConfirm,
                                     enabled = !rollingBack,
                                 ) {
                                     Text(store.t("taskRollbackBtn"), color = p.danger, fontSize = PebbleFont.caption)
@@ -1280,12 +1511,24 @@ internal fun StageTaskView(
                         val norm = store.clampPermissionMode(pm, task.harness.orEmpty())
                         InspectorDetailRow(store.t("permMode"), store.t("permMode_$norm"))
                     }
-                    task.isolation?.takeIf { it.isNotEmpty() }?.let { InspectorDetailRow("Isolation", it) }
-                    (diff?.branch ?: task.branch)?.takeIf { it.isNotEmpty() }?.let { InspectorDetailRow("Branch", it, mono = true) }
+                    task.isolation?.takeIf { it.isNotBlank() }?.let { iso ->
+                        val isoText = when (iso) {
+                            "worktree" -> store.t("rippleIsolationWorktree")
+                            "current" -> store.t("rippleIsolationShared")
+                            else -> iso
+                        }
+                        InspectorDetailRow(store.t("rippleMemberIsolationLabel"), isoText)
+                    }
+                    (diff?.branch?.takeIf { it.isNotBlank() } ?: task.effectiveWorktreeBranch)?.let {
+                        InspectorDetailRow(store.t("taskWorktreeBranch"), it, mono = true)
+                    }
+                    (diff?.worktreePath?.takeIf { it.isNotBlank() } ?: task.worktreePath?.takeIf { it.isNotBlank() })?.let {
+                        InspectorDetailRow(store.t("taskWorktreePath"), it, mono = true)
+                    }
                     task.workdir?.takeIf { it.isNotEmpty() }?.let { InspectorDetailRow(store.t("taskWorkdirLabel"), it, mono = true) }
                     task.delivery?.takeIf { it.isNotEmpty() }?.let { InspectorDetailRow(store.t("taskDeliveryLabel"), it) }
                     if ((task.costUsd ?: 0.0) > 0.0) {
-                        InspectorDetailRow("Cost", String.format(Locale.US, "$%.4f", task.costUsd))
+                        InspectorDetailRow(store.t("statCost"), String.format(Locale.US, "$%.4f", task.costUsd))
                     }
                     if ((task.inputTokens ?: 0) > 0 || (task.outputTokens ?: 0) > 0) {
                         InspectorDetailRow("Tokens", "${task.inputTokens ?: 0} / ${task.outputTokens ?: 0}")
@@ -1294,6 +1537,152 @@ internal fun StageTaskView(
 
                 Spacer(Modifier.height(16.dp))
             }
+        }
+    }
+}
+
+internal fun taskHasWorktreeInfo(task: BotTask?): Boolean {
+    val t = task ?: return false
+    if (t.isolation == "temp_dir") return false
+    return (t.isolation == "worktree" && !t.worktreePath.isNullOrBlank()) ||
+        !t.checkpointRef.isNullOrBlank()
+}
+
+internal fun taskCanLand(task: BotTask?): Boolean {
+    val t = task ?: return false
+    val ready = t.status == "waiting" || t.status == "completed" || t.status == "paused_quota"
+    return ready && t.isolation == "worktree" && !t.worktreePath.isNullOrBlank()
+}
+
+internal fun taskCanRollback(task: BotTask?, diff: TaskDiffResult?): Boolean {
+    val t = task ?: return false
+    if (t.isActive || t.isolation == "temp_dir") return false
+    return !diff?.checkpointRef.isNullOrBlank() ||
+        !t.checkpointRef.isNullOrBlank() ||
+        (t.isolation == "worktree" && !t.worktreePath.isNullOrBlank())
+}
+
+internal fun formatLandSuccessMessage(
+    res: TaskLandResult,
+    t: (String, Map<String, Any>) -> String,
+): String {
+    if (res.clean == true) return t("taskLandClean", emptyMap())
+    val count = res.appliedFiles?.size ?: 0
+    val targetBranch = res.targetBranch?.trim().orEmpty()
+    return if (targetBranch.isNotEmpty()) {
+        t("taskLandDoneBranch", mapOf("n" to count, "branch" to targetBranch))
+    } else {
+        t("taskLandDone", mapOf("n" to count))
+    }
+}
+
+internal fun isUnlandedWorktreeError(ex: Throwable): Boolean {
+    if (ex is HubException && ex.code == "worktree_unlanded_changes") return true
+    return ex.message.orEmpty().lowercase().contains("unlanded")
+}
+
+@Composable
+internal fun DialogCheckboxRow(
+    checked: Boolean,
+    label: String,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalPalette.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .toggleable(
+                value = checked,
+                role = Role.Checkbox,
+                onValueChange = onCheckedChange,
+            )
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Checkbox(
+            checked = checked,
+            onCheckedChange = null,
+        )
+        Text(
+            text = label,
+            color = p.text,
+            fontSize = PebbleFont.secondary,
+        )
+    }
+}
+
+@Composable
+internal fun WorktreeLandConflictBanner(
+    store: PebbleStore,
+    errorText: String,
+    conflicts: List<String>,
+    branch: String?,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalPalette.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(p.pink)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                painter = painterResource(PebbleIcons.Warning),
+                contentDescription = null,
+                tint = p.pinkInk,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = store.t("taskLandConflictTitle", mapOf("n" to conflicts.size)),
+                color = p.pinkInk,
+                fontSize = PebbleFont.secondary,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        branch?.trim()?.takeIf { it.isNotEmpty() }?.let { br ->
+            Text(
+                text = "${store.t("taskWorktreeBranch")}: $br",
+                color = p.text2,
+                fontFamily = MonoFont,
+                fontSize = PebbleFont.caption,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        SelectionContainer {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 160.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                conflicts.forEach { path ->
+                    Text(
+                        text = path,
+                        color = p.text,
+                        fontFamily = MonoFont,
+                        fontSize = PebbleFont.caption,
+                    )
+                }
+            }
+        }
+        if (errorText.isNotBlank()) {
+            Text(
+                text = errorText,
+                color = p.pinkInk,
+                fontSize = PebbleFont.caption,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -1312,13 +1701,23 @@ private fun InspectorDetailRow(label: String, value: String, mono: Boolean = fal
             fontSize = PebbleFont.caption,
             modifier = Modifier.widthIn(min = 76.dp),
         )
-        Text(
-            text = value,
-            color = p.text,
-            fontFamily = if (mono) MonoFont else null,
-            fontSize = PebbleFont.caption,
-            modifier = Modifier.weight(1f),
-        )
+        if (mono) {
+            SelectionContainer(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = value,
+                    color = p.text,
+                    fontFamily = MonoFont,
+                    fontSize = PebbleFont.caption,
+                )
+            }
+        } else {
+            Text(
+                text = value,
+                color = p.text,
+                fontSize = PebbleFont.caption,
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 }
 

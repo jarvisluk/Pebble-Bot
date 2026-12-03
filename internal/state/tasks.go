@@ -320,6 +320,106 @@ func (s *Store) UpdateBotTask(t BotTask) error {
 	return nil
 }
 
+// UpdateBotTaskWorktree atomically updates only the worktree-related columns of a BotTask
+// so concurrent mutations to status, output, or read cursors are never overwritten.
+func (s *Store) UpdateBotTaskWorktree(taskID, worktreePath, worktreeBranch, baseRef, checkpointRef string) error {
+	if s == nil || s.db == nil {
+		return errors.New("state store unavailable")
+	}
+	res, err := s.db.Exec(`
+		UPDATE bot_tasks
+		SET worktree_path = ?, worktree_branch = ?, base_ref = ?, checkpoint_ref = ?
+		WHERE id = ?
+	`, worktreePath, worktreeBranch, baseRef, checkpointRef, strings.TrimSpace(taskID))
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return ErrTaskNotFound
+	}
+	return nil
+}
+
+// UpdateBotTaskCheckpoint atomically updates only the checkpoint_ref column of a BotTask.
+func (s *Store) UpdateBotTaskCheckpoint(taskID, checkpointRef string) error {
+	if s == nil || s.db == nil {
+		return errors.New("state store unavailable")
+	}
+	res, err := s.db.Exec(`
+		UPDATE bot_tasks
+		SET checkpoint_ref = ?
+		WHERE id = ?
+	`, checkpointRef, strings.TrimSpace(taskID))
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return ErrTaskNotFound
+	}
+	return nil
+}
+
+// UpdateBotTaskLastReadSeq atomically advances last_read_seq monotonically to MAX(last_read_seq, seq).
+func (s *Store) UpdateBotTaskLastReadSeq(taskID string, seq int64) error {
+	if s == nil || s.db == nil {
+		return errors.New("state store unavailable")
+	}
+	res, err := s.db.Exec(`
+		UPDATE bot_tasks
+		SET last_read_seq = MAX(last_read_seq, ?)
+		WHERE id = ?
+	`, seq, strings.TrimSpace(taskID))
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return ErrTaskNotFound
+	}
+	return nil
+}
+
+// ListBotTasksWithWorktree returns all BotTasks that hold a worktree path, worktree branch,
+// or checkpoint ref, optionally filtered by botID (no row limit).
+func (s *Store) ListBotTasksWithWorktree(botID string) ([]BotTask, error) {
+	if s == nil || s.reader() == nil {
+		return []BotTask{}, nil
+	}
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if b := strings.TrimSpace(botID); b != "" {
+		rows, err = s.reader().Query(`
+			SELECT `+botTaskSelectCols+`
+			FROM bot_tasks
+			WHERE bot_id = ?
+			  AND (worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != '')
+			ORDER BY created_at DESC, rowid DESC
+		`, b)
+	} else {
+		rows, err = s.reader().Query(`
+			SELECT ` + botTaskSelectCols + `
+			FROM bot_tasks
+			WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != ''
+			ORDER BY created_at DESC, rowid DESC
+		`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []BotTask{}
+	for rows.Next() {
+		t, err := scanBotTaskRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
 // BumpBotTaskDispatchSeq atomically increments dispatch_seq for taskID and returns the new value.
 func (s *Store) BumpBotTaskDispatchSeq(taskID string) (int64, error) {
 	if s == nil || s.db == nil {

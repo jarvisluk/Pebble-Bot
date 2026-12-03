@@ -213,7 +213,7 @@ func TestClaudeHarnessMigratesLegacyClaudeMD(t *testing.T) {
 	tmp := t.TempDir()
 	argLog := filepath.Join(tmp, "claude-args.log")
 	fakeClaude := filepath.Join(tmp, "fake-claude.sh")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"" + argLog + "\"\nIFS= read -r _line\nprintf '{\"type\":\"result\",\"session_id\":\"cl-1\",\"result\":\"ok\"}\\n'\n"
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"" + argLog + "\"\nwhile IFS= read -r _line; do\n  printf '{\"type\":\"result\",\"session_id\":\"cl-1\",\"result\":\"ok\"}\\n'\ndone\n"
 	if err := os.WriteFile(fakeClaude, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,6 @@ func TestClaudeHarnessMigratesLegacyClaudeMD(t *testing.T) {
 	res, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:        config.BotConfig{ID: "cl1", Workspace: wsLegacy, Harness: "claude"},
 		Prompt:     "hi",
-		Ephemeral:  true,
 		MCPCommand: []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "cl1"},
 		MCPEnv:     map[string]string{"PEBBLE_API_TOKEN": "tok-cl"},
 	})
@@ -268,9 +267,8 @@ func TestClaudeHarnessMigratesLegacyClaudeMD(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "cl2", Workspace: wsCustom, Harness: "claude"},
-		Prompt:    "hi",
-		Ephemeral: true,
+		Bot:    config.BotConfig{ID: "cl2", Workspace: wsCustom, Harness: "claude"},
+		Prompt: "hi",
 	}); err != nil {
 		t.Fatal(err)
 	}

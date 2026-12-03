@@ -187,6 +187,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachmentsRef = useRef<PendingAttachment[]>(attachments);
   const activeBotIdRef = useRef<string | undefined>(activeBot?.id);
+  const prevScrolledBotIdRef = useRef<string | undefined>(undefined);
   const mountedRef = useRef(true);
 
   attachmentsRef.current = attachments;
@@ -326,8 +327,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     const sc = scrollRef.current;
     if (!sc) return;
+    const switchedBot = prevScrolledBotIdRef.current !== activeBot?.id;
+    prevScrolledBotIdRef.current = activeBot?.id;
     const nearBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 160;
-    if (nearBottom && Date.now() > suppressAutoBottomUntilRef.current) {
+    if ((switchedBot || nearBottom) && Date.now() > suppressAutoBottomUntilRef.current) {
       sc.scrollTop = sc.scrollHeight;
     }
     messages.forEach((m) => seenIds.add(m.id));

@@ -244,6 +244,7 @@ export interface ServerInfo {
   minClientProtocol?: number;
   minNodeProtocol?: number;
   version?: string;
+  hostId?: string;
   capabilities?: string[];
 }
 
@@ -884,6 +885,7 @@ export interface TaskDiffFile {
   status?: string;
   additions?: number;
   deletions?: number;
+  binary?: boolean;
 }
 
 export interface TaskLandResult {
@@ -891,6 +893,8 @@ export interface TaskLandResult {
   landed: boolean;
   clean?: boolean;
   branch?: string;
+  targetBranch?: string;
+  commitSha?: string;
   appliedFiles?: string[];
   conflicts?: string[];
   removedWorktree?: boolean;
@@ -922,6 +926,11 @@ export interface Ripple {
   title: string;
   goal: string;
   status: RippleStatus | string;
+  workdir?: string;
+  repoRoot?: string;
+  targetBranch?: string;
+  targetWorktreePath?: string;
+  setupCmd?: string;
   coordinatorReadSeq?: number;
   maxTurns: number;
   totalTurns: number;
@@ -946,6 +955,7 @@ export interface TaskDiffResult {
   checkpointRef?: string;
   files: TaskDiffFile[];
   patch: string;
+  truncated?: boolean;
 }
 
 export interface TaskRollbackResult {

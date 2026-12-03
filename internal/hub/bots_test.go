@@ -4,10 +4,13 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
+	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestUpdateDeleteBotAndSharedUserMD(t *testing.T) {
@@ -184,3 +187,103 @@ func TestBotAvatarAndColorCreateUpdatePersist(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
+
+func TestDeleteBotCleansRipplesTargetWorktreeAndCleanWorktrees(t *testing.T) {
+	tmp := t.TempDir()
+	extRepo := filepath.Join(tmp, "ext-repo")
+	initRippleTestGitRepo(t, extRepo)
+
+	cfgDir := filepath.Join(tmp, "config")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(cfgDir, "bots.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"bots":[{"id":"keep","name":"Keep","harness":"delbot"},{"id":"drop","name":"Drop","harness":"delbot"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := config.Load(tmp, cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := state.NewStore(cfg.StateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(&taskTestHarness{
+		kind: "delbot",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if opts.ExtraEnv["PEBBLE_RIPPLE_ALIAS"] == "dirty-worker" {
+				_ = os.WriteFile(filepath.Join(opts.Bot.Workspace, "unsaved.txt"), []byte("keep me\n"), 0o644)
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s1", Text: "ok"}, nil
+		},
+	})
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+
+	ctx := context.Background()
+	r, err := h.CreateRipple(ctx, RippleCreateRequest{
+		BotID:        "drop",
+		Title:        "Drop Bot Ripple",
+		Goal:         "Verify DeleteBot cleanup",
+		Workdir:      extRepo,
+		TargetBranch: "feat/keep-after-delete",
+	})
+	if err != nil {
+		t.Fatalf("CreateRipple: %v", err)
+	}
+	cleanM, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{
+		Alias: "clean-worker",
+		Role:  state.TaskRoleWorker,
+		Brief: "Leave worktree clean",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirtyM, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{
+		Alias: "dirty-worker",
+		Role:  state.TaskRoleWorker,
+		Brief: "Write unsaved.txt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitCondition(t, 4*time.Second, "workers waiting", func() bool {
+		t1, _ := h.GetTask(cleanM[0].ID)
+		t2, _ := h.GetTask(dirtyM[0].ID)
+		return t1 != nil && t2 != nil && t1.Status == state.TaskStatusWaiting && t2.Status == state.TaskStatusWaiting
+	})
+	cleanTaskBefore, _ := h.GetTask(cleanM[0].ID)
+	dirtyTaskBefore, _ := h.GetTask(dirtyM[0].ID)
+	targetWTPath := r.TargetWorktreePath
+
+	if err := h.DeleteBot("drop"); err != nil {
+		t.Fatalf("DeleteBot(drop): %v", err)
+	}
+
+	// Active Ripple must be cancelled and TargetWorktreePath removed while TargetBranch stays intact.
+	rAfter, err := h.GetRipple(r.ID)
+	if err != nil || rAfter.Status != state.RippleStatusCancelled || rAfter.TargetWorktreePath != "" || rAfter.TargetBranch != "feat/keep-after-delete" {
+		t.Fatalf("unexpected ripple after DeleteBot: %+v err=%v", rAfter, err)
+	}
+	if _, err := os.Stat(targetWTPath); !os.IsNotExist(err) {
+		t.Fatalf("expected target worktree directory removed on DeleteBot, err=%v", err)
+	}
+	if out, err := exec.Command("git", "-C", extRepo, "rev-parse", "--verify", "refs/heads/feat/keep-after-delete").CombinedOutput(); err != nil {
+		t.Fatalf("expected TargetBranch preserved after DeleteBot: %v (%s)", err, string(out))
+	}
+
+	// Waiting members settled to cancelled; clean worktree pruned; dirty worktree preserved!
+	cleanAfter, _ := h.GetTask(cleanM[0].ID)
+	dirtyAfter, _ := h.GetTask(dirtyM[0].ID)
+	if cleanAfter.Status != state.TaskStatusCancelled || dirtyAfter.Status != state.TaskStatusCancelled {
+		t.Fatalf("expected waiting tasks cancelled on DeleteBot, got clean=%s dirty=%s", cleanAfter.Status, dirtyAfter.Status)
+	}
+	if _, err := os.Stat(cleanTaskBefore.WorktreePath); !os.IsNotExist(err) {
+		t.Fatalf("expected clean worktree pruned on DeleteBot, err=%v", err)
+	}
+	if _, err := os.Stat(dirtyTaskBefore.WorktreePath); err != nil {
+		t.Fatalf("expected dirty worktree preserved on DeleteBot (IncludeDirty=false), err=%v", err)
+	}
+}

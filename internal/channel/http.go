@@ -285,14 +285,19 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/tasks/{taskId}/land", s.handleTaskLand)
 	mux.HandleFunc("GET /api/bots/{id}/ripples", s.handleListBotRipples)
 	mux.HandleFunc("POST /api/bots/{id}/ripples", s.handleCreateRipple)
+	mux.HandleFunc("GET /api/ripples", s.handleListRipples)
 	mux.HandleFunc("GET /api/ripples/{rippleId}", s.handleGetRipple)
 	mux.HandleFunc("PATCH /api/ripples/{rippleId}", s.handleUpdateRipple)
 	mux.HandleFunc("POST /api/ripples/{rippleId}/members", s.handleAddRippleMembers)
+	mux.HandleFunc("GET /api/ripples/{rippleId}/members/{alias}/diff", s.handleRippleMemberDiff)
 	mux.HandleFunc("POST /api/ripples/{rippleId}/members/{alias}/model", s.handleSwitchRippleMemberModel)
 	mux.HandleFunc("POST /api/ripples/{rippleId}/members/{alias}/land", s.handleLandRippleMember)
 	mux.HandleFunc("POST /api/ripples/{rippleId}/members/{alias}/retire", s.handleRetireRippleMember)
 	mux.HandleFunc("GET /api/ripples/{rippleId}/posts", s.handleListRipplePosts)
 	mux.HandleFunc("POST /api/ripples/{rippleId}/posts", s.handlePostRippleBoard)
+	mux.HandleFunc("GET /api/worktrees", s.handleListWorktrees)
+	mux.HandleFunc("POST /api/worktrees/prune", s.handlePruneWorktrees)
+	mux.HandleFunc("DELETE /api/worktrees/{id...}", s.handleRemoveWorktree)
 	mux.HandleFunc("GET /api/settings", s.handleSettings)
 	mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
 	mux.HandleFunc("PATCH /api/settings", s.handlePutSettings)
@@ -974,10 +979,14 @@ func (s *HTTPServer) hevcSupported() bool {
 }
 
 func (s *HTTPServer) serverInfo() protocol.ServerInfo {
-	return protocol.BuildServerInfoWithOptions(protocol.ServerCapabilitiesOptions{
+	info := protocol.BuildServerInfoWithOptions(protocol.ServerCapabilitiesOptions{
 		VirtualSupported: s.virtualSupported(),
 		HEVCSupported:    s.hevcSupported(),
 	})
+	if s.hub != nil {
+		info.HostID = s.hub.HostID()
+	}
+	return info
 }
 
 func (s *HTTPServer) handleMeta(w http.ResponseWriter, r *http.Request) {
@@ -1011,11 +1020,11 @@ func writeHubErr(w http.ResponseWriter, err error) {
 	}
 	status := http.StatusBadRequest
 	switch {
-	case errors.Is(err, hub.ErrBotNotFound), errors.Is(err, hub.ErrRoutineNotFound), errors.Is(err, state.ErrTaskNotFound), errors.Is(err, state.ErrRippleNotFound):
+	case errors.Is(err, hub.ErrBotNotFound), errors.Is(err, hub.ErrRoutineNotFound), errors.Is(err, state.ErrTaskNotFound), errors.Is(err, state.ErrRippleNotFound), errors.Is(err, hub.ErrWorktreeNotFound):
 		status = http.StatusNotFound
 	case errors.Is(err, hub.ErrForbidden):
 		status = http.StatusForbidden
-	case errors.Is(err, scheduler.ErrRoutineAlreadyRunning), errors.Is(err, hub.ErrLandConflict):
+	case errors.Is(err, scheduler.ErrRoutineAlreadyRunning), errors.Is(err, hub.ErrLandConflict), errors.Is(err, hub.ErrUnlandedWorktreeChanges):
 		status = http.StatusConflict
 	}
 	writeJSON(w, status, map[string]any{"error": err.Error()})

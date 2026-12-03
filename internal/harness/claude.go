@@ -274,7 +274,7 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 	mode := EffectivePermissionMode(opts)
 	textOnly := opts.isTextOnly()
 	isComputerUse := opts.isComputerUseRole()
-	skipWorkspaceWrites := textOnly || opts.SkipWorkspaceWrites || isComputerUse
+	skipWorkspaceWrites := shouldAvoidWorkspaceMutation(opts)
 	needPromptTool := mode != config.PermissionModeAuto && !textOnly
 
 	if !skipWorkspaceWrites {
@@ -306,10 +306,8 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 	}
 	if !textOnly {
 		appendPrompt := strings.TrimSpace(opts.SystemPromptAppend)
-		if appendPrompt == "" && skipWorkspaceWrites && !isComputerUse && strings.TrimSpace(opts.PlatformInstructionsPath) != "" {
-			if raw, err := os.ReadFile(opts.PlatformInstructionsPath); err == nil {
-				appendPrompt = strings.TrimSpace(string(raw))
-			}
+		if appendPrompt == "" && skipWorkspaceWrites && !isComputerUse {
+			appendPrompt = readPlatformInstructions(opts.PlatformInstructionsPath)
 		}
 		if appendPrompt != "" {
 			args = append(args, "--append-system-prompt", appendPrompt)

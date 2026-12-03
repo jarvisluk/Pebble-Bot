@@ -14,7 +14,7 @@ import (
 
 func runRippleCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: pebble ripple <start|list|status|add|post|read|model|land|retire|close> [flags]")
+		return errors.New("usage: pebble ripple <start|list|status|add|post|read|diff|model|land|retire|close|pause|resume> [flags]")
 	}
 	action := args[0]
 	rest := args[1:]
@@ -27,6 +27,9 @@ func runRippleCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 		title := fs.String("title", "", "optional Ripple title")
 		goal := fs.String("goal", "", "Ripple goal description")
 		goalFile := fs.String("goal-file", "", "path to file containing goal")
+		workdir := fs.String("workdir", "", "project working directory for this Ripple")
+		targetBranch := fs.String("target-branch", "", "integration git branch for landing member worktrees without touching the main working tree")
+		setupCmd := fs.String("setup-cmd", "", "optional shell command to bootstrap fresh member worktrees")
 		maxTurns := fs.Int("max-turns", 0, "optional max turns budget across members")
 		stallSec := fs.Int("stall-sec", 0, "optional idle watchdog threshold in seconds")
 		noStage := fs.Bool("no-stage", false, "do not submit a Stage jump card")
@@ -50,6 +53,9 @@ func runRippleCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 			BotID:           *botID,
 			Title:           *title,
 			Goal:            gText,
+			Workdir:         *workdir,
+			TargetBranch:    *targetBranch,
+			SetupCmd:        *setupCmd,
 			MaxTurns:        *maxTurns,
 			StallTimeoutSec: *stallSec,
 			OpenStage:       &openStage,
@@ -62,6 +68,7 @@ func runRippleCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 	case "list":
 		fs := newSubFlagSet("ripple list", stderr, &co)
 		botID := fs.String("bot", "", "target bot ID (defaults to current bot)")
+		all := fs.Bool("all", false, "list Ripples across all accessible bots")
 		status := fs.String("status", "", "optional status filter (active|paused|completed|cancelled)")
 		limit := fs.Int("limit", 0, "max ripples to return")
 		if err := fs.Parse(rest); err != nil {
@@ -70,6 +77,7 @@ func runRippleCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 		c := resolveClient(co, cwd)
 		body, err := c.ListRipples(ctx, pebbleapi.RippleListRequest{
 			BotID:  *botID,
+			All:    *all,
 			Status: *status,
 			Limit:  *limit,
 		})
@@ -109,6 +117,7 @@ func runRippleCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 		isolation := fs.String("isolation", "", "workspace isolation (current|worktree|temp_dir)")
 		noDirty := fs.Bool("no-dirty", false, "do not copy uncommitted main workspace changes into worktree")
 		workdir := fs.String("workdir", "", "optional working directory")
+		setupCmd := fs.String("setup-cmd", "", "optional shell command to bootstrap fresh worktrees")
 		device := fs.String("device", "", "optional target device ID (default local)")
 		workspaceID := fs.String("workspace-id", "", "optional remote workspace ID")
 		permMode := fs.String("permission-mode", "", "optional permission mode (auto|ask|plan)")
@@ -145,6 +154,7 @@ func runRippleCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 			Isolation:      *isolation,
 			IncludeDirty:   includeDirty,
 			Workdir:        *workdir,
+			SetupCmd:       *setupCmd,
 			DeviceID:       *device,
 			WorkspaceID:    *workspaceID,
 			PermissionMode: *permMode,
@@ -212,6 +222,23 @@ func runRippleCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 			Limit:    *limit,
 			Member:   *member,
 		})
+		if err != nil {
+			return err
+		}
+		return writeJSONOut(stdout, resp)
+
+	case "diff":
+		fs := newSubFlagSet("ripple diff", stderr, &co)
+		id := fs.String("id", "", "ripple ID (defaults to PEBBLE_RIPPLE_ID)")
+		alias := fs.String("alias", "", "member alias whose diff to inspect")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		if *alias == "" && fs.NArg() > 0 {
+			*alias = fs.Arg(0)
+		}
+		c := resolveClient(co, cwd)
+		resp, err := c.RippleMemberDiff(ctx, *id, *alias)
 		if err != nil {
 			return err
 		}
@@ -322,6 +349,6 @@ func runRippleCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 		return writeJSONOut(stdout, resp)
 
 	default:
-		return fmt.Errorf("unknown ripple action %q (expected start|list|status|add|post|read|model|land|retire|close|pause|resume)", action)
+		return fmt.Errorf("unknown ripple action %q (expected start|list|status|add|post|read|diff|model|land|retire|close|pause|resume)", action)
 	}
 }

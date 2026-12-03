@@ -162,17 +162,42 @@ func (c *Client) ResolveBotID(explicit string) string {
 	return c.selfBotID
 }
 
+// APIError is an alias for HTTPStatusError carrying structured Hub error details.
+type APIError = HTTPStatusError
+
 // HTTPStatusError represents a non-2xx HTTP status returned by a reachable Hub.
 type HTTPStatusError struct {
 	StatusCode int
 	Message    string
+	Code       string
+	Conflicts  []string
+	Files      []string
+	Branch     string
+	RawBody    []byte
 }
 
 func (e *HTTPStatusError) Error() string {
-	if e.Message != "" {
-		return e.Message
+	base := e.Message
+	if base == "" {
+		base = fmt.Sprintf("HTTP %d", e.StatusCode)
 	}
-	return fmt.Sprintf("HTTP %d", e.StatusCode)
+	var details []string
+	if e.Code != "" && (len(e.Conflicts) > 0 || len(e.Files) > 0 || e.Branch != "") {
+		details = append(details, "code="+e.Code)
+	}
+	if e.Branch != "" {
+		details = append(details, "branch="+e.Branch)
+	}
+	if len(e.Conflicts) > 0 {
+		details = append(details, "conflicts="+strings.Join(e.Conflicts, ", "))
+	}
+	if len(e.Files) > 0 {
+		details = append(details, "files="+strings.Join(e.Files, ", "))
+	}
+	if len(details) > 0 {
+		return base + " (" + strings.Join(details, "; ") + ")"
+	}
+	return base
 }
 
 func (c *Client) token() string {
@@ -242,13 +267,34 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 		}
 	}
 	if code >= 300 {
+		rawCopy := append([]byte(nil), b...)
 		var errObj struct {
-			Error string `json:"error"`
+			Error     string   `json:"error"`
+			Code      string   `json:"code"`
+			Conflicts []string `json:"conflicts"`
+			Files     []string `json:"files"`
+			Branch    string   `json:"branch"`
 		}
-		if json.Unmarshal(b, &errObj) == nil && errObj.Error != "" {
-			return nil, &HTTPStatusError{StatusCode: code, Message: errObj.Error}
+		if json.Unmarshal(b, &errObj) == nil && (errObj.Error != "" || errObj.Code != "" || len(errObj.Conflicts) > 0 || len(errObj.Files) > 0) {
+			msg := strings.TrimSpace(errObj.Error)
+			if msg == "" {
+				msg = fmt.Sprintf("HTTP %d", code)
+			}
+			return nil, &HTTPStatusError{
+				StatusCode: code,
+				Message:    msg,
+				Code:       strings.TrimSpace(errObj.Code),
+				Conflicts:  errObj.Conflicts,
+				Files:      errObj.Files,
+				Branch:     strings.TrimSpace(errObj.Branch),
+				RawBody:    rawCopy,
+			}
 		}
-		return nil, &HTTPStatusError{StatusCode: code, Message: fmt.Sprintf("HTTP %d: %s", code, strings.TrimSpace(string(b)))}
+		return nil, &HTTPStatusError{
+			StatusCode: code,
+			Message:    fmt.Sprintf("HTTP %d: %s", code, strings.TrimSpace(string(b))),
+			RawBody:    rawCopy,
+		}
 	}
 	return b, nil
 }

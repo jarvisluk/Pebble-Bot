@@ -271,14 +271,18 @@ type Hub struct {
 	eventRingCount int
 	eventRingCap   int
 
-	taskBaseCtx      context.Context
-	taskBaseCancel   context.CancelFunc
-	taskWg           sync.WaitGroup
-	tasksMu          sync.Mutex
-	taskRuns         map[string]*activeTaskRun
-	taskWaiters      map[string][]chan struct{}
-	remoteTasks      map[string]*remoteTaskBridge
-	rollingBackTasks map[string]chan struct{}
+	taskBaseCtx    context.Context
+	taskBaseCancel context.CancelFunc
+	taskWg         sync.WaitGroup
+	tasksMu        sync.Mutex
+	taskRuns       map[string]*activeTaskRun
+	taskWaiters    map[string][]chan struct{}
+	remoteTasks    map[string]*remoteTaskBridge
+	taskOps        map[string]string        // taskID -> exclusive op ("land" | "rollback" | "retire" | "prune")
+	taskOpDone     map[string]chan struct{} // taskID -> closed when exclusive op finishes
+
+	repoLocksMu sync.Mutex
+	repoLocks   map[string]*sync.Mutex
 
 	rippleMu            sync.Mutex
 	rippleStallNotified map[string]int64
@@ -400,7 +404,9 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		taskRuns:            make(map[string]*activeTaskRun),
 		taskWaiters:         make(map[string][]chan struct{}),
 		remoteTasks:         make(map[string]*remoteTaskBridge),
-		rollingBackTasks:    make(map[string]chan struct{}),
+		taskOps:             make(map[string]string),
+		taskOpDone:          make(map[string]chan struct{}),
+		repoLocks:           make(map[string]*sync.Mutex),
 		rippleStallNotified: make(map[string]int64),
 		hops:               make(map[string]int),
 		taskHops:           make(map[string]int),
@@ -470,7 +476,67 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		h.syncBotWorkspaceTokenLocked(&cfg.Bots[i])
 	}
 	h.startRippleWatchdog()
+	if h.store != nil {
+		h.GoBackground(func() {
+			gcCtx, cancel := context.WithTimeout(h.bgCtx, 30*time.Second)
+			defer cancel()
+			_, _ = h.PruneWorktrees(gcCtx, WorktreePruneRequest{
+				OrphanOnly:   true,
+				IncludeDirty: false,
+			})
+		})
+	}
 	return h
+}
+
+func (h *Hub) repoMutex(repoRoot string) *sync.Mutex {
+	key := evalCleanPath(repoRoot)
+	h.repoLocksMu.Lock()
+	defer h.repoLocksMu.Unlock()
+	if h.repoLocks == nil {
+		h.repoLocks = make(map[string]*sync.Mutex)
+	}
+	mu, ok := h.repoLocks[key]
+	if !ok {
+		mu = &sync.Mutex{}
+		h.repoLocks[key] = mu
+	}
+	return mu
+}
+
+// lockRepos acquires per-canonical-repo mutexes in deterministic sorted order to prevent AB-BA deadlocks.
+func (h *Hub) lockRepos(paths ...string) func() {
+	seen := make(map[string]bool, len(paths))
+	keys := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		k := evalCleanPath(p)
+		if k == "" || seen[k] {
+			continue
+		}
+		seen[k] = true
+		keys = append(keys, k)
+	}
+	if len(keys) == 0 {
+		return func() {}
+	}
+	sort.Strings(keys)
+	mus := make([]*sync.Mutex, 0, len(keys))
+	for _, k := range keys {
+		mu := h.repoMutex(k)
+		mu.Lock()
+		mus = append(mus, mu)
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			for i := len(mus) - 1; i >= 0; i-- {
+				mus[i].Unlock()
+			}
+		})
+	}
 }
 
 // TurnContext returns a hub-scoped context for bot turns decoupled from

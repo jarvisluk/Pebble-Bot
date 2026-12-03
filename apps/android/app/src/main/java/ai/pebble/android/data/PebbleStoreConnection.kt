@@ -174,23 +174,59 @@ private suspend fun PebbleStore.connectEndpoint(
         serverInfo = data.server
         unsupportedCaps = emptySet()
         val list = data.bots.orEmpty()
+        val nextScope = if (isEphemeralSession || profile.id == EPHEMERAL_SERVER_ID) null else "profile:${profile.id}"
+        val sameScope = nextScope != null && nextScope == activeCacheScope
+        val validIds = list.mapTo(HashSet(list.size)) { it.id }
         bots = list
-        msgs.clear(); last.clear(); unread.clear(); tools.clear(); routines.clear()
+        if (!sameScope) {
+            cancelAllPersistJobs()
+            msgs.clear(); last.clear()
+            hydratedMessageBots.clear(); messageEtags.clear()
+        } else {
+            msgs.keys.toList().filter { it !in validIds }.forEach { msgs.remove(it) }
+            last.keys.toList().filter { it !in validIds }.forEach { last.remove(it) }
+            hydratedMessageBots.retainAll(validIds)
+            messageEtags.keys.retainAll(validIds)
+        }
+        sseGen += 1
+        syncedMessageBots.clear()
+        activeCacheScope = nextScope
+        unread.clear(); tools.clear(); routines.clear()
         tasks.clear(); taskEvents.clear(); taskTools.clear(); taskStreamText.clear()
         ripples.clear(); ripplePosts.clear(); rippleEventSeq.clear()
         resetModelsCache()
+        hydrateChatCache(nextScope, list, seq)
+        if (seq != connSeq) return
         usingStandby = isStandby
         connState = ConnState.CONNECTED
         connError = ""
         syncBackgroundService()
         drainPendingNotificationInterrupts()
 
-        for (b in list) {
+        activeChat?.takeIf { it in validIds }?.let { bid ->
             scope.launch {
-                runCatching { client.call<MessagesResp>("/api/bots/${encodeURIComponent(b.id)}/messages?limit=10") }
-                    .getOrNull()?.messages?.let { pickLastPreviewMessage(it) }?.let { m ->
-                        if (seq == connSeq) last[b.id] = m
+                if (seq == connSeq) runCatching { loadMessages(bid, force = true) }
+            }
+        }
+        for (b in list) {
+            if (b.id != activeChat) {
+                scope.launch {
+                    val items = runCatching {
+                        client.call<MessagesResp>("/api/bots/${encodeURIComponent(b.id)}/messages?limit=10")
+                    }.getOrNull()?.messages ?: return@launch
+                    if (seq != connSeq) return@launch
+                    if (items.size < 10 && b.id !in hydratedMessageBots) {
+                        val hydrated = mergeCachedWithInMemory(items, msgs[b.id].orEmpty())
+                        hydratedMessageBots.add(b.id)
+                        if (msgs[b.id] != hydrated.messages) {
+                            msgs[b.id] = hydrated.messages
+                        }
+                        persistBotCacheImmediate(b.id, hydrated.messages, "")
                     }
+                    pickLastPreviewMessage(items)?.let { m ->
+                        if (last[b.id] != m) last[b.id] = m
+                    }
+                }
             }
             scope.launch {
                 runCatching { client.call<TasksResp>("/api/bots/${encodeURIComponent(b.id)}/tasks?limit=50") }
@@ -247,13 +283,12 @@ internal suspend fun PebbleStore.resumeImpl() {
         val botList = d.bots.orEmpty()
         bots = botList
         syncBackgroundService()
+        sseGen += 1
+        invalidateSyncedMessages()
         startStream(url, tok)
         activeChat?.let { bid ->
-            val m = client.call<MessagesResp>("/api/bots/${encodeURIComponent(bid)}/messages?limit=200")
+            loadMessages(bid, force = true)
             if (seq != connSeq) return
-            val list = m.messages.orEmpty()
-            msgs[bid] = list
-            pickLastPreviewMessage(list)?.let { last[bid] = it }
         }
         for (b in botList) {
             scope.launch {
@@ -299,14 +334,11 @@ internal suspend fun PebbleStore.resyncSnapshotImpl(url: String, tok: String, se
     val botList = d.bots.orEmpty()
     bots = botList
     syncBackgroundService()
+    sseGen += 1
+    invalidateSyncedMessages()
     activeChat?.let { bid ->
-        val m = runCatching { client.call<MessagesResp>("/api/bots/${encodeURIComponent(bid)}/messages?limit=200") }.getOrNull()
+        runCatching { loadMessages(bid, force = true) }
         if (seq != connSeq) return
-        if (m != null) {
-            val list = m.messages.orEmpty()
-            msgs[bid] = list
-            pickLastPreviewMessage(list)?.let { last[bid] = it }
-        }
     }
     for (b in botList) {
         scope.launch {
@@ -448,6 +480,7 @@ internal suspend fun PebbleStore.selectServerImpl(id: String) {
 
 internal suspend fun PebbleStore.removeServerImpl(id: String) {
     val list = servers.filterNot { it.id == id }
+    scope.launch { chatCache.removeScope("profile:$id") }
     val removingActive = activeServerId == id
     servers = list
     if (removingActive) activeServerId = list.firstOrNull()?.id
@@ -459,6 +492,12 @@ internal suspend fun PebbleStore.removeServerImpl(id: String) {
         connectProfile(next)
     } else {
         connSeq += 1
+        sseGen += 1
+        cancelAllPersistJobs()
+        activeCacheScope = null
+        hydratedMessageBots.clear()
+        syncedMessageBots.clear()
+        messageEtags.clear()
         stream.stop()
         PebbleTunnel.stop()
         baseURL = ""; authToken = ""

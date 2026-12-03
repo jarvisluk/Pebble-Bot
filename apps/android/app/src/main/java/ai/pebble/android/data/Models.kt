@@ -28,6 +28,7 @@ data class ServerInfo(
     val minClientProtocol: Int? = null,
     val minNodeProtocol: Int? = null,
     val version: String? = null,
+    val hostId: String? = null,
     val capabilities: List<String>? = null,
 )
 
@@ -856,6 +857,7 @@ data class BotTask(
     val workspaceId: String? = null,
     val isolation: String? = null,
     val branch: String? = null,
+    val worktreeBranch: String? = null,
     val baseRef: String? = null,
     val worktreePath: String? = null,
     val checkpointRef: String? = null,
@@ -906,6 +908,9 @@ data class BotTask(
 
     val isActive: Boolean
         get() = !isTerminal
+
+    val effectiveWorktreeBranch: String?
+        get() = worktreeBranch?.takeIf { it.isNotBlank() } ?: branch?.takeIf { it.isNotBlank() }
 }
 
 @Serializable
@@ -936,6 +941,7 @@ data class TaskDiffFile(
     val status: String? = null,
     val additions: Int? = null,
     val deletions: Int? = null,
+    val binary: Boolean? = null,
 )
 
 @Serializable
@@ -946,6 +952,7 @@ data class TaskDiffResult(
     val checkpointRef: String? = null,
     val files: List<TaskDiffFile> = emptyList(),
     val patch: String = "",
+    val truncated: Boolean? = null,
 )
 
 @Serializable
@@ -961,11 +968,14 @@ data class TaskRollbackResult(
 data class TaskLandResult(
     val taskId: String,
     val landed: Boolean = false,
+    val clean: Boolean? = null,
     val branch: String? = null,
-    val baseRef: String? = null,
-    val worktreePath: String? = null,
-    val files: List<TaskDiffFile>? = null,
+    val targetBranch: String? = null,
+    val commitSha: String? = null,
+    val appliedFiles: List<String>? = null,
     val conflicts: List<String>? = null,
+    val removedWorktree: Boolean? = null,
+    val error: String? = null,
 )
 
 @Serializable
@@ -975,6 +985,11 @@ data class Ripple(
     val title: String? = null,
     val goal: String? = null,
     val status: String = "active",
+    val workdir: String? = null,
+    val repoRoot: String? = null,
+    val targetBranch: String? = null,
+    val targetWorktreePath: String? = null,
+    val setupCmd: String? = null,
     val coordinatorReadSeq: Long? = null,
     val maxTurns: Int? = null,
     val totalTurns: Int? = null,

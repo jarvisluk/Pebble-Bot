@@ -98,6 +98,7 @@ type ServerInfo struct {
 	MinClientProtocol int      `json:"minClientProtocol"`
 	MinNodeProtocol   int      `json:"minNodeProtocol"`
 	Version           string   `json:"version,omitempty"`
+	HostID            string   `json:"hostId,omitempty"`
 	Capabilities      []string `json:"capabilities,omitempty"`
 }
 

@@ -1,0 +1,287 @@
+package ai.pebble.android.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import java.io.File
+import java.security.MessageDigest
+
+internal const val MAX_CACHED_CHAT_MESSAGES = 200
+private const val MAX_CACHED_CHAT_FILE_BYTES = 10L * 1024L * 1024L
+
+@Serializable
+internal data class CachedBotHistory(
+    val version: Int = 1,
+    val scope: String,
+    val botId: String,
+    val etag: String = "",
+    val updatedAt: Long = 0L,
+    val messages: List<ChatMessage> = emptyList(),
+)
+
+internal data class MergedMessagesResult(
+    val messages: List<ChatMessage>,
+    val hasConcurrentDurableChange: Boolean,
+)
+
+internal data class HydratedMessagesResult(
+    val messages: List<ChatMessage>,
+    val dirty: Boolean,
+)
+
+internal fun isSyntheticLocalMessage(msg: ChatMessage): Boolean {
+    if (msg.role == "system" && (msg.from == "command" || msg.from == "error")) {
+        return true
+    }
+    val id = msg.id
+    return id.startsWith("cmd_") ||
+        id.startsWith("local-") ||
+        id.startsWith("local_") ||
+        id.startsWith("command_") ||
+        id.startsWith("error_")
+}
+
+internal fun prepareMessagesForCache(
+    messages: List<ChatMessage>,
+    limit: Int = MAX_CACHED_CHAT_MESSAGES,
+): List<ChatMessage> {
+    val durable = messages.filter { it.id.isNotEmpty() && !isSyntheticLocalMessage(it) }
+    return if (durable.size <= limit) durable else durable.takeLast(limit)
+}
+
+internal fun mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): ChatMessage {
+    return if (incoming.text.isNullOrEmpty() && !existing.text.isNullOrEmpty()) {
+        incoming.copy(text = existing.text)
+    } else {
+        incoming
+    }
+}
+
+private fun insertMessageOrdered(list: MutableList<ChatMessage>, msg: ChatMessage) {
+    val sid = msg.sessionId
+    if (msg.role == "context_rotation" && !sid.isNullOrEmpty() && (msg.turn ?: 0) == 0) {
+        val insertAt = list.indexOfFirst { it.sessionId == sid && it.role != "context_rotation" }
+        if (insertAt >= 0) {
+            list.add(insertAt, msg)
+            return
+        }
+    }
+    list.add(msg)
+}
+
+internal fun mergeFetchedMessages(
+    fetched: List<ChatMessage>,
+    current: List<ChatMessage>,
+    preFetchIds: Set<String>,
+    updatedIds: Set<String> = emptySet(),
+): MergedMessagesResult {
+    if (current.isEmpty()) return MergedMessagesResult(fetched, hasConcurrentDurableChange = false)
+    val fetchedIds = HashSet<String>(fetched.size)
+    for (m in fetched) {
+        if (m.id.isNotEmpty()) fetchedIds.add(m.id)
+    }
+    val currentUpdatedById = if (updatedIds.isEmpty()) {
+        emptyMap()
+    } else {
+        buildMap {
+            for (m in current) {
+                if (m.id in updatedIds) put(m.id, m)
+            }
+        }
+    }
+
+    var hasConcurrentDurableChange = false
+    val result = ArrayList<ChatMessage>(fetched.size + 4)
+    for (m in fetched) {
+        val newer = currentUpdatedById[m.id]
+        if (newer != null) {
+            if (newer != m) hasConcurrentDurableChange = true
+            result.add(newer)
+        } else {
+            result.add(m)
+        }
+    }
+
+    for (m in current) {
+        if (m.id.isEmpty() || m.id in fetchedIds) continue
+        val isSynthetic = isSyntheticLocalMessage(m)
+        if (m.id !in preFetchIds || isSynthetic) {
+            insertMessageOrdered(result, m)
+            if (!isSynthetic) {
+                hasConcurrentDurableChange = true
+            }
+        }
+    }
+    return MergedMessagesResult(result, hasConcurrentDurableChange)
+}
+
+internal fun mergeCachedWithInMemory(
+    cached: List<ChatMessage>,
+    inMemory: List<ChatMessage>,
+): HydratedMessagesResult {
+    if (inMemory.isEmpty()) {
+        return HydratedMessagesResult(cached, dirty = false)
+    }
+    if (cached.isEmpty()) {
+        val dirty = inMemory.any { !isSyntheticLocalMessage(it) }
+        return HydratedMessagesResult(inMemory, dirty = dirty)
+    }
+
+    val liveById = HashMap<String, ChatMessage>(inMemory.size)
+    for (m in inMemory) {
+        if (m.id.isNotEmpty()) liveById[m.id] = m
+    }
+
+    var dirty = false
+    val seen = HashSet<String>(cached.size + inMemory.size)
+    val out = ArrayList<ChatMessage>(cached.size + inMemory.size)
+
+    for (m in cached) {
+        if (m.id.isNotEmpty()) seen.add(m.id)
+        val live = liveById[m.id]
+        if (live != null) {
+            val merged = mergeMessageUpdate(m, live)
+            if (merged != m && !isSyntheticLocalMessage(merged)) {
+                dirty = true
+            }
+            out.add(merged)
+        } else {
+            out.add(m)
+        }
+    }
+
+    for (m in inMemory) {
+        if (m.id.isEmpty() || !seen.add(m.id)) continue
+        insertMessageOrdered(out, m)
+        if (!isSyntheticLocalMessage(m)) {
+            dirty = true
+        }
+    }
+
+    return HydratedMessagesResult(out, dirty = dirty)
+}
+
+private fun sha256Hex(input: String): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+    return digest.joinToString("") { "%02x".format(it) }
+}
+
+internal class ChatHistoryCache(private val baseDir: File) {
+    private fun scopeDir(scope: String): File = File(baseDir, sha256Hex(scope))
+
+    private fun botFile(scope: String, botId: String): File = File(scopeDir(scope), "${sha256Hex(botId)}.json")
+
+    suspend fun readBot(scope: String, botId: String): CachedBotHistory? = withContext(Dispatchers.IO) {
+        if (scope.isEmpty() || botId.isEmpty()) return@withContext null
+        val file = botFile(scope, botId)
+        if (!file.isFile) return@withContext null
+        runCatching {
+            if (file.length() > MAX_CACHED_CHAT_FILE_BYTES) {
+                file.delete()
+                return@runCatching null
+            }
+            val raw = file.readText(Charsets.UTF_8)
+            val entry = HubJson.decodeFromString<CachedBotHistory>(raw)
+            if (entry.version != 1 || entry.scope != scope || entry.botId != botId) {
+                file.delete()
+                null
+            } else {
+                entry
+            }
+        }.getOrElse {
+            runCatching { file.delete() }
+            null
+        }
+    }
+
+    suspend fun readScope(scope: String, botIds: List<String>): Map<String, CachedBotHistory> =
+        withContext(Dispatchers.IO) {
+            if (scope.isEmpty() || botIds.isEmpty()) return@withContext emptyMap()
+            val out = LinkedHashMap<String, CachedBotHistory>(botIds.size)
+            for (bid in botIds) {
+                val entry = readBotSync(scope, bid)
+                if (entry != null) out[bid] = entry
+            }
+            out
+        }
+
+    private fun readBotSync(scope: String, botId: String): CachedBotHistory? {
+        if (scope.isEmpty() || botId.isEmpty()) return null
+        val file = botFile(scope, botId)
+        if (!file.isFile) return null
+        return runCatching {
+            if (file.length() > MAX_CACHED_CHAT_FILE_BYTES) {
+                file.delete()
+                return@runCatching null
+            }
+            val raw = file.readText(Charsets.UTF_8)
+            val entry = HubJson.decodeFromString<CachedBotHistory>(raw)
+            if (entry.version != 1 || entry.scope != scope || entry.botId != botId) {
+                file.delete()
+                null
+            } else {
+                entry
+            }
+        }.getOrElse {
+            runCatching { file.delete() }
+            null
+        }
+    }
+
+    suspend fun writeBot(
+        scope: String,
+        botId: String,
+        messages: List<ChatMessage>,
+        etag: String,
+    ) = withContext(Dispatchers.IO) {
+        if (scope.isEmpty() || botId.isEmpty()) return@withContext
+        runCatching {
+            val dir = scopeDir(scope)
+            if (!dir.exists()) dir.mkdirs()
+            val dest = botFile(scope, botId)
+            val entry = CachedBotHistory(
+                version = 1,
+                scope = scope,
+                botId = botId,
+                etag = etag,
+                updatedAt = System.currentTimeMillis(),
+                messages = prepareMessagesForCache(messages),
+            )
+            val encoded = HubJson.encodeToString(entry)
+            val tmp = File(dir, ".${dest.name}.${System.nanoTime()}.tmp")
+            try {
+                tmp.writeText(encoded, Charsets.UTF_8)
+                if (!tmp.renameTo(dest)) {
+                    dest.writeText(encoded, Charsets.UTF_8)
+                }
+            } finally {
+                if (tmp.exists()) tmp.delete()
+            }
+        }
+    }
+
+    suspend fun deleteBot(scope: String, botId: String) = withContext(Dispatchers.IO) {
+        if (scope.isEmpty() || botId.isEmpty()) return@withContext
+        runCatching { botFile(scope, botId).delete() }
+    }
+
+    suspend fun pruneScope(scope: String, validBotIds: Set<String>) = withContext(Dispatchers.IO) {
+        if (scope.isEmpty()) return@withContext
+        runCatching {
+            val dir = scopeDir(scope)
+            val files = dir.listFiles() ?: return@runCatching
+            val validNames = validBotIds.mapTo(HashSet(validBotIds.size)) { "${sha256Hex(it)}.json" }
+            for (f in files) {
+                if (f.name !in validNames) {
+                    f.delete()
+                }
+            }
+        }
+    }
+
+    suspend fun removeScope(scope: String) = withContext(Dispatchers.IO) {
+        if (scope.isEmpty()) return@withContext
+        runCatching { scopeDir(scope).deleteRecursively() }
+    }
+}

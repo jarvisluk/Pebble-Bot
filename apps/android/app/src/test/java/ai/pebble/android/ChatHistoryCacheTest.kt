@@ -1,0 +1,139 @@
+package ai.pebble.android
+
+import ai.pebble.android.data.ChatHistoryCache
+import ai.pebble.android.data.ChatMessage
+import ai.pebble.android.data.HubJson
+import ai.pebble.android.data.ServerInfo
+import ai.pebble.android.data.mergeCachedWithInMemory
+import ai.pebble.android.data.mergeFetchedMessages
+import ai.pebble.android.data.prepareMessagesForCache
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.file.Files
+
+class ChatHistoryCacheTest {
+    private fun msg(
+        id: String,
+        role: String = "assistant",
+        from: String? = null,
+        text: String? = "msg-$id",
+        sessionId: String? = null,
+        turn: Int? = null,
+        durationMs: Double? = null,
+    ): ChatMessage = ChatMessage(
+        id = id,
+        botId = "alpha",
+        sessionId = sessionId,
+        turn = turn,
+        role = role,
+        from = from,
+        text = text,
+        createdAt = "2026-12-01T00:00:00Z",
+        durationMs = durationMs,
+    )
+
+    @Test
+    fun serverInfoDecodesOptionalHostId() {
+        val withHost = HubJson.decodeFromString<ServerInfo>("""{"protocolVersion":2,"hostId":"mac-mini-01"}""")
+        assertEquals("mac-mini-01", withHost.hostId)
+        val withoutHost = HubJson.decodeFromString<ServerInfo>("""{"protocolVersion":2}""")
+        assertNull(withoutHost.hostId)
+    }
+
+    @Test
+    fun prepareMessagesForCacheStripsSyntheticAndTrims() {
+        val raw = listOf(
+            msg("m1"),
+            msg("cmd_1", role = "system", from = "command", text = "status"),
+            msg("m2"),
+            msg("error_2", role = "system", from = "error", text = "err"),
+            msg("m3"),
+            msg("m4"),
+        )
+        val prepared = prepareMessagesForCache(raw, limit = 2)
+        assertEquals(listOf("m3", "m4"), prepared.map { it.id })
+    }
+
+    @Test
+    fun mergeFetchedMessagesPreservesConcurrentSseAndSynthetic() {
+        val fetched = listOf(msg("m2", durationMs = 10.0), msg("m3"))
+        val current = listOf(
+            msg("m1"),
+            msg("m2", durationMs = 250.0),
+            msg("m3"),
+            msg("m4"),
+            msg("cmd_9", role = "system", from = "command", text = "/status"),
+        )
+        val merged = mergeFetchedMessages(
+            fetched = fetched,
+            current = current,
+            preFetchIds = setOf("m1", "m2", "m3", "cmd_9"),
+            updatedIds = setOf("m2"),
+        )
+        assertEquals(listOf("m2", "m3", "m4", "cmd_9"), merged.messages.map { it.id })
+        assertEquals(250.0, merged.messages[0].durationMs)
+        assertTrue(merged.hasConcurrentDurableChange)
+    }
+
+    @Test
+    fun mergeCachedWithInMemoryOverlaysSseAndOrdersRotation() {
+        val cached = listOf(
+            msg("m1", sessionId = "s1", turn = 1),
+            msg("m2", sessionId = "s1", turn = 1, durationMs = 0.0),
+        )
+        val live = listOf(
+            msg("m2", sessionId = "s1", turn = 1, durationMs = 300.0),
+            msg("m3", role = "user", sessionId = "s2", turn = 1),
+            msg("rot1", role = "context_rotation", sessionId = "s2", turn = 0),
+        )
+        val hydrated = mergeCachedWithInMemory(cached, live)
+        assertTrue(hydrated.dirty)
+        assertEquals(listOf("m1", "m2", "rot1", "m3"), hydrated.messages.map { it.id })
+        assertEquals(300.0, hydrated.messages[1].durationMs)
+
+        val clean = mergeCachedWithInMemory(cached, listOf(msg("cmd_1", role = "system", from = "command")))
+        assertFalse(clean.dirty)
+    }
+
+    @Test
+    fun diskCacheRoundTripPruneDeleteAndScopeIsolation() = runBlocking {
+        val tmpDir = Files.createTempDirectory("pebble-chat-cache-test").toFile()
+        try {
+            val cache = ChatHistoryCache(tmpDir)
+            val raw = listOf(
+                msg("m1"),
+                msg("cmd_1", role = "system", from = "command", text = "status"),
+                msg("m2"),
+            )
+            cache.writeBot("profile:s1", "alpha", raw, "\"etag-a\"")
+            cache.writeBot("profile:s1", "beta", listOf(msg("b1")), "\"etag-b\"")
+            cache.writeBot("profile:s2", "alpha", listOf(msg("other1")), "\"etag-other\"")
+
+            val scope1 = cache.readScope("profile:s1", listOf("alpha", "beta"))
+            assertEquals(2, scope1.size)
+            assertEquals("\"etag-a\"", scope1["alpha"]?.etag)
+            assertEquals(listOf("m1", "m2"), scope1["alpha"]?.messages?.map { it.id })
+            assertEquals(listOf("b1"), scope1["beta"]?.messages?.map { it.id })
+
+            val scope2Alpha = cache.readBot("profile:s2", "alpha")
+            assertEquals(listOf("other1"), scope2Alpha?.messages?.map { it.id })
+
+            cache.pruneScope("profile:s1", setOf("alpha"))
+            assertNull(cache.readBot("profile:s1", "beta"))
+            assertNotNull(cache.readBot("profile:s1", "alpha"))
+
+            cache.deleteBot("profile:s1", "alpha")
+            assertNull(cache.readBot("profile:s1", "alpha"))
+
+            cache.removeScope("profile:s2")
+            assertNull(cache.readBot("profile:s2", "alpha"))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+}

@@ -9,9 +9,10 @@ usage() {
 Usage: scripts/worktree-bootstrap.sh [--web-only] [--warm-xcode]
 
 Bootstrap a git worktree from the main worktree without mutating it:
-  - APFS-clone web/node_modules when package-lock.json matches
+  - Clone web/node_modules when package-lock.json and installed .package-lock.json match
   - Copy apps/apple/Config/Signing.local.xcconfig when present
-  - With --warm-xcode, APFS-clone build/apple-mac and build/apple-ios-sim
+  - Copy apps/android/local.properties when present
+  - With --warm-xcode, clone build/apple-mac (stripping stale pebble binary) and build/apple-ios-sim
 EOF
 }
 
@@ -51,34 +52,207 @@ if [ "$ROOT" = "$MAIN_ROOT" ]; then
   exit 0
 fi
 
+LOCK_DIR="$ROOT/.worktree-bootstrap.lock"
+LOCK_HELD=0
 ACTIVE_TMP=""
+
 cleanup() {
   if [ -n "$ACTIVE_TMP" ] && [ -e "$ACTIVE_TMP" ]; then
     rm -rf "$ACTIVE_TMP"
   fi
+  ACTIVE_TMP=""
+  if [ "$LOCK_HELD" = "1" ]; then
+    rm -rf "$LOCK_DIR"
+    LOCK_HELD=0
+  fi
 }
 trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 
+acquire_lock() {
+  local waited=0
+  local max_wait=300
+  while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+    if [ -f "$LOCK_DIR/pid" ]; then
+      local holder_pid=""
+      holder_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+      if [ -n "$holder_pid" ] && ! kill -0 "$holder_pid" 2>/dev/null; then
+        rm -rf "$LOCK_DIR" 2>/dev/null || true
+        continue
+      fi
+    fi
+    if [ "$waited" -ge "$max_wait" ]; then
+      echo "worktree-bootstrap: timed out waiting for lock $LOCK_DIR" >&2
+      exit 1
+    fi
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  LOCK_HELD=1
+  printf '%s\n' "$$" > "$LOCK_DIR/pid" 2>/dev/null || true
+}
+
+acquire_lock
+
+OS_NAME="$(uname -s)"
 CLONE_METHOD=""
+
+hash_file_sha256() {
+  local path="$1"
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$path" | awk '{print $1}'
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$path" | awk '{print $1}'
+  fi
+}
+
+npm_lock_matches_installed() {
+  local lockfile="$1" installed_lock="$2"
+  if [ ! -f "$lockfile" ] || [ ! -f "$installed_lock" ]; then
+    return 1
+  fi
+  if cmp -s "$lockfile" "$installed_lock"; then
+    return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$lockfile" "$installed_lock" <<'PY' >/dev/null 2>&1
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        lock = json.load(f)
+    with open(sys.argv[2], "r", encoding="utf-8") as f:
+        inst = json.load(f)
+except Exception:
+    sys.exit(1)
+
+if lock.get("lockfileVersion") != inst.get("lockfileVersion"):
+    sys.exit(1)
+lp = lock.get("packages")
+ip = inst.get("packages")
+if not isinstance(lp, dict) or not isinstance(ip, dict) or not ip:
+    sys.exit(1)
+
+for k, meta in lp.items():
+    if k == "" or not isinstance(meta, dict):
+        continue
+    if meta.get("optional"):
+        continue
+    im = ip.get(k)
+    if not isinstance(im, dict):
+        sys.exit(1)
+    if meta.get("version") != im.get("version") or meta.get("integrity") != im.get("integrity"):
+        sys.exit(1)
+
+for k, im in ip.items():
+    if k == "" or not isinstance(im, dict):
+        continue
+    meta = lp.get(k)
+    if not isinstance(meta, dict):
+        sys.exit(1)
+    if meta.get("version") != im.get("version") or meta.get("integrity") != im.get("integrity"):
+        sys.exit(1)
+
+sys.exit(0)
+PY
+    return $?
+  fi
+  if command -v node >/dev/null 2>&1; then
+    node - "$lockfile" "$installed_lock" <<'JS' >/dev/null 2>&1
+const fs = require("fs");
+try {
+  const lock = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+  const inst = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+  if (lock.lockfileVersion !== inst.lockfileVersion) process.exit(1);
+  const lp = lock.packages, ip = inst.packages;
+  if (!lp || !ip || Object.keys(ip).length === 0) process.exit(1);
+  for (const [k, meta] of Object.entries(lp)) {
+    if (k === "" || !meta || meta.optional) continue;
+    const im = ip[k];
+    if (!im || meta.version !== im.version || meta.integrity !== im.integrity) process.exit(1);
+  }
+  for (const [k, im] of Object.entries(ip)) {
+    if (k === "" || !im) continue;
+    const meta = lp[k];
+    if (!meta || meta.version !== im.version || meta.integrity !== im.integrity) process.exit(1);
+  }
+  process.exit(0);
+} catch {
+  process.exit(1);
+}
+JS
+    return $?
+  fi
+  [ ! "$MAIN_ROOT/web/package-lock.json" -nt "$installed_lock" ]
+}
+
 clone_tree() {
-  local src="$1" dst="$2"
-  local parent tmp
+  local src="$1" dst="$2" post_clean="${3:-}"
+  local parent tmp src_dev dst_dev
   parent="$(dirname "$dst")"
   mkdir -p "$parent"
+  if [ -e "$dst" ] || [ -L "$dst" ]; then
+    return 1
+  fi
   tmp="$parent/.bootstrap-tmp.$$.$RANDOM"
   ACTIVE_TMP="$tmp"
   rm -rf "$tmp"
-  if cp -cR "$src" "$tmp" 2>/dev/null; then
-    mv "$tmp" "$dst"
-    ACTIVE_TMP=""
-    CLONE_METHOD="APFS clone"
-    return 0
+
+  if [ "$OS_NAME" = "Darwin" ]; then
+    src_dev="$(stat -f %d "$src" 2>/dev/null || true)"
+    dst_dev="$(stat -f %d "$parent" 2>/dev/null || true)"
+    if [ -n "$src_dev" ] && [ "$src_dev" = "$dst_dev" ] && cp -cRp "$src" "$tmp" 2>/dev/null; then
+      CLONE_METHOD="APFS clone"
+    else
+      rm -rf "$tmp"
+      cp -Rp "$src" "$tmp"
+      CLONE_METHOD="copy"
+    fi
+  elif [ "$OS_NAME" = "Linux" ]; then
+    if cp -a --reflink=auto "$src" "$tmp" 2>/dev/null; then
+      CLONE_METHOD="copy (reflink=auto)"
+    else
+      rm -rf "$tmp"
+      cp -a "$src" "$tmp"
+      CLONE_METHOD="copy"
+    fi
+  else
+    if cp -a "$src" "$tmp" 2>/dev/null; then
+      CLONE_METHOD="copy"
+    else
+      rm -rf "$tmp"
+      cp -Rp "$src" "$tmp"
+      CLONE_METHOD="copy"
+    fi
   fi
-  rm -rf "$tmp"
-  cp -R "$src" "$tmp"
+
+  if [ -n "$post_clean" ]; then
+    "$post_clean" "$tmp"
+  fi
+
+  if [ -e "$dst" ] || [ -L "$dst" ]; then
+    rm -rf "$tmp"
+    ACTIVE_TMP=""
+    return 1
+  fi
   mv "$tmp" "$dst"
   ACTIVE_TMP=""
-  CLONE_METHOD="copy"
+  return 0
+}
+
+clean_web_node_modules() {
+  local dir="$1"
+  rm -rf "$dir/.tmp" "$dir/.vite" "$dir/.cache" "$dir/.pebble-lock.sha256"
+  local lock_hash=""
+  lock_hash="$(hash_file_sha256 "$ROOT/web/package-lock.json" || true)"
+  if [ -n "$lock_hash" ]; then
+    printf '%s\n' "$lock_hash" > "$dir/.pebble-lock.sha256"
+  fi
+}
+
+clean_apple_mac_build() {
+  local dir="$1"
+  rm -f "$dir/pebble"
 }
 
 # 1. Isolated web/node_modules copy (never a shared symlink)
@@ -86,30 +260,37 @@ if [ -d "$ROOT/web/node_modules" ] || [ -L "$ROOT/web/node_modules" ]; then
   echo "worktree-bootstrap: web/node_modules already present, skipped."
 elif [ ! -d "$MAIN_ROOT/web/node_modules" ]; then
   echo "worktree-bootstrap: main worktree has no web/node_modules, skipped."
+elif [ ! -f "$MAIN_ROOT/web/node_modules/.package-lock.json" ]; then
+  echo "worktree-bootstrap: main worktree web/node_modules/.package-lock.json missing, skipped (run 'cd web && npm ci')."
 elif [ ! -f "$ROOT/web/package-lock.json" ] || [ ! -f "$MAIN_ROOT/web/package-lock.json" ] \
   || ! cmp -s "$ROOT/web/package-lock.json" "$MAIN_ROOT/web/package-lock.json"; then
   echo "worktree-bootstrap: web/package-lock.json differs from main worktree, skipped (run 'cd web && npm ci')."
+elif ! npm_lock_matches_installed "$ROOT/web/package-lock.json" "$MAIN_ROOT/web/node_modules/.package-lock.json"; then
+  echo "worktree-bootstrap: main worktree web/node_modules is out of sync with package-lock.json, skipped (run 'cd web && npm ci')."
 else
-  clone_tree "$MAIN_ROOT/web/node_modules" "$ROOT/web/node_modules"
-  rm -rf "$ROOT/web/node_modules/.tmp"
-  echo "worktree-bootstrap: web/node_modules cloned from main worktree ($CLONE_METHOD)."
+  if clone_tree "$MAIN_ROOT/web/node_modules" "$ROOT/web/node_modules" clean_web_node_modules; then
+    echo "worktree-bootstrap: web/node_modules cloned from main worktree ($CLONE_METHOD)."
+  else
+    echo "worktree-bootstrap: web/node_modules already present, skipped."
+  fi
 fi
 
 if [ "$WEB_ONLY" = "1" ]; then
   exit 0
 fi
 
-# 2. Local Apple signing xcconfig
-SIGNING_REL="apps/apple/Config/Signing.local.xcconfig"
-if [ -f "$ROOT/$SIGNING_REL" ] || [ -L "$ROOT/$SIGNING_REL" ]; then
-  echo "worktree-bootstrap: $SIGNING_REL already present, skipped."
-elif [ -f "$MAIN_ROOT/$SIGNING_REL" ]; then
-  mkdir -p "$(dirname "$ROOT/$SIGNING_REL")"
-  cp "$MAIN_ROOT/$SIGNING_REL" "$ROOT/$SIGNING_REL"
-  echo "worktree-bootstrap: $SIGNING_REL copied from main worktree."
-else
-  echo "worktree-bootstrap: $SIGNING_REL not found in main worktree, skipped."
-fi
+# 2. Local Apple signing xcconfig & Android local.properties
+for LOCAL_REL in "apps/apple/Config/Signing.local.xcconfig" "apps/android/local.properties"; do
+  if [ -f "$ROOT/$LOCAL_REL" ] || [ -L "$ROOT/$LOCAL_REL" ]; then
+    echo "worktree-bootstrap: $LOCAL_REL already present, skipped."
+  elif [ -f "$MAIN_ROOT/$LOCAL_REL" ]; then
+    mkdir -p "$(dirname "$ROOT/$LOCAL_REL")"
+    cp -p "$MAIN_ROOT/$LOCAL_REL" "$ROOT/$LOCAL_REL"
+    echo "worktree-bootstrap: $LOCAL_REL copied from main worktree."
+  else
+    echo "worktree-bootstrap: $LOCAL_REL not found in main worktree, skipped."
+  fi
+done
 
 # 3. Optional Xcode derived data warm-up
 if [ "$WARM_XCODE" = "1" ]; then
@@ -117,8 +298,15 @@ if [ "$WARM_XCODE" = "1" ]; then
     if [ -d "$ROOT/$rel" ] || [ -L "$ROOT/$rel" ]; then
       echo "worktree-bootstrap: $rel already present, skipped."
     elif [ -d "$MAIN_ROOT/$rel" ]; then
-      clone_tree "$MAIN_ROOT/$rel" "$ROOT/$rel"
-      echo "worktree-bootstrap: $rel cloned from main worktree ($CLONE_METHOD)."
+      post_fn=""
+      if [ "$rel" = "build/apple-mac" ]; then
+        post_fn="clean_apple_mac_build"
+      fi
+      if clone_tree "$MAIN_ROOT/$rel" "$ROOT/$rel" "$post_fn"; then
+        echo "worktree-bootstrap: $rel cloned from main worktree ($CLONE_METHOD)."
+      else
+        echo "worktree-bootstrap: $rel already present, skipped."
+      fi
     else
       echo "worktree-bootstrap: $rel not found in main worktree, skipped."
     fi
