@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -80,15 +81,40 @@ type ProjectCreateRequest struct {
 	InitialMount    *ProjectInitialMount    `json:"initialMount,omitempty"`
 }
 
+// ProjectRelayPatch partially updates a project's relay settings.
+type ProjectRelayPatch struct {
+	Mode         *string `json:"mode,omitempty"`
+	URL          *string `json:"url,omitempty"`
+	RefNamespace *string `json:"refNamespace,omitempty"`
+	CredEnvVar   *string `json:"credEnvVar,omitempty"`
+}
+
+// ProjectUpstreamPatch partially updates a project's upstream settings.
+type ProjectUpstreamPatch struct {
+	URL         *string `json:"url,omitempty"`
+	MirrorFetch *bool   `json:"mirrorFetch,omitempty"`
+	IntervalSec *int    `json:"intervalSec,omitempty"`
+	CredEnvVar  *string `json:"credEnvVar,omitempty"`
+}
+
+// ProjectSyncPatch partially updates a project's sync policy settings.
+type ProjectSyncPatch struct {
+	AutoPush        *bool   `json:"autoPush,omitempty"`
+	AutoFetch       *bool   `json:"autoFetch,omitempty"`
+	IntervalSec     *int    `json:"intervalSec,omitempty"`
+	ShadowWIP       *bool   `json:"shadowWip,omitempty"`
+	AutoFastForward *string `json:"autoFastForward,omitempty"`
+}
+
 // ProjectUpdateRequest patches project metadata, relay, upstream, or sync settings.
 type ProjectUpdateRequest struct {
-	Name          *string                 `json:"name,omitempty"`
-	Description   *string                 `json:"description,omitempty"`
-	DefaultBranch *string                 `json:"defaultBranch,omitempty"`
-	Relay         *project.RelayConfig    `json:"relay,omitempty"`
-	Upstream      *project.UpstreamConfig `json:"upstream,omitempty"`
-	ClearUpstream bool                    `json:"clearUpstream,omitempty"`
-	Sync          *project.SyncPolicy     `json:"sync,omitempty"`
+	Name          *string               `json:"name,omitempty"`
+	Description   *string               `json:"description,omitempty"`
+	DefaultBranch *string               `json:"defaultBranch,omitempty"`
+	Relay         *ProjectRelayPatch    `json:"relay,omitempty"`
+	Upstream      *ProjectUpstreamPatch `json:"upstream,omitempty"`
+	ClearUpstream bool                  `json:"clearUpstream,omitempty"`
+	Sync          *ProjectSyncPatch     `json:"sync,omitempty"`
 }
 
 // ProjectAttachRequest binds an existing Hub directory or remote node workspace to a project.
@@ -293,6 +319,11 @@ func (h *Hub) ProjectExists(projectID string) bool {
 	return ok
 }
 
+// ProjectConfig returns a detached clone of the authoritative ProjectConfig for projectID.
+func (h *Hub) ProjectConfig(projectID string) (project.ProjectConfig, bool) {
+	return h.findProjectConfig(projectID)
+}
+
 // ProjectRefNamespace returns the normalized ref namespace configured for projectID,
 // falling back to project.DefaultRefNamespace ("refs/nodes").
 func (h *Hub) ProjectRefNamespace(projectID string) string {
@@ -323,6 +354,25 @@ func cloneBoolPtrHub(p *bool) *bool {
 	}
 	v := *p
 	return &v
+}
+
+func hasDotDotPathSegment(p string) bool {
+	for _, seg := range strings.FieldsFunc(filepath.ToSlash(p), func(r rune) bool { return r == '/' }) {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func rejectAPIEnvRefURL(field, raw string) error {
+	if config.ContainsEnvRef(raw) {
+		return &project.Error{
+			Code:    project.ErrCodeInvalidRemoteURL,
+			Message: fmt.Sprintf("%s must not contain ${VAR} environment variable references via API; configure them directly in bots.json or use credEnvVar", field),
+		}
+	}
+	return nil
 }
 
 func expandHomePath(raw string) string {
@@ -568,21 +618,27 @@ func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*Projec
 	proj.Relay.Mode = proj.Relay.EffectiveMode()
 	proj.Relay.URL = strings.TrimSpace(proj.Relay.URL)
 	proj.Relay.CredEnvVar = strings.TrimSpace(proj.Relay.CredEnvVar)
+	if err := rejectAPIEnvRefURL("relay.url", proj.Relay.URL); err != nil {
+		return nil, err
+	}
 	if proj.Upstream != nil {
 		u := *proj.Upstream
 		u.URL = strings.TrimSpace(u.URL)
 		u.CredEnvVar = strings.TrimSpace(u.CredEnvVar)
+		if err := rejectAPIEnvRefURL("upstream.url", u.URL); err != nil {
+			return nil, err
+		}
 		if u.URL == "" && u.CredEnvVar == "" {
 			proj.Upstream = nil
 		} else {
 			proj.Upstream = &u
-			if proj.CanonicalOrigin == "" && u.URL != "" && !config.ContainsEnvRef(u.URL) {
+			if proj.CanonicalOrigin == "" && u.URL != "" {
 				proj.CanonicalOrigin = project.CanonicalOriginURL(u.URL)
 			}
 		}
 	}
 
-	// Validate WITHOUT expanding any ${VAR} env references on API input.
+	// Validate strictly without expanding any ${VAR} env references on API input.
 	if err := config.ValidateProjectConfig(proj); err != nil {
 		return nil, err
 	}
@@ -692,6 +748,17 @@ func (h *Hub) UpdateProject(ctx context.Context, id string, req ProjectUpdateReq
 	}
 	pid := strings.TrimSpace(id)
 
+	if req.Relay != nil && req.Relay.URL != nil {
+		if err := rejectAPIEnvRefURL("relay.url", *req.Relay.URL); err != nil {
+			return nil, err
+		}
+	}
+	if req.Upstream != nil && req.Upstream.URL != nil {
+		if err := rejectAPIEnvRefURL("upstream.url", *req.Upstream.URL); err != nil {
+			return nil, err
+		}
+	}
+
 	h.lanesMu.Lock()
 	idx := -1
 	for i, p := range h.cfg.Projects {
@@ -726,41 +793,77 @@ func (h *Hub) UpdateProject(ctx context.Context, id string, req ProjectUpdateReq
 			dst.DefaultBranch = strings.TrimSpace(*req.DefaultBranch)
 		}
 		if req.Relay != nil {
-			r := *req.Relay
-			r.Mode = r.EffectiveMode()
-			r.URL = strings.TrimSpace(r.URL)
-			r.CredEnvVar = strings.TrimSpace(r.CredEnvVar)
-			if preserveRawURLs && config.ContainsEnvRef(dst.Relay.URL) && r.Mode == project.RelayModeExternal {
-				if r.URL == "" || r.URL == prevMemRelayURL {
-					r.URL = dst.Relay.URL
+			if req.Relay.Mode != nil {
+				dst.Relay.Mode = strings.TrimSpace(*req.Relay.Mode)
+			}
+			if req.Relay.URL != nil {
+				u := strings.TrimSpace(*req.Relay.URL)
+				if preserveRawURLs && config.ContainsEnvRef(dst.Relay.URL) && u != "" && u == prevMemRelayURL {
+					// Caller echoed back the expanded in-memory URL; keep the raw ${VAR} ref on disk.
+				} else {
+					dst.Relay.URL = u
 				}
 			}
-			dst.Relay = r
+			if req.Relay.RefNamespace != nil {
+				dst.Relay.RefNamespace = strings.TrimSpace(*req.Relay.RefNamespace)
+			}
+			if req.Relay.CredEnvVar != nil {
+				dst.Relay.CredEnvVar = strings.TrimSpace(*req.Relay.CredEnvVar)
+			}
 		}
-		if req.ClearUpstream {
+		if req.ClearUpstream || (req.Upstream != nil && req.Upstream.URL != nil && strings.TrimSpace(*req.Upstream.URL) == "") {
 			dst.Upstream = nil
 		} else if req.Upstream != nil {
-			u := *req.Upstream
-			u.URL = strings.TrimSpace(u.URL)
-			u.CredEnvVar = strings.TrimSpace(u.CredEnvVar)
-			if preserveRawURLs && dst.Upstream != nil && config.ContainsEnvRef(dst.Upstream.URL) {
-				if u.URL == "" || u.URL == prevMemUpstreamURL {
-					u.URL = dst.Upstream.URL
+			if dst.Upstream == nil {
+				dst.Upstream = &project.UpstreamConfig{}
+			} else {
+				uCopy := *dst.Upstream
+				uCopy.MirrorFetch = cloneBoolPtrHub(dst.Upstream.MirrorFetch)
+				dst.Upstream = &uCopy
+			}
+			if req.Upstream.URL != nil {
+				u := strings.TrimSpace(*req.Upstream.URL)
+				if preserveRawURLs && config.ContainsEnvRef(dst.Upstream.URL) && u == prevMemUpstreamURL {
+					// Caller echoed back the expanded in-memory URL; keep the raw ${VAR} ref on disk.
+				} else {
+					dst.Upstream.URL = u
+				}
+				if u != "" && !config.ContainsEnvRef(u) {
+					dst.CanonicalOrigin = project.CanonicalOriginURL(u)
 				}
 			}
-			if u.URL == "" && u.CredEnvVar == "" {
+			if req.Upstream.MirrorFetch != nil {
+				v := *req.Upstream.MirrorFetch
+				dst.Upstream.MirrorFetch = &v
+			}
+			if req.Upstream.IntervalSec != nil {
+				dst.Upstream.IntervalSec = *req.Upstream.IntervalSec
+			}
+			if req.Upstream.CredEnvVar != nil {
+				dst.Upstream.CredEnvVar = strings.TrimSpace(*req.Upstream.CredEnvVar)
+			}
+			if strings.TrimSpace(dst.Upstream.URL) == "" && strings.TrimSpace(dst.Upstream.CredEnvVar) == "" {
 				dst.Upstream = nil
-			} else {
-				dst.Upstream = &u
-				if u.URL != "" && !config.ContainsEnvRef(u.URL) {
-					dst.CanonicalOrigin = project.CanonicalOriginURL(u.URL)
-				}
 			}
 		}
 		if req.Sync != nil {
-			s := *req.Sync
-			s.AutoFastForward = s.EffectiveAutoFastForward()
-			dst.Sync = s
+			if req.Sync.AutoPush != nil {
+				v := *req.Sync.AutoPush
+				dst.Sync.AutoPush = &v
+			}
+			if req.Sync.AutoFetch != nil {
+				v := *req.Sync.AutoFetch
+				dst.Sync.AutoFetch = &v
+			}
+			if req.Sync.IntervalSec != nil {
+				dst.Sync.IntervalSec = *req.Sync.IntervalSec
+			}
+			if req.Sync.ShadowWIP != nil {
+				dst.Sync.ShadowWIP = *req.Sync.ShadowWIP
+			}
+			if req.Sync.AutoFastForward != nil {
+				dst.Sync.AutoFastForward = strings.ToLower(strings.TrimSpace(*req.Sync.AutoFastForward))
+			}
 		}
 		dst.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
@@ -770,6 +873,7 @@ func (h *Hub) UpdateProject(ctx context.Context, id string, req ProjectUpdateReq
 		h.lanesMu.Unlock()
 		return nil, err
 	}
+	updated.Relay.Mode = updated.Relay.EffectiveMode()
 	updated.Relay.RefNamespace = updated.Relay.EffectiveRefNamespace()
 	updated.Sync.AutoFastForward = updated.Sync.EffectiveAutoFastForward()
 
@@ -779,6 +883,7 @@ func (h *Hub) UpdateProject(ctx context.Context, id string, req ProjectUpdateReq
 			if raw.Projects[i].ID == pid {
 				cp := config.CloneProjectConfig(raw.Projects[i])
 				applyPatch(&cp, true)
+				cp.Relay.Mode = cp.Relay.EffectiveMode()
 				cp.Relay.RefNamespace = cp.Relay.EffectiveRefNamespace()
 				cp.Sync.AutoFastForward = cp.Sync.EffectiveAutoFastForward()
 				raw.Projects[i] = cp
@@ -1143,6 +1248,9 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 		if dir == "" {
 			return nil, errors.New("path or workspaceId is required")
 		}
+		if hasDotDotPathSegment(dir) {
+			return nil, fmt.Errorf("path %q contains invalid path traversal segment", req.Path)
+		}
 		dir = expandHomePath(dir)
 		if !filepath.IsAbs(dir) && h.cfg != nil && h.cfg.ProjectRoot != "" {
 			dir = filepath.Join(h.cfg.ProjectRoot, dir)
@@ -1288,7 +1396,7 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 			RelayURL:     proj.Relay.URL,
 			RefNamespace: proj.Relay.EffectiveRefNamespace(),
 			CredEnvVar:   proj.Relay.CredEnvVar,
-			ShadowWIP:    shadowWIP,
+			ShadowWIP:    &shadowWIP,
 			ExpectedRoot: proj.RootCommit,
 		}, 90*time.Second)
 		wsPath := ""
@@ -1344,6 +1452,12 @@ func (h *Hub) CheckoutProject(ctx context.Context, id string, req ProjectCheckou
 	}
 
 	if h.isLocalNodeTarget(req.NodeID) {
+		if hasDotDotPathSegment(targetDir) {
+			return nil, &project.Error{
+				Code:    project.ErrCodeCheckoutFailed,
+				Message: fmt.Sprintf("targetDir %q contains invalid path traversal segment", targetDir),
+			}
+		}
 		expanded := expandHomePath(targetDir)
 		if !filepath.IsAbs(expanded) && h.cfg != nil && h.cfg.ProjectRoot != "" {
 			expanded = filepath.Join(h.cfg.ProjectRoot, expanded)
@@ -1712,6 +1826,7 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 					}
 				}
 			} else {
+				sw := t.shadowWIP
 				rpcRes, _, err := h.nodes.Call(ctx, t.nodeID, "project_sync", node.ProjectSyncArgs{
 					ProjectID:    proj.ID,
 					WorkspaceID:  t.wsID,
@@ -1721,7 +1836,7 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 					RelayURL:     proj.Relay.URL,
 					RefNamespace: proj.Relay.EffectiveRefNamespace(),
 					CredEnvVar:   proj.Relay.CredEnvVar,
-					ShadowWIP:    t.shadowWIP,
+					ShadowWIP:    &sw,
 					ExpectedRoot: proj.RootCommit,
 				}, 90*time.Second)
 				if err != nil {
@@ -2037,12 +2152,13 @@ func (h *Hub) recordLocalMountDigest(projectID, nodeID, wsPath, digest string) {
 
 func (h *Hub) queueLocalProjectFetch(projectID string) {
 	localID := h.localProjectNodeID()
+	workspaces := h.snapshotLocalWorkspaces()
 	queued := false
 	h.projectsMu.Lock()
 	if h.projectMounts == nil {
 		h.projectMounts = make(map[string]*projectMountRuntime)
 	}
-	for _, ws := range h.snapshotLocalWorkspaces() {
+	for _, ws := range workspaces {
 		if strings.TrimSpace(ws.ProjectID) != projectID || !ws.IsSyncEnabled() {
 			continue
 		}
@@ -2345,6 +2461,14 @@ func (h *Hub) SyncProjectMirrorsFromPeer(ctx context.Context, peerBaseURL, peerT
 	}
 	if err := project.ValidateRemoteURL(base); err != nil {
 		return 0, err
+	}
+	parsedBase, perr := url.Parse(base)
+	if perr != nil || (parsedBase.Scheme != "http" && parsedBase.Scheme != "https") ||
+		parsedBase.Host == "" || parsedBase.User != nil || parsedBase.RawQuery != "" || parsedBase.Fragment != "" {
+		return 0, &project.Error{
+			Code:    project.ErrCodeInvalidRemoteURL,
+			Message: "peerBaseURL must be an http:// or https:// URL without credentials, query, or fragment",
+		}
 	}
 
 	projects := h.snapshotProjectConfigs()
@@ -2720,7 +2844,7 @@ func (h *Hub) bestEffortPushNodeForProject(ctx context.Context, proj project.Pro
 			RelayURL:     proj.Relay.URL,
 			RefNamespace: proj.Relay.EffectiveRefNamespace(),
 			CredEnvVar:   proj.Relay.CredEnvVar,
-			ShadowWIP:    sw,
+			ShadowWIP:    &sw,
 			ExpectedRoot: proj.RootCommit,
 		}, 20*time.Second)
 	}

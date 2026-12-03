@@ -2528,6 +2528,9 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		if task.DeviceID != "" {
 			remoteEnv["PEBBLE_DEVICE_ID"] = task.DeviceID
 		}
+		if pid := strings.TrimSpace(req.ProjectID); pid != "" {
+			remoteEnv["PEBBLE_PROJECT_ID"] = pid
+		}
 		if task.RippleID != "" {
 			remoteEnv["PEBBLE_RIPPLE_ID"] = task.RippleID
 			if task.Alias != "" {

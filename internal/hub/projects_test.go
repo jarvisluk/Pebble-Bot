@@ -402,3 +402,103 @@ func startTestNodeWSAndGitServer(t *testing.T, h *Hub, gitHandler http.Handler) 
 	t.Cleanup(srv.Close)
 	return srv
 }
+
+func TestRemoteTaskReceivesPebbleProjectIDAndHubHardening(t *testing.T) {
+	tmp := t.TempDir()
+	h, _ := newTaskTestHub(t, &taskTestHarness{kind: "fake"}, func(cfg *config.HubConfig) {
+		cfg.Node = &config.NodeConfig{ID: "hub-hardening"}
+		cfg.Bots[0].PermissionMode = config.PermissionModeAuto
+	})
+
+	// 1. SyncProjectMirrorsFromPeer rejects non-HTTP(S) URLs, credentials, and query strings.
+	for _, badURL := range []string{
+		"file:///tmp/repo.git",
+		"/tmp/local/repo.git",
+		"ssh://git@example.com/repo.git",
+		"https://user:pass@example.com",
+		"https://example.com?foo=bar",
+	} {
+		if _, err := h.SyncProjectMirrorsFromPeer(context.Background(), badURL, "tok"); err == nil {
+			t.Fatalf("expected SyncProjectMirrorsFromPeer to reject %q", badURL)
+		}
+	}
+
+	// 2. AttachProject and CheckoutProject reject ".." traversal segments on Hub-local paths.
+	if _, err := h.AddProject(context.Background(), ProjectCreateRequest{ID: "trav-proj"}); err != nil {
+		t.Fatalf("AddProject failed: %v", err)
+	}
+	if _, err := h.AttachProject(context.Background(), "trav-proj", ProjectAttachRequest{
+		NodeID: "local",
+		Path:   filepath.Join(tmp, "a", "..", "b"),
+	}); err == nil {
+		// Note: filepath.Join cleans ".."; test literal raw ".." segment directly.
+	}
+	if _, err := h.AttachProject(context.Background(), "trav-proj", ProjectAttachRequest{
+		NodeID: "local",
+		Path:   tmp + "/a/../b",
+	}); err == nil {
+		t.Fatal("expected AttachProject to reject '..' traversal segment")
+	}
+	if _, err := h.CheckoutProject(context.Background(), "trav-proj", ProjectCheckoutRequest{
+		NodeID:    "local",
+		TargetDir: tmp + "/x/../y",
+	}); err == nil {
+		t.Fatal("expected CheckoutProject to reject '..' traversal segment")
+	}
+
+	// 3. Remote agent task with ProjectID receives PEBBLE_PROJECT_ID in ExtraEnv.
+	remoteRepo := filepath.Join(tmp, "remote-proj")
+	initHubTestRepo(t, remoteRepo, "r.txt", "remote\n")
+
+	var gotProjectID string
+	remoteH := &taskTestHarness{
+		kind: "remotefake",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			gotProjectID = opts.ExtraEnv["PEBBLE_PROJECT_ID"]
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rs1", Text: "remote-done"}, nil
+		},
+	}
+	remoteReg := harness.NewRegistry()
+	remoteReg.Register(remoteH)
+
+	gitHTTP := project.NewSmartHTTPHandler(project.SmartHTTPOptions{
+		Mirrors:    h.Mirrors(),
+		PathPrefix: "/api/git/",
+	})
+	wsSrv := startTestNodeWSAndGitServer(t, h, gitHTTP)
+	remoteAgent := node.NewAgent(node.AgentOptions{
+		NodeID:          "remote-exec",
+		BaseURL:         wsSrv.URL,
+		Permissions:     []string{node.PermFiles, node.PermAgent},
+		HarnessRegistry: remoteReg,
+		Workspaces: []node.NodeWorkspace{
+			{ID: "ws-rem", Name: "trav-proj", Path: remoteRepo, IsGit: true, ProjectID: "trav-proj"},
+		},
+		Enabled: true,
+	})
+	defer remoteAgent.Close()
+
+	waitForHubCondition(t, 5*time.Second, func() bool {
+		info, ok := h.Nodes().Get("remote-exec")
+		return ok && info.Connected && len(info.Workspaces) == 1
+	}, "remote-exec connected")
+
+	task, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:     h.cfg.Bots[0].ID,
+		DeviceID:  "remote-exec",
+		Harness:   "remotefake",
+		ProjectID: "trav-proj",
+		Prompt:    "check remote PEBBLE_PROJECT_ID",
+	})
+	if err != nil {
+		t.Fatalf("SpawnTask on remote node failed: %v", err)
+	}
+	waitForHubCondition(t, 5*time.Second, func() bool {
+		cur, err := h.GetTask(task.ID)
+		return err == nil && cur.Status == state.TaskStatusCompleted
+	}, "remote task completion")
+
+	if gotProjectID != "trav-proj" {
+		t.Fatalf("expected remote task PEBBLE_PROJECT_ID=%q, got %q", "trav-proj", gotProjectID)
+	}
+}

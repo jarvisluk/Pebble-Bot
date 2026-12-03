@@ -104,7 +104,7 @@ type ProjectSyncArgs struct {
 	RelayURL        string `json:"relayUrl,omitempty"`
 	RefNamespace    string `json:"refNamespace,omitempty"`
 	CredEnvVar      string `json:"credEnvVar,omitempty"`
-	ShadowWIP       bool   `json:"shadowWip,omitempty"`
+	ShadowWIP       *bool  `json:"shadowWip,omitempty"`
 	AutoFastForward string `json:"autoFastForward,omitempty"`
 	ExpectedRoot    string `json:"expectedRoot,omitempty"`
 }
@@ -218,6 +218,9 @@ func (a *Agent) resolveProjectDir(projectID, workspaceID, rawPath string) (strin
 		for i := range workspaces {
 			if workspaces[i].ID == wsID {
 				ws := workspaces[i]
+				if pid != "" && strings.TrimSpace(ws.ProjectID) != pid {
+					return "", nil, fmt.Errorf("workspace %q is not bound to project %q", wsID, pid)
+				}
 				return ws.Path, &ws, nil
 			}
 		}
@@ -486,8 +489,9 @@ func (a *Agent) rpcProjectSync(ctx context.Context, raw json.RawMessage) Result 
 		if args.AutoFastForward != "" {
 			m.AutoFastForward = strings.ToLower(strings.TrimSpace(args.AutoFastForward))
 		}
-		sw := args.ShadowWIP
-		m.ShadowWIP = &sw
+		if args.ShadowWIP != nil {
+			m.ShadowWIP = cloneBoolPtr(args.ShadowWIP)
+		}
 	})
 
 	remoteURL, bearerToken, effectiveCred, err := a.projectRelayURLAndAuth(projectID, relayMode, relayURL, credEnv)
@@ -511,13 +515,24 @@ func (a *Agent) rpcProjectSync(ctx context.Context, raw json.RawMessage) Result 
 		remoteName = project.DefaultRemoteName
 	}
 
-	shadowWIP := args.ShadowWIP
-	if ws != nil && ws.ShadowWIP != nil && !args.ShadowWIP {
+	shadowWIP := false
+	if args.ShadowWIP != nil {
+		shadowWIP = *args.ShadowWIP
+	} else if ws != nil && ws.ShadowWIP != nil {
 		shadowWIP = *ws.ShadowWIP
+	} else {
+		meta := a.relayMetaFor(projectID)
+		if meta.ShadowWIP != nil {
+			shadowWIP = *meta.ShadowWIP
+		}
 	}
 	autoFF := strings.ToLower(strings.TrimSpace(args.AutoFastForward))
 	if autoFF == "" && ws != nil {
 		autoFF = strings.ToLower(strings.TrimSpace(ws.AutoFastForward))
+	}
+	if autoFF == "" {
+		meta := a.relayMetaFor(projectID)
+		autoFF = strings.ToLower(strings.TrimSpace(meta.AutoFastForward))
 	}
 
 	var resp ProjectSyncResponse

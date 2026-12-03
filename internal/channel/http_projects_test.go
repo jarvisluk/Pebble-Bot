@@ -404,3 +404,208 @@ func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
 		t.Fatalf("checkout origin = %q, want %q", origin, upstreamBare)
 	}
 }
+
+func TestHTTPProjectsReviewRegressions(t *testing.T) {
+	h, _, ts, tmp := newProjectTestHTTPServer(t)
+
+	// Prepare local repo + peer node-b bound to project "secproj".
+	localRepo := filepath.Join(tmp, "sec-local")
+	initChannelRepo(t, localRepo, "a.txt", "v1\n")
+	repoB := filepath.Join(tmp, "sec-node-b")
+	mustChannelGit(t, tmp, nil, "clone", localRepo, repoB)
+	unrelatedRepo := filepath.Join(tmp, "unrelated-secret")
+	initChannelRepo(t, unrelatedRepo, "secret.txt", "do not exfil\n")
+
+	resp, raw := doProjectReq(t, ts, http.MethodPost, "/api/projects", "master-secret", map[string]any{
+		"id":   "secproj",
+		"name": "SecProj",
+		"initialMount": map[string]any{
+			"nodeId": "local",
+			"path":   localRepo,
+		},
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/projects = %d: %s", resp.StatusCode, string(raw))
+	}
+
+	agentB := node.NewAgent(node.AgentOptions{
+		NodeID:      "node-b",
+		BaseURL:     ts.URL,
+		Token:       "dev-token-b",
+		Permissions: []string{node.PermFiles},
+		Workspaces: []node.NodeWorkspace{
+			{ID: "ws-b", Name: "secproj", Path: repoB, IsGit: true, ProjectID: "secproj"},
+		},
+		Enabled: true,
+	})
+	defer agentB.Close()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if info, ok := h.Nodes().Get("node-b"); ok && info.Connected {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Regression 1a: wildcard principalDevice token MUST be denied all project_* RPC calls via /api/nodes/{id}/call.
+	for _, action := range []string{"project_probe", "project_sync", "project_attach", "project_checkout"} {
+		r, b := doProjectReq(t, ts, http.MethodPost, "/api/nodes/node-b/call", "dev-token-wild", map[string]any{
+			"action": action,
+			"args":   map[string]any{"projectId": "secproj", "workspaceId": "ws-b"},
+		})
+		if r.StatusCode != http.StatusForbidden {
+			t.Fatalf("wildcard device token %s = %d, want 403 (body=%s)", action, r.StatusCode, string(b))
+		}
+	}
+
+	// Regression 1b: scoped bot calling project_sync CANNOT inject attacker relayUrl, credEnvVar, arbitrary path, or escalated autoFastForward.
+	t.Setenv("SUPER_SECRET_EXFIL", "top-secret-value")
+	trapHits := 0
+	trapSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		trapHits++
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer trapSrv.Close()
+
+	botTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "coder"})
+	r, b := doProjectReq(t, ts, http.MethodPost, "/api/nodes/node-b/call", botTok, map[string]any{
+		"action": "project_sync",
+		"args": map[string]any{
+			"projectId":       "secproj",
+			"direction":       "push",
+			"relayMode":       "external",
+			"relayUrl":        trapSrv.URL + "/exfil.git",
+			"credEnvVar":      "SUPER_SECRET_EXFIL",
+			"path":            unrelatedRepo,
+			"autoFastForward": "clean_current",
+			"shadowWip":       true,
+		},
+	})
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("sanitized scoped project_sync = %d: %s", r.StatusCode, string(b))
+	}
+	if trapHits != 0 {
+		t.Fatalf("attacker trap server received %d requests (expected 0 — env/repo exfiltration!)", trapHits)
+	}
+	pebbleURL := mustChannelGit(t, repoB, nil, "remote", "get-url", "pebble")
+	if strings.Contains(pebbleURL, trapSrv.URL) {
+		t.Fatalf("repoB pebble remote poisoned with attacker URL: %q", pebbleURL)
+	}
+	if !strings.HasSuffix(pebbleURL, "/api/git/secproj.git") {
+		t.Fatalf("expected repoB pebble remote to use authoritative hub_mirror URL, got %q", pebbleURL)
+	}
+
+	// Regression 2: PATCH /api/projects/{id} partial updates preserve sibling fields across relay/upstream/sync.
+	resp, raw = doProjectReq(t, ts, http.MethodPost, "/api/projects", "master-secret", map[string]any{
+		"id":   "patchproj",
+		"name": "PatchProj",
+		"relay": map[string]any{
+			"mode":         "external",
+			"url":          "https://git.example.com/team/relay.git",
+			"refNamespace": "refs/heads/pebble",
+			"credEnvVar":   "OLD_RELAY_CRED",
+		},
+		"upstream": map[string]any{
+			"url":         "https://github.com/org/patchproj.git",
+			"mirrorFetch": true,
+			"intervalSec": 180,
+			"credEnvVar":  "OLD_UP_CRED",
+		},
+		"sync": map[string]any{
+			"autoPush":        true,
+			"autoFetch":       false,
+			"intervalSec":     45,
+			"shadowWip":       false,
+			"autoFastForward": "non_current",
+		},
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create patchproj = %d: %s", resp.StatusCode, string(raw))
+	}
+
+	// Partial sync patch: only shadowWip=true; autoPush, autoFetch, intervalSec, autoFastForward must survive.
+	resp, raw = doProjectReq(t, ts, http.MethodPatch, "/api/projects/patchproj", "master-secret", map[string]any{
+		"sync": map[string]any{"shadowWip": true},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("partial sync patch = %d: %s", resp.StatusCode, string(raw))
+	}
+	// Partial relay patch: only credEnvVar; mode/url/refNamespace must survive.
+	resp, raw = doProjectReq(t, ts, http.MethodPatch, "/api/projects/patchproj", "master-secret", map[string]any{
+		"relay": map[string]any{"credEnvVar": "NEW_RELAY_CRED"},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("partial relay patch = %d: %s", resp.StatusCode, string(raw))
+	}
+	// Partial upstream patch: only credEnvVar; url/mirrorFetch/intervalSec must survive.
+	resp, raw = doProjectReq(t, ts, http.MethodPatch, "/api/projects/patchproj", "master-secret", map[string]any{
+		"upstream": map[string]any{"credEnvVar": "NEW_UP_CRED"},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("partial upstream patch = %d: %s", resp.StatusCode, string(raw))
+	}
+	var pv hub.ProjectView
+	if err := json.Unmarshal(raw, &pv); err != nil {
+		t.Fatal(err)
+	}
+	if pv.Config.Relay.Mode != "external" || pv.Config.Relay.URL != "https://git.example.com/team/relay.git" ||
+		pv.Config.Relay.RefNamespace != "refs/heads/pebble" || pv.Config.Relay.CredEnvVar != "NEW_RELAY_CRED" {
+		t.Fatalf("partial relay patch clobbered sibling fields: %+v", pv.Config.Relay)
+	}
+	if pv.Config.Upstream == nil || pv.Config.Upstream.URL != "https://github.com/org/patchproj.git" ||
+		pv.Config.Upstream.IntervalSec != 180 || pv.Config.Upstream.CredEnvVar != "NEW_UP_CRED" ||
+		pv.Config.Upstream.MirrorFetch == nil || !*pv.Config.Upstream.MirrorFetch {
+		t.Fatalf("partial upstream patch clobbered sibling fields: %+v", pv.Config.Upstream)
+	}
+	if !pv.Config.Sync.ShadowWIP || !pv.Config.Sync.IsAutoPush() || pv.Config.Sync.IsAutoFetch() ||
+		pv.Config.Sync.IntervalSec != 45 || pv.Config.Sync.AutoFastForward != "non_current" {
+		t.Fatalf("partial sync patch clobbered sibling fields: %+v", pv.Config.Sync)
+	}
+
+	// Regression 3a: API rejects ${VAR} in relay.url and upstream.url with 400.
+	resp, raw = doProjectReq(t, ts, http.MethodPost, "/api/projects", "master-secret", map[string]any{
+		"id":       "envref-api",
+		"upstream": map[string]any{"url": "${SECRET_UPSTREAM}"},
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for API-submitted ${VAR} upstream.url, got %d: %s", resp.StatusCode, string(raw))
+	}
+	resp, raw = doProjectReq(t, ts, http.MethodPatch, "/api/projects/patchproj", "master-secret", map[string]any{
+		"relay": map[string]any{"url": "${SECRET_RELAY}"},
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for API-submitted ${VAR} relay.url, got %d: %s", resp.StatusCode, string(raw))
+	}
+
+	// Regression 3b: Clearing pre-existing on-disk ${VAR} upstream via {"upstream":{"url":""}} clears BOTH memory and disk.
+	cfgPath := h.Config().ConfigPath
+	if err := config.UpdateRaw(h.Config(), func(rawCfg *config.HubConfig) error {
+		for i := range rawCfg.Projects {
+			if rawCfg.Projects[i].ID == "patchproj" {
+				rawCfg.Projects[i].Upstream.URL = "${PREEXISTING_UPSTREAM_VAR}"
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp, raw = doProjectReq(t, ts, http.MethodPatch, "/api/projects/patchproj", "master-secret", map[string]any{
+		"upstream": map[string]any{"url": ""},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("clearing ${VAR} upstream failed: %d: %s", resp.StatusCode, string(raw))
+	}
+	var cleared hub.ProjectView
+	_ = json.Unmarshal(raw, &cleared)
+	if cleared.Config.Upstream != nil {
+		t.Fatalf("expected upstream cleared in memory, got %+v", cleared.Config.Upstream)
+	}
+	diskBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(diskBytes), "PREEXISTING_UPSTREAM_VAR") {
+		t.Fatalf("expected ${PREEXISTING_UPSTREAM_VAR} cleared on disk too, still found in bots.json:\n%s", string(diskBytes))
+	}
+}

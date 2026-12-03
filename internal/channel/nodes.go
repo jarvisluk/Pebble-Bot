@@ -15,6 +15,7 @@ import (
 	"github.com/coder/websocket"
 
 	"bot-hub/internal/node"
+	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
 )
 
@@ -180,12 +181,20 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := authPrincipalFromRequest(r)
+	action := strings.TrimSpace(req.Action)
+	if p.Kind == principalDevice && strings.HasPrefix(action, "project_") {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "device token is not permitted to invoke project RPCs",
+			"code":  "forbidden",
+		})
+		return
+	}
 	isScoped := p.Kind == principalScoped
 	var enforcedSlot string
 	if isScoped {
 		req.BotID = p.BotID
 		if strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
-			switch strings.TrimSpace(req.Action) {
+			switch action {
 			case "exec", "file_read", "file_write", "file_list":
 			default:
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": "action not permitted for computer_use worker"})
@@ -204,7 +213,7 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 			}
 			enforcedSlot = allowedSlot
 		} else {
-			switch strings.TrimSpace(req.Action) {
+			switch action {
 			case "project_attach", "project_checkout":
 				writeJSON(w, http.StatusForbidden, map[string]any{
 					"error": "action requires admin privileges",
@@ -219,6 +228,57 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 		timeout = 60 * time.Second
 	}
 	callArgs := req.Args
+	if isScoped && action == "project_sync" {
+		if s.hub == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+			return
+		}
+		var syncArgs node.ProjectSyncArgs
+		if err := json.Unmarshal(callArgs, &syncArgs); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid project_sync args"})
+			return
+		}
+		proj, ok := s.hub.ProjectConfig(syncArgs.ProjectID)
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]any{
+				"error": fmt.Sprintf("project %q not found", syncArgs.ProjectID),
+				"code":  "project_not_found",
+			})
+			return
+		}
+		dir := strings.ToLower(strings.TrimSpace(syncArgs.Direction))
+		switch dir {
+		case "", "both", "push", "fetch":
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": fmt.Sprintf("invalid sync direction %q", syncArgs.Direction),
+				"code":  project.ErrCodeInvalidConfig,
+			})
+			return
+		}
+		// Enforce authoritative Hub project config: never let scoped bot tokens supply
+		// arbitrary relayUrl, credEnvVar, local filesystem path, or escalated autoFastForward/shadowWip.
+		sanitized := node.ProjectSyncArgs{
+			ProjectID:       proj.ID,
+			WorkspaceID:     strings.TrimSpace(syncArgs.WorkspaceID),
+			Path:            "",
+			Direction:       dir,
+			RemoteName:      project.DefaultRemoteName,
+			RelayMode:       proj.Relay.EffectiveMode(),
+			RelayURL:        proj.Relay.URL,
+			RefNamespace:    proj.Relay.EffectiveRefNamespace(),
+			CredEnvVar:      proj.Relay.CredEnvVar,
+			ShadowWIP:       nil,
+			AutoFastForward: proj.Sync.EffectiveAutoFastForward(),
+			ExpectedRoot:    proj.RootCommit,
+		}
+		b, err := json.Marshal(sanitized)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to encode project_sync args"})
+			return
+		}
+		callArgs = b
+	}
 	if req.BotID != "" && s.hub != nil {
 		session, isolated, boundNodeID, boundSlot := s.hub.GetBotBrowserInfo(req.BotID)
 		if nodeID == "" && boundNodeID != "" {
