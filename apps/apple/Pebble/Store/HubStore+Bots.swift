@@ -23,15 +23,197 @@ extension HubStore {
         }
     }
 
-    func loadMessages(_ botId: String) async throws {
+    var canPersistChatCache: Bool {
+        !ephemeralPrefs && ephemeralServer == nil
+    }
+
+    func cancelPersistTask(for botId: String) {
+        persistCacheTasks.removeValue(forKey: botId)?.cancel()
+    }
+
+    func cancelAllPersistTasks() {
+        for (_, task) in persistCacheTasks { task.cancel() }
+        persistCacheTasks.removeAll()
+    }
+
+    func invalidateSyncedMessages() {
+        syncedMessageBots.removeAll()
+    }
+
+    func markMessageUpdated(_ msgId: String) {
+        guard !msgId.isEmpty else { return }
+        messageUpdateSeq += 1
+        messageUpdatedVer[msgId] = messageUpdateSeq
+        if messageUpdatedVer.count > 2000 {
+            let cutoff = messageUpdateSeq - 1500
+            messageUpdatedVer = messageUpdatedVer.filter { $0.value > cutoff }
+        }
+    }
+
+    func collectUpdatedSince(_ items: [ChatMessage], sinceVer: Int) -> Set<String> {
+        guard messageUpdateSeq > sinceVer, !items.isEmpty else { return [] }
+        var out: Set<String> = []
+        for m in items {
+            if !m.id.isEmpty, (messageUpdatedVer[m.id] ?? 0) > sinceVer {
+                out.insert(m.id)
+            }
+        }
+        return out
+    }
+
+    func persistBotCacheImmediate(botId: String, messages: [ChatMessage], etag: String) {
+        guard canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty, !botId.isEmpty else { return }
+        cancelPersistTask(for: botId)
+        let cache = chatCache
+        Task {
+            await cache.writeBot(scope: scope, botId: botId, messages: messages, etag: etag)
+        }
+    }
+
+    func scheduleBotCachePersist(_ botId: String) {
+        guard canPersistChatCache,
+              let scope = activeCacheScope, !scope.isEmpty,
+              !botId.isEmpty,
+              hydratedMessageBots.contains(botId) else { return }
+        cancelPersistTask(for: botId)
+        persistCacheTasks[botId] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled, let self else { return }
+            guard self.canPersistChatCache,
+                  self.activeCacheScope == scope,
+                  self.hydratedMessageBots.contains(botId),
+                  let latest = self.msgs[botId] else { return }
+            self.persistCacheTasks.removeValue(forKey: botId)
+            let etag = self.messageEtags[botId] ?? ""
+            await self.chatCache.writeBot(scope: scope, botId: botId, messages: latest, etag: etag)
+        }
+    }
+
+    func hydrateChatCache(scope: String?, bots list: [BotStatus], seq: Int) async {
+        guard canPersistChatCache, let scope, !scope.isEmpty else { return }
+        let botIds = list.map(\.id)
+        let entries = await chatCache.readScope(scope, botIds: botIds)
+        guard seq == connSeq, activeCacheScope == scope else { return }
+        for b in list {
+            if hydratedMessageBots.contains(b.id) { continue }
+            guard let entry = entries[b.id] else { continue }
+            let inMem = msgs[b.id] ?? []
+            let (merged, dirty) = mergeCachedWithInMemory(cached: entry.messages, inMemory: inMem)
+            hydratedMessageBots.insert(b.id)
+            if !dirty && !entry.etag.isEmpty {
+                messageEtags[b.id] = entry.etag
+            } else {
+                messageEtags.removeValue(forKey: b.id)
+            }
+            if msgs[b.id] != merged {
+                msgs[b.id] = merged
+            }
+            if last[b.id] == nil, let prev = pickLastPreviewMessage(from: merged) {
+                last[b.id] = prev
+            }
+            if dirty {
+                persistBotCacheImmediate(botId: b.id, messages: merged, etag: "")
+            }
+        }
+        let validIds = Set(botIds)
+        let cache = chatCache
+        Task {
+            await cache.pruneScope(scope, validBotIds: validIds)
+        }
+    }
+
+    func ensureBotHydratedFromCache(_ botId: String) async {
+        guard canPersistChatCache,
+              let scope = activeCacheScope, !scope.isEmpty,
+              !botId.isEmpty,
+              !hydratedMessageBots.contains(botId),
+              !syncedMessageBots.contains(botId) else { return }
+        let entry = await chatCache.readBot(scope: scope, botId: botId)
+        guard activeCacheScope == scope,
+              !hydratedMessageBots.contains(botId),
+              !syncedMessageBots.contains(botId),
+              let entry else { return }
+        let inMem = msgs[botId] ?? []
+        let (merged, dirty) = mergeCachedWithInMemory(cached: entry.messages, inMemory: inMem)
+        hydratedMessageBots.insert(botId)
+        if !dirty && !entry.etag.isEmpty {
+            messageEtags[botId] = entry.etag
+        } else {
+            messageEtags.removeValue(forKey: botId)
+        }
+        if msgs[botId] != merged {
+            msgs[botId] = merged
+        }
+        if last[botId] == nil, let prev = pickLastPreviewMessage(from: merged) {
+            last[botId] = prev
+        }
+        if dirty {
+            persistBotCacheImmediate(botId: botId, messages: merged, etag: "")
+        }
+    }
+
+    func loadMessages(_ botId: String, force: Bool = false) async throws {
         guard !baseURL.isEmpty else { return }
+        await ensureBotHydratedFromCache(botId)
+        if !force && online && syncedMessageBots.contains(botId) && hydratedMessageBots.contains(botId) {
+            return
+        }
         let seq = (messageLoadSeq[botId] ?? 0) + 1
         messageLoadSeq[botId] = seq
-        let d: MessagesResp = try await callAPI("/api/bots/\(enc(botId))/messages?limit=200")
-        guard messageLoadSeq[botId] == seq, !Task.isCancelled else { return }
-        let list = d.messages ?? []
-        msgs[botId] = list
-        if let m = pickLastPreviewMessage(from: list) { last[botId] = m }
+        let connSeqAtStart = connSeq
+        let scopeAtStart = activeCacheScope
+        let sseOnlineAtStart = online
+        let sseGenAtStart = sseGen
+        let sentEtag = messageEtags[botId] ?? ""
+        let fetchStartUpdateSeq = messageUpdateSeq
+        let preFetchIds = Set((msgs[botId] ?? []).map(\.id).filter { !$0.isEmpty })
+
+        let res = try await performAPI { try await $0.fetchMessages(botId: botId, limit: 200, etag: sentEtag) }
+        guard messageLoadSeq[botId] == seq,
+              connSeq == connSeqAtStart,
+              activeCacheScope == scopeAtStart,
+              !Task.isCancelled else { return }
+
+        switch res {
+        case .notModified:
+            hydratedMessageBots.insert(botId)
+            if sseOnlineAtStart && online && sseGen == sseGenAtStart {
+                syncedMessageBots.insert(botId)
+            }
+            if last[botId] == nil, let cur = msgs[botId], let m = pickLastPreviewMessage(from: cur) {
+                last[botId] = m
+            }
+        case let .modified(list, etag):
+            let cur = msgs[botId] ?? []
+            let updatedIds = collectUpdatedSince(cur, sinceVer: fetchStartUpdateSeq)
+            let (merged, hasConcurrentDurableChange) = mergeFetchedMessages(
+                fetched: list,
+                current: cur,
+                preFetchIds: preFetchIds,
+                updatedIds: updatedIds
+            )
+            let effectiveEtag = hasConcurrentDurableChange ? "" : etag
+            if !effectiveEtag.isEmpty {
+                messageEtags[botId] = effectiveEtag
+            } else {
+                messageEtags.removeValue(forKey: botId)
+            }
+            hydratedMessageBots.insert(botId)
+            if sseOnlineAtStart && online && sseGen == sseGenAtStart {
+                syncedMessageBots.insert(botId)
+            }
+            if msgs[botId] != merged {
+                msgs[botId] = merged
+            }
+            if let m = pickLastPreviewMessage(from: merged) {
+                if last[botId] != m {
+                    last[botId] = m
+                }
+            } else if let curLast = last[botId], preFetchIds.contains(curLast.id) {
+                last.removeValue(forKey: botId)
+            }
+            persistBotCacheImmediate(botId: botId, messages: merged, etag: effectiveEtag)
+        }
     }
 
     func loadCollabMessages(_ botId: String, peerId: String, limit: Int = 200) async throws -> [ChatMessage] {

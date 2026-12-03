@@ -979,10 +979,14 @@ func (s *HTTPServer) hevcSupported() bool {
 }
 
 func (s *HTTPServer) serverInfo() protocol.ServerInfo {
-	return protocol.BuildServerInfoWithOptions(protocol.ServerCapabilitiesOptions{
+	info := protocol.BuildServerInfoWithOptions(protocol.ServerCapabilitiesOptions{
 		VirtualSupported: s.virtualSupported(),
 		HEVCSupported:    s.hevcSupported(),
 	})
+	if s.hub != nil {
+		info.HostID = s.hub.HostID()
+	}
+	return info
 }
 
 func (s *HTTPServer) handleMeta(w http.ResponseWriter, r *http.Request) {

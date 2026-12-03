@@ -116,6 +116,15 @@ final class HubStore {
     @ObservationIgnored var taskLoadSeq: [String: Int] = [:]
     @ObservationIgnored var rippleLoadSeq: [String: Int] = [:]
     @ObservationIgnored let mediaCache = NSCache<NSString, NSData>()
+    @ObservationIgnored let chatCache = ChatHistoryCache()
+    @ObservationIgnored var activeCacheScope: String? = nil
+    @ObservationIgnored var hydratedMessageBots: Set<String> = []
+    @ObservationIgnored var syncedMessageBots: Set<String> = []
+    @ObservationIgnored var messageEtags: [String: String] = [:]
+    @ObservationIgnored var messageUpdateSeq: Int = 0
+    @ObservationIgnored var messageUpdatedVer: [String: Int] = [:]
+    @ObservationIgnored var sseGen: Int = 0
+    @ObservationIgnored var persistCacheTasks: [String: Task<Void, Never>] = [:]
 
     func supports(_ cap: String) -> Bool {
         if unsupportedCaps.contains(cap) { return false }

@@ -251,6 +251,50 @@ func splitCompactModelDisplay(
     return (label.isEmpty ? fallback : label, nil)
 }
 
+func formatCompactModelSummary(
+    _ rawModel: String,
+    catalogModels: [String]?,
+    displayNames: [String: String]? = nil,
+    fallback: String = ""
+) -> String {
+    let split = splitCompactModelDisplay(
+        rawModel,
+        catalogModels: catalogModels,
+        displayNames: displayNames,
+        fallback: fallback
+    )
+    if let lvl = split.thinkingLevel, !lvl.isEmpty {
+        return "\(split.label) · \(L.t("thinkingLevel_\(lvl)"))"
+    }
+    return split.label
+}
+
+func resolveCatalogForModel(
+    _ rawModel: String,
+    harness: String?,
+    harnesses: [HarnessInfo],
+    models: [String: [String]],
+    modelNames: [String: [String: String]]
+) -> (catalog: [String], displayNames: [String: String]?, matchedHarnessId: String?) {
+    let h = (harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if !h.isEmpty {
+        return (models[h] ?? [], modelNames[h], h)
+    }
+    let trimmed = rawModel.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmed.isEmpty {
+        for info in harnesses {
+            let cat = models[info.id] ?? []
+            if !cat.isEmpty, findGroupedModel(groupModelVariants(cat), rawModel: trimmed) != nil {
+                return (cat, modelNames[info.id], info.id)
+            }
+        }
+    }
+    if let first = harnesses.first {
+        return (models[first.id] ?? [], modelNames[first.id], first.id)
+    }
+    return ([], nil, nil)
+}
+
 private let parenThinkingRegex = try? NSRegularExpression(
     pattern: "\\s*\\((?:off|minimal|low|medium|high|xhigh|extra|max)\\)\\s*$",
     options: .caseInsensitive

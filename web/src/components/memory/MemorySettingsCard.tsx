@@ -31,10 +31,13 @@ import {
 } from '../../lib/memoryApi';
 import { LocalEmbedSection } from './LocalEmbedSection';
 import { MemoryExtrasSection } from './MemoryExtrasSection';
+import { ModelPickerField } from '../ModelPickerField';
 
 interface MemorySettingsCardProps {
   active: boolean;
   settings: SettingsData | null;
+  models: Record<string, string[]>;
+  modelNames?: Record<string, Record<string, string>>;
   memStatus: MemoryStatus | null;
   localEmbedEvent: LocalEmbedStatusEvent | null;
   lang: ResolvedLang;
@@ -42,6 +45,7 @@ interface MemorySettingsCardProps {
   onConfirm?: (opts: ConfirmOptions) => void;
   onSettingsUpdated: (s: SettingsData) => void;
   onReloadSettings: (fresh?: boolean) => Promise<SettingsData>;
+  onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
   onRefreshAll: () => Promise<void>;
   onConfigDirtyChange: (dirty: boolean) => void;
   saveConfigRef: React.MutableRefObject<(() => Promise<boolean>) | null>;
@@ -57,6 +61,8 @@ const EMBED_MODES: readonly [MemoryEmbedMode, string][] = [
 export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
   active,
   settings,
+  models,
+  modelNames = {},
   memStatus,
   localEmbedEvent,
   lang,
@@ -64,6 +70,7 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
   onConfirm,
   onSettingsUpdated,
   onReloadSettings,
+  onLoadModels,
   onRefreshAll,
   onConfigDirtyChange,
   saveConfigRef,
@@ -719,17 +726,22 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
                 htmlFor="sMemDreamModel"
                 dangerouslySetInnerHTML={{ __html: t('memDreamModel') }}
               />
-              <input
+              <ModelPickerField
                 id="sMemDreamModel"
-                className="mono"
-                list="models-global"
-                spellCheck={false}
-                placeholder={t('memDreamModelPh')}
+                title={t('model')}
                 value={dreamModel}
-                onChange={(e) => {
-                  setDreamModel(e.target.value);
+                onChange={(nextVal) => {
+                  if (nextVal === dreamModel) return;
+                  setDreamModel(nextVal);
                   setTouched(true);
                 }}
+                harnesses={(settings?.harnesses || []).filter((h) => h.installed === true)}
+                defaultHarness={settings?.defaultHarness || ''}
+                models={models}
+                modelNames={modelNames}
+                lang={lang}
+                placeholder={t('memDreamModelPh')}
+                onLoadModels={onLoadModels}
               />
             </div>
           </div>

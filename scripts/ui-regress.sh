@@ -23,8 +23,12 @@ Options:
   --gallery <md-path>          Output Markdown gallery path (default: <out>/ui_regression_gallery.md)
   --macos-app <path>           Path to macOS Pebble.app bundle (default: bin/Pebble.app)
   --wails-app <path>           Path to isolated Wails Pebble-wails.app bundle (for wails target)
-  --ios-udid <udid>            Explicit iPhone simulator UDID (default: auto-detect booted; prefers PEBBLE_IOS_SIM_NAME or "iPhone 17 Pro")
-  --ipad-udid <udid>           Explicit iPad simulator UDID (default: auto-detect booted; prefers PEBBLE_IPAD_SIM_NAME or "iPad Pro 11-inch (M5)")
+  --ios-udid <udid>            Explicit iPhone simulator UDID (default: reuse booted standard model,
+                               else boot "iPhone 17 Pro" on demand; prefers PEBBLE_IOS_SIM_NAME)
+  --ipad-udid <udid>           Explicit iPad simulator UDID (default: reuse booted standard model,
+                               else boot "iPad Pro 11-inch (M5)" on demand; prefers PEBBLE_IPAD_SIM_NAME)
+  --keep-sim                   Keep simulators booted by this run after capture (default: shut them
+                               down; ios/ipad run serially and at most 1 simulator is online at a time)
   --android-serial <serial>    Explicit adb device serial (default: auto-detect online device)
   --ios-agent-device <bin>     Optional agent-device binary for iOS (env: PEBBLE_IOS_AGENT_DEVICE)
   --ipad-agent-device <bin>    Optional agent-device binary for iPadOS (env: PEBBLE_IPAD_AGENT_DEVICE)
@@ -400,7 +404,8 @@ sys.exit(1)
 PY
 }
 
-# --- Target Runners (each runs in its own isolated subshell in parallel) ---
+# --- Target Runners (web/macos/android/wails run in parallel; ios/ipad simulators
+# --- run serially under a machine-wide single-simulator lock) ---
 
 run_target_web() {
   local result_json="$1"
@@ -734,6 +739,54 @@ run_target_wails() {
   write_target_result "$result_json" "wails" "$status" "$reason" "terminated Wails pid ${spawned_pid:-none} and removed isolated data dir" "$captures_jsonl"
 }
 
+SIM_APP_BUNDLE="$REPO_ROOT/build/apple-ios-sim/Build/Products/Debug-iphonesimulator/Pebble.app"
+
+sim_is_booted() {
+  local udid="$1"
+  xcrun simctl list devices booted -j 2>/dev/null | python3 -c 'import json,sys
+target = sys.argv[1]
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+for devs in (data.get("devices") or {}).values():
+    for dev in devs or []:
+        if str(dev.get("udid", "")) == target and dev.get("state") == "Booted":
+            sys.exit(0)
+sys.exit(1)' "$udid" 2>/dev/null
+}
+
+sim_boot_and_wait() {
+  local udid="$1"
+  if ! xcrun simctl boot "$udid" >/dev/null 2>&1; then
+    # simctl boot returns non-zero when already booted; treat that as success.
+    if sim_is_booted "$udid"; then
+      return 0
+    fi
+    return 1
+  fi
+  xcrun simctl bootstatus "$udid" -b >/dev/null 2>&1
+}
+
+sim_install_app_bundle() {
+  local udid="$1"
+  if [ -d "$SIM_APP_BUNDLE" ]; then
+    echo "[sim] installing $SIM_APP_BUNDLE onto simulator $udid..." >&2
+    xcrun simctl install "$udid" "$SIM_APP_BUNDLE" >&2
+  fi
+}
+
+sim_shutdown_owned() {
+  local target="$1"
+  local udid="$2"
+  if [ "$KEEP_SIM" -eq 1 ]; then
+    echo "[sim] keeping simulator $udid booted for ${target} (--keep-sim)" >&2
+    return 0
+  fi
+  echo "[sim] shutting down on-demand simulator $udid after ${target} capture (single-sim policy)" >&2
+  xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
+}
+
 run_target_sim() {
   local target="$1"        # ios | ipad
   local sim_kind="$2"      # iphone | ipad
@@ -746,6 +799,7 @@ run_target_sim() {
   local device_id=""
   local viewport_label="${sim_kind} simulator"
   local cleanup_msg=""
+  local booted_by_us=0
 
   if [ -n "$raw_driver" ]; then
     if ! driver_bin="$(resolve_driver_bin "$raw_driver")"; then
@@ -765,8 +819,26 @@ run_target_sim() {
       device_id="$(python3 "$SEED_PY" detect-sim --kind "$sim_kind" || true)"
     fi
     if [ -z "$device_id" ]; then
-      write_target_result "$result_json" "$target" "skipped" "no booted ${sim_kind} simulator detected (boot simulator or pass --${target}-udid)" "none" "$captures_jsonl"
+      # No booted simulator of this kind: resolve the canonical model (any state)
+      # and boot it on demand. Machine-wide policy: at most 1 simulator online.
+      device_id="$(python3 "$SEED_PY" resolve-sim --kind "$sim_kind" || true)"
+    fi
+    if [ -z "$device_id" ]; then
+      write_target_result "$result_json" "$target" "skipped" "no ${sim_kind} simulator found (create the canonical model or pass --${target}-udid)" "none" "$captures_jsonl"
       return 0
+    fi
+    if ! sim_is_booted "$device_id"; then
+      echo "[sim] booting ${sim_kind} simulator $device_id on demand (single-sim policy)" >&2
+      if sim_boot_and_wait "$device_id"; then
+        booted_by_us=1
+      else
+        write_target_result "$result_json" "$target" "skipped" "failed to boot ${sim_kind} simulator $device_id" "none" "$captures_jsonl"
+        return 0
+      fi
+    fi
+    if [ "$booted_by_us" -eq 1 ]; then
+      # simctl install requires a booted device (error 405 on Shutdown)
+      sim_install_app_bundle "$device_id" || true
     fi
     cleanup_msg="simulator $device_id left clean (no daemon spawned)"
   fi
@@ -782,7 +854,11 @@ run_target_sim() {
     fi
   else
     if ! mobile_open_url "$target" "$connect_url" "" "$device_id"; then
-      write_target_result "$result_json" "$target" "skipped" "xcrun simctl openurl failed on simulator $device_id (is Pebble installed?)" "none" "$captures_jsonl"
+      if [ "$booted_by_us" -eq 1 ]; then
+        sim_shutdown_owned "$target" "$device_id"
+        cleanup_msg="shut down on-demand simulator $device_id after openurl failure"
+      fi
+      write_target_result "$result_json" "$target" "skipped" "xcrun simctl openurl failed on simulator $device_id (is Pebble installed?)" "$cleanup_msg" "$captures_jsonl"
       return 0
     fi
   fi
@@ -821,6 +897,14 @@ run_target_sim() {
   elif [ "$any_fail" -eq 1 ]; then
     status="partial"
     reason="Some ${target} screenshots failed sanity check"
+  fi
+  if [ "$booted_by_us" -eq 1 ]; then
+    sim_shutdown_owned "$target" "$device_id"
+    if [ "$KEEP_SIM" -eq 1 ]; then
+      cleanup_msg="simulator $device_id kept booted (--keep-sim)"
+    else
+      cleanup_msg="shut down on-demand simulator $device_id after ${target} capture"
+    fi
   fi
   write_target_result "$result_json" "$target" "$status" "$reason" "$cleanup_msg" "$captures_jsonl"
 }
@@ -1059,6 +1143,9 @@ SANDBOX_BIN=""
 SANDBOX_WEB_DIR=""
 SETTLE_MS=900
 SETTLE_MS_EXPLICIT=0
+KEEP_SIM=0
+SIM_LOCK_FILE="${TMPDIR:-/tmp}/pebble-sim.lock"
+SIM_LOCK_WAIT_SECONDS=1800
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -1110,6 +1197,7 @@ while [ "$#" -gt 0 ]; do
     --web-dir) shift; SANDBOX_WEB_DIR="${1:-}" ;;
     --settle-ms=*) SETTLE_MS="${1#*=}"; SETTLE_MS_EXPLICIT=1 ;;
     --settle-ms) shift; SETTLE_MS="${1:-}"; SETTLE_MS_EXPLICIT=1 ;;
+    --keep-sim) KEEP_SIM=1 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "ERROR: unknown option: $1" >&2; usage; exit 2 ;;
   esac
@@ -1234,6 +1322,33 @@ fi
 
 PIDS=()
 RESULT_FILES=()
+
+# ios/ipad targets run serially inside the orchestration loop under a
+# machine-wide flock so that at most ONE iOS/iPadOS simulator is booted at any
+# time, even across concurrent ui-regress.sh invocations. iOS and iPadOS are
+# BOTH still exercised — just never simultaneously.
+run_target_sim_serial() {
+  local target="$1"
+  local sim_kind="$2"
+  local explicit_udid="$3"
+  local raw_driver="$4"
+  local result_json="$5"
+  local captures_jsonl="$RUN_META_DIR/captures_${target}.jsonl"
+
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>"$SIM_LOCK_FILE"
+    if ! flock -w "$SIM_LOCK_WAIT_SECONDS" 9; then
+      write_target_result "$result_json" "$target" "skipped" "timed out waiting for local simulator lock ($SIM_LOCK_FILE)" "none" "$captures_jsonl"
+      return 0
+    fi
+    run_target_sim "$target" "$sim_kind" "$explicit_udid" "$raw_driver" "$result_json" || true
+    flock -u 9 2>/dev/null || true
+    exec 9>&- 2>/dev/null || true
+  else
+    run_target_sim "$target" "$sim_kind" "$explicit_udid" "$raw_driver" "$result_json" || true
+  fi
+}
+
 for target in ${NORM_TARGETS[@]+"${NORM_TARGETS[@]}"}; do
   res_file="$RUN_META_DIR/result_${target}.json"
   RESULT_FILES+=("$res_file")
@@ -1247,12 +1362,10 @@ for target in ${NORM_TARGETS[@]+"${NORM_TARGETS[@]}"}; do
       PIDS+=("$!")
       ;;
     ios)
-      run_target_sim "ios" "iphone" "$IOS_UDID" "$IOS_AGENT_DEVICE" "$res_file" &
-      PIDS+=("$!")
+      run_target_sim_serial "ios" "iphone" "$IOS_UDID" "$IOS_AGENT_DEVICE" "$res_file"
       ;;
     ipad)
-      run_target_sim "ipad" "ipad" "$IPAD_UDID" "$IPAD_AGENT_DEVICE" "$res_file" &
-      PIDS+=("$!")
+      run_target_sim_serial "ipad" "ipad" "$IPAD_UDID" "$IPAD_AGENT_DEVICE" "$res_file"
       ;;
     android)
       run_target_android "$res_file" &

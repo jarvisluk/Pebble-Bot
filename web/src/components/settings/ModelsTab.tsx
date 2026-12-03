@@ -13,13 +13,14 @@ import { harnessSelectionLabel, installedHarnesses as getInstalledHarnesses } fr
 import { translate } from '../../lib/i18n';
 import { BotAvatar } from '../BotAvatar';
 import { HarnessIcon } from '../HarnessIcon';
-import { ModelCombo } from '../ModelCombo';
+import { ModelPickerField } from '../ModelPickerField';
 
 interface ModelsTabProps {
   active: boolean;
   bots: BotStatus[];
   settings: SettingsData | null;
   models: Record<string, string[]>;
+  modelNames?: Record<string, Record<string, string>>;
   lang: ResolvedLang;
   onToast: (msg: string) => void;
   onSettingsUpdated: (s: SettingsData) => void;
@@ -37,6 +38,7 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
   bots,
   settings,
   models,
+  modelNames = {},
   lang,
   onToast,
   onSettingsUpdated,
@@ -609,24 +611,26 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
               )}
             </div>
             <div className="fld">
-              <label>
+              <label htmlFor="sDefaultModel">
                 {t('defaultModel')} <em>{t('globalDefaultPh')}</em>
               </label>
-              <ModelCombo
+              <ModelPickerField
                 id="sDefaultModel"
+                title={t('defaultModel')}
                 value={defaultModel}
                 onChange={(nextVal) => {
                   if (nextVal === defaultModel) return;
                   setTouchedFields((prev) => ({ ...prev, defaultModel: true }));
                   setDefaultModel(nextVal);
                 }}
-                options={models[defaultHarness] || []}
+                harness={defaultHarness}
+                harnesses={settings?.harnesses}
+                models={models}
+                modelNames={modelNames}
+                lang={lang}
                 placeholder={t('globalDefaultPh')}
-                loadingText={t('ubLoadingModels')}
-                emptyText={t('ubNoModelsFound')}
-                onFocus={() => {
-                  if (defaultHarness) void onLoadModels(defaultHarness);
-                }}
+                defaultRowModel=""
+                onLoadModels={onLoadModels}
               />
             </div>
           </div>
@@ -706,18 +710,22 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
                         </>
                       )}
                     </select>
-                    <input
-                      list={`models-${draft.harness}`}
-                      spellCheck={false}
-                      placeholder={def ? t('defaultModelPh', { model: def }) : t('inheritGlobalPh')}
+                    <ModelPickerField
+                      title={t('model')}
                       value={draft.model}
-                      onFocus={() => void onLoadModels(draft.harness)}
-                      onChange={(e) => {
-                        const nextVal = e.target.value;
+                      onChange={(nextVal) => {
                         if (nextVal === draft.model) return;
                         setTouchedBots((prev) => new Set(prev).add(b.id));
                         setBotDrafts((prev) => ({ ...prev, [b.id]: { ...draft, model: nextVal } }));
                       }}
+                      harness={draft.harness}
+                      harnesses={settings?.harnesses}
+                      models={models}
+                      modelNames={modelNames}
+                      lang={lang}
+                      placeholder={t('inheritGlobalPh')}
+                      resolvedDefaultModel={def}
+                      onLoadModels={onLoadModels}
                     />
                   </div>
                 );

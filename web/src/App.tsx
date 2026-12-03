@@ -185,6 +185,8 @@ export default function App() {
   const unboxAutoPromptedRef = useRef(false);
   const esRef = useRef<EventSource | null>(null);
   const lastEventIdRef = useRef<number>(0);
+  const sseOnlineRef = useRef<boolean>(false);
+  const sseGenRef = useRef<number>(0);
   const langRef = useRef(lang);
   const botsRef = useRef(bots);
   const activeBotIdRef = useRef(activeBotId);
@@ -355,6 +357,8 @@ export default function App() {
     setUnauthorizedHandler(() => {
       esRef.current?.close();
       esRef.current = null;
+      sseOnlineRef.current = false;
+      sseGenRef.current += 1;
       setUnsupportedCaps(new Set());
       setCompatDismissedProto(0);
       setLoginOpen(true);
@@ -435,6 +439,8 @@ export default function App() {
   const {
     loadMessages,
     markMessageUpdated,
+    onBotMessagesMutated,
+    invalidateSyncedBots,
     loadBotTasks,
     loadBotRipples,
     loadBots,
@@ -456,6 +462,8 @@ export default function App() {
     msgsMapRef,
     lastMapRef,
     tasksMapRef,
+    sseOnlineRef,
+    sseGenRef,
     activeBotIdRef,
     activeBotDesktopTargetRef,
     activeDeskTargetRef,
@@ -706,6 +714,8 @@ export default function App() {
   const { connectEvents, maybeAutoOpenUnbox } = useHubEvents({
     esRef,
     lastEventIdRef,
+    sseOnlineRef,
+    sseGenRef,
     activeBotIdRef,
     seenIdsRef,
     msgsMapRef,
@@ -719,6 +729,8 @@ export default function App() {
     loadBots,
     loadMessages,
     markMessageUpdated,
+    onBotMessagesMutated,
+    invalidateSyncedBots,
     loadSettings,
     refreshNodes,
     refreshTakeovers,
@@ -1092,6 +1104,7 @@ export default function App() {
           bots={bots}
           settings={settings}
           models={modelsMap}
+          modelNames={modelNamesMap}
           lang={lang}
           onClose={() => setUnboxOpen(false)}
           onToast={showToast}
@@ -1369,6 +1382,7 @@ export default function App() {
             canCheckUpdate={canCheckUpdate}
             canApplyUpdate={canApplyUpdate}
             models={modelsMap}
+            modelNames={modelNamesMap}
             nodesFromEvents={nodesFromEvents}
             clusterRefreshSeq={clusterRefreshSeq}
             cacheProbeEvent={cacheProbeEvent}
@@ -1543,6 +1557,7 @@ export default function App() {
         tasksMap={tasksMap}
         settings={settings}
         modelsMap={modelsMap}
+        modelNames={modelNamesMap}
         routineRefreshSeq={routineRefreshSeq}
         lang={lang}
         canBindDesktop={hasServerCap('bot.desktop_binding')}

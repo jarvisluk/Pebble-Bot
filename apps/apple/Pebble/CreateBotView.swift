@@ -117,7 +117,8 @@ struct CreateBotView: View {
                         title: hub.t("modelOptional"),
                         harness: harness,
                         text: $model,
-                        placeholder: ph.isEmpty ? hub.t("inheritDefaultPh") : ph,
+                        placeholder: hub.t("inheritDefaultPh"),
+                        resolvedDefaultModel: ph,
                         onError: { err = $0 }
                     )
                 }

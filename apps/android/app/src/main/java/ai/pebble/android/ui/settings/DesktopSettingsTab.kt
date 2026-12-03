@@ -417,17 +417,20 @@ fun DesktopSettingsTab(
                     onRefreshAll = { harnesses.forEach { loadCands(it.id, force = true) } },
                     onValueChange = { deskModel = it; deskTouched = true; onSaved("") },
                     store = store,
+                    title = store.t("deskWorkerModelLabel"),
                 )
             } else {
                 ModelInputWithMenu(
                     value = deskModel,
                     placeholder = store.t("deskWorkerModelPh"),
+                    harness = deskHarness,
                     candidates = store.models[deskHarness].orEmpty(),
                     loading = deskHarness in loadingModelsFor,
                     onLoadCandidates = { loadCands(deskHarness) },
                     onRefreshCandidates = { loadCands(deskHarness, force = true) },
                     onValueChange = { deskModel = it; deskTouched = true; onSaved("") },
                     store = store,
+                    title = store.t("deskWorkerModelLabel"),
                 )
             }
 

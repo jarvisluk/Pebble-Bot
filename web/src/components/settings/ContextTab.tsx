@@ -14,6 +14,8 @@ import { ContextStatsCard } from './ContextStatsCard';
 interface ContextTabProps {
   active: boolean;
   settings: SettingsData | null;
+  models: Record<string, string[]>;
+  modelNames?: Record<string, Record<string, string>>;
   cacheProbeEvent: CacheProbeEvent | null;
   lang: ResolvedLang;
   onToast: (msg: string) => void;
@@ -67,6 +69,8 @@ function parseStrictInt(raw: string): number {
 export const ContextTab: React.FC<ContextTabProps> = ({
   active,
   settings,
+  models,
+  modelNames = {},
   cacheProbeEvent,
   lang,
   onToast,
@@ -635,6 +639,8 @@ export const ContextTab: React.FC<ContextTabProps> = ({
       <CacheWindowsCard
         active={active}
         settings={settings}
+        models={models}
+        modelNames={modelNames}
         lang={lang}
         cacheProbeEvent={cacheProbeEvent}
         onToast={onToast}

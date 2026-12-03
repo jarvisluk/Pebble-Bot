@@ -115,17 +115,41 @@ extension HubStore {
             serverInfo = data.server
             unsupportedCaps = []
             let list = data.bots ?? []
+            let nextScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
+            let sameScope = (nextScope != nil && nextScope == activeCacheScope)
+            let validIds = Set(list.map(\.id))
             bots = list
-            msgs = [:]; last = [:]; unread = [:]; tools = [:]; routines = [:]
+            if !sameScope {
+                cancelAllPersistTasks()
+                msgs = [:]; last = [:]
+                hydratedMessageBots = []; messageEtags = [:]
+            } else {
+                for key in Array(msgs.keys) where !validIds.contains(key) { msgs.removeValue(forKey: key) }
+                for key in Array(last.keys) where !validIds.contains(key) { last.removeValue(forKey: key) }
+                hydratedMessageBots = hydratedMessageBots.intersection(validIds)
+                messageEtags = messageEtags.filter { validIds.contains($0.key) }
+            }
+            sseGen += 1
+            syncedMessageBots = []
+            activeCacheScope = nextScope
+            unread = [:]; tools = [:]; routines = [:]
             tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]
             ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]
             cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil
             resetModelsCache()
+            await hydrateChatCache(scope: nextScope, bots: list, seq: seq)
+            guard seq == connSeq else { return }
             usingStandby = isStandby
             connState = .connected
             connError = ""
 
-            refreshSecondaryState(bots: list, seq: seq)
+            if let bid = activeChat, validIds.contains(bid) {
+                Task { [weak self] in
+                    guard let self, self.connSeq == seq else { return }
+                    try? await self.loadMessages(bid, force: true)
+                }
+            }
+            refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat)
             if !ephemeralPrefs {
                 PushManager.shared.activeChatBotId = { [weak self] in self?.activeChat }
                 PushManager.shared.configureConnection(base: url, token: tok)
@@ -149,8 +173,20 @@ extension HubStore {
                 Task {
                     guard seq == self.connSeq else { return }
                     if let r: MessagesResp = try? await self.callAPI("/api/bots/\(enc(b.id))/messages?limit=10"),
-                       let m = pickLastPreviewMessage(from: r.messages ?? []), seq == self.connSeq {
-                        self.last[b.id] = m
+                       seq == self.connSeq {
+                        let items = r.messages ?? []
+                        if items.count < 10 && !self.hydratedMessageBots.contains(b.id) {
+                            let inMem = self.msgs[b.id] ?? []
+                            let (merged, _) = mergeCachedWithInMemory(cached: items, inMemory: inMem)
+                            self.hydratedMessageBots.insert(b.id)
+                            if self.msgs[b.id] != merged {
+                                self.msgs[b.id] = merged
+                            }
+                            self.persistBotCacheImmediate(botId: b.id, messages: merged, etag: "")
+                        }
+                        if let m = pickLastPreviewMessage(from: items), self.last[b.id] != m {
+                            self.last[b.id] = m
+                        }
                     }
                 }
             }
@@ -231,13 +267,12 @@ extension HubStore {
             let list = d.bots ?? []
             bots = list
             LiveActivityManager.shared.syncBots(list)
+            sseGen += 1
+            invalidateSyncedMessages()
             startStream(baseURL, authToken)
             if let bid = activeChat {
-                let m: MessagesResp = try await callAPI("/api/bots/\(enc(bid))/messages?limit=200")
+                try await loadMessages(bid, force: true)
                 guard seq == connSeq else { return }
-                let loaded = m.messages ?? []
-                msgs[bid] = loaded
-                if let prev = pickLastPreviewMessage(from: loaded) { last[bid] = prev }
             }
             refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat)
         } catch {
@@ -255,13 +290,11 @@ extension HubStore {
         let list = d.bots ?? []
         bots = list
         LiveActivityManager.shared.syncBots(list)
+        sseGen += 1
+        invalidateSyncedMessages()
         if let bid = activeChat {
-            if let m: MessagesResp = try? await callAPI("/api/bots/\(enc(bid))/messages?limit=200"),
-               seq == connSeq {
-                let loaded = m.messages ?? []
-                msgs[bid] = loaded
-                if let prev = pickLastPreviewMessage(from: loaded) { last[bid] = prev }
-            }
+            try? await loadMessages(bid, force: true)
+            guard seq == connSeq else { return }
         }
         refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat)
     }
@@ -353,6 +386,8 @@ extension HubStore {
 
     func removeServer(_ id: String) async {
         servers.removeAll { $0.id == id }
+        let cache = chatCache
+        Task { await cache.removeScope("profile:\(id)") }
         let removingActive = activeServerId == id
         if removingActive { activeServerId = servers.first?.id }
         persistServers()
@@ -362,6 +397,12 @@ extension HubStore {
             await connectProfile(next)
         } else {
             connSeq += 1
+            sseGen += 1
+            cancelAllPersistTasks()
+            activeCacheScope = nil
+            hydratedMessageBots = []
+            syncedMessageBots = []
+            messageEtags = [:]
             stream.stop()
             desktopStream.stopNow()
             desktopStream.clearFallbackCache()
@@ -422,16 +463,40 @@ extension HubStore {
             serverInfo = data.server
             unsupportedCaps = []
             let list = data.bots ?? []
+            let nextScope: String? = ephemeralPrefs ? nil : resolveManagedCacheScope(serverInfo: data.server, baseURL: cleanURL, isRemote: isRemote)
+            let sameScope = (nextScope != nil && nextScope == activeCacheScope)
+            let validIds = Set(list.map(\.id))
             bots = list
-            msgs = [:]; last = [:]; unread = [:]; tools = [:]; routines = [:]
+            if !sameScope {
+                cancelAllPersistTasks()
+                msgs = [:]; last = [:]
+                hydratedMessageBots = []; messageEtags = [:]
+            } else {
+                for key in Array(msgs.keys) where !validIds.contains(key) { msgs.removeValue(forKey: key) }
+                for key in Array(last.keys) where !validIds.contains(key) { last.removeValue(forKey: key) }
+                hydratedMessageBots = hydratedMessageBots.intersection(validIds)
+                messageEtags = messageEtags.filter { validIds.contains($0.key) }
+            }
+            sseGen += 1
+            syncedMessageBots = []
+            activeCacheScope = nextScope
+            unread = [:]; tools = [:]; routines = [:]
             tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]
             ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]
             cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil
             resetModelsCache()
+            await hydrateChatCache(scope: nextScope, bots: list, seq: seq)
+            guard seq == connSeq else { return }
             connState = .connected
             connError = ""
 
-            refreshSecondaryState(bots: list, seq: seq)
+            if let bid = activeChat, validIds.contains(bid) {
+                Task { [weak self] in
+                    guard let self, self.connSeq == seq else { return }
+                    try? await self.loadMessages(bid, force: true)
+                }
+            }
+            refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat)
             if !ephemeralPrefs {
                 PushManager.shared.activeChatBotId = { [weak self] in self?.activeChat }
                 PushManager.shared.configureConnection(base: cleanURL, token: token)
@@ -445,6 +510,12 @@ extension HubStore {
 
     func disconnectManagedEndpoint() {
         connSeq += 1
+        sseGen += 1
+        cancelAllPersistTasks()
+        activeCacheScope = nil
+        hydratedMessageBots = []
+        syncedMessageBots = []
+        messageEtags = [:]
         stream.stop()
         desktopStream.stopNow()
         desktopStream.clearFallbackCache()

@@ -28,6 +28,7 @@ data class ServerInfo(
     val minClientProtocol: Int? = null,
     val minNodeProtocol: Int? = null,
     val version: String? = null,
+    val hostId: String? = null,
     val capabilities: List<String>? = null,
 )
 

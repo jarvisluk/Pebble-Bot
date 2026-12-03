@@ -10,10 +10,13 @@ import type {
 import { api } from '../../lib/api';
 import { harnessSelectionLabel, installedHarnesses as getInstalledHarnesses } from '../../lib/harnesses';
 import { translate } from '../../lib/i18n';
+import { ModelPickerField } from '../ModelPickerField';
 
 interface DesktopTabProps {
   active: boolean;
   settings: SettingsData | null;
+  models: Record<string, string[]>;
+  modelNames?: Record<string, Record<string, string>>;
   lang: ResolvedLang;
   onToast: (msg: string) => void;
   onSettingsUpdated: (s: SettingsData) => void;
@@ -28,6 +31,8 @@ interface DesktopTabProps {
 export const DesktopTab: React.FC<DesktopTabProps> = ({
   active,
   settings,
+  models,
+  modelNames = {},
   lang,
   onToast,
   onSettingsUpdated,
@@ -320,23 +325,29 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
           </select>
         </div>
         <div className="fld">
-          <label>
+          <label htmlFor="sDeskModel">
             {t('deskWorkerModel')} <em>{t('deskWorkerModelHint')}</em>
           </label>
-          <input
+          <ModelPickerField
             id="sDeskModel"
-            className="mono"
-            list={deskHarness ? `models-${deskHarness}` : 'models-global'}
-            placeholder={t('rtModelPh')}
-            spellCheck={false}
+            title={t('deskWorkerModel')}
             value={deskModel}
+            onChange={(nextVal) => {
+              if (nextVal === deskModel) return;
+              setDeskModel(nextVal);
+              setDeskTouched(true);
+            }}
+            harness={deskHarness}
+            harnesses={installed}
+            defaultHarness={settings?.defaultHarness || installed[0]?.id || ''}
+            models={models}
+            modelNames={modelNames}
+            lang={lang}
+            placeholder={t('rtModelPh')}
+            onLoadModels={onLoadModels}
             onFocus={() => {
               if (deskHarness) void onLoadModels(deskHarness);
               else onPreloadAllModels(settings?.harnesses);
-            }}
-            onChange={(e) => {
-              setDeskModel(e.target.value);
-              setDeskTouched(true);
             }}
           />
         </div>

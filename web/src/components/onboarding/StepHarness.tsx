@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { HarnessInfo, SettingsData, SetupTaskStatus } from '../../types';
+import type { HarnessInfo, ResolvedLang, SettingsData, SetupTaskStatus } from '../../types';
 import { api } from '../../lib/api';
+import { formatCompactModelSummary } from '../../lib/composerModel';
 import { HarnessIcon } from '../HarnessIcon';
-import { ModelCombo } from '../ModelCombo';
+import { ModelPickerField } from '../ModelPickerField';
 
 interface StepHarnessProps {
   t: (k: string, vars?: Record<string, string | number>) => string;
@@ -12,6 +13,8 @@ interface StepHarnessProps {
   defaultModel: string;
   onChangeDefaultModel: (v: string) => void;
   models: Record<string, string[]>;
+  modelNames?: Record<string, Record<string, string>>;
+  lang: ResolvedLang;
   loadingModels: Record<string, boolean>;
   busy: boolean;
   onRecheck: () => void;
@@ -30,6 +33,8 @@ export const StepHarness: React.FC<StepHarnessProps> = ({
   defaultModel,
   onChangeDefaultModel,
   models,
+  modelNames = {},
+  lang,
   loadingModels,
   busy,
   onRecheck,
@@ -211,7 +216,15 @@ export const StepHarness: React.FC<StepHarnessProps> = ({
     '';
 
   const advSummary = defaultModel.trim()
-    ? t('ubAdvModelSummaryCustom', { model: defaultModel.trim() })
+    ? t('ubAdvModelSummaryCustom', {
+        model: formatCompactModelSummary(
+          defaultModel.trim(),
+          models[selectedHarness],
+          modelNames[selectedHarness],
+          t,
+          defaultModel.trim()
+        ),
+      })
     : t('ubAdvModelSummaryDefault', { label: hLabel });
 
   const renderHarnessRow = (h: HarnessInfo) => {
@@ -464,19 +477,24 @@ export const StepHarness: React.FC<StepHarnessProps> = ({
               {advConfigOpen && (
                 <div className="unbox-fold-body">
                   <div className="fld">
-                    <label>
+                    <label htmlFor="ubStep1DefaultModel">
                       {t('ubDefaultModelLbl')} <em>{t('ubDefaultModelHint')}</em>
                     </label>
-                    <ModelCombo
+                    <ModelPickerField
                       id="ubStep1DefaultModel"
+                      title={t('ubDefaultModelLbl')}
                       value={defaultModel}
                       onChange={onChangeDefaultModel}
-                      options={models[selectedHarness] || []}
+                      harness={selectedHarness}
+                      harnesses={harnesses}
+                      models={models}
+                      modelNames={modelNames}
+                      lang={lang}
                       loading={Boolean(loadingModels[selectedHarness])}
                       placeholder={t('ubDefaultModelPh')}
-                      loadingText={t('ubLoadingModels')}
-                      emptyText={t('ubNoModelsFound')}
+                      defaultRowModel=""
                       dropUp
+                      onLoadModels={onFetchModels}
                     />
                   </div>
                 </div>

@@ -48,6 +48,7 @@ import ai.pebble.android.data.formatCacheDurationSec
 import ai.pebble.android.data.formatCacheTargetLabel
 import ai.pebble.android.data.formatCacheWindowTtl
 import ai.pebble.android.data.formatCompactModelName
+import ai.pebble.android.data.formatCompactModelSummary
 import ai.pebble.android.data.formatCompactTokens
 import ai.pebble.android.data.formatDurationMs
 import ai.pebble.android.data.formatLastMessagePreview
@@ -63,6 +64,7 @@ import ai.pebble.android.data.normalizePermissionMode
 import ai.pebble.android.data.normalizeSupportedPermissionModes
 import ai.pebble.android.data.pickLastPreviewMessage
 import ai.pebble.android.data.pickModelVariant
+import ai.pebble.android.data.resolveCatalogForModel
 import ai.pebble.android.data.resolveDefaultModel
 import ai.pebble.android.data.resolveGroupDisplayName
 import ai.pebble.android.data.splitCompactModelDisplay
@@ -1279,5 +1281,30 @@ class PebbleCoreTest {
         assertEquals("Gemini 4 Neon", formatModelDisplayName("gemini-4-neon-high", agyNames, stripThinking = true))
         assertEquals("Gemini 4 Neon", resolveGroupDisplayName(neon, agyNames))
         assertEquals("Claude Opus 5.5", resolveGroupDisplayName(opus, null))
+        assertEquals(
+            "Gemini 4 Neon · Extra",
+            formatCompactModelSummary("gemini-4-neon-xhigh", rawAgy, agyNames, t = { if (it == "thinkingLevel_xhigh") "Extra" else it }),
+        )
+        assertEquals(
+            "Orchestrator (Neon)",
+            formatCompactModelSummary("gemini-pro-orchestrator-neon", rawAgy, agyNames),
+        )
+
+        val resolvedMulti = resolveCatalogForModel(
+            rawModel = "gemini-4-neon-xhigh",
+            harness = "",
+            harnesses = listOf(
+                HarnessInfo(id = "codex", label = "Codex", installed = true),
+                HarnessInfo(id = "agy", label = "Antigravity CLI", installed = true),
+            ),
+            models = mapOf(
+                "codex" to listOf("gpt-5.3-codex"),
+                "agy" to rawAgy,
+            ),
+            modelNames = mapOf("agy" to agyNames),
+        )
+        assertEquals("agy", resolvedMulti.matchedHarnessId)
+        assertEquals(rawAgy, resolvedMulti.catalog)
+        assertEquals(agyNames, resolvedMulti.displayNames)
     }
 }

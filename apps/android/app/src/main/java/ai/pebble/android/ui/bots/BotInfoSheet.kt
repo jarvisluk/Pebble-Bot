@@ -157,10 +157,9 @@ fun BotInfoSheet(
         ai.pebble.android.ui.settings.installedHarnessList(store)
     }
 
-    val effectiveModelPlaceholder = remember(editHarness, store.settings, store.langRevision) {
+    val effectiveDefaultRawModel = remember(editHarness, store.settings) {
         val per = store.settings?.defaultModels?.get(editHarness).orEmpty().trim()
-        val ph = per.ifEmpty { resolveDefaultModel(store.settings?.defaultModel.orEmpty().trim(), editHarness) }
-        ph.ifEmpty { store.t("inheritDefaultPh") }
+        per.ifEmpty { resolveDefaultModel(store.settings?.defaultModel.orEmpty().trim(), editHarness) }
     }
 
     val recentMessagesPlaceholder = remember(store.settings, store.langRevision) {
@@ -472,7 +471,7 @@ fun BotInfoSheet(
                 detail = detail,
                 loading = loading,
                 harnesses = harnesses,
-                effectiveModelPlaceholder = effectiveModelPlaceholder,
+                effectiveDefaultModelRaw = effectiveDefaultRawModel,
                 canBindDesktop = canBindDesktop,
                 canIsolateBrowser = canIsolateBrowser,
                 desktopTargetOptions = desktopTargetOptions,

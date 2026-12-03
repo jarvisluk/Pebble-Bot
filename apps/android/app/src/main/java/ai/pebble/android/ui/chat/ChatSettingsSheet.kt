@@ -60,6 +60,7 @@ import ai.pebble.android.data.ModelVariant
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.errText
 import ai.pebble.android.data.findGroupedModel
+import ai.pebble.android.data.formatCompactModelSummary
 import ai.pebble.android.data.formatModelDisplayName
 import ai.pebble.android.data.groupModelVariants
 import ai.pebble.android.data.pickModelVariant
@@ -532,7 +533,7 @@ internal fun ChatSettingsSheet(
                     val allModels = cachedModels.orEmpty()
                     val harnessDefault = resolveHarnessDefaultModel(harnessInfo.id, store.settings)
                     val harnessDefaultDisplay = if (harnessDefault.isNotEmpty()) {
-                        formatModelDisplayName(harnessDefault, harnessNames, stripThinking = true)
+                        formatCompactModelSummary(harnessDefault, allModels, harnessNames, t = { store.t(it) })
                     } else {
                         ""
                     }

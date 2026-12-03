@@ -5,11 +5,13 @@ import {
   clampPermissionMode,
   findGroupedModel,
   formatCompactModelName,
+  formatCompactModelSummary,
   formatModelDisplayName,
   groupModelVariants,
   humanizeModelSlug,
   normalizePermissionMode,
   pickModelVariant,
+  resolveCatalogForModel,
   resolveDefaultModel,
   resolveEffectiveBotModel,
   resolveExplicitBotModel,
@@ -301,4 +303,25 @@ test('groupModelVariants merges multi-level thinking suffixes and preserves sing
   assert.equal(formatModelDisplayName('gemini-4-neon-high', agyNames, true), 'Gemini 4 Neon');
   assert.equal(resolveGroupDisplayName(neon, agyNames), 'Gemini 4 Neon');
   assert.equal(resolveGroupDisplayName(opus, null), 'Claude Opus 5.5');
+  assert.equal(
+    formatCompactModelSummary('gemini-4-neon-xhigh', rawAgy, agyNames, (k) =>
+      k === 'thinkingLevel_xhigh' ? 'Extra' : k
+    ),
+    'Gemini 4 Neon · Extra'
+  );
+  assert.equal(
+    formatCompactModelSummary('gemini-pro-orchestrator-neon', rawAgy, agyNames),
+    'Orchestrator (Neon)'
+  );
+
+  const resolvedMulti = resolveCatalogForModel(
+    'gemini-4-neon-xhigh',
+    '',
+    [{ id: 'codex' }, { id: 'agy' }],
+    { codex: ['gpt-5.3-codex'], agy: rawAgy },
+    { agy: agyNames }
+  );
+  assert.equal(resolvedMulti.matchedHarnessId, 'agy');
+  assert.deepEqual(resolvedMulti.catalog, rawAgy);
+  assert.deepEqual(resolvedMulti.displayNames, agyNames);
 });

@@ -1,14 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import type { BotDetail, DesktopTarget, PermissionMode, ResolvedLang, SettingsData } from '../../types';
-import { clampPermissionMode, resolveHarnessPermissionModes } from '../../lib/composerModel';
+import { clampPermissionMode, resolveDefaultModel, resolveHarnessPermissionModes } from '../../lib/composerModel';
 import { harnessSelectionLabel, installedHarnesses as getInstalledHarnesses } from '../../lib/harnesses';
 import { translate } from '../../lib/i18n';
+import { ModelPickerField } from '../ModelPickerField';
 
 interface BotTechDetailsSectionProps {
   open: boolean;
   detail: BotDetail;
   settings: SettingsData | null;
   models: Record<string, string[]>;
+  modelNames?: Record<string, Record<string, string>>;
   desktopTargets: DesktopTarget[];
   editHarness: string;
   editModel: string;
@@ -38,6 +40,7 @@ export const BotTechDetailsSection: React.FC<BotTechDetailsSectionProps> = ({
   detail,
   settings,
   models,
+  modelNames = {},
   desktopTargets,
   editHarness,
   editModel,
@@ -71,12 +74,6 @@ export const BotTechDetailsSection: React.FC<BotTechDetailsSectionProps> = ({
   }, [open, detail.id]);
 
   const installed = getInstalledHarnesses(settings);
-
-  const resolveBotDefaultModel = (g: string, h: string) => {
-    if (!g) return '';
-    if (!g.includes('/')) return g;
-    return h === '' || h === 'opencode' || h === 'pi' ? g : '';
-  };
 
   return (
     <details
@@ -175,26 +172,26 @@ export const BotTechDetailsSection: React.FC<BotTechDetailsSectionProps> = ({
           </div>
           <div className="fld">
             <label htmlFor="peModel">{t('model')}</label>
-            <input
-              id="peModel"
-              className="mono"
-              list="bot-detail-models"
-              spellCheck={false}
-              placeholder={(() => {
-                const per = settings?.defaultModels?.[editHarness]?.trim() || '';
-                const def =
-                  per || resolveBotDefaultModel((settings?.defaultModel || '').trim(), editHarness);
-                return def ? t('defaultModelPh', { model: def }) : t('inheritGlobalPh');
-              })()}
-              value={editModel}
-              onFocus={() => void onLoadModels(editHarness)}
-              onChange={(e) => onChangeModel(e.target.value)}
-            />
-            <datalist id="bot-detail-models">
-              {(models[editHarness] || []).map((m) => (
-                <option key={m} value={m} />
-              ))}
-            </datalist>
+            {(() => {
+              const per = settings?.defaultModels?.[editHarness]?.trim() || '';
+              const def = per || resolveDefaultModel((settings?.defaultModel || '').trim(), editHarness);
+              return (
+                <ModelPickerField
+                  id="peModel"
+                  title={t('model')}
+                  value={editModel}
+                  onChange={onChangeModel}
+                  harness={editHarness}
+                  harnesses={settings?.harnesses}
+                  models={models}
+                  modelNames={modelNames}
+                  lang={lang}
+                  placeholder={t('inheritGlobalPh')}
+                  resolvedDefaultModel={def}
+                  onLoadModels={onLoadModels}
+                />
+              );
+            })()}
           </div>
         </div>
         {(() => {

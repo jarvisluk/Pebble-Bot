@@ -3,6 +3,7 @@ package ai.pebble.android.ui.desktop
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -34,6 +35,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -87,6 +90,11 @@ import ai.pebble.android.ui.chat.rippleStatusText
 import ai.pebble.android.ui.chat.subBotAvatarSeed
 import ai.pebble.android.ui.chat.taskStatusColors
 import ai.pebble.android.ui.chat.taskStatusText
+import ai.pebble.android.ui.settings.GlobalModelInputWithMenu
+import ai.pebble.android.ui.settings.ModelInputWithMenu
+import ai.pebble.android.ui.settings.harnessLabelForSelection
+import ai.pebble.android.ui.settings.installedHarnessList
+import ai.pebble.android.ui.settings.orderedGlobalHarnesses
 import ai.pebble.android.ui.theme.BotAvatar
 import ai.pebble.android.ui.theme.ConfirmAlertDialog
 import ai.pebble.android.ui.theme.ConfirmItem
@@ -1349,22 +1357,83 @@ internal fun StageRippleView(
                         }
                     }
                 }
-                OutlinedTextField(
-                    value = addHarness,
-                    onValueChange = { addHarness = it },
-                    label = { Text(store.t("taskHarnessLabel"), fontSize = PebbleFont.caption) },
-                    placeholder = { Text(store.t("taskFollowBot"), fontSize = PebbleFont.secondary) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = addModel,
-                    onValueChange = { addModel = it },
-                    label = { Text(store.t("taskModelLabel"), fontSize = PebbleFont.caption) },
-                    placeholder = { Text(store.t("taskModelPh"), fontSize = PebbleFont.secondary) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                val rippleHarnesses = installedHarnessList(store)
+                val effectiveAddHarness = addHarness.trim().ifEmpty {
+                    bot?.harness?.trim().orEmpty().ifEmpty { store.settings?.defaultHarness.orEmpty().trim() }
+                }
+                var addHarnessMenuOpen by remember { mutableStateOf(false) }
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+                            .clickable { addHarnessMenuOpen = true }
+                            .padding(horizontal = 4.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(store.t("taskHarnessLabel"), color = p.text2, fontSize = PebbleFont.secondary, modifier = Modifier.weight(1f))
+                        Text(
+                            text = if (addHarness.isEmpty()) store.t("taskFollowBot") else harnessLabelForSelection(addHarness, store),
+                            color = p.text,
+                            fontSize = PebbleFont.secondary,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Icon(painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.mute)
+                    }
+                    DropdownMenu(
+                        expanded = addHarnessMenuOpen,
+                        onDismissRequest = { addHarnessMenuOpen = false },
+                        containerColor = p.card,
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(store.t("taskFollowBot"), color = p.text, fontSize = PebbleFont.body) },
+                            onClick = {
+                                if (addHarness.isNotEmpty()) {
+                                    addHarness = ""
+                                    addModel = ""
+                                }
+                                addHarnessMenuOpen = false
+                            },
+                        )
+                        rippleHarnesses.forEach { h ->
+                            DropdownMenuItem(
+                                text = { Text(h.title, color = p.text, fontSize = PebbleFont.body) },
+                                onClick = {
+                                    if (h.id != addHarness) {
+                                        addHarness = h.id
+                                        addModel = ""
+                                    }
+                                    addHarnessMenuOpen = false
+                                },
+                            )
+                        }
+                    }
+                }
+                if (effectiveAddHarness.isEmpty()) {
+                    val defH = store.settings?.defaultHarness.orEmpty().ifEmpty { rippleHarnesses.firstOrNull()?.id.orEmpty() }
+                    GlobalModelInputWithMenu(
+                        value = addModel,
+                        placeholder = store.t("taskModelPh"),
+                        harnesses = orderedGlobalHarnesses(rippleHarnesses, defH, store.models),
+                        defaultHarness = defH,
+                        modelsByHarness = store.models,
+                        onValueChange = { addModel = it },
+                        store = store,
+                        label = store.t("taskModelLabel"),
+                        accentColor = pal.accent,
+                    )
+                } else {
+                    ModelInputWithMenu(
+                        value = addModel,
+                        placeholder = store.t("taskModelPh"),
+                        harness = effectiveAddHarness,
+                        onValueChange = { addModel = it },
+                        store = store,
+                        label = store.t("taskModelLabel"),
+                        accentColor = pal.accent,
+                    )
+                }
                 OutlinedTextField(
                     value = addBrief,
                     onValueChange = { addBrief = it },
@@ -1441,20 +1510,87 @@ internal fun StageRippleView(
                     if (switchErr.isNotEmpty()) {
                         StatusTextBanner(text = switchErr, error = true)
                     }
-                    OutlinedTextField(
-                        value = switchHarness,
-                        onValueChange = { switchHarness = it },
-                        label = { Text(store.t("taskHarnessLabel"), fontSize = PebbleFont.caption) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = switchModel,
-                        onValueChange = { switchModel = it },
-                        label = { Text(store.t("taskModelLabel"), fontSize = PebbleFont.caption) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    val rippleHarnesses = installedHarnessList(store)
+                    val effectiveSwitchHarness = switchHarness.trim().ifEmpty {
+                        swMember.harness?.trim().orEmpty()
+                            .ifEmpty { bot?.harness?.trim().orEmpty() }
+                            .ifEmpty { store.settings?.defaultHarness.orEmpty().trim() }
+                    }
+                    var switchHarnessMenuOpen by remember { mutableStateOf(false) }
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+                                .clickable { switchHarnessMenuOpen = true }
+                                .padding(horizontal = 4.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(store.t("taskHarnessLabel"), color = p.text2, fontSize = PebbleFont.secondary, modifier = Modifier.weight(1f))
+                            Text(
+                                text = if (switchHarness.isEmpty()) store.t("taskFollowBot") else harnessLabelForSelection(switchHarness, store),
+                                color = p.text,
+                                fontSize = PebbleFont.secondary,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Icon(painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.mute)
+                        }
+                        DropdownMenu(
+                            expanded = switchHarnessMenuOpen,
+                            onDismissRequest = { switchHarnessMenuOpen = false },
+                            containerColor = p.card,
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(store.t("taskFollowBot"), color = p.text, fontSize = PebbleFont.body) },
+                                onClick = {
+                                    if (switchHarness.isNotEmpty()) {
+                                        switchHarness = ""
+                                        switchModel = ""
+                                    }
+                                    switchHarnessMenuOpen = false
+                                },
+                            )
+                            rippleHarnesses.forEach { h ->
+                                DropdownMenuItem(
+                                    text = { Text(h.title, color = p.text, fontSize = PebbleFont.body) },
+                                    onClick = {
+                                        if (h.id != switchHarness) {
+                                            switchHarness = h.id
+                                            switchModel = ""
+                                        }
+                                        switchHarnessMenuOpen = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    if (effectiveSwitchHarness.isEmpty()) {
+                        val defH = store.settings?.defaultHarness.orEmpty().ifEmpty { rippleHarnesses.firstOrNull()?.id.orEmpty() }
+                        GlobalModelInputWithMenu(
+                            value = switchModel,
+                            placeholder = store.t("taskModelPh"),
+                            harnesses = orderedGlobalHarnesses(rippleHarnesses, defH, store.models),
+                            defaultHarness = defH,
+                            modelsByHarness = store.models,
+                            onValueChange = { switchModel = it },
+                            store = store,
+                            label = store.t("taskModelLabel"),
+                            allowDefault = false,
+                            accentColor = pal.accent,
+                        )
+                    } else {
+                        ModelInputWithMenu(
+                            value = switchModel,
+                            placeholder = store.t("taskModelPh"),
+                            harness = effectiveSwitchHarness,
+                            onValueChange = { switchModel = it },
+                            store = store,
+                            label = store.t("taskModelLabel"),
+                            allowDefault = false,
+                            accentColor = pal.accent,
+                        )
+                    }
                     OutlinedTextField(
                         value = switchReason,
                         onValueChange = { switchReason = it },

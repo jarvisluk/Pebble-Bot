@@ -28,6 +28,14 @@ extension HubStore {
         last[id] = nil
         unread[id] = nil
         tools[id] = nil
+        cancelPersistTask(for: id)
+        hydratedMessageBots.remove(id)
+        syncedMessageBots.remove(id)
+        messageEtags.removeValue(forKey: id)
+        if canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty {
+            let cache = chatCache
+            Task { await cache.deleteBot(scope: scope, botId: id) }
+        }
         if let removedTasks = tasks.removeValue(forKey: id) {
             for t in removedTasks {
                 taskEvents.removeValue(forKey: t.id)
@@ -53,6 +61,10 @@ extension HubStore {
             list.append(msg)
         }
         msgs[botId] = list
+        if !isSyntheticLocalMessage(msg) {
+            messageEtags.removeValue(forKey: botId)
+            scheduleBotCachePersist(botId)
+        }
         if msg.role != "system" && msg.role != "context_rotation" {
             let redundantAgentReply = isRedundantAgentReply(msg, in: list, currentLast: last[botId])
             if !redundantAgentReply {
@@ -83,13 +95,19 @@ extension HubStore {
     }
 
     private func updateIncoming(_ botId: String, _ msg: ChatMessage) {
+        markMessageUpdated(msg.id)
         if var list = msgs[botId], let idx = list.firstIndex(where: { $0.id == msg.id }) {
-            list[idx] = msg
+            let merged = mergeMessageUpdate(existing: list[idx], incoming: msg)
+            list[idx] = merged
             msgs[botId] = list
+            if last[botId]?.id == msg.id {
+                last[botId] = merged
+            }
+        } else if let existingLast = last[botId], existingLast.id == msg.id {
+            last[botId] = mergeMessageUpdate(existing: existingLast, incoming: msg)
         }
-        if last[botId]?.id == msg.id {
-            last[botId] = msg
-        }
+        messageEtags.removeValue(forKey: botId)
+        scheduleBotCachePersist(botId)
     }
 
     private func upsertBot(_ st: BotStatus) {
@@ -98,13 +116,21 @@ extension HubStore {
 
     func startStream(_ url: String, _ tok: String) {
         let seq = connSeq
+        sseGen += 1
+        invalidateSyncedMessages()
         stream.start(base: url, token: tok,
                      onStatus: { [weak self] ok in
                          guard let self, self.connSeq == seq else { return }
+                         if !ok {
+                             self.sseGen += 1
+                             self.invalidateSyncedMessages()
+                         }
                          if self.online != ok { self.online = ok }
                      },
                      onUnauthorized: { [weak self] in
                          guard let self, self.connSeq == seq else { return }
+                         self.sseGen += 1
+                         self.invalidateSyncedMessages()
                          #if os(macOS)
                          if self.managedMode && DesktopHostManager.shared.ready {
                              Task { @MainActor [weak self] in
@@ -289,8 +315,24 @@ extension HubStore {
                     }
                 }
             }
+        case "sync_merged":
+            let synced = (p["messagesSynced"] as? Int) ?? 0
+            if synced > 0 {
+                let seq = connSeq
+                sseGen += 1
+                invalidateSyncedMessages()
+                Task { [weak self] in
+                    guard let self, self.connSeq == seq else { return }
+                    if let bid = self.activeChat {
+                        try? await self.loadMessages(bid, force: true)
+                    }
+                    try? await self.refreshBots()
+                }
+            }
         case "resync_required":
             let seq = connSeq
+            sseGen += 1
+            invalidateSyncedMessages()
             Task { [weak self] in
                 guard let self, self.connSeq == seq else { return }
                 await self.resyncSnapshot()

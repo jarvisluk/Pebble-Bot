@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   BotStatus,
   ConfirmOptions,
@@ -36,6 +36,7 @@ interface SettingsViewProps {
   canCheckUpdate: boolean;
   canApplyUpdate: boolean;
   models: Record<string, string[]>;
+  modelNames?: Record<string, Record<string, string>>;
   nodesFromEvents: NodeInfo[] | null;
   clusterRefreshSeq?: number;
   cacheProbeEvent: CacheProbeEvent | null;
@@ -78,6 +79,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   canCheckUpdate,
   canApplyUpdate,
   models,
+  modelNames = {},
   nodesFromEvents,
   clusterRefreshSeq = 0,
   cacheProbeEvent,
@@ -186,37 +188,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const activePane = !hidden;
 
-  const globalModels = useMemo(() => {
-    const list = settings?.harnesses || [];
-    const defHarness = settings?.defaultHarness || list[0]?.id || 'opencode';
-    const anyInstalled = list.some((h) => h.installed === true);
-    const ordered: typeof list = [];
-    const seenH = new Set<string>();
-    const pushH = (h?: (typeof list)[number]) => {
-      if (!h || seenH.has(h.id)) return;
-      seenH.add(h.id);
-      ordered.push(h);
-    };
-    const def = list.find((h) => h.id === defHarness);
-    if (!anyInstalled || def?.installed) pushH(def);
-    for (const h of list) {
-      if (!anyInstalled || h.installed) pushH(h);
-    }
-    for (const h of list) {
-      if (!anyInstalled || (h.installed && (models[h.id]?.length ?? 0) > 0)) pushH(h);
-    }
-    const seen = new Set<string>();
-    const out: { value: string; label: string }[] = [];
-    for (const h of ordered) {
-      for (const m of models[h.id] || []) {
-        if (seen.has(m)) continue;
-        seen.add(m);
-        out.push({ value: m, label: `${m} (${h.label})` });
-      }
-    }
-    return out;
-  }, [settings?.harnesses, settings?.defaultHarness, models]);
-
   return (
     <section
       id="settingsView"
@@ -259,18 +230,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       <div className="scroll">
         <div id="settingsForm" className="set-body">
-          <datalist id="models-global">
-            {globalModels.map((item) => (
-              <option key={item.value} value={item.value} label={item.label} />
-            ))}
-          </datalist>
-          {(settings?.harnesses || []).map((h) => (
-            <datalist key={h.id} id={`models-${h.id}`}>
-              {(models[h.id] || []).map((m) => (
-                <option key={m} value={m} />
-              ))}
-            </datalist>
-          ))}
           {tab === 'general' && (
             <GeneralTab
               lang={lang}
@@ -296,6 +255,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               bots={bots}
               settings={settings}
               models={models}
+              modelNames={modelNames}
               lang={lang}
               onToast={onToast}
               onSettingsUpdated={onSettingsUpdated}
@@ -312,6 +272,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <ContextTab
               active={activePane}
               settings={settings}
+              models={models}
+              modelNames={modelNames}
               cacheProbeEvent={cacheProbeEvent}
               lang={lang}
               onToast={onToast}
@@ -329,12 +291,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <MemoryTab
               active={activePane}
               settings={settings}
+              models={models}
+              modelNames={modelNames}
               localEmbedEvent={localEmbedEvent}
               lang={lang}
               onToast={onToast}
               onConfirm={onConfirm}
               onSettingsUpdated={onSettingsUpdated}
               onReloadSettings={onReloadSettings}
+              onLoadModels={onLoadModels}
               onDirtyChange={setMemoryDirty}
               saveRef={memorySaveRef}
               resetRef={memoryResetRef}
@@ -344,6 +309,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <DesktopTab
               active={activePane}
               settings={settings}
+              models={models}
+              modelNames={modelNames}
               lang={lang}
               onToast={onToast}
               onSettingsUpdated={onSettingsUpdated}

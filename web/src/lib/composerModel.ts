@@ -212,6 +212,67 @@ export function splitCompactModelDisplay(
   };
 }
 
+export function formatCompactModelSummary(
+  rawModel: string | null | undefined,
+  catalogModels: readonly string[] | null | undefined,
+  displayNames?: Readonly<Record<string, string>> | null,
+  t?: (key: string) => string,
+  fallbackLabel = ''
+): string {
+  const split = splitCompactModelDisplay(rawModel, catalogModels, fallbackLabel, displayNames);
+  if (split.thinkingLevel) {
+    const levelLabel = t ? t(`thinkingLevel_${split.thinkingLevel}`) : split.thinkingLevel;
+    return `${split.label} · ${levelLabel}`;
+  }
+  return split.label;
+}
+
+export interface ResolvedModelCatalog {
+  catalog: readonly string[];
+  displayNames?: Readonly<Record<string, string>>;
+  matchedHarnessId: string;
+}
+
+export function resolveCatalogForModel(
+  rawModel: string | null | undefined,
+  harness: string | null | undefined,
+  harnesses: readonly Pick<HarnessInfo, 'id'>[] | null | undefined,
+  models: Readonly<Record<string, readonly string[]>>,
+  modelNames?: Readonly<Record<string, Readonly<Record<string, string>>>>
+): ResolvedModelCatalog {
+  const h = (harness || '').trim();
+  if (h) {
+    return {
+      catalog: models[h] || [],
+      displayNames: modelNames?.[h],
+      matchedHarnessId: h,
+    };
+  }
+  const list = harnesses || [];
+  const trimmed = (rawModel || '').trim();
+  if (trimmed) {
+    for (const info of list) {
+      const cat = models[info.id] || [];
+      if (cat.length > 0 && findGroupedModel(groupModelVariants(cat), trimmed)) {
+        return {
+          catalog: cat,
+          displayNames: modelNames?.[info.id],
+          matchedHarnessId: info.id,
+        };
+      }
+    }
+  }
+  const first = list[0];
+  if (first) {
+    return {
+      catalog: models[first.id] || [],
+      displayNames: modelNames?.[first.id],
+      matchedHarnessId: first.id,
+    };
+  }
+  return { catalog: [], displayNames: undefined, matchedHarnessId: '' };
+}
+
 const PAREN_THINKING_RE = /\s*\((?:off|minimal|low|medium|high|xhigh|extra|max)\)\s*$/i;
 const MODEL_BRAND_TOKENS: Record<string, string> = {
   gpt: 'GPT',

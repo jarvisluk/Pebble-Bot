@@ -37,6 +37,8 @@ const RESYNC_COOLDOWN_MS = 1500;
 export interface UseHubEventsOpts {
   esRef: React.MutableRefObject<EventSource | null>;
   lastEventIdRef: React.MutableRefObject<number>;
+  sseOnlineRef?: React.MutableRefObject<boolean>;
+  sseGenRef?: React.MutableRefObject<number>;
   activeBotIdRef: React.MutableRefObject<string | null>;
   seenIdsRef?: React.MutableRefObject<Set<string>>;
   msgsMapRef?: React.MutableRefObject<Record<string, ChatMessage[]>>;
@@ -48,8 +50,10 @@ export interface UseHubEventsOpts {
   unboxAutoPromptedRef: React.MutableRefObject<boolean>;
   loginOpenRef: React.MutableRefObject<boolean>;
   loadBots: () => Promise<void>;
-  loadMessages?: (id: string, initial?: boolean) => Promise<void>;
+  loadMessages?: (id: string, initial?: boolean, opts?: { force?: boolean }) => Promise<void>;
   markMessageUpdated?: (msgId: string) => void;
+  onBotMessagesMutated?: (botId: string) => void;
+  invalidateSyncedBots?: () => void;
   loadSettings: (fresh?: boolean) => Promise<SettingsData>;
   refreshNodes: () => Promise<void>;
   refreshTakeovers: () => Promise<void>;
@@ -140,6 +144,9 @@ export function useHubEvents(opts: UseHubEventsOpts) {
         reconnectAttemptRef.current = 0;
       }
       optsRef.current.esRef.current?.close();
+      if (optsRef.current.sseOnlineRef) optsRef.current.sseOnlineRef.current = false;
+      if (optsRef.current.sseGenRef) optsRef.current.sseGenRef.current += 1;
+      optsRef.current.invalidateSyncedBots?.();
       // Do not append a fixed ?since= cursor to the EventSource URL: the server
       // prioritizes ?since= over Last-Event-ID, which would pin every browser
       // reconnect to the initial cursor forever. Native EventSource tracks and
@@ -221,6 +228,11 @@ export function useHubEvents(opts: UseHubEventsOpts) {
 
       es.onerror = () => {
         if (optsRef.current.esRef.current !== es) return;
+        if (es.readyState !== EventSource.OPEN) {
+          if (optsRef.current.sseOnlineRef) optsRef.current.sseOnlineRef.current = false;
+          if (optsRef.current.sseGenRef) optsRef.current.sseGenRef.current += 1;
+          optsRef.current.invalidateSyncedBots?.();
+        }
         runAuthProbe(es.readyState === EventSource.CLOSED);
       };
 
@@ -229,8 +241,11 @@ export function useHubEvents(opts: UseHubEventsOpts) {
         reconnectAttemptRef.current = 0;
         pendingHiddenReconnectRef.current = false;
         openedCount += 1;
+        if (optsRef.current.sseOnlineRef) optsRef.current.sseOnlineRef.current = true;
         if (openedCount > 1 || resyncOnFirstReady) {
           resyncOnFirstReady = false;
+          if (optsRef.current.sseGenRef) optsRef.current.sseGenRef.current += 1;
+          optsRef.current.invalidateSyncedBots?.();
           void triggerResync();
         }
       });
@@ -248,10 +263,12 @@ export function useHubEvents(opts: UseHubEventsOpts) {
           }
         } catch {}
         const cur = optsRef.current;
+        if (cur.sseGenRef) cur.sseGenRef.current += 1;
+        cur.invalidateSyncedBots?.();
         if (!cur.loginOpenRef.current) {
           const activeId = cur.activeBotIdRef.current;
           if (activeId && cur.loadMessages) {
-            void cur.loadMessages(activeId, true).catch(() => {});
+            void cur.loadMessages(activeId, true, { force: true }).catch(() => {});
           }
         }
         void triggerResync(true);
@@ -311,6 +328,7 @@ export function useHubEvents(opts: UseHubEventsOpts) {
         }
         return { ...prev, [m.botId]: [...list, m] };
       });
+      cur.onBotMessagesMutated?.(m.botId);
       if (m.role === 'assistant') {
         const key = messageTurnKey(m);
         if (key) {
@@ -365,6 +383,7 @@ export function useHubEvents(opts: UseHubEventsOpts) {
         if (!existing || existing.id !== m.id) return prev;
         return { ...prev, [m.botId]: mergeMessageUpdate(existing, m) };
       });
+      cur.onBotMessagesMutated?.(m.botId);
     });
 
     on('bot_status', ({ payload: st }: { payload?: BotStatus }) => {
@@ -475,9 +494,11 @@ export function useHubEvents(opts: UseHubEventsOpts) {
       const cur = optsRef.current;
       cur.setClusterRefreshSeq?.((n) => n + 1);
       if (payload && typeof payload.messagesSynced === 'number' && payload.messagesSynced > 0) {
+        if (cur.sseGenRef) cur.sseGenRef.current += 1;
+        cur.invalidateSyncedBots?.();
         const activeId = cur.activeBotIdRef.current;
         if (activeId && cur.loadMessages) {
-          void cur.loadMessages(activeId, true);
+          void cur.loadMessages(activeId, true, { force: true });
         }
         void cur.loadBots().catch(() => {});
       }
@@ -654,6 +675,7 @@ export function useHubEvents(opts: UseHubEventsOpts) {
     return () => {
       clearReconnectTimer();
       pendingHiddenReconnectRef.current = false;
+      if (optsRef.current.sseOnlineRef) optsRef.current.sseOnlineRef.current = false;
       optsRef.current.esRef.current?.close();
     };
   }, [clearReconnectTimer, connectEvents, maybeAutoOpenUnbox]);

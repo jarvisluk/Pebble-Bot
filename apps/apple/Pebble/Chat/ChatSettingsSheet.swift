@@ -276,7 +276,7 @@ struct ChatSettingsSheet: View {
         let resolvedDefault = resolveHarnessDefaultModel(harness.id, settings: hub.settings)
         let resolvedDefaultDisplay = resolvedDefault.isEmpty
             ? ""
-            : formatModelDisplayName(resolvedDefault, displayNames: names, stripThinking: true)
+            : formatCompactModelSummary(resolvedDefault, catalogModels: hub.models[harness.id], displayNames: names)
         let showDefaultRow = matchesDefaultRow(resolvedDefault: resolvedDefault, displayName: resolvedDefaultDisplay)
         let savedCustomModel: String? = {
             guard draftHarness == harness.id, !draftModel.isEmpty, findGroupedModel(catalog, rawModel: draftModel) == nil else {

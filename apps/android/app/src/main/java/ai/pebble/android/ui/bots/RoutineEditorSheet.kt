@@ -87,7 +87,6 @@ import ai.pebble.android.data.RoutineItem
 import ai.pebble.android.data.RoutineRun
 import ai.pebble.android.data.errText
 import ai.pebble.android.data.resolveDefaultModel
-import ai.pebble.android.ui.settings.ModelInputWithMenu
 import ai.pebble.android.ui.settings.localizedMemoryKind
 import ai.pebble.android.ui.settings.settingsHarnessList
 import ai.pebble.android.ui.desktop.H264SurfaceView

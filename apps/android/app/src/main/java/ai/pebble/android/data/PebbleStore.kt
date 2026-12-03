@@ -19,6 +19,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
+import java.io.File
 
 class PebbleStore(context: Context) {
     internal val appContext = context.applicationContext
@@ -29,6 +30,7 @@ class PebbleStore(context: Context) {
     }
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + scopeExceptionHandler)
     internal val stream = EventStream()
+    internal val chatCache = ChatHistoryCache(File(appContext.cacheDir, "chat_history"))
     internal val mediaCache = LinkedHashMap<String, ByteArray>(64, 0.75f, true)
     internal var mediaCacheBytes = 0L
 
@@ -229,6 +231,14 @@ class PebbleStore(context: Context) {
     internal val messageLoadSeq = mutableMapOf<String, Int>()
     internal val taskLoadSeq = mutableMapOf<String, Int>()
     internal val rippleLoadSeq = mutableMapOf<String, Int>()
+    internal var activeCacheScope: String? = null
+    internal val hydratedMessageBots = mutableSetOf<String>()
+    internal val syncedMessageBots = mutableSetOf<String>()
+    internal val messageEtags = mutableMapOf<String, String>()
+    internal var messageUpdateSeq = 0
+    internal val messageUpdatedVer = mutableMapOf<String, Int>()
+    internal var sseGen = 0
+    internal val persistCacheJobs = mutableMapOf<String, Job>()
 
     init {
         L.lang = resolvedLang
@@ -460,6 +470,14 @@ class PebbleStore(context: Context) {
         last.remove(id)
         unread.remove(id)
         tools.remove(id)
+        cancelPersistJob(id)
+        hydratedMessageBots.remove(id)
+        syncedMessageBots.remove(id)
+        messageEtags.remove(id)
+        val scopeKey = activeCacheScope
+        if (!isEphemeralSession && !scopeKey.isNullOrEmpty()) {
+            scope.launch { chatCache.deleteBot(scopeKey, id) }
+        }
         botSteps.remove(id)
         activeBusyBots.remove(id)
         tasks.remove(id)?.forEach { t ->
@@ -488,6 +506,10 @@ class PebbleStore(context: Context) {
             list + msg
         }
         msgs[botId] = next
+        if (!isSyntheticLocalMessage(msg)) {
+            messageEtags.remove(botId)
+            scheduleBotCachePersist(botId)
+        }
         if (msg.role != "system" && msg.role != "context_rotation") {
             val suppressed = shouldSuppressAgentReplyPreview(
                 incoming = msg,
@@ -504,17 +526,25 @@ class PebbleStore(context: Context) {
     }
 
     internal fun updateIncoming(botId: String, msg: ChatMessage) {
+        markMessageUpdated(msg.id)
         val list = msgs[botId]?.toMutableList()
         if (list != null) {
             val idx = list.indexOfFirst { it.id == msg.id }
             if (idx >= 0) {
-                list[idx] = msg
+                val merged = mergeMessageUpdate(list[idx], msg)
+                list[idx] = merged
                 msgs[botId] = list
+                if (last[botId]?.id == msg.id) {
+                    last[botId] = merged
+                }
+            } else if (last[botId]?.id == msg.id) {
+                last[botId] = mergeMessageUpdate(last[botId]!!, msg)
             }
+        } else if (last[botId]?.id == msg.id) {
+            last[botId] = mergeMessageUpdate(last[botId]!!, msg)
         }
-        if (last[botId]?.id == msg.id) {
-            last[botId] = msg
-        }
+        messageEtags.remove(botId)
+        scheduleBotCachePersist(botId)
     }
 
     internal fun upsertBot(st: BotStatus) {
@@ -547,7 +577,7 @@ class PebbleStore(context: Context) {
     suspend fun reconnect() = reconnectImpl()
 
     suspend fun refreshBots() = refreshBotsImpl()
-    suspend fun loadMessages(botId: String) = loadMessagesImpl(botId)
+    suspend fun loadMessages(botId: String, force: Boolean = false) = loadMessagesImpl(botId, force)
     suspend fun loadCollabMessages(botId: String, peerId: String, limit: Int = 200) : List<ChatMessage> = loadCollabMessagesImpl(botId, peerId, limit)
     suspend fun fetchMediaBytes(path: String) : ByteArray = fetchMediaBytesImpl(path)
     suspend fun fetchCommands(botId: String) : List<SlashCommandItem> = fetchCommandsImpl(botId)

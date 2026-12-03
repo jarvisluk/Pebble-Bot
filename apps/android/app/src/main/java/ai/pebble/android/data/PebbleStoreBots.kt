@@ -1,5 +1,6 @@
 package ai.pebble.android.data
 
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
 
@@ -55,14 +56,190 @@ internal fun pickLastPreviewMessage(messages: List<ChatMessage>): ChatMessage? {
     return messages.lastOrNull { it.role != "context_rotation" }
 }
 
-internal suspend fun PebbleStore.loadMessagesImpl(botId: String) {
+internal fun PebbleStore.cancelPersistJob(botId: String) {
+    persistCacheJobs.remove(botId)?.cancel()
+}
+
+internal fun PebbleStore.cancelAllPersistJobs() {
+    persistCacheJobs.values.forEach { it.cancel() }
+    persistCacheJobs.clear()
+}
+
+internal fun PebbleStore.invalidateSyncedMessages() {
+    syncedMessageBots.clear()
+}
+
+internal fun PebbleStore.markMessageUpdated(msgId: String) {
+    if (msgId.isEmpty()) return
+    messageUpdateSeq += 1
+    messageUpdatedVer[msgId] = messageUpdateSeq
+    if (messageUpdatedVer.size > 2000) {
+        val cutoff = messageUpdateSeq - 1500
+        messageUpdatedVer.entries.removeAll { it.value <= cutoff }
+    }
+}
+
+internal fun PebbleStore.collectUpdatedSince(items: List<ChatMessage>, sinceVer: Int): Set<String> {
+    if (messageUpdateSeq <= sinceVer || items.isEmpty()) return emptySet()
+    val out = HashSet<String>()
+    for (m in items) {
+        if (m.id.isNotEmpty() && (messageUpdatedVer[m.id] ?: 0) > sinceVer) {
+            out.add(m.id)
+        }
+    }
+    return out
+}
+
+internal fun PebbleStore.persistBotCacheImmediate(
+    botId: String,
+    messages: List<ChatMessage>,
+    etag: String,
+) {
+    val scopeKey = activeCacheScope
+    if (isEphemeralSession || scopeKey.isNullOrEmpty() || botId.isEmpty()) return
+    cancelPersistJob(botId)
+    scope.launch {
+        chatCache.writeBot(scopeKey, botId, messages, etag)
+    }
+}
+
+internal fun PebbleStore.scheduleBotCachePersist(botId: String) {
+    val scopeKey = activeCacheScope
+    if (isEphemeralSession || scopeKey.isNullOrEmpty() || botId.isEmpty() || botId !in hydratedMessageBots) return
+    cancelPersistJob(botId)
+    persistCacheJobs[botId] = scope.launch {
+        delay(300L)
+        if (isEphemeralSession || activeCacheScope != scopeKey || botId !in hydratedMessageBots) return@launch
+        val latest = msgs[botId] ?: return@launch
+        persistCacheJobs.remove(botId)
+        val etag = messageEtags[botId].orEmpty()
+        chatCache.writeBot(scopeKey, botId, latest, etag)
+    }
+}
+
+internal suspend fun PebbleStore.hydrateChatCache(
+    scopeKey: String?,
+    botList: List<BotStatus>,
+    seq: Int,
+) {
+    if (isEphemeralSession || scopeKey.isNullOrEmpty()) return
+    val botIds = botList.map { it.id }
+    val entries = chatCache.readScope(scopeKey, botIds)
+    if (seq != connSeq || activeCacheScope != scopeKey) return
+    for (b in botList) {
+        if (b.id in hydratedMessageBots) continue
+        val entry = entries[b.id] ?: continue
+        val inMem = msgs[b.id].orEmpty()
+        val hydrated = mergeCachedWithInMemory(entry.messages, inMem)
+        hydratedMessageBots.add(b.id)
+        if (!hydrated.dirty && entry.etag.isNotEmpty()) {
+            messageEtags[b.id] = entry.etag
+        } else {
+            messageEtags.remove(b.id)
+        }
+        if (msgs[b.id] != hydrated.messages) {
+            msgs[b.id] = hydrated.messages
+        }
+        if (last[b.id] == null) {
+            pickLastPreviewMessage(hydrated.messages)?.let { last[b.id] = it }
+        }
+        if (hydrated.dirty) {
+            persistBotCacheImmediate(b.id, hydrated.messages, "")
+        }
+    }
+    val validIds = botIds.toHashSet()
+    scope.launch {
+        chatCache.pruneScope(scopeKey, validIds)
+    }
+}
+
+internal suspend fun PebbleStore.ensureBotHydratedFromCache(botId: String) {
+    val scopeKey = activeCacheScope
+    if (isEphemeralSession || scopeKey.isNullOrEmpty() || botId.isEmpty()) return
+    if (botId in hydratedMessageBots || botId in syncedMessageBots) return
+    val entry = chatCache.readBot(scopeKey, botId) ?: return
+    if (activeCacheScope != scopeKey || botId in hydratedMessageBots || botId in syncedMessageBots) return
+    val inMem = msgs[botId].orEmpty()
+    val hydrated = mergeCachedWithInMemory(entry.messages, inMem)
+    hydratedMessageBots.add(botId)
+    if (!hydrated.dirty && entry.etag.isNotEmpty()) {
+        messageEtags[botId] = entry.etag
+    } else {
+        messageEtags.remove(botId)
+    }
+    if (msgs[botId] != hydrated.messages) {
+        msgs[botId] = hydrated.messages
+    }
+    if (last[botId] == null) {
+        pickLastPreviewMessage(hydrated.messages)?.let { last[botId] = it }
+    }
+    if (hydrated.dirty) {
+        persistBotCacheImmediate(botId, hydrated.messages, "")
+    }
+}
+
+internal suspend fun PebbleStore.loadMessagesImpl(botId: String, force: Boolean = false) {
     if (baseURL.isEmpty()) return
+    ensureBotHydratedFromCache(botId)
+    if (!force && online && botId in syncedMessageBots && botId in hydratedMessageBots) {
+        return
+    }
     val seq = (messageLoadSeq[botId] ?: 0) + 1
     messageLoadSeq[botId] = seq
-    val list = api.call<MessagesResp>("/api/bots/${encodeURIComponent(botId)}/messages?limit=200").messages.orEmpty()
-    if (messageLoadSeq[botId] != seq) return
-    msgs[botId] = list
-    pickLastPreviewMessage(list)?.let { last[botId] = it }
+    val connSeqAtStart = connSeq
+    val scopeAtStart = activeCacheScope
+    val sseOnlineAtStart = online
+    val sseGenAtStart = sseGen
+    val sentEtag = messageEtags[botId].orEmpty()
+    val fetchStartUpdateSeq = messageUpdateSeq
+    val preFetchIds = msgs[botId].orEmpty().mapNotNull { it.id.takeIf(String::isNotEmpty) }.toHashSet()
+
+    val res = api.fetchMessages(botId = botId, limit = 200, etag = sentEtag)
+    if (messageLoadSeq[botId] != seq || connSeq != connSeqAtStart || activeCacheScope != scopeAtStart) return
+
+    when (res) {
+        is ApiClient.MessagesFetchResult.NotModified -> {
+            hydratedMessageBots.add(botId)
+            if (sseOnlineAtStart && online && sseGen == sseGenAtStart) {
+                syncedMessageBots.add(botId)
+            }
+            if (last[botId] == null) {
+                msgs[botId]?.let { pickLastPreviewMessage(it) }?.let { last[botId] = it }
+            }
+        }
+        is ApiClient.MessagesFetchResult.Modified -> {
+            val cur = msgs[botId].orEmpty()
+            val updatedIds = collectUpdatedSince(cur, fetchStartUpdateSeq)
+            val mergedRes = mergeFetchedMessages(
+                fetched = res.messages,
+                current = cur,
+                preFetchIds = preFetchIds,
+                updatedIds = updatedIds,
+            )
+            val effectiveEtag = if (mergedRes.hasConcurrentDurableChange) "" else res.etag
+            if (effectiveEtag.isNotEmpty()) {
+                messageEtags[botId] = effectiveEtag
+            } else {
+                messageEtags.remove(botId)
+            }
+            hydratedMessageBots.add(botId)
+            if (sseOnlineAtStart && online && sseGen == sseGenAtStart) {
+                syncedMessageBots.add(botId)
+            }
+            if (msgs[botId] != mergedRes.messages) {
+                msgs[botId] = mergedRes.messages
+            }
+            val nextPreview = pickLastPreviewMessage(mergedRes.messages)
+            if (nextPreview != null) {
+                if (last[botId] != nextPreview) {
+                    last[botId] = nextPreview
+                }
+            } else if (last[botId]?.id in preFetchIds) {
+                last.remove(botId)
+            }
+            persistBotCacheImmediate(botId, mergedRes.messages, effectiveEtag)
+        }
+    }
 }
 
 internal suspend fun PebbleStore.loadCollabMessagesImpl(botId: String, peerId: String, limit: Int = 200): List<ChatMessage> {

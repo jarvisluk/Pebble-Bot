@@ -161,6 +161,7 @@ struct SettingsModelsTab: View {
                         }
                     ),
                     placeholder: hub.t("globalDefaultPh"),
+                    defaultRowModel: "",
                     onError: { error = $0 }
                 )
             }
@@ -252,7 +253,8 @@ struct SettingsModelsTab: View {
                                     saved = ""
                                 }
                             ),
-                            placeholder: ph.isEmpty ? hub.t("inheritDefaultPh") : ph,
+                            placeholder: hub.t("inheritDefaultPh"),
+                            resolvedDefaultModel: ph,
                             onError: { error = $0 }
                         )
                     }

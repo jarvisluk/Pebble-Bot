@@ -23,7 +23,7 @@ export interface UseHubActionsOpts {
   inputRef: React.RefObject<HTMLTextAreaElement | null>;
   closeAllOverlays: () => void;
   confirmLeaveSettingsThen: (proceed: () => void, isTabSwitch?: boolean) => void;
-  loadMessages: (id: string, initial?: boolean) => Promise<void>;
+  loadMessages: (id: string, initial?: boolean, opts?: { force?: boolean }) => Promise<void>;
   loadBotTasks: (id: string) => Promise<void>;
   loadBotRipples: (id: string) => Promise<void>;
   loadBots: () => Promise<void>;

@@ -57,7 +57,7 @@ internal fun BotTechDetailsCard(
     detail: BotStatus?,
     loading: Boolean,
     harnesses: List<HarnessInfo>,
-    effectiveModelPlaceholder: String,
+    effectiveDefaultModelRaw: String,
     canBindDesktop: Boolean,
     canIsolateBrowser: Boolean,
     desktopTargetOptions: List<Pair<String, String>>,
@@ -152,7 +152,8 @@ internal fun BotTechDetailsCard(
                     Text(store.t("statModel"), color = p.text2, fontSize = PebbleFont.secondary)
                     ModelInputWithMenu(
                         value = editModel,
-                        placeholder = effectiveModelPlaceholder,
+                        placeholder = store.t("inheritDefaultPh"),
+                        harness = editHarness,
                         candidates = store.models[editHarness].orEmpty(),
                         loading = loadingModels,
                         onLoadCandidates = {
@@ -181,6 +182,9 @@ internal fun BotTechDetailsCard(
                         },
                         onValueChange = { onEditModelChange(it) },
                         store = store,
+                        title = store.t("statModel"),
+                        resolvedDefaultModel = effectiveDefaultModelRaw,
+                        accentColor = pal.accent,
                     )
                     val permModes = store.supportedPermissionModes(editHarness)
                     val activePermMode = store.clampPermissionMode(editPermMode, editHarness)

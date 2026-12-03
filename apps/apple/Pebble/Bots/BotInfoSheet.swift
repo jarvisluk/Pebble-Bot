@@ -38,10 +38,11 @@ struct BotInfoSheet: View {
         installedHarnessList(from: hub).map { ($0.id, $0.title) }
     }
 
-    private var effectiveModelPlaceholder: String {
+    private var effectiveDefaultRawModel: String {
         let per = (hub.settings?.defaultModels?[editHarness] ?? "").trimmingCharacters(in: .whitespaces)
-        let ph = per.isEmpty ? resolveDefaultModel((hub.settings?.defaultModel ?? "").trimmingCharacters(in: .whitespaces), editHarness) : per
-        return ph.isEmpty ? hub.t("inheritDefaultPh") : ph
+        return per.isEmpty
+            ? resolveDefaultModel((hub.settings?.defaultModel ?? "").trimmingCharacters(in: .whitespaces), editHarness)
+            : per
     }
 
     private var dirty: Bool {
@@ -166,7 +167,9 @@ struct BotInfoSheet: View {
                                 title: hub.t("statModel"),
                                 harness: editHarness,
                                 text: $editModel,
-                                placeholder: effectiveModelPlaceholder,
+                                placeholder: hub.t("inheritDefaultPh"),
+                                resolvedDefaultModel: effectiveDefaultRawModel,
+                                accentColor: pal.accent,
                                 onError: { err = $0 }
                             )
                         }

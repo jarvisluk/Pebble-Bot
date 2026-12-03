@@ -23,6 +23,7 @@ interface AppOverlaysProps {
   tasksMap: Record<string, BotTask[]>;
   settings: SettingsData | null;
   modelsMap: Record<string, string[]>;
+  modelNames?: Record<string, Record<string, string>>;
   routineRefreshSeq: number;
   lang: ResolvedLang;
   canBindDesktop: boolean;
@@ -64,6 +65,7 @@ export const AppOverlays: React.FC<AppOverlaysProps> = ({
   tasksMap,
   settings,
   modelsMap,
+  modelNames = {},
   routineRefreshSeq,
   lang,
   canBindDesktop,
@@ -109,6 +111,7 @@ export const AppOverlays: React.FC<AppOverlaysProps> = ({
       nodes={nodes}
       settings={settings}
       models={modelsMap}
+      modelNames={modelNames}
       routineRefreshSeq={routineRefreshSeq}
       lang={lang}
       canBindDesktop={canBindDesktop}
@@ -153,6 +156,7 @@ export const AppOverlays: React.FC<AppOverlaysProps> = ({
       bots={bots}
       settings={settings}
       models={modelsMap}
+      modelNames={modelNames}
       lang={lang}
       onClose={() => setCreateOpen(false)}
       onCreated={async (st) => {

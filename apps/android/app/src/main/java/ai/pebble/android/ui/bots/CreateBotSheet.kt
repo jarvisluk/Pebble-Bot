@@ -412,7 +412,8 @@ fun CreateBotSheet(
 
                         ModelInputWithMenu(
                             value = model,
-                            placeholder = ph.ifEmpty { store.t("inheritDefaultPh") },
+                            placeholder = store.t("inheritDefaultPh"),
+                            harness = harness,
                             candidates = cands,
                             loading = harness in loadingModelsFor,
                             onLoadCandidates = { loadCands(harness) },
@@ -420,6 +421,7 @@ fun CreateBotSheet(
                             onValueChange = { model = it },
                             store = store,
                             label = store.t("modelOptional"),
+                            resolvedDefaultModel = ph,
                         )
                     }
                 }

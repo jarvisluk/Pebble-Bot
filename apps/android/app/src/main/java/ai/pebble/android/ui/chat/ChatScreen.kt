@@ -31,8 +31,8 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -128,7 +128,8 @@ fun ChatScreen(
     val p = LocalPalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
+    val listState = remember(botId) { LazyListState() }
+    var didInitialScroll by remember(botId) { mutableStateOf(false) }
 
     var input by remember(botId) { mutableStateOf("") }
     var sending by remember(botId) { mutableStateOf(false) }
@@ -194,14 +195,20 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(timelineEntries.size, botApprovals.size, botQuestions.size, bot?.isBusy, scrollRequest?.seq) {
+    LaunchedEffect(botId, timelineEntries.size, botApprovals.size, botQuestions.size, bot?.isBusy, scrollRequest?.seq) {
         val req = scrollRequest?.takeIf { it.botId == botId }
         if (timelineEntries.isNotEmpty() || botApprovals.isNotEmpty() || botQuestions.isNotEmpty()) {
             if (req?.position == "top") {
+                didInitialScroll = true
                 runCatching { listState.scrollToItem(0) }
             } else {
                 val total = timelineEntries.size + botApprovals.size + botQuestions.size + 1
-                runCatching { listState.animateScrollToItem(total) }
+                if (!didInitialScroll) {
+                    didInitialScroll = true
+                    runCatching { listState.scrollToItem(total) }
+                } else {
+                    runCatching { listState.animateScrollToItem(total) }
+                }
             }
         }
     }

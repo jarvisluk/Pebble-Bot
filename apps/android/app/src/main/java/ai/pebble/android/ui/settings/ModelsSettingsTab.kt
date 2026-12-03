@@ -405,6 +405,7 @@ fun ModelsSettingsTab(
                 ModelInputWithMenu(
                     value = defaultModel,
                     placeholder = store.t("globalDefaultPh"),
+                    harness = defaultHarness,
                     candidates = store.models[defaultHarness].orEmpty(),
                     loading = defaultHarness in loadingModelsFor,
                     onLoadCandidates = { loadCands(defaultHarness) },
@@ -417,6 +418,8 @@ fun ModelsSettingsTab(
                         }
                     },
                     store = store,
+                    title = store.t("defaultModel"),
+                    defaultRowModel = "",
                 )
             }
 
@@ -519,7 +522,8 @@ fun ModelsSettingsTab(
                         }
                         ModelInputWithMenu(
                             value = d.model,
-                            placeholder = ph.ifEmpty { store.t("inheritDefaultPh") },
+                            placeholder = store.t("inheritDefaultPh"),
+                            harness = d.harness,
                             candidates = store.models[d.harness].orEmpty(),
                             loading = d.harness in loadingModelsFor,
                             onLoadCandidates = { loadCands(d.harness) },
@@ -532,6 +536,8 @@ fun ModelsSettingsTab(
                                 }
                             },
                             store = store,
+                            title = store.t("statModel"),
+                            resolvedDefaultModel = ph,
                         )
                     }
                 }
