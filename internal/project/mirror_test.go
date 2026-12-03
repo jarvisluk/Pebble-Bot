@@ -322,3 +322,80 @@ func TestMirrorInspectLogDiffAndVerifyRootCommit(t *testing.T) {
 		t.Fatalf("VerifyRootCommit unrelated = %v, want ErrRootCommitMismatch", err)
 	}
 }
+
+func TestMirrorDiffNoExtDiffAndTimezoneSafeTimestamps(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewMirrorManagerFromStateDir(t.TempDir())
+	mirrorPath, err := mgr.EnsureMirror(ctx, "tzproj")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Plant malicious diff.external in mirror config AND GIT_EXTERNAL_DIFF in env.
+	marker := filepath.Join(t.TempDir(), "ext-diff-ran")
+	testRunGit(t, mirrorPath, "config", "diff.external", "sh -c 'touch "+marker+"'")
+	t.Setenv("GIT_EXTERNAL_DIFF", "sh -c 'touch "+marker+"'")
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'diff.external=sh -c \"touch "+marker+"\"'")
+
+	baseRepo := initTestRepo(t, map[string]string{"a.txt": "v1\n"})
+
+	// Create two diverged node commits with different timezones where string comparison
+	// would pick the wrong winner:
+	// - node-cst: 2026-12-03T10:00:00+08:00 (= 02:00:00Z, EARLIER!)
+	// - node-utc: 2026-12-03T05:00:00+00:00 (= 05:00:00Z, NEWER by 3h!)
+	nodeCST := filepath.Join(t.TempDir(), "nodeCST")
+	testRunGit(t, "", "clone", baseRepo, nodeCST)
+	_ = os.WriteFile(filepath.Join(nodeCST, "a.txt"), []byte("cst\n"), 0o644)
+	cmdCST := exec.Command("git", "-c", "core.hooksPath="+os.DevNull, "commit", "-am", "cst commit")
+	cmdCST.Dir = nodeCST
+	cmdCST.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=t@e.com",
+		"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=t@e.com",
+		"GIT_AUTHOR_DATE=2026-12-03T10:00:00+08:00",
+		"GIT_COMMITTER_DATE=2026-12-03T10:00:00+08:00",
+	)
+	if out, err := cmdCST.CombinedOutput(); err != nil {
+		t.Fatalf("cst commit: %v\n%s", err, string(out))
+	}
+	testRunGit(t, nodeCST, "push", mirrorPath, "+refs/heads/main:refs/nodes/node-cst/heads/main")
+
+	nodeUTC := filepath.Join(t.TempDir(), "nodeUTC")
+	testRunGit(t, "", "clone", baseRepo, nodeUTC)
+	_ = os.WriteFile(filepath.Join(nodeUTC, "a.txt"), []byte("utc\n"), 0o644)
+	cmdUTC := exec.Command("git", "-c", "core.hooksPath="+os.DevNull, "commit", "-am", "utc commit")
+	cmdUTC.Dir = nodeUTC
+	cmdUTC.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=t@e.com",
+		"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=t@e.com",
+		"GIT_AUTHOR_DATE=2026-12-03T05:00:00+00:00",
+		"GIT_COMMITTER_DATE=2026-12-03T05:00:00+00:00",
+	)
+	if out, err := cmdUTC.CombinedOutput(); err != nil {
+		t.Fatalf("utc commit: %v\n%s", err, string(out))
+	}
+	testRunGit(t, nodeUTC, "push", mirrorPath, "+refs/heads/main:refs/nodes/node-utc/heads/main")
+
+	// DiffRefs must NOT trigger diff.external or GIT_EXTERNAL_DIFF.
+	diff, err := mgr.DiffRefs(ctx, "tzproj", "refs/nodes/node-cst/heads/main", "refs/nodes/node-utc/heads/main", 0)
+	if err != nil {
+		t.Fatalf("DiffRefs: %v", err)
+	}
+	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+		t.Fatal("CRITICAL: diff.external / GIT_EXTERNAL_DIFF executed during DiffRefs")
+	}
+	if !strings.Contains(diff.Patch, "+utc") {
+		t.Errorf("unexpected diff patch:\n%s", diff.Patch)
+	}
+
+	// InspectMirror must pick node-utc (05:00Z) over node-cst (10:00+08:00 = 02:00Z) as newest baseline.
+	st, err := mgr.InspectMirror(ctx, "tzproj")
+	if err != nil {
+		t.Fatalf("InspectMirror: %v", err)
+	}
+	if st.UpdatedAt != "2026-12-03T05:00:00Z" {
+		t.Errorf("UpdatedAt = %q, want 2026-12-03T05:00:00Z", st.UpdatedAt)
+	}
+	if len(st.Comparisons) != 1 || st.Comparisons[0].BaselineName != "node-utc" {
+		t.Errorf("expected baseline node-utc (newer instant), got %+v", st.Comparisons)
+	}
+}

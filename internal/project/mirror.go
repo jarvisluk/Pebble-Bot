@@ -108,7 +108,7 @@ func (m *MirrorManager) ensureMirrorLocked(ctx context.Context, mirrorPath strin
 
 	settings := [][2]string{
 		{"core.logAllRefUpdates", "true"},
-		{"core.hooksPath", "/dev/null"},
+		{"core.hooksPath", os.DevNull},
 		{"receive.denyNonFastForwards", "false"},
 		{"receive.denyDeletes", "false"},
 		{"http.receivepack", "true"},
@@ -291,7 +291,7 @@ func detectUpstreamDefaultBranch(ctx context.Context, mirrorPath string, authEnv
 			rest := strings.TrimPrefix(line, "ref: refs/heads/")
 			branch, _, _ := strings.Cut(rest, "\t")
 			branch = strings.TrimSpace(branch)
-			if branch != "" {
+			if branch != "" && ValidateBranchName(branch) == nil {
 				return branch
 			}
 		}
@@ -345,7 +345,7 @@ func detectMirrorRootCommit(ctx context.Context, mirrorPath, defaultBranch strin
 	}
 	candidates = append(candidates, "refs/upstream/heads/main", "refs/upstream/heads/master")
 	for _, ref := range candidates {
-		if sha, err := runGitReadOnly(ctx, mirrorPath, "rev-list", "--max-parents=0", "--first-parent", ref); err == nil {
+		if sha, err := runGitReadOnly(ctx, mirrorPath, "rev-list", "--max-parents=0", "--first-parent", ref, "--"); err == nil {
 			if root := lastNonEmptyLine(sha); root != "" {
 				return root
 			}
@@ -356,6 +356,44 @@ func detectMirrorRootCommit(ctx context.Context, mirrorPath, defaultBranch strin
 		return ""
 	}
 	return lastNonEmptyLine(out)
+}
+
+func normalizeTimestampUTC(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t.UTC().Format(time.RFC3339)
+	}
+	return s
+}
+
+func isAfterTimestamp(cand, best string) bool {
+	if cand == "" {
+		return false
+	}
+	if best == "" {
+		return true
+	}
+	tCand, err1 := time.Parse(time.RFC3339, cand)
+	tBest, err2 := time.Parse(time.RFC3339, best)
+	if err1 == nil && err2 == nil {
+		return tCand.After(tBest)
+	}
+	return cand > best
+}
+
+func equalTimestamp(a, b string) bool {
+	if a == b {
+		return true
+	}
+	tA, err1 := time.Parse(time.RFC3339, a)
+	tB, err2 := time.Parse(time.RFC3339, b)
+	if err1 == nil && err2 == nil {
+		return tA.Equal(tB)
+	}
+	return false
 }
 
 func lastNonEmptyLine(s string) string {
@@ -483,7 +521,7 @@ func (m *MirrorManager) InspectMirrorWithNamespace(ctx context.Context, projectI
 		author := ""
 		subject := ""
 		if len(parts) > 2 {
-			committedAt = strings.TrimSpace(parts[2])
+			committedAt = normalizeTimestampUTC(parts[2])
 		}
 		if len(parts) > 3 {
 			author = strings.TrimSpace(parts[3])
@@ -491,7 +529,7 @@ func (m *MirrorManager) InspectMirrorWithNamespace(ctx context.Context, projectI
 		if len(parts) > 4 {
 			subject = strings.TrimSpace(parts[4])
 		}
-		if committedAt > latestUpdated {
+		if isAfterTimestamp(committedAt, latestUpdated) {
 			latestUpdated = committedAt
 		}
 		shortSHA := sha
@@ -534,7 +572,7 @@ func (m *MirrorManager) InspectMirrorWithNamespace(ctx context.Context, projectI
 				}
 				nodeMap[nodeID] = nm
 			}
-			if committedAt > nm.UpdatedAt {
+			if isAfterTimestamp(committedAt, nm.UpdatedAt) {
 				nm.UpdatedAt = committedAt
 			}
 			switch {
@@ -589,12 +627,12 @@ func (m *MirrorManager) InspectMirrorWithNamespace(ctx context.Context, projectI
 		}
 		upUpdated := ""
 		for _, r := range upBranches {
-			if r.CommittedAt > upUpdated {
+			if isAfterTimestamp(r.CommittedAt, upUpdated) {
 				upUpdated = r.CommittedAt
 			}
 		}
 		for _, r := range upTags {
-			if r.CommittedAt > upUpdated {
+			if isAfterTimestamp(r.CommittedAt, upUpdated) {
 				upUpdated = r.CommittedAt
 			}
 		}
@@ -687,8 +725,8 @@ func computeBranchComparisons(ctx context.Context, mirrorPath string, upstream *
 				if cand.ref.SHA != best.ref.SHA && isAncestor(ctx, mirrorPath, cand.ref.SHA, best.ref.SHA) {
 					continue
 				}
-				if cand.ref.CommittedAt > best.ref.CommittedAt ||
-					(cand.ref.CommittedAt == best.ref.CommittedAt && cand.nodeID < best.nodeID) {
+				if isAfterTimestamp(cand.ref.CommittedAt, best.ref.CommittedAt) ||
+					(equalTimestamp(cand.ref.CommittedAt, best.ref.CommittedAt) && cand.nodeID < best.nodeID) {
 					best = cand
 				}
 			}
@@ -758,7 +796,7 @@ func computeBranchComparisons(ctx context.Context, mirrorPath string, upstream *
 }
 
 func revListLeftRightCount(ctx context.Context, dir, leftRef, rightRef string) (leftOnly, rightOnly int) {
-	out, err := runGitReadOnly(ctx, dir, "rev-list", "--left-right", "--count", leftRef+"..."+rightRef)
+	out, err := runGitReadOnly(ctx, dir, "rev-list", "--left-right", "--count", leftRef+"..."+rightRef, "--")
 	if err != nil {
 		return 0, 0
 	}
@@ -877,16 +915,16 @@ func (m *MirrorManager) DiffRefs(ctx context.Context, projectID, fromRef, toRef 
 		return nil, newError(ErrCodeInvalidRef, fmt.Sprintf("toRef %q not found in project %q", toRef, projectID), err)
 	}
 
-	statusOut, err := runGitReadOnly(ctx, mirrorPath, "diff", "--name-status", "--no-renames", fromRef, toRef, "--")
+	statusOut, err := runGitReadOnly(ctx, mirrorPath, "diff", "--no-ext-diff", "--no-textconv", "--name-status", "--no-renames", fromRef, toRef, "--")
 	if err != nil {
 		return nil, err
 	}
-	numOut, err := runGitReadOnly(ctx, mirrorPath, "diff", "--numstat", "--no-renames", fromRef, toRef, "--")
+	numOut, err := runGitReadOnly(ctx, mirrorPath, "diff", "--no-ext-diff", "--no-textconv", "--numstat", "--no-renames", fromRef, toRef, "--")
 	if err != nil {
 		return nil, err
 	}
 	patchRaw, truncated, err := runGitRaw(ctx, mirrorPath, []string{"GIT_OPTIONAL_LOCKS=0"}, maxBytes,
-		"diff", "--no-color", fromRef, toRef, "--")
+		"diff", "--no-ext-diff", "--no-textconv", "--no-color", fromRef, toRef, "--")
 	if err != nil {
 		return nil, err
 	}

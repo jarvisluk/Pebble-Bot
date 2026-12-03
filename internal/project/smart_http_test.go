@@ -339,3 +339,70 @@ func TestSmartHTTPAtomicMixedPushRejectionAndConcurrentPushes(t *testing.T) {
 		t.Fatalf("expected 2 nodes after concurrent pushes, got %d", len(st.Nodes))
 	}
 }
+
+func TestSmartHTTPOnPushCallbackNoDeadlockAndStrictPktLine(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewMirrorManagerFromStateDir(t.TempDir())
+	if _, err := mgr.EnsureMirror(ctx, "dl"); err != nil {
+		t.Fatal(err)
+	}
+
+	var callbackDone bool
+	h := NewSmartHTTPHandler(SmartHTTPOptions{
+		Mirrors:    mgr,
+		PathPrefix: "/api/git/",
+		OnPush: func(projectID, nodeID string, updatedRefs []RefUpdate) {
+			// Must NOT deadlock even when acquiring MirrorManager's per-project lock synchronously!
+			if _, err := mgr.EnsureMirror(ctx, projectID); err != nil {
+				t.Errorf("EnsureMirror inside OnPush failed: %v", err)
+			}
+			if _, err := mgr.InspectMirror(ctx, projectID); err != nil {
+				t.Errorf("InspectMirror inside OnPush failed: %v", err)
+			}
+			callbackDone = true
+		},
+	})
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+
+	repo := initTestRepo(t, map[string]string{"a.txt": "1\n"})
+	if _, err := PushNodeRefs(ctx, PushOptions{
+		Dir:       repo,
+		NodeID:    "node-a",
+		RemoteURL: srv.URL + "/api/git/dl.git",
+	}); err != nil {
+		t.Fatalf("push with MirrorManager-calling OnPush failed: %v", err)
+	}
+	if !callbackDone {
+		t.Fatal("OnPush callback did not run")
+	}
+
+	// Empty 0-byte POST to git-receive-pack must return 400 (not 500).
+	resp, err := http.Post(srv.URL+"/api/git/dl.git/git-receive-pack", "application/x-git-receive-pack-request", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("empty receive-pack status = %d, want 400", resp.StatusCode)
+	}
+
+	// Non-strict hex pkt-line length ("+040") must return 400.
+	resp2, err := http.Post(srv.URL+"/api/git/dl.git/git-receive-pack", "application/x-git-receive-pack-request", strings.NewReader("+040"+strings.Repeat("a", 60)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp2.Body.Close()
+	if resp2.StatusCode != http.StatusBadRequest {
+		t.Errorf("+040 pkt-line status = %d, want 400", resp2.StatusCode)
+	}
+
+	// Upload-pack payload > 16 MiB must return 413 even when MaxBodyBytes is 256 MiB.
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/git/dl.git/git-upload-pack", bytes.NewReader(nil))
+	req.ContentLength = maxUploadPackBodyBytes + 1
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("oversized upload-pack status = %d, want 413", rec.Code)
+	}
+}

@@ -230,7 +230,7 @@ func (p ProjectConfig) Validate() error {
 		}
 	}
 	if p.DefaultBranch != "" {
-		if err := ValidateRefName("refs/heads/" + strings.TrimSpace(p.DefaultBranch)); err != nil {
+		if err := ValidateBranchName(p.DefaultBranch); err != nil {
 			return newError(ErrCodeInvalidConfig, fmt.Sprintf("invalid defaultBranch %q", p.DefaultBranch), err)
 		}
 	}
@@ -412,6 +412,19 @@ func ValidateRefName(ref string) error {
 	return nil
 }
 
+// ValidateBranchName validates a short Git branch name (without "refs/heads/" prefix),
+// forbidding option-like leading dashes as well as invalid ref characters.
+func ValidateBranchName(branch string) error {
+	b := strings.TrimSpace(branch)
+	if b == "" || b != branch || strings.HasPrefix(b, "-") || strings.HasPrefix(b, "/") || strings.HasSuffix(b, "/") {
+		return newError(ErrCodeInvalidRef, fmt.Sprintf("invalid git branch name %q", branch), nil)
+	}
+	if err := ValidateRefName("refs/heads/" + b); err != nil {
+		return newError(ErrCodeInvalidRef, fmt.Sprintf("invalid git branch name %q", branch), err)
+	}
+	return nil
+}
+
 // ValidateRefNamespace checks that ns is a safe ref namespace prefix for node sync refs.
 // Empty defaults to DefaultRefNamespace ("refs/nodes") when normalized via NormalizeRefNamespace.
 func ValidateRefNamespace(ns string) error {
@@ -442,10 +455,10 @@ func NormalizeRefNamespace(raw string) (string, error) {
 	if len(parts) < 2 {
 		return "", newError(ErrCodeInvalidRefNamespace, fmt.Sprintf("ref namespace %q is too broad", raw), nil)
 	}
-	// Disallow bare standard namespaces so sync never collides with normal heads/tags/remotes.
-	// Scoped sub-prefixes under refs/heads/<prefix> (e.g. refs/heads/pebble) are explicitly allowed
-	// as a fallback for external Git hosts that forbid custom top-level refs.
-	switch ns {
+	// Disallow bare standard namespaces (case-insensitively to protect APFS/NTFS) so sync
+	// never collides with normal heads/tags/remotes. Scoped sub-prefixes under refs/heads/<prefix>
+	// (e.g. refs/heads/pebble) are explicitly allowed as a fallback for external Git hosts.
+	switch lower {
 	case "refs/heads", "refs/tags", "refs/remotes", "refs/notes", "refs/stash", "refs/replace", "refs/bisect":
 		return "", newError(ErrCodeInvalidRefNamespace, fmt.Sprintf("ref namespace %q must be scoped (for example %q or \"refs/heads/pebble\")", raw, DefaultRefNamespace), nil)
 	}
@@ -478,7 +491,8 @@ func ValidateRemoteURL(rawURL string) error {
 	if strings.Contains(s, "://") {
 		u, err := url.Parse(s)
 		if err != nil {
-			return newError(ErrCodeInvalidRemoteURL, "malformed remote URL", err)
+			// Do not wrap *url.Error directly because it embeds the unsanitized raw URL.
+			return newError(ErrCodeInvalidRemoteURL, "malformed remote URL", nil)
 		}
 		scheme := strings.ToLower(u.Scheme)
 		switch scheme {
@@ -562,6 +576,18 @@ func SanitizeURL(rawURL string) string {
 		}
 		return u.String()
 	}
+	// Handle SCP-like / non-scheme URLs such as user:secret@host:org/repo.git.
+	if atIdx := strings.IndexByte(s, '@'); atIdx >= 0 {
+		prefix := s[:atIdx]
+		if !strings.ContainsAny(prefix, "/\\") {
+			if colonIdx := strings.IndexByte(prefix, ':'); colonIdx >= 0 {
+				if colonIdx == 0 {
+					return s[atIdx+1:]
+				}
+				return prefix[:colonIdx] + "@" + s[atIdx+1:]
+			}
+		}
+	}
 	return s
 }
 
@@ -636,12 +662,17 @@ func trimGitSuffix(p string) string {
 // local Pebble runtime state, or machine-local agent configuration that must never
 // be captured in Shadow WIP snapshots.
 func IsSensitiveGitPath(rel string) bool {
-	p := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/"), "./")
+	p := strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/")
 	if p == "" {
 		return false
 	}
+	p = path.Clean("/" + p)
+	p = strings.TrimPrefix(p, "/")
+	if p == "" || p == "." {
+		return false
+	}
 	lower := strings.ToLower(p)
-	if lower == "config/bots.json" {
+	if lower == "config/bots.json" || strings.HasSuffix(lower, "/config/bots.json") {
 		return true
 	}
 	parts := strings.Split(lower, "/")

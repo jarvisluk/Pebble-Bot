@@ -59,7 +59,8 @@ func TestNormalizeRefNamespace(t *testing.T) {
 	invalid := []string{
 		"nodes", "refs", "refs/",
 		"refs/upstream", "refs/upstream/sub", "refs/UPSTREAM",
-		"refs/heads", "refs/tags", "refs/tags/pebble", "refs/remotes", "refs/remotes/pebble",
+		"refs/heads", "refs/HEADS", "refs/tags", "refs/TAGS", "refs/tags/pebble",
+		"refs/remotes", "refs/REMOTES", "refs/remotes/pebble", "refs/Notes",
 		"refs/nodes/../upstream", "refs/nodes/bad ref", "-refs/nodes", "refs/nodes/a.lock",
 	}
 	for _, ns := range invalid {
@@ -143,9 +144,9 @@ func TestValidateRemoteNameAndCredEnv(t *testing.T) {
 
 func TestIsSensitiveGitPath(t *testing.T) {
 	sensitive := []string{
-		".env", ".env.local", "services/api/.env.production",
+		".env", "././.env", "a/../.env", ".env.local", "services/api/.env.production",
 		".pebble/token", "sub/.pebble/state.json",
-		"config/bots.json", "opencode.json", "nested/opencode.json",
+		"config/bots.json", "nested/config/bots.json", "opencode.json", "nested/opencode.json",
 		".agents/mcp_config.json", ".pi/mcp.json",
 		"certs/server.pem", "secrets/private.key", "ssh/id_ed25519", ".npmrc", ".netrc",
 	}
@@ -189,5 +190,54 @@ func TestProjectConfigValidate(t *testing.T) {
 	}
 	if err := badFF.Validate(); err == nil {
 		t.Fatal("expected error for invalid autoFastForward")
+	}
+
+	badBranch := ProjectConfig{
+		ID:            "demo-proj",
+		DefaultBranch: "-evil",
+	}
+	if err := badBranch.Validate(); err == nil {
+		t.Fatal("expected error for leading-dash defaultBranch")
+	}
+}
+
+func TestCredentialSanitizationAndAuthHygiene(t *testing.T) {
+	if got := SanitizeURL("user:supersecret@host:org/repo.git"); got != "user@host:org/repo.git" {
+		t.Errorf("SanitizeURL SCP = %q, want user@host:org/repo.git", got)
+	}
+	if got := SanitizeURL(":supersecret@host:org/repo.git"); got != "host:org/repo.git" {
+		t.Errorf("SanitizeURL SCP empty user = %q, want host:org/repo.git", got)
+	}
+
+	if err := ValidateRemoteURL("user:supersecret@host:org/repo.git"); err == nil {
+		t.Fatal("expected SCP password rejection")
+	} else if strings.Contains(err.Error(), "supersecret") {
+		t.Fatalf("ValidateRemoteURL leaked SCP password: %v", err)
+	}
+
+	if err := ValidateRemoteURL("https://user:supersecret@bad host/repo.git"); err == nil {
+		t.Fatal("expected malformed URL rejection")
+	} else {
+		if strings.Contains(err.Error(), "supersecret") {
+			t.Fatalf("ValidateRemoteURL leaked malformed URL password: %v", err)
+		}
+		if pe, ok := err.(*Error); ok && pe.Err != nil {
+			t.Fatalf("ValidateRemoteURL must not wrap raw *url.Error: %v", pe.Err)
+		}
+	}
+
+	if _, err := prepareGitAuth(gitAuthConfig{BearerToken: "tok\r\nX-Injected: 1"}); err == nil {
+		t.Fatal("prepareGitAuth must reject CRLF in BearerToken")
+	}
+
+	t.Setenv("TEST_PAT_USER_PASS", "ghp_secretUserToken999:x-oauth-basic")
+	authEnv, err := prepareGitAuth(gitAuthConfig{CredEnvVar: "TEST_PAT_USER_PASS"})
+	if err != nil {
+		t.Fatalf("prepareGitAuth: %v", err)
+	}
+	defer authEnv.cleanup()
+	redacted := redactSecrets("fatal: auth failed for ghp_secretUserToken999", authEnv.secrets)
+	if strings.Contains(redacted, "ghp_secretUserToken999") {
+		t.Fatalf("redactSecrets failed to redact secret username token: %q", redacted)
 	}
 }
