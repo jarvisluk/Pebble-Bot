@@ -387,3 +387,64 @@ func TestNodeProjectSyncExternalRelayEmitsPushedFrame(t *testing.T) {
 		t.Fatal("timed out waiting for FrameProjectSyncPushed after external relay push")
 	}
 }
+
+func TestProjectSyncFetchPreservesCachedShadowWIP(t *testing.T) {
+	tmp := t.TempDir()
+	extRelay := filepath.Join(tmp, "relay.git")
+	if err := os.MkdirAll(extRelay, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, extRelay, "init", "--bare", "-b", "main")
+
+	repoA := filepath.Join(tmp, "repo-a")
+	initTestRepo(t, repoA, "file.txt", "hello\n")
+
+	agent := NewAgent(AgentOptions{
+		NodeID:      "wip-node",
+		BaseURL:     "http://127.0.0.1:1",
+		Permissions: []string{PermFiles},
+		Workspaces: []NodeWorkspace{
+			{ID: "ws-wip", Name: "repo-a", Path: repoA, IsGit: true, ProjectID: "wip-proj"},
+		},
+		Enabled: false,
+	})
+	defer agent.Close()
+
+	// 1. Push with ShadowWIP = true caches ShadowWIP=true in relayMetaFor.
+	swTrue := true
+	pushRaw, _ := json.Marshal(ProjectSyncArgs{
+		ProjectID:    "wip-proj",
+		WorkspaceID:  "ws-wip",
+		Direction:    "push",
+		RelayMode:    project.RelayModeExternal,
+		RelayURL:     extRelay,
+		RefNamespace: project.DefaultRefNamespace,
+		ShadowWIP:    &swTrue,
+	})
+	res := agent.execute(context.Background(), Command{Action: "project_sync", Args: pushRaw})
+	if !res.OK {
+		t.Fatalf("push project_sync failed: %+v", res)
+	}
+	meta := agent.relayMetaFor("wip-proj")
+	if meta.ShadowWIP == nil || !*meta.ShadowWIP {
+		t.Fatalf("expected cached ShadowWIP=true after push, got %+v", meta.ShadowWIP)
+	}
+
+	// 2. Subsequent fetch omitting ShadowWIP (nil) must NOT reset cached ShadowWIP to false.
+	fetchRaw, _ := json.Marshal(ProjectSyncArgs{
+		ProjectID:    "wip-proj",
+		WorkspaceID:  "ws-wip",
+		Direction:    "fetch",
+		RelayMode:    project.RelayModeExternal,
+		RelayURL:     extRelay,
+		RefNamespace: project.DefaultRefNamespace,
+	})
+	res = agent.execute(context.Background(), Command{Action: "project_sync", Args: fetchRaw})
+	if !res.OK {
+		t.Fatalf("fetch project_sync failed: %+v", res)
+	}
+	meta = agent.relayMetaFor("wip-proj")
+	if meta.ShadowWIP == nil || !*meta.ShadowWIP {
+		t.Fatalf("expected cached ShadowWIP=true preserved after fetch with nil ShadowWIP, got %+v", meta.ShadowWIP)
+	}
+}
