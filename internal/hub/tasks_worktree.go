@@ -143,6 +143,10 @@ func normalizeTaskIsolation(raw string) (string, error) {
 	}
 }
 
+// evalCleanPath returns an absolute, cleaned path with symlinks resolved for the
+// deepest existing ancestor (e.g. /var -> /private/var on macOS) and the remaining
+// non-existent components appended verbatim, so paths that do not exist yet still
+// normalize the same way as their existing parents.
 func evalCleanPath(p string) string {
 	p = strings.TrimSpace(p)
 	if p == "" {

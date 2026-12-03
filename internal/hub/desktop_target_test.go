@@ -129,6 +129,12 @@ type desktopTestHarness struct {
 	delay   time.Duration
 	active  atomic.Int32
 	maxConc atomic.Int32
+	// enterCh (optional) receives one value per RunTurn entry so a test can wait
+	// for turns to overlap deterministically instead of relying on wall-clock sleeps.
+	enterCh chan struct{}
+	// holdCh (optional) blocks each turn until closed, keeping concurrent turns
+	// observably overlapped regardless of scheduler load.
+	holdCh chan struct{}
 }
 
 func (f *desktopTestHarness) Kind() string                             { return "desktest" }
@@ -151,6 +157,12 @@ func (f *desktopTestHarness) RunTurn(_ context.Context, opts harness.RunOptions)
 	}
 	f.envs = append(f.envs, cp)
 	f.mu.Unlock()
+	if f.enterCh != nil {
+		f.enterCh <- struct{}{}
+	}
+	if f.holdCh != nil {
+		<-f.holdCh
+	}
 	if f.delay > 0 {
 		time.Sleep(f.delay)
 	}
@@ -169,7 +181,11 @@ func TestPerBotDesktopBindingOfflineProtectionAndConcurrency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dh := &desktopTestHarness{delay: 60 * time.Millisecond}
+	dh := &desktopTestHarness{
+		delay:   60 * time.Millisecond,
+		enterCh: make(chan struct{}, 4),
+		holdCh:  make(chan struct{}),
+	}
 	reg := harness.NewRegistry()
 	reg.Register(dh)
 	cfg := &config.HubConfig{
@@ -213,12 +229,27 @@ func TestPerBotDesktopBindingOfflineProtectionAndConcurrency(t *testing.T) {
 		_, err := h.RunDesktopTask(context.Background(), DesktopTaskRequest{BotID: "bot-b", Goal: "task B"})
 		errs <- err
 	}()
+	// Both bound nodes must run their desktop turns at the same time. Turns block on
+	// holdCh after signaling enterCh, so overlap is observed directly instead of
+	// depending on scheduling within the harness delay window.
+	enteredBoth := true
+	for i := 0; i < 2; i++ {
+		select {
+		case <-dh.enterCh:
+		case <-time.After(5 * time.Second):
+			enteredBoth = false
+		}
+	}
+	close(dh.holdCh)
 	wg.Wait()
 	close(errs)
 	for e := range errs {
 		if e != nil {
 			t.Fatalf("concurrent RunDesktopTask failed: %v", e)
 		}
+	}
+	if !enteredBoth {
+		t.Fatal("expected bot-a and bot-b on different bound nodes to enter desktop turns concurrently")
 	}
 	if dh.maxConc.Load() < 2 {
 		t.Fatalf("expected bot-a and bot-b on different bound nodes to run concurrently, maxConc=%d", dh.maxConc.Load())
