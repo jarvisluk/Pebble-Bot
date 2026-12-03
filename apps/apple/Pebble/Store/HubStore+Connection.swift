@@ -120,6 +120,7 @@ extension HubStore {
             tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]
             ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]
             cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil
+            projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false
             resetModelsCache()
             usingStandby = isStandby
             connState = .connected
@@ -370,6 +371,7 @@ extension HubStore {
             PushManager.shared.configureConnection(base: "", token: "")
             bots = []; msgs = [:]; last = [:]
             cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil
+            projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false
             serverInfo = nil; unsupportedCaps = []; dismissedCompatProto = 0
             connState = .idle
             connError = ""
@@ -427,6 +429,7 @@ extension HubStore {
             tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]
             ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]
             cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil
+            projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false
             resetModelsCache()
             connState = .connected
             connError = ""
@@ -474,6 +477,11 @@ extension HubStore {
         cacheWindowProfiles = []
         activeCacheProbes = []
         contextStats = nil
+        projects = []
+        projectStatuses = [:]
+        projectsLoading = false
+        projectsSyncingIds = []
+        projectsSyncingAll = false
         settings = nil
         serverInfo = nil
         unsupportedCaps = []

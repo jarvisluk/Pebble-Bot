@@ -24,6 +24,7 @@ enum DeepLinkSettingsTab: String, CaseIterable, Equatable, Hashable, Sendable {
     case memory
     case desktop
     case remote
+    case projects
 
     static func parse(_ raw: String?) -> DeepLinkSettingsTab? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),

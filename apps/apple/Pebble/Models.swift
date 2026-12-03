@@ -676,6 +676,12 @@ struct NodeWorkspace: Codable, Hashable, Identifiable {
     var path: String
     var isGit: Bool?
     var defaultBranch: String?
+    var projectId: String?
+    var syncEnabled: Bool?
+    var autoFastForward: String?
+    var shadowWip: Bool?
+    var rootCommit: String?
+    var canonicalOrigin: String?
 }
 
 struct NodeInfo: Codable, Identifiable, Hashable {
@@ -1562,4 +1568,491 @@ struct CacheProbeCancelResp: Decodable {
 
 struct CacheProfileDeleteResp: Decodable {
     var deleted: Bool?
+}
+
+// MARK: - Project Git History Sync
+
+struct ProjectRelay: Codable, Hashable {
+    var mode: String?
+    var url: String?
+    var refNamespace: String?
+    var credEnvVar: String?
+
+    var effectiveMode: String {
+        let m = (mode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return m == "external" ? "external" : "hub_mirror"
+    }
+
+    var effectiveRefNamespace: String {
+        let ns = (refNamespace ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return ns.isEmpty ? "refs/nodes" : ns
+    }
+}
+
+struct ProjectUpstream: Codable, Hashable {
+    var url: String
+    var mirrorFetch: Bool?
+    var intervalSec: Int?
+    var credEnvVar: String?
+
+    var shouldMirrorFetch: Bool {
+        !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (mirrorFetch ?? true)
+    }
+
+    var effectiveIntervalSec: Int {
+        guard let v = intervalSec, v > 0 else { return 300 }
+        return v
+    }
+}
+
+struct ProjectSyncPolicy: Codable, Hashable {
+    var autoPush: Bool?
+    var autoFetch: Bool?
+    var intervalSec: Int?
+    var shadowWip: Bool?
+    var autoFastForward: String?
+
+    var isAutoPush: Bool { autoPush ?? true }
+    var isAutoFetch: Bool { autoFetch ?? true }
+    var isShadowWip: Bool { shadowWip ?? false }
+
+    var effectiveIntervalSec: Int {
+        guard let v = intervalSec, v > 0 else { return 60 }
+        return v
+    }
+
+    var effectiveAutoFastForward: String {
+        switch (autoFastForward ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "non_current": return "non_current"
+        case "clean_current": return "clean_current"
+        default: return "off"
+        }
+    }
+}
+
+struct ProjectConfig: Codable, Hashable, Identifiable {
+    var id: String
+    var name: String?
+    var description: String?
+    var defaultBranch: String?
+    var rootCommit: String?
+    var canonicalOrigin: String?
+    var relay: ProjectRelay?
+    var upstream: ProjectUpstream?
+    var sync: ProjectSyncPolicy?
+    var createdAt: String?
+    var updatedAt: String?
+
+    var displayName: String {
+        let trimmed = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? id : trimmed
+    }
+
+    var effectiveRelay: ProjectRelay {
+        relay ?? ProjectRelay(mode: "hub_mirror", url: nil, refNamespace: "refs/nodes", credEnvVar: nil)
+    }
+
+    var effectiveSync: ProjectSyncPolicy {
+        sync ?? ProjectSyncPolicy(autoPush: true, autoFetch: true, intervalSec: 60, shadowWip: false, autoFastForward: "off")
+    }
+
+    var hasUpstream: Bool {
+        !(upstream?.url ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+struct ProjectMount: Codable, Hashable, Identifiable {
+    var nodeId: String
+    var nodeName: String?
+    var online: Bool?
+    var workspaceId: String?
+    var path: String
+    var currentBranch: String?
+    var dirty: Bool?
+    var syncEnabled: Bool?
+    var lastSyncAt: String?
+    var lastError: String?
+
+    var id: String { "\(nodeId)|\(workspaceId ?? "")|\(path)" }
+
+    var displayNodeName: String {
+        let trimmed = (nodeName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nodeId : trimmed
+    }
+
+    var isOnline: Bool { online ?? false }
+    var isSyncEnabled: Bool { syncEnabled ?? true }
+}
+
+struct ProjectBranchRef: Codable, Hashable, Identifiable {
+    var name: String
+    var fullRef: String
+    var sha: String
+    var shortSha: String
+    var author: String?
+    var subject: String?
+    var committedAt: String?
+
+    var id: String { fullRef }
+
+    var displayShortSha: String {
+        if !shortSha.isEmpty { return shortSha }
+        return String(sha.prefix(7))
+    }
+}
+
+struct ProjectNodeMirrorState: Codable, Hashable, Identifiable {
+    var nodeId: String
+    var branches: [ProjectBranchRef]?
+    var tags: [ProjectBranchRef]?
+    var wipRefs: [ProjectBranchRef]?
+    var updatedAt: String?
+
+    var id: String { nodeId }
+}
+
+struct ProjectUpstreamMirrorState: Codable, Hashable {
+    var url: String?
+    var defaultBranch: String?
+    var branches: [ProjectBranchRef]?
+    var tags: [ProjectBranchRef]?
+    var updatedAt: String?
+}
+
+struct ProjectNodeStatus: Codable, Hashable, Identifiable {
+    var nodeId: String
+    var fullRef: String
+    var sha: String
+    var shortSha: String
+    var ahead: Int
+    var behind: Int
+    var status: String
+    var committedAt: String?
+
+    var id: String { "\(nodeId)|\(fullRef)" }
+
+    var displayShortSha: String {
+        if !shortSha.isEmpty { return shortSha }
+        return String(sha.prefix(7))
+    }
+}
+
+struct ProjectBranchComparison: Codable, Hashable, Identifiable {
+    var branch: String
+    var baselineRef: String
+    var baselineName: String
+    var baselineSha: String
+    var diverged: Bool
+    var nodes: [ProjectNodeStatus]?
+
+    var id: String { branch }
+}
+
+struct ProjectStatus: Codable, Hashable, Identifiable {
+    var projectId: String
+    var exists: Bool
+    var defaultBranch: String?
+    var rootCommit: String?
+    var updatedAt: String?
+    var upstream: ProjectUpstreamMirrorState?
+    var nodes: [ProjectNodeMirrorState]?
+    var comparisons: [ProjectBranchComparison]?
+
+    var id: String { projectId }
+
+    var hasDivergedBranches: Bool {
+        (comparisons ?? []).contains(where: { $0.diverged })
+    }
+
+    var inspectableRefs: [(ref: String, label: String)] {
+        var out: [(String, String)] = []
+        var seen = Set<String>()
+        func add(_ ref: String, _ label: String) {
+            let trimmed = ref.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { return }
+            out.append((trimmed, label))
+        }
+        if let up = upstream {
+            for b in up.branches ?? [] {
+                add(b.fullRef, "upstream/\(b.name)")
+            }
+            for t in up.tags ?? [] {
+                add(t.fullRef, "upstream/tag/\(t.name)")
+            }
+        }
+        for n in nodes ?? [] {
+            for b in n.branches ?? [] {
+                add(b.fullRef, "\(n.nodeId)/\(b.name)")
+            }
+            for w in n.wipRefs ?? [] {
+                add(w.fullRef, "\(n.nodeId)/wip/\(w.name)")
+            }
+            for t in n.tags ?? [] {
+                add(t.fullRef, "\(n.nodeId)/tag/\(t.name)")
+            }
+        }
+        return out
+    }
+}
+
+struct ProjectItem: Codable, Hashable, Identifiable {
+    var config: ProjectConfig
+    var mounts: [ProjectMount]?
+    var mirror: ProjectStatus?
+
+    var id: String { config.id }
+
+    var mountList: [ProjectMount] { mounts ?? [] }
+
+    var lastSyncAt: String? {
+        var bestDate: Date?
+        var bestRaw: String?
+        let candidates = mountList.compactMap(\.lastSyncAt) + [mirror?.updatedAt, mirror?.upstream?.updatedAt].compactMap { $0 }
+        for raw in candidates where !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if let d = parseISO(raw) {
+                if bestDate == nil || d > bestDate! {
+                    bestDate = d
+                    bestRaw = raw
+                }
+            } else if bestRaw == nil {
+                bestRaw = raw
+            }
+        }
+        return bestRaw
+    }
+
+    func overallStatus(mirrorOverride: ProjectStatus? = nil) -> String {
+        let st = mirrorOverride ?? mirror
+        if mountList.contains(where: { !($0.lastError ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            return "error"
+        }
+        let comps = st?.comparisons ?? []
+        if comps.contains(where: { $0.diverged }) {
+            return "diverged"
+        }
+        let nodeStatuses = comps.flatMap { $0.nodes ?? [] }.map(\.status)
+        if nodeStatuses.contains("diverged") {
+            return "diverged"
+        }
+        if nodeStatuses.contains("ahead") {
+            return "ahead"
+        }
+        if nodeStatuses.contains("behind") {
+            return "behind"
+        }
+        if !mountList.isEmpty && mountList.allSatisfy({ !$0.isOnline }) {
+            return "offline"
+        }
+        if !comps.isEmpty || !(st?.nodes ?? []).isEmpty || !(st?.upstream?.branches ?? []).isEmpty {
+            return "synced"
+        }
+        return mountList.isEmpty ? "offline" : "synced"
+    }
+}
+
+struct ProjectsListResponse: Decodable {
+    var projects: [ProjectItem]?
+}
+
+struct ProjectInitialMount: Codable, Hashable {
+    var nodeId: String
+    var workspaceId: String?
+    var path: String
+}
+
+struct ProjectCreateRequest: Encodable {
+    var id: String
+    var name: String?
+    var description: String?
+    var defaultBranch: String?
+    var relay: ProjectRelay?
+    var upstream: ProjectUpstream?
+    var sync: ProjectSyncPolicy?
+    var initialMount: ProjectInitialMount?
+}
+
+struct ProjectUpdateRequest: Encodable {
+    var name: String?
+    var description: String?
+    var defaultBranch: String?
+    var relay: ProjectRelay?
+    var upstream: ProjectUpstream?
+    var sync: ProjectSyncPolicy?
+}
+
+struct ProjectAttachRequest: Encodable {
+    var nodeId: String
+    var workspaceId: String?
+    var path: String
+    var syncEnabled: Bool?
+    var autoFastForward: String?
+    var shadowWip: Bool?
+}
+
+struct ProjectCheckoutRequest: Encodable {
+    var nodeId: String
+    var targetDir: String
+    var workspaceName: String?
+    var fromRef: String?
+    var branch: String?
+    var allowUpstream: Bool?
+    var registerWorkspace: Bool?
+}
+
+struct ProjectSyncRequest: Encodable {
+    var nodeIds: [String]?
+    var direction: String?
+    var fetchUpstream: Bool?
+    var autoFastForward: String?
+
+    init(
+        nodeIds: [String]? = nil,
+        direction: String? = "both",
+        fetchUpstream: Bool? = true,
+        autoFastForward: String? = nil
+    ) {
+        self.nodeIds = nodeIds
+        self.direction = direction
+        self.fetchUpstream = fetchUpstream
+        self.autoFastForward = autoFastForward
+    }
+}
+
+struct ProjectUpstreamFetchResult: Codable, Hashable {
+    var projectId: String?
+    var upstreamUrl: String?
+    var defaultBranch: String?
+    var rootCommit: String?
+    var branchCount: Int?
+    var tagCount: Int?
+    var changed: Bool?
+    var updatedAt: String?
+}
+
+struct ProjectFastForwardAction: Codable, Hashable {
+    var branch: String
+    var fromSha: String
+    var toSha: String
+    var source: String
+}
+
+struct ProjectPushResult: Codable, Hashable {
+    var pushed: Bool?
+    var deferred: Bool?
+    var busyOp: String?
+    var refsDigest: String?
+    var pushedRefs: [String]?
+    var wipRef: String?
+    var wipSkippedSensitive: Int?
+    var rootCommit: String?
+}
+
+struct ProjectFetchResult: Codable, Hashable {
+    var fetched: Bool?
+    var deferred: Bool?
+    var busyOp: String?
+    var updatedRefs: [String]?
+    var fastForwarded: [ProjectFastForwardAction]?
+    var skippedFf: [String]?
+}
+
+struct ProjectNodeSyncResult: Codable, Hashable, Identifiable {
+    var nodeId: String
+    var ok: Bool
+    var push: ProjectPushResult?
+    var fetch: ProjectFetchResult?
+    var error: String?
+    var code: String?
+
+    var id: String { nodeId }
+}
+
+struct ProjectSyncResponse: Codable, Hashable {
+    var projectId: String?
+    var upstream: ProjectUpstreamFetchResult?
+    var nodes: [ProjectNodeSyncResult]?
+}
+
+struct ProjectCheckoutResult: Codable, Hashable {
+    var targetDir: String?
+    var clonedFrom: String?
+    var originUrl: String?
+    var relayUrl: String?
+    var currentBranch: String?
+    var headSha: String?
+    var rootCommit: String?
+    var workspaceId: String?
+}
+
+struct ProjectLogEntry: Codable, Hashable, Identifiable {
+    var sha: String
+    var shortSha: String
+    var author: String
+    var email: String?
+    var date: String
+    var subject: String
+
+    var id: String { sha }
+
+    var displayShortSha: String {
+        if !shortSha.isEmpty { return shortSha }
+        return String(sha.prefix(7))
+    }
+}
+
+struct ProjectLogResponse: Codable, Hashable {
+    var projectId: String?
+    var ref: String?
+    var commits: [ProjectLogEntry]?
+}
+
+struct ProjectDiffFile: Codable, Hashable, Identifiable {
+    var path: String
+    var status: String?
+    var additions: Int?
+    var deletions: Int?
+
+    var id: String { path }
+}
+
+struct ProjectDiffResult: Codable, Hashable {
+    var projectId: String?
+    var fromRef: String?
+    var toRef: String?
+    var files: [ProjectDiffFile]?
+    var patch: String?
+    var truncated: Bool?
+}
+
+func slugifyProjectID(_ raw: String) -> String {
+    var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let lastSlash = s.lastIndex(of: "/"), s.index(after: lastSlash) < s.endIndex {
+        s = String(s[s.index(after: lastSlash)...])
+    } else if let lastColon = s.lastIndex(of: ":"), s.index(after: lastColon) < s.endIndex {
+        s = String(s[s.index(after: lastColon)...])
+    }
+    var lower = s.lowercased()
+    if lower.hasSuffix(".git") {
+        lower = String(lower.dropLast(4))
+    }
+    var out = ""
+    var prevDash = false
+    for ch in lower {
+        if (ch >= "a" && ch <= "z") || (ch >= "0" && ch <= "9") {
+            out.append(ch)
+            prevDash = false
+        } else if (ch == "-" || ch == "_") && !out.isEmpty && !prevDash {
+            out.append("-")
+            prevDash = true
+        } else if !out.isEmpty && !prevDash {
+            out.append("-")
+            prevDash = true
+        }
+    }
+    let trimSet = CharacterSet(charactersIn: "-_.")
+    var slug = out.trimmingCharacters(in: trimSet)
+    if slug.count > 64 {
+        slug = String(slug.prefix(64)).trimmingCharacters(in: trimSet)
+    }
+    return slug
 }
