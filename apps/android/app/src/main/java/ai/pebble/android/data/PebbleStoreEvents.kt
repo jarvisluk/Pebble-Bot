@@ -9,16 +9,24 @@ import kotlinx.serialization.json.decodeFromJsonElement
 
 internal fun PebbleStore.startStreamImpl(url: String, tok: String) {
     val seq = connSeq
+    sseGen += 1
+    invalidateSyncedMessages()
     stream.start(
         scope = scope,
         base = url,
         token = tok,
         onStatus = { ok ->
             if (seq != connSeq) return@start
+            if (!ok) {
+                sseGen += 1
+                invalidateSyncedMessages()
+            }
             online = ok
         },
         onUnauthorized = {
             if (seq != connSeq) return@start
+            sseGen += 1
+            invalidateSyncedMessages()
             connState = ConnState.UNAUTHORIZED
             connError = L.t("needsToken")
             clearActiveNotificationsAndService()
@@ -243,7 +251,21 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             val st = runCatching { HubJson.decodeFromJsonElement<UpdateStatus>(p) }.getOrNull() ?: return
             updateStatus = st
         }
+        "sync_merged" -> {
+            val synced = p["messagesSynced"]?.asDisplayString()?.toIntOrNull() ?: 0
+            if (synced > 0) {
+                sseGen += 1
+                invalidateSyncedMessages()
+                scope.launch {
+                    if (seq != connSeq) return@launch
+                    activeChat?.let { bid -> runCatching { loadMessages(bid, force = true) } }
+                    runCatching { refreshBots() }
+                }
+            }
+        }
         "resync_required" -> {
+            sseGen += 1
+            invalidateSyncedMessages()
             scope.launch {
                 if (seq == connSeq) {
                     resyncSnapshotImpl(url, tok, seq)

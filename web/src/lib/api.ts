@@ -3,6 +3,7 @@ import type {
   BotTaskEvent,
   CacheProbeJob,
   CacheWindowsResponse,
+  ChatMessage,
   ContextStatsSummary,
   MentionCandidate,
   MessageMedia,
@@ -206,6 +207,57 @@ export async function api<T = unknown>(
     throw buildAPIError(res.status, data);
   }
   return (data ?? {}) as T;
+}
+
+export type FetchBotMessagesResult =
+  | { notModified: true; etag: string }
+  | { notModified: false; messages: ChatMessage[]; etag: string };
+
+export async function fetchBotMessages(
+  botId: string,
+  opts: { limit?: number; etag?: string; signal?: AbortSignal } = {}
+): Promise<FetchBotMessagesResult> {
+  const limit = opts.limit ?? 200;
+  const path = `/api/bots/${encodeURIComponent(botId)}/messages?limit=${limit}`;
+  const headers: Record<string, string> = {
+    'X-Pebble-Protocol': String(CLIENT_PROTOCOL),
+    'X-Pebble-Client': 'web',
+  };
+  if (opts.etag) {
+    headers['If-None-Match'] = opts.etag;
+  }
+  const res = await fetch(path, {
+    method: 'GET',
+    headers,
+    cache: 'no-store',
+    signal: opts.signal,
+  });
+  if (res.status === 401) {
+    unauthorizedHandler?.();
+    throw new APIError('unauthorized', 401);
+  }
+  const responseEtag = res.headers.get('ETag') || res.headers.get('etag') || '';
+  if (res.status === 304) {
+    return { notModified: true, etag: responseEtag || opts.etag || '' };
+  }
+  let data: unknown = undefined;
+  try {
+    data = await res.json();
+  } catch {
+    data = undefined;
+  }
+  if (!res.ok) {
+    throw buildAPIError(res.status, data);
+  }
+  const obj =
+    data && typeof data === 'object' && !Array.isArray(data)
+      ? (data as { messages?: ChatMessage[] })
+      : {};
+  return {
+    notModified: false,
+    messages: Array.isArray(obj.messages) ? obj.messages : [],
+    etag: responseEtag,
+  };
 }
 
 export async function fetchCollabMessages<T = unknown>(

@@ -244,6 +244,7 @@ export interface ServerInfo {
   minClientProtocol?: number;
   minNodeProtocol?: number;
   version?: string;
+  hostId?: string;
   capabilities?: string[];
 }
 

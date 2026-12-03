@@ -5,6 +5,7 @@ import {
   CLIENT_PROTOCOL,
   api,
   checkAuthStatus,
+  fetchBotMessages,
   fetchBotTasks,
   fetchContextStats,
   fetchTaskEvents,
@@ -424,4 +425,47 @@ test('worktree and ripple mutation helpers pass removeWorktree, cleanupWorktrees
       body: { status: 'completed', cleanupWorktrees: true },
     },
   ]);
+});
+
+test('fetchBotMessages sends If-None-Match, handles 304 Not Modified, and parses ETag on 200', async (t) => {
+  const seen = [];
+  let mode = '200';
+  let unauthorized = 0;
+  setUnauthorizedHandler(() => {
+    unauthorized += 1;
+  });
+
+  mockFetch(t, async (path, init) => {
+    seen.push({ path, init });
+    if (mode === '304') {
+      return new Response(null, { status: 304, headers: { ETag: '"abc123"' } });
+    }
+    if (mode === '401') {
+      return jsonResponse({ error: 'unauthorized' }, 401);
+    }
+    return new Response(JSON.stringify({ messages: [{ id: 'm1', role: 'user', text: 'hi' }] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json', ETag: '"abc123"' },
+    });
+  });
+
+  const r1 = await fetchBotMessages('bot/1', { limit: 200 });
+  assert.equal(r1.notModified, false);
+  assert.equal(r1.etag, '"abc123"');
+  assert.equal(r1.messages.length, 1);
+  assert.equal(seen[0].path, '/api/bots/bot%2F1/messages?limit=200');
+  assert.equal(seen[0].init.cache, 'no-store');
+  assert.equal('If-None-Match' in seen[0].init.headers, false);
+
+  mode = '304';
+  const r2 = await fetchBotMessages('bot/1', { limit: 200, etag: '"abc123"' });
+  assert.deepEqual(r2, { notModified: true, etag: '"abc123"' });
+  assert.equal(seen[1].init.headers['If-None-Match'], '"abc123"');
+
+  mode = '401';
+  await assert.rejects(
+    () => fetchBotMessages('bot/1'),
+    (err) => err instanceof APIError && err.status === 401
+  );
+  assert.equal(unauthorized, 1);
 });

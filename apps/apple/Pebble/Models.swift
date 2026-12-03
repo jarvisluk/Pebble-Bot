@@ -11,6 +11,7 @@ struct ServerInfo: Codable, Equatable {
     var minClientProtocol: Int?
     var minNodeProtocol: Int?
     var version: String?
+    var hostId: String?
     var capabilities: [String]?
 }
 

@@ -224,6 +224,32 @@ struct APIClient {
         return try JSONDecoder().decode(T.self, from: data.isEmpty ? Data("{}".utf8) : data)
     }
 
+    enum MessagesFetchResult {
+        case notModified(etag: String)
+        case modified(messages: [ChatMessage], etag: String)
+    }
+
+    func fetchMessages(botId: String, limit: Int = 200, etag: String = "") async throws -> MessagesFetchResult {
+        var req = try buildRequest("/api/bots/\(enc(botId))/messages?limit=\(limit)")
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        if !etag.isEmpty {
+            req.setValue(etag, forHTTPHeaderField: "If-None-Match")
+        }
+        let (data, resp) = try await hubAPISession.data(for: req)
+        let httpResp = resp as? HTTPURLResponse
+        let code = httpResp?.statusCode ?? 0
+        if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }
+        let responseEtag = httpResp?.value(forHTTPHeaderField: "ETag") ?? ""
+        if code == 304 {
+            return .notModified(etag: responseEtag.isEmpty ? etag : responseEtag)
+        }
+        if !(200..<300).contains(code) {
+            throw HubError.fromHTTPResponse(status: code, data: data)
+        }
+        let decoded = try JSONDecoder().decode(MessagesResp.self, from: data.isEmpty ? Data("{}".utf8) : data)
+        return .modified(messages: decoded.messages ?? [], etag: responseEtag)
+    }
+
     func uploadAttachment(_ path: String, data: Data, filename: String, mimeType: String) async throws -> InboundAttachmentResponse {
         let target = try resolveRequestTarget(path, requireSameOrigin: true)
         let boundary = "Boundary-\(UUID().uuidString)"
