@@ -434,12 +434,12 @@ func (s *Store) syncSingleFileLocked(ctx context.Context, absPath string) error 
 	info, err := os.Stat(absPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			rel, relErr := filepath.Rel(s.workspacesDir, absPath)
-			if relErr != nil {
+			rel, ok := s.workspaceRelPath(absPath)
+			if !ok {
 				return nil
 			}
 			var docID string
-			if s.db.QueryRowContext(ctx, `SELECT doc_id FROM memory_docs WHERE path = ?`, filepath.ToSlash(rel)).Scan(&docID) == nil {
+			if s.db.QueryRowContext(ctx, `SELECT doc_id FROM memory_docs WHERE path = ?`, rel).Scan(&docID) == nil {
 				return s.deleteDocFromIndexLocked(ctx, docID)
 			}
 			return nil
@@ -687,12 +687,49 @@ func (s *Store) discoverMemoryFilesWithDirs() ([]diskFileMeta, *diskSyncSnapshot
 	return out, snap, nil
 }
 
-func (s *Store) classifyMemoryFile(absPath string, info os.FileInfo) (diskFileMeta, bool) {
-	rel, err := filepath.Rel(s.workspacesDir, absPath)
+// workspaceRelPath returns absPath relative to the workspaces root as a slash path.
+// The safe-path resolver returns symlink-resolved absolute paths for files that exist
+// (e.g. /private/var/... for /var/... on macOS), while s.workspacesDir keeps its
+// configured form, so both forms are tried before giving up.
+func (s *Store) workspaceRelPath(absPath string) (string, bool) {
+	root := filepath.Clean(s.workspacesDir)
+	abs := filepath.Clean(absPath)
+	if rel, ok := relWithinRoot(root, abs); ok {
+		return rel, true
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
-		return diskFileMeta{}, false
+		return "", false
+	}
+	resolvedRoot = filepath.Clean(resolvedRoot)
+	if rel, ok := relWithinRoot(resolvedRoot, abs); ok {
+		return rel, true
+	}
+	if resolvedAbs, aErr := filepath.EvalSymlinks(abs); aErr == nil {
+		if rel, ok := relWithinRoot(root, filepath.Clean(resolvedAbs)); ok {
+			return rel, true
+		}
+	}
+	return "", false
+}
+
+func relWithinRoot(root, abs string) (string, bool) {
+	rel, err := filepath.Rel(root, abs)
+	if err != nil {
+		return "", false
 	}
 	rel = filepath.ToSlash(rel)
+	if rel == ".." || strings.HasPrefix(rel, "../") || filepath.IsAbs(rel) {
+		return "", false
+	}
+	return rel, true
+}
+
+func (s *Store) classifyMemoryFile(absPath string, info os.FileInfo) (diskFileMeta, bool) {
+	rel, ok := s.workspaceRelPath(absPath)
+	if !ok {
+		return diskFileMeta{}, false
+	}
 	parts := strings.Split(rel, "/")
 	if len(parts) < 3 || parts[1] != "memory" {
 		return diskFileMeta{}, false
