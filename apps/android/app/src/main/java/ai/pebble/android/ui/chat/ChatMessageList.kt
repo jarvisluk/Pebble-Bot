@@ -265,32 +265,45 @@ internal fun ChatMessageList(
 
         if (bot?.isBusy == true || bot?.compacting == true) {
             item(key = "busy_indicator") {
-                Row(
-                    modifier = Modifier
-                        .widthIn(max = 840.dp)
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    BotAvatar(
-                        id = botId,
-                        size = 24.dp,
-                        index = index,
-                        avatar = bot.avatar,
-                        color = bot.color,
-                        busy = true,
+                val liveTurn = if (bot?.compacting != true) store.liveTurns[botId] else null
+                if (liveTurn != null) {
+                    LiveTurnCard(
+                        store = store,
+                        liveTurn = liveTurn,
+                        inSidebar = inDesktopSidebar,
+                        modifier = Modifier
+                            .widthIn(max = 840.dp)
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
                     )
-                    val tool = store.tools[botId].orEmpty()
-                    Text(
-                        text = when {
-                            bot.compacting -> store.t("ctxCompactingStatus")
-                            tool.isNotEmpty() -> store.t("callingTool", mapOf("tool" to tool))
-                            else -> store.t("processing")
-                        },
-                        color = p.busy,
-                        fontSize = PebbleFont.body,
-                    )
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .widthIn(max = 840.dp)
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        BotAvatar(
+                            id = botId,
+                            size = 24.dp,
+                            index = index,
+                            avatar = bot.avatar,
+                            color = bot.color,
+                            busy = true,
+                        )
+                        val tool = store.tools[botId].orEmpty()
+                        Text(
+                            text = when {
+                                bot.compacting -> store.t("ctxCompactingStatus")
+                                tool.isNotEmpty() -> store.t("callingTool", mapOf("tool" to tool))
+                                else -> store.t("processing")
+                            },
+                            color = p.busy,
+                            fontSize = PebbleFont.body,
+                        )
+                    }
                 }
             }
         }

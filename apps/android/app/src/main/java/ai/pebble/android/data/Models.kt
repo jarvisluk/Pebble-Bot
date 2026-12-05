@@ -122,10 +122,32 @@ data class BotStatus(
     val sessionContext: SessionContextConfig? = null,
     val instructions: String? = null,
     val latestStage: StageRef? = null,
+    val liveTurn: LiveTurn? = null,
 ) {
     val displayName: String get() = if (name.isNullOrEmpty()) id else name
     val isBusy: Boolean get() = busy == true
 }
+
+@Serializable
+data class LiveTurnStep(
+    val seq: Long = 0L,
+    val kind: String = "tool",
+    val tool: String = "",
+    val createdAt: Long = 0L,
+)
+
+@Serializable
+data class LiveTurn(
+    val turnId: String = "",
+    val sessionId: String? = null,
+    val turn: Int? = null,
+    val startedAt: Long = 0L,
+    val steps: List<LiveTurnStep>? = null,
+    val tools: List<String>? = null,
+    val toolCount: Int = 0,
+    val lastTool: String? = null,
+    val text: String? = null,
+)
 
 @Serializable
 data class MessageMedia(

@@ -38,12 +38,44 @@ internal fun PebbleStore.startStreamImpl(url: String, tok: String) {
     )
 }
 
+internal fun PebbleStore.appendTaskToolStep(taskId: String, p: JsonObject) {
+    val seq = p.numField("seq", 0L)
+    if (seq <= 0L) return
+    val createdAtMs = p.numField("createdAt", 0L)
+    val createdAt = if (createdAtMs > 0L) {
+        java.time.Instant.ofEpochMilli(createdAtMs).toString()
+    } else {
+        null
+    }
+    val ev = BotTaskEvent(
+        seq = seq,
+        taskId = taskId,
+        botId = p.strField("botId").ifEmpty { taskEvents[taskId].orEmpty().firstOrNull()?.botId.orEmpty() },
+        eventType = "tool_use",
+        payload = p,
+        createdAt = createdAt,
+    )
+    val existing = taskEvents[taskId].orEmpty().toMutableList()
+    val insertAt = existing.indexOfFirst { it.seq > seq }.let { if (it >= 0) it else existing.size }
+    val dupe = existing.firstOrNull { it.seq == seq }
+    if (dupe != null) {
+        if (dupe.eventType == "tool_use") return
+        existing[insertAt.coerceAtMost(existing.indexOf(dupe))] = ev
+    } else {
+        existing.add(insertAt, ev)
+    }
+    taskEvents[taskId] = existing
+}
+
 private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, tok: String, seq: Int) {
     when (type) {
         "message" -> {
             val bid = p["botId"]?.asDisplayString() ?: return
             val m = runCatching { HubJson.decodeFromJsonElement<ChatMessage>(p) }.getOrNull() ?: return
             pushIncoming(bid, m)
+            if (m.role == "agent_reply" || m.role == "assistant") {
+                clearLiveTurn(bid)
+            }
         }
         "message_updated" -> {
             val bid = p["botId"]?.asDisplayString() ?: return
@@ -56,6 +88,7 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             upsertBot(st)
             if (st.isBusy) {
                 activeBusyBots.add(st.id)
+                mergeLiveTurnFromStatus(st.id, st.liveTurn)
                 if (!wasBusy) botSteps[st.id] = 0
                 val tool = tools[st.id]
                 val statusLabel = when {
@@ -68,6 +101,7 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                 }
             } else {
                 if (tools.containsKey(st.id)) tools.remove(st.id)
+                clearLiveTurn(st.id)
                 val hadBusy = activeBusyBots.remove(st.id) || wasBusy
                 val steps = botSteps.remove(st.id) ?: 0
                 if (hadBusy && !inForeground) {
@@ -92,6 +126,7 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             val bid = p["botId"]?.asDisplayString() ?: return
             val tool = p["tool"]?.asDisplayString().orEmpty()
             if (tools[bid] != tool) tools[bid] = tool
+            applyToolUseEvent(bid, p)
             if (tool.isNotBlank()) {
                 val steps = (botSteps[bid] ?: 0) + 1
                 botSteps[bid] = steps
@@ -210,12 +245,17 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                 taskStreamText[taskId] = (taskStreamText[taskId] ?: "") + chunk
             }
         }
+        "turn_chunk" -> {
+            val bid = p["botId"]?.asDisplayString() ?: return
+            applyTurnChunkEvent(bid, p)
+        }
         "task_tool_use" -> {
             val taskId = p["taskId"]?.asDisplayString() ?: return
             val tool = p["tool"]?.asDisplayString().orEmpty()
             if (taskTools[taskId] != tool) {
                 taskTools[taskId] = tool
             }
+            appendTaskToolStep(taskId, p)
         }
         "ripple_created", "ripple_updated" -> {
             val ripple = runCatching { HubJson.decodeFromJsonElement<Ripple>(p) }.getOrNull() ?: return

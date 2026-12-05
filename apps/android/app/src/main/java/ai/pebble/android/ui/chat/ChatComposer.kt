@@ -26,6 +26,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import ai.pebble.android.data.ContextFillLevel
+import ai.pebble.android.data.computeContextFillState
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.TransferableContent
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.Canvas
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -43,6 +56,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +66,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
@@ -75,6 +90,7 @@ import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.TagPill
 import ai.pebble.android.ui.theme.bottomFadeScrim
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun BoxScope.ChatComposer(
     store: PebbleStore,
@@ -105,6 +121,7 @@ internal fun BoxScope.ChatComposer(
     placeholderOverride: String? = null,
     openSettingsTrigger: Int = 0,
     onCustomUpdateRuntime: (suspend (Map<String, Any?>) -> Unit)? = null,
+    onPasteUri: ((Uri) -> Unit)? = null,
 ) {
     val p = LocalPalette.current
     var attachMenuOpen by remember(botId) { mutableStateOf(false) }
@@ -389,10 +406,38 @@ internal fun BoxScope.ChatComposer(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     // Row 1: Full-width multi-line input
+                    val inputFocus = remember { FocusRequester() }
+                    val pasteResolver = LocalContext.current.contentResolver
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(end = 6.dp),
+                            .heightIn(min = 48.dp)
+                            .padding(end = 6.dp)
+                            .contentReceiver(
+                                rememberUpdatedState(
+                                    ReceiveContentListener { transfer ->
+                                        if (onPasteUri == null) return@ReceiveContentListener transfer
+                                        val clip = transfer.clipEntry.clipData ?: return@ReceiveContentListener transfer
+                                        var handledUri = false
+                                        var plainText = false
+                                        for (i in 0 until clip.itemCount) {
+                                            val item = clip.getItemAt(i)
+                                            val uri = item.uri
+                                            if (uri != null) {
+                                                val mime = runCatching { pasteResolver.getType(uri) }.getOrNull()
+                                                val isImage = mime?.startsWith("image/") == true
+                                                if (isImage || item.text == null) {
+                                                    onPasteUri(uri)
+                                                    handledUri = true
+                                                }
+                                            } else if (item.text != null) {
+                                                plainText = true
+                                            }
+                                        }
+                                        if (handledUri && !plainText) null else transfer
+                                    },
+                                ).value,
+                            ),
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         if (input.isEmpty()) {
@@ -417,6 +462,7 @@ internal fun BoxScope.ChatComposer(
                             maxLines = 6,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .focusRequester(inputFocus)
                                 .testTag("chat.composer.input"),
                         )
                     }
@@ -462,6 +508,13 @@ internal fun BoxScope.ChatComposer(
                                 )
                             }
                         }
+
+                        ComposerContextRing(
+                            store = store,
+                            botId = botId,
+                            bot = bot,
+                            inDesktopSidebar = inDesktopSidebar,
+                        )
 
                         Box(
                             modifier = Modifier.weight(1f),
@@ -560,6 +613,104 @@ internal fun BoxScope.ChatComposer(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ComposerContextRing(
+    store: PebbleStore,
+    botId: String,
+    bot: BotStatus?,
+    inDesktopSidebar: Boolean,
+) {
+    if (inDesktopSidebar) return
+    val p = LocalPalette.current
+    val fill = remember(bot?.session, bot?.sessionContext, store.settings) {
+        computeContextFillState(
+            session = bot?.session,
+            fallbackWindowTokens = store.effectiveContextWindowTokensFor(botId, bot?.sessionContext),
+        )
+    } ?: return
+    var menuOpen by remember(botId) { mutableStateOf(false) }
+
+    val ringColor = when (fill.level) {
+        ContextFillLevel.HIGH -> p.danger
+        ContextFillLevel.WARN -> p.busy
+        ContextFillLevel.NORMAL -> p.text2
+    }
+    val ratio = if (fill.fillRatio > 0f) fill.fillRatio.coerceAtLeast(0.04f) else 0f
+
+    Box {
+        IconButton(
+            onClick = { menuOpen = true },
+            modifier = Modifier
+                .size(34.dp)
+                .testTag("chat.composer.contextRing"),
+        ) {
+            Canvas(modifier = Modifier.size(20.dp)) {
+                val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+                val radius = (size.minDimension - stroke.width) / 2f
+                val arcSize = radius * 2f
+                drawArc(
+                    color = p.s2,
+                    startAngle = -90f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = Offset((size.width - arcSize) / 2f, (size.height - arcSize) / 2f),
+                    size = androidx.compose.ui.geometry.Size(arcSize, arcSize),
+                    style = stroke,
+                )
+                if (ratio > 0f) {
+                    drawArc(
+                        color = ringColor,
+                        startAngle = -90f,
+                        sweepAngle = 360f * ratio,
+                        useCenter = false,
+                        topLeft = Offset((size.width - arcSize) / 2f, (size.height - arcSize) / 2f),
+                        size = androidx.compose.ui.geometry.Size(arcSize, arcSize),
+                        style = stroke,
+                    )
+                }
+            }
+        }
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
+            containerColor = p.card,
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = store.t("ctxUsageLabel"),
+                    color = p.mute,
+                    fontSize = PebbleFont.caption,
+                )
+                Text(
+                    text = formatContextFillText(fill),
+                    color = p.text,
+                    fontSize = PebbleFont.secondary,
+                    fontWeight = FontWeight.Medium,
+                )
+                ContextFillBar(fill = fill)
+                val thermal = if (store.showContextStatsInChatFor(botId, bot?.sessionContext)) {
+                    rememberContextThermal(
+                        session = bot?.session,
+                        fallbackTtlSec = store.effectiveFallbackTtlSecFor(botId, bot?.sessionContext),
+                    )
+                } else {
+                    null
+                }
+                if (thermal != null) {
+                    Text(
+                        text = formatThermalPillLabel(store, thermal),
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                    )
                 }
             }
         }

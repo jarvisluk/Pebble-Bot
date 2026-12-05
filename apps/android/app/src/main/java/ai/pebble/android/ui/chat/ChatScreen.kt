@@ -73,6 +73,11 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.toAndroidDragEvent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -195,7 +200,18 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(botId, timelineEntries.size, botApprovals.size, botQuestions.size, bot?.isBusy, scrollRequest?.seq) {
+    val liveTurn = store.liveTurns[botId]
+    LaunchedEffect(
+        botId,
+        timelineEntries.size,
+        botApprovals.size,
+        botQuestions.size,
+        bot?.isBusy,
+        scrollRequest?.seq,
+        liveTurn?.toolCount,
+        liveTurn?.text?.length,
+        liveTurn?.steps?.size,
+    ) {
         val req = scrollRequest?.takeIf { it.botId == botId }
         if (timelineEntries.isNotEmpty() || botApprovals.isNotEmpty() || botQuestions.isNotEmpty()) {
             if (req?.position == "top") {
@@ -395,12 +411,49 @@ fun ChatScreen(
             onOpenDesktop = onOpenDesktop,
         )
 
+        var dragTargeted by remember(botId) { mutableStateOf(false) }
+        val dropActivity = LocalContext.current as? android.app.Activity
+        val dndTarget = remember(botId) {
+            object : DragAndDropTarget {
+                override fun onStarted(event: DragAndDropEvent) { dragTargeted = true }
+                override fun onEntered(event: DragAndDropEvent) { dragTargeted = true }
+                override fun onExited(event: DragAndDropEvent) { dragTargeted = false }
+                override fun onEnded(event: DragAndDropEvent) { dragTargeted = false }
+                override fun onDrop(event: DragAndDropEvent): Boolean {
+                    dragTargeted = false
+                    val androidEvent = event.toAndroidDragEvent()
+                    val clip = androidEvent.clipData ?: return false
+                    val permissions = dropActivity?.let { act ->
+                        runCatching { act.requestDragAndDropPermissions(androidEvent) }.getOrNull()
+                    }
+                    val uris = mutableListOf<Uri>()
+                    for (i in 0 until clip.itemCount) {
+                        clip.getItemAt(i).uri?.let { uris.add(it) }
+                    }
+                    scope.launch {
+                        try {
+                            uris.forEach { uri ->
+                                uploadUri(uri, forceImage = false)
+                            }
+                        } finally {
+                            permissions?.release()
+                        }
+                    }
+                    return true
+                }
+            }
+        }
+
         // Message List + Floating Composer overlaid cleanly without black bottom cutoff
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
+                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                .dragAndDropTarget(
+                    shouldStartDragAndDrop = { true },
+                    target = dndTarget,
+                ),
         ) {
             ChatMessageList(
                 store = store,
@@ -485,7 +538,30 @@ fun ChatScreen(
                         )
                     }
                 } else null,
+                onPasteUri = { uri -> uploadUri(uri, forceImage = true) },
             )
+
+            if (dragTargeted) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(p.page.copy(alpha = 0.72f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        color = p.card,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.border(1.dp, pal.accent, RoundedCornerShape(14.dp)),
+                    ) {
+                        Text(
+                            text = store.t("dropFilesHint"),
+                            color = p.text,
+                            fontSize = PebbleFont.secondary,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }
