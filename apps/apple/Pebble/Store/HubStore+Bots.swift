@@ -429,9 +429,10 @@ extension HubStore {
     }
 
     @discardableResult
-    func fetchTaskEvents(_ taskId: String, afterSeq: Int64 = 0, limit: Int = 200) async throws -> [BotTaskEvent] {
+    func fetchTaskEvents(_ taskId: String, afterSeq: Int64 = 0, limit: Int = 200, excludeChunks: Bool = false) async throws -> [BotTaskEvent] {
         var qs = "?limit=\(limit)"
         if afterSeq > 0 { qs += "&afterSeq=\(afterSeq)" }
+        if excludeChunks { qs += "&excludeChunks=1" }
         let r: TaskEventsResp = try await callAPI("/api/tasks/\(enc(taskId))/events\(qs)")
         let incoming = r.events ?? []
         if afterSeq <= 0 {

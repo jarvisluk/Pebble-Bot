@@ -100,6 +100,7 @@ final class HubStore {
     var taskEvents: [String: [BotTaskEvent]] = [:]
     var taskTools: [String: String] = [:]
     var taskStreamText: [String: String] = [:]
+    var liveTurns: [String: LiveTurn] = [:]
     var ripples: [String: [Ripple]] = [:]
     var ripplePosts: [String: [RipplePost]] = [:]
     var rippleEventSeq: [String: Int] = [:]

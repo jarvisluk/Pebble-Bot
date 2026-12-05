@@ -28,6 +28,7 @@ extension HubStore {
         last[id] = nil
         unread[id] = nil
         tools[id] = nil
+        liveTurns[id] = nil
         cancelPersistTask(for: id)
         hydratedMessageBots.remove(id)
         syncedMessageBots.remove(id)
@@ -49,6 +50,26 @@ extension HubStore {
                 rippleEventSeq.removeValue(forKey: r.id)
             }
         }
+    }
+
+    /// 将 SSE tool_use / bot_status.liveTurn 携带的信息单调合并进内存中的 live turn 状态。
+    private func mergeLiveTurn(_ botId: String, incoming: LiveTurn) {
+        var merged = incoming
+        if let cur = liveTurns[botId], cur.turnId == incoming.turnId {
+            var steps = cur.steps ?? []
+            let seen = Set(steps.map(\.seq))
+            for s in incoming.sortedSteps where !seen.contains(s.seq) {
+                steps.append(s)
+            }
+            steps.sort { $0.seq < $1.seq }
+            merged.steps = steps.isEmpty ? nil : steps
+            if (incoming.text ?? "").isEmpty {
+                merged.text = cur.text
+            } else if let curText = cur.text, let inText = incoming.text, !curText.isEmpty, !inText.hasPrefix(curText) {
+                merged.text = inText.count > curText.count ? inText : curText
+            }
+        }
+        liveTurns[botId] = merged
     }
 
     func pushIncoming(_ botId: String, _ msg: ChatMessage) {
@@ -171,20 +192,56 @@ extension HubStore {
     private func handleEvent(_ type: String, _ p: [String: Any], url: String, tok: String) {
         switch type {
         case "message":
-            if let bid = p["botId"] as? String, let m = decodeAny(p, as: ChatMessage.self) { pushIncoming(bid, m) }
+            if let bid = p["botId"] as? String, let m = decodeAny(p, as: ChatMessage.self) {
+                pushIncoming(bid, m)
+                if m.role == "agent_reply" { liveTurns[bid] = nil }
+            }
         case "message_updated":
             if let bid = p["botId"] as? String, let m = decodeAny(p, as: ChatMessage.self) { updateIncoming(bid, m) }
         case "bot_status":
             if let st = decodeAny(p, as: BotStatus.self) {
                 upsertBot(st)
-                if !st.isBusy && tools[st.id] != nil { tools[st.id] = nil }
+                if !st.isBusy {
+                    tools[st.id] = nil
+                    liveTurns[st.id] = nil
+                } else if let lt = st.liveTurn {
+                    mergeLiveTurn(st.id, incoming: lt)
+                }
                 LiveActivityManager.shared.handleBotStatus(st)
             }
         case "tool_use":
             if let bid = p["botId"] as? String {
                 let tool = (p["tool"] as? String) ?? ""
                 if tools[bid] != tool { tools[bid] = tool }
+                let step = LiveTurnStep(
+                    seq: (p["seq"] as? Int) ?? 0,
+                    kind: "tool",
+                    tool: tool,
+                    createdAt: p["createdAt"] as? String
+                )
+                let incoming = LiveTurn(
+                    turnId: (p["turnId"] as? String) ?? "",
+                    sessionId: p["sessionId"] as? String,
+                    turn: p["turn"] as? Int,
+                    startedAt: p["startedAt"] as? String,
+                    steps: [step],
+                    tools: p["tools"] as? [String],
+                    toolCount: p["toolCount"] as? Int,
+                    lastTool: tool.isEmpty ? nil : tool,
+                    text: nil
+                )
+                mergeLiveTurn(bid, incoming: incoming)
                 LiveActivityManager.shared.handleToolUse(botId: bid, tool: tool)
+            }
+        case "turn_chunk":
+            if let bid = p["botId"] as? String,
+               let turnId = p["turnId"] as? String,
+               let chunk = p["chunk"] as? String, !chunk.isEmpty {
+                if let cur = liveTurns[bid], cur.turnId == turnId {
+                    liveTurns[bid]?.text = (cur.text ?? "") + chunk
+                } else if liveTurns[bid] == nil {
+                    liveTurns[bid] = LiveTurn(turnId: turnId, sessionId: p["sessionId"] as? String, turn: p["turn"] as? Int, startedAt: p["startedAt"] as? String, steps: nil, tools: nil, toolCount: nil, lastTool: nil, text: chunk)
+                }
             }
         case "bot_created":
             if let st = decodeAny(p, as: BotStatus.self), !bots.contains(where: { $0.id == st.id }) { bots.append(st) }
@@ -262,6 +319,7 @@ extension HubStore {
                 upsertBotTask(task)
                 if !task.isActive || task.status != "running" {
                     taskTools.removeValue(forKey: task.id)
+                    liveTurns.removeValue(forKey: task.id)
                 }
             }
         case "task_completed":
@@ -269,16 +327,73 @@ extension HubStore {
                 upsertBotTask(task)
                 taskTools.removeValue(forKey: task.id)
                 taskStreamText.removeValue(forKey: task.id)
+                liveTurns.removeValue(forKey: task.id)
             }
         case "task_chunk":
             if let taskId = p["taskId"] as? String, let chunk = p["chunk"] as? String, !chunk.isEmpty {
                 taskStreamText[taskId, default: ""] += chunk
+                if liveTurns[taskId] == nil {
+                    liveTurns[taskId] = LiveTurn(
+                        turnId: "task_\(taskId)",
+                        sessionId: nil,
+                        turn: nil,
+                        startedAt: nil,
+                        steps: nil,
+                        tools: nil,
+                        toolCount: nil,
+                        lastTool: taskTools[taskId],
+                        text: ""
+                    )
+                }
+                liveTurns[taskId]?.text = taskStreamText[taskId]
             }
         case "task_tool_use":
             if let taskId = p["taskId"] as? String {
                 let tool = (p["tool"] as? String) ?? ""
                 if taskTools[taskId] != tool {
                     taskTools[taskId] = tool
+                }
+                // 将工具步骤同步为事件流里的 tool_use 条目（按 seq 追加、去重），
+                // 使 Stage/BotTasks 视图能按时间顺序展示逐步执行过程。
+                if let seqNum = p["seq"] as? Int, seqNum > 0 {
+                    let bid = (p["botId"] as? String) ?? ""
+                    let createdAt = p["createdAt"] as? String
+                    let ev = BotTaskEvent(
+                        seq: Int64(seqNum),
+                        taskId: taskId,
+                        botId: bid,
+                        eventType: "tool_use",
+                        payload: JSONValue.object(["tool": .string(tool)]),
+                        createdAt: createdAt
+                    )
+                    var existing = taskEvents[taskId] ?? []
+                    if !existing.contains(where: { $0.seq == ev.seq }) {
+                        existing.append(ev)
+                        existing.sort { $0.seq < $1.seq }
+                        taskEvents[taskId] = existing
+                    }
+                    if liveTurns[taskId] == nil {
+                        liveTurns[taskId] = LiveTurn(
+                            turnId: "task_\(taskId)",
+                            sessionId: nil,
+                            turn: nil,
+                            startedAt: nil,
+                            steps: nil,
+                            tools: nil,
+                            toolCount: nil,
+                            lastTool: nil,
+                            text: taskStreamText[taskId]
+                        )
+                    }
+                    if var lt = liveTurns[taskId], lt.turnId == "task_\(taskId)" {
+                        var steps = lt.steps ?? []
+                        if !steps.contains(where: { $0.seq == seqNum }) {
+                            steps.append(LiveTurnStep(seq: seqNum, kind: "tool", tool: tool, createdAt: createdAt))
+                            steps.sort { $0.seq < $1.seq }
+                            lt.steps = steps
+                            liveTurns[taskId] = lt
+                        }
+                    }
                 }
             }
         case "ripple_created", "ripple_updated":

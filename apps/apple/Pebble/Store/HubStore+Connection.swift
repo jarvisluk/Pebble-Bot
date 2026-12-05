@@ -133,7 +133,7 @@ extension HubStore {
             syncedMessageBots = []
             activeCacheScope = nextScope
             unread = [:]; tools = [:]; routines = [:]
-            tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]
+            tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]; liveTurns = [:]
             ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]
             cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil
             resetModelsCache()
@@ -481,7 +481,7 @@ extension HubStore {
             syncedMessageBots = []
             activeCacheScope = nextScope
             unread = [:]; tools = [:]; routines = [:]
-            tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]
+            tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]; liveTurns = [:]
             ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]
             cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil
             resetModelsCache()
@@ -536,6 +536,7 @@ extension HubStore {
         taskEvents = [:]
         taskTools = [:]
         taskStreamText = [:]
+        liveTurns = [:]
         ripples = [:]
         ripplePosts = [:]
         rippleEventSeq = [:]
