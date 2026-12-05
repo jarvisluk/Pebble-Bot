@@ -29,6 +29,16 @@ import {
   parseSseEventSeq,
 } from '../lib/hubSync';
 import { isAgentReplyShadowedByAssistant, messageTurnKey } from '../lib/messagePreview';
+import {
+  applyToolUseEvent,
+  applyTurnChunkEvent,
+  clearLiveTurn,
+  mergeLiveTurnFromStatus,
+  type LiveTurnFromStatus,
+  type LiveTurnState,
+  type ToolUsePayload,
+  type TurnChunkPayload,
+} from '../lib/liveTurn';
 import { isTaskTerminal, upsertRippleList, upsertTaskList } from '../lib/tasks';
 
 const AUTH_PROBE_COOLDOWN_MS = 3000;
@@ -68,6 +78,7 @@ export interface UseHubEventsOpts {
   setLastMap: React.Dispatch<React.SetStateAction<Record<string, ChatMessage>>>;
   setUnreadMap: React.Dispatch<React.SetStateAction<Record<string, number>>>;
   setToolMap: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+  setLiveTurnMap: React.Dispatch<React.SetStateAction<Record<string, LiveTurnState>>>;
   setBots: React.Dispatch<React.SetStateAction<BotStatus[]>>;
   setTasksMap: React.Dispatch<React.SetStateAction<Record<string, BotTask[]>>>;
   setTaskToolMap: React.Dispatch<React.SetStateAction<Record<string, string>>>;
@@ -329,6 +340,9 @@ export function useHubEvents(opts: UseHubEventsOpts) {
         return { ...prev, [m.botId]: [...list, m] };
       });
       cur.onBotMessagesMutated?.(m.botId);
+      if (m.role === 'agent_reply' || m.role === 'assistant') {
+        cur.setLiveTurnMap((prev) => clearLiveTurn(prev, m.botId));
+      }
       if (m.role === 'assistant') {
         const key = messageTurnKey(m);
         if (key) {
@@ -398,6 +412,13 @@ export function useHubEvents(opts: UseHubEventsOpts) {
         }
         return [...prev, st];
       });
+      if (st.busy) {
+        cur.setLiveTurnMap((prev) =>
+          mergeLiveTurnFromStatus(prev, st.id, st.liveTurn as LiveTurnFromStatus | undefined)
+        );
+      } else {
+        cur.setLiveTurnMap((prev) => mergeLiveTurnFromStatus(prev, st.id, undefined));
+      }
       if (!st.busy) {
         cur.setToolMap((prev) => {
           const copy = { ...prev };
@@ -407,9 +428,15 @@ export function useHubEvents(opts: UseHubEventsOpts) {
       }
     });
 
-    on('tool_use', ({ payload: p }: { payload?: { botId?: string; tool?: string } }) => {
+    on('tool_use', ({ payload: p }: { payload?: ToolUsePayload }) => {
       if (!p?.botId) return;
       optsRef.current.setToolMap((prev) => ({ ...prev, [p.botId!]: p.tool || '' }));
+      optsRef.current.setLiveTurnMap((prev) => applyToolUseEvent(prev, p.botId!, p));
+    });
+
+    on('turn_chunk', ({ payload: p }: { payload?: TurnChunkPayload }) => {
+      if (!p?.botId || !p.turnId || !p.chunk) return;
+      optsRef.current.setLiveTurnMap((prev) => applyTurnChunkEvent(prev, p.botId!, p));
     });
 
     on('bot_created', ({ payload: st }: { payload?: BotStatus }) => {

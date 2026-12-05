@@ -131,6 +131,25 @@ export interface BotSessionInfo {
   provider?: string;
 }
 
+export interface BotLiveTurnStep {
+  seq: number;
+  kind: 'tool';
+  tool: string;
+  createdAt: number;
+}
+
+export interface BotLiveTurn {
+  turnId: string;
+  sessionId?: string;
+  turn?: number;
+  startedAt?: number;
+  steps?: BotLiveTurnStep[];
+  tools?: string[];
+  toolCount?: number;
+  lastTool?: string;
+  text?: string;
+}
+
 export interface BotStatus {
   id: string;
   name: string;
@@ -150,6 +169,7 @@ export interface BotStatus {
   sessionContext?: SessionContextConfig;
   session?: BotSessionInfo;
   latestStage?: StageRef;
+  liveTurn?: BotLiveTurn;
 }
 
 export interface BotDetail extends BotStatus {

@@ -15,12 +15,14 @@ import {
 } from '../../lib/contextStats';
 import { translate } from '../../lib/i18n';
 import { renderMarkdownHtml } from '../../lib/markdown';
+import type { LiveTurnState } from '../../lib/liveTurn';
 import { botColor, countToolCalls, formatClockTime, formatDurationMs, formatStamp } from '../../lib/theme';
 import { ApprovalCard } from '../ApprovalCard';
 import { BotAvatar } from '../BotAvatar';
 import { QuestionCard } from '../QuestionCard';
 import { StageJumpCard } from '../stage/StageJumpCard';
 import { ChatErrorCard } from './ChatErrorCard';
+import { LiveTurnCard } from './LiveTurnCard';
 import {
   isImageMedia,
   MessageAttachments,
@@ -43,6 +45,7 @@ interface ChatMessageListProps {
   approvals: PendingApproval[];
   questions: PendingQuestion[];
   showContextStats?: boolean;
+  liveTurn?: LiveTurnState;
   lang: ResolvedLang;
   onOpenCreate: () => void;
   onOpenCollab?: (peerId: string) => void;
@@ -68,6 +71,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   approvals,
   questions,
   showContextStats = false,
+  liveTurn,
   lang,
   onOpenCreate,
   onOpenCollab,
@@ -527,6 +531,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                 </React.Fragment>
               );
             })}
+            {liveTurn && <LiveTurnCard key={liveTurn.turnId} liveTurn={liveTurn} lang={lang} />}
             {(activeBot.busy || activeBot.compacting) && (
               <div className="live">
                 <BotAvatar id={activeBot.id} bots={bots} />

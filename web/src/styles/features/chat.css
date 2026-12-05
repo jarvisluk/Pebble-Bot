@@ -656,7 +656,7 @@
 .composer { position: relative; max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 6px; background: var(--float); border: 1px solid var(--s2); border-radius: var(--r-card); padding: 10px 10px 8px 14px; box-shadow: var(--pop-shadow); pointer-events: auto; transition: border-color var(--dur-fast); }
 .composer:focus-within { border-color: var(--s3); }
 .composer.dragging { border-color: var(--bot-accent); }
-.composer textarea { display: block; width: 100%; min-width: 0; resize: none; outline: none; padding: 2px 4px 2px 0; min-height: 28px; max-height: 200px; line-height: 1.5; font-size: var(--fs-base); color: var(--text); }
+.composer textarea { display: block; width: 100%; min-width: 0; resize: none; outline: none; padding: 2px 4px 2px 0; min-height: 44px; max-height: 200px; line-height: 1.5; font-size: var(--fs-base); color: var(--text); }
 .composer textarea::placeholder { color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .composer-bar { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; }
 .composer-plus { width: 32px; height: 32px; border-radius: 50%; flex: none; display: grid; place-items: center; color: var(--text-2); transition: background var(--dur-fast), color var(--dur-fast), transform var(--dur-fast); }
@@ -681,6 +681,69 @@
 .send:active:not(:disabled) { transform: scale(.92); }
 .send svg { width: 16px; height: 16px; }
 .send.stop { background: var(--text); color: var(--float); }
+
+/* ---------- live turn card ---------- */
+.live-turn-row { margin: 2px 0; }
+.live-turn-card { max-width: 80%; min-width: 0; }
+.live-turn-summary { color: var(--text-2); }
+.live-turn-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--busy); animation: pulse 1.2s ease-in-out infinite; }
+.live-turn-text { min-width: 0; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; font-size: var(--fs-sm); color: var(--text-2); }
+
+/* ---------- composer context ring ---------- */
+.ctx-ring-anchor { position: relative; display: inline-flex; flex: none; }
+.composer-ctx-btn { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; flex: none; color: var(--text-2); transition: background var(--dur-fast), color var(--dur-fast); }
+@media (hover: hover) { .composer-ctx-btn:hover:not(:disabled) { background: var(--s1); color: var(--text); } }
+.composer-ctx-btn:active:not(:disabled) { transform: scale(.94); }
+.composer-ctx-btn.open { background: var(--s1); color: var(--text); }
+.ctx-ring { width: 18px; height: 18px; transform: rotate(-90deg); display: block; }
+.ctx-ring-track { stroke: var(--s2); }
+.ctx-ring-arc { fill: none; transition: stroke-dashoffset var(--dur-fast) var(--ease-out); }
+.ctx-ring-normal .ctx-ring-arc { stroke: var(--text-2); }
+.ctx-ring-warn .ctx-ring-arc { stroke: var(--busy); }
+.ctx-ring-high .ctx-ring-arc { stroke: var(--danger); }
+.ctx-pop-layer {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 25;
+  width: min(260px, 100vw - 32px);
+  pointer-events: auto;
+}
+.ctx-pop {
+  width: 100%;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--float);
+  border: 1px solid var(--s2);
+  border-radius: var(--r-card);
+  box-shadow: var(--pop-shadow);
+  animation: rise var(--dur-fast) var(--ease-out);
+}
+.ctx-pop-title {
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- chat column drag overlay ---------- */
+.chat-col.dragging { position: relative; }
+.chat-drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--page) 78%, transparent);
+  border: 1.5px dashed var(--bot-accent);
+  border-radius: var(--r-card);
+  pointer-events: none;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--bot-accent);
+}
 
 /* ---------- chat settings popover / mobile sheet ---------- */
 .cset-layer {
