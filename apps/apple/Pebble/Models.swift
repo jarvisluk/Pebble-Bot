@@ -233,6 +233,31 @@ struct ContextStatsSummary: Codable, Equatable {
     }
 }
 
+struct LiveTurnStep: Codable, Hashable, Identifiable {
+    var seq: Int
+    var kind: String?
+    var tool: String?
+    var createdAt: String?
+    var id: Int { seq }
+}
+
+/// Bot 当前正在执行的一轮：由 SSE tool_use / turn_chunk / bot_status.liveTurn 合并而来，仅存内存。
+struct LiveTurn: Codable, Hashable {
+    var turnId: String
+    var sessionId: String?
+    var turn: Int?
+    var startedAt: String?
+    var steps: [LiveTurnStep]?
+    var tools: [String]?
+    var toolCount: Int?
+    var lastTool: String?
+    var text: String?
+
+    var sortedSteps: [LiveTurnStep] {
+        (steps ?? []).sorted { $0.seq < $1.seq }
+    }
+}
+
 struct BotStatus: Codable, Identifiable, Hashable {
     var id: String
     var name: String?
@@ -253,6 +278,7 @@ struct BotStatus: Codable, Identifiable, Hashable {
     var queued: Int?
     var session: SessionRecord?
     var sessionContext: SessionContextConfig?
+    var liveTurn: LiveTurn?
     var instructions: String?
     var latestStage: StageRef?
 

@@ -21,6 +21,7 @@ import type {
 import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../lib/contextStats';
 import type { DesktopFullscreenMode } from '../lib/desktopFullscreen';
 import type { HashRouteScrollRequest } from '../lib/hashRoute';
+import type { LiveTurnState } from '../lib/liveTurn';
 import { translate } from '../lib/i18n';
 import {
   type BotStageState,
@@ -66,6 +67,7 @@ interface StageShellProps {
   nodes: NodeInfo[];
   seenIds: Set<string>;
   toolMap: Record<string, string>;
+  liveTurnMap?: Record<string, LiveTurnState>;
   takeovers: TakeoverRequest[];
   approvals: PendingApproval[];
   questions: PendingQuestion[];
@@ -146,6 +148,7 @@ export const StageShell: React.FC<StageShellProps> = ({
   nodes,
   seenIds,
   toolMap,
+  liveTurnMap,
   takeovers,
   approvals,
   questions,
@@ -393,6 +396,7 @@ export const StageShell: React.FC<StageShellProps> = ({
             nodes={nodes}
             seenIds={seenIds}
             toolName={activeBotId ? toolMap[activeBotId] : undefined}
+            liveTurnMap={liveTurnMap}
             takeovers={takeovers}
             approvals={activeBotId ? approvals.filter((a) => a.botId === activeBotId) : []}
             questions={activeBotId ? questions.filter((q) => q.botId === activeBotId) : []}

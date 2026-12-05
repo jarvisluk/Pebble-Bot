@@ -37,6 +37,8 @@ struct ChatComposerView: View {
     #endif
     @State private var showFileImporter = false
     @State private var showChatSettings = false
+    @State private var composerDropTargeted = false
+    @State private var clipboardHasAttachments = false
     @FocusState private var focused: Bool
 
     private var currentBot: BotStatus? {
@@ -72,6 +74,15 @@ struct ChatComposerView: View {
             catalogModels: hub.models[effectiveHarnessId],
             displayNames: hub.modelNames[effectiveHarnessId],
             fallback: fallback
+        )
+    }
+
+    private var ringFillState: ContextFillState? {
+        guard runtimeOverride == nil, currentBot != nil else { return nil }
+        guard hub.showContextStatsInChat(for: botId) else { return nil }
+        return computeContextFillState(
+            session: currentBot?.session,
+            fallbackWindowTokens: hub.effectiveContextWindowTokens(for: botId)
         )
     }
 
@@ -316,25 +327,32 @@ struct ChatComposerView: View {
         let botPerm = hub.clampPermissionMode(runtimeOverride?.permissionMode ?? currentBot?.permissionMode, harnessId: effectiveHarness)
 
         VStack(spacing: 6) {
-            TextField(placeholderOverride ?? hub.t("msgBotPh", ["name": name]), text: $input, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(.system(size: AppFont.body))
-                .foregroundStyle(p.text)
-                .lineLimit(1...6)
-                .focused($focused)
-                .accessibilityIdentifier("chat.composer.input")
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 2)
-                .hubSubmitOnReturn(disabled: !showStop && hasUploading) {
+            HubComposerTextView(
+                text: $input,
+                placeholder: placeholderOverride ?? hub.t("msgBotPh", ["name": name]),
+                focus: $focused,
+                canSubmit: { showStop || !hasUploading },
+                onSubmit: {
                     if showStop {
                         interrupt()
                     } else {
                         submit()
                     }
+                },
+                onPasteAttachments: { urls, images, cursor in
+                    if !urls.isEmpty { importFileURLs(urls) }
+                    let ts = Int(Date().timeIntervalSince1970)
+                    for (idx, data) in images.enumerated() {
+                        let filename = "clipboard-\(ts)\(idx > 0 ? "-\(idx)" : "").png"
+                        Task {
+                            await uploadData(data: data, filename: filename, mimeType: "image/png", isImage: true, atOffset: idx == 0 ? cursor : nil)
+                        }
+                    }
                 }
-                .onChange(of: input) { _, v in
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .onChange(of: input) { _, v in
                     acDismissed = false
                     if v.count > 8000 { input = String(v.prefix(8000)) }
                     mentionTask?.cancel()
@@ -357,6 +375,9 @@ struct ChatComposerView: View {
                 Menu {
                     Button { showPhotoPicker = true } label: { Label(hub.t("photoLibrary"), systemImage: "photo") }
                     Button { showFileImporter = true } label: { Label(hub.t("chooseFile"), systemImage: "doc") }
+                    if clipboardHasAttachments {
+                        Button { pasteFromClipboard() } label: { Label(hub.t("pasteClipboard"), systemImage: "doc.on.clipboard") }
+                    }
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: AppFont.cardTitle, weight: .semibold))
@@ -366,18 +387,28 @@ struct ChatComposerView: View {
                 .composerInlineIconButton(onCard: inDesktopSidebar)
                 .accessibilityLabel(hub.t("attachFile"))
                 #else
-                Button { showFileImporter = true } label: {
+                Menu {
+                    Button { showFileImporter = true } label: { Label(hub.t("chooseFile"), systemImage: "doc") }
+                    if clipboardHasAttachments {
+                        Button { pasteFromClipboard() } label: { Label(hub.t("pasteClipboard"), systemImage: "doc.on.clipboard") }
+                    }
+                } label: {
                     Image(systemName: "plus")
                         .font(.system(size: AppFont.cardTitle, weight: .semibold))
                         .frame(width: composerInlineActionSize, height: composerInlineActionSize)
                         .contentShape(Circle())
                 }
+                .hubBorderlessMenu()
                 .composerInlineIconButton(onCard: inDesktopSidebar)
                 .help(hub.t("macChooseFileOrImage"))
                 .accessibilityLabel(hub.t("attachFile"))
                 #endif
 
                 Spacer(minLength: 6)
+
+                if let fill = ringFillState {
+                    ContextRingButton(fill: fill, session: currentBot?.session, botId: botId, inSidebar: inDesktopSidebar)
+                }
 
                 Button {
                     showChatSettings = true
@@ -452,8 +483,29 @@ struct ChatComposerView: View {
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 8)
+            .contentShape(Rectangle())
+            .onTapGesture { focused = true }
         }
         .composerCardSurface(onCard: inDesktopSidebar)
+        .hubDropAttachments(isTargeted: $composerDropTargeted) { urls in
+            importFileURLs(urls)
+        }
+        .overlay {
+            if composerDropTargeted {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(p.card.opacity(0.94))
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .stroke(pal.accent, lineWidth: 1.5)
+                    Text(hub.t("dropFilesHint"))
+                        .font(.system(size: AppFont.body, weight: .medium))
+                        .foregroundStyle(pal.accent)
+                }
+                .padding(2)
+                .allowsHitTesting(false)
+            }
+        }
+        .hubTrackPasteboardAttachments($clipboardHasAttachments)
     }
 
     private func sourceLabel(_ source: String?) -> String {
@@ -474,6 +526,18 @@ struct ChatComposerView: View {
     }
 
     private static let maxAttachmentBytes = 50 * 1024 * 1024
+
+    private func pasteFromClipboard() {
+        guard let (urls, images) = hubExtractPasteboardAttachments() else { return }
+        if !urls.isEmpty { importFileURLs(urls) }
+        let ts = Int(Date().timeIntervalSince1970)
+        for (idx, data) in images.enumerated() {
+            let filename = "clipboard-\(ts)\(idx > 0 ? "-\(idx)" : "").png"
+            Task {
+                await uploadData(data: data, filename: filename, mimeType: "image/png", isImage: true)
+            }
+        }
+    }
 
     private func importFileURLs(_ urls: [URL]) {
         for url in urls {
@@ -512,13 +576,17 @@ struct ChatComposerView: View {
         }
     }
 
-    private func uploadData(data: Data, filename: String, mimeType: String, isImage: Bool) async {
+    private func uploadData(data: Data, filename: String, mimeType: String, isImage: Bool, atOffset: Int? = nil) async {
         let localId = UUID().uuidString
         await MainActor.run {
             let nextImgIndex = pendingAttachments.filter(\.isImage).count + 1
             pendingAttachments.append(PendingAttachment(id: localId, name: filename, isImage: isImage, imageData: nil, previewImage: nil, uploading: true))
             if isImage {
-                input = insertImageTokensIntoDraft(input, startIndex: nextImgIndex, count: 1)
+                if let atOffset {
+                    input = insertImageTokenInDraft(input, atUTF16Offset: atOffset, index: nextImgIndex)
+                } else {
+                    input = insertImageTokensIntoDraft(input, startIndex: nextImgIndex, count: 1)
+                }
             }
         }
         if isImage {

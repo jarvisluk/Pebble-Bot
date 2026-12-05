@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useState } from 'react';
+import React, { useId } from 'react';
 import type {
   ActiveDesktopTarget,
   BotStatus,
@@ -7,10 +7,6 @@ import type {
 } from '../../types';
 import {
   DEFAULT_CONTEXT_WINDOW_TOKENS,
-  computeCacheThermalState,
-  computeContextFillState,
-  formatDurationSec,
-  formatTokenCount,
 } from '../../lib/contextStats';
 import { translate } from '../../lib/i18n';
 import { BotAvatar } from '../BotAvatar';
@@ -67,28 +63,6 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
   const latestTitle = activeBot?.latestStage?.title || activeBot?.latestStage?.path || '';
   const stageLabel = latestTitle ? t('stageLatestTab', { title: latestTitle }) : t('stageOpenWorkspace');
 
-  const fill = computeContextFillState(activeBot?.session, contextWindowTokens);
-  const trackThermal = showContextStats && Boolean(fill);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
-  useEffect(() => {
-    if (!trackThermal) return;
-    setNowMs(Date.now());
-    const tick = () => {
-      if (!document.hidden) setNowMs(Date.now());
-    };
-    const id = window.setInterval(tick, 15000);
-    document.addEventListener('visibilitychange', tick);
-    return () => {
-      window.clearInterval(id);
-      document.removeEventListener('visibilitychange', tick);
-    };
-  }, [trackThermal, activeBot?.id, activeBot?.session?.lastCacheTouchAt, activeBot?.session?.lastContextTokens]);
-
-  const thermal = trackThermal
-    ? computeCacheThermalState(activeBot?.session, fallbackCacheTtlSec, nowMs)
-    : null;
-
   return (
     <>
     <div className="chat-hd">
@@ -126,46 +100,6 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
             <h1 id={inDesktopSidebar ? undefined : 'hdName'}>{activeBot ? activeBot.name : 'Pebble'}</h1>
           </div>
         </>
-      )}
-      {fill && (
-        <span
-          id={inDesktopSidebar ? undefined : 'hdCtxPill'}
-          className={`ctx-pill ctx-fill-${fill.level}`}
-          title={
-            thermal
-              ? thermal.isHot
-                ? t('ctxFillThermalHotTitle', {
-                    used: formatTokenCount(fill.usedTokens),
-                    window: formatTokenCount(fill.windowTokens),
-                    pct: fill.pct,
-                    rem: formatDurationSec(thermal.remainingSec),
-                    ttl: formatDurationSec(thermal.ttlSec),
-                  })
-                : t('ctxFillThermalColdTitle', {
-                    used: formatTokenCount(fill.usedTokens),
-                    window: formatTokenCount(fill.windowTokens),
-                    pct: fill.pct,
-                    ttl: formatDurationSec(thermal.ttlSec),
-                  })
-              : t('ctxFillTitle', {
-                  used: formatTokenCount(fill.usedTokens),
-                  window: formatTokenCount(fill.windowTokens),
-                  pct: fill.pct,
-                })
-          }
-        >
-          <span className="ctx-pill-dot" aria-hidden="true" />
-          <span className="ctx-fill-txt">
-            {formatTokenCount(fill.usedTokens)}
-            <span className="ctx-fill-sp"> </span>/<span className="ctx-fill-sp"> </span>
-            {formatTokenCount(fill.windowTokens)} · {fill.pct}%
-          </span>
-          {thermal && (
-            <span className={`ctx-pill-therm ${thermal.isHot ? 'hot' : 'cold'}`}>
-              · {thermal.isHot ? t('ctxCacheHotLabel') : t('ctxCacheColdLabel')}
-            </span>
-          )}
-        </span>
       )}
       <div className="hd-acts">
         {inDesktopSidebar ? (

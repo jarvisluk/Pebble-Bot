@@ -254,7 +254,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               } else if (b.compacting || b.busy) {
                 previewNode = (
                   <div className="pv run">
-                    <span>{b.compacting ? t('compactingContext') : t('processing')}</span>
+                    <span>
+                      {b.compacting
+                        ? t('compactingContext')
+                        : tool
+                          ? t('callingTool', { tool })
+                          : t('processing')}
+                    </span>
                     {count > 0 && <i className="badge">{count}</i>}
                   </div>
                 );

@@ -19,44 +19,44 @@ import (
 
 // TaskSpawnRequest configures a new durable BotTask execution under a Bot.
 type TaskSpawnRequest struct {
-	BotID           string              `json:"botId"`
-	CallerBotID     string              `json:"callerBotId,omitempty"`
-	Kind            string              `json:"kind,omitempty"`           // "worker" (default) | "routine" | "desktop"
-	Title           string            `json:"title,omitempty"`
-	Prompt          string            `json:"prompt"`
-	DeviceID        string            `json:"deviceId,omitempty"`       // default "local"
-	WorkspaceID     string            `json:"workspaceId,omitempty"`
-	ProjectID       string            `json:"projectId,omitempty"`
-	FromRef         string            `json:"fromRef,omitempty"`
-	Isolation       string            `json:"isolation,omitempty"`      // "" | "current" | "worktree" | "temp_dir"
-	IncludeDirty    bool              `json:"includeDirty,omitempty"`
-	SetupCmd        string            `json:"setupCmd,omitempty"`
-	RippleID        string            `json:"rippleId,omitempty"`
-	Alias           string            `json:"alias,omitempty"`
-	Role            string            `json:"role,omitempty"`
-	GroupName       string            `json:"groupName,omitempty"`
-	LastReadSeq     int64             `json:"lastReadSeq,omitempty"`
-	ForkedFrom      string            `json:"forkedFrom,omitempty"`
-	Harness         string            `json:"harness,omitempty"`
-	Model           string            `json:"model,omitempty"`
-	PermissionMode  string            `json:"permissionMode,omitempty"`
-	Workdir         string            `json:"workdir,omitempty"`
-	Delivery        string            `json:"delivery,omitempty"`       // "wake" | "receipt" (default) | "silent"
-	ReplyToBotID    string            `json:"replyToBotId,omitempty"`
-	ReplyDelivery   string            `json:"replyDelivery,omitempty"`  // "" | "record" | "wake"
-	DependsOn       []string          `json:"dependsOn,omitempty"`
-	ParentTaskID    string            `json:"parentTaskId,omitempty"`
-	RoutineID       string            `json:"routineId,omitempty"`
-	RoutineName     string            `json:"routineName,omitempty"`
-	Trigger         string            `json:"trigger,omitempty"`
-	SlotKey         string            `json:"slotKey,omitempty"`
-	MCPRole         string            `json:"mcpRole,omitempty"`
-	TimeoutSec      int               `json:"timeoutSec,omitempty"`
-	ExtraEnv        map[string]string    `json:"-"`
-	Attachments     []harness.Attachment `json:"-"`
-	Hop             int                  `json:"hop,omitempty"`
-	ManagedDelivery bool                 `json:"-"`
-	OnFinished      func(state.BotTask)  `json:"-"`
+	BotID           string                `json:"botId"`
+	CallerBotID     string                `json:"callerBotId,omitempty"`
+	Kind            string                `json:"kind,omitempty"` // "worker" (default) | "routine" | "desktop"
+	Title           string                `json:"title,omitempty"`
+	Prompt          string                `json:"prompt"`
+	DeviceID        string                `json:"deviceId,omitempty"` // default "local"
+	WorkspaceID     string                `json:"workspaceId,omitempty"`
+	ProjectID       string                `json:"projectId,omitempty"`
+	FromRef         string                `json:"fromRef,omitempty"`
+	Isolation       string                `json:"isolation,omitempty"` // "" | "current" | "worktree" | "temp_dir"
+	IncludeDirty    bool                  `json:"includeDirty,omitempty"`
+	SetupCmd        string                `json:"setupCmd,omitempty"`
+	RippleID        string                `json:"rippleId,omitempty"`
+	Alias           string                `json:"alias,omitempty"`
+	Role            string                `json:"role,omitempty"`
+	GroupName       string                `json:"groupName,omitempty"`
+	LastReadSeq     int64                 `json:"lastReadSeq,omitempty"`
+	ForkedFrom      string                `json:"forkedFrom,omitempty"`
+	Harness         string                `json:"harness,omitempty"`
+	Model           string                `json:"model,omitempty"`
+	PermissionMode  string                `json:"permissionMode,omitempty"`
+	Workdir         string                `json:"workdir,omitempty"`
+	Delivery        string                `json:"delivery,omitempty"` // "wake" | "receipt" (default) | "silent"
+	ReplyToBotID    string                `json:"replyToBotId,omitempty"`
+	ReplyDelivery   string                `json:"replyDelivery,omitempty"` // "" | "record" | "wake"
+	DependsOn       []string              `json:"dependsOn,omitempty"`
+	ParentTaskID    string                `json:"parentTaskId,omitempty"`
+	RoutineID       string                `json:"routineId,omitempty"`
+	RoutineName     string                `json:"routineName,omitempty"`
+	Trigger         string                `json:"trigger,omitempty"`
+	SlotKey         string                `json:"slotKey,omitempty"`
+	MCPRole         string                `json:"mcpRole,omitempty"`
+	TimeoutSec      int                   `json:"timeoutSec,omitempty"`
+	ExtraEnv        map[string]string     `json:"-"`
+	Attachments     []harness.Attachment  `json:"-"`
+	Hop             int                   `json:"hop,omitempty"`
+	ManagedDelivery bool                  `json:"-"`
+	OnFinished      func(state.BotTask)   `json:"-"`
 	OnToolUse       func(toolName string) `json:"-"`
 	OnText          func(chunk string)    `json:"-"`
 }
@@ -2897,6 +2897,9 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		var toolMu sync.Mutex
 		var toolOrder []string
 		toolCounts := make(map[string]int)
+		var eventMu sync.Mutex
+		var eventSeq int64
+		runStartedAt := h.now().UnixMilli()
 
 		// Always run task turns unpooled (NoPool: true) so concurrent TaskKindWorker
 		// executions never share or evict/SIGKILL the bot's main-lane pooled harness
@@ -2917,6 +2920,10 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			ExtraEnv:            extraEnv,
 			OnText: func(chunk string) {
 				if chunk != "" {
+					eventMu.Lock()
+					eventSeq++
+					seq := eventSeq
+					eventMu.Unlock()
 					_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventChunk, map[string]any{
 						"chunk": chunk,
 					})
@@ -2924,10 +2931,13 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 						Type:  "task_chunk",
 						BotID: task.BotID,
 						Payload: map[string]any{
-							"taskId": task.ID,
-							"botId":  task.BotID,
-							"kind":   task.Kind,
-							"chunk":  chunk,
+							"taskId":    task.ID,
+							"botId":     task.BotID,
+							"kind":      task.Kind,
+							"chunk":     chunk,
+							"seq":       seq,
+							"createdAt": h.now().UnixMilli(),
+							"startedAt": runStartedAt,
 						},
 					})
 				}
@@ -2944,7 +2954,16 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 						toolOrder = append(toolOrder, toolName)
 					}
 					toolCounts[toolName]++
+					tools := formatToolCounts(toolOrder, toolCounts)
+					toolTotal := 0
+					for _, n := range toolCounts {
+						toolTotal += n
+					}
 					toolMu.Unlock()
+					eventMu.Lock()
+					eventSeq++
+					seq := eventSeq
+					eventMu.Unlock()
 					_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventToolUse, map[string]any{
 						"tool": toolName,
 					})
@@ -2952,10 +2971,15 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 						Type:  "task_tool_use",
 						BotID: task.BotID,
 						Payload: map[string]any{
-							"taskId": task.ID,
-							"botId":  task.BotID,
-							"kind":   task.Kind,
-							"tool":   toolName,
+							"taskId":    task.ID,
+							"botId":     task.BotID,
+							"kind":      task.Kind,
+							"tool":      toolName,
+							"seq":       seq,
+							"createdAt": h.now().UnixMilli(),
+							"startedAt": runStartedAt,
+							"tools":     tools,
+							"toolCount": toolTotal,
 						},
 					})
 				}

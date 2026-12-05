@@ -23,6 +23,8 @@ import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../lib/contextStats';
 import type { HashRouteScrollRequest } from '../lib/hashRoute';
 import { translate } from '../lib/i18n';
 import { insertImageTokens, removeImageTokenFromDraft } from '../lib/inlineImages';
+import type { LiveTurnState } from '../lib/liveTurn';
+import { extractClipboardFiles, extractDroppedFiles } from '../lib/composerFiles';
 import { botColor, contrastText } from '../lib/theme';
 import type { ViewDir, ViewState } from '../lib/useViewTransition';
 
@@ -50,6 +52,7 @@ interface ChatViewProps {
   nodes?: NodeInfo[];
   seenIds: Set<string>;
   toolName?: string;
+  liveTurnMap?: Record<string, LiveTurnState>;
   takeovers: TakeoverRequest[];
   activeDeskTarget?: ActiveDesktopTarget;
   approvals: PendingApproval[];
@@ -111,6 +114,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   nodes = [],
   seenIds,
   toolName,
+  liveTurnMap = {},
   takeovers,
   activeDeskTarget,
   approvals,
@@ -157,6 +161,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [cursorPos, setCursorPos] = useState(0);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [dragging, setDragging] = useState(false);
+  const dragDepthRef = useRef(0);
   const {
     acRef,
     acContext,
@@ -324,6 +329,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return () => window.cancelAnimationFrame(rafId);
   }, [scrollRequest, activeBot?.id, hidden, inDesktopSidebar]);
 
+  const liveTurn = activeBot?.id ? liveTurnMap[activeBot.id] : undefined;
+
   useEffect(() => {
     const sc = scrollRef.current;
     if (!sc) return;
@@ -342,6 +349,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     activeBot?.busy,
     activeBot?.compacting,
     toolName,
+    liveTurn?.text,
+    liveTurn?.toolCount,
+    liveTurn?.steps.length,
     seenIds,
   ]);
 
@@ -370,13 +380,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
 
-  const handleUploadFiles = (fileList: FileList | File[]) => {
+  const handleUploadFiles = (fileList: FileList | File[], opts?: { insertMarkers?: boolean }) => {
     const botId = activeBot?.id;
     if (!botId) return;
     const files = Array.from(fileList);
+    const insertMarkers = opts?.insertMarkers !== false;
     const existingImages = attachments.filter((a) => a.kind === 'image').length;
     const addedImages = files.filter((f) => f.type.startsWith('image/')).length;
-    if (addedImages > 0) {
+    if (insertMarkers && addedImages > 0) {
       const pos = inputRef.current?.selectionStart ?? cursorPos;
       const { nextDraft, nextCursor } = insertImageTokens(draft, pos, existingImages + 1, addedImages);
       setDraft(nextDraft);
@@ -568,7 +579,46 @@ export const ChatView: React.FC<ChatViewProps> = ({
       />
 
       <div className="main-split">
-        <div ref={chatColRef} className="chat-col">
+        <div
+          ref={chatColRef}
+          className={`chat-col${dragging ? ' dragging' : ''}`}
+          onDragEnter={(e) => {
+            if (!e.dataTransfer?.types.includes('Files')) return;
+            dragDepthRef.current += 1;
+            setDragging(true);
+          }}
+          onDragOver={(e) => {
+            if (!e.dataTransfer?.types.includes('Files')) return;
+            e.preventDefault();
+            if (e.dataTransfer.dropEffect) e.dataTransfer.dropEffect = 'copy';
+          }}
+          onDragLeave={() => {
+            if (dragDepthRef.current <= 0) return;
+            dragDepthRef.current -= 1;
+            if (dragDepthRef.current === 0) setDragging(false);
+          }}
+          onDrop={(e) => {
+            if (!e.dataTransfer?.types.includes('Files')) return;
+            e.preventDefault();
+            dragDepthRef.current = 0;
+            setDragging(false);
+            const files = extractDroppedFiles(e.nativeEvent);
+            if (files.length > 0) {
+              const composerFocused = Boolean(
+                inputRef.current && composerWrapRef.current?.contains(document.activeElement)
+              );
+              handleUploadFiles(files, { insertMarkers: composerFocused });
+            }
+          }}
+          onPaste={(e) => {
+            if (document.activeElement === inputRef.current) return;
+            const files = extractClipboardFiles(e.nativeEvent);
+            if (files.length > 0) {
+              e.preventDefault();
+              handleUploadFiles(files, { insertMarkers: false });
+            }
+          }}
+        >
           <ChatMessageList
             scrollRef={scrollRef}
             inDesktopSidebar={inDesktopSidebar}
@@ -580,6 +630,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             approvals={approvals}
             questions={questions}
             showContextStats={effectiveShowContextStats}
+            liveTurn={liveTurn}
             lang={lang}
             onOpenCreate={onOpenCreate}
             onOpenCollab={onOpenCollab}
@@ -617,6 +668,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
             lang={lang}
             draft={draft}
             dragging={dragging}
+            showContextStats={effectiveShowContextStats}
+            fallbackCacheTtlSec={effectiveFallbackCacheTtlSec}
+            contextWindowTokens={effectiveContextWindowTokens}
             attachments={attachments}
             canSend={canSend}
             stopMode={stopMode}
@@ -644,6 +698,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onApplySlashCommand={applySlashCommand}
             onApplyMention={applyMention}
           />
+          {dragging && (
+            <div className="chat-drop-overlay" aria-hidden="true">
+              <span>{t('dropFilesHint')}</span>
+            </div>
+          )}
         </div>
       </div>
       {previewImg && (

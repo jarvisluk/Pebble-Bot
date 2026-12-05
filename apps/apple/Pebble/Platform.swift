@@ -2,6 +2,7 @@ import ImageIO
 import LocalAuthentication
 import Observation
 import SwiftUI
+import UniformTypeIdentifiers
 import VideoToolbox
 #if canImport(UIKit)
 import UIKit
@@ -787,38 +788,19 @@ extension View {
     }
 
     @ViewBuilder
-    func hubDropFileURLs(_ onDrop: @escaping ([URL]) -> Void) -> some View {
-        #if os(macOS)
-        self.onDrop(of: [.fileURL], isTargeted: nil) { providers in
-            for provider in providers {
-                _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                    guard let url else { return }
-                    Task { @MainActor in
-                        onDrop([url])
-                    }
-                }
-            }
+    func hubDropAttachments(isTargeted: Binding<Bool>? = nil, onDrop: @escaping ([URL]) -> Void) -> some View {
+        self.onDrop(of: [.fileURL, .image, .item], isTargeted: isTargeted) { providers in
+            hubResolveDropProviders(providers, completion: onDrop)
             return !providers.isEmpty
         }
-        #else
-        self
-        #endif
     }
 
-    @ViewBuilder
-    func hubSubmitOnReturn(disabled: Bool = false, action: @escaping () -> Void) -> some View {
-        #if os(macOS)
-        self.onKeyPress(.return, phases: .down) { press in
-            if press.modifiers.contains(.shift) {
-                return .ignored
-            }
-            if !disabled {
-                action()
-            }
-            return .handled
-        }
+    /// 跟踪剪贴板是否含可粘贴的图片/文件（macOS 轮询 changeCount，iOS 仅在前台激活时刷新）。
+    func hubTrackPasteboardAttachments(_ hasAttachments: Binding<Bool>) -> some View {
+        #if canImport(AppKit)
+        self.modifier(MacPasteboardTracker(has: hasAttachments))
         #else
-        self
+        self.modifier(IOSPasteboardTracker(has: hasAttachments))
         #endif
     }
 
@@ -1455,3 +1437,539 @@ func platformRelaunchPebbleApp() {
     NSApp.terminate(nil)
     #endif
 }
+
+// MARK: - Composer native text view (paste image/file interception)
+
+let hubComposerMaxInputHeight: CGFloat = {
+    #if canImport(AppKit)
+    return 132
+    #else
+    return 156
+    #endif
+}()
+
+/// 原生输入框包装：拦截图片/文件粘贴进入附件管线；macOS Enter 发送、Shift+Enter 换行。
+/// 高度由原生端测量后回调，父视图用 frame(minHeight/maxHeight) 控制。
+struct HubComposerTextView: View {
+    @Binding var text: String
+    var placeholder: String
+    var focus: FocusState<Bool>.Binding
+    var minHeight: CGFloat = 44
+    var maxHeight: CGFloat = hubComposerMaxInputHeight
+    var canSubmit: () -> Bool = { false }
+    var onSubmit: () -> Void = {}
+    var onPasteAttachments: (([URL], [Data], Int?) -> Void)? = nil
+
+    @Environment(\.palette) private var p
+    @State private var textHeight: CGFloat?
+
+    var body: some View {
+        representable
+            .frame(height: min(max(textHeight ?? minHeight, minHeight), maxHeight))
+            .overlay(alignment: .topLeading) {
+                if text.isEmpty {
+                    Text(placeholder)
+                        .font(.system(size: AppFont.body))
+                        .foregroundStyle(p.mute)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        #if canImport(AppKit)
+                        .padding(.top, 4)
+                        #else
+                        .padding(.top, 12)
+                        #endif
+                        .allowsHitTesting(false)
+                }
+            }
+            .accessibilityIdentifier("chat.composer.input")
+    }
+
+    @ViewBuilder
+    private var representable: some View {
+        #if canImport(AppKit)
+        HubMacComposerText(
+            text: $text,
+            font: .systemFont(ofSize: AppFont.body),
+            color: NSColor(p.text),
+            focus: focus,
+            minHeight: minHeight,
+            maxHeight: maxHeight,
+            canSubmit: canSubmit,
+            onSubmit: onSubmit,
+            onPasteAttachments: onPasteAttachments
+        ) { h in
+            textHeight = h
+        }
+        #else
+        HubIOSComposerText(
+            text: $text,
+            font: .systemFont(ofSize: AppFont.body),
+            color: UIColor(p.text),
+            focus: focus,
+            minHeight: minHeight,
+            maxHeight: maxHeight,
+            canSubmit: canSubmit,
+            onSubmit: onSubmit,
+            onPasteAttachments: onPasteAttachments
+        ) { h in
+            textHeight = h
+        }
+        #endif
+    }
+}
+
+#if canImport(AppKit)
+
+private struct HubMacComposerText: NSViewRepresentable {
+    @Binding var text: String
+    var font: NSFont
+    var color: NSColor
+    var focus: FocusState<Bool>.Binding
+    var minHeight: CGFloat
+    var maxHeight: CGFloat
+    var canSubmit: () -> Bool
+    var onSubmit: () -> Void
+    var onPasteAttachments: (([URL], [Data], Int?) -> Void)?
+    var onHeightChange: (CGFloat) -> Void
+
+    func makeNSView(context: Context) -> HubComposerTextContainer {
+        HubComposerTextContainer()
+    }
+
+    func updateNSView(_ container: HubComposerTextContainer, context: Context) {
+        container.minHeight = minHeight
+        container.maxHeight = maxHeight
+        container.onHeightChange = onHeightChange
+        container.onTextChange = { text = $0 }
+        let tv = container.textView
+        tv.canSubmit = canSubmit
+        tv.onSubmit = onSubmit
+        tv.onPasteAttachments = onPasteAttachments
+        if tv.font != font { tv.font = font }
+        tv.textColor = color
+        if tv.string != text {
+            let sel = tv.selectedRange()
+            tv.string = text
+            let len = (text as NSString).length
+            let loc = min(sel.location, len)
+            tv.setSelectedRange(NSRange(location: loc, length: min(sel.length, len - loc)))
+        }
+        container.recomputeHeight()
+        if focus.wrappedValue {
+            DispatchQueue.main.async {
+                if let window = tv.window, window.firstResponder != tv {
+                    window.makeFirstResponder(tv)
+                }
+                focus.wrappedValue = false
+            }
+        }
+    }
+}
+
+final class HubComposerTextContainer: NSView, NSTextViewDelegate {
+    let scrollView = NSScrollView()
+    let textView = HubNSComposerTextView(frame: .zero)
+    var onHeightChange: ((CGFloat) -> Void)?
+    var onTextChange: ((String) -> Void)?
+    var minHeight: CGFloat = 44
+    var maxHeight: CGFloat = hubComposerMaxInputHeight
+    private var lastHeight: CGFloat = 0
+
+    init() {
+        super.init(frame: .zero)
+        scrollView.borderType = .noBorder
+        scrollView.hasVerticalScroller = false
+        scrollView.hasHorizontalScroller = false
+        scrollView.drawsBackground = false
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(scrollView)
+        NSLayoutConstraint.activate([
+            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        textView.delegate = self
+        textView.isRichText = false
+        textView.allowsUndo = true
+        textView.drawsBackground = false
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainerInset = NSSize(width: 0, height: 4)
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.autoresizingMask = [.width]
+        // 不吞文件/图片拖拽，让外层 onDrop 接管
+        textView.unregisterDraggedTypes()
+        scrollView.unregisterDraggedTypes()
+        scrollView.documentView = textView
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func layout() {
+        super.layout()
+        recomputeHeight()
+    }
+
+    func recomputeHeight() {
+        let content = textView.string as NSString
+        var textHeight: CGFloat = 0
+        if content.length > 0, let lm = textView.layoutManager, let container = textView.textContainer {
+            let charRange = NSRange(location: 0, length: content.length)
+            let glyphRange = lm.glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
+            let rect = lm.boundingRect(forGlyphRange: glyphRange, in: container)
+            textHeight = ceil(rect.height)
+            if lm.extraLineFragmentTextContainer === container {
+                textHeight = max(textHeight, ceil(lm.extraLineFragmentRect.maxY))
+            }
+        } else {
+            textHeight = ceil(textView.font?.boundingRectForFont.height ?? 17)
+        }
+        let total = textHeight + textView.textContainerInset.height * 2
+        let h = min(max(total, minHeight), maxHeight)
+        if h != lastHeight {
+            lastHeight = h
+            onHeightChange?(h)
+        }
+    }
+
+    func textDidChange(_ notification: Notification) {
+        onTextChange?(textView.string)
+        recomputeHeight()
+    }
+}
+
+final class HubNSComposerTextView: NSTextView {
+    var canSubmit: () -> Bool = { false }
+    var onSubmit: () -> Void = {}
+    var onPasteAttachments: (([URL], [Data], Int?) -> Void)?
+
+    override func keyDown(with event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if event.keyCode == 36, !modifiers.contains(.shift), !hasMarkedText() {
+            if canSubmit() {
+                onSubmit()
+            }
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func paste(_ sender: Any?) {
+        if let onPasteAttachments, let (urls, images) = hubExtractPasteboardAttachments() {
+            onPasteAttachments(urls, images, selectedRange().location)
+            return
+        }
+        super.paste(sender)
+    }
+}
+
+#else
+
+private struct HubIOSComposerText: UIViewRepresentable {
+    @Binding var text: String
+    var font: UIFont
+    var color: UIColor
+    var focus: FocusState<Bool>.Binding
+    var minHeight: CGFloat
+    var maxHeight: CGFloat
+    var canSubmit: () -> Bool
+    var onSubmit: () -> Void
+    var onPasteAttachments: (([URL], [Data], Int?) -> Void)?
+    var onHeightChange: (CGFloat) -> Void
+
+    func makeUIView(context: Context) -> HubUIComposerContainer {
+        HubUIComposerContainer()
+    }
+
+    func updateUIView(_ container: HubUIComposerContainer, context: Context) {
+        container.minHeight = minHeight
+        container.maxHeight = maxHeight
+        container.onHeightChange = onHeightChange
+        container.onTextChange = { text = $0 }
+        let tv = container.textView
+        tv.onPasteAttachments = onPasteAttachments
+        if tv.font != font { tv.font = font }
+        tv.textColor = color
+        if tv.text != text {
+            let sel = tv.selectedRange
+            tv.text = text
+            let len = (text as NSString).length
+            let loc = min(sel.location, len)
+            tv.selectedRange = NSRange(location: loc, length: min(sel.length, len - loc))
+        }
+        container.recomputeHeight()
+        if focus.wrappedValue {
+            DispatchQueue.main.async {
+                _ = tv.becomeFirstResponder()
+                focus.wrappedValue = false
+            }
+        }
+    }
+}
+
+final class HubUIComposerContainer: UIView, UITextViewDelegate {
+    let textView = HubUIComposerTextView(frame: .zero)
+    var onHeightChange: ((CGFloat) -> Void)?
+    var onTextChange: ((String) -> Void)?
+    var minHeight: CGFloat = 44
+    var maxHeight: CGFloat = hubComposerMaxInputHeight
+    private var lastHeight: CGFloat = 0
+
+    init() {
+        super.init(frame: .zero)
+        textView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(textView)
+        NSLayoutConstraint.activate([
+            textView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            textView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            textView.topAnchor.constraint(equalTo: topAnchor),
+            textView.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        textView.delegate = self
+        textView.isScrollEnabled = false
+        textView.backgroundColor = .clear
+        textView.textContainer.lineFragmentPadding = 0
+        textView.textContainerInset = UIEdgeInsets(top: 12, left: 0, bottom: 12, right: 0)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        recomputeHeight()
+    }
+
+    func recomputeHeight() {
+        let fit = textView.sizeThatFits(CGSize(width: max(bounds.width, 1), height: .greatestFiniteMagnitude))
+        let capped = fit.height > maxHeight + 1
+        if textView.isScrollEnabled != capped {
+            textView.isScrollEnabled = capped
+        }
+        let h = min(max(fit.height, minHeight), maxHeight)
+        if h != lastHeight {
+            lastHeight = h
+            onHeightChange?(h)
+        }
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        onTextChange?(textView.text)
+        recomputeHeight()
+    }
+}
+
+final class HubUIComposerTextView: UITextView {
+    var onPasteAttachments: (([URL], [Data], Int?) -> Void)?
+
+    override func paste(_ sender: Any?) {
+        if let onPasteAttachments, let (urls, images) = hubExtractPasteboardAttachments() {
+            onPasteAttachments(urls, images, selectedRange.location)
+            return
+        }
+        super.paste(sender)
+    }
+}
+
+#endif
+
+#if canImport(AppKit)
+private struct MacPasteboardTracker: ViewModifier {
+    @Binding var has: Bool
+    @State private var changeCount = -1
+
+    func body(content: Content) -> some View {
+        content
+            .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
+                let count = NSPasteboard.general.changeCount
+                if count != changeCount {
+                    changeCount = count
+                    has = hubPasteboardHasAttachments()
+                }
+            }
+    }
+}
+#else
+private struct IOSPasteboardTracker: ViewModifier {
+    @Binding var has: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { has = hubPasteboardHasAttachments() }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                has = hubPasteboardHasAttachments()
+            }
+    }
+}
+#endif
+
+// MARK: - Drop / pasteboard attachment resolution
+
+
+func hubResolveDropProviders(_ providers: [NSItemProvider], completion: @escaping ([URL]) -> Void) {
+    guard !providers.isEmpty else { return }
+    let group = DispatchGroup()
+    let lock = NSLock()
+    var urls: [URL] = []
+    for provider in providers {
+        group.enter()
+        hubResolveDropProvider(provider) { url in
+            lock.lock()
+            if let url { urls.append(url) }
+            lock.unlock()
+            group.leave()
+        }
+    }
+    group.notify(queue: .main) {
+        guard !urls.isEmpty else { return }
+        completion(urls)
+    }
+}
+
+private func hubResolveDropProvider(_ provider: NSItemProvider, completion: @escaping (URL?) -> Void) {
+    if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+        provider.loadObject(ofClass: URL.self) { url, _ in
+            DispatchQueue.main.async {
+                completion(url?.isFileURL == true ? url : nil)
+            }
+        }
+        return
+    }
+    if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+        provider.loadItem(forTypeIdentifier: UTType.image.identifier, options: nil) { item, _ in
+            DispatchQueue.main.async {
+                completion(hubDroppedItemToPNGURL(item))
+            }
+        }
+        return
+    }
+    provider.loadItem(forTypeIdentifier: UTType.item.identifier, options: nil) { item, _ in
+        DispatchQueue.main.async {
+            if let url = item as? URL, url.isFileURL {
+                completion(url)
+            } else {
+                completion(nil)
+            }
+        }
+    }
+}
+
+private func hubDroppedItemToPNGURL(_ item: Any?) -> URL? {
+    let png: Data?
+    switch item {
+    case let image as PlatformImage:
+        png = hubPNGData(from: image)
+    case let data as Data:
+        png = hubPNGData(fromImageData: data)
+    default:
+        png = nil
+    }
+    guard let png else { return nil }
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("hub-drop-\(UUID().uuidString).png")
+    do {
+        try png.write(to: url)
+        return url
+    } catch {
+        return nil
+    }
+}
+
+private func hubPNGData(fromImageData data: Data) -> Data? {
+    if let src = CGImageSourceCreateWithData(data as CFData, nil) {
+        let uti = CGImageSourceGetType(src) as String? ?? UTType.png.identifier
+        if uti == UTType.png.identifier { return data }
+        if let cg = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCache: false] as CFDictionary) {
+            let out = NSMutableData()
+            if let dest = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) {
+                CGImageDestinationAddImage(dest, cg, nil)
+                if CGImageDestinationFinalize(dest) {
+                    return out as Data
+                }
+            }
+        }
+    }
+    if let image = PlatformImage(data: data) {
+        return hubPNGData(from: image)
+    }
+    return nil
+}
+
+func hubPNGData(from image: PlatformImage) -> Data? {
+    #if canImport(AppKit)
+    if let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+        let out = NSMutableData()
+        if let dest = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) {
+            CGImageDestinationAddImage(dest, cg, nil)
+            if CGImageDestinationFinalize(dest) {
+                return out as Data
+            }
+        }
+    }
+    return nil
+    #else
+    return image.pngData()
+    #endif
+}
+
+#if canImport(AppKit)
+
+private func hubPasteboardTypeIsImage(_ type: NSPasteboard.PasteboardType) -> Bool {
+    guard let uti = UTType(type.rawValue) else { return false }
+    return uti.conforms(to: .image)
+}
+
+@MainActor
+func hubPasteboardHasAttachments() -> Bool {
+    let pb = NSPasteboard.general
+    guard let types = pb.types else { return false }
+    if types.contains(.fileURL) { return true }
+    return types.contains { hubPasteboardTypeIsImage($0) }
+}
+
+@MainActor
+func hubExtractPasteboardAttachments() -> ([URL], [Data])? {
+    let pb = NSPasteboard.general
+    var urls: [URL] = []
+    if let read = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
+        urls = read
+    }
+    var images: [Data] = []
+    if let types = pb.types, types.contains(where: hubPasteboardTypeIsImage) {
+        if let png = pb.data(forType: .png) {
+            images = [png]
+        } else if let tiff = pb.data(forType: .tiff) {
+            images = [tiff].compactMap { hubPNGData(fromImageData: $0) }
+        }
+    }
+    guard !urls.isEmpty || !images.isEmpty else { return nil }
+    return (urls, images)
+}
+
+#else
+
+@MainActor
+func hubPasteboardHasAttachments() -> Bool {
+    let pb = UIPasteboard.general
+    return pb.hasImages || pb.hasURLs
+}
+
+@MainActor
+func hubExtractPasteboardAttachments() -> ([URL], [Data])? {
+    let pb = UIPasteboard.general
+    var images: [Data] = []
+    if let img = pb.image, let png = hubPNGData(from: img) {
+        images = [png]
+    } else if let data = pb.data(forPasteboardType: UTType.png.identifier) {
+        images = [data]
+    }
+    let urls = (pb.urls ?? []).filter { $0.isFileURL }
+    guard !urls.isEmpty || !images.isEmpty else { return nil }
+    return (urls, images)
+}
+
+#endif

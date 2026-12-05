@@ -834,6 +834,7 @@ private fun BotListRow(
     val lastMsg = store.last[bot.id]
     val unreadCount = store.unread[bot.id] ?: 0
     val tool = store.tools[bot.id].orEmpty()
+    val liveLastTool = store.liveTurns[bot.id]?.lastTool.orEmpty()
     val hasTakeover = store.takeovers.any { it.botId == bot.id }
     val hasApproval = store.approvals.any { it.botId == bot.id }
     val hasQuestion = store.questions.any { it.botId == bot.id }
@@ -848,6 +849,7 @@ private fun BotListRow(
         hasQuestion -> store.t("questionWaitingBadge")
         bot.isBusy -> when {
             bot.compacting -> store.t("ctxCompactingStatus")
+            liveLastTool.isNotEmpty() -> store.t("callingTool", mapOf("tool" to liveLastTool))
             tool.isNotEmpty() -> store.t("callingTool", mapOf("tool" to tool))
             else -> store.t("thinking")
         }

@@ -366,7 +366,16 @@ func (h *Hub) executeRemoteBotTaskTurn(
 		toolMu     sync.Mutex
 		toolOrder  []string
 		toolCounts = make(map[string]int)
+		eventMu    sync.Mutex
 	)
+	var eventSeq int64
+	runStartedAt := h.now().UnixMilli()
+	nextSeq := func() int64 {
+		eventMu.Lock()
+		defer eventMu.Unlock()
+		eventSeq++
+		return eventSeq
+	}
 
 	buildPartial := func() *harness.TurnResult {
 		toolMu.Lock()
@@ -389,6 +398,7 @@ func (h *Hub) executeRemoteBotTaskTurn(
 			switch evt.Type {
 			case node.AgentEventChunk:
 				if evt.Chunk != "" {
+					seq := nextSeq()
 					chunkBuf.WriteString(evt.Chunk)
 					if h.store != nil {
 						_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventChunk, map[string]any{
@@ -399,11 +409,14 @@ func (h *Hub) executeRemoteBotTaskTurn(
 						Type:  "task_chunk",
 						BotID: task.BotID,
 						Payload: map[string]any{
-							"taskId":   task.ID,
-							"botId":    task.BotID,
-							"kind":     task.Kind,
-							"deviceId": task.DeviceID,
-							"chunk":    evt.Chunk,
+							"taskId":    task.ID,
+							"botId":     task.BotID,
+							"kind":      task.Kind,
+							"deviceId":  task.DeviceID,
+							"chunk":     evt.Chunk,
+							"seq":       seq,
+							"createdAt": h.now().UnixMilli(),
+							"startedAt": runStartedAt,
 						},
 					})
 				}
@@ -418,7 +431,13 @@ func (h *Hub) executeRemoteBotTaskTurn(
 						toolOrder = append(toolOrder, evt.ToolName)
 					}
 					toolCounts[evt.ToolName]++
+					tools := formatToolCounts(toolOrder, toolCounts)
+					toolTotal := 0
+					for _, n := range toolCounts {
+						toolTotal += n
+					}
 					toolMu.Unlock()
+					seq := nextSeq()
 					if h.store != nil {
 						_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventToolUse, map[string]any{
 							"tool": evt.ToolName,
@@ -428,11 +447,16 @@ func (h *Hub) executeRemoteBotTaskTurn(
 						Type:  "task_tool_use",
 						BotID: task.BotID,
 						Payload: map[string]any{
-							"taskId":   task.ID,
-							"botId":    task.BotID,
-							"kind":     task.Kind,
-							"deviceId": task.DeviceID,
-							"tool":     evt.ToolName,
+							"taskId":    task.ID,
+							"botId":     task.BotID,
+							"kind":      task.Kind,
+							"deviceId":  task.DeviceID,
+							"tool":      evt.ToolName,
+							"seq":       seq,
+							"createdAt": h.now().UnixMilli(),
+							"startedAt": runStartedAt,
+							"tools":     tools,
+							"toolCount": toolTotal,
 						},
 					})
 				}

@@ -15,6 +15,7 @@ struct ChatView: View {
     @State private var previewMedia: MessageMedia?
     @State private var commands: [SlashCommandItem] = []
     @State private var pendingDrop: (seq: Int, urls: [URL])?
+    @State private var chatDropTargeted = false
 
     private struct CollabTarget: Identifiable {
         let id: String
@@ -143,9 +144,21 @@ struct ChatView: View {
                     commands = list
                 }
             }
-            .hubDropFileURLs { urls in
+            .hubDropAttachments(isTargeted: $chatDropTargeted) { urls in
                 let seq = (pendingDrop?.seq ?? 0) + 1
                 pendingDrop = (seq, urls)
+            }
+            .overlay {
+                if chatDropTargeted {
+                    Text(hub.t("dropFilesHint"))
+                        .font(.system(size: AppFont.body, weight: .medium))
+                        .foregroundStyle(pal.accent)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(p.card, in: Capsule())
+                        .overlay(Capsule().stroke(pal.accent, lineWidth: 1.5))
+                        .allowsHitTesting(false)
+                }
             }
             .background {
                 if inDesktopSidebar {
@@ -298,18 +311,7 @@ struct ChatView: View {
     private var titleView: some View {
         HStack(spacing: 8) {
             BotAvatar(id: botId, size: 28, index: index, avatar: bot?.avatar, color: bot?.color, busy: bot?.isBusy ?? false)
-            if compact {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(name)
-                        .font(.system(size: AppFont.cardTitle, weight: .bold))
-                        .foregroundStyle(p.text)
-                        .lineLimit(1)
-                    ContextFillBadgeView(session: bot?.session, botId: botId, compactMode: true)
-                }
-            } else {
-                Text(name).font(.system(size: AppFont.cardTitle, weight: .bold)).lineLimit(1)
-                ContextFillBadgeView(session: bot?.session, botId: botId, compactMode: false)
-            }
+            Text(name).font(.system(size: AppFont.cardTitle, weight: .bold)).lineLimit(1)
         }
         .padding(.horizontal, 6)
         .fixedSize(horizontal: !compact, vertical: false)
@@ -322,7 +324,6 @@ struct ChatView: View {
                 .font(.system(size: AppFont.cardTitle, weight: .semibold))
                 .foregroundStyle(p.text)
                 .lineLimit(1)
-            ContextFillBadgeView(session: bot?.session, botId: botId, compactMode: true)
         }
         .fixedSize(horizontal: false, vertical: false)
     }
@@ -371,12 +372,17 @@ struct ChatView: View {
                             }
                         }
                         if bot?.isBusy == true || bot?.isCompacting == true {
-                            HStack(spacing: 8) {
-                                BotAvatar(id: botId, size: 24, index: index, avatar: bot?.avatar, color: bot?.color, busy: true)
-                                Text(hub.t(bot?.isCompacting == true ? "ctxCompactingStatus" : "processing"))
-                                    .font(.system(size: AppFont.body)).foregroundStyle(p.busy)
+                            if bot?.isCompacting == true {
+                                HStack(spacing: 8) {
+                                    BotAvatar(id: botId, size: 24, index: index, avatar: bot?.avatar, color: bot?.color, busy: true)
+                                    Text(hub.t("ctxCompactingStatus"))
+                                        .font(.system(size: AppFont.body)).foregroundStyle(p.busy)
+                                }
+                                .padding(.vertical, 6)
+                            } else {
+                                LiveTurnCardView(botId: botId, inSidebar: inDesktopSidebar)
+                                    .padding(.vertical, 6)
                             }
-                            .padding(.vertical, 6)
                         }
                         ForEach(botApprovals) { apr in
                             ApprovalCardView(approval: apr, pal: pal)
@@ -411,6 +417,12 @@ struct ChatView: View {
                 .onChange(of: botQuestions.count) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
                 .onChange(of: bot?.isBusy) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
                 .onChange(of: bot?.isCompacting) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
+                .onChange(of: hub.liveTurns[botId]?.turnId) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
+                .onChange(of: hub.liveTurns[botId]?.text) { _, _ in
+                    if hub.liveTurns[botId] != nil {
+                        proxy.scrollTo("bottom", anchor: .bottom)
+                    }
+                }
             }
         }
     }

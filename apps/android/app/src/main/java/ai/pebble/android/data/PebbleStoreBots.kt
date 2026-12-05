@@ -502,6 +502,7 @@ internal suspend fun PebbleStore.fetchTaskEventsImpl(
     val qs = buildString {
         append("?limit=").append(limit)
         if (afterSeq > 0L) append("&afterSeq=").append(afterSeq)
+        append("&excludeChunks=1")
     }
     val incoming = api.call<TaskEventsResp>("/api/tasks/${encodeURIComponent(taskId)}/events$qs").events.orEmpty()
     if (afterSeq <= 0L) {

@@ -8,6 +8,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.draganddrop.toAndroidDragEvent
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -50,6 +55,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -99,6 +105,9 @@ import ai.pebble.android.ui.chat.QuestionCardView
 import ai.pebble.android.ui.chat.UserImageThumbStrip
 import ai.pebble.android.ui.chat.UserMessageInlineText
 import ai.pebble.android.ui.chat.insertImageTokensIntoDraft
+import ai.pebble.android.ui.chat.LiveTurnCard
+import ai.pebble.android.data.LiveTurnStep
+import ai.pebble.android.data.LiveTurn
 import ai.pebble.android.ui.chat.isSubBotRunning
 import ai.pebble.android.ui.chat.parentBotColorHex
 import ai.pebble.android.ui.chat.readUriPayload
@@ -266,6 +275,9 @@ internal fun StageTaskView(
     val liveTool = if (running) store.taskTools[taskId].orEmpty() else ""
     val liveStream = store.taskStreamText[taskId].orEmpty()
     val events = store.taskEvents[taskId].orEmpty()
+    val liveStartedAt = remember(task?.startedAt, task?.status) {
+        parseIsoInstant(task?.startedAt)?.toEpochMilli() ?: System.currentTimeMillis()
+    }
     val streamItems = remember(task, events) { buildSubBotStream(store, task, events) }
 
     val scrollState = rememberScrollState()
@@ -455,10 +467,12 @@ internal fun StageTaskView(
     fun submitFollowUp() {
         val raw = input
         val msg = raw.trim()
-        val readyMediaIds = pendingAttachments.mapNotNull { if (!it.uploading && it.error == null) it.media?.id else null }
+        val readyAttachments = pendingAttachments.filter { !it.uploading && it.error == null && it.media != null }
+        val readyMediaIds = readyAttachments.mapNotNull { it.media?.id }
         if ((msg.isEmpty() && readyMediaIds.isEmpty()) || sending || taskId.isBlank()) return
+        val sentIds = readyAttachments.map { it.id }.toSet()
         input = ""
-        pendingAttachments.clear()
+        pendingAttachments.removeAll { it.id in sentIds }
         acDismissed = false
         err = ""
         sending = true
@@ -469,7 +483,9 @@ internal fun StageTaskView(
                 refreshEventsIncremental()
                 scrollState.animateScrollTo(scrollState.maxValue)
             } catch (e: Throwable) {
-                input = raw
+                if (input.isEmpty()) input = raw
+                val existingIds = pendingAttachments.map { it.id }.toSet()
+                pendingAttachments.addAll(0, readyAttachments.filter { it.id !in existingIds })
                 err = errText(e, store.t("taskSendFailed"))
             } finally {
                 sending = false
@@ -803,11 +819,47 @@ internal fun StageTaskView(
         // Bubble-less standard AI session stream + dual-row ChatComposer
         val showComposer = task != null && task.status != "cancelled"
         val floatComposer = showComposer && !inWideStage
+        var dragTargeted by remember(botId, taskId) { mutableStateOf(false) }
+        val dropActivity = LocalContext.current as? android.app.Activity
+        val dndTarget = remember(botId, taskId) {
+            object : DragAndDropTarget {
+                override fun onStarted(event: DragAndDropEvent) { dragTargeted = true }
+                override fun onEntered(event: DragAndDropEvent) { dragTargeted = true }
+                override fun onExited(event: DragAndDropEvent) { dragTargeted = false }
+                override fun onEnded(event: DragAndDropEvent) { dragTargeted = false }
+                override fun onDrop(event: DragAndDropEvent): Boolean {
+                    dragTargeted = false
+                    val androidEvent = event.toAndroidDragEvent()
+                    val clip = androidEvent.clipData ?: return false
+                    val permissions = dropActivity?.let { act ->
+                        runCatching { act.requestDragAndDropPermissions(androidEvent) }.getOrNull()
+                    }
+                    val uris = mutableListOf<Uri>()
+                    for (i in 0 until clip.itemCount) {
+                        clip.getItemAt(i).uri?.let { uris.add(it) }
+                    }
+                    scope.launch {
+                        try {
+                            uris.forEach { uri ->
+                                uploadUri(uri, forceImage = false)
+                            }
+                        } finally {
+                            permissions?.release()
+                        }
+                    }
+                    return true
+                }
+            }
+        }
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
+                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                .dragAndDropTarget(
+                    shouldStartDragAndDrop = { true },
+                    target = dndTarget,
+                ),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Box(
@@ -1072,30 +1124,21 @@ internal fun StageTaskView(
                     }
 
                     if (running) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                BotAvatar(id = avatarSeed, size = 20.dp, color = parentColorHex, busy = true, subBot = true)
-                                Text(
-                                    text = if (liveTool.isNotEmpty()) {
-                                        store.t("taskRunningTool", mapOf("tool" to liveTool))
-                                    } else {
-                                        store.t("subBotWorking")
-                                    },
-                                    color = p.busy,
-                                    fontSize = PebbleFont.secondary,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                            if (liveStream.trim().isNotEmpty()) {
-                                MarkdownText(text = liveStream)
-                            }
+                        val liveSteps = remember(events, liveTool) {
+                            buildLiveTaskSteps(events)
                         }
+                        LiveTurnCard(
+                            store = store,
+                            liveTurn = LiveTurn(
+                                turnId = "task_$taskId",
+                                startedAt = liveStartedAt,
+                                steps = liveSteps,
+                                toolCount = liveSteps.size,
+                                lastTool = liveTool.ifEmpty { null },
+                                text = liveStream.ifEmpty { null },
+                            ),
+                            inSidebar = false,
+                        )
                     }
 
                     if (matchingApproval != null) {
@@ -1243,6 +1286,7 @@ internal fun StageTaskView(
                             val updated = store.updateTask(taskId, patch)
                             fallbackTask = updated
                         },
+                        onPasteUri = { uri -> uploadUri(uri, forceImage = true) },
                     )
                 }
             }
@@ -1287,7 +1331,30 @@ internal fun StageTaskView(
                         val updated = store.updateTask(taskId, patch)
                         fallbackTask = updated
                     },
+                    onPasteUri = { uri -> uploadUri(uri, forceImage = true) },
                 )
+            }
+
+            if (dragTargeted) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(p.page.copy(alpha = 0.72f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        color = p.card,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.border(1.dp, parentPal.accent, RoundedCornerShape(14.dp)),
+                    ) {
+                        Text(
+                            text = store.t("dropFilesHint"),
+                            color = p.text,
+                            fontSize = PebbleFont.secondary,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                        )
+                    }
+                }
             }
         }
     }
@@ -1723,6 +1790,26 @@ private fun InspectorDetailRow(label: String, value: String, mono: Boolean = fal
 
 private fun eventField(payload: JsonElement?, key: String): String? =
     (payload as? JsonObject)?.get(key)?.asDisplayString()?.takeIf { it.isNotEmpty() }
+
+/** Chronological live tool steps for the running task, deduping identical consecutive tools. */
+private fun buildLiveTaskSteps(events: List<BotTaskEvent>): List<LiveTurnStep> {
+    val steps = mutableListOf<LiveTurnStep>()
+    for (ev in events) {
+        if (ev.eventType != "tool_use") continue
+        val tool = eventField(ev.payload, "tool") ?: "tool"
+        val last = steps.lastOrNull()
+        if (last != null && last.tool == tool) continue
+        steps.add(
+            LiveTurnStep(
+                seq = ev.seq,
+                kind = "tool",
+                tool = tool,
+                createdAt = parseIsoInstant(ev.createdAt)?.toEpochMilli() ?: 0L,
+            ),
+        )
+    }
+    return steps
+}
 
 private fun parseEventMedia(payload: JsonElement?): List<MessageMedia> {
     val arr = (payload as? JsonObject)?.get("media") as? JsonArray ?: return emptyList()

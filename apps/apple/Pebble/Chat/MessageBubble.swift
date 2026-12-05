@@ -284,6 +284,17 @@ func insertImageTokensIntoDraft(_ draft: String, startIndex: Int, count: Int) ->
     return draft + (needLead ? " " : "") + tokens + " "
 }
 
+func insertImageTokenInDraft(_ draft: String, atUTF16Offset: Int, index: Int) -> String {
+    guard index > 0 else { return draft }
+    let ns = draft as NSString
+    let clamped = max(0, min(atUTF16Offset, ns.length))
+    let head = ns.substring(to: clamped)
+    let tail = ns.substring(from: clamped)
+    let token = "[Image #\(index)]"
+    let needLead = !head.isEmpty && !(head.last?.isWhitespace ?? false)
+    return head + (needLead ? " " : "") + token + (tail.isEmpty || (tail.first?.isWhitespace ?? false) ? "" : " ") + tail
+}
+
 func removeImageTokenFromDraft(_ draft: String, removedIndex: Int) -> String {
     guard !draft.isEmpty, removedIndex > 0 else { return draft }
     let ns = draft as NSString

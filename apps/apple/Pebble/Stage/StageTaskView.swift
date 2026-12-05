@@ -39,6 +39,7 @@ struct StageTaskView: View {
     @State private var copiedId: String?
     @State private var openSettingsTrigger = 0
     @State private var err = ""
+    @State private var stageDropTargeted = false
 
     private var botIndex: Int { hub.bots.firstIndex { $0.id == botId } ?? -1 }
     private var bot: BotStatus? { botIndex >= 0 ? hub.bots[botIndex] : nil }
@@ -553,19 +554,24 @@ struct StageTaskView: View {
                         }
 
                         if running {
-                            VStack(alignment: .leading, spacing: 8) {
+                            if hub.taskStreamText[taskId] == nil,
+                               hub.liveTurns[taskId] == nil {
                                 HStack(spacing: 8) {
                                     BotAvatar(id: avatarSeed, size: 20, color: parentColorHex, busy: true, subBot: true)
                                     Text(!liveTool.isEmpty ? hub.t("taskRunningTool", ["tool": liveTool]) : hub.t("subBotWorking"))
                                         .font(.system(size: AppFont.secondary, weight: .semibold))
                                         .foregroundStyle(p.busy)
                                 }
-                                if !liveStream.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    MarkdownText(text: liveStream)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
+                            } else {
+                                LiveTurnCardView(
+                                    botId: taskId,
+                                    avatarSeed: avatarSeed,
+                                    avatarColor: parentColorHex,
+                                    subBot: true,
+                                    inSidebar: inWideStage
+                                )
+                                .padding(.vertical, 2)
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
                         if let apr = matchingApproval {
@@ -650,9 +656,21 @@ struct StageTaskView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(inWideStage ? p.card : p.page)
-        .hubDropFileURLs { urls in
+        .hubDropAttachments(isTargeted: $stageDropTargeted) { urls in
             let seq = (pendingDrop?.seq ?? 0) + 1
             pendingDrop = (seq, urls)
+        }
+        .overlay {
+            if stageDropTargeted {
+                Text(hub.t("dropFilesHint"))
+                    .font(.system(size: AppFont.body, weight: .medium))
+                    .foregroundStyle(subPal.accent)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(p.card, in: Capsule())
+                    .overlay(Capsule().stroke(subPal.accent, lineWidth: 1.5))
+                    .allowsHitTesting(false)
+            }
         }
         .sheet(item: $mainWorktreeConfirm) { action in
             if let t = task {
@@ -1066,7 +1084,7 @@ struct StageTaskView: View {
             }
         }
         do {
-            _ = try await hub.fetchTaskEvents(taskId)
+            _ = try await hub.fetchTaskEvents(taskId, excludeChunks: true)
         } catch is CancellationError {
             return
         } catch {

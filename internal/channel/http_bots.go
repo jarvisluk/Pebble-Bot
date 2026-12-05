@@ -25,6 +25,7 @@ func (s *HTTPServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		for i := range sts {
 			if s.hub.IsPrivateFor(sts[i].ID, p.BotID) {
 				sts[i].LatestStage = nil
+				sts[i].LiveTurn = nil
 			}
 		}
 	}

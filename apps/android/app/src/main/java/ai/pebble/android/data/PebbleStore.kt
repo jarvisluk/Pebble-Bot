@@ -87,6 +87,7 @@ class PebbleStore(context: Context) {
     val last = mutableStateMapOf<String, ChatMessage>()
     val unread = mutableStateMapOf<String, Int>()
     val tools = mutableStateMapOf<String, String>()
+    val liveTurns = mutableStateMapOf<String, LiveTurn>()
     var settings by mutableStateOf<SettingsData?>(null)
         internal set
     var cacheWindowProfiles by mutableStateOf<List<CacheWindowProfile>>(emptyList())
@@ -529,6 +530,7 @@ class PebbleStore(context: Context) {
         }
         botSteps.remove(id)
         activeBusyBots.remove(id)
+        liveTurns.remove(id)
         tasks.remove(id)?.forEach { t ->
             taskEvents.remove(t.id)
             taskTools.remove(t.id)

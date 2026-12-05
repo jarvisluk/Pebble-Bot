@@ -14,28 +14,29 @@ import (
 )
 
 type BotStatus struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-	Avatar      string `json:"avatar,omitempty"`
-	Color       string `json:"color,omitempty"`
-	Workspace   string `json:"workspace"`
-	Harness     string `json:"harness"`
-	Model       string `json:"model,omitempty"`
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	Avatar      string          `json:"avatar,omitempty"`
+	Color       string          `json:"color,omitempty"`
+	Workspace   string          `json:"workspace"`
+	Harness     string          `json:"harness"`
+	Model       string          `json:"model,omitempty"`
+	LiveTurn    *LiveTurnStatus `json:"liveTurn,omitempty"`
 	// ModelInherited: the model is the hub default for the bot's harness.
-	ModelInherited   bool                 `json:"modelInherited"`
-	PrivateSessions       bool                 `json:"privateSessions,omitempty"`
-	DesktopTarget         string               `json:"desktopTarget,omitempty"`
-	BrowserMode           string               `json:"browserMode,omitempty"`
+	ModelInherited        bool                         `json:"modelInherited"`
+	PrivateSessions       bool                         `json:"privateSessions,omitempty"`
+	DesktopTarget         string                       `json:"desktopTarget,omitempty"`
+	BrowserMode           string                       `json:"browserMode,omitempty"`
 	PermissionMode        string                       `json:"permissionMode,omitempty"`
 	CoordinatorCanApprove *bool                        `json:"coordinatorCanApprove,omitempty"`
 	SessionContext        *config.SessionContextConfig `json:"sessionContext,omitempty"`
 	ArchivedSessions      int                          `json:"archivedSessions,omitempty"`
-	Busy             bool                 `json:"busy"`
-	Compacting       bool                 `json:"compacting,omitempty"`
-	Queued           int64                `json:"queued"`
-	Session          *state.SessionRecord `json:"session,omitempty"`
-	LatestStage      *state.StageRef      `json:"latestStage,omitempty"`
+	Busy                  bool                         `json:"busy"`
+	Compacting            bool                         `json:"compacting,omitempty"`
+	Queued                int64                        `json:"queued"`
+	Session               *state.SessionRecord         `json:"session,omitempty"`
+	LatestStage           *state.StageRef              `json:"latestStage,omitempty"`
 }
 
 type BotDetail struct {
@@ -44,14 +45,14 @@ type BotDetail struct {
 }
 
 type CreateBotRequest struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	Description     string `json:"description,omitempty"`
-	Avatar          string `json:"avatar,omitempty"`
-	Color           string `json:"color,omitempty"`
-	Harness         string `json:"harness,omitempty"`
-	Model           string `json:"model,omitempty"`
-	Instructions    string `json:"instructions,omitempty"`
+	ID                    string `json:"id"`
+	Name                  string `json:"name"`
+	Description           string `json:"description,omitempty"`
+	Avatar                string `json:"avatar,omitempty"`
+	Color                 string `json:"color,omitempty"`
+	Harness               string `json:"harness,omitempty"`
+	Model                 string `json:"model,omitempty"`
+	Instructions          string `json:"instructions,omitempty"`
 	PrivateSessions       bool   `json:"privateSessions,omitempty"`
 	DesktopTarget         string `json:"desktopTarget,omitempty"`
 	BrowserMode           string `json:"browserMode,omitempty"`
@@ -62,16 +63,16 @@ type CreateBotRequest struct {
 // BotUpdate changes a bot's settings; nil fields stay as they are. An empty
 // Model means "inherit the hub default".
 type BotUpdate struct {
-	Name                  *string `json:"name,omitempty"`
-	Description           *string `json:"description,omitempty"`
-	Avatar                *string `json:"avatar,omitempty"`
-	Color                 *string `json:"color,omitempty"`
-	Harness               *string `json:"harness,omitempty"`
-	Model                 *string `json:"model,omitempty"`
-	Instructions          *string `json:"instructions,omitempty"`
-	PrivateSessions       *bool   `json:"privateSessions,omitempty"`
-	DesktopTarget         *string `json:"desktopTarget,omitempty"`
-	BrowserMode           *string `json:"browserMode,omitempty"`
+	Name                  *string                      `json:"name,omitempty"`
+	Description           *string                      `json:"description,omitempty"`
+	Avatar                *string                      `json:"avatar,omitempty"`
+	Color                 *string                      `json:"color,omitempty"`
+	Harness               *string                      `json:"harness,omitempty"`
+	Model                 *string                      `json:"model,omitempty"`
+	Instructions          *string                      `json:"instructions,omitempty"`
+	PrivateSessions       *bool                        `json:"privateSessions,omitempty"`
+	DesktopTarget         *string                      `json:"desktopTarget,omitempty"`
+	BrowserMode           *string                      `json:"browserMode,omitempty"`
 	PermissionMode        *string                      `json:"permissionMode,omitempty"`
 	CoordinatorCanApprove *bool                        `json:"coordinatorCanApprove,omitempty"`
 	SessionContext        *config.SessionContextConfig `json:"sessionContext,omitempty"`
@@ -129,6 +130,7 @@ type botLaneSnapshot struct {
 	busy        bool
 	compacting  bool
 	queued      int64
+	live        *LiveTurnStatus
 }
 
 // InvalidateBotStatusCache invalidates cached SQLite-backed status stats for botID
@@ -321,6 +323,7 @@ func (h *Hub) snapshotLaneLocked(lane *botLane) botLaneSnapshot {
 		busy:        lane.busy.Load(),
 		compacting:  lane.compacting.Load(),
 		queued:      lane.queued.Load(),
+		live:        lane.liveTurnSnapshot(),
 	}
 }
 
@@ -361,6 +364,7 @@ func (h *Hub) buildBotStatus(snap botLaneSnapshot) BotStatus {
 		Busy:                  snap.busy,
 		Compacting:            snap.compacting,
 		Queued:                snap.queued,
+		LiveTurn:              snap.live,
 		Session:               sessPtr,
 		LatestStage:           h.getBotLatestStage(snap.bot.ID),
 	}
@@ -470,14 +474,14 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 	}
 
 	bot := config.BotConfig{
-		ID:              req.ID,
-		Name:            req.Name,
-		Description:     req.Description,
-		Avatar:          req.Avatar,
-		Color:           req.Color,
-		Model:           req.Model,
-		Harness:         req.Harness,
-		PrivateSessions: req.PrivateSessions,
+		ID:                    req.ID,
+		Name:                  req.Name,
+		Description:           req.Description,
+		Avatar:                req.Avatar,
+		Color:                 req.Color,
+		Model:                 req.Model,
+		Harness:               req.Harness,
+		PrivateSessions:       req.PrivateSessions,
 		DesktopTarget:         req.DesktopTarget,
 		BrowserMode:           req.BrowserMode,
 		PermissionMode:        req.PermissionMode,

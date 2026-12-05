@@ -38,6 +38,7 @@ import {
   setUnauthorizedHandler,
 } from './lib/api';
 import { DEFAULT_CONTEXT_WINDOW_TOKENS } from './lib/contextStats';
+import type { LiveTurnState } from './lib/liveTurn';
 import {
   type HashRoute,
   type HashRouteScrollRequest,
@@ -91,6 +92,7 @@ export default function App() {
   const [lastMap, setLastMap] = useState<Record<string, ChatMessage>>({});
   const [unreadMap, setUnreadMap] = useState<Record<string, number>>({});
   const [toolMap, setToolMap] = useState<Record<string, string>>({});
+  const [liveTurnMap, setLiveTurnMap] = useState<Record<string, LiveTurnState>>({});
   const [tasksMap, setTasksMap] = useState<Record<string, BotTask[]>>({});
   const [ripplesMap, setRipplesMap] = useState<Record<string, Ripple[]>>({});
   const [taskToolMap, setTaskToolMap] = useState<Record<string, string>>({});
@@ -746,6 +748,7 @@ export default function App() {
     setLastMap,
     setUnreadMap,
     setToolMap,
+    setLiveTurnMap,
     setBots,
     setTasksMap,
     setTaskToolMap,
@@ -1291,6 +1294,7 @@ export default function App() {
             nodes={effectiveNodes}
             seenIds={seenIdsRef.current}
             toolName={activeBotId ? toolMap[activeBotId] : undefined}
+            liveTurnMap={liveTurnMap}
             takeovers={takeovers}
             activeDeskTarget={activeDeskTarget}
             approvals={activeBotId ? approvals.filter((a) => a.botId === activeBotId) : []}
@@ -1456,6 +1460,7 @@ export default function App() {
         nodes={effectiveNodes}
         seenIds={seenIdsRef.current}
         toolMap={toolMap}
+        liveTurnMap={liveTurnMap}
         takeovers={takeovers}
         approvals={approvals}
         questions={questions}

@@ -13,6 +13,14 @@ import {
   resolveEffectiveBotModel,
   splitCompactModelDisplay,
 } from '../../lib/composerModel';
+import { extractClipboardFiles } from '../../lib/composerFiles';
+import {
+  DEFAULT_CONTEXT_WINDOW_TOKENS,
+  computeCacheThermalState,
+  computeContextFillState,
+  formatDurationSec,
+  formatTokenCount,
+} from '../../lib/contextStats';
 import { translate } from '../../lib/i18n';
 import { HarnessIcon } from '../HarnessIcon';
 import { ChatSettingsPopover, type BotRuntimePatch } from './ChatSettingsPopover';
@@ -32,6 +40,9 @@ interface ChatComposerProps {
   lang: ResolvedLang;
   draft: string;
   dragging: boolean;
+  showContextStats?: boolean;
+  fallbackCacheTtlSec?: number;
+  contextWindowTokens?: number;
   attachments: PendingAttachment[];
   canSend: boolean;
   stopMode: boolean;
@@ -77,6 +88,9 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   lang,
   draft,
   dragging,
+  showContextStats = false,
+  fallbackCacheTtlSec = 300,
+  contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS,
   attachments,
   canSend,
   stopMode,
@@ -110,10 +124,35 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const uid = useId();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [ctxOpen, setCtxOpen] = useState(false);
   const modelBtnRef = useRef<HTMLButtonElement | null>(null);
+  const ctxBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  const fill = inDesktopSidebar ? null : computeContextFillState(activeBot?.session, contextWindowTokens);
+  const trackThermal = showContextStats && Boolean(fill);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!trackThermal) return;
+    setNowMs(Date.now());
+    const tick = () => {
+      if (!document.hidden) setNowMs(Date.now());
+    };
+    const id = window.setInterval(tick, 15000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', tick);
+    };
+  }, [trackThermal, activeBot?.id, activeBot?.session?.lastCacheTouchAt, activeBot?.session?.lastContextTokens]);
+
+  const thermal = trackThermal
+    ? computeCacheThermalState(activeBot?.session, fallbackCacheTtlSec, nowMs)
+    : null;
 
   useEffect(() => {
     setSettingsOpen(false);
+    setCtxOpen(false);
   }, [activeBot?.id]);
 
   useEffect(() => {
@@ -124,7 +163,10 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   }, [openSettingsTrigger, onSetAcDismissed]);
 
   useEffect(() => {
-    if (acOpen) setSettingsOpen(false);
+    if (acOpen) {
+      setSettingsOpen(false);
+      setCtxOpen(false);
+    }
   }, [acOpen]);
 
   const effectiveHarnesses = harnesses ?? settings?.harnesses;
@@ -165,6 +207,40 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         .filter(Boolean)
         .join(' · ')
     : t('chatSettings');
+
+  const CTX_RING_R = 7;
+  const ctxCircumference = 2 * Math.PI * CTX_RING_R;
+  const ctxRingRatio = fill ? (fill.fillRatio > 0 ? Math.max(fill.fillRatio, 0.04) : 0) : 0;
+  const ctxDashOffset = ctxCircumference * (1 - ctxRingRatio);
+  const ctxRingClass = fill
+    ? fill.level === 'high'
+      ? 'ctx-ring-high'
+      : fill.level === 'warn'
+        ? 'ctx-ring-warn'
+        : 'ctx-ring-normal'
+    : 'ctx-ring-normal';
+  const ctxTitle = thermal
+    ? thermal.isHot
+      ? t('ctxFillThermalHotTitle', {
+          used: formatTokenCount(fill!.usedTokens),
+          window: formatTokenCount(fill!.windowTokens),
+          pct: fill!.pct,
+          rem: formatDurationSec(thermal.remainingSec),
+          ttl: formatDurationSec(thermal.ttlSec),
+        })
+      : t('ctxFillThermalColdTitle', {
+          used: formatTokenCount(fill!.usedTokens),
+          window: formatTokenCount(fill!.windowTokens),
+          pct: fill!.pct,
+          ttl: formatDurationSec(thermal.ttlSec),
+        })
+    : fill
+      ? t('ctxFillTitle', {
+          used: formatTokenCount(fill.usedTokens),
+          window: formatTokenCount(fill.windowTokens),
+          pct: fill.pct,
+        })
+      : '';
 
   return (
     <div ref={composerWrapRef} className="composer-wrap">
@@ -212,19 +288,12 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       )}
       <div
         className={`composer${dragging ? ' dragging' : ''}`}
-        onDragOver={(e) => {
-          if (e.dataTransfer?.types.includes('Files')) {
-            e.preventDefault();
-            onSetDragging(true);
+        onClick={(e) => {
+          const target = e.target as HTMLElement;
+          if (target.closest('button, a, input, textarea, .att-chip, .ac-pop, .cset-layer, .ctx-pop-layer')) {
+            return;
           }
-        }}
-        onDragLeave={() => onSetDragging(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          onSetDragging(false);
-          if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
-            onUploadFiles(e.dataTransfer.files);
-          }
+          inputRef.current?.focus();
         }}
       >
         <input
@@ -260,7 +329,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             }
           }}
           onPaste={(e) => {
-            const files = Array.from(e.clipboardData?.files || []);
+            const files = extractClipboardFiles(e.nativeEvent);
             if (files.length > 0) {
               e.preventDefault();
               onUploadFiles(files);
@@ -336,6 +405,58 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           </button>
 
           <div className="composer-bar-end">
+            {fill && (
+              <span className="ctx-ring-anchor">
+                <button
+                  ref={ctxBtnRef}
+                  data-testid={inDesktopSidebar ? undefined : 'chat.composer.contextRing'}
+                  type="button"
+                  className={`composer-ctx-btn${ctxOpen ? ' open' : ''}`}
+                  aria-label={t('ctxUsageLabel')}
+                  title={t('ctxUsageLabel')}
+                  aria-haspopup="dialog"
+                  aria-expanded={ctxOpen}
+                  onClick={() => {
+                    onSetAcDismissed(true);
+                    setCtxOpen((v) => !v);
+                  }}
+                >
+                  <svg
+                    className={`ctx-ring ${ctxRingClass}`}
+                    viewBox="0 0 18 18"
+                    fill="none"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    aria-hidden="true"
+                  >
+                    <circle cx="9" cy="9" r="7" className="ctx-ring-track" />
+                    <circle
+                      cx="9"
+                      cy="9"
+                      r="7"
+                      className="ctx-ring-arc"
+                      strokeDasharray={ctxCircumference}
+                      strokeDashoffset={ctxDashOffset}
+                    />
+                  </svg>
+                </button>
+                {ctxOpen && (
+                  <div className="ctx-pop-layer" role="dialog" aria-label={t('ctxUsageLabel')}>
+                    <div className="ctx-pop">
+                      <div className="ctx-pop-title" title={ctxTitle}>
+                        {ctxTitle}
+                      </div>
+                      <div className="p-ctx-bar">
+                        <div
+                          className={`p-ctx-bar-fill lvl-${fill.level === 'high' ? 'high' : fill.level === 'warn' ? 'warn' : 'normal'}`}
+                          style={{ width: `${fill.pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </span>
+            )}
             {activeBot && (
               <button
                 ref={modelBtnRef}

@@ -44,6 +44,7 @@ import {
 } from '../../lib/hubSync';
 import { translate } from '../../lib/i18n';
 import { insertImageTokens, removeImageTokenFromDraft } from '../../lib/inlineImages';
+import { extractClipboardFiles, extractDroppedFiles } from '../../lib/composerFiles';
 import { renderMarkdownHtml } from '../../lib/markdown';
 import {
   botColor,
@@ -817,13 +818,14 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
     setShowScrollBottom(dist > 160);
   }, []);
 
-  const handleUploadFiles = (fileList: FileList | File[]) => {
+  const handleUploadFiles = (fileList: FileList | File[], opts?: { insertMarkers?: boolean }) => {
     const botId = task?.botId;
     if (!botId) return;
     const files = Array.from(fileList);
+    const insertMarkers = opts?.insertMarkers !== false;
     const existingImages = attachments.filter((a) => a.kind === 'image').length;
     const addedImages = files.filter((f) => f.type.startsWith('image/')).length;
-    if (addedImages > 0) {
+    if (insertMarkers && addedImages > 0) {
       const pos = inputRef.current?.selectionStart ?? cursorPos;
       const { nextDraft, nextCursor } = insertImageTokens(draft, pos, existingImages + 1, addedImages);
       setDraft(nextDraft);
@@ -1606,6 +1608,11 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
               onApplySlashCommand={applySlashCommand}
               onApplyMention={applyMention}
             />
+          )}
+          {dragging && (
+            <div className="chat-drop-overlay" aria-hidden="true">
+              <span>{t('dropFilesHint')}</span>
+            </div>
           )}
         </div>
 
