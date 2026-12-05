@@ -678,6 +678,12 @@ struct StageDesktopCanvas: View {
                     .allowsHitTesting(false)
                 }
             }
+            .overlay(alignment: .bottomTrailing) {
+                if fullscreenMode != .none {
+                    fullscreenFloatingBar
+                        .padding(12)
+                }
+            }
         }
     }
 
@@ -819,13 +825,6 @@ struct StageDesktopCanvas: View {
                         .controlSize(.small)
                         .tint(pillText)
                     }
-                }
-            }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if fullscreenMode != .none {
-                    fullscreenFloatingBar
-                        .padding(12)
                 }
             }
             .padding(24)

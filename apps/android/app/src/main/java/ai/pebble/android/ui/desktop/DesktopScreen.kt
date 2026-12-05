@@ -1017,6 +1017,7 @@ fun DesktopScreen(
                                     showText = showText,
                                     draft = draft,
                                     isFullscreen = deskFullscreen,
+                                    streaming = streaming,
                                     onToggleStreaming = { streaming = !streaming },
                                     onToggleText = { showText = !showText },
                                     onExitFullscreen = { isFullscreen = false },

@@ -143,6 +143,7 @@ internal fun StageDesktopCanvas(
     showText: Boolean,
     draft: String,
     isFullscreen: Boolean = false,
+    streaming: Boolean = false,
     onToggleStreaming: () -> Unit = {},
     onToggleText: () -> Unit = {},
     onExitFullscreen: () -> Unit = {},
