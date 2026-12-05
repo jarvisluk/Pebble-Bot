@@ -63,6 +63,12 @@ type botLane struct {
 	turnLastMsgID   string
 	turnSentTexts   []string
 
+	// Live in-flight turn state for direct user-visible turns.
+	liveMu    sync.Mutex
+	live      *LiveTurnStatus
+	liveChunk []byte
+	liveTimer *time.Timer
+
 	rotateMu       sync.Mutex
 	pendingRotate  bool
 	pendingHandoff string
@@ -1195,6 +1201,14 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		lane.turnSentTexts = nil
 		lane.turnMu.Unlock()
 
+		// Initialize the live in-flight turn state for direct user-visible turns
+		// (auto-compact and background sources stay invisible) and announce it.
+		liveStart := h.now()
+		if !isAutoCompact && isUserDirectSource(opts) {
+			h.startLiveTurn(lane, sess.ID, turnNum, liveStart)
+			h.emitStatus(lane)
+		}
+
 		res, err := runner.RunTurn(ctx, harness.RunOptions{
 			Bot:                      bot,
 			Prompt:                   effectivePrompt,
@@ -1205,9 +1219,16 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			MCPCommand:               mcpCmd,
 			MCPEnv:                   mcpEnv,
 			ExtraEnv:                 extraEnv,
-			OnText:                   opts.OnText,
-			OnQuestion:               onQuestion,
-			OnPermission:             onPermission,
+			OnText: func(chunk string) {
+				if chunk != "" {
+					h.liveAppendText(lane, chunk)
+				}
+				if opts.OnText != nil {
+					opts.OnText(chunk)
+				}
+			},
+			OnQuestion:   onQuestion,
+			OnPermission: onPermission,
 			OnToolUse: func(toolName string) {
 				if toolName != "" {
 					toolMu.Lock()
@@ -1217,13 +1238,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					toolCounts[toolName]++
 					toolMu.Unlock()
 				}
+				lt := h.appendLiveToolStep(lane, toolName)
 				h.broadcast(Event{
-					Type:  "tool_use",
-					BotID: bot.ID,
-					Payload: map[string]any{
-						"botId": bot.ID,
-						"tool":  toolName,
-					},
+					Type:    "tool_use",
+					BotID:   bot.ID,
+					Payload: liveToolUsePayload(bot.ID, toolName, lt),
 				})
 				if opts.OnToolUse != nil {
 					opts.OnToolUse(toolName)
@@ -1235,6 +1254,10 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		lane.activeSessionID = ""
 		lane.activeTurn = 0
 		lane.turnMu.Unlock()
+
+		// Flush any pending coalesced chunk and clear live turn state BEFORE the
+		// terminal message is persisted/emitted, so clients observe chunk -> reply.
+		h.endLiveTurn(lane)
 
 		toolMu.Lock()
 		tools := formatToolCounts(toolOrder, toolCounts)
