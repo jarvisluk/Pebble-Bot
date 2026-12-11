@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"bot-hub/internal/config"
+	"bot-hub/internal/hub"
 	"bot-hub/internal/state"
 )
 
@@ -90,7 +91,7 @@ func truncateWatchOutput(s string, maxBytes int) string {
 	return strings.TrimRight(s[:cut], "\r\n") + "\n... (truncated)"
 }
 
-func buildWatchEnv(bot config.BotConfig, hubURL, masterToken string) []string {
+func buildWatchEnv(bot config.BotConfig, hubURL, masterToken, scopedToken string) []string {
 	merged := make(map[string]string)
 	trimmedMaster := strings.TrimSpace(masterToken)
 	for _, entry := range os.Environ() {
@@ -115,6 +116,11 @@ func buildWatchEnv(bot config.BotConfig, hubURL, masterToken string) []string {
 	merged["PEBBLE_BOT_ID"] = bot.ID
 	if strings.TrimSpace(hubURL) != "" {
 		merged["PEBBLE_URL"] = strings.TrimSpace(hubURL)
+	}
+	if strings.TrimSpace(scopedToken) != "" {
+		merged["PEBBLE_API_TOKEN"] = strings.TrimSpace(scopedToken)
+	} else {
+		delete(merged, "PEBBLE_API_TOKEN")
 	}
 
 	keys := make([]string, 0, len(merged))
@@ -146,7 +152,7 @@ func formatWatchErrorOutput(res watchProbeResult, timeoutSec int) string {
 	return strings.Join(parts, "\n")
 }
 
-func runWatchProbe(ctx context.Context, bot config.BotConfig, hubURL, masterToken, command string, timeout time.Duration) (watchProbeResult, error) {
+func runWatchProbe(ctx context.Context, bot config.BotConfig, hubURL, masterToken, scopedToken, command string, timeout time.Duration) (watchProbeResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -158,7 +164,7 @@ func runWatchProbe(ctx context.Context, bot config.BotConfig, hubURL, masterToke
 		_ = os.MkdirAll(ws, 0o755)
 		cmd.Dir = ws
 	}
-	cmd.Env = buildWatchEnv(bot, hubURL, masterToken)
+	cmd.Env = buildWatchEnv(bot, hubURL, masterToken, scopedToken)
 
 	stdoutBuf := &limitedBuffer{limit: maxWatchCaptureBytes}
 	stderrBuf := &limitedBuffer{limit: maxWatchCaptureBytes}
@@ -209,7 +215,16 @@ func (s *Scheduler) prepareWatchProbe(ctx context.Context, bot config.BotConfig,
 		masterToken = cfg.HTTP.APIToken
 	}
 	timeoutSec := sched.EffectiveWatchTimeoutSec()
-	probe, err := runWatchProbe(ctx, bot, hubURL, masterToken, cmdStr, time.Duration(timeoutSec)*time.Second)
+	scopedTok := ""
+	if s.hub != nil {
+		scopedTok = s.hub.IssueScopedToken(hub.ScopedTokenClaims{
+			BotID:      bot.ID,
+			Role:       "bot",
+			CanApprove: false,
+		})
+		defer s.hub.RevokeScopedToken(scopedTok)
+	}
+	probe, err := runWatchProbe(ctx, bot, hubURL, masterToken, scopedTok, cmdStr, time.Duration(timeoutSec)*time.Second)
 	if err != nil {
 		return watchOutcome{}, err
 	}

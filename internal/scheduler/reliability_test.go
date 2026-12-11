@@ -305,7 +305,7 @@ func TestWatchCommandSafeEnvTimeoutAndTruncation(t *testing.T) {
 	h, _, _ := newControllableTestHub(t, fh, map[string]string{"CUSTOM_BOT_VAR": "hello-bot"}, "cfg-master-token", false)
 	s := New(h)
 
-	// 1. Safe env: Bot.Env + PEBBLE_BOT_ID + PEBBLE_URL present; master tokens never leaked.
+	// 1. Safe env: Bot.Env + PEBBLE_BOT_ID + PEBBLE_URL + short-lived bot-scoped PEBBLE_API_TOKEN present; master tokens never leaked.
 	envSched, err := h.CreateRoutine("ops", config.ScheduleConfig{
 		ID:           "env-watch",
 		Name:         "Env Watch",
@@ -320,8 +320,18 @@ func TestWatchCommandSafeEnvTimeoutAndTruncation(t *testing.T) {
 		t.Fatalf("RunNow env-watch failed: %v", err)
 	}
 	prompt := fh.lastCall().Prompt
-	if !strings.Contains(prompt, "bot=ops url=http://127.0.0.1:3789 custom=hello-bot tok= legacy= hook= alias=") {
-		t.Fatalf("unexpected watch env output:\n%s", prompt)
+	if !strings.Contains(prompt, "bot=ops url=http://127.0.0.1:3789 custom=hello-bot tok="+hub.ScopedTokenPrefix) {
+		t.Fatalf("expected bot-scoped PEBBLE_API_TOKEN in watch env output:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, " legacy= hook= alias=") {
+		t.Fatalf("unexpected leaked env vars in watch output:\n%s", prompt)
+	}
+	// Extract the scoped token and confirm it was revoked once the probe finished.
+	if _, rest, ok := strings.Cut(prompt, "tok="); ok {
+		tok := strings.Fields(rest)[0]
+		if _, alive := h.LookupScopedToken(tok); alive {
+			t.Fatalf("expected watch probe scoped token %q to be revoked after probe", tok)
+		}
 	}
 	if strings.Contains(prompt, "leaked-") || strings.Contains(prompt, "cfg-master-token") {
 		t.Fatalf("master token leaked into watch command prompt:\n%s", prompt)
