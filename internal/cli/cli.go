@@ -74,7 +74,7 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 		return runWorktreeMain(context.Background(), args[1:], cwd, stdout, stderr)
 	}
 	switch sub {
-	case "bot", "stage", "settings", "session", "cache", "routine", "task", "ripple", "memory", "node", "project", "desktop", "update":
+	case "bot", "stage", "settings", "session", "cache", "routine", "task", "ripple", "memory", "node", "project", "desktop", "health", "update":
 		return runCommand(context.Background(), args, cwd, stdout, stderr)
 	case "serve", "chat", "status":
 		// Validated before flag parsing and load() so unknown subcommands never mutate CWD.
@@ -164,6 +164,7 @@ func usageText() string {
   pebble node     <list|exec|file> [flags]                       List or invoke remote computer nodes
   pebble project  <list|get|create|update|delete|attach|checkout|sync|status|log|diff> [flags] Manage and inspect cross-node synced Git projects
   pebble desktop  <task|takeover|setup|power|targets|focus> [flags] Delegate desktop GUI tasks, inspect viewer focus/targets, setup, or power
+  pebble health   [--only-issues] [--json] [--stuck-sec N] [--no-harnesses] Check fleet health (harnesses, stuck lanes/tasks, routine/watch errors)
   pebble update   [check|apply|cancel|status|auto|channel|proxy] [flags] Check, apply (graceful drain + restart), and configure updates
   pebble version  [--json]                                       Print Pebble version and build metadata`
 }

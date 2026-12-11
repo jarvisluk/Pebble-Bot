@@ -96,7 +96,7 @@ func classifyACPResumeError(sessionID string, err error) (fallbackToNew bool, re
 		return false, err
 	}
 	switch ClassifyError(err, "").Kind {
-	case ErrorKindAuthRequired, ErrorKindUsageLimit, ErrorKindTimeout, ErrorKindCancelled:
+	case ErrorKindAuthRequired, ErrorKindUsageLimit, ErrorKindTransient, ErrorKindTimeout, ErrorKindCancelled:
 		return false, err
 	}
 	return false, fmt.Errorf("failed to resume session %q: %w", sessionID, err)

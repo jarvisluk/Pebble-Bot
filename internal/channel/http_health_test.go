@@ -1,0 +1,693 @@
+package channel
+
+import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
+	"bot-hub/internal/hub"
+	"bot-hub/internal/scheduler"
+	"bot-hub/internal/state"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type stubHealthScheduler struct {
+	status map[string]map[string]scheduler.RoutineRuntimeStatus
+}
+
+func (s *stubHealthScheduler) Status(botID string) map[string]scheduler.RoutineRuntimeStatus {
+	if s == nil || s.status == nil {
+		return nil
+	}
+	return s.status[botID]
+}
+
+func (s *stubHealthScheduler) RunNow(context.Context, string, string) (*state.RoutineRun, error) {
+	return nil, nil
+}
+
+func (s *stubHealthScheduler) TriggerWebhook(context.Context, string, string, string) (*state.RoutineRun, error) {
+	return nil, nil
+}
+
+func doHealthGET(t *testing.T, srv *HTTPServer, path, authHeader string) (*httptest.ResponseRecorder, HealthReport) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.Host = "127.0.0.1:3789"
+	if authHeader != "" {
+		req.Header.Set("Authorization", authHeader)
+	}
+	rec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(rec, req)
+	var report HealthReport
+	if rec.Code == http.StatusOK {
+		if err := json.Unmarshal(rec.Body.Bytes(), &report); err != nil {
+			t.Fatalf("unmarshal health report (%s): %v\nbody=%s", path, err, rec.Body.String())
+		}
+	}
+	return rec, report
+}
+
+func TestHealthEndpointHealthyAndQueryParams(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	reg := harness.NewRegistry()
+	reg.Register(noopHarness{kind: "opencode"})
+
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots: []config.BotConfig{
+			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"},
+		},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	defer srv.Shutdown(context.Background())
+
+	var harnessCalls atomic.Int32
+	srv.startedAt = now.Add(-10 * time.Minute)
+	srv.healthNowFn = func() time.Time { return now }
+	srv.healthHarnessesFn = func(context.Context) []hub.HarnessInfo {
+		harnessCalls.Add(1)
+		return []hub.HarnessInfo{
+			{ID: "opencode", Installed: true, AuthStatus: "ready"},
+		}
+	}
+
+	// Default healthy response.
+	rec, report := doHealthGET(t, srv, "/api/health", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/health status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !report.Healthy || len(report.Issues) != 0 {
+		t.Fatalf("expected healthy report with 0 issues, got %+v", report)
+	}
+	if report.StuckSec != 900 || report.Summary.Bots != 1 || report.Summary.HarnessesChecked != 1 {
+		t.Fatalf("unexpected report defaults/summary: %+v", report)
+	}
+	if !strings.Contains(rec.Body.String(), `"issues":[]`) {
+		t.Fatalf("expected non-null empty issues array, got: %s", rec.Body.String())
+	}
+	if harnessCalls.Load() != 1 {
+		t.Fatalf("expected 1 harness check call, got %d", harnessCalls.Load())
+	}
+
+	// stuckSec min clamping (10 -> 60) and checkHarnesses=0 skipping harness checks.
+	rec, report = doHealthGET(t, srv, "/api/health?stuckSec=10&checkHarnesses=0", "")
+	if rec.Code != http.StatusOK || report.StuckSec != 60 || report.Summary.HarnessesChecked != 0 {
+		t.Fatalf("unexpected clamped/skipped health report: code=%d report=%+v", rec.Code, report)
+	}
+	if harnessCalls.Load() != 1 {
+		t.Fatalf("expected checkHarnesses=0 to skip harness check, got %d calls", harnessCalls.Load())
+	}
+
+	// checkHarnesses=false and invalid stuckSec fallback to 900.
+	rec, report = doHealthGET(t, srv, "/api/health?stuckSec=-5&checkHarnesses=false", "")
+	if rec.Code != http.StatusOK || report.StuckSec != 900 || report.Summary.HarnessesChecked != 0 {
+		t.Fatalf("unexpected fallback health report: code=%d report=%+v", rec.Code, report)
+	}
+	if harnessCalls.Load() != 1 {
+		t.Fatalf("expected checkHarnesses=false to skip harness check, got %d calls", harnessCalls.Load())
+	}
+}
+
+func TestHealthEndpointHarnessesUsedByBots(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	reg := harness.NewRegistry()
+	reg.Register(noopHarness{kind: "opencode"})
+	reg.Register(noopHarness{kind: "claude"})
+	reg.Register(noopHarness{kind: "codex"})
+	reg.Register(noopHarness{kind: "agy"})
+
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots: []config.BotConfig{
+			{ID: "b1", Name: "B1", Workspace: filepath.Join(tmp, "b1"), Harness: "opencode"},
+			{ID: "b2", Name: "B2", Workspace: filepath.Join(tmp, "b2"), Harness: "claude"},
+			{ID: "b3", Name: "B3", Workspace: filepath.Join(tmp, "b3"), Harness: "codex"},
+			{ID: "b4", Name: "B4", Workspace: filepath.Join(tmp, "b4"), Harness: "agy"},
+		},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	defer srv.Shutdown(context.Background())
+	srv.healthHarnessesFn = func(context.Context) []hub.HarnessInfo {
+		return []hub.HarnessInfo{
+			{ID: "opencode", Installed: true, AuthStatus: "ready"},
+			{ID: "claude", Installed: false, AuthStatus: "unknown"},
+			{ID: "codex", Installed: true, AuthStatus: "needs_login", AuthDetail: "Sign in to ChatGPT account"},
+			{ID: "agy", Installed: true, AuthStatus: "unknown"},
+			// Unused harness is not installed, must NOT trigger an issue.
+			{ID: "grok", Installed: false, AuthStatus: "unknown"},
+		}
+	}
+
+	rec, report := doHealthGET(t, srv, "/api/health", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if report.Healthy || report.Summary.HarnessesChecked != 4 || report.Summary.Errors != 2 || len(report.Issues) != 2 {
+		t.Fatalf("unexpected harness health report: %+v", report)
+	}
+	if report.Issues[0].TargetID != "claude" || report.Issues[0].Code != "harness_not_installed" || report.Issues[0].Severity != "error" {
+		t.Fatalf("unexpected issue[0]: %+v", report.Issues[0])
+	}
+	if report.Issues[1].TargetID != "codex" || report.Issues[1].Code != "harness_needs_login" || report.Issues[1].Severity != "error" {
+		t.Fatalf("unexpected issue[1]: %+v", report.Issues[1])
+	}
+}
+
+func TestHealthEndpointStuckLaneAndQueueBacklog(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	bh := &blockingTestHarness{
+		kind:    "opencode",
+		started: make(chan struct{}, 20),
+		release: make(chan struct{}, 20),
+		done:    make(chan error, 20),
+	}
+	reg := harness.NewRegistry()
+	reg.Register(bh)
+
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots: []config.BotConfig{
+			{ID: "mercury", Name: "Mercury", Workspace: filepath.Join(tmp, "mercury"), Harness: "opencode"},
+		},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Kick off first blocking turn so lane becomes busy with an active LiveTurn.
+	go func() {
+		_, _ = h.Send(ctx, "mercury", "first", hub.SendOptions{})
+	}()
+	select {
+	case <-bh.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for blocking turn to start")
+	}
+
+	// Queue 8 more messages to exceed queue backlog warning threshold (>= 8).
+	for i := 0; i < 8; i++ {
+		go func() {
+			_, _ = h.Send(ctx, "mercury", "queued", hub.SendOptions{})
+		}()
+	}
+
+	// Wait until Hub status reflects busy + LiveTurn + queued >= 8.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		sts, _ := h.Status("mercury")
+		if len(sts) == 1 && sts[0].Busy && sts[0].LiveTurn != nil && sts[0].Queued >= 8 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	defer srv.Shutdown(context.Background())
+
+	// At current time, lane is NOT stuck yet (within 900s), only queue_backlog warn should fire.
+	srv.healthNowFn = func() time.Time { return time.Now().UTC() }
+	rec, report := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if report.Healthy || len(report.Issues) != 1 || report.Issues[0].Code != "queue_backlog" || report.Issues[0].Severity != "warn" {
+		t.Fatalf("expected only queue_backlog warn, got %+v", report)
+	}
+
+	// Advance clock 20 minutes into the future -> both lane_stuck (error) and queue_backlog (warn).
+	srv.healthNowFn = func() time.Time { return time.Now().UTC().Add(20 * time.Minute) }
+	rec, report = doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if report.Healthy || len(report.Issues) != 2 || report.Summary.Errors != 1 || report.Summary.Warnings != 1 {
+		t.Fatalf("expected 1 error + 1 warn, got %+v", report)
+	}
+	if report.Issues[0].Code != "lane_stuck" || report.Issues[0].Severity != "error" || report.Issues[0].BotID != "mercury" {
+		t.Fatalf("unexpected issue[0]: %+v", report.Issues[0])
+	}
+	if report.Issues[1].Code != "queue_backlog" || report.Issues[1].Severity != "warn" || report.Issues[1].BotID != "mercury" {
+		t.Fatalf("unexpected issue[1]: %+v", report.Issues[1])
+	}
+
+	// Clean up blocked goroutines cleanly.
+	cancel()
+	close(bh.release)
+}
+
+func TestHealthEndpointTasks(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	reg := harness.NewRegistry()
+	reg.Register(noopHarness{kind: "opencode"})
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots: []config.BotConfig{
+			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "ops"), Harness: "opencode"},
+		},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+
+	now := time.Now().UTC()
+	oldTS := now.Add(-20 * time.Minute).Format(state.FixedWidthUTCFormat)
+	freshTS := now.Add(-2 * time.Minute).Format(state.FixedWidthUTCFormat)
+
+	tasksToSeed := []state.BotTask{
+		{ID: "tsk_quota", BotID: "ops", Title: "Quota Task", Prompt: "p", Status: state.TaskStatusPausedQuota, Error: "HTTP 429 rate limit", StartedAt: freshTS, CreatedAt: freshTS},
+		{ID: "tsk_run_old", BotID: "ops", Title: "Stuck Run", Prompt: "p", Status: state.TaskStatusRunning, StartedAt: oldTS, CreatedAt: oldTS},
+		{ID: "tsk_run_fresh", BotID: "ops", Title: "Fresh Run", Prompt: "p", Status: state.TaskStatusRunning, StartedAt: freshTS, CreatedAt: freshTS},
+		{ID: "tsk_wait_ap_old", BotID: "ops", Title: "Old Approval", Prompt: "p", Status: state.TaskStatusWaitingApproval, StartedAt: oldTS, CreatedAt: oldTS},
+		{ID: "tsk_wait_q_old", BotID: "ops", Title: "Old Question", Prompt: "p", Status: state.TaskStatusWaitingQuestion, StartedAt: oldTS, CreatedAt: oldTS},
+		{ID: "tsk_wait_to_old", BotID: "ops", Title: "Old Takeover", Prompt: "p", Status: state.TaskStatusWaitingTakeover, StartedAt: oldTS, CreatedAt: oldTS},
+		{ID: "tsk_wait_ap_fresh", BotID: "ops", Title: "Fresh Approval", Prompt: "p", Status: state.TaskStatusWaitingApproval, StartedAt: oldTS, CreatedAt: oldTS},
+		{ID: "tsk_done", BotID: "ops", Title: "Done", Prompt: "p", Status: state.TaskStatusCompleted, StartedAt: oldTS, CreatedAt: oldTS},
+	}
+	for _, tk := range tasksToSeed {
+		if _, err := store.CreateBotTask(tk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Seed a fresh approval event for tsk_wait_ap_fresh so a long-running task that just
+	// entered waiting_approval moments ago is NOT false-alarmed.
+	if _, err := store.AppendBotTaskEvent("tsk_wait_ap_fresh", "ops", state.TaskEventApproval, map[string]any{"approvalId": "ap1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	defer srv.Shutdown(context.Background())
+	srv.healthNowFn = func() time.Time { return now }
+
+	rec, report := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if report.Healthy {
+		t.Fatalf("expected unhealthy report, got %+v", report)
+	}
+	// Active tasks excludes tsk_done -> 7 active tasks.
+	if report.Summary.ActiveTasks != 7 {
+		t.Fatalf("expected 7 activeTasks, got %d (%+v)", report.Summary.ActiveTasks, report.Summary)
+	}
+	// Expected issues: tsk_quota (error), tsk_run_old (error), tsk_wait_ap_old (warn), tsk_wait_q_old (warn), tsk_wait_to_old (warn).
+	if report.Summary.Errors != 2 || report.Summary.Warnings != 3 || len(report.Issues) != 5 {
+		t.Fatalf("expected 2 errors + 3 warnings, got %+v", report)
+	}
+	wantTargets := []struct {
+		sev    string
+		target string
+		code   string
+	}{
+		{"error", "tsk_quota", "task_paused_quota"},
+		{"error", "tsk_run_old", "task_stalled"},
+		{"warn", "tsk_wait_ap_old", "task_waiting_stale"},
+		{"warn", "tsk_wait_q_old", "task_waiting_stale"},
+		{"warn", "tsk_wait_to_old", "task_waiting_stale"},
+	}
+	for i, w := range wantTargets {
+		got := report.Issues[i]
+		if got.Severity != w.sev || got.TargetID != w.target || got.Code != w.code {
+			t.Fatalf("issue[%d] = %+v, want %+v", i, got, w)
+		}
+	}
+}
+
+func TestHealthEndpointRoutinesAndWatchProbes(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	disabled := false
+	reg := harness.NewRegistry()
+	reg.Register(noopHarness{kind: "opencode"})
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots: []config.BotConfig{
+			{
+				ID:        "mercury",
+				Name:      "Mercury",
+				Workspace: filepath.Join(tmp, "mercury"),
+				Harness:   "opencode",
+				Schedules: []config.ScheduleConfig{
+					{ID: "rt-err", Name: "Err Routine", EveryMinutes: 15, Prompt: "check"},
+					{ID: "rt-disabled", Name: "Disabled", EveryMinutes: 5, WatchCommand: "false", Prompt: "check", Enabled: &disabled},
+					{ID: "watch-fail", Name: "Watch Fail", EveryMinutes: 5, WatchCommand: "exit 2", Prompt: "check"},
+					{ID: "watch-stale", Name: "Watch Stale", EveryMinutes: 5, WatchCommand: "echo ok", Prompt: "check"},
+					{ID: "watch-fast-ok", Name: "Watch Fast OK", EveryMinutes: 1, WatchCommand: "echo ok", Prompt: "check"},
+					{ID: "watch-brand-new", Name: "Watch Brand New", EveryMinutes: 15, WatchCommand: "echo ok", Prompt: "check"},
+					{ID: "watch-self-running", Name: "Watch Self Running", EveryMinutes: 5, WatchCommand: "pebble health --only-issues", Prompt: "check"},
+					{ID: "watch-weekday", Name: "Watch Weekday", Cron: "0 9 * * 1-5", Timezone: "UTC", WatchCommand: "echo ok", Prompt: "check"},
+				},
+			},
+		},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+
+	// Sunday 2026-12-13 12:00:00Z (so weekday cron checked Fri 09:00 is NOT stale).
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+
+	if _, err := store.RecordRoutineRun(state.RoutineRun{
+		BotID:     "mercury",
+		RoutineID: "rt-err",
+		Status:    "error",
+		Error:     "upstream timeout\ndetail line 2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RecordRoutineRun(state.RoutineRun{
+		BotID:     "mercury",
+		RoutineID: "rt-disabled",
+		Status:    "error",
+		Error:     "should be ignored",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertRoutineWatchState(state.RoutineWatchState{
+		BotID:         "mercury",
+		RoutineID:     "rt-disabled",
+		LastExitCode:  2,
+		LastCheckedAt: now.Add(-2 * time.Hour).Format(state.FixedWidthUTCFormat),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertRoutineWatchState(state.RoutineWatchState{
+		BotID:         "mercury",
+		RoutineID:     "watch-fail",
+		LastExitCode:  2,
+		LastCheckedAt: now.Add(-2 * time.Minute).Format(state.FixedWidthUTCFormat),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertRoutineWatchState(state.RoutineWatchState{
+		BotID:         "mercury",
+		RoutineID:     "watch-stale",
+		LastExitCode:  0,
+		LastCheckedAt: now.Add(-12 * time.Minute).Format(state.FixedWidthUTCFormat), // > max(2*5m, 5m) = 10m
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertRoutineWatchState(state.RoutineWatchState{
+		BotID:         "mercury",
+		RoutineID:     "watch-fast-ok",
+		LastExitCode:  0,
+		LastCheckedAt: now.Add(-4 * time.Minute).Format(state.FixedWidthUTCFormat), // <= max(2*1m, 5m) = 5m
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertRoutineWatchState(state.RoutineWatchState{
+		BotID:         "mercury",
+		RoutineID:     "watch-self-running",
+		LastExitCode:  0,
+		LastCheckedAt: now.Add(-2 * time.Hour).Format(state.FixedWidthUTCFormat),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Checked Friday 2026-12-11 09:00:00Z; next scheduled tick is Monday 2026-12-14 09:00:00Z.
+	if err := store.UpsertRoutineWatchState(state.RoutineWatchState{
+		BotID:         "mercury",
+		RoutineID:     "watch-weekday",
+		LastExitCode:  0,
+		LastCheckedAt: time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC).Format(state.FixedWidthUTCFormat),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	defer srv.Shutdown(context.Background())
+	srv.SetScheduler(&stubHealthScheduler{
+		status: map[string]map[string]scheduler.RoutineRuntimeStatus{
+			"mercury": {
+				"watch-self-running": {Running: true},
+			},
+		},
+	})
+	// Hub uptime = 10m < 2*15m (30m) for watch-brand-new -> MUST NOT false-alarm.
+	srv.startedAt = now.Add(-10 * time.Minute)
+	srv.healthNowFn = func() time.Time { return now }
+
+	rec, report := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if report.Healthy || report.Summary.EnabledRoutines != 7 || report.Summary.WatchRoutines != 6 {
+		t.Fatalf("unexpected routine summary: %+v", report)
+	}
+	if len(report.Issues) != 3 {
+		t.Fatalf("expected 3 issues (rt-err, watch-fail, watch-stale), got %d: %+v", len(report.Issues), report.Issues)
+	}
+	if report.Issues[0].Code != "routine_error" || report.Issues[0].TargetID != "rt-err" ||
+		!strings.Contains(report.Issues[0].Message, "upstream timeout detail line 2") {
+		t.Fatalf("unexpected issue[0]: %+v", report.Issues[0])
+	}
+	if report.Issues[1].Code != "watch_probe_failed" || report.Issues[1].TargetID != "watch-fail" {
+		t.Fatalf("unexpected issue[1]: %+v", report.Issues[1])
+	}
+	if report.Issues[2].Code != "watch_probe_stale" || report.Issues[2].TargetID != "watch-stale" {
+		t.Fatalf("unexpected issue[2]: %+v", report.Issues[2])
+	}
+
+	// Now advance hub uptime to 45m (>= 30m) with no future schedule for watch-brand-new -> should flag watch_probe_stale.
+	srv.startedAt = now.Add(-45 * time.Minute)
+	rec, report = doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
+	if rec.Code != http.StatusOK || len(report.Issues) != 4 {
+		t.Fatalf("expected watch-brand-new to flag once uptime >= 30m without future timer, got %+v", report.Issues)
+	}
+	foundBrandNew := false
+	for _, iss := range report.Issues {
+		if iss.TargetID == "watch-brand-new" && iss.Code == "watch_probe_stale" {
+			foundBrandNew = true
+		}
+	}
+	if !foundBrandNew {
+		t.Fatalf("missing watch-brand-new stale issue: %+v", report.Issues)
+	}
+
+	// If scheduler actively armed watch-brand-new for a future tick, do NOT false-alarm even on long-running hub.
+	srv.SetScheduler(&stubHealthScheduler{
+		status: map[string]map[string]scheduler.RoutineRuntimeStatus{
+			"mercury": {
+				"watch-self-running": {Running: true},
+				"watch-brand-new":    {NextRunAt: now.Add(5 * time.Minute).Format(time.RFC3339)},
+			},
+		},
+	})
+	rec, report = doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
+	if rec.Code != http.StatusOK || len(report.Issues) != 3 {
+		t.Fatalf("expected newly armed future watch routine not to false-alarm, got %+v", report.Issues)
+	}
+}
+
+func TestHealthEndpointScopedAuthAndPrivateRedaction(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	reg := harness.NewRegistry()
+	reg.Register(noopHarness{kind: "opencode"})
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots: []config.BotConfig{
+			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "ops"), Harness: "opencode"},
+			{
+				ID:              "secret",
+				Name:            "Secret",
+				Workspace:       filepath.Join(tmp, "secret"),
+				Harness:         "opencode",
+				PrivateSessions: true,
+				Schedules: []config.ScheduleConfig{
+					{ID: "priv-job", Name: "Private Job", EveryMinutes: 10, Prompt: "run"},
+				},
+			},
+		},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	if _, err := store.CreateBotTask(state.BotTask{
+		ID:        "tsk_priv",
+		BotID:     "secret",
+		Title:     "Confidential M&A Plan",
+		Prompt:    "p",
+		Status:    state.TaskStatusPausedQuota,
+		Error:     "secret-account-9999 quota hit",
+		CreatedAt: now.Add(-2 * time.Minute).Format(state.FixedWidthUTCFormat),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RecordRoutineRun(state.RoutineRun{
+		BotID:     "secret",
+		RoutineID: "priv-job",
+		Status:    "error",
+		Error:     "private-broker-key failed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1", APIToken: "master-secret-tok"})
+	defer srv.Shutdown(context.Background())
+	srv.healthNowFn = func() time.Time { return now }
+
+	// 1. /healthz remains unauthenticated.
+	hzReq := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	hzReq.Host = "127.0.0.1:3789"
+	hzRec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(hzRec, hzReq)
+	if hzRec.Code != http.StatusOK || !strings.Contains(hzRec.Body.String(), `"ok":true`) {
+		t.Fatalf("GET /healthz regressed: %d %s", hzRec.Code, hzRec.Body.String())
+	}
+
+	// 2. Unauthenticated GET /api/health returns 401.
+	unauthRec, _ := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 unauthenticated /api/health, got %d", unauthRec.Code)
+	}
+
+	// 3. computer_use scoped token returns 403.
+	cuTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops", Role: "computer_use"})
+	defer h.RevokeScopedToken(cuTok)
+	cuRec, _ := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "Bearer "+cuTok)
+	if cuRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for computer_use token on /api/health, got %d", cuRec.Code)
+	}
+
+	// 4. Bot-scoped token for "ops" succeeds AND redacts private bot details.
+	opsTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops"})
+	defer h.RevokeScopedToken(opsTok)
+	opsRec, opsReport := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "Bearer "+opsTok)
+	if opsRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for bot-scoped token, got %d %s", opsRec.Code, opsRec.Body.String())
+	}
+	if opsReport.Healthy || len(opsReport.Issues) != 2 {
+		t.Fatalf("expected 2 flagged issues for private bot, got %+v", opsReport)
+	}
+	rawBody := opsRec.Body.String()
+	for _, secretStr := range []string{"Confidential M&A Plan", "secret-account-9999", "private-broker-key"} {
+		if strings.Contains(rawBody, secretStr) {
+			t.Fatalf("private bot content %q leaked to peer bot scoped token: %s", secretStr, rawBody)
+		}
+	}
+	if opsReport.Issues[0].Kind != "routine" || opsReport.Issues[0].Code != "routine_error" || opsReport.Issues[0].BotID != "secret" {
+		t.Fatalf("unexpected redacted routine issue: %+v", opsReport.Issues[0])
+	}
+	if opsReport.Issues[1].Kind != "task" || opsReport.Issues[1].Code != "task_paused_quota" || opsReport.Issues[1].BotID != "secret" {
+		t.Fatalf("unexpected redacted task issue: %+v", opsReport.Issues[1])
+	}
+
+	// 5. Private bot's OWN scoped token can see its own details.
+	selfTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "secret"})
+	defer h.RevokeScopedToken(selfTok)
+	selfRec, selfReport := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "Bearer "+selfTok)
+	if selfRec.Code != http.StatusOK || len(selfReport.Issues) != 2 ||
+		!strings.Contains(selfReport.Issues[0].Message, "private-broker-key") ||
+		!strings.Contains(selfReport.Issues[1].Message, "Confidential M&A Plan") ||
+		!strings.Contains(selfReport.Issues[1].Detail, "secret-account-9999") {
+		t.Fatalf("expected private bot self-token to see own details: %d %+v", selfRec.Code, selfReport)
+	}
+
+	// 6. Admin master token sees full details.
+	admRec, admReport := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "Bearer master-secret-tok")
+	if admRec.Code != http.StatusOK || len(admReport.Issues) != 2 ||
+		!strings.Contains(admReport.Issues[0].Message, "private-broker-key") ||
+		!strings.Contains(admReport.Issues[1].Message, "Confidential M&A Plan") ||
+		!strings.Contains(admReport.Issues[1].Detail, "secret-account-9999") {
+		t.Fatalf("expected admin token to see full details: %d %+v", admRec.Code, admReport)
+	}
+}
+
+func TestHealthEndpointDeterministicSorting(t *testing.T) {
+	t.Parallel()
+	issues := []HealthIssue{
+		{Severity: "warn", Kind: "bot", BotID: "z", Code: "queue_backlog", Message: "m"},
+		{Severity: "error", Kind: "watch", BotID: "a", TargetID: "w2", Code: "watch_probe_stale", Message: "m"},
+		{Severity: "error", Kind: "watch", BotID: "a", TargetID: "w2", Code: "watch_probe_failed", Message: "m"},
+		{Severity: "error", Kind: "harness", TargetID: "codex", Code: "harness_needs_login", Message: "m"},
+		{Severity: "error", Kind: "harness", TargetID: "claude", Code: "harness_not_installed", Message: "m"},
+		{Severity: "warn", Kind: "task", BotID: "a", TargetID: "t1", Code: "task_waiting_stale", Message: "m"},
+		{Severity: "error", Kind: "routine", BotID: "b", TargetID: "r1", Code: "routine_error", Message: "m"},
+		{Severity: "error", Kind: "routine", BotID: "a", TargetID: "r2", Code: "routine_error", Message: "m"},
+	}
+	sortHealthIssues(issues)
+
+	got := make([]string, 0, len(issues))
+	for _, iss := range issues {
+		got = append(got, iss.Severity+"|"+iss.Kind+"|"+iss.BotID+"|"+iss.TargetID+"|"+iss.Code)
+	}
+	want := []string{
+		"error|harness||claude|harness_not_installed",
+		"error|harness||codex|harness_needs_login",
+		"error|routine|a|r2|routine_error",
+		"error|routine|b|r1|routine_error",
+		"error|watch|a|w2|watch_probe_failed",
+		"error|watch|a|w2|watch_probe_stale",
+		"warn|bot|z||queue_backlog",
+		"warn|task|a|t1|task_waiting_stale",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("unexpected sort order:\ngot:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}

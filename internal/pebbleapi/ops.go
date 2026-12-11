@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"bot-hub/internal/node"
@@ -42,6 +43,34 @@ type DesktopTakeoverRequest struct {
 	TaskID     string
 	DeviceID   string
 	TimeoutSec int
+}
+
+// HealthOptions configures a GET /api/health query.
+type HealthOptions struct {
+	StuckSec       int
+	CheckHarnesses *bool // nil defaults to true on the server
+}
+
+func (c *Client) Health(ctx context.Context, opts HealthOptions) ([]byte, error) {
+	if err := c.Check(CapBotRead, "health"); err != nil {
+		return nil, err
+	}
+	q := url.Values{}
+	if opts.StuckSec > 0 {
+		q.Set("stuckSec", strconv.Itoa(opts.StuckSec))
+	}
+	if opts.CheckHarnesses != nil {
+		if *opts.CheckHarnesses {
+			q.Set("checkHarnesses", "1")
+		} else {
+			q.Set("checkHarnesses", "0")
+		}
+	}
+	apiPath := "/api/health"
+	if encoded := q.Encode(); encoded != "" {
+		apiPath += "?" + encoded
+	}
+	return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
 }
 
 func (c *Client) GetSettings(ctx context.Context, fresh bool) ([]byte, error) {

@@ -43,10 +43,11 @@ func APICommandGroups() []string {
 		"node",
 		"project",
 		"desktop",
+		"health",
 	}
 }
 
-// runCommand executes `pebble <bot|stage|settings|session|cache|routine|task|ripple|memory|node|project|desktop|update> ...`
+// runCommand executes `pebble <bot|stage|settings|session|cache|routine|task|ripple|memory|node|project|desktop|health|update> ...`
 // and returns a process exit code. Separated from os.Exit for unit testing.
 func runCommand(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -82,6 +83,8 @@ func runCommand(ctx context.Context, args []string, cwd string, stdout, stderr i
 		err = runProjectCmd(ctx, rest, cwd, stdout, stderr)
 	case "desktop":
 		err = runDesktopCmd(ctx, rest, cwd, stdout, stderr)
+	case "health":
+		err = runHealthCmd(ctx, rest, cwd, stdout, stderr)
 	case "update":
 		err = runUpdateCmd(ctx, rest, cwd, stdout, stderr)
 	default:

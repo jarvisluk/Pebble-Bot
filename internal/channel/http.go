@@ -90,6 +90,10 @@ type HTTPServer struct {
 	v2Viewers    map[string]int
 	v2MaxViewers int
 	v2LocalHooks *desktopV2LocalHooks
+
+	startedAt         time.Time
+	healthNowFn       func() time.Time
+	healthHarnessesFn func(context.Context) []hub.HarnessInfo
 }
 
 type mediaTicket struct {
@@ -209,6 +213,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 		baseCtx:    baseCtx,
 		baseCancel: baseCancel,
 		sseReset:   make(chan struct{}),
+		startedAt:  time.Now().UTC(),
 	}
 	mux := http.NewServeMux()
 
@@ -217,6 +222,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 
 	// Health, Meta & SSE
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.HandleFunc("GET /api/health", s.handleAPIHealth)
 	mux.HandleFunc("GET /api/meta", s.handleMeta)
 	mux.HandleFunc("GET /api/events", s.handleEvents)
 

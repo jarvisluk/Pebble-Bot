@@ -259,6 +259,8 @@ By default (`PEBBLE_MCP_TOOLSET=core`, when unset), `tools/list` exposes **10 co
   - `pebble desktop takeover --reason <reason> [--node <target>] [--app <app>] [--timeout N]` (auto-propagates `PEBBLE_TASK_ID` and `PEBBLE_DEVICE_ID`)
   - `pebble desktop setup [--node local|<id>]`
   - `pebble desktop power [--node <target>] --action wake|freeze|stop|keep_awake|allow_sleep`
+- **Fleet Health**:
+  - `pebble health [--only-issues] [--json] [--stuck-sec N] [--no-harnesses]` (inspect configured harnesses, stuck bot lanes/queue backlogs, stalled or quota-paused tasks, routine errors, and watch probe failures/stalls; `--only-issues` prints empty stdout when healthy and deterministic, timestamp-free one-line summaries when unhealthy for zero-token `watchCommand` routines)
 - **Updates & Self-Replacement (Admin-Only)**:
   - `pebble update status [--json]`
   - `pebble update check [--channel stable|prerelease] [--proxy <url>] [--json]`

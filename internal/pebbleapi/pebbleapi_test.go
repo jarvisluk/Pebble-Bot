@@ -384,3 +384,37 @@ func TestLongRunningEndpointsBypassCRUDTimeoutCeiling(t *testing.T) {
 		t.Fatalf("expected context.DeadlineExceeded when caller ctx expires, got %v", err)
 	}
 }
+
+func TestClientHealthQueryAndPolicy(t *testing.T) {
+	t.Parallel()
+	var gotPath, gotQuery, gotAuth string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotQuery = r.URL.RawQuery
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"healthy":true,"issues":[]}`))
+	}))
+	defer api.Close()
+
+	c := NewClient(Options{HubURL: api.URL, BotID: "ops", Token: "pbl_s_health_tok"})
+	if body, err := c.Health(context.Background(), HealthOptions{}); err != nil || !strings.Contains(string(body), `"healthy":true`) {
+		t.Fatalf("Health default failed: err=%v body=%s", err, string(body))
+	}
+	if gotPath != "/api/health" || gotQuery != "" || gotAuth != "Bearer pbl_s_health_tok" {
+		t.Fatalf("unexpected default Health request: path=%q query=%q auth=%q", gotPath, gotQuery, gotAuth)
+	}
+
+	skipHarnesses := false
+	if _, err := c.Health(context.Background(), HealthOptions{StuckSec: 300, CheckHarnesses: &skipHarnesses}); err != nil {
+		t.Fatalf("Health with opts failed: %v", err)
+	}
+	if gotPath != "/api/health" || gotQuery != "checkHarnesses=0&stuckSec=300" {
+		t.Fatalf("unexpected Health query: path=%q query=%q", gotPath, gotQuery)
+	}
+
+	cu := NewClient(Options{HubURL: api.URL, BotID: "ops", Role: RoleComputerUse})
+	if _, err := cu.Health(context.Background(), HealthOptions{}); err == nil || !strings.Contains(err.Error(), "computer-use") {
+		t.Fatalf("expected computer_use role to reject Health, got %v", err)
+	}
+}

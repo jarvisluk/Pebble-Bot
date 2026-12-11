@@ -847,6 +847,20 @@ func TestACPSessionResumeErrorsVsUnsupportedFallback(t *testing.T) {
 			wantFatal:    false,
 			wantErrKind:  ErrorKindAuthRequired,
 		},
+		{
+			name:         "transient 502 error does not fall back and does not wrap as failed to resume",
+			resumeErr:    `{"code":-32000,"message":"HTTP 502 Bad Gateway"}`,
+			wantFallback: false,
+			wantFatal:    false,
+			wantErrKind:  ErrorKindTransient,
+		},
+		{
+			name:         "transient connection reset does not fall back and does not wrap as failed to resume",
+			resumeErr:    `{"code":-32000,"message":"read tcp: connection reset by peer"}`,
+			wantFallback: false,
+			wantFatal:    false,
+			wantErrKind:  ErrorKindTransient,
+		},
 	}
 
 	for _, tc := range cases {
@@ -923,8 +937,12 @@ done
 				t.Fatalf("auth/transient error must not wrap with failed to resume, got %v", err)
 			}
 			if tc.wantErrKind != "" {
-				if got := ClassifyError(err, "").Kind; got != tc.wantErrKind {
-					t.Fatalf("ClassifyError(%v).Kind = %q, want %q", err, got, tc.wantErrKind)
+				classified := ClassifyError(err, "")
+				if classified.Kind != tc.wantErrKind {
+					t.Fatalf("ClassifyError(%v).Kind = %q, want %q", err, classified.Kind, tc.wantErrKind)
+				}
+				if tc.wantErrKind == ErrorKindTransient && !classified.IsTransientRetryable() {
+					t.Fatalf("expected transient resume error to be retryable: %+v", classified)
 				}
 			}
 		})
