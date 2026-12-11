@@ -855,6 +855,7 @@ export interface BotTask {
   slotKey?: string;
   runtimeSessionId?: string;
   output?: string;
+  liveText?: string;
   error?: string;
   tools?: string[];
   durationMs?: number;

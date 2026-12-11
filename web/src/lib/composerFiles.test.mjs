@@ -4,6 +4,8 @@ import {
   dedupeAndNameFiles,
   extractClipboardFiles,
   extractDroppedFiles,
+  hasTransferFiles,
+  isEditableTarget,
   isImageFile,
 } from './composerFiles.ts';
 
@@ -79,14 +81,50 @@ test('dedupeAndNameFiles removes duplicates by name+size+mtime', () => {
   assert.equal(out.length, 2);
 });
 
-test('dedupeAndNameFiles names unnamed blobs uniquely as image-<ts>-<n>', () => {
+test('dedupeAndNameFiles names unnamed blobs uniquely using MIME extension', () => {
   const blob1 = mkFile('', 'image/png');
-  const blob2 = mkFile('', 'image/png');
-  const out = dedupeAndNameFiles([blob1, blob2]);
-  assert.equal(out.length, 2);
+  const blob2 = mkFile('', 'image/jpeg');
+  const blob3 = mkFile('', 'application/pdf');
+  const out = dedupeAndNameFiles([blob1, blob2, blob3]);
+  assert.equal(out.length, 3);
   assert.match(out[0].name, /^image-\d+-1\.png$/);
-  assert.match(out[1].name, /^image-\d+-2\.png$/);
+  assert.match(out[1].name, /^image-\d+-2\.jpg$/);
+  assert.match(out[2].name, /^file-\d+-3\.pdf$/);
   assert.notEqual(out[0].name, out[1].name);
+});
+
+test('hasTransferFiles detects Files across arrays, DOMStringList, items, and files', () => {
+  assert.equal(hasTransferFiles(null), false);
+  assert.equal(hasTransferFiles({ types: ['text/plain'], items: [], files: [] }), false);
+  assert.equal(hasTransferFiles({ types: ['Files'], items: [], files: [] }), true);
+  assert.equal(
+    hasTransferFiles({
+      types: { contains: (s) => s === 'Files', length: 1 },
+      items: [],
+      files: [],
+    }),
+    true
+  );
+  assert.equal(
+    hasTransferFiles({
+      types: [],
+      items: [new FakeDataTransferItem('file', mkFile('a.png'))],
+      files: [],
+    }),
+    true
+  );
+  assert.equal(
+    hasTransferFiles({ types: [], items: [], files: [mkFile('a.txt', 'text/plain')] }),
+    true
+  );
+});
+
+test('isEditableTarget detects form controls and contenteditable nodes', () => {
+  assert.equal(isEditableTarget(null), false);
+  assert.equal(isEditableTarget({ tagName: 'DIV', isContentEditable: false }), false);
+  assert.equal(isEditableTarget({ tagName: 'TEXTAREA' }), true);
+  assert.equal(isEditableTarget({ tagName: 'INPUT' }), true);
+  assert.equal(isEditableTarget({ tagName: 'DIV', isContentEditable: true }), true);
 });
 
 test('dedupeAndNameFiles renames name collisions with -N suffix', () => {
