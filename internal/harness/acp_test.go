@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"bot-hub/internal/config"
 )
@@ -662,10 +663,10 @@ done
 
 func TestACPPermissionModePoolIsolationAndFailClosed(t *testing.T) {
 	t.Parallel()
-	acquireShellSlot(t)
 
 	t.Run("bypass proc not reused for plan and unsupported restrictive mode fails closed", func(t *testing.T) {
 		t.Parallel()
+		acquireShellSlot(t)
 		dir := t.TempDir()
 		pidLog := filepath.Join(dir, "pids.log")
 		promptLog := filepath.Join(dir, "prompts.log")
@@ -729,6 +730,7 @@ done
 
 	t.Run("set_mode error fails closed and drops pooled proc", func(t *testing.T) {
 		t.Parallel()
+		acquireShellSlot(t)
 		dir := t.TempDir()
 		pidLog := filepath.Join(dir, "pids.log")
 		promptLog := filepath.Join(dir, "prompts.log")
@@ -800,4 +802,225 @@ done
 			t.Fatalf("expected pooled proc dropped on set_mode error (2 distinct PIDs), got:\n%s", pidsRaw)
 		}
 	})
+}
+
+func TestACPSessionResumeErrorsVsUnsupportedFallback(t *testing.T) {
+	t.Parallel()
+
+	if acpControlRPCTimeout < 15*time.Second {
+		t.Fatalf("acpControlRPCTimeout = %v, want >= 15s", acpControlRPCTimeout)
+	}
+
+	cases := []struct {
+		name         string
+		resumeErr    string
+		wantFallback bool
+		wantFatal    bool
+		wantErrKind  ErrorKind
+	}{
+		{
+			name:         "missing session fails explicitly without session/new fallback",
+			resumeErr:    `{"code":-32000,"message":"session not found"}`,
+			wantFallback: false,
+			wantFatal:    true,
+		},
+		{
+			name:         "invalid session params fails explicitly without session/new fallback",
+			resumeErr:    `{"code":-32602,"message":"invalid sessionId"}`,
+			wantFallback: false,
+			wantFatal:    true,
+		},
+		{
+			name:         "method not found (-32601) falls back to session/new",
+			resumeErr:    `{"code":-32601,"message":"Method not found"}`,
+			wantFallback: true,
+		},
+		{
+			name:         "unsupported capability message falls back to session/new",
+			resumeErr:    `{"code":-32000,"message":"session/resume is not supported"}`,
+			wantFallback: true,
+		},
+		{
+			name:         "auth error does not fall back and does not wrap as failed to resume",
+			resumeErr:    `{"code":-32000,"message":"HTTP 401 unauthorized"}`,
+			wantFallback: false,
+			wantFatal:    false,
+			wantErrKind:  ErrorKindAuthRequired,
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			acquireShellSlot(t)
+			dir := t.TempDir()
+			logFile := filepath.Join(dir, "acp-resume.log")
+			script := filepath.Join(dir, "mock-acp-resume")
+			body := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/resume"'*)
+      echo "RESUME" >> "` + logFile + `"
+      printf '{"jsonrpc":"2.0","id":%s,"error":` + tc.resumeErr + `}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      echo "NEW" >> "` + logFile + `"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"fresh-acp-1"}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+			if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			h := NewACPHarness(ACPOptions{
+				Kind:      "codebuddy",
+				Label:     "CodeBuddy",
+				Binaries:  []string{script},
+				EnvPrefix: "CB_RESUME_TEST",
+			})
+			defer h.Close()
+
+			res, err := h.RunTurn(context.Background(), RunOptions{
+				Bot:       config.BotConfig{ID: "b1", Workspace: dir},
+				SessionID: "stale-sess-42",
+				Prompt:    "hello",
+			})
+			rawLog, _ := os.ReadFile(logFile)
+			logStr := string(rawLog)
+
+			if tc.wantFallback {
+				if err != nil {
+					t.Fatalf("expected fallback to session/new to succeed, got err=%v", err)
+				}
+				if res.SessionID != "fresh-acp-1" || !strings.Contains(logStr, "NEW") {
+					t.Fatalf("expected session/new fallback, res=%+v log:\n%s", res, logStr)
+				}
+				return
+			}
+
+			if err == nil {
+				t.Fatalf("expected session/resume error, got nil (res=%+v log=%s)", res, logStr)
+			}
+			if strings.Contains(logStr, "NEW") {
+				t.Fatalf("session/resume failure must NOT silently fall back to session/new, log:\n%s", logStr)
+			}
+			if tc.wantFatal {
+				if !strings.Contains(err.Error(), `failed to resume session "stale-sess-42"`) {
+					t.Fatalf("expected explicit failed to resume error, got %v", err)
+				}
+			} else if strings.Contains(err.Error(), "failed to resume") {
+				t.Fatalf("auth/transient error must not wrap with failed to resume, got %v", err)
+			}
+			if tc.wantErrKind != "" {
+				if got := ClassifyError(err, "").Kind; got != tc.wantErrKind {
+					t.Fatalf("ClassifyError(%v).Kind = %q, want %q", err, got, tc.wantErrKind)
+				}
+			}
+		})
+	}
+}
+
+func TestWithTurnTimeoutAndPoolEnvDigest(t *testing.T) {
+	t.Parallel()
+
+	// OnQuestion extends timeout to at least approvalTurnMinTimeoutSec (900s) even in auto mode.
+	ctxQ, cancelQ := withTurnTimeout(context.Background(), 300, RunOptions{
+		Bot:        config.BotConfig{PermissionMode: config.PermissionModeAuto},
+		OnQuestion: func(context.Context, QuestionRequest) (QuestionResponse, error) { return QuestionResponse{}, nil },
+	})
+	defer cancelQ()
+	if dl, ok := ctxQ.Deadline(); !ok || time.Until(dl) < 890*time.Second {
+		t.Fatalf("OnQuestion deadline too short: ok=%v remaining=%v", ok, time.Until(dl))
+	}
+
+	// OnPermission in ask mode extends timeout to at least 900s.
+	ctxP, cancelP := withTurnTimeout(context.Background(), 300, RunOptions{
+		Bot:          config.BotConfig{PermissionMode: config.PermissionModeAsk},
+		OnPermission: func(context.Context, PermissionRequest) (PermissionResponse, error) { return PermissionResponse{}, nil },
+	})
+	defer cancelP()
+	if dl, ok := ctxP.Deadline(); !ok || time.Until(dl) < 890*time.Second {
+		t.Fatalf("OnPermission ask deadline too short: ok=%v remaining=%v", ok, time.Until(dl))
+	}
+
+	// Auto mode without OnQuestion keeps caller's 300s timeout.
+	ctxAuto, cancelAuto := withTurnTimeout(context.Background(), 300, RunOptions{
+		Bot:          config.BotConfig{PermissionMode: config.PermissionModeAuto},
+		OnPermission: func(context.Context, PermissionRequest) (PermissionResponse, error) { return PermissionResponse{}, nil },
+	})
+	defer cancelAuto()
+	if dl, ok := ctxAuto.Deadline(); !ok || time.Until(dl) > 305*time.Second {
+		t.Fatalf("auto mode without OnQuestion should not extend 300s timeout: ok=%v remaining=%v", ok, time.Until(dl))
+	}
+
+	// Larger configured timeout is preserved.
+	ctxBig, cancelBig := withTurnTimeout(context.Background(), 1200, RunOptions{
+		OnQuestion: func(context.Context, QuestionRequest) (QuestionResponse, error) { return QuestionResponse{}, nil },
+	})
+	defer cancelBig()
+	if dl, ok := ctxBig.Deadline(); !ok || time.Until(dl) < 1190*time.Second {
+		t.Fatalf("larger timeout 1200s must not be shrunk: ok=%v remaining=%v", ok, time.Until(dl))
+	}
+
+	// poolEnvDigest ignores per-turn PEBBLE_HOP but reacts to Bot.Env, ExtraEnv, and MCPEnv changes.
+	base := RunOptions{
+		Bot: config.BotConfig{Env: map[string]string{"FOO": "1", "BAR": "2"}},
+		ExtraEnv: map[string]string{
+			"PEBBLE_HOP":            "0",
+			"PEBBLE_API_TOKEN":      "tok-1",
+			"AGENT_BROWSER_SESSION": "bot-a",
+		},
+		MCPEnv: map[string]string{
+			"PEBBLE_API_TOKEN": "tok-1",
+			"PEBBLE_MCP_ROLE":  "default",
+		},
+	}
+	sameHop := base
+	sameHop.ExtraEnv = map[string]string{
+		"PEBBLE_HOP":            "3",
+		"PEBBLE_API_TOKEN":      "tok-1",
+		"AGENT_BROWSER_SESSION": "bot-a",
+	}
+	if poolEnvDigest(base) != poolEnvDigest(sameHop) {
+		t.Fatal("poolEnvDigest must ignore transient PEBBLE_HOP changes")
+	}
+
+	diffToken := base
+	diffToken.MCPEnv = map[string]string{"PEBBLE_API_TOKEN": "tok-2", "PEBBLE_MCP_ROLE": "default"}
+	if poolEnvDigest(base) == poolEnvDigest(diffToken) {
+		t.Fatal("poolEnvDigest must change when MCPEnv PEBBLE_API_TOKEN rotates")
+	}
+
+	diffRole := base
+	diffRole.MCPEnv = map[string]string{"PEBBLE_API_TOKEN": "tok-1", "PEBBLE_MCP_ROLE": "worker"}
+	if poolEnvDigest(base) == poolEnvDigest(diffRole) {
+		t.Fatal("poolEnvDigest must change when PEBBLE_MCP_ROLE changes")
+	}
+
+	diffBrowser := base
+	diffBrowser.ExtraEnv = map[string]string{
+		"PEBBLE_HOP":            "0",
+		"PEBBLE_API_TOKEN":      "tok-1",
+		"AGENT_BROWSER_SESSION": "bot-b",
+	}
+	if poolEnvDigest(base) == poolEnvDigest(diffBrowser) {
+		t.Fatal("poolEnvDigest must change when AGENT_BROWSER_* changes")
+	}
+
+	diffBotEnv := base
+	diffBotEnv.Bot.Env = map[string]string{"FOO": "9", "BAR": "2"}
+	if poolEnvDigest(base) == poolEnvDigest(diffBotEnv) {
+		t.Fatal("poolEnvDigest must change when Bot.Env changes")
+	}
 }

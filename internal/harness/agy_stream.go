@@ -18,6 +18,7 @@ func (h *AgyHarness) drop(botID string, p *agyProc) {
 func (h *AgyHarness) proc(bin string, opts RunOptions) (*agyProc, func(), error) {
 	bot := opts.Bot
 	mode := EffectivePermissionMode(opts)
+	envDigest := poolEnvDigest(opts)
 	return h.pool.acquire(
 		bot.ID,
 		func(p *agyProc) bool {
@@ -26,7 +27,8 @@ func (h *AgyHarness) proc(bin string, opts RunOptions) (*agyProc, func(), error)
 				p.model == bot.Model &&
 				opts.SessionID != "" &&
 				p.sessionID == opts.SessionID &&
-				p.permissionMode == mode
+				p.permissionMode == mode &&
+				p.envDigest == envDigest
 		},
 		func() (*agyProc, error) {
 			return h.startProc(bin, opts, false)
@@ -49,6 +51,10 @@ func agyStreamModeArgs(mode string) ([]string, error) {
 }
 
 func (h *AgyHarness) startProc(bin string, opts RunOptions, ephemeral bool) (*agyProc, error) {
+	if opts.isTextOnly() {
+		opts.MCPCommand = nil
+		opts.MCPEnv = nil
+	}
 	bot := opts.Bot
 	mode := EffectivePermissionMode(opts)
 	modeArgs, err := agyStreamModeArgs(mode)
@@ -83,6 +89,7 @@ func (h *AgyHarness) startProc(bin string, opts RunOptions, ephemeral bool) (*ag
 		model:          bot.Model,
 		sessionID:      opts.SessionID,
 		permissionMode: mode,
+		envDigest:      poolEnvDigest(opts),
 	}, nil
 }
 
@@ -95,7 +102,7 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 		p        *agyProc
 		release  func()
 		err      error
-		unpooled = opts.Ephemeral || opts.NoPool
+		unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	)
 	if unpooled {
 		p, release, err = h.pool.acquireUnpooled(func() (*agyProc, error) {

@@ -42,6 +42,7 @@ type agyProc struct {
 	model          string
 	sessionID      string
 	permissionMode string
+	envDigest      string
 	prevInput      int
 	prevOutput     int
 	prevCacheRead  int
@@ -133,7 +134,11 @@ func inferAgyProvider(model string) string {
 		return "deepseek"
 	case strings.HasPrefix(m, "grok"):
 		return "xai"
-	case strings.HasPrefix(m, "gemini"):
+	case strings.HasPrefix(m, "gemini"),
+		strings.HasPrefix(m, "hydrogen"),
+		strings.HasPrefix(m, "neon"),
+		strings.HasPrefix(m, "carbon"),
+		strings.HasPrefix(m, "argon"):
 		return "google"
 	default:
 		return "google"
@@ -207,26 +212,7 @@ func (h *AgyHarness) Models(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, nil
 	}
-	var list []string
-	names := make(map[string]string)
-	for _, line := range strings.Split(string(out), "\n") {
-		if i := strings.LastIndexByte(line, '\r'); i >= 0 {
-			line = line[i+1:]
-		}
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "Fetching ") {
-			continue
-		}
-		f := strings.Fields(trimmed)
-		if len(f) == 0 || strings.Contains(f[0], ":") {
-			continue
-		}
-		slug := f[0]
-		list = append(list, slug)
-		if label := strings.TrimSpace(trimmed[len(slug):]); label != "" && label != slug {
-			names[slug] = label
-		}
-	}
+	list, names := parseAgyModelList(string(out))
 	if len(list) > 0 {
 		h.models = list
 		if len(names) > 0 {
@@ -236,6 +222,43 @@ func (h *AgyHarness) Models(ctx context.Context) ([]string, error) {
 		}
 	}
 	return append([]string(nil), h.models...), nil
+}
+
+func isAgyModelSlug(s string) bool {
+	if s == "" || strings.Contains(s, ":") {
+		return false
+	}
+	c := s[0]
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+func parseAgyModelList(raw string) ([]string, map[string]string) {
+	var list []string
+	seen := make(map[string]struct{})
+	names := make(map[string]string)
+	for _, line := range strings.Split(raw, "\n") {
+		if i := strings.LastIndexByte(line, '\r'); i >= 0 {
+			line = line[i+1:]
+		}
+		trimmed := strings.TrimSpace(stripANSISequences(line))
+		if trimmed == "" || strings.HasPrefix(trimmed, "Fetching ") || strings.Contains(trimmed, "Fetching available models") {
+			continue
+		}
+		f := strings.Fields(trimmed)
+		if len(f) == 0 || !isAgyModelSlug(f[0]) {
+			continue
+		}
+		slug := f[0]
+		if _, dup := seen[slug]; dup {
+			continue
+		}
+		seen[slug] = struct{}{}
+		list = append(list, slug)
+		if label := strings.TrimSpace(trimmed[len(slug):]); label != "" && label != slug {
+			names[slug] = label
+		}
+	}
+	return list, names
 }
 
 // ModelDisplayNames returns human-readable labels reported by `agy models`.
@@ -365,10 +388,11 @@ func writeAgyWorkspaceFiles(workspace string, opts RunOptions) error {
 	return nil
 }
 
-// injectAgyPlatformInstructions prepends platform instructions to opts.Prompt
-// on fresh isolated sessions when workspace rule files are not written.
+// injectAgyPlatformInstructions prepends inline SystemPromptAppend or fallback
+// PlatformInstructionsPath to opts.Prompt on fresh sessions when workspace rule
+// files are not written (or when an explicit SystemPromptAppend is supplied).
 func injectAgyPlatformInstructions(opts RunOptions) RunOptions {
-	if opts.ProbeMode || !shouldAvoidWorkspaceMutation(opts) {
+	if opts.isTextOnly() {
 		return opts
 	}
 	if !opts.Ephemeral && strings.TrimSpace(opts.SessionID) != "" {
@@ -377,7 +401,10 @@ func injectAgyPlatformInstructions(opts RunOptions) RunOptions {
 	if _, _, isSlash := ParseSlashCommand(opts.Prompt); isSlash {
 		return opts
 	}
-	inst := readPlatformInstructions(opts.PlatformInstructionsPath)
+	inst := strings.TrimSpace(opts.SystemPromptAppend)
+	if inst == "" && shouldAvoidWorkspaceMutation(opts) && !opts.isComputerUseRole() {
+		inst = readPlatformInstructions(opts.PlatformInstructionsPath)
+	}
 	if inst == "" {
 		return opts
 	}
@@ -393,6 +420,11 @@ func injectAgyPlatformInstructions(opts RunOptions) RunOptions {
 
 func (h *AgyHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, error) {
 	started := time.Now()
+	if opts.isTextOnly() {
+		// Isolate ProbeMode and TextOnly turns from MCP servers and tokens.
+		opts.MCPCommand = nil
+		opts.MCPEnv = nil
+	}
 	opts = injectAgyPlatformInstructions(opts)
 	bot := opts.Bot
 	ctx, cancel := withTurnTimeout(ctx, bot.TimeoutSec, opts)

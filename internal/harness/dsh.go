@@ -368,7 +368,7 @@ func (h *DshHarness) readLoop(c *dshConn) {
 			}
 			res := acpResponse{Result: msg.Result}
 			if msg.Error != nil {
-				res.Err = fmt.Errorf("%s", msg.Error.Message)
+				res.Err = &acpRPCError{code: msg.Error.Code, message: msg.Error.Message}
 			}
 			ch <- res
 		}
@@ -417,10 +417,7 @@ func (h *DshHarness) answerPermission(c *dshConn, msg rpcMessage) {
 	sendACPPermissionResult(c.proc, rawID, buildACPPermissionOutcome(resp, acpOpts))
 }
 
-func (c *dshConn) request(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
+func (c *dshConn) allocRequest() (int, chan acpResponse, error) {
 	ch := make(chan acpResponse, 1)
 	c.mu.Lock()
 	if c.closed {
@@ -429,25 +426,38 @@ func (c *dshConn) request(ctx context.Context, method string, params any) (json.
 		if err == nil {
 			err = fmt.Errorf("dsh exited: %s", c.proc.exitDetail())
 		}
-		return nil, err
+		return 0, nil, err
 	}
 	c.seq++
 	id := c.seq
 	c.pending[id] = ch
 	c.mu.Unlock()
+	return id, ch, nil
+}
+
+func (c *dshConn) cancelRequest(id int) {
+	c.mu.Lock()
+	delete(c.pending, id)
+	c.mu.Unlock()
+}
+
+func (c *dshConn) request(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	id, ch, err := c.allocRequest()
+	if err != nil {
+		return nil, err
+	}
 	if err := sendRPCRequest(c.proc, id, method, params); err != nil {
-		c.mu.Lock()
-		delete(c.pending, id)
-		c.mu.Unlock()
+		c.cancelRequest(id)
 		return nil, err
 	}
 	select {
 	case res := <-ch:
 		return res.Result, res.Err
 	case <-ctx.Done():
-		c.mu.Lock()
-		delete(c.pending, id)
-		c.mu.Unlock()
+		c.cancelRequest(id)
 		return nil, ctx.Err()
 	}
 }
@@ -472,7 +482,11 @@ func (h *DshHarness) openSession(ctx context.Context, c *dshConn, opts RunOption
 		params["sessionId"] = sid
 		raw, err = c.request(ctx, "session/resume", params)
 		if err != nil {
-			log.Printf("[dsh] resume %s for bot %s failed, starting a new session: %v", sid, opts.Bot.ID, err)
+			fallback, retErr := classifyACPResumeError(sid, err)
+			if !fallback {
+				return "", nil, retErr
+			}
+			log.Printf("[dsh] session/resume unsupported for %s (bot %s), starting a new session: %v", sid, opts.Bot.ID, err)
 			delete(params, "sessionId")
 			sid = ""
 		}
@@ -609,22 +623,23 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 		c.mu.Unlock()
 	}()
 
-	type promptResult struct {
-		raw json.RawMessage
-		err error
+	reqID, respCh, err := c.allocRequest()
+	if err != nil {
+		return partial, fmt.Errorf("dsh failed for bot %q: %w", bot.ID, err)
 	}
-	reqCtx, cancelReq := context.WithCancel(context.Background())
-	defer cancelReq()
-	done := make(chan promptResult, 1)
+	defer c.cancelRequest(reqID)
+
+	promptParams := map[string]any{
+		"sessionId": sid,
+		"prompt":    acpPromptBlocks(opts, false),
+	}
+	sendErrCh := make(chan error, 1)
 	go func() {
-		// Not tied to ctx: an interrupt is session/cancel, and the prompt
-		// still answers (with stopReason "cancelled"). reqCtx is cancelled if
-		// cancelDeadline expires so pending map entries never leak.
-		raw, err := c.request(reqCtx, "session/prompt", map[string]any{
-			"sessionId": sid,
-			"prompt":    acpPromptBlocks(opts, false),
-		})
-		done <- promptResult{raw, err}
+		// Send asynchronously so a wedged stdin pipe still respects ctx/cancelDeadline.
+		if sendErr := sendRPCRequest(c.proc, reqID, "session/prompt", promptParams); sendErr != nil {
+			c.cancelRequest(reqID)
+			sendErrCh <- sendErr
+		}
 	}()
 
 	var texts strings.Builder
@@ -674,22 +689,37 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			sendACPCancel(c.proc, sid)
 			cancelDeadline = time.After(h.effectiveCancelWait())
 		case <-cancelDeadline:
-			cancelReq()
 			c.mu.Lock()
+			delete(c.pending, reqID)
 			delete(c.open, sid)
+			if c.subs[sid] == updates {
+				delete(c.subs, sid)
+			}
+			otherActive := len(c.pending) > 0 || len(c.subs) > 0
+			connClosed := c.closed
 			c.mu.Unlock()
+
 			h.mu.Lock()
 			delete(h.sessionToBot, sid)
-			if h.conn == c {
+			// Only kill the shared dsh process when no sibling turns are in flight
+			// (or the connection/process is already dead). Otherwise drop only this
+			// turn's pending entry and let active sibling turns finish cleanly.
+			killProc := !otherActive || connClosed || !c.proc.alive()
+			if killProc && h.conn == c {
 				h.conn = nil
 			}
 			h.mu.Unlock()
-			c.proc.kill()
+			if killProc {
+				c.proc.kill()
+			}
 			partial.Text = strings.TrimSpace(texts.String())
 			return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 		case u := <-updates:
 			applyUpdate(u)
-		case r := <-done:
+		case sendErr := <-sendErrCh:
+			partial.Text = strings.TrimSpace(texts.String())
+			return partial, fmt.Errorf("dsh failed for bot %q: %w", bot.ID, sendErr)
+		case r := <-respCh:
 			// Drain updates delivered just before the response.
 			for drained := false; !drained; {
 				select {
@@ -699,11 +729,11 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 					drained = true
 				}
 			}
-			if r.err != nil {
+			if r.Err != nil {
 				partial.Text = strings.TrimSpace(texts.String())
-				return partial, fmt.Errorf("dsh failed for bot %q: %w", bot.ID, r.err)
+				return partial, fmt.Errorf("dsh failed for bot %q: %w", bot.ID, r.Err)
 			}
-			res := parseACPPromptResult(r.raw)
+			res := parseACPPromptResult(r.Result)
 			if cancelled || res.StopReason == "cancelled" {
 				partial.Text = strings.TrimSpace(texts.String())
 				return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)

@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -13,6 +14,93 @@ import (
 
 	"bot-hub/internal/config"
 )
+
+const acpControlRPCTimeout = 15 * time.Second
+
+// acpRPCError captures a JSON-RPC 2.0 error response from an ACP server while
+// preserving its numeric code for capability vs fatal-session discrimination.
+type acpRPCError struct {
+	prefix  string
+	method  string
+	code    int
+	message string
+}
+
+func (e *acpRPCError) Error() string {
+	if e.prefix != "" && e.method != "" {
+		return fmt.Sprintf("%s %s error (%d): %s", e.prefix, e.method, e.code, e.message)
+	}
+	if e.message != "" {
+		return e.message
+	}
+	return fmt.Sprintf("acp rpc error (%d)", e.code)
+}
+
+func isACPMethodUnsupported(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rpcErr *acpRPCError
+	if !errors.As(err, &rpcErr) {
+		return false
+	}
+	if rpcErr.code == -32601 {
+		return true
+	}
+	msg := strings.ToLower(strings.TrimSpace(rpcErr.message))
+	if msg == "" {
+		return false
+	}
+	for _, pat := range []string{
+		"method not found",
+		"method not supported",
+		"unknown method",
+		"unsupported method",
+		"not implemented",
+		"resume not supported",
+		"resume is not supported",
+		"resume unsupported",
+		"does not support resume",
+		"does not support session/resume",
+		"session/resume is not supported",
+		"session/resume not supported",
+		"session/resume unsupported",
+	} {
+		if strings.Contains(msg, pat) {
+			return true
+		}
+	}
+	return false
+}
+
+// classifyACPResumeError determines whether a session/resume error indicates
+// that the ACP server lacks resume support altogether (safe to fall back to
+// session/new) or failed to resume a concrete session. Missing/invalid/corrupt
+// session errors are returned as explicit "failed to resume session ..." errors
+// so Hub can archive and re-seed context instead of silently wiping memory.
+func classifyACPResumeError(sessionID string, err error) (fallbackToNew bool, retErr error) {
+	if err == nil {
+		return false, nil
+	}
+	if isACPMethodUnsupported(err) {
+		return true, nil
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return false, fmt.Errorf("session/resume %q timed out: %w", sessionID, err)
+	}
+	if errors.Is(err, context.Canceled) {
+		return false, err
+	}
+	var rpcErr *acpRPCError
+	if !errors.As(err, &rpcErr) {
+		return false, err
+	}
+	switch ClassifyError(err, "").Kind {
+	case ErrorKindAuthRequired, ErrorKindUsageLimit, ErrorKindTimeout, ErrorKindCancelled:
+		return false, err
+	}
+	return false, fmt.Errorf("failed to resume session %q: %w", sessionID, err)
+}
 
 // rpcMessage is a JSON-RPC 2.0 frame shared by ACP and Codex app-server
 // stdio transports.
@@ -698,6 +786,7 @@ type acpClient struct {
 	onInitLine     func([]byte) error
 	workspace      string
 	sessionID      string
+	envDigest      string
 	nextID         atomic.Int64
 	availableModes map[string]bool
 	appliedMode    string
@@ -761,7 +850,12 @@ func (c *acpClient) call(ctx context.Context, method string, params any, onMsg f
 			// Match response by ID.
 			if strings.TrimSpace(string(msg.ID)) == wantID {
 				if msg.Error != nil {
-					return nil, fmt.Errorf("%s %s error (%d): %s", c.logPrefix, method, msg.Error.Code, msg.Error.Message)
+					return nil, &acpRPCError{
+						prefix:  c.logPrefix,
+						method:  method,
+						code:    msg.Error.Code,
+						message: msg.Error.Message,
+					}
 				}
 				return msg.Result, nil
 			}
@@ -782,14 +876,14 @@ func (c *acpClient) handleServerRequest(msg rpcMessage) {
 }
 
 func (c *acpClient) initialize(ctx context.Context) error {
-	initCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	initCtx, cancel := context.WithTimeout(ctx, acpControlRPCTimeout)
 	defer cancel()
 	_, err := c.call(initCtx, "initialize", acpInitializeParams(), nil)
 	return err
 }
 
 func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunOptions, tryResume bool, fallbackPrefix string, onMsg func(rpcMessage)) (acpSessionInfo, error) {
-	sessCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	sessCtx, cancel := context.WithTimeout(ctx, acpControlRPCTimeout)
 	defer cancel()
 	cwd := workspace
 	if cwd == "" {
@@ -809,7 +903,11 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 			"mcpServers": mcpServers,
 		}, onMsg)
 		if err != nil {
-			log.Printf("[%s] session/resume %s failed, creating new session: %v", c.logPrefix, opts.SessionID, err)
+			fallback, retErr := classifyACPResumeError(opts.SessionID, err)
+			if !fallback {
+				return acpSessionInfo{}, retErr
+			}
+			log.Printf("[%s] session/resume unsupported for %s, creating new session: %v", c.logPrefix, opts.SessionID, err)
 			res = nil
 		} else {
 			sid = opts.SessionID
@@ -836,6 +934,10 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 		Models *struct {
 			CurrentModelID string `json:"currentModelId"`
 		} `json:"models"`
+		ConfigOptions []struct {
+			ID           string `json:"id"`
+			CurrentValue string `json:"currentValue"`
+		} `json:"configOptions"`
 	}
 	_ = json.Unmarshal(res, &out)
 	if out.SessionID != "" {
@@ -858,6 +960,18 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 	if out.Models != nil {
 		currentModel = strings.TrimSpace(out.Models.CurrentModelID)
 	}
+	for _, opt := range out.ConfigOptions {
+		val := strings.TrimSpace(opt.CurrentValue)
+		if val == "" {
+			continue
+		}
+		if opt.ID == "model" && currentModel == "" {
+			currentModel = val
+		}
+		if opt.ID == "mode" && currentMode == "" {
+			currentMode = val
+		}
+	}
 	c.sessionID = sid
 	c.availableModes = modes
 	c.appliedMode = currentMode
@@ -876,7 +990,7 @@ func (c *acpClient) setMode(ctx context.Context, modeID string) error {
 	if modeID == "" || c.appliedMode == modeID {
 		return nil
 	}
-	mCtx, mCancel := context.WithTimeout(ctx, 5*time.Second)
+	mCtx, mCancel := context.WithTimeout(ctx, acpControlRPCTimeout)
 	defer mCancel()
 	if _, err := c.call(mCtx, "session/set_mode", map[string]any{
 		"sessionId": c.sessionID,

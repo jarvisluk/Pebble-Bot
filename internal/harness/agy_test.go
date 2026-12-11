@@ -101,9 +101,11 @@ done
 
 	// Second turn reuses the same process and computes delta usage from cumulative counters.
 	res2, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "dev", Workspace: ws, Model: "gemini-4-neon-medium"},
-		SessionID: res1.SessionID,
-		Prompt:    "next",
+		Bot:        config.BotConfig{ID: "dev", Workspace: ws, Model: "gemini-4-neon-medium"},
+		SessionID:  res1.SessionID,
+		Prompt:     "next",
+		MCPCommand: []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "dev"},
+		MCPEnv:     map[string]string{"PEBBLE_API_TOKEN": "tok-123"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1193,4 +1195,601 @@ done
 	if !strings.Contains(sStream, "ENV:pbl_s_stream_ext") || !strings.Contains(sStream, "Always use ripple_post.") {
 		t.Fatalf("expected stream-json env and injected platform instructions:\n%s", sStream)
 	}
+}
+
+func TestAgyACPSessionResumeErrorsAndUnsupportedFallback(t *testing.T) {
+	t.Parallel()
+
+	t.Run("missing session returns fatal failed-to-resume error without session/new", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		tmp := t.TempDir()
+		ws := filepath.Join(tmp, "ws")
+		if err := os.MkdirAll(ws, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		logFile := filepath.Join(tmp, "acp.log")
+		fakeAgy := filepath.Join(tmp, "agy")
+		script := `#!/bin/sh
+if [ "$1" = "acp" ] && [ "$2" = "--help" ]; then
+  echo "Agent Client Protocol"
+  exit 0
+fi
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/resume"'*)
+      echo "RESUME" >> "` + logFile + `"
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"conversation not found"}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      echo "NEW" >> "` + logFile + `"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"unexpected-new"}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+		if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		h := &AgyHarness{binary: fakeAgy, acpSupported: map[string]bool{fakeAgy: true}}
+		defer h.Close()
+
+		_, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:       config.BotConfig{ID: "dev", Workspace: ws, PermissionMode: config.PermissionModeAuto},
+			SessionID: "conv-gone-99",
+			Prompt:    "hi",
+		})
+		if err == nil || !strings.Contains(err.Error(), `failed to resume session "conv-gone-99"`) {
+			t.Fatalf("expected explicit failed to resume error, got %v", err)
+		}
+		raw, _ := os.ReadFile(logFile)
+		if strings.Contains(string(raw), "NEW") {
+			t.Fatalf("missing session must not silently fall back to session/new:\n%s", raw)
+		}
+	})
+
+	t.Run("unsupported resume (-32601) falls back to session/new", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		tmp := t.TempDir()
+		ws := filepath.Join(tmp, "ws")
+		if err := os.MkdirAll(ws, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		logFile := filepath.Join(tmp, "acp.log")
+		fakeAgy := filepath.Join(tmp, "agy")
+		script := `#!/bin/sh
+if [ "$1" = "acp" ] && [ "$2" = "--help" ]; then
+  echo "Agent Client Protocol"
+  exit 0
+fi
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/resume"'*)
+      echo "RESUME" >> "` + logFile + `"
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"Method not found"}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      echo "NEW" >> "` + logFile + `"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-new-1"}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"fallback ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+		if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		h := &AgyHarness{binary: fakeAgy, acpSupported: map[string]bool{fakeAgy: true}}
+		defer h.Close()
+
+		res, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:       config.BotConfig{ID: "dev", Workspace: ws, PermissionMode: config.PermissionModeAuto},
+			SessionID: "old-sess",
+			Prompt:    "hi",
+		})
+		if err != nil {
+			t.Fatalf("expected -32601 resume to fall back to session/new, got %v", err)
+		}
+		if res.SessionID != "agy-new-1" || res.Text != "fallback ok" {
+			t.Fatalf("unexpected fallback result: %+v", res)
+		}
+		raw, _ := os.ReadFile(logFile)
+		if !strings.Contains(string(raw), "RESUME") || !strings.Contains(string(raw), "NEW") {
+			t.Fatalf("expected RESUME then NEW, got:\n%s", raw)
+		}
+	})
+}
+
+func TestAgySystemPromptAppendAndTextOnlyIsolation(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	tmp := t.TempDir()
+	platPath := filepath.Join(tmp, "PEBBLE.md")
+	if err := os.WriteFile(platPath, []byte("# Main Bot Platform Guide\nDo not leak to text-only or computer_use.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	acpLog := filepath.Join(tmp, "acp-sys.log")
+	fakeACP := filepath.Join(tmp, "agy-acp-sys")
+	acpScript := `#!/bin/sh
+if [ "$1" = "acp" ] && [ "$2" = "--help" ]; then
+  echo "Agent Client Protocol"
+  exit 0
+fi
+printf 'START PID=%d TOK=%s\n' "$$" "$PEBBLE_API_TOKEN" >> "` + acpLog + `"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/resume"'*)
+      printf 'RESUME:%s\n' "$line" >> "` + acpLog + `"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"wt-sess-1"}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf 'NEW:%s\n' "$line" >> "` + acpLog + `"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"wt-sess-1"}}\n' "$id"
+      ;;
+    *'"method":"session/set_mode"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf 'PROMPT:%s\n' "$line" >> "` + acpLog + `"
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeACP, []byte(acpScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hACP := &AgyHarness{binary: fakeACP, acpSupported: map[string]bool{fakeACP: true}}
+	defer hACP.Close()
+
+	// 1. Subtask in isolated worktree (SkipWorkspaceWrites + NoPool + SystemPromptAppend) receives SystemPromptAppend on turn 1 only and leaves worktree clean.
+	wtDir := filepath.Join(tmp, "wt")
+	_ = os.MkdirAll(wtDir, 0o755)
+	if _, err := hACP.RunTurn(context.Background(), RunOptions{
+		Bot:                 config.BotConfig{ID: "worker", Workspace: wtDir, PermissionMode: config.PermissionModeAuto},
+		Prompt:              "implement change",
+		NoPool:              true,
+		SkipWorkspaceWrites: true,
+		SystemPromptAppend:  "# Pebble Sub-bot Worker Guide",
+		MCPCommand:          []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "worker"},
+		MCPEnv:              map[string]string{"PEBBLE_API_TOKEN": "tok-wt"},
+	}); err != nil {
+		t.Fatalf("worktree turn 1 failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wtDir, ".agents")); !os.IsNotExist(err) {
+		t.Fatalf("SkipWorkspaceWrites polluted worktree with .agents/ (err=%v)", err)
+	}
+	// Follow-up turn on same SessionID must not duplicate SystemPromptAppend.
+	if _, err := hACP.RunTurn(context.Background(), RunOptions{
+		Bot:                 config.BotConfig{ID: "worker", Workspace: wtDir, PermissionMode: config.PermissionModeAuto},
+		SessionID:           "wt-sess-1",
+		Prompt:              "follow-up",
+		NoPool:              true,
+		SkipWorkspaceWrites: true,
+		SystemPromptAppend:  "# Pebble Sub-bot Worker Guide",
+	}); err != nil {
+		t.Fatalf("worktree turn 2 failed: %v", err)
+	}
+
+	// 2. computer_use role must not inject PlatformInstructionsPath or pollute workspace.
+	cuDir := filepath.Join(tmp, "cu")
+	_ = os.MkdirAll(cuDir, 0o755)
+	if _, err := hACP.RunTurn(context.Background(), RunOptions{
+		Bot:                      config.BotConfig{ID: "cu", Workspace: cuDir, PermissionMode: config.PermissionModeAuto},
+		Prompt:                   "click button",
+		Ephemeral:                true,
+		NoPool:                   true,
+		PlatformInstructionsPath: platPath,
+		MCPEnv:                   map[string]string{"PEBBLE_MCP_ROLE": "computer_use"},
+	}); err != nil {
+		t.Fatalf("computer_use turn failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cuDir, ".agents")); !os.IsNotExist(err) {
+		t.Fatalf("computer_use polluted workspace with .agents/ (err=%v)", err)
+	}
+
+	// 3. TextOnly and ProbeMode (even without explicit NoPool/Ephemeral) must avoid workspace pollution,
+	// pass empty mcpServers, drop MCPEnv tokens, and ignore SystemPromptAppend/PlatformInstructionsPath.
+	for _, tc := range []struct {
+		name      string
+		probeMode bool
+		textOnly  bool
+	}{
+		{name: "textonly", textOnly: true},
+		{name: "probemode", probeMode: true},
+	} {
+		dir := filepath.Join(tmp, tc.name)
+		_ = os.MkdirAll(dir, 0o755)
+		if _, err := hACP.RunTurn(context.Background(), RunOptions{
+			Bot:                      config.BotConfig{ID: "iso-" + tc.name, Workspace: dir, PermissionMode: config.PermissionModePlan},
+			Prompt:                   "summarize-" + tc.name,
+			ProbeMode:                tc.probeMode,
+			TextOnly:                 tc.textOnly,
+			PlatformInstructionsPath: platPath,
+			SystemPromptAppend:       "MUST_NOT_INJECT",
+			MCPCommand:               []string{"/usr/local/bin/pebble", "mcp"},
+			MCPEnv:                   map[string]string{"PEBBLE_API_TOKEN": "tok-must-not-leak-" + tc.name},
+		}); err != nil {
+			t.Fatalf("%s turn failed: %v", tc.name, err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".agents")); !os.IsNotExist(err) {
+			t.Fatalf("%s polluted workspace with .agents/ (err=%v)", tc.name, err)
+		}
+	}
+
+	rawACP, err := os.ReadFile(acpLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(rawACP)), "\n")
+	var prompts []string
+	var newCalls []string
+	for _, ln := range lines {
+		if strings.HasPrefix(ln, "PROMPT:") {
+			prompts = append(prompts, ln)
+		}
+		if strings.HasPrefix(ln, "NEW:") {
+			newCalls = append(newCalls, ln)
+		}
+	}
+	if len(prompts) != 5 {
+		t.Fatalf("expected 5 ACP prompts, got %d:\n%s", len(prompts), rawACP)
+	}
+	if !strings.Contains(prompts[0], "# Pebble Sub-bot Worker Guide") {
+		t.Fatalf("worktree turn 1 missing SystemPromptAppend:\n%s", prompts[0])
+	}
+	if strings.Contains(prompts[1], "# Pebble Sub-bot Worker Guide") {
+		t.Fatalf("worktree turn 2 must not duplicate SystemPromptAppend:\n%s", prompts[1])
+	}
+	if strings.Contains(prompts[2], "Main Bot Platform Guide") {
+		t.Fatalf("computer_use prompt must not inject PEBBLE.md:\n%s", prompts[2])
+	}
+	for idx := 3; idx <= 4; idx++ {
+		if strings.Contains(prompts[idx], "MUST_NOT_INJECT") || strings.Contains(prompts[idx], "Main Bot Platform Guide") {
+			t.Fatalf("text-only/probe prompt[%d] leaked instructions:\n%s", idx, prompts[idx])
+		}
+	}
+	if strings.Contains(string(rawACP), "tok-must-not-leak-") {
+		t.Fatalf("text-only/probe leaked MCPEnv token into ACP process or session/new:\n%s", rawACP)
+	}
+	// Last two session/new calls are for textonly and probemode; both must pass empty mcpServers.
+	if len(newCalls) < 2 {
+		t.Fatalf("expected session/new calls, got:\n%s", rawACP)
+	}
+	for _, nc := range newCalls[len(newCalls)-2:] {
+		if !strings.Contains(nc, `"mcpServers":[]`) {
+			t.Fatalf("text-only/probe session/new must disable MCP cleanly with mcpServers:[], got:\n%s", nc)
+		}
+	}
+
+	// 4. Legacy stream-json mode also honors SystemPromptAppend and isolates TextOnly.
+	streamLog := filepath.Join(tmp, "stream-sys.log")
+	fakeStream := filepath.Join(tmp, "agy-stream-sys")
+	streamScript := `#!/bin/sh
+printf 'ENV_TOK=%s\n' "$PEBBLE_API_TOKEN" >> "` + streamLog + `"
+while IFS= read -r line; do
+  printf 'IN:%s\n' "$line" >> "` + streamLog + `"
+  echo '{"event":"result","result":{"conversation_id":"conv-s","status":"SUCCESS","response":"ok"}}'
+done
+`
+	if err := os.WriteFile(fakeStream, []byte(streamScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hStream := &AgyHarness{binary: fakeStream, acpSupported: map[string]bool{fakeStream: false}}
+	defer hStream.Close()
+
+	rtDir := filepath.Join(tmp, "stream-rt")
+	_ = os.MkdirAll(rtDir, 0o755)
+	if _, err := hStream.RunTurn(context.Background(), RunOptions{
+		Bot:                config.BotConfig{ID: "rt", Workspace: rtDir, PermissionMode: config.PermissionModeAuto},
+		Prompt:             "check alerts",
+		Ephemeral:          true,
+		NoPool:             true,
+		SystemPromptAppend: "# Pebble Routine Task Guide",
+	}); err != nil {
+		t.Fatalf("stream routine turn failed: %v", err)
+	}
+	textDir := filepath.Join(tmp, "stream-text")
+	_ = os.MkdirAll(textDir, 0o755)
+	if _, err := hStream.RunTurn(context.Background(), RunOptions{
+		Bot:                config.BotConfig{ID: "rt", Workspace: textDir, PermissionMode: config.PermissionModePlan},
+		Prompt:             "consolidate",
+		TextOnly:           true,
+		SystemPromptAppend: "MUST_NOT_INJECT_STREAM",
+		MCPCommand:         []string{"/usr/local/bin/pebble", "mcp"},
+		MCPEnv:             map[string]string{"PEBBLE_API_TOKEN": "tok-stream-secret"},
+	}); err != nil {
+		t.Fatalf("stream text-only turn failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(textDir, ".agents")); !os.IsNotExist(err) {
+		t.Fatalf("stream TextOnly polluted workspace with .agents/ (err=%v)", err)
+	}
+	rawStream, _ := os.ReadFile(streamLog)
+	sStream := string(rawStream)
+	if !strings.Contains(sStream, "# Pebble Routine Task Guide") {
+		t.Fatalf("stream routine missing SystemPromptAppend:\n%s", sStream)
+	}
+	if strings.Contains(sStream, "MUST_NOT_INJECT_STREAM") || strings.Contains(sStream, "tok-stream-secret") {
+		t.Fatalf("stream TextOnly leaked instructions or MCPEnv token:\n%s", sStream)
+	}
+}
+
+func TestAgyModelsHydrogenNeonAndProviderInference(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+
+	rawOutput := "\r\x1b[2K⠋ Fetching available models...\r\x1b[2Kgemini-4-hydrogen-medium       Gemini 4 Hydrogen (Medium)\n" +
+		"\x1b[32mgemini-4-hydrogen-high\x1b[0m         Gemini 4 Hydrogen (High)\n" +
+		"gemini-4-neon-high             Gemini 4 Neon (High)\n" +
+		"gemini-4-neon-high             Gemini 4 Neon (High)\n" +
+		"gemini-pro-orchestrator-neon   Orchestrator (Neon)\n" +
+		"claude-opus-5-5-high           Claude Opus 5.5 (High)\n" +
+		"Warning: ignored notice\n" +
+		"⠋ standalone spinner line\n"
+	models, names := parseAgyModelList(rawOutput)
+	wantModels := []string{
+		"gemini-4-hydrogen-medium",
+		"gemini-4-hydrogen-high",
+		"gemini-4-neon-high",
+		"gemini-pro-orchestrator-neon",
+		"claude-opus-5-5-high",
+	}
+	if strings.Join(models, ",") != strings.Join(wantModels, ",") {
+		t.Fatalf("parseAgyModelList models = %#v, want %#v", models, wantModels)
+	}
+	if names["gemini-4-hydrogen-medium"] != "Gemini 4 Hydrogen (Medium)" ||
+		names["gemini-4-neon-high"] != "Gemini 4 Neon (High)" ||
+		names["gemini-pro-orchestrator-neon"] != "Orchestrator (Neon)" {
+		t.Fatalf("unexpected model display names: %#v", names)
+	}
+
+	for model, wantProv := range map[string]string{
+		"gemini-4-hydrogen-medium":     "google",
+		"gemini-4-neon-high":           "google",
+		"hydrogen":                     "google",
+		"hydrogen-low":                 "google",
+		"neon":                         "google",
+		"neon-xhigh":                   "google",
+		"carbon-medium":                "google",
+		"argon":                        "google",
+		"google/gemini-4-hydrogen-low": "google",
+		"anthropic/claude-opus-5-5":    "anthropic",
+		"claude-sonnet-5-5-medium":     "anthropic",
+	} {
+		if got := inferAgyProvider(model); got != wantProv {
+			t.Fatalf("inferAgyProvider(%q) = %q, want %q", model, got, wantProv)
+		}
+	}
+
+	// Verify hot ACP model switching across hydrogen -> neon -> claude on one pooled proc.
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "ws")
+	_ = os.MkdirAll(ws, 0o755)
+	logFile := filepath.Join(tmp, "switch.log")
+	fakeAgy := filepath.Join(tmp, "agy-switch")
+	script := `#!/bin/sh
+if [ "$1" = "acp" ] && [ "$2" = "--help" ]; then
+  echo "Agent Client Protocol"
+  exit 0
+fi
+printf 'PID=%d\n' "$$" >> "` + logFile + `"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"sw-1","models":{"currentModelId":"gemini-4-hydrogen-medium"}}}\n' "$id"
+      ;;
+    *'"method":"session/set_model"'*)
+      printf 'SET_MODEL:%s\n' "$line" >> "` + logFile + `"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h := &AgyHarness{binary: fakeAgy, acpSupported: map[string]bool{fakeAgy: true}}
+	defer h.Close()
+
+	r1, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:    config.BotConfig{ID: "sw", Workspace: ws, Model: "gemini-4-hydrogen-medium", PermissionMode: config.PermissionModeAuto},
+		Prompt: "t1",
+	})
+	if err != nil || r1.Model != "gemini-4-hydrogen-medium" || r1.Provider != "google" {
+		t.Fatalf("turn 1 unexpected: res=%+v err=%v", r1, err)
+	}
+	r2, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:       config.BotConfig{ID: "sw", Workspace: ws, Model: "gemini-4-neon-high", PermissionMode: config.PermissionModeAuto},
+		SessionID: r1.SessionID,
+		Prompt:    "t2",
+	})
+	if err != nil || r2.Model != "gemini-4-neon-high" || r2.Provider != "google" {
+		t.Fatalf("turn 2 unexpected: res=%+v err=%v", r2, err)
+	}
+	r3, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:       config.BotConfig{ID: "sw", Workspace: ws, Model: "claude-sonnet-5-5-medium", PermissionMode: config.PermissionModeAuto},
+		SessionID: r1.SessionID,
+		Prompt:    "t3",
+	})
+	if err != nil || r3.Model != "claude-sonnet-5-5-medium" || r3.Provider != "anthropic" {
+		t.Fatalf("turn 3 unexpected: res=%+v err=%v", r3, err)
+	}
+	rawLog, _ := os.ReadFile(logFile)
+	sLog := string(rawLog)
+	if strings.Count(sLog, "PID=") != 1 {
+		t.Fatalf("expected 1 pooled ACP process across model switches, got:\n%s", sLog)
+	}
+	if !strings.Contains(sLog, `"modelId":"gemini-4-neon-high"`) || !strings.Contains(sLog, `"modelId":"claude-sonnet-5-5-medium"`) {
+		t.Fatalf("expected set_model RPCs for neon and claude, got:\n%s", sLog)
+	}
+}
+
+func TestAgyPoolReuseEnvDigest(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ACP pool reuses on PEBBLE_HOP change and restarts on token/role/env changes", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		tmp := t.TempDir()
+		ws := filepath.Join(tmp, "ws")
+		_ = os.MkdirAll(ws, 0o755)
+		pidLog := filepath.Join(tmp, "acp-env-pids.log")
+		fakeACP := filepath.Join(tmp, "agy-acp-env")
+		script := `#!/bin/sh
+if [ "$1" = "acp" ] && [ "$2" = "--help" ]; then
+  echo "Agent Client Protocol"
+  exit 0
+fi
+printf 'PID=%d\n' "$$" >> "` + pidLog + `"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*|*'"method":"session/resume"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"env-s1"}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+		if err := os.WriteFile(fakeACP, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		h := &AgyHarness{binary: fakeACP, acpSupported: map[string]bool{fakeACP: true}}
+		defer h.Close()
+
+		// Turn 1: initial pooled proc.
+		if _, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:       config.BotConfig{ID: "env-acp", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"FOO": "1"}},
+			SessionID: "env-s1",
+			Prompt:    "t1",
+			ExtraEnv:  map[string]string{"PEBBLE_HOP": "0", "PEBBLE_API_TOKEN": "tok-1"},
+			MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-1", "PEBBLE_MCP_ROLE": "default"},
+		}); err != nil {
+			t.Fatalf("t1 failed: %v", err)
+		}
+		// Turn 2: PEBBLE_HOP changes only -> MUST reuse PID #1.
+		if _, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:       config.BotConfig{ID: "env-acp", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"FOO": "1"}},
+			SessionID: "env-s1",
+			Prompt:    "t2",
+			ExtraEnv:  map[string]string{"PEBBLE_HOP": "2", "PEBBLE_API_TOKEN": "tok-1"},
+			MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-1", "PEBBLE_MCP_ROLE": "default"},
+		}); err != nil {
+			t.Fatalf("t2 failed: %v", err)
+		}
+		// Turn 3: token rotated -> MUST spawn PID #2.
+		if _, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:       config.BotConfig{ID: "env-acp", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"FOO": "1"}},
+			SessionID: "env-s1",
+			Prompt:    "t3",
+			ExtraEnv:  map[string]string{"PEBBLE_HOP": "0", "PEBBLE_API_TOKEN": "tok-2"},
+			MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-2", "PEBBLE_MCP_ROLE": "default"},
+		}); err != nil {
+			t.Fatalf("t3 failed: %v", err)
+		}
+		// Turn 4: Bot.Env changed -> MUST spawn PID #3.
+		if _, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:       config.BotConfig{ID: "env-acp", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"FOO": "2"}},
+			SessionID: "env-s1",
+			Prompt:    "t4",
+			ExtraEnv:  map[string]string{"PEBBLE_HOP": "0", "PEBBLE_API_TOKEN": "tok-2"},
+			MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-2", "PEBBLE_MCP_ROLE": "default"},
+		}); err != nil {
+			t.Fatalf("t4 failed: %v", err)
+		}
+
+		raw, _ := os.ReadFile(pidLog)
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		if len(lines) != 3 {
+			t.Fatalf("expected 3 ACP spawns (reuse on PEBBLE_HOP, restart on token + Bot.Env), got %d:\n%s", len(lines), raw)
+		}
+	})
+
+	t.Run("stream-json pool restarts on token/env change and reuses on PEBBLE_HOP change", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		tmp := t.TempDir()
+		ws := filepath.Join(tmp, "ws")
+		_ = os.MkdirAll(ws, 0o755)
+		pidLog := filepath.Join(tmp, "stream-env-pids.log")
+		fakeStream := filepath.Join(tmp, "agy-stream-env")
+		script := `#!/bin/sh
+printf 'PID=%d\n' "$$" >> "` + pidLog + `"
+while IFS= read -r line; do
+  echo '{"event":"result","result":{"conversation_id":"s-env-1","status":"SUCCESS","response":"ok"}}'
+done
+`
+		if err := os.WriteFile(fakeStream, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		h := &AgyHarness{binary: fakeStream, acpSupported: map[string]bool{fakeStream: false}}
+		defer h.Close()
+
+		if _, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:       config.BotConfig{ID: "env-str", Workspace: ws, PermissionMode: config.PermissionModeAuto},
+			SessionID: "s-env-1",
+			Prompt:    "t1",
+			ExtraEnv:  map[string]string{"PEBBLE_HOP": "0", "AGENT_BROWSER_SESSION": "b1"},
+			MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-a"},
+		}); err != nil {
+			t.Fatalf("t1 failed: %v", err)
+		}
+		if _, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:       config.BotConfig{ID: "env-str", Workspace: ws, PermissionMode: config.PermissionModeAuto},
+			SessionID: "s-env-1",
+			Prompt:    "t2",
+			ExtraEnv:  map[string]string{"PEBBLE_HOP": "1", "AGENT_BROWSER_SESSION": "b1"},
+			MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-a"},
+		}); err != nil {
+			t.Fatalf("t2 failed: %v", err)
+		}
+		if _, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:       config.BotConfig{ID: "env-str", Workspace: ws, PermissionMode: config.PermissionModeAuto},
+			SessionID: "s-env-1",
+			Prompt:    "t3",
+			ExtraEnv:  map[string]string{"PEBBLE_HOP": "0", "AGENT_BROWSER_SESSION": "b2"},
+			MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-a"},
+		}); err != nil {
+			t.Fatalf("t3 failed: %v", err)
+		}
+		raw, _ := os.ReadFile(pidLog)
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("expected 2 stream-json spawns (reuse on PEBBLE_HOP, restart on AGENT_BROWSER_SESSION), got %d:\n%s", len(lines), raw)
+		}
+	})
 }

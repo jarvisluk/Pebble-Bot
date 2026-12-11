@@ -849,3 +849,105 @@ done
 		t.Fatalf("expected Turn 2 ContextWindowTokens=1000000 from set_model, got %d", res2.Usage.ContextWindowTokens)
 	}
 }
+
+func TestPiPoolEnvDigestAndOnQuestionTurnTimeout(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	dir := t.TempDir()
+	pidLog := filepath.Join(dir, "pi-env-pids.log")
+	script := filepath.Join(dir, "fake-pi-env.sh")
+	sh := fmt.Sprintf(`#!/bin/sh
+printf 'PID=%%d\n' "$$" >> %q
+while IFS= read -r line; do
+  id=$(printf '%%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"type":"get_commands"'*)
+      printf '{"type":"response","id":"%%s","command":"get_commands","success":true,"data":{"commands":[]}}\n' "$id"
+      ;;
+    *'"type":"get_state"'*)
+      printf '{"type":"response","id":"%%s","command":"get_state","success":true,"data":{}}\n' "$id"
+      ;;
+    *'"type":"prompt"'*)
+      printf '{"type":"response","id":"%%s","command":"prompt","success":true}\n' "$id"
+      if printf '%%s' "$line" | grep -q "ask_q"; then
+        printf '{"type":"extension_ui_request","id":"ui-t1","method":"confirm","title":"Proceed?"}\n'
+      else
+        printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]}}\n'
+        printf '{"type":"agent_settled"}\n'
+      fi
+      ;;
+    *'"type":"extension_ui_response"'*)
+      printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"answered"}]}}\n'
+      printf '{"type":"agent_settled"}\n'
+      ;;
+  esac
+done
+`, pidLog)
+	if err := os.WriteFile(script, []byte(sh), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
+	defer h.Close()
+
+	// 1. OnQuestion extends Bot.TimeoutSec=30 to at least approvalTurnMinTimeoutSec (900s) via withTurnTimeout.
+	var remaining time.Duration
+	resQ, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:       config.BotConfig{ID: "pi-env", Workspace: dir, TimeoutSec: 30, Env: map[string]string{"FOO": "1"}},
+		SessionID: "pi-s1",
+		Prompt:    "ask_q",
+		ExtraEnv:  map[string]string{"PEBBLE_HOP": "0", "PEBBLE_API_TOKEN": "tok-1"},
+		MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-1"},
+		OnQuestion: func(qCtx context.Context, _ QuestionRequest) (QuestionResponse, error) {
+			if dl, ok := qCtx.Deadline(); ok {
+				remaining = time.Until(dl)
+			}
+			return QuestionResponse{Answers: map[string]any{"value": true}}, nil
+		},
+	})
+	if err != nil || resQ.Text != "answered" {
+		t.Fatalf("question turn failed: res=%+v err=%v", resQ, err)
+	}
+	if remaining < 890*time.Second {
+		t.Fatalf("expected PiHarness OnQuestion turn timeout extended to >= 900s, got remaining=%v", remaining)
+	}
+
+	// 2. PEBBLE_HOP change only -> reuses PID #1.
+	if _, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:       config.BotConfig{ID: "pi-env", Workspace: dir, Env: map[string]string{"FOO": "1"}},
+		SessionID: "pi-s1",
+		Prompt:    "t2",
+		ExtraEnv:  map[string]string{"PEBBLE_HOP": "2", "PEBBLE_API_TOKEN": "tok-1"},
+		MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-1"},
+	}); err != nil {
+		t.Fatalf("t2 failed: %v", err)
+	}
+
+	// 3. Token rotated -> spawns PID #2.
+	if _, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:       config.BotConfig{ID: "pi-env", Workspace: dir, Env: map[string]string{"FOO": "1"}},
+		SessionID: "pi-s1",
+		Prompt:    "t3",
+		ExtraEnv:  map[string]string{"PEBBLE_HOP": "0", "PEBBLE_API_TOKEN": "tok-2"},
+		MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-2"},
+	}); err != nil {
+		t.Fatalf("t3 failed: %v", err)
+	}
+
+	// 4. Bot.Env updated -> spawns PID #3.
+	if _, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:       config.BotConfig{ID: "pi-env", Workspace: dir, Env: map[string]string{"FOO": "2"}},
+		SessionID: "pi-s1",
+		Prompt:    "t4",
+		ExtraEnv:  map[string]string{"PEBBLE_HOP": "0", "PEBBLE_API_TOKEN": "tok-2"},
+		MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-2"},
+	}); err != nil {
+		t.Fatalf("t4 failed: %v", err)
+	}
+
+	raw, _ := os.ReadFile(pidLog)
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 pi spawns (reuse on PEBBLE_HOP, restart on token + Bot.Env), got %d:\n%s", len(lines), raw)
+	}
+}

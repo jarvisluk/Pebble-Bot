@@ -34,6 +34,7 @@ type claudeProc struct {
 	sessionID      string
 	permissionMode string
 	hasPromptTool  bool
+	envDigest      string
 }
 
 type claudeUsage struct {
@@ -239,6 +240,7 @@ func (h *ClaudeHarness) proc(opts RunOptions) (*claudeProc, func(), error) {
 	bin := h.effectiveBinary()
 	mode := EffectivePermissionMode(opts)
 	needPromptTool := mode != config.PermissionModeAuto && !opts.isTextOnly()
+	envDigest := poolEnvDigest(opts)
 	return h.pool.acquire(
 		bot.ID,
 		func(p *claudeProc) bool {
@@ -248,7 +250,8 @@ func (h *ClaudeHarness) proc(opts RunOptions) (*claudeProc, func(), error) {
 				opts.SessionID != "" &&
 				p.sessionID == opts.SessionID &&
 				p.permissionMode == mode &&
-				p.hasPromptTool == needPromptTool
+				p.hasPromptTool == needPromptTool &&
+				p.envDigest == envDigest
 		},
 		func() (*claudeProc, error) {
 			return h.startProc(bin, opts, false)
@@ -372,6 +375,7 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 		sessionID:      opts.SessionID,
 		permissionMode: mode,
 		hasPromptTool:  needPromptTool,
+		envDigest:      poolEnvDigest(opts),
 	}, nil
 }
 
@@ -389,7 +393,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 		p        *claudeProc
 		release  func()
 		err      error
-		unpooled = opts.Ephemeral || opts.NoPool
+		unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	)
 	if unpooled {
 		bin := h.effectiveBinary()

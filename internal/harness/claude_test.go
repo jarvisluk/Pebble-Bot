@@ -717,3 +717,75 @@ func TestExtractClaudeContextWindowDeterministic(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudePoolEnvDigestRestartsOnTokenAndBotEnvChanges(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "ws")
+	_ = os.MkdirAll(ws, 0o755)
+	pidLog := filepath.Join(tmp, "claude-env-pids.log")
+	fakeClaude := filepath.Join(tmp, "claude")
+	script := `#!/bin/sh
+printf 'PID=%d\n' "$$" >> "` + pidLog + `"
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      printf '{"type":"result","session_id":"cl-env-1","is_error":false,"result":"ok"}\n'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeClaude, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h := &ClaudeHarness{binary: fakeClaude, cmdCache: make(map[string][]SlashCommand)}
+	defer h.Close()
+
+	// Turn 1: initial pooled proc.
+	if _, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:       config.BotConfig{ID: "cl-env", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"ANTHROPIC_BASE_URL": "https://a.example"}},
+		SessionID: "cl-env-1",
+		Prompt:    "t1",
+		ExtraEnv:  map[string]string{"PEBBLE_HOP": "0", "PEBBLE_API_TOKEN": "tok-1"},
+		MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-1"},
+	}); err != nil {
+		t.Fatalf("t1 failed: %v", err)
+	}
+	// Turn 2: PEBBLE_HOP changed only -> reuses PID #1.
+	if _, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:       config.BotConfig{ID: "cl-env", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"ANTHROPIC_BASE_URL": "https://a.example"}},
+		SessionID: "cl-env-1",
+		Prompt:    "t2",
+		ExtraEnv:  map[string]string{"PEBBLE_HOP": "2", "PEBBLE_API_TOKEN": "tok-1"},
+		MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-1"},
+	}); err != nil {
+		t.Fatalf("t2 failed: %v", err)
+	}
+	// Turn 3: token rotated -> spawns PID #2.
+	if _, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:       config.BotConfig{ID: "cl-env", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"ANTHROPIC_BASE_URL": "https://a.example"}},
+		SessionID: "cl-env-1",
+		Prompt:    "t3",
+		ExtraEnv:  map[string]string{"PEBBLE_HOP": "0", "PEBBLE_API_TOKEN": "tok-2"},
+		MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-2"},
+	}); err != nil {
+		t.Fatalf("t3 failed: %v", err)
+	}
+	// Turn 4: Bot.Env updated -> spawns PID #3.
+	if _, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:       config.BotConfig{ID: "cl-env", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"ANTHROPIC_BASE_URL": "https://b.example"}},
+		SessionID: "cl-env-1",
+		Prompt:    "t4",
+		ExtraEnv:  map[string]string{"PEBBLE_HOP": "0", "PEBBLE_API_TOKEN": "tok-2"},
+		MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-2"},
+	}); err != nil {
+		t.Fatalf("t4 failed: %v", err)
+	}
+
+	raw, _ := os.ReadFile(pidLog)
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 claude spawns (reuse on PEBBLE_HOP, restart on token + Bot.Env), got %d:\n%s", len(lines), raw)
+	}
+}

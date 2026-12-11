@@ -165,10 +165,11 @@ func (h *ACPHarness) resolveBinary() (string, error) {
 func (h *ACPHarness) getOrStartProc(ctx context.Context, opts RunOptions) (*acpClient, func(), error) {
 	bot := opts.Bot
 	wantAuto := EffectivePermissionMode(opts) == config.PermissionModeAuto
+	envDigest := poolEnvDigest(opts)
 	return h.pool.acquire(
 		bot.ID,
 		func(p *acpClient) bool {
-			if p.workspace != bot.Workspace || opts.SessionID == "" || p.sessionID != opts.SessionID {
+			if p.workspace != bot.Workspace || opts.SessionID == "" || p.sessionID != opts.SessionID || p.envDigest != envDigest {
 				return false
 			}
 			// Never reuse an auto/bypass process for a restrictive (plan/ask) turn or vice versa.
@@ -203,6 +204,7 @@ func (h *ACPHarness) startProc(ctx context.Context, opts RunOptions) (*acpClient
 		return nil, err
 	}
 	ap := newACPClient(lp, bot.Workspace, "acp", nil)
+	ap.envDigest = poolEnvDigest(opts)
 	if EffectivePermissionMode(opts) == config.PermissionModeAuto {
 		ap.bypassSession = true
 	}
@@ -238,7 +240,7 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 		p        *acpClient
 		release  func()
 		err      error
-		unpooled = opts.Ephemeral || opts.NoPool
+		unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	)
 	if unpooled {
 		p, release, err = h.pool.acquireUnpooled(func() (*acpClient, error) {

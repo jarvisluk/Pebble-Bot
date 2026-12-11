@@ -446,12 +446,12 @@ done
 
 func TestDshCloseAndReloadAbortInFlightEnsure(t *testing.T) {
 	t.Parallel()
-	acquireShellSlot(t)
 
 	for _, action := range []string{"close", "reload"} {
 		action := action
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
+			acquireShellSlot(t)
 			tmp := t.TempDir()
 			initEntered := filepath.Join(tmp, "init-entered")
 			unblockFlag := filepath.Join(tmp, "unblock")
@@ -648,5 +648,217 @@ done
 	want := "read_file,edit_file,execute"
 	if got := strings.Join(tools, ","); got != want {
 		t.Fatalf("OnToolUse = %q, want %q", got, want)
+	}
+}
+
+func TestDshCancelDeadlinePreservesSharedProcWhenSiblingActive(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	tmp := t.TempDir()
+	pidLog := filepath.Join(tmp, "dsh-shared-pids.log")
+	botAStarted := filepath.Join(tmp, "bot-a-started")
+	botBStarted := filepath.Join(tmp, "bot-b-started")
+	releaseBotB := filepath.Join(tmp, "release-b")
+	fakeDsh := filepath.Join(tmp, "dsh-shared")
+
+	// Mock ACP server that handles Bot A (ignores session/cancel) and Bot B concurrently
+	// on one shared dsh process by polling for releaseBotB from a background subshell.
+	script := `#!/bin/sh
+echo "$$" >> "` + pidLog + `"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"ses-shared-%s"}}\n' "$id" "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
+      if printf '%s' "$line" | grep -q "botA_wedge"; then
+        : > "` + botAStarted + `"
+        # Intentionally never answer this prompt id (simulates ignored session/cancel).
+      elif printf '%s' "$line" | grep -q "botB_active"; then
+        : > "` + botBStarted + `"
+        (
+          while [ ! -f "` + releaseBotB + `" ]; do
+            sleep 0.02
+          done
+          printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"B-survived"}}}}\n' "$sid"
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+        ) &
+      fi
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeDsh, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	h := &DshHarness{binary: fakeDsh, cancelWait: 80 * time.Millisecond}
+	defer h.Close()
+
+	waitForFile := func(path string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(path); err == nil {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", path)
+	}
+
+	ctxA, cancelA := context.WithCancel(context.Background())
+	defer cancelA()
+	type turnOut struct {
+		res *TurnResult
+		err error
+	}
+	resACh := make(chan turnOut, 1)
+	go func() {
+		r, err := h.RunTurn(ctxA, RunOptions{
+			Bot:    config.BotConfig{ID: "bot-a", Workspace: tmp},
+			Prompt: "botA_wedge",
+		})
+		resACh <- turnOut{r, err}
+	}()
+	waitForFile(botAStarted)
+
+	resBCh := make(chan turnOut, 1)
+	go func() {
+		r, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:    config.BotConfig{ID: "bot-b", Workspace: tmp},
+			Prompt: "botB_active",
+		})
+		resBCh <- turnOut{r, err}
+	}()
+	waitForFile(botBStarted)
+
+	// Cancel Bot A while Bot B is in flight; Bot A hits cancelDeadline after 80ms.
+	cancelA()
+	outA := <-resACh
+	if outA.err == nil || !strings.Contains(outA.err.Error(), "interrupted") {
+		t.Fatalf("expected Bot A interrupted error on cancelDeadline, got %+v", outA)
+	}
+
+	// Shared dsh connection must still be alive for sibling Bot B, while Bot A's session is cleaned up.
+	h.mu.Lock()
+	conn := h.conn
+	_, botAStillMapped := h.sessionToBot[outA.res.SessionID]
+	h.mu.Unlock()
+	if conn == nil || !conn.proc.alive() {
+		t.Fatal("Bot A cancelDeadline killed shared dsh process while sibling Bot B was active")
+	}
+	if botAStillMapped {
+		t.Fatalf("expected Bot A session %q removed from sessionToBot", outA.res.SessionID)
+	}
+
+	// Release Bot B and verify it completes cleanly on the exact same shared dsh process.
+	if err := os.WriteFile(releaseBotB, []byte("go"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case outB := <-resBCh:
+		if outB.err != nil || outB.res == nil || outB.res.Text != "B-survived" {
+			t.Fatalf("sibling Bot B failed after Bot A cancelDeadline: %+v", outB)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("sibling Bot B hung after Bot A cancelDeadline")
+	}
+
+	conn.mu.Lock()
+	pendingLeft := len(conn.pending)
+	conn.mu.Unlock()
+	if pendingLeft != 0 {
+		t.Fatalf("expected 0 leaked pending entries after both turns finished, got %d", pendingLeft)
+	}
+
+	rawPids, err := os.ReadFile(pidLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pids := strings.Split(strings.TrimSpace(string(rawPids)), "\n")
+	if len(pids) != 1 {
+		t.Fatalf("expected exactly 1 shared dsh process PID (never killed/restarted), got %d:\n%s", len(pids), rawPids)
+	}
+}
+
+func TestDshSessionResumeErrorVsUnsupportedFallback(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name         string
+		resumeErr    string
+		wantFallback bool
+	}{
+		{
+			name:         "missing session returns failed-to-resume without silent session/new",
+			resumeErr:    `{"code":-32000,"message":"session not found"}`,
+			wantFallback: false,
+		},
+		{
+			name:         "unsupported -32601 falls back to session/new",
+			resumeErr:    `{"code":-32601,"message":"Method not found"}`,
+			wantFallback: true,
+		},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			acquireShellSlot(t)
+			tmp := t.TempDir()
+			logFile := filepath.Join(tmp, "dsh-resume.log")
+			fakeDsh := filepath.Join(tmp, "dsh-res")
+			script := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/resume"'*)
+      echo "RESUME" >> "` + logFile + `"
+      printf '{"jsonrpc":"2.0","id":%s,"error":` + tc.resumeErr + `}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      echo "NEW" >> "` + logFile + `"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"dsh-new-1"}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"dsh-new-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+			if err := os.WriteFile(fakeDsh, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			h := &DshHarness{binary: fakeDsh}
+			defer h.Close()
+
+			res, err := h.RunTurn(context.Background(), RunOptions{
+				Bot:       config.BotConfig{ID: "dsh-r", Workspace: tmp},
+				SessionID: "missing-dsh-1",
+				Prompt:    "hi",
+			})
+			rawLog, _ := os.ReadFile(logFile)
+			if tc.wantFallback {
+				if err != nil || res.SessionID != "dsh-new-1" {
+					t.Fatalf("expected fallback to session/new, res=%+v err=%v", res, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), `failed to resume session "missing-dsh-1"`) {
+				t.Fatalf("expected explicit failed to resume error, got res=%+v err=%v", res, err)
+			}
+			if strings.Contains(string(rawLog), "NEW") {
+				t.Fatalf("dsh missing session must not fall back to session/new:\n%s", rawLog)
+			}
+		})
 	}
 }

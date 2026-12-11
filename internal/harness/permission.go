@@ -2,9 +2,13 @@ package harness
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -45,16 +49,63 @@ func StandardPermissionOptions(allowAlways bool) []PermissionOption {
 	return opts
 }
 
-// withTurnTimeout returns a turn context that gives interactive approval turns
-// enough room so waiting for user confirmation does not trip the default 300s timeout.
+// withTurnTimeout returns a turn context that gives interactive approval or
+// question turns enough room so waiting for user input does not trip the
+// default 300s timeout.
 func withTurnTimeout(ctx context.Context, timeoutSec int, opts RunOptions) (context.Context, context.CancelFunc) {
 	if timeoutSec <= 0 {
 		return ctx, func() {}
 	}
-	if opts.OnPermission != nil && EffectivePermissionMode(opts) != config.PermissionModeAuto && timeoutSec < approvalTurnMinTimeoutSec {
+	needsInteractiveFloor := opts.OnQuestion != nil ||
+		(opts.OnPermission != nil && EffectivePermissionMode(opts) != config.PermissionModeAuto)
+	if needsInteractiveFloor && timeoutSec < approvalTurnMinTimeoutSec {
 		timeoutSec = approvalTurnMinTimeoutSec
 	}
 	return context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
+}
+
+func isTransientPoolEnvKey(key string) bool {
+	return key == "PEBBLE_HOP"
+}
+
+// poolEnvDigest computes a deterministic SHA-256 digest of the process-affecting
+// environment maps (Bot.Env, ExtraEnv excluding per-turn PEBBLE_HOP, and MCPEnv)
+// so pooled harness processes are restarted whenever scoped tokens, MCP roles,
+// browser settings, or bot env vars change.
+func poolEnvDigest(opts RunOptions) string {
+	h := sha256.New()
+	writeMap := func(tag string, m map[string]string, skipTransient bool) {
+		_, _ = io.WriteString(h, tag)
+		_, _ = io.WriteString(h, "\x00")
+		if len(m) == 0 {
+			_, _ = io.WriteString(h, "\x00")
+			return
+		}
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			if k == "" || (skipTransient && isTransientPoolEnvKey(k)) {
+				continue
+			}
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			v := m[k]
+			_, _ = io.WriteString(h, strconv.Itoa(len(k)))
+			_, _ = io.WriteString(h, ":")
+			_, _ = io.WriteString(h, k)
+			_, _ = io.WriteString(h, "=")
+			_, _ = io.WriteString(h, strconv.Itoa(len(v)))
+			_, _ = io.WriteString(h, ":")
+			_, _ = io.WriteString(h, v)
+			_, _ = io.WriteString(h, "\x00")
+		}
+		_, _ = io.WriteString(h, "\x00")
+	}
+	writeMap("bot", opts.Bot.Env, false)
+	writeMap("extra", opts.ExtraEnv, true)
+	writeMap("mcp", opts.MCPEnv, false)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // ResolveApprovalDecision evaluates mode policies first and only blocks on

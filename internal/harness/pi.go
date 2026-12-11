@@ -33,6 +33,7 @@ type piProc struct {
 	workspace     string
 	model         string
 	sessionID     string
+	envDigest     string
 	seq           int
 	contextWindow int
 	stateChecked  bool
@@ -312,13 +313,15 @@ func (h *PiHarness) effectiveBinary() string {
 func (h *PiHarness) proc(opts RunOptions, sessionID string) (*piProc, func(), error) {
 	bot := opts.Bot
 	bin := h.effectiveBinary()
+	envDigest := poolEnvDigest(opts)
 	return h.pool.acquire(
 		bot.ID,
 		func(p *piProc) bool {
 			return p.binary == bin &&
 				p.workspace == bot.Workspace &&
 				sessionID != "" &&
-				p.sessionID == sessionID
+				p.sessionID == sessionID &&
+				p.envDigest == envDigest
 		},
 		func() (*piProc, error) {
 			return h.startProc(bin, opts, sessionID, false)
@@ -397,7 +400,7 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 		}
 		return nil, err
 	}
-	return &piProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: bot.Model, sessionID: sessionID, tempDir: isoAgentDir}, nil
+	return &piProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: bot.Model, sessionID: sessionID, envDigest: poolEnvDigest(opts), tempDir: isoAgentDir}, nil
 }
 
 func piAgentDir(opts RunOptions) string {
@@ -560,14 +563,14 @@ func (h *PiHarness) writePiMCPConfig(workspace string, opts RunOptions) error {
 func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, error) {
 	started := time.Now()
 	bot := opts.Bot
-	ctx, cancel := withBotTimeout(ctx, bot.TimeoutSec)
+	ctx, cancel := withTurnTimeout(ctx, bot.TimeoutSec, opts)
 	defer cancel()
 	var (
 		sessionID string
 		p         *piProc
 		release   func()
 		err       error
-		unpooled  = opts.Ephemeral || opts.NoPool
+		unpooled  = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	)
 	if opts.Ephemeral {
 		bin := h.effectiveBinary()
@@ -578,7 +581,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 			return nil, err
 		}
 		defer release()
-	} else if opts.NoPool {
+	} else if opts.NoPool || opts.isTextOnly() {
 		bin := h.effectiveBinary()
 		sessionID = opts.SessionID
 		if sessionID == "" {

@@ -31,13 +31,16 @@ func probeLegacyStreamJSON(line []byte) error {
 
 func (h *AgyHarness) acpProcFor(ctx context.Context, bin string, opts RunOptions, skipPerms bool) (*agyACPProc, func(), error) {
 	bot := opts.Bot
+	agent := strings.TrimSpace(bot.Agent)
+	envDigest := poolEnvDigest(opts)
 	return h.acpPool.acquire(
 		bot.ID,
 		func(p *agyACPProc) bool {
 			return p.binary == bin &&
 				p.workspace == bot.Workspace &&
 				p.skipPerms == skipPerms &&
-				p.agent == bot.Agent &&
+				p.agent == agent &&
+				p.envDigest == envDigest &&
 				opts.SessionID != "" &&
 				p.sessionID == opts.SessionID
 		},
@@ -48,7 +51,12 @@ func (h *AgyHarness) acpProcFor(ctx context.Context, bin string, opts RunOptions
 }
 
 func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptions, skipPerms bool) (*agyACPProc, error) {
+	if opts.isTextOnly() {
+		opts.MCPCommand = nil
+		opts.MCPEnv = nil
+	}
 	bot := opts.Bot
+	agent := strings.TrimSpace(bot.Agent)
 	if err := writeAgyWorkspaceFiles(bot.Workspace, opts); err != nil {
 		return nil, err
 	}
@@ -57,8 +65,8 @@ func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptio
 	if skipPerms {
 		args = append(args, "--dangerously-skip-permissions")
 	}
-	if strings.TrimSpace(bot.Agent) != "" {
-		args = append(args, "--agent", strings.TrimSpace(bot.Agent))
+	if agent != "" {
+		args = append(args, "--agent", agent)
 	}
 
 	cmd := exec.Command(bin, args...)
@@ -73,8 +81,9 @@ func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptio
 		acpClient: newACPClient(lp, bot.Workspace, "agy acp", probeLegacyStreamJSON),
 		binary:    bin,
 		skipPerms: skipPerms,
-		agent:     bot.Agent,
+		agent:     agent,
 	}
+	ap.envDigest = poolEnvDigest(opts)
 
 	if err := ap.initialize(ctx); err != nil {
 		ap.kill()
@@ -97,20 +106,21 @@ func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptio
 }
 
 func (p *agyACPProc) setModel(ctx context.Context, modelID string) error {
+	modelID = strings.TrimSpace(modelID)
 	if modelID == "" || p.appliedModel == modelID {
 		return nil
 	}
-	mCtx, mCancel := context.WithTimeout(ctx, 5*time.Second)
+	mCtx, mCancel := context.WithTimeout(ctx, acpControlRPCTimeout)
 	_, mErr := p.call(mCtx, "session/set_model", map[string]any{
 		"sessionId": p.sessionID,
 		"modelId":   modelID,
 	}, nil)
 	mCancel()
 	if mErr != nil {
-		if ctx.Err() != nil || !p.alive() {
+		if ctx.Err() != nil || errors.Is(mErr, context.DeadlineExceeded) || !p.alive() {
 			return mErr
 		}
-		cCtx, cCancel := context.WithTimeout(ctx, 5*time.Second)
+		cCtx, cCancel := context.WithTimeout(ctx, acpControlRPCTimeout)
 		_, cErr := p.call(cCtx, "session/set_config_option", map[string]any{
 			"sessionId": p.sessionID,
 			"configId":  "model",
@@ -118,11 +128,11 @@ func (p *agyACPProc) setModel(ctx context.Context, modelID string) error {
 		}, nil)
 		cCancel()
 		if cErr != nil {
-			if ctx.Err() != nil || !p.alive() {
+			if ctx.Err() != nil || errors.Is(cErr, context.DeadlineExceeded) || !p.alive() {
 				return cErr
 			}
-			mUnsupported := strings.Contains(mErr.Error(), "-32601")
-			cUnsupported := strings.Contains(cErr.Error(), "-32601")
+			mUnsupported := isACPMethodUnsupported(mErr)
+			cUnsupported := isACPMethodUnsupported(cErr)
 			if !cUnsupported {
 				return cErr
 			}
@@ -161,7 +171,7 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 	var (
 		p        *agyACPProc
 		release  func()
-		unpooled = opts.Ephemeral || opts.NoPool
+		unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	)
 	if unpooled {
 		p, release, err = h.acpPool.acquireUnpooled(func() (*agyACPProc, error) {
