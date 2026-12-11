@@ -117,6 +117,43 @@ internal fun DetailRow(label: String, value: String) {
     }
 }
 
+internal fun formatRoutineTrigger(
+    rt: RoutineItem,
+    t: (String, Map<String, Any>) -> String,
+): String = listOfNotNull(
+    (rt.everyMinutes ?: 0).takeIf { it > 0 }?.let { t("rtEveryShort", mapOf("n" to it)) },
+    rt.dailyAt?.trim()?.takeIf { it.isNotEmpty() }?.let { t("rtDailyShort", mapOf("time" to it)) },
+    rt.cron?.trim()?.takeIf { it.isNotEmpty() }?.let { "Cron $it" },
+    rt.runAt?.trim()?.takeIf { it.isNotEmpty() }?.let { t("rtRunAtShort", mapOf("time" to it)) },
+    if (rt.webhookTrigger == true) t("rtWebhookTag", emptyMap()) else null,
+).joinToString(" · ")
+
+internal fun formatRoutineMeta(
+    rt: RoutineItem,
+    t: (String, Map<String, Any>) -> String,
+): String {
+    val trig = formatRoutineTrigger(rt, t)
+    val deliv = when (rt.mainDelivery) {
+        "notify" -> t("rtDeliveryNotify", emptyMap())
+        "none" -> t("rtDeliveryNone", emptyMap())
+        else -> t("rtDeliveryReceipt", emptyMap())
+    }
+    val rtPermLabel = when (rt.permissionMode) {
+        "auto" -> t("permMode_auto", emptyMap())
+        "plan" -> t("permMode_plan", emptyMap())
+        else -> null
+    }
+    return listOfNotNull(
+        trig.ifEmpty { null },
+        rt.timezone?.trim()?.takeIf { it.isNotEmpty() },
+        if (!rt.watchCommand?.trim().isNullOrEmpty()) t("rtWatchTag", emptyMap()) else null,
+        deliv,
+        rtPermLabel,
+        if (!rt.webhookUrl.isNullOrEmpty()) t("rtWebhookPushTag", emptyMap()) else null,
+        rt.model?.takeIf { it.isNotEmpty() },
+    ).joinToString(" · ")
+}
+
 @Composable
 internal fun RoutinesBlock(
     store: PebbleStore,
@@ -152,17 +189,6 @@ internal fun RoutinesBlock(
             } else {
                 list.forEachIndexed { idx, rt ->
                     if (idx > 0) CardDivider()
-                    val trig = listOfNotNull(
-                        (rt.everyMinutes ?: 0).takeIf { it > 0 }?.let { store.t("rtEveryShort", mapOf("n" to it)) },
-                        rt.dailyAt?.takeIf { it.isNotEmpty() }?.let { store.t("rtDailyShort", mapOf("time" to it)) },
-                        rt.cron?.takeIf { it.isNotEmpty() }?.let { "Cron $it" },
-                        if (rt.webhookTrigger == true) store.t("rtWebhookTag") else null,
-                    ).joinToString(" · ")
-                    val deliv = when (rt.mainDelivery) {
-                        "notify" -> store.t("rtDeliveryNotify")
-                        "none" -> store.t("rtDeliveryNone")
-                        else -> store.t("rtDeliveryReceipt")
-                    }
                     val running = rt.running == true
                     val statusLabel = when {
                         running -> store.t("rtStatusRunning")
@@ -171,18 +197,7 @@ internal fun RoutinesBlock(
                         rt.lastRun?.status == "error" -> store.t("rtStatusError")
                         else -> ""
                     }
-                    val rtPermLabel = when (rt.permissionMode) {
-                        "auto" -> store.t("permMode_auto")
-                        "plan" -> store.t("permMode_plan")
-                        else -> null
-                    }
-                    val meta = listOfNotNull(
-                        trig.ifEmpty { null },
-                        deliv,
-                        rtPermLabel,
-                        if (!rt.webhookUrl.isNullOrEmpty()) store.t("rtWebhookPushTag") else null,
-                        rt.model?.takeIf { it.isNotEmpty() },
-                    ).joinToString(" · ")
+                    val meta = formatRoutineMeta(rt, store::t)
                     var menuOpen by remember { mutableStateOf(false) }
 
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
