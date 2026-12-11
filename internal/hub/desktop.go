@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -45,7 +46,13 @@ type DesktopTaskRequest struct {
 	TimeoutSec int    `json:"timeoutSec,omitempty"`
 }
 
-const defaultDesktopTargetTTL = 30 * time.Minute
+const (
+	defaultDesktopTargetTTL     = 30 * time.Minute
+	defaultCUWorkdirCleanupWait = 3 * time.Second
+)
+
+// cuWorkdirCleanupWaitNs overrides defaultCUWorkdirCleanupWait in tests when > 0.
+var cuWorkdirCleanupWaitNs atomic.Int64
 
 // ActiveDesktopTarget describes which desktop is currently active for screen sharing
 // and default computer-use tasks.
@@ -461,12 +468,13 @@ func (h *Hub) RunDesktopTask(ctx context.Context, req DesktopTaskRequest) (*harn
 
 	var taskEnv map[string]string
 	var browserSession string
+	var activeTaskID string
 	if isBrowserMode {
+		browserSession = newTaskBrowserSession(botID)
+		taskEnv = map[string]string{
+			"AGENT_BROWSER_SESSION": browserSession,
+		}
 		if isLocalTarget {
-			browserSession = newTaskBrowserSession(botID)
-			taskEnv = map[string]string{
-				"AGENT_BROWSER_SESSION": browserSession,
-			}
 			defer func(sess string) {
 				go h.closeBrowserSession(sess)
 			}(browserSession)
@@ -489,7 +497,7 @@ func (h *Hub) RunDesktopTask(ctx context.Context, req DesktopTaskRequest) (*harn
 		}
 		defer func() {
 			if h.desktop != nil {
-				h.desktop.EndAITask(target, "")
+				h.desktop.EndAITask(target, activeTaskID)
 			}
 			h.desktopTaskMu.Lock()
 			if h.activeDesktopTasks[lockKey] == botID {
@@ -525,7 +533,9 @@ func (h *Hub) RunDesktopTask(ctx context.Context, req DesktopTaskRequest) (*harn
 	if err != nil {
 		return nil, fmt.Errorf("create computer-use workdir: %w", err)
 	}
-	defer os.RemoveAll(cuWorkdir)
+	defer func() {
+		h.cleanupDesktopWorkdir(activeTaskID, cuWorkdir)
+	}()
 
 	deskHarness, deskModel := h.DesktopWorkerSnapshot()
 	var lines []string
@@ -610,11 +620,14 @@ func (h *Hub) RunDesktopTask(ctx context.Context, req DesktopTaskRequest) (*harn
 	if err != nil {
 		return nil, err
 	}
+	activeTaskID = task.ID
+	if !isBrowserMode && h.desktop != nil {
+		h.desktop.BeginAITask(target, botID, h.BotName(botID), task.ID, selfHostID)
+	}
 
 	finished, waitErr := h.WaitTask(ctx, task.ID)
 	if waitErr != nil {
 		_, _ = h.CancelTask(task.ID)
-		h.waitTaskRunStopped(task.ID, 3*time.Second)
 		return &harness.TurnResult{BotID: botID, Provider: task.Harness, Model: task.Model}, waitErr
 	}
 	res := &harness.TurnResult{
@@ -639,4 +652,32 @@ func (h *Hub) RunDesktopTask(ctx context.Context, req DesktopTaskRequest) (*harn
 	default:
 		return res, nil
 	}
+}
+
+func (h *Hub) cleanupDesktopWorkdir(taskID, dir string) {
+	if dir == "" {
+		return
+	}
+	if taskID != "" {
+		wait := defaultCUWorkdirCleanupWait
+		if override := cuWorkdirCleanupWaitNs.Load(); override > 0 {
+			wait = time.Duration(override)
+		}
+		h.waitTaskRunStopped(taskID, wait)
+		h.tasksMu.Lock()
+		stillRunning := h.taskRuns[taskID]
+		h.tasksMu.Unlock()
+		if stillRunning != nil {
+			doneCh := stillRunning.done
+			cleanup := func() {
+				<-doneCh
+				_ = os.RemoveAll(dir)
+			}
+			if !h.GoBackground(cleanup) {
+				go cleanup()
+			}
+			return
+		}
+	}
+	_ = os.RemoveAll(dir)
 }

@@ -2,6 +2,7 @@ package channel
 
 import (
 	"bot-hub/internal/desktop"
+	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/protocol"
 	"context"
@@ -427,21 +428,35 @@ func (s *HTTPServer) handleDesktopTask(w http.ResponseWriter, r *http.Request) {
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" {
 		body.BotID = p.BotID
 	}
-	res, err := s.hub.RunDesktopTask(r.Context(), hub.DesktopTaskRequest{
-		BotID:      body.BotID,
-		Target:     body.NodeID,
-		Mode:       body.Mode,
-		Goal:       body.Goal,
-		App:        body.App,
-		TimeoutSec: body.TimeoutSec,
+	// Detach desktop worker execution from r.Context() so a client timeout or
+	// disconnect does not abort an active computer-use worker. Explicit stops
+	// use /interrupt or task cancellation.
+	res, err, disconnected := runDetached(s.hub, r.Context(), s.hub.TurnContext(), func(ctx context.Context) (*harness.TurnResult, error) {
+		return s.hub.RunDesktopTask(ctx, hub.DesktopTaskRequest{
+			BotID:      body.BotID,
+			Target:     body.NodeID,
+			Mode:       body.Mode,
+			Goal:       body.Goal,
+			App:        body.App,
+			TimeoutSec: body.TimeoutSec,
+		})
 	})
+	if disconnected {
+		return
+	}
 	if err != nil {
+		if errors.Is(err, hub.ErrHubDraining) {
+			writeHubErr(w, err)
+			return
+		}
 		if errors.Is(err, hub.ErrNodeUpgradeRequired) {
 			writeNodeUpgradeErr(w, http.StatusUnprocessableEntity, err.Error(), protocol.CapNodeVirtualSlots)
 			return
 		}
 		status := http.StatusBadGateway
 		switch {
+		case errors.Is(err, hub.ErrHubClosed):
+			status = http.StatusServiceUnavailable
 		case errors.Is(err, hub.ErrBotNotFound):
 			status = http.StatusNotFound
 		case errors.Is(err, hub.ErrDesktopTaskBusy):

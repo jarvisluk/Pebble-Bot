@@ -2,7 +2,9 @@ package hub
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/desktop"
 	"bot-hub/internal/harness"
+	"bot-hub/internal/node"
 	"bot-hub/internal/state"
 	"context"
 	"errors"
@@ -10,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -350,4 +353,221 @@ func (m *modeAwareFakeHarness) RunTurn(ctx context.Context, opts harness.RunOpti
 		}, nil
 	}
 	return m.inner.RunTurn(ctx, opts)
+}
+
+func TestRunDesktopTaskRemoteBrowserSessionIsolation(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeH := &desktopWorkerFakeHarness{kind: "opencode"}
+	reg := harness.NewRegistry()
+	reg.Register(fakeH)
+
+	cfg := &config.HubConfig{
+		ProjectRoot:    tmp,
+		SharedDir:      filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:      filepath.Join(tmp, "sessions.json"),
+		DesktopHarness: "opencode",
+		DesktopModel:   "anthropic/claude-haiku-4-5",
+		Bots: []config.BotConfig{
+			{
+				ID:            "ops",
+				Name:          "Ops",
+				Workspace:     filepath.Join(tmp, "workspaces", "ops"),
+				Harness:       "opencode",
+				BrowserMode:   "isolated",
+				DesktopTarget: "remote-mac",
+			},
+		},
+	}
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+
+	var localCloseCount atomic.Int32
+	h.closeBrowserSessionFn = func(string) {
+		localCloseCount.Add(1)
+	}
+
+	cancelNode := startFakeNodePoll(t, h, "remote-mac", "Remote Mac", []string{node.PermDesktop, node.PermExec})
+	defer cancelNode()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, rerr := h.RunDesktopTask(context.Background(), DesktopTaskRequest{
+				BotID: "ops",
+				Mode:  DesktopTaskModeBrowser,
+				Goal:  "read remote dashboard",
+			})
+			errs <- rerr
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for rerr := range errs {
+		if rerr != nil {
+			t.Fatalf("remote browser task failed: %v", rerr)
+		}
+	}
+
+	fakeH.mu.Lock()
+	calls := append([]harness.RunOptions(nil), fakeH.calls...)
+	fakeH.mu.Unlock()
+	if len(calls) != 2 {
+		t.Fatalf("expected 2 remote browser calls, got %d", len(calls))
+	}
+	sessions := map[string]bool{}
+	for _, c := range calls {
+		sess := c.ExtraEnv["AGENT_BROWSER_SESSION"]
+		if !strings.HasPrefix(sess, "bot-ops-") {
+			t.Fatalf("expected per-task AGENT_BROWSER_SESSION for remote browser task, got %q (env=%v)", sess, c.ExtraEnv)
+		}
+		if _, hasProf := c.ExtraEnv["AGENT_BROWSER_PROFILE"]; hasProf {
+			t.Fatalf("expected remote browser task to skip shared AGENT_BROWSER_PROFILE, got %v", c.ExtraEnv)
+		}
+		if !strings.Contains(c.Prompt, "Target: remote-mac") || !strings.Contains(c.Prompt, "Browser session: "+sess) {
+			t.Fatalf("expected remote target and browser session in prompt, got:\n%s", c.Prompt)
+		}
+		sessions[sess] = true
+	}
+	if len(sessions) != 2 {
+		t.Fatalf("expected 2 distinct remote browser sessions, got %v", sessions)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if localCloseCount.Load() != 0 {
+		t.Fatalf("expected local closeBrowserSession not invoked for remote browser tasks, got %d calls", localCloseCount.Load())
+	}
+}
+
+type slowExitDesktopHarness struct {
+	started  chan harness.RunOptions
+	exitGate chan struct{}
+	writeErr chan error
+}
+
+func (s *slowExitDesktopHarness) Kind() string                             { return "opencode" }
+func (s *slowExitDesktopHarness) Label() string                            { return "opencode" }
+func (s *slowExitDesktopHarness) Models(context.Context) ([]string, error) { return nil, nil }
+func (s *slowExitDesktopHarness) Close()                                   {}
+func (s *slowExitDesktopHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	s.started <- opts
+	<-ctx.Done()
+	<-s.exitGate
+	// Verify cuWorkdir is still intact until the exiting harness actually finishes.
+	err := os.WriteFile(filepath.Join(opts.Bot.Workspace, "exit-marker.txt"), []byte("done"), 0o600)
+	s.writeErr <- err
+	return &harness.TurnResult{BotID: opts.Bot.ID}, ctx.Err()
+}
+
+func TestRunDesktopTaskBindsRealTaskIDAndSafeWorkdirCleanup(t *testing.T) {
+	prevWait := cuWorkdirCleanupWaitNs.Swap(int64(40 * time.Millisecond))
+	t.Cleanup(func() { cuWorkdirCleanupWaitNs.Store(prevWait) })
+
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	slowH := &slowExitDesktopHarness{
+		started:  make(chan harness.RunOptions, 1),
+		exitGate: make(chan struct{}),
+		writeErr: make(chan error, 1),
+	}
+	reg := harness.NewRegistry()
+	reg.Register(slowH)
+
+	cfg := &config.HubConfig{
+		ProjectRoot:    tmp,
+		SharedDir:      filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:      filepath.Join(tmp, "sessions.json"),
+		DesktopHarness: "opencode",
+		DesktopModel:   "anthropic/claude-haiku-4-5",
+		Bots: []config.BotConfig{
+			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"},
+		},
+	}
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() {
+		_, rerr := h.RunDesktopTask(runCtx, DesktopTaskRequest{
+			BotID:  "ops",
+			Target: "local",
+			Goal:   "open settings",
+		})
+		runDone <- rerr
+	}()
+
+	var opts harness.RunOptions
+	select {
+	case opts = <-slowH.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for desktop worker to start")
+	}
+
+	wantTaskID := opts.ExtraEnv["PEBBLE_TASK_ID"]
+	if wantTaskID == "" {
+		t.Fatalf("expected PEBBLE_TASK_ID in worker env, got %v", opts.ExtraEnv)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		st := h.Desktop().ScreenState("local")
+		if st.Owner == desktop.OwnerAI && st.TaskID == wantTaskID {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if st := h.Desktop().ScreenState("local"); st.Owner != desktop.OwnerAI || st.TaskID != wantTaskID {
+		t.Fatalf("expected desktop coordinator lease bound to real taskID %q, got %+v", wantTaskID, st)
+	}
+
+	// Cancel RunDesktopTask while the harness is still slow to exit.
+	cancelRun()
+	select {
+	case rerr := <-runDone:
+		if !errors.Is(rerr, context.Canceled) {
+			t.Fatalf("expected context.Canceled from RunDesktopTask, got %v", rerr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for RunDesktopTask to return after cancel")
+	}
+
+	// Coordinator lease must be released with the real taskID.
+	if st := h.Desktop().ScreenState("local"); st.Owner != desktop.OwnerIdle {
+		t.Fatalf("expected desktop lease released after task return, got %+v", st)
+	}
+
+	// cuWorkdir must NOT be deleted while the exiting harness is still running.
+	cuDir := opts.Bot.Workspace
+	if _, statErr := os.Stat(cuDir); statErr != nil {
+		t.Fatalf("expected cuWorkdir %q to remain intact while harness is still exiting, got err=%v", cuDir, statErr)
+	}
+
+	// Allow the harness to finish exiting; it must write cleanly and then cuWorkdir must be removed.
+	close(slowH.exitGate)
+	select {
+	case werr := <-slowH.writeErr:
+		if werr != nil {
+			t.Fatalf("exiting harness failed writing to cuWorkdir (cleanup raced): %v", werr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for slow harness exit")
+	}
+
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, statErr := os.Stat(cuDir); os.IsNotExist(statErr) {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("expected cuWorkdir %q to be deleted after exiting harness finished", cuDir)
 }

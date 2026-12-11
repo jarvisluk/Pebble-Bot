@@ -1,9 +1,11 @@
 package node
 
 import (
+	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -310,5 +312,432 @@ func TestAgentTasksCleanupOnTerminalErrorDisconnectReconnectAndIdleBound(t *test
 	reg.mu.Unlock()
 	if afterDisc != 0 {
 		t.Fatalf("expected 0 r.agentTasks after Disconnect, got %d", afterDisc)
+	}
+}
+
+func TestOutboundFlushFailureRequeuesAllUnsentInOrder(t *testing.T) {
+	t.Parallel()
+	agent := NewAgent(AgentOptions{NodeID: "flush-node", Enabled: false})
+	defer agent.Close()
+
+	makeFrame := func(seq int) WSFrame {
+		f, err := encodeWSFrame(FrameAgentEvent, AgentEvent{
+			TaskID: "tsk-1",
+			Type:   AgentEventDone,
+			Text:   fmt.Sprintf("msg-%d", seq),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	extractText := func(f WSFrame) string {
+		var ev AgentEvent
+		if err := json.Unmarshal(f.Payload, &ev); err != nil {
+			t.Fatal(err)
+		}
+		return ev.Text
+	}
+
+	for i := 0; i < 4; i++ {
+		agent.enqueueOutbound(makeFrame(i))
+	}
+
+	// Succeed on index 0, fail on index 1 while a newer frame (msg-4) is enqueued concurrently.
+	var sentFirst []string
+	err := agent.flushOutboundAndActivate(context.Background(), nil, func(_ context.Context, f WSFrame) error {
+		txt := extractText(f)
+		if txt == "msg-1" {
+			agent.enqueueOutbound(makeFrame(4))
+			return errors.New("simulated write failure")
+		}
+		sentFirst = append(sentFirst, txt)
+		return nil
+	})
+	if err == nil {
+		t.Fatal("expected flush error on msg-1")
+	}
+	if len(sentFirst) != 1 || sentFirst[0] != "msg-0" {
+		t.Fatalf("expected only msg-0 sent before error, got %v", sentFirst)
+	}
+
+	// Remaining frames [msg-1, msg-2, msg-3] must be preserved in order AHEAD of msg-4.
+	agent.wsMu.Lock()
+	var queuedTexts []string
+	for _, f := range agent.outboundQueue {
+		queuedTexts = append(queuedTexts, extractText(f))
+	}
+	agent.wsMu.Unlock()
+	want := []string{"msg-1", "msg-2", "msg-3", "msg-4"}
+	if strings.Join(queuedTexts, ",") != strings.Join(want, ",") {
+		t.Fatalf("requeued outbound frames = %v, want %v", queuedTexts, want)
+	}
+
+	// Next reconnect flush sends all remaining frames in exact chronological order.
+	var sentSecond []string
+	if err := agent.flushOutboundAndActivate(context.Background(), nil, func(_ context.Context, f WSFrame) error {
+		sentSecond = append(sentSecond, extractText(f))
+		return nil
+	}); err != nil {
+		t.Fatalf("second flush failed: %v", err)
+	}
+	if strings.Join(sentSecond, ",") != strings.Join(want, ",") {
+		t.Fatalf("second flush frames = %v, want %v", sentSecond, want)
+	}
+}
+
+func TestOutboundQueuePriorityEvictionPreservesCriticalFrames(t *testing.T) {
+	t.Parallel()
+	agent := NewAgent(AgentOptions{NodeID: "evict-node", Enabled: false})
+	defer agent.Close()
+
+	mustFrame := func(typ string, payload any) WSFrame {
+		f, err := encodeWSFrame(typ, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+
+	// Place all 4 critical frame classes at the front of the queue.
+	critDone := mustFrame(FrameAgentEvent, AgentEvent{TaskID: "t1", Type: AgentEventDone, Text: "crit-done"})
+	critErr := mustFrame(FrameAgentEvent, AgentEvent{TaskID: "t2", Type: AgentEventError, Error: "crit-err"})
+	critApr := mustFrame(FrameAgentApprovalReq, AgentApprovalRequest{RequestID: "apr-1", TaskID: "t3"})
+	critQ := mustFrame(FrameAgentQuestionReq, AgentQuestionRequest{RequestID: "q-1", TaskID: "t4"})
+
+	agent.enqueueOutbound(critDone)
+	agent.enqueueOutbound(critErr)
+	agent.enqueueOutbound(critApr)
+	agent.enqueueOutbound(critQ)
+
+	// Overflow the 128-frame buffer with 200 droppable streaming chunk / tool_use frames.
+	for i := 0; i < 200; i++ {
+		if i%2 == 0 {
+			agent.enqueueOutbound(mustFrame(FrameAgentEvent, AgentEvent{TaskID: "t5", Type: AgentEventChunk, Chunk: fmt.Sprintf("c-%d", i)}))
+		} else {
+			agent.enqueueOutbound(mustFrame(FrameAgentEvent, AgentEvent{TaskID: "t5", Type: AgentEventToolUse, ToolName: fmt.Sprintf("tool-%d", i)}))
+		}
+	}
+
+	agent.wsMu.Lock()
+	snapshot := append([]WSFrame(nil), agent.outboundQueue...)
+	agent.wsMu.Unlock()
+
+	if len(snapshot) != maxOutboundQueueSize {
+		t.Fatalf("outboundQueue len = %d, want %d", len(snapshot), maxOutboundQueueSize)
+	}
+	var sawDone, sawErr, sawApr, sawQ bool
+	for _, f := range snapshot {
+		switch f.Type {
+		case FrameAgentApprovalReq:
+			sawApr = true
+		case FrameAgentQuestionReq:
+			sawQ = true
+		case FrameAgentEvent:
+			var ev AgentEvent
+			_ = json.Unmarshal(f.Payload, &ev)
+			if ev.Type == AgentEventDone && ev.Text == "crit-done" {
+				sawDone = true
+			}
+			if ev.Type == AgentEventError && ev.Error == "crit-err" {
+				sawErr = true
+			}
+		}
+	}
+	if !sawDone || !sawErr || !sawApr || !sawQ {
+		t.Fatalf("critical frames lost during chunk overflow: done=%v err=%v apr=%v q=%v", sawDone, sawErr, sawApr, sawQ)
+	}
+
+	// Fill a fresh agent with 128 critical frames; pushing a droppable chunk must drop the chunk, not a critical frame.
+	agentFullCrit := NewAgent(AgentOptions{NodeID: "full-crit", Enabled: false})
+	defer agentFullCrit.Close()
+	for i := 0; i < maxOutboundQueueSize; i++ {
+		agentFullCrit.enqueueOutbound(mustFrame(FrameAgentEvent, AgentEvent{TaskID: fmt.Sprintf("t-%d", i), Type: AgentEventDone, Text: fmt.Sprintf("done-%d", i)}))
+	}
+	agentFullCrit.enqueueOutbound(mustFrame(FrameAgentEvent, AgentEvent{TaskID: "t-chunk", Type: AgentEventChunk, Chunk: "drop-me"}))
+
+	agentFullCrit.wsMu.Lock()
+	defer agentFullCrit.wsMu.Unlock()
+	if len(agentFullCrit.outboundQueue) != maxOutboundQueueSize {
+		t.Fatalf("len = %d, want %d", len(agentFullCrit.outboundQueue), maxOutboundQueueSize)
+	}
+	for i, f := range agentFullCrit.outboundQueue {
+		if !isCriticalOutboundFrame(f) {
+			t.Fatalf("droppable chunk entered all-critical queue at index %d", i)
+		}
+	}
+}
+
+func TestRemoteAgentTurnTimeoutExtendedForNonAutoMode(t *testing.T) {
+	t.Parallel()
+	if got := effectiveRemoteTurnTimeoutSec(0, 0, config.PermissionModeAuto); got != defaultRemoteAgentTimeoutSec {
+		t.Fatalf("auto default timeout = %d, want %d", got, defaultRemoteAgentTimeoutSec)
+	}
+	if got := effectiveRemoteTurnTimeoutSec(60, 0, config.PermissionModeAuto); got != 60 {
+		t.Fatalf("auto explicit timeout = %d, want 60", got)
+	}
+	if got := effectiveRemoteTurnTimeoutSec(0, 0, config.PermissionModeAsk); got != minInteractiveRemoteTimeoutSec {
+		t.Fatalf("ask default timeout = %d, want %d", got, minInteractiveRemoteTimeoutSec)
+	}
+	if got := effectiveRemoteTurnTimeoutSec(300, 300, config.PermissionModeAsk); got != minInteractiveRemoteTimeoutSec {
+		t.Fatalf("ask 300s timeout = %d, want %d", got, minInteractiveRemoteTimeoutSec)
+	}
+	if got := effectiveRemoteTurnTimeoutSec(1800, 300, config.PermissionModeAsk); got != 1800 {
+		t.Fatalf("ask 1800s timeout = %d, want 1800", got)
+	}
+	if got := effectiveRemoteTurnTimeoutSec(120, 0, config.PermissionModePlan); got != minInteractiveRemoteTimeoutSec {
+		t.Fatalf("plan 120s timeout = %d, want %d", got, minInteractiveRemoteTimeoutSec)
+	}
+
+	// End-to-end check inside executeAgentTurn via WS.
+	reg := NewRegistry(nil)
+	srv := newWSTestServer(t, reg)
+
+	var gotRemaining time.Duration
+	var gotBotTimeout int
+	fake := &fakeRemoteHarness{
+		kind: "opencode",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if dl, ok := ctx.Deadline(); ok {
+				gotRemaining = time.Until(dl)
+			}
+			gotBotTimeout = opts.Bot.TimeoutSec
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "ok"}, nil
+		},
+	}
+	hreg := harness.NewRegistry()
+	hreg.Register(fake)
+
+	agent := NewAgent(AgentOptions{
+		NodeID:          "timeout-node",
+		BaseURL:         srv.URL,
+		Permissions:     []string{PermAgent},
+		Enabled:         true,
+		HarnessRegistry: hreg,
+	})
+	defer agent.Close()
+
+	waitForNodeCondition(t, 5*time.Second, func() bool {
+		info, ok := reg.Get("timeout-node")
+		return ok && info.Connected
+	}, "timeout-node connected")
+
+	doneCh := make(chan AgentEvent, 1)
+	if err := reg.StartAgentTask(context.Background(), "timeout-node", AgentStartRequest{
+		TaskID:         "tsk-ask-timeout",
+		BotID:          "coder",
+		Harness:        "opencode",
+		PermissionMode: config.PermissionModeAsk,
+		TimeoutSec:     300,
+		Prompt:         "check timeout",
+	}, AgentTaskCallbacks{
+		OnEvent: func(evt AgentEvent) {
+			if evt.Type == AgentEventDone || evt.Type == AgentEventError {
+				select {
+				case doneCh <- evt:
+				default:
+				}
+			}
+		},
+	}); err != nil {
+		t.Fatalf("StartAgentTask: %v", err)
+	}
+
+	select {
+	case ev := <-doneCh:
+		if ev.Type != AgentEventDone {
+			t.Fatalf("expected done event, got %+v", ev)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for ask-mode remote turn")
+	}
+	if gotBotTimeout != minInteractiveRemoteTimeoutSec {
+		t.Fatalf("botCopy.TimeoutSec = %d, want %d", gotBotTimeout, minInteractiveRemoteTimeoutSec)
+	}
+	if gotRemaining < 880*time.Second {
+		t.Fatalf("expected turnCtx deadline >= 880s for ask mode, got %v", gotRemaining)
+	}
+}
+
+func TestPromptResponsesRetainedDuringGraceAndFlushedOnReconnect(t *testing.T) {
+	t.Parallel()
+	reg := NewRegistry(nil)
+	reg.SetDisconnectGracePeriod(3 * time.Second)
+
+	var (
+		connMu sync.Mutex
+		lastWS *websocket.Conn
+	)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/nodes/ws", func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		connMu.Lock()
+		lastWS = conn
+		connMu.Unlock()
+		reg.ServeWS(r.Context(), conn)
+	})
+	mux.HandleFunc("POST /api/nodes/disconnect", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	fake := &fakeRemoteHarness{
+		kind: "opencode",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			pResp, err := opts.OnPermission(ctx, harness.PermissionRequest{
+				ID:       "apr-grace",
+				ToolName: "bash",
+				Summary:  "run build",
+			})
+			if err != nil {
+				return nil, err
+			}
+			qResp, err := opts.OnQuestion(ctx, harness.QuestionRequest{
+				ID:    "q-grace",
+				Title: "Target env",
+			})
+			if err != nil {
+				return nil, err
+			}
+			envAns, _ := qResp.Answers["env"].(string)
+			return &harness.TurnResult{
+				BotID: opts.Bot.ID,
+				Text:  pResp.Decision + ":" + envAns,
+			}, nil
+		},
+	}
+	hreg := harness.NewRegistry()
+	hreg.Register(fake)
+
+	agent := NewAgent(AgentOptions{
+		NodeID:          "grace-prompt-node",
+		BaseURL:         srv.URL,
+		Permissions:     []string{PermAgent},
+		Enabled:         true,
+		HarnessRegistry: hreg,
+	})
+	defer agent.Close()
+
+	waitForNodeCondition(t, 5*time.Second, func() bool {
+		info, ok := reg.Get("grace-prompt-node")
+		return ok && info.Connected && !info.Reconnecting
+	}, "grace-prompt-node connected")
+
+	approvalEntered := make(chan struct{})
+	releaseApproval := make(chan struct{})
+	questionEntered := make(chan struct{})
+	releaseQuestion := make(chan struct{})
+	doneCh := make(chan AgentEvent, 1)
+
+	if err := reg.StartAgentTask(context.Background(), "grace-prompt-node", AgentStartRequest{
+		TaskID:         "tsk-grace-prompt",
+		BotID:          "coder",
+		Harness:        "opencode",
+		PermissionMode: config.PermissionModeAsk,
+		Prompt:         "deploy",
+	}, AgentTaskCallbacks{
+		OnEvent: func(evt AgentEvent) {
+			if evt.Type == AgentEventDone || evt.Type == AgentEventError {
+				select {
+				case doneCh <- evt:
+				default:
+				}
+			}
+		},
+		OnApproval: func(ctx context.Context, _ AgentApprovalRequest) (harness.PermissionResponse, error) {
+			close(approvalEntered)
+			select {
+			case <-releaseApproval:
+				return harness.PermissionResponse{Decision: "allow_once", OptionID: "allow_once"}, nil
+			case <-ctx.Done():
+				return harness.PermissionResponse{Decision: "cancelled"}, ctx.Err()
+			}
+		},
+		OnQuestion: func(ctx context.Context, _ AgentQuestionRequest) (harness.QuestionResponse, error) {
+			close(questionEntered)
+			select {
+			case <-releaseQuestion:
+				return harness.QuestionResponse{Answers: map[string]any{"env": "staging"}}, nil
+			case <-ctx.Done():
+				return harness.QuestionResponse{Cancelled: true}, ctx.Err()
+			}
+		},
+	}); err != nil {
+		t.Fatalf("StartAgentTask: %v", err)
+	}
+
+	dropAndWaitGrace := func(label string) {
+		t.Helper()
+		connMu.Lock()
+		c := lastWS
+		connMu.Unlock()
+		_ = c.Close(websocket.StatusInternalError, "simulated drop "+label)
+		waitForNodeCondition(t, 3*time.Second, func() bool {
+			info, ok := reg.Get("grace-prompt-node")
+			return ok && info.Connected && info.Reconnecting
+		}, "node in grace during "+label)
+	}
+	wakeAndWaitReconnected := func(label string) {
+		t.Helper()
+		select {
+		case agent.wakeCh <- struct{}{}:
+		default:
+		}
+		waitForNodeCondition(t, 5*time.Second, func() bool {
+			info, ok := reg.Get("grace-prompt-node")
+			return ok && info.Connected && !info.Reconnecting
+		}, "node reconnected after "+label)
+	}
+
+	// 1. Approval resolves while node is disconnected inside the grace window.
+	select {
+	case <-approvalEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for OnApproval")
+	}
+	dropAndWaitGrace("approval")
+	close(releaseApproval)
+	waitForNodeCondition(t, 2*time.Second, func() bool {
+		registryPendingPromptStore.mu.Lock()
+		defer registryPendingPromptStore.mu.Unlock()
+		return len(registryPendingPromptStore.byReg[reg]["grace-prompt-node"]) == 1
+	}, "retained approval response in grace store")
+	wakeAndWaitReconnected("approval")
+
+	// 2. Question resolves while node is disconnected inside the grace window.
+	select {
+	case <-questionEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for OnQuestion after approval reconnect flush")
+	}
+	dropAndWaitGrace("question")
+	close(releaseQuestion)
+	waitForNodeCondition(t, 2*time.Second, func() bool {
+		registryPendingPromptStore.mu.Lock()
+		defer registryPendingPromptStore.mu.Unlock()
+		return len(registryPendingPromptStore.byReg[reg]["grace-prompt-node"]) == 1
+	}, "retained question response in grace store")
+	wakeAndWaitReconnected("question")
+
+	// 3. Task finishes with both answers cleanly delivered across two WS drops.
+	select {
+	case ev := <-doneCh:
+		if ev.Type != AgentEventDone || ev.Text != "allow_once:staging" {
+			t.Fatalf("expected done event with allow_once:staging, got %+v", ev)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for task completion after question reconnect flush")
+	}
+
+	// Pending prompt store for this registry must be empty after flush.
+	registryPendingPromptStore.mu.Lock()
+	_, leftover := registryPendingPromptStore.byReg[reg]
+	registryPendingPromptStore.mu.Unlock()
+	if leftover {
+		t.Fatal("expected registryPendingPromptStore entry cleaned up after reconnect flush")
 	}
 }

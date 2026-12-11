@@ -6,18 +6,49 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"bot-hub/internal/protocol"
 )
+
+func responsesByID(t *testing.T, raw string) (map[string]string, []string) {
+	t.Helper()
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return map[string]string{}, nil
+	}
+	byID := make(map[string]string)
+	var nullLines []string
+	for _, line := range strings.Split(trimmed, "\n") {
+		var env struct {
+			ID json.RawMessage `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(line), &env); err != nil {
+			t.Fatalf("invalid JSON-RPC response line: %v\nline=%s", err, line)
+		}
+		id := strings.TrimSpace(string(env.ID))
+		if id == "" || id == "null" {
+			nullLines = append(nullLines, line)
+			continue
+		}
+		if _, dup := byID[id]; dup {
+			t.Fatalf("duplicate JSON-RPC response for id=%s:\n%s", id, raw)
+		}
+		byID[id] = line
+	}
+	return byID, nullLines
+}
 
 func parseListedToolNames(t *testing.T, line string) []string {
 	t.Helper()
@@ -85,27 +116,27 @@ func TestMCPStdioCoreToolsetAndHiddenCallCompat(t *testing.T) {
 		t.Fatalf("ServeStdio failed: %v", err)
 	}
 
-	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 5 {
-		t.Fatalf("expected 5 JSON-RPC responses, got %d:\n%s", len(lines), out.String())
+	byID, _ := responsesByID(t, out.String())
+	if len(byID) != 5 {
+		t.Fatalf("expected 5 JSON-RPC responses, got %d:\n%s", len(byID), out.String())
 	}
-	if !strings.Contains(lines[0], `"name":"pebble"`) {
-		t.Fatalf("expected serverInfo.name=pebble in initialize response:\n%s", lines[0])
+	if !strings.Contains(byID["1"], `"name":"pebble"`) {
+		t.Fatalf("expected serverInfo.name=pebble in initialize response:\n%s", byID["1"])
 	}
 
 	// Default core toolset exposes exactly the 10 core primitives.
-	got := parseListedToolNames(t, lines[1])
+	got := parseListedToolNames(t, byID["2"])
 	assertToolSetEquals(t, got, CoreToolNames())
 
-	if !strings.Contains(lines[2], "Reply from bot:researcher") {
-		t.Fatalf("expected message_bot reply, got %s", lines[2])
+	if !strings.Contains(byID["3"], "Reply from bot:researcher") {
+		t.Fatalf("expected message_bot reply, got %s", byID["3"])
 	}
 	// Hidden tools remain callable in core mode for backward compatibility.
-	if !strings.Contains(lines[3], "compat-exec") || strings.Contains(lines[3], `"isError":true`) {
-		t.Fatalf("expected hidden node_exec callable in core mode, got %s", lines[3])
+	if !strings.Contains(byID["4"], "compat-exec") || strings.Contains(byID["4"], `"isError":true`) {
+		t.Fatalf("expected hidden node_exec callable in core mode, got %s", byID["4"])
 	}
-	if !strings.Contains(lines[4], "tsk_compat") || strings.Contains(lines[4], `"isError":true`) {
-		t.Fatalf("expected hidden task_spawn callable in core mode, got %s", lines[4])
+	if !strings.Contains(byID["5"], "tsk_compat") || strings.Contains(byID["5"], `"isError":true`) {
+		t.Fatalf("expected hidden task_spawn callable in core mode, got %s", byID["5"])
 	}
 }
 
@@ -279,15 +310,15 @@ func TestMCPSearchHistoryTool(t *testing.T) {
 	if err := srv.ServeStdio(context.Background(), strings.NewReader(input), &out); err != nil {
 		t.Fatalf("ServeStdio failed: %v", err)
 	}
-	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("expected 2 responses, got %d:\n%s", len(lines), out.String())
+	byID, _ := responsesByID(t, out.String())
+	if len(byID) != 2 {
+		t.Fatalf("expected 2 responses, got %d:\n%s", len(byID), out.String())
 	}
-	if !strings.Contains(lines[0], "discussed cache ttl") {
-		t.Fatalf("unexpected bot search_history output:\n%s", lines[0])
+	if !strings.Contains(byID["1"], "discussed cache ttl") {
+		t.Fatalf("unexpected bot search_history output:\n%s", byID["1"])
 	}
-	if !strings.Contains(lines[1], "deploy done") {
-		t.Fatalf("unexpected wildcard search_history output:\n%s", lines[1])
+	if !strings.Contains(byID["2"], "deploy done") {
+		t.Fatalf("unexpected wildcard search_history output:\n%s", byID["2"])
 	}
 }
 
@@ -302,6 +333,7 @@ func TestMCPNodeToolsAndTokenRotation(t *testing.T) {
 	}
 
 	var authCalls atomic.Int32
+	var takeoverMu sync.Mutex
 	var gotTakeover map[string]any
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer tok-v2" {
@@ -326,7 +358,11 @@ func TestMCPNodeToolsAndTokenRotation(t *testing.T) {
 				http.NotFound(w, r)
 			}
 		case r.Method == http.MethodPost && r.URL.Path == "/api/desktop/takeover/request":
-			_ = json.NewDecoder(r.Body).Decode(&gotTakeover)
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			takeoverMu.Lock()
+			gotTakeover = body
+			takeoverMu.Unlock()
 			_, _ = w.Write([]byte(`{"ok":true,"note":"Human completed QR login"}`))
 		default:
 			http.NotFound(w, r)
@@ -337,29 +373,54 @@ func TestMCPNodeToolsAndTokenRotation(t *testing.T) {
 	t.Setenv("PEBBLE_API_TOKEN", "tok-v1")
 	t.Setenv("PEBBLE_TASK_ID", "tsk_desk")
 	t.Setenv("PEBBLE_DEVICE_ID", "mac-mini")
-	input := strings.Join([]string{
-		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"node_exec","arguments":{"command":"uname"}}}`,
+
+	// Send first request and wait for its response so the 401 refresh caches tok-v2
+	// before subsequent requests run concurrently on the same server.
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	srv := NewServerWithConfig(api.URL, "assistant", cfgPath)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.ServeStdio(context.Background(), inR, outW)
+		_ = outW.Close()
+	}()
+	br := bufio.NewReader(outR)
+	if _, err := io.WriteString(inW, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"node_exec","arguments":{"command":"uname"}}}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	line1, err := br.ReadString('\n')
+	if err != nil {
+		t.Fatalf("read first response: %v", err)
+	}
+	if _, err := io.WriteString(inW, strings.Join([]string{
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"node_file","arguments":{"op":"read","path":"~/a.txt"}}}`,
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"request_takeover","arguments":{"reason":"Please scan QR login"}}}`,
 		"",
-	}, "\n")
-
-	var out bytes.Buffer
-	srv := NewServerWithConfig(api.URL, "assistant", cfgPath)
-	if err := srv.ServeStdio(context.Background(), strings.NewReader(input), &out); err != nil {
+	}, "\n")); err != nil {
+		t.Fatal(err)
+	}
+	_ = inW.Close()
+	rest, err := io.ReadAll(br)
+	if err != nil {
+		t.Fatalf("read remaining responses: %v", err)
+	}
+	if err := <-errCh; err != nil {
 		t.Fatalf("ServeStdio failed: %v", err)
 	}
-	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 3 {
-		t.Fatalf("expected 3 responses, got %d:\n%s", len(lines), out.String())
+	allOut := line1 + string(rest)
+	byID, _ := responsesByID(t, allOut)
+	if len(byID) != 3 {
+		t.Fatalf("expected 3 responses, got %d:\n%s", len(byID), allOut)
 	}
 	if authCalls.Load() != 1 {
 		t.Fatalf("expected exactly 1 401 retry before caching fresh token, got %d", authCalls.Load())
 	}
-	if !strings.Contains(lines[0], "ok-exec") ||
-		!strings.Contains(lines[1], "file-body") || !strings.Contains(lines[2], "Human completed QR login") {
-		t.Fatalf("unexpected node/takeover tool outputs:\n%s", out.String())
+	if !strings.Contains(byID["1"], "ok-exec") ||
+		!strings.Contains(byID["2"], "file-body") || !strings.Contains(byID["3"], "Human completed QR login") {
+		t.Fatalf("unexpected node/takeover tool outputs:\n%s", allOut)
 	}
+	takeoverMu.Lock()
+	defer takeoverMu.Unlock()
 	if gotTakeover["taskId"] != "tsk_desk" || gotTakeover["deviceId"] != "mac-mini" {
 		t.Fatalf("expected takeover to propagate taskId and deviceId, got %#v", gotTakeover)
 	}
@@ -409,12 +470,12 @@ func TestMCPDesktopTaskAndStrictComputerUseAllowlist(t *testing.T) {
 	if err := mainSrv.ServeStdio(context.Background(), strings.NewReader(mainInput), &mainOut); err != nil {
 		t.Fatal(err)
 	}
-	mainLines := strings.Split(strings.TrimSpace(mainOut.String()), "\n")
-	if !strings.Contains(mainLines[0], `"desktop_task"`) || !strings.Contains(mainLines[0], `"browser"`) {
-		t.Fatalf("expected desktop_task with mode=browser visible:\n%s", mainLines[0])
+	mainByID, _ := responsesByID(t, mainOut.String())
+	if !strings.Contains(mainByID["1"], `"desktop_task"`) || !strings.Contains(mainByID["1"], `"browser"`) {
+		t.Fatalf("expected desktop_task with mode=browser visible:\n%s", mainByID["1"])
 	}
-	if !strings.Contains(mainLines[1], "opened Safari and logged in") || gotDesktopMode != "browser" {
-		t.Fatalf("expected desktop_task output and mode=browser, got mode=%q line=%s", gotDesktopMode, mainLines[1])
+	if !strings.Contains(mainByID["2"], "opened Safari and logged in") || gotDesktopMode != "browser" {
+		t.Fatalf("expected desktop_task output and mode=browser, got mode=%q line=%s", gotDesktopMode, mainByID["2"])
 	}
 
 	// 2. computer_use role exposes ONLY 3 tools and strictly blocks EVERY other tool in tools/call.
@@ -452,22 +513,24 @@ func TestMCPDesktopTaskAndStrictComputerUseAllowlist(t *testing.T) {
 	if err := cuSrv.ServeStdio(context.Background(), strings.NewReader(strings.Join(cuInputs, "\n")), &cuOut); err != nil {
 		t.Fatal(err)
 	}
-	cuLines := strings.Split(strings.TrimSpace(cuOut.String()), "\n")
-	if len(cuLines) != 1+len(blockedCalls)+len(allowedCalls) {
-		t.Fatalf("unexpected response count %d:\n%s", len(cuLines), cuOut.String())
+	cuByID, _ := responsesByID(t, cuOut.String())
+	if len(cuByID) != 1+len(blockedCalls)+len(allowedCalls) {
+		t.Fatalf("unexpected response count %d:\n%s", len(cuByID), cuOut.String())
 	}
-	assertToolSetEquals(t, parseListedToolNames(t, cuLines[0]), ComputerUseToolNames())
-	for i := 1; i <= len(blockedCalls); i++ {
-		if !strings.Contains(cuLines[i], `"isError":true`) || !strings.Contains(cuLines[i], "computer-use worker") {
-			t.Fatalf("expected computer_use to reject call %d, got: %s", i, cuLines[i])
+	assertToolSetEquals(t, parseListedToolNames(t, cuByID["1"]), ComputerUseToolNames())
+	for id := 2; id <= 1+len(blockedCalls); id++ {
+		line := cuByID[strconv.Itoa(id)]
+		if !strings.Contains(line, `"isError":true`) || !strings.Contains(line, "computer-use worker") {
+			t.Fatalf("expected computer_use to reject call id=%d, got: %s", id, line)
 		}
 	}
 	if unexpectedHit.Load() != 0 {
 		t.Fatalf("blocked computer_use calls must not hit Hub HTTP API, got %d hits", unexpectedHit.Load())
 	}
-	for i := 1 + len(blockedCalls); i < len(cuLines); i++ {
-		if strings.Contains(cuLines[i], `"isError":true`) {
-			t.Fatalf("expected allowed computer_use call %d to succeed, got: %s", i, cuLines[i])
+	for id := 2 + len(blockedCalls); id < 2+len(blockedCalls)+len(allowedCalls); id++ {
+		line := cuByID[strconv.Itoa(id)]
+		if strings.Contains(line, `"isError":true`) {
+			t.Fatalf("expected allowed computer_use call id=%d to succeed, got: %s", id, line)
 		}
 	}
 
@@ -517,6 +580,7 @@ func TestMCPSendMessageTool(t *testing.T) {
 
 func TestMCPMemoryToolsAndComputerUseBlock(t *testing.T) {
 	var (
+		memMu          sync.Mutex
 		gotRecallQuery string
 		gotReadPath    string
 		gotReadQuery   string
@@ -528,19 +592,28 @@ func TestMCPMemoryToolsAndComputerUseBlock(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/memory":
+			memMu.Lock()
 			gotRecallQuery = r.URL.RawQuery
+			memMu.Unlock()
 			_, _ = w.Write([]byte(`{"backend":"pebble","installed":true,"available":true,"items":[{"id":"mem_1","title":"Rule","snippet":"always test"}]}`))
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/memory/"):
+			memMu.Lock()
 			gotReadPath = r.URL.Path
 			gotReadQuery = r.URL.RawQuery
+			memMu.Unlock()
 			_, _ = w.Write([]byte(`{"path":"assistant/memory/items/rule-1.md","content":"always test","startLine":1,"endLine":1,"totalLines":1}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/memory":
-			gotSavePayload = map[string]any{}
-			_ = json.NewDecoder(r.Body).Decode(&gotSavePayload)
+			payload := map[string]any{}
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			memMu.Lock()
+			gotSavePayload = payload
+			memMu.Unlock()
 			_, _ = w.Write([]byte(`{"ok":true,"id":"mem_2","item":{"id":"mem_2","text":"saved"}}`))
 		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/memory/"):
+			memMu.Lock()
 			gotDeletePath = r.URL.Path
 			gotDeleteQuery = r.URL.RawQuery
+			memMu.Unlock()
 			_, _ = w.Write([]byte(`{"ok":true,"id":"mem_1","action":"deleted"}`))
 		default:
 			http.NotFound(w, r)
@@ -602,6 +675,7 @@ func TestMCPMemoryToolsAndComputerUseBlock(t *testing.T) {
 }
 
 func TestMCPTaskToolsAndCoordinatorApproval(t *testing.T) {
+	var taskMu sync.Mutex
 	var gotSpawn, gotSend, gotApprove map[string]any
 	var gotAsyncMsg map[string]any
 	var approveCalls atomic.Int32
@@ -609,7 +683,11 @@ func TestMCPTaskToolsAndCoordinatorApproval(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/bots/assistant/tasks":
-			_ = json.NewDecoder(r.Body).Decode(&gotSpawn)
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			taskMu.Lock()
+			gotSpawn = body
+			taskMu.Unlock()
 			_, _ = w.Write([]byte(`{"id":"tsk_1","botId":"assistant","kind":"worker","status":"queued"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/tasks/tsk_1":
 			_, _ = w.Write([]byte(`{"id":"tsk_1","botId":"assistant","status":"completed","output":"done"}`))
@@ -618,16 +696,28 @@ func TestMCPTaskToolsAndCoordinatorApproval(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/bots/assistant/tasks":
 			_, _ = w.Write([]byte(`{"tasks":[{"id":"tsk_1","status":"completed"}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/tasks/tsk_1/send":
-			_ = json.NewDecoder(r.Body).Decode(&gotSend)
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			taskMu.Lock()
+			gotSend = body
+			taskMu.Unlock()
 			_, _ = w.Write([]byte(`{"id":"tsk_1","status":"queued"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/tasks/tsk_1/cancel":
 			_, _ = w.Write([]byte(`{"id":"tsk_1","status":"cancelled"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/approvals/apr_1/reply":
 			approveCalls.Add(1)
-			_ = json.NewDecoder(r.Body).Decode(&gotApprove)
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			taskMu.Lock()
+			gotApprove = body
+			taskMu.Unlock()
 			_, _ = w.Write([]byte(`{"ok":true,"items":[]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/bots/researcher/message":
-			_ = json.NewDecoder(r.Body).Decode(&gotAsyncMsg)
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			taskMu.Lock()
+			gotAsyncMsg = body
+			taskMu.Unlock()
 			_, _ = w.Write([]byte(`{"async":true,"task":{"id":"tsk_msg_1","status":"queued"}}`))
 		default:
 			http.NotFound(w, r)
@@ -669,12 +759,12 @@ func TestMCPTaskToolsAndCoordinatorApproval(t *testing.T) {
 	if err := srv.ServeStdio(context.Background(), strings.NewReader(input), &out); err != nil {
 		t.Fatalf("ServeStdio failed: %v", err)
 	}
-	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 8 {
-		t.Fatalf("expected 8 responses, got %d:\n%s", len(lines), out.String())
+	byID, _ := responsesByID(t, out.String())
+	if len(byID) != 8 {
+		t.Fatalf("expected 8 responses, got %d:\n%s", len(byID), out.String())
 	}
-	if !strings.Contains(lines[0], `"task_approve"`) {
-		t.Fatalf("expected task_approve exposed when PEBBLE_COORDINATOR_CAN_APPROVE=1:\n%s", lines[0])
+	if !strings.Contains(byID["1"], `"task_approve"`) {
+		t.Fatalf("expected task_approve exposed when PEBBLE_COORDINATOR_CAN_APPROVE=1:\n%s", byID["1"])
 	}
 	if gotSpawn["prompt"] != "audit repo" || gotSpawn["delivery"] != "wake" ||
 		gotSpawn["deviceId"] != "mac-mini" || gotSpawn["workspaceId"] != "repo" || gotSpawn["isolation"] != "worktree" ||
@@ -688,15 +778,15 @@ func TestMCPTaskToolsAndCoordinatorApproval(t *testing.T) {
 			} `json:"content"`
 		} `json:"result"`
 	}
-	if err := json.Unmarshal([]byte(lines[3]), &readResp); err != nil || len(readResp.Result.Content) == 0 ||
+	if err := json.Unmarshal([]byte(byID["4"]), &readResp); err != nil || len(readResp.Result.Content) == 0 ||
 		!strings.Contains(readResp.Result.Content[0].Text, `"events"`) || !strings.Contains(readResp.Result.Content[0].Text, `"tsk_1"`) {
-		t.Fatalf("unexpected task_read output: %s", lines[3])
+		t.Fatalf("unexpected task_read output: %s", byID["4"])
 	}
 	if gotSend["message"] != "more detail" {
 		t.Fatalf("unexpected task_send payload: %#v", gotSend)
 	}
-	if !strings.Contains(lines[5], "cancelled") {
-		t.Fatalf("unexpected task_cancel output: %s", lines[5])
+	if !strings.Contains(byID["6"], "cancelled") {
+		t.Fatalf("unexpected task_cancel output: %s", byID["6"])
 	}
 	if gotApprove["decision"] != "allow_once" || gotApprove["callerBotId"] != "assistant" {
 		t.Fatalf("unexpected task_approve payload: %#v", gotApprove)
@@ -748,9 +838,9 @@ func TestMCPPanicRecoveryAndOversizedFrameHandling(t *testing.T) {
 	if err := srv.ServeStdio(context.Background(), strings.NewReader(input), &out); err != nil {
 		t.Fatalf("ServeStdio failed instead of recovering: %v", err)
 	}
-	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 5 {
-		t.Fatalf("expected 5 responses, got %d:\n%s", len(lines), out.String())
+	byID, nullLines := responsesByID(t, out.String())
+	if len(byID) != 3 || len(nullLines) != 2 {
+		t.Fatalf("expected 3 keyed + 2 null responses, got %d+%d:\n%s", len(byID), len(nullLines), out.String())
 	}
 
 	var r1, r2, r3 struct {
@@ -760,14 +850,14 @@ func TestMCPPanicRecoveryAndOversizedFrameHandling(t *testing.T) {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	if err := json.Unmarshal([]byte(lines[0]), &r1); err != nil || r1.Error == nil || r1.Error.Code != -32603 || string(r1.ID) != "1" || !strings.Contains(r1.Error.Message, "unexpected nil deref") {
-		t.Fatalf("expected -32603 panic recovery for id=1, got: %s", lines[0])
+	if err := json.Unmarshal([]byte(byID["1"]), &r1); err != nil || r1.Error == nil || r1.Error.Code != -32603 || string(r1.ID) != "1" || !strings.Contains(r1.Error.Message, "unexpected nil deref") {
+		t.Fatalf("expected -32603 panic recovery for id=1, got: %s", byID["1"])
 	}
-	if err := json.Unmarshal([]byte(lines[1]), &r2); err != nil || r2.Error == nil || r2.Error.Code != -32600 || string(r2.ID) != "null" || !strings.Contains(r2.Error.Message, "maximum frame size") {
-		t.Fatalf("expected -32600 oversized frame error with id:null, got: %s", lines[1])
+	if err := json.Unmarshal([]byte(nullLines[0]), &r2); err != nil || r2.Error == nil || r2.Error.Code != -32600 || string(r2.ID) != "null" || !strings.Contains(r2.Error.Message, "maximum frame size") {
+		t.Fatalf("expected -32600 oversized frame error with id:null, got: %s", nullLines[0])
 	}
-	if err := json.Unmarshal([]byte(lines[2]), &r3); err != nil || r3.Error == nil || r3.Error.Code != -32700 || string(r3.ID) != "null" {
-		t.Fatalf("expected -32700 parse error with id:null, got: %s", lines[2])
+	if err := json.Unmarshal([]byte(nullLines[1]), &r3); err != nil || r3.Error == nil || r3.Error.Code != -32700 || string(r3.ID) != "null" {
+		t.Fatalf("expected -32700 parse error with id:null, got: %s", nullLines[1])
 	}
 
 	var initResp struct {
@@ -777,7 +867,7 @@ func TestMCPPanicRecoveryAndOversizedFrameHandling(t *testing.T) {
 			} `json:"serverInfo"`
 		} `json:"result"`
 	}
-	if err := json.Unmarshal([]byte(lines[3]), &initResp); err != nil {
+	if err := json.Unmarshal([]byte(byID["4"]), &initResp); err != nil {
 		t.Fatalf("decode initialize response: %v", err)
 	}
 	wantVer := strings.TrimSpace(protocol.AppVersion)
@@ -787,8 +877,8 @@ func TestMCPPanicRecoveryAndOversizedFrameHandling(t *testing.T) {
 	if initResp.Result.ServerInfo.Version != wantVer {
 		t.Fatalf("serverInfo.version = %q, want %q", initResp.Result.ServerInfo.Version, wantVer)
 	}
-	if !strings.Contains(lines[4], `"ok:ok_tool"`) || strings.Contains(lines[4], `"isError":true`) {
-		t.Fatalf("expected subsequent tool call to succeed after panic & oversized frame, got: %s", lines[4])
+	if !strings.Contains(byID["5"], `"ok:ok_tool"`) || strings.Contains(byID["5"], `"isError":true`) {
+		t.Fatalf("expected subsequent tool call to succeed after panic & oversized frame, got: %s", byID["5"])
 	}
 }
 
@@ -969,7 +1059,7 @@ func TestMCPSubBotHidesAndRejectsSendMessage(t *testing.T) {
 	}))
 	defer api.Close()
 
-	run := func(t *testing.T, taskID, taskKind, toolset string, input string) []string {
+	run := func(t *testing.T, taskID, taskKind, toolset string, input string) map[string]string {
 		t.Helper()
 		t.Setenv("PEBBLE_TASK_ID", taskID)
 		t.Setenv("PEBBLE_TASK_KIND", taskKind)
@@ -978,7 +1068,8 @@ func TestMCPSubBotHidesAndRejectsSendMessage(t *testing.T) {
 		if err := srv.ServeStdio(context.Background(), strings.NewReader(input), &out); err != nil {
 			t.Fatalf("ServeStdio failed: %v", err)
 		}
-		return strings.Split(strings.TrimSpace(out.String()), "\n")
+		byID, _ := responsesByID(t, out.String())
+		return byID
 	}
 
 	req := strings.Join([]string{
@@ -989,35 +1080,35 @@ func TestMCPSubBotHidesAndRejectsSendMessage(t *testing.T) {
 	}, "\n")
 
 	// 1. Interactive sub-bot (worker) hides send_message in list and rejects calls, while keeping other tools.
-	lines := run(t, "tsk_sub_1", "worker", ToolsetCore, req)
-	listed := parseListedToolNames(t, lines[0])
+	byID := run(t, "tsk_sub_1", "worker", ToolsetCore, req)
+	listed := parseListedToolNames(t, byID["1"])
 	for _, name := range listed {
 		if name == "send_message" {
 			t.Fatalf("expected send_message hidden for interactive sub-bot, got %v", listed)
 		}
 	}
-	if !strings.Contains(lines[1], `"isError":true`) || !strings.Contains(lines[1], "unavailable in sub-bot sessions") {
-		t.Fatalf("expected send_message rejected for sub-bot, got: %s", lines[1])
+	if !strings.Contains(byID["2"], `"isError":true`) || !strings.Contains(byID["2"], "unavailable in sub-bot sessions") {
+		t.Fatalf("expected send_message rejected for sub-bot, got: %s", byID["2"])
 	}
 	if outboundCalls.Load() != 0 {
 		t.Fatalf("rejected send_message must not call outbound endpoint")
 	}
-	if strings.Contains(lines[2], `"isError":true`) || !strings.Contains(lines[2], "Reply from bot:researcher") {
-		t.Fatalf("expected non-send_message tool to remain callable for sub-bot, got: %s", lines[2])
+	if strings.Contains(byID["3"], `"isError":true`) || !strings.Contains(byID["3"], "Reply from bot:researcher") {
+		t.Fatalf("expected non-send_message tool to remain callable for sub-bot, got: %s", byID["3"])
 	}
 
 	// 2. Full toolset in interactive sub-bot also hides send_message.
-	fullLines := run(t, "tsk_sub_2", "worker", ToolsetFull, `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`+"\n")
-	for _, name := range parseListedToolNames(t, fullLines[0]) {
+	fullByID := run(t, "tsk_sub_2", "worker", ToolsetFull, `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`+"\n")
+	for _, name := range parseListedToolNames(t, fullByID["1"]) {
 		if name == "send_message" {
 			t.Fatalf("expected send_message hidden in full toolset for sub-bot")
 		}
 	}
 
 	// 3. Routine task still exposes and allows send_message.
-	rtLines := run(t, "tsk_rt_1", "routine", ToolsetCore, req)
+	rtByID := run(t, "tsk_rt_1", "routine", ToolsetCore, req)
 	foundSend := false
-	for _, name := range parseListedToolNames(t, rtLines[0]) {
+	for _, name := range parseListedToolNames(t, rtByID["1"]) {
 		if name == "send_message" {
 			foundSend = true
 		}
@@ -1025,12 +1116,13 @@ func TestMCPSubBotHidesAndRejectsSendMessage(t *testing.T) {
 	if !foundSend {
 		t.Fatalf("expected send_message visible for routine task")
 	}
-	if strings.Contains(rtLines[1], `"isError":true`) || outboundCalls.Load() != 1 {
-		t.Fatalf("expected send_message allowed for routine task, got: %s (calls=%d)", rtLines[1], outboundCalls.Load())
+	if strings.Contains(rtByID["2"], `"isError":true`) || outboundCalls.Load() != 1 {
+		t.Fatalf("expected send_message allowed for routine task, got: %s (calls=%d)", rtByID["2"], outboundCalls.Load())
 	}
 }
 
 func TestMCPWave2TaskToolsSubBotGuardAndStructured409(t *testing.T) {
+	var apiMu sync.Mutex
 	var gotRippleStart, gotRippleAdd, gotTaskUpdate map[string]any
 	var gotRippleCloses []map[string]any
 	var hitCount atomic.Int32
@@ -1047,18 +1139,32 @@ func TestMCPWave2TaskToolsSubBotGuardAndStructured409(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/tasks/tsk_1/rollback":
 			_, _ = w.Write([]byte(`{"taskId":"tsk_1","rolledBack":true}`))
 		case r.Method == http.MethodPatch && r.URL.Path == "/api/tasks/tsk_1":
-			_ = json.NewDecoder(r.Body).Decode(&gotTaskUpdate)
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			apiMu.Lock()
+			gotTaskUpdate = body
+			apiMu.Unlock()
 			_, _ = w.Write([]byte(`{"id":"tsk_1","harness":"codex","model":"gpt-5"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/bots/assistant/ripples":
-			_ = json.NewDecoder(r.Body).Decode(&gotRippleStart)
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			apiMu.Lock()
+			gotRippleStart = body
+			apiMu.Unlock()
 			_, _ = w.Write([]byte(`{"id":"rip_1","title":"Title Only"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/ripples/rip_1/members":
-			_ = json.NewDecoder(r.Body).Decode(&gotRippleAdd)
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			apiMu.Lock()
+			gotRippleAdd = body
+			apiMu.Unlock()
 			_, _ = w.Write([]byte(`{"members":[{"id":"tsk_m1","alias":"fix-1"}]}`))
 		case r.Method == http.MethodPatch && r.URL.Path == "/api/ripples/rip_1":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			apiMu.Lock()
 			gotRippleCloses = append(gotRippleCloses, body)
+			apiMu.Unlock()
 			_, _ = w.Write([]byte(`{"id":"rip_1","status":"completed"}`))
 		default:
 			http.NotFound(w, r)
@@ -1077,8 +1183,8 @@ func TestMCPWave2TaskToolsSubBotGuardAndStructured409(t *testing.T) {
 		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"ripple_start","arguments":{"title":"Title Only","workdir":"/repo","targetBranch":"feat/int","setupCmd":"npm ci"}}}`,
 		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"ripple_add","arguments":{"rippleId":"rip_1","alias":"fix","tasks":["pkg/a","pkg/b"],"setupCmd":"go mod download"}}}`,
 		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"ripple_close","arguments":{"rippleId":"rip_1","summary":"done"}}}`,
-		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"ripple_close","arguments":{"rippleId":"rip_1","cleanupWorktrees":false}}}`,
-		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"ripple_close","arguments":{"rippleId":"rip_1","forceCleanupWorktrees":true}}}`,
+		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"ripple_close","arguments":{"rippleId":"rip_1","summary":"no-clean","cleanupWorktrees":false}}}`,
+		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"ripple_close","arguments":{"rippleId":"rip_1","summary":"force-clean","forceCleanupWorktrees":true}}}`,
 		"",
 	}, "\n")
 
@@ -1087,33 +1193,39 @@ func TestMCPWave2TaskToolsSubBotGuardAndStructured409(t *testing.T) {
 	if err := coordSrv.ServeStdio(context.Background(), strings.NewReader(coordInput), &out); err != nil {
 		t.Fatalf("ServeStdio coordinator failed: %v", err)
 	}
-	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 9 {
-		t.Fatalf("expected 9 responses, got %d:\n%s", len(lines), out.String())
+	byID, _ := responsesByID(t, out.String())
+	if len(byID) != 9 {
+		t.Fatalf("expected 9 responses, got %d:\n%s", len(byID), out.String())
 	}
-	if strings.Contains(lines[0], `"isError":true`) || !strings.Contains(lines[0], "a.go") {
-		t.Fatalf("unexpected task_diff output: %s", lines[0])
+	if strings.Contains(byID["1"], `"isError":true`) || !strings.Contains(byID["1"], "a.go") {
+		t.Fatalf("unexpected task_diff output: %s", byID["1"])
 	}
-	if !strings.Contains(lines[1], `"isError":true`) || !strings.Contains(lines[1], "land_conflict") || !strings.Contains(lines[1], "conflicts") {
-		t.Fatalf("expected structured 409 JSON from task_land, got: %s", lines[1])
+	if !strings.Contains(byID["2"], `"isError":true`) || !strings.Contains(byID["2"], "land_conflict") || !strings.Contains(byID["2"], "conflicts") {
+		t.Fatalf("expected structured 409 JSON from task_land, got: %s", byID["2"])
 	}
-	if strings.Contains(lines[2], `"isError":true`) || !strings.Contains(lines[2], "rolledBack") {
-		t.Fatalf("unexpected task_rollback output: %s", lines[2])
+	if strings.Contains(byID["3"], `"isError":true`) || !strings.Contains(byID["3"], "rolledBack") {
+		t.Fatalf("unexpected task_rollback output: %s", byID["3"])
 	}
-	if strings.Contains(lines[3], `"isError":true`) || gotTaskUpdate["harness"] != "codex" || gotTaskUpdate["permissionMode"] != "ask" {
-		t.Fatalf("unexpected task_update output=%s payload=%#v", lines[3], gotTaskUpdate)
+	if strings.Contains(byID["4"], `"isError":true`) || gotTaskUpdate["harness"] != "codex" || gotTaskUpdate["permissionMode"] != "ask" {
+		t.Fatalf("unexpected task_update output=%s payload=%#v", byID["4"], gotTaskUpdate)
 	}
-	if strings.Contains(lines[4], `"isError":true`) || gotRippleStart["title"] != "Title Only" || gotRippleStart["workdir"] != "/repo" ||
+	if strings.Contains(byID["5"], `"isError":true`) || gotRippleStart["title"] != "Title Only" || gotRippleStart["workdir"] != "/repo" ||
 		gotRippleStart["targetBranch"] != "feat/int" || gotRippleStart["setupCmd"] != "npm ci" {
-		t.Fatalf("unexpected ripple_start output=%s payload=%#v", lines[4], gotRippleStart)
+		t.Fatalf("unexpected ripple_start output=%s payload=%#v", byID["5"], gotRippleStart)
 	}
-	if strings.Contains(lines[5], `"isError":true`) || gotRippleAdd["alias"] != "fix" || gotRippleAdd["setupCmd"] != "go mod download" {
-		t.Fatalf("unexpected ripple_add output=%s payload=%#v", lines[5], gotRippleAdd)
+	if strings.Contains(byID["6"], `"isError":true`) || gotRippleAdd["alias"] != "fix" || gotRippleAdd["setupCmd"] != "go mod download" {
+		t.Fatalf("unexpected ripple_add output=%s payload=%#v", byID["6"], gotRippleAdd)
 	}
-	if len(gotRippleCloses) != 3 ||
-		gotRippleCloses[0]["cleanupWorktrees"] != true || gotRippleCloses[0]["forceCleanupWorktrees"] != nil ||
-		gotRippleCloses[1]["cleanupWorktrees"] != nil ||
-		gotRippleCloses[2]["cleanupWorktrees"] != true || gotRippleCloses[2]["forceCleanupWorktrees"] != true {
+	closesBySummary := make(map[string]map[string]any, len(gotRippleCloses))
+	for _, c := range gotRippleCloses {
+		if s, ok := c["summary"].(string); ok {
+			closesBySummary[s] = c
+		}
+	}
+	if len(closesBySummary) != 3 ||
+		closesBySummary["done"]["cleanupWorktrees"] != true || closesBySummary["done"]["forceCleanupWorktrees"] != nil ||
+		closesBySummary["no-clean"]["cleanupWorktrees"] != nil ||
+		closesBySummary["force-clean"]["cleanupWorktrees"] != true || closesBySummary["force-clean"]["forceCleanupWorktrees"] != true {
 		t.Fatalf("unexpected ripple_close payloads: %#v", gotRippleCloses)
 	}
 
@@ -1143,8 +1255,8 @@ func TestMCPWave2TaskToolsSubBotGuardAndStructured409(t *testing.T) {
 	if err := subSrv.ServeStdio(context.Background(), strings.NewReader(strings.Join(reqs, "\n")+"\n"), &subOut); err != nil {
 		t.Fatalf("ServeStdio sub-bot failed: %v", err)
 	}
-	subLines := strings.Split(strings.TrimSpace(subOut.String()), "\n")
-	listed := parseListedToolNames(t, subLines[0])
+	subByID, _ := responsesByID(t, subOut.String())
+	listed := parseListedToolNames(t, subByID["1"])
 	listedSet := make(map[string]bool, len(listed))
 	for _, n := range listed {
 		listedSet[n] = true
@@ -1153,11 +1265,223 @@ func TestMCPWave2TaskToolsSubBotGuardAndStructured409(t *testing.T) {
 		if listedSet[name] {
 			t.Fatalf("expected coordinator-only tool %q hidden from sub-bot tools/list", name)
 		}
-		if !strings.Contains(subLines[i+1], `"isError":true`) || !strings.Contains(subLines[i+1], "requires coordinator scope") {
-			t.Fatalf("expected sub-bot call to %q rejected, got: %s", name, subLines[i+1])
+		line := subByID[strconv.Itoa(i+2)]
+		if !strings.Contains(line, `"isError":true`) || !strings.Contains(line, "requires coordinator scope") {
+			t.Fatalf("expected sub-bot call to %q rejected, got: %s", name, line)
 		}
 	}
 	if hitCount.Load() != hitsBefore {
 		t.Fatalf("rejected coordinator-only sub-bot calls must not reach HTTP hub (hits increased by %d)", hitCount.Load()-hitsBefore)
+	}
+}
+
+func TestServeStdioConcurrentDispatchPingAndNotificationsCancelled(t *testing.T) {
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	t.Cleanup(func() {
+		_ = inW.Close()
+		_ = inR.Close()
+		_ = outW.Close()
+		_ = outR.Close()
+	})
+
+	started := make(chan string, 4)
+	release := make(chan struct{})
+	canceled := make(chan string, 4)
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+
+	srv := NewServer("http://127.0.0.1:1", "assistant")
+	srv.toolHandler = func(ctx context.Context, name string, _ json.RawMessage) (string, bool) {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxInFlight.Load()
+			if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer inFlight.Add(-1)
+		started <- name
+		select {
+		case <-release:
+			return "done:" + name, false
+		case <-ctx.Done():
+			canceled <- name
+			return "canceled:" + name, true
+		}
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.ServeStdio(context.Background(), inR, outW)
+		_ = outW.Close()
+	}()
+
+	writeLine := func(s string) {
+		t.Helper()
+		if _, err := io.WriteString(inW, s+"\n"); err != nil {
+			t.Fatalf("write stdin: %v", err)
+		}
+	}
+
+	br := bufio.NewReader(outR)
+	readLine := func() string {
+		t.Helper()
+		ch := make(chan string, 1)
+		rerrCh := make(chan error, 1)
+		go func() {
+			l, err := br.ReadString('\n')
+			if err != nil {
+				rerrCh <- err
+				return
+			}
+			ch <- l
+		}()
+		select {
+		case l := <-ch:
+			return l
+		case err := <-rerrCh:
+			t.Fatalf("read stdout: %v", err)
+			return ""
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out reading stdout response")
+			return ""
+		}
+	}
+
+	// Launch three slow tool calls simultaneously (numeric ID and string IDs).
+	writeLine(`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"slow_a","arguments":{}}}`)
+	writeLine(`{"jsonrpc":"2.0","id":"req-b","method":"tools/call","params":{"name":"slow_b","arguments":{}}}`)
+	writeLine(`{"jsonrpc":"2.0","id":"req-c","method":"tools/call","params":{"name":"slow_c","arguments":{}}}`)
+
+	for i := 0; i < 3; i++ {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("expected all three slow tools to start concurrently (started %d/3)", i)
+		}
+	}
+	if maxInFlight.Load() < 3 {
+		t.Fatalf("expected >=3 concurrent tool executions, got %d", maxInFlight.Load())
+	}
+
+	// While slow tools are blocked, ping must respond immediately.
+	writeLine(`{"jsonrpc":"2.0","id":"ping-1","method":"ping"}`)
+	pingLine := readLine()
+	if !strings.Contains(pingLine, `"id":"ping-1"`) || !strings.Contains(pingLine, `"result":{}`) {
+		t.Fatalf("expected immediate ping response while slow tools run, got: %s", pingLine)
+	}
+
+	// Cancel numeric id=10 and string id="req-c" via notifications/cancelled; req-b must remain active.
+	writeLine(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":10,"reason":"user abort"}}`)
+	writeLine(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"req-c","reason":"user abort"}}`)
+	gotCanceled := map[string]bool{}
+	for i := 0; i < 2; i++ {
+		select {
+		case name := <-canceled:
+			gotCanceled[name] = true
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for notifications/cancelled (%d/2 canceled: %v)", i, gotCanceled)
+		}
+	}
+	if !gotCanceled["slow_a"] || !gotCanceled["slow_c"] {
+		t.Fatalf("expected slow_a and slow_c cancelled, got %v", gotCanceled)
+	}
+
+	// Unblock slow_b and close stdin (EOF must wait for slow_b to write its response).
+	close(release)
+	_ = inW.Close()
+
+	respB := readLine()
+	if !strings.Contains(respB, `"id":"req-b"`) || !strings.Contains(respB, `"done:slow_b"`) {
+		t.Fatalf("expected slow_b response after release, got: %s", respB)
+	}
+	if err := <-errCh; err != nil {
+		t.Fatalf("ServeStdio returned error on clean EOF: %v", err)
+	}
+}
+
+func TestServeStdioBoundedConcurrencyAndSerializedWriter(t *testing.T) {
+	const limit = 3
+	const total = 18
+
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+	gate := make(chan struct{})
+	filled := make(chan struct{})
+
+	srv := NewServer("http://127.0.0.1:1", "assistant")
+	srv.maxConcurrent = limit
+	srv.toolHandler = func(ctx context.Context, name string, _ json.RawMessage) (string, bool) {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxInFlight.Load()
+			if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		if cur == limit {
+			select {
+			case <-filled:
+			default:
+				close(filled)
+			}
+		}
+		defer inFlight.Add(-1)
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return "canceled", true
+		}
+		// Return a sizable payload to stress-test stdout framing under concurrency.
+		return fmt.Sprintf("%s:%s", name, strings.Repeat("Z", 2048)), false
+	}
+
+	inR, inW := io.Pipe()
+	var outBuf bytes.Buffer
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.ServeStdio(context.Background(), inR, &outBuf)
+	}()
+
+	for i := 1; i <= total; i++ {
+		req := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"t%d","arguments":{}}}`+"\n", i, i)
+		if _, err := io.WriteString(inW, req); err != nil {
+			t.Fatalf("write req %d: %v", i, err)
+		}
+	}
+
+	select {
+	case <-filled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for concurrency semaphore to fill")
+	}
+
+	// Send a ping while all worker slots are occupied; it must bypass the tool semaphore.
+	if _, err := io.WriteString(inW, `{"jsonrpc":"2.0","id":"ping-busy","method":"ping"}`+"\n"); err != nil {
+		t.Fatalf("write ping: %v", err)
+	}
+	// Close stdin before releasing gate to verify clean EOF waits for all in-flight requests.
+	_ = inW.Close()
+	close(gate)
+
+	if err := <-errCh; err != nil {
+		t.Fatalf("ServeStdio failed: %v", err)
+	}
+	if got := maxInFlight.Load(); got > limit {
+		t.Fatalf("max concurrent tool calls = %d, exceeds bound %d", got, limit)
+	}
+	byID, nullLines := responsesByID(t, outBuf.String())
+	if len(nullLines) != 0 || len(byID) != total+1 {
+		t.Fatalf("expected %d clean JSON-RPC responses, got %d (null=%d)", total+1, len(byID), len(nullLines))
+	}
+	if !strings.Contains(byID[`"ping-busy"`], `"result":{}`) {
+		t.Fatalf("expected ping-busy response, got: %s", byID[`"ping-busy"`])
+	}
+	for i := 1; i <= total; i++ {
+		line := byID[strconv.Itoa(i)]
+		if !strings.Contains(line, fmt.Sprintf(`"t%d:`, i)) {
+			t.Fatalf("missing or corrupted response for id=%d: %s", i, line)
+		}
 	}
 }

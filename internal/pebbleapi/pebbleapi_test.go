@@ -3,6 +3,7 @@ package pebbleapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"bot-hub/internal/config"
 )
@@ -284,5 +286,101 @@ func TestTypedClientRequestsAndDefenseInDepth(t *testing.T) {
 	}
 	if _, err := cuClient.DesktopTakeover(context.Background(), DesktopTakeoverRequest{Reason: "2fa"}); err != nil {
 		t.Fatalf("expected computer_use to allow DesktopTakeover, got %v", err)
+	}
+}
+
+func TestLongRunningEndpointsBypassCRUDTimeoutCeiling(t *testing.T) {
+	t.Parallel()
+
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(120 * time.Millisecond):
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/nodes/_default/call":
+			_, _ = w.Write([]byte(`{"callId":"1","nodeId":"n1","ok":true,"exitCode":0,"output":"slow-exec"}`))
+		default:
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}
+	}))
+	defer api.Close()
+
+	client := NewClient(Options{
+		HubURL: api.URL,
+		BotID:  "assistant",
+	})
+
+	if client.httpClient.Timeout <= 0 {
+		t.Fatalf("expected bounded CRUD httpClient timeout, got %v", client.httpClient.Timeout)
+	}
+	if client.longHTTPClient.Timeout != 0 {
+		t.Fatalf("expected Timeout=0 on longHTTPClient, got %v", client.longHTTPClient.Timeout)
+	}
+	lt, ok := client.longHTTPClient.Transport.(*http.Transport)
+	if !ok || lt == nil {
+		t.Fatalf("expected *http.Transport on longHTTPClient, got %T", client.longHTTPClient.Transport)
+	}
+	if lt.TLSHandshakeTimeout <= 0 || lt.ExpectContinueTimeout <= 0 || lt.ResponseHeaderTimeout != 0 {
+		t.Fatalf("unexpected longHTTPClient transport timeouts: tls=%v expect=%v header=%v", lt.TLSHandshakeTimeout, lt.ExpectContinueTimeout, lt.ResponseHeaderTimeout)
+	}
+
+	// Verify endpoint routing.
+	longCases := []struct{ method, path string }{
+		{http.MethodPost, "/api/bots/worker/message"},
+		{http.MethodPost, "/api/desktop/task"},
+		{http.MethodPost, "/api/desktop/takeover/request"},
+		{http.MethodPost, "/api/nodes/_default/call"},
+		{http.MethodGet, "/api/tasks/tsk_1/wait"},
+		{http.MethodGet, "/api/tasks/tsk_1?wait=1"},
+		{http.MethodPost, "/api/bots/assistant/routines/r1/run"},
+	}
+	for _, tc := range longCases {
+		if got := client.clientForRequest(tc.method, tc.path); got != client.longHTTPClient {
+			t.Fatalf("expected longHTTPClient for %s %s", tc.method, tc.path)
+		}
+	}
+	crudCases := []struct{ method, path string }{
+		{http.MethodGet, "/api/bots"},
+		{http.MethodGet, "/api/settings"},
+		{http.MethodGet, "/api/tasks/tsk_1"},
+		{http.MethodPost, "/api/bots/assistant/outbound"},
+	}
+	for _, tc := range crudCases {
+		if got := client.clientForRequest(tc.method, tc.path); got != client.httpClient {
+			t.Fatalf("expected CRUD httpClient for %s %s", tc.method, tc.path)
+		}
+	}
+
+	// Lower the CRUD timeout below the 120ms server delay to prove CRUD calls are bounded
+	// while long-running blocking calls are NOT killed by the CRUD ceiling.
+	client.httpClient.Timeout = 40 * time.Millisecond
+
+	if _, err := client.ListBots(context.Background()); err == nil {
+		t.Fatal("expected fast CRUD ListBots to time out under 40ms CRUD ceiling")
+	}
+	if _, err := client.DesktopTask(context.Background(), DesktopTaskRequest{Goal: "long desktop task"}); err != nil {
+		t.Fatalf("expected DesktopTask to bypass CRUD ceiling, got %v", err)
+	}
+	if _, err := client.DesktopTakeover(context.Background(), DesktopTakeoverRequest{Reason: "2FA"}); err != nil {
+		t.Fatalf("expected DesktopTakeover to bypass CRUD ceiling, got %v", err)
+	}
+	if _, err := client.MessageBot(context.Background(), BotMessageRequest{BotID: "worker", Message: "long turn"}); err != nil {
+		t.Fatalf("expected MessageBot to bypass CRUD ceiling, got %v", err)
+	}
+	if out, isErr := client.NodeExec(context.Background(), NodeExecRequest{Command: "sleep 1"}); isErr || !strings.Contains(out, "slow-exec") {
+		t.Fatalf("expected NodeExec to bypass CRUD ceiling, got out=%q isErr=%v", out, isErr)
+	}
+	if _, err := client.DoJSON(context.Background(), http.MethodGet, "/api/tasks/tsk_1/wait", nil); err != nil {
+		t.Fatalf("expected wait endpoint to bypass CRUD ceiling, got %v", err)
+	}
+
+	// Long-running calls must still abort promptly when the caller's context expires.
+	cancelCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if _, err := client.DesktopTask(cancelCtx, DesktopTaskRequest{Goal: "cancel me"}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded when caller ctx expires, got %v", err)
 	}
 }

@@ -631,11 +631,9 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 		return false, 0, errors.New(ack.Error)
 	}
 
-	a.wsMu.Lock()
-	a.wsActive = wsc
-	queued := append([]WSFrame(nil), a.outboundQueue...)
-	a.outboundQueue = nil
-	a.wsMu.Unlock()
+	if werr := a.flushOutboundAndActivate(ctx, wsc, wsc.writeRawFrame); werr != nil {
+		return false, 0, werr
+	}
 
 	defer func() {
 		a.wsMu.Lock()
@@ -648,13 +646,6 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 	a.setTransport("ws")
 	a.setState("connected", true, "")
 	a.onProjectSyncReconnect()
-
-	for _, f := range queued {
-		if werr := wsc.writeRawFrame(ctx, f); werr != nil {
-			a.enqueueOutbound(f)
-			return false, 0, werr
-		}
-	}
 
 	connCtx, connCancel := context.WithCancel(ctx)
 	defer connCancel()

@@ -22,10 +22,11 @@ import (
 )
 
 const (
-	defaultRemoteAgentTimeoutSec = 300
-	maxOutboundQueueSize         = 128
-	remoteTaskIdleTTL            = 2 * time.Hour
-	maxRetainedRemoteTasks       = 64
+	defaultRemoteAgentTimeoutSec   = 300
+	minInteractiveRemoteTimeoutSec = 900
+	maxOutboundQueueSize           = 128
+	remoteTaskIdleTTL              = 2 * time.Hour
+	maxRetainedRemoteTasks         = 64
 )
 
 type remoteAgentTask struct {
@@ -274,15 +275,92 @@ func (a *Agent) taskBaseContext() context.Context {
 	return a.taskBaseCtx
 }
 
+func isCriticalOutboundFrame(f WSFrame) bool {
+	switch f.Type {
+	case FrameAgentApprovalReq, FrameAgentQuestionReq:
+		return true
+	case FrameAgentEvent:
+		var meta struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(f.Payload, &meta) == nil {
+			return meta.Type == AgentEventDone || meta.Type == AgentEventError
+		}
+		return false
+	default:
+		return false
+	}
+}
+
 func (a *Agent) enqueueOutbound(f WSFrame) {
 	a.wsMu.Lock()
 	defer a.wsMu.Unlock()
-	if len(a.outboundQueue) >= maxOutboundQueueSize {
-		copy(a.outboundQueue, a.outboundQueue[1:])
-		a.outboundQueue[len(a.outboundQueue)-1] = f
+	if len(a.outboundQueue) < maxOutboundQueueSize {
+		a.outboundQueue = append(a.outboundQueue, f)
 		return
 	}
-	a.outboundQueue = append(a.outboundQueue, f)
+	// Prefer evicting the oldest droppable frame (streaming text/tool/status chunk)
+	// before ever evicting critical terminal/control frames.
+	for idx, existing := range a.outboundQueue {
+		if !isCriticalOutboundFrame(existing) {
+			copy(a.outboundQueue[idx:], a.outboundQueue[idx+1:])
+			a.outboundQueue[len(a.outboundQueue)-1] = f
+			return
+		}
+	}
+	// Every queued frame is critical: drop a non-critical incoming frame rather
+	// than evicting a critical frame; otherwise evict the oldest critical frame.
+	if !isCriticalOutboundFrame(f) {
+		return
+	}
+	copy(a.outboundQueue, a.outboundQueue[1:])
+	a.outboundQueue[len(a.outboundQueue)-1] = f
+}
+
+func (a *Agent) requeueOutboundFront(frames []WSFrame) {
+	if len(frames) == 0 {
+		return
+	}
+	a.wsMu.Lock()
+	defer a.wsMu.Unlock()
+	combined := make([]WSFrame, 0, len(frames)+len(a.outboundQueue))
+	combined = append(combined, frames...)
+	combined = append(combined, a.outboundQueue...)
+	for len(combined) > maxOutboundQueueSize {
+		evictIdx := -1
+		for i, f := range combined {
+			if !isCriticalOutboundFrame(f) {
+				evictIdx = i
+				break
+			}
+		}
+		if evictIdx < 0 {
+			evictIdx = 0
+		}
+		combined = append(combined[:evictIdx], combined[evictIdx+1:]...)
+	}
+	a.outboundQueue = combined
+}
+
+func (a *Agent) flushOutboundAndActivate(ctx context.Context, wsc *wsConn, writeFn func(context.Context, WSFrame) error) error {
+	for {
+		a.wsMu.Lock()
+		if len(a.outboundQueue) == 0 {
+			a.wsActive = wsc
+			a.wsMu.Unlock()
+			return nil
+		}
+		queued := append([]WSFrame(nil), a.outboundQueue...)
+		a.outboundQueue = nil
+		a.wsMu.Unlock()
+
+		for i, f := range queued {
+			if werr := writeFn(ctx, f); werr != nil {
+				a.requeueOutboundFront(queued[i:])
+				return werr
+			}
+		}
+	}
 }
 
 func (a *Agent) sendAgentWSFrame(frameType string, payload any, queueIfOffline bool) {
@@ -873,6 +951,21 @@ func (a *Agent) cancelAllTasks(_ string) {
 	}
 }
 
+func effectiveRemoteTurnTimeoutSec(requestedSec, botTimeoutSec int, permMode string) int {
+	timeoutSec := requestedSec
+	if timeoutSec <= 0 {
+		timeoutSec = botTimeoutSec
+	}
+	if timeoutSec <= 0 {
+		timeoutSec = defaultRemoteAgentTimeoutSec
+	}
+	mode := strings.ToLower(strings.TrimSpace(permMode))
+	if mode != "" && mode != config.PermissionModeAuto && timeoutSec < minInteractiveRemoteTimeoutSec {
+		timeoutSec = minInteractiveRemoteTimeoutSec
+	}
+	return timeoutSec
+}
+
 func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, prompt, effectiveMode string, timeoutSec int, turnExtraEnv map[string]string, dispatchSeq int64) {
 	task.turnMu.Lock()
 	defer task.turnMu.Unlock()
@@ -897,12 +990,7 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 		task.extraEnv = filterAgentExtraEnv(turnExtraEnv)
 	}
 
-	if timeoutSec <= 0 {
-		timeoutSec = task.bot.TimeoutSec
-	}
-	if timeoutSec <= 0 {
-		timeoutSec = defaultRemoteAgentTimeoutSec
-	}
+	timeoutSec = effectiveRemoteTurnTimeoutSec(timeoutSec, task.bot.TimeoutSec, effectiveMode)
 	baseCtx := a.taskBaseContext()
 	if baseCtx.Err() != nil {
 		task.mu.Lock()
@@ -1021,6 +1109,7 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 
 	botCopy := task.bot
 	botCopy.PermissionMode = effectiveMode
+	botCopy.TimeoutSec = timeoutSec
 
 	a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{
 		TaskID:      task.taskID,

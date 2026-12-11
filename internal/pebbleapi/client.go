@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -17,12 +18,23 @@ import (
 	"bot-hub/internal/config"
 )
 
+const (
+	defaultCRUDHTTPTimeout     = 2 * time.Minute
+	defaultDialTimeout         = 30 * time.Second
+	defaultDialKeepAlive       = 30 * time.Second
+	defaultTLSHandshakeTimeout = 10 * time.Second
+	defaultExpectContinue      = 1 * time.Second
+	defaultIdleConnTimeout     = 90 * time.Second
+	defaultCRUDHeaderTimeout   = 60 * time.Second
+)
+
 // Client talks to a running Pebble HTTP server on behalf of a bot or operator.
 type Client struct {
 	hubURL               string
 	selfBotID            string
 	configPath           string
 	httpClient           *http.Client
+	longHTTPClient       *http.Client
 	policy               Policy
 	explicitCoordApprove bool
 	hop                  int
@@ -48,6 +60,22 @@ func NewClientFromWorkspace(explicit Options, cwd string) *Client {
 	return newClientResolved(ResolveOptions(explicit, cwd), explicit.CoordinatorCanApprove != nil)
 }
 
+func newBaseTransport(responseHeaderTimeout time.Duration) *http.Transport {
+	return &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   defaultDialTimeout,
+			KeepAlive: defaultDialKeepAlive,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		IdleConnTimeout:       defaultIdleConnTimeout,
+		TLSHandshakeTimeout:   defaultTLSHandshakeTimeout,
+		ExpectContinueTimeout: defaultExpectContinue,
+		ResponseHeaderTimeout: responseHeaderTimeout,
+	}
+}
+
 func newClientResolved(resolved Options, explicitCoordApprove bool) *Client {
 	canApprove := false
 	if resolved.CoordinatorCanApprove != nil {
@@ -58,10 +86,11 @@ func newClientResolved(resolved Options, explicitCoordApprove bool) *Client {
 		hop = *resolved.Hop
 	}
 	return &Client{
-		hubURL:     resolved.HubURL,
-		selfBotID:  resolved.BotID,
-		configPath: resolved.ConfigPath,
-		httpClient: &http.Client{Timeout: 10 * time.Minute},
+		hubURL:         resolved.HubURL,
+		selfBotID:      resolved.BotID,
+		configPath:     resolved.ConfigPath,
+		httpClient:     &http.Client{Timeout: defaultCRUDHTTPTimeout, Transport: newBaseTransport(defaultCRUDHeaderTimeout)},
+		longHTTPClient: &http.Client{Timeout: 0, Transport: newBaseTransport(0)},
 		policy: Policy{
 			Role:                  resolved.Role,
 			CoordinatorCanApprove: canApprove,
@@ -212,9 +241,55 @@ func (c *Client) token() string {
 	return c.cachedToken
 }
 
+func isLongRunningEndpoint(method, path string) bool {
+	cleanPath, rawQuery, _ := strings.Cut(path, "?")
+	cleanPath = strings.TrimRight(cleanPath, "/")
+	if rawQuery != "" {
+		if q, err := url.ParseQuery(rawQuery); err == nil {
+			if w := strings.TrimSpace(q.Get("wait")); w != "" && w != "0" && !strings.EqualFold(w, "false") {
+				return true
+			}
+		}
+	}
+	switch {
+	case cleanPath == "/api/desktop/task",
+		cleanPath == "/api/desktop/takeover/request",
+		cleanPath == "/api/desktop/setup",
+		cleanPath == "/api/memory/dream",
+		cleanPath == "/api/memory/reindex",
+		cleanPath == "/api/memory/import/magpie",
+		cleanPath == "/api/memory/local-embed/install",
+		cleanPath == "/api/update/apply":
+		return true
+	case strings.HasSuffix(cleanPath, "/wait"):
+		return true
+	case method == http.MethodPost && strings.HasPrefix(cleanPath, "/api/bots/") && strings.HasSuffix(cleanPath, "/message"):
+		return true
+	case method == http.MethodPost && strings.HasPrefix(cleanPath, "/api/bots/") && strings.Contains(cleanPath, "/routines/") && strings.HasSuffix(cleanPath, "/run"):
+		return true
+	case method == http.MethodPost && strings.HasPrefix(cleanPath, "/api/nodes/") && strings.HasSuffix(cleanPath, "/call"):
+		return true
+	case method == http.MethodPost && strings.HasPrefix(cleanPath, "/api/projects/") &&
+		(strings.HasSuffix(cleanPath, "/sync") || strings.HasSuffix(cleanPath, "/attach") || strings.HasSuffix(cleanPath, "/checkout")):
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *Client) clientForRequest(method, path string) *http.Client {
+	if isLongRunningEndpoint(method, path) && c.longHTTPClient != nil {
+		return c.longHTTPClient
+	}
+	return c.httpClient
+}
+
 // DoJSON sends a JSON HTTP request to path on the configured Hub, retrying
 // once with a refreshed config apiToken on HTTP 401.
 func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var rawBody []byte
 	if payload != nil {
 		var err error
@@ -224,6 +299,7 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 		}
 	}
 
+	hc := c.clientForRequest(method, path)
 	doOnce := func(tok string) (int, []byte, error) {
 		var bodyReader io.Reader
 		if rawBody != nil {
@@ -239,7 +315,7 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 		if tok != "" {
 			req.Header.Set("Authorization", "Bearer "+tok)
 		}
-		resp, err := c.httpClient.Do(req)
+		resp, err := hc.Do(req)
 		if err != nil {
 			return 0, nil, fmt.Errorf("pebble API unreachable at %s (is `pebble serve` running?): %w", c.hubURL, err)
 		}

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 
 	"bot-hub/internal/config"
 	"bot-hub/internal/pebbleapi"
@@ -21,6 +22,7 @@ const (
 	ToolsetFull = "full"
 
 	defaultMaxRPCFrameBytes = 8 * 1024 * 1024
+	defaultMaxConcurrentRPC = 32
 )
 
 var errRPCFrameTooLarge = errors.New("JSON-RPC frame exceeds maximum size")
@@ -39,6 +41,7 @@ type Server struct {
 	client        *pebbleapi.Client
 	toolset       string
 	maxFrameBytes int
+	maxConcurrent int
 	toolHandler   func(ctx context.Context, name string, rawArgs json.RawMessage) (string, bool)
 }
 
@@ -209,6 +212,22 @@ func readRPCFrame(br *bufio.Reader, maxBytes int) ([]byte, error) {
 	}
 }
 
+func canonicalRPCID(raw json.RawMessage) (string, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return "", false
+	}
+	var s string
+	if json.Unmarshal(trimmed, &s) == nil {
+		return "s:" + s, true
+	}
+	var buf bytes.Buffer
+	if json.Compact(&buf, trimmed) == nil {
+		return "r:" + buf.String(), true
+	}
+	return "r:" + string(trimmed), true
+}
+
 func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -217,8 +236,89 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxRPCFrameBytes
 	}
+	maxConc := s.maxConcurrent
+	if maxConc <= 0 {
+		maxConc = defaultMaxConcurrentRPC
+	}
+
+	serveCtx, serveCancel := context.WithCancel(ctx)
+	defer serveCancel()
+
 	br := bufio.NewReaderSize(r, 64*1024)
-	enc := json.NewEncoder(w)
+	sem := make(chan struct{}, maxConc)
+
+	var (
+		writeMu    sync.Mutex
+		writeErrMu sync.Mutex
+		writeErr   error
+	)
+	recordWriteErr := func(err error) {
+		if err == nil {
+			return
+		}
+		writeErrMu.Lock()
+		if writeErr == nil {
+			writeErr = err
+		}
+		writeErrMu.Unlock()
+		serveCancel()
+	}
+	writeResp := func(resp rpcResponse) error {
+		b, err := json.Marshal(resp)
+		if err != nil {
+			return err
+		}
+		b = append(b, '\n')
+		writeMu.Lock()
+		_, err = w.Write(b)
+		writeMu.Unlock()
+		return err
+	}
+
+	type inFlightReq struct {
+		cancel context.CancelFunc
+	}
+	var inFlightMu sync.Mutex
+	inFlight := make(map[string][]*inFlightReq)
+	registerInFlight := func(idKey string, entry *inFlightReq) {
+		inFlightMu.Lock()
+		inFlight[idKey] = append(inFlight[idKey], entry)
+		inFlightMu.Unlock()
+	}
+	unregisterInFlight := func(idKey string, entry *inFlightReq) {
+		inFlightMu.Lock()
+		list := inFlight[idKey]
+		for i, cur := range list {
+			if cur == entry {
+				list = append(list[:i], list[i+1:]...)
+				break
+			}
+		}
+		if len(list) == 0 {
+			delete(inFlight, idKey)
+		} else {
+			inFlight[idKey] = list
+		}
+		inFlightMu.Unlock()
+	}
+	cancelInFlight := func(rawParams json.RawMessage) {
+		var params struct {
+			RequestID json.RawMessage `json:"requestId"`
+		}
+		if json.Unmarshal(rawParams, &params) != nil {
+			return
+		}
+		idKey, ok := canonicalRPCID(params.RequestID)
+		if !ok {
+			return
+		}
+		inFlightMu.Lock()
+		entries := append([]*inFlightReq(nil), inFlight[idKey]...)
+		inFlightMu.Unlock()
+		for _, entry := range entries {
+			entry.cancel()
+		}
+	}
 
 	type frameResult struct {
 		raw []byte
@@ -241,35 +341,44 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 		}
 	}()
 
+	var (
+		wg      sync.WaitGroup
+		readErr error
+	)
+
+readLoop:
 	for {
-		if err := ctx.Err(); err != nil {
-			return err
+		if serveCtx.Err() != nil {
+			break
 		}
 		var res frameResult
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-serveCtx.Done():
+			break readLoop
 		case res = <-frameCh:
 		}
 		rawLine, err := res.raw, res.err
 		if errors.Is(err, io.EOF) {
-			return nil
+			break
 		}
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if serveCtx.Err() != nil {
+			break
 		}
 		if errors.Is(err, errRPCFrameTooLarge) {
-			if encErr := enc.Encode(rpcResponse{
+			if encErr := writeResp(rpcResponse{
 				JSONRPC: "2.0",
 				ID:      json.RawMessage("null"),
 				Error:   &rpcError{Code: -32600, Message: fmt.Sprintf("request exceeds maximum frame size (%d bytes)", maxBytes)},
 			}); encErr != nil {
-				return encErr
+				recordWriteErr(encErr)
+				break
 			}
 			continue
 		}
 		if err != nil {
-			return err
+			readErr = err
+			serveCancel()
+			break
 		}
 		line := strings.TrimSpace(string(rawLine))
 		if line == "" {
@@ -277,29 +386,66 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 		}
 		var req rpcRequest
 		if err := json.Unmarshal([]byte(line), &req); err != nil {
-			if encErr := enc.Encode(rpcResponse{
+			if encErr := writeResp(rpcResponse{
 				JSONRPC: "2.0",
 				ID:      json.RawMessage("null"),
 				Error:   &rpcError{Code: -32700, Message: "parse error"},
 			}); encErr != nil {
-				return encErr
+				recordWriteErr(encErr)
+				break
 			}
 			continue
 		}
 
-		// Notifications have no ID and expect no response.
-		if len(req.ID) == 0 || string(req.ID) == "null" {
+		// Notifications have no ID (or id: null) and expect no response.
+		idKey, hasID := canonicalRPCID(req.ID)
+		if !hasID {
+			if req.Method == "notifications/cancelled" {
+				cancelInFlight(req.Params)
+			}
 			continue
 		}
 
-		resp := s.handle(ctx, req)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err := enc.Encode(resp); err != nil {
-			return err
-		}
+		reqCtx, reqCancel := context.WithCancel(serveCtx)
+		entry := &inFlightReq{cancel: reqCancel}
+		registerInFlight(idKey, entry)
+
+		wg.Add(1)
+		go func(req rpcRequest, idKey string, entry *inFlightReq, reqCtx context.Context, reqCancel context.CancelFunc) {
+			defer wg.Done()
+			defer reqCancel()
+			defer unregisterInFlight(idKey, entry)
+
+			if req.Method != "ping" {
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-reqCtx.Done():
+					return
+				}
+			}
+
+			resp := s.handle(reqCtx, req)
+			if reqCtx.Err() != nil {
+				return
+			}
+			if werr := writeResp(resp); werr != nil {
+				recordWriteErr(werr)
+			}
+		}(req, idKey, entry, reqCtx, reqCancel)
 	}
+
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	writeErrMu.Lock()
+	werr := writeErr
+	writeErrMu.Unlock()
+	if werr != nil {
+		return werr
+	}
+	return readErr
 }
 
 func (s *Server) handle(ctx context.Context, req rpcRequest) (resp rpcResponse) {

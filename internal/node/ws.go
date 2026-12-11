@@ -18,11 +18,13 @@ import (
 )
 
 const (
-	wsReadLimitBytes  = 16 << 20
-	wsHelloTimeout    = 10 * time.Second
-	wsWriteTimeout    = 5 * time.Second
-	wsKeepalivePeriod = 20 * time.Second
-	wsPromptWaitLimit = 15 * time.Minute
+	wsReadLimitBytes              = 16 << 20
+	wsHelloTimeout                = 10 * time.Second
+	wsWriteTimeout                = 5 * time.Second
+	wsKeepalivePeriod             = 20 * time.Second
+	wsPromptWaitLimit             = 15 * time.Minute
+	maxPendingPromptFramesPerNode = 64
+	pendingPromptGraceBuffer      = 15 * time.Second
 )
 
 // wsMaxConcurrentPrompts caps concurrent in-flight approval/question handler
@@ -226,13 +228,26 @@ type AgentQuestionResponse struct {
 }
 
 type wsConn struct {
-	conn    *websocket.Conn
-	writeMu sync.Mutex
+	conn      *websocket.Conn
+	writeMu   sync.Mutex
+	readyCh   chan struct{}
+	readyOnce sync.Once
 }
 
 func newWSConn(c *websocket.Conn) *wsConn {
 	c.SetReadLimit(wsReadLimitBytes)
 	return &wsConn{conn: c}
+}
+
+func newServerWSConn(c *websocket.Conn) *wsConn {
+	c.SetReadLimit(wsReadLimitBytes)
+	return &wsConn{conn: c, readyCh: make(chan struct{})}
+}
+
+func (w *wsConn) markReady() {
+	if w.readyCh != nil {
+		w.readyOnce.Do(func() { close(w.readyCh) })
+	}
 }
 
 func encodeWSFrame(frameType string, payload any) (WSFrame, error) {
@@ -247,7 +262,7 @@ func encodeWSFrame(frameType string, payload any) (WSFrame, error) {
 	return WSFrame{Type: frameType, Payload: raw}, nil
 }
 
-func (w *wsConn) writeRawFrame(ctx context.Context, frame WSFrame) error {
+func (w *wsConn) writeRawFrameImmediate(ctx context.Context, frame WSFrame) error {
 	b, err := json.Marshal(frame)
 	if err != nil {
 		return err
@@ -257,6 +272,25 @@ func (w *wsConn) writeRawFrame(ctx context.Context, frame WSFrame) error {
 	wctx, cancel := context.WithTimeout(ctx, wsWriteTimeout)
 	defer cancel()
 	return w.conn.Write(wctx, websocket.MessageText, b)
+}
+
+func (w *wsConn) writeFrameImmediate(ctx context.Context, frameType string, payload any) error {
+	frame, err := encodeWSFrame(frameType, payload)
+	if err != nil {
+		return err
+	}
+	return w.writeRawFrameImmediate(ctx, frame)
+}
+
+func (w *wsConn) writeRawFrame(ctx context.Context, frame WSFrame) error {
+	if w.readyCh != nil {
+		select {
+		case <-w.readyCh:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return w.writeRawFrameImmediate(ctx, frame)
 }
 
 func (w *wsConn) writeFrame(ctx context.Context, frameType string, payload any) error {
@@ -288,10 +322,197 @@ func (r *Registry) ServeWS(ctx context.Context, rawConn *websocket.Conn) {
 	r.ServeWSWithAuth(ctx, rawConn, NodeAuth{})
 }
 
+type pendingPromptFrame struct {
+	taskID    string
+	frame     WSFrame
+	expiresAt time.Time
+}
+
+// registryPendingPromptStore retains resolved approval/question response frames
+// briefly when a node is in its disconnect grace window so reconnect flushes them
+// instead of leaving the node hung.
+// Lock ordering: always acquire Registry.mu before registryPendingPromptStore.mu.
+var registryPendingPromptStore = struct {
+	mu    sync.Mutex
+	byReg map[*Registry]map[string][]pendingPromptFrame
+}{
+	byReg: make(map[*Registry]map[string][]pendingPromptFrame),
+}
+
+func (r *Registry) retainPendingPromptFrameLocked(nodeID, taskID string, frame WSFrame, grace time.Duration) {
+	ttl := grace + pendingPromptGraceBuffer
+	if grace <= 0 {
+		ttl = defaultDisconnectGracePeriod + pendingPromptGraceBuffer
+	}
+	now := time.Now()
+	exp := now.Add(ttl)
+
+	registryPendingPromptStore.mu.Lock()
+	byNode := registryPendingPromptStore.byReg[r]
+	if byNode == nil {
+		byNode = make(map[string][]pendingPromptFrame)
+		registryPendingPromptStore.byReg[r] = byNode
+	}
+	existing := byNode[nodeID]
+	kept := existing[:0]
+	for _, pf := range existing {
+		if now.Before(pf.expiresAt) {
+			kept = append(kept, pf)
+		}
+	}
+	kept = append(kept, pendingPromptFrame{
+		taskID:    taskID,
+		frame:     frame,
+		expiresAt: exp,
+	})
+	if len(kept) > maxPendingPromptFramesPerNode {
+		kept = append([]pendingPromptFrame(nil), kept[len(kept)-maxPendingPromptFramesPerNode:]...)
+	}
+	byNode[nodeID] = kept
+	registryPendingPromptStore.mu.Unlock()
+
+	time.AfterFunc(ttl+50*time.Millisecond, func() {
+		r.pruneExpiredPendingPrompts(nodeID)
+	})
+}
+
+func (r *Registry) requeuePendingPromptFrames(nodeID string, frames []pendingPromptFrame) {
+	if len(frames) == 0 {
+		return
+	}
+	now := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	var valid []pendingPromptFrame
+	for _, pf := range frames {
+		if !now.Before(pf.expiresAt) {
+			continue
+		}
+		task := r.agentTasks[pf.taskID]
+		if task == nil || task.nodeID != nodeID || !task.running {
+			continue
+		}
+		valid = append(valid, pf)
+	}
+	if len(valid) == 0 {
+		return
+	}
+
+	registryPendingPromptStore.mu.Lock()
+	byNode := registryPendingPromptStore.byReg[r]
+	if byNode == nil {
+		byNode = make(map[string][]pendingPromptFrame)
+		registryPendingPromptStore.byReg[r] = byNode
+	}
+	combined := make([]pendingPromptFrame, 0, len(valid)+len(byNode[nodeID]))
+	combined = append(combined, valid...)
+	for _, pf := range byNode[nodeID] {
+		if now.Before(pf.expiresAt) {
+			combined = append(combined, pf)
+		}
+	}
+	if len(combined) > maxPendingPromptFramesPerNode {
+		combined = append([]pendingPromptFrame(nil), combined[len(combined)-maxPendingPromptFramesPerNode:]...)
+	}
+	byNode[nodeID] = combined
+	registryPendingPromptStore.mu.Unlock()
+}
+
+func (r *Registry) takePendingPromptFramesLocked(nodeID string) []pendingPromptFrame {
+	now := time.Now()
+	registryPendingPromptStore.mu.Lock()
+	byNode := registryPendingPromptStore.byReg[r]
+	var raw []pendingPromptFrame
+	if byNode != nil {
+		raw = byNode[nodeID]
+		delete(byNode, nodeID)
+		if len(byNode) == 0 {
+			delete(registryPendingPromptStore.byReg, r)
+		}
+	}
+	registryPendingPromptStore.mu.Unlock()
+	if len(raw) == 0 {
+		return nil
+	}
+	var out []pendingPromptFrame
+	for _, pf := range raw {
+		if !now.Before(pf.expiresAt) {
+			continue
+		}
+		task := r.agentTasks[pf.taskID]
+		if task == nil || task.nodeID != nodeID || !task.running {
+			continue
+		}
+		out = append(out, pf)
+	}
+	return out
+}
+
+func (r *Registry) clearPendingPromptFramesLocked(nodeID, taskID string) {
+	registryPendingPromptStore.mu.Lock()
+	defer registryPendingPromptStore.mu.Unlock()
+	byNode := registryPendingPromptStore.byReg[r]
+	if byNode == nil {
+		return
+	}
+	if taskID == "" {
+		delete(byNode, nodeID)
+	} else if cur := byNode[nodeID]; len(cur) > 0 {
+		kept := cur[:0]
+		for _, pf := range cur {
+			if pf.taskID != taskID {
+				kept = append(kept, pf)
+			}
+		}
+		if len(kept) == 0 {
+			delete(byNode, nodeID)
+		} else {
+			byNode[nodeID] = kept
+		}
+	}
+	if len(byNode) == 0 {
+		delete(registryPendingPromptStore.byReg, r)
+	}
+}
+
+func (r *Registry) pruneExpiredPendingPrompts(nodeID string) {
+	now := time.Now()
+	registryPendingPromptStore.mu.Lock()
+	defer registryPendingPromptStore.mu.Unlock()
+	byNode := registryPendingPromptStore.byReg[r]
+	if byNode == nil {
+		return
+	}
+	cur := byNode[nodeID]
+	if len(cur) == 0 {
+		delete(byNode, nodeID)
+		if len(byNode) == 0 {
+			delete(registryPendingPromptStore.byReg, r)
+		}
+		return
+	}
+	kept := cur[:0]
+	for _, pf := range cur {
+		if now.Before(pf.expiresAt) {
+			kept = append(kept, pf)
+		}
+	}
+	if len(kept) == 0 {
+		delete(byNode, nodeID)
+	} else {
+		byNode[nodeID] = kept
+	}
+	if len(byNode) == 0 {
+		delete(registryPendingPromptStore.byReg, r)
+	}
+}
+
 // ServeWSWithAuth runs the Hub-side lifecycle for a node WebSocket connection,
 // enforcing credential-to-node ownership binding via auth.
 func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn, auth NodeAuth) {
-	wsc := newWSConn(rawConn)
+	wsc := newServerWSConn(rawConn)
+	defer wsc.markReady()
 	defer rawConn.CloseNow()
 
 	helloCtx, helloCancel := context.WithTimeout(ctx, wsHelloTimeout)
@@ -301,7 +522,7 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 		return
 	}
 	if firstFrame.Type != FrameHello {
-		_ = wsc.writeFrame(ctx, FrameHelloAck, WSHelloAckPayload{
+		_ = wsc.writeFrameImmediate(ctx, FrameHelloAck, WSHelloAckPayload{
 			OK:              false,
 			ProtocolVersion: protocol.CurrentProtocol,
 			Error:           "expected hello frame",
@@ -312,7 +533,7 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 
 	var hello WSHelloPayload
 	if err := json.Unmarshal(firstFrame.Payload, &hello); err != nil {
-		_ = wsc.writeFrame(ctx, FrameHelloAck, WSHelloAckPayload{
+		_ = wsc.writeFrameImmediate(ctx, FrameHelloAck, WSHelloAckPayload{
 			OK:              false,
 			ProtocolVersion: protocol.CurrentProtocol,
 			Error:           "invalid hello payload",
@@ -321,9 +542,9 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 		return
 	}
 
-	nodeID, prevWS, info, orphanedTasks, hooks, changed, err := r.registerWSNode(hello, wsc, auth)
+	nodeID, prevWS, info, orphanedTasks, pendingPrompts, hooks, changed, err := r.registerWSNode(hello, wsc, auth)
 	if err != nil {
-		_ = wsc.writeFrame(ctx, FrameHelloAck, WSHelloAckPayload{
+		_ = wsc.writeFrameImmediate(ctx, FrameHelloAck, WSHelloAckPayload{
 			OK:              false,
 			ProtocolVersion: protocol.CurrentProtocol,
 			Error:           err.Error(),
@@ -339,15 +560,25 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 	graceSec := int(r.disconnectGracePeriod.Seconds())
 	r.mu.Unlock()
 
-	if err := wsc.writeFrame(ctx, FrameHelloAck, WSHelloAckPayload{
+	if err := wsc.writeFrameImmediate(ctx, FrameHelloAck, WSHelloAckPayload{
 		OK:              true,
 		NodeID:          nodeID,
 		ProtocolVersion: protocol.CurrentProtocol,
 		Capabilities:    protocol.NormalizeCapabilities([]string{protocol.CapNodeWS, protocol.CapNodeAgentExec, protocol.CapNodeWorkspaces, protocol.CapNodeProjectSync}),
 		GracePeriodSec:  graceSec,
 	}); err != nil {
+		r.requeuePendingPromptFrames(nodeID, pendingPrompts)
 		r.handleWSDisconnect(nodeID, wsc)
 		return
+	}
+	wsc.markReady()
+
+	for i, pf := range pendingPrompts {
+		if werr := wsc.writeRawFrame(ctx, pf.frame); werr != nil {
+			r.requeuePendingPromptFrames(nodeID, pendingPrompts[i:])
+			r.handleWSDisconnect(nodeID, wsc)
+			return
+		}
 	}
 
 	if changed {
@@ -401,9 +632,17 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 		case FrameHello:
 			var upd WSHelloPayload
 			if json.Unmarshal(frame.Payload, &upd) == nil && strings.TrimSpace(upd.ID) == nodeID {
-				_, _, _, _, _, chg, uerr := r.registerWSNode(upd, wsc, auth)
-				if uerr == nil && chg {
-					r.notify()
+				_, _, _, _, latePrompts, _, chg, uerr := r.registerWSNode(upd, wsc, auth)
+				if uerr == nil {
+					for i, pf := range latePrompts {
+						if werr := wsc.writeRawFrame(connCtx, pf.frame); werr != nil {
+							r.requeuePendingPromptFrames(nodeID, latePrompts[i:])
+							return
+						}
+					}
+					if chg {
+						r.notify()
+					}
 				}
 			}
 		case FramePing:
@@ -475,10 +714,10 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 	}
 }
 
-func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAuth) (string, *wsConn, NodeInfo, []*agentTaskEntry, NodeLifecycleHooks, bool, error) {
+func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAuth) (string, *wsConn, NodeInfo, []*agentTaskEntry, []pendingPromptFrame, NodeLifecycleHooks, bool, error) {
 	id := strings.TrimSpace(hello.ID)
 	if !IsValidNodeID(id) {
-		return "", nil, NodeInfo{}, nil, NodeLifecycleHooks{}, false, fmt.Errorf("invalid node id %q", hello.ID)
+		return "", nil, NodeInfo{}, nil, nil, NodeLifecycleHooks{}, false, fmt.Errorf("invalid node id %q", hello.ID)
 	}
 	name := strings.TrimSpace(hello.Name)
 	if name == "" {
@@ -495,7 +734,7 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 
 	e, ok := r.nodes[id]
 	if err := r.authorizeNodeBindingLocked(id, e, ok, now, auth); err != nil {
-		return "", nil, NodeInfo{}, nil, NodeLifecycleHooks{}, false, err
+		return "", nil, NodeInfo{}, nil, nil, NodeLifecycleHooks{}, false, err
 	}
 	if !ok {
 		e = &nodeEntry{cmdCh: make(chan Command, 8), activeTasks: make(map[string]struct{})}
@@ -586,7 +825,9 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 		}
 	}
 
-	return id, prevWS, snapshotInfoLocked(e, now), orphaned, r.hooks, changed, nil
+	pendingPrompts := r.takePendingPromptFramesLocked(id)
+
+	return id, prevWS, snapshotInfoLocked(e, now), orphaned, pendingPrompts, r.hooks, changed, nil
 }
 
 func (r *Registry) touchWSNode(nodeID string, wsc *wsConn) {
@@ -645,6 +886,7 @@ func (r *Registry) handleWSDisconnect(nodeID string, wsc *wsConn) {
 			e.connected = false
 		}
 		lostTasks, offlineHook = r.failNodeTasksLocked(e)
+		r.clearPendingPromptFramesLocked(nodeID, "")
 	}
 	r.mu.Unlock()
 
@@ -671,6 +913,7 @@ func (r *Registry) expireGrace(nodeID string, targetEntry *nodeEntry) {
 	e.graceTimer = nil
 	e.connected = false
 	lostTasks, offlineHook := r.failNodeTasksLocked(e)
+	r.clearPendingPromptFramesLocked(nodeID, "")
 	r.mu.Unlock()
 
 	r.notifyLostTasks(nodeID, lostTasks, offlineHook, "remote device node offline (disconnect grace period expired)")
@@ -902,6 +1145,7 @@ func (r *Registry) CancelAgentTaskWithDispatch(ctx context.Context, nodeID, task
 		if task != nil {
 			taskSeq = task.dispatchSeq
 			delete(r.agentTasks, taskID)
+			r.clearPendingPromptFramesLocked(targetID, taskID)
 			if task.running {
 				task.running = false
 				if task.cancel != nil {
@@ -978,6 +1222,7 @@ func (r *Registry) handleAgentEvent(nodeID string, evt AgentEvent) {
 		if e, ok := r.nodes[nodeID]; ok {
 			delete(e.activeTasks, evt.TaskID)
 		}
+		r.clearPendingPromptFramesLocked(nodeID, evt.TaskID)
 		task.running = false
 		if task.cancel != nil {
 			task.cancel()
@@ -994,6 +1239,59 @@ func (r *Registry) handleAgentEvent(nodeID string, evt AgentEvent) {
 
 	if onEvent != nil {
 		onEvent(evt)
+	}
+}
+
+func (r *Registry) sendOrQueuePromptResponse(nodeID, taskID, frameType string, payload any) {
+	frame, err := encodeWSFrame(frameType, payload)
+	if err != nil {
+		return
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		r.mu.Lock()
+		e, ok := r.nodes[nodeID]
+		task := r.agentTasks[taskID]
+		taskActive := task != nil && task.nodeID == nodeID && task.running
+		if !ok || !taskActive {
+			var wsc *wsConn
+			if ok {
+				wsc = e.ws
+			}
+			r.mu.Unlock()
+			if wsc != nil {
+				_ = wsc.writeRawFrame(context.Background(), frame)
+			}
+			return
+		}
+		wsc := e.ws
+		if wsc == nil {
+			if e.inGrace {
+				r.retainPendingPromptFrameLocked(nodeID, taskID, frame, r.disconnectGracePeriod)
+			}
+			r.mu.Unlock()
+			return
+		}
+		r.mu.Unlock()
+
+		if werr := wsc.writeRawFrame(context.Background(), frame); werr == nil {
+			return
+		}
+
+		// Write failed on wsc. Re-check under r.mu: either a newer WS already
+		// replaced wsc (retry once), or the node is disconnecting into its grace window.
+		r.mu.Lock()
+		e2, ok2 := r.nodes[nodeID]
+		task2 := r.agentTasks[taskID]
+		stillActive := task2 != nil && task2.nodeID == nodeID && task2.running
+		if ok2 && stillActive && e2.ws != nil && e2.ws != wsc {
+			r.mu.Unlock()
+			continue
+		}
+		if ok2 && stillActive && (e2.inGrace || (e2.ws == wsc && r.disconnectGracePeriod > 0)) {
+			r.retainPendingPromptFrameLocked(nodeID, taskID, frame, r.disconnectGracePeriod)
+		}
+		r.mu.Unlock()
+		return
 	}
 }
 
@@ -1038,7 +1336,7 @@ func (r *Registry) handleAgentApprovalReq(nodeID string, req AgentApprovalReques
 			respMsg.Response = resp
 		}
 	}
-	_ = r.sendWSFrameToNode(context.Background(), nodeID, FrameAgentApprovalResp, respMsg)
+	r.sendOrQueuePromptResponse(nodeID, req.TaskID, FrameAgentApprovalResp, respMsg)
 }
 
 func (r *Registry) handleAgentQuestionReq(nodeID string, req AgentQuestionRequest) {
@@ -1082,5 +1380,5 @@ func (r *Registry) handleAgentQuestionReq(nodeID string, req AgentQuestionReques
 			respMsg.Response = resp
 		}
 	}
-	_ = r.sendWSFrameToNode(context.Background(), nodeID, FrameAgentQuestionResp, respMsg)
+	r.sendOrQueuePromptResponse(nodeID, req.TaskID, FrameAgentQuestionResp, respMsg)
 }
