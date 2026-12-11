@@ -791,8 +791,19 @@ func (h *Hub) MessageBotAsyncWithDelivery(ctx context.Context, fromBotID, toBotI
 	})
 }
 
-func (h *Hub) prepareTurnJob(ctx context.Context, botID, prompt string, opts SendOptions, withResp bool) (*botLane, turnJob, string, error) {
-	if h.IsDraining() && opts.Hop == 0 && (opts.FromBotID == "" || !h.isBotActiveForDrain(opts.FromBotID)) {
+func (h *Hub) enqueueTurnJob(ctx context.Context, botID, prompt string, opts SendOptions, withResp, blocking bool) (*botLane, turnJob, string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if blocking {
+		select {
+		case <-ctx.Done():
+			return nil, turnJob{}, "", ctx.Err()
+		default:
+		}
+	}
+	fromActive := opts.FromBotID != "" && h.isBotActiveForDrain(opts.FromBotID)
+	if h.IsDraining() && opts.Hop == 0 && !fromActive {
 		return nil, turnJob{}, "", ErrHubDraining
 	}
 	h.lanesMu.RLock()
@@ -804,6 +815,63 @@ func (h *Hub) prepareTurnJob(ctx context.Context, botID, prompt string, opts Sen
 	h.lanesMu.RUnlock()
 	if !ok {
 		return nil, turnJob{}, "", fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
+	}
+
+	// Reserve a queue slot BEFORE persisting the user message into SQLite or
+	// emitting timeline events so queue-full, shutdown, or context cancellation
+	// never leaves an orphaned user message behind.
+	select {
+	case <-lane.stopCh:
+		return nil, turnJob{}, "", ErrHubClosed
+	default:
+	}
+	if lane.slots != nil {
+		if blocking {
+			select {
+			case lane.slots <- struct{}{}:
+			case <-ctx.Done():
+				return nil, turnJob{}, "", ctx.Err()
+			case <-lane.stopCh:
+				return nil, turnJob{}, "", ErrHubClosed
+			}
+		} else {
+			select {
+			case lane.slots <- struct{}{}:
+			case <-lane.stopCh:
+				return nil, turnJob{}, "", ErrHubClosed
+			default:
+				return nil, turnJob{}, "", fmt.Errorf("bot %q: %w", botID, ErrBotQueueFull)
+			}
+		}
+	}
+	releaseSlot := func() {
+		if lane.slots != nil {
+			select {
+			case <-lane.slots:
+			default:
+			}
+		}
+	}
+
+	// Re-check drain active status before acquiring enqueueMu (isBotActiveForDrain
+	// acquires lanesMu, and beginStop locks lanesMu -> enqueueMu).
+	fromActive = opts.FromBotID != "" && h.isBotActiveForDrain(opts.FromBotID)
+
+	lane.enqueueMu.Lock()
+	if lane.stopping {
+		lane.enqueueMu.Unlock()
+		releaseSlot()
+		return nil, turnJob{}, "", ErrHubClosed
+	}
+	if blocking && ctx.Err() != nil {
+		lane.enqueueMu.Unlock()
+		releaseSlot()
+		return nil, turnJob{}, "", ctx.Err()
+	}
+	if h.IsDraining() && opts.Hop == 0 && !fromActive {
+		lane.enqueueMu.Unlock()
+		releaseSlot()
+		return nil, turnJob{}, "", ErrHubDraining
 	}
 
 	role := "user"
@@ -862,31 +930,21 @@ func (h *Hub) prepareTurnJob(ctx context.Context, botID, prompt string, opts Sen
 	if withResp {
 		job.respCh = make(chan turnResponse, 1)
 	}
+	lane.queued.Add(1)
+	lane.ch <- job
+	lane.enqueueMu.Unlock()
+
+	h.emitStatus(lane)
+	h.notifyDrainState()
 	return lane, job, userMsg.ID, nil
 }
 
 // Send enqueues a turn on the bot's single-lane serialized goroutine.
 // Different bots execute concurrently without blocking each other.
 func (h *Hub) Send(ctx context.Context, botID, prompt string, opts SendOptions) (*harness.TurnResult, error) {
-	lane, job, _, err := h.prepareTurnJob(ctx, botID, prompt, opts, true)
+	lane, job, _, err := h.enqueueTurnJob(ctx, botID, prompt, opts, true, true)
 	if err != nil {
 		return nil, err
-	}
-
-	lane.queued.Add(1)
-	h.emitStatus(lane)
-	h.notifyDrainState()
-	select {
-	case lane.ch <- job:
-	case <-ctx.Done():
-		lane.queued.Add(-1)
-		h.emitStatus(lane)
-		h.notifyDrainState()
-		return nil, ctx.Err()
-	case <-lane.stopCh:
-		lane.queued.Add(-1)
-		h.notifyDrainState()
-		return nil, ErrHubClosed
 	}
 
 	select {
@@ -910,46 +968,11 @@ var ErrBotQueueFull = errors.New("bot message queue is full")
 // SendAsync persists the user message and enqueues the turn on the bot's lane
 // using a hub-scoped context, returning immediately without waiting for the turn.
 func (h *Hub) SendAsync(botID, prompt string, opts SendOptions) (string, error) {
-	if h.IsDraining() && opts.Hop == 0 && (opts.FromBotID == "" || !h.isBotActiveForDrain(opts.FromBotID)) {
-		return "", ErrHubDraining
-	}
-	h.lanesMu.RLock()
-	lane, ok := h.lanes[botID]
-	h.lanesMu.RUnlock()
-	if !ok {
-		return "", fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
-	}
-	select {
-	case <-lane.stopCh:
-		return "", ErrHubClosed
-	default:
-	}
-	if lane.queued.Load() >= int64(cap(lane.ch)) {
-		return "", fmt.Errorf("bot %q: %w", botID, ErrBotQueueFull)
-	}
-
-	lane, job, msgID, err := h.prepareTurnJob(h.TurnContext(), botID, prompt, opts, false)
+	_, _, msgID, err := h.enqueueTurnJob(h.TurnContext(), botID, prompt, opts, false, false)
 	if err != nil {
 		return "", err
 	}
-
-	lane.queued.Add(1)
-	h.emitStatus(lane)
-	h.notifyDrainState()
-	select {
-	case lane.ch <- job:
-		return msgID, nil
-	case <-lane.stopCh:
-		lane.queued.Add(-1)
-		h.emitStatus(lane)
-		h.notifyDrainState()
-		return "", ErrHubClosed
-	default:
-		lane.queued.Add(-1)
-		h.emitStatus(lane)
-		h.notifyDrainState()
-		return "", fmt.Errorf("bot %q: %w", botID, ErrBotQueueFull)
-	}
+	return msgID, nil
 }
 
 // Interrupt cancels the bot's running turn and any active isolated tasks, if any.

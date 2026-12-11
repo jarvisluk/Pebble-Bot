@@ -58,6 +58,7 @@ func newTaskTestHub(t *testing.T, th harness.Harness, mutCfg func(*config.HubCon
 		mutCfg(cfg)
 	}
 	h := New(cfg, store, msgStore, reg)
+	h.setTurnRetryBackoff(func(int) time.Duration { return time.Millisecond })
 	t.Cleanup(func() { h.Close() })
 	return h, store
 }
@@ -692,4 +693,128 @@ func TestBotTaskDesktopUnificationAndTakeover(t *testing.T) {
 	if !sawChunk || !sawTool || !sawTakeover {
 		t.Fatalf("expected chunk, tool_use, and takeover events, got %+v", events)
 	}
+}
+
+func TestExecuteBotTaskTurnTransientRetryAndSafetyGuards(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("retries_transient_503_and_succeeds_on_third_attempt", func(t *testing.T) {
+		t.Parallel()
+		var attempts atomic.Int32
+		th := &taskTestHarness{
+			kind: "taskretryok",
+			fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+				n := attempts.Add(1)
+				if n == 1 {
+					return nil, errors.New("HTTP 503 Service Unavailable")
+				}
+				if n == 2 {
+					return nil, errors.New("read tcp: connection reset by peer")
+				}
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_retry_ok", Text: "recovered"}, nil
+			},
+		}
+		h, _ := newTaskTestHub(t, th, nil)
+		tk, err := h.SpawnTask(ctx, TaskSpawnRequest{
+			BotID:    "ops",
+			Prompt:   "run check",
+			Delivery: state.TaskDeliverySilent,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done, err := h.WaitTask(ctx, tk.ID)
+		if err != nil || done.Status != state.TaskStatusCompleted || done.Output != "recovered" {
+			t.Fatalf("expected task to recover on 3rd attempt, got done=%+v err=%v", done, err)
+		}
+		if got := attempts.Load(); got != 3 {
+			t.Fatalf("attempts = %d, want 3", got)
+		}
+	})
+
+	t.Run("does_not_retry_after_tool_invocation_or_timeout", func(t *testing.T) {
+		t.Parallel()
+		var toolAttempts atomic.Int32
+		var timeoutAttempts atomic.Int32
+		th := &taskTestHarness{
+			kind: "taskretrysafe",
+			fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+				if strings.Contains(opts.Prompt, "with-tool") {
+					toolAttempts.Add(1)
+					if opts.OnToolUse != nil {
+						opts.OnToolUse("bash")
+					}
+					return nil, errors.New("HTTP 429 Too Many Requests")
+				}
+				timeoutAttempts.Add(1)
+				return nil, errors.New("bot timed out after 30s")
+			},
+		}
+		h, _ := newTaskTestHub(t, th, nil)
+
+		tkTool, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Prompt: "with-tool", Delivery: state.TaskDeliverySilent})
+		if err != nil {
+			t.Fatal(err)
+		}
+		doneTool, err := h.WaitTask(ctx, tkTool.ID)
+		if err != nil || doneTool.Status != state.TaskStatusFailed {
+			t.Fatalf("expected failed task after tool+429, got %+v err=%v", doneTool, err)
+		}
+		if got := toolAttempts.Load(); got != 1 {
+			t.Fatalf("tool task must not retry after tool invocation; attempts = %d, want 1", got)
+		}
+
+		tkTO, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Prompt: "will-timeout", Delivery: state.TaskDeliverySilent})
+		if err != nil {
+			t.Fatal(err)
+		}
+		doneTO, err := h.WaitTask(ctx, tkTO.ID)
+		if err != nil || doneTO.Status != state.TaskStatusFailed {
+			t.Fatalf("expected failed task after timeout, got %+v err=%v", doneTO, err)
+		}
+		if got := timeoutAttempts.Load(); got != 1 {
+			t.Fatalf("timeout task must not retry; attempts = %d, want 1", got)
+		}
+	})
+
+	t.Run("cancel_aborts_backoff_sleep_immediately", func(t *testing.T) {
+		t.Parallel()
+		var attempts atomic.Int32
+		firstFailed := make(chan struct{})
+		th := &taskTestHarness{
+			kind: "taskretrycancel",
+			fn: func(_ context.Context, _ harness.RunOptions) (*harness.TurnResult, error) {
+				if attempts.Add(1) == 1 {
+					close(firstFailed)
+				}
+				return nil, errors.New("HTTP 502 Bad Gateway")
+			},
+		}
+		h, _ := newTaskTestHub(t, th, nil)
+		h.setTurnRetryBackoff(func(int) time.Duration { return 10 * time.Second })
+
+		tk, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Prompt: "cancel during backoff", Delivery: state.TaskDeliverySilent})
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-firstFailed
+		// Give executeBotTaskTurn a brief moment to enter backoff sleep, then cancel.
+		time.Sleep(20 * time.Millisecond)
+		start := time.Now()
+		if _, err := h.CancelTask(tk.ID); err != nil {
+			t.Fatalf("CancelTask: %v", err)
+		}
+		done, err := h.WaitTask(ctx, tk.ID)
+		elapsed := time.Since(start)
+		if err != nil || done.Status != state.TaskStatusCancelled {
+			t.Fatalf("expected cancelled task, got %+v err=%v", done, err)
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("CancelTask took %s; expected immediate abort during 10s retry backoff", elapsed)
+		}
+		if got := attempts.Load(); got != 1 {
+			t.Fatalf("expected 1 attempt before cancel during backoff, got %d", got)
+		}
+	})
 }

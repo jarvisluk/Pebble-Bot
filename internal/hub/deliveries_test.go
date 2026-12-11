@@ -135,6 +135,7 @@ func TestTaskFollowUpsPreservedAcrossFailureQuotaPauseAndCancelDeadLetter(t *tes
 
 	// 1. Quota pause preserves queued follow-ups in SQLite and delivers them coalesced after model/harness failover.
 	turn1Entered := make(chan struct{})
+	var turn1EnteredOnce sync.Once
 	releaseTurn1 := make(chan struct{})
 	var backupMu sync.Mutex
 	var backupPrompts []string
@@ -143,7 +144,7 @@ func TestTaskFollowUpsPreservedAcrossFailureQuotaPauseAndCancelDeadLetter(t *tes
 		kind: "qprimary",
 		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 			if opts.ExtraEnv["PEBBLE_RIPPLE_ALIAS"] == "worker" {
-				close(turn1Entered)
+				turn1EnteredOnce.Do(func() { close(turn1Entered) })
 				<-releaseTurn1
 				return nil, errors.New("HTTP 429 resource_exhausted: quota exceeded")
 			}
@@ -300,7 +301,7 @@ func TestHubStartupRecoversInFlightDeliveriesWithoutAutoRerun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Interrupted running task with stale in_flight delivery -> SettleInterruptedTasks makes it failed -> RecoverInFlightDeliveries marks delivery dead.
+	// 1. Interrupted running task with stale in_flight delivery -> SettleInterruptedTasks makes it failed -> RecoverInFlightDeliveries marks delivery dead (never auto-rerun).
 	runningTask, err := st.CreateBotTask(state.BotTask{BotID: "ops", Prompt: "interrupted", Status: state.TaskStatusRunning})
 	if err != nil {
 		t.Fatal(err)
@@ -308,24 +309,49 @@ func TestHubStartupRecoversInFlightDeliveriesWithoutAutoRerun(t *testing.T) {
 	_, _ = st.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetTask, TargetID: runningTask.ID, Source: "followup"})
 	_, _ = st.ClaimPendingDeliveries(state.DeliveryTargetTask, runningTask.ID, 1, 1)
 
-	// 2. Non-terminal waiting task with stale in_flight delivery -> resets to pending without auto-rerunning harness!
+	// 2. Quota-paused task with stale in_flight delivery -> resets to pending without auto-waking until model switch.
+	pausedTask, err := st.CreateBotTask(state.BotTask{BotID: "ops", Prompt: "paused", Status: state.TaskStatusPausedQuota})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = st.EnqueueAgentDelivery(state.AgentDelivery{
+		TargetKind:  state.DeliveryTargetTask,
+		TargetID:    pausedTask.ID,
+		Source:      "followup",
+		PayloadJSON: encodeTaskDeliveryPayload(taskDeliveryPayload{Text: "stay-paused"}),
+	})
+	_, _ = st.ClaimPendingDeliveries(state.DeliveryTargetTask, pausedTask.ID, 2, 1)
+
+	// 3. Non-terminal waiting task with stale in_flight delivery -> resets to pending AND startup sweep wakes it to drain follow-up!
 	waitingTask, err := st.CreateBotTask(state.BotTask{BotID: "ops", Prompt: "waiting", Status: state.TaskStatusWaiting})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = st.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetTask, TargetID: waitingTask.ID, Source: "ripple:r1", BoardSeq: 9})
-	_, _ = st.ClaimPendingDeliveries(state.DeliveryTargetTask, waitingTask.ID, 2, 1)
+	_, _ = st.EnqueueAgentDelivery(state.AgentDelivery{
+		TargetKind:  state.DeliveryTargetTask,
+		TargetID:    waitingTask.ID,
+		Source:      "followup",
+		PayloadJSON: encodeTaskDeliveryPayload(taskDeliveryPayload{Text: "recovered-followup-after-restart"}),
+	})
+	_, _ = st.ClaimPendingDeliveries(state.DeliveryTargetTask, waitingTask.ID, 3, 1)
 
-	// 3. Bot mailbox with stale in_flight delivery -> resets to pending.
+	// 4. Bot mailbox with stale in_flight delivery -> resets to pending without waking main lane.
 	_, _ = st.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetBot, TargetID: "ops", Source: "bot_reply:tsk_1"})
-	_, _ = st.ClaimPendingDeliveries(state.DeliveryTargetBot, "ops", 3, 1)
+	_, _ = st.ClaimPendingDeliveries(state.DeliveryTargetBot, "ops", 4, 1)
 
-	var harnessCalls atomic.Int32
+	var (
+		mu          sync.Mutex
+		seenTaskIDs []string
+		seenPrompts []string
+	)
 	th := &taskTestHarness{
 		kind: "startupfake",
 		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
-			harnessCalls.Add(1)
-			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "ok"}, nil
+			mu.Lock()
+			seenTaskIDs = append(seenTaskIDs, opts.ExtraEnv["PEBBLE_TASK_ID"])
+			seenPrompts = append(seenPrompts, opts.Prompt)
+			mu.Unlock()
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_startup_1", Text: "drained:" + opts.Prompt}, nil
 		},
 	}
 	reg := harness.NewRegistry()
@@ -338,18 +364,145 @@ func TestHubStartupRecoversInFlightDeliveriesWithoutAutoRerun(t *testing.T) {
 	}, st, nil, reg)
 	defer h.Close()
 
-	time.Sleep(50 * time.Millisecond)
-	if harnessCalls.Load() != 0 {
-		t.Fatalf("Hub startup must never auto-rerun interrupted turns, got %d calls", harnessCalls.Load())
+	// Waiting task MUST be woken automatically on startup and consume its recovered delivery.
+	waitCondition(t, 4*time.Second, "waiting task drained recovered delivery on startup", func() bool {
+		tk, gErr := h.GetTask(waitingTask.ID)
+		pend, _ := st.ListPendingDeliveries(state.DeliveryTargetTask, waitingTask.ID, 10)
+		return gErr == nil && tk.Status == state.TaskStatusCompleted && len(pend) == 0
+	})
+
+	mu.Lock()
+	gotIDs := append([]string(nil), seenTaskIDs...)
+	gotPrompts := append([]string(nil), seenPrompts...)
+	mu.Unlock()
+	if len(gotIDs) != 1 || gotIDs[0] != waitingTask.ID || !strings.Contains(gotPrompts[0], "recovered-followup-after-restart") {
+		t.Fatalf("expected only waitingTask woken with recovered follow-up, got ids=%v prompts=%v", gotIDs, gotPrompts)
 	}
 	if rem, _ := st.ListPendingDeliveries(state.DeliveryTargetTask, runningTask.ID, 10); len(rem) != 0 {
 		t.Fatalf("expected interrupted task deliveries marked dead, got %+v", rem)
 	}
-	if wPend, _ := st.ListPendingDeliveries(state.DeliveryTargetTask, waitingTask.ID, 10); len(wPend) != 1 || wPend[0].DispatchSeq != 0 {
-		t.Fatalf("expected waiting task in_flight delivery reset to pending, got %+v", wPend)
+	if pPend, _ := st.ListPendingDeliveries(state.DeliveryTargetTask, pausedTask.ID, 10); len(pPend) != 1 || pPend[0].DispatchSeq != 0 {
+		t.Fatalf("expected paused_quota task in_flight delivery reset to pending without auto-waking, got %+v", pPend)
 	}
 	if bPend, _ := st.ListPendingDeliveries(state.DeliveryTargetBot, "ops", 10); len(bPend) != 1 || bPend[0].DispatchSeq != 0 {
 		t.Fatalf("expected bot in_flight delivery reset to pending, got %+v", bPend)
+	}
+}
+
+func TestHubStartupWakesActiveRippleWaitingMemberSkipsPausedRipple(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	st, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	activeRipple, err := st.CreateRipple(state.Ripple{BotID: "ops", Title: "Active", Goal: "Test", Status: state.RippleStatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	activePost, err := st.AppendRipplePost(state.RipplePost{
+		RippleID:    activeRipple.ID,
+		BotID:       "ops",
+		AuthorKind:  state.RippleAuthorUser,
+		AuthorAlias: "user",
+		Mentions:    []string{"worker"},
+		Kind:        state.RipplePostKindUpdate,
+		Body:        "@worker please resume after restart",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	activeMember, err := st.CreateBotTask(state.BotTask{
+		BotID:    "ops",
+		Kind:     state.TaskKindWorker,
+		Status:   state.TaskStatusWaiting,
+		RippleID: activeRipple.ID,
+		Alias:    "worker",
+		Prompt:   "brief",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = st.EnqueueAgentDelivery(state.AgentDelivery{
+		TargetKind: state.DeliveryTargetTask,
+		TargetID:   activeMember.ID,
+		Source:     "ripple:" + activeRipple.ID,
+		BoardSeq:   activePost.Seq,
+	})
+
+	pausedRipple, err := st.CreateRipple(state.Ripple{BotID: "ops", Title: "Paused", Goal: "Test", Status: state.RippleStatusPaused})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pausedPost, err := st.AppendRipplePost(state.RipplePost{
+		RippleID:    pausedRipple.ID,
+		BotID:       "ops",
+		AuthorKind:  state.RippleAuthorUser,
+		AuthorAlias: "user",
+		Mentions:    []string{"sleeper"},
+		Kind:        state.RipplePostKindUpdate,
+		Body:        "@sleeper stay paused",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pausedMember, err := st.CreateBotTask(state.BotTask{
+		BotID:    "ops",
+		Kind:     state.TaskKindWorker,
+		Status:   state.TaskStatusWaiting,
+		RippleID: pausedRipple.ID,
+		Alias:    "sleeper",
+		Prompt:   "brief",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = st.EnqueueAgentDelivery(state.AgentDelivery{
+		TargetKind: state.DeliveryTargetTask,
+		TargetID:   pausedMember.ID,
+		Source:     "ripple:" + pausedRipple.ID,
+		BoardSeq:   pausedPost.Seq,
+	})
+
+	var (
+		mu          sync.Mutex
+		seenAliases []string
+	)
+	th := &taskTestHarness{
+		kind: "ripplestartupfake",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			mu.Lock()
+			seenAliases = append(seenAliases, opts.ExtraEnv["PEBBLE_RIPPLE_ALIAS"])
+			mu.Unlock()
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_r_1", Text: ""}, nil
+		},
+	}
+	reg := harness.NewRegistry()
+	reg.Register(th)
+	h := New(&config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots:        []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "ops"), Harness: th.Kind()}},
+	}, st, nil, reg)
+	defer h.Close()
+
+	waitCondition(t, 4*time.Second, "active ripple member woken on startup", func() bool {
+		tk, gErr := h.GetTask(activeMember.ID)
+		pend, _ := st.ListPendingDeliveries(state.DeliveryTargetTask, activeMember.ID, 10)
+		return gErr == nil && tk.Status == state.TaskStatusWaiting && tk.LastReadSeq == activePost.Seq && len(pend) == 0
+	})
+	time.Sleep(50 * time.Millisecond)
+
+	mu.Lock()
+	gotAliases := append([]string(nil), seenAliases...)
+	mu.Unlock()
+	if len(gotAliases) != 1 || gotAliases[0] != "worker" {
+		t.Fatalf("expected only active ripple worker woken, got %v", gotAliases)
+	}
+	if pend, _ := st.ListPendingDeliveries(state.DeliveryTargetTask, pausedMember.ID, 10); len(pend) != 1 {
+		t.Fatalf("expected paused ripple member pending delivery preserved, got %+v", pend)
 	}
 }
 

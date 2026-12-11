@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -502,8 +503,36 @@ func maybeAutoSetupDesktop(ctx context.Context, eng *desktop.Engine) {
 	log.Printf("[desktop] virtual desktop dependencies ready")
 }
 
+const defaultShutdownDrainSec = 30
+
+func shutdownDrainTimeout() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("PEBBLE_SHUTDOWN_DRAIN_SEC"))
+	if raw == "" {
+		return defaultShutdownDrainSec * time.Second
+	}
+	sec, err := strconv.Atoi(raw)
+	if err != nil {
+		log.Printf("[hub] invalid PEBBLE_SHUTDOWN_DRAIN_SEC=%q; using default %ds", raw, defaultShutdownDrainSec)
+		return defaultShutdownDrainSec * time.Second
+	}
+	if sec <= 0 {
+		return 0
+	}
+	return time.Duration(sec) * time.Second
+}
+
 func runServe(parent context.Context, h *hub.Hub, cfgPath string) (*update.RestartRequest, error) {
+	return runServeWithDrain(parent, h, cfgPath, shutdownDrainTimeout(), nil)
+}
+
+func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drainTimeout time.Duration, abortDrain <-chan struct{}) (*update.RestartRequest, error) {
 	ensurePebbleInPath(h.Config().ProjectRoot)
+
+	// Keep serviceCtx alive across the graceful drain window so in-flight
+	// routines and scheduled jobs can finish cleanly before shutdown tears down
+	// HTTP, scheduler, and updater.
+	serviceCtx, cancelService := context.WithCancel(context.Background())
+	defer cancelService()
 
 	ctx, stop := context.WithCancel(parent)
 	defer stop()
@@ -515,7 +544,7 @@ func runServe(parent context.Context, h *hub.Hub, cfgPath string) (*update.Resta
 
 	sched := scheduler.New(h)
 	h.SetOnSchedulesChanged(sched.Sync)
-	sched.Start(ctx)
+	sched.Start(serviceCtx)
 
 	var (
 		restartMu  sync.Mutex
@@ -571,7 +600,7 @@ func runServe(parent context.Context, h *hub.Hub, cfgPath string) (*update.Resta
 			h.BroadcastUpdateStatus(st)
 		},
 	})
-	upd.Start(ctx)
+	upd.Start(serviceCtx)
 
 	var httpSrv *channel.HTTPServer
 	httpErr := make(chan error, 1)
@@ -595,9 +624,66 @@ func runServe(parent context.Context, h *hub.Hub, cfgPath string) (*update.Resta
 	pendingRestart := restartReq
 	restartMu.Unlock()
 	if pendingRestart == nil {
+		// Cancel any pending update apply BEFORE entering shutdown drain so
+		// updater cleanup cannot call EndDrain() mid-shutdown.
 		_, _ = upd.CancelApply()
 	}
 
+	var srvStartErr error
+	select {
+	case srvStartErr = <-httpErr:
+	default:
+	}
+
+	if pendingRestart == nil && srvStartErr == nil {
+		act := h.BeginDrain("shutdown")
+		if drainTimeout > 0 && act.Total() > 0 {
+			log.Printf("[hub] draining in-flight work (turns=%d queued=%d tasks=%d, timeout=%s; send signal again to force immediate shutdown)...",
+				act.ActiveTurns, act.QueuedTurns, act.ActiveTasks, drainTimeout)
+			drainCtx, drainCancel := context.WithTimeout(context.Background(), drainTimeout)
+			abortSigCh := make(chan os.Signal, 1)
+			signal.Notify(abortSigCh, os.Interrupt, syscall.SIGTERM)
+			abortDone := make(chan struct{})
+			var abortWG sync.WaitGroup
+			abortWG.Add(1)
+			go func() {
+				defer abortWG.Done()
+				select {
+				case sig := <-abortSigCh:
+					log.Printf("[hub] received second signal (%v); aborting graceful drain", sig)
+					drainCancel()
+				case <-abortDrain:
+					log.Printf("[hub] drain abort requested; forcing immediate shutdown")
+					drainCancel()
+				case <-abortDone:
+				}
+			}()
+
+			waitErr := h.WaitDrained(drainCtx, func(cur hub.DrainActivity) {
+				if cur.Total() > 0 {
+					log.Printf("[hub] draining in-flight work (turns=%d queued=%d tasks=%d)...",
+						cur.ActiveTurns, cur.QueuedTurns, cur.ActiveTasks)
+				}
+			})
+
+			close(abortDone)
+			signal.Stop(abortSigCh)
+			abortWG.Wait()
+			drainCancel()
+
+			if waitErr == nil {
+				log.Printf("[hub] graceful drain completed cleanly")
+			} else if errors.Is(waitErr, context.DeadlineExceeded) {
+				rem := h.DrainActivity()
+				log.Printf("[hub] graceful drain timed out after %s (remaining turns=%d queued=%d tasks=%d); forcing shutdown",
+					drainTimeout, rem.ActiveTurns, rem.QueuedTurns, rem.ActiveTasks)
+			} else {
+				log.Printf("[hub] graceful drain aborted: %v", waitErr)
+			}
+		}
+	}
+
+	cancelService()
 	if httpSrv != nil {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = httpSrv.Shutdown(shutCtx)
@@ -606,6 +692,9 @@ func runServe(parent context.Context, h *hub.Hub, cfgPath string) (*update.Resta
 	sched.Wait()
 	upd.Wait()
 	log.Printf("[hub] stopped")
+	if srvStartErr != nil {
+		return nil, srvStartErr
+	}
 	select {
 	case err := <-httpErr:
 		return nil, err

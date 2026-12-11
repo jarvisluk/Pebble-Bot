@@ -6,9 +6,11 @@ import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"math"
 	"os"
 	"os/exec"
@@ -44,9 +46,14 @@ type turnResponse struct {
 	err error
 }
 
+const botLaneQueueCap = 64
+
 type botLane struct {
 	bot               config.BotConfig
 	ch                chan turnJob
+	slots             chan struct{}
+	enqueueMu         sync.Mutex
+	stopping          bool
 	busy              atomic.Bool
 	compacting        atomic.Bool
 	autoCompactQueued atomic.Bool
@@ -93,7 +100,10 @@ type botLane struct {
 }
 
 func (l *botLane) beginStop(cause error) {
+	l.enqueueMu.Lock()
+	l.stopping = true
 	l.stopOnce.Do(func() { close(l.stopCh) })
+	l.enqueueMu.Unlock()
 	l.cancelMu.Lock()
 	cancel := l.cancel
 	l.cancelMu.Unlock()
@@ -114,7 +124,8 @@ func (l *botLane) stop() {
 func (h *Hub) startLaneLocked(bot config.BotConfig) {
 	lane := &botLane{
 		bot:     bot,
-		ch:      make(chan turnJob, 64),
+		ch:      make(chan turnJob, botLaneQueueCap+1), // +1 reserved for at-most-one auto_compact job
+		slots:   make(chan struct{}, botLaneQueueCap),
 		stopCh:  make(chan struct{}),
 		stopped: make(chan struct{}),
 	}
@@ -140,6 +151,12 @@ func (h *Hub) drainQueuedLaneJobs(lane *botLane) {
 	for {
 		select {
 		case job := <-lane.ch:
+			if !isAutoCompactSource(job.opts) && lane.slots != nil {
+				select {
+				case <-lane.slots:
+				default:
+				}
+			}
 			lane.queued.Add(-1)
 			if isAutoCompactSource(job.opts) {
 				lane.autoCompactQueued.Store(false)
@@ -170,6 +187,12 @@ func (h *Hub) runLane(lane *botLane) {
 		case <-lane.stopCh:
 			return
 		case job := <-lane.ch:
+			if !isAutoCompactSource(job.opts) && lane.slots != nil {
+				select {
+				case <-lane.slots:
+				default:
+				}
+			}
 			lane.queued.Add(-1)
 			isAutoCompact := isAutoCompactSource(job.opts)
 			if isAutoCompact {
@@ -877,6 +900,89 @@ func isFatalSessionError(err error) bool {
 	return false
 }
 
+const maxTransientTurnRetries = 2
+
+func defaultTurnRetryBackoff(retryIdx int) time.Duration {
+	base := 2 * time.Second
+	for i := 0; i < retryIdx; i++ {
+		base *= 3
+		if base > 30*time.Second {
+			base = 30 * time.Second
+			break
+		}
+	}
+	// Add bounded 0..20% jitter to avoid thundering-herd retries across bots/workers.
+	maxJitter := base / 5
+	if maxJitter <= 0 {
+		return base
+	}
+	var b [2]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return base
+	}
+	n := int64(b[0])<<8 | int64(b[1])
+	jitter := time.Duration((n * int64(maxJitter)) / 65536)
+	return base + jitter
+}
+
+func (h *Hub) setTurnRetryBackoff(fn func(retryIdx int) time.Duration) {
+	if h == nil {
+		return
+	}
+	if fn == nil {
+		h.turnRetryBackoff.Store(nil)
+		return
+	}
+	h.turnRetryBackoff.Store(&fn)
+}
+
+func (h *Hub) retryBackoffDuration(retryIdx int) time.Duration {
+	if h != nil {
+		if fn := h.turnRetryBackoff.Load(); fn != nil && *fn != nil {
+			return (*fn)(retryIdx)
+		}
+	}
+	return defaultTurnRetryBackoff(retryIdx)
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+			return nil
+		}
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// shouldRetryTransientTurn returns true only when err is a transient API/network
+// or rate-limit/overload failure and no tool calls or outbound user messages were
+// emitted during the failed attempt (preventing duplicate non-idempotent side effects).
+func shouldRetryTransientTurn(ctx context.Context, err error, toolCount int, sentCount int64) bool {
+	if err == nil || toolCount > 0 || sentCount > 0 {
+		return false
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if isFatalSessionError(err) {
+		return false
+	}
+	return harness.ClassifyError(err, "").IsTransientRetryable()
+}
+
 func formatCancelReason(ctx context.Context, err error) string {
 	if errors.Is(context.Cause(ctx), errTurnHubShutdown) {
 		return "interrupted by hub shutdown"
@@ -985,7 +1091,10 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 	}
 
 	isAutoCompact := isAutoCompactSource(opts)
-	for attempt := 0; attempt < 2; attempt++ {
+	fatalSessionRetried := false
+	transientRetries := 0
+	maxTotalAttempts := maxTransientTurnRetries + 2
+	for attempt := 0; attempt < maxTotalAttempts; attempt++ {
 		gen := lane.sessionGen.Load()
 		isSlashCmd := strings.HasPrefix(strings.TrimSpace(prompt), "/")
 		var sess state.SessionRecord
@@ -1400,7 +1509,8 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			// Case A resumed cross-harness binding hit a fatal/stale session error:
 			// clear only this harness's stale binding and retry cleanly as Case B
 			// (fresh native session + cross-harness seed) without archiving the logical session.
-			if attempt == 0 && h.store != nil && handoffKind == handoffDelta && effectiveRuntimeSessionID != "" && isFatalSessionError(err) {
+			if !fatalSessionRetried && h.store != nil && handoffKind == handoffDelta && effectiveRuntimeSessionID != "" && isFatalSessionError(err) {
+				fatalSessionRetried = true
 				if res != nil && strings.TrimSpace(res.Text) != "" {
 					h.appendInternalMessage(state.ChatMessage{
 						BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
@@ -1419,7 +1529,8 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 
 			// D2-A: Fatal session corruption/overflow on an existing session -> archive & retry once cleanly.
-			if attempt == 0 && h.store != nil && effectiveRuntimeSessionID != "" && isFatalSessionError(err) {
+			if !fatalSessionRetried && h.store != nil && effectiveRuntimeSessionID != "" && isFatalSessionError(err) {
+				fatalSessionRetried = true
 				if res != nil && strings.TrimSpace(res.Text) != "" {
 					h.appendInternalMessage(state.ChatMessage{
 						BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
@@ -1440,6 +1551,45 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					Text: fmt.Sprintf("Session error detected; archived previous session (%s) and retrying in a new session.", sess.ID),
 				})
 				h.emitStatus(lane)
+				continue
+			}
+
+			toolCount := len(tools)
+			if res != nil && len(res.Tools) > toolCount {
+				toolCount = len(res.Tools)
+			}
+			sentCount := lane.turnSentCount.Load()
+			if transientRetries < maxTransientTurnRetries && !h.isClosed() && shouldRetryTransientTurn(ctx, err, toolCount, sentCount) {
+				delay := h.retryBackoffDuration(transientRetries)
+				classified := harness.ClassifyError(err, "")
+				log.Printf("[hub] transient error on bot=%s (attempt %d/%d, kind=%s): %v; retrying in %s",
+					bot.ID, transientRetries+1, maxTransientTurnRetries+1, classified.Kind, err, delay)
+				transientRetries++
+				if sleepErr := sleepWithContext(ctx, delay); sleepErr != nil {
+					if errors.Is(context.Cause(ctx), errTurnUserStopped) {
+						h.appendMessage(state.ChatMessage{
+							BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
+							Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %v", err),
+						})
+						h.appendMessage(state.ChatMessage{
+							BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
+							Role: "system", From: "system", Text: "Stopped",
+						})
+						return nil, sleepErr
+					}
+					h.appendMessage(state.ChatMessage{
+						BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
+						Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, sleepErr)),
+					})
+					return nil, sleepErr
+				}
+				if gen != lane.sessionGen.Load() {
+					h.appendMessage(state.ChatMessage{
+						BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
+						Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %v", err),
+					})
+					return nil, err
+				}
 				continue
 			}
 

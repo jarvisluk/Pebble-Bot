@@ -52,29 +52,37 @@ type pendingApprovalEntry struct {
 	ch   chan harness.PermissionResponse
 }
 
+// isUserDirectSource reports whether a main-lane turn originated from a direct
+// user interaction (as opposed to automated/background wakeups such as routines,
+// webhooks, bot-to-bot calls, task wakes, or Ripple coordinator wakeups, which
+// intentionally record un-delivered raw text as role="internal" unless the bot
+// explicitly calls send_message).
 func isUserDirectSource(opts SendOptions) bool {
 	if opts.autoCompact || opts.FromBotID != "" {
 		return false
 	}
 	src := strings.TrimSpace(opts.Source)
 	if src == "webhook" || src == "auto_compact" ||
-		strings.HasPrefix(src, "routine:") ||
-		strings.HasPrefix(src, "schedule:") ||
-		strings.HasPrefix(src, "bot:") {
+		src == "routine" || strings.HasPrefix(src, "routine:") ||
+		src == "schedule" || strings.HasPrefix(src, "schedule:") ||
+		strings.HasPrefix(src, "bot:") ||
+		strings.HasPrefix(src, "bot_reply:") ||
+		src == "task" || strings.HasPrefix(src, "task:") ||
+		src == "ripple" || strings.HasPrefix(src, "ripple:") {
 		return false
 	}
 	return true
 }
 
+// isInteractiveQuestionSource reports whether a main-lane turn may block on
+// interactive UI question or tool-approval cards. All background/automated
+// sources return false so unattended turns never hang waiting for human input.
 func isInteractiveQuestionSource(opts SendOptions) bool {
-	if opts.autoCompact || opts.FromBotID != "" {
+	if !isUserDirectSource(opts) {
 		return false
 	}
 	src := strings.TrimSpace(opts.Source)
-	if src == "webhook" || src == "desktop_task" || src == "cli" || src == "auto_compact" ||
-		strings.HasPrefix(src, "routine:") ||
-		strings.HasPrefix(src, "schedule:") ||
-		strings.HasPrefix(src, "bot:") {
+	if src == "desktop_task" || src == "cli" {
 		return false
 	}
 	return true

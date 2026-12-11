@@ -354,6 +354,7 @@ type Hub struct {
 	probeRuns         map[string]*activeHubProbe
 	probeOptsOverride func() cachewindow.ProbeOptions
 	nowFunc           func() time.Time
+	turnRetryBackoff  atomic.Pointer[func(retryIdx int) time.Duration]
 }
 
 func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore, reg *harness.Registry) *Hub {
@@ -499,6 +500,7 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		h.syncBotWorkspaceTokenLocked(&cfg.Bots[i])
 	}
 	h.startRippleWatchdog()
+	h.startPendingDeliveryRecovery()
 	h.startWorktreeGC()
 	h.startProjectSyncLoops()
 	return h

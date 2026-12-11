@@ -6,11 +6,13 @@ import (
 	"bot-hub/internal/state"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -196,7 +198,7 @@ func TestRippleBoardWakeupWaitingAndClose(t *testing.T) {
 }
 
 func TestRippleQuotaPauseAndCrossHarnessModelSwitch(t *testing.T) {
-	var failFirst sync.Once
+	var primaryAttempts atomic.Int32
 	var secondHarnessUsed bool
 	var secondPrompt string
 	var mu sync.Mutex
@@ -205,11 +207,8 @@ func TestRippleQuotaPauseAndCrossHarnessModelSwitch(t *testing.T) {
 		kind: "primary",
 		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 			if opts.ExtraEnv["PEBBLE_RIPPLE_ALIAS"] == "builder" {
-				var hitQuota bool
-				failFirst.Do(func() { hitQuota = true })
-				if hitQuota {
-					return nil, errors.New("HTTP 429 resource_exhausted: quota limit reached")
-				}
+				primaryAttempts.Add(1)
+				return nil, errors.New("HTTP 429 resource_exhausted: quota limit reached")
 			}
 			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_main", Text: "ok"}, nil
 		},
@@ -245,6 +244,9 @@ func TestRippleQuotaPauseAndCrossHarnessModelSwitch(t *testing.T) {
 		tk, err := h.GetTask(members[0].ID)
 		return err == nil && tk.Status == state.TaskStatusPausedQuota
 	})
+	if got := primaryAttempts.Load(); got != maxTransientTurnRetries+1 {
+		t.Fatalf("expected %d attempts on primary quota error before paused_quota, got %d", maxTransientTurnRetries+1, got)
+	}
 
 	switched, err := h.SwitchRippleMemberModel(ctx, r.ID, "builder", RippleModelSwitchRequest{
 		Harness: "backup",
@@ -933,7 +935,6 @@ func TestRippleLastReadSeqPostConsumptionAndRapidMentionCoalescing(t *testing.T)
 				mu.Lock()
 				verifierPrompts = append(verifierPrompts, opts.Prompt)
 				shouldFail := failNext
-				failNext = false
 				shouldBlock := blockTurn
 				blockTurn = false
 				entered := turnEntered
@@ -1003,6 +1004,9 @@ func TestRippleLastReadSeqPostConsumptionAndRapidMentionCoalescing(t *testing.T)
 		tk, gerr := h.GetTask(verifierID)
 		return gerr == nil && tk.Status == state.TaskStatusPausedQuota
 	})
+	mu.Lock()
+	failNext = false
+	mu.Unlock()
 	pausedTk, _ := h.GetTask(verifierID)
 	if pausedTk.LastReadSeq != initialCursor {
 		t.Fatalf("LastReadSeq must NOT advance on failed/paused wakeup: got %d, want %d (post seq=%d)", pausedTk.LastReadSeq, initialCursor, p1.Seq)
@@ -1421,4 +1425,123 @@ func TestRippleCloseSafeCleanupAndCoordinatorReminder(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(repo, "landed.txt")); string(got) != "ok\n" {
 		t.Fatalf("expected landed.txt in main repo intact, got %q", string(got))
 	}
+}
+
+func TestRippleAutoPostDoesNotDuplicateBeyond200Posts(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	var hRef *Hub
+	var rippleIDRef string
+	var explicitPost atomic.Bool
+	explicitPost.Store(true)
+
+	th := &taskTestHarness{
+		kind: "r200fake",
+		fn: func(tctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if opts.ExtraEnv["PEBBLE_RIPPLE_ALIAS"] == "worker" {
+				if explicitPost.Load() {
+					_, err := hRef.PostRippleBoard(tctx, rippleIDRef, RipplePostRequest{
+						AuthorKind:   state.RippleAuthorWorker,
+						AuthorID:     opts.ExtraEnv["PEBBLE_TASK_ID"],
+						AuthorAlias:  "worker",
+						Kind:         state.RipplePostKindUpdate,
+						Body:         "@coordinator explicit update beyond 200 posts",
+						SuppressWake: true,
+					})
+					if err != nil {
+						return nil, err
+					}
+				}
+				return &harness.TurnResult{
+					BotID:     opts.Bot.ID,
+					SessionID: "rt_r200",
+					Text:      "final turn summary text",
+				}, nil
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "coord_r200", Text: "ok"}, nil
+		},
+	}
+
+	h, store := newTaskTestHub(t, th, nil)
+	hRef = h
+
+	r, err := h.CreateRipple(ctx, RippleCreateRequest{
+		BotID: "ops",
+		Title: "Long Board Ripple",
+		Goal:  "Verify >200 board posts do not trigger auto-post duplicates",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rippleIDRef = r.ID
+
+	// Seed 215 historical board posts so the board exceeds the legacy 200-post window.
+	for i := 0; i < 215; i++ {
+		if _, err := store.AppendRipplePost(state.RipplePost{
+			RippleID:    r.ID,
+			BotID:       "ops",
+			AuthorKind:  state.RippleAuthorSystem,
+			AuthorID:    "system",
+			AuthorAlias: "system",
+			Kind:        state.RipplePostKindSystem,
+			Body:        fmt.Sprintf("historical post #%d", i+1),
+		}); err != nil {
+			t.Fatalf("seed post %d: %v", i, err)
+		}
+	}
+
+	beforeCount, err := store.CountRipplePosts(r.ID)
+	if err != nil || beforeCount <= 200 {
+		t.Fatalf("expected >200 seeded posts, got %d err=%v", beforeCount, err)
+	}
+
+	// 1. Worker explicitly posts on the board during its turn (>200 posts):
+	//    maybeAutoPostRippleWorkerOutput MUST NOT append a duplicate auto-post.
+	members, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{
+		Alias: "worker",
+		Brief: "Post update explicitly",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workerID := members[0].ID
+	waitCondition(t, 4*time.Second, "worker waiting after explicit post", func() bool {
+		tk, gErr := h.GetTask(workerID)
+		return gErr == nil && tk.Status == state.TaskStatusWaiting
+	})
+
+	postsAfterExplicit, err := store.ListRipplePosts(r.ID, state.RipplePostFilter{AfterSeq: int64(beforeCount), Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workerPosts := 0
+	for _, p := range postsAfterExplicit {
+		if p.AuthorID == workerID {
+			workerPosts++
+			if strings.Contains(p.Body, "final turn summary text") {
+				t.Fatalf("unexpected auto-posted duplicate when worker already posted beyond 200 posts: %+v", postsAfterExplicit)
+			}
+		}
+	}
+	if workerPosts != 1 {
+		t.Fatalf("expected exactly 1 explicit worker post beyond #200, got %d: %+v", workerPosts, postsAfterExplicit)
+	}
+
+	// 2. When worker does NOT post explicitly on a subsequent turn (>200 posts),
+	//    maybeAutoPostRippleWorkerOutput MUST still auto-post its output once.
+	explicitPost.Store(false)
+	beforeSecond, _ := store.LatestRipplePost(r.ID)
+	if _, err := h.SendToTask(ctx, workerID, "now reply without posting explicitly"); err != nil {
+		t.Fatal(err)
+	}
+	waitCondition(t, 4*time.Second, "worker auto-posted when silent on board", func() bool {
+		tail, _ := store.ListRipplePosts(r.ID, state.RipplePostFilter{AfterSeq: beforeSecond.Seq, Limit: 20})
+		for _, p := range tail {
+			if p.AuthorID == workerID && strings.Contains(p.Body, "final turn summary text") {
+				return true
+			}
+		}
+		return false
+	})
 }

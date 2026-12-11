@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/state"
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -467,5 +468,318 @@ func TestEmptyDirectTurnRecordsNoResponseSystemNote(t *testing.T) {
 	msgs, _ = h.Messages("a", 10)
 	if len(msgs) != 3 || msgs[2].Role != "user" {
 		t.Fatalf("expected webhook empty turn to stay silent, got %+v", msgs)
+	}
+}
+
+type retryFuncHarness struct {
+	kind string
+	fn   func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error)
+}
+
+func (r *retryFuncHarness) Kind() string                             { return r.kind }
+func (r *retryFuncHarness) Label() string                            { return r.kind }
+func (r *retryFuncHarness) Models(context.Context) ([]string, error) { return nil, nil }
+func (r *retryFuncHarness) Close()                                   {}
+func (r *retryFuncHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	return r.fn(ctx, opts)
+}
+
+func TestDefaultTurnRetryBackoffBounds(t *testing.T) {
+	t.Parallel()
+	for i := 0; i < 20; i++ {
+		d0 := defaultTurnRetryBackoff(0)
+		if d0 < 2*time.Second || d0 > 2*time.Second+400*time.Millisecond {
+			t.Fatalf("defaultTurnRetryBackoff(0) = %s, want within [2s, 2.4s]", d0)
+		}
+		d1 := defaultTurnRetryBackoff(1)
+		if d1 < 6*time.Second || d1 > 6*time.Second+1200*time.Millisecond {
+			t.Fatalf("defaultTurnRetryBackoff(1) = %s, want within [6s, 7.2s]", d1)
+		}
+	}
+}
+
+func TestExecuteTurnTransientRetryAndSafetyGuards(t *testing.T) {
+	t.Parallel()
+
+	newRetryHub := func(t *testing.T, fn func(context.Context, harness.RunOptions) (*harness.TurnResult, error)) *Hub {
+		t.Helper()
+		tmp := t.TempDir()
+		store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg := harness.NewRegistry()
+		reg.Register(&retryFuncHarness{kind: "fake", fn: fn})
+		cfg := &config.HubConfig{
+			ProjectRoot: tmp,
+			SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+			StateFile:   filepath.Join(tmp, "sessions.json"),
+			Bots: []config.BotConfig{
+				{ID: "a", Name: "A", Workspace: filepath.Join(tmp, "workspaces", "a"), Harness: "fake"},
+			},
+		}
+		h := New(cfg, store, nil, reg)
+		h.setTurnRetryBackoff(func(int) time.Duration { return time.Millisecond })
+		t.Cleanup(func() { h.Close() })
+		return h
+	}
+
+	t.Run("recovers_after_two_transient_errors", func(t *testing.T) {
+		t.Parallel()
+		var attempts atomic.Int32
+		h := newRetryHub(t, func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			n := attempts.Add(1)
+			switch n {
+			case 1:
+				return nil, errors.New("HTTP 503 Service Unavailable")
+			case 2:
+				return nil, errors.New("HTTP 429 Too Many Requests")
+			default:
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "ses_ok", Text: "success-on-3"}, nil
+			}
+		})
+		res, err := h.Send(context.Background(), "a", "hello", SendOptions{Source: "web"})
+		if err != nil || res.Text != "success-on-3" {
+			t.Fatalf("expected recovery on 3rd attempt, got res=%+v err=%v", res, err)
+		}
+		if got := attempts.Load(); got != 3 {
+			t.Fatalf("attempts = %d, want 3", got)
+		}
+		msgs, _ := h.Messages("a", 20)
+		for _, m := range msgs {
+			if m.From == "error" {
+				t.Fatalf("unexpected error card on recovered turn: %+v", msgs)
+			}
+		}
+	})
+
+	t.Run("exhausts_retries_after_three_attempts", func(t *testing.T) {
+		t.Parallel()
+		var attempts atomic.Int32
+		h := newRetryHub(t, func(_ context.Context, _ harness.RunOptions) (*harness.TurnResult, error) {
+			attempts.Add(1)
+			return nil, errors.New("HTTP 502 Bad Gateway")
+		})
+		if _, err := h.Send(context.Background(), "a", "hello", SendOptions{Source: "web"}); err == nil {
+			t.Fatal("expected error after exhausting retries")
+		}
+		if got := attempts.Load(); got != maxTransientTurnRetries+1 {
+			t.Fatalf("attempts = %d, want %d", got, maxTransientTurnRetries+1)
+		}
+	})
+
+	t.Run("never_retries_timeout_auth_runtime_or_after_side_effects", func(t *testing.T) {
+		t.Parallel()
+		var hRef *Hub
+		var attempts atomic.Int32
+		h := newRetryHub(t, func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			attempts.Add(1)
+			lines := strings.Split(strings.TrimSpace(opts.Prompt), "\n")
+			lastLine := strings.TrimSpace(lines[len(lines)-1])
+			switch lastLine {
+			case "timeout":
+				return nil, errors.New("bot timed out after 30s")
+			case "auth":
+				return nil, errors.New("HTTP 401 Unauthorized")
+			case "runtime":
+				return nil, errors.New("nil pointer dereference")
+			case "tool-then-429":
+				if opts.OnToolUse != nil {
+					opts.OnToolUse("bash")
+				}
+				return nil, errors.New("HTTP 429 Too Many Requests")
+			case "sent-then-503":
+				_, _ = hRef.SendOutboundMessage(opts.Bot.ID, "already sent", nil)
+				return nil, errors.New("HTTP 503 Service Unavailable")
+			default:
+				return &harness.TurnResult{BotID: opts.Bot.ID, Text: "ok"}, nil
+			}
+		})
+		hRef = h
+
+		for _, prompt := range []string{"timeout", "auth", "runtime", "tool-then-429", "sent-then-503"} {
+			attempts.Store(0)
+			if _, err := h.Send(context.Background(), "a", prompt, SendOptions{Source: "web"}); err == nil {
+				t.Fatalf("expected error for %q", prompt)
+			}
+			if got := attempts.Load(); got != 1 {
+				t.Fatalf("prompt %q retried unexpectedly: attempts=%d, want 1", prompt, got)
+			}
+		}
+	})
+
+	t.Run("preserves_fatal_session_archive_and_retry", func(t *testing.T) {
+		t.Parallel()
+		var attempts atomic.Int32
+		h := newRetryHub(t, func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			n := attempts.Add(1)
+			if n == 1 {
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "ses_1", Text: "first"}, nil
+			}
+			if n == 2 && opts.SessionID == "ses_1" {
+				return nil, errors.New("context_length_exceeded: maximum context length reached")
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "ses_2", Text: "fresh-ok"}, nil
+		})
+		if _, err := h.Send(context.Background(), "a", "turn 1", SendOptions{Source: "web"}); err != nil {
+			t.Fatal(err)
+		}
+		res, err := h.Send(context.Background(), "a", "turn 2", SendOptions{Source: "web"})
+		if err != nil || res.SessionID != "ses_2" || res.Text != "fresh-ok" {
+			t.Fatalf("expected fatal session archive-and-retry to succeed, got res=%+v err=%v", res, err)
+		}
+	})
+
+	t.Run("interrupt_aborts_backoff_sleep_immediately", func(t *testing.T) {
+		t.Parallel()
+		var attempts atomic.Int32
+		firstFailed := make(chan struct{})
+		h := newRetryHub(t, func(_ context.Context, _ harness.RunOptions) (*harness.TurnResult, error) {
+			if attempts.Add(1) == 1 {
+				close(firstFailed)
+			}
+			return nil, errors.New("HTTP 429 rate limit")
+		})
+		h.setTurnRetryBackoff(func(int) time.Duration { return 10 * time.Second })
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := h.Send(context.Background(), "a", "interrupt-backoff", SendOptions{Source: "web"})
+			done <- err
+		}()
+		<-firstFailed
+		time.Sleep(20 * time.Millisecond)
+
+		start := time.Now()
+		if ok, err := h.Interrupt("a"); err != nil || !ok {
+			t.Fatalf("Interrupt failed: ok=%v err=%v", ok, err)
+		}
+		err := <-done
+		elapsed := time.Since(start)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled on Interrupt during backoff, got %v", err)
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("Interrupt took %s; expected immediate abort during 10s backoff", elapsed)
+		}
+		if got := attempts.Load(); got != 1 {
+			t.Fatalf("expected 1 attempt before Interrupt during backoff, got %d", got)
+		}
+		msgs, _ := h.Messages("a", 10)
+		var sawErr, sawStopped bool
+		for _, m := range msgs {
+			if m.From == "error" && strings.Contains(m.Text, "HTTP 429 rate limit") {
+				sawErr = true
+			}
+			if m.From == "system" && m.Text == "Stopped" {
+				sawStopped = true
+			}
+		}
+		if !sawErr || !sawStopped {
+			t.Fatalf("expected upstream error + Stopped messages on Interrupt during backoff, got %+v", msgs)
+		}
+	})
+}
+
+func TestSendAndSendAsyncNoOrphanUserMessageOnEnqueueFailure(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	blockStarted := make(chan struct{})
+	releaseBlock := make(chan struct{})
+	var blockOnce sync.Once
+	reg := harness.NewRegistry()
+	reg.Register(&retryFuncHarness{
+		kind: "fake",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if opts.Prompt == "blocker" {
+				blockOnce.Do(func() { close(blockStarted) })
+				select {
+				case <-releaseBlock:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s1", Text: "ok"}, nil
+		},
+	})
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots: []config.BotConfig{
+			{ID: "a", Name: "A", Workspace: filepath.Join(tmp, "workspaces", "a"), Harness: "fake"},
+		},
+	}
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+
+	// 1. Occupy the running slot with "blocker".
+	if _, err := h.SendAsync("a", "blocker", SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("SendAsync blocker: %v", err)
+	}
+	<-blockStarted
+
+	// 2. Flood concurrently with 80 SendAsync calls against a 64-slot queue:
+	//    exact 64 must succeed, 16 must fail with ErrBotQueueFull, and ZERO
+	//    failed calls may leave an orphaned user message in SQLite.
+	var (
+		wg        sync.WaitGroup
+		accepted  atomic.Int32
+		queueFull atomic.Int32
+	)
+	const floodCount = botLaneQueueCap + 16
+	for i := 0; i < floodCount; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, sendErr := h.SendAsync("a", fmt.Sprintf("flood-%d", idx), SendOptions{Source: "web"})
+			if sendErr == nil {
+				accepted.Add(1)
+			} else if errors.Is(sendErr, ErrBotQueueFull) {
+				queueFull.Add(1)
+			} else {
+				t.Errorf("unexpected SendAsync error: %v", sendErr)
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	if accepted.Load() != botLaneQueueCap || queueFull.Load() != 16 {
+		t.Fatalf("accepted=%d queueFull=%d, want %d and 16", accepted.Load(), queueFull.Load(), botLaneQueueCap)
+	}
+
+	// 3. Blocking Send whose ctx cancels while queue is full must NOT persist an orphan user message.
+	cancelCtx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	if _, err := h.Send(cancelCtx, "a", "orphan-send-timeout", SendOptions{Source: "web"}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded on full queue Send, got %v", err)
+	}
+
+	msgs, err := h.Messages("a", 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Expected user messages: 1 blocker + 64 accepted flood messages = 65 total.
+	if len(msgs) != botLaneQueueCap+1 {
+		t.Fatalf("persisted user messages = %d, want %d (orphan message leaked!)", len(msgs), botLaneQueueCap+1)
+	}
+	for _, m := range msgs {
+		if m.Text == "orphan-send-timeout" {
+			t.Fatalf("found orphaned user message from cancelled Send: %+v", m)
+		}
+	}
+
+	// 4. Close hub while blocked; subsequent Send & SendAsync must return ErrHubClosed without persisting orphans.
+	close(releaseBlock)
+	h.Close()
+	if _, err := h.SendAsync("a", "orphan-after-close-async", SendOptions{Source: "web"}); !errors.Is(err, ErrHubClosed) {
+		t.Fatalf("expected ErrHubClosed from SendAsync after Close, got %v", err)
+	}
+	if _, err := h.Send(context.Background(), "a", "orphan-after-close-sync", SendOptions{Source: "web"}); !errors.Is(err, ErrHubClosed) {
+		t.Fatalf("expected ErrHubClosed from Send after Close, got %v", err)
 	}
 }

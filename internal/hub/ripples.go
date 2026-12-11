@@ -1928,35 +1928,6 @@ func (h *Hub) shouldRippleMemberWait(rippleID string) bool {
 	return !state.IsRippleTerminalStatus(r.Status)
 }
 
-func (h *Hub) pauseRippleTaskForQuota(task *state.BotTask, errMsg string) {
-	h.tasksMu.Lock()
-	if cur, ok, _ := h.store.GetBotTask(task.ID); ok && cur.Status == state.TaskStatusCancelled {
-		h.tasksMu.Unlock()
-		return
-	}
-	task.Status = state.TaskStatusPausedQuota
-	task.Error = errMsg
-	_ = h.store.UpdateBotTask(*task)
-	h.tasksMu.Unlock()
-	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventError, map[string]any{
-		"error": errMsg,
-		"code":  "quota_paused",
-	})
-	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
-		"status": state.TaskStatusPausedQuota,
-	})
-	h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: *task})
-	_, _ = h.PostRippleBoard(context.Background(), task.RippleID, RipplePostRequest{
-		AuthorKind:           state.RippleAuthorSystem,
-		AuthorID:             "system",
-		AuthorAlias:          "system",
-		Kind:                 state.RipplePostKindSystem,
-		Mentions:             []string{"coordinator"},
-		ExplicitMentionsOnly: true,
-		Body:                 fmt.Sprintf("@coordinator Member @%s paused due to model quota/rate limit (`%s/%s`): %s\nSwitch its model or harness (`pebble ripple model --id %s --alias %s --model <model>`) to resume.", task.Alias, task.Harness, task.Model, firstLineSummary(errMsg, 180), task.RippleID, task.Alias),
-	})
-}
-
 func (h *Hub) notifyRippleWorkerFailed(task state.BotTask, errMsg string) {
 	_, _ = h.PostRippleBoard(context.Background(), task.RippleID, RipplePostRequest{
 		AuthorKind:           state.RippleAuthorSystem,
@@ -1969,23 +1940,38 @@ func (h *Hub) notifyRippleWorkerFailed(task state.BotTask, errMsg string) {
 	})
 }
 
-func (h *Hub) maybeAutoPostRippleWorkerOutput(task state.BotTask, output string, turnStartedAt time.Time) {
+func (h *Hub) maybeAutoPostRippleWorkerOutput(task state.BotTask, output string, turnStartedAt time.Time, turnStartBoardSeq int64) {
 	trimmed := strings.TrimSpace(output)
 	if trimmed == "" || h.store == nil {
 		return
 	}
-	// Check whether this member already posted on the board since turnStartedAt.
-	posts, err := h.store.ListRipplePosts(task.RippleID, state.RipplePostFilter{AfterSeq: 0, Limit: 200})
-	if err == nil {
-		for i := len(posts) - 1; i >= 0; i-- {
-			p := posts[i]
+	// Inspect board posts from turnStartBoardSeq onward (paging forward if needed)
+	// so Ripples with >200 historical posts still see posts created during this turn.
+	const pageLimit = 200
+	afterSeq := turnStartBoardSeq
+	for {
+		posts, err := h.store.ListRipplePosts(task.RippleID, state.RipplePostFilter{AfterSeq: afterSeq, Limit: pageLimit})
+		if err != nil || len(posts) == 0 {
+			break
+		}
+		for _, p := range posts {
 			if p.AuthorID == task.ID {
+				if turnStartBoardSeq > 0 {
+					return // worker explicitly posted on the board after this turn started
+				}
 				if ts, perr := time.Parse(time.RFC3339Nano, p.CreatedAt); perr == nil && !ts.Before(turnStartedAt) {
 					return // worker explicitly posted during this turn
 				}
-				break
 			}
 		}
+		if len(posts) < pageLimit {
+			break
+		}
+		nextSeq := posts[len(posts)-1].Seq
+		if nextSeq <= afterSeq {
+			break
+		}
+		afterSeq = nextSeq
 	}
 	body := trimmed
 	if len(parseRippleMentions(body, nil)) == 0 {

@@ -1268,6 +1268,53 @@ func (h *Hub) wakeTaskForDeliveries(ctx context.Context, taskID string) (*state.
 	}
 }
 
+func (h *Hub) startPendingDeliveryRecovery() {
+	if h.store == nil {
+		return
+	}
+	h.GoBackground(func() {
+		h.recoverPendingTaskDeliveries()
+	})
+}
+
+// recoverPendingTaskDeliveries wakes non-terminal waiting worker tasks that still
+// have pending rows in agent_deliveries (for example after Hub restart recovery)
+// so follow-up or Ripple board messages are never stranded.
+func (h *Hub) recoverPendingTaskDeliveries() {
+	if h.store == nil || h.isClosed() || h.IsDraining() {
+		return
+	}
+	tasks, err := h.store.ListBotTasks("", state.TaskListFilter{
+		Kind:   state.TaskKindWorker,
+		Status: state.TaskStatusWaiting,
+		Limit:  200,
+	})
+	if err != nil || len(tasks) == 0 {
+		return
+	}
+	for _, t := range tasks {
+		if h.isClosed() || h.IsDraining() || (h.bgCtx != nil && h.bgCtx.Err() != nil) {
+			return
+		}
+		if _, ok := h.GetBot(t.BotID); !ok {
+			continue
+		}
+		if t.RippleID != "" {
+			r, found, rErr := h.store.GetRipple(t.RippleID)
+			if rErr != nil || !found || r.Status != state.RippleStatusActive {
+				continue
+			}
+		}
+		pending, pErr := h.store.ListPendingDeliveries(state.DeliveryTargetTask, t.ID, 1)
+		if pErr != nil || len(pending) == 0 {
+			continue
+		}
+		if _, wErr := h.wakeTaskForDeliveries(h.bgCtx, t.ID); wErr != nil && !errors.Is(wErr, ErrHubClosed) && !errors.Is(wErr, context.Canceled) {
+			log.Printf("[tasks] startup delivery wakeup skipped task=%s: %v", t.ID, wErr)
+		}
+	}
+}
+
 // switchTaskHarnessBinding saves the outgoing harness's runtime session binding in
 // harness_bindings and restores any prior runtime_session_id for newHarness.
 func (h *Hub) switchTaskHarnessBinding(task *state.BotTask, prevHarness, prevModel, newHarness string) {
@@ -2270,6 +2317,12 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 
 		executedHarness := h.resolveTaskHarness(task)
 		executedModel := strings.TrimSpace(task.Model)
+		var turnStartBoardSeq int64
+		if task.RippleID != "" && h.store != nil {
+			if latestPost, lErr := h.store.LatestRipplePost(task.RippleID); lErr == nil && latestPost != nil {
+				turnStartBoardSeq = latestPost.Seq
+			}
+		}
 		turnStartedAt := time.Now().UTC()
 		started := time.Now()
 		res, err := h.executeBotTaskTurn(taskCtx, &task, prompt, turnAttachments, req, run.hop, turnFollowUp, dispatchSeq, excludeEventSeqs)
@@ -2459,7 +2512,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			h.recordTaskHarnessBinding(task, executedHarness, executedModel, turnRuntimeSessionID)
 		}
 		if res != nil && task.RippleID != "" {
-			h.maybeAutoPostRippleWorkerOutput(task, res.Text, turnStartedAt)
+			h.maybeAutoPostRippleWorkerOutput(task, res.Text, turnStartedAt, turnStartBoardSeq)
 		}
 
 		h.tasksMu.Lock()
@@ -3017,9 +3070,12 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	defer turnCancel()
 
 	var (
-		res *harness.TurnResult
+		res                 *harness.TurnResult
+		fatalSessionRetried bool
+		transientRetries    int
 	)
-	for attempt := 0; attempt < 2; attempt++ {
+	maxTotalAttempts := maxTransientTurnRetries + 2
+	for attempt := 0; attempt < maxTotalAttempts; attempt++ {
 		sessionID, handoffKind, effectivePrompt := h.prepareTaskHarnessTurn(turnCtx, task, bot, prompt, bot.Workspace, excludeEventSeqs)
 		if ephemeral {
 			sessionID = ""
@@ -3071,7 +3127,8 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			res.Tools = tools
 		}
 
-		if err != nil && attempt == 0 && !ephemeral && h.store != nil && handoffKind == handoffDelta && sessionID != "" && isFatalSessionError(err) {
+		if err != nil && !fatalSessionRetried && !ephemeral && h.store != nil && handoffKind == handoffDelta && sessionID != "" && isFatalSessionError(err) {
+			fatalSessionRetried = true
 			_ = h.store.UpsertHarnessBinding(state.HarnessBinding{
 				OwnerKind:        state.HarnessBindingOwnerTask,
 				OwnerID:          task.ID,
@@ -3082,6 +3139,23 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 				UpdatedAt:        h.now().UTC().Format(state.FixedWidthUTCFormat),
 			})
 			task.RuntimeSessionID = ""
+			continue
+		}
+
+		toolCount := len(tools)
+		if res != nil && len(res.Tools) > toolCount {
+			toolCount = len(res.Tools)
+		}
+		if err != nil && transientRetries < maxTransientTurnRetries && !h.isClosed() && shouldRetryTransientTurn(turnCtx, err, toolCount, 0) {
+			delay := h.retryBackoffDuration(transientRetries)
+			classified := harness.ClassifyError(err, "")
+			log.Printf("[tasks] transient error on task=%s bot=%s (attempt %d/%d, kind=%s): %v; retrying in %s",
+				task.ID, bot.ID, transientRetries+1, maxTransientTurnRetries+1, classified.Kind, err, delay)
+			transientRetries++
+			if sleepErr := sleepWithContext(turnCtx, delay); sleepErr != nil {
+				err = sleepErr
+				break
+			}
 			continue
 		}
 		break

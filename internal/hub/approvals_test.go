@@ -368,3 +368,127 @@ func TestPermissionModeApprovalLifecycleAndSessionAllow(t *testing.T) {
 		t.Fatal("expected explicit unsupported permission mode on capauto to fail")
 	}
 }
+
+func TestBackgroundSourceConsistencyTaskAndRipple(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name            string
+		opts            SendOptions
+		wantDirect      bool
+		wantInteractive bool
+	}{
+		{name: "empty_user_source", opts: SendOptions{}, wantDirect: true, wantInteractive: true},
+		{name: "web_user_source", opts: SendOptions{Source: "web"}, wantDirect: true, wantInteractive: true},
+		{name: "cli_source", opts: SendOptions{Source: "cli"}, wantDirect: true, wantInteractive: false},
+		{name: "desktop_task", opts: SendOptions{Source: "desktop_task"}, wantDirect: true, wantInteractive: false},
+		{name: "webhook", opts: SendOptions{Source: "webhook"}, wantDirect: false, wantInteractive: false},
+		{name: "routine_prefixed", opts: SendOptions{Source: "routine:morning"}, wantDirect: false, wantInteractive: false},
+		{name: "routine_bare", opts: SendOptions{Source: "routine"}, wantDirect: false, wantInteractive: false},
+		{name: "schedule_prefixed", opts: SendOptions{Source: "schedule:daily"}, wantDirect: false, wantInteractive: false},
+		{name: "bot_prefixed", opts: SendOptions{Source: "bot:alice"}, wantDirect: false, wantInteractive: false},
+		{name: "bot_reply_prefixed", opts: SendOptions{Source: "bot_reply:tsk_1"}, wantDirect: false, wantInteractive: false},
+		{name: "from_bot_id", opts: SendOptions{Source: "web", FromBotID: "alice"}, wantDirect: false, wantInteractive: false},
+		{name: "task_wakeup", opts: SendOptions{Source: "task:tsk_123"}, wantDirect: false, wantInteractive: false},
+		{name: "ripple_wakeup", opts: SendOptions{Source: "ripple:rpl_456"}, wantDirect: false, wantInteractive: false},
+		{name: "auto_compact", opts: SendOptions{Source: "auto_compact", autoCompact: true}, wantDirect: false, wantInteractive: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isUserDirectSource(tc.opts); got != tc.wantDirect {
+				t.Fatalf("isUserDirectSource(%+v) = %v, want %v", tc.opts, got, tc.wantDirect)
+			}
+			if got := isInteractiveQuestionSource(tc.opts); got != tc.wantInteractive {
+				t.Fatalf("isInteractiveQuestionSource(%+v) = %v, want %v", tc.opts, got, tc.wantInteractive)
+			}
+		})
+	}
+
+	// End-to-end verification: task:* and ripple:* wakeups must receive nil OnQuestion & OnPermission,
+	// stay silent (role="internal") when raw text is returned without send_message, and never append
+	// "No response returned." when empty.
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	var (
+		mu             sync.Mutex
+		sawOnQuestion  []bool
+		sawOnPerm      []bool
+		hRef           *Hub
+	)
+	reg := harness.NewRegistry()
+	reg.Register(&questionTestHarness{
+		run: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			mu.Lock()
+			sawOnQuestion = append(sawOnQuestion, opts.OnQuestion != nil)
+			sawOnPerm = append(sawOnPerm, opts.OnPermission != nil)
+			mu.Unlock()
+			switch {
+			case strings.Contains(opts.Prompt, "empty"):
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_bg", Text: ""}, nil
+			case strings.Contains(opts.Prompt, "explicit-send"):
+				if _, sErr := hRef.SendOutboundMessage(opts.Bot.ID, "formal alert", nil); sErr != nil {
+					return nil, sErr
+				}
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_bg", Text: "internal trace"}, nil
+			default:
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_bg", Text: "raw coordination note"}, nil
+			}
+		},
+	})
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots: []config.BotConfig{
+			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "ops"), Harness: "opencode"},
+		},
+	}
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+	hRef = h
+
+	if _, err := h.Send(context.Background(), "ops", "task raw output", SendOptions{Source: "task:tsk_1"}); err != nil {
+		t.Fatalf("task wakeup failed: %v", err)
+	}
+	if _, err := h.Send(context.Background(), "ops", "ripple empty", SendOptions{Source: "ripple:rpl_1"}); err != nil {
+		t.Fatalf("ripple empty wakeup failed: %v", err)
+	}
+	if _, err := h.Send(context.Background(), "ops", "ripple explicit-send", SendOptions{Source: "ripple:rpl_1"}); err != nil {
+		t.Fatalf("ripple explicit-send wakeup failed: %v", err)
+	}
+
+	mu.Lock()
+	for i := range sawOnQuestion {
+		if sawOnQuestion[i] || sawOnPerm[i] {
+			mu.Unlock()
+			t.Fatalf("background turn %d received interactive callbacks: onQuestion=%v onPerm=%v", i, sawOnQuestion[i], sawOnPerm[i])
+		}
+	}
+	mu.Unlock()
+
+	msgs, err := h.Messages("ops", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawFormalAlert := false
+	for _, m := range msgs {
+		if m.Role == "agent_reply" {
+			t.Fatalf("background task/ripple wakeup unexpectedly emitted agent_reply: %+v", m)
+		}
+		if m.Role == "system" && m.Text == "No response returned." {
+			t.Fatalf("background empty wakeup unexpectedly emitted No response returned.: %+v", m)
+		}
+		if m.Role == "assistant" && m.Text == "formal alert" {
+			sawFormalAlert = true
+		}
+	}
+	if !sawFormalAlert {
+		t.Fatalf("expected explicit send_message assistant bubble on ripple wakeup, got %+v", msgs)
+	}
+}
