@@ -83,13 +83,13 @@
 ### iPhone & iPad 模拟器（`apps/apple` UI 改动）
 
 - **唯一标准测试机型与生命周期（单机全局最多 1 台在线，串行按需启停）**：
-  - 默认统一固定使用 **`iPhone 17 Pro`** + **`iPad Pro 11-inch (M5)`**（各 1 台）；`scripts/regression_seed.py detect-sim` / `resolve-sim` 与 `scripts/ui-regress.sh` 默认按这两个标准机型优先匹配（可通过环境变量 `PEBBLE_IOS_SIM_NAME` / `PEBBLE_IPAD_SIM_NAME` 或 `--ios-udid` / `--ipad-udid` 覆盖）。
+  - 默认统一固定使用 **`iPhone Air`** + **`iPad Pro 11-inch (M5)`**（各 1 台）；`scripts/regression_seed.py detect-sim` / `resolve-sim` 与 `scripts/ui-regress.sh` 默认按这两个标准机型优先匹配（可通过环境变量 `PEBBLE_IOS_SIM_NAME` / `PEBBLE_IPAD_SIM_NAME` 或 `--ios-udid` / `--ipad-udid` 覆盖）。
   - **本机任意时刻最多只允许 1 台 iOS/iPadOS 模拟器在线**：`ui-regress.sh` 对 `ios` / `ipad` 目标自动串行执行（先跑完 iPhone 并关机，再按需拉起 iPad），并通过本机文件锁（`${TMPDIR:-/tmp}/pebble-sim.lock`）阻止并发会话同时占用多台模拟器；iOS 与 iPadOS **两端都必须测，只是永不并行**。
   - 模拟器**按需启停、用完即关**：未开机时脚本会自动拉起标准机型（无已开机机型时先 `detect-sim` 复用、再 `resolve-sim` 解析固定型号），跑完自动 `xcrun simctl shutdown`（显式传 `--keep-sim` 才保留开机）；严禁从 `device_list` 随手另开其他芯片或尺寸型号（如同时开 M4 与 M5 两款 iPad）。
   - 直接使用 T3 `device_open` 的会话同样遵守单机 1 台上限：用完调用 `device_close(shutdown=true)` 关机（注意默认 `shutdown=false`），绝不抢占或关闭其他并发会话正在使用的模拟器。
 - 使用 `make ios-sim` 增量编译模拟器包，配合 `xcrun simctl list devices booted`、`xcrun simctl install`、`xcrun simctl launch` 安装并启动最新 `Pebble.app`（或在 `ui-regress.sh` 中加 `--build` 自动完成；`simctl install` 仅对已开机设备生效，脚本会在按需开机后自动补装）。
 - 通过 `pebble://connect?...&ephemeral=1` 临时连接沙盒（不覆盖真实配对）并直达目标改动页面/主题；默认经 `xcrun simctl openurl` 与 `xcrun simctl io <udid> screenshot` 驱动，也可通过 `--ios-agent-device` / `--ipad-agent-device` 切换至 `agent-device` 驱动。
-- 若连有 `xcrun devicectl list devices` 可见的 iOS 真机，同步通过 `xcrun devicectl device install app` 覆盖验证。
+- 若连有 `xcrun devicectl list devices` 可见的 iOS 真机，同步通过 `xcrun devicectl device install app` 覆盖验证（目标为新机 **`iPhone Air`** 与 **`Lu’s iPad`**，跳过已报废坏屏的旧 `iPhone 15 Pro` / `00008130-000C58C236F0001C`）。
 - 涉及侧栏、表单、弹窗或顶栏改动时，执行 **macOS vs iPadOS 改动页同主题并排核对**（核对选中气泡圆角、左右边距对齐、顶栏/弹窗壳层一致）。
 
 ### Android 蓝叠与真机（`apps/android` UI 改动）

@@ -746,7 +746,7 @@ class RouteAndUtilityTests(unittest.TestCase):
                 "devices": {
                     "com.apple.CoreSimulator.SimRuntime.iOS-26-5": [
                         {"udid": "IPHONE-BASE", "name": "iPhone 17", "state": "Booted"},
-                        {"udid": "IPHONE-PRO", "name": "iPhone 17 Pro", "state": "Booted"},
+                        {"udid": "IPHONE-AIR", "name": "iPhone Air", "state": "Booted"},
                         {"udid": "IPAD-AIR", "name": "iPad Air 13-inch (M4)", "state": "Booted"},
                         {"udid": "IPAD-PRO-11", "name": "iPad Pro 11-inch (M5)", "state": "Booted"},
                     ]
@@ -756,10 +756,10 @@ class RouteAndUtilityTests(unittest.TestCase):
         warn_ios = io.StringIO()
         self.assertEqual(
             rs.detect_booted_simulator("iphone", multi_payload, warn_stream=warn_ios),
-            "IPHONE-PRO",
+            "IPHONE-AIR",
         )
         self.assertIn("detected 2 booted iphone simulators", warn_ios.getvalue())
-        self.assertIn("IPHONE-PRO", warn_ios.getvalue())
+        self.assertIn("IPHONE-AIR", warn_ios.getvalue())
 
         warn_ipad = io.StringIO()
         self.assertEqual(

@@ -24,7 +24,7 @@ Options:
   --macos-app <path>           Path to macOS Pebble.app bundle (default: bin/Pebble.app)
   --wails-app <path>           Path to isolated Wails Pebble-wails.app bundle (for wails target)
   --ios-udid <udid>            Explicit iPhone simulator UDID (default: reuse booted standard model,
-                               else boot "iPhone 17 Pro" on demand; prefers PEBBLE_IOS_SIM_NAME)
+                               else boot "iPhone Air" on demand; prefers PEBBLE_IOS_SIM_NAME)
   --ipad-udid <udid>           Explicit iPad simulator UDID (default: reuse booted standard model,
                                else boot "iPad Pro 11-inch (M5)" on demand; prefers PEBBLE_IPAD_SIM_NAME)
   --keep-sim                   Keep simulators booted by this run after capture (default: shut them

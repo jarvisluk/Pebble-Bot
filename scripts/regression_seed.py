@@ -2879,7 +2879,7 @@ def validate_png(path: Path) -> tuple[bool, int, str]:
 
 
 DEFAULT_PREFERRED_SIMULATORS: dict[str, str] = {
-    "iphone": "iPhone 17 Pro",
+    "iphone": "iPhone Air",
     "ipad": "iPad Pro 11-inch (M5)",
 }
 

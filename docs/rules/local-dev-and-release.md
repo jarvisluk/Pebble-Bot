@@ -37,7 +37,7 @@
 - **按受影响端重装**（必须在主仓库 `main` 分支构建，不能只在临时 worktree 内构建或忘记重启主仓库应用，确保实际运行的始终是最新包）：
   - **涉及 Go 后端（`cmd/`、`internal/`）、`web/` 或 macOS 端（`apps/apple`）**：若改了 `web/` 先执行 `make web`，再执行 `make build && make app`，完成本机 `Pebble.app` 的覆盖安装，并使用 `open -g` 平滑重启（不抢焦点）。
   - **涉及 Android 端（`apps/android`）**：重新构建最新全量 Release APK（`make android-native`，不使用 `android-fast`），并通过 `adb install -r` 覆盖安装到已连接的调试真机。
-  - **涉及 iOS / iPadOS 端（`apps/apple`）**：编译真机包并通过 `xcrun devicectl device install app` 覆盖安装到已配对/连接的 iOS 真机。
+  - **涉及 iOS / iPadOS 端（`apps/apple`）**：编译真机包并通过 `xcrun devicectl device install app` 覆盖安装到已配对/连接的 iOS 真机。当前有效真机目标为新机 **`iPhone Air`** 与 **`Lu’s iPad`**（`iPad Pro 11-inch (M4)`，`00008132-000244400E99001C`）；**跳过已报废坏屏的旧 `Lu’s iPhone`**（`iPhone 15 Pro`，UDID `00008130-000C58C236F0001C`）。
 
 ## 4. 版本号与对外发版流程
 
