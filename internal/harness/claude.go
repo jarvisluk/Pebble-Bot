@@ -61,11 +61,29 @@ type claudeEvent struct {
 		DecisionReason        string         `json:"decision_reason"`
 		BlockedPath           string         `json:"blocked_path"`
 	} `json:"request"`
+	Event *struct {
+		Type    string `json:"type"`
+		Message *struct {
+			ID    string `json:"id"`
+			Model string `json:"model"`
+		} `json:"message"`
+		ContentBlock *struct {
+			Type string `json:"type"`
+			ID   string `json:"id"`
+			Name string `json:"name"`
+			Text string `json:"text"`
+		} `json:"content_block"`
+		Delta *struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"delta"`
+	} `json:"event"`
 	Message *struct {
 		ID      string `json:"id"`
 		Model   string `json:"model"`
 		Content []struct {
 			Type string `json:"type"`
+			ID   string `json:"id"`
 			Text string `json:"text"`
 			Name string `json:"name"`
 		} `json:"content"`
@@ -292,6 +310,9 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 	}
 
 	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"}
+	if !textOnly {
+		args = append(args, "--include-partial-messages")
+	}
 	if bot.Model != "" {
 		args = append(args, "--model", bot.Model)
 	}
@@ -433,6 +454,19 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 	var stepOrder []string
 	stepUsages := make(map[string]StepUsage)
 	sawToolUse := false
+	var curStreamMsgID string
+	streamedTextMsgIDs := make(map[string]bool)
+	var streamedTextPending bool
+	var streamedTextBuf strings.Builder
+	streamedToolIDs := make(map[string]bool)
+	streamedToolNames := make(map[string]int)
+	partialText := func() string {
+		parts := append([]string(nil), texts...)
+		if tail := strings.TrimSpace(streamedTextBuf.String()); tail != "" {
+			parts = append(parts, tail)
+		}
+		return strings.Join(parts, "\n")
+	}
 	var permMu sync.Mutex
 	activePerms := make(map[string]*activePermEntry)
 	cancelAllPerms := func() {
@@ -450,14 +484,14 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 		case <-ctx.Done():
 			// Killing is the interrupt; the next turn resumes the session.
 			cancelAllPerms()
-			partial.Text = strings.Join(texts, "\n")
+			partial.Text = partialText()
 			dropProc()
 			return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 
 		case line, ok := <-p.lines:
 			if !ok {
 				cancelAllPerms()
-				partial.Text = strings.Join(texts, "\n")
+				partial.Text = partialText()
 				dropProc()
 				return partial, fmt.Errorf("claude failed for bot %q: %s", bot.ID, p.exitDetail())
 			}
@@ -601,6 +635,72 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						h.mu.Unlock()
 					}
 				}
+			case "stream_event":
+				if evt.Event == nil {
+					continue
+				}
+				if strings.TrimSpace(evt.ParentToolUseID) != "" || evt.IsSidechain {
+					continue
+				}
+				se := evt.Event
+				switch se.Type {
+				case "message_start":
+					if se.Message != nil {
+						curStreamMsgID = strings.TrimSpace(se.Message.ID)
+						if m := strings.TrimSpace(se.Message.Model); m != "" {
+							runtimeModel = m
+							partial.Model = m
+						}
+					}
+				case "content_block_start":
+					if se.ContentBlock == nil {
+						continue
+					}
+					switch se.ContentBlock.Type {
+					case "text":
+						if se.ContentBlock.Text != "" {
+							if curStreamMsgID != "" {
+								streamedTextMsgIDs[curStreamMsgID] = true
+							} else {
+								streamedTextPending = true
+							}
+							streamedTextBuf.WriteString(se.ContentBlock.Text)
+							if opts.OnText != nil {
+								opts.OnText(se.ContentBlock.Text)
+							}
+						}
+					case "tool_use":
+						sawToolUse = true
+						name := strings.TrimSpace(se.ContentBlock.Name)
+						if name == "" {
+							continue
+						}
+						id := strings.TrimSpace(se.ContentBlock.ID)
+						if id != "" {
+							if streamedToolIDs[id] {
+								continue
+							}
+							streamedToolIDs[id] = true
+						} else {
+							streamedToolNames[name]++
+						}
+						if opts.OnToolUse != nil {
+							opts.OnToolUse(name)
+						}
+					}
+				case "content_block_delta":
+					if se.Delta != nil && se.Delta.Type == "text_delta" && se.Delta.Text != "" {
+						if curStreamMsgID != "" {
+							streamedTextMsgIDs[curStreamMsgID] = true
+						} else {
+							streamedTextPending = true
+						}
+						streamedTextBuf.WriteString(se.Delta.Text)
+						if opts.OnText != nil {
+							opts.OnText(se.Delta.Text)
+						}
+					}
+				}
 			case "assistant":
 				if evt.Message == nil {
 					continue
@@ -630,26 +730,53 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						CacheWriteTokens: u.CacheWrite,
 					}
 				}
+				msgID := strings.TrimSpace(evt.Message.ID)
+				alreadyStreamedText := streamedTextPending || (msgID != "" && streamedTextMsgIDs[msgID])
+				sawAssistantText := false
 				for _, c := range evt.Message.Content {
 					switch c.Type {
 					case "text":
 						if t := strings.TrimSpace(c.Text); t != "" {
 							texts = append(texts, t)
-							if opts.OnText != nil {
+							sawAssistantText = true
+							if !alreadyStreamedText && opts.OnText != nil {
 								opts.OnText(c.Text)
 							}
 						}
 					case "tool_use":
 						sawToolUse = true
+						name := strings.TrimSpace(c.Name)
+						if name == "" {
+							continue
+						}
+						id := strings.TrimSpace(c.ID)
+						if id != "" {
+							if streamedToolIDs[id] {
+								continue
+							}
+							streamedToolIDs[id] = true
+						} else if streamedToolNames[name] > 0 {
+							streamedToolNames[name]--
+							continue
+						}
 						if opts.OnToolUse != nil {
-							opts.OnToolUse(c.Name)
+							opts.OnToolUse(name)
+						}
+					}
+				}
+				if sawAssistantText {
+					streamedTextBuf.Reset()
+					if streamedTextPending {
+						streamedTextPending = false
+						if msgID != "" {
+							streamedTextMsgIDs[msgID] = true
 						}
 					}
 				}
 			case "result":
 				if evt.IsError {
 					cancelAllPerms()
-					partial.Text = strings.Join(texts, "\n")
+					partial.Text = partialText()
 					dropProc()
 					return partial, fmt.Errorf("claude failed for bot %q: %s", bot.ID, evt.Result)
 				}
@@ -668,7 +795,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				}
 				text := strings.TrimSpace(evt.Result)
 				if text == "" {
-					text = strings.Join(texts, "\n")
+					text = partialText()
 				}
 				usage := Usage{CostUSD: evt.TotalCost}
 				for _, id := range stepOrder {

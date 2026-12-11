@@ -350,31 +350,16 @@ func (h *Hub) executeRemoteBotTaskTurn(
 		return nil, dispatchErr
 	}
 
-	var (
-		chunkBuf   strings.Builder
-		toolMu     sync.Mutex
-		toolOrder  []string
-		toolCounts = make(map[string]int)
-		eventMu    sync.Mutex
-	)
-	var eventSeq int64
-	runStartedAt := h.now().UnixMilli()
-	nextSeq := func() int64 {
-		eventMu.Lock()
-		defer eventMu.Unlock()
-		eventSeq++
-		return eventSeq
-	}
+	var chunkBuf strings.Builder
+	streamer := h.newTaskLiveStreamer(task, task.DeviceID)
+	defer streamer.Close()
 
 	buildPartial := func() *harness.TurnResult {
-		toolMu.Lock()
-		tools := formatToolCounts(toolOrder, toolCounts)
-		toolMu.Unlock()
 		return &harness.TurnResult{
 			BotID:     task.BotID,
 			SessionID: task.RuntimeSessionID,
 			Text:      strings.TrimSpace(chunkBuf.String()),
-			Tools:     tools,
+			Tools:     streamer.Close(),
 		}
 	}
 
@@ -387,27 +372,8 @@ func (h *Hub) executeRemoteBotTaskTurn(
 			switch evt.Type {
 			case node.AgentEventChunk:
 				if evt.Chunk != "" {
-					seq := nextSeq()
 					chunkBuf.WriteString(evt.Chunk)
-					if h.store != nil {
-						_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventChunk, map[string]any{
-							"chunk": evt.Chunk,
-						})
-					}
-					h.broadcast(Event{
-						Type:  "task_chunk",
-						BotID: task.BotID,
-						Payload: map[string]any{
-							"taskId":    task.ID,
-							"botId":     task.BotID,
-							"kind":      task.Kind,
-							"deviceId":  task.DeviceID,
-							"chunk":     evt.Chunk,
-							"seq":       seq,
-							"createdAt": h.now().UnixMilli(),
-							"startedAt": runStartedAt,
-						},
-					})
+					streamer.AppendText(evt.Chunk)
 				}
 				if req.OnText != nil {
 					req.OnText(evt.Chunk)
@@ -415,39 +381,7 @@ func (h *Hub) executeRemoteBotTaskTurn(
 
 			case node.AgentEventToolUse:
 				if evt.ToolName != "" {
-					toolMu.Lock()
-					if toolCounts[evt.ToolName] == 0 {
-						toolOrder = append(toolOrder, evt.ToolName)
-					}
-					toolCounts[evt.ToolName]++
-					tools := formatToolCounts(toolOrder, toolCounts)
-					toolTotal := 0
-					for _, n := range toolCounts {
-						toolTotal += n
-					}
-					toolMu.Unlock()
-					seq := nextSeq()
-					if h.store != nil {
-						_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventToolUse, map[string]any{
-							"tool": evt.ToolName,
-						})
-					}
-					h.broadcast(Event{
-						Type:  "task_tool_use",
-						BotID: task.BotID,
-						Payload: map[string]any{
-							"taskId":    task.ID,
-							"botId":     task.BotID,
-							"kind":      task.Kind,
-							"deviceId":  task.DeviceID,
-							"tool":      evt.ToolName,
-							"seq":       seq,
-							"createdAt": h.now().UnixMilli(),
-							"startedAt": runStartedAt,
-							"tools":     tools,
-							"toolCount": toolTotal,
-						},
-					})
+					streamer.RecordTool(evt.ToolName)
 				}
 				if req.OnToolUse != nil {
 					req.OnToolUse(evt.ToolName)
@@ -482,6 +416,7 @@ func (h *Hub) executeRemoteBotTaskTurn(
 					}
 					h.tasksMu.Unlock()
 					if didUpdate {
+						h.hydrateTaskLiveState(&updatedTask)
 						_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
 							"status": st,
 						})
@@ -494,9 +429,7 @@ func (h *Hub) executeRemoteBotTaskTurn(
 				}
 
 			case node.AgentEventDone:
-				toolMu.Lock()
-				tools := formatToolCounts(toolOrder, toolCounts)
-				toolMu.Unlock()
+				tools := streamer.Close()
 				text := evt.Text
 				if strings.TrimSpace(text) == "" {
 					text = strings.TrimSpace(chunkBuf.String())

@@ -603,4 +603,75 @@ done
 			t.Fatalf("TextOnly run must not contain %q:\n%s", forbidden, lines[3])
 		}
 	}
+	if !strings.Contains(lines[0], "[--include-partial-messages]") {
+		t.Fatalf("normal run should include --include-partial-messages:\n%s", lines[0])
+	}
+	if strings.Contains(lines[3], "--include-partial-messages") {
+		t.Fatalf("TextOnly run must omit --include-partial-messages:\n%s", lines[3])
+	}
+}
+
+func TestClaudePartialMessagesStreamEventsAndDedup(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "ws")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	argsLog := filepath.Join(tmp, "args.log")
+	fakeClaude := filepath.Join(tmp, "claude")
+	script := `#!/bin/sh
+echo "ARGS:$*" >> "` + argsLog + `"
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      # Sidechain stream_event must be completely ignored.
+      printf '{"type":"stream_event","session_id":"cl-p1","parent_tool_use_id":"toolu_sub","isSidechain":true,"event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"LEAK"}}}\n'
+      printf '{"type":"stream_event","session_id":"cl-p1","parent_tool_use_id":"toolu_sub","isSidechain":true,"event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"toolu_sub_t","name":"SubSecretTool"}}}\n'
+      # Step 1: stream text deltas then tool_use, followed by complete assistant snapshot.
+      printf '{"type":"stream_event","session_id":"cl-p1","event":{"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-4-5"}}}\n'
+      printf '{"type":"stream_event","session_id":"cl-p1","event":{"type":"content_block_start","content_block":{"type":"text","text":""}}}\n'
+      printf '{"type":"stream_event","session_id":"cl-p1","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Check "}}}\n'
+      printf '{"type":"stream_event","session_id":"cl-p1","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"file."}}}\n'
+      printf '{"type":"stream_event","session_id":"cl-p1","event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"toolu_1","name":"Read"}}}\n'
+      printf '{"type":"assistant","session_id":"cl-p1","message":{"id":"msg_1","model":"claude-sonnet-4-5","content":[{"type":"text","text":"Check file."},{"type":"tool_use","id":"toolu_1","name":"Read"}],"usage":{"input_tokens":100,"output_tokens":20}}}\n'
+      # Step 2: assistant-only fallback (no stream_event emitted for msg_2) still emits OnText and OnToolUse.
+      printf '{"type":"assistant","session_id":"cl-p1","message":{"id":"msg_2","model":"claude-sonnet-4-5","content":[{"type":"tool_use","id":"toolu_2","name":"Edit"},{"type":"text","text":"Done!"}],"usage":{"input_tokens":150,"output_tokens":10}}}\n'
+      printf '{"type":"result","session_id":"cl-p1","is_error":false,"result":"Done!","usage":{"input_tokens":250,"output_tokens":30}}\n'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeClaude, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h := &ClaudeHarness{binary: fakeClaude, cmdCache: make(map[string][]SlashCommand)}
+	defer h.Close()
+
+	var events []string
+	res, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:    config.BotConfig{ID: "c-stream", Workspace: ws, PermissionMode: config.PermissionModeAuto},
+		Prompt: "go",
+		OnText: func(chunk string) {
+			events = append(events, "text:"+chunk)
+		},
+		OnToolUse: func(tool string) {
+			events = append(events, "tool:"+tool)
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunTurn failed: %v", err)
+	}
+	if res.Text != "Done!" || res.Model != "claude-sonnet-4-5" {
+		t.Fatalf("unexpected TurnResult: %+v", res)
+	}
+	want := "text:Check |text:file.|tool:Read|tool:Edit|text:Done!"
+	if got := strings.Join(events, "|"); got != want {
+		t.Fatalf("streamed callback sequence = %q, want %q", got, want)
+	}
+	rawArgs, _ := os.ReadFile(argsLog)
+	if !strings.Contains(string(rawArgs), "--include-partial-messages") {
+		t.Fatalf("expected --include-partial-messages in args: %s", string(rawArgs))
+	}
 }

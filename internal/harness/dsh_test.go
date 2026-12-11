@@ -595,3 +595,58 @@ done
 		t.Fatalf("expected sessionToBot empty after Reload(), got %d entries", left)
 	}
 }
+
+func TestDshToolCallFallbackDedupAndDrain(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	tmp := t.TempDir()
+	fakeDsh := filepath.Join(tmp, "dsh-tools")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"ses-tools"}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      # 1. tool_call with empty title falls back to toolName.
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-tools","update":{"sessionUpdate":"tool_call","toolCallId":"tc-1","title":"","toolName":"read_file"}}}\n'
+      # 2. tool_call with empty metadata followed by tool_call_update carrying title (must emit once).
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-tools","update":{"sessionUpdate":"tool_call","toolCallId":"tc-2"}}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-tools","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-2","title":"edit_file"}}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-tools","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-2","title":"edit_file"}}}\n'
+      # 3. tool_call with only kind emitted immediately before prompt completion (covered even during drain).
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-tools","update":{"sessionUpdate":"tool_call","toolCallId":"tc-3","kind":"execute"}}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-tools","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"all done"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeDsh, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	h := &DshHarness{binary: fakeDsh}
+	defer h.Close()
+
+	var tools []string
+	res, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:       config.BotConfig{ID: "dsh-tools-bot", Workspace: tmp},
+		Prompt:    "run tools",
+		OnToolUse: func(name string) { tools = append(tools, name) },
+	})
+	if err != nil {
+		t.Fatalf("RunTurn failed: %v", err)
+	}
+	if res.Text != "all done" {
+		t.Fatalf("res.Text = %q, want all done", res.Text)
+	}
+	want := "read_file,edit_file,execute"
+	if got := strings.Join(tools, ","); got != want {
+		t.Fatalf("OnToolUse = %q, want %q", got, want)
+	}
+}

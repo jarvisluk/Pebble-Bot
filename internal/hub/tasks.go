@@ -115,8 +115,114 @@ type activeTaskRun struct {
 	cancelled  bool
 	finishing  bool
 	followUps  []taskFollowUp
+	liveText   string
+	liveTools  []string
 	req        TaskSpawnRequest
 	finishOnce sync.Once
+}
+
+func (r *activeTaskRun) setLiveState(text string, tools []string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.liveText = text
+	if len(tools) > 0 {
+		r.liveTools = append([]string(nil), tools...)
+	} else {
+		r.liveTools = nil
+	}
+	r.mu.Unlock()
+}
+
+func (r *activeTaskRun) clearLiveState() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.liveText = ""
+	r.liveTools = nil
+	r.mu.Unlock()
+}
+
+func (r *activeTaskRun) liveSnapshot() (string, []string) {
+	if r == nil {
+		return "", nil
+	}
+	r.mu.Lock()
+	text := r.liveText
+	var tools []string
+	if len(r.liveTools) > 0 {
+		tools = append([]string(nil), r.liveTools...)
+	}
+	r.mu.Unlock()
+	return text, tools
+}
+
+func (h *Hub) lookupTaskRun(taskID string) *activeTaskRun {
+	if taskID == "" {
+		return nil
+	}
+	h.tasksMu.Lock()
+	run := h.taskRuns[taskID]
+	h.tasksMu.Unlock()
+	return run
+}
+
+func applyTaskLiveSnapshot(t *state.BotTask, run *activeTaskRun) {
+	if t == nil || run == nil {
+		return
+	}
+	liveText, liveTools := run.liveSnapshot()
+	if liveText != "" {
+		t.LiveText = liveText
+	}
+	if len(liveTools) > 0 {
+		if len(t.Tools) == 0 {
+			t.Tools = liveTools
+		} else {
+			merged := make([]string, 0, len(t.Tools)+len(liveTools))
+			merged = append(merged, t.Tools...)
+			merged = append(merged, liveTools...)
+			t.Tools = merged
+		}
+	}
+}
+
+func (h *Hub) hydrateTaskLiveState(t *state.BotTask) {
+	if t == nil || state.IsTaskTerminalStatus(t.Status) || t.Status == state.TaskStatusWaiting {
+		return
+	}
+	if run := h.lookupTaskRun(t.ID); run != nil {
+		applyTaskLiveSnapshot(t, run)
+	}
+}
+
+func (h *Hub) hydrateTasksLiveState(tasks []state.BotTask) {
+	if len(tasks) == 0 {
+		return
+	}
+	h.tasksMu.Lock()
+	if len(h.taskRuns) == 0 {
+		h.tasksMu.Unlock()
+		return
+	}
+	var runs []*activeTaskRun
+	var idxs []int
+	for i := range tasks {
+		st := tasks[i].Status
+		if state.IsTaskTerminalStatus(st) || st == state.TaskStatusWaiting {
+			continue
+		}
+		if r := h.taskRuns[tasks[i].ID]; r != nil {
+			runs = append(runs, r)
+			idxs = append(idxs, i)
+		}
+	}
+	h.tasksMu.Unlock()
+	for j, r := range runs {
+		applyTaskLiveSnapshot(&tasks[idxs[j]], r)
+	}
 }
 
 func (r *activeTaskRun) isCancelled() bool {
@@ -1383,7 +1489,8 @@ func (h *Hub) CancelTask(taskID string) (*state.BotTask, error) {
 	return &task, nil
 }
 
-// GetTask returns a single persisted BotTask by ID.
+// GetTask returns a single persisted BotTask by ID, hydrated with transient
+// in-flight liveText/tools when currently executing.
 func (h *Hub) GetTask(taskID string) (*state.BotTask, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
@@ -1395,6 +1502,7 @@ func (h *Hub) GetTask(taskID string) (*state.BotTask, error) {
 	if !ok {
 		return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
 	}
+	h.hydrateTaskLiveState(&t)
 	return &t, nil
 }
 
@@ -1408,11 +1516,22 @@ func (h *Hub) ListTasks(botID string, filter state.TaskListFilter) ([]state.BotT
 	if h.store == nil {
 		return []state.BotTask{}, nil
 	}
-	return h.store.ListBotTasks(botID, filter)
+	tasks, err := h.store.ListBotTasks(botID, filter)
+	if err != nil {
+		return nil, err
+	}
+	h.hydrateTasksLiveState(tasks)
+	return tasks, nil
 }
 
 // ListTaskEvents returns sequenced events for taskID with seq > afterSeq.
 func (h *Hub) ListTaskEvents(taskID string, afterSeq int64, limit int) ([]state.BotTaskEvent, error) {
+	return h.ListTaskEventsFiltered(taskID, afterSeq, limit, false)
+}
+
+// ListTaskEventsFiltered returns sequenced events for taskID with seq > afterSeq,
+// optionally excluding chunk rows inside SQL BEFORE LIMIT is applied.
+func (h *Hub) ListTaskEventsFiltered(taskID string, afterSeq int64, limit int, excludeChunks bool) ([]state.BotTaskEvent, error) {
 	if h.store == nil {
 		return []state.BotTaskEvent{}, nil
 	}
@@ -1421,7 +1540,7 @@ func (h *Hub) ListTaskEvents(taskID string, afterSeq int64, limit int) ([]state.
 	} else if !ok {
 		return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
 	}
-	return h.store.ListBotTaskEvents(taskID, afterSeq, limit)
+	return h.store.ListBotTaskEventsFiltered(taskID, afterSeq, limit, excludeChunks)
 }
 
 // WaitTask blocks until taskID reaches a terminal status or ctx is cancelled.
@@ -2739,6 +2858,21 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		task.Isolation == state.TaskIsolationTempDir ||
 		!inBotWorkspace
 
+	// Inbound uploads are stored under origWorkspace/.uploads/ with a relative
+	// WorkspacePath. When a task runs in an isolated worktree, temp_dir, or custom
+	// workdir (!inBotWorkspace), clear WorkspacePath so harnesses fall back to the
+	// valid absolute Path instead of a nonexistent relative path.
+	turnAttachments := attachments
+	if !inBotWorkspace && len(attachments) > 0 {
+		turnAttachments = make([]harness.Attachment, len(attachments))
+		for i, a := range attachments {
+			if a.Path != "" {
+				a.WorkspacePath = ""
+			}
+			turnAttachments[i] = a
+		}
+	}
+
 	runner, err := h.registry.Get(bot.Harness)
 	if err != nil {
 		return nil, err
@@ -2876,12 +3010,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			effectivePrompt = sysPromptAppend + "\n\n" + effectivePrompt
 		}
 
-		var toolMu sync.Mutex
-		var toolOrder []string
-		toolCounts := make(map[string]int)
-		var eventMu sync.Mutex
-		var eventSeq int64
-		runStartedAt := h.now().UnixMilli()
+		streamer := h.newTaskLiveStreamer(task, "")
 
 		// Always run task turns unpooled (NoPool: true) so concurrent TaskKindWorker
 		// executions never share or evict/SIGKILL the bot's main-lane pooled harness
@@ -2889,7 +3018,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		res, err = runner.RunTurn(turnCtx, harness.RunOptions{
 			Bot:                 bot,
 			Prompt:              effectivePrompt,
-			Attachments:         attachments,
+			Attachments:         turnAttachments,
 			SessionID:           sessionID,
 			Ephemeral:           ephemeral,
 			NoPool:              true,
@@ -2902,26 +3031,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			ExtraEnv:            extraEnv,
 			OnText: func(chunk string) {
 				if chunk != "" {
-					eventMu.Lock()
-					eventSeq++
-					seq := eventSeq
-					eventMu.Unlock()
-					_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventChunk, map[string]any{
-						"chunk": chunk,
-					})
-					h.broadcast(Event{
-						Type:  "task_chunk",
-						BotID: task.BotID,
-						Payload: map[string]any{
-							"taskId":    task.ID,
-							"botId":     task.BotID,
-							"kind":      task.Kind,
-							"chunk":     chunk,
-							"seq":       seq,
-							"createdAt": h.now().UnixMilli(),
-							"startedAt": runStartedAt,
-						},
-					})
+					streamer.AppendText(chunk)
 				}
 				if req.OnText != nil {
 					req.OnText(chunk)
@@ -2931,48 +3041,14 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			OnPermission: onPermission,
 			OnToolUse: func(toolName string) {
 				if toolName != "" {
-					toolMu.Lock()
-					if toolCounts[toolName] == 0 {
-						toolOrder = append(toolOrder, toolName)
-					}
-					toolCounts[toolName]++
-					tools := formatToolCounts(toolOrder, toolCounts)
-					toolTotal := 0
-					for _, n := range toolCounts {
-						toolTotal += n
-					}
-					toolMu.Unlock()
-					eventMu.Lock()
-					eventSeq++
-					seq := eventSeq
-					eventMu.Unlock()
-					_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventToolUse, map[string]any{
-						"tool": toolName,
-					})
-					h.broadcast(Event{
-						Type:  "task_tool_use",
-						BotID: task.BotID,
-						Payload: map[string]any{
-							"taskId":    task.ID,
-							"botId":     task.BotID,
-							"kind":      task.Kind,
-							"tool":      toolName,
-							"seq":       seq,
-							"createdAt": h.now().UnixMilli(),
-							"startedAt": runStartedAt,
-							"tools":     tools,
-							"toolCount": toolTotal,
-						},
-					})
+					streamer.RecordTool(toolName)
 				}
 				if req.OnToolUse != nil {
 					req.OnToolUse(toolName)
 				}
 			},
 		})
-		toolMu.Lock()
-		tools := formatToolCounts(toolOrder, toolCounts)
-		toolMu.Unlock()
+		tools := streamer.Close()
 		if res != nil && len(res.Tools) == 0 && len(tools) > 0 {
 			res.Tools = tools
 		}

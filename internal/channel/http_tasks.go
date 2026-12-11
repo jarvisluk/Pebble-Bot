@@ -197,23 +197,17 @@ func (s *HTTPServer) handleListTaskEvents(w http.ResponseWriter, r *http.Request
 			limit = n
 		}
 	}
-	events, err := s.hub.ListTaskEvents(taskID, afterSeq, limit)
+	excludeChunks := false
+	if v := strings.TrimSpace(q.Get("excludeChunks")); v == "1" || v == "true" {
+		excludeChunks = true
+	}
+	events, err := s.hub.ListTaskEventsFiltered(taskID, afterSeq, limit, excludeChunks)
 	if err != nil {
 		writeHubErr(w, err)
 		return
 	}
 	if events == nil {
 		events = []state.BotTaskEvent{}
-	}
-	if v := strings.TrimSpace(q.Get("excludeChunks")); v == "1" || v == "true" {
-		filtered := events[:0]
-		for _, e := range events {
-			if e.EventType == state.TaskEventChunk {
-				continue
-			}
-			filtered = append(filtered, e)
-		}
-		events = filtered
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"events": events})
 }
