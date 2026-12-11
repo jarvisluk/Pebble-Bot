@@ -233,12 +233,61 @@ struct ContextStatsSummary: Codable, Equatable {
     }
 }
 
+private func decodeFlexibleEpochMs<K: CodingKey>(from c: KeyedDecodingContainer<K>, forKey key: K) -> Int64? {
+    if let i = try? c.decodeIfPresent(Int64.self, forKey: key) {
+        return i
+    }
+    if let d = try? c.decodeIfPresent(Double.self, forKey: key), d.isFinite {
+        return Int64(d.rounded())
+    }
+    if let s = try? c.decodeIfPresent(String.self, forKey: key) {
+        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let num = Int64(trimmed) { return num }
+        let frac = ISO8601DateFormatter()
+        frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = frac.date(from: trimmed) {
+            return Int64((d.timeIntervalSince1970 * 1000.0).rounded())
+        }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        if let d = plain.date(from: trimmed) {
+            return Int64((d.timeIntervalSince1970 * 1000.0).rounded())
+        }
+    }
+    return nil
+}
+
 struct LiveTurnStep: Codable, Hashable, Identifiable {
     var seq: Int
     var kind: String?
     var tool: String?
-    var createdAt: String?
+    var createdAt: Int64?
     var id: Int { seq }
+
+    var createdDate: Date? {
+        guard let createdAt, createdAt > 0 else { return nil }
+        return Date(timeIntervalSince1970: Double(createdAt) / 1000.0)
+    }
+
+    init(seq: Int, kind: String? = nil, tool: String? = nil, createdAt: Int64? = nil) {
+        self.seq = seq
+        self.kind = kind
+        self.tool = tool
+        self.createdAt = createdAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case seq, kind, tool, createdAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        seq = (try? c.decodeIfPresent(Int.self, forKey: .seq)) ?? 0
+        kind = try? c.decodeIfPresent(String.self, forKey: .kind)
+        tool = try? c.decodeIfPresent(String.self, forKey: .tool)
+        createdAt = decodeFlexibleEpochMs(from: c, forKey: .createdAt)
+    }
 }
 
 /// Bot 当前正在执行的一轮：由 SSE tool_use / turn_chunk / bot_status.liveTurn 合并而来，仅存内存。
@@ -246,15 +295,59 @@ struct LiveTurn: Codable, Hashable {
     var turnId: String
     var sessionId: String?
     var turn: Int?
-    var startedAt: String?
+    var startedAt: Int64?
     var steps: [LiveTurnStep]?
     var tools: [String]?
     var toolCount: Int?
     var lastTool: String?
     var text: String?
 
+    var startedDate: Date? {
+        guard let startedAt, startedAt > 0 else { return nil }
+        return Date(timeIntervalSince1970: Double(startedAt) / 1000.0)
+    }
+
     var sortedSteps: [LiveTurnStep] {
         (steps ?? []).sorted { $0.seq < $1.seq }
+    }
+
+    init(
+        turnId: String,
+        sessionId: String? = nil,
+        turn: Int? = nil,
+        startedAt: Int64? = nil,
+        steps: [LiveTurnStep]? = nil,
+        tools: [String]? = nil,
+        toolCount: Int? = nil,
+        lastTool: String? = nil,
+        text: String? = nil
+    ) {
+        self.turnId = turnId
+        self.sessionId = sessionId
+        self.turn = turn
+        self.startedAt = startedAt
+        self.steps = steps
+        self.tools = tools
+        self.toolCount = toolCount
+        self.lastTool = lastTool
+        self.text = text
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case turnId, sessionId, turn, startedAt, steps, tools, toolCount, lastTool, text
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        turnId = (try? c.decodeIfPresent(String.self, forKey: .turnId)) ?? ""
+        sessionId = try? c.decodeIfPresent(String.self, forKey: .sessionId)
+        turn = try? c.decodeIfPresent(Int.self, forKey: .turn)
+        startedAt = decodeFlexibleEpochMs(from: c, forKey: .startedAt)
+        steps = try? c.decodeIfPresent([LiveTurnStep].self, forKey: .steps)
+        tools = try? c.decodeIfPresent([String].self, forKey: .tools)
+        toolCount = try? c.decodeIfPresent(Int.self, forKey: .toolCount)
+        lastTool = try? c.decodeIfPresent(String.self, forKey: .lastTool)
+        text = try? c.decodeIfPresent(String.self, forKey: .text)
     }
 }
 
@@ -811,6 +904,7 @@ struct RoutineRun: Codable, Identifiable, Hashable {
     var delivery: String?
     var model: String?
     var output: String?
+    var liveText: String?
     var error: String?
     var durationMs: Double?
     var costUsd: Double?
@@ -998,6 +1092,7 @@ struct BotTask: Codable, Identifiable, Hashable {
     var slotKey: String?
     var runtimeSessionId: String?
     var output: String?
+    var liveText: String?
     var error: String?
     var tools: [String]?
     var durationMs: Double?

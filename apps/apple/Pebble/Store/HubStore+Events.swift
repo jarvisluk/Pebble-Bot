@@ -28,7 +28,9 @@ extension HubStore {
         last[id] = nil
         unread[id] = nil
         tools[id] = nil
-        liveTurns[id] = nil
+        if let old = liveTurns.removeValue(forKey: id) {
+            expandedLiveTurnIds.remove(liveTurnExpandKey(botId: id, turnId: old.turnId))
+        }
         cancelPersistTask(for: id)
         hydratedMessageBots.remove(id)
         syncedMessageBots.remove(id)
@@ -42,6 +44,8 @@ extension HubStore {
                 taskEvents.removeValue(forKey: t.id)
                 taskTools.removeValue(forKey: t.id)
                 taskStreamText.removeValue(forKey: t.id)
+                taskUnsequencedToolTick.removeValue(forKey: t.id)
+                taskFetchedMaxSeq.removeValue(forKey: t.id)
             }
         }
         if let removedRipples = ripples.removeValue(forKey: id) {
@@ -52,24 +56,106 @@ extension HubStore {
         }
     }
 
-    /// 将 SSE tool_use / bot_status.liveTurn 携带的信息单调合并进内存中的 live turn 状态。
-    private func mergeLiveTurn(_ botId: String, incoming: LiveTurn) {
-        var merged = incoming
-        if let cur = liveTurns[botId], cur.turnId == incoming.turnId {
-            var steps = cur.steps ?? []
-            let seen = Set(steps.map(\.seq))
-            for s in incoming.sortedSteps where !seen.contains(s.seq) {
-                steps.append(s)
-            }
-            steps.sort { $0.seq < $1.seq }
-            merged.steps = steps.isEmpty ? nil : steps
-            if (incoming.text ?? "").isEmpty {
-                merged.text = cur.text
-            } else if let curText = cur.text, let inText = incoming.text, !curText.isEmpty, !inText.hasPrefix(curText) {
-                merged.text = inText.count > curText.count ? inText : curText
+    func liveTurnExpandKey(botId: String, turnId: String) -> String {
+        turnId.isEmpty ? "bot:\(botId)" : turnId
+    }
+
+    /// 将 REST `/api/bots` 返回的 `BotStatus.liveTurn` 单调同步到内存中的 `liveTurns`。
+    func syncLiveTurns(from list: [BotStatus]) {
+        let validIds = Set(list.map(\.id))
+        for key in Array(liveTurns.keys) where !validIds.contains(key) {
+            if let old = liveTurns.removeValue(forKey: key) {
+                expandedLiveTurnIds.remove(liveTurnExpandKey(botId: key, turnId: old.turnId))
             }
         }
-        liveTurns[botId] = merged
+        for st in list {
+            if !st.isBusy {
+                tools.removeValue(forKey: st.id)
+                if let old = liveTurns.removeValue(forKey: st.id) {
+                    expandedLiveTurnIds.remove(liveTurnExpandKey(botId: st.id, turnId: old.turnId))
+                }
+            } else if let lt = st.liveTurn {
+                mergeLiveTurn(st.id, incoming: lt)
+            }
+        }
+    }
+
+    /// 将 SSE tool_use / bot_status.liveTurn 携带的信息单调合并进内存中的 live turn 状态。
+    func mergeLiveTurn(_ botId: String, incoming: LiveTurn) {
+        if let cur = liveTurns[botId] {
+            let sameTurn = (cur.turnId == incoming.turnId) || incoming.turnId.isEmpty || cur.turnId.isEmpty
+            if sameTurn {
+                var merged = cur
+                if !incoming.turnId.isEmpty { merged.turnId = incoming.turnId }
+                if let sid = incoming.sessionId, !sid.isEmpty { merged.sessionId = sid }
+                if let tn = incoming.turn { merged.turn = tn }
+                if let sa = incoming.startedAt, sa > 0 { merged.startedAt = sa }
+
+                var steps = cur.steps ?? []
+                var maxSeq = steps.map(\.seq).max() ?? 0
+                var seen = Set(steps.map(\.seq))
+                for rawStep in incoming.sortedSteps {
+                    var s = rawStep
+                    if s.seq <= 0 {
+                        maxSeq += 1
+                        s.seq = maxSeq
+                    }
+                    if seen.insert(s.seq).inserted {
+                        steps.append(s)
+                        if s.seq > maxSeq { maxSeq = s.seq }
+                    }
+                }
+                steps.sort { $0.seq < $1.seq }
+                if steps.count > 200 {
+                    steps = Array(steps.suffix(200))
+                }
+                merged.steps = steps.isEmpty ? nil : steps
+
+                let curToolTotal = cur.toolCount ?? countToolCalls(cur.tools)
+                let inToolTotal = incoming.toolCount ?? countToolCalls(incoming.tools)
+                let bestCount = max(curToolTotal, inToolTotal, steps.count)
+                merged.toolCount = bestCount > 0 ? bestCount : nil
+
+                if countToolCalls(incoming.tools) >= countToolCalls(cur.tools), let inTools = incoming.tools, !inTools.isEmpty {
+                    merged.tools = inTools
+                } else if merged.tools == nil, let inTools = incoming.tools, !inTools.isEmpty {
+                    merged.tools = inTools
+                }
+
+                if let latestStepTool = steps.last?.tool, !latestStepTool.isEmpty {
+                    merged.lastTool = latestStepTool
+                } else if let lt = incoming.lastTool, !lt.isEmpty {
+                    merged.lastTool = lt
+                }
+
+                let curText = cur.text ?? ""
+                let inText = incoming.text ?? ""
+                if inText.isEmpty {
+                    merged.text = curText.isEmpty ? nil : curText
+                } else if curText.isEmpty || inText.count >= curText.count {
+                    merged.text = inText
+                } else {
+                    merged.text = curText
+                }
+
+                liveTurns[botId] = merged
+                return
+            } else {
+                expandedLiveTurnIds.remove(liveTurnExpandKey(botId: botId, turnId: cur.turnId))
+            }
+        }
+        var fresh = incoming
+        if (fresh.startedAt ?? 0) <= 0 {
+            fresh.startedAt = Int64(Date().timeIntervalSince1970 * 1000)
+        }
+        if var steps = fresh.steps, !steps.isEmpty {
+            for idx in steps.indices where steps[idx].seq <= 0 {
+                steps[idx].seq = idx + 1
+            }
+            steps.sort { $0.seq < $1.seq }
+            fresh.steps = steps
+        }
+        liveTurns[botId] = fresh
     }
 
     func pushIncoming(_ botId: String, _ msg: ChatMessage) {
@@ -193,8 +279,16 @@ extension HubStore {
         switch type {
         case "message":
             if let bid = p["botId"] as? String, let m = decodeAny(p, as: ChatMessage.self) {
+                if m.role == "agent_reply" {
+                    if let finished = liveTurns.removeValue(forKey: bid) {
+                        let key = liveTurnExpandKey(botId: bid, turnId: finished.turnId)
+                        if expandedLiveTurnIds.remove(key) != nil {
+                            expandedAgentReplyIds.insert(m.id)
+                        }
+                    }
+                    tools.removeValue(forKey: bid)
+                }
                 pushIncoming(bid, m)
-                if m.role == "agent_reply" { liveTurns[bid] = nil }
             }
         case "message_updated":
             if let bid = p["botId"] as? String, let m = decodeAny(p, as: ChatMessage.self) { updateIncoming(bid, m) }
@@ -202,8 +296,10 @@ extension HubStore {
             if let st = decodeAny(p, as: BotStatus.self) {
                 upsertBot(st)
                 if !st.isBusy {
-                    tools[st.id] = nil
-                    liveTurns[st.id] = nil
+                    tools.removeValue(forKey: st.id)
+                    if let finished = liveTurns.removeValue(forKey: st.id) {
+                        expandedLiveTurnIds.remove(liveTurnExpandKey(botId: st.id, turnId: finished.turnId))
+                    }
                 } else if let lt = st.liveTurn {
                     mergeLiveTurn(st.id, incoming: lt)
                 }
@@ -213,20 +309,21 @@ extension HubStore {
             if let bid = p["botId"] as? String {
                 let tool = (p["tool"] as? String) ?? ""
                 if tools[bid] != tool { tools[bid] = tool }
+                let seqVal = (p["seq"] as? NSNumber)?.intValue ?? 0
                 let step = LiveTurnStep(
-                    seq: (p["seq"] as? Int) ?? 0,
+                    seq: seqVal,
                     kind: "tool",
                     tool: tool,
-                    createdAt: p["createdAt"] as? String
+                    createdAt: epochMsFromAny(p["createdAt"])
                 )
                 let incoming = LiveTurn(
                     turnId: (p["turnId"] as? String) ?? "",
                     sessionId: p["sessionId"] as? String,
-                    turn: p["turn"] as? Int,
-                    startedAt: p["startedAt"] as? String,
-                    steps: [step],
+                    turn: (p["turn"] as? NSNumber)?.intValue,
+                    startedAt: epochMsFromAny(p["startedAt"]),
+                    steps: tool.isEmpty && seqVal <= 0 ? nil : [step],
                     tools: p["tools"] as? [String],
-                    toolCount: p["toolCount"] as? Int,
+                    toolCount: (p["toolCount"] as? NSNumber)?.intValue,
                     lastTool: tool.isEmpty ? nil : tool,
                     text: nil
                 )
@@ -235,12 +332,40 @@ extension HubStore {
             }
         case "turn_chunk":
             if let bid = p["botId"] as? String,
-               let turnId = p["turnId"] as? String,
                let chunk = p["chunk"] as? String, !chunk.isEmpty {
-                if let cur = liveTurns[bid], cur.turnId == turnId {
-                    liveTurns[bid]?.text = (cur.text ?? "") + chunk
-                } else if liveTurns[bid] == nil {
-                    liveTurns[bid] = LiveTurn(turnId: turnId, sessionId: p["sessionId"] as? String, turn: p["turn"] as? Int, startedAt: p["startedAt"] as? String, steps: nil, tools: nil, toolCount: nil, lastTool: nil, text: chunk)
+                let turnId = (p["turnId"] as? String) ?? ""
+                let startedAt = epochMsFromAny(p["startedAt"])
+                let sessionId = p["sessionId"] as? String
+                let turnNum = (p["turn"] as? NSNumber)?.intValue
+                let maxLiveChars = 64 * 1024
+                if var cur = liveTurns[bid],
+                   (cur.turnId == turnId || turnId.isEmpty || cur.turnId.isEmpty) {
+                    if !turnId.isEmpty && cur.turnId.isEmpty { cur.turnId = turnId }
+                    if cur.startedAt == nil { cur.startedAt = startedAt }
+                    if cur.sessionId == nil { cur.sessionId = sessionId }
+                    if cur.turn == nil { cur.turn = turnNum }
+                    let existing = cur.text ?? ""
+                    if existing.count < maxLiveChars {
+                        let rem = maxLiveChars - existing.count
+                        cur.text = existing + (chunk.count > rem ? String(chunk.prefix(rem)) : chunk)
+                    }
+                    liveTurns[bid] = cur
+                } else {
+                    if let old = liveTurns[bid] {
+                        expandedLiveTurnIds.remove(liveTurnExpandKey(botId: bid, turnId: old.turnId))
+                    }
+                    let trimmedChunk = chunk.count > maxLiveChars ? String(chunk.prefix(maxLiveChars)) : chunk
+                    liveTurns[bid] = LiveTurn(
+                        turnId: turnId,
+                        sessionId: sessionId,
+                        turn: turnNum,
+                        startedAt: startedAt ?? Int64(Date().timeIntervalSince1970 * 1000),
+                        steps: nil,
+                        tools: nil,
+                        toolCount: nil,
+                        lastTool: nil,
+                        text: trimmedChunk
+                    )
                 }
             }
         case "bot_created":
@@ -311,41 +436,23 @@ extension HubStore {
             }
         case "task_created":
             if let task = decodeAny(p, as: BotTask.self) {
-                taskStreamText[task.id] = ""
+                taskStreamText[task.id] = task.liveText ?? ""
+                taskTools.removeValue(forKey: task.id)
                 upsertBotTask(task)
             }
         case "task_updated":
             if let task = decodeAny(p, as: BotTask.self) {
                 upsertBotTask(task)
-                if !task.isActive || task.status != "running" {
-                    taskTools.removeValue(forKey: task.id)
-                    liveTurns.removeValue(forKey: task.id)
-                }
             }
         case "task_completed":
             if let task = decodeAny(p, as: BotTask.self) {
                 upsertBotTask(task)
                 taskTools.removeValue(forKey: task.id)
                 taskStreamText.removeValue(forKey: task.id)
-                liveTurns.removeValue(forKey: task.id)
             }
         case "task_chunk":
             if let taskId = p["taskId"] as? String, let chunk = p["chunk"] as? String, !chunk.isEmpty {
                 taskStreamText[taskId, default: ""] += chunk
-                if liveTurns[taskId] == nil {
-                    liveTurns[taskId] = LiveTurn(
-                        turnId: "task_\(taskId)",
-                        sessionId: nil,
-                        turn: nil,
-                        startedAt: nil,
-                        steps: nil,
-                        tools: nil,
-                        toolCount: nil,
-                        lastTool: taskTools[taskId],
-                        text: ""
-                    )
-                }
-                liveTurns[taskId]?.text = taskStreamText[taskId]
             }
         case "task_tool_use":
             if let taskId = p["taskId"] as? String {
@@ -353,13 +460,19 @@ extension HubStore {
                 if taskTools[taskId] != tool {
                     taskTools[taskId] = tool
                 }
-                // 将工具步骤同步为事件流里的 tool_use 条目（按 seq 追加、去重），
-                // 使 Stage/BotTasks 视图能按时间顺序展示逐步执行过程。
-                if let seqNum = p["seq"] as? Int, seqNum > 0 {
-                    let bid = (p["botId"] as? String) ?? ""
-                    let createdAt = p["createdAt"] as? String
+                let bid = (p["botId"] as? String) ?? ""
+                if let toolsList = p["tools"] as? [String], !toolsList.isEmpty,
+                   !bid.isEmpty,
+                   var list = tasks[bid],
+                   let idx = list.firstIndex(where: { $0.id == taskId }) {
+                    list[idx].tools = toolsList
+                    tasks[bid] = list
+                }
+                // 直接按 SQLite seq 追加/去重 tool_use 步骤，重复调用同名工具也能实时展示且不触发 REST 风暴。
+                if let seqNum = (p["seq"] as? NSNumber)?.int64Value, seqNum > 0 {
+                    let createdAt = isoStringFromAnyTimestamp(p["createdAt"])
                     let ev = BotTaskEvent(
-                        seq: Int64(seqNum),
+                        seq: seqNum,
                         taskId: taskId,
                         botId: bid,
                         eventType: "tool_use",
@@ -372,28 +485,9 @@ extension HubStore {
                         existing.sort { $0.seq < $1.seq }
                         taskEvents[taskId] = existing
                     }
-                    if liveTurns[taskId] == nil {
-                        liveTurns[taskId] = LiveTurn(
-                            turnId: "task_\(taskId)",
-                            sessionId: nil,
-                            turn: nil,
-                            startedAt: nil,
-                            steps: nil,
-                            tools: nil,
-                            toolCount: nil,
-                            lastTool: nil,
-                            text: taskStreamText[taskId]
-                        )
-                    }
-                    if var lt = liveTurns[taskId], lt.turnId == "task_\(taskId)" {
-                        var steps = lt.steps ?? []
-                        if !steps.contains(where: { $0.seq == seqNum }) {
-                            steps.append(LiveTurnStep(seq: seqNum, kind: "tool", tool: tool, createdAt: createdAt))
-                            steps.sort { $0.seq < $1.seq }
-                            lt.steps = steps
-                            liveTurns[taskId] = lt
-                        }
-                    }
+                } else {
+                    // 兼容旧服务端未带 seq 的 task_tool_use，回退增量拉取。
+                    taskUnsequencedToolTick[taskId, default: 0] += 1
                 }
             }
         case "ripple_created", "ripple_updated":

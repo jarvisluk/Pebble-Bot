@@ -606,8 +606,11 @@ struct BotRow: View {
                 return (hub.t("ctxCompactingStatus"), p.busy)
             }
             if bot.isBusy {
-                if let last = hub.liveTurns[bot.id]?.lastTool, !last.isEmpty {
-                    return (hub.t("callingTool", ["tool": last]), p.busy)
+                let activeTool = (hub.liveTurns[bot.id]?.lastTool ?? "").isEmpty
+                    ? (hub.tools[bot.id] ?? "")
+                    : (hub.liveTurns[bot.id]?.lastTool ?? "")
+                if !activeTool.isEmpty {
+                    return (hub.t("callingTool", ["tool": activeTool]), p.busy)
                 }
                 return (hub.t("processing"), p.busy)
             }

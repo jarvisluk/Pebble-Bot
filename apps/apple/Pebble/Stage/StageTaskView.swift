@@ -170,7 +170,7 @@ struct StageTaskView: View {
         func flushSteps() {
             guard !pendingSteps.isEmpty else { return }
             let tools = pendingSteps.compactMap(\.toolName)
-            let gid = "steps_\(pendingSteps.first!.id)_\(pendingSteps.last!.id)"
+            let gid = "steps_\(pendingSteps.first!.id)"
             items.append(.steps(id: gid, tools: tools, entries: pendingSteps, createdAt: pendingSteps.first?.createdAt))
             pendingSteps = []
         }
@@ -554,24 +554,23 @@ struct StageTaskView: View {
                         }
 
                         if running {
-                            if hub.taskStreamText[taskId] == nil,
-                               hub.liveTurns[taskId] == nil {
+                            VStack(alignment: .leading, spacing: 8) {
                                 HStack(spacing: 8) {
                                     BotAvatar(id: avatarSeed, size: 20, color: parentColorHex, busy: true, subBot: true)
-                                    Text(!liveTool.isEmpty ? hub.t("taskRunningTool", ["tool": liveTool]) : hub.t("subBotWorking"))
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                        .fixedSize()
+                                    Text(!liveTool.isEmpty ? hub.t("callingTool", ["tool": liveTool]) : hub.t("subBotWorking"))
                                         .font(.system(size: AppFont.secondary, weight: .semibold))
                                         .foregroundStyle(p.busy)
+                                        .lineLimit(1)
                                 }
-                            } else {
-                                LiveTurnCardView(
-                                    botId: taskId,
-                                    avatarSeed: avatarSeed,
-                                    avatarColor: parentColorHex,
-                                    subBot: true,
-                                    inSidebar: inWideStage
-                                )
-                                .padding(.vertical, 2)
+                                if !liveStream.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    MarkdownText(text: liveStream)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
                         if let apr = matchingApproval {
@@ -615,6 +614,16 @@ struct StageTaskView: View {
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of: items.count) { _, _ in
                     withAnimation(.easeOut(duration: 0.18)) {
+                        proxy.scrollTo("__subchat_bottom__", anchor: .bottom)
+                    }
+                }
+                .onChange(of: hub.taskEvents[taskId]?.count) { _, _ in
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        proxy.scrollTo("__subchat_bottom__", anchor: .bottom)
+                    }
+                }
+                .onChange(of: liveTool) { _, _ in
+                    if running {
                         proxy.scrollTo("__subchat_bottom__", anchor: .bottom)
                     }
                 }
@@ -711,7 +720,7 @@ struct StageTaskView: View {
                 }
             }
         }
-        .onChange(of: hub.taskTools[taskId]) { _, _ in
+        .onChange(of: hub.taskUnsequencedToolTick[taskId]) { _, _ in
             Task { await refreshEventsIncremental() }
         }
     }
@@ -1189,8 +1198,8 @@ struct StageTaskView: View {
     }
 
     private func refreshEventsIncremental() async {
-        let lastSeq = hub.taskEvents[taskId]?.last?.seq ?? 0
-        _ = try? await hub.fetchTaskEvents(taskId, afterSeq: lastSeq)
+        let lastSeq = hub.taskFetchedMaxSeq[taskId] ?? 0
+        _ = try? await hub.fetchTaskEvents(taskId, afterSeq: lastSeq, excludeChunks: true)
     }
 
     private func cancelCurrentTask() {

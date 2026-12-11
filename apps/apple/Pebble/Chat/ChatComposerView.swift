@@ -39,7 +39,8 @@ struct ChatComposerView: View {
     @State private var showChatSettings = false
     @State private var composerDropTargeted = false
     @State private var clipboardHasAttachments = false
-    @FocusState private var focused: Bool
+    @State private var focusRequestSeq = 0
+    @State private var pendingCursorOffset: Int? = nil
 
     private var currentBot: BotStatus? {
         hub.bots.first(where: { $0.id == botId })
@@ -79,7 +80,6 @@ struct ChatComposerView: View {
 
     private var ringFillState: ContextFillState? {
         guard runtimeOverride == nil, currentBot != nil else { return nil }
-        guard hub.showContextStatsInChat(for: botId) else { return nil }
         return computeContextFillState(
             session: currentBot?.session,
             fallbackWindowTokens: hub.effectiveContextWindowTokens(for: botId)
@@ -137,7 +137,7 @@ struct ChatComposerView: View {
                                     let immediate: Set<String> = ["status", "bots", "reset", "compact", "clear", "cost", "context"]
                                     acDismissed = true
                                     input = (immediate.contains(cmd.name) && (cmd.argumentHint ?? "").isEmpty) ? "/\(cmd.name)" : "/\(cmd.name) "
-                                    focused = true
+                                    focusRequestSeq += 1
                                 } label: {
                                     HStack(spacing: 10) {
                                         VStack(alignment: .leading, spacing: 2) {
@@ -164,7 +164,7 @@ struct ChatComposerView: View {
                                 Button {
                                     acDismissed = true
                                     input.replaceSubrange(mRange.range, with: "@\(item.value) ")
-                                    focused = true
+                                    focusRequestSeq += 1
                                 } label: {
                                     HStack(spacing: 10) {
                                         VStack(alignment: .leading, spacing: 2) {
@@ -292,7 +292,7 @@ struct ChatComposerView: View {
             if let targetBot = insert.botId, !targetBot.isEmpty, targetBot != botId { return }
             let needsSpace = !input.isEmpty && !(input.last?.isWhitespace ?? false)
             input += (needsSpace ? " " : "") + insert.text
-            focused = true
+            focusRequestSeq += 1
             hub.consumePendingChatInsert(seq: insert.seq)
         }
         .onChange(of: pendingDrop?.seq) { _, _ in
@@ -306,11 +306,14 @@ struct ChatComposerView: View {
             guard !items.isEmpty else { return }
             let picked = items
             selectedPhotoItems = []
+            let ts = Int(Date().timeIntervalSince1970)
             for (idx, item) in picked.enumerated() {
                 Task {
-                    if let data = try? await item.loadTransferable(type: Data.self) {
-                        await uploadData(data: data, filename: "photo_\(Int(Date().timeIntervalSince1970))_\(idx).jpg", mimeType: "image/jpeg", isImage: true)
-                    }
+                    guard let raw = try? await item.loadTransferable(type: Data.self) else { return }
+                    let norm = await Task.detached(priority: .userInitiated) {
+                        hubNormalizeWebImageData(raw, filename: "photo_\(ts)_\(idx).jpg", mimeType: "image/jpeg")
+                    }.value
+                    _ = enqueueUpload(data: norm.data, filename: norm.filename, mimeType: norm.mimeType, isImage: true)
                 }
             }
         }
@@ -326,11 +329,12 @@ struct ChatComposerView: View {
         let effectiveHarness = effectiveHarnessId
         let botPerm = hub.clampPermissionMode(runtimeOverride?.permissionMode ?? currentBot?.permissionMode, harnessId: effectiveHarness)
 
-        VStack(spacing: 6) {
+        VStack(spacing: 4) {
             HubComposerTextView(
                 text: $input,
                 placeholder: placeholderOverride ?? hub.t("msgBotPh", ["name": name]),
-                focus: $focused,
+                focusTrigger: focusRequestSeq,
+                pendingCursorOffset: $pendingCursorOffset,
                 canSubmit: { showStop || !hasUploading },
                 onSubmit: {
                     if showStop {
@@ -341,17 +345,10 @@ struct ChatComposerView: View {
                 },
                 onPasteAttachments: { urls, images, cursor in
                     if !urls.isEmpty { importFileURLs(urls) }
-                    let ts = Int(Date().timeIntervalSince1970)
-                    for (idx, data) in images.enumerated() {
-                        let filename = "clipboard-\(ts)\(idx > 0 ? "-\(idx)" : "").png"
-                        Task {
-                            await uploadData(data: data, filename: filename, mimeType: "image/png", isImage: true, atOffset: idx == 0 ? cursor : nil)
-                        }
-                    }
+                    if !images.isEmpty { uploadPastedImages(images, atOffset: cursor) }
                 }
             )
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 16)
             .onChange(of: input) { _, v in
                     acDismissed = false
                     if v.count > 8000 { input = String(v.prefix(8000)) }
@@ -399,6 +396,7 @@ struct ChatComposerView: View {
                         .contentShape(Circle())
                 }
                 .hubBorderlessMenu()
+                .menuIndicator(.hidden)
                 .composerInlineIconButton(onCard: inDesktopSidebar)
                 .help(hub.t("macChooseFileOrImage"))
                 .accessibilityLabel(hub.t("attachFile"))
@@ -483,9 +481,9 @@ struct ChatComposerView: View {
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 8)
-            .contentShape(Rectangle())
-            .onTapGesture { focused = true }
         }
+        .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .onTapGesture { focusRequestSeq += 1 }
         .composerCardSurface(onCard: inDesktopSidebar)
         .hubDropAttachments(isTargeted: $composerDropTargeted) { urls in
             importFileURLs(urls)
@@ -530,25 +528,36 @@ struct ChatComposerView: View {
     private func pasteFromClipboard() {
         guard let (urls, images) = hubExtractPasteboardAttachments() else { return }
         if !urls.isEmpty { importFileURLs(urls) }
+        if !images.isEmpty { uploadPastedImages(images, atOffset: nil) }
+    }
+
+    private func uploadPastedImages(_ images: [Data], atOffset: Int?) {
         let ts = Int(Date().timeIntervalSince1970)
+        var cursor = atOffset
         for (idx, data) in images.enumerated() {
             let filename = "clipboard-\(ts)\(idx > 0 ? "-\(idx)" : "").png"
-            Task {
-                await uploadData(data: data, filename: filename, mimeType: "image/png", isImage: true)
-            }
+            cursor = enqueueUpload(data: data, filename: filename, mimeType: "image/png", isImage: true, atOffset: cursor)
         }
     }
 
     private func importFileURLs(_ urls: [URL]) {
+        let tempRoot = FileManager.default.temporaryDirectory.standardizedFileURL.path
         for url in urls {
             let name = url.lastPathComponent
             let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
             let isImg = mime.hasPrefix("image/")
             let maxBytes = Self.maxAttachmentBytes
+            let isDropTemp = url.standardizedFileURL.path.hasPrefix(tempRoot)
+                && url.deletingLastPathComponent().lastPathComponent.hasPrefix("hub-drop-")
             Task {
-                let result: Result<Data, Error> = await Task.detached(priority: .userInitiated) {
+                let result: Result<(Data, String, String), Error> = await Task.detached(priority: .userInitiated) {
                     let accessed = url.startAccessingSecurityScopedResource()
-                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                    defer {
+                        if accessed { url.stopAccessingSecurityScopedResource() }
+                        if isDropTemp {
+                            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+                        }
+                    }
                     if let vals = try? url.resourceValues(forKeys: [.fileSizeKey]),
                        let size = vals.fileSize,
                        size > maxBytes {
@@ -557,18 +566,22 @@ struct ChatComposerView: View {
                     do {
                         let fh = try FileHandle(forReadingFrom: url)
                         defer { try? fh.close() }
-                        let data = try fh.read(upToCount: maxBytes + 1) ?? Data()
-                        if data.count > maxBytes {
+                        let raw = try fh.read(upToCount: maxBytes + 1) ?? Data()
+                        if raw.count > maxBytes {
                             return .failure(HubError(message: L.t("uploadFailed")))
                         }
-                        return .success(data)
+                        if isImg {
+                            let norm = hubNormalizeWebImageData(raw, filename: name, mimeType: mime)
+                            return .success((norm.data, norm.filename, norm.mimeType))
+                        }
+                        return .success((raw, name, mime))
                     } catch {
                         return .failure(error)
                     }
                 }.value
                 switch result {
-                case let .success(data):
-                    await uploadData(data: data, filename: name, mimeType: mime, isImage: isImg)
+                case let .success((data, finalName, finalMime)):
+                    _ = enqueueUpload(data: data, filename: finalName, mimeType: finalMime, isImage: isImg)
                 case let .failure(error):
                     sendErr = errText(error, hub.t("uploadFailed"))
                 }
@@ -576,17 +589,24 @@ struct ChatComposerView: View {
         }
     }
 
-    private func uploadData(data: Data, filename: String, mimeType: String, isImage: Bool, atOffset: Int? = nil) async {
+    @MainActor
+    @discardableResult
+    private func enqueueUpload(data: Data, filename: String, mimeType: String, isImage: Bool, atOffset: Int? = nil) -> Int? {
         let localId = UUID().uuidString
-        await MainActor.run {
-            let nextImgIndex = pendingAttachments.filter(\.isImage).count + 1
-            pendingAttachments.append(PendingAttachment(id: localId, name: filename, isImage: isImage, imageData: nil, previewImage: nil, uploading: true))
-            if isImage {
-                if let atOffset {
-                    input = insertImageTokenInDraft(input, atUTF16Offset: atOffset, index: nextImgIndex)
-                } else {
-                    input = insertImageTokensIntoDraft(input, startIndex: nextImgIndex, count: 1)
-                }
+        let nextImgIndex = pendingAttachments.filter(\.isImage).count + 1
+        pendingAttachments.append(PendingAttachment(id: localId, name: filename, isImage: isImage, imageData: nil, previewImage: nil, uploading: true))
+        var nextCursor = atOffset
+        if isImage {
+            if let atOffset {
+                let res = insertImageTokenInDraftWithCursor(input, atUTF16Offset: atOffset, index: nextImgIndex)
+                input = res.text
+                pendingCursorOffset = res.nextOffset
+                nextCursor = res.nextOffset
+            } else {
+                input = insertImageTokensIntoDraft(input, startIndex: nextImgIndex, count: 1)
+                let end = (input as NSString).length
+                pendingCursorOffset = end
+                nextCursor = end
             }
         }
         if isImage {
@@ -600,22 +620,25 @@ struct ChatComposerView: View {
                 }
             }
         }
-        do {
-            let res = try await hub.uploadAttachment(botId, data: data, filename: filename, mimeType: mimeType)
-            await MainActor.run {
-                if let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) {
-                    pendingAttachments[idx].media = res.media
-                    pendingAttachments[idx].uploading = false
+        Task {
+            do {
+                let res = try await hub.uploadAttachment(botId, data: data, filename: filename, mimeType: mimeType)
+                await MainActor.run {
+                    if let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) {
+                        pendingAttachments[idx].media = res.media
+                        pendingAttachments[idx].uploading = false
+                    }
                 }
-            }
-        } catch {
-            await MainActor.run {
-                if let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) {
-                    pendingAttachments[idx].uploading = false
-                    pendingAttachments[idx].error = errText(error, hub.t("uploadFailed"))
+            } catch {
+                await MainActor.run {
+                    if let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) {
+                        pendingAttachments[idx].uploading = false
+                        pendingAttachments[idx].error = errText(error, hub.t("uploadFailed"))
+                    }
                 }
             }
         }
+        return nextCursor
     }
 
     private func submit() {

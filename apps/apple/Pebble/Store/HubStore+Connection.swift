@@ -133,7 +133,9 @@ extension HubStore {
             syncedMessageBots = []
             activeCacheScope = nextScope
             unread = [:]; tools = [:]; routines = [:]
-            tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]; liveTurns = [:]
+            tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
+            liveTurns = [:]; expandedLiveTurnIds = []; expandedAgentReplyIds = []
+            syncLiveTurns(from: list)
             ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]
             cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil
             resetModelsCache()
@@ -196,6 +198,7 @@ extension HubStore {
                    seq == self.connSeq {
                     let taskList = t.tasks ?? []
                     self.tasks[b.id] = taskList
+                    for tk in taskList { self.syncTaskLiveState(tk) }
                     LiveActivityManager.shared.handleTasks(botId: b.id, tasks: taskList)
                 }
             }
@@ -266,6 +269,7 @@ extension HubStore {
             serverInfo = d.server
             let list = d.bots ?? []
             bots = list
+            syncLiveTurns(from: list)
             LiveActivityManager.shared.syncBots(list)
             sseGen += 1
             invalidateSyncedMessages()
@@ -289,6 +293,7 @@ extension HubStore {
         serverInfo = d.server
         let list = d.bots ?? []
         bots = list
+        syncLiveTurns(from: list)
         LiveActivityManager.shared.syncBots(list)
         sseGen += 1
         invalidateSyncedMessages()
@@ -410,6 +415,8 @@ extension HubStore {
             baseURL = ""; authToken = ""
             PushManager.shared.configureConnection(base: "", token: "")
             bots = []; msgs = [:]; last = [:]
+            tools = [:]; liveTurns = [:]; expandedLiveTurnIds = []; expandedAgentReplyIds = []
+            taskTools = [:]; taskStreamText = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
             cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil
             serverInfo = nil; unsupportedCaps = []; dismissedCompatProto = 0
             connState = .idle
@@ -481,7 +488,9 @@ extension HubStore {
             syncedMessageBots = []
             activeCacheScope = nextScope
             unread = [:]; tools = [:]; routines = [:]
-            tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]; liveTurns = [:]
+            tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
+            liveTurns = [:]; expandedLiveTurnIds = []; expandedAgentReplyIds = []
+            syncLiveTurns(from: list)
             ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]
             cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil
             resetModelsCache()
@@ -536,7 +545,11 @@ extension HubStore {
         taskEvents = [:]
         taskTools = [:]
         taskStreamText = [:]
+        taskUnsequencedToolTick = [:]
+        taskFetchedMaxSeq = [:]
         liveTurns = [:]
+        expandedLiveTurnIds = []
+        expandedAgentReplyIds = []
         ripples = [:]
         ripplePosts = [:]
         rippleEventSeq = [:]

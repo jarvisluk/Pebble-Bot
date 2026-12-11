@@ -371,7 +371,7 @@ struct ChatView: View {
                                 MessageBubble(msg: m, soft: pal.soft, botId: botId, inSidebar: inDesktopSidebar, onPreviewMedia: { previewMedia = $0 })
                             }
                         }
-                        if bot?.isBusy == true || bot?.isCompacting == true {
+                        if bot?.isBusy == true || bot?.isCompacting == true || hub.liveTurns[botId] != nil {
                             if bot?.isCompacting == true {
                                 HStack(spacing: 8) {
                                     BotAvatar(id: botId, size: 24, index: index, avatar: bot?.avatar, color: bot?.color, busy: true)
@@ -380,8 +380,14 @@ struct ChatView: View {
                                 }
                                 .padding(.vertical, 6)
                             } else {
-                                LiveTurnCardView(botId: botId, inSidebar: inDesktopSidebar)
-                                    .padding(.vertical, 6)
+                                LiveTurnCardView(
+                                    botId: botId,
+                                    avatarIndex: index,
+                                    avatar: bot?.avatar,
+                                    avatarColor: bot?.color,
+                                    inSidebar: inDesktopSidebar
+                                )
+                                .padding(.vertical, 4)
                             }
                         }
                         ForEach(botApprovals) { apr in
@@ -418,6 +424,11 @@ struct ChatView: View {
                 .onChange(of: bot?.isBusy) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
                 .onChange(of: bot?.isCompacting) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
                 .onChange(of: hub.liveTurns[botId]?.turnId) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
+                .onChange(of: hub.liveTurns[botId]?.steps?.count) { _, _ in
+                    if hub.liveTurns[botId] != nil {
+                        withAnimation(.easeOut(duration: 0.16)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                    }
+                }
                 .onChange(of: hub.liveTurns[botId]?.text) { _, _ in
                     if hub.liveTurns[botId] != nil {
                         proxy.scrollTo("bottom", anchor: .bottom)
