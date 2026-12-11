@@ -44,7 +44,13 @@ import {
 } from '../../lib/hubSync';
 import { translate } from '../../lib/i18n';
 import { insertImageTokens, removeImageTokenFromDraft } from '../../lib/inlineImages';
-import { extractClipboardFiles, extractDroppedFiles } from '../../lib/composerFiles';
+import {
+  extractClipboardFiles,
+  extractDroppedFiles,
+  hasTransferFiles,
+  isEditableTarget,
+  isImageFile,
+} from '../../lib/composerFiles';
 import { renderMarkdownHtml } from '../../lib/markdown';
 import {
   botColor,
@@ -86,6 +92,7 @@ interface StageTaskPaneProps {
   modelNames?: Record<string, Record<string, string>>;
   liveTool?: string;
   liveChunk?: string;
+  liveToolEvents?: BotTaskEvent[];
   taskRefreshSeq: number;
   approvals: PendingApproval[];
   questions: PendingQuestion[];
@@ -192,6 +199,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
   modelNames = {},
   liveTool,
   liveChunk = '',
+  liveToolEvents,
   taskRefreshSeq,
   approvals,
   questions,
@@ -216,6 +224,12 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
   const [cursorPos, setCursorPos] = useState(0);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [dragging, setDragging] = useState(false);
+  const dragDepthRef = useRef(0);
+  const mountedRef = useRef(true);
+  const activeTaskIdRef = useRef(taskId);
+  activeTaskIdRef.current = taskId;
+  const incrementalInFlightRef = useRef(false);
+  const incrementalPendingRef = useRef(false);
   const [sending, setSending] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [modeBusy, setModeBusy] = useState(false);
@@ -343,6 +357,8 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
       modelInherited: !explicitModel,
       permissionMode: perm,
       busy: running,
+      session: undefined,
+      sessionContext: undefined,
     };
   }, [task, parentBot, settings?.defaultHarness, displayName, running]);
 
@@ -472,11 +488,32 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
   }, [taskId]);
 
   useEffect(() => {
+    mountedRef.current = true;
+    const clearDrag = () => {
+      if (dragDepthRef.current !== 0) {
+        dragDepthRef.current = 0;
+        setDragging(false);
+      }
+    };
+    window.addEventListener('dragend', clearDrag);
+    window.addEventListener('drop', clearDrag);
+    return () => {
+      mountedRef.current = false;
+      window.removeEventListener('dragend', clearDrag);
+      window.removeEventListener('drop', clearDrag);
+    };
+  }, []);
+
+  useEffect(() => {
     diffSeqRef.current += 1;
     setDiffLoading(false);
     initialLoadedRef.current = false;
     pendingIncrementalRef.current = false;
+    incrementalInFlightRef.current = false;
+    incrementalPendingRef.current = false;
     initialRefreshSeqRef.current = taskRefreshSeq;
+    dragDepthRef.current = 0;
+    setDragging(false);
     setInspectorOpen(false);
     setExpandedSteps({});
     setPreviewImg(null);
@@ -508,7 +545,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
     lastSeqRef.current = 0;
     prevGlobalChunkRef.current = liveChunk;
     setEvents([]);
-    setLiveTail('');
+    setLiveTail(task?.status === 'running' && task.liveText ? task.liveText : liveChunk || '');
     setDiff(null);
     setDiffErr('');
     setPatchOpen(false);
@@ -517,10 +554,19 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
 
     Promise.all([
       fetchTask(taskId).then((fresh) => {
-        if (!cancelled) onTaskUpdatedRef.current(fresh);
+        if (!cancelled) {
+          onTaskUpdatedRef.current(fresh);
+          if (isSubBotRunning(fresh.status) && fresh.liveText) {
+            setLiveTail((prev) =>
+              fresh.liveText!.length > prev.length
+                ? fresh.liveText!
+                : prev
+            );
+          }
+        }
         return fresh;
       }),
-      fetchTaskEvents(taskId, { limit: 500 }).then((evs) => {
+      fetchTaskEvents(taskId, { limit: 500, excludeChunks: true }).then((evs) => {
         if (cancelled) return;
         setEvents((prev) => mergeTaskEventsBySeq(prev, evs));
         const maxSeq = evs.reduce((acc, ev) => Math.max(acc, ev.seq), 0);
@@ -554,19 +600,29 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
     };
   }, [taskId, setAcDismissed]);
 
+  // Direct live SSE append of enriched task_tool_use events (zero REST round-trip latency).
+  // Intentionally do NOT advance lastSeqRef here so contiguous REST fetches never skip
+  // interleaved status/message/approval events with lower seq numbers.
   useEffect(() => {
-    if (!taskId || taskRefreshSeq <= 0) return;
-    if (!initialLoadedRef.current) {
-      if (taskRefreshSeq > initialRefreshSeqRef.current) {
-        pendingIncrementalRef.current = true;
-      }
+    if (!taskId || !liveToolEvents || liveToolEvents.length === 0) return;
+    setEvents((prev) => mergeTaskEventsBySeq(prev, liveToolEvents));
+  }, [taskId, liveToolEvents]);
+
+  // Coalesced single-flight incremental fetch for task lifecycle/message events
+  // (never cancels an in-flight request when rapid SSE bursts arrive).
+  const fetchIncrementalEvents = useCallback(() => {
+    const tid = activeTaskIdRef.current;
+    if (!tid) return;
+    if (incrementalInFlightRef.current) {
+      incrementalPendingRef.current = true;
       return;
     }
-    if (taskRefreshSeq <= initialRefreshSeqRef.current) return;
-    let cancelled = false;
-    fetchTaskEvents(taskId, { afterSeq: lastSeqRef.current, limit: 500 })
+    incrementalInFlightRef.current = true;
+    incrementalPendingRef.current = false;
+    fetchTaskEvents(tid, { afterSeq: lastSeqRef.current, limit: 500, excludeChunks: true })
       .then((more) => {
-        if (cancelled || more.length === 0) return;
+        if (!mountedRef.current || activeTaskIdRef.current !== tid) return;
+        if (more.length === 0) return;
         setEvents((prev) => mergeTaskEventsBySeq(prev, more));
         const maxSeq = more.reduce((acc, ev) => Math.max(acc, ev.seq), lastSeqRef.current);
         lastSeqRef.current = Math.max(lastSeqRef.current, maxSeq);
@@ -588,11 +644,37 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
           setLiveTail((prev) => reconcileLiveTailWithPersisted(prev, fetchedChunks, true));
         }
       })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [taskId, taskRefreshSeq, initialLoadEpoch]);
+      .catch(() => {})
+      .finally(() => {
+        incrementalInFlightRef.current = false;
+        if (mountedRef.current && activeTaskIdRef.current === tid && incrementalPendingRef.current) {
+          incrementalPendingRef.current = false;
+          fetchIncrementalEvents();
+        }
+      });
+  }, []);
+
+  useEffect(() => {
+    if (!taskId || taskRefreshSeq <= 0) return;
+    if (!initialLoadedRef.current) {
+      if (taskRefreshSeq > initialRefreshSeqRef.current) {
+        pendingIncrementalRef.current = true;
+      }
+      return;
+    }
+    if (taskRefreshSeq <= initialRefreshSeqRef.current) return;
+    fetchIncrementalEvents();
+  }, [taskId, taskRefreshSeq, initialLoadEpoch, fetchIncrementalEvents]);
+
+  // Clear liveTail when sub-bot leaves running state, or hydrate from task.liveText.
+  useEffect(() => {
+    if (!task) return;
+    if (!isSubBotRunning(task.status)) {
+      setLiveTail('');
+    } else if (task.liveText) {
+      setLiveTail((prev) => (task.liveText!.length > prev.length ? task.liveText! : prev));
+    }
+  }, [task?.id, task?.status, task?.liveText]);
 
   useEffect(() => {
     if (!taskId || !hasWorktreeInfo) {
@@ -696,7 +778,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
         .filter((x): x is string => Boolean(x));
       items.push({
         kind: 'steps',
-        id: `steps-${pendingSteps[0].seq}-${pendingSteps[pendingSteps.length - 1].seq}`,
+        id: `steps-${pendingSteps[0].seq}`,
         tools,
         entries: pendingSteps,
         createdAt: pendingStepsCreatedAt,
@@ -809,7 +891,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
     if (nearBottom) {
       sc.scrollTop = sc.scrollHeight;
     }
-  }, [chatItems.length, liveTail, running, matchingApproval?.id, matchingQuestion?.id]);
+  }, [chatItems.length, events.length, liveTool, liveTail, running, matchingApproval?.id, matchingQuestion?.id]);
 
   const handleScroll = useCallback(() => {
     const sc = scrollRef.current;
@@ -818,14 +900,15 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
     setShowScrollBottom(dist > 160);
   }, []);
 
-  const handleUploadFiles = (fileList: FileList | File[], opts?: { insertMarkers?: boolean }) => {
+  const handleUploadFiles = (fileList: FileList | File[]) => {
     const botId = task?.botId;
+    const uploadTaskId = taskId;
     if (!botId) return;
     const files = Array.from(fileList);
-    const insertMarkers = opts?.insertMarkers !== false;
+    if (files.length === 0) return;
     const existingImages = attachments.filter((a) => a.kind === 'image').length;
-    const addedImages = files.filter((f) => f.type.startsWith('image/')).length;
-    if (insertMarkers && addedImages > 0) {
+    const addedImages = files.filter((f) => isImageFile(f)).length;
+    if (addedImages > 0) {
       const pos = inputRef.current?.selectionStart ?? cursorPos;
       const { nextDraft, nextCursor } = insertImageTokens(draft, pos, existingImages + 1, addedImages);
       setDraft(nextDraft);
@@ -840,7 +923,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
     }
     for (const file of files) {
       const localId = `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const isImg = file.type.startsWith('image/');
+      const isImg = isImageFile(file);
       const previewUrl = isImg ? URL.createObjectURL(file) : undefined;
       setAttachments((prev) => [
         ...prev,
@@ -854,6 +937,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
       ]);
       void uploadBotAttachment(botId, file)
         .then((res) => {
+          if (!mountedRef.current || activeTaskIdRef.current !== uploadTaskId) return;
           setAttachments((prev) =>
             prev.map((a) =>
               a.id === localId
@@ -869,6 +953,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
           );
         })
         .catch((uploadErr) => {
+          if (!mountedRef.current || activeTaskIdRef.current !== uploadTaskId) return;
           setAttachments((prev) =>
             prev.map((a) =>
               a.id === localId
@@ -883,6 +968,29 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
         });
     }
   };
+
+  const handleUploadFilesRef = useRef(handleUploadFiles);
+  handleUploadFilesRef.current = handleUploadFiles;
+
+  // Scoped document paste fallback for sub-bot chat when focus is on body/thread.
+  useEffect(() => {
+    if (!task || task.status === 'cancelled') return;
+    const onDocPaste = (e: ClipboardEvent) => {
+      if (e.defaultPrevented) return;
+      const active = document.activeElement;
+      if (active === inputRef.current) return;
+      if (isEditableTarget(active) || isEditableTarget(e.target)) return;
+      if (document.querySelector('.dlg-wrap.open, .img-lightbox, .subchat-sheet-shade')) return;
+      if (active instanceof Element && active.closest('#deskChatSide')) return;
+      const files = extractClipboardFiles(e);
+      if (files.length > 0) {
+        e.preventDefault();
+        handleUploadFilesRef.current(files);
+      }
+    };
+    document.addEventListener('paste', onDocPaste);
+    return () => document.removeEventListener('paste', onDocPaste);
+  }, [task?.id, task?.status]);
 
   const removeAttachment = (id: string) => {
     const target = attachments.find((a) => a.id === id);
@@ -945,7 +1053,11 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
         });
         return [];
       });
-      const more = await fetchTaskEvents(task.id, { afterSeq: lastSeqRef.current, limit: 500 });
+      const more = await fetchTaskEvents(task.id, {
+        afterSeq: lastSeqRef.current,
+        limit: 500,
+        excludeChunks: true,
+      });
       if (more.length > 0) {
         setEvents((prev) => mergeTaskEventsBySeq(prev, more));
         lastSeqRef.current = more.reduce((acc, ev) => Math.max(acc, ev.seq), lastSeqRef.current);
@@ -1257,7 +1369,38 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
           </div>
         </header>
 
-        <div ref={chatColRef} className="chat-col">
+        <div
+          ref={chatColRef}
+          className={`chat-col${dragging ? ' dragging' : ''}`}
+          onDragEnter={(e) => {
+            if (!task || task.status === 'cancelled' || !hasTransferFiles(e.dataTransfer)) return;
+            e.preventDefault();
+            dragDepthRef.current += 1;
+            setDragging(true);
+          }}
+          onDragOver={(e) => {
+            if (!task || task.status === 'cancelled' || !hasTransferFiles(e.dataTransfer)) return;
+            e.preventDefault();
+            try {
+              e.dataTransfer.dropEffect = 'copy';
+            } catch {}
+          }}
+          onDragLeave={() => {
+            if (dragDepthRef.current <= 0) return;
+            dragDepthRef.current -= 1;
+            if (dragDepthRef.current === 0) setDragging(false);
+          }}
+          onDrop={(e) => {
+            if (!task || task.status === 'cancelled' || !hasTransferFiles(e.dataTransfer)) return;
+            e.preventDefault();
+            dragDepthRef.current = 0;
+            setDragging(false);
+            const files = extractDroppedFiles(e.nativeEvent);
+            if (files.length > 0) {
+              handleUploadFiles(files);
+            }
+          }}
+        >
           <div ref={scrollRef} className="subchat-body" onScroll={handleScroll}>
             <div className="subchat-inner">
               {!task ? (

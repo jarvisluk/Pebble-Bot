@@ -5,6 +5,7 @@ import type {
   BotDetail,
   BotStatus,
   BotTask,
+  BotTaskEvent,
   ChatMessage,
   NodeInfo,
   PendingApproval,
@@ -22,6 +23,7 @@ import {
   resolveWebCacheScope,
 } from '../lib/chatCache';
 import { isSyntheticLocalMessage, mergeFetchedMessages } from '../lib/hubSync';
+import { clearLiveTurn, hydrateLiveTurnsFromBots, type LiveTurnState } from '../lib/liveTurn';
 import { isAgentReplyShadowedByAssistant, pickLastPreviewMessage } from '../lib/messagePreview';
 import type { BotStageState } from '../lib/stageTabs';
 
@@ -48,6 +50,7 @@ export interface UseHubDataOpts {
   setTaskChunksMap?: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   setTaskToolMap?: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   setTaskEventSeqMap?: React.Dispatch<React.SetStateAction<Record<string, number>>>;
+  setTaskLiveEventsMap?: React.Dispatch<React.SetStateAction<Record<string, BotTaskEvent[]>>>;
   setBotStages?: React.Dispatch<React.SetStateAction<Record<string, BotStageState>>>;
   setRipplesMap: React.Dispatch<React.SetStateAction<Record<string, Ripple[]>>>;
   setNodes: React.Dispatch<React.SetStateAction<NodeInfo[]>>;
@@ -56,6 +59,7 @@ export interface UseHubDataOpts {
   setLastMap: React.Dispatch<React.SetStateAction<Record<string, ChatMessage>>>;
   setUnreadMap: React.Dispatch<React.SetStateAction<Record<string, number>>>;
   setToolMap: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+  setLiveTurnMap?: React.Dispatch<React.SetStateAction<Record<string, LiveTurnState>>>;
   setSettings: React.Dispatch<React.SetStateAction<SettingsData | null>>;
   setModelsMap: React.Dispatch<React.SetStateAction<Record<string, string[]>>>;
   setModelNamesMap: React.Dispatch<React.SetStateAction<Record<string, Record<string, string>>>>;
@@ -92,6 +96,7 @@ export function useHubData(opts: UseHubDataOpts) {
     setTaskChunksMap,
     setTaskToolMap,
     setTaskEventSeqMap,
+    setTaskLiveEventsMap,
     setBotStages,
     setRipplesMap,
     setNodes,
@@ -100,6 +105,7 @@ export function useHubData(opts: UseHubDataOpts) {
     setLastMap,
     setUnreadMap,
     setToolMap,
+    setLiveTurnMap,
     setSettings,
     setModelsMap,
     setModelNamesMap,
@@ -494,6 +500,29 @@ export function useHubData(opts: UseHubDataOpts) {
     void chatHistoryCache.pruneScope(nextScope, validBotIds);
 
     setBots(list);
+    setLiveTurnMap?.((prev) => hydrateLiveTurnsFromBots(prev, list));
+    setToolMap((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const b of list) {
+        if (!b.busy || b.compacting) {
+          if (b.id in next) {
+            delete next[b.id];
+            changed = true;
+          }
+        } else if (b.liveTurn?.lastTool && next[b.id] !== b.liveTurn.lastTool) {
+          next[b.id] = b.liveTurn.lastTool;
+          changed = true;
+        }
+      }
+      for (const bid of Object.keys(next)) {
+        if (!validBotIds.has(bid)) {
+          delete next[bid];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
     let requestedBot: string | null = null;
     try {
       requestedBot = new URLSearchParams(window.location.search).get('bot')?.trim() || null;
@@ -785,6 +814,7 @@ export function useHubData(opts: UseHubDataOpts) {
         delete copy[id];
         return copy;
       });
+      setLiveTurnMap?.((prev) => clearLiveTurn(prev, id));
       setTasksMap((prev) => {
         if (!(id in prev)) return prev;
         const copy = { ...prev };
@@ -827,6 +857,17 @@ export function useHubData(opts: UseHubDataOpts) {
           return changed ? copy : prev;
         });
         setTaskEventSeqMap?.((prev) => {
+          let changed = false;
+          const copy = { ...prev };
+          for (const tid of removedTaskIds) {
+            if (tid in copy) {
+              delete copy[tid];
+              changed = true;
+            }
+          }
+          return changed ? copy : prev;
+        });
+        setTaskLiveEventsMap?.((prev) => {
           let changed = false;
           const copy = { ...prev };
           for (const tid of removedTaskIds) {

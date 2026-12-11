@@ -904,6 +904,7 @@ data class BotTask(
     val slotKey: String? = null,
     val runtimeSessionId: String? = null,
     val output: String? = null,
+    val liveText: String? = null,
     val error: String? = null,
     val tools: List<String>? = null,
     val durationMs: Double? = null,

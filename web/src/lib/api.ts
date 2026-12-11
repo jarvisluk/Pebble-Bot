@@ -438,13 +438,14 @@ export async function fetchTask(taskId: string): Promise<BotTask> {
 
 export async function fetchTaskEvents(
   taskId: string,
-  opts: { afterSeq?: number; limit?: number } = {}
+  opts: { afterSeq?: number; limit?: number; excludeChunks?: boolean } = {}
 ): Promise<BotTaskEvent[]> {
   const qs = new URLSearchParams();
   if (typeof opts.afterSeq === 'number' && opts.afterSeq > 0) {
     qs.set('afterSeq', String(opts.afterSeq));
   }
   if (opts.limit && opts.limit > 0) qs.set('limit', String(opts.limit));
+  if (opts.excludeChunks) qs.set('excludeChunks', '1');
   const q = qs.toString();
   const data = await api<{ events?: BotTaskEvent[] }>(
     `/api/tasks/${encodeURIComponent(taskId)}/events${q ? `?${q}` : ''}`

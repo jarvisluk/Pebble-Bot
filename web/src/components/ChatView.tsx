@@ -24,7 +24,13 @@ import type { HashRouteScrollRequest } from '../lib/hashRoute';
 import { translate } from '../lib/i18n';
 import { insertImageTokens, removeImageTokenFromDraft } from '../lib/inlineImages';
 import type { LiveTurnState } from '../lib/liveTurn';
-import { extractClipboardFiles, extractDroppedFiles } from '../lib/composerFiles';
+import {
+  extractClipboardFiles,
+  extractDroppedFiles,
+  hasTransferFiles,
+  isEditableTarget,
+  isImageFile,
+} from '../lib/composerFiles';
 import { botColor, contrastText } from '../lib/theme';
 import type { ViewDir, ViewState } from '../lib/useViewTransition';
 
@@ -215,6 +221,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setCursorPos(0);
     setAcDismissed(false);
     setPreviewImg(null);
+    dragDepthRef.current = 0;
+    setDragging(false);
     setAttachments((prev) => {
       prev.forEach((a) => {
         if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
@@ -222,6 +230,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
       return [];
     });
   }, [activeBot?.id]);
+
+  useEffect(() => {
+    const clearDrag = () => {
+      if (dragDepthRef.current !== 0) {
+        dragDepthRef.current = 0;
+        setDragging(false);
+      }
+    };
+    window.addEventListener('dragend', clearDrag);
+    window.addEventListener('drop', clearDrag);
+    return () => {
+      window.removeEventListener('dragend', clearDrag);
+      window.removeEventListener('drop', clearDrag);
+    };
+  }, []);
 
   useEffect(() => {
     if (!previewImg) return;
@@ -380,14 +403,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
 
-  const handleUploadFiles = (fileList: FileList | File[], opts?: { insertMarkers?: boolean }) => {
+  const handleUploadFiles = (fileList: FileList | File[]) => {
     const botId = activeBot?.id;
     if (!botId) return;
     const files = Array.from(fileList);
-    const insertMarkers = opts?.insertMarkers !== false;
+    if (files.length === 0) return;
     const existingImages = attachments.filter((a) => a.kind === 'image').length;
-    const addedImages = files.filter((f) => f.type.startsWith('image/')).length;
-    if (insertMarkers && addedImages > 0) {
+    const addedImages = files.filter((f) => isImageFile(f)).length;
+    if (addedImages > 0) {
       const pos = inputRef.current?.selectionStart ?? cursorPos;
       const { nextDraft, nextCursor } = insertImageTokens(draft, pos, existingImages + 1, addedImages);
       setDraft(nextDraft);
@@ -402,7 +425,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
     for (const file of files) {
       const localId = `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const isImg = file.type.startsWith('image/');
+      const isImg = isImageFile(file);
       const previewUrl = isImg ? URL.createObjectURL(file) : undefined;
       setAttachments((prev) => [
         ...prev,
@@ -532,6 +555,36 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [pendingInsert?.seq, activeBot?.id]);
 
 
+  const handleUploadFilesRef = useRef(handleUploadFiles);
+  handleUploadFilesRef.current = handleUploadFiles;
+
+  // Scoped document-level paste fallback so Cmd+V image/file paste works even
+  // when focus is on document.body (outside the textarea), without colliding
+  // with modals, other inputs, Stage task panes, or inactive views.
+  useEffect(() => {
+    if (hidden || !activeBot?.id) return;
+    if (!inDesktopSidebar && deskOpen) return;
+    const onDocPaste = (e: ClipboardEvent) => {
+      if (e.defaultPrevented) return;
+      const active = document.activeElement;
+      if (active === inputRef.current) return;
+      if (isEditableTarget(active) || isEditableTarget(e.target)) return;
+      if (document.querySelector('.dlg-wrap.open, .img-lightbox, .panel.open')) return;
+      if (inDesktopSidebar) {
+        const inSideChat = active instanceof Element && Boolean(active.closest('#deskChatSide'));
+        const hasVisibleSubchat = Boolean(document.querySelector('.stage-body .subchat-shell'));
+        if (!inSideChat && hasVisibleSubchat) return;
+      }
+      const files = extractClipboardFiles(e);
+      if (files.length > 0) {
+        e.preventDefault();
+        handleUploadFilesRef.current(files);
+      }
+    };
+    document.addEventListener('paste', onDocPaste);
+    return () => document.removeEventListener('paste', onDocPaste);
+  }, [hidden, activeBot?.id, inDesktopSidebar, deskOpen, inputRef]);
+
   const effectiveShowContextStats =
     activeBot?.sessionContext?.showContextStats ?? showContextStats;
   const effectiveFallbackCacheTtlSec =
@@ -563,9 +616,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
         activeDeskTarget={activeDeskTarget}
         deskOpen={deskOpen}
         hasUnreadLatestStage={hasUnreadLatestStage}
-        showContextStats={effectiveShowContextStats}
-        fallbackCacheTtlSec={effectiveFallbackCacheTtlSec}
-        contextWindowTokens={effectiveContextWindowTokens}
         lang={lang}
         onOpenMenu={onOpenMenu}
         onToggleDesktop={onToggleDesktop}
@@ -583,14 +633,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
           ref={chatColRef}
           className={`chat-col${dragging ? ' dragging' : ''}`}
           onDragEnter={(e) => {
-            if (!e.dataTransfer?.types.includes('Files')) return;
+            if (!activeBot || !hasTransferFiles(e.dataTransfer)) return;
+            e.preventDefault();
             dragDepthRef.current += 1;
             setDragging(true);
           }}
           onDragOver={(e) => {
-            if (!e.dataTransfer?.types.includes('Files')) return;
+            if (!activeBot || !hasTransferFiles(e.dataTransfer)) return;
             e.preventDefault();
-            if (e.dataTransfer.dropEffect) e.dataTransfer.dropEffect = 'copy';
+            try {
+              e.dataTransfer.dropEffect = 'copy';
+            } catch {}
           }}
           onDragLeave={() => {
             if (dragDepthRef.current <= 0) return;
@@ -598,24 +651,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
             if (dragDepthRef.current === 0) setDragging(false);
           }}
           onDrop={(e) => {
-            if (!e.dataTransfer?.types.includes('Files')) return;
+            if (!activeBot || !hasTransferFiles(e.dataTransfer)) return;
             e.preventDefault();
             dragDepthRef.current = 0;
             setDragging(false);
             const files = extractDroppedFiles(e.nativeEvent);
             if (files.length > 0) {
-              const composerFocused = Boolean(
-                inputRef.current && composerWrapRef.current?.contains(document.activeElement)
-              );
-              handleUploadFiles(files, { insertMarkers: composerFocused });
-            }
-          }}
-          onPaste={(e) => {
-            if (document.activeElement === inputRef.current) return;
-            const files = extractClipboardFiles(e.nativeEvent);
-            if (files.length > 0) {
-              e.preventDefault();
-              handleUploadFiles(files, { insertMarkers: false });
+              handleUploadFiles(files);
             }
           }}
         >

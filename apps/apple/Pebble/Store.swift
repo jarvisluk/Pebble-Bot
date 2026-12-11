@@ -106,7 +106,13 @@ final class HubStore {
     var taskEvents: [String: [BotTaskEvent]] = [:]
     var taskTools: [String: String] = [:]
     var taskStreamText: [String: String] = [:]
+    var taskUnsequencedToolTick: [String: Int] = [:]
+    /// 记录各子 Bot 最近一次通过 REST `/api/tasks/{id}/events` 同步到的最大 seq，
+    /// 避免 SSE `task_tool_use` 提前追加高 seq 事件后导致增量拉取跳过中间未拉取的事件。
+    var taskFetchedMaxSeq: [String: Int64] = [:]
     var liveTurns: [String: LiveTurn] = [:]
+    var expandedLiveTurnIds: Set<String> = []
+    var expandedAgentReplyIds: Set<String> = []
     var ripples: [String: [Ripple]] = [:]
     var ripplePosts: [String: [RipplePost]] = [:]
     var rippleEventSeq: [String: Int] = [:]

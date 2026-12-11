@@ -19,6 +19,7 @@ struct StageRippleView: View {
     @State private var fallbackRipple: Ripple?
     @State private var memberFilter: String = ""
     @State private var postDraft: String = ""
+    @FocusState private var postFocused: Bool
     @State private var posting = false
     @State private var busyAction = false
     @State private var err = ""
@@ -382,14 +383,18 @@ struct StageRippleView: View {
             }
 
             if live {
-                HStack(spacing: 8) {
+                HStack(alignment: .bottom, spacing: 8) {
                     TextField(hub.t("ripplePostPlaceholder"), text: $postDraft, axis: .vertical)
                         .lineLimit(1...4)
                         .textFieldStyle(.plain)
                         .font(.system(size: AppFont.body))
+                        .focused($postFocused)
+                        .frame(maxWidth: .infinity, minHeight: 40, alignment: .topLeading)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .background(fill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .onTapGesture { postFocused = true }
                         .onSubmit { sendBoardPost() }
 
                     Button {

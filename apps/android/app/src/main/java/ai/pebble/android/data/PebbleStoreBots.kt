@@ -12,6 +12,7 @@ internal suspend fun PebbleStore.refreshBotsImpl() {
     serverInfo = d.server
     val list = d.bots.orEmpty()
     bots = list
+    syncLiveTurnsFromBots(list)
     list.forEach { b ->
         scope.launch {
             runCatching { fetchBotTasks(b.id, limit = 30) }
@@ -429,6 +430,15 @@ internal suspend fun PebbleStore.fetchRoutineRunsImpl(botId: String, rid: String
 
 // MARK: BotTasks
 
+internal fun PebbleStore.hydrateTaskLiveState(task: BotTask) {
+    if (task.status == "running") {
+        val lt = task.liveText.orEmpty()
+        if (lt.isNotEmpty() && lt.length >= (taskStreamText[task.id]?.length ?: 0)) {
+            taskStreamText[task.id] = lt
+        }
+    }
+}
+
 internal fun PebbleStore.upsertBotTaskImpl(task: BotTask) {
     val list = tasks[task.botId].orEmpty().toMutableList()
     val idx = list.indexOfFirst { it.id == task.id }
@@ -438,6 +448,7 @@ internal fun PebbleStore.upsertBotTaskImpl(task: BotTask) {
         list.add(0, task)
     }
     tasks[task.botId] = list
+    hydrateTaskLiveState(task)
 }
 
 internal suspend fun PebbleStore.fetchBotTasksImpl(
@@ -462,6 +473,7 @@ internal suspend fun PebbleStore.fetchBotTasksImpl(
     ).tasks.orEmpty()
     if (isUnfiltered && taskLoadSeq[botId] == seq) {
         tasks[botId] = list
+        list.forEach { hydrateTaskLiveState(it) }
     }
     return list
 }
@@ -505,18 +517,33 @@ internal suspend fun PebbleStore.fetchTaskEventsImpl(
         append("&excludeChunks=1")
     }
     val incoming = api.call<TaskEventsResp>("/api/tasks/${encodeURIComponent(taskId)}/events$qs").events.orEmpty()
+    val maxIncomingSeq = incoming.maxOfOrNull { it.seq } ?: 0L
     if (afterSeq <= 0L) {
-        taskEvents[taskId] = incoming
-        return incoming
+        val trailingSse = taskEvents[taskId].orEmpty().filter { ev ->
+            ev.eventType == "tool_use" && ev.seq > maxIncomingSeq
+        }
+        val merged = if (trailingSse.isEmpty()) {
+            incoming
+        } else {
+            (incoming + trailingSse).sortedBy { it.seq }
+        }
+        taskEvents[taskId] = merged
+        if (maxIncomingSeq > 0L) taskFetchedSeq[taskId] = maxIncomingSeq
+        return merged
     }
     if (incoming.isNotEmpty()) {
-        val existing = taskEvents[taskId].orEmpty().toMutableList()
-        val seen = existing.map { it.seq }.toHashSet()
-        for (ev in incoming) {
-            if (seen.add(ev.seq)) existing.add(ev)
+        val bySeq = LinkedHashMap<Long, BotTaskEvent>()
+        for (ev in taskEvents[taskId].orEmpty()) {
+            bySeq[ev.seq] = ev
         }
-        existing.sortBy { it.seq }
-        taskEvents[taskId] = existing
+        for (ev in incoming) {
+            bySeq[ev.seq] = ev
+        }
+        val merged = bySeq.values.sortedBy { it.seq }
+        taskEvents[taskId] = merged
+        if (maxIncomingSeq > (taskFetchedSeq[taskId] ?: 0L)) {
+            taskFetchedSeq[taskId] = maxIncomingSeq
+        }
     }
     return taskEvents[taskId].orEmpty()
 }

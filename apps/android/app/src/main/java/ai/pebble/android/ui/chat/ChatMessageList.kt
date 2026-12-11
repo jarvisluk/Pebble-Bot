@@ -265,17 +265,22 @@ internal fun ChatMessageList(
 
         if (bot?.isBusy == true || bot?.compacting == true) {
             item(key = "busy_indicator") {
-                val liveTurn = if (bot?.compacting != true) store.liveTurns[botId] else null
+                val liveTurn = if (!bot.compacting) store.liveTurns[botId] else null
                 if (liveTurn != null) {
-                    LiveTurnCard(
-                        store = store,
-                        liveTurn = liveTurn,
-                        inSidebar = inDesktopSidebar,
+                    Box(
                         modifier = Modifier
                             .widthIn(max = 840.dp)
                             .fillMaxWidth()
                             .padding(vertical = 4.dp),
-                    )
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        LiveTurnCard(
+                            store = store,
+                            liveTurn = liveTurn,
+                            inSidebar = inDesktopSidebar,
+                            expandKey = liveTurn.turnId.ifEmpty { "live_$botId" },
+                        )
+                    }
                 } else {
                     Row(
                         modifier = Modifier

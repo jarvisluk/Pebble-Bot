@@ -4,6 +4,7 @@ import type {
   BotDetail,
   BotStatus,
   BotTask,
+  BotTaskEvent,
   CacheProbeJob,
   ChatMessage,
   ConfirmOptions,
@@ -98,6 +99,7 @@ export default function App() {
   const [taskToolMap, setTaskToolMap] = useState<Record<string, string>>({});
   const [taskChunksMap, setTaskChunksMap] = useState<Record<string, string>>({});
   const [taskEventSeqMap, setTaskEventSeqMap] = useState<Record<string, number>>({});
+  const [taskLiveEventsMap, setTaskLiveEventsMap] = useState<Record<string, BotTaskEvent[]>>({});
   const [rippleEventSeqMap, setRippleEventSeqMap] = useState<Record<string, number>>({});
   const [filter, setFilter] = useState('');
   const [settings, setSettings] = useState<SettingsData | null>(null);
@@ -481,6 +483,7 @@ export default function App() {
     setTaskChunksMap,
     setTaskToolMap,
     setTaskEventSeqMap,
+    setTaskLiveEventsMap,
     setBotStages,
     setRipplesMap,
     setNodes,
@@ -489,6 +492,7 @@ export default function App() {
     setLastMap,
     setUnreadMap,
     setToolMap,
+    setLiveTurnMap,
     setSettings,
     setModelsMap,
     setModelNamesMap,
@@ -754,6 +758,7 @@ export default function App() {
     setTaskToolMap,
     setTaskChunksMap,
     setTaskEventSeqMap,
+    setTaskLiveEventsMap,
     setRipplesMap,
     setRippleEventSeqMap,
     setNodesFromEvents,
@@ -1456,6 +1461,7 @@ export default function App() {
         taskToolMap={taskToolMap}
         taskChunksMap={taskChunksMap}
         taskEventSeqMap={taskEventSeqMap}
+        taskLiveEventsMap={taskLiveEventsMap}
         rippleEventSeqMap={rippleEventSeqMap}
         nodes={effectiveNodes}
         seenIds={seenIdsRef.current}

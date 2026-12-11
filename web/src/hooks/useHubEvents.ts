@@ -5,6 +5,7 @@ import type {
   BotDetail,
   BotStatus,
   BotTask,
+  BotTaskEvent,
   CacheProbeJob,
   ChatMessage,
   LocalEmbedStatus,
@@ -84,6 +85,7 @@ export interface UseHubEventsOpts {
   setTaskToolMap: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   setTaskChunksMap: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   setTaskEventSeqMap: React.Dispatch<React.SetStateAction<Record<string, number>>>;
+  setTaskLiveEventsMap?: React.Dispatch<React.SetStateAction<Record<string, BotTaskEvent[]>>>;
   setRipplesMap: React.Dispatch<React.SetStateAction<Record<string, Ripple[]>>>;
   setRippleEventSeqMap: React.Dispatch<React.SetStateAction<Record<string, number>>>;
   setNodesFromEvents: React.Dispatch<React.SetStateAction<NodeInfo[] | null>>;
@@ -342,7 +344,7 @@ export function useHubEvents(opts: UseHubEventsOpts) {
         return { ...prev, [m.botId]: [...list, m] };
       });
       cur.onBotMessagesMutated?.(m.botId);
-      if (m.role === 'agent_reply' || m.role === 'assistant') {
+      if (m.role === 'agent_reply') {
         cur.setLiveTurnMap((prev) => clearLiveTurn(prev, m.botId));
       }
       if (m.role === 'assistant') {
@@ -414,19 +416,23 @@ export function useHubEvents(opts: UseHubEventsOpts) {
         }
         return [...prev, st];
       });
-      if (st.busy) {
-        cur.setLiveTurnMap((prev) =>
-          mergeLiveTurnFromStatus(prev, st.id, st.liveTurn as LiveTurnFromStatus | undefined)
-        );
-      } else {
-        cur.setLiveTurnMap((prev) => mergeLiveTurnFromStatus(prev, st.id, undefined));
-      }
-      if (!st.busy) {
+      if (!st.busy || st.compacting) {
+        cur.setLiveTurnMap((prev) => clearLiveTurn(prev, st.id));
         cur.setToolMap((prev) => {
+          if (!(st.id in prev)) return prev;
           const copy = { ...prev };
           delete copy[st.id];
           return copy;
         });
+      } else if (st.liveTurn) {
+        cur.setLiveTurnMap((prev) =>
+          mergeLiveTurnFromStatus(prev, st.id, st.liveTurn as LiveTurnFromStatus)
+        );
+        if (st.liveTurn.lastTool) {
+          cur.setToolMap((prev) =>
+            prev[st.id] === st.liveTurn!.lastTool ? prev : { ...prev, [st.id]: st.liveTurn!.lastTool! }
+          );
+        }
       }
     });
 
@@ -578,8 +584,16 @@ export function useHubEvents(opts: UseHubEventsOpts) {
         ...prev,
         [task.botId]: upsertTaskList(prev[task.botId] || [], task),
       }));
-      if (task.status === 'queued') {
+      if (task.status !== 'running') {
         cur.setTaskChunksMap((prev) => {
+          if (!prev[task.id]) return prev;
+          const copy = { ...prev };
+          delete copy[task.id];
+          return copy;
+        });
+      }
+      if (task.status === 'queued' || isTaskTerminal(task.status)) {
+        cur.setTaskLiveEventsMap?.((prev) => {
           if (!prev[task.id]) return prev;
           const copy = { ...prev };
           delete copy[task.id];
@@ -616,6 +630,12 @@ export function useHubEvents(opts: UseHubEventsOpts) {
         delete copy[task.id];
         return copy;
       });
+      cur.setTaskLiveEventsMap?.((prev) => {
+        if (!prev[task.id]) return prev;
+        const copy = { ...prev };
+        delete copy[task.id];
+        return copy;
+      });
       cur.setTaskEventSeqMap((prev) => ({ ...prev, [task.id]: (prev[task.id] || 0) + 1 }));
       if (task.kind === 'routine' && cur.panelOpenRef.current && cur.panelDetailRef.current?.id === task.botId) {
         cur.setRoutineRefreshSeq((n) => n + 1);
@@ -627,12 +647,57 @@ export function useHubEvents(opts: UseHubEventsOpts) {
       optsRef.current.setTaskChunksMap((prev) => appendBoundedTaskChunk(prev, p.taskId!, p.chunk!));
     });
 
-    on('task_tool_use', ({ payload: p }: { payload?: { taskId?: string; tool?: string } }) => {
-      if (!p?.taskId) return;
-      const cur = optsRef.current;
-      cur.setTaskToolMap((prev) => ({ ...prev, [p.taskId!]: p.tool || '' }));
-      cur.setTaskEventSeqMap((prev) => ({ ...prev, [p.taskId!]: (prev[p.taskId!] || 0) + 1 }));
-    });
+    on(
+      'task_tool_use',
+      ({
+        payload: p,
+      }: {
+        payload?: {
+          taskId?: string;
+          botId?: string;
+          tool?: string;
+          seq?: number;
+          createdAt?: number | string;
+        };
+      }) => {
+        if (!p?.taskId) return;
+        const cur = optsRef.current;
+        const toolName = p.tool || '';
+        cur.setTaskToolMap((prev) => ({ ...prev, [p.taskId!]: toolName }));
+        if (typeof p.seq === 'number' && Number.isFinite(p.seq) && p.seq > 0) {
+          const createdAt =
+            typeof p.createdAt === 'number' && Number.isFinite(p.createdAt) && p.createdAt > 0
+              ? new Date(p.createdAt).toISOString()
+              : typeof p.createdAt === 'string' && p.createdAt
+                ? p.createdAt
+                : new Date().toISOString();
+          const liveEv: BotTaskEvent = {
+            seq: p.seq,
+            taskId: p.taskId,
+            botId: p.botId || '',
+            eventType: 'tool_use',
+            payload: { tool: toolName || 'tool' },
+            createdAt,
+          };
+          cur.setTaskLiveEventsMap?.((prev) => {
+            const list = prev[p.taskId!] || [];
+            if (list.some((x) => x.seq === liveEv.seq)) return prev;
+            const updated = [...list, liveEv];
+            const bounded = updated.length > 200 ? updated.slice(-200) : updated;
+            const keys = Object.keys(prev).filter((k) => k !== p.taskId!);
+            const keepFrom = Math.max(0, keys.length - 31);
+            const next: Record<string, BotTaskEvent[]> = {};
+            for (let i = keepFrom; i < keys.length; i++) {
+              next[keys[i]] = prev[keys[i]];
+            }
+            next[p.taskId!] = bounded;
+            return next;
+          });
+        } else {
+          cur.setTaskEventSeqMap((prev) => ({ ...prev, [p.taskId!]: (prev[p.taskId!] || 0) + 1 }));
+        }
+      }
+    );
 
     on('ripple_created', ({ payload: rp }: { payload?: Ripple }) => {
       if (!rp?.id || !rp.botId) return;

@@ -9,6 +9,7 @@ extension HubStore {
         serverInfo = d.server
         let list = d.bots ?? []
         bots = list
+        syncLiveTurns(from: list)
         Task { [weak self] in
             guard let self else { return }
             await withTaskGroup(of: Void.self) { group in
@@ -355,14 +356,33 @@ extension HubStore {
 
     // MARK: 子任务 (BotTask)
 
+    func syncTaskLiveState(_ task: BotTask) {
+        if !task.isActive || task.status != "running" {
+            taskTools.removeValue(forKey: task.id)
+            taskStreamText.removeValue(forKey: task.id)
+            return
+        }
+        if let live = task.liveText, !live.isEmpty,
+           live.count > (taskStreamText[task.id]?.count ?? 0) {
+            taskStreamText[task.id] = live
+        }
+    }
+
     func upsertBotTask(_ task: BotTask) {
         var list = tasks[task.botId] ?? []
         if let idx = list.firstIndex(where: { $0.id == task.id }) {
+            let prevStatus = list[idx].status
             list[idx] = task
+            if prevStatus != "running" && task.status == "running" {
+                // 持久子 Bot 开启新一轮时先清掉上一轮残留流式文本，再用服务端 liveText 补齐。
+                taskStreamText[task.id] = task.liveText ?? ""
+                taskTools.removeValue(forKey: task.id)
+            }
         } else {
             list.insert(task, at: 0)
         }
         tasks[task.botId] = list
+        syncTaskLiveState(task)
         LiveActivityManager.shared.handleTasks(botId: task.botId, tasks: list)
     }
 
@@ -384,6 +404,7 @@ extension HubStore {
         let list = r.tasks ?? []
         if isUnfiltered, taskLoadSeq[botId] == seq, !Task.isCancelled {
             tasks[botId] = list
+            for tk in list { syncTaskLiveState(tk) }
             LiveActivityManager.shared.handleTasks(botId: botId, tasks: list)
         }
         return list
@@ -435,9 +456,24 @@ extension HubStore {
         if excludeChunks { qs += "&excludeChunks=1" }
         let r: TaskEventsResp = try await callAPI("/api/tasks/\(enc(taskId))/events\(qs)")
         let incoming = r.events ?? []
+        if let maxIn = incoming.map(\.seq).max(), maxIn > (taskFetchedMaxSeq[taskId] ?? 0) {
+            taskFetchedMaxSeq[taskId] = maxIn
+        }
         if afterSeq <= 0 {
-            taskEvents[taskId] = incoming
-            return incoming
+            let maxIn = incoming.map(\.seq).max() ?? 0
+            let extraLive = (taskEvents[taskId] ?? []).filter { $0.seq > maxIn }
+            if extraLive.isEmpty {
+                taskEvents[taskId] = incoming
+            } else {
+                var merged = incoming
+                let seen = Set(merged.map(\.seq))
+                for ev in extraLive where !seen.contains(ev.seq) {
+                    merged.append(ev)
+                }
+                merged.sort { $0.seq < $1.seq }
+                taskEvents[taskId] = merged
+            }
+            return taskEvents[taskId] ?? []
         }
         if !incoming.isEmpty {
             var existing = taskEvents[taskId] ?? []

@@ -5,9 +5,6 @@ import type {
   ResolvedLang,
   TakeoverRequest,
 } from '../../types';
-import {
-  DEFAULT_CONTEXT_WINDOW_TOKENS,
-} from '../../lib/contextStats';
 import { translate } from '../../lib/i18n';
 import { BotAvatar } from '../BotAvatar';
 import { StageBotSwitcher } from '../stage/StageBotSwitcher';
@@ -20,9 +17,6 @@ interface ChatHeaderProps {
   activeDeskTarget?: ActiveDesktopTarget;
   deskOpen: boolean;
   hasUnreadLatestStage?: boolean;
-  showContextStats?: boolean;
-  fallbackCacheTtlSec?: number;
-  contextWindowTokens?: number;
   lang: ResolvedLang;
   onOpenMenu: () => void;
   onToggleDesktop: () => void;
@@ -43,9 +37,6 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
   activeDeskTarget,
   deskOpen,
   hasUnreadLatestStage = false,
-  showContextStats = false,
-  fallbackCacheTtlSec = 300,
-  contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS,
   lang,
   onOpenMenu,
   onToggleDesktop,

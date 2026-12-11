@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type {
   BotStatus,
   ChatMessage,
@@ -81,6 +81,75 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   onReplyQuestion,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
+  const [expandedTurns, setExpandedTurns] = useState<Record<string, boolean>>({});
+  const [expandedReplies, setExpandedReplies] = useState<Record<string, boolean>>({});
+  const pendingCarryoverRef = useRef<{
+    botId: string;
+    sessionId?: string;
+    turn?: number;
+    prevCount: number;
+  } | null>(null);
+  const prevLiveRef = useRef<{
+    botId: string;
+    turnId: string;
+    sessionId?: string;
+    turn?: number;
+  } | null>(null);
+
+  const liveKey = liveTurn ? liveTurn.turnId || `${activeBot?.id || ''}:live` : '';
+  const liveExpanded = Boolean(liveKey && expandedTurns[liveKey]);
+
+  // Track whether the active live turn was expanded so its open state carries
+  // straight into the finalized agent_reply card with zero collapse flicker.
+  useEffect(() => {
+    const botId = activeBot?.id || '';
+    const prev = prevLiveRef.current;
+    if (liveTurn && botId) {
+      prevLiveRef.current = {
+        botId,
+        turnId: liveKey,
+        sessionId: liveTurn.sessionId,
+        turn: liveTurn.turn,
+      };
+      if (expandedTurns[liveKey]) {
+        pendingCarryoverRef.current = {
+          botId,
+          sessionId: liveTurn.sessionId,
+          turn: liveTurn.turn,
+          prevCount: messages.length,
+        };
+      } else {
+        pendingCarryoverRef.current = null;
+      }
+    } else if (prev && (!botId || prev.botId !== botId)) {
+      prevLiveRef.current = null;
+      pendingCarryoverRef.current = null;
+    } else if (prev && !liveTurn) {
+      prevLiveRef.current = null;
+    }
+  }, [activeBot?.id, liveTurn, liveKey, expandedTurns, messages.length]);
+
+  useEffect(() => {
+    const carry = pendingCarryoverRef.current;
+    if (!carry || carry.botId !== activeBot?.id) return;
+    // Find the newest agent_reply matching sessionId+turn (or appended after prevCount).
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (m.role !== 'agent_reply' || !m.id) continue;
+      const matchesTurn =
+        Boolean(carry.sessionId && typeof carry.turn === 'number' && carry.turn > 0) &&
+        m.sessionId === carry.sessionId &&
+        m.turn === carry.turn;
+      const isNewlyAppended = !liveTurn && i >= carry.prevCount;
+      if (matchesTurn || isNewlyAppended) {
+        setExpandedReplies((prev) => (prev[m.id] ? prev : { ...prev, [m.id]: true }));
+        pendingCarryoverRef.current = null;
+        break;
+      }
+      if (i < carry.prevCount) break;
+    }
+  }, [activeBot?.id, messages, liveTurn]);
+
   const isMessageVisible = (m: ChatMessage): boolean =>
     m.role !== 'context_rotation' || showContextStats || m.rotation?.reason === 'auto_compact';
   const hasVisibleMessages = messages.some(isMessageVisible);
@@ -106,7 +175,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
               </button>
             </div>
           </div>
-        ) : !hasVisibleMessages && !activeBot.busy && !activeBot.compacting ? (
+        ) : !hasVisibleMessages && !activeBot.busy && !activeBot.compacting && !liveTurn ? (
           <div className="hello">
             <BotAvatar id={activeBot.id} bots={bots} />
             <h2>{activeBot.name}</h2>
@@ -431,10 +500,17 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                   .filter(Boolean)
                   .join(' · ');
                 const tools = m.tools?.filter(Boolean) || [];
+                const isReplyOpen = Boolean(expandedReplies[m.id]);
                 body = (
                   <div className={`msg bot agent-reply-row${fresh}`}>
-                    <details className="agent-reply-card">
-                      <summary className="agent-reply-summary">
+                    <details className="agent-reply-card" open={isReplyOpen}>
+                      <summary
+                        className="agent-reply-summary"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          setExpandedReplies((prev) => ({ ...prev, [m.id]: !prev[m.id] }));
+                        }}
+                      >
                         <svg
                           className="agent-reply-chev"
                           viewBox="0 0 24 24"
@@ -531,8 +607,18 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                 </React.Fragment>
               );
             })}
-            {liveTurn && <LiveTurnCard key={liveTurn.turnId} liveTurn={liveTurn} lang={lang} />}
-            {(activeBot.busy || activeBot.compacting) && (
+            {liveTurn && !activeBot.compacting && (
+              <LiveTurnCard
+                key={liveKey}
+                liveTurn={liveTurn}
+                lang={lang}
+                expanded={liveExpanded}
+                onToggle={() =>
+                  setExpandedTurns((prev) => ({ ...prev, [liveKey]: !prev[liveKey] }))
+                }
+              />
+            )}
+            {(activeBot.compacting || (activeBot.busy && !liveTurn)) && (
               <div className="live">
                 <BotAvatar id={activeBot.id} bots={bots} />
                 <span className="shimmer">

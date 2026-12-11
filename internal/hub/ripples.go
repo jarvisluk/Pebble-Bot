@@ -206,6 +206,7 @@ func (h *Hub) hydrateRipple(r state.Ripple, includeMembers bool) state.Ripple {
 			}
 		}
 		if includeMembers {
+			h.hydrateTasksLiveState(members)
 			r.Members = members
 		}
 	}

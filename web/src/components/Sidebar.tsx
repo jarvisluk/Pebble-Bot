@@ -225,7 +225,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             filteredBots.map((b) => {
               const count = unread[b.id] || 0;
               const m = lastMessages[b.id];
-              const tool = toolUse[b.id];
+              const tool = toolUse[b.id] || b.liveTurn?.lastTool || '';
               const hasTakeover = takeovers.some((item) => item.botId === b.id);
               const hasApproval = approvals.some((item) => item.botId === b.id);
               const hasQuestion = questions.some((item) => item.botId === b.id);

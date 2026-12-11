@@ -474,6 +474,46 @@ func parseISO(_ s: String?) -> Date? {
     return isoPlainFormatter.date(from: s)
 }
 
+func formatISO(_ d: Date) -> String {
+    isoLock.lock()
+    defer { isoLock.unlock() }
+    return isoFracFormatter.string(from: d)
+}
+
+func epochMsFromAny(_ raw: Any?) -> Int64? {
+    if raw is Bool { return nil }
+    if let n = raw as? NSNumber {
+        let d = n.doubleValue
+        guard d.isFinite, d > 0 else { return nil }
+        return Int64(d.rounded())
+    }
+    if let s = raw as? String {
+        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let i = Int64(trimmed) { return i > 0 ? i : nil }
+        if let d = parseISO(trimmed) {
+            let ms = Int64((d.timeIntervalSince1970 * 1000.0).rounded())
+            return ms > 0 ? ms : nil
+        }
+    }
+    return nil
+}
+
+func isoStringFromAnyTimestamp(_ raw: Any?) -> String? {
+    if let s = raw as? String {
+        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let ms = Int64(trimmed), ms > 0 {
+            return formatISO(Date(timeIntervalSince1970: Double(ms) / 1000.0))
+        }
+        return trimmed
+    }
+    if let ms = epochMsFromAny(raw), ms > 0 {
+        return formatISO(Date(timeIntervalSince1970: Double(ms) / 1000.0))
+    }
+    return nil
+}
+
 private func hhmm(_ d: Date) -> String {
     isoLock.lock()
     defer { isoLock.unlock() }
@@ -481,13 +521,17 @@ private func hhmm(_ d: Date) -> String {
     return f.string(from: d)
 }
 
-func formatShortTime(_ iso: String?) -> String {
-    guard let d = parseISO(iso) else { return "" }
+func formatShortTime(_ date: Date?) -> String {
+    guard let d = date else { return "" }
     let cal = Calendar.current
     if cal.isDateInToday(d) { return hhmm(d) }
     if cal.isDateInYesterday(d) { return L.t("yesterday") }
     let c = cal.dateComponents([.month, .day], from: d)
     return "\(c.month ?? 0)/\(c.day ?? 0)"
+}
+
+func formatShortTime(_ iso: String?) -> String {
+    formatShortTime(parseISO(iso))
 }
 
 func formatStamp(_ iso: String?) -> String {

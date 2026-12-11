@@ -604,12 +604,7 @@ func (h *Hub) RunDesktopTask(ctx context.Context, req DesktopTaskRequest) (*harn
 				prefix = "browser:"
 			}
 			tool := prefix + toolName
-			lt := h.appendLiveToolStepByBot(botID, tool)
-			h.broadcast(Event{
-				Type:    "tool_use",
-				BotID:   botID,
-				Payload: liveToolUsePayload(botID, tool, lt),
-			})
+			h.emitLiveToolStepByBot(botID, tool)
 		},
 	})
 	if err != nil {

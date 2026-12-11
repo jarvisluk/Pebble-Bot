@@ -127,8 +127,9 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const [ctxOpen, setCtxOpen] = useState(false);
   const modelBtnRef = useRef<HTMLButtonElement | null>(null);
   const ctxBtnRef = useRef<HTMLButtonElement | null>(null);
+  const ctxPopRef = useRef<HTMLDivElement | null>(null);
 
-  const fill = inDesktopSidebar ? null : computeContextFillState(activeBot?.session, contextWindowTokens);
+  const fill = computeContextFillState(activeBot?.session, contextWindowTokens);
   const trackThermal = showContextStats && Boolean(fill);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -161,6 +162,34 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       setSettingsOpen(true);
     }
   }, [openSettingsTrigger, onSetAcDismissed]);
+
+  useEffect(() => {
+    if (!ctxOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (ctxPopRef.current?.contains(target)) return;
+      if (ctxBtnRef.current?.contains(target)) return;
+      setCtxOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setCtxOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [ctxOpen]);
+
+  useEffect(() => {
+    if (!fill) setCtxOpen(false);
+  }, [fill]);
 
   useEffect(() => {
     if (acOpen) {
@@ -290,7 +319,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         className={`composer${dragging ? ' dragging' : ''}`}
         onClick={(e) => {
           const target = e.target as HTMLElement;
-          if (target.closest('button, a, input, textarea, .att-chip, .ac-pop, .cset-layer, .ctx-pop-layer')) {
+          if (target.closest('button, a, input, textarea, select, label, .att-chip, .ac-pop, .cset-layer, .ctx-pop-layer')) {
             return;
           }
           inputRef.current?.focus();
@@ -406,56 +435,40 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
           <div className="composer-bar-end">
             {fill && (
-              <span className="ctx-ring-anchor">
-                <button
-                  ref={ctxBtnRef}
-                  data-testid={inDesktopSidebar ? undefined : 'chat.composer.contextRing'}
-                  type="button"
-                  className={`composer-ctx-btn${ctxOpen ? ' open' : ''}`}
-                  aria-label={t('ctxUsageLabel')}
-                  title={t('ctxUsageLabel')}
-                  aria-haspopup="dialog"
-                  aria-expanded={ctxOpen}
-                  onClick={() => {
-                    onSetAcDismissed(true);
-                    setCtxOpen((v) => !v);
-                  }}
+              <button
+                ref={ctxBtnRef}
+                data-testid={inDesktopSidebar ? undefined : 'chat.composer.contextRing'}
+                type="button"
+                className={`composer-ctx-btn${ctxOpen ? ' open' : ''}`}
+                aria-label={t('ctxUsageLabel')}
+                title={ctxTitle || t('ctxUsageLabel')}
+                aria-haspopup="dialog"
+                aria-expanded={ctxOpen}
+                onClick={() => {
+                  onSetAcDismissed(true);
+                  setSettingsOpen(false);
+                  setCtxOpen((v) => !v);
+                }}
+              >
+                <svg
+                  className={`ctx-ring ${ctxRingClass}`}
+                  viewBox="0 0 18 18"
+                  fill="none"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  aria-hidden="true"
                 >
-                  <svg
-                    className={`ctx-ring ${ctxRingClass}`}
-                    viewBox="0 0 18 18"
-                    fill="none"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    aria-hidden="true"
-                  >
-                    <circle cx="9" cy="9" r="7" className="ctx-ring-track" />
-                    <circle
-                      cx="9"
-                      cy="9"
-                      r="7"
-                      className="ctx-ring-arc"
-                      strokeDasharray={ctxCircumference}
-                      strokeDashoffset={ctxDashOffset}
-                    />
-                  </svg>
-                </button>
-                {ctxOpen && (
-                  <div className="ctx-pop-layer" role="dialog" aria-label={t('ctxUsageLabel')}>
-                    <div className="ctx-pop">
-                      <div className="ctx-pop-title" title={ctxTitle}>
-                        {ctxTitle}
-                      </div>
-                      <div className="p-ctx-bar">
-                        <div
-                          className={`p-ctx-bar-fill lvl-${fill.level === 'high' ? 'high' : fill.level === 'warn' ? 'warn' : 'normal'}`}
-                          style={{ width: `${fill.pct}%` }}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </span>
+                  <circle cx="9" cy="9" r="7" className="ctx-ring-track" />
+                  <circle
+                    cx="9"
+                    cy="9"
+                    r="7"
+                    className="ctx-ring-arc"
+                    strokeDasharray={ctxCircumference}
+                    strokeDashoffset={ctxDashOffset}
+                  />
+                </svg>
+              </button>
             )}
             {activeBot && (
               <button
@@ -471,6 +484,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                 disabled={modeBusy || !onUpdateBotRuntime}
                 onClick={() => {
                   onSetAcDismissed(true);
+                  setCtxOpen(false);
                   setSettingsOpen((v) => !v);
                 }}
               >
@@ -527,6 +541,45 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             </button>
           </div>
         </div>
+
+        {fill && ctxOpen && (
+          <div ref={ctxPopRef} className="ctx-pop-layer" role="dialog" aria-label={t('ctxUsageLabel')}>
+            <div className="ctx-pop">
+              <div className="ctx-pop-row">
+                <span className="ctx-pop-lbl">{t('ctxUsageLabel')}</span>
+                <span className={`ctx-pop-val lvl-${fill.level}`}>
+                  {formatTokenCount(fill.usedTokens)} / {formatTokenCount(fill.windowTokens)} · {fill.pct}%
+                </span>
+              </div>
+              <div
+                className="p-ctx-bar"
+                role="progressbar"
+                aria-valuenow={fill.pct}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label={t('ctxUsageLabel')}
+              >
+                <div
+                  className={`p-ctx-bar-fill lvl-${fill.level}`}
+                  style={{ width: `${Math.round(fill.fillRatio * 100)}%` }}
+                />
+              </div>
+              {thermal && (
+                <div className="ctx-pop-foot">
+                  <span className={`ctx-pill ${thermal.isHot ? 'hot' : 'cold'}`}>
+                    <span className="ctx-pill-dot" aria-hidden="true" />
+                    <span>
+                      {thermal.isHot
+                        ? t('ctxCacheHotRemaining', { rem: formatDurationSec(thermal.remainingSec) })
+                        : t('ctxCacheColdLabel')}
+                    </span>
+                  </span>
+                  <span className="ctx-pop-ttl">{formatDurationSec(thermal.ttlSec)}</span>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {activeBot && onUpdateBotRuntime && (
           <ChatSettingsPopover

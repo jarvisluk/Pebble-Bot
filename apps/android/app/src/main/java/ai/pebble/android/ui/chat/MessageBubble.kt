@@ -11,6 +11,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -364,6 +366,7 @@ internal fun formatAgentReplyPillMeta(
     return parts.joinToString(" \u00b7 ")
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AgentReplyBubble(
     store: PebbleStore,
@@ -374,10 +377,11 @@ private fun AgentReplyBubble(
     modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
-    var expanded by remember(msg.id) { mutableStateOf(false) }
+    val expanded = store.expandedReplyKeys[msg.id] == true
     val hPad = if (inSidebar) 12.dp else 16.dp
     val vPad = if (inSidebar) 9.dp else 10.dp
     val pillMeta = formatAgentReplyPillMeta(store::t, msg)
+    val msgTools = msg.tools.orEmpty().filter { it.isNotBlank() }
 
     Column(
         modifier = modifier
@@ -391,7 +395,7 @@ private fun AgentReplyBubble(
             shape = CircleShape,
             modifier = Modifier
                 .clip(CircleShape)
-                .clickable { expanded = !expanded },
+                .clickable { store.expandedReplyKeys[msg.id] = !expanded },
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -443,6 +447,29 @@ private fun AgentReplyBubble(
                     modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if (msgTools.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            msgTools.forEach { toolName ->
+                                Surface(
+                                    color = p.card,
+                                    shape = RoundedCornerShape(8.dp),
+                                ) {
+                                    Text(
+                                        text = toolName,
+                                        color = p.text2,
+                                        fontSize = PebbleFont.caption,
+                                        fontFamily = MonoFont,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (msg.body.isNotEmpty()) {
                         MarkdownText(text = msg.body)
                     }
@@ -488,11 +515,28 @@ internal fun formatReplyContextMeta(
 
 private val inlineImageTokenRegex = Regex("""\[(?:Image|\u56fe\u7247)\s*#(\d+)]""", RegexOption.IGNORE_CASE)
 
-internal fun insertImageTokensIntoDraft(draft: String, startIndex: Int, count: Int): String {
-    if (count <= 0) return draft
+internal fun insertImageTokensIntoDraft(draft: String, startIndex: Int, count: Int): String =
+    insertImageTokensAtCursor(draft, draft.length, draft.length, startIndex, count).first
+
+internal fun insertImageTokensAtCursor(
+    draft: String,
+    selectionStart: Int,
+    selectionEnd: Int,
+    startIndex: Int,
+    count: Int,
+): Pair<String, Int> {
+    if (count <= 0) return draft to selectionEnd.coerceIn(0, draft.length)
+    val s = selectionStart.coerceIn(0, draft.length)
+    val e = selectionEnd.coerceIn(s, draft.length)
+    val before = draft.substring(0, s)
+    val after = draft.substring(e)
     val tokens = (0 until count).joinToString(" ") { "[Image #${startIndex + it}]" }
-    val needLead = draft.isNotEmpty() && !draft.last().isWhitespace()
-    return draft + (if (needLead) " " else "") + tokens + " "
+    val lead = if (before.isNotEmpty() && !before.last().isWhitespace()) " " else ""
+    val trail = if (after.isEmpty() || !after.first().isWhitespace()) " " else ""
+    val inserted = "$lead$tokens$trail"
+    val next = before + inserted + after
+    val nextCursor = before.length + inserted.length
+    return next to nextCursor
 }
 
 internal fun removeImageTokenFromDraft(draft: String, removedIndex: Int): String {

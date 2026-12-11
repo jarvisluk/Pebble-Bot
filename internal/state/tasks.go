@@ -90,6 +90,7 @@ type BotTask struct {
 	SlotKey          string   `json:"slotKey,omitempty"`
 	RuntimeSessionID string   `json:"runtimeSessionId,omitempty"`
 	Output           string   `json:"output,omitempty"`
+	LiveText         string   `json:"liveText,omitempty"` // transient in-flight text (not persisted)
 	Error            string   `json:"error,omitempty"`
 	Tools            []string `json:"tools,omitempty"`
 	DurationMs       int64    `json:"durationMs,omitempty"`
@@ -605,6 +606,13 @@ func (s *Store) AppendBotTaskEvent(taskID, botID, eventType string, payload any)
 
 // ListBotTaskEvents returns sequenced task events with seq > afterSeq in ascending order.
 func (s *Store) ListBotTaskEvents(taskID string, afterSeq int64, limit int) ([]BotTaskEvent, error) {
+	return s.ListBotTaskEventsFiltered(taskID, afterSeq, limit, false)
+}
+
+// ListBotTaskEventsFiltered returns sequenced task events with seq > afterSeq
+// in ascending order. When excludeChunks is true, chunk events are filtered in
+// SQL BEFORE LIMIT is applied so dense chunk streams never starve tool/message events.
+func (s *Store) ListBotTaskEventsFiltered(taskID string, afterSeq int64, limit int, excludeChunks bool) ([]BotTaskEvent, error) {
 	if s == nil || s.db == nil {
 		return []BotTaskEvent{}, nil
 	}
@@ -614,13 +622,19 @@ func (s *Store) ListBotTaskEvents(taskID string, afterSeq int64, limit int) ([]B
 	if limit > 1000 {
 		limit = 1000
 	}
-	rows, err := s.reader().Query(`
+	query := `
 		SELECT seq, task_id, bot_id, event_type, payload_json, created_at
 		FROM bot_task_events
 		WHERE task_id = ? AND seq > ?
-		ORDER BY seq ASC
-		LIMIT ?
-	`, strings.TrimSpace(taskID), afterSeq, limit)
+	`
+	args := []any{strings.TrimSpace(taskID), afterSeq}
+	if excludeChunks {
+		query += ` AND event_type != ?`
+		args = append(args, TaskEventChunk)
+	}
+	query += ` ORDER BY seq ASC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.reader().Query(query, args...)
 	if err != nil {
 		return nil, err
 	}

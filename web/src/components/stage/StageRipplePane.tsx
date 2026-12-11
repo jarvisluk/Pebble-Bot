@@ -118,6 +118,7 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
 
   const lastSeqRef = useRef(0);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
+  const rippleInputRef = useRef<HTMLTextAreaElement | null>(null);
   const onRippleUpdatedRef = useRef(onRippleUpdated);
   onRippleUpdatedRef.current = onRippleUpdated;
 
@@ -732,8 +733,17 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
             </div>
 
             {live && (
-              <form className="ripple-composer" onSubmit={(e) => void handlePost(e)}>
+              <form
+                className="ripple-composer"
+                onSubmit={(e) => void handlePost(e)}
+                onClick={(e) => {
+                  const target = e.target as HTMLElement;
+                  if (target.closest('button, a, input, textarea, select, label')) return;
+                  rippleInputRef.current?.focus();
+                }}
+              >
                 <textarea
+                  ref={rippleInputRef}
                   className="ripple-composer-input"
                   rows={2}
                   value={draft}

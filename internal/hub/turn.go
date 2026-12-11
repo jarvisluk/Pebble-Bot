@@ -1238,12 +1238,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					toolCounts[toolName]++
 					toolMu.Unlock()
 				}
-				lt := h.appendLiveToolStep(lane, toolName)
-				h.broadcast(Event{
-					Type:    "tool_use",
-					BotID:   bot.ID,
-					Payload: liveToolUsePayload(bot.ID, toolName, lt),
-				})
+				h.emitLiveToolStep(lane, bot.ID, toolName)
 				if opts.OnToolUse != nil {
 					opts.OnToolUse(toolName)
 				}

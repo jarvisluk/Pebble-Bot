@@ -3,6 +3,7 @@ import type {
   ActiveDesktopTarget,
   BotStatus,
   BotTask,
+  BotTaskEvent,
   ChatMessage,
   ConfirmOptions,
   HarnessInfo,
@@ -63,6 +64,7 @@ interface StageShellProps {
   taskToolMap: Record<string, string>;
   taskChunksMap: Record<string, string>;
   taskEventSeqMap: Record<string, number>;
+  taskLiveEventsMap?: Record<string, BotTaskEvent[]>;
   rippleEventSeqMap: Record<string, number>;
   nodes: NodeInfo[];
   seenIds: Set<string>;
@@ -144,6 +146,7 @@ export const StageShell: React.FC<StageShellProps> = ({
   taskToolMap,
   taskChunksMap,
   taskEventSeqMap,
+  taskLiveEventsMap = {},
   rippleEventSeqMap,
   nodes,
   seenIds,
@@ -584,6 +587,7 @@ export const StageShell: React.FC<StageShellProps> = ({
                   modelNames={modelNames}
                   liveTool={taskToolMap[activeTaskId]}
                   liveChunk={taskChunksMap[activeTaskId] || ''}
+                  liveToolEvents={taskLiveEventsMap[activeTaskId]}
                   taskRefreshSeq={taskEventSeqMap[activeTaskId] || 0}
                   approvals={approvals}
                   questions={questions}

@@ -27,7 +27,7 @@ func (m *liveTurnMockHarness) Models(context.Context) ([]string, error) {
 }
 func (m *liveTurnMockHarness) Close() {}
 
-func (m *liveTurnMockHarness) RunTurn(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+func (m *liveTurnMockHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 	if opts.OnText != nil {
 		opts.OnText("hello ")
 	}
@@ -41,7 +41,11 @@ func (m *liveTurnMockHarness) RunTurn(_ context.Context, opts harness.RunOptions
 		m.emitted <- struct{}{}
 	}
 	if m.release != nil {
-		<-m.release
+		select {
+		case <-m.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	return &harness.TurnResult{
 		BotID:     opts.Bot.ID,
@@ -121,10 +125,10 @@ func TestLiveTurnEmissionOrderingAndClear(t *testing.T) {
 	if len(lt.Steps) != 1 || lt.Steps[0].Kind != "tool" || lt.Steps[0].Tool != "read" || lt.Steps[0].Seq != 1 {
 		t.Fatalf("unexpected liveTurn steps: %+v", lt.Steps)
 	}
-	if lt.ToolCount != 1 || lt.LastTool != "read" || len(lt.Tools) != 1 {
+	if lt.ToolCount != 1 || lt.LastTool != "read" || len(lt.Tools) != 1 || lt.Tools[0] != "read" {
 		t.Fatalf("unexpected liveTurn tools: %+v", lt)
 	}
-	if lt.Text != "hello world" {
+	if lt.Text != "hello \nworld" {
 		t.Fatalf("unexpected liveTurn text: %q", lt.Text)
 	}
 
@@ -411,5 +415,286 @@ func TestTaskEventPayloadEnrichment(t *testing.T) {
 	}
 	if !sawChunk || !sawTool {
 		t.Fatalf("missing task events: chunk=%v tool=%v", sawChunk, sawTool)
+	}
+
+	// Verify every SSE task_chunk / task_tool_use seq matches real SQLite bot_task_events.seq.
+	persisted, err := h.ListTaskEvents(tk.ID, 0, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	persistedBySeq := make(map[int64]string, len(persisted))
+	for _, pe := range persisted {
+		persistedBySeq[pe.Seq] = pe.EventType
+	}
+	for _, evt := range evts {
+		if evt.BotID != "ops" || (evt.Type != "task_chunk" && evt.Type != "task_tool_use") {
+			continue
+		}
+		var payload map[string]any
+		_ = json.Unmarshal(mustJSON(evt.Payload), &payload)
+		if payload["taskId"] != tk.ID {
+			continue
+		}
+		seq := int64(payload["seq"].(float64))
+		wantType := state.TaskEventChunk
+		if evt.Type == "task_tool_use" {
+			wantType = state.TaskEventToolUse
+		}
+		if gotType, ok := persistedBySeq[seq]; !ok || gotType != wantType {
+			t.Fatalf("SSE %s seq=%d did not match SQLite bot_task_events (got %q ok=%v)", evt.Type, seq, gotType, ok)
+		}
+	}
+}
+
+func TestLiveTurnStepCapFormattedToolsAndNewlineBoundaries(t *testing.T) {
+	t.Parallel()
+	m := &liveTurnMockHarness{}
+	h := newLiveTurnTestHub(t, m)
+
+	sub, ch, _ := h.SubscribeSince(0, false)
+	defer h.Unsubscribe(sub)
+
+	lane := h.lanes["alpha"]
+	h.startLiveTurn(lane, "sess-cap", 1, h.now())
+
+	// Tool before any text must not insert a leading newline.
+	h.emitLiveToolStep(lane, "alpha", "init")
+	h.liveAppendText(lane, "line1")
+	// Tool after text without trailing newline inserts "\n" before next text.
+	h.emitLiveToolStep(lane, "alpha", "read")
+	h.liveAppendText(lane, "line2\n")
+	// Prior text already ends with "\n": no double newline.
+	h.emitLiveToolStep(lane, "alpha", "read")
+	h.liveAppendText(lane, "line3")
+	// Incoming text already starts with "\n": no double newline.
+	h.emitLiveToolStep(lane, "alpha", "bash")
+	h.liveAppendText(lane, "\nline4")
+
+	// Push total steps past liveStepsMax (200): 4 above + 221 more = 225.
+	for i := 0; i < 148; i++ {
+		h.emitLiveToolStep(lane, "alpha", "read")
+	}
+	for i := 0; i < 73; i++ {
+		h.emitLiveToolStep(lane, "alpha", "bash")
+	}
+
+	snap := lane.liveTurnSnapshot()
+	if snap == nil {
+		t.Fatal("expected active liveTurn snapshot")
+	}
+	if snap.Text != "line1\nline2\nline3\nline4" {
+		t.Fatalf("unexpected newline boundary text: %q", snap.Text)
+	}
+	if snap.ToolCount != 225 {
+		t.Fatalf("ToolCount = %d, want 225", snap.ToolCount)
+	}
+	if len(snap.Steps) != liveStepsMax {
+		t.Fatalf("len(Steps) = %d, want capped at %d", len(snap.Steps), liveStepsMax)
+	}
+	if snap.Steps[0].Seq != 26 || snap.Steps[len(snap.Steps)-1].Seq != 225 {
+		t.Fatalf("step seq window = [%d..%d], want [26..225]", snap.Steps[0].Seq, snap.Steps[len(snap.Steps)-1].Seq)
+	}
+	wantTools := []string{"init", "read×150", "bash×74"}
+	if strings.Join(snap.Tools, ",") != strings.Join(wantTools, ",") {
+		t.Fatalf("BotStatus liveTurn.Tools = %v, want %v", snap.Tools, wantTools)
+	}
+
+	h.endLiveTurn(lane)
+	_ = drainEvents(ch, 50*time.Millisecond)
+}
+
+func TestTaskLiveTextHydrationCoalescingAndMonotonicSeqAcrossFollowUp(t *testing.T) {
+	t.Parallel()
+	turnNum := 0
+	midFlight := make(chan struct{})
+	release := make(chan struct{})
+	th := &taskTestHarness{
+		kind: "task-live-hydrate",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			turnNum++
+			if turnNum == 1 {
+				// Rapid small chunks should coalesce into 1 chunk before tool_use.
+				opts.OnText("par")
+				opts.OnText("t1")
+				opts.OnToolUse("read")
+				opts.OnText("part2")
+				close(midFlight)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "t-rt", Text: "turn1-done"}, nil
+			}
+			opts.OnToolUse("edit")
+			opts.OnText("turn2-chunk")
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "t-rt", Text: "turn2-done"}, nil
+		},
+	}
+	h, _ := newTaskTestHub(t, th, nil)
+
+	sub, ch, _ := h.SubscribeSince(0, false)
+	defer h.Unsubscribe(sub)
+
+	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:    "ops",
+		Title:    "Hydrate",
+		Prompt:   "first",
+		Delivery: state.TaskDeliverySilent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	<-midFlight
+
+	// Mid-flight GetTask and ListTasks must surface transient LiveText and live Tools.
+	liveTask, err := h.GetTask(tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if liveTask.LiveText != "part1\npart2" {
+		t.Fatalf("mid-flight GetTask LiveText = %q, want %q", liveTask.LiveText, "part1\npart2")
+	}
+	if len(liveTask.Tools) != 1 || liveTask.Tools[0] != "read" {
+		t.Fatalf("mid-flight GetTask Tools = %v, want [read]", liveTask.Tools)
+	}
+	listed, err := h.ListTasks("ops", state.TaskListFilter{Limit: 10})
+	if err != nil || len(listed) == 0 || listed[0].LiveText != "part1\npart2" {
+		t.Fatalf("mid-flight ListTasks missing LiveText: %+v err=%v", listed, err)
+	}
+
+	close(release)
+	if _, err := h.WaitTask(context.Background(), tk.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// After completion LiveText must be cleared.
+	doneTask, err := h.GetTask(tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doneTask.LiveText != "" {
+		t.Fatalf("expected cleared LiveText after completion, got %q", doneTask.LiveText)
+	}
+
+	// Verify turn 1 coalesced "par"+"t1" into a single persisted chunk event before tool_use.
+	t1Events, err := h.ListTaskEvents(tk.ID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chunkTexts []string
+	var t1MaxSeq int64
+	for _, ev := range t1Events {
+		if ev.Seq > t1MaxSeq {
+			t1MaxSeq = ev.Seq
+		}
+		if ev.EventType == state.TaskEventChunk {
+			if m, ok := ev.Payload.(map[string]any); ok {
+				chunkTexts = append(chunkTexts, m["chunk"].(string))
+			}
+		}
+	}
+	if len(chunkTexts) != 2 || chunkTexts[0] != "part1" || chunkTexts[1] != "\npart2" {
+		t.Fatalf("expected coalesced turn1 chunks [part1, \\npart2], got %q", chunkTexts)
+	}
+
+	// Drain turn 1 SSE events, then send follow-up turn 2 and verify SSE seq continues > t1MaxSeq.
+	_ = drainEvents(ch, 150*time.Millisecond)
+	if _, err := h.SendToTask(context.Background(), tk.ID, "second"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.WaitTask(context.Background(), tk.ID); err != nil {
+		t.Fatal(err)
+	}
+	t2SSE := drainEvents(ch, 200*time.Millisecond)
+	sawT2Tool, sawT2Chunk := false, false
+	for _, evt := range t2SSE {
+		if evt.Type != "task_tool_use" && evt.Type != "task_chunk" {
+			continue
+		}
+		var payload map[string]any
+		_ = json.Unmarshal(mustJSON(evt.Payload), &payload)
+		if payload["taskId"] != tk.ID {
+			continue
+		}
+		seq := int64(payload["seq"].(float64))
+		if seq <= t1MaxSeq {
+			t.Fatalf("follow-up SSE %s seq=%d did not continue past turn 1 maxSeq=%d", evt.Type, seq, t1MaxSeq)
+		}
+		if evt.Type == "task_tool_use" {
+			sawT2Tool = true
+		}
+		if evt.Type == "task_chunk" {
+			sawT2Chunk = true
+		}
+	}
+	if !sawT2Tool || !sawT2Chunk {
+		t.Fatalf("missing turn 2 SSE events: tool=%v chunk=%v", sawT2Tool, sawT2Chunk)
+	}
+}
+
+func TestTaskIsolatedTempDirClearsAttachmentWorkspacePath(t *testing.T) {
+	t.Parallel()
+	var gotIsolated, gotCurrent []harness.Attachment
+	th := &taskTestHarness{
+		kind: "task-att",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if strings.Contains(opts.Prompt, "isolated") {
+				gotIsolated = append([]harness.Attachment(nil), opts.Attachments...)
+			} else {
+				gotCurrent = append([]harness.Attachment(nil), opts.Attachments...)
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "ok"}, nil
+		},
+	}
+	h, _ := newTaskTestHub(t, th, nil)
+
+	att := harness.Attachment{
+		ID:            "m1",
+		Kind:          "image",
+		Name:          "shot.png",
+		Path:          "/abs/path/workspaces/ops/.uploads/shot.png",
+		WorkspacePath: ".uploads/shot.png",
+	}
+
+	isoTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:       "ops",
+		Title:       "IsoAtt",
+		Prompt:      "check isolated",
+		Isolation:   state.TaskIsolationTempDir,
+		Delivery:    state.TaskDeliverySilent,
+		Attachments: []harness.Attachment{att},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.WaitTask(context.Background(), isoTask.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotIsolated) != 1 || gotIsolated[0].WorkspacePath != "" || gotIsolated[0].Path != att.Path {
+		t.Fatalf("isolated task attachments = %+v, want WorkspacePath cleared and Path preserved", gotIsolated)
+	}
+	// Original caller slice must remain untouched.
+	if att.WorkspacePath != ".uploads/shot.png" {
+		t.Fatalf("caller attachment mutated: %+v", att)
+	}
+
+	curTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:       "ops",
+		Title:       "CurAtt",
+		Prompt:      "check current",
+		Isolation:   state.TaskIsolationCurrent,
+		Delivery:    state.TaskDeliverySilent,
+		Attachments: []harness.Attachment{att},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.WaitTask(context.Background(), curTask.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotCurrent) != 1 || gotCurrent[0].WorkspacePath != ".uploads/shot.png" {
+		t.Fatalf("current-isolation task attachments = %+v, want WorkspacePath preserved", gotCurrent)
 	}
 }

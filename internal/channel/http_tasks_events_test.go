@@ -192,3 +192,81 @@ func TestPrivateBotLiveTurnStrippedForScopedPrincipal(t *testing.T) {
 		t.Fatal("liveTurn not stripped for private bot in scoped /api/status")
 	}
 }
+
+func TestTaskEventsExcludeChunksFiltersInSQLBeforeLimit(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(&taskHTTPHarness{})
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots: []config.BotConfig{
+			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "ops"), Harness: "opencode"},
+		},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	defer srv.Shutdown(t.Context())
+	mux := srv.srv.Handler
+
+	task := state.BotTask{
+		ID:        "tsk_dense_chunks",
+		BotID:     "ops",
+		Kind:      state.TaskKindWorker,
+		Title:     "Dense Chunks",
+		Prompt:    "p",
+		Status:    state.TaskStatusCompleted,
+		DeviceID:  "local",
+		Delivery:  state.TaskDeliverySilent,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	if _, err := store.CreateBotTask(task); err != nil {
+		t.Fatal(err)
+	}
+	// Insert >200 chunk rows BEFORE tool_use and message rows to prove SQL
+	// filters chunk rows BEFORE applying LIMIT 200.
+	for i := 0; i < 210; i++ {
+		if _, err := store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventChunk, map[string]any{"chunk": "c"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	toolEv, err := store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventToolUse, map[string]any{"tool": "bash"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgEv, err := store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventMessage, map[string]any{"role": "assistant", "text": "done"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/tasks/"+task.ID+"/events?excludeChunks=1&limit=200", nil)
+	req.Host = "127.0.0.1:3789"
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET events failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Events []state.BotTaskEvent `json:"events"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Events) != 2 {
+		t.Fatalf("expected 2 non-chunk events past 210 chunks, got %d: %+v", len(body.Events), body.Events)
+	}
+	if body.Events[0].Seq != toolEv.Seq || body.Events[0].EventType != state.TaskEventToolUse {
+		t.Fatalf("event[0] = %+v, want tool_use seq %d", body.Events[0], toolEv.Seq)
+	}
+	if body.Events[1].Seq != msgEv.Seq || body.Events[1].EventType != state.TaskEventMessage {
+		t.Fatalf("event[1] = %+v, want message seq %d", body.Events[1], msgEv.Seq)
+	}
+}

@@ -175,7 +175,17 @@ struct AgentReplyBubble: View {
     var inSidebar: Bool = false
     var onPreviewMedia: ((MessageMedia) -> Void)? = nil
 
-    @State private var expanded = false
+    private var expanded: Bool {
+        hub.expandedAgentReplyIds.contains(msg.id)
+    }
+
+    private func toggleExpanded() {
+        if hub.expandedAgentReplyIds.contains(msg.id) {
+            hub.expandedAgentReplyIds.remove(msg.id)
+        } else {
+            hub.expandedAgentReplyIds.insert(msg.id)
+        }
+    }
 
     private var pillMeta: String {
         let toolCalls = countToolCalls(msg.tools)
@@ -209,7 +219,7 @@ struct AgentReplyBubble: View {
             VStack(alignment: .leading, spacing: 6) {
                 Button {
                     withAnimation(.easeOut(duration: 0.18)) {
-                        expanded.toggle()
+                        toggleExpanded()
                     }
                 } label: {
                     HStack(spacing: 5) {
@@ -247,7 +257,20 @@ struct AgentReplyBubble: View {
 
                 if expanded {
                     let footer = footerMeta
+                    let toolList = (msg.tools ?? []).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
                     VStack(alignment: .leading, spacing: 6) {
+                        if !toolList.isEmpty {
+                            FlowLayout(spacing: 6) {
+                                ForEach(Array(toolList.enumerated()), id: \.offset) { _, tool in
+                                    Text(tool)
+                                        .font(.system(size: AppFont.caption, design: .monospaced))
+                                        .foregroundStyle(p.text2)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(inSidebar ? p.s1 : p.card, in: Capsule())
+                                }
+                            }
+                        }
                         if !msg.body.isEmpty {
                             MarkdownText(text: msg.body)
                         }
@@ -284,15 +307,23 @@ func insertImageTokensIntoDraft(_ draft: String, startIndex: Int, count: Int) ->
     return draft + (needLead ? " " : "") + tokens + " "
 }
 
-func insertImageTokenInDraft(_ draft: String, atUTF16Offset: Int, index: Int) -> String {
-    guard index > 0 else { return draft }
+func insertImageTokenInDraftWithCursor(_ draft: String, atUTF16Offset: Int, index: Int) -> (text: String, nextOffset: Int) {
+    guard index > 0 else { return (draft, atUTF16Offset) }
     let ns = draft as NSString
     let clamped = max(0, min(atUTF16Offset, ns.length))
     let head = ns.substring(to: clamped)
     let tail = ns.substring(from: clamped)
     let token = "[Image #\(index)]"
     let needLead = !head.isEmpty && !(head.last?.isWhitespace ?? false)
-    return head + (needLead ? " " : "") + token + (tail.isEmpty || (tail.first?.isWhitespace ?? false) ? "" : " ") + tail
+    let needTrail = tail.isEmpty || !(tail.first?.isWhitespace ?? false)
+    let inserted = (needLead ? " " : "") + token + (needTrail ? " " : "")
+    let next = head + inserted + tail
+    let nextOffset = clamped + (inserted as NSString).length
+    return (next, nextOffset)
+}
+
+func insertImageTokenInDraft(_ draft: String, atUTF16Offset: Int, index: Int) -> String {
+    insertImageTokenInDraftWithCursor(draft, atUTF16Offset: atUTF16Offset, index: index).text
 }
 
 func removeImageTokenFromDraft(_ draft: String, removedIndex: Int) -> String {

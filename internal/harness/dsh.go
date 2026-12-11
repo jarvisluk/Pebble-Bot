@@ -633,7 +633,7 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	cancelled := false
 	sawToolCall := false
 	seenToolIDs := make(map[string]bool)
-	applyUpdate := func(u acpSessionUpdate, notifyTool bool) {
+	applyUpdate := func(u acpSessionUpdate) {
 		switch u.SessionUpdate {
 		case "usage_update":
 			if u.Used > 0 {
@@ -649,16 +649,20 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 					opts.OnText(chunk)
 				}
 			}
-		case "tool_call":
+		case "tool_call", "tool_call_update":
 			sawToolCall = true
+			toolName := u.toolDisplayName()
+			if toolName == "" {
+				return
+			}
 			if u.ToolCallID != "" {
 				if seenToolIDs[u.ToolCallID] {
 					return
 				}
 				seenToolIDs[u.ToolCallID] = true
 			}
-			if notifyTool && opts.OnToolUse != nil {
-				opts.OnToolUse(u.Title)
+			if opts.OnToolUse != nil {
+				opts.OnToolUse(toolName)
 			}
 		}
 	}
@@ -685,13 +689,13 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			partial.Text = strings.TrimSpace(texts.String())
 			return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 		case u := <-updates:
-			applyUpdate(u, true)
+			applyUpdate(u)
 		case r := <-done:
 			// Drain updates delivered just before the response.
 			for drained := false; !drained; {
 				select {
 				case u := <-updates:
-					applyUpdate(u, false)
+					applyUpdate(u)
 				default:
 					drained = true
 				}
