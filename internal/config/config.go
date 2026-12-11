@@ -671,7 +671,8 @@ type SessionContextConfig struct {
 	SeedMaxChars            int      `json:"seedMaxChars,omitempty"`            // default: 28000
 	FallbackTTLSec          int      `json:"fallbackTtlSec,omitempty"`          // default: 300
 	ShowContextStats        *bool    `json:"showContextStats,omitempty"`        // default: false
-	ContextWindowTokens     int      `json:"contextWindowTokens,omitempty"`     // default: 300000 (300K)
+	ContextWindowTokens     int      `json:"contextWindowTokens,omitempty"`     // default: 300000 (300K); 0 = auto
+	ClearContextWindow      bool     `json:"-"`                                 // internal patch signal: reset ContextWindowTokens to 0 (auto)
 	AutoCompact             *bool    `json:"autoCompact,omitempty"`             // default: false
 	AutoCompactThresholdPct int      `json:"autoCompactThresholdPct,omitempty"` // default: 75 (50..95)
 	AutoCompactHarnesses    []string `json:"autoCompactHarnesses,omitzero"`     // default: ["agy"]
@@ -833,9 +834,12 @@ func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionCon
 			v := *override.ShowContextStats
 			out.ShowContextStats = &v
 		}
-		if override.ContextWindowTokens > 0 {
+		if override.ClearContextWindow {
+			out.ContextWindowTokens = 0
+		} else if override.ContextWindowTokens > 0 {
 			out.ContextWindowTokens = override.ContextWindowTokens
 		}
+		out.ClearContextWindow = false
 		if override.AutoCompact != nil {
 			v := *override.AutoCompact
 			out.AutoCompact = &v

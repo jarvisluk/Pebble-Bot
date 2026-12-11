@@ -69,6 +69,20 @@ func newTestServer(t *testing.T, rawJSON string) (*HTTPServer, *hub.Hub) {
 	return NewHTTPServer(h, cfg.HTTP), h
 }
 
+func TestBotMessageRejectsExternalAutoCompactSource(t *testing.T) {
+	srv, _ := newTestServer(t, `{"bots":[{"id":"a","name":"A"}]}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/bots/a/message", strings.NewReader(`{"message":"/compact","source":"auto_compact"}`))
+	req.Host = "127.0.0.1:3789"
+	rec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for forged auto_compact source, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "invalid source") {
+		t.Fatalf("expected invalid source error, got: %s", rec.Body.String())
+	}
+}
+
 func TestTailcatTokenSyncRevealAndEnvProtection(t *testing.T) {
 	srv, h := newTestServer(t, `{"bots":[{"id":"a","name":"A"}]}`)
 

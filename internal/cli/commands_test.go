@@ -727,13 +727,13 @@ func TestCLISessionSearchCacheAndSettingsSessionContext(t *testing.T) {
 		t.Fatalf("unexpected context-stats URL: %q", gotStatsURL)
 	}
 
-	if out, errOut, code := run("settings", "set", "--hub-url", api.URL, "--force", "--auto-rotate=false", "--recent-messages", "20", "--min-rotate-tokens", "30000", "--fallback-ttl-sec", "600", "--show-context-stats=true", "--context-window", "250000", "--auto-compact=true", "--auto-compact-threshold", "80", "--auto-compact-harnesses", "agy,dsh"); code != 0 || !strings.Contains(out, "sessionContext") {
+	if out, errOut, code := run("settings", "set", "--hub-url", api.URL, "--force", "--auto-rotate=false", "--recent-messages", "20", "--min-rotate-tokens", "30000", "--fallback-ttl-sec", "600", "--show-context-stats=true", "--context-window", "250000", "--auto-compact=true", "--auto-compact-threshold", "80", "--auto-compact-harnesses", "agy,codex"); code != 0 || !strings.Contains(out, "sessionContext") {
 		t.Fatalf("settings set failed: code=%d out=%s err=%s", code, out, errOut)
 	}
 	sc, ok := gotSettings["sessionContext"].(map[string]any)
 	harnesses, _ := sc["autoCompactHarnesses"].([]any)
 	if !ok || sc["autoRotate"] != false || sc["recentMessages"] != float64(20) || sc["minRotateTokens"] != float64(30000) || sc["fallbackTtlSec"] != float64(600) || sc["showContextStats"] != true ||
-		sc["contextWindowTokens"] != float64(250000) || sc["autoCompact"] != true || sc["autoCompactThresholdPct"] != float64(80) || len(harnesses) != 2 || harnesses[0] != "agy" || harnesses[1] != "dsh" {
+		sc["contextWindowTokens"] != float64(250000) || sc["autoCompact"] != true || sc["autoCompactThresholdPct"] != float64(80) || len(harnesses) != 2 || harnesses[0] != "agy" || harnesses[1] != "codex" {
 		t.Fatalf("unexpected sessionContext payload: %#v", gotSettings)
 	}
 }

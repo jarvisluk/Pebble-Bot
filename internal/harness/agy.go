@@ -144,6 +144,8 @@ func (h *AgyHarness) PermissionCapabilities() PermissionCapabilities {
 	return acpPermissionCapabilities()
 }
 
+func (h *AgyHarness) SupportsCompact() bool { return true }
+
 func (h *AgyHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]SlashCommand, error) {
 	builtins := []SlashCommand{
 		{Name: "compact", Description: "Compact current session context", Source: "harness"},

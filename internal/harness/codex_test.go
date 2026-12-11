@@ -146,7 +146,6 @@ func TestCodexListCommandsAndAgents(t *testing.T) {
 	assertHasAgent(t, agents, "reviewer")
 }
 
-
 func TestCodexAppServerApprovalAndModes(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
@@ -327,6 +326,236 @@ done
 	}
 	if strings.Contains(sLog, `"approvalPolicy":"on-request"`) {
 		t.Fatalf("unexpected legacy on-request approvalPolicy in log:\n%s", sLog)
+	}
+}
+
+func TestCodexCompactPassthroughAndWindow(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	dir := t.TempDir()
+	ws := filepath.Join(dir, "ws")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "mock-codex")
+	logFile := filepath.Join(dir, "app.log")
+
+	body := `#!/bin/sh
+if [ "$1" = "app-server" ] && [ "$2" = "--help" ]; then
+  echo "Usage: codex app-server --stdio"
+  exit 0
+fi
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"id":%s,"result":{"userAgent":"codex-test"}}\n' "$id"
+      ;;
+    *'"method":"thread/start"'*)
+      printf '{"id":%s,"result":{"thread":{"id":"th-c"}}}\n' "$id"
+      ;;
+    *'"method":"thread/compact/start"'*)
+      echo "COMPACT:$line" >> "` + logFile + `"
+      printf '{"id":%s,"result":{}}\n' "$id"
+      printf '{"method":"turn/started","params":{"threadId":"other-thread","turn":{"id":"stale-turn","status":"inProgress"}}}\n'
+      printf '{"method":"turn/started","params":{"threadId":"th-c","turn":{"id":"c-turn-1","status":"inProgress"}}}\n'
+      printf '{"method":"item/started","params":{"threadId":"th-c","item":{"id":"cc1","type":"contextCompaction"}}}\n'
+      printf '{"method":"item/completed","params":{"threadId":"th-c","item":{"id":"cc1","type":"contextCompaction"}}}\n'
+      printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"other-thread","tokenUsage":{"modelContextWindow":999999,"total":{"inputTokens":999,"cachedInputTokens":0,"outputTokens":0}}}}\n'
+      printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"th-c","tokenUsage":{"modelContextWindow":272000,"total":{"inputTokens":0,"cachedInputTokens":0,"outputTokens":0}}}}\n'
+      printf '{"method":"turn/completed","params":{"threadId":"other-thread","turn":{"id":"stale-turn","status":"failed","error":{"message":"wrong thread"}}}}\n'
+      printf '{"method":"turn/completed","params":{"threadId":"th-c","turn":{"id":"c-turn-1","status":"completed"}}}\n'
+      ;;
+    *'"method":"turn/start"'*)
+      printf '{"id":%s,"result":{"turn":{"id":"t1","status":"inProgress"}}}\n' "$id"
+      printf '{"method":"item/completed","params":{"threadId":"th-c","item":{"id":"m1","type":"agentMessage","text":"done"}}}\n'
+      printf '{"method":"turn/completed","params":{"threadId":"th-c","turn":{"id":"t1","status":"completed"}}}\n'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	h := NewCodexHarness()
+	h.binary = script
+	h.appServerSupported = map[string]bool{script: true}
+	defer h.Close()
+
+	// /compact routes to thread/compact/start and waits for matching turn/completed.
+	res, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:    config.BotConfig{ID: "cx", Workspace: ws},
+		Prompt: "/compact focus on the bugfix",
+	})
+	if err != nil {
+		t.Fatalf("compact error: %v", err)
+	}
+	if res.Text != "Session context compacted." {
+		t.Fatalf("expected fallback compact text, got %q", res.Text)
+	}
+	if res.Usage.ContextWindowTokens != 272000 {
+		t.Fatalf("expected context window 272000, got %d", res.Usage.ContextWindowTokens)
+	}
+	if res.Usage.ContextUsedTokens != 0 {
+		t.Fatalf("expected no context used tokens from compact, got %d", res.Usage.ContextUsedTokens)
+	}
+
+	logRaw, _ := os.ReadFile(logFile)
+	sLog := string(logRaw)
+	if !strings.Contains(sLog, `"method":"thread/compact/start"`) {
+		t.Fatalf("compact log missing thread/compact/start:\n%s", sLog)
+	}
+
+	// A subsequent normal turn still works on the same thread (trailing
+	// compact notifications did not poison the shared process).
+	res2, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:       config.BotConfig{ID: "cx", Workspace: ws},
+		SessionID: res.SessionID,
+		Prompt:    "hello",
+	})
+	if err != nil {
+		t.Fatalf("post-compact turn error: %v", err)
+	}
+	if res2.Text != "done" {
+		t.Fatalf("unexpected post-compact text: %q", res2.Text)
+	}
+}
+
+func TestCodexCompactFailureAndInterruptUseTurnStartedID(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	dir := t.TempDir()
+	ws := filepath.Join(dir, "ws")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("turn failed after contextCompaction item returns error", func(t *testing.T) {
+		script := filepath.Join(dir, "mock-codex-fail")
+		body := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"id":%s,"result":{"userAgent":"codex-test"}}\n' "$id"
+      ;;
+    *'"method":"thread/start"'*)
+      printf '{"id":%s,"result":{"thread":{"id":"th-fail"}}}\n' "$id"
+      ;;
+    *'"method":"thread/compact/start"'*)
+      printf '{"id":%s,"result":{}}\n' "$id"
+      printf '{"method":"turn/started","params":{"threadId":"th-fail","turn":{"id":"c-fail-1","status":"inProgress"}}}\n'
+      printf '{"method":"item/started","params":{"threadId":"th-fail","item":{"id":"cc1","type":"contextCompaction"}}}\n'
+      printf '{"method":"item/completed","params":{"threadId":"th-fail","item":{"id":"cc1","type":"contextCompaction"}}}\n'
+      printf '{"method":"turn/completed","params":{"threadId":"th-fail","turn":{"id":"c-fail-1","status":"failed","error":{"message":"compact provider rejected"}}}}\n'
+      ;;
+  esac
+done
+`
+		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		h := NewCodexHarness()
+		h.binary = script
+		h.appServerSupported = map[string]bool{script: true}
+		defer h.Close()
+
+		_, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:    config.BotConfig{ID: "cx-fail", Workspace: ws},
+			Prompt: "/compact",
+		})
+		if err == nil || !strings.Contains(err.Error(), "compact provider rejected") {
+			t.Fatalf("expected compact failure error, got %v", err)
+		}
+	})
+
+	t.Run("ctx cancel during compact sends turn/interrupt with turn/started id", func(t *testing.T) {
+		logFile := filepath.Join(dir, "interrupt.log")
+		readyFile := filepath.Join(dir, "compact-started")
+		script := filepath.Join(dir, "mock-codex-int")
+		body := `#!/bin/sh
+while IFS= read -r line; do
+  echo "$line" >> "` + logFile + `"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"id":%s,"result":{"userAgent":"codex-test"}}\n' "$id"
+      ;;
+    *'"method":"thread/start"'*)
+      printf '{"id":%s,"result":{"thread":{"id":"th-int"}}}\n' "$id"
+      ;;
+    *'"method":"thread/compact/start"'*)
+      printf '{"id":%s,"result":{}}\n' "$id"
+      printf '{"method":"turn/started","params":{"threadId":"th-int","turn":{"id":"c-int-99","status":"inProgress"}}}\n'
+      : > "` + readyFile + `"
+      ;;
+    *'"method":"turn/interrupt"'*)
+      printf '{"id":%s,"result":{}}\n' "$id"
+      printf '{"method":"turn/completed","params":{"threadId":"th-int","turn":{"id":"c-int-99","status":"interrupted"}}}\n'
+      ;;
+  esac
+done
+`
+		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		h := NewCodexHarness()
+		h.binary = script
+		h.appServerSupported = map[string]bool{script: true}
+		defer h.Close()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				if _, err := os.Stat(readyFile); err == nil {
+					time.Sleep(40 * time.Millisecond)
+					cancel()
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			cancel()
+		}()
+
+		_, err := h.RunTurn(ctx, RunOptions{
+			Bot:    config.BotConfig{ID: "cx-int", Workspace: ws},
+			Prompt: "/compact",
+		})
+		if err == nil || !strings.Contains(err.Error(), "interrupted") {
+			t.Fatalf("expected interrupted error, got %v", err)
+		}
+		raw, _ := os.ReadFile(logFile)
+		if !strings.Contains(string(raw), `"method":"turn/interrupt"`) || !strings.Contains(string(raw), `"turnId":"c-int-99"`) {
+			t.Fatalf("expected turn/interrupt with turn/started turnId c-int-99, got:\n%s", raw)
+		}
+	})
+}
+
+func TestCodexCompactRequiresAppServer(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	script := filepath.Join(dir, "mock-codex")
+	body := `#!/bin/sh
+if [ "$1" = "app-server" ] && [ "$2" = "--help" ]; then
+  exit 1
+fi
+exit 0
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h := NewCodexHarness()
+	h.binary = script
+	h.appServerSupported = map[string]bool{script: false}
+	defer h.Close()
+	_, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:    config.BotConfig{ID: "cx", Workspace: dir},
+		Prompt: "/compact",
+	})
+	if err == nil || !strings.Contains(err.Error(), "requires codex app-server mode") {
+		t.Fatalf("expected requires app-server error, got %v", err)
 	}
 }
 

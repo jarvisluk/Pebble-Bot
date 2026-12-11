@@ -135,7 +135,6 @@ func (h *DshHarness) PermissionCapabilities() PermissionCapabilities {
 
 func (h *DshHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]SlashCommand, error) {
 	builtins := []SlashCommand{
-		{Name: "compact", Description: "Compact current session context", Source: "harness"},
 		{Name: "clear", Description: "Clear session history", Source: "harness"},
 		{Name: "help", Description: "Show available commands", Source: "harness"},
 	}

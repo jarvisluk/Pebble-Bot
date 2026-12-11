@@ -12,18 +12,35 @@ import (
 	"time"
 )
 
+type settingsSessionContextPatch struct {
+	config.SessionContextConfig
+}
+
+func (p *settingsSessionContextPatch) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, &p.SessionContextConfig); err != nil {
+		return err
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err == nil {
+		if _, exists := raw["contextWindowTokens"]; exists && p.SessionContextConfig.ContextWindowTokens == 0 {
+			p.SessionContextConfig.ClearContextWindow = true
+		}
+	}
+	return nil
+}
+
 type settingsBody struct {
-	DefaultHarness        *string           `json:"defaultHarness,omitempty"`
-	DefaultPermissionMode *string           `json:"defaultPermissionMode,omitempty"`
-	DefaultModel          *string           `json:"defaultModel,omitempty"`
-	DefaultModels         map[string]string `json:"defaultModels,omitempty"`
-	DefaultModelsPatch    map[string]string `json:"defaultModelsPatch,omitempty"`
-	DesktopHarness        *string           `json:"desktopHarness,omitempty"`
-	DesktopModel          *string           `json:"desktopModel,omitempty"`
+	DefaultHarness        *string                      `json:"defaultHarness,omitempty"`
+	DefaultPermissionMode *string                      `json:"defaultPermissionMode,omitempty"`
+	DefaultModel          *string                      `json:"defaultModel,omitempty"`
+	DefaultModels         map[string]string            `json:"defaultModels,omitempty"`
+	DefaultModelsPatch    map[string]string            `json:"defaultModelsPatch,omitempty"`
+	DesktopHarness        *string                      `json:"desktopHarness,omitempty"`
+	DesktopModel          *string                      `json:"desktopModel,omitempty"`
 	SharedUserMD          *string                      `json:"sharedUserMd,omitempty"`
 	OnboardingCompleted   *bool                        `json:"onboardingCompleted,omitempty"`
 	Memory                *hub.MemoryConfigPatch       `json:"memory,omitempty"`
-	SessionContext        *config.SessionContextConfig `json:"sessionContext,omitempty"`
+	SessionContext        *settingsSessionContextPatch `json:"sessionContext,omitempty"`
 	ShowContextStats      *bool                        `json:"showContextStats,omitempty"`
 }
 
@@ -203,19 +220,29 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var scPatch *config.SessionContextConfig
+	if body.SessionContext != nil {
+		scPatch = &body.SessionContext.SessionContextConfig
+	}
 	if body.ShowContextStats != nil {
-		if body.SessionContext == nil {
-			body.SessionContext = &config.SessionContextConfig{}
+		if scPatch == nil {
+			scPatch = &config.SessionContextConfig{}
 		}
-		if body.SessionContext.ShowContextStats == nil {
+		if scPatch.ShowContextStats == nil {
 			v := *body.ShowContextStats
-			body.SessionContext.ShowContextStats = &v
+			scPatch.ShowContextStats = &v
 		}
 	}
-	if body.SessionContext != nil {
-		if err := config.ValidateSessionContextConfig(body.SessionContext); err != nil {
+	if scPatch != nil {
+		if err := config.ValidateSessionContextConfig(scPatch); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
+		}
+		if scPatch.AutoCompactHarnesses != nil {
+			if err := s.hub.ValidateAutoCompactHarnesses(scPatch.AutoCompactHarnesses); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
 		}
 	}
 
@@ -341,8 +368,8 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if body.SessionContext != nil {
-		if err := s.hub.SetSessionContextConfig(body.SessionContext); err != nil {
+	if scPatch != nil {
+		if err := s.hub.SetSessionContextConfig(scPatch); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}

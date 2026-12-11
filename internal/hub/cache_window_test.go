@@ -26,7 +26,8 @@ type cacheTestTurnSpec struct {
 }
 
 type cacheTestHarness struct {
-	kind string
+	kind      string
+	noCompact bool
 
 	mu            sync.Mutex
 	calls         []harness.RunOptions
@@ -38,6 +39,7 @@ type cacheTestHarness struct {
 
 func (c *cacheTestHarness) Kind() string                                { return c.kind }
 func (c *cacheTestHarness) Label() string                               { return c.kind }
+func (c *cacheTestHarness) SupportsCompact() bool                       { return !c.noCompact }
 func (c *cacheTestHarness) Models(context.Context) ([]string, error)    { return nil, nil }
 func (c *cacheTestHarness) Close()                                      {}
 func (c *cacheTestHarness) CleanupSession(_ context.Context, id string) error {

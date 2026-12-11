@@ -26,10 +26,11 @@ type HarnessInfo struct {
 	AuthDetail     string                         `json:"authDetail,omitempty"`
 	RequiresLogin  bool                           `json:"requiresLogin,omitempty"`
 	CanAutoInstall bool                           `json:"canAutoInstall,omitempty"`
-	Category       string                         `json:"category,omitempty"` // "recommended" | "advanced"
-	Summary        string                         `json:"summary,omitempty"`
-	Permissions    harness.PermissionCapabilities `json:"permissions"`
-	Install        harness.HarnessInstallInfo     `json:"install"`
+	Category        string                         `json:"category,omitempty"` // "recommended" | "advanced"
+	Summary         string                         `json:"summary,omitempty"`
+	Permissions     harness.PermissionCapabilities `json:"permissions"`
+	SupportsCompact bool                           `json:"supportsCompact"`
+	Install         harness.HarnessInstallInfo     `json:"install"`
 }
 
 func (h *Hub) reloadHarness(kind string) {
@@ -109,10 +110,11 @@ func (h *Hub) Harnesses(ctx context.Context) []HarnessInfo {
 			AuthStatus:     authStatus,
 			RequiresLogin:  meta.RequiresLogin,
 			CanAutoInstall: meta.CanAutoInstall,
-			Category:       meta.Category,
-			Summary:        meta.Summary,
-			Permissions:    harness.CapabilitiesOf(r),
-			Install:        meta,
+			Category:        meta.Category,
+			Summary:         meta.Summary,
+			Permissions:     harness.CapabilitiesOf(r),
+			SupportsCompact: harness.SupportsCompact(r),
+			Install:         meta,
 		})
 	}
 	h.lanesMu.RUnlock()
@@ -180,6 +182,38 @@ func (h *Hub) ValidateHarnessKey(kind string) error {
 	}
 	_, err := h.registry.Get(kind)
 	return err
+}
+
+// HarnessSupportsCompact reports whether kind is registered and supports explicit /compact.
+func (h *Hub) HarnessSupportsCompact(kind string) bool {
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	if kind == "" {
+		return false
+	}
+	r, err := h.registry.Get(kind)
+	if err != nil {
+		return false
+	}
+	return harness.SupportsCompact(r)
+}
+
+// ValidateAutoCompactHarnesses checks that every non-empty harness listed for
+// hub-driven auto-compact is registered and declares compact support.
+func (h *Hub) ValidateAutoCompactHarnesses(harnesses []string) error {
+	for _, raw := range harnesses {
+		norm := strings.ToLower(strings.TrimSpace(raw))
+		if norm == "" {
+			continue
+		}
+		r, err := h.registry.Get(norm)
+		if err != nil {
+			return fmt.Errorf("autoCompactHarnesses: unknown harness %q", norm)
+		}
+		if !harness.SupportsCompact(r) {
+			return fmt.Errorf("autoCompactHarnesses: harness %q does not support /compact", norm)
+		}
+	}
+	return nil
 }
 
 // ValidateHarnessInstalled checks that kind is registered and installed on the host.

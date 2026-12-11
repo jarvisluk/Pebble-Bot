@@ -234,17 +234,19 @@ func TestOpenCodeSlashCommandAndCompactAndFiles(t *testing.T) {
 		t.Fatalf("expected compact+review+pdf commands, got %+v err=%v", cmds, err)
 	}
 
-	if _, err := h.RunTurn(ctx, RunOptions{Bot: bot, Prompt: "/review src/main.go"}); err != nil {
+	resReview, err := h.RunTurn(ctx, RunOptions{Bot: bot, Prompt: "/review src/main.go"})
+	if err != nil {
 		t.Fatalf("command RunTurn failed: %v", err)
 	}
 	if _, err := h.RunTurn(ctx, RunOptions{
 		Bot:         bot,
+		SessionID:   resReview.SessionID,
 		Prompt:      "/unknown fallback",
 		Attachments: []Attachment{{ID: "a1", Kind: "file", Name: "doc.txt", Path: "/tmp/doc.txt", WorkspacePath: ".uploads/doc.txt"}},
 	}); err != nil {
 		t.Fatalf("fallback RunTurn failed: %v", err)
 	}
-	resCompact, err := h.RunTurn(ctx, RunOptions{Bot: bot, Prompt: "/compact"})
+	resCompact, err := h.RunTurn(ctx, RunOptions{Bot: bot, SessionID: resReview.SessionID, Prompt: "/compact"})
 	if err != nil {
 		t.Fatalf("compact RunTurn failed: %v", err)
 	}
@@ -257,6 +259,87 @@ func TestOpenCodeSlashCommandAndCompactAndFiles(t *testing.T) {
 	mu.Unlock()
 	if !strings.Contains(joined, "command:review") || !strings.Contains(joined, "command:unknown") || !strings.Contains(joined, "files=1") || !strings.Contains(joined, "compact") {
 		t.Fatalf("unexpected hit sequence: %s", joined)
+	}
+}
+
+func TestOpenCodeCompactRejectsMissingOrGoneSession(t *testing.T) {
+	t.Parallel()
+	var sessionCreateCount atomic.Int32
+	var getStatus atomic.Int32
+	var modelStatus atomic.Int32
+	var compactStatus atomic.Int32
+	getStatus.Store(http.StatusOK)
+	modelStatus.Store(http.StatusOK)
+	compactStatus.Store(http.StatusOK)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/info":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/event":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"type\":\"server.connected\",\"data\":{}}\n\n"))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			<-r.Context().Done()
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session":
+			sessionCreateCount.Add(1)
+			_, _ = w.Write([]byte(`{"id":"ses_unexpected"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_gone":
+			w.WriteHeader(int(getStatus.Load()))
+			if getStatus.Load() == http.StatusOK {
+				_, _ = w.Write([]byte(`{"id":"ses_gone"}`))
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_gone/model":
+			w.WriteHeader(int(modelStatus.Load()))
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_gone/compact":
+			w.WriteHeader(int(compactStatus.Load()))
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	h := NewOpenCodeHarness(srv.URL)
+	defer h.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	bot := config.BotConfig{ID: "b1", Workspace: t.TempDir(), Model: "openai/gpt-5"}
+
+	// 1. Empty SessionID must fail without creating a session.
+	if _, err := h.RunTurn(ctx, RunOptions{Bot: bot, Prompt: "/compact"}); err == nil {
+		t.Fatal("expected error when compacting with empty SessionID")
+	}
+
+	// 2. GET /api/session/{sid} 404 must fail without creating a new empty session.
+	getStatus.Store(http.StatusNotFound)
+	if _, err := h.RunTurn(ctx, RunOptions{Bot: bot, SessionID: "ses_gone", Prompt: "/compact"}); err == nil {
+		t.Fatal("expected error when session lookup returns 404 for /compact")
+	}
+
+	// 3. POST /api/session/{sid}/model 404 must fail without creating a new empty session.
+	getStatus.Store(http.StatusOK)
+	modelStatus.Store(http.StatusNotFound)
+	if _, err := h.RunTurn(ctx, RunOptions{Bot: bot, SessionID: "ses_gone", Prompt: "/compact"}); err == nil {
+		t.Fatal("expected error when /model returns 404 for /compact")
+	}
+
+	// 4. POST /api/session/{sid}/compact 404 must fail and evict cached applied model.
+	modelStatus.Store(http.StatusOK)
+	compactStatus.Store(http.StatusNotFound)
+	if _, err := h.RunTurn(ctx, RunOptions{Bot: bot, SessionID: "ses_gone", Prompt: "/compact"}); err == nil {
+		t.Fatal("expected error when /compact endpoint returns 404")
+	}
+
+	if got := sessionCreateCount.Load(); got != 0 {
+		t.Fatalf("/compact must never create a new empty session, got %d POST /api/session calls", got)
+	}
+	if _, stillCached := h.applied.Load("ses_gone"); stillCached {
+		t.Fatal("expected h.applied[ses_gone] evicted after 404")
 	}
 }
 

@@ -62,6 +62,10 @@ func (h *CodexHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResul
 	if ctx.Err() != nil {
 		return nil, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 	}
+	if IsCompactCommand(opts.Prompt) {
+		// `codex exec` has no compact RPC; /compact only works over app-server.
+		return nil, fmt.Errorf("codex compact for bot %q: requires codex app-server mode", bot.ID)
+	}
 	return h.runExecTurn(ctx, bin, opts, started)
 }
 
@@ -179,14 +183,30 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		turnFailed        string
 		interrupted       bool
 	)
+	// Real /compact passthrough: instead of sending "/compact" to the model as
+	// plain input, call the app-server compaction RPC (thread/compact/start).
+	isCompact := IsCompactCommand(opts.Prompt)
 
 	onNotify := func(msg rpcMessage) {
 		switch msg.Method {
+		case "turn/started":
+			var ts struct {
+				ThreadID string `json:"threadId"`
+				Turn     *struct {
+					ID string `json:"id"`
+				} `json:"turn"`
+			}
+			if json.Unmarshal(msg.Params, &ts) == nil && ts.Turn != nil && ts.Turn.ID != "" {
+				if (ts.ThreadID == "" || ts.ThreadID == p.threadID) && turnID == "" {
+					turnID = ts.Turn.ID
+				}
+			}
 		case "item/agentMessage/delta":
 			var d struct {
-				Delta string `json:"delta"`
+				ThreadID string `json:"threadId"`
+				Delta    string `json:"delta"`
 			}
-			if json.Unmarshal(msg.Params, &d) == nil && d.Delta != "" {
+			if json.Unmarshal(msg.Params, &d) == nil && d.Delta != "" && (d.ThreadID == "" || d.ThreadID == p.threadID) {
 				textBuf.WriteString(d.Delta)
 				if opts.OnText != nil {
 					opts.OnText(d.Delta)
@@ -194,12 +214,13 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 			}
 		case "item/started":
 			var pld struct {
-				Item *struct {
+				ThreadID string `json:"threadId"`
+				Item     *struct {
 					Type string `json:"type"`
 					Tool string `json:"tool"`
 				} `json:"item"`
 			}
-			if json.Unmarshal(msg.Params, &pld) == nil && pld.Item != nil {
+			if json.Unmarshal(msg.Params, &pld) == nil && pld.Item != nil && (pld.ThreadID == "" || pld.ThreadID == p.threadID) {
 				switch pld.Item.Type {
 				case "commandExecution":
 					tools = append(tools, "shell")
@@ -224,20 +245,26 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 			}
 		case "item/completed":
 			var pld struct {
-				Item *struct {
+				ThreadID string `json:"threadId"`
+				TurnID   string `json:"turnId"`
+				Item     *struct {
 					Type string `json:"type"`
 					Text string `json:"text"`
 				} `json:"item"`
 			}
-			if json.Unmarshal(msg.Params, &pld) == nil && pld.Item != nil && pld.Item.Type == "agentMessage" {
-				if t := strings.TrimSpace(pld.Item.Text); t != "" {
-					fallbackMsg = t
+			if json.Unmarshal(msg.Params, &pld) == nil && pld.Item != nil && (pld.ThreadID == "" || pld.ThreadID == p.threadID) {
+				if pld.Item.Type == "agentMessage" {
+					if t := strings.TrimSpace(pld.Item.Text); t != "" {
+						fallbackMsg = t
+					}
 				}
 			}
 		case "thread/tokenUsage/updated":
 			var tu struct {
+				ThreadID   string `json:"threadId"`
 				TokenUsage *struct {
-					Total *struct {
+					ModelContextWindow *int `json:"modelContextWindow"`
+					Total              *struct {
 						InputTokens       int `json:"inputTokens"`
 						CachedInputTokens int `json:"cachedInputTokens"`
 						OutputTokens      int `json:"outputTokens"`
@@ -249,7 +276,10 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 					} `json:"last"`
 				} `json:"tokenUsage"`
 			}
-			if json.Unmarshal(msg.Params, &tu) == nil && tu.TokenUsage != nil {
+			if json.Unmarshal(msg.Params, &tu) == nil && tu.TokenUsage != nil && (tu.ThreadID == "" || tu.ThreadID == p.threadID) {
+				if w := tu.TokenUsage.ModelContextWindow; w != nil && *w > 0 {
+					usage.ContextWindowTokens = *w
+				}
 				if tot := tu.TokenUsage.Total; tot != nil {
 					if hasLatestTotal &&
 						tot.InputTokens == latestTotalIn &&
@@ -317,7 +347,8 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 			}
 		case "turn/completed":
 			var tc struct {
-				Turn struct {
+				ThreadID string `json:"threadId"`
+				Turn     struct {
 					ID     string `json:"id"`
 					Status string `json:"status"`
 					Error  *struct {
@@ -325,7 +356,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 					} `json:"error"`
 				} `json:"turn"`
 			}
-			if json.Unmarshal(msg.Params, &tc) == nil {
+			if json.Unmarshal(msg.Params, &tc) == nil && (tc.ThreadID == "" || tc.ThreadID == p.threadID) {
 				if turnID == "" || tc.Turn.ID == "" || tc.Turn.ID == turnID {
 					turnDone = true
 					switch tc.Turn.Status {
@@ -345,6 +376,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 			}
 		case "error":
 			var e struct {
+				ThreadID       string `json:"threadId"`
 				Message        string `json:"message"`
 				WillRetry      bool   `json:"willRetry"`
 				WillRetrySnake bool   `json:"will_retry"`
@@ -352,7 +384,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 					Message string `json:"message"`
 				} `json:"error"`
 			}
-			if json.Unmarshal(msg.Params, &e) == nil {
+			if json.Unmarshal(msg.Params, &e) == nil && (e.ThreadID == "" || e.ThreadID == p.threadID) {
 				if e.WillRetry || e.WillRetrySnake {
 					break
 				}
@@ -367,15 +399,32 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		}
 	}
 
-	rawStart, err := p.call(ctx, "turn/start", turnStartParams, onNotify)
-	if err != nil {
-		partial.Text = strings.TrimSpace(textBuf.String())
-		partial.Tools = tools
-		dropProc()
-		if ctx.Err() != nil {
-			return partial, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
+	var rawStart json.RawMessage
+	if isCompact {
+		// Codex app-server runs compaction as its own turn: the RPC response is
+		// empty and only means "started"; completion arrives as notifications
+		// (item contextCompaction + turn/completed).
+		rawStart, err = p.call(ctx, "thread/compact/start", map[string]any{"threadId": p.threadID}, onNotify)
+		if err != nil {
+			partial.Text = strings.TrimSpace(textBuf.String())
+			partial.Tools = tools
+			dropProc()
+			if ctx.Err() != nil {
+				return partial, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
+			}
+			return partial, false, fmt.Errorf("codex compact for bot %q: %w", bot.ID, err)
 		}
-		return partial, false, fmt.Errorf("codex failed for bot %q: %w", bot.ID, err)
+	} else {
+		rawStart, err = p.call(ctx, "turn/start", turnStartParams, onNotify)
+		if err != nil {
+			partial.Text = strings.TrimSpace(textBuf.String())
+			partial.Tools = tools
+			dropProc()
+			if ctx.Err() != nil {
+				return partial, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
+			}
+			return partial, false, fmt.Errorf("codex failed for bot %q: %w", bot.ID, err)
+		}
 	}
 	var startOut struct {
 		Turn *struct {
@@ -430,6 +479,9 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		finalText = fallbackMsg
 	} else if opts.OnText == nil && fallbackMsg != "" && len(fallbackMsg) > len(finalText) {
 		finalText = fallbackMsg
+	}
+	if finalText == "" && isCompact && !interrupted && turnFailed == "" {
+		finalText = "Session context compacted."
 	}
 	if hasLatestTotal {
 		p.prevTotalInput = latestTotalIn

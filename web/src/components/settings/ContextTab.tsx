@@ -94,9 +94,7 @@ export const ContextTab: React.FC<ContextTabProps> = ({
   const [scMinRotateTokens, setScMinRotateTokens] = useState(String(DEFAULT_MIN_ROTATE_TOKENS));
   const [scSeedMaxChars, setScSeedMaxChars] = useState(String(DEFAULT_SEED_MAX_CHARS));
   const [scFallbackTtlSec, setScFallbackTtlSec] = useState(String(DEFAULT_FALLBACK_TTL_SEC));
-  const [scContextWindowTokens, setScContextWindowTokens] = useState(
-    String(DEFAULT_CONTEXT_WINDOW_TOKENS)
-  );
+  const [scContextWindowTokens, setScContextWindowTokens] = useState('');
   const [scAutoCompact, setScAutoCompact] = useState(false);
   const [scAutoCompactThresholdPct, setScAutoCompactThresholdPct] = useState(
     String(DEFAULT_AUTO_COMPACT_THRESHOLD_PCT)
@@ -142,7 +140,7 @@ export const ContextTab: React.FC<ContextTabProps> = ({
       scContextWindowTokens:
         typeof sc?.contextWindowTokens === 'number' && sc.contextWindowTokens > 0
           ? String(sc.contextWindowTokens)
-          : String(DEFAULT_CONTEXT_WINDOW_TOKENS),
+          : '',
       scAutoCompact: sc?.autoCompact === true,
       scAutoCompactThresholdPct:
         typeof sc?.autoCompactThresholdPct === 'number' && sc.autoCompactThresholdPct > 0
@@ -155,11 +153,17 @@ export const ContextTab: React.FC<ContextTabProps> = ({
   }, [settings]);
 
   const harnessOptions = useMemo(() => {
+    const list = settings?.harnesses || [];
+    const hasCompactFlag = list.some((h) => typeof h.supportsCompact === 'boolean');
+    const labelsById = new Map<string, string>();
     const seen = new Set<string>();
     const opts: Array<{ id: string; label: string }> = [];
-    for (const h of settings?.harnesses || []) {
+    for (const h of list) {
       const id = h.id.trim().toLowerCase();
-      if (!id || seen.has(id)) continue;
+      if (!id) continue;
+      labelsById.set(id, h.label || h.id);
+      if (hasCompactFlag && h.supportsCompact !== true) continue;
+      if (seen.has(id)) continue;
       seen.add(id);
       opts.push({ id, label: h.label || h.id });
     }
@@ -167,7 +171,7 @@ export const ContextTab: React.FC<ContextTabProps> = ({
       const norm = id.trim().toLowerCase();
       if (!norm || seen.has(norm)) continue;
       seen.add(norm);
-      opts.push({ id: norm, label: norm });
+      opts.push({ id: norm, label: labelsById.get(norm) || norm });
     }
     if (opts.length === 0) {
       opts.push({ id: 'agy', label: 'agy' });
@@ -337,17 +341,19 @@ export const ContextTab: React.FC<ContextTabProps> = ({
           return false;
         }
         const rawWindow = scContextWindowTokens.trim();
-        const parsedWindow =
-          rawWindow === '' ? DEFAULT_CONTEXT_WINDOW_TOKENS : parseStrictInt(rawWindow);
-        if (
-          !Number.isFinite(parsedWindow) ||
-          parsedWindow < MIN_CONTEXT_WINDOW_TOKENS ||
-          parsedWindow > MAX_CONTEXT_WINDOW_TOKENS
-        ) {
-          const msg = t('ctxWindowRangeErr');
-          setErr(msg);
-          onToast(msg);
-          return false;
+        let parsedWindow = 0;
+        if (rawWindow !== '') {
+          parsedWindow = parseStrictInt(rawWindow);
+          if (
+            !Number.isFinite(parsedWindow) ||
+            parsedWindow < MIN_CONTEXT_WINDOW_TOKENS ||
+            parsedWindow > MAX_CONTEXT_WINDOW_TOKENS
+          ) {
+            const msg = t('ctxWindowRangeErr');
+            setErr(msg);
+            onToast(msg);
+            return false;
+          }
         }
         const rawThreshold = scAutoCompactThresholdPct.trim();
         const parsedThreshold =

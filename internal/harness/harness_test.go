@@ -123,8 +123,35 @@ func TestHarnessesListCommandsAndAgents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertHasCommand(t, dCmds, "compact")
+	assertLacksCommand(t, dCmds, "compact")
 	assertHasCommand(t, dCmds, "shared-skill")
+}
+
+func TestHarnessSupportsCompactCapabilities(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		h    Harness
+		want bool
+	}{
+		{NewAgyHarness(), true},
+		{NewCodexHarness(), true},
+		{NewClaudeHarness(), true},
+		{NewOpenCodeHarness(""), true},
+		{NewPiHarness(), true},
+		{NewDshHarness(), false},
+		{NewCodeBuddyHarness(), false},
+	}
+	for _, tc := range cases {
+		if got := SupportsCompact(tc.h); got != tc.want {
+			t.Fatalf("SupportsCompact(%s) = %v, want %v", tc.h.Kind(), got, tc.want)
+		}
+	}
+	if !IsCompactCommand("/compact") || !IsCompactCommand("  /COMPACT focus on tests  ") {
+		t.Fatal("expected IsCompactCommand to match /compact and /compact <args>")
+	}
+	if IsCompactCommand("/compaction") || IsCompactCommand("compact") || IsCompactCommand("") {
+		t.Fatal("expected IsCompactCommand to reject non-/compact prompts")
+	}
 }
 
 func assertHasCommand(t *testing.T, cmds []SlashCommand, name string) {
@@ -135,6 +162,15 @@ func assertHasCommand(t *testing.T, cmds []SlashCommand, name string) {
 		}
 	}
 	t.Fatalf("expected command %q in %+v", name, cmds)
+}
+
+func assertLacksCommand(t *testing.T, cmds []SlashCommand, name string) {
+	t.Helper()
+	for _, c := range cmds {
+		if c.Name == name {
+			t.Fatalf("did not expect command %q in %+v", name, cmds)
+		}
+	}
 }
 
 func assertHasAgent(t *testing.T, agents []AgentInfo, name string) {

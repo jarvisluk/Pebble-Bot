@@ -133,8 +133,14 @@ while IFS= read -r line; do
     *'"type":"get_commands"'*)
       printf '{"type":"response","id":"%%s","command":"get_commands","success":true,"data":{"commands":[{"name":"hello","description":"say hi","source":"extension"}]}}\n' "$id"
       ;;
+    *'"type":"get_state"'*)
+      printf '{"type":"response","id":"%%s","command":"get_state","success":true,"data":{}}\n' "$id"
+      ;;
     *'"type":"compact"'*)
       printf '{"type":"response","id":"%%s","command":"compact","success":true,"data":{"summary":"compacted summary"}}\n' "$id"
+      ;;
+    *'"type":"get_session_stats"'*)
+      printf '{"type":"response","id":"%%s","command":"get_session_stats","success":true,"data":{"tokens":{"input":10,"output":2},"contextUsage":{"tokens":null,"contextWindow":200000,"percent":null}}}\n' "$id"
       ;;
   esac
 done
@@ -159,6 +165,9 @@ done
 	}
 	if res.Text != "compacted summary" {
 		t.Fatalf("unexpected compact text: %q", res.Text)
+	}
+	if res.Usage.ContextWindowTokens != 200000 {
+		t.Fatalf("expected context window 200000 after compact, got %d", res.Usage.ContextWindowTokens)
 	}
 
 	cmds, err := h.ListCommands(ctx, bot)
@@ -365,6 +374,9 @@ while IFS= read -r line; do
     *'"type":"get_commands"'*)
       printf '{"type":"response","id":"%%s","command":"get_commands","success":true,"data":{"commands":[]}}\n' "$id"
       ;;
+    *'"type":"get_state"'*)
+      printf '{"type":"response","id":"%%s","command":"get_state","success":true,"data":{"model":{"contextWindow":200000}}}\n' "$id"
+      ;;
     *'"type":"compact"'*)
       printf '{"type":"response","id":"%%s","command":"compact","success":false,"error":"compact failed"}\n' "$id"
       ;;
@@ -445,6 +457,9 @@ while IFS= read -r line; do
   case "$line" in
     *'"type":"get_commands"'*)
       printf '{"type":"response","id":"%%s","command":"get_commands","success":true,"data":{"commands":[]}}\n' "$id"
+      ;;
+    *'"type":"get_state"'*)
+      printf '{"type":"response","id":"%%s","command":"get_state","success":true,"data":{}}\n' "$id"
       ;;
     *'"type":"prompt"'*)
       printf '{"type":"response","id":"%%s","command":"prompt","success":true}\n' "$id"
@@ -536,6 +551,9 @@ while IFS= read -r line; do
   case "$line" in
     *'"type":"get_commands"'*)
       printf '{"type":"response","id":"%%s","command":"get_commands","success":true,"data":{"commands":[]}}\n' "$id"
+      ;;
+    *'"type":"get_state"'*)
+      printf '{"type":"response","id":"%%s","command":"get_state","success":true,"data":{}}\n' "$id"
       ;;
     *'"type":"prompt"'*)
       printf '{"type":"response","id":"%%s","command":"prompt","success":true}\n' "$id"
@@ -651,6 +669,9 @@ while IFS= read -r line; do
     *'"type":"get_commands"'*)
       printf '{"type":"response","id":"%%s","command":"get_commands","success":true,"data":{"commands":[]}}\n' "$id"
       ;;
+    *'"type":"get_state"'*)
+      printf '{"type":"response","id":"%%s","command":"get_state","success":true,"data":{}}\n' "$id"
+      ;;
     *'"type":"prompt"'*)
       printf '{"type":"response","id":"%%s","command":"prompt","success":true}\n' "$id"
       printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"ext pi ok"}]}}\n'
@@ -763,5 +784,68 @@ done
 	}
 	if !strings.Contains(string(capRaw2), "--no-approve") {
 		t.Fatalf("expected --no-approve when workspace .pi/mcp.json defines pebble, got:\n%s", capRaw2)
+	}
+}
+
+func TestPiContextWindowFromGetStateAndSetModel(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	dir := t.TempDir()
+	script := filepath.Join(dir, "fake-pi-window.sh")
+	sh := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"type":"get_commands"'*)
+      printf '{"type":"response","id":"%s","command":"get_commands","success":true,"data":{"commands":[]}}\n' "$id"
+      ;;
+    *'"type":"get_state"'*)
+      printf '{"type":"response","id":"%s","command":"get_state","success":true,"data":{"model":{"provider":"anthropic","id":"claude-sonnet-4-5","contextWindow":200000}}}\n' "$id"
+      ;;
+    *'"type":"set_model"'*)
+      printf '{"type":"response","id":"%s","command":"set_model","success":true,"data":{"provider":"google","id":"gemini-3-pro","contextWindow":1000000}}\n' "$id"
+      ;;
+    *'"type":"prompt"'*)
+      printf '{"type":"response","id":"%s","command":"prompt","success":true}\n' "$id"
+      printf '{"type":"message_end","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","usage":{"input":1000,"output":50,"cacheRead":0,"cacheWrite":0,"totalTokens":1050},"content":[{"type":"text","text":"hi"}]}}\n'
+      printf '{"type":"agent_settled"}\n'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(script, []byte(sh), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
+	defer h.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Turn 1: fresh proc with default model learns contextWindow=200000 via get_state before any /compact.
+	res1, err := h.RunTurn(ctx, RunOptions{
+		Bot:       config.BotConfig{ID: "pi-win", Workspace: dir},
+		SessionID: "sess-win",
+		Prompt:    "hello",
+	})
+	if err != nil {
+		t.Fatalf("Turn 1 failed: %v", err)
+	}
+	if res1.Usage.ContextWindowTokens != 200000 {
+		t.Fatalf("expected Turn 1 ContextWindowTokens=200000 from get_state, got %d", res1.Usage.ContextWindowTokens)
+	}
+
+	// Turn 2: switching model captures updated contextWindow=1000000 from set_model response.
+	res2, err := h.RunTurn(ctx, RunOptions{
+		Bot:       config.BotConfig{ID: "pi-win", Workspace: dir, Model: "google/gemini-3-pro"},
+		SessionID: "sess-win",
+		Prompt:    "second turn",
+	})
+	if err != nil {
+		t.Fatalf("Turn 2 failed: %v", err)
+	}
+	if res2.Usage.ContextWindowTokens != 1000000 {
+		t.Fatalf("expected Turn 2 ContextWindowTokens=1000000 from set_model, got %d", res2.Usage.ContextWindowTokens)
 	}
 }

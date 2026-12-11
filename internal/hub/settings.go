@@ -293,6 +293,10 @@ func (h *Hub) SessionContextConfig() *config.SessionContextConfig {
 	recent := sc.EffectiveRecentMessages()
 	showStats := sc.ShouldShowContextStats()
 	autoCompact := sc.IsAutoCompact()
+	explicitWindow := 0
+	if sc != nil && sc.HasExplicitContextWindow() {
+		explicitWindow = sc.ContextWindowTokens
+	}
 	return &config.SessionContextConfig{
 		AutoRotate:              &autoRotate,
 		RecentMessages:          &recent,
@@ -300,7 +304,7 @@ func (h *Hub) SessionContextConfig() *config.SessionContextConfig {
 		SeedMaxChars:            sc.EffectiveSeedMaxChars(),
 		FallbackTTLSec:          sc.EffectiveFallbackTTLSec(),
 		ShowContextStats:        &showStats,
-		ContextWindowTokens:     sc.EffectiveContextWindowTokens(),
+		ContextWindowTokens:     explicitWindow,
 		AutoCompact:             &autoCompact,
 		AutoCompactThresholdPct: sc.EffectiveAutoCompactThresholdPct(),
 		AutoCompactHarnesses:    sc.EffectiveAutoCompactHarnesses(),
@@ -314,6 +318,11 @@ func (h *Hub) SetSessionContextConfig(patch *config.SessionContextConfig) error 
 	}
 	if err := config.ValidateSessionContextConfig(patch); err != nil {
 		return err
+	}
+	if patch.AutoCompactHarnesses != nil {
+		if err := h.ValidateAutoCompactHarnesses(patch.AutoCompactHarnesses); err != nil {
+			return err
+		}
 	}
 	h.lanesMu.Lock()
 

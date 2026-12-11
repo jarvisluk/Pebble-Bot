@@ -49,7 +49,7 @@ while IFS= read -r line; do
         IFS= read -r cres
         echo "CRES5:$cres" >> "` + respLog + `"
       fi
-      printf '{"type":"result","session_id":"claude-s1","is_error":false,"result":"done","usage":{"input_tokens":5,"output_tokens":3}}\n'
+      printf '{"type":"result","session_id":"claude-s1","is_error":false,"result":"done","usage":{"input_tokens":5,"output_tokens":3},"modelUsage":{"claude-sonnet-4":{"contextWindow":200000}}}\n'
       ;;
   esac
 done
@@ -86,6 +86,18 @@ done
 	}
 	if gotReq.RawInput["secret"] != "[REDACTED]" {
 		t.Fatalf("expected secret redacted, got %+v", gotReq.RawInput)
+	}
+
+	// modelUsage contextWindow capture for auto-compact math.
+	resAuto, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:    config.BotConfig{ID: "c1", Workspace: ws, PermissionMode: config.PermissionModeAuto},
+		Prompt: "plain",
+	})
+	if err != nil {
+		t.Fatalf("context window probe RunTurn failed: %v", err)
+	}
+	if resAuto.Usage.ContextWindowTokens != 200000 {
+		t.Fatalf("expected context window 200000 from modelUsage, got %d", resAuto.Usage.ContextWindowTokens)
 	}
 
 	// 3. ask mode: allow_always passes updatedPermissions.
@@ -673,5 +685,35 @@ done
 	rawArgs, _ := os.ReadFile(argsLog)
 	if !strings.Contains(string(rawArgs), "--include-partial-messages") {
 		t.Fatalf("expected --include-partial-messages in args: %s", string(rawArgs))
+	}
+}
+
+func TestExtractClaudeContextWindowDeterministic(t *testing.T) {
+	t.Parallel()
+	usage := map[string]any{
+		"claude-opus-4-6[1m]": map[string]any{
+			"contextWindow":        float64(1000000),
+			"inputTokens":          float64(50000),
+			"cacheReadInputTokens": float64(120000),
+		},
+		"claude-haiku-4-5-20251001": map[string]any{
+			"contextWindow":        float64(200000),
+			"inputTokens":          float64(1200),
+			"cacheReadInputTokens": float64(0),
+		},
+	}
+	for i := 0; i < 100; i++ {
+		if got := extractClaudeContextWindow(usage, "claude-opus-4-6[1m]", ""); got != 1000000 {
+			t.Fatalf("iter %d: exact runtime model match = %d, want 1000000", i, got)
+		}
+		if got := extractClaudeContextWindow(usage, "claude-opus-4-6", ""); got != 1000000 {
+			t.Fatalf("iter %d: bracket-stripped runtime model match = %d, want 1000000", i, got)
+		}
+		if got := extractClaudeContextWindow(usage, "", "claude-haiku-4-5-20251001"); got != 200000 {
+			t.Fatalf("iter %d: configured bot model fallback = %d, want 200000", i, got)
+		}
+		if got := extractClaudeContextWindow(usage, "", ""); got != 1000000 {
+			t.Fatalf("iter %d: highest token activity fallback = %d, want 1000000", i, got)
+		}
 	}
 }

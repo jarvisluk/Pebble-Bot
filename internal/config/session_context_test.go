@@ -84,7 +84,8 @@ func TestSessionContextConfigDefaultsMergeAndValidation(t *testing.T) {
 	// Explicit empty AutoCompactHarnesses survives Merge and UpdateRaw JSON serialization.
 	mergedEmpty := (&SessionContextConfig{
 		AutoCompact:          boolPtr(true),
-		AutoCompactHarnesses: []string{"agy", "dsh"},
+		ContextWindowTokens:  250000,
+		AutoCompactHarnesses: []string{"agy", "codex"},
 	}).Merge(&SessionContextConfig{
 		AutoCompactHarnesses: []string{},
 	})
@@ -93,6 +94,13 @@ func TestSessionContextConfigDefaultsMergeAndValidation(t *testing.T) {
 	}
 	if mergedEmpty.ShouldAutoCompactHarness("agy") {
 		t.Fatalf("merged empty harnesses must not match agy")
+	}
+	if mergedEmpty.ContextWindowTokens != 250000 {
+		t.Fatalf("expected omitted contextWindowTokens to preserve 250000, got %d", mergedEmpty.ContextWindowTokens)
+	}
+	clearedWin := mergedEmpty.Merge(&SessionContextConfig{ClearContextWindow: true})
+	if clearedWin.ContextWindowTokens != 0 || clearedWin.HasExplicitContextWindow() || clearedWin.ClearContextWindow {
+		t.Fatalf("expected ClearContextWindow to reset ContextWindowTokens to 0, got %+v", clearedWin)
 	}
 
 	// Bot override merges cleanly over hub defaults without aliasing.

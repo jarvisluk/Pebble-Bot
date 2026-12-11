@@ -591,6 +591,11 @@ func (h *Hub) normalizeBotUpdate(upd *BotUpdate) error {
 		if err := config.ValidateSessionContextConfig(upd.SessionContext); err != nil {
 			return err
 		}
+		if upd.SessionContext.AutoCompactHarnesses != nil {
+			if err := h.ValidateAutoCompactHarnesses(upd.SessionContext.AutoCompactHarnesses); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -968,6 +973,7 @@ func cloneSessionContextConfig(sc *config.SessionContextConfig) *config.SessionC
 		return nil
 	}
 	cp := *sc
+	cp.ClearContextWindow = false
 	if sc.AutoRotate != nil {
 		v := *sc.AutoRotate
 		cp.AutoRotate = &v

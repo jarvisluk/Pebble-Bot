@@ -29,13 +29,15 @@ type PiHarness struct {
 
 type piProc struct {
 	*lineProc
-	binary    string
-	workspace string
-	model     string
-	sessionID string
-	seq       int
-	tempDir   string
-	cleanOnce sync.Once
+	binary        string
+	workspace     string
+	model         string
+	sessionID     string
+	seq           int
+	contextWindow int
+	stateChecked  bool
+	tempDir       string
+	cleanOnce     sync.Once
 }
 
 func (p *piProc) kill() {
@@ -61,18 +63,19 @@ type piEvent struct {
 			Description string `json:"description"`
 			Source      string `json:"source"`
 		} `json:"commands"`
+		Raw json.RawMessage `json:"-"`
 	} `json:"data"`
-	Method      string          `json:"method"`
-	Title       string          `json:"title"`
-	Options     []string        `json:"options"`
-	Placeholder string          `json:"placeholder"`
-	Prefill     string          `json:"prefill"`
+	Method       string          `json:"method"`
+	Title        string          `json:"title"`
+	Options      []string        `json:"options"`
+	Placeholder  string          `json:"placeholder"`
+	Prefill      string          `json:"prefill"`
 	ToolName     string          `json:"toolName"`
 	Aborted      bool            `json:"aborted"`
 	ErrorMessage string          `json:"errorMessage"`
 	FinalError   string          `json:"finalError"`
 	Message      json.RawMessage `json:"message"`
-	AME         *struct {
+	AME          *struct {
 		Type  string `json:"type"`
 		Delta string `json:"delta"`
 	} `json:"assistantMessageEvent"`
@@ -128,6 +131,8 @@ func (h *PiHarness) PermissionCapabilities() PermissionCapabilities {
 		SupportsAllowAlways: false,
 	}
 }
+
+func (h *PiHarness) SupportsCompact() bool { return true }
 
 func (h *PiHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]SlashCommand, error) {
 	builtins := []SlashCommand{
@@ -614,7 +619,8 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 
 	if bot.Model != "" && bot.Model != p.model {
 		provider, id := splitModel(bot.Model)
-		if _, err := h.call(ctx, p, map[string]any{"type": "set_model", "provider": provider, "modelId": id}); err != nil {
+		setEvt, err := h.call(ctx, p, map[string]any{"type": "set_model", "provider": provider, "modelId": id})
+		if err != nil {
 			dropProc()
 			if ctx.Err() != nil {
 				return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
@@ -622,6 +628,17 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 			return partial, fmt.Errorf("pi set_model %q: %w", bot.Model, err)
 		}
 		p.model = bot.Model
+		p.contextWindow = 0
+		p.stateChecked = false
+		if setEvt != nil {
+			var m struct {
+				ContextWindow int `json:"contextWindow"`
+			}
+			if json.Unmarshal(setEvt.Data.Raw, &m) == nil && m.ContextWindow > 0 {
+				p.contextWindow = m.ContextWindow
+				p.stateChecked = true
+			}
+		}
 	}
 
 	h.mu.Lock()
@@ -659,7 +676,35 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 		}
 	}
 
-	if cmdName, cmdArgs, ok := ParseSlashCommand(opts.Prompt); ok && cmdName == "compact" {
+	// Probe model.contextWindow once per pooled process so normal turns report
+	// the true hard window before the first auto-compact is ever triggered.
+	if !p.stateChecked && !opts.Ephemeral {
+		stateEvt, err := h.call(ctx, p, map[string]any{"type": "get_state"})
+		if err != nil {
+			if !isPiRPCError(err) {
+				dropProc()
+				if ctx.Err() != nil {
+					return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
+				}
+				return partial, fmt.Errorf("pi get_state for bot %q: %w", bot.ID, err)
+			}
+			p.stateChecked = true
+		} else {
+			p.stateChecked = true
+			if stateEvt != nil {
+				var st struct {
+					Model *struct {
+						ContextWindow int `json:"contextWindow"`
+					} `json:"model"`
+				}
+				if json.Unmarshal(stateEvt.Data.Raw, &st) == nil && st.Model != nil && st.Model.ContextWindow > 0 {
+					p.contextWindow = st.Model.ContextWindow
+				}
+			}
+		}
+	}
+
+	if cmdName, cmdArgs, ok := ParseSlashCommand(opts.Prompt); ok && strings.EqualFold(cmdName, "compact") {
 		req := map[string]any{"type": "compact"}
 		if cmdArgs != "" {
 			req["customInstructions"] = cmdArgs
@@ -676,7 +721,28 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 		if evt != nil && strings.TrimSpace(evt.Data.Summary) != "" {
 			text = strings.TrimSpace(evt.Data.Summary)
 		}
-		return finish(partial, text, Usage{}, started), nil
+		usage := Usage{ContextWindowTokens: p.contextWindow}
+		// Context tokens are null right after compaction; if contextWindow is not
+		// yet known from get_state/set_model, fall back to get_session_stats.
+		if usage.ContextWindowTokens == 0 {
+			stats, statsErr := h.call(ctx, p, map[string]any{"type": "get_session_stats"})
+			if statsErr != nil {
+				if !isPiRPCError(statsErr) {
+					dropProc()
+				}
+			} else if stats != nil {
+				var cu struct {
+					ContextUsage *struct {
+						ContextWindow *int `json:"contextWindow"`
+					} `json:"contextUsage"`
+				}
+				if json.Unmarshal(stats.Data.Raw, &cu) == nil && cu.ContextUsage != nil && cu.ContextUsage.ContextWindow != nil && *cu.ContextUsage.ContextWindow > 0 {
+					usage.ContextWindowTokens = *cu.ContextUsage.ContextWindow
+					p.contextWindow = usage.ContextWindowTokens
+				}
+			}
+		}
+		return finish(partial, text, usage, started), nil
 	}
 
 	promptText := AppendAttachmentContext(opts.Prompt, opts.Attachments)
@@ -863,6 +929,9 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 					}()
 				}
 			case "agent_settled":
+				if p.contextWindow > 0 && usage.ContextWindowTokens == 0 {
+					usage.ContextWindowTokens = p.contextWindow
+				}
 				partial.Usage = usage
 				if interrupted || evt.Aborted {
 					partial.Text = strings.Join(texts, "\n")
@@ -922,6 +991,13 @@ func (h *PiHarness) call(ctx context.Context, p *piProc, cmd map[string]any) (*p
 			if evt.Data.Disposition == "handled" {
 				return nil, errPiCommandHandled
 			}
+			// Retain the raw data payload for callers that need fields beyond the
+			// handful typed above (e.g. get_session_stats contextUsage).
+			var d struct {
+				Data json.RawMessage `json:"data"`
+			}
+			_ = json.Unmarshal(line, &d)
+			evt.Data.Raw = d.Data
 			return &evt, nil
 		}
 	}

@@ -772,7 +772,7 @@ class PebbleStore(context: Context) {
         seedMaxChars: Int,
         fallbackTtlSec: Int,
         showContextStats: Boolean = false,
-        contextWindowTokens: Int = DEFAULT_CONTEXT_WINDOW_TOKENS,
+        contextWindowTokens: Int = 0,
         autoCompact: Boolean = false,
         autoCompactThresholdPct: Int = DEFAULT_AUTO_COMPACT_THRESHOLD_PCT,
         autoCompactHarnesses: List<String> = listOf("agy"),

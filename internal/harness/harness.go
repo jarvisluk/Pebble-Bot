@@ -247,6 +247,21 @@ type PermissionCapabilities struct {
 	SupportsAllowAlways bool     `json:"supportsAllowAlways"`
 }
 
+// CompactCapable is optionally implemented by harnesses that support explicit
+// /compact session compaction (either via a dedicated RPC/HTTP API or a
+// verified native slash command).
+type CompactCapable interface {
+	SupportsCompact() bool
+}
+
+// SupportsCompact reports whether h supports explicit /compact compaction.
+func SupportsCompact(h Harness) bool {
+	if cc, ok := h.(CompactCapable); ok {
+		return cc.SupportsCompact()
+	}
+	return false
+}
+
 // PermissionCapable is optionally implemented by harnesses that support
 // non-auto permission modes or interactive tool approvals.
 type PermissionCapable interface {
@@ -586,6 +601,12 @@ func ParseSlashCommand(prompt string) (name, args string, ok bool) {
 		return rest, "", true
 	}
 	return rest[:idx], strings.TrimSpace(rest[idx+1:]), true
+}
+
+// IsCompactCommand reports whether prompt invokes the /compact slash command.
+func IsCompactCommand(prompt string) bool {
+	name, _, ok := ParseSlashCommand(prompt)
+	return ok && strings.EqualFold(name, "compact")
 }
 
 // AppendAttachmentContext appends workspace paths for attached files so any harness

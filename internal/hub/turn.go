@@ -34,6 +34,7 @@ type turnJob struct {
 	opts                    SendOptions
 	userMsgID               string
 	queuedSessionID         string
+	queuedHarness           string
 	autoCompactBeforeTokens int
 	respCh                  chan turnResponse
 }
@@ -75,6 +76,7 @@ type botLane struct {
 
 	compactMu               sync.Mutex
 	lastCompactSessionID    string
+	lastCompactHarness      string
 	lastCompactTurn         int
 	lastCompactAt           time.Time
 	lastCompactAfterTokens  int
@@ -82,6 +84,7 @@ type botLane struct {
 	compactLowGain          bool
 	pendingCompactDividerID string
 	pendingCompactSessionID string
+	pendingCompactHarness   string
 	pendingCompactBeforeTok int
 	pendingCompactRecord    state.ContextRotationRecord
 
@@ -201,7 +204,7 @@ func (h *Hub) runLane(lane *botLane) {
 			h.lanesMu.RLock()
 			bot := lane.bot
 			h.lanesMu.RUnlock()
-			res, err := h.executeTurn(ctx, lane, bot, job.prompt, job.attachments, job.opts, job.userMsgID, job.queuedSessionID, job.autoCompactBeforeTokens)
+			res, err := h.executeTurn(ctx, lane, bot, job.prompt, job.attachments, job.opts, job.userMsgID, job.queuedSessionID, job.queuedHarness, job.autoCompactBeforeTokens)
 			lane.cancelMu.Lock()
 			lane.cancel = nil
 			lane.cancelMu.Unlock()
@@ -899,10 +902,29 @@ func firstLineSummary(s string, max int) string {
 	return string(r[:max-1]) + "…"
 }
 
-func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConfig, prompt string, attachments []harness.Attachment, opts SendOptions, userMsgID, queuedSessionID string, autoCompactBeforeTokens int) (*harness.TurnResult, error) {
+func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConfig, prompt string, attachments []harness.Attachment, opts SendOptions, userMsgID, queuedSessionID, queuedHarness string, autoCompactBeforeTokens int) (*harness.TurnResult, error) {
 	runner, err := h.registry.Get(bot.Harness)
 	if err != nil {
 		return nil, err
+	}
+
+	// Auto-compact is queued against one specific harness and config state.
+	// If the bot switched harnesses, no longer supports /compact, or auto-compact
+	// was disabled while the job sat in the lane queue, drop the job instead of
+	// running /compact against the wrong runtime session.
+	if isAutoCompactSource(opts) {
+		if queuedHarness != "" && bot.Harness != queuedHarness {
+			return nil, fmt.Errorf("auto-compact skipped: harness switched from %s to %s", queuedHarness, bot.Harness)
+		}
+		if !harness.SupportsCompact(runner) {
+			return nil, fmt.Errorf("auto-compact skipped: harness %s does not support /compact", bot.Harness)
+		}
+		h.lanesMu.RLock()
+		scCheck := bot.EffectiveSessionContext(h.cfg)
+		h.lanesMu.RUnlock()
+		if !scCheck.ShouldAutoCompactHarness(bot.Harness) {
+			return nil, fmt.Errorf("auto-compact skipped: disabled for harness %s", bot.Harness)
+		}
 	}
 
 	h.lanesMu.RLock()
@@ -1115,6 +1137,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		} else {
 			effectiveRuntimeSessionID = strings.TrimSpace(sess.RuntimeSessionID)
 		}
+		if isAutoCompact && effectiveRuntimeSessionID == "" {
+			return &harness.TurnResult{BotID: bot.ID}, nil
+		}
 
 		if h.store != nil && !isSlashCmd && !isAutoCompact && sess.ID != "" {
 			if hasBinding && effectiveRuntimeSessionID != "" {
@@ -1261,7 +1286,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		if err != nil {
 			if isAutoCompact {
 				if !errors.Is(ctx.Err(), context.Canceled) && gen == lane.sessionGen.Load() {
-					h.recordAutoCompactFailure(lane, sess.ID, sess.TurnCount)
+					h.recordAutoCompactFailure(lane, sess.ID, bot.Harness, sess.TurnCount)
 					if res != nil && strings.TrimSpace(res.Text) != "" {
 						h.appendInternalMessage(state.ChatMessage{
 							BotID: bot.ID, SessionID: sess.ID, Turn: sess.TurnCount, Tools: tools,
@@ -1456,8 +1481,28 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			return nil, err
 		}
 
+		genChanged := gen != lane.sessionGen.Load()
+		if isAutoCompact && genChanged {
+			// Session was reset, rotated, or switched to another harness while
+			// auto-compact was in flight. Skip all completion side effects so the
+			// archived/new session and harness bindings are never polluted.
+			h.InvalidateBotStatusCache(bot.ID)
+			return res, nil
+		}
+
+		isCompactTurn := isAutoCompact || harness.IsCompactCommand(prompt)
 		target := cachewindow.NormalizeTarget(bot.Harness, res.Provider, res.Model, bot.Model)
 		actualContextTokens := res.Usage.ContextTokens()
+		if isCompactTurn {
+			// Post-compact context: only an explicit post-compaction snapshot
+			// (ContextUsedTokens) counts. The summarizer's own input/step tokens
+			// are not the post-compaction context size, so never fall back to them.
+			if res.Usage.ContextUsedTokens > 0 {
+				actualContextTokens = res.Usage.ContextUsedTokens
+			} else {
+				actualContextTokens = 0
+			}
+		}
 		firstTotal, firstCacheRead, firstCacheWrite, firstExact := res.Usage.FirstStepTelemetry()
 		contextUnknown := !firstExact && actualContextTokens == 0
 		modelToSave := strings.TrimSpace(res.Model)
@@ -1469,14 +1514,16 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		hasLLMUsage := actualContextTokens > 0 || res.Usage.InputTokens > 0 || res.Usage.CacheReadTokens > 0 || res.Usage.CacheWriteTokens > 0
 
 		switchedMidFlight := false
-		if h.store != nil && sess.ID != "" && gen != lane.sessionGen.Load() {
+		if h.store != nil && sess.ID != "" && genChanged {
 			if curSess, ok := h.store.GetSessionByID(sess.ID); ok && curSess.Status == "active" && curSess.Harness != "" && curSess.Harness != bot.Harness {
 				switchedMidFlight = true
 			}
 		}
 
 		bindingCacheTouchAt := binding.LastCacheTouchAt
-		if hasLLMUsage && !isAutoCompact {
+		if isCompactTurn {
+			bindingCacheTouchAt = ""
+		} else if hasLLMUsage {
 			bindingCacheTouchAt = touchAtRFC3339
 		}
 
@@ -1498,6 +1545,10 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				turnUpd.ContextTokens = actualContextTokens
 				turnUpd.ContextWindowTokens = res.Usage.ContextWindowTokens
 				turnUpd.ContextUnknown = contextUnknown
+				if isCompactTurn {
+					turnUpd.ClearContextTokens = true
+					turnUpd.ClearCacheTouchAt = true
+				}
 			}
 			updatedSess, saveErr := h.store.RecordTurnDetail(sess.ID, turnUpd)
 			if saveErr != nil {
@@ -1507,7 +1558,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				h.InvalidateBotStatusCache(bot.ID)
 			} else {
 				h.updateCachedBotSession(bot.ID, updatedSess, bot.Harness, bot.Model)
-				if updatedSess.LastCacheTouchAt != "" {
+				if isCompactTurn {
+					bindingCacheTouchAt = ""
+				} else if updatedSess.LastCacheTouchAt != "" {
 					bindingCacheTouchAt = updatedSess.LastCacheTouchAt
 				}
 			}
@@ -1564,7 +1617,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		}
 
 		// Backfill actual Turn-1 Step-1 context tokens and honest net saved tokens for a freshly rotated session.
-		if h.store != nil && prevTurnCount == 0 && sess.ID != "" && firstExact && firstTotal > 0 {
+		if !isCompactTurn && h.store != nil && prevTurnCount == 0 && sess.ID != "" && firstExact && firstTotal > 0 {
 			if completed, cErr := h.store.CompleteContextRotationByNewSession(sess.ID, firstTotal); cErr == nil && completed != nil && completed.DividerMsgUID != "" {
 				if updatedMsg, ok, uErr := h.store.UpdateMessageRotation(completed.DividerMsgUID, *completed); uErr == nil && ok {
 					h.broadcast(Event{
@@ -1578,13 +1631,15 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 
 		// Backfill post-compact context tokens on the preceding auto-compact divider if /compact
 		// itself did not report a post-compaction token reading.
-		h.backfillPendingAutoCompact(lane, bot.ID, sess.ID, firstExact, firstTotal, actualContextTokens)
+		if !isCompactTurn {
+			h.backfillPendingAutoCompact(lane, bot.ID, sess.ID, bot.Harness, firstExact, firstTotal, actualContextTokens)
+		}
 
 		// Step-1 telemetry for passive online learning and per-turn cache hit rate.
 		telemetryPresent := firstCacheRead > 0 || firstCacheWrite > 0 ||
 			(firstTotal > 0 && harnessSupportsCacheTelemetry(bot.Harness))
 		var cacheHitRate *float64
-		if firstExact && telemetryPresent && firstTotal > 0 &&
+		if !isCompactTurn && firstExact && telemetryPresent && firstTotal > 0 &&
 			(firstTotal >= cachewindow.MinClassifyContextTokens || turnNum > 1 || firstCacheRead > 0) {
 			rate := float64(firstCacheRead) / float64(firstTotal)
 			if rate < 0 {
@@ -1602,7 +1657,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		// Skip when model/provider switched mid-session so the forced cross-model cache MISS
 		// does not poison the new model's TTL profile.
 		sameTarget := prevTarget.Key() == target.Key()
-		if firstExact && sameTarget && h.store != nil && prevTurnCount >= 1 && prevContextTokens >= cachewindow.MinClassifyContextTokens && prevCacheTouchAt != "" {
+		if !isCompactTurn && firstExact && sameTarget && h.store != nil && prevTurnCount >= 1 && prevContextTokens >= cachewindow.MinClassifyContextTokens && prevCacheTouchAt != "" {
 			if lastTouch, ok := parseTimestamp(prevCacheTouchAt); ok {
 				idleSec := int(turnStart.Sub(lastTouch).Seconds())
 				if idleSec >= 0 {

@@ -108,11 +108,16 @@ internal suspend fun PebbleStore.saveSessionContextImpl(
     seedMaxChars: Int,
     fallbackTtlSec: Int,
     showContextStats: Boolean = false,
-    contextWindowTokens: Int = DEFAULT_CONTEXT_WINDOW_TOKENS,
+    contextWindowTokens: Int = 0,
     autoCompact: Boolean = false,
     autoCompactThresholdPct: Int = DEFAULT_AUTO_COMPACT_THRESHOLD_PCT,
     autoCompactHarnesses: List<String> = listOf("agy"),
 ) {
+    val normalizedWindow = if (contextWindowTokens <= 0) {
+        0
+    } else {
+        contextWindowTokens.coerceIn(MIN_CONTEXT_WINDOW_TOKENS, MAX_CONTEXT_WINDOW_TOKENS)
+    }
     settings = api.call(
         "/api/settings",
         method = "PUT",
@@ -124,7 +129,7 @@ internal suspend fun PebbleStore.saveSessionContextImpl(
                 "seedMaxChars" to seedMaxChars.coerceAtLeast(0),
                 "fallbackTtlSec" to fallbackTtlSec.coerceAtLeast(0),
                 "showContextStats" to showContextStats,
-                "contextWindowTokens" to contextWindowTokens.coerceIn(MIN_CONTEXT_WINDOW_TOKENS, MAX_CONTEXT_WINDOW_TOKENS),
+                "contextWindowTokens" to normalizedWindow,
                 "autoCompact" to autoCompact,
                 "autoCompactThresholdPct" to autoCompactThresholdPct.coerceIn(MIN_AUTO_COMPACT_THRESHOLD_PCT, MAX_AUTO_COMPACT_THRESHOLD_PCT),
                 "autoCompactHarnesses" to autoCompactHarnesses,

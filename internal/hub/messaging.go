@@ -18,6 +18,10 @@ type SendOptions struct {
 	MediaIDs  []string
 	OnText    func(chunk string)
 	OnToolUse func(toolName string)
+
+	// autoCompact is internal-only provenance. Source is client-controlled and
+	// must never be sufficient to enter the silent auto-compact path.
+	autoCompact bool
 }
 
 var askCmdRe = regexp.MustCompile(`(?s)^/ask\s+([a-zA-Z0-9_-]+)\s+(.+)$`)

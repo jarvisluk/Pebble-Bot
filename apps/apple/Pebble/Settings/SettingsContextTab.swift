@@ -15,7 +15,7 @@ struct SettingsContextTab: View {
     @State private var scMinRotateTokens = "24000"
     @State private var scSeedMaxChars = "28000"
     @State private var scFallbackTtlSec = "300"
-    @State private var scContextWindowTokens = "\(defaultContextWindowTokens)"
+    @State private var scContextWindowTokens = ""
     @State private var scAutoCompact = false
     @State private var scAutoCompactThresholdPct = "\(defaultAutoCompactThresholdPct)"
     @State private var scAutoCompactHarnesses = defaultAutoCompactHarnesses
@@ -60,7 +60,11 @@ struct SettingsContextTab: View {
 
     private var baseScContextWindowTokens: Int {
         let v = hub.settings?.sessionContext?.contextWindowTokens ?? 0
-        return v > 0 ? v : defaultContextWindowTokens
+        return v > 0 ? v : 0
+    }
+
+    private var baseScContextWindowTokensText: String {
+        baseScContextWindowTokens > 0 ? "\(baseScContextWindowTokens)" : ""
     }
 
     private var baseScAutoCompact: Bool {
@@ -82,17 +86,22 @@ struct SettingsContextTab: View {
     }
 
     private var autoCompactHarnessCandidates: [(id: String, label: String)] {
+        let hasCompactFlag = harnesses.contains { $0.supportsCompact != nil }
+        var labelsById: [String: String] = [:]
         var seen: Set<String> = []
         var out: [(id: String, label: String)] = []
         for h in harnesses {
             let norm = h.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard !norm.isEmpty, seen.insert(norm).inserted else { continue }
+            guard !norm.isEmpty else { continue }
+            labelsById[norm] = h.title
+            if hasCompactFlag && h.supportsCompact != true { continue }
+            guard seen.insert(norm).inserted else { continue }
             out.append((id: norm, label: h.title))
         }
-        for raw in scAutoCompactHarnesses {
+        for raw in baseScAutoCompactHarnesses + scAutoCompactHarnesses {
             let norm = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             guard !norm.isEmpty, seen.insert(norm).inserted else { continue }
-            out.append((id: norm, label: norm))
+            out.append((id: norm, label: labelsById[norm] ?? norm))
         }
         return out
     }
@@ -100,8 +109,9 @@ struct SettingsContextTab: View {
     private var previewAutoCompactTriggerTokens: Int {
         let cwTrim = scContextWindowTokens.trimmingCharacters(in: .whitespacesAndNewlines)
         let cw: Int = {
+            if cwTrim.isEmpty { return defaultContextWindowTokens }
             if let v = Int(cwTrim), (minContextWindowTokens...maxContextWindowTokens).contains(v) { return v }
-            return baseScContextWindowTokens
+            return baseScContextWindowTokens > 0 ? baseScContextWindowTokens : defaultContextWindowTokens
         }()
         let pctTrim = scAutoCompactThresholdPct.trimmingCharacters(in: .whitespacesAndNewlines)
         let pct: Int = {
@@ -119,7 +129,7 @@ struct SettingsContextTab: View {
             || scMinRotateTokens.trimmingCharacters(in: .whitespacesAndNewlines) != "\(baseScMinRotateTokens)"
             || scSeedMaxChars.trimmingCharacters(in: .whitespacesAndNewlines) != "\(baseScSeedMaxChars)"
             || scFallbackTtlSec.trimmingCharacters(in: .whitespacesAndNewlines) != "\(baseScFallbackTtlSec)"
-            || scContextWindowTokens.trimmingCharacters(in: .whitespacesAndNewlines) != "\(baseScContextWindowTokens)"
+            || scContextWindowTokens.trimmingCharacters(in: .whitespacesAndNewlines) != baseScContextWindowTokensText
             || scAutoCompact != baseScAutoCompact
             || scAutoCompactThresholdPct.trimmingCharacters(in: .whitespacesAndNewlines) != "\(baseScAutoCompactThresholdPct)"
             || Set(scAutoCompactHarnesses) != Set(baseScAutoCompactHarnesses)
@@ -367,7 +377,7 @@ struct SettingsContextTab: View {
             scMinRotateTokens = "\(baseScMinRotateTokens)"
             scSeedMaxChars = "\(baseScSeedMaxChars)"
             scFallbackTtlSec = "\(baseScFallbackTtlSec)"
-            scContextWindowTokens = "\(baseScContextWindowTokens)"
+            scContextWindowTokens = baseScContextWindowTokensText
             scAutoCompact = baseScAutoCompact
             scAutoCompactThresholdPct = "\(baseScAutoCompactThresholdPct)"
             scAutoCompactHarnesses = baseScAutoCompactHarnesses
@@ -405,8 +415,12 @@ struct SettingsContextTab: View {
             self.error = hub.t("sessionContextInvalidNumber")
             return false
         }
-        guard let cw = cwStr.isEmpty ? baseScContextWindowTokens : Int(cwStr),
-              (minContextWindowTokens...maxContextWindowTokens).contains(cw) else {
+        let cw: Int
+        if cwStr.isEmpty {
+            cw = 0
+        } else if let parsed = Int(cwStr), (minContextWindowTokens...maxContextWindowTokens).contains(parsed) {
+            cw = parsed
+        } else {
             self.error = hub.t("ctxWindowInvalid")
             return false
         }

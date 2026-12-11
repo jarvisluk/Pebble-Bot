@@ -51,9 +51,9 @@ type claudeEvent struct {
 	ParentToolUseID string   `json:"parent_tool_use_id"`
 	IsSidechain     bool     `json:"isSidechain"`
 	SlashCommands   []string `json:"slash_commands"`
-	Skills        []string `json:"skills"`
-	RequestID     string   `json:"request_id"`
-	Request       *struct {
+	Skills          []string `json:"skills"`
+	RequestID       string   `json:"request_id"`
+	Request         *struct {
 		Subtype               string         `json:"subtype"`
 		ToolName              string         `json:"tool_name"`
 		Input                 map[string]any `json:"input"`
@@ -124,6 +124,8 @@ func (h *ClaudeHarness) PermissionCapabilities() PermissionCapabilities {
 		SupportsAllowAlways: true,
 	}
 }
+
+func (h *ClaudeHarness) SupportsCompact() bool { return true }
 
 func claudeCLIPermMode(mode string) string {
 	switch mode {
@@ -808,6 +810,12 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					usage.CacheReadTokens = evt.Usage.CacheRead
 					usage.CacheWriteTokens = evt.Usage.CacheWrite
 				}
+				// result.modelUsage[<model>].contextWindow carries the effective
+				// context window for the session; prefer the main session model
+				// over helper/subagent models (e.g. Haiku) and avoid random map order.
+				if w := extractClaudeContextWindow(evt.ModelUsage, runtimeModel, bot.Model); w > 0 {
+					usage.ContextWindowTokens = w
+				}
 				if len(stepOrder) == 0 && sawToolUse {
 					usage.AggregatedOnly = true
 				}
@@ -836,4 +844,85 @@ func finish(partial *TurnResult, text string, usage Usage, started time.Time) *T
 		Duration:   dur,
 		Usage:      usage,
 	}
+}
+
+func claudeModelUsageWindow(v any) (window int, totalInput int) {
+	mu, ok := v.(map[string]any)
+	if !ok {
+		return 0, 0
+	}
+	if w, ok := mu["contextWindow"].(float64); ok && w > 0 {
+		window = int(w)
+	}
+	for _, k := range []string{"inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"} {
+		if n, ok := mu[k].(float64); ok && n > 0 {
+			totalInput += int(n)
+		}
+	}
+	return window, totalInput
+}
+
+func normalizeClaudeModelKey(m string) string {
+	s := strings.ToLower(strings.TrimSpace(m))
+	if idx := strings.IndexByte(s, '['); idx > 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	return s
+}
+
+func extractClaudeContextWindow(modelUsage map[string]any, runtimeModel, botModel string) int {
+	if len(modelUsage) == 0 {
+		return 0
+	}
+	candidates := []string{strings.TrimSpace(runtimeModel), strings.TrimSpace(botModel)}
+	for _, cand := range candidates {
+		if cand == "" {
+			continue
+		}
+		if v, ok := modelUsage[cand]; ok {
+			if w, _ := claudeModelUsageWindow(v); w > 0 {
+				return w
+			}
+		}
+	}
+	for _, cand := range candidates {
+		normCand := normalizeClaudeModelKey(cand)
+		if normCand == "" {
+			continue
+		}
+		bestKey := ""
+		bestWin := 0
+		for k, v := range modelUsage {
+			if normalizeClaudeModelKey(k) != normCand {
+				continue
+			}
+			if w, _ := claudeModelUsageWindow(v); w > 0 {
+				if bestKey == "" || k < bestKey {
+					bestKey = k
+					bestWin = w
+				}
+			}
+		}
+		if bestWin > 0 {
+			return bestWin
+		}
+	}
+	// Fallback when neither runtimeModel nor botModel matches: pick deterministically
+	// by highest input+cache usage (main model over small auxiliary subagents),
+	// breaking ties lexicographically by key.
+	bestKey := ""
+	bestInput := -1
+	bestWin := 0
+	for k, v := range modelUsage {
+		w, inp := claudeModelUsageWindow(v)
+		if w <= 0 {
+			continue
+		}
+		if inp > bestInput || (inp == bestInput && (bestKey == "" || k < bestKey)) {
+			bestKey = k
+			bestInput = inp
+			bestWin = w
+		}
+	}
+	return bestWin
 }

@@ -79,7 +79,9 @@ fun ContextSettingsTab(
     fun currentBaseSeedMaxChars(): Int = (store.settings?.sessionContext?.seedMaxChars ?: 28000).coerceAtLeast(0)
     fun currentBaseFallbackTtlSec(): Int = (store.settings?.sessionContext?.fallbackTtlSec ?: 300).coerceAtLeast(0)
     fun currentBaseContextWindowTokens(): Int =
-        store.settings?.sessionContext?.contextWindowTokens?.takeIf { it > 0 } ?: DEFAULT_CONTEXT_WINDOW_TOKENS
+        store.settings?.sessionContext?.contextWindowTokens?.takeIf { it > 0 } ?: 0
+    fun currentBaseContextWindowTokensText(): String =
+        currentBaseContextWindowTokens().takeIf { it > 0 }?.toString() ?: ""
     fun currentBaseAutoCompact(): Boolean = store.settings?.sessionContext?.autoCompact == true
     fun currentBaseAutoCompactThresholdPct(): Int =
         store.settings?.sessionContext?.autoCompactThresholdPct
@@ -97,25 +99,31 @@ fun ContextSettingsTab(
     var minRotateTokensText by remember { mutableStateOf(currentBaseMinRotateTokens().toString()) }
     var seedMaxCharsText by remember { mutableStateOf(currentBaseSeedMaxChars().toString()) }
     var fallbackTtlSecText by remember { mutableStateOf(currentBaseFallbackTtlSec().toString()) }
-    var contextWindowTokensText by remember { mutableStateOf(currentBaseContextWindowTokens().toString()) }
+    var contextWindowTokensText by remember { mutableStateOf(currentBaseContextWindowTokensText()) }
     var autoCompact by remember { mutableStateOf(currentBaseAutoCompact()) }
     var autoCompactThresholdPctText by remember { mutableStateOf(currentBaseAutoCompactThresholdPct().toString()) }
     var autoCompactHarnesses by remember { mutableStateOf(currentBaseAutoCompactHarnesses()) }
     var sessionCtxTouched by remember { mutableStateOf(false) }
     var loadingModelsFor by remember { mutableStateOf(setOf<String>()) }
 
-    val compactHarnessOptions = remember(harnesses, autoCompactHarnesses) {
+    val baseAutoCompactHarnesses = currentBaseAutoCompactHarnesses()
+    val compactHarnessOptions = remember(harnesses, baseAutoCompactHarnesses, autoCompactHarnesses) {
+        val hasCompactFlag = harnesses.any { it.supportsCompact != null }
+        val labelsById = linkedMapOf<String, String>()
         val byId = linkedMapOf<String, String>()
         harnesses.forEach { h ->
             val id = h.id.trim().lowercase(Locale.US)
             if (id.isNotEmpty()) {
-                byId[id] = h.title
+                labelsById[id] = h.title
+                if (!hasCompactFlag || h.supportsCompact == true) {
+                    byId[id] = h.title
+                }
             }
         }
-        autoCompactHarnesses.forEach { raw ->
+        (baseAutoCompactHarnesses + autoCompactHarnesses).forEach { raw ->
             val id = raw.trim().lowercase(Locale.US)
             if (id.isNotEmpty() && !byId.containsKey(id)) {
-                byId[id] = id
+                byId[id] = labelsById[id] ?: id
             }
         }
         byId.entries.map { it.key to it.value }
@@ -130,7 +138,7 @@ fun ContextSettingsTab(
             minRotateTokensText = currentBaseMinRotateTokens().toString()
             seedMaxCharsText = currentBaseSeedMaxChars().toString()
             fallbackTtlSecText = currentBaseFallbackTtlSec().toString()
-            contextWindowTokensText = currentBaseContextWindowTokens().toString()
+            contextWindowTokensText = currentBaseContextWindowTokensText()
             autoCompact = currentBaseAutoCompact()
             autoCompactThresholdPctText = currentBaseAutoCompactThresholdPct().toString()
             autoCompactHarnesses = currentBaseAutoCompactHarnesses()
@@ -145,7 +153,7 @@ fun ContextSettingsTab(
             minRotateTokensText.trim() != currentBaseMinRotateTokens().toString() ||
             seedMaxCharsText.trim() != currentBaseSeedMaxChars().toString() ||
             fallbackTtlSecText.trim() != currentBaseFallbackTtlSec().toString() ||
-            contextWindowTokensText.trim() != currentBaseContextWindowTokens().toString() ||
+            contextWindowTokensText.trim() != currentBaseContextWindowTokensText() ||
             autoCompact != currentBaseAutoCompact() ||
             autoCompactThresholdPctText.trim() != currentBaseAutoCompactThresholdPct().toString() ||
             autoCompactHarnesses.toSet() != currentBaseAutoCompactHarnesses().toSet()
@@ -184,10 +192,16 @@ fun ContextSettingsTab(
             onError(store.t("sessionCtxInvalidNumber"))
             return false
         }
-        val parsedWindow = contextWindowTokensText.trim().ifEmpty { DEFAULT_CONTEXT_WINDOW_TOKENS.toString() }.toIntOrNull()
-        if (parsedWindow == null || parsedWindow !in MIN_CONTEXT_WINDOW_TOKENS..MAX_CONTEXT_WINDOW_TOKENS) {
-            onError(store.t("ctxWindowInvalid"))
-            return false
+        val cwRaw = contextWindowTokensText.trim()
+        val parsedWindow = if (cwRaw.isEmpty()) {
+            0
+        } else {
+            val v = cwRaw.toIntOrNull()
+            if (v == null || v !in MIN_CONTEXT_WINDOW_TOKENS..MAX_CONTEXT_WINDOW_TOKENS) {
+                onError(store.t("ctxWindowInvalid"))
+                return false
+            }
+            v
         }
         val rawThreshold = autoCompactThresholdPctText.trim().ifEmpty { DEFAULT_AUTO_COMPACT_THRESHOLD_PCT.toString() }.toIntOrNull()
         val parsedThreshold = if (autoCompact) {
@@ -349,9 +363,15 @@ fun ContextSettingsTab(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     CardDivider()
 
-                    val previewWindow = contextWindowTokensText.trim().toIntOrNull()
-                        ?.takeIf { it in MIN_CONTEXT_WINDOW_TOKENS..MAX_CONTEXT_WINDOW_TOKENS }
-                        ?: currentBaseContextWindowTokens()
+                    val cwPreviewRaw = contextWindowTokensText.trim()
+                    val previewWindow = if (cwPreviewRaw.isEmpty()) {
+                        DEFAULT_CONTEXT_WINDOW_TOKENS
+                    } else {
+                        cwPreviewRaw.toIntOrNull()
+                            ?.takeIf { it in MIN_CONTEXT_WINDOW_TOKENS..MAX_CONTEXT_WINDOW_TOKENS }
+                            ?: currentBaseContextWindowTokens().takeIf { it > 0 }
+                            ?: DEFAULT_CONTEXT_WINDOW_TOKENS
+                    }
                     val previewPct = autoCompactThresholdPctText.trim().toIntOrNull()
                         ?.takeIf { it in MIN_AUTO_COMPACT_THRESHOLD_PCT..MAX_AUTO_COMPACT_THRESHOLD_PCT }
                         ?: currentBaseAutoCompactThresholdPct()

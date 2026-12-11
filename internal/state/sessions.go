@@ -446,25 +446,39 @@ func (s *Store) RecordTurnDetail(sessionID string, upd TurnRecordUpdate) (Sessio
 	if upd.IncrementTurn {
 		nextTurns++
 		hasLLMUsage := upd.ContextTokens > 0 || upd.InputTokens > 0 || upd.CacheReadTokens > 0 || upd.CacheWriteTokens > 0
-		if hasLLMUsage {
+		if upd.ClearCacheTouchAt {
+			nextCacheTouchAt = ""
+			nextCacheRead = 0
+			nextCacheWrite = 0
+		} else if hasLLMUsage {
 			nextCacheTouchAt = now
 			nextCacheRead = upd.CacheReadTokens
-			nextCacheWrite = upd.CacheWriteTokens
-			if upd.ContextTokens > 0 {
-				nextContext = upd.ContextTokens
-			} else if !upd.ContextUnknown {
-				nextContext = upd.InputTokens + upd.CacheReadTokens + upd.CacheWriteTokens
-			}
-		}
-	} else {
-		if upd.CacheReadTokens > 0 {
-			nextCacheRead = upd.CacheReadTokens
-		}
-		if upd.CacheWriteTokens > 0 {
 			nextCacheWrite = upd.CacheWriteTokens
 		}
 		if upd.ContextTokens > 0 {
 			nextContext = upd.ContextTokens
+		} else if upd.ClearContextTokens {
+			nextContext = 0
+		} else if hasLLMUsage && !upd.ContextUnknown {
+			nextContext = upd.InputTokens + upd.CacheReadTokens + upd.CacheWriteTokens
+		}
+	} else {
+		if upd.ClearCacheTouchAt {
+			nextCacheTouchAt = ""
+			nextCacheRead = 0
+			nextCacheWrite = 0
+		} else {
+			if upd.CacheReadTokens > 0 {
+				nextCacheRead = upd.CacheReadTokens
+			}
+			if upd.CacheWriteTokens > 0 {
+				nextCacheWrite = upd.CacheWriteTokens
+			}
+		}
+		if upd.ContextTokens > 0 {
+			nextContext = upd.ContextTokens
+		} else if upd.ClearContextTokens {
+			nextContext = 0
 		}
 	}
 	nextCost := roundCost(existing.TotalCostUSD + upd.CostUSD)

@@ -428,6 +428,7 @@ data class HarnessInfo(
     val canAutoInstall: Boolean? = null,
     val category: String? = null,
     val summary: String? = null,
+    val supportsCompact: Boolean? = null,
     val install: HarnessInstallInfo? = null,
     val permissions: PermissionCapabilities? = null,
 ) {

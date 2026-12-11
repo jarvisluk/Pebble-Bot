@@ -222,6 +222,7 @@ export interface HarnessInfo {
   canAutoInstall?: boolean;
   category?: 'recommended' | 'advanced' | string;
   summary?: string;
+  supportsCompact?: boolean;
   permissions?: PermissionCapabilities;
   install?: {
     command?: string;

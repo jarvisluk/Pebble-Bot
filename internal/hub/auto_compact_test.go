@@ -354,3 +354,311 @@ func TestAutoCompactGuardrailsAndErrorBackoff(t *testing.T) {
 		t.Fatalf("expected failure backoff to skip immediate /compact retry, got %d calls", len(thErr.getCalls()))
 	}
 }
+
+func TestAutoCompactZeroAfterTokensClearsContextAndCacheAndBackfillsDB(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{
+		kind: "agy",
+		nextSpecs: []cacheTestTurnSpec{
+			{
+				provider: "antigravity",
+				model:    "gemini-3-pro",
+				text:     "turn 1",
+				usage: harness.Usage{
+					ContextUsedTokens:   240000,
+					ContextWindowTokens: 1000000,
+					InputTokens:         240000,
+					FirstStep:           &harness.StepUsage{InputTokens: 240000},
+				},
+			},
+			{
+				// Summarizer reports its own InputTokens/LastStep, NOT ContextUsedTokens!
+				provider: "antigravity",
+				model:    "gemini-3-pro",
+				text:     "compacted",
+				usage: harness.Usage{
+					InputTokens:         190000,
+					FirstStep:           &harness.StepUsage{InputTokens: 190000},
+					LastStep:            &harness.StepUsage{InputTokens: 190000},
+					ContextWindowTokens: 1000000,
+				},
+			},
+			{
+				provider: "antigravity",
+				model:    "gemini-3-pro",
+				text:     "turn 2",
+				usage: harness.Usage{
+					ContextUsedTokens:   45000,
+					ContextWindowTokens: 1000000,
+					InputTokens:         45000,
+					FirstStep:           &harness.StepUsage{InputTokens: 45000},
+				},
+			},
+		},
+	}
+
+	sc := &config.SessionContextConfig{
+		AutoCompact:             boolPtrAC(true),
+		AutoCompactThresholdPct: 75,
+		AutoCompactHarnesses:    []string{"agy"},
+	}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{
+		{ID: "coder", Name: "Coder", Harness: "agy", Model: "gemini-3-pro"},
+	}, sc)
+	defer h.Close()
+	store := h.store
+
+	if _, err := h.HandleInput(context.Background(), "coder", "hello", SendOptions{Source: "web"}); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 3*time.Second, func() bool {
+		return len(th.getCalls()) >= 2 && func() bool {
+			sts, _ := h.Status("coder")
+			return len(sts) == 1 && !sts[0].Busy && !sts[0].Compacting && sts[0].Queued == 0
+		}()
+	}, "auto_compact with summarizer usage")
+
+	// After /compact with ContextUsedTokens == 0, LastContextTokens must be cleared to 0
+	// (NOT 190000 summarizer tokens, NOT stale 240000) and LastCacheTouchAt must be cleared.
+	rec, ok := store.Get("coder")
+	if !ok {
+		t.Fatal("missing session record")
+	}
+	if rec.LastContextTokens != 0 {
+		t.Fatalf("expected LastContextTokens cleared to 0 after /compact without ContextUsedTokens, got %d", rec.LastContextTokens)
+	}
+	if rec.LastCacheTouchAt != "" {
+		t.Fatalf("expected LastCacheTouchAt cleared after successful /compact, got %q", rec.LastCacheTouchAt)
+	}
+
+	// Next normal turn backfills BOTH messages.rotation_json AND context_rotations atomically.
+	if _, err := h.HandleInput(context.Background(), "coder", "next", SendOptions{Source: "web"}); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := store.GetContextStats("coder", 30, 10)
+	if err != nil {
+		t.Fatalf("GetContextStats failed: %v", err)
+	}
+	if len(stats.RecentRotations) != 1 {
+		t.Fatalf("expected 1 context_rotations row, got %d", len(stats.RecentRotations))
+	}
+	rot := stats.RecentRotations[0]
+	if rot.Reason != "auto_compact" || rot.ActualFirstTurnContextTokens != 45000 || rot.SavedTokens != 195000 || rot.CompletedAt == "" {
+		t.Fatalf("expected context_rotations backfilled atomically, got %+v", rot)
+	}
+	// EmpiricalColdStartBaseTokens must ignore auto_compact rows.
+	if base := store.EmpiricalColdStartBaseTokens("coder", "agy"); base != 0 {
+		t.Fatalf("EmpiricalColdStartBaseTokens must exclude auto_compact rows, got %d", base)
+	}
+	// Passive cache learning must NOT record a bogus miss right after compaction.
+	if stats.CacheEvalCount != 0 {
+		t.Fatalf("expected 0 passive cache evaluations after compaction cleared LastCacheTouchAt, got %d", stats.CacheEvalCount)
+	}
+}
+
+func TestAutoCompactFailurePreservesCacheTouchAndManualCompactClearsIt(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{
+		kind: "agy",
+		nextSpecs: []cacheTestTurnSpec{
+			{
+				provider: "antigravity",
+				model:    "gemini-3-pro",
+				text:     "turn 1",
+				usage: harness.Usage{
+					ContextUsedTokens:   250000,
+					ContextWindowTokens: 300000,
+					InputTokens:         250000,
+					FirstStep:           &harness.StepUsage{InputTokens: 250000},
+				},
+			},
+			{
+				// Auto-compact fails: LastCacheTouchAt must remain intact!
+				err: errors.New("temporary compact failure"),
+			},
+			{
+				// Manual /compact succeeds with summarizer tokens only: clears LastContextTokens and LastCacheTouchAt.
+				provider: "antigravity",
+				model:    "gemini-3-pro",
+				text:     "Session context compacted.",
+				usage: harness.Usage{
+					InputTokens:         180000,
+					FirstStep:           &harness.StepUsage{InputTokens: 180000},
+					LastStep:            &harness.StepUsage{InputTokens: 180000},
+					ContextWindowTokens: 300000,
+				},
+			},
+			{
+				// Next normal turn after manual /compact must NOT record a passive cache observation.
+				provider: "antigravity",
+				model:    "gemini-3-pro",
+				text:     "turn 2",
+				usage: harness.Usage{
+					ContextUsedTokens:   42000,
+					ContextWindowTokens: 300000,
+					InputTokens:         42000,
+					FirstStep:           &harness.StepUsage{InputTokens: 42000},
+				},
+			},
+		},
+	}
+
+	sc := &config.SessionContextConfig{
+		AutoCompact:             boolPtrAC(true),
+		ContextWindowTokens:     300000,
+		AutoCompactThresholdPct: 75,
+		AutoCompactHarnesses:    []string{"agy"},
+	}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{
+		{ID: "coder", Name: "Coder", Harness: "agy", Model: "gemini-3-pro"},
+	}, sc)
+	defer h.Close()
+	store := h.store
+
+	if _, err := h.HandleInput(context.Background(), "coder", "hello", SendOptions{Source: "web"}); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 3*time.Second, func() bool {
+		return len(th.getCalls()) >= 2 && func() bool {
+			sts, _ := h.Status("coder")
+			return len(sts) == 1 && !sts[0].Busy && !sts[0].Compacting && sts[0].Queued == 0
+		}()
+	}, "failed auto_compact completion")
+
+	recAfterFail, ok := store.Get("coder")
+	if !ok || recAfterFail.LastCacheTouchAt == "" || recAfterFail.LastContextTokens != 250000 {
+		t.Fatalf("failed auto_compact must preserve LastCacheTouchAt and LastContextTokens, got %+v", recAfterFail)
+	}
+
+	if _, err := h.HandleInput(context.Background(), "coder", "/compact", SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("manual /compact failed: %v", err)
+	}
+	recAfterManual, ok := store.Get("coder")
+	if !ok || recAfterManual.LastCacheTouchAt != "" || recAfterManual.LastContextTokens != 0 {
+		t.Fatalf("manual /compact without ContextUsedTokens must clear LastCacheTouchAt and LastContextTokens, got %+v", recAfterManual)
+	}
+
+	if _, err := h.HandleInput(context.Background(), "coder", "after manual compact", SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("turn after manual /compact failed: %v", err)
+	}
+	stats, err := store.GetContextStats("coder", 30, 10)
+	if err != nil {
+		t.Fatalf("GetContextStats failed: %v", err)
+	}
+	if stats.CacheEvalCount != 0 {
+		t.Fatalf("manual /compact must not pollute passive cache observations, got CacheEvalCount=%d", stats.CacheEvalCount)
+	}
+}
+
+func TestAutoCompactMidFlightResetSkipsCompletionSideEffects(t *testing.T) {
+	t.Parallel()
+	compactStarted := make(chan struct{})
+	releaseCompact := make(chan struct{})
+	th := &cacheTestHarness{
+		kind: "agy",
+		nextSpecs: []cacheTestTurnSpec{
+			{
+				provider: "antigravity",
+				model:    "gemini-3-pro",
+				text:     "turn 1",
+				usage:    harness.Usage{ContextUsedTokens: 250000, ContextWindowTokens: 300000},
+			},
+			{
+				provider: "antigravity",
+				model:    "gemini-3-pro",
+				text:     "compacted late",
+				usage:    harness.Usage{ContextUsedTokens: 40000, ContextWindowTokens: 300000},
+				onRun: func(harness.RunOptions) {
+					close(compactStarted)
+					<-releaseCompact
+				},
+			},
+		},
+	}
+
+	sc := &config.SessionContextConfig{
+		AutoCompact:             boolPtrAC(true),
+		ContextWindowTokens:     300000,
+		AutoCompactThresholdPct: 75,
+		AutoCompactHarnesses:    []string{"agy"},
+	}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{
+		{ID: "coder", Name: "Coder", Harness: "agy", Model: "gemini-3-pro"},
+	}, sc)
+	defer h.Close()
+	store := h.store
+
+	if _, err := h.HandleInput(context.Background(), "coder", "turn 1", SendOptions{Source: "web"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-compactStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for auto_compact to start")
+	}
+
+	// Simulate /reset bumping sessionGen and archiving the session while /compact is in flight.
+	lane := h.lanes["coder"]
+	lane.sessionGen.Add(1)
+	if _, _, err := store.Reset("coder"); err != nil {
+		t.Fatalf("store.Reset failed: %v", err)
+	}
+	close(releaseCompact)
+
+	waitForCondition(t, 3*time.Second, func() bool {
+		sts, _ := h.Status("coder")
+		return len(sts) == 1 && !sts[0].Busy && !sts[0].Compacting && sts[0].Queued == 0
+	}, "mid-flight reset auto_compact exit")
+
+	msgs, _ := h.Messages("coder", 50)
+	for _, m := range msgs {
+		if m.Role == "context_rotation" {
+			t.Fatalf("mid-flight reset auto_compact must not emit divider: %+v", m)
+		}
+	}
+	stats, _ := store.GetContextStats("coder", 30, 10)
+	if stats != nil && len(stats.RecentRotations) != 0 {
+		t.Fatalf("mid-flight reset auto_compact must not insert context_rotations: %+v", stats.RecentRotations)
+	}
+}
+
+func TestAutoCompactSkipsAndRejectsUnsupportedHarness(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{
+		kind:      "dsh",
+		noCompact: true,
+		nextSpecs: []cacheTestTurnSpec{
+			{text: "ok", usage: harness.Usage{ContextUsedTokens: 280000, ContextWindowTokens: 300000}},
+		},
+	}
+	sc := &config.SessionContextConfig{
+		AutoCompact:             boolPtrAC(true),
+		ContextWindowTokens:     300000,
+		AutoCompactThresholdPct: 75,
+		AutoCompactHarnesses:    []string{"dsh"},
+	}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{
+		{ID: "coder", Name: "Coder", Harness: "dsh"},
+	}, sc)
+	defer h.Close()
+
+	if err := h.SetSessionContextConfig(&config.SessionContextConfig{
+		AutoCompactHarnesses: []string{"dsh"},
+	}); err == nil {
+		t.Fatal("expected SetSessionContextConfig to reject unsupported compact harness dsh")
+	}
+	if _, err := h.UpdateBot("coder", BotUpdate{
+		SessionContext: &config.SessionContextConfig{AutoCompactHarnesses: []string{"dsh"}},
+	}); err == nil {
+		t.Fatal("expected UpdateBot to reject unsupported compact harness dsh")
+	}
+
+	// Even if legacy config already listed dsh, runtime must not queue /compact.
+	if _, err := h.HandleInput(context.Background(), "coder", "hi", SendOptions{Source: "web"}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if len(th.getCalls()) != 1 {
+		t.Fatalf("unsupported harness dsh must not queue /compact, got %d calls", len(th.getCalls()))
+	}
+}

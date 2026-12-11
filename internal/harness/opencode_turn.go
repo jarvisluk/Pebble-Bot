@@ -72,6 +72,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		return out.Data.ID, nil
 	}
 
+	isCompactPrompt := IsCompactCommand(opts.Prompt)
 	sid := opts.SessionID
 	reusedKnown := false
 	if opts.Ephemeral {
@@ -80,8 +81,16 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		if _, known := h.applied.Load(sid); known {
 			reusedKnown = true
 		} else if code, _ := api.do(ctx, http.MethodGet, "/api/session/"+sid, nil, nil); code == http.StatusNotFound {
+			if isCompactPrompt {
+				h.applied.Delete(sid)
+				h.appliedAgent.Delete(sid)
+				return nil, fmt.Errorf("opencode compact for bot %q: session %q not found", bot.ID, sid)
+			}
 			sid = ""
 		}
+	}
+	if isCompactPrompt && sid == "" {
+		return nil, fmt.Errorf("opencode compact for bot %q: no active session to compact", bot.ID)
 	}
 	if sid != "" {
 		if prev, _ := h.applied.Load(sid); model != nil && prev != bot.Model {
@@ -89,6 +98,9 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 				if code == http.StatusNotFound {
 					h.applied.Delete(sid)
 					h.appliedAgent.Delete(sid)
+					if isCompactPrompt {
+						return nil, fmt.Errorf("opencode compact for bot %q: session %q not found", bot.ID, sid)
+					}
 					sid = ""
 					reusedKnown = false
 				} else {
@@ -113,6 +125,9 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 					if code == http.StatusNotFound && reusedKnown {
 						h.applied.Delete(sid)
 						h.appliedAgent.Delete(sid)
+						if isCompactPrompt {
+							return nil, fmt.Errorf("opencode compact for bot %q: session %q not found", bot.ID, sid)
+						}
 						sid = ""
 						reusedKnown = false
 					} else if code == http.StatusNotFound && !reusedKnown {
@@ -168,7 +183,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 
 	sendTurn := func(targetSID string) (bool, int, string, error) {
 		if cmdName, cmdArgs, ok := ParseSlashCommand(opts.Prompt); ok {
-			if cmdName == "compact" {
+			if strings.EqualFold(cmdName, "compact") {
 				code, raw, err := api.doRaw(ctx, http.MethodPost, "/api/session/"+targetSID+"/compact", map[string]any{})
 				if err != nil {
 					return true, code, "", fmt.Errorf("compact session: %w", err)
@@ -211,19 +226,21 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 	}
 
 	isCompact, code, turnExecID, err := sendTurn(sid)
-	if err != nil && code == http.StatusNotFound && reusedKnown {
+	if err != nil && code == http.StatusNotFound {
 		h.applied.Delete(sid)
 		h.appliedAgent.Delete(sid)
-		srv.unsubscribe(sid, sub)
-		newSID, cerr := createSession()
-		if cerr != nil {
-			return partial, cerr
+		if reusedKnown && !isCompact {
+			srv.unsubscribe(sid, sub)
+			newSID, cerr := createSession()
+			if cerr != nil {
+				return partial, cerr
+			}
+			sid = newSID
+			partial.SessionID = sid
+			sub = srv.subscribe(sid)
+			sseResync = srv.resyncChan()
+			isCompact, _, turnExecID, err = sendTurn(sid)
 		}
-		sid = newSID
-		partial.SessionID = sid
-		sub = srv.subscribe(sid)
-		sseResync = srv.resyncChan()
-		isCompact, _, turnExecID, err = sendTurn(sid)
 	}
 	if err != nil {
 		return partial, err

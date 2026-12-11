@@ -198,7 +198,7 @@ func TestACPHarnessListCommandsAndAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertHasCommand(t, cmds, "deploy")
-	assertHasCommand(t, cmds, "compact")
+	assertLacksCommand(t, cmds, "compact")
 	assertHasCommand(t, cmds, "cb-skill")
 
 	agents, err := h.ListAgents(context.Background(), bot)

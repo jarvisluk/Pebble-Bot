@@ -689,6 +689,7 @@ struct HarnessInfo: Codable, Identifiable, Hashable {
     var canAutoInstall: Bool?
     var category: String?
     var summary: String?
+    var supportsCompact: Bool?
     var install: HarnessInstallInfo?
     var permissions: PermissionCapabilities?
 

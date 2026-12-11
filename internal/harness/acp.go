@@ -94,7 +94,6 @@ func (h *ACPHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]Sl
 	builtins := h.opts.BuiltinCommands
 	if len(builtins) == 0 {
 		builtins = []SlashCommand{
-			{Name: "compact", Description: "Compact current session context", Source: "harness"},
 			{Name: "clear", Description: "Clear session history", Source: "harness"},
 			{Name: "plan", Description: "Switch to plan mode", Source: "harness"},
 			{Name: "review", Description: "Review code changes", Source: "harness"},

@@ -69,10 +69,10 @@ func runSettingsCmd(ctx context.Context, args []string, cwd string, stdout, stde
 		seedMaxChars := fs.Int("seed-max-chars", 28000, "maximum seed characters carried into rotated sessions")
 		fallbackTTLSec := fs.Int("fallback-ttl-sec", 300, "fallback cache TTL in seconds before a profile is learned")
 		showContextStats := fs.Bool("show-context-stats", false, "show context cache hit rate and rotation stats in chat")
-		contextWindow := fs.Int("context-window", 300000, "working context window ceiling in tokens for fill-level and auto-compact (16000-4000000)")
+		contextWindow := fs.Int("context-window", 0, "working context window ceiling in tokens for fill-level and auto-compact (0 = auto/default 300K, or 16000-4000000)")
 		autoCompact := fs.Bool("auto-compact", false, "automatically queue /compact after a turn when context usage crosses threshold")
 		autoCompactThreshold := fs.Int("auto-compact-threshold", 75, "auto-compact trigger threshold percentage (50-95)")
-		autoCompactHarnesses := fs.String("auto-compact-harnesses", "", "comma-separated target harnesses for auto-compact (e.g. agy,dsh; empty disables all)")
+		autoCompactHarnesses := fs.String("auto-compact-harnesses", "", "comma-separated target harnesses for auto-compact (e.g. agy,codex; empty disables all)")
 		dryRun := fs.Bool("dry-run", false, "validate and preview impact without applying changes")
 		force := fs.Bool("force", false, "skip strict harness/model validation")
 		if err := fs.Parse(rest); err != nil {

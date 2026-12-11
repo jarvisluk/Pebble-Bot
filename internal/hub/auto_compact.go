@@ -5,7 +5,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/state"
 	"context"
-	"strings"
+	"log"
 	"time"
 )
 
@@ -18,7 +18,7 @@ const (
 )
 
 func isAutoCompactSource(opts SendOptions) bool {
-	return strings.TrimSpace(opts.Source) == "auto_compact"
+	return opts.autoCompact
 }
 
 // effectiveContextWindowTokens resolves the working context window ceiling for
@@ -36,13 +36,14 @@ func effectiveContextWindowTokens(sc *config.SessionContextConfig, reportedWindo
 	return def
 }
 
-func (h *Hub) recordAutoCompactFailure(lane *botLane, sessionID string, turnCount int) {
+func (h *Hub) recordAutoCompactFailure(lane *botLane, sessionID, harnessKind string, turnCount int) {
 	if lane == nil || sessionID == "" {
 		return
 	}
 	lane.compactMu.Lock()
 	defer lane.compactMu.Unlock()
 	lane.lastCompactSessionID = sessionID
+	lane.lastCompactHarness = harnessKind
 	lane.lastCompactTurn = turnCount
 	lane.lastCompactAt = h.now()
 	lane.compactFailures++
@@ -96,10 +97,16 @@ func (h *Hub) finishAutoCompact(
 		Rotation:  &recCopy,
 	})
 	rec.DividerMsgUID = dividerMsg.ID
+	if h.store != nil {
+		if _, err := h.store.InsertContextRotation(rec); err != nil {
+			log.Printf("hub: failed to insert auto-compact rotation for bot %s session %s: %v", bot.ID, sess.ID, err)
+		}
+	}
 
 	lane.compactMu.Lock()
 	defer lane.compactMu.Unlock()
 	lane.lastCompactSessionID = sess.ID
+	lane.lastCompactHarness = bot.Harness
 	lane.lastCompactTurn = sess.TurnCount
 	lane.lastCompactAt = now
 	lane.lastCompactAfterTokens = afterTokens
@@ -108,11 +115,13 @@ func (h *Hub) finishAutoCompact(
 	if afterTokens == 0 && dividerMsg.ID != "" {
 		lane.pendingCompactDividerID = dividerMsg.ID
 		lane.pendingCompactSessionID = sess.ID
+		lane.pendingCompactHarness = bot.Harness
 		lane.pendingCompactBeforeTok = beforeTokens
 		lane.pendingCompactRecord = rec
 	} else {
 		lane.pendingCompactDividerID = ""
 		lane.pendingCompactSessionID = ""
+		lane.pendingCompactHarness = ""
 		lane.pendingCompactBeforeTok = 0
 		lane.pendingCompactRecord = state.ContextRotationRecord{}
 	}
@@ -122,6 +131,7 @@ func (h *Hub) backfillPendingAutoCompact(
 	lane *botLane,
 	botID string,
 	sessionID string,
+	harnessKind string,
 	firstExact bool,
 	firstTotal int,
 	actualContextTokens int,
@@ -140,35 +150,44 @@ func (h *Hub) backfillPendingAutoCompact(
 	}
 
 	lane.compactMu.Lock()
-	if lane.pendingCompactDividerID == "" || lane.pendingCompactSessionID != sessionID {
+	if lane.pendingCompactDividerID == "" || lane.pendingCompactSessionID != sessionID || lane.pendingCompactHarness != harnessKind {
 		lane.compactMu.Unlock()
 		return
 	}
 	divID := lane.pendingCompactDividerID
 	beforeTok := lane.pendingCompactBeforeTok
 	rec := lane.pendingCompactRecord
-	lane.pendingCompactDividerID = ""
-	lane.pendingCompactSessionID = ""
-	lane.pendingCompactBeforeTok = 0
-	lane.pendingCompactRecord = state.ContextRotationRecord{}
-	lane.lastCompactAfterTokens = postTok
-	if beforeTok > 0 && (beforeTok-postTok)*100/beforeTok < autoCompactMinReductionPct {
-		lane.compactLowGain = true
-	} else {
-		lane.compactLowGain = false
-	}
 	lane.compactMu.Unlock()
 
 	rec.ActualFirstTurnContextTokens = postTok
 	rec.SavedTokens = beforeTok - postTok
 	rec.CompletedAt = h.now().UTC().Format(time.RFC3339Nano)
-	if updatedMsg, ok, err := h.store.UpdateMessageRotation(divID, rec); err == nil && ok {
-		h.broadcast(Event{
-			Type:    "message_updated",
-			BotID:   botID,
-			Payload: updatedMsg,
-		})
+	updatedMsg, ok, err := h.store.CompleteContextRotationAndDivider(rec.ID, divID, rec)
+	if err != nil || !ok {
+		return
 	}
+
+	lane.compactMu.Lock()
+	if lane.pendingCompactDividerID == divID {
+		lane.pendingCompactDividerID = ""
+		lane.pendingCompactSessionID = ""
+		lane.pendingCompactHarness = ""
+		lane.pendingCompactBeforeTok = 0
+		lane.pendingCompactRecord = state.ContextRotationRecord{}
+		lane.lastCompactAfterTokens = postTok
+		if beforeTok > 0 && (beforeTok-postTok)*100/beforeTok < autoCompactMinReductionPct {
+			lane.compactLowGain = true
+		} else {
+			lane.compactLowGain = false
+		}
+	}
+	lane.compactMu.Unlock()
+
+	h.broadcast(Event{
+		Type:    "message_updated",
+		BotID:   botID,
+		Payload: updatedMsg,
+	})
 }
 
 func (h *Hub) maybeEnqueueAutoCompact(
@@ -186,7 +205,7 @@ func (h *Hub) maybeEnqueueAutoCompact(
 	if lane == nil || doRotate || isSlashCmd || sessionID == "" || runtimeSessionID == "" || h.IsDraining() {
 		return false
 	}
-	if !sc.ShouldAutoCompactHarness(bot.Harness) {
+	if !h.HarnessSupportsCompact(bot.Harness) || !sc.ShouldAutoCompactHarness(bot.Harness) {
 		return false
 	}
 	if actualContextTokens <= 0 {
@@ -205,7 +224,7 @@ func (h *Hub) maybeEnqueueAutoCompact(
 
 	now := h.now()
 	lane.compactMu.Lock()
-	if lane.lastCompactSessionID == sessionID {
+	if lane.lastCompactSessionID == sessionID && lane.lastCompactHarness == bot.Harness {
 		minTurns := autoCompactCooldownNormalTurns
 		if lane.compactFailures > 0 || lane.compactLowGain {
 			minTurns = autoCompactCooldownDegradedTurns
@@ -236,8 +255,9 @@ func (h *Hub) maybeEnqueueAutoCompact(
 	job := turnJob{
 		ctx:                     baseCtx,
 		prompt:                  "/compact",
-		opts:                    SendOptions{Source: "auto_compact"},
+		opts:                    SendOptions{Source: "auto_compact", autoCompact: true},
 		queuedSessionID:         sessionID,
+		queuedHarness:           bot.Harness,
 		autoCompactBeforeTokens: actualContextTokens,
 		respCh:                  make(chan turnResponse, 1),
 	}

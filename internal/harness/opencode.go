@@ -382,6 +382,8 @@ func (h *OpenCodeHarness) PermissionCapabilities() PermissionCapabilities {
 	}
 }
 
+func (h *OpenCodeHarness) SupportsCompact() bool { return true }
+
 func (h *OpenCodeHarness) resolveBinary() (string, bool) {
 	return resolveBinaryFor("OPENCODE_BIN", "opencode", h.binary)
 }

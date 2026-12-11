@@ -283,6 +283,12 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 	if src == "" {
 		src = "web"
 	}
+	// "auto_compact" is internal-only provenance for the silent compaction
+	// path; external callers must not be able to forge it.
+	if strings.TrimSpace(src) == "auto_compact" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid source"})
+		return
+	}
 	opts := hub.SendOptions{
 		Source:   src,
 		MediaIDs: req.MediaIDs,

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -173,6 +174,61 @@ func (s *Store) CompleteContextRotationByNewSession(newSessionID string, actualF
 	return &rec, nil
 }
 
+// CompleteContextRotationAndDivider atomically backfills actual post-compaction
+// context tokens and saved delta on both the context_rotations row and its
+// divider message's rotation_json in a single SQLite transaction.
+func (s *Store) CompleteContextRotationAndDivider(rotationID, dividerMsgUID string, rec ContextRotationRecord) (ChatMessage, bool, error) {
+	rotationID = strings.TrimSpace(rotationID)
+	dividerMsgUID = strings.TrimSpace(dividerMsgUID)
+	if dividerMsgUID == "" || rec.ActualFirstTurnContextTokens <= 0 {
+		return ChatMessage{}, false, nil
+	}
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if rotationID != "" {
+		if _, err := tx.Exec(`
+			UPDATE context_rotations
+			SET actual_first_turn_context_tokens = ?, saved_tokens = ?, completed_at = ?
+			WHERE id = ?
+		`, rec.ActualFirstTurnContextTokens, rec.SavedTokens, rec.CompletedAt, rotationID); err != nil {
+			return ChatMessage{}, false, err
+		}
+	}
+
+	res, err := tx.Exec(`UPDATE messages SET rotation_json = ? WHERE msg_uid = ?`, string(b), dividerMsgUID)
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+	if affected == 0 {
+		return ChatMessage{}, false, nil
+	}
+	row := tx.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, dividerMsgUID)
+	msg, err := scanMessageRow(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ChatMessage{}, false, nil
+		}
+		return ChatMessage{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return ChatMessage{}, false, err
+	}
+	return msg, true, nil
+}
+
 // EmpiricalColdStartBaseTokens estimates a bot's (or harness's) real cold-start
 // baseline tokens (harness system prompt + built-in tools + PEBBLE.md + MCP
 // schemas + AGENTS.md + user global config) from recent completed rotations by
@@ -183,7 +239,10 @@ func (s *Store) EmpiricalColdStartBaseTokens(botID, harnessKind string) int {
 		rows, err := s.reader().Query(`
 			SELECT actual_first_turn_context_tokens, seed_chars, memory_snapshot_chars
 			FROM context_rotations
-			WHERE completed_at != '' AND actual_first_turn_context_tokens > 0 AND `+where+`
+			WHERE completed_at != '' AND actual_first_turn_context_tokens > 0
+			  AND reason != 'auto_compact'
+			  AND (old_session_id = '' OR new_session_id = '' OR old_session_id != new_session_id)
+			  AND `+where+`
 			ORDER BY created_at DESC
 			LIMIT 7
 		`, arg)

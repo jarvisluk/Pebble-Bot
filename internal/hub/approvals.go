@@ -53,7 +53,7 @@ type pendingApprovalEntry struct {
 }
 
 func isUserDirectSource(opts SendOptions) bool {
-	if opts.FromBotID != "" {
+	if opts.autoCompact || opts.FromBotID != "" {
 		return false
 	}
 	src := strings.TrimSpace(opts.Source)
@@ -67,7 +67,7 @@ func isUserDirectSource(opts SendOptions) bool {
 }
 
 func isInteractiveQuestionSource(opts SendOptions) bool {
-	if opts.FromBotID != "" {
+	if opts.autoCompact || opts.FromBotID != "" {
 		return false
 	}
 	src := strings.TrimSpace(opts.Source)

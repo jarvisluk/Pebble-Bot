@@ -156,6 +156,9 @@ while IFS= read -r line; do
     *'"type":"get_commands"'*)
       printf '{"type":"response","id":"%s","command":"get_commands","success":true,"data":{"commands":[]}}\n' "$id"
       ;;
+    *'"type":"get_state"'*)
+      printf '{"type":"response","id":"%s","command":"get_state","success":true,"data":{}}\n' "$id"
+      ;;
     *'"type":"prompt"'*)
       printf '{"type":"response","id":"%s","command":"prompt","success":true}\n' "$id"
       if printf '%s' "$line" | grep -q "via_openrouter"; then
@@ -565,6 +568,9 @@ while IFS= read -r line; do
     *'"type":"get_commands"'*)
       printf '{"type":"response","id":"%s","command":"get_commands","success":true,"data":{"commands":[]}}\n' "$id"
       ;;
+    *'"type":"get_state"'*)
+      printf '{"type":"response","id":"%s","command":"get_state","success":true,"data":{}}\n' "$id"
+      ;;
     *'"type":"prompt"'*)
       printf '{"type":"response","id":"%s","command":"prompt","success":true}\n' "$id"
       printf '{"type":"message_end","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":[{"type":"text","text":"step1"}],"usage":{"input":300,"output":40,"cacheRead":0,"cacheWrite":18000,"cost":{"total":0.02}}}}\n'
@@ -921,6 +927,9 @@ while IFS= read -r line; do
   case "$line" in
     *'"type":"get_commands"'*)
       printf '{"type":"response","id":"%s","command":"get_commands","success":true,"data":{"commands":[]}}\n' "$id"
+      ;;
+    *'"type":"get_state"'*)
+      printf '{"type":"response","id":"%s","command":"get_state","success":true,"data":{}}\n' "$id"
       ;;
     *'"type":"prompt"'*)
       printf '{"type":"response","id":"%s","command":"prompt","success":true}\n' "$id"
