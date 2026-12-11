@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -19,44 +20,47 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import ai.pebble.android.data.BotStatus
 import ai.pebble.android.data.LiveTurn
 import ai.pebble.android.data.PebbleStore
+import ai.pebble.android.data.formatClockTime
 import ai.pebble.android.data.formatDurationMs
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
 import kotlinx.coroutines.delay
+import java.time.Instant
 
 /**
  * Collapsible live-progress card mirroring the agent reply bubble anatomy:
  * collapsed pill shows the live activity + tool-call count + duration; the
  * expanded body lists tool steps chronologically plus any streamed text.
+ * Expand state is keyed via [expandKey] in `store.expandedReplyKeys` so it
+ * survives live updates and carries over to the persisted `agent_reply`.
  */
 @Composable
 internal fun LiveTurnCard(
     store: PebbleStore,
     liveTurn: LiveTurn,
     inSidebar: Boolean,
+    expandKey: String = liveTurn.turnId,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
-    var expanded by remember(liveTurn.turnId) { mutableStateOf(false) }
-    var nowMs by remember(liveTurn.turnId) { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(liveTurn.turnId) {
+    val resolvedKey = expandKey.ifEmpty { "live_default" }
+    val expanded = store.expandedReplyKeys[resolvedKey] == true
+    var nowMs by remember(resolvedKey) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(resolvedKey) {
         while (true) {
             delay(1000L)
             nowMs = System.currentTimeMillis()
@@ -69,7 +73,7 @@ internal fun LiveTurnCard(
         if (liveTurn.toolCount > 0) {
             add(store.t("msgToolCalls", mapOf("count" to liveTurn.toolCount)))
         }
-        val elapsed = if (liveTurn.startedAt > 0L) nowMs - liveTurn.startedAt else 0L
+        val elapsed = if (liveTurn.startedAt > 0L) (nowMs - liveTurn.startedAt).coerceAtLeast(0L) else 0L
         if (elapsed >= 1000L) {
             val dur = formatDurationMs(elapsed.toDouble())
             if (dur.isNotEmpty()) add(store.t("msgDuration", mapOf("dur" to dur)))
@@ -80,7 +84,8 @@ internal fun LiveTurnCard(
     Column(
         modifier = modifier
             .padding(end = if (inSidebar) 8.dp else 24.dp)
-            .fillMaxWidth(),
+            .widthIn(max = 680.dp)
+            .testTag("chat.liveTurn.card"),
         horizontalAlignment = Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -89,7 +94,8 @@ internal fun LiveTurnCard(
             shape = CircleShape,
             modifier = Modifier
                 .clip(CircleShape)
-                .clickable { expanded = !expanded },
+                .clickable { store.expandedReplyKeys[resolvedKey] = !expanded }
+                .testTag("chat.liveTurn.toggle"),
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -133,6 +139,7 @@ internal fun LiveTurnCard(
         }
 
         AnimatedVisibility(visible = expanded) {
+            val text = liveTurn.text.orEmpty().trim()
             Surface(
                 color = p.s1,
                 shape = RoundedCornerShape(16.dp),
@@ -161,15 +168,31 @@ internal fun LiveTurnCard(
                                         fontFamily = MonoFont,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
+                                        modifier = Modifier.weight(1f),
                                     )
+                                    if (step.createdAt > 0L) {
+                                        val ts = formatClockTime(Instant.ofEpochMilli(step.createdAt).toString())
+                                        if (ts.isNotEmpty()) {
+                                            Text(
+                                                text = ts,
+                                                color = p.mute,
+                                                fontSize = PebbleFont.caption,
+                                                fontFamily = MonoFont,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-                    val text = liveTurn.text.orEmpty()
-                    if (text.isNotBlank()) {
-                        MarkdownText(text = text.trim())
+                    if (text.isNotEmpty()) {
+                        MarkdownText(text = text)
+                    } else if (steps.isEmpty()) {
+                        Text(
+                            text = store.t("processing"),
+                            color = p.mute,
+                            fontSize = PebbleFont.caption,
+                        )
                     }
                 }
             }

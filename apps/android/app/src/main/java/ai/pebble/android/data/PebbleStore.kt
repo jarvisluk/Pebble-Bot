@@ -88,6 +88,7 @@ class PebbleStore(context: Context) {
     val unread = mutableStateMapOf<String, Int>()
     val tools = mutableStateMapOf<String, String>()
     val liveTurns = mutableStateMapOf<String, LiveTurn>()
+    val expandedReplyKeys = mutableStateMapOf<String, Boolean>()
     var settings by mutableStateOf<SettingsData?>(null)
         internal set
     var cacheWindowProfiles by mutableStateOf<List<CacheWindowProfile>>(emptyList())
@@ -143,7 +144,9 @@ class PebbleStore(context: Context) {
     val routines = mutableStateMapOf<String, List<RoutineItem>>()
     val tasks = mutableStateMapOf<String, List<BotTask>>()
     val taskEvents = mutableStateMapOf<String, List<BotTaskEvent>>()
+    internal val taskFetchedSeq = mutableMapOf<String, Long>()
     val taskTools = mutableStateMapOf<String, String>()
+    val taskToolSeq = mutableStateMapOf<String, Int>()
     val taskStreamText = mutableStateMapOf<String, String>()
     val ripples = mutableStateMapOf<String, List<Ripple>>()
     val ripplePosts = mutableStateMapOf<String, List<RipplePost>>()
@@ -481,11 +484,15 @@ class PebbleStore(context: Context) {
         }
         botSteps.remove(id)
         activeBusyBots.remove(id)
-        liveTurns.remove(id)
+        liveTurns.remove(id)?.turnId?.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }
+        expandedReplyKeys.remove("live_$id")
         tasks.remove(id)?.forEach { t ->
             taskEvents.remove(t.id)
+            taskFetchedSeq.remove(t.id)
             taskTools.remove(t.id)
+            taskToolSeq.remove(t.id)
             taskStreamText.remove(t.id)
+            expandedReplyKeys.remove("task_live_${t.id}")
         }
         ripples.remove(id)?.forEach { r ->
             ripplePosts.remove(r.id)

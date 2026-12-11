@@ -191,9 +191,10 @@ private suspend fun PebbleStore.connectEndpoint(
         sseGen += 1
         syncedMessageBots.clear()
         activeCacheScope = nextScope
-        unread.clear(); tools.clear(); routines.clear()
-        tasks.clear(); taskEvents.clear(); taskTools.clear(); taskStreamText.clear()
+        unread.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear(); routines.clear()
+        tasks.clear(); taskEvents.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear()
         ripples.clear(); ripplePosts.clear(); rippleEventSeq.clear()
+        syncLiveTurnsFromBots(list)
         resetModelsCache()
         hydrateChatCache(nextScope, list, seq)
         if (seq != connSeq) return
@@ -231,7 +232,10 @@ private suspend fun PebbleStore.connectEndpoint(
             scope.launch {
                 runCatching { client.call<TasksResp>("/api/bots/${encodeURIComponent(b.id)}/tasks?limit=50") }
                     .getOrNull()?.tasks?.let { t ->
-                        if (seq == connSeq) tasks[b.id] = t
+                        if (seq == connSeq) {
+                            tasks[b.id] = t
+                            t.forEach { hydrateTaskLiveState(it) }
+                        }
                     }
             }
             scope.launch {
@@ -282,6 +286,7 @@ internal suspend fun PebbleStore.resumeImpl() {
         serverInfo = d.server
         val botList = d.bots.orEmpty()
         bots = botList
+        syncLiveTurnsFromBots(botList)
         syncBackgroundService()
         sseGen += 1
         invalidateSyncedMessages()
@@ -294,7 +299,10 @@ internal suspend fun PebbleStore.resumeImpl() {
             scope.launch {
                 runCatching { client.call<TasksResp>("/api/bots/${encodeURIComponent(b.id)}/tasks?limit=50") }
                     .getOrNull()?.tasks?.let { t ->
-                        if (seq == connSeq) tasks[b.id] = t
+                        if (seq == connSeq) {
+                            tasks[b.id] = t
+                            t.forEach { hydrateTaskLiveState(it) }
+                        }
                     }
             }
             if (b.id != activeChat) {
@@ -333,6 +341,7 @@ internal suspend fun PebbleStore.resyncSnapshotImpl(url: String, tok: String, se
     serverInfo = d.server
     val botList = d.bots.orEmpty()
     bots = botList
+    syncLiveTurnsFromBots(botList)
     syncBackgroundService()
     sseGen += 1
     invalidateSyncedMessages()
@@ -344,7 +353,10 @@ internal suspend fun PebbleStore.resyncSnapshotImpl(url: String, tok: String, se
         scope.launch {
             runCatching { client.call<TasksResp>("/api/bots/${encodeURIComponent(b.id)}/tasks?limit=50") }
                 .getOrNull()?.tasks?.let { t ->
-                    if (seq == connSeq) tasks[b.id] = t
+                    if (seq == connSeq) {
+                        tasks[b.id] = t
+                        t.forEach { hydrateTaskLiveState(it) }
+                    }
                 }
         }
         scope.launch {
@@ -501,8 +513,8 @@ internal suspend fun PebbleStore.removeServerImpl(id: String) {
         stream.stop()
         PebbleTunnel.stop()
         baseURL = ""; authToken = ""
-        bots = emptyList(); msgs.clear(); last.clear()
-        tasks.clear(); taskEvents.clear(); taskTools.clear(); taskStreamText.clear()
+        bots = emptyList(); msgs.clear(); last.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear()
+        tasks.clear(); taskEvents.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear()
         takeovers = emptyList(); questions = emptyList(); approvals = emptyList()
         activeTakeoverIds.clear(); activeApprovalIds.clear()
         serverInfo = null; unsupportedCaps = emptySet(); dismissedCompatProto = 0

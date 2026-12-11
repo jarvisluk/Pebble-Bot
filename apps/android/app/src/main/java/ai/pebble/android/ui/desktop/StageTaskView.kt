@@ -1,18 +1,18 @@
 package ai.pebble.android.ui.desktop
 
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.draganddrop.mimeTypes
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
-import androidx.compose.ui.draganddrop.DragAndDropTarget
-import androidx.compose.ui.draganddrop.DragAndDropEvent
-import androidx.compose.foundation.border
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -55,7 +55,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -98,20 +97,23 @@ import ai.pebble.android.data.formatStamp
 import ai.pebble.android.data.parseIsoInstant
 import ai.pebble.android.ui.chat.ApprovalCardView
 import ai.pebble.android.ui.chat.ChatComposer
+import ai.pebble.android.ui.chat.ChatDropOverlay
+import ai.pebble.android.ui.chat.LiveTurnCard
 import ai.pebble.android.ui.chat.MarkdownText
 import ai.pebble.android.ui.chat.MediaGrid
 import ai.pebble.android.ui.chat.MediaPreviewDialog
 import ai.pebble.android.ui.chat.QuestionCardView
 import ai.pebble.android.ui.chat.UserImageThumbStrip
 import ai.pebble.android.ui.chat.UserMessageInlineText
-import ai.pebble.android.ui.chat.insertImageTokensIntoDraft
-import ai.pebble.android.ui.chat.LiveTurnCard
-import ai.pebble.android.data.LiveTurnStep
-import ai.pebble.android.data.LiveTurn
+import ai.pebble.android.ui.chat.enqueueAttachmentUris
+import ai.pebble.android.ui.chat.findActivity
+import ai.pebble.android.ui.chat.insertTextAtCursor
 import ai.pebble.android.ui.chat.isSubBotRunning
 import ai.pebble.android.ui.chat.parentBotColorHex
-import ai.pebble.android.ui.chat.readUriPayload
+import ai.pebble.android.ui.chat.rememberChatDropTarget
 import ai.pebble.android.ui.chat.removeImageTokenFromDraft
+import ai.pebble.android.data.LiveTurnStep
+import ai.pebble.android.data.LiveTurn
 import ai.pebble.android.ui.chat.subBotAvatarSeed
 import ai.pebble.android.ui.chat.subBotLabel
 import ai.pebble.android.ui.chat.taskDeviceLabel
@@ -126,18 +128,14 @@ import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.StatusTextBanner
 import ai.pebble.android.ui.theme.TagPill
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.util.Locale
-import java.util.UUID
 
 private data class SubBotStepEntry(
     val seq: Long,
@@ -179,7 +177,7 @@ private sealed interface SubBotStreamItem {
     ) : SubBotStreamItem
 }
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun StageTaskView(
     store: PebbleStore,
@@ -200,7 +198,8 @@ internal fun StageTaskView(
     val parentPal = p.bot(botId, botIndex.coerceAtLeast(0), bot?.color)
 
     var fallbackTask by remember(botId, taskId) { mutableStateOf<BotTask?>(null) }
-    var input by remember(botId, taskId) { mutableStateOf("") }
+    val textFieldState = remember(botId, taskId) { TextFieldState() }
+    val input = textFieldState.text.toString()
     var sending by remember(botId, taskId) { mutableStateOf(false) }
     var cancelling by remember(botId, taskId) { mutableStateOf(false) }
     var resolvingTakeover by remember(botId, taskId) { mutableStateOf(false) }
@@ -222,8 +221,8 @@ internal fun StageTaskView(
     var expandedSteps by remember(botId, taskId) { mutableStateOf<Set<String>>(emptySet()) }
     var commands by remember(botId) { mutableStateOf<List<SlashCommandItem>>(emptyList()) }
     var mentions by remember(botId, taskId) { mutableStateOf<List<MentionCandidate>>(emptyList()) }
-    var mentionJob by remember(botId, taskId) { mutableStateOf<Job?>(null) }
-    var acDismissed by remember(botId, taskId) { mutableStateOf(false) }
+    var dismissedForText by remember(botId, taskId) { mutableStateOf<String?>(null) }
+    val acDismissed = dismissedForText == input
     val pendingAttachments = remember(botId, taskId) { mutableStateListOf<PendingAttachment>() }
     var previewMedia by remember(botId, taskId) { mutableStateOf<MessageMedia?>(null) }
     var copiedId by remember(botId, taskId) { mutableStateOf<String?>(null) }
@@ -254,6 +253,9 @@ internal fun StageTaskView(
             modelInherited = explicitModel.isEmpty(),
             permissionMode = permMode,
             busy = running,
+            session = null,
+            sessionContext = null,
+            liveTurn = null,
         )
     }
 
@@ -273,12 +275,30 @@ internal fun StageTaskView(
     }
 
     val liveTool = if (running) store.taskTools[taskId].orEmpty() else ""
-    val liveStream = store.taskStreamText[taskId].orEmpty()
+    val liveToolSeq = store.taskToolSeq[taskId] ?: 0
+    val liveStream = store.taskStreamText[taskId].orEmpty().ifEmpty {
+        if (running) task.liveText.orEmpty() else ""
+    }
     val events = store.taskEvents[taskId].orEmpty()
     val liveStartedAt = remember(task?.startedAt, task?.status) {
         parseIsoInstant(task?.startedAt)?.toEpochMilli() ?: System.currentTimeMillis()
     }
-    val streamItems = remember(task, events) { buildSubBotStream(store, task, events) }
+    val streamItems = remember(task, events, running) {
+        buildSubBotStream(store, task, events, omitTrailingSteps = running)
+    }
+
+    var wasRunning by remember(botId, taskId) { mutableStateOf(running) }
+    LaunchedEffect(running, streamItems) {
+        if (wasRunning && !running) {
+            val liveKey = "task_live_$taskId"
+            if (store.expandedReplyKeys.remove(liveKey) == true) {
+                streamItems.lastOrNull { it is SubBotStreamItem.StepsGroup }?.let { grp ->
+                    expandedSteps = expandedSteps + grp.id
+                }
+            }
+        }
+        wasRunning = running
+    }
 
     val scrollState = rememberScrollState()
     val showScrollBottom by remember {
@@ -286,7 +306,7 @@ internal fun StageTaskView(
     }
 
     suspend fun refreshEventsIncremental() {
-        val lastSeq = store.taskEvents[taskId]?.lastOrNull()?.seq ?: 0L
+        val lastSeq = store.taskFetchedSeq[taskId] ?: 0L
         runCatching { store.fetchTaskEvents(taskId, afterSeq = lastSeq) }
     }
 
@@ -342,7 +362,7 @@ internal fun StageTaskView(
         }
     }
 
-    LaunchedEffect(taskId, task?.status, store.taskTools[taskId]) {
+    LaunchedEffect(taskId, task?.status) {
         if (taskId.isBlank()) return@LaunchedEffect
         if (store.taskEvents[taskId] != null) {
             refreshEventsIncremental()
@@ -370,53 +390,35 @@ internal fun StageTaskView(
         }
     }
 
-    LaunchedEffect(streamItems.size, liveStream.length) {
+    LaunchedEffect(streamItems.size, liveStream.length, events.size, liveToolSeq, liveTool) {
         if (scrollState.maxValue - scrollState.value < 280) {
             scrollState.animateScrollTo(scrollState.maxValue)
         }
     }
 
-    fun uploadUri(uri: Uri, forceImage: Boolean) {
-        if (resolvedBotId.isEmpty()) return
-        scope.launch {
-            val info = withContext(Dispatchers.IO) { readUriPayload(context, uri, forceImage) } ?: return@launch
-            val localId = UUID.randomUUID().toString()
-            val nextImgIdx = pendingAttachments.count { it.isImage } + 1
-            pendingAttachments.add(
-                PendingAttachment(
-                    id = localId,
-                    name = info.name,
-                    isImage = info.isImage,
-                    previewBytes = if (info.isImage) info.bytes else null,
-                    uploading = true,
-                ),
-            )
-            if (info.isImage) {
-                input = insertImageTokensIntoDraft(input, nextImgIdx, 1)
-            }
-            try {
-                val res = store.uploadAttachment(resolvedBotId, info.bytes, info.name, info.mime)
-                val idx = pendingAttachments.indexOfFirst { it.id == localId }
-                if (idx >= 0) {
-                    pendingAttachments[idx] = pendingAttachments[idx].copy(media = res.media, uploading = false)
-                }
-            } catch (e: Throwable) {
-                val idx = pendingAttachments.indexOfFirst { it.id == localId }
-                if (idx >= 0) {
-                    pendingAttachments[idx] = pendingAttachments[idx].copy(
-                        uploading = false,
-                        error = errText(e, store.t("uploadFailed")),
-                    )
-                }
-            }
-        }
-    }
-
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(5)) { uris ->
-        uris.forEach { uploadUri(it, forceImage = true) }
+        enqueueAttachmentUris(
+            scope = scope,
+            context = context,
+            store = store,
+            botId = resolvedBotId,
+            uris = uris,
+            forceImage = true,
+            pendingAttachments = pendingAttachments,
+            textFieldState = textFieldState,
+        )
     }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        uris.forEach { uploadUri(it, forceImage = false) }
+        enqueueAttachmentUris(
+            scope = scope,
+            context = context,
+            store = store,
+            botId = resolvedBotId,
+            uris = uris,
+            forceImage = false,
+            pendingAttachments = pendingAttachments,
+            textFieldState = textFieldState,
+        )
     }
 
     val slashQuery = remember(input, acDismissed) {
@@ -445,35 +447,26 @@ internal fun StageTaskView(
         }
     }
 
-    fun onInputChange(next: String) {
-        acDismissed = false
-        input = if (next.length > 8000) next.take(8000) else next
-        mentionJob?.cancel()
-        val atIdx = input.lastIndexOf('@')
-        val query = if (!input.startsWith("/") && atIdx >= 0 && (atIdx == 0 || input[atIdx - 1].isWhitespace())) {
-            val after = input.substring(atIdx + 1)
-            if (after.none { it.isWhitespace() }) after else null
-        } else null
-        if (query != null && resolvedBotId.isNotEmpty()) {
-            mentionJob = scope.launch {
-                delay(120)
-                mentions = runCatching { store.fetchMentions(resolvedBotId, query) }.getOrDefault(emptyList())
-            }
-        } else {
+    val mentionQuery = activeMentionRange?.second
+    LaunchedEffect(resolvedBotId, taskId, mentionQuery) {
+        if (mentionQuery == null || resolvedBotId.isEmpty()) {
             mentions = emptyList()
+            return@LaunchedEffect
         }
+        delay(120)
+        mentions = runCatching { store.fetchMentions(resolvedBotId, mentionQuery) }.getOrDefault(emptyList())
     }
 
     fun submitFollowUp() {
-        val raw = input
+        val raw = textFieldState.text.toString()
         val msg = raw.trim()
         val readyAttachments = pendingAttachments.filter { !it.uploading && it.error == null && it.media != null }
         val readyMediaIds = readyAttachments.mapNotNull { it.media?.id }
         if ((msg.isEmpty() && readyMediaIds.isEmpty()) || sending || taskId.isBlank()) return
         val sentIds = readyAttachments.map { it.id }.toSet()
-        input = ""
+        textFieldState.setTextAndPlaceCursorAtEnd("")
+        dismissedForText = null
         pendingAttachments.removeAll { it.id in sentIds }
-        acDismissed = false
         err = ""
         sending = true
         scope.launch {
@@ -483,7 +476,9 @@ internal fun StageTaskView(
                 refreshEventsIncremental()
                 scrollState.animateScrollTo(scrollState.maxValue)
             } catch (e: Throwable) {
-                if (input.isEmpty()) input = raw
+                if (textFieldState.text.isEmpty()) {
+                    textFieldState.setTextAndPlaceCursorAtEnd(raw)
+                }
                 val existingIds = pendingAttachments.map { it.id }.toSet()
                 pendingAttachments.addAll(0, readyAttachments.filter { it.id !in existingIds })
                 err = errText(e, store.t("taskSendFailed"))
@@ -820,44 +815,35 @@ internal fun StageTaskView(
         val showComposer = task != null && task.status != "cancelled"
         val floatComposer = showComposer && !inWideStage
         var dragTargeted by remember(botId, taskId) { mutableStateOf(false) }
-        val dropActivity = LocalContext.current as? android.app.Activity
-        val dndTarget = remember(botId, taskId) {
-            object : DragAndDropTarget {
-                override fun onStarted(event: DragAndDropEvent) { dragTargeted = true }
-                override fun onEntered(event: DragAndDropEvent) { dragTargeted = true }
-                override fun onExited(event: DragAndDropEvent) { dragTargeted = false }
-                override fun onEnded(event: DragAndDropEvent) { dragTargeted = false }
-                override fun onDrop(event: DragAndDropEvent): Boolean {
-                    dragTargeted = false
-                    val androidEvent = event.toAndroidDragEvent()
-                    val clip = androidEvent.clipData ?: return false
-                    val permissions = dropActivity?.let { act ->
-                        runCatching { act.requestDragAndDropPermissions(androidEvent) }.getOrNull()
-                    }
-                    val uris = mutableListOf<Uri>()
-                    for (i in 0 until clip.itemCount) {
-                        clip.getItemAt(i).uri?.let { uris.add(it) }
-                    }
-                    scope.launch {
-                        try {
-                            uris.forEach { uri ->
-                                uploadUri(uri, forceImage = false)
-                            }
-                        } finally {
-                            permissions?.release()
-                        }
-                    }
-                    return true
-                }
-            }
-        }
+        val dropActivity = remember(context) { context.findActivity() }
+        val dndTarget = rememberChatDropTarget(
+            key = "$botId:$taskId",
+            activity = dropActivity,
+            onTargetedChange = { dragTargeted = it },
+            onDropUris = { uris, permissions ->
+                enqueueAttachmentUris(
+                    scope = scope,
+                    context = context,
+                    store = store,
+                    botId = resolvedBotId,
+                    uris = uris,
+                    forceImage = false,
+                    pendingAttachments = pendingAttachments,
+                    textFieldState = textFieldState,
+                    dropPermissions = permissions,
+                )
+            },
+            onDropText = { txt -> insertTextAtCursor(textFieldState, txt) },
+        )
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
                 .dragAndDropTarget(
-                    shouldStartDragAndDrop = { true },
+                    shouldStartDragAndDrop = { event ->
+                        event.mimeTypes().isNotEmpty() || event.toAndroidDragEvent().clipDescription != null
+                    },
                     target = dndTarget,
                 ),
         ) {
@@ -1124,9 +1110,10 @@ internal fun StageTaskView(
                     }
 
                     if (running) {
-                        val liveSteps = remember(events, liveTool) {
-                            buildLiveTaskSteps(events)
+                        val liveSteps = remember(events, task?.tools, liveToolSeq) {
+                            buildLiveTaskSteps(events, task?.tools)
                         }
+                        val activeLastTool = liveTool.ifEmpty { liveSteps.lastOrNull()?.tool.orEmpty() }
                         LiveTurnCard(
                             store = store,
                             liveTurn = LiveTurn(
@@ -1134,10 +1121,11 @@ internal fun StageTaskView(
                                 startedAt = liveStartedAt,
                                 steps = liveSteps,
                                 toolCount = liveSteps.size,
-                                lastTool = liveTool.ifEmpty { null },
+                                lastTool = activeLastTool.ifEmpty { null },
                                 text = liveStream.ifEmpty { null },
                             ),
                             inSidebar = false,
+                            expandKey = "task_live_$taskId",
                         )
                     }
 
@@ -1256,7 +1244,7 @@ internal fun StageTaskView(
                         pal = subPal,
                         compact = false,
                         inDesktopSidebar = true,
-                        input = input,
+                        textFieldState = textFieldState,
                         sending = sending,
                         showStop = showStop,
                         slashQuery = slashQuery,
@@ -1264,14 +1252,19 @@ internal fun StageTaskView(
                         activeMentionRange = activeMentionRange,
                         mentions = mentions,
                         pendingAttachments = pendingAttachments,
-                        onInputChange = ::onInputChange,
-                        onUpdateInput = { input = it },
-                        onDismissAutocomplete = { acDismissed = true },
+                        onUpdateInput = { next ->
+                            dismissedForText = next
+                            textFieldState.setTextAndPlaceCursorAtEnd(next)
+                        },
+                        onDismissAutocomplete = { dismissedForText = textFieldState.text.toString() },
                         onRemoveAttachment = { id ->
                             val target = pendingAttachments.firstOrNull { it.id == id }
                             if (target?.isImage == true) {
                                 val imgIdx = pendingAttachments.filter { it.isImage }.indexOfFirst { it.id == id } + 1
-                                if (imgIdx > 0) input = removeImageTokenFromDraft(input, imgIdx)
+                                if (imgIdx > 0) {
+                                    val updated = removeImageTokenFromDraft(textFieldState.text.toString(), imgIdx)
+                                    textFieldState.setTextAndPlaceCursorAtEnd(updated)
+                                }
                             }
                             pendingAttachments.removeAll { it.id == id }
                         },
@@ -1286,7 +1279,19 @@ internal fun StageTaskView(
                             val updated = store.updateTask(taskId, patch)
                             fallbackTask = updated
                         },
-                        onPasteUri = { uri -> uploadUri(uri, forceImage = true) },
+                        onPasteUris = { uris ->
+                            enqueueAttachmentUris(
+                                scope = scope,
+                                context = context,
+                                store = store,
+                                botId = resolvedBotId,
+                                uris = uris,
+                                forceImage = false,
+                                pendingAttachments = pendingAttachments,
+                                textFieldState = textFieldState,
+                            )
+                        },
+                        showContextRing = false,
                     )
                 }
             }
@@ -1301,7 +1306,7 @@ internal fun StageTaskView(
                     pal = subPal,
                     compact = true,
                     inDesktopSidebar = false,
-                    input = input,
+                    textFieldState = textFieldState,
                     sending = sending,
                     showStop = showStop,
                     slashQuery = slashQuery,
@@ -1309,14 +1314,19 @@ internal fun StageTaskView(
                     activeMentionRange = activeMentionRange,
                     mentions = mentions,
                     pendingAttachments = pendingAttachments,
-                    onInputChange = ::onInputChange,
-                    onUpdateInput = { input = it },
-                    onDismissAutocomplete = { acDismissed = true },
+                    onUpdateInput = { next ->
+                        dismissedForText = next
+                        textFieldState.setTextAndPlaceCursorAtEnd(next)
+                    },
+                    onDismissAutocomplete = { dismissedForText = textFieldState.text.toString() },
                     onRemoveAttachment = { id ->
                         val target = pendingAttachments.firstOrNull { it.id == id }
                         if (target?.isImage == true) {
                             val imgIdx = pendingAttachments.filter { it.isImage }.indexOfFirst { it.id == id } + 1
-                            if (imgIdx > 0) input = removeImageTokenFromDraft(input, imgIdx)
+                            if (imgIdx > 0) {
+                                val updated = removeImageTokenFromDraft(textFieldState.text.toString(), imgIdx)
+                                textFieldState.setTextAndPlaceCursorAtEnd(updated)
+                            }
                         }
                         pendingAttachments.removeAll { it.id == id }
                     },
@@ -1331,31 +1341,27 @@ internal fun StageTaskView(
                         val updated = store.updateTask(taskId, patch)
                         fallbackTask = updated
                     },
-                    onPasteUri = { uri -> uploadUri(uri, forceImage = true) },
+                    onPasteUris = { uris ->
+                        enqueueAttachmentUris(
+                            scope = scope,
+                            context = context,
+                            store = store,
+                            botId = resolvedBotId,
+                            uris = uris,
+                            forceImage = false,
+                            pendingAttachments = pendingAttachments,
+                            textFieldState = textFieldState,
+                        )
+                    },
+                    showContextRing = false,
                 )
             }
 
-            if (dragTargeted) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .background(p.page.copy(alpha = 0.72f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Surface(
-                        color = p.card,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.border(1.dp, parentPal.accent, RoundedCornerShape(14.dp)),
-                    ) {
-                        Text(
-                            text = store.t("dropFilesHint"),
-                            color = p.text,
-                            fontSize = PebbleFont.secondary,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
-                        )
-                    }
-                }
-            }
+            ChatDropOverlay(
+                visible = dragTargeted,
+                hint = store.t("dropFilesHint"),
+                accent = parentPal.accent,
+            )
         }
     }
 
@@ -1791,14 +1797,20 @@ private fun InspectorDetailRow(label: String, value: String, mono: Boolean = fal
 private fun eventField(payload: JsonElement?, key: String): String? =
     (payload as? JsonObject)?.get(key)?.asDisplayString()?.takeIf { it.isNotEmpty() }
 
-/** Chronological live tool steps for the running task, deduping identical consecutive tools. */
-private fun buildLiveTaskSteps(events: List<BotTaskEvent>): List<LiveTurnStep> {
+/**
+ * Chronological live tool steps for the task's current running turn (events after the
+ * last message/error), preserving identical consecutive tool calls without deduping.
+ */
+internal fun buildLiveTaskSteps(
+    events: List<BotTaskEvent>,
+    fallbackTools: List<String>? = null,
+): List<LiveTurnStep> {
+    val lastBoundary = events.indexOfLast { it.eventType == "message" || it.eventType == "error" }
+    val tail = if (lastBoundary >= 0) events.subList(lastBoundary + 1, events.size) else events
     val steps = mutableListOf<LiveTurnStep>()
-    for (ev in events) {
+    for (ev in tail) {
         if (ev.eventType != "tool_use") continue
         val tool = eventField(ev.payload, "tool") ?: "tool"
-        val last = steps.lastOrNull()
-        if (last != null && last.tool == tool) continue
         steps.add(
             LiveTurnStep(
                 seq = ev.seq,
@@ -1807,6 +1819,19 @@ private fun buildLiveTaskSteps(events: List<BotTaskEvent>): List<LiveTurnStep> {
                 createdAt = parseIsoInstant(ev.createdAt)?.toEpochMilli() ?: 0L,
             ),
         )
+    }
+    if (steps.isEmpty() && !fallbackTools.isNullOrEmpty()) {
+        var idx = 1L
+        for (entry in fallbackTools) {
+            val clean = entry.trim()
+            if (clean.isEmpty()) continue
+            val mulIdx = clean.lastIndexOf('\u00d7')
+            val count = if (mulIdx > 0) clean.substring(mulIdx + 1).toIntOrNull() else null
+            val name = if (count != null && count > 0) clean.substring(0, mulIdx) else clean
+            repeat((count ?: 1).coerceAtMost(50)) {
+                steps.add(LiveTurnStep(seq = idx++, kind = "tool", tool = name, createdAt = 0L))
+            }
+        }
     }
     return steps
 }
@@ -1854,6 +1879,7 @@ private fun buildSubBotStream(
     store: PebbleStore,
     task: BotTask?,
     events: List<BotTaskEvent>,
+    omitTrailingSteps: Boolean = false,
 ): List<SubBotStreamItem> {
     if (task == null) return emptyList()
     val items = mutableListOf<SubBotStreamItem>()
@@ -1865,7 +1891,7 @@ private fun buildSubBotStream(
         val tools = pending.mapNotNull { it.toolName }
         items.add(
             SubBotStreamItem.StepsGroup(
-                id = "steps_${pending.first().seq}_${pending.last().seq}",
+                id = "steps_${pending.first().seq}",
                 tools = tools,
                 entries = pending.toList(),
                 createdAt = pending.first().createdAt,
@@ -1940,7 +1966,9 @@ private fun buildSubBotStream(
         pending.add(SubBotStepEntry(ev.seq, toolName, text, ev.createdAt))
     }
 
-    flushSteps()
+    if (!omitTrailingSteps) {
+        flushSteps()
+    }
 
     if (!hasAssistantMsg) {
         val out = task.output?.trim().orEmpty()
