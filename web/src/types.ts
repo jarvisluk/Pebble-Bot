@@ -651,10 +651,14 @@ export interface RoutineItem {
   everyMinutes?: number;
   dailyAt?: string;
   cron?: string;
+  runAt?: string;
+  timezone?: string;
   webhookTrigger?: boolean;
   webhookPath?: string;
   webhookSecretSet?: boolean;
   webhookUrl?: string;
+  watchCommand?: string;
+  watchTimeoutSec?: number;
   prompt: string;
   model?: string;
   permissionMode?: string;

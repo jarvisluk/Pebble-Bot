@@ -5,6 +5,8 @@ import { normalizePermissionMode } from '../../lib/composerModel';
 import { translate } from '../../lib/i18n';
 import { formatStamp } from '../../lib/theme';
 
+type RoutineTriggerMode = 'interval' | 'daily' | 'cron' | 'once' | 'webhook';
+
 interface BotRoutinesSectionProps {
   open: boolean;
   botId: string;
@@ -29,10 +31,14 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
   const [rtFormOpen, setRtFormOpen] = useState(false);
   const [rtEditId, setRtEditId] = useState('');
   const [rtName, setRtName] = useState('');
-  const [rtMode, setRtMode] = useState<'interval' | 'daily' | 'cron' | 'webhook'>('interval');
+  const [rtMode, setRtMode] = useState<RoutineTriggerMode>('interval');
   const [rtEvery, setRtEvery] = useState('60');
   const [rtDaily, setRtDaily] = useState('09:00');
   const [rtCron, setRtCron] = useState('0 9 * * 1-5');
+  const [rtRunAt, setRtRunAt] = useState('');
+  const [rtTimezone, setRtTimezone] = useState('');
+  const [rtWatchCommand, setRtWatchCommand] = useState('');
+  const [rtWatchTimeoutSec, setRtWatchTimeoutSec] = useState('30');
   const [rtWebhookTrigger, setRtWebhookTrigger] = useState(false);
   const [rtWebhookSecret, setRtWebhookSecret] = useState('');
   const [rtWebhookSecretSet, setRtWebhookSecretSet] = useState(false);
@@ -77,14 +83,20 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
     const hasEvery = (rt?.everyMinutes || 0) > 0;
     const hasDaily = Boolean(rt?.dailyAt);
     const hasCron = Boolean(rt?.cron);
-    let mode: 'interval' | 'daily' | 'cron' | 'webhook' = 'interval';
+    const hasRunAt = Boolean(rt?.runAt);
+    let mode: RoutineTriggerMode = 'interval';
     if (hasCron) mode = 'cron';
     else if (hasDaily && !hasEvery) mode = 'daily';
-    else if (!hasEvery && !hasDaily && rt?.webhookTrigger) mode = 'webhook';
+    else if (hasRunAt && !hasEvery) mode = 'once';
+    else if (!hasEvery && !hasDaily && !hasRunAt && rt?.webhookTrigger) mode = 'webhook';
     setRtMode(mode);
     setRtEvery(hasEvery ? String(rt?.everyMinutes) : '60');
     setRtDaily(rt?.dailyAt || '09:00');
     setRtCron(rt?.cron || '0 9 * * 1-5');
+    setRtRunAt(rt?.runAt || '');
+    setRtTimezone(rt?.timezone || '');
+    setRtWatchCommand(rt?.watchCommand || '');
+    setRtWatchTimeoutSec(rt?.watchTimeoutSec && rt.watchTimeoutSec > 0 ? String(rt.watchTimeoutSec) : '30');
     setRtWebhookTrigger(Boolean(rt?.webhookTrigger) || mode === 'webhook');
     setRtWebhookSecret('');
     setRtWebhookSecretSet(Boolean(rt?.webhookSecretSet));
@@ -112,6 +124,11 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
     const everyMinutes = rtMode === 'interval' ? parseInt(rtEvery, 10) : 0;
     const dailyAt = rtMode === 'daily' ? rtDaily.trim() : '';
     const cronExpr = rtMode === 'cron' ? rtCron.trim() : '';
+    const runAt = rtMode === 'once' ? rtRunAt.trim() : '';
+    const supportsTimezone = rtMode === 'daily' || rtMode === 'cron' || rtMode === 'once';
+    const timezone = supportsTimezone ? rtTimezone.trim() : '';
+    const supportsWatch = rtMode !== 'webhook';
+    const watchCommand = supportsWatch ? rtWatchCommand.trim() : '';
     const webhookTrigger = rtMode === 'webhook' ? true : rtWebhookTrigger;
     if (rtMode === 'interval' && !(everyMinutes > 0)) {
       setRtErr(t('rtEveryPositive'));
@@ -125,6 +142,26 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
       setRtErr(t('rtCronRequired'));
       return;
     }
+    if (rtMode === 'once' && !runAt) {
+      setRtErr(t('rtRunAtRequired'));
+      return;
+    }
+    let watchTimeoutSec = 0;
+    if (watchCommand) {
+      const rawTimeout = rtWatchTimeoutSec.trim();
+      if (rawTimeout !== '') {
+        if (!/^\d+$/.test(rawTimeout)) {
+          setRtErr(t('rtWatchTimeoutRange'));
+          return;
+        }
+        const parsed = Number(rawTimeout);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 300) {
+          setRtErr(t('rtWatchTimeoutRange'));
+          return;
+        }
+        watchTimeoutSec = parsed;
+      }
+    }
 
     setRtSaving(true);
     setRtErr('');
@@ -133,8 +170,12 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
       everyMinutes,
       dailyAt,
       cron: cronExpr,
+      runAt,
+      timezone,
       webhookTrigger,
       webhookUrl: rtWebhookUrl.trim(),
+      watchCommand,
+      watchTimeoutSec,
       prompt,
       mainDelivery: rtDelivery,
       permissionMode: rtPermMode,
@@ -168,6 +209,27 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
     }
   };
 
+  const modeSelectField = (
+    <div className="fld">
+      <label>{t('rtTriggerMode')}</label>
+      <select
+        id="pRtMode"
+        value={rtMode}
+        onChange={(e) => {
+          const next = e.target.value as RoutineTriggerMode;
+          setRtMode(next);
+          if (next === 'webhook') setRtWebhookTrigger(true);
+        }}
+      >
+        <option value="interval">{t('rtModeInterval')}</option>
+        <option value="daily">{t('rtModeDaily')}</option>
+        <option value="cron">{t('rtModeCron')}</option>
+        <option value="once">{t('rtModeOnce')}</option>
+        <option value="webhook">{t('rtModeWebhook')}</option>
+      </select>
+    </div>
+  );
+
   return (
     <>
     <div className="sec row-between">
@@ -190,65 +252,112 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
           <label>{t('name')}</label>
           <input id="pRtName" placeholder={t('rtNamePh')} value={rtName} onChange={(e) => setRtName(e.target.value)} />
         </div>
-        <div className="two">
-          <div className="fld">
-            <label>{t('rtTriggerMode')}</label>
-            <select
-              id="pRtMode"
-              value={rtMode}
-              onChange={(e) => {
-                const next = e.target.value as 'interval' | 'daily' | 'cron' | 'webhook';
-                setRtMode(next);
-                if (next === 'webhook') setRtWebhookTrigger(true);
-              }}
-            >
-              <option value="interval">{t('rtModeInterval')}</option>
-              <option value="daily">{t('rtModeDaily')}</option>
-              <option value="cron">{t('rtModeCron')}</option>
-              <option value="webhook">{t('rtModeWebhook')}</option>
-            </select>
+        {rtMode === 'interval' || rtMode === 'daily' ? (
+          <div className="two">
+            {modeSelectField}
+            {rtMode === 'interval' ? (
+              <div className="fld" id="pRtEveryWrap">
+                <label>{t('rtEveryMinutes')}</label>
+                <input
+                  id="pRtEvery"
+                  className="mono"
+                  type="number"
+                  min={1}
+                  value={rtEvery}
+                  onChange={(e) => setRtEvery(e.target.value)}
+                />
+              </div>
+            ) : (
+              <div className="fld" id="pRtDailyWrap">
+                <label>
+                  {t('rtTime')} <em>HH:MM</em>
+                </label>
+                <input
+                  id="pRtDaily"
+                  className="mono"
+                  placeholder="09:00"
+                  value={rtDaily}
+                  onChange={(e) => setRtDaily(e.target.value)}
+                />
+              </div>
+            )}
           </div>
-          {rtMode === 'interval' ? (
-            <div className="fld" id="pRtEveryWrap">
-              <label>{t('rtEveryMinutes')}</label>
-              <input
-                id="pRtEvery"
-                className="mono"
-                type="number"
-                min={1}
-                value={rtEvery}
-                onChange={(e) => setRtEvery(e.target.value)}
-              />
-            </div>
-          ) : rtMode === 'daily' ? (
-            <div className="fld" id="pRtDailyWrap">
+        ) : (
+          <>
+            {modeSelectField}
+            {rtMode === 'cron' ? (
+              <div className="fld" id="pRtCronWrap">
+                <label>{t('rtCronExpr')}</label>
+                <input
+                  id="pRtCron"
+                  className="mono"
+                  placeholder={t('rtCronPh')}
+                  value={rtCron}
+                  onChange={(e) => setRtCron(e.target.value)}
+                />
+                <div className="set-card-desc mt-4">{t('rtCronHint')}</div>
+              </div>
+            ) : rtMode === 'once' ? (
+              <div className="fld" id="pRtRunAtWrap">
+                <label>{t('rtRunAt')}</label>
+                <input
+                  id="pRtRunAt"
+                  className="mono"
+                  placeholder={t('rtRunAtPh')}
+                  value={rtRunAt}
+                  onChange={(e) => setRtRunAt(e.target.value)}
+                />
+              </div>
+            ) : null}
+          </>
+        )}
+        {(rtMode === 'daily' || rtMode === 'cron' || rtMode === 'once') && (
+          <div className="fld" id="pRtTimezoneWrap">
+            <label>
+              {t('rtTimezone')} <em>{t('rtOptional')}</em>
+            </label>
+            <input
+              id="pRtTimezone"
+              className="mono"
+              placeholder={t('rtTimezonePh')}
+              value={rtTimezone}
+              onChange={(e) => setRtTimezone(e.target.value)}
+            />
+          </div>
+        )}
+        {rtMode !== 'webhook' && (
+          <>
+            <div className="fld" id="pRtWatchCommandWrap">
               <label>
-                {t('rtTime')} <em>HH:MM</em>
+                {t('rtWatchCommand')} <em>{t('rtOptional')}</em>
               </label>
               <input
-                id="pRtDaily"
+                id="pRtWatchCommand"
                 className="mono"
-                placeholder="09:00"
-                value={rtDaily}
-                onChange={(e) => setRtDaily(e.target.value)}
+                placeholder={t('rtWatchCommandPh')}
+                value={rtWatchCommand}
+                onChange={(e) => setRtWatchCommand(e.target.value)}
               />
             </div>
-          ) : rtMode === 'cron' ? (
-            <div className="fld" id="pRtCronWrap">
-              <label>{t('rtCronExpr')}</label>
-              <input
-                id="pRtCron"
-                className="mono"
-                placeholder={t('rtCronPh')}
-                value={rtCron}
-                onChange={(e) => setRtCron(e.target.value)}
-              />
-              <div className="set-card-desc mt-4">{t('rtCronHint')}</div>
-            </div>
-          ) : (
-            <div className="fld" />
-          )}
-        </div>
+            {rtWatchCommand.trim() !== '' && (
+              <div className="fld" id="pRtWatchTimeoutWrap">
+                <label>
+                  {t('rtWatchTimeoutSec')} <em>1–300</em>
+                </label>
+                <input
+                  id="pRtWatchTimeoutSec"
+                  className="mono"
+                  type="number"
+                  min={1}
+                  max={300}
+                  placeholder="30"
+                  value={rtWatchTimeoutSec}
+                  onChange={(e) => setRtWatchTimeoutSec(e.target.value)}
+                />
+              </div>
+            )}
+          </>
+        )}
         {rtMode !== 'webhook' && (
           <label className="perm perm-card mb-6">
             <input
@@ -377,6 +486,7 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
             (rt.everyMinutes || 0) > 0 ? t('rtEveryShort', { n: rt.everyMinutes || 0 }) : '',
             rt.dailyAt ? t('rtDailyShort', { time: rt.dailyAt }) : '',
             rt.cron ? `Cron ${rt.cron}` : '',
+            rt.runAt ? t('rtRunAtShort', { time: rt.runAt }) : '',
             rt.webhookTrigger ? t('rtWebhookTag') : '',
           ]
             .filter(Boolean)
@@ -390,11 +500,17 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
           const nextTxt =
             rt.enabled && rt.nextRunAt
               ? t('rtNextAt', {
-                  time: new Date(rt.nextRunAt).toLocaleTimeString(lang === 'en' ? 'en-US' : 'zh-CN', {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                    second: rt.cron ? '2-digit' : undefined,
-                  }),
+                  time: (() => {
+                    const d = new Date(rt.nextRunAt);
+                    if (rt.runAt && !Number.isNaN(d.getTime()) && d.toDateString() !== new Date().toDateString()) {
+                      return formatStamp(rt.nextRunAt, lang);
+                    }
+                    return d.toLocaleTimeString(lang === 'en' ? 'en-US' : 'zh-CN', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      second: rt.cron ? '2-digit' : undefined,
+                    });
+                  })(),
                 })
               : rt.enabled
                 ? ''
@@ -404,6 +520,8 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
             : '';
           const meta = [
             trig,
+            rt.timezone?.trim() || '',
+            rt.watchCommand?.trim() ? t('rtWatchTag') : '',
             delivLbl,
             rt.permissionMode
               ? (() => {
