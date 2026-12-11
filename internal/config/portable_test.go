@@ -51,7 +51,22 @@ func TestExportAndApplyPortablePreservesLocalRuntime(t *testing.T) {
 				Harness:     "opencode",
 				Model:       "anthropic/claude-sonnet-4-5",
 				Schedules: []ScheduleConfig{
-					{ID: "daily", Name: "Daily", DailyAt: "09:00", Prompt: "Hi"},
+					{
+						ID:              "daily",
+						Name:            "Daily",
+						DailyAt:         "09:00",
+						Timezone:        "Asia/Shanghai",
+						WatchCommand:    "df -h",
+						WatchTimeoutSec: 20,
+						Prompt:          "Hi",
+					},
+					{
+						ID:       "once-reminder",
+						Name:     "Once",
+						RunAt:    "2026-12-13T02:30:00+08:00",
+						Timezone: "Asia/Shanghai",
+						Prompt:   "Remind",
+					},
 				},
 			},
 			{
@@ -81,8 +96,14 @@ func TestExportAndApplyPortablePreservesLocalRuntime(t *testing.T) {
 	if localCfg.Bots[0].Harness != "claude" || localCfg.Bots[0].Model != "opus" {
 		t.Fatalf("local harness/model overwritten: %+v", localCfg.Bots[0])
 	}
-	if localCfg.Bots[0].Name != "Mac mini Assistant" || len(localCfg.Bots[0].Schedules) != 1 {
+	if localCfg.Bots[0].Name != "Mac mini Assistant" || len(localCfg.Bots[0].Schedules) != 2 {
 		t.Fatalf("portable fields not updated: %+v", localCfg.Bots[0])
+	}
+	if s0 := localCfg.Bots[0].Schedules[0]; s0.Timezone != "Asia/Shanghai" || s0.WatchCommand != "df -h" || s0.WatchTimeoutSec != 20 {
+		t.Fatalf("portable schedule watch/timezone fields lost: %+v", s0)
+	}
+	if s1 := localCfg.Bots[0].Schedules[1]; s1.RunAt != "2026-12-13T02:30:00+08:00" || s1.Timezone != "Asia/Shanghai" {
+		t.Fatalf("portable schedule runAt fields lost: %+v", s1)
 	}
 
 	// Verify new bot inherited local defaults instead of remote harness/model.

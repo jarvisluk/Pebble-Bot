@@ -257,4 +257,114 @@ func TestRoutineCRUDPreservesEnvRefsOnDisk(t *testing.T) {
 	}
 }
 
+func TestRoutineNewFieldsPatchAndWatchStateReset(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "config")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(cfgDir, "bots.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"bots":[{"id":"ops","name":"Ops"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, loadedPath, err := config.Load(tmp, cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := state.NewStore(cfg.StateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(&fakeHarness{})
+	cfg.Bots[0].Harness = "fake"
+
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+
+	created, err := h.CreateRoutine("ops", config.ScheduleConfig{
+		ID:              "disk-watch",
+		Name:            "Disk Watch",
+		EveryMinutes:    5,
+		Timezone:        "Asia/Shanghai",
+		WatchCommand:    "echo ok",
+		WatchTimeoutSec: 25,
+		Prompt:          "check disk",
+	})
+	if err != nil {
+		t.Fatalf("CreateRoutine failed: %v", err)
+	}
+	if created.Timezone != "Asia/Shanghai" || created.WatchCommand != "echo ok" || created.WatchTimeoutSec != 25 {
+		t.Fatalf("unexpected created routine: %+v", created)
+	}
+
+	// Seed watch state, then update WatchCommand -> watch state must be cleared.
+	if err := h.UpsertRoutineWatchState(state.RoutineWatchState{
+		BotID:        "ops",
+		RoutineID:    "disk-watch",
+		LastHash:     "oldhash",
+		LastExitCode: 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	timeout45 := 45
+	updated, err := h.UpdateRoutine("ops", "disk-watch", RoutinePatch{
+		WatchCommand:    ptrString("echo changed"),
+		WatchTimeoutSec: &timeout45,
+		Timezone:        ptrString("UTC"),
+	})
+	if err != nil {
+		t.Fatalf("UpdateRoutine failed: %v", err)
+	}
+	if updated.WatchCommand != "echo changed" || updated.WatchTimeoutSec != 45 || updated.Timezone != "UTC" {
+		t.Fatalf("unexpected updated routine: %+v", updated)
+	}
+	if _, exists := h.GetRoutineWatchState("ops", "disk-watch"); exists {
+		t.Fatal("expected watch state cleared when WatchCommand changed")
+	}
+
+	// Invalid timezone/watchTimeoutSec/runAt rejected.
+	if _, err := h.UpdateRoutine("ops", "disk-watch", RoutinePatch{Timezone: ptrString("Invalid/Zone")}); err == nil {
+		t.Fatal("expected invalid timezone patch to fail")
+	}
+	badTimeout := 301
+	if _, err := h.UpdateRoutine("ops", "disk-watch", RoutinePatch{WatchTimeoutSec: &badTimeout}); err == nil {
+		t.Fatal("expected watchTimeoutSec=301 to fail")
+	}
+
+	// One-shot routine creation and disk persistence.
+	once, err := h.CreateRoutine("ops", config.ScheduleConfig{
+		ID:       "once-alert",
+		Name:     "Once Alert",
+		RunAt:    "2026-12-13 02:30",
+		Timezone: "Asia/Shanghai",
+		Prompt:   "remind me",
+	})
+	if err != nil {
+		t.Fatalf("CreateRoutine runAt failed: %v", err)
+	}
+	if once.RunAt != "2026-12-13 02:30" || once.Timezone != "Asia/Shanghai" {
+		t.Fatalf("unexpected once routine: %+v", once)
+	}
+	diskBytes, err := os.ReadFile(loadedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diskStr := string(diskBytes)
+	if !strings.Contains(diskStr, `"watchCommand": "echo changed"`) || !strings.Contains(diskStr, `"runAt": "2026-12-13 02:30"`) {
+		t.Fatalf("expected new routine fields persisted to bots.json:\n%s", diskStr)
+	}
+
+	// Deleting routine clears watch state too.
+	if err := h.UpsertRoutineWatchState(state.RoutineWatchState{BotID: "ops", RoutineID: "disk-watch", LastHash: "h2"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.DeleteRoutine("ops", "disk-watch"); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := h.GetRoutineWatchState("ops", "disk-watch"); exists {
+		t.Fatal("expected watch state deleted with routine")
+	}
+}
+
 func ptrString(s string) *string { return &s }

@@ -50,25 +50,46 @@ const (
 	DefaultSessionAutoCompactThreshold = 75
 	MinSessionAutoCompactThreshold     = 50
 	MaxSessionAutoCompactThreshold     = 95
+
+	DefaultRoutineWatchTimeoutSec = 30
+	MinRoutineWatchTimeoutSec     = 1
+	MaxRoutineWatchTimeoutSec     = 300
 )
 
 type ScheduleConfig struct {
-	ID             string `json:"id,omitempty"`
-	Name           string `json:"name"`
-	EveryMinutes   int    `json:"everyMinutes,omitempty"`
-	DailyAt        string `json:"dailyAt,omitempty"` // "HH:MM" local time
-	Cron           string `json:"cron,omitempty"`    // 5-field, 6-field (with seconds), or @every/@daily
-	WebhookTrigger bool   `json:"webhookTrigger,omitempty"`
-	WebhookSecret  string `json:"webhookSecret,omitempty"`
-	WebhookURL     string `json:"webhookUrl,omitempty"`
-	Prompt         string `json:"prompt"`
-	Model          string `json:"model,omitempty"`
-	MainDelivery   string `json:"mainDelivery,omitempty"`   // "receipt" (default) | "notify" | "none"
-	FailoverPolicy string `json:"failoverPolicy,omitempty"` // "auto" (default) | "primary_only" | "manual"
-	OfflinePolicy  string `json:"offlinePolicy,omitempty"`  // "defer" (default) | "run_local"
-	Timezone       string `json:"timezone,omitempty"`       // optional IANA timezone
-	PermissionMode string `json:"permissionMode,omitempty"` // "" (follow bot) | "auto" | "plan"
-	Enabled        *bool  `json:"enabled,omitempty"`
+	ID              string `json:"id,omitempty"`
+	Name            string `json:"name"`
+	EveryMinutes    int    `json:"everyMinutes,omitempty"`
+	DailyAt         string `json:"dailyAt,omitempty"`         // "HH:MM" in Timezone (or local time)
+	Cron            string `json:"cron,omitempty"`            // 5-field, 6-field (with seconds), or @every/@daily
+	RunAt           string `json:"runAt,omitempty"`           // one-shot RFC3339 or local-in-timezone "YYYY-MM-DD HH:MM"
+	WebhookTrigger  bool   `json:"webhookTrigger,omitempty"`
+	WebhookSecret   string `json:"webhookSecret,omitempty"`
+	WebhookURL      string `json:"webhookUrl,omitempty"`
+	WatchCommand    string `json:"watchCommand,omitempty"`    // optional shell probe command for zero-token change detection
+	WatchTimeoutSec int    `json:"watchTimeoutSec,omitempty"` // default 30, valid 1..300
+	Prompt          string `json:"prompt"`
+	Model           string `json:"model,omitempty"`
+	MainDelivery    string `json:"mainDelivery,omitempty"`   // "receipt" (default) | "notify" | "none"
+	FailoverPolicy  string `json:"failoverPolicy,omitempty"` // "auto" (default) | "primary_only" | "manual"
+	OfflinePolicy   string `json:"offlinePolicy,omitempty"`  // "defer" (default) | "run_local"
+	Timezone        string `json:"timezone,omitempty"`       // optional IANA timezone
+	PermissionMode  string `json:"permissionMode,omitempty"` // "" (follow bot) | "auto" | "plan"
+	Enabled         *bool  `json:"enabled,omitempty"`
+}
+
+// EffectiveWatchTimeoutSec returns the normalized watch probe timeout in seconds (default 30, clamped 1..300).
+func (s ScheduleConfig) EffectiveWatchTimeoutSec() int {
+	if s.WatchTimeoutSec <= 0 {
+		return DefaultRoutineWatchTimeoutSec
+	}
+	if s.WatchTimeoutSec < MinRoutineWatchTimeoutSec {
+		return MinRoutineWatchTimeoutSec
+	}
+	if s.WatchTimeoutSec > MaxRoutineWatchTimeoutSec {
+		return MaxRoutineWatchTimeoutSec
+	}
+	return s.WatchTimeoutSec
 }
 
 func (s ScheduleConfig) IsEnabled() bool {

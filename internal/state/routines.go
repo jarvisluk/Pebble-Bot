@@ -127,6 +127,15 @@ func (s *Store) LatestRoutineRun(botID, routineID string) (RoutineRun, bool) {
 }
 
 func (s *Store) HasDailyRunOnDate(botID, routineID, localDate string) bool {
+	return s.HasDailyRunOnDateInLocation(botID, routineID, localDate, time.Local)
+}
+
+// HasDailyRunOnDateInLocation reports whether a scheduled daily run already exists
+// for (botID, routineID) on localDate as interpreted in loc.
+func (s *Store) HasDailyRunOnDateInLocation(botID, routineID, localDate string, loc *time.Location) bool {
+	if loc == nil {
+		loc = time.Local
+	}
 	rows, err := s.reader().Query(`
 		SELECT started_at
 		FROM routine_runs
@@ -134,6 +143,7 @@ func (s *Store) HasDailyRunOnDate(botID, routineID, localDate string) bool {
 		  AND status != 'cancelled'
 		  AND slot_key NOT LIKE '%:interval:%'
 		  AND slot_key NOT LIKE '%:cron:%'
+		  AND slot_key NOT LIKE '%:once:%'
 		ORDER BY started_at DESC, rowid DESC
 		LIMIT 20
 	`, botID, routineID)
@@ -147,16 +157,99 @@ func (s *Store) HasDailyRunOnDate(botID, routineID, localDate string) bool {
 			continue
 		}
 		if t, err := time.Parse(time.RFC3339Nano, startedAt); err == nil {
-			if t.In(time.Local).Format("2006-01-02") == localDate {
+			if t.In(loc).Format("2006-01-02") == localDate {
 				return true
 			}
 		} else if t, err := time.Parse(time.RFC3339, startedAt); err == nil {
-			if t.In(time.Local).Format("2006-01-02") == localDate {
+			if t.In(loc).Format("2006-01-02") == localDate {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// HasCompletedRoutineSlotKey reports whether a routine run with slotKey already finished
+// cleanly with status "ok" or "silent".
+func (s *Store) HasCompletedRoutineSlotKey(slotKey string) bool {
+	if s == nil || s.reader() == nil || strings.TrimSpace(slotKey) == "" {
+		return false
+	}
+	var dummy int
+	err := s.reader().QueryRow(`
+		SELECT 1
+		FROM routine_runs
+		WHERE slot_key = ? AND status IN ('ok', 'silent')
+		LIMIT 1
+	`, strings.TrimSpace(slotKey)).Scan(&dummy)
+	return err == nil
+}
+
+// RoutineWatchState stores the last zero-token shell watch probe state for a routine.
+type RoutineWatchState struct {
+	BotID           string `json:"botId"`
+	RoutineID       string `json:"routineId"`
+	LastHash        string `json:"lastHash"`
+	LastExitCode    int    `json:"lastExitCode"`
+	LastCheckedAt   string `json:"lastCheckedAt,omitempty"`
+	LastTriggeredAt string `json:"lastTriggeredAt,omitempty"`
+}
+
+func (s *Store) GetRoutineWatchState(botID, routineID string) (RoutineWatchState, bool) {
+	if s == nil || s.reader() == nil {
+		return RoutineWatchState{}, false
+	}
+	var st RoutineWatchState
+	err := s.reader().QueryRow(`
+		SELECT bot_id, routine_id, last_hash, last_exit_code, last_checked_at, last_triggered_at
+		FROM routine_watch_state
+		WHERE bot_id = ? AND routine_id = ?
+	`, strings.TrimSpace(botID), strings.TrimSpace(routineID)).Scan(
+		&st.BotID,
+		&st.RoutineID,
+		&st.LastHash,
+		&st.LastExitCode,
+		&st.LastCheckedAt,
+		&st.LastTriggeredAt,
+	)
+	if err != nil {
+		return RoutineWatchState{}, false
+	}
+	return st, true
+}
+
+func (s *Store) UpsertRoutineWatchState(st RoutineWatchState) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	botID := strings.TrimSpace(st.BotID)
+	routineID := strings.TrimSpace(st.RoutineID)
+	if botID == "" || routineID == "" {
+		return fmt.Errorf("bot_id and routine_id are required")
+	}
+	checkedAt := NormalizeTimestampUTC(st.LastCheckedAt)
+	triggeredAt := NormalizeTimestampUTC(st.LastTriggeredAt)
+	_, err := s.db.Exec(`
+		INSERT INTO routine_watch_state(bot_id, routine_id, last_hash, last_exit_code, last_checked_at, last_triggered_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(bot_id, routine_id) DO UPDATE SET
+			last_hash = excluded.last_hash,
+			last_exit_code = excluded.last_exit_code,
+			last_checked_at = excluded.last_checked_at,
+			last_triggered_at = excluded.last_triggered_at
+	`, botID, routineID, st.LastHash, st.LastExitCode, checkedAt, triggeredAt)
+	return err
+}
+
+func (s *Store) DeleteRoutineWatchState(botID, routineID string) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	_, err := s.db.Exec(`
+		DELETE FROM routine_watch_state
+		WHERE bot_id = ? AND routine_id = ?
+	`, strings.TrimSpace(botID), strings.TrimSpace(routineID))
+	return err
 }
 
 func (s *Store) ListPendingReceipts(botID string, limit int) ([]RoutineRun, error) {

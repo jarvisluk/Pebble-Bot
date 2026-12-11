@@ -17,18 +17,28 @@ import (
 	"strings"
 )
 
+type asyncRoutineScheduler interface {
+	StartRunNowAsync(ctx context.Context, botID, routineID string) error
+	StartWebhookAsync(ctx context.Context, botID, routineID, payload string) error
+}
+
 type routineDTO struct {
 	ID               string            `json:"id"`
 	Name             string            `json:"name"`
 	EveryMinutes     int               `json:"everyMinutes,omitempty"`
 	DailyAt          string            `json:"dailyAt,omitempty"`
 	Cron             string            `json:"cron,omitempty"`
+	RunAt            string            `json:"runAt,omitempty"`
+	Timezone         string            `json:"timezone,omitempty"`
 	WebhookTrigger   bool              `json:"webhookTrigger,omitempty"`
 	WebhookPath      string            `json:"webhookPath,omitempty"`
 	WebhookSecretSet bool              `json:"webhookSecretSet,omitempty"`
 	WebhookURL       string            `json:"webhookUrl,omitempty"`
+	WatchCommand     string            `json:"watchCommand,omitempty"`
+	WatchTimeoutSec  int               `json:"watchTimeoutSec,omitempty"`
 	Prompt           string            `json:"prompt"`
 	Model            string            `json:"model,omitempty"`
+	PermissionMode   string            `json:"permissionMode,omitempty"`
 	MainDelivery     string            `json:"mainDelivery"`
 	Enabled          bool              `json:"enabled"`
 	Running          bool              `json:"running"`
@@ -44,11 +54,16 @@ func (s *HTTPServer) buildRoutineDTO(botID string, sc config.ScheduleConfig, rt 
 		EveryMinutes:     sc.EveryMinutes,
 		DailyAt:          sc.DailyAt,
 		Cron:             sc.Cron,
+		RunAt:            sc.RunAt,
+		Timezone:         sc.Timezone,
 		WebhookTrigger:   sc.WebhookTrigger,
 		WebhookSecretSet: strings.TrimSpace(sc.WebhookSecret) != "",
 		WebhookURL:       sc.WebhookURL,
+		WatchCommand:     sc.WatchCommand,
+		WatchTimeoutSec:  sc.WatchTimeoutSec,
 		Prompt:           sc.Prompt,
 		Model:            sc.Model,
+		PermissionMode:   sc.PermissionMode,
 		MainDelivery:     sc.EffectiveMainDelivery(),
 		Enabled:          sc.IsEnabled(),
 	}
@@ -156,6 +171,18 @@ func (s *HTTPServer) handleRunRoutine(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
 	routineID := r.PathValue("routineId")
 	if r.URL.Query().Get("async") == "1" {
+		if as, ok := sched.(asyncRoutineScheduler); ok {
+			if err := as.StartRunNowAsync(s.hub.TurnContext(), botID, routineID); err != nil {
+				if errors.Is(err, hub.ErrHubClosed) {
+					writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
+					return
+				}
+				writeHubErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusAccepted, map[string]any{"started": true, "botId": botID, "routineId": routineID})
+			return
+		}
 		list, err := s.hub.ListRoutines(botID)
 		if err != nil {
 			writeHubErr(w, err)
@@ -294,6 +321,18 @@ func (s *HTTPServer) handleRoutineWebhook(w http.ResponseWriter, r *http.Request
 	}
 
 	if r.URL.Query().Get("async") == "1" {
+		if as, ok := sched.(asyncRoutineScheduler); ok {
+			if err := as.StartWebhookAsync(s.hub.TurnContext(), botID, routineID, payloadText); err != nil {
+				if errors.Is(err, hub.ErrHubClosed) {
+					writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
+					return
+				}
+				writeHubErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusAccepted, map[string]any{"started": true, "botId": botID, "routineId": routineID})
+			return
+		}
 		if rt := sched.Status(botID); rt[routineID].Running {
 			writeHubErr(w, scheduler.ErrRoutineAlreadyRunning)
 			return

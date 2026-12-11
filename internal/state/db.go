@@ -134,6 +134,16 @@ CREATE TABLE IF NOT EXISTS routine_runs (
 CREATE INDEX IF NOT EXISTS idx_routine_runs_bot_routine ON routine_runs(bot_id, routine_id, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_routine_runs_pending     ON routine_runs(bot_id, delivery, status, injected_at);
 
+CREATE TABLE IF NOT EXISTS routine_watch_state (
+  bot_id            TEXT NOT NULL,
+  routine_id        TEXT NOT NULL,
+  last_hash         TEXT NOT NULL DEFAULT '',
+  last_exit_code    INTEGER NOT NULL DEFAULT 0,
+  last_checked_at   TEXT NOT NULL DEFAULT '',
+  last_triggered_at TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (bot_id, routine_id)
+);
+
 CREATE TABLE IF NOT EXISTS push_devices (
   device_id                 TEXT PRIMARY KEY,
   platform                  TEXT NOT NULL,

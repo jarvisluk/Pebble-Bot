@@ -1,0 +1,344 @@
+package scheduler
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"bot-hub/internal/config"
+	"bot-hub/internal/state"
+)
+
+const (
+	maxWatchCaptureBytes = 1 << 20   // 1 MiB safety cap per stream
+	maxWatchPromptBytes  = 16 * 1024 // 16 KiB prompt injection cap
+)
+
+var watchBlockedHostEnvKeys = map[string]struct{}{
+	"PEBBLE_API_TOKEN":        {},
+	"BOT_HUB_API_TOKEN":       {},
+	"PEBBLE_WEBHOOK_SECRET":   {},
+	"BOT_HUB_WEBHOOK_SECRET":  {},
+}
+
+type limitedBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	if b.limit <= 0 {
+		return n, nil
+	}
+	remain := b.limit - b.buf.Len()
+	if remain <= 0 {
+		b.truncated = true
+		return n, nil
+	}
+	if len(p) > remain {
+		_, _ = b.buf.Write(p[:remain])
+		b.truncated = true
+		return n, nil
+	}
+	_, _ = b.buf.Write(p)
+	return n, nil
+}
+
+func (b *limitedBuffer) String() string {
+	return b.buf.String()
+}
+
+type watchProbeResult struct {
+	ExitCode int
+	Stdout   string
+	Stderr   string
+	TimedOut bool
+	StartErr string
+}
+
+type watchOutcome struct {
+	skip         bool
+	promptSuffix string
+	pendingState *state.RoutineWatchState
+}
+
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+func truncateWatchOutput(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return strings.TrimRight(s[:cut], "\r\n") + "\n... (truncated)"
+}
+
+func buildWatchEnv(bot config.BotConfig, hubURL, masterToken string) []string {
+	merged := make(map[string]string)
+	trimmedMaster := strings.TrimSpace(masterToken)
+	for _, entry := range os.Environ() {
+		k, v, ok := strings.Cut(entry, "=")
+		if !ok || k == "" {
+			continue
+		}
+		if _, blocked := watchBlockedHostEnvKeys[strings.ToUpper(k)]; blocked {
+			continue
+		}
+		if len(trimmedMaster) >= 8 && v == trimmedMaster {
+			continue
+		}
+		merged[k] = v
+	}
+	for k, v := range bot.Env {
+		if k == "" {
+			continue
+		}
+		merged[k] = v
+	}
+	merged["PEBBLE_BOT_ID"] = bot.ID
+	if strings.TrimSpace(hubURL) != "" {
+		merged["PEBBLE_URL"] = strings.TrimSpace(hubURL)
+	}
+
+	keys := make([]string, 0, len(merged))
+	for k := range merged {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+merged[k])
+	}
+	return out
+}
+
+func formatWatchErrorOutput(res watchProbeResult, timeoutSec int) string {
+	var parts []string
+	if res.TimedOut {
+		parts = append(parts, fmt.Sprintf("watch command timed out after %ds", timeoutSec))
+	}
+	if res.Stderr != "" {
+		parts = append(parts, res.Stderr)
+	}
+	if res.Stdout != "" {
+		parts = append(parts, res.Stdout)
+	}
+	if len(parts) == 0 && res.StartErr != "" {
+		parts = append(parts, res.StartErr)
+	}
+	return strings.Join(parts, "\n")
+}
+
+func runWatchProbe(ctx context.Context, bot config.BotConfig, hubURL, masterToken, command string, timeout time.Duration) (watchProbeResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	cmd := newWatchShellCmd(probeCtx, command)
+	if ws := strings.TrimSpace(bot.Workspace); ws != "" {
+		_ = os.MkdirAll(ws, 0o755)
+		cmd.Dir = ws
+	}
+	cmd.Env = buildWatchEnv(bot, hubURL, masterToken)
+
+	stdoutBuf := &limitedBuffer{limit: maxWatchCaptureBytes}
+	stderrBuf := &limitedBuffer{limit: maxWatchCaptureBytes}
+	cmd.Stdout = stdoutBuf
+	cmd.Stderr = stderrBuf
+
+	err := cmd.Run()
+	if ctx != nil && ctx.Err() != nil {
+		return watchProbeResult{}, ctx.Err()
+	}
+
+	res := watchProbeResult{
+		Stdout: strings.TrimSpace(stdoutBuf.String()),
+		Stderr: strings.TrimSpace(stderrBuf.String()),
+	}
+	if err == nil {
+		return res, nil
+	}
+	if errors.Is(probeCtx.Err(), context.DeadlineExceeded) {
+		res.TimedOut = true
+		res.ExitCode = 124
+		return res, nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		res.ExitCode = exitErr.ExitCode()
+		if res.ExitCode == 0 {
+			res.ExitCode = 1
+		}
+		return res, nil
+	}
+	res.ExitCode = 1
+	res.StartErr = err.Error()
+	return res, nil
+}
+
+func (s *Scheduler) prepareWatchProbe(ctx context.Context, bot config.BotConfig, sched config.ScheduleConfig, trigger string) (watchOutcome, error) {
+	cmdStr := strings.TrimSpace(sched.WatchCommand)
+	if cmdStr == "" || (trigger != "schedule" && trigger != "manual") {
+		return watchOutcome{}, nil
+	}
+
+	rid := sched.EffectiveID()
+	hubURL := ""
+	masterToken := ""
+	if cfg := s.hub.Config(); cfg != nil {
+		hubURL = cfg.HTTP.BaseURL()
+		masterToken = cfg.HTTP.APIToken
+	}
+	timeoutSec := sched.EffectiveWatchTimeoutSec()
+	probe, err := runWatchProbe(ctx, bot, hubURL, masterToken, cmdStr, time.Duration(timeoutSec)*time.Second)
+	if err != nil {
+		return watchOutcome{}, err
+	}
+
+	checkedAt := s.currentTime().UTC().Format(state.FixedWidthUTCFormat)
+	prev, hasPrev := s.hub.GetRoutineWatchState(bot.ID, rid)
+	emptyHash := sha256Hex("")
+
+	if probe.ExitCode == 0 && probe.Stdout == "" {
+		if trigger == "schedule" {
+			if upErr := s.hub.UpsertRoutineWatchState(state.RoutineWatchState{
+				BotID:           bot.ID,
+				RoutineID:       rid,
+				LastHash:        emptyHash,
+				LastExitCode:    0,
+				LastCheckedAt:   checkedAt,
+				LastTriggeredAt: prev.LastTriggeredAt,
+			}); upErr != nil {
+				log.Printf("[scheduler] update watch state failed %s/%s: %v", bot.ID, rid, upErr)
+			}
+			log.Printf("[scheduler] watch skip %s/%s (empty output)", bot.ID, rid)
+			return watchOutcome{skip: true}, nil
+		}
+		// Manual RunNow: bypass empty skip and wake LLM directly.
+		_ = s.hub.UpsertRoutineWatchState(state.RoutineWatchState{
+			BotID:           bot.ID,
+			RoutineID:       rid,
+			LastHash:        prev.LastHash,
+			LastExitCode:    prev.LastExitCode,
+			LastCheckedAt:   checkedAt,
+			LastTriggeredAt: prev.LastTriggeredAt,
+		})
+		return watchOutcome{
+			pendingState: &state.RoutineWatchState{
+				BotID:         bot.ID,
+				RoutineID:     rid,
+				LastHash:      emptyHash,
+				LastExitCode:  0,
+				LastCheckedAt: checkedAt,
+			},
+		}, nil
+	}
+
+	if probe.ExitCode == 0 {
+		hash := sha256Hex(probe.Stdout)
+		if trigger == "schedule" && hasPrev && prev.LastExitCode == 0 && prev.LastHash == hash {
+			if upErr := s.hub.UpsertRoutineWatchState(state.RoutineWatchState{
+				BotID:           bot.ID,
+				RoutineID:       rid,
+				LastHash:        prev.LastHash,
+				LastExitCode:    prev.LastExitCode,
+				LastCheckedAt:   checkedAt,
+				LastTriggeredAt: prev.LastTriggeredAt,
+			}); upErr != nil {
+				log.Printf("[scheduler] update watch state failed %s/%s: %v", bot.ID, rid, upErr)
+			}
+			log.Printf("[scheduler] watch skip %s/%s (unchanged output)", bot.ID, rid)
+			return watchOutcome{skip: true}, nil
+		}
+		// Update last_checked_at without overwriting last_hash until LLM run succeeds.
+		_ = s.hub.UpsertRoutineWatchState(state.RoutineWatchState{
+			BotID:           bot.ID,
+			RoutineID:       rid,
+			LastHash:        prev.LastHash,
+			LastExitCode:    prev.LastExitCode,
+			LastCheckedAt:   checkedAt,
+			LastTriggeredAt: prev.LastTriggeredAt,
+		})
+		return watchOutcome{
+			promptSuffix: "\n\n[Watch Probe Output]\n" + truncateWatchOutput(probe.Stdout, maxWatchPromptBytes),
+			pendingState: &state.RoutineWatchState{
+				BotID:         bot.ID,
+				RoutineID:     rid,
+				LastHash:      hash,
+				LastExitCode:  0,
+				LastCheckedAt: checkedAt,
+			},
+		}, nil
+	}
+
+	// Non-zero exit code: hash exit code + combined stderr/stdout.
+	combined := formatWatchErrorOutput(probe, timeoutSec)
+	hash := sha256Hex(fmt.Sprintf("exit=%d\n%s", probe.ExitCode, combined))
+	if trigger == "schedule" && hasPrev && prev.LastExitCode == probe.ExitCode && prev.LastHash == hash {
+		if upErr := s.hub.UpsertRoutineWatchState(state.RoutineWatchState{
+			BotID:           bot.ID,
+			RoutineID:       rid,
+			LastHash:        prev.LastHash,
+			LastExitCode:    prev.LastExitCode,
+			LastCheckedAt:   checkedAt,
+			LastTriggeredAt: prev.LastTriggeredAt,
+		}); upErr != nil {
+			log.Printf("[scheduler] update watch state failed %s/%s: %v", bot.ID, rid, upErr)
+		}
+		log.Printf("[scheduler] watch skip %s/%s (unchanged error exit=%d)", bot.ID, rid, probe.ExitCode)
+		return watchOutcome{skip: true}, nil
+	}
+
+	_ = s.hub.UpsertRoutineWatchState(state.RoutineWatchState{
+		BotID:           bot.ID,
+		RoutineID:       rid,
+		LastHash:        prev.LastHash,
+		LastExitCode:    prev.LastExitCode,
+		LastCheckedAt:   checkedAt,
+		LastTriggeredAt: prev.LastTriggeredAt,
+	})
+	display := combined
+	if display == "" {
+		display = "(no output)"
+	}
+	return watchOutcome{
+		promptSuffix: fmt.Sprintf("\n\n[Watch Probe Error (exit=%d)]\n%s", probe.ExitCode, truncateWatchOutput(display, maxWatchPromptBytes)),
+		pendingState: &state.RoutineWatchState{
+			BotID:         bot.ID,
+			RoutineID:     rid,
+			LastHash:      hash,
+			LastExitCode:  probe.ExitCode,
+			LastCheckedAt: checkedAt,
+		},
+	}, nil
+}
+
+func (s *Scheduler) commitWatchState(pending *state.RoutineWatchState) {
+	if pending == nil {
+		return
+	}
+	st := *pending
+	st.LastTriggeredAt = s.currentTime().UTC().Format(state.FixedWidthUTCFormat)
+	if err := s.hub.UpsertRoutineWatchState(st); err != nil {
+		log.Printf("[scheduler] commit watch state failed %s/%s: %v", st.BotID, st.RoutineID, err)
+	}
+}

@@ -103,10 +103,11 @@ func (s *Scheduler) runDreamJob(ctx context.Context, dj *dreamScheduledJob, next
 		}
 		lastDailyDate = advanceBase.In(time.Local).Format("2006-01-02")
 		scheduledAt := next
+		execCtx := s.rootCtx()
 		s.wg.Add(1)
 		go func(schedAt time.Time) {
 			defer s.wg.Done()
-			if _, err := s.executeMemoryDream(ctx, schedAt); err != nil && !errors.Is(err, ErrRoutineAlreadyRunning) && !errors.Is(err, hub.ErrHubDraining) && ctx.Err() == nil {
+			if _, err := s.executeMemoryDream(execCtx, schedAt); err != nil && !errors.Is(err, ErrRoutineAlreadyRunning) && !errors.Is(err, hub.ErrHubDraining) && execCtx.Err() == nil {
 				log.Printf("[scheduler] memory dream failed: %v", err)
 			}
 		}(scheduledAt)
@@ -149,7 +150,7 @@ func (s *Scheduler) executeMemoryDream(ctx context.Context, scheduledAt time.Tim
 		DailyAt:        memCfg.Dream.DailyAt,
 		FailoverPolicy: config.RoutineFailoverAuto,
 	}
-	if !s.shouldRunScheduled(ctx, dreamSched, slotKey) {
+	if !s.shouldRunScheduled(ctx, dreamSched, slotKey, "daily") {
 		return false, nil
 	}
 

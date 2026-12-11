@@ -1,0 +1,145 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func TestRoutineCLICreateUpsertUpdateFlags(t *testing.T) {
+	type capturedReq struct {
+		Method string
+		Path   string
+		Query  string
+		Body   map[string]any
+	}
+	var (
+		mu   sync.Mutex
+		reqs []capturedReq
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		reqs = append(reqs, capturedReq{
+			Method: r.Method,
+			Path:   r.URL.Path,
+			Query:  r.URL.RawQuery,
+			Body:   body,
+		})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"r1","ok":true}`))
+	}))
+	defer srv.Close()
+
+	t.Setenv("PEBBLE_URL", srv.URL)
+	t.Setenv("PEBBLE_BOT_ID", "ops")
+	t.Setenv("PEBBLE_API_TOKEN", "tok-test")
+	t.Setenv("PEBBLE_MCP_ROLE", "")
+
+	// 1. routine create with watchCommand, watchTimeoutSec, runAt, timezone
+	var out, errBuf bytes.Buffer
+	code := runCommand(context.Background(), []string{
+		"routine", "create",
+		"--id", "disk-watch",
+		"--name", "Disk Watch",
+		"--every-minutes", "10",
+		"--run-at", "2026-12-13 02:30",
+		"--timezone", "Asia/Shanghai",
+		"--watch-command", "df -h",
+		"--watch-timeout-sec", "45",
+		"--permission-mode", "plan",
+		"--prompt", "check disk",
+	}, t.TempDir(), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("routine create failed: code=%d stderr=%s", code, errBuf.String())
+	}
+
+	// 2. routine upsert with runAt & timezone
+	out.Reset()
+	errBuf.Reset()
+	code = runCommand(context.Background(), []string{
+		"routine", "upsert",
+		"--name", "Once Reminder",
+		"--run-at", "2026-12-13T02:30:00+08:00",
+		"--timezone", "Asia/Shanghai",
+		"--watch-command", "echo check",
+		"--watch-timeout-sec", "20",
+		"--prompt", "remind",
+	}, t.TempDir(), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("routine upsert failed: code=%d stderr=%s", code, errBuf.String())
+	}
+
+	// 3. routine update (PATCH) with partial fields
+	out.Reset()
+	errBuf.Reset()
+	code = runCommand(context.Background(), []string{
+		"routine", "update",
+		"--id", "disk-watch",
+		"--timezone", "UTC",
+		"--watch-command", "uptime",
+		"--watch-timeout-sec", "60",
+		"--run-at", "2026-12-14 09:00",
+		"--clear-webhook-secret",
+		"--enabled=false",
+	}, t.TempDir(), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("routine update failed: code=%d stderr=%s", code, errBuf.String())
+	}
+
+	// 4. routine update with no fields fails cleanly
+	out.Reset()
+	errBuf.Reset()
+	code = runCommand(context.Background(), []string{"routine", "update", "--id", "disk-watch"}, t.TempDir(), &out, &errBuf)
+	if code == 0 || !strings.Contains(errBuf.String(), "at least one field flag") {
+		t.Fatalf("expected error on empty routine update, got code=%d stderr=%s", code, errBuf.String())
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(reqs) != 3 {
+		t.Fatalf("expected 3 captured HTTP requests, got %d", len(reqs))
+	}
+
+	// Verify create
+	r0 := reqs[0]
+	if r0.Method != http.MethodPost || r0.Path != "/api/bots/ops/routines" || r0.Query != "" {
+		t.Fatalf("unexpected create request: %+v", r0)
+	}
+	if r0.Body["runAt"] != "2026-12-13 02:30" || r0.Body["timezone"] != "Asia/Shanghai" ||
+		r0.Body["watchCommand"] != "df -h" || r0.Body["watchTimeoutSec"] != float64(45) ||
+		r0.Body["permissionMode"] != "plan" {
+		t.Fatalf("unexpected create payload: %+v", r0.Body)
+	}
+
+	// Verify upsert
+	r1 := reqs[1]
+	if r1.Method != http.MethodPost || r1.Path != "/api/bots/ops/routines" || r1.Query != "upsert=1" {
+		t.Fatalf("unexpected upsert request: %+v", r1)
+	}
+	if r1.Body["runAt"] != "2026-12-13T02:30:00+08:00" || r1.Body["timezone"] != "Asia/Shanghai" ||
+		r1.Body["watchCommand"] != "echo check" || r1.Body["watchTimeoutSec"] != float64(20) {
+		t.Fatalf("unexpected upsert payload: %+v", r1.Body)
+	}
+
+	// Verify update
+	r2 := reqs[2]
+	if r2.Method != http.MethodPatch || r2.Path != "/api/bots/ops/routines/disk-watch" {
+		t.Fatalf("unexpected update request: %+v", r2)
+	}
+	if r2.Body["timezone"] != "UTC" || r2.Body["watchCommand"] != "uptime" ||
+		r2.Body["watchTimeoutSec"] != float64(60) || r2.Body["runAt"] != "2026-12-14 09:00" ||
+		r2.Body["clearWebhookSecret"] != true || r2.Body["enabled"] != false {
+		t.Fatalf("unexpected update payload: %+v", r2.Body)
+	}
+	if _, hasID := r2.Body["id"]; hasID {
+		t.Fatalf("update PATCH payload should not include id field: %+v", r2.Body)
+	}
+}

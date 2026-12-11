@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 )
 
 type IsolatedOptions struct {
@@ -28,10 +29,14 @@ type RoutinePatch struct {
 	EveryMinutes       *int    `json:"everyMinutes,omitempty"`
 	DailyAt            *string `json:"dailyAt,omitempty"`
 	Cron               *string `json:"cron,omitempty"`
+	RunAt              *string `json:"runAt,omitempty"`
+	Timezone           *string `json:"timezone,omitempty"`
 	WebhookTrigger     *bool   `json:"webhookTrigger,omitempty"`
 	WebhookSecret      *string `json:"webhookSecret,omitempty"`
 	ClearWebhookSecret *bool   `json:"clearWebhookSecret,omitempty"`
 	WebhookURL         *string `json:"webhookUrl,omitempty"`
+	WatchCommand       *string `json:"watchCommand,omitempty"`
+	WatchTimeoutSec    *int    `json:"watchTimeoutSec,omitempty"`
 	Prompt             *string `json:"prompt,omitempty"`
 	Model              *string `json:"model,omitempty"`
 	MainDelivery       *string `json:"mainDelivery,omitempty"`
@@ -325,6 +330,12 @@ func (h *Hub) UpdateRoutine(botID, routineID string, patch RoutinePatch) (config
 	if patch.Cron != nil {
 		base.Cron = strings.TrimSpace(*patch.Cron)
 	}
+	if patch.RunAt != nil {
+		base.RunAt = strings.TrimSpace(*patch.RunAt)
+	}
+	if patch.Timezone != nil {
+		base.Timezone = strings.TrimSpace(*patch.Timezone)
+	}
 	if patch.WebhookTrigger != nil {
 		base.WebhookTrigger = *patch.WebhookTrigger
 	}
@@ -335,6 +346,12 @@ func (h *Hub) UpdateRoutine(botID, routineID string, patch RoutinePatch) (config
 	}
 	if patch.WebhookURL != nil {
 		base.WebhookURL = strings.TrimSpace(*patch.WebhookURL)
+	}
+	if patch.WatchCommand != nil {
+		base.WatchCommand = strings.TrimSpace(*patch.WatchCommand)
+	}
+	if patch.WatchTimeoutSec != nil {
+		base.WatchTimeoutSec = *patch.WatchTimeoutSec
 	}
 	if patch.Prompt != nil {
 		base.Prompt = strings.TrimSpace(*patch.Prompt)
@@ -468,7 +485,12 @@ func (h *Hub) saveRoutine(botID string, raw config.ScheduleConfig, targetID stri
 	normalized := config.NormalizeSchedules(nextRawList)
 	h.setBotSchedulesLocked(lane, normalized)
 	saved := normalized[idx]
+	watchChanged := prevExpanded.EffectiveID() != "" && prevExpanded.WatchCommand != saved.WatchCommand
 	h.lanesMu.Unlock()
+
+	if watchChanged && h.store != nil {
+		_ = h.store.DeleteRoutineWatchState(botID, saved.EffectiveID())
+	}
 
 	h.InvalidateBotStatusCache(botID)
 
@@ -543,6 +565,10 @@ func (h *Hub) DeleteRoutine(botID, routineID string) error {
 	h.setBotSchedulesLocked(lane, config.NormalizeSchedules(next))
 	h.lanesMu.Unlock()
 
+	if h.store != nil {
+		_ = h.store.DeleteRoutineWatchState(botID, routineID)
+	}
+
 	h.InvalidateBotStatusCache(botID)
 
 	h.broadcast(Event{
@@ -568,8 +594,11 @@ func cleanScheduleInput(raw config.ScheduleConfig) config.ScheduleConfig {
 	raw.Name = strings.TrimSpace(raw.Name)
 	raw.DailyAt = strings.TrimSpace(raw.DailyAt)
 	raw.Cron = strings.TrimSpace(raw.Cron)
+	raw.RunAt = strings.TrimSpace(raw.RunAt)
+	raw.Timezone = strings.TrimSpace(raw.Timezone)
 	raw.WebhookSecret = strings.TrimSpace(raw.WebhookSecret)
 	raw.WebhookURL = strings.TrimSpace(raw.WebhookURL)
+	raw.WatchCommand = strings.TrimSpace(raw.WatchCommand)
 	raw.Prompt = strings.TrimSpace(raw.Prompt)
 	raw.Model = strings.TrimSpace(raw.Model)
 	raw.MainDelivery = raw.EffectiveMainDelivery()
@@ -629,6 +658,34 @@ func (h *Hub) HasDailyRunOnDate(botID, routineID, localDate string) bool {
 		return false
 	}
 	return h.store.HasDailyRunOnDate(botID, routineID, localDate)
+}
+
+func (h *Hub) HasDailyRunOnDateInLocation(botID, routineID, localDate string, loc *time.Location) bool {
+	if h.store == nil {
+		return false
+	}
+	return h.store.HasDailyRunOnDateInLocation(botID, routineID, localDate, loc)
+}
+
+func (h *Hub) HasCompletedRoutineSlotKey(slotKey string) bool {
+	if h.store == nil {
+		return false
+	}
+	return h.store.HasCompletedRoutineSlotKey(slotKey)
+}
+
+func (h *Hub) GetRoutineWatchState(botID, routineID string) (state.RoutineWatchState, bool) {
+	if h.store == nil {
+		return state.RoutineWatchState{}, false
+	}
+	return h.store.GetRoutineWatchState(botID, routineID)
+}
+
+func (h *Hub) UpsertRoutineWatchState(st state.RoutineWatchState) error {
+	if h.store == nil {
+		return nil
+	}
+	return h.store.UpsertRoutineWatchState(st)
 }
 
 func (h *Hub) MarkReceiptsInjected(ids []string) error {

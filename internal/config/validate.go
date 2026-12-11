@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/robfig/cron/v3"
 )
@@ -28,6 +29,48 @@ func ParseCron(expr string) (cron.Schedule, error) {
 	return cronParser.Parse(strings.TrimSpace(expr))
 }
 
+// ResolveLocation parses an optional IANA timezone name, falling back to time.Local when empty.
+func ResolveLocation(tz string) (*time.Location, error) {
+	tz = strings.TrimSpace(tz)
+	if tz == "" {
+		return time.Local, nil
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return nil, fmt.Errorf("invalid timezone %q: %w", tz, err)
+	}
+	return loc, nil
+}
+
+// ParseRunAt parses a one-shot runAt timestamp in RFC3339 or local-in-timezone
+// ("YYYY-MM-DD HH:MM" / "YYYY-MM-DDTHH:MM", optionally with ":SS") format.
+func ParseRunAt(raw string, loc *time.Location) (time.Time, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return time.Time{}, errors.New("runAt is empty")
+	}
+	if loc == nil {
+		loc = time.Local
+	}
+	if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
+		return t, nil
+	}
+	if t, err := time.Parse(time.RFC3339, v); err == nil {
+		return t, nil
+	}
+	for _, layout := range []string{
+		"2006-01-02 15:04",
+		"2006-01-02T15:04",
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05",
+	} {
+		if t, err := time.ParseInLocation(layout, v, loc); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("invalid runAt %q (expected RFC3339 or YYYY-MM-DD HH:MM)", raw)
+}
+
 // Validate checks that the routine has a valid ID/name, trigger, prompt, and delivery mode.
 func (s ScheduleConfig) Validate() error {
 	if strings.TrimSpace(s.Name) == "" {
@@ -39,8 +82,15 @@ func (s ScheduleConfig) Validate() error {
 	if id := strings.TrimSpace(s.ID); id != "" && !botIDRe.MatchString(id) {
 		return fmt.Errorf("invalid routine id %q (use letters, digits, - or _)", id)
 	}
+	loc, err := ResolveLocation(s.Timezone)
+	if err != nil {
+		return err
+	}
 	if s.EveryMinutes < 0 {
 		return errors.New("everyMinutes must be >= 0")
+	}
+	if s.WatchTimeoutSec < 0 || s.WatchTimeoutSec > MaxRoutineWatchTimeoutSec {
+		return fmt.Errorf("watchTimeoutSec must be between %d and %d", MinRoutineWatchTimeoutSec, MaxRoutineWatchTimeoutSec)
 	}
 	daily := strings.TrimSpace(s.DailyAt)
 	if daily != "" {
@@ -54,14 +104,20 @@ func (s ScheduleConfig) Validate() error {
 			return fmt.Errorf("invalid cron %q: %w", s.Cron, err)
 		}
 	}
+	runAt := strings.TrimSpace(s.RunAt)
+	if runAt != "" {
+		if _, err := ParseRunAt(runAt, loc); err != nil {
+			return err
+		}
+	}
 	if wurl := strings.TrimSpace(s.WebhookURL); wurl != "" && !ContainsEnvRef(wurl) {
 		u, err := url.ParseRequestURI(wurl)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return fmt.Errorf("invalid webhookUrl %q (expected http:// or https:// URL)", s.WebhookURL)
 		}
 	}
-	if s.EveryMinutes == 0 && daily == "" && cronExpr == "" && !s.WebhookTrigger {
-		return errors.New("at least one trigger (everyMinutes, dailyAt, cron, or webhookTrigger) is required")
+	if s.EveryMinutes == 0 && daily == "" && cronExpr == "" && runAt == "" && !s.WebhookTrigger {
+		return errors.New("at least one trigger (everyMinutes, dailyAt, cron, runAt, or webhookTrigger) is required")
 	}
 	switch strings.ToLower(strings.TrimSpace(s.MainDelivery)) {
 	case "", RoutineDeliveryReceipt, RoutineDeliveryNotify, RoutineDeliveryNone:
@@ -588,6 +644,9 @@ func normalizeSchedules(in []ScheduleConfig, expand bool) []ScheduleConfig {
 		sc.Name = strings.TrimSpace(sc.Name)
 		sc.DailyAt = strings.TrimSpace(sc.DailyAt)
 		sc.Cron = strings.TrimSpace(sc.Cron)
+		sc.RunAt = strings.TrimSpace(sc.RunAt)
+		sc.Timezone = strings.TrimSpace(sc.Timezone)
+		sc.WatchCommand = strings.TrimSpace(sc.WatchCommand)
 		if expand {
 			sc.WebhookSecret = strings.TrimSpace(expandEnv(sc.WebhookSecret))
 			sc.WebhookURL = strings.TrimSpace(expandEnv(sc.WebhookURL))

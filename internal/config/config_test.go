@@ -349,11 +349,70 @@ func TestScheduleConfigNormalizationAndValidation(t *testing.T) {
 		{Name: "six-sec", Cron: "*/15 * * * * *", Prompt: "x"},
 		{Name: "every-sec", Cron: "@every 30s", Prompt: "x"},
 		{Name: "hook-only", WebhookTrigger: true, WebhookURL: "https://hooks.example.com/notify", Prompt: "x"},
+		{Name: "once-rfc3339", RunAt: "2026-12-13T02:30:00+08:00", Prompt: "remind"},
+		{Name: "once-local", RunAt: "2026-12-13 02:30", Timezone: "Asia/Shanghai", Prompt: "remind"},
+		{Name: "once-iso-local", RunAt: "2026-12-13T02:30", Timezone: "America/New_York", Prompt: "remind"},
+		{Name: "watch-valid", EveryMinutes: 5, WatchCommand: "echo ${HOME}", WatchTimeoutSec: 45, Prompt: "check"},
 	}
 	for i, s := range validCronAndWebhook {
 		if err := s.Validate(); err != nil {
 			t.Fatalf("valid case %d (%+v) unexpectedly failed: %v", i, s, err)
 		}
+	}
+
+	extraInvalid := []ScheduleConfig{
+		{Name: "bad-tz", DailyAt: "09:00", Timezone: "Mars/Olympus", Prompt: "x"},
+		{Name: "bad-runat", RunAt: "tomorrow morning", Prompt: "x"},
+		{Name: "neg-watch-timeout", EveryMinutes: 5, WatchCommand: "echo hi", WatchTimeoutSec: -1, Prompt: "x"},
+		{Name: "over-watch-timeout", EveryMinutes: 5, WatchCommand: "echo hi", WatchTimeoutSec: 301, Prompt: "x"},
+	}
+	for i, s := range extraInvalid {
+		if err := s.Validate(); err == nil {
+			t.Fatalf("extra invalid case %d (%+v) should have failed Validate", i, s)
+		}
+	}
+
+	// EffectiveWatchTimeoutSec default & clamping
+	if got := (ScheduleConfig{}).EffectiveWatchTimeoutSec(); got != DefaultRoutineWatchTimeoutSec {
+		t.Fatalf("default EffectiveWatchTimeoutSec = %d, want %d", got, DefaultRoutineWatchTimeoutSec)
+	}
+	if got := (ScheduleConfig{WatchTimeoutSec: 12}).EffectiveWatchTimeoutSec(); got != 12 {
+		t.Fatalf("explicit EffectiveWatchTimeoutSec = %d, want 12", got)
+	}
+	if got := (ScheduleConfig{WatchTimeoutSec: 999}).EffectiveWatchTimeoutSec(); got != MaxRoutineWatchTimeoutSec {
+		t.Fatalf("clamped EffectiveWatchTimeoutSec = %d, want %d", got, MaxRoutineWatchTimeoutSec)
+	}
+
+	// ParseRunAt respects Timezone for local timestamps and explicit offset for RFC3339.
+	shLoc, err := ResolveLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tLocal, err := ParseRunAt("2026-12-13 02:30", shLoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tRFC, err := ParseRunAt("2026-12-13T02:30:00+08:00", shLoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tLocal.Equal(tRFC) {
+		t.Fatalf("ParseRunAt local (%v) != RFC3339 (%v)", tLocal, tRFC)
+	}
+
+	// WatchCommand shell variable syntax must NOT be expanded during config Load.
+	watchCfgPath := filepath.Join(cfgDir, "watch.json")
+	watchCfg := `{"bots":[{"id":"ops","schedules":[{"name":"Watch Env","everyMinutes":5,"watchCommand":"echo ${TEST_API_SECRET}","watchTimeoutSec":15,"timezone":"Asia/Shanghai","prompt":"check"}]}]}`
+	if err := os.WriteFile(watchCfgPath, []byte(watchCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loadedWatch, _, err := Load(root, watchCfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotWatch := loadedWatch.Bots[0].Schedules[0]
+	if gotWatch.WatchCommand != "echo ${TEST_API_SECRET}" || gotWatch.WatchTimeoutSec != 15 || gotWatch.Timezone != "Asia/Shanghai" {
+		t.Fatalf("unexpected loaded watch schedule: %+v", gotWatch)
 	}
 }
 

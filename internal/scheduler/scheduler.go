@@ -74,6 +74,7 @@ type Scheduler struct {
 	firstUnreachableAt map[string]time.Time
 	probeInterval      time.Duration
 	nowFn              func() time.Time
+	webhookBackoffs    []time.Duration
 }
 
 func New(h *hub.Hub) *Scheduler {
@@ -110,6 +111,26 @@ func (s *Scheduler) currentTime() time.Time {
 		return fn()
 	}
 	return time.Now()
+}
+
+func (s *Scheduler) rootCtx() context.Context {
+	s.mu.Lock()
+	ctx := s.ctx
+	s.mu.Unlock()
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+func (s *Scheduler) effectiveWebhookBackoffs() []time.Duration {
+	s.probeMu.Lock()
+	b := s.webhookBackoffs
+	s.probeMu.Unlock()
+	if b != nil {
+		return b
+	}
+	return defaultWebhookRetryBackoff
 }
 
 func jobKey(botID, routineID string) string {
@@ -155,7 +176,14 @@ func (s *Scheduler) Sync() {
 					hasCron = true
 				}
 			}
-			if !hasInterval && !hasDaily && !hasCron {
+			hasRunAt := false
+			if strings.TrimSpace(sched.RunAt) != "" {
+				loc := scheduleLocation(sched.Timezone)
+				if _, err := config.ParseRunAt(sched.RunAt, loc); err == nil {
+					hasRunAt = true
+				}
+			}
+			if !hasInterval && !hasDaily && !hasCron && !hasRunAt {
 				continue
 			}
 			key := jobKey(bot.ID, sched.EffectiveID())
@@ -164,6 +192,7 @@ func (s *Scheduler) Sync() {
 	}
 
 	memCfg := s.hub.MemoryConfig()
+	var completedOnceToDisable []wantEntry
 
 	s.mu.Lock()
 	if s.ctx == nil || s.ctx.Err() != nil {
@@ -183,8 +212,14 @@ func (s *Scheduler) Sync() {
 		if _, exists := s.jobs[key]; exists {
 			continue
 		}
+		initInterval, initDaily, initCron, initOnce, initNext := s.computeNext(want.bot.ID, want.spec, s.currentTime())
+		if initNext.IsZero() {
+			if isPureOneShot(want.spec) {
+				completedOnceToDisable = append(completedOnceToDisable, want)
+			}
+			continue
+		}
 		jctx, cancel := context.WithCancel(s.ctx)
-		initInterval, initDaily, initCron, initNext := s.computeNext(want.bot.ID, want.spec, s.currentTime())
 		job := &scheduledJob{
 			key:    key,
 			botID:  want.bot.ID,
@@ -194,7 +229,7 @@ func (s *Scheduler) Sync() {
 		}
 		s.jobs[key] = job
 		s.wg.Add(1)
-		go s.runJob(jctx, job, initInterval, initDaily, initCron, initNext)
+		go s.runJob(jctx, job, initInterval, initDaily, initCron, initOnce, initNext)
 		started++
 		log.Printf("[scheduler] armed %s (%s)", key, describeSchedule(want.spec))
 	}
@@ -202,6 +237,10 @@ func (s *Scheduler) Sync() {
 	total := len(s.jobs)
 	dreamArmed := s.dreamJob != nil
 	s.mu.Unlock()
+
+	for _, item := range completedOnceToDisable {
+		s.disableOneShotRoutine(item.bot.ID, item.spec.EffectiveID(), item.spec)
+	}
 
 	if total == 0 && started == 0 && !dreamArmed {
 		log.Printf("[scheduler] no active schedules configured")
@@ -256,6 +295,56 @@ func (s *Scheduler) TriggerWebhook(ctx context.Context, botID, routineID, payloa
 	return s.trigger(ctx, botID, routineID, "webhook", payload)
 }
 
+// StartRunNowAsync atomically validates and reserves the routine execution slot,
+// launching the isolated turn asynchronously via hub background execution.
+func (s *Scheduler) StartRunNowAsync(ctx context.Context, botID, routineID string) error {
+	return s.startTriggerAsync(ctx, botID, routineID, "manual", "")
+}
+
+// StartWebhookAsync atomically validates and reserves the routine execution slot,
+// launching the webhook-triggered turn asynchronously via hub background execution.
+func (s *Scheduler) StartWebhookAsync(ctx context.Context, botID, routineID, payload string) error {
+	return s.startTriggerAsync(ctx, botID, routineID, "webhook", payload)
+}
+
+func (s *Scheduler) startTriggerAsync(ctx context.Context, botID, routineID, triggerName, webhookPayload string) error {
+	if s.hub.IsDraining() {
+		return hub.ErrHubDraining
+	}
+	bot, ok := s.hub.GetBot(botID)
+	if !ok {
+		return fmt.Errorf("bot %q not found: %w", botID, hub.ErrBotNotFound)
+	}
+	var target *config.ScheduleConfig
+	for i := range bot.Schedules {
+		if bot.Schedules[i].EffectiveID() == routineID {
+			sc := bot.Schedules[i]
+			target = &sc
+			break
+		}
+	}
+	if target == nil {
+		return fmt.Errorf("routine %q not found: %w", routineID, hub.ErrRoutineNotFound)
+	}
+	rid := target.EffectiveID()
+	key := jobKey(botID, rid)
+	if !s.tryStartRun(key) {
+		return ErrRoutineAlreadyRunning
+	}
+	s.wg.Add(1)
+	started := s.hub.GoBackground(func() {
+		defer s.wg.Done()
+		defer s.finishRun(key)
+		_, _ = s.executeReserved(ctx, botID, *target, triggerName, webhookPayload, time.Time{}, "")
+	})
+	if !started {
+		s.wg.Done()
+		s.finishRun(key)
+		return hub.ErrHubClosed
+	}
+	return nil
+}
+
 func (s *Scheduler) trigger(ctx context.Context, botID, routineID, triggerName, webhookPayload string) (*state.RoutineRun, error) {
 	bot, ok := s.hub.GetBot(botID)
 	if !ok {
@@ -275,20 +364,44 @@ func (s *Scheduler) trigger(ctx context.Context, botID, routineID, triggerName, 
 	return s.execute(ctx, botID, *target, triggerName, webhookPayload)
 }
 
-func (s *Scheduler) computeNext(botID string, spec config.ScheduleConfig, now time.Time) (intervalNext, dailyNext, cronNext, next time.Time) {
+func scheduleLocation(tz string) *time.Location {
+	loc, err := config.ResolveLocation(tz)
+	if err != nil || loc == nil {
+		return time.Local
+	}
+	return loc
+}
+
+func isPureOneShot(spec config.ScheduleConfig) bool {
+	return strings.TrimSpace(spec.RunAt) != "" &&
+		spec.EveryMinutes <= 0 &&
+		!parseDailyAt(spec.DailyAt) &&
+		strings.TrimSpace(spec.Cron) == ""
+}
+
+func (s *Scheduler) computeNext(botID string, spec config.ScheduleConfig, now time.Time) (intervalNext, dailyNext, cronNext, onceNext, next time.Time) {
+	loc := scheduleLocation(spec.Timezone)
 	if spec.EveryMinutes > 0 {
 		intervalNext = now.Add(time.Duration(spec.EveryMinutes) * time.Minute)
 	}
 	if parseDailyAt(spec.DailyAt) {
-		ranToday := s.hub.HasDailyRunOnDate(botID, spec.EffectiveID(), now.In(time.Local).Format("2006-01-02"))
-		dailyNext = nextDailyTime(now, spec.DailyAt, ranToday)
+		ranToday := s.hub.HasDailyRunOnDateInLocation(botID, spec.EffectiveID(), now.In(loc).Format("2006-01-02"), loc)
+		dailyNext = nextDailyTimeInLocation(now, spec.DailyAt, ranToday, loc)
 	}
 	if strings.TrimSpace(spec.Cron) != "" {
 		if cs, err := config.ParseCron(spec.Cron); err == nil {
-			cronNext = cs.Next(now.In(time.Local))
+			cronNext = cs.Next(now.In(loc))
 		}
 	}
-	return intervalNext, dailyNext, cronNext, earliestNonZero(intervalNext, dailyNext, cronNext)
+	if strings.TrimSpace(spec.RunAt) != "" {
+		if target, err := config.ParseRunAt(spec.RunAt, loc); err == nil {
+			onceSlotKey := buildRoutineSlotKey(botID, spec.EffectiveID(), spec, target, "once")
+			if !s.hub.HasCompletedRoutineSlotKey(onceSlotKey) {
+				onceNext = target
+			}
+		}
+	}
+	return intervalNext, dailyNext, cronNext, onceNext, earliestNonZero(intervalNext, dailyNext, cronNext, onceNext)
 }
 
 const (
@@ -324,14 +437,15 @@ func sleepUntilScheduled(ctx context.Context, target time.Time, nowFn func() tim
 	}
 }
 
-func (s *Scheduler) runJob(ctx context.Context, job *scheduledJob, intervalNext, dailyNext, cronNext, next time.Time) {
+func (s *Scheduler) runJob(ctx context.Context, job *scheduledJob, intervalNext, dailyNext, cronNext, onceNext, next time.Time) {
 	defer s.wg.Done()
 
+	loc := scheduleLocation(job.spec.Timezone)
 	hasDaily := parseDailyAt(job.spec.DailyAt)
 	lastDailyDate := ""
 	if hasDaily {
-		today := s.currentTime().In(time.Local).Format("2006-01-02")
-		if s.hub.HasDailyRunOnDate(job.botID, job.spec.EffectiveID(), today) {
+		today := s.currentTime().In(loc).Format("2006-01-02")
+		if s.hub.HasDailyRunOnDateInLocation(job.botID, job.spec.EffectiveID(), today, loc) {
 			lastDailyDate = today
 		}
 	}
@@ -344,6 +458,7 @@ func (s *Scheduler) runJob(ctx context.Context, job *scheduledJob, intervalNext,
 
 	for {
 		if next.IsZero() {
+			job.setNext(time.Time{})
 			return
 		}
 		job.setNext(next)
@@ -359,22 +474,28 @@ func (s *Scheduler) runJob(ctx context.Context, job *scheduledJob, intervalNext,
 			advanceBase = next
 		}
 
+		firedOnce := !onceNext.IsZero() && !advanceBase.Before(onceNext)
 		firedInterval := !intervalNext.IsZero() && !advanceBase.Before(intervalNext)
 		firedDaily := !dailyNext.IsZero() && !advanceBase.Before(dailyNext)
 		firedCron := cronSched != nil && !cronNext.IsZero() && !advanceBase.Before(cronNext)
 
+		if firedOnce {
+			onceNext = time.Time{}
+		}
 		if firedInterval {
 			intervalNext = advanceBase.Add(time.Duration(job.spec.EveryMinutes) * time.Minute)
 		}
 		if firedDaily {
-			lastDailyDate = advanceBase.In(time.Local).Format("2006-01-02")
+			lastDailyDate = advanceBase.In(loc).Format("2006-01-02")
 		}
 		if firedCron {
-			cronNext = cronSched.Next(advanceBase.In(time.Local))
+			cronNext = cronSched.Next(advanceBase.In(loc))
 		}
 
 		slotKind := "schedule"
 		switch {
+		case firedOnce:
+			slotKind = "once"
 		case firedDaily:
 			slotKind = "daily"
 		case firedInterval:
@@ -383,12 +504,14 @@ func (s *Scheduler) runJob(ctx context.Context, job *scheduledJob, intervalNext,
 			slotKind = "cron"
 		}
 
-		// Run asynchronously so a slow LLM turn never delays the timer loop.
+		// Detach execution from per-job timer context so Sync() config updates do not
+		// cancel in-flight runs; hub shutdown cancels root s.ctx.
+		execCtx := s.rootCtx()
 		scheduledAt := next
 		s.wg.Add(1)
 		go func(spec config.ScheduleConfig, schedAt time.Time, kind string) {
 			defer s.wg.Done()
-			if _, err := s.executeWithSlotKind(ctx, job.botID, spec, "schedule", "", schedAt, kind); err != nil && !errors.Is(err, ErrRoutineAlreadyRunning) && !errors.Is(err, hub.ErrHubDraining) && ctx.Err() == nil {
+			if _, err := s.executeWithSlotKind(execCtx, job.botID, spec, "schedule", "", schedAt, kind); err != nil && !errors.Is(err, ErrRoutineAlreadyRunning) && !errors.Is(err, hub.ErrHubDraining) && execCtx.Err() == nil {
 				log.Printf("[scheduler] failed %s/%s: %v", job.botID, spec.EffectiveID(), err)
 			}
 		}(job.spec, scheduledAt, slotKind)
@@ -399,14 +522,14 @@ func (s *Scheduler) runJob(ctx context.Context, job *scheduledJob, intervalNext,
 		}
 		dailyNext = time.Time{}
 		if hasDaily {
-			today := now.In(time.Local).Format("2006-01-02")
-			ranToday := lastDailyDate == today || s.hub.HasDailyRunOnDate(job.botID, job.spec.EffectiveID(), today)
+			today := now.In(loc).Format("2006-01-02")
+			ranToday := lastDailyDate == today || s.hub.HasDailyRunOnDateInLocation(job.botID, job.spec.EffectiveID(), today, loc)
 			if ranToday {
 				lastDailyDate = today
 			}
-			dailyNext = nextDailyTime(now, job.spec.DailyAt, ranToday)
+			dailyNext = nextDailyTimeInLocation(now, job.spec.DailyAt, ranToday, loc)
 		}
-		next = earliestNonZero(intervalNext, dailyNext, cronNext)
+		next = earliestNonZero(intervalNext, dailyNext, cronNext, onceNext)
 	}
 }
 
@@ -449,28 +572,38 @@ func isSubMinuteCron(expr string) bool {
 	return !t1.IsZero() && !t2.IsZero() && t2.Sub(t1) < time.Minute
 }
 
-func buildRoutineSlotKey(botID, rid string, sched config.ScheduleConfig, slotAt time.Time, slotKind string) string {
+func inferSlotKind(sched config.ScheduleConfig, slotKind string) string {
 	kind := strings.TrimSpace(slotKind)
-	if kind == "" {
-		hasDaily := parseDailyAt(sched.DailyAt)
-		hasInterval := sched.EveryMinutes > 0
-		hasCron := strings.TrimSpace(sched.Cron) != ""
-		switch {
-		case hasDaily && !hasInterval && !hasCron:
-			kind = "daily"
-		case hasInterval && !hasDaily:
-			kind = "interval"
-		case hasCron && !hasDaily:
-			kind = "cron"
-		}
+	if kind != "" {
+		return kind
 	}
+	hasDaily := parseDailyAt(sched.DailyAt)
+	hasInterval := sched.EveryMinutes > 0
+	hasCron := strings.TrimSpace(sched.Cron) != ""
+	hasRunAt := strings.TrimSpace(sched.RunAt) != ""
+	switch {
+	case hasRunAt && !hasDaily && !hasInterval && !hasCron:
+		return "once"
+	case hasDaily && !hasInterval && !hasCron:
+		return "daily"
+	case hasInterval && !hasDaily:
+		return "interval"
+	case hasCron && !hasDaily:
+		return "cron"
+	default:
+		return ""
+	}
+}
+
+func buildRoutineSlotKey(botID, rid string, sched config.ScheduleConfig, slotAt time.Time, slotKind string) string {
+	kind := inferSlotKind(sched, slotKind)
 	tsFmt := "2006-01-02T15:04"
-	if kind == "cron" && isSubMinuteCron(sched.Cron) {
+	if kind == "once" || (kind == "cron" && isSubMinuteCron(sched.Cron)) {
 		tsFmt = "2006-01-02T15:04:05"
 	}
 	stamp := slotAt.UTC().Format(tsFmt)
 	switch kind {
-	case "daily", "interval", "cron":
+	case "once", "daily", "interval", "cron":
 		return fmt.Sprintf("%s:%s:%s:%s", botID, rid, kind, stamp)
 	default:
 		return fmt.Sprintf("%s:%s:%s", botID, rid, stamp)
@@ -484,6 +617,35 @@ func isCancelledError(ctx context.Context, err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, hub.ErrHubDraining)
 }
 
+func (s *Scheduler) disableOneShotRoutine(botID, rid string, sched config.ScheduleConfig) {
+	if !isPureOneShot(sched) {
+		return
+	}
+	list, err := s.hub.ListRoutines(botID)
+	if err != nil {
+		return
+	}
+	matched := false
+	for _, cur := range list {
+		if cur.EffectiveID() == rid {
+			if !cur.IsEnabled() || strings.TrimSpace(cur.RunAt) != strings.TrimSpace(sched.RunAt) {
+				return
+			}
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return
+	}
+	disabled := false
+	if _, err := s.hub.UpdateRoutine(botID, rid, hub.RoutinePatch{Enabled: &disabled}); err != nil {
+		log.Printf("[scheduler] failed to auto-disable one-shot routine %s/%s: %v", botID, rid, err)
+		return
+	}
+	log.Printf("[scheduler] auto-disabled completed one-shot routine %s/%s", botID, rid)
+}
+
 func (s *Scheduler) executeWithSlotKind(ctx context.Context, botID string, sched config.ScheduleConfig, trigger, webhookPayload string, scheduledAt time.Time, slotKind string) (*state.RoutineRun, error) {
 	if s.hub.IsDraining() {
 		return nil, hub.ErrHubDraining
@@ -494,22 +656,41 @@ func (s *Scheduler) executeWithSlotKind(ctx context.Context, botID string, sched
 		return nil, ErrRoutineAlreadyRunning
 	}
 	defer s.finishRun(key)
+	return s.executeReserved(ctx, botID, sched, trigger, webhookPayload, scheduledAt, slotKind)
+}
 
+func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched config.ScheduleConfig, trigger, webhookPayload string, scheduledAt time.Time, slotKind string) (*state.RoutineRun, error) {
+	if s.hub.IsDraining() {
+		return nil, hub.ErrHubDraining
+	}
+	rid := sched.EffectiveID()
 	bot, ok := s.hub.GetBot(botID)
 	if !ok {
 		return nil, fmt.Errorf("bot %q not found: %w", botID, hub.ErrBotNotFound)
 	}
 
+	effectiveSlotKind := inferSlotKind(sched, slotKind)
 	slotAt := scheduledAt
 	if slotAt.IsZero() {
 		slotAt = s.currentTime()
 	}
 	slotKey := ""
 	if trigger == "schedule" {
-		slotKey = buildRoutineSlotKey(botID, rid, sched, slotAt, slotKind)
-		if !s.shouldRunScheduled(ctx, sched, slotKey) {
+		slotKey = buildRoutineSlotKey(botID, rid, sched, slotAt, effectiveSlotKind)
+		if !s.shouldRunScheduled(ctx, sched, slotKey, effectiveSlotKind) {
 			return nil, nil
 		}
+	}
+
+	watchOut, watchErr := s.prepareWatchProbe(ctx, bot, sched, trigger)
+	if watchErr != nil {
+		return nil, watchErr
+	}
+	if watchOut.skip {
+		if trigger == "schedule" && effectiveSlotKind == "once" {
+			s.disableOneShotRoutine(botID, rid, sched)
+		}
+		return nil, nil
 	}
 
 	log.Printf("[scheduler] firing %s/%s (%s)", botID, rid, trigger)
@@ -523,6 +704,9 @@ func (s *Scheduler) executeWithSlotKind(ctx context.Context, botID string, sched
 	)
 	if strings.TrimSpace(webhookPayload) != "" {
 		prompt += "\n\n[Webhook Payload]\n" + strings.TrimSpace(webhookPayload)
+	}
+	if watchOut.promptSuffix != "" {
+		prompt += watchOut.promptSuffix
 	}
 
 	delivery := sched.EffectiveMainDelivery()
@@ -556,7 +740,7 @@ func (s *Scheduler) executeWithSlotKind(ctx context.Context, botID string, sched
 	if err != nil {
 		finished := s.currentTime()
 		recSlotKey := slotKey
-		if isCancelledError(ctx, err) {
+		if isCancelledError(ctx, err) || effectiveSlotKind == "once" {
 			recSlotKey = ""
 		}
 		run := state.RoutineRun{
@@ -586,7 +770,7 @@ func (s *Scheduler) executeWithSlotKind(ctx context.Context, botID string, sched
 		_, _ = s.hub.CancelTask(task.ID)
 		finished := s.currentTime()
 		recSlotKey := slotKey
-		if isCancelledError(ctx, waitErr) {
+		if isCancelledError(ctx, waitErr) || effectiveSlotKind == "once" {
 			recSlotKey = ""
 		}
 		run := state.RoutineRun{
@@ -651,8 +835,8 @@ func (s *Scheduler) executeWithSlotKind(ctx context.Context, botID string, sched
 		run.Status = "error"
 		run.Error = errText
 		run.Output = strings.TrimSpace(finishedTask.Output)
-		if finishedTask.Status == state.TaskStatusCancelled || (ctx != nil && ctx.Err() != nil) {
-			// Do not permanently poison slot_key when a run was cancelled before completion.
+		if finishedTask.Status == state.TaskStatusCancelled || (ctx != nil && ctx.Err() != nil) || effectiveSlotKind == "once" {
+			// Do not permanently poison slot_key when cancelled or when a one-shot run fails.
 			run.SlotKey = ""
 		}
 		saved, recErr := s.hub.RecordRoutineRun(run)
@@ -669,6 +853,10 @@ func (s *Scheduler) executeWithSlotKind(ctx context.Context, botID string, sched
 		if recErr == nil {
 			run = saved
 		}
+		s.commitWatchState(watchOut.pendingState)
+		if trigger == "schedule" && effectiveSlotKind == "once" {
+			s.disableOneShotRoutine(botID, rid, sched)
+		}
 		s.hub.BroadcastRoutineRun(run)
 		log.Printf("[scheduler] silent %s/%s in %dms", botID, rid, run.DurationMs)
 		return &run, nil
@@ -677,10 +865,14 @@ func (s *Scheduler) executeWithSlotKind(ctx context.Context, botID string, sched
 	run.Status = "ok"
 	run.Output = strings.TrimSpace(finishedTask.Output)
 
+	effectiveDelivery := delivery
 	if delivery == config.RoutineDeliveryNotify {
 		msg := fmt.Sprintf("[Routine notification: %s]\n%s", sched.Name, run.Output)
 		if _, sendErr := s.hub.Send(ctx, botID, msg, hub.SendOptions{Source: "routine:" + sched.Name}); sendErr != nil {
-			log.Printf("[scheduler] main notify failed %s/%s: %v", botID, rid, sendErr)
+			log.Printf("[scheduler] main notify failed %s/%s, falling back to receipt: %v", botID, rid, sendErr)
+			effectiveDelivery = config.RoutineDeliveryReceipt
+			run.Delivery = config.RoutineDeliveryReceipt
+			run.InjectedAt = ""
 		} else {
 			run.InjectedAt = time.Now().UTC().Format(time.RFC3339)
 		}
@@ -691,15 +883,20 @@ func (s *Scheduler) executeWithSlotKind(ctx context.Context, botID string, sched
 		run = saved
 	}
 
-	if delivery == config.RoutineDeliveryReceipt {
+	if effectiveDelivery == config.RoutineDeliveryReceipt {
 		s.hub.AppendRoutineReceipt(botID, sched.Name, run.Output, run.DurationMs, run.CostUSD, run.InputTokens, run.OutputTokens)
 	}
 
+	s.commitWatchState(watchOut.pendingState)
+	if trigger == "schedule" && effectiveSlotKind == "once" {
+		s.disableOneShotRoutine(botID, rid, sched)
+	}
+
 	s.hub.BroadcastRoutineRun(run)
-	log.Printf("[scheduler] done %s/%s in %dms (delivery=%s)", botID, rid, run.DurationMs, delivery)
+	log.Printf("[scheduler] done %s/%s in %dms (delivery=%s)", botID, rid, run.DurationMs, effectiveDelivery)
 
 	if strings.TrimSpace(sched.WebhookURL) != "" {
-		if werr := postWebhook(ctx, bot, sched, run); werr != nil {
+		if werr := postWebhookWithBackoffs(ctx, bot, sched, run, s.effectiveWebhookBackoffs()); werr != nil {
 			log.Printf("[scheduler] webhook post failed %s/%s: %v", botID, rid, werr)
 		}
 	}
@@ -860,9 +1057,14 @@ func (s *Scheduler) probeHigherPeersOnce(ctx context.Context) (anyAlive bool, mi
 	return anyAlive, minUnreachable, true
 }
 
-func (s *Scheduler) shouldRunScheduled(ctx context.Context, sched config.ScheduleConfig, slotKey string) bool {
+func (s *Scheduler) shouldRunScheduled(ctx context.Context, sched config.ScheduleConfig, slotKey, slotKind string) bool {
 	if slotKey != "" {
-		if store := s.hub.Store(); store != nil && store.HasRoutineSlotKey(slotKey) {
+		if slotKind == "once" {
+			if s.hub.HasCompletedRoutineSlotKey(slotKey) {
+				log.Printf("[scheduler] skipped %s (once slotKey=%s already completed)", sched.EffectiveID(), slotKey)
+				return false
+			}
+		} else if store := s.hub.Store(); store != nil && store.HasRoutineSlotKey(slotKey) {
 			log.Printf("[scheduler] skipped %s (slotKey=%s already recorded)", sched.EffectiveID(), slotKey)
 			return false
 		}
@@ -949,13 +1151,20 @@ func parseDailyAt(v string) bool {
 }
 
 func nextDailyTime(now time.Time, hhmm string, ranToday bool) time.Time {
+	return nextDailyTimeInLocation(now, hhmm, ranToday, time.Local)
+}
+
+func nextDailyTimeInLocation(now time.Time, hhmm string, ranToday bool, loc *time.Location) time.Time {
+	if loc == nil {
+		loc = time.Local
+	}
 	hh, _ := strconv.Atoi(hhmm[:2])
 	mm, _ := strconv.Atoi(hhmm[3:])
-	locNow := now.In(time.Local)
+	locNow := now.In(loc)
 	if !ranToday && locNow.Format("15:04") == hhmm {
 		return now
 	}
-	todayTarget := time.Date(locNow.Year(), locNow.Month(), locNow.Day(), hh, mm, 0, 0, locNow.Location())
+	todayTarget := time.Date(locNow.Year(), locNow.Month(), locNow.Day(), hh, mm, 0, 0, loc)
 	if !ranToday && locNow.Before(todayTarget) {
 		return todayTarget
 	}
@@ -986,15 +1195,34 @@ func describeSchedule(spec config.ScheduleConfig) string {
 	if strings.TrimSpace(spec.Cron) != "" {
 		parts = append(parts, "cron "+strings.TrimSpace(spec.Cron))
 	}
+	if strings.TrimSpace(spec.RunAt) != "" {
+		parts = append(parts, "once "+strings.TrimSpace(spec.RunAt))
+	}
+	if strings.TrimSpace(spec.Timezone) != "" {
+		parts = append(parts, "tz "+strings.TrimSpace(spec.Timezone))
+	}
+	if strings.TrimSpace(spec.WatchCommand) != "" {
+		parts = append(parts, "watch")
+	}
 	if spec.WebhookTrigger {
 		parts = append(parts, "webhook")
 	}
 	return strings.Join(parts, ", ")
 }
 
-var webhookHTTPClient = &http.Client{Timeout: 15 * time.Second}
+var (
+	webhookHTTPClient          = &http.Client{Timeout: 15 * time.Second}
+	defaultWebhookRetryBackoff = []time.Duration{1 * time.Second, 3 * time.Second}
+)
 
 func postWebhook(ctx context.Context, bot config.BotConfig, sched config.ScheduleConfig, run state.RoutineRun) error {
+	return postWebhookWithBackoffs(ctx, bot, sched, run, defaultWebhookRetryBackoff)
+}
+
+func postWebhookWithBackoffs(ctx context.Context, bot config.BotConfig, sched config.ScheduleConfig, run state.RoutineRun, backoffs []time.Duration) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	rawURL := strings.TrimSpace(sched.WebhookURL)
 	if rawURL == "" {
 		return nil
@@ -1021,20 +1249,54 @@ func postWebhook(ctx context.Context, bot config.BotConfig, sched config.Schedul
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("build request to %s: %w", host, err)
-	}
-	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := webhookHTTPClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("post to %s: %w", host, err)
+	if backoffs == nil {
+		backoffs = defaultWebhookRetryBackoff
 	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode >= 300 {
-		return fmt.Errorf("host %s returned HTTP %d", host, resp.StatusCode)
+	maxAttempts := len(backoffs) + 1
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if ctx != nil && ctx.Err() != nil {
+			return fmt.Errorf("post to %s: %w", host, ctx.Err())
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(body))
+		if err != nil {
+			return fmt.Errorf("build request to %s: %w", host, err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+
+		resp, err := webhookHTTPClient.Do(req)
+		if err != nil {
+			lastErr = fmt.Errorf("post to %s: %w", host, err)
+			if ctx != nil && ctx.Err() != nil {
+				return lastErr
+			}
+		} else {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			if resp.StatusCode < 300 {
+				return nil
+			}
+			lastErr = fmt.Errorf("host %s returned HTTP %d", host, resp.StatusCode)
+			if resp.StatusCode >= 400 && resp.StatusCode < 500 &&
+				resp.StatusCode != http.StatusTooManyRequests &&
+				resp.StatusCode != http.StatusRequestTimeout {
+				return lastErr
+			}
+		}
+
+		if attempt < maxAttempts-1 {
+			delay := backoffs[attempt]
+			if delay > 0 {
+				timer := time.NewTimer(delay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return fmt.Errorf("post to %s: %w", host, ctx.Err())
+				case <-timer.C:
+				}
+			}
+		}
 	}
-	return nil
+	return lastErr
 }

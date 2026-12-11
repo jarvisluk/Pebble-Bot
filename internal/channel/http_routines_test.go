@@ -12,6 +12,8 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -290,5 +292,156 @@ func TestRoutineWebhookDetachesFromRequestContext(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for detached routine webhook to complete")
+	}
+}
+
+func TestRoutineDTOFieldsAndAsyncConcurrent409(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bh := &blockingTestHarness{
+		kind:    "opencode",
+		started: make(chan struct{}, 32),
+		release: make(chan struct{}, 32),
+		done:    make(chan error, 32),
+	}
+	reg := harness.NewRegistry()
+	reg.Register(bh)
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots: []config.BotConfig{
+			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"},
+		},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+
+	sched := scheduler.New(h)
+	h.SetOnSchedulesChanged(sched.Sync)
+	sctx, scancel := context.WithCancel(context.Background())
+	defer func() {
+		scancel()
+		sched.Wait()
+	}()
+	sched.Start(sctx)
+
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	srv.SetScheduler(sched)
+	defer srv.Shutdown(t.Context())
+	mux := srv.srv.Handler
+
+	// 1. Create + PATCH + GET DTO exposes runAt, timezone, watchCommand, watchTimeoutSec.
+	createBody := `{"id":"watch-hook","name":"Watch Hook","runAt":"2026-12-20 08:30","timezone":"Asia/Shanghai","watchCommand":"echo hi","watchTimeoutSec":45,"webhookTrigger":true,"webhookSecret":"sec-async","prompt":"check"}`
+	createReq := httptest.NewRequest(http.MethodPost, "/api/bots/ops/routines", bytes.NewBufferString(createBody))
+	createReq.Host = "127.0.0.1:3789"
+	createRec := httptest.NewRecorder()
+	mux.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("POST routine failed: %d %s", createRec.Code, createRec.Body.String())
+	}
+	gotBody := createRec.Body.String()
+	for _, want := range []string{`"runAt":"2026-12-20 08:30"`, `"timezone":"Asia/Shanghai"`, `"watchCommand":"echo hi"`, `"watchTimeoutSec":45`} {
+		if !strings.Contains(gotBody, want) {
+			t.Fatalf("expected %s in create DTO, got: %s", want, gotBody)
+		}
+	}
+
+	patchReq := httptest.NewRequest(http.MethodPatch, "/api/bots/ops/routines/watch-hook", bytes.NewBufferString(`{"timezone":"UTC","watchCommand":"","watchTimeoutSec":20}`))
+	patchReq.Host = "127.0.0.1:3789"
+	patchRec := httptest.NewRecorder()
+	mux.ServeHTTP(patchRec, patchReq)
+	if patchRec.Code != http.StatusOK || !strings.Contains(patchRec.Body.String(), `"timezone":"UTC"`) || !strings.Contains(patchRec.Body.String(), `"watchTimeoutSec":20`) {
+		t.Fatalf("PATCH routine failed: %d %s", patchRec.Code, patchRec.Body.String())
+	}
+
+	// 2. Concurrent /run?async=1 must atomically accept strictly 1 request (202) and reject the rest with 409.
+	const workers = 16
+	var run202, run409, runOther atomic.Int32
+	startGate := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-startGate
+			req := httptest.NewRequest(http.MethodPost, "/api/bots/ops/routines/watch-hook/run?async=1", nil)
+			req.Host = "127.0.0.1:3789"
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			switch rec.Code {
+			case http.StatusAccepted:
+				run202.Add(1)
+			case http.StatusConflict:
+				run409.Add(1)
+			default:
+				runOther.Add(1)
+			}
+		}()
+	}
+	close(startGate)
+	wg.Wait()
+	if run202.Load() != 1 || run409.Load() != workers-1 || runOther.Load() != 0 {
+		t.Fatalf("async /run TOCTOU failure: 202=%d 409=%d other=%d", run202.Load(), run409.Load(), runOther.Load())
+	}
+	select {
+	case <-bh.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for async /run execution to start")
+	}
+	bh.release <- struct{}{}
+	select {
+	case <-bh.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for async /run execution to finish")
+	}
+	// Wait briefly for scheduler finishRun defer to clear active bit.
+	deadline := time.Now().Add(2 * time.Second)
+	for sched.Status("ops")["watch-hook"].Running && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// 3. Concurrent /hooks/.../routines/...?async=1 must atomically accept strictly 1 (202) and reject the rest with 409.
+	var hook202, hook409, hookOther atomic.Int32
+	hookGate := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-hookGate
+			req := httptest.NewRequest(http.MethodPost, "/hooks/ops/routines/watch-hook?async=1", bytes.NewBufferString(`{"ev":"ping"}`))
+			req.Host = "127.0.0.1:3789"
+			req.Header.Set("X-Webhook-Secret", "sec-async")
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			switch rec.Code {
+			case http.StatusAccepted:
+				hook202.Add(1)
+			case http.StatusConflict:
+				hook409.Add(1)
+			default:
+				hookOther.Add(1)
+			}
+		}()
+	}
+	close(hookGate)
+	wg.Wait()
+	if hook202.Load() != 1 || hook409.Load() != workers-1 || hookOther.Load() != 0 {
+		t.Fatalf("async webhook TOCTOU failure: 202=%d 409=%d other=%d", hook202.Load(), hook409.Load(), hookOther.Load())
+	}
+	select {
+	case <-bh.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for async webhook execution to start")
+	}
+	bh.release <- struct{}{}
+	select {
+	case <-bh.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for async webhook execution to finish")
 	}
 }
