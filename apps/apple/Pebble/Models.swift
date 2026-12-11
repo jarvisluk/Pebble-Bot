@@ -926,10 +926,14 @@ struct RoutineItem: Codable, Identifiable, Hashable {
     var everyMinutes: Int?
     var dailyAt: String?
     var cron: String?
+    var runAt: String?
+    var timezone: String?
     var webhookTrigger: Bool?
     var webhookPath: String?
     var webhookSecretSet: Bool?
     var webhookUrl: String?
+    var watchCommand: String?
+    var watchTimeoutSec: Int?
     var prompt: String?
     var model: String?
     var mainDelivery: String?
@@ -938,6 +942,137 @@ struct RoutineItem: Codable, Identifiable, Hashable {
     var running: Bool?
     var nextRunAt: String?
     var lastRun: RoutineRun?
+}
+
+enum RoutineTriggerMode: String, CaseIterable {
+    case interval, daily, cron, once, webhook
+
+    var supportsTimezone: Bool {
+        self == .daily || self == .cron || self == .once
+    }
+
+    var supportsWatch: Bool {
+        self != .webhook
+    }
+
+    static func detect(from rt: RoutineItem?) -> RoutineTriggerMode {
+        let hasEvery = (rt?.everyMinutes ?? 0) > 0
+        let hasDaily = !(rt?.dailyAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasCron = !(rt?.cron ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasRunAt = !(rt?.runAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if hasCron { return .cron }
+        if hasDaily && !hasEvery { return .daily }
+        if hasRunAt && !hasEvery { return .once }
+        if !hasEvery && !hasDaily && !hasRunAt && rt?.webhookTrigger == true { return .webhook }
+        return .interval
+    }
+}
+
+struct RoutineFormDraft {
+    var name = ""
+    var mode: RoutineTriggerMode = .interval
+    var every = "60"
+    var daily = "09:00"
+    var cron = "0 9 * * 1-5"
+    var runAt = ""
+    var timezone = ""
+    var watchCommand = ""
+    var watchTimeoutSec = "30"
+    var webhookTrigger = false
+    var secret = ""
+    var secretSet = false
+    var clearSecret = false
+    var webhookUrl = ""
+    var delivery = "receipt"
+    var permMode = ""
+    var prompt = ""
+    var enabled = true
+
+    static func from(_ rt: RoutineItem?) -> RoutineFormDraft {
+        let hasEvery = (rt?.everyMinutes ?? 0) > 0
+        let dailyTrimmed = (rt?.dailyAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cronTrimmed = (rt?.cron ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let runAtTrimmed = (rt?.runAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let mode = RoutineTriggerMode.detect(from: rt)
+        let perm = (rt?.permissionMode == "auto" || rt?.permissionMode == "plan") ? (rt?.permissionMode ?? "") : ""
+        let timeout = (rt?.watchTimeoutSec ?? 0) > 0 ? "\(rt!.watchTimeoutSec!)" : "30"
+        return RoutineFormDraft(
+            name: rt?.name ?? "",
+            mode: mode,
+            every: hasEvery ? "\(rt!.everyMinutes!)" : "60",
+            daily: dailyTrimmed.isEmpty ? "09:00" : dailyTrimmed,
+            cron: cronTrimmed.isEmpty ? "0 9 * * 1-5" : cronTrimmed,
+            runAt: runAtTrimmed,
+            timezone: (rt?.timezone ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            watchCommand: rt?.watchCommand ?? "",
+            watchTimeoutSec: timeout,
+            webhookTrigger: rt?.webhookTrigger == true || mode == .webhook,
+            secret: "",
+            secretSet: rt?.webhookSecretSet ?? false,
+            clearSecret: false,
+            webhookUrl: rt?.webhookUrl ?? "",
+            delivery: rt?.mainDelivery ?? "receipt",
+            permMode: perm,
+            prompt: rt?.prompt ?? "",
+            enabled: rt?.enabled ?? true
+        )
+    }
+
+    func buildPayload() -> (body: [String: Any]?, errorKey: String?) {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pr = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if n.isEmpty { return (nil, "rtNameRequired") }
+        if pr.isEmpty { return (nil, "rtPromptRequired") }
+
+        let everyMinutes = mode == .interval ? (Int(every.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0) : 0
+        let dailyAt = mode == .daily ? daily.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let cronExpr = mode == .cron ? cron.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let runAtVal = mode == .once ? runAt.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let timezoneVal = mode.supportsTimezone ? timezone.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let watchCmdVal = mode.supportsWatch ? watchCommand.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+
+        if mode == .interval && everyMinutes <= 0 { return (nil, "rtEveryPositive") }
+        if mode == .daily && dailyAt.range(of: "^\\d{2}:\\d{2}$", options: .regularExpression) == nil { return (nil, "rtTimeFormatErr") }
+        if mode == .cron && cronExpr.isEmpty { return (nil, "rtCronRequired") }
+        if mode == .once && runAtVal.isEmpty { return (nil, "rtRunAtRequired") }
+
+        var watchTimeoutVal = 0
+        if !watchCmdVal.isEmpty {
+            let rawTimeout = watchTimeoutSec.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !rawTimeout.isEmpty {
+                guard rawTimeout.range(of: "^\\d+$", options: .regularExpression) != nil,
+                      let parsed = Int(rawTimeout),
+                      (1...300).contains(parsed) else {
+                    return (nil, "rtWatchTimeoutRange")
+                }
+                watchTimeoutVal = parsed
+            }
+        }
+
+        var body: [String: Any] = [
+            "name": n,
+            "everyMinutes": everyMinutes,
+            "dailyAt": dailyAt,
+            "cron": cronExpr,
+            "runAt": runAtVal,
+            "timezone": timezoneVal,
+            "webhookTrigger": mode == .webhook ? true : webhookTrigger,
+            "webhookUrl": webhookUrl.trimmingCharacters(in: .whitespacesAndNewlines),
+            "watchCommand": watchCmdVal,
+            "watchTimeoutSec": watchTimeoutVal,
+            "prompt": pr,
+            "mainDelivery": delivery,
+            "permissionMode": permMode,
+            "enabled": enabled,
+        ]
+        let sec = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clearSecret {
+            body["clearWebhookSecret"] = true
+        } else if !sec.isEmpty {
+            body["webhookSecret"] = sec
+        }
+        return (body, nil)
+    }
 }
 
 // 接口外层包装

@@ -1,0 +1,276 @@
+import Foundation
+#if canImport(AppKit)
+import AppKit
+typealias PlatformImage = NSImage
+#elseif canImport(UIKit)
+import UIKit
+typealias PlatformImage = UIImage
+#endif
+
+@main
+enum RoutineContractTests {
+    private static var passed = 0
+    private static var failed = 0
+
+    private static func expect(_ cond: Bool, _ label: String, file: StaticString = #file, line: UInt = #line) {
+        if cond {
+            passed += 1
+        } else {
+            failed += 1
+            fputs("FAIL [\(label)] (\(file):\(line))\n", stderr)
+        }
+    }
+
+    private static func expectEqual<T: Equatable>(
+        _ actual: T,
+        _ expected: T,
+        _ label: String,
+        file: StaticString = #file,
+        line: UInt = #line
+    ) {
+        if actual == expected {
+            passed += 1
+        } else {
+            failed += 1
+            fputs("FAIL [\(label)] (\(file):\(line))\n  expected: \(expected)\n  actual:   \(actual)\n", stderr)
+        }
+    }
+
+    private static func expectNil<T>(
+        _ actual: T?,
+        _ label: String,
+        file: StaticString = #file,
+        line: UInt = #line
+    ) {
+        if actual == nil {
+            passed += 1
+        } else {
+            failed += 1
+            fputs("FAIL [\(label)] (\(file):\(line))\n  expected: nil\n  actual:   \(String(describing: actual))\n", stderr)
+        }
+    }
+
+    private static func decode<T: Decodable>(_ type: T.Type, _ json: String, _ label: String) -> T? {
+        do {
+            let value = try JSONDecoder().decode(T.self, from: Data(json.utf8))
+            passed += 1
+            return value
+        } catch {
+            failed += 1
+            fputs("FAIL [\(label)] decode error: \(error)\n", stderr)
+            return nil
+        }
+    }
+
+    static func main() {
+        // MARK: - RoutineItem Decoding (new fields + backward compatibility)
+
+        if let full = decode(
+            RoutineItem.self,
+            """
+            {
+              "id": "ops-health",
+              "name": "Fleet health watch",
+              "runAt": "2026-12-20 09:30",
+              "timezone": "Asia/Shanghai",
+              "watchCommand": "pebble health --only-issues",
+              "watchTimeoutSec": 45,
+              "webhookTrigger": true,
+              "webhookPath": "/hooks/ops/routines/ops-health",
+              "webhookSecretSet": true,
+              "webhookUrl": "https://example.com/hook",
+              "prompt": "Investigate fleet anomalies",
+              "model": "claude-sonnet-4",
+              "permissionMode": "plan",
+              "mainDelivery": "notify",
+              "enabled": true,
+              "running": false,
+              "nextRunAt": "2026-12-20T01:30:00Z"
+            }
+            """,
+            "decode RoutineItem with runAt, timezone, watchCommand, watchTimeoutSec"
+        ) {
+            expectEqual(full.runAt, "2026-12-20 09:30", "RoutineItem.runAt")
+            expectEqual(full.timezone, "Asia/Shanghai", "RoutineItem.timezone")
+            expectEqual(full.watchCommand, "pebble health --only-issues", "RoutineItem.watchCommand")
+            expectEqual(full.watchTimeoutSec, 45, "RoutineItem.watchTimeoutSec")
+            expectEqual(RoutineTriggerMode.detect(from: full), .once, "detect .once even when webhookTrigger also true")
+
+            let draft = RoutineFormDraft.from(full)
+            expectEqual(draft.mode, .once, "hydrate draft mode .once")
+            expectEqual(draft.runAt, "2026-12-20 09:30", "hydrate draft runAt")
+            expectEqual(draft.timezone, "Asia/Shanghai", "hydrate draft timezone")
+            expectEqual(draft.watchCommand, "pebble health --only-issues", "hydrate draft watchCommand")
+            expectEqual(draft.watchTimeoutSec, "45", "hydrate draft watchTimeoutSec")
+            expectEqual(draft.webhookTrigger, true, "hydrate draft webhookTrigger")
+        }
+
+        if let legacy = decode(
+            RoutineItem.self,
+            """
+            {
+              "id": "legacy-daily",
+              "name": "Morning brief",
+              "dailyAt": "09:00",
+              "prompt": "Summarize overnight updates",
+              "mainDelivery": "receipt",
+              "enabled": true
+            }
+            """,
+            "decode legacy RoutineItem without new fields"
+        ) {
+            expectNil(legacy.runAt, "legacy runAt nil")
+            expectNil(legacy.timezone, "legacy timezone nil")
+            expectNil(legacy.watchCommand, "legacy watchCommand nil")
+            expectNil(legacy.watchTimeoutSec, "legacy watchTimeoutSec nil")
+            expectEqual(RoutineTriggerMode.detect(from: legacy), .daily, "detect .daily")
+            let draft = RoutineFormDraft.from(legacy)
+            expectEqual(draft.watchTimeoutSec, "30", "default watchTimeoutSec is 30")
+        }
+
+        // MARK: - Trigger Mode Detection
+
+        expectEqual(RoutineTriggerMode.detect(from: nil), .interval, "nil routine defaults to .interval")
+        expectEqual(
+            RoutineTriggerMode.detect(from: RoutineItem(id: "a", everyMinutes: 15)),
+            .interval,
+            "everyMinutes -> .interval"
+        )
+        expectEqual(
+            RoutineTriggerMode.detect(from: RoutineItem(id: "b", cron: "0 9 * * 1-5")),
+            .cron,
+            "cron -> .cron"
+        )
+        expectEqual(
+            RoutineTriggerMode.detect(from: RoutineItem(id: "c", runAt: "2026-12-20T09:00:00Z")),
+            .once,
+            "runAt -> .once"
+        )
+        expectEqual(
+            RoutineTriggerMode.detect(from: RoutineItem(id: "d", webhookTrigger: true)),
+            .webhook,
+            "webhookTrigger only -> .webhook"
+        )
+
+        // MARK: - Validation Errors
+
+        do {
+            var draft = RoutineFormDraft.from(nil)
+            draft.name = "One-shot"
+            draft.prompt = "Run once"
+            draft.mode = .once
+            draft.runAt = "   "
+            let res = draft.buildPayload()
+            expectNil(res.body, "once without runAt rejected")
+            expectEqual(res.errorKey, "rtRunAtRequired", "once without runAt uses rtRunAtRequired")
+        }
+
+        for badTimeout in ["0", "-5", "301", "abc", "12.5", "99999999999999999999999"] {
+            var draft = RoutineFormDraft.from(nil)
+            draft.name = "Health watch"
+            draft.prompt = "Check"
+            draft.mode = .interval
+            draft.every = "10"
+            draft.watchCommand = "pebble health --only-issues"
+            draft.watchTimeoutSec = badTimeout
+            let res = draft.buildPayload()
+            expectNil(res.body, "invalid watchTimeoutSec \(badTimeout) rejected")
+            expectEqual(res.errorKey, "rtWatchTimeoutRange", "invalid watchTimeoutSec \(badTimeout) uses rtWatchTimeoutRange")
+        }
+
+        // MARK: - Valid Payloads & Stale-Field Clearing
+
+        do {
+            var draft = RoutineFormDraft.from(nil)
+            draft.name = "One-shot check"
+            draft.prompt = "Inspect logs"
+            draft.mode = .once
+            draft.runAt = " 2026-12-20 09:00 "
+            draft.timezone = " Asia/Shanghai "
+            draft.watchCommand = " pebble health --only-issues "
+            draft.watchTimeoutSec = "120"
+            let res = draft.buildPayload()
+            expectNil(res.errorKey, "valid once + timezone + watch succeeds")
+            if let body = res.body {
+                expectEqual(body["everyMinutes"] as? Int, 0, "once clears everyMinutes")
+                expectEqual(body["dailyAt"] as? String, "", "once clears dailyAt")
+                expectEqual(body["cron"] as? String, "", "once clears cron")
+                expectEqual(body["runAt"] as? String, "2026-12-20 09:00", "once trims runAt")
+                expectEqual(body["timezone"] as? String, "Asia/Shanghai", "once trims timezone")
+                expectEqual(body["watchCommand"] as? String, "pebble health --only-issues", "once trims watchCommand")
+                expectEqual(body["watchTimeoutSec"] as? Int, 120, "once keeps valid watchTimeoutSec")
+            }
+
+            // Switch once -> interval: clears runAt and timezone, preserves watch
+            draft.mode = .interval
+            draft.every = "30"
+            let res2 = draft.buildPayload()
+            expectNil(res2.errorKey, "once -> interval valid")
+            if let body = res2.body {
+                expectEqual(body["everyMinutes"] as? Int, 30, "interval sets everyMinutes")
+                expectEqual(body["runAt"] as? String, "", "interval clears runAt")
+                expectEqual(body["timezone"] as? String, "", "interval clears timezone")
+                expectEqual(body["watchCommand"] as? String, "pebble health --only-issues", "interval keeps watchCommand")
+                expectEqual(body["watchTimeoutSec"] as? Int, 120, "interval keeps watchTimeoutSec")
+            }
+
+            // Empty watchCommand clears watchTimeoutSec to 0 (even if watchTimeoutSec holds bad value)
+            draft.watchCommand = "   "
+            draft.watchTimeoutSec = "999"
+            let res3 = draft.buildPayload()
+            expectNil(res3.errorKey, "empty watchCommand ignores watchTimeoutSec validation")
+            if let body = res3.body {
+                expectEqual(body["watchCommand"] as? String, "", "empty watchCommand trimmed to empty")
+                expectEqual(body["watchTimeoutSec"] as? Int, 0, "empty watchCommand clears watchTimeoutSec to 0")
+            }
+
+            // Blank watchTimeoutSec with non-empty watchCommand sends 0 (backend default 30s)
+            draft.watchCommand = "echo hi"
+            draft.watchTimeoutSec = ""
+            let res4 = draft.buildPayload()
+            expectNil(res4.errorKey, "blank watchTimeoutSec allowed for default")
+            expectEqual(res4.body?["watchTimeoutSec"] as? Int, 0, "blank watchTimeoutSec sends 0")
+
+            // Switch -> webhook: clears runAt, timezone, watchCommand, watchTimeoutSec
+            draft.mode = .webhook
+            draft.timezone = "UTC"
+            draft.runAt = "2026-12-20 09:00"
+            draft.watchCommand = "pebble health --only-issues"
+            draft.watchTimeoutSec = "45"
+            let res5 = draft.buildPayload()
+            expectNil(res5.errorKey, "webhook mode valid")
+            if let body = res5.body {
+                expectEqual(body["everyMinutes"] as? Int, 0, "webhook clears everyMinutes")
+                expectEqual(body["dailyAt"] as? String, "", "webhook clears dailyAt")
+                expectEqual(body["cron"] as? String, "", "webhook clears cron")
+                expectEqual(body["runAt"] as? String, "", "webhook clears runAt")
+                expectEqual(body["timezone"] as? String, "", "webhook clears timezone")
+                expectEqual(body["watchCommand"] as? String, "", "webhook clears watchCommand")
+                expectEqual(body["watchTimeoutSec"] as? Int, 0, "webhook clears watchTimeoutSec")
+                expectEqual(body["webhookTrigger"] as? Bool, true, "webhook forces webhookTrigger true")
+            }
+        }
+
+        // Boundary timeout values: 1 and 300
+        for edge in ["1", "300"] {
+            var draft = RoutineFormDraft.from(nil)
+            draft.name = "Edge"
+            draft.prompt = "Check"
+            draft.mode = .cron
+            draft.cron = "0 * * * *"
+            draft.timezone = "UTC"
+            draft.watchCommand = "echo ok"
+            draft.watchTimeoutSec = edge
+            let res = draft.buildPayload()
+            expectNil(res.errorKey, "watchTimeoutSec boundary \(edge) allowed")
+            expectEqual(res.body?["watchTimeoutSec"] as? Int, Int(edge), "watchTimeoutSec boundary \(edge) parsed")
+            expectEqual(res.body?["timezone"] as? String, "UTC", "cron keeps timezone")
+        }
+
+        if failed > 0 {
+            fputs("RoutineContractTests: \(passed) passed, \(failed) failed\n", stderr)
+            exit(1)
+        }
+        print("RoutineContractTests: \(passed) passed, 0 failed")
+    }
+}

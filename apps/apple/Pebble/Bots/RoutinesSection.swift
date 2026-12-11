@@ -59,11 +59,11 @@ struct RoutinesSection: View {
         .confirmAlert($confirm)
         .sheet(isPresented: $creating) {
             RoutineEditor(botId: botId, routine: nil)
-                .hubSheetFrame(width: 480, height: 560)
+                .hubSheetFrame(width: 520, height: 640)
         }
         .sheet(item: $editing) { rt in
             RoutineEditor(botId: botId, routine: rt)
-                .hubSheetFrame(width: 480, height: 560)
+                .hubSheetFrame(width: 520, height: 640)
         }
     }
 
@@ -77,17 +77,31 @@ struct RoutinesSection: View {
     }
 
     private func row(_ rt: RoutineItem) -> some View {
+        let dailyAt = (rt.dailyAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cronExpr = (rt.cron ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let runAt = (rt.runAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let timezone = (rt.timezone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasWatch = !(rt.watchCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let trig = [
             (rt.everyMinutes ?? 0) > 0 ? hub.t("rtEveryShort", ["n": rt.everyMinutes!]) : "",
-            (rt.dailyAt ?? "").isEmpty ? "" : hub.t("rtDailyShort", ["time": rt.dailyAt!]),
-            (rt.cron ?? "").isEmpty ? "" : "Cron \(rt.cron!)",
+            dailyAt.isEmpty ? "" : hub.t("rtDailyShort", ["time": dailyAt]),
+            cronExpr.isEmpty ? "" : "Cron \(cronExpr)",
+            runAt.isEmpty ? "" : hub.t("rtRunAtShort", ["time": runAt]),
             rt.webhookTrigger == true ? hub.t("rtWebhookTag") : "",
         ].filter { !$0.isEmpty }.joined(separator: " · ")
         let deliv = rt.mainDelivery == "notify" ? hub.t("rtDeliveryNotify") : rt.mainDelivery == "none" ? hub.t("rtDeliveryNone") : hub.t("rtDeliveryReceipt")
         let running = rt.running ?? false
         let status = running ? hub.t("rtStatusRunning") : statusText(rt.lastRun?.status)
         let rtPermLabel = rt.permissionMode == "auto" ? hub.t("permMode_auto") : rt.permissionMode == "plan" ? hub.t("permMode_plan") : ""
-        let meta = [trig, deliv, rtPermLabel, (rt.webhookUrl ?? "").isEmpty ? "" : hub.t("rtWebhookPushTag"), rt.model ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        let meta = [
+            trig,
+            timezone,
+            hasWatch ? hub.t("rtWatchTag") : "",
+            deliv,
+            rtPermLabel,
+            (rt.webhookUrl ?? "").isEmpty ? "" : hub.t("rtWebhookPushTag"),
+            rt.model ?? "",
+        ].filter { !$0.isEmpty }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(rt.name ?? rt.id).font(.system(size: AppFont.body, weight: .semibold)).lineLimit(1)
