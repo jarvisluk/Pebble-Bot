@@ -1195,6 +1195,10 @@ func buildFFmpegH264ArgsForOS(goos, encoder string, env []string, srcW, srcH, w,
 			"-c:v", "h264_nvenc",
 			"-preset", "p1",
 			"-tune", "ull",
+			"-rc", "vbr",
+			"-cq", "24",
+			"-b:v", "0",
+			"-aud", "1",
 			"-bf", "0",
 			"-pix_fmt", "yuv420p",
 		)
@@ -1237,15 +1241,16 @@ func buildFFmpegH264ArgsForOS(goos, encoder string, env []string, srcW, srcH, w,
 		"-g", gop,
 	)
 	switch encoder {
-	case "h264_videotoolbox", "h264_nvenc", "h264_vaapi", "h264_qsv", "h264_mf":
+	case "h264_videotoolbox", "h264_vaapi", "h264_qsv", "h264_mf":
 		args = append(args,
 			"-b:v", kbps+"k",
 			"-maxrate", maxKbps+"k",
 			"-bufsize", kbps+"k",
 		)
 	default:
-		// Constrained VBR (CRF + VBV ceiling) keeps static desktops under ~100 kbps
-		// instead of pumping full ABR bitrate every GOP, while capping motion bursts.
+		// Constrained VBR (CRF/CQ + VBV ceiling) for libx264 and h264_nvenc keeps
+		// static desktops lightweight instead of pumping full ABR bitrate every GOP,
+		// while capping motion bursts cleanly within cfg.BitrateKbps.
 		args = append(args,
 			"-maxrate", kbps+"k",
 			"-bufsize", kbps+"k",

@@ -281,4 +281,11 @@ func TestBuildFFmpegLinuxArgsX11GrabAndVAAPI(t *testing.T) {
 	if !strings.Contains(vaapiJoined, "-vf scale=1600:900:flags=fast_bilinear,format=nv12,hwupload") {
 		t.Fatalf("expected combined VAAPI -vf filter: %s", vaapiJoined)
 	}
+
+	// 3. h264_nvenc uses constrained VBR (-rc vbr -cq 24 -b:v 0 -maxrate -aud 1) for low-latency static-friendly encoding.
+	nvencArgs := buildFFmpegH264ArgsForOS("linux", "h264_nvenc", []string{"DISPLAY=:0"}, 1920, 1080, 1920, 1080, cfg)
+	nvencJoined := strings.Join(nvencArgs, " ")
+	if !strings.Contains(nvencJoined, "-c:v h264_nvenc") || !strings.Contains(nvencJoined, "-rc vbr -cq 24 -b:v 0 -aud 1") || !strings.Contains(nvencJoined, "-maxrate 3000k -bufsize 3000k") {
+		t.Fatalf("unexpected h264_nvenc args: %s", nvencJoined)
+	}
 }
