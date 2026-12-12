@@ -77,14 +77,20 @@ object NotificationHelper {
             .build()
     }
 
-    fun updateBotActivity(context: Context, botId: String, botName: String, statusText: String, stepCount: Int) {
+    fun updateBotActivity(
+        context: Context,
+        botId: String,
+        botName: String,
+        statusText: String,
+        stepCount: Int,
+        showInterruptAction: Boolean = true,
+    ) {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
         val title = botName.ifBlank { botId }
         val stepLabel = if (stepCount == 1) L.t("notifStepOne") else L.t("notifSteps", mapOf("n" to stepCount))
         val content = if (stepCount > 0) "$statusText · $stepLabel" else statusText
         val openIntent = deepLinkPendingIntent(context, "pebble://bot/${Uri.encode(botId)}", botId.hashCode())
-        val interruptIntent = interruptBotPendingIntent(context, botId, "int:$botId".hashCode())
         val builder = NotificationCompat.Builder(context, CHANNEL_ACTIVITY)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle(title)
@@ -93,8 +99,11 @@ object NotificationHelper {
             .setOnlyAlertOnce(true)
             .setProgress(0, 0, true)
             .setContentIntent(openIntent)
-            .addAction(0, L.t("notifInterrupt"), interruptIntent)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+        if (showInterruptAction) {
+            val interruptIntent = interruptBotPendingIntent(context, botId, "int:$botId".hashCode())
+            builder.addAction(0, L.t("notifInterrupt"), interruptIntent)
+        }
         NotificationManagerCompat.from(context).notify(botNotificationId(botId), builder.build())
     }
 

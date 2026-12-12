@@ -244,6 +244,31 @@ internal fun BoxScope.ChatComposer(
         ) {
             topDock?.invoke()
 
+            val queuedCount = if (showContextRing) (bot?.queued ?: 0).coerceAtLeast(0) else 0
+            if (queuedCount > 0) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        color = p.s1,
+                        shape = CircleShape,
+                        modifier = Modifier.testTag("chat.composer.queuedPill"),
+                    ) {
+                        Text(
+                            text = store.t("botQueuedCount", mapOf("n" to queuedCount)),
+                            color = p.text2,
+                            fontSize = PebbleFont.caption,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+
             if (showSlashAC || showMentionAC) {
                 Surface(
                     color = p.card,

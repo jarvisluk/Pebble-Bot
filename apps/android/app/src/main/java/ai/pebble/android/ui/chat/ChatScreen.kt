@@ -145,6 +145,7 @@ fun ChatScreen(
         botApprovals.size,
         botQuestions.size,
         bot?.isBusy,
+        bot?.queued,
         scrollRequest?.seq,
         liveTurn?.toolCount,
         liveTurn?.text?.length,

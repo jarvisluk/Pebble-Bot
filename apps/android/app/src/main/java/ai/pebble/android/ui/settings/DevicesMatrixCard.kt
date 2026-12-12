@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
@@ -89,6 +91,7 @@ fun DevicesMatrixCard(
     var selectedHost by remember { mutableStateOf<ClusterHostView?>(null) }
     var selectedNode by remember { mutableStateOf<NodeInfo?>(null) }
     var showConflicts by remember { mutableStateOf(false) }
+    var showJoinWizard by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var pendingAuthAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
@@ -436,6 +439,26 @@ fun DevicesMatrixCard(
                 }
                 TagPill(routeText, p.s1, p.text2)
             }
+
+            CardDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilledTonalButton(
+                    onClick = { showJoinWizard = true },
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        text = store.t("clusterJoinBtn"),
+                        color = p.text,
+                        fontSize = PebbleFont.secondary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
         }
     }
 
@@ -606,6 +629,23 @@ fun DevicesMatrixCard(
                 }
                 Spacer(Modifier.height(16.dp))
             }
+        }
+    }
+
+    if (showJoinWizard) {
+        ModalBottomSheet(
+            onDismissRequest = { showJoinWizard = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = p.page,
+        ) {
+            ClusterJoinWizardSheet(
+                store = store,
+                onDismiss = { showJoinWizard = false },
+                onJoined = { msg ->
+                    showJoinWizard = false
+                    onSaved(msg)
+                },
+            )
         }
     }
 }

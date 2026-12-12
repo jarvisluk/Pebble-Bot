@@ -119,6 +119,7 @@ data class BotStatus(
     val busy: Boolean? = null,
     val compacting: Boolean = false,
     val queued: Int? = null,
+    val allowedProjects: List<String>? = null,
     val session: SessionRecord? = null,
     val sessionContext: SessionContextConfig? = null,
     val instructions: String? = null,
@@ -127,6 +128,83 @@ data class BotStatus(
 ) {
     val displayName: String get() = if (name.isNullOrEmpty()) id else name
     val isBusy: Boolean get() = busy == true
+}
+
+@Serializable
+data class CreateBotRequest(
+    val id: String,
+    val name: String,
+    val harness: String,
+    val description: String? = null,
+    val avatar: String? = null,
+    val color: String? = null,
+    val model: String? = null,
+    val instructions: String? = null,
+    val permissionMode: String? = null,
+    val privateSessions: Boolean? = null,
+    val desktopTarget: String? = null,
+    val browserMode: String? = null,
+    val allowedProjects: List<String>? = null,
+) {
+    fun toBodyMap(): Map<String, Any?> = buildMap {
+        put("id", id.trim())
+        put("name", name.trim())
+        put("harness", harness.trim())
+        description?.trim()?.takeIf { it.isNotEmpty() }?.let { put("description", it) }
+        avatar?.trim()?.takeIf { it.isNotEmpty() }?.let { put("avatar", it) }
+        color?.trim()?.takeIf { it.isNotEmpty() }?.let { put("color", it) }
+        model?.trim()?.takeIf { it.isNotEmpty() }?.let { put("model", it) }
+        instructions?.trim()?.takeIf { it.isNotEmpty() }?.let { put("instructions", it) }
+        permissionMode?.trim()?.takeIf { it.isNotEmpty() }?.let { put("permissionMode", it) }
+        privateSessions?.let { put("privateSessions", it) }
+        desktopTarget?.trim()?.takeIf { it.isNotEmpty() }?.let { put("desktopTarget", it) }
+        browserMode?.trim()?.takeIf { it.isNotEmpty() }?.let { put("browserMode", it) }
+        if (!allowedProjects.isNullOrEmpty()) {
+            put("allowedProjects", allowedProjects.map { it.trim() }.filter { it.isNotEmpty() }.distinct())
+        }
+    }
+}
+
+@Serializable
+data class BotUpdate(
+    val name: String? = null,
+    val description: String? = null,
+    val avatar: String? = null,
+    val color: String? = null,
+    val harness: String? = null,
+    val model: String? = null,
+    val instructions: String? = null,
+    val privateSessions: Boolean? = null,
+    val desktopTarget: String? = null,
+    val browserMode: String? = null,
+    val permissionMode: String? = null,
+    val allowedProjects: List<String>? = null,
+    val clearSessionContext: Boolean? = null,
+) {
+    /**
+     * Converts to a JSON PATCH payload.
+     * For [allowedProjects]:
+     * - `null` omits the field (leaves server restriction unchanged)
+     * - empty list `emptyList()` explicitly sends `"allowedProjects": []` (clears to unrestricted)
+     * - non-empty list sends the normalized project IDs
+     */
+    fun toBodyMap(): Map<String, Any?> = buildMap {
+        name?.let { put("name", it.trim()) }
+        description?.let { put("description", it.trim()) }
+        avatar?.let { put("avatar", it) }
+        color?.let { put("color", it) }
+        harness?.let { put("harness", it) }
+        model?.let { put("model", it.trim()) }
+        instructions?.let { put("instructions", it) }
+        privateSessions?.let { put("privateSessions", it) }
+        desktopTarget?.let { put("desktopTarget", it) }
+        browserMode?.let { put("browserMode", it) }
+        permissionMode?.let { put("permissionMode", it) }
+        if (allowedProjects != null) {
+            put("allowedProjects", allowedProjects.map { it.trim() }.filter { it.isNotEmpty() }.distinct())
+        }
+        clearSessionContext?.let { put("clearSessionContext", it) }
+    }
 }
 
 @Serializable
@@ -643,8 +721,13 @@ data class NodeInfo(
 data class ScreenState(
     val target: String? = null,
     val owner: String? = null,
+    val ownerClientId: String? = null,
+    val ownerClientName: String? = null,
     val botId: String? = null,
     val botName: String? = null,
+    val taskId: String? = null,
+    val originHostId: String? = null,
+    val since: String? = null,
 )
 
 @Serializable
@@ -807,6 +890,9 @@ data class PendingQuestion(
     val botId: String,
     val botName: String? = null,
     val taskId: String? = null,
+    val taskAlias: String? = null,
+    val taskTitle: String? = null,
+    val rippleId: String? = null,
     val deviceId: String? = null,
     val title: String? = null,
     val fields: List<QuestionField> = emptyList(),
@@ -897,6 +983,9 @@ data class PendingApproval(
     val botId: String,
     val botName: String? = null,
     val taskId: String? = null,
+    val taskAlias: String? = null,
+    val taskTitle: String? = null,
+    val rippleId: String? = null,
     val deviceId: String? = null,
     val toolName: String,
     val kind: String? = null,
@@ -1236,6 +1325,222 @@ data class ClusterStatus(
     val conflicts: List<SyncConflictDetail>? = null,
     val lastMergeSummary: String? = null,
     val lastMergedAt: String? = null,
+)
+
+@Serializable
+data class ClusterManifestHost(
+    val hostId: String = "",
+    val name: String = "",
+    val os: String? = null,
+    val arch: String? = null,
+    val priority: Int = 10,
+    val url: String? = null,
+    val addresses: List<String>? = null,
+    val pubKey: String? = null,
+)
+
+@Serializable
+data class ClusterManifest(
+    val clusterId: String = "",
+    val epoch: Long = 0L,
+    val prevHash: String? = null,
+    val rootPubKey: String? = null,
+    val updatedAt: String? = null,
+    val hosts: List<ClusterManifestHost> = emptyList(),
+    val revokedHostIds: List<String>? = null,
+    val signature: String? = null,
+)
+
+@Serializable
+data class BotMergeItem(
+    val botId: String = "",
+    val classification: String = "",
+    val localName: String? = null,
+    val remoteName: String? = null,
+    val localDescription: String? = null,
+    val remoteDescription: String? = null,
+    val localScheduleCount: Int = 0,
+    val remoteScheduleCount: Int = 0,
+    val remoteUpdatedAt: String? = null,
+    val suggestedRenameId: String? = null,
+    val defaultStrategy: String? = null,
+    val strategyOptions: List<String>? = null,
+    val diffFields: List<String>? = null,
+) {
+    val requiresResolution: Boolean
+        get() = classification == "collision" || !strategyOptions.isNullOrEmpty()
+}
+
+@Serializable
+data class ProjectMergeItem(
+    val projectId: String = "",
+    val localProjectId: String? = null,
+    val remoteProjectId: String? = null,
+    val classification: String = "",
+    val localName: String? = null,
+    val remoteName: String? = null,
+    val localRootCommit: String? = null,
+    val remoteRootCommit: String? = null,
+    val suggestion: String? = null,
+    val suggestedRenameId: String? = null,
+    val defaultStrategy: String? = null,
+    val strategyOptions: List<String>? = null,
+) {
+    val resolutionKey: String
+        get() = if (classification == "same_repo_different_id") {
+            remoteProjectId?.takeIf { it.isNotBlank() }
+                ?: localProjectId?.takeIf { it.isNotBlank() }
+                ?: projectId
+        } else {
+            projectId
+        }
+
+    val requiresResolution: Boolean
+        get() = classification == "id_collision_different_repo" ||
+            classification == "same_repo_different_id" ||
+            !strategyOptions.isNullOrEmpty()
+}
+
+@Serializable
+data class JoinMergeSummary(
+    val botsAddFromRemote: Int = 0,
+    val botsKeepLocalOnly: Int = 0,
+    val botsIdentical: Int = 0,
+    val botsCollision: Int = 0,
+    val projectsAddFromRemote: Int = 0,
+    val projectsKeepLocalOnly: Int = 0,
+    val projectsIdentical: Int = 0,
+    val projectsUpdateFromRemote: Int = 0,
+    val projectsIdCollisionDifferentRepo: Int = 0,
+    val projectsSameRepoDifferentId: Int = 0,
+    val requiresResolution: Boolean = false,
+) {
+    val totalNew: Int get() = botsAddFromRemote + projectsAddFromRemote + projectsUpdateFromRemote
+    val totalLocal: Int get() = botsKeepLocalOnly + projectsKeepLocalOnly
+    val totalIdentical: Int get() = botsIdentical + projectsIdentical
+    val totalConflicts: Int get() = botsCollision + projectsIdCollisionDifferentRepo + projectsSameRepoDifferentId
+}
+
+@Serializable
+data class JoinMergePlan(
+    val localHostId: String = "",
+    val remoteHostId: String? = null,
+    val generatedAt: String = "",
+    val bots: List<BotMergeItem> = emptyList(),
+    val projects: List<ProjectMergeItem> = emptyList(),
+    val summary: JoinMergeSummary = JoinMergeSummary(),
+)
+
+@Serializable
+data class JoinResolutionChoice(
+    val strategy: String,
+    val newId: String? = null,
+) {
+    fun toBodyMap(): Map<String, Any?> = buildMap {
+        put("strategy", strategy.trim())
+        newId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("newId", it) }
+    }
+}
+
+@Serializable
+data class ClusterJoinPreviewRequest(
+    val peerUrl: String,
+    val peerToken: String? = null,
+    val peerId: String? = null,
+    val peerLabel: String? = null,
+) {
+    fun toBodyMap(): Map<String, Any?> = buildMap {
+        put("peerUrl", peerUrl.trim())
+        peerToken?.trim()?.takeIf { it.isNotEmpty() }?.let { put("peerToken", it) }
+        peerId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("peerId", it) }
+        peerLabel?.trim()?.takeIf { it.isNotEmpty() }?.let { put("peerLabel", it) }
+    }
+}
+
+@Serializable
+data class ClusterJoinPreviewResponse(
+    val ok: Boolean = false,
+    val dryRun: Boolean = true,
+    val remoteHostId: String = "",
+    val plan: JoinMergePlan = JoinMergePlan(),
+    val remoteManifest: ClusterManifest? = null,
+)
+
+@Serializable
+data class ClusterJoinPeerSummary(
+    val id: String? = null,
+    val label: String? = null,
+    val url: String = "",
+    val priority: Int? = null,
+)
+
+@Serializable
+data class ClusterProjectCollision(
+    val projectId: String = "",
+    val localRootCommit: String? = null,
+    val remoteRootCommit: String? = null,
+    val reason: String? = null,
+)
+
+@Serializable
+data class ClusterJoinAppliedSummary(
+    val changed: Boolean = false,
+    val added: List<String>? = null,
+    val updated: List<String>? = null,
+    val deleted: List<String>? = null,
+    val skippedBots: List<String>? = null,
+    val projectCollisions: List<ClusterProjectCollision>? = null,
+)
+
+@Serializable
+data class ClusterSyncSummary(
+    val direction: String = "",
+    val peerUrl: String? = null,
+    val portableBots: Int = 0,
+    val configChanged: Boolean = false,
+    val filesChecked: Int = 0,
+    val filesSynced: Int = 0,
+    val messagesSynced: Int = 0,
+    val sessionsSynced: Int = 0,
+    val routineRunsSynced: Int = 0,
+    val conflicts: List<JsonElement>? = null,
+    val completedAt: String? = null,
+)
+
+@Serializable
+data class ClusterJoinRequest(
+    val peerUrl: String,
+    val peerToken: String? = null,
+    val peerId: String? = null,
+    val peerLabel: String? = null,
+    val priority: Int? = null,
+    val botResolutions: Map<String, JoinResolutionChoice> = emptyMap(),
+    val projectResolutions: Map<String, JoinResolutionChoice> = emptyMap(),
+) {
+    fun toBodyMap(): Map<String, Any?> = buildMap {
+        put("peerUrl", peerUrl.trim())
+        peerToken?.trim()?.takeIf { it.isNotEmpty() }?.let { put("peerToken", it) }
+        peerId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("peerId", it) }
+        peerLabel?.trim()?.takeIf { it.isNotEmpty() }?.let { put("peerLabel", it) }
+        priority?.takeIf { it > 0 }?.let { put("priority", it) }
+        if (botResolutions.isNotEmpty()) {
+            put("botResolutions", botResolutions.mapValues { (_, v) -> v.toBodyMap() })
+        }
+        if (projectResolutions.isNotEmpty()) {
+            put("projectResolutions", projectResolutions.mapValues { (_, v) -> v.toBodyMap() })
+        }
+    }
+}
+
+@Serializable
+data class ClusterJoinResponse(
+    val ok: Boolean = false,
+    val peer: ClusterJoinPeerSummary? = null,
+    val plan: JoinMergePlan = JoinMergePlan(),
+    val applied: ClusterJoinAppliedSummary? = null,
+    val pull: ClusterSyncSummary? = null,
+    val push: ClusterSyncSummary? = null,
+    val manifest: ClusterManifest? = null,
 )
 @Serializable data class ActiveTargetResp(val activeTarget: ActiveDesktopTarget? = null)
 @Serializable data class CommandsResp(val commands: List<SlashCommandItem>? = null)

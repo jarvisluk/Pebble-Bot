@@ -141,6 +141,8 @@ fun BotInfoSheet(
     var editDesktopTarget by remember(botId) { mutableStateOf("") }
     var editBrowserMode by remember(botId) { mutableStateOf("") }
     var editPermMode by remember(botId) { mutableStateOf("auto") }
+    var editRestrictProjects by remember(botId) { mutableStateOf(false) }
+    var editAllowedProjects by remember(botId) { mutableStateOf<Set<String>>(emptySet()) }
     var saving by remember(botId) { mutableStateOf(false) }
     var err by remember(botId) { mutableStateOf("") }
     var confirm by remember(botId) { mutableStateOf<ConfirmItem?>(null) }
@@ -167,11 +169,13 @@ fun BotInfoSheet(
         store.t("botRecentMessagesPh", mapOf("n" to globalN))
     }
 
-    val dirty = remember(active, detail, store.settings, editName, editDesc, editAvatar, editColor, editHarness, editModel, editPrivate, editRecentMessages, editDesktopTarget, editBrowserMode, editPermMode, editInst, canBindDesktop, canIsolateBrowser) {
+    val dirty = remember(active, detail, store.settings, editName, editDesc, editAvatar, editColor, editHarness, editModel, editPrivate, editRecentMessages, editDesktopTarget, editBrowserMode, editPermMode, editInst, editRestrictProjects, editAllowedProjects, canBindDesktop, canIsolateBrowser) {
         val activePerm = store.clampPermissionMode(active?.permissionMode, active?.harness)
         val effectiveEditPerm = store.clampPermissionMode(editPermMode, editHarness)
         val baseModel = (if (active?.modelInherited == true) "" else active?.model.orEmpty()).trim()
         val baseRecent = active?.sessionContext?.recentMessages?.toString().orEmpty()
+        val baseAllowed = active?.allowedProjects.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val effectiveAllowed = if (editRestrictProjects) editAllowedProjects else emptySet()
         active != null && (
             editName != (active.name ?: botId) ||
                 editDesc != active.description.orEmpty() ||
@@ -184,6 +188,7 @@ fun BotInfoSheet(
                 (canBindDesktop && editDesktopTarget != active.desktopTarget.orEmpty()) ||
                 (canIsolateBrowser && editBrowserMode != active.browserMode.orEmpty()) ||
                 effectiveEditPerm != activePerm ||
+                effectiveAllowed != baseAllowed ||
                 editInst != detail?.instructions.orEmpty()
             )
     }
@@ -238,6 +243,9 @@ fun BotInfoSheet(
         editDesktopTarget = d.desktopTarget.orEmpty()
         editBrowserMode = d.browserMode.orEmpty()
         editPermMode = store.clampPermissionMode(d.permissionMode, d.harness)
+        val allowed = d.allowedProjects.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        editAllowedProjects = allowed
+        editRestrictProjects = allowed.isNotEmpty()
         if (editHarness.isNotEmpty()) {
             scope.launch { runCatching { store.loadModels(editHarness) } }
         }
@@ -257,8 +265,14 @@ fun BotInfoSheet(
         editDesktopTarget = src?.desktopTarget.orEmpty()
         editBrowserMode = src?.browserMode.orEmpty()
         editPermMode = store.clampPermissionMode(src?.permissionMode, src?.harness)
+        val initialAllowed = src?.allowedProjects.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        editAllowedProjects = initialAllowed
+        editRestrictProjects = initialAllowed.isNotEmpty()
         loading = true
         scope.launch { runCatching { store.refreshDesktopTargets() } }
+        scope.launch {
+            if (store.supports("projects")) runCatching { store.refreshProjects() }
+        }
         scope.launch {
             if (store.settings == null) runCatching { store.loadSettings() }
             if (editHarness.isNotEmpty()) runCatching { store.loadModels(editHarness) }
@@ -290,6 +304,13 @@ fun BotInfoSheet(
                 )
                 if (canBindDesktop) payload["desktopTarget"] = editDesktopTarget
                 if (canIsolateBrowser) payload["browserMode"] = editBrowserMode
+                val baseAllowed = active?.allowedProjects.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+                val effectiveAllowed = if (editRestrictProjects) editAllowedProjects else emptySet()
+                if (effectiveAllowed != baseAllowed) {
+                    val ordered = store.projects.map { it.config.id }.filter { it in effectiveAllowed } +
+                        effectiveAllowed.filter { id -> store.projects.none { it.config.id == id } }.sorted()
+                    payload["allowedProjects"] = ordered
+                }
                 applyBotSessionContextPatch(payload, active?.sessionContext, editRecentMessages)
                 store.updateBot(botId, payload)
                 apply(store.botDetail(botId))
@@ -460,6 +481,28 @@ fun BotInfoSheet(
                 onError = { err = it },
                 onConfirm = { confirm = it },
             )
+
+            if (store.supports("projects")) {
+                BotAllowedProjectsSection(
+                    store = store,
+                    restricted = editRestrictProjects,
+                    selectedProjectIds = editAllowedProjects,
+                    saving = saving,
+                    onToggleUnrestricted = { unrestricted ->
+                        editRestrictProjects = !unrestricted
+                        if (unrestricted) {
+                            editAllowedProjects = emptySet()
+                        }
+                    },
+                    onToggleProject = { projectId, checked ->
+                        editAllowedProjects = if (checked) {
+                            editAllowedProjects + projectId
+                        } else {
+                            editAllowedProjects - projectId
+                        }
+                    },
+                )
+            }
 
             BotTechDetailsCard(
                 store = store,

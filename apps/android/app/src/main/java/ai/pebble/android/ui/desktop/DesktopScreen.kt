@@ -170,6 +170,9 @@ fun DesktopScreen(
     var streamFps by remember { mutableIntStateOf(0) }
     var activeCodecLabel by remember { mutableStateOf("") }
     var legacyInputError by remember { mutableStateOf("") }
+    var legacyInputErrorCode by remember { mutableStateOf("") }
+    var legacyControlHolderName by remember { mutableStateOf("") }
+    var desktopOwnerClientName by remember { mutableStateOf("") }
 
     var keyMenuOpen by remember { mutableStateOf(false) }
     var settingsMenuOpen by remember { mutableStateOf(false) }
@@ -254,6 +257,9 @@ fun DesktopScreen(
         streamFps = 0
         activeCodecLabel = ""
         legacyInputError = ""
+        legacyInputErrorCode = ""
+        legacyControlHolderName = ""
+        desktopOwnerClientName = ""
         streamMeta = cached?.second
         readyReconnectAttemptId = 0L
         if (activeKind == StageKind.DESKTOP && isStarted) {
@@ -332,9 +338,9 @@ fun DesktopScreen(
     }
 
     val useV2Control = store.supports("desktop.v2") && activeKind == StageKind.DESKTOP && isStarted
-    LaunchedEffect(useV2Control, target, store.baseURL, store.authToken) {
+    LaunchedEffect(useV2Control, target, store.baseURL, store.authToken, viewerClientId) {
         controlClient.sync(
-            url = store.makeDesktopV2ControlWsUrl(target),
+            url = store.makeDesktopV2ControlWsUrl(target, clientId = viewerClientId),
             token = store.authToken,
             active = useV2Control,
         )
@@ -395,6 +401,7 @@ fun DesktopScreen(
         while (isActive && streaming && activeKind == StageKind.DESKTOP && isStarted) {
             if (useV2Control && controlClient.connected) return@LaunchedEffect
             runCatching { store.fetchDesktopState(target) }.getOrNull()?.let { st ->
+                desktopOwnerClientName = st.screen?.ownerClientName.orEmpty()
                 if (st.status?.screenRecording == "denied") {
                     syncFsm(fsm.onPermissionDenied(eventAttemptId = -1L, code = DesktopV2Protocol.ERR_SCREEN_RECORDING_DENIED))
                 }
@@ -473,9 +480,27 @@ fun DesktopScreen(
         }
         val payload = body.toMutableMap()
         payload["target"] = target
+        payload["clientId"] = viewerClientId
         scope.launch {
             runCatching { store.sendDesktopInput(payload) }
-                .onFailure { legacyInputError = errText(it, store.t("opFailed")) }
+                .onSuccess {
+                    if (legacyInputErrorCode == DesktopV2Protocol.ERR_CONTROL_HELD) {
+                        legacyInputErrorCode = ""
+                        legacyControlHolderName = ""
+                        legacyInputError = ""
+                    }
+                }
+                .onFailure { err ->
+                    val hubErr = err as? HubException
+                    val code = hubErr?.code.orEmpty().trim().lowercase()
+                    legacyInputErrorCode = code
+                    legacyControlHolderName = if (code == DesktopV2Protocol.ERR_CONTROL_HELD) {
+                        hubErr?.ownerClientName.orEmpty().ifBlank { desktopOwnerClientName }
+                    } else {
+                        ""
+                    }
+                    legacyInputError = errText(err, store.t("opFailed"))
+                }
         }
     }
 
@@ -514,6 +539,8 @@ fun DesktopScreen(
 
     fun retryDesktopConnect() {
         legacyInputError = ""
+        legacyInputErrorCode = ""
+        legacyControlHolderName = ""
         fallbackBitmap = null
         activeCodecLabel = ""
         readyReconnectAttemptId = 0L
@@ -569,9 +596,14 @@ fun DesktopScreen(
     val wsStreamKey = "${store.baseURL}|$target|${fsmSnap.tier.wireName}"
 
     val effectiveWarnCode = controlClient.inputWarningCode.ifEmpty {
-        if (legacyInputError.isNotEmpty()) "legacy_input_error" else ""
+        legacyInputErrorCode.ifEmpty {
+            if (legacyInputError.isNotEmpty()) "legacy_input_error" else ""
+        }
     }
     val effectiveWarnMsg = controlClient.inputWarningMessage.ifEmpty { legacyInputError }
+    val effectiveControlHolderName = controlClient.controlHolderName
+        .ifEmpty { legacyControlHolderName }
+        .ifEmpty { desktopOwnerClientName }
 
     val deskFullscreen = isFullscreen && activeKind == StageKind.DESKTOP
 
@@ -1023,6 +1055,7 @@ fun DesktopScreen(
                                     controlConnected = controlClient.connected,
                                     controlWarningCode = effectiveWarnCode,
                                     controlWarningMessage = effectiveWarnMsg,
+                                    controlHolderName = effectiveControlHolderName,
                                     accessibilityDenied = controlClient.accessibilityDenied,
                                     streamCtrl = streamCtrl,
                                     errorCode = fsmSnap.errorCode,
@@ -1095,10 +1128,14 @@ fun DesktopScreen(
                                     },
                                     onDismissControlWarning = {
                                         legacyInputError = ""
+                                        legacyInputErrorCode = ""
+                                        legacyControlHolderName = ""
                                         controlClient.dismissInputWarning()
                                     },
                                     onRetryControlPermission = {
                                         legacyInputError = ""
+                                        legacyInputErrorCode = ""
+                                        legacyControlHolderName = ""
                                         controlClient.dismissInputWarning()
                                         if (useV2Control) {
                                             controlClient.reconnectNow()

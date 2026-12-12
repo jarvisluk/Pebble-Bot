@@ -44,7 +44,7 @@ internal fun shouldRunBackgroundService(
 ): Boolean = !inForeground && isConnected && busyCount > 0
 
 internal fun PebbleStore.syncBackgroundServiceImpl() {
-    val busyNames = bots.filter { it.isBusy }.map { it.displayName }
+    val busyNames = activeActivityBotNames()
     if (shouldRunBackgroundService(inForeground = inForeground, isConnected = isConnected, busyCount = busyNames.size)) {
         BotActivityService.start(appContext, busyNames)
     } else {
@@ -198,6 +198,8 @@ private suspend fun PebbleStore.connectEndpoint(
         unread.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear(); routines.clear()
         tasks.clear(); taskEvents.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear()
         ripples.clear(); ripplePosts.clear(); rippleEventSeq.clear()
+        cloneActivity.clear()
+        list.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
         syncLiveTurnsFromBots(list)
         resetModelsCache()
         hydrateChatCache(nextScope, list, seq)
@@ -239,6 +241,8 @@ private suspend fun PebbleStore.connectEndpoint(
                         if (seq == connSeq) {
                             tasks[b.id] = t
                             t.forEach { hydrateTaskLiveState(it) }
+                            cloneActivity.syncTasksForBot(b.id, t)
+                            syncBackgroundService()
                         }
                     }
             }
@@ -290,6 +294,7 @@ internal suspend fun PebbleStore.resumeImpl() {
         serverInfo = d.server
         val botList = d.bots.orEmpty()
         bots = botList
+        botList.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
         syncLiveTurnsFromBots(botList)
         syncBackgroundService()
         sseGen += 1
@@ -306,6 +311,8 @@ internal suspend fun PebbleStore.resumeImpl() {
                         if (seq == connSeq) {
                             tasks[b.id] = t
                             t.forEach { hydrateTaskLiveState(it) }
+                            cloneActivity.syncTasksForBot(b.id, t)
+                            syncBackgroundService()
                         }
                     }
             }
@@ -519,6 +526,7 @@ internal suspend fun PebbleStore.removeServerImpl(id: String) {
         baseURL = ""; authToken = ""
         bots = emptyList(); msgs.clear(); last.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear()
         tasks.clear(); taskEvents.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear()
+        cloneActivity.clear()
         takeovers = emptyList(); questions = emptyList(); approvals = emptyList()
         activeTakeoverIds.clear(); activeApprovalIds.clear()
         serverInfo = null; unsupportedCaps = emptySet(); dismissedCompatProto = 0

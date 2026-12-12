@@ -272,6 +272,7 @@ class PebbleStore(context: Context) {
     internal var inForeground = false
     internal val botSteps = mutableMapOf<String, Int>()
     internal val activeBusyBots = mutableSetOf<String>()
+    internal val cloneActivity = CloneActivityTracker()
     internal val activeTakeoverIds = mutableSetOf<String>()
     internal val activeApprovalIds = mutableSetOf<String>()
     internal val pendingNotificationInterrupts = LinkedHashSet<String>()
@@ -424,6 +425,11 @@ class PebbleStore(context: Context) {
             BotActivityService.stop(appContext)
         } else {
             syncBackgroundService()
+            if (isConnected) {
+                for (bid in cloneActivity.activeBotIds()) {
+                    syncBotActivityNotification(bid)
+                }
+            }
         }
     }
 
@@ -432,15 +438,20 @@ class PebbleStore(context: Context) {
         BotActivityService.stop(appContext)
     }
 
+    internal fun activeActivityBotNames(): List<String> {
+        val activeIds = cloneActivity.activeBotIds()
+        return bots.filter { it.isBusy || it.id in activeIds }.map { it.displayName }
+    }
+
     fun prepareBackgroundServiceForPause() {
-        val busyNames = bots.filter { it.isBusy }.map { it.displayName }
+        val busyNames = activeActivityBotNames()
         if (isConnected && busyNames.isNotEmpty()) {
             BotActivityService.start(appContext, busyNames)
         }
     }
 
     internal fun clearActiveNotificationsAndService() {
-        val botIds = (activeBusyBots + bots.map { it.id }).toSet()
+        val botIds = (activeBusyBots + cloneActivity.activeBotIds() + bots.map { it.id }).toSet()
         NotificationHelper.cancelAllActiveNotifications(
             context = appContext,
             botIds = botIds,
@@ -448,6 +459,7 @@ class PebbleStore(context: Context) {
             approvalIds = activeApprovalIds.toList(),
         )
         activeBusyBots.clear()
+        cloneActivity.clear()
         botSteps.clear()
         activeTakeoverIds.clear()
         activeApprovalIds.clear()
@@ -529,6 +541,7 @@ class PebbleStore(context: Context) {
         }
         botSteps.remove(id)
         activeBusyBots.remove(id)
+        cloneActivity.removeBot(id)
         liveTurns.remove(id)?.turnId?.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }
         expandedReplyKeys.remove("live_$id")
         tasks.remove(id)?.forEach { t ->
@@ -673,7 +686,11 @@ class PebbleStore(context: Context) {
     suspend fun resetBot(botId: String) = resetBotImpl(botId)
     suspend fun botDetail(botId: String) : BotStatus = botDetailImpl(botId)
     suspend fun createBot(body: Map<String, Any?>) : BotStatus = createBotImpl(body)
+    suspend fun createBot(req: CreateBotRequest) : BotStatus = createBotImpl(req)
     suspend fun updateBot(botId: String, body: Map<String, Any?>) : BotStatus = updateBotImpl(botId, body)
+    suspend fun updateBot(botId: String, update: BotUpdate) : BotStatus = updateBotImpl(botId, update)
+    suspend fun updateBotAllowedProjects(botId: String, allowedProjects: List<String>) : BotStatus =
+        updateBotAllowedProjectsImpl(botId, allowedProjects)
     suspend fun deleteBot(botId: String) = deleteBotImpl(botId)
     suspend fun fetchMemories(
         scope: String,
@@ -879,6 +896,10 @@ class PebbleStore(context: Context) {
     fun makeDesktopGridWsUrl(): String? = makeDesktopGridWsUrlImpl()
     suspend fun fetchClusterStatus(): ClusterStatus = fetchClusterStatusImpl()
     suspend fun refreshClusterStatus(): ClusterStatus = fetchClusterStatusImpl()
+    suspend fun previewClusterJoin(req: ClusterJoinPreviewRequest): ClusterJoinPreviewResponse =
+        previewClusterJoinImpl(req)
+    suspend fun joinCluster(req: ClusterJoinRequest): ClusterJoinResponse =
+        joinClusterImpl(req)
     suspend fun reorderClusterHosts(hostIds: List<String>) = reorderClusterHostsImpl(hostIds)
     suspend fun removeClusterHost(hostId: String, confirmLocalAuth: Boolean) = removeClusterHostImpl(hostId, confirmLocalAuth)
     suspend fun syncClusterNow() = syncClusterNowImpl()
@@ -904,7 +925,8 @@ class PebbleStore(context: Context) {
         maxHeight: Int = 0,
         cellular: Boolean = false,
     ) : String? = makeDesktopV2VideoWsUrlImpl(target, codec, preset, maxWidth, maxHeight, cellular)
-    fun makeDesktopV2ControlWsUrl(target: String) : String? = makeDesktopV2ControlWsUrlImpl(target)
+    fun makeDesktopV2ControlWsUrl(target: String, clientId: String? = null) : String? =
+        makeDesktopV2ControlWsUrlImpl(target, clientId)
     suspend fun sendDesktopInput(body: Map<String, Any?>) = sendDesktopInputImpl(body)
     suspend fun resolveTakeover(id: String) = resolveTakeoverImpl(id)
     suspend fun replyQuestion(id: String, answers: Map<String, Any?>, cancelled: Boolean) = replyQuestionImpl(id, answers, cancelled)

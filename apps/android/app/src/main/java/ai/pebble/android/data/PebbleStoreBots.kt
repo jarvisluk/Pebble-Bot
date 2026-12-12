@@ -10,6 +10,7 @@ internal suspend fun PebbleStore.refreshBotsImpl() {
     serverInfo = d.server
     val list = d.bots.orEmpty()
     bots = list
+    list.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
     syncLiveTurnsFromBots(list)
     list.forEach { b ->
         scope.launch {
@@ -331,6 +332,12 @@ internal suspend fun PebbleStore.createBotImpl(body: Map<String, Any?>): BotStat
     return st
 }
 
+internal suspend fun PebbleStore.createBotImpl(req: CreateBotRequest): BotStatus {
+    val st = api.createBot(req)
+    if (bots.none { it.id == st.id }) bots = bots + st
+    return st
+}
+
 internal suspend fun PebbleStore.updateBotImpl(botId: String, body: Map<String, Any?>): BotStatus {
     val st = api.call<BotStatus>("/api/bots/${encodeURIComponent(botId)}", method = "PATCH", body = body)
     val list = bots.toMutableList()
@@ -339,6 +346,14 @@ internal suspend fun PebbleStore.updateBotImpl(botId: String, body: Map<String, 
     bots = list
     return st
 }
+
+internal suspend fun PebbleStore.updateBotImpl(botId: String, update: BotUpdate): BotStatus =
+    updateBotImpl(botId, update.toBodyMap())
+
+internal suspend fun PebbleStore.updateBotAllowedProjectsImpl(
+    botId: String,
+    allowedProjects: List<String>,
+): BotStatus = updateBotImpl(botId, BotUpdate(allowedProjects = allowedProjects))
 
 fun applyBotSessionContextPatch(
     payload: MutableMap<String, Any?>,
@@ -442,6 +457,7 @@ internal fun PebbleStore.upsertBotTaskImpl(task: BotTask) {
     }
     tasks[task.botId] = list
     hydrateTaskLiveState(task)
+    cloneActivity.onTaskUpserted(task)
 }
 
 internal suspend fun PebbleStore.fetchBotTasksImpl(
@@ -467,6 +483,8 @@ internal suspend fun PebbleStore.fetchBotTasksImpl(
     if (isUnfiltered && taskLoadSeq[botId] == seq) {
         tasks[botId] = list
         list.forEach { hydrateTaskLiveState(it) }
+        cloneActivity.syncTasksForBot(botId, list)
+        syncBackgroundService()
     }
     return list
 }

@@ -46,6 +46,59 @@ internal fun PebbleStore.appendTaskToolStep(taskId: String, p: JsonObject) {
     }
 }
 
+internal fun PebbleStore.syncBotActivityNotification(
+    botId: String,
+    preferredCloneTaskId: String? = null,
+    completedSteps: Int = 0,
+) {
+    if (botId.isBlank()) return
+    val bot = bots.firstOrNull { it.id == botId }
+    val botName = bot?.displayName ?: botId
+    val plan = cloneActivity.resolveNotificationPlan(
+        botId = botId,
+        inForeground = inForeground,
+        compacting = bot?.compacting == true,
+        mainTool = tools[botId],
+        mainSteps = botSteps[botId] ?: 0,
+        preferredCloneTaskId = preferredCloneTaskId,
+        summaryProvider = {
+            val preview = last[botId]?.let { formatLastMessagePreview(it) { key -> L.t(key) } }.orEmpty()
+            when {
+                preview.isNotEmpty() -> preview.take(90)
+                completedSteps == 1 -> L.t("notifStepDoneOne")
+                completedSteps > 1 -> L.t("notifStepsDone", mapOf("n" to completedSteps))
+                else -> ""
+            }
+        },
+        translate = { key, vars -> L.t(key, vars) },
+    )
+    when (plan) {
+        is BotActivityNotificationPlan.Update -> {
+            NotificationHelper.updateBotActivity(
+                context = appContext,
+                botId = botId,
+                botName = botName,
+                statusText = plan.statusText,
+                stepCount = plan.stepCount,
+                showInterruptAction = plan.showInterruptAction,
+            )
+        }
+        is BotActivityNotificationPlan.End -> {
+            NotificationHelper.endBotActivity(
+                context = appContext,
+                botId = botId,
+                botName = botName,
+                summary = plan.summary,
+                notify = activeChat != botId,
+            )
+        }
+        BotActivityNotificationPlan.Cancel -> {
+            NotificationHelper.cancelBotActivity(appContext, botId)
+        }
+        BotActivityNotificationPlan.None -> Unit
+    }
+}
+
 private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, tok: String, seq: Int) {
     when (type) {
         "message" -> {
@@ -79,41 +132,21 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             upsertBot(st)
             if (st.isBusy) {
                 activeBusyBots.add(st.id)
+                cloneActivity.setMainBusy(st.id, true)
                 if (st.liveTurn != null) {
                     mergeLiveTurnFromStatus(st.id, st.liveTurn)
                 }
                 if (!wasBusy) botSteps[st.id] = 0
-                val tool = tools[st.id]
-                val statusLabel = when {
-                    st.compacting -> L.t("ctxCompactingStatus")
-                    !tool.isNullOrBlank() -> L.t("callingTool", mapOf("tool" to tool))
-                    else -> L.t("thinking")
-                }
-                if (!inForeground) {
-                    NotificationHelper.updateBotActivity(appContext, st.id, st.displayName, statusLabel, botSteps[st.id] ?: 0)
-                }
+                syncBotActivityNotification(st.id)
             } else {
                 if (tools.containsKey(st.id)) tools.remove(st.id)
                 liveTurns[st.id]?.turnId?.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }
                 expandedReplyKeys.remove("live_${st.id}")
                 clearLiveTurn(st.id)
-                val hadBusy = activeBusyBots.remove(st.id) || wasBusy
+                activeBusyBots.remove(st.id)
+                cloneActivity.setMainBusy(st.id, false)
                 val steps = botSteps.remove(st.id) ?: 0
-                if (hadBusy && !inForeground) {
-                    val preview = last[st.id]?.let { formatLastMessagePreview(it) { key -> L.t(key) } }.orEmpty()
-                    val summary = if (preview.isNotEmpty()) {
-                        preview.take(90)
-                    } else if (steps == 1) {
-                        L.t("notifStepDoneOne")
-                    } else if (steps > 1) {
-                        L.t("notifStepsDone", mapOf("n" to steps))
-                    } else {
-                        ""
-                    }
-                    NotificationHelper.endBotActivity(appContext, st.id, st.displayName, summary, notify = activeChat != st.id)
-                } else {
-                    NotificationHelper.cancelBotActivity(appContext, st.id)
-                }
+                syncBotActivityNotification(st.id, completedSteps = steps)
             }
             syncBackgroundService()
         }
@@ -125,16 +158,7 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             if (tool.isNotBlank()) {
                 val steps = (botSteps[bid] ?: 0) + 1
                 botSteps[bid] = steps
-                if (!inForeground) {
-                    val name = bots.firstOrNull { it.id == bid }?.displayName ?: bid
-                    NotificationHelper.updateBotActivity(
-                        appContext,
-                        bid,
-                        name,
-                        L.t("callingTool", mapOf("tool" to tool)),
-                        steps,
-                    )
-                }
+                syncBotActivityNotification(bid)
             }
         }
         "bot_created" -> {
@@ -222,7 +246,15 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                     val bName = item.botName ?: bots.firstOrNull { it.id == item.botId }?.displayName ?: item.botId
                     val label = item.toolName.ifBlank { item.title.orEmpty() }
                     val sum = item.summary.orEmpty().trim()
-                    val body = listOf(label, sum).filter { it.isNotEmpty() }.joinToString(": ")
+                    val alias = item.taskAlias?.trim()?.removePrefix("@")?.trim().orEmpty()
+                    val clonePrefix = when {
+                        alias.isNotEmpty() -> L.t("cloneFromBadge", mapOf("name" to alias))
+                        !item.taskTitle.isNullOrBlank() -> L.t("cloneSourceBadge", mapOf("name" to item.taskTitle.trim()))
+                        !item.taskId.isNullOrBlank() -> L.t("cloneSourceBadge", mapOf("name" to item.taskId.trim()))
+                        else -> ""
+                    }
+                    val detail = listOf(label, sum).filter { it.isNotEmpty() }.joinToString(": ")
+                    val body = listOf(clonePrefix, detail).filter { it.isNotEmpty() }.joinToString(" · ")
                     NotificationHelper.showApprovalAlert(
                         appContext,
                         item.id,
@@ -263,6 +295,8 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             val task = runCatching { HubJson.decodeFromJsonElement<BotTask>(p) }.getOrNull() ?: return
             taskStreamText[task.id] = task.liveText.orEmpty()
             upsertBotTask(task)
+            syncBotActivityNotification(task.botId, preferredCloneTaskId = task.id)
+            syncBackgroundService()
         }
         "task_updated" -> {
             val task = runCatching { HubJson.decodeFromJsonElement<BotTask>(p) }.getOrNull() ?: return
@@ -275,12 +309,17 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                 taskStreamText[task.id] = task.liveText.orEmpty()
             }
             upsertBotTask(task)
+            syncBotActivityNotification(task.botId, preferredCloneTaskId = task.id)
+            syncBackgroundService()
         }
         "task_completed" -> {
             val task = runCatching { HubJson.decodeFromJsonElement<BotTask>(p) }.getOrNull() ?: return
             upsertBotTask(task)
+            cloneActivity.onTaskCompleted(task)
             taskTools.remove(task.id)
             taskStreamText.remove(task.id)
+            syncBotActivityNotification(task.botId)
+            syncBackgroundService()
         }
         "task_chunk" -> {
             val taskId = p["taskId"]?.asDisplayString() ?: return
@@ -303,6 +342,15 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             taskTools[taskId] = tool
             taskToolSeq[taskId] = (taskToolSeq[taskId] ?: 0) + 1
             appendTaskToolStep(taskId, p)
+            val botId = cloneActivity.onTaskToolUse(
+                taskId = taskId,
+                botIdHint = p["botId"]?.asDisplayString(),
+                tool = tool,
+            )
+            if (botId != null) {
+                syncBotActivityNotification(botId, preferredCloneTaskId = taskId)
+                syncBackgroundService()
+            }
         }
         "ripple_created", "ripple_updated" -> {
             val ripple = runCatching { HubJson.decodeFromJsonElement<Ripple>(p) }.getOrNull() ?: return
