@@ -30,7 +30,7 @@ import {
 } from './desktop/desktopV2Protocol';
 import { useDesktopControl } from './desktop/useDesktopControl';
 import { useDesktopInput } from './desktop/useDesktopInput';
-import { useDesktopStream, type DesktopStreamSession } from './desktop/useDesktopStream';
+import { useDesktopStream } from './desktop/useDesktopStream';
 
 interface DesktopStageProps {
   open: boolean;
@@ -115,7 +115,6 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   const [serverFlaggedSelfControl, setServerFlaggedSelfControl] = useState(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const typeInRef = useRef<HTMLInputElement>(null);
   const fsStateRef = useRef<DesktopFullscreenState>({
@@ -123,11 +122,8 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     pendingAfterDisplayExit: null,
   });
 
-  const pcRef = useRef<RTCPeerConnection | null>(null);
-  const dcRef = useRef<RTCDataChannel | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const decoderRef = useRef<VideoDecoder | null>(null);
-  const sessionRef = useRef<DesktopStreamSession | null>(null);
   const statsTimerRef = useRef<number | null>(null);
   const hostStatusRef = useRef<DesktopHostStatus | null>(null);
   const frameRef = useRef<DesktopFrame | null>(null);
@@ -284,7 +280,6 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     stopStreams,
     refreshTargets,
     refreshWindows,
-    startStream,
     manualRetry,
     switchToCompatMode,
     resumeStream,
@@ -313,10 +308,6 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     wheelAccRef,
     wsRef,
     decoderRef,
-    dcRef,
-    pcRef,
-    sessionRef,
-    videoRef,
     canvasRef,
     frameRef,
     hostStatusRef,
@@ -372,9 +363,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     targetRef,
     selectedWindowIdRef,
     windowsRef,
-    dcRef,
     wsRef,
-    videoRef,
     canvasRef,
     frameRef,
     hostStatusRef,
@@ -415,11 +404,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
         ? 'H.264'
         : session.activeCodec === 'jpeg'
           ? 'JPEG'
-          : session.activeCodec === 'webrtc'
-            ? 'WebRTC'
-            : transportMode === 'webrtc'
-              ? 'WebRTC'
-              : 'H.264';
+          : 'H.264';
 
   const dotClass =
     session.state === 'streaming' ||
@@ -456,7 +441,6 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   })();
 
   const modeDetailsLabel = (() => {
-    if (transportMode === 'webrtc') return 'WebRTC H.264';
     if (session.state === 'degraded_polling' || transportMode === 'polling') {
       return t('deskFrameModeShort');
     }
@@ -538,7 +522,6 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   const showDimmedCanvas =
     hasRenderedFrame && (session.state === 'paused' || session.state === 'error');
 
-  const isWebRtcActive = transportMode === 'webrtc';
   const windowScopeDisabled =
     transportMode === 'v2-ws' || transportMode === 'v1-ws';
 
@@ -572,25 +555,12 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     <section id="deskPane" className="desk-pane" aria-label={t('remoteDesktop')} hidden={!open}>
       <div ref={stageRef} id="deskStage" className="desk-stage">
         <div id="deskViewport" className={`desk-viewport${zoom1 ? ' zoom1' : ''}`}>
-          <video
-            ref={videoRef}
-            id="deskVideo"
-            className="desk-media"
-            autoPlay
-            muted
-            playsInline
-            tabIndex={0}
-            data-desk-stage=""
-            hidden={!isWebRtcActive}
-            {...mediaHandlers}
-          />
           <canvas
             ref={canvasRef}
             id="deskCanvas"
             className={`desk-media${showDimmedCanvas ? ' dimmed' : ''}${inputReadOnly ? ' readonly' : ''}`}
             tabIndex={inputReadOnly ? -1 : 0}
             data-desk-stage=""
-            hidden={isWebRtcActive}
             {...(inputReadOnly
               ? {
                   onClick: () => {
@@ -777,7 +747,6 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
                         body: { target, app, windowId: wid },
                       }).catch(() => {});
                     }
-                    if (isWebRtcActive) void startStream();
                   }}
                 >
                   <option value="">{t('entireScreen')}</option>

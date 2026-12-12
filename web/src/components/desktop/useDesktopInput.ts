@@ -20,9 +20,7 @@ export interface UseDesktopInputOpts {
   targetRef: React.MutableRefObject<string>;
   selectedWindowIdRef: React.MutableRefObject<string>;
   windowsRef: React.MutableRefObject<DesktopWindow[]>;
-  dcRef: React.MutableRefObject<RTCDataChannel | null>;
   wsRef: React.MutableRefObject<WebSocket | null>;
-  videoRef: React.RefObject<HTMLVideoElement | null>;
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
   frameRef: React.MutableRefObject<DesktopFrame | null>;
   hostStatusRef: React.MutableRefObject<DesktopHostStatus | null>;
@@ -51,9 +49,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     targetRef,
     selectedWindowIdRef,
     windowsRef,
-    dcRef,
     wsRef,
-    videoRef,
     canvasRef,
     frameRef,
     hostStatusRef,
@@ -84,12 +80,10 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
 
   const hasLiveRealtimeChannel = useCallback((): boolean => {
     if (controlRef.current.connectedRef.current) return true;
-    const dc = dcRef.current;
-    if (modeRef.current === 'webrtc' && dc && dc.readyState === 'open') return true;
     const ws = wsRef.current;
     if (modeRef.current === 'ws-h264' && ws && ws.readyState === WebSocket.OPEN) return true;
     return false;
-  }, [dcRef, modeRef, wsRef]);
+  }, [modeRef, wsRef]);
 
   const sendInput = useCallback(
     (ev: DesktopV2InputEvent, ephemeral = false) => {
@@ -99,36 +93,6 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
         if (controlRef.current.sendControlInput(ev, { coalesceMove: ev.kind === 'move' })) {
           return;
         }
-      }
-
-      const dc = dcRef.current;
-      if (modeRef.current === 'webrtc' && dc && dc.readyState === 'open') {
-        if (ephemeral && dc.bufferedAmount > 65536) return;
-        const dcMsg: Record<string, unknown> = { type: ev.kind };
-        const rec = ev as unknown as Record<string, unknown>;
-        for (const k of [
-          'x',
-          'y',
-          'nx',
-          'ny',
-          'button',
-          'clickCount',
-          'dx',
-          'dy',
-          'code',
-          'key',
-          'shift',
-          'ctrl',
-          'alt',
-          'meta',
-          'text',
-        ]) {
-          if (rec[k] !== undefined && rec[k] !== false) dcMsg[k] = rec[k];
-        }
-        try {
-          dc.send(JSON.stringify(dcMsg));
-        } catch {}
-        return;
       }
 
       const ws = wsRef.current;
@@ -174,7 +138,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
         }
       });
     },
-    [dcRef, modeRef, openRef, selectedWindowIdRef, targetRef, windowsRef, wsRef]
+    [modeRef, openRef, selectedWindowIdRef, targetRef, windowsRef, wsRef]
   );
 
   const resolveLogicalBounds = useCallback((): { x: number; y: number; w: number; h: number } => {
@@ -187,7 +151,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
         h: dm.logicalHeight,
       };
     }
-    const f = modeRef.current === 'webrtc' ? null : frameRef.current;
+    const f = frameRef.current;
     if (f && (f.logicalWidth || 0) > 0 && (f.logicalHeight || 0) > 0) {
       return {
         x: f.logicalX || 0,
@@ -206,33 +170,28 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
       };
     }
     return { x: 0, y: 0, w: 1440, h: 900 };
-  }, [frameRef, hostStatusRef, modeRef]);
+  }, [frameRef, hostStatusRef]);
 
   const mapClientPoint = useCallback(
     (clientX: number, clientY: number, clamp = false): MappedDesktopPoint | null => {
-      const activeMode = modeRef.current;
-      const el = activeMode === 'webrtc' ? videoRef.current : canvasRef.current;
+      const el = canvasRef.current;
       if (!el) return null;
       const r = el.getBoundingClientRect();
       if (!r.width || !r.height) return null;
 
       const dm = controlRef.current.displayMetricsRef.current;
       const mw =
-        el instanceof HTMLVideoElement
-          ? el.videoWidth
-          : frameRef.current?.imageWidth ||
-            (el as HTMLCanvasElement).width ||
-            dm?.pixelWidth ||
-            dm?.logicalWidth ||
-            0;
+        frameRef.current?.imageWidth ||
+        el.width ||
+        dm?.pixelWidth ||
+        dm?.logicalWidth ||
+        0;
       const mh =
-        el instanceof HTMLVideoElement
-          ? el.videoHeight
-          : frameRef.current?.imageHeight ||
-            (el as HTMLCanvasElement).height ||
-            dm?.pixelHeight ||
-            dm?.logicalHeight ||
-            0;
+        frameRef.current?.imageHeight ||
+        el.height ||
+        dm?.pixelHeight ||
+        dm?.logicalHeight ||
+        0;
       if (!mw || !mh) return null;
 
       const scale = Math.min(r.width / mw, r.height / mh);
@@ -255,7 +214,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
         y: b.y + ny * b.h,
       };
     },
-    [canvasRef, frameRef, modeRef, resolveLogicalBounds, videoRef]
+    [canvasRef, frameRef, resolveLogicalBounds]
   );
 
   const releaseHeldButtons = useCallback(
@@ -306,7 +265,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
   }, [modeRef, releaseHeldButtons, wsRef]);
 
   useEffect(() => {
-    const realtimeReady = isV2ControlActive || mode === 'webrtc' || mode === 'ws-h264';
+    const realtimeReady = isV2ControlActive || mode === 'ws-h264';
     if (!realtimeReady) {
       pressedButtonsRef.current.clear();
       activePointersRef.current.clear();
@@ -502,15 +461,12 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
           wheelAccRef.current = { dx: 0, dy: 0 };
           const pt = wheelCoordsRef.current;
           if (dx || dy) {
-            sendInput(
-              {
-                kind: 'wheel',
-                dx,
-                dy,
-                ...(pt ? { nx: pt.nx, ny: pt.ny, x: pt.x, y: pt.y } : {}),
-              },
-              modeRef.current === 'webrtc'
-            );
+            sendInput({
+              kind: 'wheel',
+              dx,
+              dy,
+              ...(pt ? { nx: pt.nx, ny: pt.ny, x: pt.x, y: pt.y } : {}),
+            });
           }
         }, 40);
       }
@@ -562,23 +518,6 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
       e.preventDefault();
       e.stopPropagation();
 
-      if (modeRef.current === 'webrtc') {
-        if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
-          sendInput({ kind: 'text', text: e.key });
-        } else {
-          sendInput({
-            kind: 'keydown',
-            key: e.key,
-            code: e.code,
-            shift: e.shiftKey,
-            ctrl: e.ctrlKey,
-            alt: e.altKey,
-            meta: e.metaKey,
-          });
-        }
-        return;
-      }
-
       if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
         sendInput({ kind: 'type', text: e.key });
       } else {
@@ -623,25 +562,6 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
         });
         return;
       }
-
-      if (
-        modeRef.current !== 'webrtc' ||
-        ['Meta', 'Control', 'Alt', 'Shift'].includes(e.key)
-      ) {
-        return;
-      }
-      if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) return;
-      e.preventDefault();
-      e.stopPropagation();
-      sendInput({
-        kind: 'keyup',
-        key: e.key,
-        code: e.code,
-        shift: e.shiftKey,
-        ctrl: e.ctrlKey,
-        alt: e.altKey,
-        meta: e.metaKey,
-      });
     },
 
     onPaste: (e: React.ClipboardEvent<HTMLElement>) => {

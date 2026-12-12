@@ -630,6 +630,7 @@ export const StageShell: React.FC<StageShellProps> = ({
                   rippleId={activeRippleId}
                   ripple={activeRipple}
                   bots={bots}
+                  nodes={nodes}
                   rippleRefreshSeq={rippleEventSeqMap[activeRippleId] || 0}
                   lang={lang}
                   onToast={showToast}

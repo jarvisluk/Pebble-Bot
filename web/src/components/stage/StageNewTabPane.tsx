@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import type { BotTask, NodeInfo, ResolvedLang, Ripple, StageKind } from '../../types';
 import { translate } from '../../lib/i18n';
 import {
+  formatTaskPlacement,
   isRippleActive,
   isTaskActive,
   resolveRemoteDeviceName,
@@ -197,9 +198,20 @@ export const StageNewTabPane: React.FC<StageNewTabPaneProps> = ({
                 const active = isTaskActive(task.status);
                 const tone = taskStatusTone(task.status);
                 const remoteName = resolveRemoteDeviceName(task.deviceId, nodes);
+                const placement = formatTaskPlacement(task, nodes, t);
                 const statusKey = `taskStatus_${task.status}`;
                 const statusLbl =
                   translate(lang, statusKey) === statusKey ? task.status : t(statusKey);
+                const descParts = placement
+                  ? placement.isSplit
+                    ? [placement.summary, placement.modeLabel, task.harness, statusLbl]
+                    : [
+                        placement.mode === 'remote_same_peer' ? placement.targetDeviceLabel : '',
+                        placement.modeLabel,
+                        task.harness,
+                        statusLbl,
+                      ]
+                  : [remoteName || t('taskLocalDevice'), task.harness, statusLbl];
                 return (
                   <button
                     key={task.id}
@@ -212,10 +224,8 @@ export const StageNewTabPane: React.FC<StageNewTabPaneProps> = ({
                     </span>
                     <span className="stage-launcher-main">
                       <span className="stage-launcher-title">{taskDisplayTitle(task)}</span>
-                      <span className="stage-launcher-desc">
-                        {[remoteName || t('taskLocalDevice'), task.harness, statusLbl]
-                          .filter(Boolean)
-                          .join(' · ')}
+                      <span className="stage-launcher-desc" title={placement?.reason}>
+                        {descParts.filter(Boolean).join(' · ')}
                       </span>
                     </span>
                     <span className={`task-pill ${tone}`}>

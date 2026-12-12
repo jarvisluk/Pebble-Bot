@@ -17,6 +17,7 @@ import { api, fetchProjects, updateBot } from '../lib/api';
 import {
   ALL_PERMISSION_MODES,
   clampPermissionMode,
+  harnessSupportsNativeSandbox,
   resolveHarnessPermissionModes,
 } from '../lib/composerModel';
 import {
@@ -109,6 +110,7 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
   const [editProjectTarget, setEditProjectTarget] = useState('');
   const [editBrowserMode, setEditBrowserMode] = useState('');
   const [editPermissionMode, setEditPermissionMode] = useState<PermissionMode>('auto');
+  const [editWorkspaceSandbox, setEditWorkspaceSandbox] = useState(false);
   const [editRecentMessages, setEditRecentMessages] = useState('');
   const [desktopTargets, setDesktopTargets] = useState<DesktopTarget[]>([]);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
@@ -190,6 +192,7 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
     setEditProjectTarget(detail.projectTarget || '');
     setEditBrowserMode(detail.browserMode || '');
     setEditPermissionMode(clampPermissionMode(detail.permissionMode || 'auto', ALL_PERMISSION_MODES));
+    setEditWorkspaceSandbox(Boolean(detail.workspaceSandbox));
     setEditRecentMessages(
       typeof detail.sessionContext?.recentMessages === 'number'
         ? String(detail.sessionContext.recentMessages)
@@ -215,6 +218,7 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
     detail?.projectTarget,
     detail?.browserMode,
     detail?.permissionMode,
+    detail?.workspaceSandbox,
     detail?.sessionContext?.recentMessages,
     origAllowedProjectsKey,
     detail?.instructions,
@@ -239,6 +243,8 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
   const origModel = detail ? (detail.modelInherited ? '' : detail.model || '').trim() : '';
   const origHarness = detail?.harness || settings?.defaultHarness || 'opencode';
   const origPermissionMode = clampPermissionMode(detail?.permissionMode || 'auto', ALL_PERMISSION_MODES);
+  const sandboxSupported = harnessSupportsNativeSandbox(editHarness, settings?.harnesses);
+  const effectiveWorkspaceSandbox = sandboxSupported && editWorkspaceSandbox;
   const origRecentMessages =
     typeof detail?.sessionContext?.recentMessages === 'number'
       ? String(detail.sessionContext.recentMessages)
@@ -264,6 +270,7 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
         editProjectTarget !== (detail.projectTarget || '') ||
         (canIsolateBrowser && editBrowserMode !== (detail.browserMode || '')) ||
         editPermissionMode !== origPermissionMode ||
+        effectiveWorkspaceSandbox !== Boolean(detail.workspaceSandbox) ||
         editRecentMessages.trim() !== origRecentMessages ||
         allowedProjectsChanged ||
         editInst !== (detail.instructions || ''))
@@ -306,6 +313,7 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
       if (canIsolateBrowser) body.browserMode = editBrowserMode;
       const supportedModes = resolveHarnessPermissionModes(editHarness, settings?.harnesses);
       body.permissionMode = clampPermissionMode(editPermissionMode, supportedModes);
+      body.workspaceSandbox = effectiveWorkspaceSandbox;
       if (allowedProjectsChanged) {
         body.allowedProjects = effectiveAllowedProjects;
       }
@@ -550,6 +558,7 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
               editProjectTarget={editProjectTarget}
               editBrowserMode={editBrowserMode}
               editPermissionMode={editPermissionMode}
+              editWorkspaceSandbox={editWorkspaceSandbox}
               editRecentMessages={editRecentMessages}
               editPrivate={editPrivate}
               editInst={editInst}
@@ -562,6 +571,7 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
               onChangeProjectTarget={setEditProjectTarget}
               onChangeBrowserMode={setEditBrowserMode}
               onChangePermissionMode={setEditPermissionMode}
+              onChangeWorkspaceSandbox={setEditWorkspaceSandbox}
               onChangeRecentMessages={setEditRecentMessages}
               onChangePrivate={setEditPrivate}
               onChangeInst={setEditInst}

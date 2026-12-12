@@ -4,6 +4,7 @@ import { fetchBotTasks } from '../../lib/api';
 import { translate } from '../../lib/i18n';
 import { formatDurationMs, formatShortTime } from '../../lib/theme';
 import {
+  formatTaskPlacement,
   isTaskActive,
   resolveRemoteDeviceName,
   taskDisplayTitle,
@@ -102,6 +103,7 @@ export const BotTasksSection: React.FC<BotTasksSectionProps> = ({
             const tone = taskStatusTone(task.status);
             const active = isTaskActive(task.status);
             const remoteName = resolveRemoteDeviceName(task.deviceId, nodes);
+            const placement = formatTaskPlacement(task, nodes, t);
             const statusKey = `taskStatus_${task.status}`;
             const statusLabel = translate(lang, statusKey) === statusKey ? task.status : t(statusKey);
             const kindKey = `taskKind_${task.kind}`;
@@ -125,7 +127,30 @@ export const BotTasksSection: React.FC<BotTasksSectionProps> = ({
                 </div>
                 <div className="task-act-meta">
                   <span className="task-pill">{kindLabel}</span>
-                  {remoteName && <span className="task-pill device">{remoteName}</span>}
+                  {placement ? (
+                    placement.isSplit ? (
+                      <>
+                        <span className="task-pill device" title={placement.reason}>
+                          {placement.summary}
+                        </span>
+                        <span className="task-pill">{placement.modeLabel}</span>
+                      </>
+                    ) : (
+                      <>
+                        <span
+                          className={`task-pill${placement.mode === 'remote_same_peer' ? ' device' : ''}`}
+                          title={placement.reason}
+                        >
+                          {placement.modeLabel}
+                        </span>
+                        {placement.mode === 'remote_same_peer' && placement.targetDeviceLabel && (
+                          <span className="task-pill device">{placement.targetDeviceLabel}</span>
+                        )}
+                      </>
+                    )
+                  ) : (
+                    remoteName && <span className="task-pill device">{remoteName}</span>
+                  )}
                   {task.harness && <span>{task.harness}</span>}
                   {elapsed && <span>{elapsed}</span>}
                   {cost && <span>{cost}</span>}
