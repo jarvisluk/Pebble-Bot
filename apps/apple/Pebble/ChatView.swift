@@ -25,11 +25,13 @@ struct ChatView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var searchQuery = ""
     @State private var searchPresented = false
+    @State private var searchFocusSeq = 0
     @State private var searchHits: [ChatHistoryHit] = []
     @State private var searchPhase: ChatSearchPhase = .idle
     @State private var searchCurrent = -1
     @State private var searchResultsVisible = true
     @State private var searchJump: SearchJump?
+    @State private var searchScrollTask: Task<Void, Never>? = nil
     @State private var searchFeedbackSeq = 0
     @State private var flashEntryId: String?
     @State private var flashVisible = false
@@ -37,6 +39,10 @@ struct ChatView: View {
     @State private var awayFromBottom = false
     @State private var newSinceBaseline: Set<String>?
     @State private var jumpLatestFeedbackSeq = 0
+    @State private var jumpToBottomSeq = 0
+    @State private var scrollEdgeCmd: HubScrollEdgeCommand? = nil
+    @State private var isJumpingToLatest = false
+    @State private var jumpSettleTask: Task<Void, Never>? = nil
 
     private struct SearchJump: Equatable {
         let seq: Int
@@ -189,67 +195,25 @@ struct ChatView: View {
                 }
             }
             topBanners(pal)
-            if searchActive {
-                ChatSearchNavBar(
+            if !inDesktopSidebar && searchPresented {
+                ChatSearchBarView(
+                    query: $searchQuery,
+                    focusTrigger: searchFocusSeq,
                     phase: searchPhase,
                     hasHits: !searchHits.isEmpty,
                     position: ChatSearchLogic.position(searchHits, loaded: searchLoadedIds, current: searchCurrent),
                     resultsVisible: searchResultsVisible,
-                    onToggleResults: { searchResultsVisible.toggle() },
-                    onStep: stepSearch
+                    onToggleResults: {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            searchResultsVisible.toggle()
+                        }
+                    },
+                    onStep: stepSearch,
+                    onClose: closeSearch
                 )
+                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
             thread(pal)
-                .hubSafeAreaBar(edge: .bottom, fadeColor: inDesktopSidebar ? p.card : p.page) {
-                    VStack(spacing: 0) {
-                        if !inDesktopSidebar {
-                            BotChatTaskStrip(
-                                botId: botId,
-                                pal: pal,
-                                onSelectTask: { task in
-                                    router.openTask(botId: botId, task: task)
-                                },
-                                onSelectRipple: { ripple in
-                                    router.openRipple(botId: botId, ripple: ripple)
-                                }
-                            )
-                        }
-                        if let queued = bot?.queued, queued > 0 {
-                            HStack(spacing: 5) {
-                                Image(systemName: "clock")
-                                    .font(AppFont.font(.caption, weight: .medium))
-                                    .foregroundStyle(p.mute)
-                                Text(hub.t("botQueuedCount", ["n": queued]))
-                                    .font(AppFont.font(.caption, weight: .medium))
-                                    .monospacedDigit()
-                                    .foregroundStyle(p.text2)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(inDesktopSidebar ? p.s2 : p.s1, in: Capsule())
-                            .frame(maxWidth: ChatThreadMetrics.maxContentWidth, alignment: .leading)
-                            .padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar))
-                            .padding(.top, 4)
-                            .frame(maxWidth: .infinity)
-                            .accessibilityIdentifier("chat.queuedCount")
-                        }
-                        ChatComposerView(
-                            botId: botId,
-                            name: name,
-                            isBusy: bot?.isBusy ?? false,
-                            inDesktopSidebar: inDesktopSidebar,
-                            pal: pal,
-                            commands: commands,
-                            pendingDrop: pendingDrop,
-                            sendErr: $sendErr,
-                            onWillSend: {
-                                isPinnedToBottom = true
-                                userSendSeq += 1
-                                if awayFromBottom { newSinceBaseline = Set(list.map(\.id)) }
-                            }
-                        )
-                    }
-                }
                 .overlay {
                     if searchActive && searchResultsVisible {
                         ChatSearchResultsList(
@@ -261,16 +225,24 @@ struct ChatView: View {
                             senderName: searchSenderName,
                             onSelect: jumpToSearchHit
                         )
+                        .transition(.opacity)
                     }
                 }
+                .animation(.easeOut(duration: 0.16), value: searchActive && searchResultsVisible)
         }
+            .animation(reduceMotion ? .easeOut(duration: 0.12) : .snappy(duration: 0.20, extraBounce: 0), value: searchPresented)
             .task(id: SearchKey(botId: botId, query: inDesktopSidebar ? "" : ChatSearchLogic.normalizedQuery(searchQuery))) {
                 await runSearch()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .hubFocusChatSearch)) { _ in
+                guard !inDesktopSidebar, !router.inSettings, router.desktop == nil else { return }
+                openSearch()
             }
             .sensoryFeedback(.selection, trigger: searchFeedbackSeq)
             .sensoryFeedback(.impact(weight: .light), trigger: jumpLatestFeedbackSeq)
             .onChange(of: botId) { _, _ in
                 resetSearch()
+                cancelJumpToLatest()
                 awayFromBottom = false
                 newSinceBaseline = nil
             }
@@ -330,12 +302,6 @@ struct ChatView: View {
             base
                 .navigationTitle("")
                 .inlineNavTitle()
-                .searchable(
-                    text: $searchQuery,
-                    isPresented: $searchPresented,
-                    placement: .hubChatSearch(compact: compact),
-                    prompt: Text(hub.t("chatSearchPh"))
-                )
                 .toolbar {
                     ToolbarItem(placement: .principal) {
                         Button {
@@ -349,6 +315,16 @@ struct ChatView: View {
                         .accessibilityLabel(hub.t("botDetails"))
                     }
                     ToolbarItemGroup(placement: .hubTrailing) {
+                        if !compact {
+                            Button {
+                                toggleSearch()
+                            } label: {
+                                Label(hub.t("chatSearch"), systemImage: "magnifyingglass")
+                            }
+                            .help(hub.t("chatSearch"))
+                            .accessibilityLabel(hub.t("chatSearch"))
+                            .accessibilityIdentifier("chat.toolbar.search")
+                        }
                         Button {
                             router.openLatestStage(botId: botId, latestStage: bot?.latestStage)
                         } label: {
@@ -382,7 +358,7 @@ struct ChatView: View {
                             }
                             Menu {
                                 Button {
-                                    searchPresented = true
+                                    openSearch()
                                 } label: {
                                     Label(hub.t("chatSearch"), systemImage: "magnifyingglass")
                                 }
@@ -392,7 +368,7 @@ struct ChatView: View {
                                     Label(hub.t("remoteDesktop"), systemImage: hub.takeovers.isEmpty ? "display" : "exclamationmark.triangle")
                                 }
                                 Button {
-                                    router.detailOpen.toggle()
+                                    toggleDetailPanel()
                                 } label: {
                                     Label(hub.t("rightPanelTitle"), systemImage: "list.bullet")
                                 }
@@ -410,9 +386,13 @@ struct ChatView: View {
                             } label: {
                                 Label(hub.t("remoteDesktop"), systemImage: hub.takeovers.isEmpty ? "display" : "exclamationmark.triangle")
                             }
-                            Button { router.detailOpen.toggle() } label: {
+                            Button {
+                                toggleDetailPanel()
+                            } label: {
                                 Label(hub.t("rightPanelTitle"), systemImage: "list.bullet")
                             }
+                            .help(hub.t("rightPanelTitle"))
+                            .accessibilityIdentifier("chat.toolbar.detail")
                         }
                     }
                 }
@@ -510,13 +490,73 @@ struct ChatView: View {
     }
 
     @ViewBuilder
+    private func bottomComposerDock(_ pal: (accent: Color, text: Color, soft: Color)) -> some View {
+        VStack(spacing: 0) {
+            if !inDesktopSidebar {
+                BotChatTaskStrip(
+                    botId: botId,
+                    pal: pal,
+                    onSelectTask: { task in
+                        router.openTask(botId: botId, task: task)
+                    },
+                    onSelectRipple: { ripple in
+                        router.openRipple(botId: botId, ripple: ripple)
+                    }
+                )
+            }
+            if let queued = bot?.queued, queued > 0 {
+                HStack(spacing: 5) {
+                    Image(systemName: "clock")
+                        .font(AppFont.font(.caption, weight: .medium))
+                        .foregroundStyle(p.mute)
+                    Text(hub.t("botQueuedCount", ["n": queued]))
+                        .font(AppFont.font(.caption, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(p.text2)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(inDesktopSidebar ? p.s2 : p.s1, in: Capsule())
+                .frame(maxWidth: ChatThreadMetrics.maxContentWidth, alignment: .leading)
+                .padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar))
+                .padding(.top, 4)
+                .frame(maxWidth: .infinity)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                .accessibilityIdentifier("chat.queuedCount")
+            }
+            ChatComposerView(
+                botId: botId,
+                name: name,
+                isBusy: bot?.isBusy ?? false,
+                inDesktopSidebar: inDesktopSidebar,
+                pal: pal,
+                commands: commands,
+                pendingDrop: pendingDrop,
+                sendErr: $sendErr,
+                onWillSend: {
+                    cancelJumpToLatest()
+                    isPinnedToBottom = true
+                    userSendSeq += 1
+                    if awayFromBottom { newSinceBaseline = Set(list.map(\.id)) }
+                }
+            )
+        }
+        .animation(.easeOut(duration: 0.16), value: (bot?.queued ?? 0) > 0)
+    }
+
+    @ViewBuilder
     private func thread(_ pal: (accent: Color, text: Color, soft: Color)) -> some View {
-        if timelineEntries.isEmpty && bot?.isBusy != true && bot?.isCompacting != true && botQuestions.isEmpty && sendErr.isEmpty {
+        let allEntries = timelineEntries
+        let composerFade = inDesktopSidebar ? p.card : p.page
+        if allEntries.isEmpty && bot?.isBusy != true && bot?.isCompacting != true && botQuestions.isEmpty && sendErr.isEmpty {
             emptyState(pal)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.horizontal, 24)
+                .hubFloatingComposerBar(fadeColor: composerFade) {
+                    bottomComposerDock(pal)
+                }
         } else {
-            let entries = timelineEntries.filter { entry in
+            let entries = allEntries.filter { entry in
                 if case let .message(m) = entry,
                    m.role == "assistant",
                    heldFinalMsgId == m.id,
@@ -584,16 +624,33 @@ struct ChatView: View {
                 .hubChatScrollAnchor()
                 .hubChatTopScrollEdge()
                 .scrollDismissesKeyboard(.interactively)
+                .hubSmoothScrollToBottom(
+                    trigger: jumpToBottomSeq,
+                    edgeCommand: scrollEdgeCmd,
+                    reduceMotion: reduceMotion,
+                    bottomId: "bottom",
+                    fallbackProxy: proxy
+                )
                 .hubOnScrollAwayFromBottom { zone in
+                    guard !isJumpingToLatest else { return }
+                    if zone == .far && isPinnedToBottom { return }
                     setAwayFromBottom(ChatSearchLogic.nextAwayFromBottom(current: awayFromBottom, zone: zone))
                 }
                 .hubChatScrollObserver(
                     onPinChanged: { pinned in
-                        isPinnedToBottom = pinned
+                        if !isJumpingToLatest {
+                            isPinnedToBottom = pinned
+                            if pinned { setAwayFromBottom(false) }
+                        }
                     },
                     onContentHeightChanged: {
-                        if isPinnedToBottom {
+                        if isPinnedToBottom && !isJumpingToLatest {
                             requestScrollToBottom(proxy: proxy, animated: false, force: false)
+                        }
+                    },
+                    onUserScrollStart: {
+                        if isJumpingToLatest {
+                            cancelJumpToLatest()
                         }
                     }
                 )
@@ -604,13 +661,21 @@ struct ChatView: View {
                             ChatJumpToLatestButton(newCount: newMessageCount) {
                                 jumpToLatest(proxy: proxy)
                             }
-                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.85)))
+                            .transition(
+                                reduceMotion
+                                    ? .opacity
+                                    : .opacity.combined(with: .scale(scale: 0.85)).combined(with: .move(edge: .bottom))
+                            )
                         }
                     }
                     .frame(maxWidth: ChatThreadMetrics.maxContentWidth)
                     .padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar))
                     .padding(.bottom, 10)
                     .frame(maxWidth: .infinity)
+                    .allowsHitTesting(awayFromBottom)
+                }
+                .hubFloatingComposerBar(fadeColor: composerFade) {
+                    bottomComposerDock(pal)
                 }
                 .onChange(of: searchJump) { _, jump in
                     guard let jump else { return }
@@ -622,6 +687,9 @@ struct ChatView: View {
                 .onDisappear {
                     scrollBottomTask?.cancel()
                     scrollBottomTask = nil
+                    searchScrollTask?.cancel()
+                    searchScrollTask = nil
+                    cancelJumpToLatest()
                 }
                 .onChange(of: router.pendingChatScroll) { _, _ in
                     applyPendingChatScroll(proxy: proxy)
@@ -669,6 +737,9 @@ struct ChatView: View {
                 .onChange(of: botId) { _, _ in
                     scrollBottomTask?.cancel()
                     scrollBottomTask = nil
+                    searchScrollTask?.cancel()
+                    searchScrollTask = nil
+                    cancelJumpToLatest()
                     isPinnedToBottom = true
                     resetDepartingInterim()
                 }
@@ -776,6 +847,9 @@ struct ChatView: View {
         scrollBottomTask = Task { @MainActor in
             await Task.yield()
             guard !Task.isCancelled, (force || isPinnedToBottom) else { return }
+            if force {
+                scrollEdgeCmd = HubScrollEdgeCommand(seq: (scrollEdgeCmd?.seq ?? 0) + 1, edge: .bottom, animated: animated)
+            }
             if animated {
                 withAnimation(.easeOut(duration: 0.18)) {
                     proxy.scrollTo("bottom", anchor: .bottom)
@@ -853,8 +927,13 @@ struct ChatView: View {
         scrollBottomTask?.cancel()
         scrollBottomTask = nil
         isPinnedToBottom = (req.position != "top")
+        if req.position != "top" {
+            setAwayFromBottom(false)
+        }
+        let edge: Edge = req.position == "top" ? .top : .bottom
         let targetId = req.position == "top" ? "top" : "bottom"
         let anchor: UnitPoint = req.position == "top" ? .top : .bottom
+        scrollEdgeCmd = HubScrollEdgeCommand(seq: (scrollEdgeCmd?.seq ?? 0) + 1, edge: edge, animated: false)
         Task { @MainActor in
             await Task.yield()
             proxy.scrollTo(targetId, anchor: anchor)
@@ -899,10 +978,41 @@ struct ChatView: View {
         .frame(maxWidth: .infinity)
     }
 
-    // MARK: - In-chat search
+    // MARK: - In-chat search & side panel
+
+    private func toggleDetailPanel() {
+        if compact || reduceMotion {
+            router.detailOpen.toggle()
+        } else {
+            withAnimation(.default) {
+                router.detailOpen.toggle()
+            }
+        }
+    }
+
+    private func openSearch() {
+        if !searchPresented {
+            searchPresented = true
+        }
+        searchResultsVisible = true
+        searchFocusSeq += 1
+    }
+
+    private func toggleSearch() {
+        if searchPresented {
+            closeSearch()
+        } else {
+            openSearch()
+        }
+    }
+
+    private func closeSearch() {
+        hubDismissKeyboard()
+        resetSearch()
+    }
 
     private var searchActive: Bool {
-        !inDesktopSidebar && !ChatSearchLogic.normalizedQuery(searchQuery).isEmpty
+        !inDesktopSidebar && searchPresented && !ChatSearchLogic.normalizedQuery(searchQuery).isEmpty
     }
 
     private var searchLoadedIds: Set<String> { ChatSearchLogic.loadedIds(list) }
@@ -997,12 +1107,28 @@ struct ChatView: View {
     private func scrollToSearchTarget(_ entryId: String, proxy: ScrollViewProxy) {
         scrollBottomTask?.cancel()
         scrollBottomTask = nil
+        cancelJumpToLatest()
+        searchScrollTask?.cancel()
         isPinnedToBottom = false
-        Task { @MainActor in
-            proxy.scrollTo(entryId, anchor: .center)
+        let targetBot = botId
+        searchScrollTask = Task { @MainActor in
+            if reduceMotion {
+                proxy.scrollTo(entryId, anchor: .center)
+            } else {
+                withAnimation(.smooth(duration: 0.30)) {
+                    proxy.scrollTo(entryId, anchor: .center)
+                }
+            }
             // 懒加载行与展开后的回复卡高度稳定后再校正一次，保证目标居中。
-            try? await Task.sleep(for: .milliseconds(200))
-            proxy.scrollTo(entryId, anchor: .center)
+            try? await Task.sleep(for: .milliseconds(240))
+            guard !Task.isCancelled, botId == targetBot else { return }
+            if reduceMotion {
+                proxy.scrollTo(entryId, anchor: .center)
+            } else {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    proxy.scrollTo(entryId, anchor: .center)
+                }
+            }
             flashRow(entryId)
         }
     }
@@ -1037,20 +1163,46 @@ struct ChatView: View {
         }
     }
 
+    private func cancelJumpToLatest() {
+        jumpSettleTask?.cancel()
+        jumpSettleTask = nil
+        isJumpingToLatest = false
+    }
+
     private func jumpToLatest(proxy: ScrollViewProxy) {
         scrollBottomTask?.cancel()
         scrollBottomTask = nil
+        searchScrollTask?.cancel()
+        searchScrollTask = nil
+        jumpSettleTask?.cancel()
+        isJumpingToLatest = true
         isPinnedToBottom = true
         jumpLatestFeedbackSeq += 1
         let seq = jumpLatestFeedbackSeq
         let targetBot = botId
-        newSinceBaseline = Set(list.map(\.id))
-        proxy.scrollTo("bottom", anchor: .bottom)
-        // LazyVStack 从远处跳回底部时首帧只能估算未实例化气泡高度，落定后再校一次贴底。
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(220))
-            guard botId == targetBot, jumpLatestFeedbackSeq == seq else { return }
-            proxy.scrollTo("bottom", anchor: .bottom)
+        newSinceBaseline = nil
+        if reduceMotion {
+            awayFromBottom = false
+        } else {
+            withAnimation(.easeOut(duration: 0.16)) {
+                awayFromBottom = false
+            }
+        }
+        jumpToBottomSeq += 1
+        // LazyVStack 从远处跳回底部时首帧只能估算未实例化气泡高度，落定后再柔顺校一次贴底。
+        jumpSettleTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(360))
+            guard !Task.isCancelled, botId == targetBot, jumpLatestFeedbackSeq == seq else { return }
+            if reduceMotion {
+                proxy.scrollTo("bottom", anchor: .bottom)
+            } else {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(160))
+            guard !Task.isCancelled, botId == targetBot, jumpLatestFeedbackSeq == seq else { return }
+            isJumpingToLatest = false
         }
     }
 }

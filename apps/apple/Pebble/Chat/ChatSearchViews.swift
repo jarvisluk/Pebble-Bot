@@ -33,14 +33,25 @@ struct ChatSearchResultsList: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else {
-                List {
-                    ForEach(Array(hits.enumerated()), id: \.element.id) { i, hit in
-                        row(i, hit)
+                ScrollViewReader { proxy in
+                    List {
+                        Color.clear
+                            .frame(height: 0.5)
+                            .id("__search_top__")
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                        ForEach(Array(hits.enumerated()), id: \.element.id) { i, hit in
+                            row(i, hit)
+                        }
+                    }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .scrollDismissesKeyboard(.immediately)
+                    .onChange(of: query) { _, _ in
+                        proxy.scrollTo("__search_top__", anchor: .top)
                     }
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .scrollDismissesKeyboard(.immediately)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -103,74 +114,157 @@ struct ChatSearchResultsList: View {
     }
 }
 
-/// 搜索激活时顶栏下方的单行导航：`n/m` 计数（或无结果 / 失败）、结果列表开关、较早 / 较新切换。
-struct ChatSearchNavBar: View {
+/// 严格归属主对话列的单行搜索栏：输入框 + `n/m` 计数 + 列表开关 + 较早/较新切换 + 关闭。
+/// 绝不借用窗口全局 `.searchable`，避免展开侧边工作面板时被 macOS 挤到侧边面板顶栏或触发工具栏溢出。
+struct ChatSearchBarView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
+    @Environment(\.hubCompact) private var compact
+    @Binding var query: String
+    var focusTrigger: Int
     var phase: ChatSearchPhase
     var hasHits: Bool
     var position: (index: Int, total: Int)
     var resultsVisible: Bool
     var onToggleResults: () -> Void
     var onStep: (ChatSearchLogic.Direction) -> Void
+    var onClose: () -> Void
+
+    private var hasQuery: Bool {
+        !ChatSearchLogic.normalizedQuery(query).isEmpty
+    }
 
     var body: some View {
-        HStack(spacing: 4) {
-            status
-                .font(AppFont.font(.secondary))
-                .foregroundStyle(p.text2)
-                .lineLimit(1)
-            Spacer(minLength: 8)
+        VStack(spacing: 0) {
+            if compact {
+                VStack(spacing: 4) {
+                    HStack(spacing: 8) {
+                        searchField
+                        Button(hub.t("close"), action: onClose)
+                            .font(AppFont.font(.secondary, weight: .medium))
+                            .foregroundStyle(p.text2)
+                            .buttonStyle(.plain)
+                            .padding(.horizontal, 4)
+                            .frame(minHeight: 36)
+                    }
+                    if hasQuery {
+                        HStack(spacing: 4) {
+                            statusView
+                            Spacer(minLength: 8)
+                            navButtons
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+            } else {
+                HStack(spacing: 6) {
+                    searchField
+                        .frame(minWidth: 160, maxWidth: .infinity)
+                    if hasQuery {
+                        statusView
+                            .padding(.leading, 4)
+                        navButtons
+                    }
+                    Button(action: onClose) {
+                        Label(hub.t("close"), systemImage: "xmark")
+                            .labelStyle(.iconOnly)
+                            .font(AppFont.font(.secondary, weight: .semibold))
+                            .foregroundStyle(p.text2)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(hub.t("close"))
+                    .accessibilityLabel(hub.t("close"))
+                    .accessibilityIdentifier("chat.search.close")
+                }
+                .frame(maxWidth: ChatThreadMetrics.maxContentWidth)
+                .padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: false, inSidebar: false))
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .background(p.page)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(p.s2).frame(height: 0.5)
+        }
+        .accessibilityIdentifier("chat.search.bar")
+    }
+
+    private var searchField: some View {
+        HubSearchBar(
+            text: $query,
+            placeholder: hub.t("chatSearchPh"),
+            identifier: "chat.search.input",
+            floatingGlass: false,
+            height: compact ? 36 : 32,
+            focusOnGlobalShortcut: false,
+            focusTrigger: focusTrigger,
+            onSubmit: { onStep(.older) },
+            onEscape: onClose
+        )
+    }
+
+    private var statusView: some View {
+        status
+            .font(AppFont.font(.caption))
+            .foregroundStyle(p.text2)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var navButtons: some View {
+        let hitW: CGFloat = compact ? 40 : 28
+        let hitH: CGFloat = compact ? 36 : 28
+        return HStack(spacing: 2) {
             Button(action: onToggleResults) {
                 Label(hub.t("chatSearch"), systemImage: "list.bullet")
                     .labelStyle(.iconOnly)
                     .foregroundStyle(!hasHits ? p.mute : (resultsVisible ? p.text : p.text2))
-                    .frame(minWidth: 44, minHeight: 36)
-                    .contentShape(Rectangle())
+                    .frame(width: hitW, height: hitH)
+                    .contentShape(Circle())
             }
             .help(hub.t("chatSearch"))
             .disabled(!hasHits)
+
             Button {
                 onStep(.older)
             } label: {
                 Label(hub.t("chatSearchOlder"), systemImage: "chevron.up")
                     .labelStyle(.iconOnly)
-                    .frame(minWidth: 44, minHeight: 36)
-                    .contentShape(Rectangle())
+                    .foregroundStyle(position.total == 0 ? p.mute : p.text2)
+                    .frame(width: hitW, height: hitH)
+                    .contentShape(Circle())
             }
             .help(hub.t("chatSearchOlder"))
             .disabled(position.total == 0)
+
             Button {
                 onStep(.newer)
             } label: {
                 Label(hub.t("chatSearchNewer"), systemImage: "chevron.down")
                     .labelStyle(.iconOnly)
-                    .frame(minWidth: 44, minHeight: 36)
-                    .contentShape(Rectangle())
+                    .foregroundStyle(position.total == 0 ? p.mute : p.text2)
+                    .frame(width: hitW, height: hitH)
+                    .contentShape(Circle())
             }
             .help(hub.t("chatSearchNewer"))
             .disabled(position.total == 0)
         }
-        .font(AppFont.font(.body, weight: .medium))
-        .buttonStyle(.borderless)
-        .padding(.leading, 16)
-        .padding(.trailing, 8)
-        .padding(.vertical, 2)
-        .background(p.page)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(p.s2).frame(height: 0.5)
-        }
-        .accessibilityIdentifier("chat.search.nav")
+        .font(AppFont.font(.secondary, weight: .medium))
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder
     private var status: some View {
         if phase == .failed {
             Text(hub.t("chatSearchFailed"))
+                .foregroundStyle(p.danger)
         } else if !hasHits && phase == .done {
             Text(hub.t("chatSearchNoResults"))
         } else if !hasHits {
-            ProgressView().controlSize(.small)
+            ProgressView().controlSize(.mini)
         } else {
             Text("\(position.index)/\(position.total)").monospacedDigit()
         }
@@ -192,7 +286,7 @@ struct ChatJumpToLatestButton: View {
                 .font(AppFont.font(.body, weight: .semibold))
         }
         .composerGlassButton()
-        .shadow(color: .black.opacity(p.dark ? 0.5 : 0.12), radius: 8, y: 2)
+        .shadow(color: .black.opacity(p.dark ? 0.45 : 0.14), radius: 10, y: 3)
         .overlay(alignment: .topTrailing) {
             if newCount > 0 {
                 Text(newCount > 99 ? "99+" : "\(newCount)")
@@ -205,8 +299,10 @@ struct ChatJumpToLatestButton: View {
                     .offset(x: 6, y: -6)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
+                    .transition(.scale(scale: 0.7).combined(with: .opacity))
             }
         }
+        .animation(.easeOut(duration: 0.15), value: newCount > 0)
         .help(label)
         .accessibilityLabel(label)
         .accessibilityIdentifier("chat.jumpToLatest")

@@ -118,8 +118,8 @@ body.resizing-side, body.resizing-side * { cursor: col-resize !important; user-s
   .side-resizer { display: none; }
   .to-banner { flex-direction: column; align-items: stretch; gap: 8px; margin: 4px 0 8px; }
   .to-banner-acts { justify-content: flex-end; flex-wrap: wrap; }
-  .side { display: flex !important; position: fixed; top: var(--edge-t); bottom: var(--edge-b); left: var(--edge-l); width: min(300px, 86vw); z-index: var(--z-drawer); box-shadow: 0 24px 60px rgba(0, 0, 0, 0); transform: translateX(calc(-100% - var(--edge-l) - 16px)); visibility: hidden; transition: transform var(--dur-panel) var(--ease-out), box-shadow var(--dur-panel) var(--ease-out), visibility 0s linear var(--dur-panel); will-change: transform; }
-  .side.open { transform: none; box-shadow: 0 24px 60px rgba(0, 0, 0, .2); visibility: visible; transition: transform var(--dur-panel) var(--ease-out), box-shadow var(--dur-panel) var(--ease-out), visibility 0s linear 0s; }
+  .side { display: flex !important; position: fixed; top: var(--edge-t); bottom: var(--edge-b); left: var(--edge-l); width: min(300px, 86vw); z-index: var(--z-drawer); box-shadow: 0 24px 60px rgba(0, 0, 0, .2); transform: translateX(calc(-100% - var(--edge-l) - 16px)); visibility: hidden; transition: transform var(--dur-panel) var(--ease-out), visibility 0s linear var(--dur-panel); }
+  .side.open { transform: none; visibility: visible; will-change: transform; transition: transform var(--dur-panel) var(--ease-out), visibility 0s linear 0s; }
   .menu { display: grid; }
   .desk-chat-shade {
     display: block;

@@ -27,6 +27,22 @@ struct ChatBubbleRowLayout: Layout {
     var maxWidthFraction: CGFloat
     var maxBubbleWidth: CGFloat? = nil
 
+    struct CacheData {
+        var idealWidth: CGFloat? = nil
+        var lastCappedWidth: CGFloat = -1
+        var lastResolvedSize: CGSize = .zero
+        var lastSingleCappedWidth: CGFloat = -1
+        var lastSingleSize: CGSize = .zero
+    }
+
+    func makeCache(subviews: Subviews) -> CacheData {
+        CacheData()
+    }
+
+    func updateCache(_ cache: inout CacheData, subviews: Subviews) {
+        cache = CacheData()
+    }
+
     private func cappedWidth(for containerWidth: CGFloat) -> CGFloat {
         let fracCap = floor(containerWidth * maxWidthFraction)
         if let maxBubbleWidth {
@@ -38,9 +54,20 @@ struct ChatBubbleRowLayout: Layout {
     private func resolvedBubbleSize(
         content: LayoutSubview,
         cappedW: CGFloat,
-        heightProposal: CGFloat?
+        heightProposal: CGFloat?,
+        cache: inout CacheData
     ) -> (width: CGFloat, height: CGFloat) {
-        let idealW = content.sizeThatFits(.unspecified).width
+        if heightProposal == nil, abs(cache.lastCappedWidth - cappedW) < 0.5, cache.lastResolvedSize.width > 0 {
+            return (cache.lastResolvedSize.width, cache.lastResolvedSize.height)
+        }
+        let idealW: CGFloat
+        if let cachedIdeal = cache.idealWidth {
+            idealW = cachedIdeal
+        } else {
+            let measured = content.sizeThatFits(.unspecified).width
+            cache.idealWidth = measured
+            idealW = measured
+        }
         let fitted = content.sizeThatFits(ProposedViewSize(width: cappedW, height: heightProposal))
         let targetW: CGFloat
         if idealW >= cappedW || fitted.width >= cappedW {
@@ -48,10 +75,14 @@ struct ChatBubbleRowLayout: Layout {
         } else {
             targetW = min(cappedW, max(ceil(fitted.width), 1))
         }
+        if heightProposal == nil {
+            cache.lastCappedWidth = cappedW
+            cache.lastResolvedSize = CGSize(width: targetW, height: fitted.height)
+        }
         return (targetW, fitted.height)
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout CacheData) -> CGSize {
         guard let first = subviews.first else { return .zero }
         let containerW = proposal.width ?? .infinity
         if !containerW.isFinite {
@@ -60,27 +91,38 @@ struct ChatBubbleRowLayout: Layout {
         }
         let cappedW = cappedWidth(for: containerW)
         if subviews.count >= 2 {
-            let resolved = resolvedBubbleSize(content: subviews[1], cappedW: cappedW, heightProposal: proposal.height)
+            let resolved = resolvedBubbleSize(content: subviews[1], cappedW: cappedW, heightProposal: proposal.height, cache: &cache)
             return CGSize(width: containerW, height: resolved.height)
         }
         let childSize = first.sizeThatFits(ProposedViewSize(width: cappedW, height: proposal.height))
+        if proposal.height == nil {
+            cache.lastSingleCappedWidth = cappedW
+            cache.lastSingleSize = childSize
+        }
         return CGSize(width: containerW, height: childSize.height)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout CacheData) {
         guard let first = subviews.first else { return }
         let cappedW = cappedWidth(for: bounds.width)
         if subviews.count >= 2 {
             let bg = first
             let content = subviews[1]
-            let resolved = resolvedBubbleSize(content: content, cappedW: cappedW, heightProposal: nil)
+            let resolved = resolvedBubbleSize(content: content, cappedW: cappedW, heightProposal: nil, cache: &cache)
             let x: CGFloat = alignment == .trailing ? bounds.maxX - resolved.width : bounds.minX
             let childProposal = ProposedViewSize(width: resolved.width, height: resolved.height)
             bg.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: childProposal)
             content.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: childProposal)
             return
         }
-        let childSize = first.sizeThatFits(ProposedViewSize(width: cappedW, height: nil))
+        let childSize: CGSize
+        if abs(cache.lastSingleCappedWidth - cappedW) < 0.5, cache.lastSingleSize.width > 0 {
+            childSize = cache.lastSingleSize
+        } else {
+            childSize = first.sizeThatFits(ProposedViewSize(width: cappedW, height: nil))
+            cache.lastSingleCappedWidth = cappedW
+            cache.lastSingleSize = childSize
+        }
         let w = min(childSize.width, cappedW)
         let x: CGFloat = alignment == .trailing ? bounds.maxX - w : bounds.minX
         first.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: ProposedViewSize(width: w, height: bounds.height))

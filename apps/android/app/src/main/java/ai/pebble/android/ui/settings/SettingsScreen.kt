@@ -30,6 +30,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -229,6 +230,7 @@ fun SettingsDetailScreen(
         error = ""
         saved = ""
         saveErrorDialog = null
+        scrollState.scrollTo(0)
     }
 
     DisposableEffect(Unit) {
@@ -346,6 +348,12 @@ fun SettingsDetailScreen(
     }
 
     val detailScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+    val detailScrolled by remember(scrollState) { derivedStateOf { scrollState.value > 0 } }
+    LaunchedEffect(tab, detailScrolled) {
+        if (!detailScrolled) {
+            detailScrollBehavior.state.contentOffset = 0f
+        }
+    }
 
     Scaffold(
         modifier = Modifier.nestedScroll(detailScrollBehavior.nestedScrollConnection),

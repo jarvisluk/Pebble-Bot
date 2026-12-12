@@ -69,6 +69,11 @@ struct PebbleApp: App {
                     NotificationCenter.default.post(name: .hubFocusSearch, object: nil)
                 }
                 .keyboardShortcut("k", modifiers: .command)
+
+                Button(hub.t("chatSearch")) {
+                    NotificationCenter.default.post(name: .hubFocusChatSearch, object: nil)
+                }
+                .keyboardShortcut("f", modifiers: .command)
             }
         }
 
@@ -935,7 +940,7 @@ struct RootView: View {
                 }
                 .hubSplitInspector(isPresented: $r.detailOpen) {
                     Group {
-                        if r.detailOpen, let id = router.selected, hub.bots.contains(where: { $0.id == id }) {
+                        if let id = router.selected, hub.bots.contains(where: { $0.id == id }) {
                             BotDetailView(botId: id, isPresented: $r.detailOpen)
                                 .id(id)
                         } else {

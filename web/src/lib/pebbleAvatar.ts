@@ -274,11 +274,17 @@ function isDocumentHidden(): boolean {
   return typeof document !== 'undefined' && Boolean(document.hidden);
 }
 
+function isElementVisible(el: HTMLElement): boolean {
+  return el.isConnected && el.offsetParent !== null;
+}
+
 function hitZone(el: HTMLElement, x: number, y: number): boolean {
+  if (!isElementVisible(el)) return false;
   const zone = (
     el.closest('.item, .sub-item, .chat-hd, .subchat-hd, .ripple-member-row, .empty, .av') || el
   ) as HTMLElement;
   const z = zone.getBoundingClientRect();
+  if (z.width <= 0 || z.height <= 0) return false;
   return x >= z.left && x <= z.right && y >= z.top && y <= z.bottom;
 }
 
@@ -286,18 +292,23 @@ function bindGlobalListeners(): void {
   if (listenersBound || typeof window === 'undefined') return;
   listenersBound = true;
 
-  window.addEventListener('pointermove', (e) => {
-    mouse.x = e.clientX;
-    mouse.y = e.clientY;
-    mouse.on = true;
-    if (isReducedMotion() || isDocumentHidden()) return;
-    for (const a of live) {
-      if (a.g.k > 0.001 || hitZone(a.el, mouse.x, mouse.y)) {
-        ensureTick();
-        break;
+  window.addEventListener(
+    'pointermove',
+    (e) => {
+      mouse.x = e.clientX;
+      mouse.y = e.clientY;
+      mouse.on = true;
+      if (isReducedMotion() || isDocumentHidden()) return;
+      if (rafId !== 0) return;
+      for (const a of live) {
+        if (a.g.k > 0.001 || hitZone(a.el, mouse.x, mouse.y)) {
+          ensureTick();
+          break;
+        }
       }
-    }
-  });
+    },
+    { passive: true }
+  );
 
   document.documentElement.addEventListener('pointerleave', () => {
     mouse.on = false;
@@ -361,12 +372,17 @@ function fxOf(key: string): { sx: number; sy: number; dy: number; eye: number } 
   };
 }
 
-function updateGaze(dt: number): boolean {
+function updateGaze(dt: number, hitSet: Set<LiveEntry>): boolean {
   let moving = false;
   for (const a of live) {
+    if (!isElementVisible(a.el)) {
+      if (a.g.k !== 0) a.g.k = 0;
+      continue;
+    }
     const g = a.g;
     const hit = mouse.on && hitZone(a.el, mouse.x, mouse.y);
     if (hit) {
+      hitSet.add(a);
       const r = a.el.getBoundingClientRect();
       if (r.width > 0) {
         const s = 100 / r.width;
@@ -464,11 +480,12 @@ function tick(now: number): void {
   const dt = lastNow ? Math.min(0.05, (now - lastNow) / 1000) : 0.016;
   lastNow = now;
   const reduce = isReducedMotion();
-  const gazing = !reduce && updateGaze(dt);
+  const hitSet = new Set<LiveEntry>();
+  const gazing = !reduce && updateGaze(dt, hitSet);
   const hasHighRate = gazing || press.size > 0;
   let anyBusy = false;
   for (const a of live) {
-    if (a.busy) {
+    if (a.busy && isElementVisible(a.el)) {
       anyBusy = true;
       break;
     }
@@ -479,7 +496,8 @@ function tick(now: number): void {
     const drawBusyThisFrame = anyBusy && (hasHighRate || now - lastBusyDrawNow >= 48);
     if (drawBusyThisFrame) lastBusyDrawNow = now;
     for (const a of live) {
-      const isGazingEntry = a.g.k > 0 || (mouse.on && hitZone(a.el, mouse.x, mouse.y));
+      if (!isElementVisible(a.el)) continue;
+      const isGazingEntry = a.g.k > 0 || hitSet.has(a);
       const isPressedEntry = press.has(a.key);
       if (isPressedEntry || isGazingEntry || (a.busy && drawBusyThisFrame)) {
         drawEntry(a, clock);
@@ -487,7 +505,7 @@ function tick(now: number): void {
     }
   } else if (press.size > 0) {
     for (const a of live) {
-      if (press.has(a.key)) drawEntry(a, 0);
+      if (press.has(a.key) && isElementVisible(a.el)) drawEntry(a, 0);
     }
   }
 

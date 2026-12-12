@@ -2,6 +2,11 @@ package ai.pebble.android.ui.chat
 
 import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -48,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,9 +69,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -216,194 +225,229 @@ internal fun BoxScope.ChatComposer(
         }
     }
 
+    val hPad = chatHorizontalPadding(compact = compact, inDesktopSidebar = inDesktopSidebar)
     Column(
         modifier = Modifier
             .align(Alignment.BottomCenter)
-            .fillMaxWidth()
-            .onSizeChanged { onHeightPxChanged?.invoke(it.height) }
-            .then(
-                if (inDesktopSidebar) {
-                    Modifier.background(p.card)
-                } else {
-                    Modifier.bottomFadeScrim(p.page, fadeHeight = 32.dp)
-                },
-            ),
+            .fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (inDesktopSidebar) {
-            HorizontalDivider(thickness = 0.5.dp, color = p.s2)
-        }
-        val hPad = chatHorizontalPadding(compact = compact, inDesktopSidebar = inDesktopSidebar)
-        Column(
+        AnimatedVisibility(
+            visible = showSlashAC || showMentionAC,
+            enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
+            exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom),
             modifier = Modifier
-                .padding(
-                    start = hPad,
-                    end = hPad,
-                    top = if (inDesktopSidebar) 10.dp else 24.dp,
-                    bottom = if (inDesktopSidebar) 10.dp else 8.dp,
-                )
+                .padding(horizontal = hPad, vertical = 4.dp)
                 .widthIn(max = ChatThreadMaxWidth)
                 .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            topDock?.invoke()
-
-            val queuedCount = if (showContextRing) (bot?.queued ?: 0).coerceAtLeast(0) else 0
-            if (queuedCount > 0) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Surface(
-                        color = p.s1,
-                        shape = CircleShape,
-                        modifier = Modifier.testTag("chat.composer.queuedPill"),
-                    ) {
-                        Text(
-                            text = store.t("botQueuedCount", mapOf("n" to queuedCount)),
-                            color = p.text2,
-                            fontSize = PebbleFont.caption,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-            }
-
-            if (showSlashAC || showMentionAC) {
-                Surface(
-                    color = p.card,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 220.dp)
-                        .shadow(10.dp, RoundedCornerShape(16.dp)),
-                ) {
-                    LazyColumn(contentPadding = PaddingValues(6.dp)) {
-                        if (showSlashAC) {
-                            itemsIndexed(filteredCommands.take(12), key = { _, c -> c.id }) { _, cmd ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            val immediate = setOf("status", "bots", "reset", "compact", "clear", "cost", "context")
-                                            onDismissAutocomplete()
-                                            onUpdateInput(
-                                                if (cmd.name in immediate && cmd.argumentHint.isNullOrEmpty()) {
-                                                    "/${cmd.name}"
-                                                } else {
-                                                    "/${cmd.name} "
-                                                },
-                                            )
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        val hint = cmd.argumentHint?.takeIf { it.isNotEmpty() }?.let { " $it" }.orEmpty()
-                                        Text(
-                                            text = "/${cmd.name}$hint",
-                                            fontFamily = MonoFont,
-                                            fontSize = PebbleFont.body,
-                                            fontWeight = FontWeight.Medium,
-                                            color = p.text,
+            Surface(
+                color = p.card,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 220.dp)
+                    .border(0.5.dp, p.s2, RoundedCornerShape(16.dp))
+                    .shadow(10.dp, RoundedCornerShape(16.dp)),
+            ) {
+                LazyColumn(contentPadding = PaddingValues(6.dp)) {
+                    if (showSlashAC) {
+                        itemsIndexed(filteredCommands.take(12), key = { _, c -> c.id }) { _, cmd ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        val immediate = setOf("status", "bots", "reset", "compact", "clear", "cost", "context")
+                                        onDismissAutocomplete()
+                                        onUpdateInput(
+                                            if (cmd.name in immediate && cmd.argumentHint.isNullOrEmpty()) {
+                                                "/${cmd.name}"
+                                            } else {
+                                                "/${cmd.name} "
+                                            },
                                         )
-                                        if (!cmd.description.isNullOrEmpty()) {
-                                            Text(cmd.description, color = p.mute, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
                                     }
-                                    TagPill(
-                                        text = when (cmd.source) {
-                                            "hub" -> store.t("cmdSourceHub")
-                                            "skill" -> store.t("cmdSourceSkill")
-                                            "workflow" -> store.t("cmdSourceWorkflow")
-                                            else -> store.t("cmdSourceHarness")
-                                        },
-                                        bg = p.s1,
-                                        fg = p.text2,
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    val hint = cmd.argumentHint?.takeIf { it.isNotEmpty() }?.let { " $it" }.orEmpty()
+                                    Text(
+                                        text = "/${cmd.name}$hint",
+                                        fontFamily = MonoFont,
+                                        fontSize = PebbleFont.body,
+                                        fontWeight = FontWeight.Medium,
+                                        color = p.text,
                                     )
+                                    if (!cmd.description.isNullOrEmpty()) {
+                                        Text(cmd.description, color = p.mute, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
+                                TagPill(
+                                    text = when (cmd.source) {
+                                        "hub" -> store.t("cmdSourceHub")
+                                        "skill" -> store.t("cmdSourceSkill")
+                                        "workflow" -> store.t("cmdSourceWorkflow")
+                                        else -> store.t("cmdSourceHarness")
+                                    },
+                                    bg = p.s1,
+                                    fg = p.text2,
+                                )
                             }
-                        } else if (activeMentionRange != null) {
-                            val range = activeMentionRange.first
-                            itemsIndexed(mentions.take(12), key = { _, m -> m.id }) { _, item ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            onDismissAutocomplete()
-                                            val before = input.substring(0, range.first)
-                                            onUpdateInput("$before@${item.value} ")
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(
-                                            text = if (item.kind == "file") item.value else "@${item.value}",
-                                            fontFamily = MonoFont,
-                                            fontSize = PebbleFont.body,
-                                            fontWeight = FontWeight.Medium,
-                                            color = p.text,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (!item.description.isNullOrEmpty() && item.description != item.value) {
-                                            Text(item.description, color = p.mute, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
+                        }
+                    } else if (activeMentionRange != null) {
+                        val range = activeMentionRange.first
+                        itemsIndexed(mentions.take(12), key = { _, m -> m.id }) { _, item ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        onDismissAutocomplete()
+                                        val before = input.substring(0, range.first)
+                                        onUpdateInput("$before@${item.value} ")
                                     }
-                                    TagPill(
-                                        text = when (item.kind) {
-                                            "bot" -> store.t("mentionBot")
-                                            "agent" -> store.t("mentionAgent")
-                                            else -> store.t("mentionFile")
-                                        },
-                                        bg = p.s1,
-                                        fg = p.text2,
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = if (item.kind == "file") item.value else "@${item.value}",
+                                        fontFamily = MonoFont,
+                                        fontSize = PebbleFont.body,
+                                        fontWeight = FontWeight.Medium,
+                                        color = p.text,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
+                                    if (!item.description.isNullOrEmpty() && item.description != item.value) {
+                                        Text(item.description, color = p.mute, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
+                                TagPill(
+                                    text = when (item.kind) {
+                                        "bot" -> store.t("mentionBot")
+                                        "agent" -> store.t("mentionAgent")
+                                        else -> store.t("mentionFile")
+                                    },
+                                    bg = p.s1,
+                                    fg = p.text2,
+                                )
                             }
                         }
                     }
                 }
             }
+        }
 
-            if (pendingAttachments.isNotEmpty()) {
-                val imageIds = pendingAttachments.filter { it.isImage }.map { it.id }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .onSizeChanged { onHeightPxChanged?.invoke(it.height) }
+                .then(
+                    if (inDesktopSidebar) {
+                        Modifier.background(p.card)
+                    } else {
+                        Modifier.bottomFadeScrim(p.page, fadeHeight = 32.dp)
+                    },
+                ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (inDesktopSidebar) {
+                HorizontalDivider(thickness = 0.5.dp, color = p.s2)
+            }
+            Column(
+                modifier = Modifier
+                    .padding(
+                        start = hPad,
+                        end = hPad,
+                        top = if (inDesktopSidebar) 10.dp else 24.dp,
+                        bottom = if (inDesktopSidebar) 10.dp else 8.dp,
+                    )
+                    .widthIn(max = ChatThreadMaxWidth)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                topDock?.invoke()
+
+                val queuedCount = if (showContextRing) (bot?.queued ?: 0).coerceAtLeast(0) else 0
+                AnimatedVisibility(
+                    visible = queuedCount > 0,
+                    enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
+                    exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom),
                 ) {
-                    pendingAttachments.forEach { att ->
-                        val imgIdx = if (att.isImage) imageIds.indexOf(att.id) + 1 else 0
-                        Box(modifier = Modifier.padding(top = 6.dp, end = 6.dp)) {
-                            val borderColor = if (att.error != null) p.danger else p.s2
-                            if (att.isImage && att.previewBytes != null) {
-                                val bmp = remember(att.id) {
-                                    BitmapFactory.decodeByteArray(att.previewBytes, 0, att.previewBytes.size)
-                                }
-                                if (bmp != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            color = p.s1,
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("chat.composer.queuedPill"),
+                        ) {
+                            Text(
+                                text = store.t("botQueuedCount", mapOf("n" to queuedCount)),
+                                color = p.text2,
+                                fontSize = PebbleFont.caption,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = pendingAttachments.isNotEmpty(),
+                    enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
+                    exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom),
+                ) {
+                    val imageIds = pendingAttachments.filter { it.isImage }.map { it.id }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        pendingAttachments.forEach { att ->
+                            val imgIdx = if (att.isImage) imageIds.indexOf(att.id) + 1 else 0
+                            Box(modifier = Modifier.padding(top = 6.dp, end = 6.dp)) {
+                                val borderColor = if (att.error != null) p.danger else p.s2
+                                if (att.isImage && att.previewBytes != null) {
+                                    val thumb by produceState<ImageBitmap?>(initialValue = null, key1 = att.id) {
+                                        value = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                val bytes = att.previewBytes
+                                                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                                                val maxSide = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+                                                var sample = 1
+                                                while (maxSide / (sample * 2) >= 192) sample *= 2
+                                                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+                                            }.getOrNull()
+                                        }
+                                    }
                                     Box(
                                         modifier = Modifier
                                             .size(54.dp)
                                             .clip(RoundedCornerShape(10.dp))
+                                            .background(p.s1)
                                             .border(1.dp, borderColor, RoundedCornerShape(10.dp)),
                                     ) {
-                                        Image(
-                                            bitmap = bmp.asImageBitmap(),
-                                            contentDescription = att.name,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.size(54.dp),
-                                        )
+                                        if (thumb != null) {
+                                            Image(
+                                                bitmap = thumb!!,
+                                                contentDescription = att.name,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.size(54.dp),
+                                            )
+                                        }
                                         if (imgIdx > 0) {
                                             Box(
                                                 modifier = Modifier
@@ -422,40 +466,53 @@ internal fun BoxScope.ChatComposer(
                                             }
                                         }
                                     }
-                                }
-                            } else {
-                                Row(
-                                    modifier = Modifier
-                                        .widthIn(max = 180.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(p.card)
-                                        .border(1.dp, borderColor, RoundedCornerShape(12.dp))
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(painterResource(PebbleIcons.Description), contentDescription = null, tint = p.text2, modifier = Modifier.size(15.dp))
-                                    Text(att.name, color = p.text, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                                    if (att.uploading) {
-                                        CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp, color = p.accent)
+                                } else {
+                                    Row(
+                                        modifier = Modifier
+                                            .widthIn(max = 180.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(p.card)
+                                            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(painterResource(PebbleIcons.Description), contentDescription = null, tint = p.text2, modifier = Modifier.size(15.dp))
+                                        Text(att.name, color = p.text, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                        if (att.uploading) {
+                                            CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp, color = p.accent)
+                                        }
                                     }
                                 }
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .size(18.dp)
-                                    .clip(CircleShape)
-                                    .background(p.text)
-                                    .clickable { onRemoveAttachment(att.id) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(painterResource(PebbleIcons.Close), contentDescription = null, tint = p.card, modifier = Modifier.size(12.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(28.dp)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                        ) { onRemoveAttachment(att.id) },
+                                    contentAlignment = Alignment.TopEnd,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(p.text),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            painterResource(PebbleIcons.Close),
+                                            contentDescription = store.t("close"),
+                                            tint = p.card,
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            }
 
             val floatBg = if (inDesktopSidebar) p.s1 else if (p.dark) p.card else Color.White
             val cardTapInteraction = remember { MutableInteractionSource() }
@@ -689,6 +746,7 @@ internal fun BoxScope.ChatComposer(
                 }
             }
         }
+    }
     }
 }
 

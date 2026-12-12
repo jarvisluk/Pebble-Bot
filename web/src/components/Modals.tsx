@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type {
   BotStatus,
   ConfirmOptions,
@@ -138,6 +138,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
     <div
       id="createDlg"
       className={`dlg-wrap${open ? ' open' : ''}`}
+      aria-hidden={!open}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -330,6 +331,9 @@ interface ConfirmModalProps {
 export const ConfirmModal: React.FC<ConfirmModalProps> = ({ options, lang, onClose, onToast }) => {
   const t = (k: string) => translate(lang, k);
   const [running, setRunning] = useState(false);
+  const lastOptsRef = useRef<ConfirmOptions | null>(null);
+  if (options) lastOptsRef.current = options;
+  const shown = options ?? lastOptsRef.current;
 
   const reportError = (err: unknown) => {
     if (err instanceof Error) {
@@ -345,6 +349,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({ options, lang, onClo
     <div
       id="confirmDlg"
       className={`dlg-wrap${options ? ' open' : ''}`}
+      aria-hidden={!options}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -352,24 +357,25 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({ options, lang, onClo
       <div className="dlg sm">
         <div className="dlg-h">
           <div>
-            <h3 id="confirmTitle">{options?.title || t('confirmAction')}</h3>
+            <h3 id="confirmTitle">{shown?.title || t('confirmAction')}</h3>
           </div>
         </div>
         <div className="dlg-b">
-          <p id="confirmText">{options?.text || ''}</p>
+          <p id="confirmText">{shown?.text || ''}</p>
         </div>
         <div className="dlg-f">
           <button type="button" id="confirmCancel" className="btn" onClick={onClose}>
             {t('cancel')}
           </button>
-          {options?.altText && options?.onAlt && (
+          {shown?.altText && shown?.onAlt && (
             <button
               type="button"
               id="confirmAlt"
-              className={`btn ${options.altClass ?? ''}`.trim()}
+              className={`btn ${shown.altClass ?? ''}`.trim()}
               disabled={running}
               onClick={async () => {
-                const fn = options.onAlt!;
+                if (!options?.onAlt) return;
+                const fn = options.onAlt;
                 onClose();
                 setRunning(true);
                 try {
@@ -381,13 +387,13 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({ options, lang, onClo
                 }
               }}
             >
-              {options.altText}
+              {shown.altText}
             </button>
           )}
           <button
             type="button"
             id="confirmOk"
-            className={`btn ${options?.okClass ?? 'bad'}`}
+            className={`btn ${shown?.okClass ?? 'bad'}`}
             disabled={running}
             onClick={async () => {
               if (!options) return;
@@ -403,7 +409,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({ options, lang, onClo
               }
             }}
           >
-            {options?.okText || t('ok')}
+            {shown?.okText || t('ok')}
           </button>
         </div>
       </div>
@@ -435,7 +441,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ open, lang, onSuccess })
   };
 
   return (
-    <div id="loginDlg" className={`dlg-wrap${open ? ' open' : ''}`}>
+    <div id="loginDlg" className={`dlg-wrap${open ? ' open' : ''}`} aria-hidden={!open}>
       <form id="loginForm" className="dlg sm" onSubmit={handleSubmit}>
         <div className="dlg-h">
           <div>

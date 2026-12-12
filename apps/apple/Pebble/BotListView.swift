@@ -38,10 +38,12 @@ struct BotListView: View {
     }
 
     private func toggleTree(_ botId: String) {
-        if collapsedTrees.contains(botId) {
-            collapsedTrees.remove(botId)
-        } else {
-            collapsedTrees.insert(botId)
+        withAnimation(.easeInOut(duration: 0.18)) {
+            if collapsedTrees.contains(botId) {
+                collapsedTrees.remove(botId)
+            } else {
+                collapsedTrees.insert(botId)
+            }
         }
     }
 
@@ -191,7 +193,7 @@ struct BotListView: View {
 
     @ViewBuilder
     private var compactRows: some View {
-        HubSearchBar(text: $query, placeholder: hub.t("searchBot"), height: 38)
+        HubSearchBar(text: $query, placeholder: hub.t("searchBot"), height: 38, focusOnGlobalShortcut: true)
             .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 8, trailing: 12))
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
@@ -310,7 +312,8 @@ struct BotListView: View {
                 text: $query,
                 placeholder: hub.t("searchBot"),
                 floatingGlass: !compact,
-                height: compact ? 36 : 32
+                height: compact ? 36 : 32,
+                focusOnGlobalShortcut: true
             )
             .frame(minWidth: 0, maxWidth: .infinity)
             Menu {

@@ -147,6 +147,8 @@ struct HubRowButtonStyle: ButtonStyle {
                     .padding(.vertical, -4)
             )
             .contentShape(Rectangle())
+            .animation(.easeOut(duration: 0.12), value: hovering)
+            .animation(.easeOut(duration: 0.10), value: configuration.isPressed)
             .onHover { hovering = $0 }
     }
 }

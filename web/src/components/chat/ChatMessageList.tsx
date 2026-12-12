@@ -67,7 +67,7 @@ interface ChatMessageListProps {
   searchQuery?: string;
 }
 
-export const ChatMessageList: React.FC<ChatMessageListProps> = ({
+const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   scrollRef,
   onScroll,
   onLayoutSettled,
@@ -95,6 +95,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   const [expandedTurns, setExpandedTurns] = useState<Record<string, boolean>>({});
   const [expandedReplies, setExpandedReplies] = useState<Record<string, boolean>>({});
   const threadRef = useRef<HTMLDivElement>(null);
+  const lastFlashedElRef = useRef<HTMLElement | null>(null);
   useSearchHighlight(threadRef, searchQuery, [messages, expandedReplies, liveTurn?.text]);
 
   useEffect(() => {
@@ -113,13 +114,19 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
         const sel = CSS.escape(id);
         const el = sc.querySelector<HTMLElement>(`[data-mid="${sel}"], [data-mids~="${sel}"]`);
         if (!el) return;
+        if (lastFlashedElRef.current && lastFlashedElRef.current !== el) {
+          lastFlashedElRef.current.classList.remove('hit-flash');
+        }
         const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-        const far = Math.abs(el.getBoundingClientRect().top - sc.getBoundingClientRect().top) > sc.clientHeight * 3;
-        el.scrollIntoView({ block: 'center', behavior: reduce || far ? 'auto' : 'smooth' });
+        el.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' });
         el.classList.remove('hit-flash');
         void el.offsetWidth;
         el.classList.add('hit-flash');
-        timer = window.setTimeout(() => el.classList.remove('hit-flash'), 1700);
+        lastFlashedElRef.current = el;
+        timer = window.setTimeout(() => {
+          el.classList.remove('hit-flash');
+          if (lastFlashedElRef.current === el) lastFlashedElRef.current = null;
+        }, 1700);
       });
     });
     return () => {
@@ -765,3 +772,5 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
     </div>
   );
 };
+
+export const ChatMessageList = React.memo(ChatMessageListInner);

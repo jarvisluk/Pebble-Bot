@@ -24,6 +24,7 @@ interface ChatHeaderProps {
   onOpenDesktopTarget: (target: string) => void;
   onSwitchBackLocal?: () => void;
   onResolveTakeover: (to: TakeoverRequest) => void;
+  detailOpen?: boolean;
   onOpenDetail: () => void;
   onSelectBot?: (id: string) => void;
   onCloseDesktopChat?: () => void;
@@ -46,6 +47,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
   onOpenDesktopTarget,
   onSwitchBackLocal,
   onResolveTakeover,
+  detailOpen = false,
   onOpenDetail,
   onSelectBot,
   onCloseDesktopChat,
@@ -177,8 +179,9 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
             <button
               id="detailBtn"
               type="button"
-              className="ghost"
+              className={`ghost${detailOpen ? ' active' : ''}`}
               aria-label={t('details')}
+              aria-expanded={detailOpen}
               title={t('details')}
               disabled={!activeBot}
               onClick={onOpenDetail}

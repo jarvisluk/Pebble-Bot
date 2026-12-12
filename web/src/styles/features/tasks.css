@@ -1630,12 +1630,11 @@
 }
 .subchat-scroll-btn {
   position: absolute;
-  left: 50%;
-  bottom: calc(var(--composer-h, 88px) + 12px);
-  transform: translateX(-50%);
+  right: max(18px, calc((100% - 760px) / 2));
+  bottom: calc(var(--composer-h, 88px) + 8px);
   z-index: 12;
-  width: 34px;
-  height: 34px;
+  width: 38px;
+  height: 38px;
   border-radius: 50%;
   display: grid;
   place-items: center;
@@ -1643,13 +1642,24 @@
   border: 1px solid var(--s2);
   color: var(--text-2);
   box-shadow: var(--pop-shadow);
-  transition: background var(--dur-fast), color var(--dur-fast), transform var(--dur-fast);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(8px) scale(.92);
+  transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out), background var(--dur-fast), color var(--dur-fast);
+}
+.subchat-scroll-btn.show {
+  opacity: 1;
+  pointer-events: auto;
+  transform: none;
 }
 @media (hover: hover) {
   .subchat-scroll-btn:hover {
     background: var(--s1);
     color: var(--text);
   }
+}
+.subchat-scroll-btn.show:active {
+  transform: scale(.93);
 }
 .subchat-scroll-btn svg {
   width: 16px;
