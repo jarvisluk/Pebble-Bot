@@ -41,7 +41,8 @@ fun HarnessIcon(
         else -> null
     }
     val isTemplate = key == "grok" || key == "opencode" || key == "pi"
-    val corner = RoundedCornerShape(size * 0.22f)
+    val scaled = scaledIconDp(size)
+    val corner = RoundedCornerShape(scaled * 0.22f)
 
     if (resId != null) {
         Image(
@@ -50,13 +51,13 @@ fun HarnessIcon(
             contentScale = ContentScale.Fit,
             colorFilter = if (isTemplate) ColorFilter.tint(p.text) else null,
             modifier = modifier
-                .size(size)
+                .size(scaled)
                 .then(if (isTemplate) Modifier else Modifier.clip(corner)),
         )
     } else if (key.isNotEmpty()) {
         Box(
             modifier = modifier
-                .size(size)
+                .size(scaled)
                 .clip(corner)
                 .background(p.s1),
             contentAlignment = Alignment.Center,

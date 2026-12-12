@@ -152,6 +152,7 @@ struct CodeCard: View {
     var lang: String
     var code: String
     @State private var copied = false
+    @State private var copyFeedbackSeq = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -160,12 +161,14 @@ struct CodeCard: View {
                 Spacer()
                 Button(copied ? L.t("copied") : L.t("copy")) {
                     copyToClipboard(code)
+                    copyFeedbackSeq += 1
                     copied = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
                 }
                 .font(AppFont.font(.caption, weight: .semibold))
                 .foregroundStyle(p.text2)
                 .buttonStyle(.plain)
+                .sensoryFeedback(.success, trigger: copyFeedbackSeq)
             }
             .padding(.horizontal, 12)
             .padding(.top, 8)

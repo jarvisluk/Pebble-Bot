@@ -12,6 +12,7 @@ struct QuestionCardView: View {
     @State private var customText: [String: String] = [:]
     @State private var customActive: [String: Bool] = [:]
     @State private var submitting = false
+    @State private var submitFeedbackSeq = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -45,6 +46,7 @@ struct QuestionCardView: View {
         .background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .onAppear { seedDefaults() }
         .onChange(of: question.id) { _, _ in seedDefaults() }
+        .sensoryFeedback(.impact(weight: .medium), trigger: submitFeedbackSeq)
     }
 
     @ViewBuilder
@@ -189,6 +191,7 @@ struct QuestionCardView: View {
 
     private func submit(cancelled: Bool) {
         guard !submitting else { return }
+        submitFeedbackSeq += 1
         submitting = true
         var answers: [String: Any] = [:]
         if !cancelled {
@@ -230,6 +233,7 @@ struct ApprovalCardView: View {
     @State private var showRaw = false
     @State private var submitting = false
     @State private var err = ""
+    @State private var submitFeedbackSeq = 0
 
     private var kindColors: (bg: Color, fg: Color) {
         switch approval.kind ?? "other" {
@@ -353,6 +357,7 @@ struct ApprovalCardView: View {
             submitting = false
             err = ""
         }
+        .sensoryFeedback(.impact(weight: .medium), trigger: submitFeedbackSeq)
     }
 
     @ViewBuilder
@@ -382,6 +387,7 @@ struct ApprovalCardView: View {
 
     private func submit(_ decision: String, optionId: String?, denyReason: String?) {
         guard !submitting else { return }
+        submitFeedbackSeq += 1
         submitting = true
         err = ""
         Task {

@@ -281,17 +281,42 @@ struct ChatView: View {
                             let latestTitle = (bot?.latestStage?.title ?? bot?.latestStage?.path ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                             return latestTitle.isEmpty ? hub.t("stageOpenWorkspace") : hub.t("stageLatestTab", ["title": latestTitle])
                         }())
-                        Button {
-                            let toTarget = hub.takeovers.first(where: { $0.botId == botId })?.target
-                                ?? bot?.desktopTarget.flatMap { $0.isEmpty ? nil : $0 }
-                                ?? hub.takeovers.first?.target
-                                ?? (hub.activeDesktopTarget.target.isEmpty ? "local" : hub.activeDesktopTarget.target)
-                            router.openDesktop(toTarget, botId: botId)
-                        } label: {
-                            Label(hub.t("remoteDesktop"), systemImage: hub.takeovers.isEmpty ? "display" : "exclamationmark.triangle")
-                        }
-                        Button { router.detailOpen.toggle() } label: {
-                            Label(hub.t("rightPanelTitle"), systemImage: "list.bullet")
+                        if compact {
+                            if !hub.takeovers.isEmpty {
+                                Button {
+                                    openBotDesktop()
+                                } label: {
+                                    Label(hub.t("remoteDesktop"), systemImage: "exclamationmark.triangle")
+                                }
+                            }
+                            Menu {
+                                Button {
+                                    openBotDesktop()
+                                } label: {
+                                    Label(hub.t("remoteDesktop"), systemImage: hub.takeovers.isEmpty ? "display" : "exclamationmark.triangle")
+                                }
+                                Button {
+                                    router.detailOpen.toggle()
+                                } label: {
+                                    Label(hub.t("rightPanelTitle"), systemImage: "list.bullet")
+                                }
+                                Button {
+                                    router.sheet = .botInfo(botId)
+                                } label: {
+                                    Label(hub.t("botDetails"), systemImage: "info.circle")
+                                }
+                            } label: {
+                                Label(hub.t("moreActions"), systemImage: "ellipsis")
+                            }
+                        } else {
+                            Button {
+                                openBotDesktop()
+                            } label: {
+                                Label(hub.t("remoteDesktop"), systemImage: hub.takeovers.isEmpty ? "display" : "exclamationmark.triangle")
+                            }
+                            Button { router.detailOpen.toggle() } label: {
+                                Label(hub.t("rightPanelTitle"), systemImage: "list.bullet")
+                            }
                         }
                     }
                 }
@@ -359,12 +384,21 @@ struct ChatView: View {
         }
     }
 
+    private func openBotDesktop() {
+        let toTarget = hub.takeovers.first(where: { $0.botId == botId })?.target
+            ?? bot?.desktopTarget.flatMap { $0.isEmpty ? nil : $0 }
+            ?? hub.takeovers.first?.target
+            ?? (hub.activeDesktopTarget.target.isEmpty ? "local" : hub.activeDesktopTarget.target)
+        router.openDesktop(toTarget, botId: botId)
+    }
+
     private var titleView: some View {
         HStack(spacing: 8) {
             BotAvatar(id: botId, size: 28, index: index, avatar: bot?.avatar, color: bot?.color, busy: bot?.isBusy ?? false)
             Text(name).font(AppFont.font(.cardTitle, weight: .bold)).lineLimit(1)
         }
-        .padding(.horizontal, 6)
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+        .hubNavPrincipalPill()
         .fixedSize(horizontal: !compact, vertical: false)
     }
 
@@ -457,6 +491,7 @@ struct ChatView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .defaultScrollAnchor(.bottom)
+                .hubChatTopScrollEdge()
                 .scrollDismissesKeyboard(.interactively)
                 .onAppear {
                     applyPendingChatScroll(proxy: proxy)

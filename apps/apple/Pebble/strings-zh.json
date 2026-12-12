@@ -568,6 +568,7 @@
   "mentionBot": "Bot",
   "mentionFile": "文件",
   "modelOptional": "模型（选填）",
+  "moreActions": "更多操作",
   "moreOptions": "更多选项（名称 / 口令 / 备用地址）",
   "msgBotPh": "发消息给 {name}…",
   "msgDuration": "耗时 {dur}",

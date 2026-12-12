@@ -16,15 +16,19 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import ai.pebble.android.ui.theme.ScrollEdgeDivider
+import ai.pebble.android.ui.theme.pebbleTopAppBarColors
+import ai.pebble.android.ui.theme.scaledIconDp
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -32,12 +36,16 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
@@ -46,6 +54,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -156,361 +172,496 @@ fun BotListScreen(
     val listState = rememberLazyListState()
     val scrolledTop by remember { derivedStateOf { listState.canScrollBackward } }
     val scrolledBottom by remember { derivedStateOf { listState.canScrollForward } }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(if (compact) p.page else p.card),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = if (compact) 8.dp else 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Surface(
-                color = p.s1,
-                shape = CircleShape,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(36.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(painterResource(PebbleIcons.Search), contentDescription = null, tint = p.mute, modifier = Modifier.size(17.dp))
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (query.isEmpty()) {
-                            Text(store.t("searchBot"), color = p.mute, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        BasicTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            singleLine = true,
-                            textStyle = TextStyle(color = p.text, fontSize = PebbleFont.secondary),
-                            cursorBrush = SolidColor(p.accent),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    if (query.isNotEmpty()) {
-                        Icon(
-                            painter = painterResource(PebbleIcons.Close),
-                            contentDescription = store.t("clear"),
-                            tint = p.mute,
-                            modifier = Modifier
-                                .size(16.dp)
-                                .clickable { query = "" },
-                        )
-                    }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val haptic = LocalHapticFeedback.current
+    val dismissKeyboardOnScroll = remember(keyboardController) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y != 0f) {
+                    keyboardController?.hide()
                 }
+                return Offset.Zero
             }
-            Box {
-                IconButton(
-                    onClick = { sortMenuOpen = true },
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Icon(painterResource(PebbleIcons.SwapVert), contentDescription = store.t("sortBots"), tint = p.text2, modifier = Modifier.size(19.dp))
-                }
-                DropdownMenu(
-                    expanded = sortMenuOpen,
-                    onDismissRequest = { sortMenuOpen = false },
-                    containerColor = p.card,
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(store.t("sortByRecent"), color = p.text) },
-                        trailingIcon = {
-                            if (store.sortMode == BotSortMode.RECENT) {
-                                Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.accent, modifier = Modifier.size(16.dp))
-                            }
-                        },
-                        onClick = {
-                            store.updateSortMode(BotSortMode.RECENT)
-                            sortMenuOpen = false
-                        },
+        }
+    }
+
+    @Composable
+    fun SearchBarField(modifier: Modifier = Modifier) {
+        Surface(
+            color = p.s1,
+            shape = CircleShape,
+            modifier = modifier.heightIn(min = 44.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    painter = painterResource(PebbleIcons.Search),
+                    contentDescription = null,
+                    tint = p.mute,
+                    modifier = Modifier.size(scaledIconDp(17.dp)),
+                )
+                Box(modifier = Modifier.weight(1f)) {
+                    if (query.isEmpty()) {
+                        Text(store.t("searchBot"), color = p.mute, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = p.text, fontSize = PebbleFont.secondary),
+                        cursorBrush = SolidColor(p.accent),
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    DropdownMenuItem(
-                        text = { Text(store.t("sortManual"), color = p.text) },
-                        trailingIcon = {
-                            if (store.sortMode == BotSortMode.MANUAL) {
-                                Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.accent, modifier = Modifier.size(16.dp))
-                            }
-                        },
-                        onClick = {
-                            store.updateSortMode(BotSortMode.MANUAL)
-                            sortMenuOpen = false
-                        },
+                }
+                if (query.isNotEmpty()) {
+                    Icon(
+                        painter = painterResource(PebbleIcons.Close),
+                        contentDescription = store.t("clear"),
+                        tint = p.mute,
+                        modifier = Modifier
+                            .size(scaledIconDp(18.dp))
+                            .clickable { query = "" },
                     )
                 }
             }
         }
+    }
 
-        ScrollEdgeDivider(visible = scrolledTop)
+    @Composable
+    fun SortMenuAction() {
+        Box {
+            IconButton(onClick = { sortMenuOpen = true }) {
+                Icon(
+                    painter = painterResource(PebbleIcons.SwapVert),
+                    contentDescription = store.t("sortBots"),
+                    tint = p.text2,
+                    modifier = Modifier.size(scaledIconDp(20.dp)),
+                )
+            }
+            DropdownMenu(
+                expanded = sortMenuOpen,
+                onDismissRequest = { sortMenuOpen = false },
+                containerColor = p.card,
+            ) {
+                DropdownMenuItem(
+                    text = { Text(store.t("sortByRecent"), color = p.text) },
+                    trailingIcon = {
+                        if (store.sortMode == BotSortMode.RECENT) {
+                            Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.accent, modifier = Modifier.size(scaledIconDp(16.dp)))
+                        }
+                    },
+                    onClick = {
+                        store.updateSortMode(BotSortMode.RECENT)
+                        sortMenuOpen = false
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(store.t("sortManual"), color = p.text) },
+                    trailingIcon = {
+                        if (store.sortMode == BotSortMode.MANUAL) {
+                            Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.accent, modifier = Modifier.size(scaledIconDp(16.dp)))
+                        }
+                    },
+                    onClick = {
+                        store.updateSortMode(BotSortMode.MANUAL)
+                        sortMenuOpen = false
+                    },
+                )
+            }
+        }
+    }
 
-        PullToRefreshBox(
-            isRefreshing = refreshing,
-            onRefresh = {
-                refreshing = true
-                scope.launch {
-                    runCatching {
-                        if (store.isConnected) store.refreshBots() else store.reconnect()
+    fun LazyListScope.botListItems(includeSearchBar: Boolean) {
+        if (includeSearchBar) {
+            item(key = "search_bar") {
+                SearchBarField(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp, bottom = 6.dp),
+                )
+            }
+        }
+        if (store.showCompatBanner) {
+            item(key = "compat_notice") {
+                val req = store.isClientUpgradeRequired
+                Surface(
+                    color = if (req) p.pink else p.s1,
+                    shape = PebbleDimens.rowShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = store.t(if (req) "clientUpgradeRequired" else "clientUpdateHint"),
+                            color = if (req) p.pinkInk else p.text2,
+                            fontSize = PebbleFont.secondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (!req) {
+                            TextButton(
+                                onClick = { store.dismissCompatBanner() },
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                            ) {
+                                Text(store.t("dismiss"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium)
+                            }
+                        }
                     }
-                    refreshing = false
+                }
+            }
+        }
+
+        if (store.showUpdateBanner) {
+            val latest = store.updateStatus?.latest
+            val ver = latest?.tag?.takeIf { it.isNotBlank() } ?: "v${latest?.version.orEmpty()}"
+            item(key = "update_notice") {
+                Surface(
+                    color = p.s1,
+                    shape = PebbleDimens.rowShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = store.t("updateBannerText", mapOf("version" to ver)),
+                            color = p.text2,
+                            fontSize = PebbleFont.secondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (!latest?.url.isNullOrBlank()) {
+                            val releaseUrl = latest.url
+                            TextButton(
+                                onClick = { store.onOpenExternalUrl?.invoke(releaseUrl) },
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                            ) {
+                                Text(store.t("updateBannerView"), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        TextButton(
+                            onClick = { store.dismissUpdateBanner() },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                        ) {
+                            Text(store.t("dismiss"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
+        }
+
+        val to = store.takeovers.firstOrNull()
+        if (to != null) {
+            item(key = "takeover_${to.id}") {
+                Surface(
+                    color = p.pink,
+                    shape = PebbleDimens.rowShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp)
+                        .clip(PebbleDimens.rowShape)
+                        .clickable { onOpenDesktop(to.target ?: "local") },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(painterResource(PebbleIcons.PanTool), contentDescription = null, tint = p.pinkInk, modifier = Modifier.size(scaledIconDp(18.dp)))
+                        Text(
+                            text = store.t(
+                                "takeoverBanner",
+                                mapOf("bot" to (to.botName ?: to.botId ?: "Bot"), "reason" to to.reason.orEmpty()),
+                            ),
+                            color = p.pinkInk,
+                            fontSize = PebbleFont.secondary,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = { onOpenDesktop(to.target ?: "local") },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                        ) {
+                            Text(store.t("handleAction"), color = p.pinkInk, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (orderedBots.isEmpty()) {
+            item(key = "empty") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 48.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(if (query.isEmpty()) PebbleIcons.Chat else PebbleIcons.Search),
+                        contentDescription = null,
+                        tint = p.mute,
+                        modifier = Modifier.size(scaledIconDp(28.dp)),
+                    )
+                    Text(
+                        text = if (query.isEmpty()) store.t("noBotsYet") else store.t("noMatchedBots"),
+                        color = p.mute,
+                        fontSize = PebbleFont.body,
+                    )
+                }
+            }
+        } else {
+            itemsIndexed(orderedBots, key = { _, (_, b) -> "bot_${b.id}" }) { pos, (rawIdx, bot) ->
+                val pinned = bot.id in store.pinnedIds
+                val isUnread = (store.unread[bot.id] ?: 0) > 0
+                val showMove = store.sortMode == BotSortMode.MANUAL && query.isEmpty() && !pinned && orderedBots.size > 1
+                val tree = visibleSubBotsForSidebar(
+                    tasks = store.tasks[bot.id].orEmpty(),
+                    ripples = store.ripples[bot.id].orEmpty(),
+                )
+                val expanded = !tree.isEmpty && bot.id !in collapsedTrees
+                val parentSelected = !compact && selectedBotId == bot.id && activeStageTaskId == null && activeStageRippleId == null
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    BotListRow(
+                        store = store,
+                        bot = bot,
+                        index = rawIdx,
+                        selected = parentSelected,
+                        pinned = pinned,
+                        isUnread = isUnread,
+                        subBotCount = tree.totalSubCount,
+                        hasSubTree = !tree.isEmpty,
+                        treeExpanded = expanded,
+                        onToggleTree = if (tree.isEmpty) null else {
+                            {
+                                collapsedTrees = if (bot.id in collapsedTrees) {
+                                    collapsedTrees - bot.id
+                                } else {
+                                    collapsedTrees + bot.id
+                                }
+                            }
+                        },
+                        showMoveControls = showMove,
+                        canMoveUp = pos > 0 && orderedBots[pos - 1].second.id !in store.pinnedIds,
+                        canMoveDown = pos < orderedBots.lastIndex,
+                        onMoveUp = { moveBot(bot.id, -1) },
+                        onMoveDown = { moveBot(bot.id, 1) },
+                        onClick = { onSelectBot(bot.id) },
+                        onTogglePin = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            store.togglePin(bot.id)
+                        },
+                        onToggleUnread = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            store.toggleUnread(bot.id)
+                        },
+                        onDelete = if (store.bots.size > 1) {
+                            {
+                                confirm = ConfirmItem(
+                                    title = store.t("deleteBotTitle", mapOf("name" to bot.displayName)),
+                                    message = store.t("deleteBotDesc"),
+                                ) {
+                                    scope.launch {
+                                        runCatching {
+                                            store.deleteBot(bot.id)
+                                            onDeletedBot(bot.id)
+                                        }
+                                    }
+                                }
+                            }
+                        } else null,
+                    )
+                    if (expanded) {
+                        SubBotTreeSection(
+                            store = store,
+                            bot = bot,
+                            tree = tree,
+                            compact = compact,
+                            activeTaskId = activeStageTaskId,
+                            activeRippleId = activeStageRippleId,
+                            onSelectSubBot = { tk -> onSelectSubBot(bot.id, tk) },
+                            onSelectRipple = { rp -> onSelectRipple(bot.id, rp) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (compact) {
+        val topBarScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+        Scaffold(
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(topBarScrollBehavior.nestedScrollConnection),
+            containerColor = p.page,
+            topBar = {
+                TopAppBar(
+                    scrollBehavior = topBarScrollBehavior,
+                    colors = pebbleTopAppBarColors(containerColor = p.page, scrolledContainerColor = p.card),
+                    title = {
+                        Text(
+                            text = "Pebble",
+                            color = p.text,
+                            fontSize = PebbleFont.title,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                    },
+                    actions = {
+                        SortMenuAction()
+                        IconButton(onClick = onOpenSettings) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.Settings),
+                                contentDescription = store.t("settings"),
+                                tint = p.text,
+                                modifier = Modifier.size(scaledIconDp(20.dp)),
+                            )
+                        }
+                    },
+                )
+            },
+            floatingActionButton = {
+                if (onCreateBot != null) {
+                    FloatingActionButton(
+                        onClick = onCreateBot,
+                        containerColor = p.accent,
+                        contentColor = p.onAccent,
+                    ) {
+                        Icon(
+                            painter = painterResource(PebbleIcons.Add),
+                            contentDescription = store.t("newBot"),
+                        )
+                    }
                 }
             },
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        ) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) { innerPadding ->
+            PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = {
+                    refreshing = true
+                    scope.launch {
+                        runCatching {
+                            if (store.isConnected) store.refreshBots() else store.reconnect()
+                        }
+                        refreshing = false
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
             ) {
-                // Compatibility notice banner
-                if (store.showCompatBanner) {
-                    item(key = "compat_notice") {
-                        val req = store.isClientUpgradeRequired
-                        Surface(
-                            color = if (req) p.pink else p.s1,
-                            shape = PebbleDimens.rowShape,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 4.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Text(
-                                    text = store.t(if (req) "clientUpgradeRequired" else "clientUpdateHint"),
-                                    color = if (req) p.pinkInk else p.text2,
-                                    fontSize = PebbleFont.secondary,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (!req) {
-                                    TextButton(
-                                        onClick = { store.dismissCompatBanner() },
-                                        contentPadding = PaddingValues(horizontal = 8.dp),
-                                    ) {
-                                        Text(store.t("dismiss"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (store.showUpdateBanner) {
-                    val latest = store.updateStatus?.latest
-                    val ver = latest?.tag?.takeIf { it.isNotBlank() } ?: "v${latest?.version.orEmpty()}"
-                    item(key = "update_notice") {
-                        Surface(
-                            color = p.s1,
-                            shape = PebbleDimens.rowShape,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 4.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text = store.t("updateBannerText", mapOf("version" to ver)),
-                                    color = p.text2,
-                                    fontSize = PebbleFont.secondary,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (!latest?.url.isNullOrBlank()) {
-                                    val releaseUrl = latest.url
-                                    TextButton(
-                                        onClick = { store.onOpenExternalUrl?.invoke(releaseUrl) },
-                                        contentPadding = PaddingValues(horizontal = 8.dp),
-                                    ) {
-                                        Text(store.t("updateBannerView"), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
-                                    }
-                                }
-                                TextButton(
-                                    onClick = { store.dismissUpdateBanner() },
-                                    contentPadding = PaddingValues(horizontal = 8.dp),
-                                ) {
-                                    Text(store.t("dismiss"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                val to = store.takeovers.firstOrNull()
-                if (to != null) {
-                    item(key = "takeover_${to.id}") {
-                        Surface(
-                            color = p.pink,
-                            shape = PebbleDimens.rowShape,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 4.dp)
-                                .clip(PebbleDimens.rowShape)
-                                .clickable { onOpenDesktop(to.target ?: "local") },
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Icon(painterResource(PebbleIcons.PanTool), contentDescription = null, tint = p.pinkInk, modifier = Modifier.size(18.dp))
-                                Text(
-                                    text = store.t(
-                                        "takeoverBanner",
-                                        mapOf("bot" to (to.botName ?: to.botId ?: "Bot"), "reason" to to.reason.orEmpty()),
-                                    ),
-                                    color = p.pinkInk,
-                                    fontSize = PebbleFont.secondary,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(
-                                    onClick = { onOpenDesktop(to.target ?: "local") },
-                                    contentPadding = PaddingValues(horizontal = 8.dp),
-                                ) {
-                                    Text(store.t("handleAction"), color = p.pinkInk, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Flat bot rows (unified across compact and wide)
-                if (orderedBots.isEmpty()) {
-                    item(key = "empty") {
-                        Text(
-                            text = if (query.isEmpty()) store.t("noBotsYet") else store.t("noMatchedBots"),
-                            color = p.mute,
-                            fontSize = PebbleFont.body,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
-                        )
-                    }
-                } else {
-                    itemsIndexed(orderedBots, key = { _, (_, b) -> "bot_${b.id}" }) { pos, (rawIdx, bot) ->
-                        val pinned = bot.id in store.pinnedIds
-                        val isUnread = (store.unread[bot.id] ?: 0) > 0
-                        val showMove = store.sortMode == BotSortMode.MANUAL && query.isEmpty() && !pinned && orderedBots.size > 1
-                        val tree = visibleSubBotsForSidebar(
-                            tasks = store.tasks[bot.id].orEmpty(),
-                            ripples = store.ripples[bot.id].orEmpty(),
-                        )
-                        val expanded = !tree.isEmpty && bot.id !in collapsedTrees
-                        val parentSelected = !compact && selectedBotId == bot.id && activeStageTaskId == null && activeStageRippleId == null
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            BotListRow(
-                                store = store,
-                                bot = bot,
-                                index = rawIdx,
-                                selected = parentSelected,
-                                pinned = pinned,
-                                isUnread = isUnread,
-                                subBotCount = tree.totalSubCount,
-                                hasSubTree = !tree.isEmpty,
-                                treeExpanded = expanded,
-                                onToggleTree = if (tree.isEmpty) null else {
-                                    {
-                                        collapsedTrees = if (bot.id in collapsedTrees) {
-                                            collapsedTrees - bot.id
-                                        } else {
-                                            collapsedTrees + bot.id
-                                        }
-                                    }
-                                },
-                                showMoveControls = showMove,
-                                canMoveUp = pos > 0 && orderedBots[pos - 1].second.id !in store.pinnedIds,
-                                canMoveDown = pos < orderedBots.lastIndex,
-                                onMoveUp = { moveBot(bot.id, -1) },
-                                onMoveDown = { moveBot(bot.id, 1) },
-                                onClick = { onSelectBot(bot.id) },
-                                onTogglePin = { store.togglePin(bot.id) },
-                                onToggleUnread = { store.toggleUnread(bot.id) },
-                                onDelete = if (store.bots.size > 1) {
-                                    {
-                                        confirm = ConfirmItem(
-                                            title = store.t("deleteBotTitle", mapOf("name" to bot.displayName)),
-                                            message = store.t("deleteBotDesc"),
-                                        ) {
-                                            scope.launch {
-                                                runCatching {
-                                                    store.deleteBot(bot.id)
-                                                    onDeletedBot(bot.id)
-                                                }
-                                            }
-                                        }
-                                    }
-                                } else null,
-                            )
-                            if (expanded) {
-                                SubBotTreeSection(
-                                    store = store,
-                                    bot = bot,
-                                    tree = tree,
-                                    compact = compact,
-                                    activeTaskId = activeStageTaskId,
-                                    activeRippleId = activeStageRippleId,
-                                    onSelectSubBot = { tk -> onSelectSubBot(bot.id, tk) },
-                                    onSelectRipple = { rp -> onSelectRipple(bot.id, rp) },
-                                )
-                            }
-                        }
-                    }
-                }
-
-                item(key = "bottom_spacer") {
-                    Spacer(Modifier.height(8.dp))
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .nestedScroll(dismissKeyboardOnScroll),
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 88.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    botListItems(includeSearchBar = true)
                 }
             }
         }
-
-        ScrollEdgeDivider(visible = scrolledBottom)
-        Row(
+    } else {
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = if (compact) 12.dp else 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .fillMaxSize()
+                .background(p.card),
         ) {
-            if (onCreateBot != null) {
-                TextButton(
-                    onClick = onCreateBot,
-                    colors = ButtonDefaults.textButtonColors(contentColor = p.text),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                SearchBarField(modifier = Modifier.weight(1f))
+                SortMenuAction()
+            }
+
+            ScrollEdgeDivider(visible = scrolledTop)
+
+            PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = {
+                    refreshing = true
+                    scope.launch {
+                        runCatching {
+                            if (store.isConnected) store.refreshBots() else store.reconnect()
+                        }
+                        refreshing = false
+                    }
+                },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .nestedScroll(dismissKeyboardOnScroll),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(painterResource(PebbleIcons.Add), contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text(store.t("newBot"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
+                    botListItems(includeSearchBar = false)
+                    item(key = "bottom_spacer") {
+                        Spacer(Modifier.height(8.dp))
+                    }
                 }
             }
-            Spacer(Modifier.weight(1f))
-            TextButton(
-                onClick = onOpenSettings,
-                colors = ButtonDefaults.textButtonColors(contentColor = p.text2),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+
+            ScrollEdgeDivider(visible = scrolledBottom)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(painterResource(PebbleIcons.Settings), contentDescription = null, modifier = Modifier.size(17.dp))
-                Spacer(Modifier.width(5.dp))
-                Text(store.t("settings"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
+                if (onCreateBot != null) {
+                    TextButton(
+                        onClick = onCreateBot,
+                        colors = ButtonDefaults.textButtonColors(contentColor = p.text),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    ) {
+                        Icon(painterResource(PebbleIcons.Add), contentDescription = null, modifier = Modifier.size(scaledIconDp(17.dp)))
+                        Spacer(Modifier.width(5.dp))
+                        Text(store.t("newBot"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(
+                    onClick = onOpenSettings,
+                    colors = ButtonDefaults.textButtonColors(contentColor = p.text2),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                ) {
+                    Icon(painterResource(PebbleIcons.Settings), contentDescription = null, modifier = Modifier.size(scaledIconDp(17.dp)))
+                    Spacer(Modifier.width(5.dp))
+                    Text(store.t("settings"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
+                }
             }
         }
     }
@@ -561,7 +712,7 @@ private fun SubBotTreeSection(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(24.dp)
+                            .size(scaledIconDp(24.dp, maxScale = 1.35f))
                             .clip(CircleShape)
                             .background(p.s1),
                         contentAlignment = Alignment.Center,
@@ -570,7 +721,7 @@ private fun SubBotTreeSection(
                             painter = painterResource(PebbleIcons.Hub),
                             contentDescription = null,
                             tint = p.text2,
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(scaledIconDp(14.dp, maxScale = 1.35f)),
                         )
                     }
                     Text(
@@ -745,9 +896,11 @@ private fun BotListRow(
     }
 
     Box {
+        val largeFont = LocalDensity.current.fontScale >= 1.3f
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 56.dp)
                 .testTag("bot.row.${bot.id}")
                 .clip(PebbleDimens.rowShape)
                 .background(if (selected) p.sel else Color.Transparent)
@@ -787,7 +940,7 @@ private fun BotListRow(
                                 painter = painterResource(PebbleIcons.PushPin),
                                 contentDescription = null,
                                 tint = p.mute,
-                                modifier = Modifier.size(13.dp),
+                                modifier = Modifier.size(scaledIconDp(13.dp)),
                             )
                         }
                         Text(
@@ -818,7 +971,7 @@ private fun BotListRow(
                         text = preview,
                         color = previewColor,
                         fontSize = PebbleFont.secondary,
-                        maxLines = 1,
+                        maxLines = if (largeFont) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
@@ -826,7 +979,7 @@ private fun BotListRow(
                         TextButton(
                             onClick = onToggleTree,
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                            modifier = Modifier.height(24.dp),
+                            modifier = Modifier.heightIn(min = 28.dp),
                         ) {
                             if (subBotCount > 0) {
                                 Text(
@@ -841,7 +994,7 @@ private fun BotListRow(
                                 painter = painterResource(if (treeExpanded) PebbleIcons.ExpandMore else PebbleIcons.ChevronRight),
                                 contentDescription = store.t(if (treeExpanded) "subBotCollapse" else "subBotExpand"),
                                 tint = p.text2,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(scaledIconDp(16.dp)),
                             )
                         }
                     }

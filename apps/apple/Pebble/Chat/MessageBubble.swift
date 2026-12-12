@@ -394,11 +394,13 @@ struct AgentReplyBubble: View {
                         }
                     }
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
+                    .padding(.vertical, 6)
+                    .frame(minHeight: 34)
                     .background(surface, in: Capsule())
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .sensoryFeedback(.selection, trigger: expanded)
                 .accessibilityLabel(accessibilityTitle)
                 .accessibilityHint(hub.t(expanded ? "agentReplyCollapseHint" : "agentReplyExpandHint"))
 

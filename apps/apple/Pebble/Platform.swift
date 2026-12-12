@@ -801,6 +801,35 @@ extension View {
     }
 
     @ViewBuilder
+    func hubChatTopScrollEdge() -> some View {
+        #if os(iOS) || os(macOS)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            self.scrollEdgeEffectStyle(.soft, for: .top)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder
+    func hubNavPrincipalPill() -> some View {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            self
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .glassEffect(.regular.interactive(), in: Capsule())
+        } else {
+            self.padding(.horizontal, 6)
+        }
+        #else
+        self.padding(.horizontal, 6)
+        #endif
+    }
+
+    @ViewBuilder
     func noAutocap() -> some View {
         #if os(iOS)
         self.textInputAutocapitalization(.never)

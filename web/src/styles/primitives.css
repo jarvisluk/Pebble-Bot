@@ -12,7 +12,7 @@ svg { display: block; }
 @media (hover: hover) { .ghost:hover { background: var(--s1); color: var(--text); } }
 .main .ghost:hover { background: var(--card); }
 .ghost:active { transform: scale(.94); }
-.ghost svg { width: 18px; height: 18px; }
+.ghost svg { width: 1.125rem; height: 1.125rem; }
 .ghost.active { background: var(--accent-soft); color: var(--accent); }
 .ghost.active:hover { background: var(--accent-soft); color: var(--accent); }
 .ghost[data-badge]:not([data-badge=""])::after { content: attr(data-badge); position: absolute; top: 3px; right: 3px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }

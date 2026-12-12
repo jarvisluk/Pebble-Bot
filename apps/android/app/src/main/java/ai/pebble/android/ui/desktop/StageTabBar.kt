@@ -33,6 +33,7 @@ import ai.pebble.android.data.StageTab
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
+import ai.pebble.android.ui.theme.scaledIconDp
 
 @Composable
 internal fun StageTabBar(
@@ -84,7 +85,7 @@ internal fun StageTabBar(
                             painter = painterResource(StageStateOps.iconFor(tab.kind)),
                             contentDescription = null,
                             tint = if (active) p.text else p.text2,
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(scaledIconDp(14.dp, maxScale = 1.3f)),
                         )
                         Text(
                             text = tab.title,
@@ -98,8 +99,8 @@ internal fun StageTabBar(
                     if (tab.closable) {
                         Box(
                             modifier = Modifier
-                                .padding(end = 4.dp)
-                                .size(20.dp)
+                                .padding(end = 2.dp)
+                                .size(28.dp)
                                 .clip(CircleShape)
                                 .clickable { onClose(tab.id) },
                             contentAlignment = Alignment.Center,
@@ -108,7 +109,7 @@ internal fun StageTabBar(
                                 painter = painterResource(PebbleIcons.Close),
                                 contentDescription = store.t("stageCloseTab"),
                                 tint = p.mute.copy(alpha = if (active) 0.9f else 0.55f),
-                                modifier = Modifier.size(12.dp),
+                                modifier = Modifier.size(scaledIconDp(13.dp, maxScale = 1.3f)),
                             )
                         }
                     }

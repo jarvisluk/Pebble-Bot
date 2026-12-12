@@ -32,6 +32,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +65,7 @@ fun ApprovalCardView(
 ) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
 
     var reason by remember(approval.id) { mutableStateOf("") }
     var showRaw by remember(approval.id) { mutableStateOf(false) }
@@ -94,6 +97,7 @@ fun ApprovalCardView(
 
     fun submit(decision: String, optionId: String?, denyReason: String?) {
         if (submitting) return
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         submitting = true
         err = ""
         scope.launch {

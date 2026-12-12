@@ -5,7 +5,7 @@
 
 .search { flex: none; display: flex; align-items: center; gap: 8px; height: 36px; margin: 8px 0; padding: 0 12px; border-radius: var(--r-row); background: var(--s1); border: 1px solid transparent; color: var(--mute); transition: border-color var(--dur-fast); }
 .search:focus-within { border-color: var(--accent); }
-.search svg { width: 15px; height: 15px; flex: none; }
+.search svg { width: 1.05em; height: 1.05em; flex: none; }
 .search input { flex: 1; min-width: 0; outline: none; color: var(--text); font-size: var(--fs-base); }
 .search input::placeholder { color: var(--mute); }
 
@@ -27,7 +27,7 @@
 
 .snav-group { padding: 12px 12px 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--mute); letter-spacing: 0.02em; }
 .snav-item { width: 100%; height: 40px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 12px; border-radius: var(--r-row); font-size: var(--fs-base); font-weight: 600; color: var(--text-2); text-align: left; transition: background var(--dur-fast), color var(--dur-fast); }
-.snav-item svg { width: 18px; height: 18px; flex: none; }
+.snav-item svg { width: 1.2em; height: 1.2em; flex: none; }
 @media (hover: hover) { .snav-item:hover { background: var(--s1); color: var(--text); } }
 .snav-item.on { background: var(--sel); color: var(--text); }
 .snav-back { margin: 8px 0 6px; color: var(--text); }
@@ -214,7 +214,7 @@
 .d-btn.on { background: var(--accent); color: var(--accent-text); }
 .desk-stage .d-btn.on,
 .desk-fs-shell .d-btn.on { background: var(--stage-text); color: #171717; }
-.d-btn svg { width: 15px; height: 15px; }
+.d-btn svg { width: 1.2em; height: 1.2em; }
 
 .d-type-pop {
   display: flex;

@@ -186,6 +186,15 @@ internal fun ChatTopBar(
 ) {
     val p = LocalPalette.current
     var botSwitcherOpen by remember { mutableStateOf(false) }
+    var moreMenuOpen by remember { mutableStateOf(false) }
+    fun openBotDesktop() {
+        val toTarget = store.takeovers.firstOrNull { it.botId == botId }?.target?.takeIf { it.isNotEmpty() }
+            ?: bot?.desktopTarget?.takeIf { it.isNotEmpty() }
+            ?: store.takeovers.firstOrNull()?.target?.takeIf { it.isNotEmpty() }
+            ?: store.activeDesktopTarget.target.takeIf { it.isNotEmpty() }
+            ?: "local"
+        onOpenDesktop(toTarget)
+    }
 
     if (inDesktopSidebar) {
         Row(
@@ -304,23 +313,89 @@ internal fun ChatTopBar(
                         }
                     }
                 }
-                IconButton(onClick = {
-                    val toTarget = store.takeovers.firstOrNull { it.botId == botId }?.target?.takeIf { it.isNotEmpty() }
-                        ?: bot?.desktopTarget?.takeIf { it.isNotEmpty() }
-                        ?: store.takeovers.firstOrNull()?.target?.takeIf { it.isNotEmpty() }
-                        ?: store.activeDesktopTarget.target.takeIf { it.isNotEmpty() }
-                        ?: "local"
-                    onOpenDesktop(toTarget)
-                }) {
-                    Icon(
-                        painter = painterResource(if (store.takeovers.isEmpty()) PebbleIcons.DesktopWindows else PebbleIcons.Warning),
-                        contentDescription = store.t("remoteDesktop"),
-                        tint = if (store.takeovers.isEmpty()) p.text else p.busy,
-                    )
-                }
-                if (onToggleDetail != null) {
-                    IconButton(onClick = onToggleDetail) {
-                        Icon(painterResource(PebbleIcons.FormatListBulleted), contentDescription = store.t("rightPanelTitle"), tint = p.text)
+                if (compact) {
+                    if (store.takeovers.isNotEmpty()) {
+                        IconButton(onClick = { openBotDesktop() }) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.Warning),
+                                contentDescription = store.t("remoteDesktop"),
+                                tint = p.busy,
+                            )
+                        }
+                    }
+                    Box {
+                        IconButton(onClick = { moreMenuOpen = true }) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.MoreVert),
+                                contentDescription = store.t("moreActions"),
+                                tint = p.text,
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = moreMenuOpen,
+                            onDismissRequest = { moreMenuOpen = false },
+                            containerColor = p.card,
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(store.t("remoteDesktop"), color = p.text) },
+                                leadingIcon = {
+                                    Icon(
+                                        painter = painterResource(if (store.takeovers.isEmpty()) PebbleIcons.DesktopWindows else PebbleIcons.Warning),
+                                        contentDescription = null,
+                                        tint = if (store.takeovers.isEmpty()) p.text2 else p.busy,
+                                    )
+                                },
+                                onClick = {
+                                    moreMenuOpen = false
+                                    openBotDesktop()
+                                },
+                            )
+                            if (onToggleDetail != null) {
+                                DropdownMenuItem(
+                                    text = { Text(store.t("rightPanelTitle"), color = p.text) },
+                                    leadingIcon = {
+                                        Icon(
+                                            painter = painterResource(PebbleIcons.FormatListBulleted),
+                                            contentDescription = null,
+                                            tint = p.text2,
+                                        )
+                                    },
+                                    onClick = {
+                                        moreMenuOpen = false
+                                        onToggleDetail()
+                                    },
+                                )
+                            }
+                            if (onOpenBotInfo != null) {
+                                DropdownMenuItem(
+                                    text = { Text(store.t("botDetails"), color = p.text) },
+                                    leadingIcon = {
+                                        Icon(
+                                            painter = painterResource(PebbleIcons.Tune),
+                                            contentDescription = null,
+                                            tint = p.text2,
+                                        )
+                                    },
+                                    onClick = {
+                                        moreMenuOpen = false
+                                        onOpenBotInfo()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    IconButton(onClick = { openBotDesktop() }) {
+                        Icon(
+                            painter = painterResource(if (store.takeovers.isEmpty()) PebbleIcons.DesktopWindows else PebbleIcons.Warning),
+                            contentDescription = store.t("remoteDesktop"),
+                            tint = if (store.takeovers.isEmpty()) p.text else p.busy,
+                        )
+                    }
+                    if (onToggleDetail != null) {
+                        IconButton(onClick = onToggleDetail) {
+                            Icon(painterResource(PebbleIcons.FormatListBulleted), contentDescription = store.t("rightPanelTitle"), tint = p.text)
+                        }
                     }
                 }
             },

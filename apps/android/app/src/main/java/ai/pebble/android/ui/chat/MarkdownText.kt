@@ -39,9 +39,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -464,6 +466,7 @@ fun CodeCard(
                 fontSize = PebbleFont.secondary,
                 modifier = Modifier.weight(1f),
             )
+            val haptic = LocalHapticFeedback.current
             Text(
                 text = if (copied) L.t("copied") else L.t("copy"),
                 color = p.text2,
@@ -472,6 +475,7 @@ fun CodeCard(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
                     .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         copyToClipboard(context, code)
                         copied = true
                     }

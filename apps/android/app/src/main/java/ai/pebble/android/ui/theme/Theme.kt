@@ -12,9 +12,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
@@ -246,6 +248,12 @@ object PebbleFont {
     val cardTitle = 17.sp
     val title = 20.sp
     val hero = 22.sp
+}
+
+@Composable
+fun scaledIconDp(base: Dp, maxScale: Float = 1.45f): Dp {
+    val scale = LocalDensity.current.fontScale.coerceIn(1f, maxScale)
+    return base * scale
 }
 
 private val PebbleTypography = Typography(

@@ -305,8 +305,8 @@
 }
 .stage-launcher-row:hover { background: var(--s2); transform: translateY(-1px); }
 .stage-launcher-ico {
-  width: 34px;
-  height: 34px;
+  width: 2.25em;
+  height: 2.25em;
   border-radius: 10px;
   background: var(--card);
   color: var(--text);
@@ -315,7 +315,7 @@
   flex: none;
 }
 .stage-launcher-row:hover .stage-launcher-ico { background: var(--s1); }
-.stage-launcher-ico svg { width: 17px; height: 17px; }
+.stage-launcher-ico svg { width: 1.15em; height: 1.15em; }
 .stage-launcher-main {
   flex: 1;
   min-width: 0;
@@ -333,12 +333,12 @@
   color: var(--mute);
 }
 .stage-launcher-chev {
-  width: 16px;
-  height: 16px;
+  width: 1.1em;
+  height: 1.1em;
   color: var(--mute);
   flex: none;
 }
-.stage-launcher-chev svg { width: 16px; height: 16px; }
+.stage-launcher-chev svg { width: 1.1em; height: 1.1em; }
 
 .stage-ext-pane {
   flex: 1;

@@ -568,6 +568,7 @@
   "mentionBot": "Bot",
   "mentionFile": "File",
   "modelOptional": "Model (optional)",
+  "moreActions": "More",
   "moreOptions": "More Options (Name / Token / Standby)",
   "msgBotPh": "Message {name}…",
   "msgDuration": "{dur}",

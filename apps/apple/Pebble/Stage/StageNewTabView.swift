@@ -3,6 +3,7 @@ import SwiftUI
 struct StageNewTabView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
+    @ScaledMetric(relativeTo: .body) private var iconBoxSize: CGFloat = 34
 
     var botId: String
     var canUseFiles: Bool
@@ -73,6 +74,7 @@ struct StageNewTabView: View {
     }
 
     var body: some View {
+        let iconBox = min(iconBoxSize, 46)
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -93,7 +95,7 @@ struct StageNewTabView: View {
                                 Image(systemName: item.symbol)
                                     .font(AppFont.font(.cardTitle, weight: .medium))
                                     .foregroundStyle(p.text)
-                                    .frame(width: 34, height: 34)
+                                    .frame(width: iconBox, height: iconBox)
                                     .background(inWideStage ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                                 VStack(alignment: .leading, spacing: 2) {
@@ -151,7 +153,7 @@ struct StageNewTabView: View {
                                         Image(systemName: "display")
                                             .font(AppFont.font(.cardTitle, weight: .medium))
                                             .foregroundStyle(p.text)
-                                            .frame(width: 34, height: 34)
+                                            .frame(width: iconBox, height: iconBox)
                                             .background(inWideStage ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(label)
@@ -214,7 +216,7 @@ struct StageNewTabView: View {
                                         Image(systemName: StageStateOps.symbolName(for: .ripple))
                                             .font(AppFont.font(.cardTitle, weight: .medium))
                                             .foregroundStyle(p.text)
-                                            .frame(width: 34, height: 34)
+                                            .frame(width: iconBox, height: iconBox)
                                             .background(inWideStage ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                                         VStack(alignment: .leading, spacing: 2) {
@@ -278,7 +280,7 @@ struct StageNewTabView: View {
                                         Image(systemName: "terminal")
                                             .font(AppFont.font(.cardTitle, weight: .medium))
                                             .foregroundStyle(p.text)
-                                            .frame(width: 34, height: 34)
+                                            .frame(width: iconBox, height: iconBox)
                                             .background(inWideStage ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                                         VStack(alignment: .leading, spacing: 2) {

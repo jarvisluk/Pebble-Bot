@@ -235,6 +235,7 @@ struct ChatErrorCard: View {
 
     @State private var showDetail = false
     @State private var copied = false
+    @State private var copyFeedbackSeq = 0
 
     private var parsed: ParsedChatError { parseChatError(text) }
 
@@ -271,11 +272,13 @@ struct ChatErrorCard: View {
                     .foregroundStyle(p.mute)
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 5)
+            .padding(.vertical, 6)
+            .frame(minHeight: 34)
             .background(inSidebar ? p.s1 : p.card, in: Capsule())
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .sensoryFeedback(.success, trigger: copyFeedbackSeq)
         .accessibilityLabel(hub.t("chatErrorShowDetails"))
         .popover(isPresented: $showDetail) {
             HubSheetScaffold(
@@ -285,6 +288,7 @@ struct ChatErrorCard: View {
                 actionTitle: copied ? hub.t("copied") : hub.t("copy"),
                 onAction: {
                     copyToClipboard(info.raw)
+                    copyFeedbackSeq += 1
                     copied = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                         copied = false

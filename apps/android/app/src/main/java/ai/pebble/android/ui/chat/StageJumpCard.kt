@@ -29,6 +29,7 @@ import ai.pebble.android.ui.desktop.StageStateOps
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
+import ai.pebble.android.ui.theme.scaledIconDp
 
 @Composable
 internal fun StageJumpCard(
@@ -76,7 +77,7 @@ internal fun StageJumpCard(
         ) {
             Box(
                 modifier = Modifier
-                    .size(32.dp)
+                    .size(scaledIconDp(32.dp, maxScale = 1.375f))
                     .clip(RoundedCornerShape(10.dp))
                     .background(if (inSidebar) p.card else p.s1),
                 contentAlignment = Alignment.Center,
@@ -85,7 +86,7 @@ internal fun StageJumpCard(
                     painter = painterResource(StageStateOps.iconFor(kind)),
                     contentDescription = null,
                     tint = p.text,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(scaledIconDp(16.dp)),
                 )
             }
 
@@ -126,7 +127,7 @@ internal fun StageJumpCard(
                     painter = painterResource(PebbleIcons.ChevronRight),
                     contentDescription = null,
                     tint = p.text2,
-                    modifier = Modifier.size(14.dp),
+                    modifier = Modifier.size(scaledIconDp(14.dp)),
                 )
             }
         }

@@ -348,6 +348,8 @@ struct HubSearchBar: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(AppFont.font(.secondary))
                         .foregroundStyle(.secondary)
+                        .padding(4)
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
             }

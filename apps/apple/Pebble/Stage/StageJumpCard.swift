@@ -3,6 +3,7 @@ import SwiftUI
 struct StageJumpCard: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
+    @ScaledMetric(relativeTo: .body) private var iconBoxSize: CGFloat = 32
 
     var ref: StageRef
     var inSidebar: Bool = false
@@ -42,10 +43,11 @@ struct StageJumpCard: View {
             onOpen()
         } label: {
             HStack(spacing: 10) {
+                let box = min(iconBoxSize, 44)
                 Image(systemName: StageStateOps.symbolName(for: kind, rawKind: ref.kind))
                     .font(AppFont.font(.body, weight: .medium))
                     .foregroundStyle(p.text)
-                    .frame(width: 32, height: 32)
+                    .frame(width: box, height: box)
                     .background(inSidebar ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 1) {

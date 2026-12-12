@@ -18,6 +18,34 @@ extension View {
         #endif
     }
 
+    @ViewBuilder
+    func hubPlainCompactList(page: Color) -> some View {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            self
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .scrollEdgeEffectStyle(.soft, for: .top)
+                .scrollDismissesKeyboard(.interactively)
+                .environment(\.defaultMinListRowHeight, 0)
+                .background(page.ignoresSafeArea())
+        } else {
+            self
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .scrollDismissesKeyboard(.interactively)
+                .environment(\.defaultMinListRowHeight, 0)
+                .background(page.ignoresSafeArea())
+        }
+        #else
+        self
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+            .background(page.ignoresSafeArea())
+        #endif
+    }
+
     func monoInput() -> some View {
         self.font(AppFont.font(.secondary, design: .monospaced))
             .autocorrectionDisabled()

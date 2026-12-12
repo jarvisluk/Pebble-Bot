@@ -46,7 +46,7 @@ struct StageTabBar: View {
                                     .font(AppFont.font(.caption, weight: .semibold))
                                     .imageScale(.small)
                                     .foregroundStyle(p.mute.opacity(active ? 0.9 : 0.6))
-                                    .frame(width: 20, height: 20)
+                                    .frame(width: 28, height: 28)
                                     .contentShape(Circle())
                             }
                             .buttonStyle(.plain)

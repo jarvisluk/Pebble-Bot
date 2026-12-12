@@ -28,6 +28,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -54,6 +56,7 @@ fun QuestionCardView(
 ) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
 
     val singles = remember(question.id) { mutableStateMapOf<String, String>() }
     val multis = remember(question.id) { mutableStateMapOf<String, List<String>>() }
@@ -94,6 +97,7 @@ fun QuestionCardView(
 
     fun submit(cancelled: Boolean) {
         if (submitting) return
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         submitting = true
         val answers = mutableMapOf<String, Any?>()
         if (!cancelled) {

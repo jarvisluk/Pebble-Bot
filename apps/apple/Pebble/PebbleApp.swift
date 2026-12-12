@@ -918,16 +918,10 @@ struct RootView: View {
                                 .id(id)
                                 .transition(.opacity)
                         } else {
-                            VStack(spacing: 8) {
-                                Image(systemName: "bubble.left.and.bubble.right")
-                                    .font(.system(size: 28))
-                                    .foregroundStyle(palette.mute)
-                                Text(hub.isConnected ? hub.t("selectBotHint") : hub.t("connectHost"))
-                                    .font(AppFont.font(.title, weight: .semibold))
-                                    .foregroundStyle(palette.text)
-                                    .multilineTextAlignment(.center)
-                            }
-                            .padding(24)
+                            ContentUnavailableView(
+                                hub.isConnected ? hub.t("selectBotHint") : hub.t("connectHost"),
+                                systemImage: "bubble.left.and.bubble.right"
+                            )
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .background(palette.page.ignoresSafeArea())
                             .navigationTitle("")

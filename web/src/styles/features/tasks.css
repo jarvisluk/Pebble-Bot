@@ -729,8 +729,8 @@
 
 .ripple-strip-ico {
   flex: none;
-  width: 28px;
-  height: 28px;
+  width: 1.9em;
+  height: 1.9em;
   border-radius: 999px;
   background: var(--s1);
   color: var(--bot-accent, var(--text));
@@ -738,7 +738,7 @@
   align-items: center;
   justify-content: center;
 }
-.ripple-strip-ico svg { width: 16px; height: 16px; }
+.ripple-strip-ico svg { width: 1.1em; height: 1.1em; }
 .ripple-strip-excerpt {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1236,8 +1236,8 @@
   color: var(--text);
 }
 .tree-toggle svg {
-  width: 12px;
-  height: 12px;
+  width: 1em;
+  height: 1em;
   transition: transform var(--dur-fast);
 }
 .tree-toggle.open svg {
@@ -1292,8 +1292,8 @@
   min-height: 7px;
 }
 .sub-ripple-ico {
-  width: 24px;
-  height: 24px;
+  width: 1.75em;
+  height: 1.75em;
   border-radius: 999px;
   background: var(--s1);
   color: var(--text-2);
@@ -1302,8 +1302,8 @@
   flex: none;
 }
 .sub-ripple-ico svg {
-  width: 14px;
-  height: 14px;
+  width: 1em;
+  height: 1em;
 }
 .sub-txt {
   flex: 1;

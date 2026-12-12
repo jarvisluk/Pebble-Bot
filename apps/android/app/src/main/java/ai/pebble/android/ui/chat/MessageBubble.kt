@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -50,10 +51,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -93,6 +96,7 @@ import java.util.Locale
 import androidx.compose.ui.res.painterResource
 import ai.pebble.android.data.StageRef
 import ai.pebble.android.ui.theme.PebbleIcons
+import ai.pebble.android.ui.theme.scaledIconDp
 
 internal val ChatThreadMaxWidth = 760.dp
 internal val ChatBubbleMaxWidth = 540.dp
@@ -475,15 +479,20 @@ private fun AgentReplyBubble(
             horizontalAlignment = Alignment.Start,
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            val haptic = LocalHapticFeedback.current
             Surface(
                 color = surface,
                 shape = CircleShape,
                 modifier = Modifier
+                    .heightIn(min = 36.dp)
                     .clip(CircleShape)
-                    .clickable { store.expandedReplyKeys[msg.id] = !expanded },
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        store.expandedReplyKeys[msg.id] = !expanded
+                    },
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -491,7 +500,7 @@ private fun AgentReplyBubble(
                         painter = painterResource(if (expanded) PebbleIcons.ExpandMore else PebbleIcons.ChevronRight),
                         contentDescription = store.t(if (expanded) "agentReplyCollapse" else "agentReplyExpand"),
                         tint = p.mute,
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(scaledIconDp(14.dp)),
                     )
                     Text(
                         text = semanticSummary.ifEmpty { store.t("agentReplyLabel") },

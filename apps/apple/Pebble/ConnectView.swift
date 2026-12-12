@@ -219,8 +219,9 @@ struct ConnectView: View {
                                     Text(scanning ? hub.t("collapse") : hub.t("scanConnect"))
                                         .font(AppFont.font(.body, weight: .semibold))
                                 }
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 48)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 12)
+                                .frame(maxWidth: .infinity, minHeight: 48)
                                 .background(p.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                                 .foregroundStyle(p.card)
                             }
@@ -235,8 +236,9 @@ struct ConnectView: View {
                         } label: {
                             Text(hub.t("manualPairingBtn"))
                                 .font(AppFont.font(.body, weight: .medium))
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 48)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 12)
+                                .frame(maxWidth: .infinity, minHeight: 48)
                                 .background(p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                                 .foregroundStyle(p.text)
                         }

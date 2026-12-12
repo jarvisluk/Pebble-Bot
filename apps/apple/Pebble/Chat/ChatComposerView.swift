@@ -40,6 +40,8 @@ struct ChatComposerView: View {
     @State private var clipboardHasAttachments = false
     @State private var focusRequestSeq = 0
     @State private var pendingCursorOffset: Int? = nil
+    @State private var sendFeedbackSeq = 0
+    @State private var stopFeedbackSeq = 0
 
     private var currentBot: BotStatus? {
         hub.bots.first(where: { $0.id == botId })
@@ -321,6 +323,8 @@ struct ChatComposerView: View {
             guard case .success(let urls) = result else { return }
             importFileURLs(urls)
         }
+        .sensoryFeedback(.impact(weight: .light), trigger: sendFeedbackSeq)
+        .sensoryFeedback(.impact(weight: .medium), trigger: stopFeedbackSeq)
     }
 
     @ViewBuilder
@@ -651,6 +655,7 @@ struct ChatComposerView: View {
         guard hasText || !readyMediaIds.isEmpty else { return }
         input = ""
         pendingAttachments = []
+        sendFeedbackSeq += 1
         send(text, mediaIds: readyMediaIds, restore: true, restoreAttachments: sentAttachments)
     }
 
@@ -683,6 +688,7 @@ struct ChatComposerView: View {
     }
 
     private func interrupt() {
+        stopFeedbackSeq += 1
         Task {
             do {
                 if let onCustomStop {

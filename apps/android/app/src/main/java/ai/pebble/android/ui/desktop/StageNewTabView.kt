@@ -38,6 +38,7 @@ import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.TagPill
+import ai.pebble.android.ui.theme.scaledIconDp
 
 @Composable
 internal fun StageNewTabView(
@@ -145,7 +146,7 @@ internal fun StageNewTabView(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(scaledIconDp(34.dp, maxScale = 1.35f))
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (inWideStage) p.card else p.s1),
                                 contentAlignment = Alignment.Center,
@@ -154,7 +155,7 @@ internal fun StageNewTabView(
                                     painter = painterResource(PebbleIcons.DesktopWindows),
                                     contentDescription = null,
                                     tint = p.text,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(scaledIconDp(18.dp, maxScale = 1.35f)),
                                 )
                             }
                             Column(
@@ -226,7 +227,7 @@ internal fun StageNewTabView(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(scaledIconDp(34.dp, maxScale = 1.35f))
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (inWideStage) p.card else p.s1),
                                 contentAlignment = Alignment.Center,
@@ -235,7 +236,7 @@ internal fun StageNewTabView(
                                     painter = painterResource(PebbleIcons.Hub),
                                     contentDescription = null,
                                     tint = p.text,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(scaledIconDp(18.dp, maxScale = 1.35f)),
                                 )
                             }
                             Column(
@@ -300,7 +301,7 @@ internal fun StageNewTabView(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(scaledIconDp(34.dp, maxScale = 1.35f))
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (inWideStage) p.card else p.s1),
                                 contentAlignment = Alignment.Center,
@@ -309,7 +310,7 @@ internal fun StageNewTabView(
                                     painter = painterResource(PebbleIcons.List),
                                     contentDescription = null,
                                     tint = p.text,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(scaledIconDp(18.dp, maxScale = 1.35f)),
                                 )
                             }
                             Column(
@@ -365,7 +366,7 @@ private fun StageLauncherCard(
     ) {
         Box(
             modifier = Modifier
-                .size(38.dp)
+                .size(scaledIconDp(38.dp, maxScale = 1.35f))
                 .clip(RoundedCornerShape(10.dp))
                 .background(if (inWideStage) p.card else p.s1),
             contentAlignment = Alignment.Center,
@@ -374,7 +375,7 @@ private fun StageLauncherCard(
                 painter = painterResource(icon),
                 contentDescription = null,
                 tint = p.text,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(scaledIconDp(20.dp, maxScale = 1.35f)),
             )
         }
         Column(

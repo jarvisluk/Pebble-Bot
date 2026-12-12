@@ -66,8 +66,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -93,6 +95,7 @@ import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleDimens
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
+import ai.pebble.android.ui.theme.scaledIconDp
 import ai.pebble.android.ui.theme.TagPill
 import ai.pebble.android.ui.theme.bottomFadeScrim
 
@@ -489,19 +492,20 @@ internal fun BoxScope.ChatComposer(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        val haptic = LocalHapticFeedback.current
                         Box {
                             IconButton(
                                 onClick = {
                                     canPasteClipboard = onPasteUris != null && hasClipboardAttachment(context)
                                     attachMenuOpen = true
                                 },
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(44.dp),
                             ) {
                                 Icon(
                                     painter = painterResource(PebbleIcons.Add),
                                     contentDescription = store.t("attachFile"),
                                     tint = p.text2,
-                                    modifier = Modifier.size(20.dp),
+                                    modifier = Modifier.size(scaledIconDp(20.dp)),
                                 )
                             }
                             DropdownMenu(
@@ -560,7 +564,7 @@ internal fun BoxScope.ChatComposer(
                                 colors = ButtonDefaults.textButtonColors(contentColor = p.text),
                                 modifier = Modifier
                                     .weight(1f, fill = false)
-                                    .heightIn(min = 34.dp)
+                                    .heightIn(min = 40.dp)
                                     .testTag("chat.composer.modelTrigger"),
                             ) {
                                 if (effectiveHarness.isNotEmpty()) {
@@ -611,7 +615,7 @@ internal fun BoxScope.ChatComposer(
                                     tint = p.mute,
                                     modifier = Modifier
                                         .padding(start = 2.dp)
-                                        .size(16.dp),
+                                        .size(scaledIconDp(16.dp)),
                                 )
                             }
                         }
@@ -628,7 +632,12 @@ internal fun BoxScope.ChatComposer(
                             else -> p.mute
                         }
                         FilledIconButton(
-                            onClick = { if (showStop) onInterrupt() else onSubmit() },
+                            onClick = {
+                                haptic.performHapticFeedback(
+                                    if (showStop) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove,
+                                )
+                                if (showStop) onInterrupt() else onSubmit()
+                            },
                             enabled = sendEnabled,
                             shape = CircleShape,
                             colors = IconButtonDefaults.filledIconButtonColors(
@@ -638,13 +647,13 @@ internal fun BoxScope.ChatComposer(
                                 disabledContentColor = btnFg,
                             ),
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(40.dp)
                                 .testTag("chat.composer.send"),
                         ) {
                             Icon(
                                 painter = painterResource(if (showStop) PebbleIcons.Stop else PebbleIcons.ArrowUpward),
                                 contentDescription = store.t(if (showStop) "stopOutput" else "sendMsg"),
-                                modifier = Modifier.size(if (showStop) 16.dp else 20.dp),
+                                modifier = Modifier.size(scaledIconDp(if (showStop) 16.dp else 20.dp)),
                             )
                         }
                     }

@@ -5,7 +5,7 @@ let composerControlHeight: CGFloat = 36
 let composerInlineActionSize: CGFloat = 32
 #else
 let composerControlHeight: CGFloat = 44
-let composerInlineActionSize: CGFloat = 36
+let composerInlineActionSize: CGFloat = 38
 #endif
 let composerFieldCornerRadius: CGFloat = composerControlHeight / 2
 
@@ -277,8 +277,8 @@ private struct IOSComposerInlineIconModifier: ViewModifier {
         content
             .buttonStyle(.plain)
             .foregroundStyle(isEnabled ? p.text : p.mute)
-            .frame(width: composerInlineActionSize, height: composerInlineActionSize)
-            .contentShape(Circle())
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
     }
 }
 
@@ -290,7 +290,7 @@ private struct IOSComposerModelTriggerButtonStyle: ButtonStyle {
         configuration.label
             .foregroundStyle(isEnabled ? p.text : p.mute)
             .padding(.horizontal, 8)
-            .frame(minHeight: 34)
+            .frame(minHeight: 40)
             .background(
                 Capsule().fill(configuration.isPressed ? p.s1 : .clear)
             )
