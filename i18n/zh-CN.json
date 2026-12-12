@@ -1008,7 +1008,17 @@
     "worklogThoughtTag": "思考",
     "workspaceFiles": "工作区文件",
     "yesterday": "昨天",
-    "youPrefix": "你: "
+    "youPrefix": "你: ",
+    "chatSearch": "搜索对话",
+    "chatSearchPh": "搜索消息",
+    "chatSearchNoResults": "无结果",
+    "chatSearchFailed": "搜索失败",
+    "chatSearchOlder": "较早结果",
+    "chatSearchNewer": "较新结果",
+    "chatSearchNotLoaded": "不在已加载记录中",
+    "chatSearchYou": "你",
+    "jumpToLatest": "回到最新",
+    "jumpToLatestNew": "{count} 条新消息"
   },
   "native": {
     "aaInput": "输入文本",

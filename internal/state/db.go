@@ -171,6 +171,7 @@ CREATE TABLE IF NOT EXISTS memory_docs (
   path           TEXT NOT NULL UNIQUE,
   scope          TEXT NOT NULL DEFAULT 'global',
   bot_id         TEXT NOT NULL DEFAULT '',
+  project_id     TEXT NOT NULL DEFAULT '',
   doc_type       TEXT NOT NULL DEFAULT 'item',
   kind           TEXT NOT NULL DEFAULT '',
   title          TEXT NOT NULL DEFAULT '',
@@ -192,6 +193,7 @@ CREATE TABLE IF NOT EXISTS memory_docs (
   sha256         TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_memory_docs_scope_bot ON memory_docs(scope, bot_id, status);
+CREATE INDEX IF NOT EXISTS idx_memory_docs_project   ON memory_docs(scope, project_id, status);
 CREATE INDEX IF NOT EXISTS idx_memory_docs_type      ON memory_docs(doc_type, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS memory_chunks (
@@ -261,6 +263,7 @@ CREATE TABLE IF NOT EXISTS bot_tasks (
   permission_mode    TEXT NOT NULL DEFAULT '',
   workdir            TEXT NOT NULL DEFAULT '',
   workspace_id       TEXT NOT NULL DEFAULT '',
+  project_id         TEXT NOT NULL DEFAULT '',
   isolation          TEXT NOT NULL DEFAULT '',
   worktree_branch    TEXT NOT NULL DEFAULT '',
   worktree_path      TEXT NOT NULL DEFAULT '',
@@ -288,9 +291,11 @@ CREATE TABLE IF NOT EXISTS bot_tasks (
   tools_json         TEXT NOT NULL DEFAULT '[]',
   duration_ms        INTEGER NOT NULL DEFAULT 0,
   cost_usd           REAL NOT NULL DEFAULT 0,
-  input_tokens       INTEGER NOT NULL DEFAULT 0,
-  output_tokens      INTEGER NOT NULL DEFAULT 0,
-  created_at         TEXT NOT NULL,
+  input_tokens               INTEGER NOT NULL DEFAULT 0,
+  output_tokens              INTEGER NOT NULL DEFAULT 0,
+  last_context_tokens        INTEGER NOT NULL DEFAULT 0,
+  last_context_window_tokens INTEGER NOT NULL DEFAULT 0,
+  created_at                 TEXT NOT NULL,
   started_at         TEXT NOT NULL DEFAULT '',
   finished_at        TEXT NOT NULL DEFAULT '',
   injected_at        TEXT NOT NULL DEFAULT ''
@@ -437,14 +442,17 @@ CREATE INDEX IF NOT EXISTS idx_context_rotations_new_session
   ON context_rotations(new_session_id);
 
 CREATE TABLE IF NOT EXISTS harness_bindings (
-  owner_kind          TEXT NOT NULL, -- 'session' | 'task'
-  owner_id            TEXT NOT NULL, -- sessions.id or bot_tasks.id
-  harness             TEXT NOT NULL,
-  runtime_session_id  TEXT NOT NULL DEFAULT '',
-  last_synced_seq     INTEGER NOT NULL DEFAULT 0,
-  last_model          TEXT NOT NULL DEFAULT '',
-  last_cache_touch_at TEXT NOT NULL DEFAULT '',
-  updated_at          TEXT NOT NULL DEFAULT '',
+  owner_kind                 TEXT NOT NULL, -- 'session' | 'task'
+  owner_id                   TEXT NOT NULL, -- sessions.id or bot_tasks.id
+  harness                    TEXT NOT NULL,
+  runtime_session_id         TEXT NOT NULL DEFAULT '',
+  last_synced_seq            INTEGER NOT NULL DEFAULT 0,
+  last_provider              TEXT NOT NULL DEFAULT '',
+  last_model                 TEXT NOT NULL DEFAULT '',
+  last_context_tokens        INTEGER NOT NULL DEFAULT 0,
+  last_context_window_tokens INTEGER NOT NULL DEFAULT 0,
+  last_cache_touch_at        TEXT NOT NULL DEFAULT '',
+  updated_at                 TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (owner_kind, owner_id, harness)
 );
 
@@ -608,6 +616,14 @@ func openSQLite(dbPath string) (*sql.DB, error) {
 	if err := ensureCacheWindowObservationBotIDColumn(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate cache_window_observations.bot_id: %w", err)
+	}
+	if err := ensureHarnessBindingColumns(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate harness_bindings columns: %w", err)
+	}
+	if err := ensureMemoryDocsProjectColumn(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate memory_docs.project_id: %w", err)
 	}
 	if err := normalizeLegacyRoutineRunTimestamps(db); err != nil {
 		_ = db.Close()
@@ -832,6 +848,9 @@ func ensureBotTasksWorktreeColumns(db *sql.DB) error {
 		{"dispatch_seq", "INTEGER NOT NULL DEFAULT 0"},
 		{"reply_to_bot_id", "TEXT NOT NULL DEFAULT ''"},
 		{"reply_delivery", "TEXT NOT NULL DEFAULT ''"},
+		{"project_id", "TEXT NOT NULL DEFAULT ''"},
+		{"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"},
 	}
 	for _, col := range cols {
 		if existing[col.name] {
@@ -845,6 +864,82 @@ func ensureBotTasksWorktreeColumns(db *sql.DB) error {
 		return err
 	}
 	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_bot_tasks_worktree ON bot_tasks(bot_id, status) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != ''`)
+	return err
+}
+
+func ensureHarnessBindingColumns(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(harness_bindings)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	existing := make(map[string]bool)
+	for rows.Next() {
+		var (
+			cid        int
+			name, ctyp string
+			notnull    int
+			dflt       sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		existing[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	cols := []struct {
+		name string
+		def  string
+	}{
+		{"last_provider", "TEXT NOT NULL DEFAULT ''"},
+		{"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"},
+	}
+	for _, col := range cols {
+		if existing[col.name] {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE harness_bindings ADD COLUMN ` + col.name + ` ` + col.def); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func ensureMemoryDocsProjectColumn(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(memory_docs)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	hasProjectID := false
+	for rows.Next() {
+		var (
+			cid        int
+			name, ctyp string
+			notnull    int
+			dflt       sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == "project_id" {
+			hasProjectID = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !hasProjectID {
+		if _, err := db.Exec(`ALTER TABLE memory_docs ADD COLUMN project_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_memory_docs_project ON memory_docs(scope, project_id, status)`)
 	return err
 }
 

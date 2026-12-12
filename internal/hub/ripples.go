@@ -2040,8 +2040,10 @@ func (h *Hub) SwitchRippleMemberModel(ctx context.Context, rippleID, alias strin
 		}
 
 		prevHarness, prevModel = member.Harness, member.Model
+		harnessChanged := false
 		if newHarness != "" && newHarness != member.Harness {
 			h.switchTaskHarnessBinding(&member, prevHarness, prevModel, newHarness)
+			harnessChanged = true
 			if newModel == "" {
 				member.Model = defaultModelForNewHarness
 				if incoming, found, err := h.store.GetHarnessBinding(state.HarnessBindingOwnerTask, member.ID, newHarness); err == nil && found && strings.TrimSpace(incoming.LastModel) != "" {
@@ -2050,6 +2052,11 @@ func (h *Hub) SwitchRippleMemberModel(ctx context.Context, rippleID, alias strin
 			}
 		}
 		if newModel != "" {
+			if !harnessChanged {
+				h.applyTaskSameHarnessModelSwitch(&member, prevModel, newModel)
+			} else {
+				member.LastContextWindowTokens = 0
+			}
 			member.Model = newModel
 		}
 

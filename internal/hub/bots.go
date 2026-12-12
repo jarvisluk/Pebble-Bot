@@ -737,6 +737,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 	prevHarness := bot.Harness
 	harnessChanged := upd.Harness != nil && *upd.Harness != bot.Harness
 	prevPermMode := bot.EffectivePermissionMode()
+	prevModel := strings.TrimSpace(bot.Model)
 	if upd.Name != nil {
 		bot.Name = strings.TrimSpace(*upd.Name)
 	}
@@ -808,6 +809,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		bot.Model = h.cfg.DefaultModelFor(bot.Harness)
 	}
 	permChanged := bot.EffectivePermissionMode() != prevPermMode
+	modelChanged := !harnessChanged && strings.TrimSpace(bot.Model) != prevModel
 
 	if h.cfg.ConfigPath != "" {
 		err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
@@ -895,6 +897,13 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 				})
 			}
 		}
+		st, _ = h.statusOne(botID)
+	} else if modelChanged {
+		lane.sessionGen.Add(1)
+		if h.store != nil {
+			_ = h.store.InvalidateActiveSessionModelContext(botID)
+		}
+		h.InvalidateBotStatusCache(botID)
 		st, _ = h.statusOne(botID)
 	} else {
 		st = h.buildBotStatus(snap)

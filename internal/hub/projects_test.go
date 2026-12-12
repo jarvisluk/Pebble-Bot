@@ -635,7 +635,7 @@ func TestBuildBotProjectsContextAndTurn1Injection(t *testing.T) {
 		}
 	}
 
-	// Unrestricted bot sees both alpha and beta with mounts + dirty flags.
+	// Unrestricted bot sees both alpha and beta with static mounts (zero live dirty/worktree churn).
 	openCtx1 := h.BuildBotProjectsContext(openBotID)
 	openCtx2 := h.BuildBotProjectsContext(openBotID)
 	if openCtx1 != openCtx2 {
@@ -646,50 +646,71 @@ func TestBuildBotProjectsContextAndTurn1Injection(t *testing.T) {
 	}
 	for _, wantSub := range []string{
 		"alpha", "Alpha Service", "defaultBranch=main",
-		alphaRepo, "dirty=true",
-		"macbook-online", remoteAlpha, "feat/remote",
+		alphaRepo,
+		"macbook-online", remoteAlpha,
 		"beta", "Beta Service", "defaultBranch=develop",
-		betaRepo, "dirty=false",
+		betaRepo,
+		"pebble project status",
+		"pebble worktree list",
 	} {
 		if !strings.Contains(openCtx1, wantSub) {
 			t.Fatalf("open bot context missing %q:\n%s", wantSub, openCtx1)
 		}
 	}
+	for _, forbidVolatile := range []string{"dirty=true", "dirty=false", "## Active Worktrees", "tsk_active_alpha"} {
+		if strings.Contains(openCtx1, forbidVolatile) {
+			t.Fatalf("static projects context must not include volatile runtime probe %q:\n%s", forbidVolatile, openCtx1)
+		}
+	}
 
-	// Restricted bot sees ONLY alpha + its waiting alpha worktree (not beta, not completed task, not disallowed beta worktree).
+	// Restricted bot sees ONLY alpha (not beta, not volatile worktrees).
 	scopedCtx := h.BuildBotProjectsContext("scoped-qa")
 	for _, wantSub := range []string{
-		"alpha", alphaRepo, "tsk_active_alpha", "alias=tester",
-		"project=alpha", "branch=pebble/tsk_active_alpha", filepath.Join(tmp, "wt-alpha"),
+		"alpha", alphaRepo, "macbook-online", remoteAlpha,
 	} {
 		if !strings.Contains(scopedCtx, wantSub) {
 			t.Fatalf("scoped bot context missing %q:\n%s", wantSub, scopedCtx)
 		}
 	}
-	for _, forbidSub := range []string{"beta", "tsk_done_alpha", "tsk_disallowed_beta"} {
+	for _, forbidSub := range []string{"beta", "tsk_active_alpha", "tsk_done_alpha", "tsk_disallowed_beta"} {
 		if strings.Contains(scopedCtx, forbidSub) {
 			t.Fatalf("scoped bot context leaked %q:\n%s", forbidSub, scopedCtx)
 		}
 	}
 
-	// Verify Turn-1 injection and that Turn-2 does NOT re-inject projects context.
+	// Verify Turn-1 injection, Turn-2 no re-injection when unchanged, and Turn-3 append-only delta when AllowedProjects changes.
 	if _, err := h.Send(context.Background(), "scoped-qa", "hello turn 1", SendOptions{Source: "web"}); err != nil {
 		t.Fatalf("Turn 1 Send failed: %v", err)
 	}
 	if _, err := h.Send(context.Background(), "scoped-qa", "hello turn 2", SendOptions{Source: "web"}); err != nil {
 		t.Fatalf("Turn 2 Send failed: %v", err)
 	}
+	if _, err := h.UpdateBot("scoped-qa", BotUpdate{AllowedProjects: []string{"alpha", "beta"}}); err != nil {
+		t.Fatalf("UpdateBot AllowedProjects failed: %v", err)
+	}
+	if _, err := h.Send(context.Background(), "scoped-qa", "hello turn 3", SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("Turn 3 Send failed: %v", err)
+	}
+	if _, err := h.Send(context.Background(), "scoped-qa", "hello turn 4", SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("Turn 4 Send failed: %v", err)
+	}
 	mu.Lock()
 	gotPrompts := append([]string(nil), prompts...)
 	mu.Unlock()
-	if len(gotPrompts) != 2 {
-		t.Fatalf("expected 2 turns, got %d", len(gotPrompts))
+	if len(gotPrompts) != 4 {
+		t.Fatalf("expected 4 turns, got %d", len(gotPrompts))
 	}
 	if !strings.Contains(gotPrompts[0], projectsContextOpenTag) || !strings.Contains(gotPrompts[0], "alpha") || strings.Contains(gotPrompts[0], "beta") {
 		t.Fatalf("Turn 1 prompt missing scoped projects context:\n%s", gotPrompts[0])
 	}
 	if strings.Contains(gotPrompts[1], projectsContextOpenTag) {
 		t.Fatalf("Turn 2 prompt must not re-inject projects context:\n%s", gotPrompts[1])
+	}
+	if !strings.Contains(gotPrompts[2], "[Projects context updated — reference only]") || !strings.Contains(gotPrompts[2], "beta") {
+		t.Fatalf("Turn 3 prompt must include append-only projects delta after AllowedProjects change:\n%s", gotPrompts[2])
+	}
+	if strings.Contains(gotPrompts[3], "[Projects context updated") || strings.Contains(gotPrompts[3], projectsContextOpenTag) {
+		t.Fatalf("Turn 4 prompt must not re-inject projects delta when unchanged:\n%s", gotPrompts[3])
 	}
 
 	// Verify bounded truncation (<= maxBotProjectsContextChars) keeps tags intact.

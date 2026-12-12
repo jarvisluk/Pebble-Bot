@@ -25,6 +25,7 @@ import { QuestionCard } from '../QuestionCard';
 import { StageJumpCard } from '../stage/StageJumpCard';
 import { ChatErrorCard } from './ChatErrorCard';
 import { DepartingInterimVapor, LiveTurnCard, type InterimSnapshot } from './LiveTurnCard';
+import { useSearchHighlight } from './useSearchHighlight';
 import {
   isImageMedia,
   MessageAttachments,
@@ -62,6 +63,8 @@ interface ChatMessageListProps {
     reason?: string
   ) => Promise<void>;
   onReplyQuestion: (id: string, answers: Record<string, unknown>, cancelled: boolean) => Promise<void>;
+  jumpRequest?: { id: string; seq: number } | null;
+  searchQuery?: string;
 }
 
 export const ChatMessageList: React.FC<ChatMessageListProps> = ({
@@ -85,10 +88,47 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   onPreviewImage,
   onReplyApproval,
   onReplyQuestion,
+  jumpRequest,
+  searchQuery = '',
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const [expandedTurns, setExpandedTurns] = useState<Record<string, boolean>>({});
   const [expandedReplies, setExpandedReplies] = useState<Record<string, boolean>>({});
+  const threadRef = useRef<HTMLDivElement>(null);
+  useSearchHighlight(threadRef, searchQuery, [messages, expandedReplies, liveTurn?.text]);
+
+  useEffect(() => {
+    if (!jumpRequest) return;
+    const { id } = jumpRequest;
+    const target = messages.find((m) => m.id === id);
+    if (target?.role === 'agent_reply') {
+      setExpandedReplies((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+    }
+    let raf2 = 0;
+    let timer = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        const sc = scrollRef.current;
+        if (!sc) return;
+        const sel = CSS.escape(id);
+        const el = sc.querySelector<HTMLElement>(`[data-mid="${sel}"], [data-mids~="${sel}"]`);
+        if (!el) return;
+        const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        const far = Math.abs(el.getBoundingClientRect().top - sc.getBoundingClientRect().top) > sc.clientHeight * 3;
+        el.scrollIntoView({ block: 'center', behavior: reduce || far ? 'auto' : 'smooth' });
+        el.classList.remove('hit-flash');
+        void el.offsetWidth;
+        el.classList.add('hit-flash');
+        timer = window.setTimeout(() => el.classList.remove('hit-flash'), 1700);
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jumpRequest?.seq]);
   const [departingInterim, setDepartingInterim] = useState<InterimSnapshot | null>(null);
   const [heldFinalMsgId, setHeldFinalMsgId] = useState<string | null>(null);
   const pendingCarryoverRef = useRef<{
@@ -230,7 +270,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
 
   return (
     <div ref={scrollRef} id={inDesktopSidebar ? undefined : 'scroll'} className="scroll" onScroll={onScroll}>
-      <div id={inDesktopSidebar ? undefined : 'thread'} className="thread">
+      <div ref={threadRef} id={inDesktopSidebar ? undefined : 'thread'} className="thread">
         {!activeBot ? (
           <div className="hello">
             <h2>{t('emptyBotsTitle')}</h2>
@@ -277,7 +317,10 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                   <React.Fragment key={entry.id}>
                     {liveBefore}
                     {stampEl}
-                    <div className={`msg bot collab-row${fresh}`}>
+                    <div
+                      className={`msg bot collab-row${fresh}`}
+                      data-mids={entry.items.map((item) => item.id).join(' ')}
+                    >
                       <button
                         type="button"
                         className="collab-chip"
@@ -679,7 +722,9 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                 <React.Fragment key={m.id}>
                   {liveBefore}
                   {stampEl}
-                  {body}
+                  {React.isValidElement<{ 'data-mid'?: string }>(body)
+                    ? React.cloneElement(body, { 'data-mid': m.id })
+                    : body}
                 </React.Fragment>
               );
             })}

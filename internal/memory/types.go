@@ -9,9 +9,10 @@ import (
 const (
 	BackendPebble = "pebble"
 
-	ScopeGlobal = "global"
-	ScopeBot    = "bot"
-	ScopeAll    = "all"
+	ScopeGlobal  = "global"
+	ScopeBot     = "bot"
+	ScopeProject = "project"
+	ScopeAll     = "all"
 
 	DocTypeItem  = "item"
 	DocTypeIndex = "index"
@@ -49,10 +50,12 @@ const (
 	CoexistencePebbleOnly = "pebble_only"
 	CoexistenceDual       = "dual"
 
-	GlobalIndexMaxLines = 100
-	GlobalIndexMaxBytes = 4096
-	BotIndexMaxLines    = 150
-	BotIndexMaxBytes    = 6144
+	GlobalIndexMaxLines  = 100
+	GlobalIndexMaxBytes  = 4096
+	BotIndexMaxLines     = 150
+	BotIndexMaxBytes     = 6144
+	ProjectIndexMaxLines = 150
+	ProjectIndexMaxBytes = 6144
 
 	DefaultSnapshotMaxChars = 6000
 	DefaultConfidence       = 0.8
@@ -188,6 +191,7 @@ type Counts struct {
 	Archived   int `json:"archived"`
 	Global     int `json:"global"`
 	Bot        int `json:"bot"`
+	Project    int `json:"project,omitempty"`
 	Daily      int `json:"daily,omitempty"`
 	Dream      int `json:"dream,omitempty"`
 }
@@ -197,6 +201,7 @@ type Item struct {
 	Path          string   `json:"path,omitempty"`
 	Scope         string   `json:"scope"`
 	BotID         string   `json:"botId,omitempty"`
+	ProjectID     string   `json:"projectId,omitempty"`
 	Kind          string   `json:"kind,omitempty"`
 	Title         string   `json:"title,omitempty"`
 	Text          string   `json:"text,omitempty"`
@@ -238,6 +243,7 @@ type IndexDoc struct {
 type DreamRecord struct {
 	Scope     string `json:"scope"`
 	BotID     string `json:"botId,omitempty"`
+	ProjectID string `json:"projectId,omitempty"`
 	Date      string `json:"date"`
 	Path      string `json:"path"`
 	Summary   string `json:"summary,omitempty"`
@@ -256,17 +262,20 @@ type StatusSummary struct {
 }
 
 type SearchOpts struct {
-	Scope           string
-	BotID           string
-	ExcludedBotIDs  []string
-	Query           string
-	Kind            string
-	Tags            []string
-	Status          string
-	IncludeSessions bool
-	IncludeDaily    bool
-	Compact         bool
-	Limit           int
+	Scope                string
+	BotID                string
+	ProjectID            string
+	ExcludedBotIDs       []string
+	ProjectACLRestricted bool
+	AllowedProjects      []string
+	Query                string
+	Kind                 string
+	Tags                 []string
+	Status               string
+	IncludeSessions      bool
+	IncludeDaily         bool
+	Compact              bool
+	Limit                int
 }
 
 type GetOpts struct {
@@ -274,6 +283,7 @@ type GetOpts struct {
 	Path      string
 	Scope     string
 	BotID     string
+	ProjectID string
 	StartLine int
 	EndLine   int
 }
@@ -292,6 +302,7 @@ type SaveReq struct {
 	ID            string   `json:"id,omitempty"`
 	Scope         string   `json:"scope,omitempty"`
 	BotID         string   `json:"botId,omitempty"`
+	ProjectID     string   `json:"projectId,omitempty"`
 	Kind          string   `json:"kind,omitempty"`
 	Title         string   `json:"title,omitempty"`
 	Text          string   `json:"text"`
@@ -353,6 +364,7 @@ type SyncStats struct {
 
 type SnapshotOpts struct {
 	BotID           string
+	ProjectID       string
 	Harness         string
 	PrivateSessions bool
 	Coexistence     string

@@ -1008,7 +1008,17 @@
     "worklogThoughtTag": "Thought",
     "workspaceFiles": "Workspace Files",
     "yesterday": "Yesterday",
-    "youPrefix": "You: "
+    "youPrefix": "You: ",
+    "chatSearch": "Search in chat",
+    "chatSearchPh": "Search messages",
+    "chatSearchNoResults": "No results",
+    "chatSearchFailed": "Search failed",
+    "chatSearchOlder": "Older result",
+    "chatSearchNewer": "Newer result",
+    "chatSearchNotLoaded": "Not in loaded history",
+    "chatSearchYou": "You",
+    "jumpToLatest": "Jump to latest",
+    "jumpToLatestNew": "{count} new messages"
   },
   "native": {
     "aaInput": "Text Input",

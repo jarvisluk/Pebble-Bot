@@ -3327,10 +3327,10 @@ func formatBoundedProjectsContext(body string, maxChars int) string {
 	return projectsContextOpenTag + "\n" + body + "\n" + projectsContextCloseTag
 }
 
-// BuildBotProjectsContext constructs a compact, deterministic reference block of
-// projects accessible to botID and any active/waiting managed worktrees owned by
-// botID. Returns "" when neither exists so users without projects incur zero
-// prompt token overhead.
+// BuildBotProjectsContext constructs a compact, static, deterministic catalog of
+// projects accessible to botID so Turn-1 prefix caches stay stable without live
+// git/worktree churn. Returns "" when no projects are accessible so users without
+// projects incur zero prompt token overhead.
 func (h *Hub) BuildBotProjectsContext(botID string) string {
 	if h == nil {
 		return ""
@@ -3356,205 +3356,95 @@ func (h *Hub) BuildBotProjectsContext(botID string) string {
 		return accessible[i].ID < accessible[j].ID
 	})
 
-	var tasksWithWT []state.BotTask
-	if h.store != nil && botID != "" {
-		if list, err := h.store.ListBotTasksWithWorktree(botID); err == nil {
-			for _, t := range list {
-				if isActiveOrWaitingTaskStatus(t.Status) && strings.TrimSpace(t.WorktreePath) != "" {
-					tasksWithWT = append(tasksWithWT, t)
-				}
-			}
-		}
-	}
-
-	if len(accessible) == 0 && len(tasksWithWT) == 0 {
+	if len(accessible) == 0 {
 		return ""
 	}
 
-	probeCtx, probeCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer probeCancel()
-
-	type activeWorktreeItem struct {
-		TaskID       string
-		Alias        string
-		Status       string
-		ProjectID    string
-		Branch       string
-		WorktreePath string
-	}
-	activeWorktrees := make([]activeWorktreeItem, 0, len(tasksWithWT))
-	for _, t := range tasksWithWT {
-		wtPath := strings.TrimSpace(t.WorktreePath)
-		projID := ""
-		if proj, _, ok := h.resolveProjectForMount(t.DeviceID, t.WorkspaceID, t.Workdir); ok {
-			projID = proj.ID
-		} else if h.isLocalNodeTarget(t.DeviceID) {
-			if mainRoot, ok := gitMainRepoRoot(probeCtx, wtPath); ok {
-				if proj, _, ok := h.resolveProjectForMount(t.DeviceID, t.WorkspaceID, mainRoot); ok {
-					projID = proj.ID
-				}
+	localID := h.localProjectNodeID()
+	localWorkspaces := h.snapshotLocalWorkspaces()
+	var onlineNodes []node.NodeInfo
+	if h.nodes != nil {
+		for _, n := range h.nodes.List() {
+			if n.Connected {
+				onlineNodes = append(onlineNodes, n)
 			}
 		}
-		if hasBot && projID != "" && !bot.CanAccessProject(projID) {
-			continue
-		}
-		activeWorktrees = append(activeWorktrees, activeWorktreeItem{
-			TaskID:       strings.TrimSpace(t.ID),
-			Alias:        strings.TrimSpace(t.Alias),
-			Status:       strings.TrimSpace(t.Status),
-			ProjectID:    projID,
-			Branch:       strings.TrimSpace(t.WorktreeBranch),
-			WorktreePath: wtPath,
+		sort.Slice(onlineNodes, func(i, j int) bool {
+			return onlineNodes[i].ID < onlineNodes[j].ID
 		})
 	}
-	sort.Slice(activeWorktrees, func(i, j int) bool {
-		if activeWorktrees[i].ProjectID != activeWorktrees[j].ProjectID {
-			return activeWorktrees[i].ProjectID < activeWorktrees[j].ProjectID
+
+	lines := make([]string, 0, len(accessible)*2+2)
+	lines = append(lines, "## Projects")
+	for _, proj := range accessible {
+		header := "- " + proj.ID
+		var meta []string
+		if name := strings.TrimSpace(proj.Name); name != "" && name != proj.ID {
+			meta = append(meta, fmt.Sprintf("name=%q", name))
 		}
-		if activeWorktrees[i].Alias != activeWorktrees[j].Alias {
-			return activeWorktrees[i].Alias < activeWorktrees[j].Alias
+		if defBranch := strings.TrimSpace(proj.DefaultBranch); defBranch != "" {
+			meta = append(meta, "defaultBranch="+defBranch)
 		}
-		return activeWorktrees[i].TaskID < activeWorktrees[j].TaskID
-	})
+		if len(meta) > 0 {
+			header += " (" + strings.Join(meta, ", ") + ")"
+		}
+		lines = append(lines, header)
 
-	if len(accessible) == 0 && len(activeWorktrees) == 0 {
-		return ""
-	}
-
-	var sections []string
-
-	if len(accessible) > 0 {
-		localID := h.localProjectNodeID()
-		localWorkspaces := h.snapshotLocalWorkspaces()
-		var onlineNodes []node.NodeInfo
-		if h.nodes != nil {
-			for _, n := range h.nodes.List() {
-				if n.Connected {
-					onlineNodes = append(onlineNodes, n)
-				}
+		type mountSummary struct {
+			isLocal     bool
+			nodeID      string
+			workspaceID string
+			path        string
+		}
+		var mounts []mountSummary
+		for _, ws := range localWorkspaces {
+			if strings.TrimSpace(ws.ProjectID) != proj.ID {
+				continue
 			}
-			sort.Slice(onlineNodes, func(i, j int) bool {
-				return onlineNodes[i].ID < onlineNodes[j].ID
+			mounts = append(mounts, mountSummary{
+				isLocal:     true,
+				nodeID:      localID,
+				workspaceID: ws.ID,
+				path:        ws.Path,
 			})
 		}
-
-		lines := make([]string, 0, len(accessible)*2+1)
-		lines = append(lines, "## Projects")
-		for _, proj := range accessible {
-			header := "- " + proj.ID
-			var meta []string
-			if name := strings.TrimSpace(proj.Name); name != "" && name != proj.ID {
-				meta = append(meta, fmt.Sprintf("name=%q", name))
-			}
-			if defBranch := strings.TrimSpace(proj.DefaultBranch); defBranch != "" {
-				meta = append(meta, "defaultBranch="+defBranch)
-			}
-			if len(meta) > 0 {
-				header += " (" + strings.Join(meta, ", ") + ")"
-			}
-			lines = append(lines, header)
-
-			type mountSummary struct {
-				isLocal     bool
-				nodeID      string
-				workspaceID string
-				path        string
-				branch      string
-				dirty       bool
-			}
-			var mounts []mountSummary
-			for _, ws := range localWorkspaces {
+		for _, n := range onlineNodes {
+			for _, ws := range n.Workspaces {
 				if strings.TrimSpace(ws.ProjectID) != proj.ID {
 					continue
 				}
-				_, _, branch, dirty := h.getMountRuntime(proj.ID, localID, ws.Path)
-				if probe, err := project.ProbeRepo(probeCtx, ws.Path); err == nil && probe != nil && probe.IsGit {
-					branch = probe.CurrentBranch
-					dirty = probe.Dirty
-				}
-				if branch == "" {
-					branch = strings.TrimSpace(ws.DefaultBranch)
-				}
 				mounts = append(mounts, mountSummary{
-					isLocal:     true,
-					nodeID:      localID,
+					isLocal:     false,
+					nodeID:      n.ID,
 					workspaceID: ws.ID,
 					path:        ws.Path,
-					branch:      branch,
-					dirty:       dirty,
 				})
 			}
-			for _, n := range onlineNodes {
-				for _, ws := range n.Workspaces {
-					if strings.TrimSpace(ws.ProjectID) != proj.ID {
-						continue
-					}
-					_, _, branch, dirty := h.getMountRuntime(proj.ID, n.ID, ws.Path)
-					if branch == "" {
-						branch = strings.TrimSpace(ws.DefaultBranch)
-					}
-					mounts = append(mounts, mountSummary{
-						isLocal:     false,
-						nodeID:      n.ID,
-						workspaceID: ws.ID,
-						path:        ws.Path,
-						branch:      branch,
-						dirty:       dirty,
-					})
-				}
-			}
-			sort.Slice(mounts, func(i, j int) bool {
-				if mounts[i].isLocal != mounts[j].isLocal {
-					return mounts[i].isLocal
-				}
-				if mounts[i].nodeID != mounts[j].nodeID {
-					return mounts[i].nodeID < mounts[j].nodeID
-				}
-				if mounts[i].workspaceID != mounts[j].workspaceID {
-					return mounts[i].workspaceID < mounts[j].workspaceID
-				}
-				return mounts[i].path < mounts[j].path
-			})
-			for _, m := range mounts {
-				locality := "online"
-				if m.isLocal {
-					locality = "local"
-				}
-				branch := m.branch
-				if branch == "" {
-					branch = "unknown"
-				}
-				lines = append(lines, fmt.Sprintf(
-					"  - node=%s [%s] path=%s branch=%s dirty=%t",
-					m.nodeID, locality, m.path, branch, m.dirty,
-				))
-			}
 		}
-		sections = append(sections, strings.Join(lines, "\n"))
-	}
-
-	if len(activeWorktrees) > 0 {
-		lines := make([]string, 0, len(activeWorktrees)+1)
-		lines = append(lines, "## Active Worktrees")
-		for _, wt := range activeWorktrees {
-			parts := []string{"task=" + wt.TaskID}
-			if wt.Alias != "" {
-				parts = append(parts, "alias="+wt.Alias)
+		sort.Slice(mounts, func(i, j int) bool {
+			if mounts[i].isLocal != mounts[j].isLocal {
+				return mounts[i].isLocal
 			}
-			if wt.Status != "" {
-				parts = append(parts, "status="+wt.Status)
+			if mounts[i].nodeID != mounts[j].nodeID {
+				return mounts[i].nodeID < mounts[j].nodeID
 			}
-			if wt.ProjectID != "" {
-				parts = append(parts, "project="+wt.ProjectID)
+			if mounts[i].workspaceID != mounts[j].workspaceID {
+				return mounts[i].workspaceID < mounts[j].workspaceID
 			}
-			if wt.Branch != "" {
-				parts = append(parts, "branch="+wt.Branch)
+			return mounts[i].path < mounts[j].path
+		})
+		for _, m := range mounts {
+			locality := "online"
+			if m.isLocal {
+				locality = "local"
 			}
-			parts = append(parts, "path="+wt.WorktreePath)
-			lines = append(lines, "- "+strings.Join(parts, " "))
+			lines = append(lines, fmt.Sprintf(
+				"  - node=%s [%s] path=%s",
+				m.nodeID, locality, m.path,
+			))
 		}
-		sections = append(sections, strings.Join(lines, "\n"))
 	}
+	lines = append(lines, "For live branch, dirty state, or active worktrees, run `pebble project status` or `pebble worktree list`.")
 
-	return formatBoundedProjectsContext(strings.Join(sections, "\n\n"), maxBotProjectsContextChars)
+	return formatBoundedProjectsContext(strings.Join(lines, "\n"), maxBotProjectsContextChars)
 }

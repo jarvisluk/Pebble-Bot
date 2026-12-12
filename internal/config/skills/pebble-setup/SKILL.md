@@ -154,9 +154,9 @@ By default (`PEBBLE_MCP_TOOLSET=core`, when unset), `tools/list` exposes **10 co
 
 - `send_message(text?, images?, files?)`: Optionally send visible Markdown text, local images, and/or files to the user in Pebble. In direct chat, the final post-tool ordinary text reply is shown automatically; use `send_message` for local image/file attachments, mid-turn proactive updates, or background routine/webhook notifications (output `NO_REPLY` to remain silent).
 - `message_bot(botId, message, async?)`: Send a message/task to another bot and wait for its reply (or dispatch asynchronously as a background task when `async=true`; enforces `hop <= 4` loop protection; recorded in both timelines).
-- `recall_memory(query?, scope?, botId?, kind?, tags?, status?, includeSessions?, limit?)`: Search Pebble's native Markdown memory index (returns compact L1 hits; set `includeSessions=true` to also fuse historical chat sessions).
-- `read_memory(id?, path?, botId?, startLine?, endLine?)`: Read a complete L2 memory item by `id` or a line-sliced workspace memory file (`path` jailed to `_shared/USER.md` and `<owner>/memory/`).
-- `save_memory(text, title?, scope?, kind?, tags?, why?, id?, pin?, validFrom?, supersedes?, daily?)`: Create/update a durable memory item (`scope="bot"` default, or `"global"`) or append to today's working log (`daily=true`). Enforces SecretGuard (rejects plaintext API keys/tokens).
+- `recall_memory(query?, scope?, botId?, projectId?, kind?, tags?, status?, includeSessions?, limit?)`: Search Pebble's native Markdown memory index (returns compact L1 hits; supports `scope="global"|"bot"|"project"|"all"`; set `includeSessions=true` to also fuse historical chat sessions).
+- `read_memory(id?, path?, scope?, botId?, projectId?, startLine?, endLine?)`: Read a complete L2 memory item by `id` or a line-sliced workspace memory file (`path` jailed to `_shared/USER.md`, `_shared/projects/<projectId>/memory/`, and `<owner>/memory/`).
+- `save_memory(text, title?, scope?, projectId?, kind?, tags?, why?, id?, pin?, validFrom?, supersedes?, daily?)`: Create/update a durable memory item (`scope="project"` default inside project workers, `"bot"` default in bot turns, or `"global"`) or append to today's working log (`daily=true`). Enforces SecretGuard (rejects plaintext API keys/tokens).
 - `search_history(query, botId?, sessionId?, before?, after?, limit?, maxChars?)`: Full-text search across rotated and active conversation sessions to retrieve older decisions, commands, or details.
 - `recall_session(sessionId?, botId?, tail?, offset?, limit?, query?, maxChars?, messageId?)`: Read sliced messages from `previous`, `active`, or `<sessionId>` (keep slices small; fetch oversized single messages via `messageId`).
 - `open_stage(kind, path?, taskId?, title?, subtitle?, url?, target?, autoOpen?)`: Submit a side tab in the user's Stage UI (`file` | `files` | `desktop` | `task` | `browser` | `artifact` | `mcp-app`) and post a clickable jump card in chat (`autoOpen` defaults to `false`).
@@ -194,10 +194,10 @@ By default (`PEBBLE_MCP_TOOLSET=core`, when unset), `tools/list` exposes **10 co
   - `pebble cache cancel <profileKey>`
   - `pebble cache delete <profileKey>`
 - **Memory**:
-  - `pebble memory search [--query <q>] [--scope global|bot|all] [--bot <id>] [--kind <k>] [--tags a,b] [--status active|candidate|superseded|archived|all] [--include-sessions] [--include-daily] [--compact] [--limit N]`
-  - `pebble memory list [--scope global|bot|all] [--bot <id>] [--kind <k>] [--tags a,b] [--status <s>] [--include-daily] [--limit N]`
-  - `pebble memory get [--id <id>] [--path <p>] [--scope <s>] [--bot <id>] [--start-line N] [--end-line N]`
-  - `pebble memory save [--id <id>] [--scope bot|global] [--bot <id>] [--kind <k>] [--title <t>] [--text "..." | --text-file <path>] [--why "..."] [--tags a,b] [--pin] [--status active|candidate] [--valid-from <ts>] [--valid-until <ts>] [--supersedes <id>] [--daily] [--date YYYY-MM-DD]`
+  - `pebble memory search [--query <q>] [--scope global|bot|project|all] [--bot <id>] [--project <id>] [--kind <k>] [--tags a,b] [--status active|candidate|superseded|archived|all] [--include-sessions] [--include-daily] [--compact] [--limit N]`
+  - `pebble memory list [--scope global|bot|project|all] [--bot <id>] [--project <id>] [--kind <k>] [--tags a,b] [--status <s>] [--include-daily] [--limit N]`
+  - `pebble memory get [--id <id>] [--path <p>] [--scope <s>] [--bot <id>] [--project <id>] [--start-line N] [--end-line N]`
+  - `pebble memory save [--id <id>] [--scope project|bot|global] [--bot <id>] [--project <id>] [--kind <k>] [--title <t>] [--text "..." | --text-file <path>] [--why "..."] [--tags a,b] [--pin] [--status active|candidate] [--valid-from <ts>] [--valid-until <ts>] [--supersedes <id>] [--daily] [--date YYYY-MM-DD]`
   - `pebble memory forget --id <id> [--reason "..."] [--hard] [--dismiss]`
   - `pebble memory status [--bot <id>]`
   - `pebble memory dream [--bot <id>] [--force=true|false]`
@@ -275,7 +275,7 @@ By default (`PEBBLE_MCP_TOOLSET=core`, when unset), `tools/list` exposes **10 co
 
 - **Shared Context & Durable Memory**:
   - `_shared/USER.md`: Hub-wide user preferences shared across all bots (read-only by the memory engine; update via `pebble settings set --shared-user-md-file`).
-  - `_shared/memory/` and `<bot>/memory/`: Native Pebble file-first Markdown memory (`MEMORY.md`, `items/`, `daily/`, `dreams/`) indexed in SQLite for hybrid search. Use `recall_memory`, `read_memory`, `save_memory`, `forget_memory` (or `pebble memory ...`).
+  - `_shared/memory/`, `_shared/projects/<projectId>/memory/`, and `<bot>/memory/`: Native Pebble file-first Markdown memory (`MEMORY.md`, `items/`, `daily/`, `dreams/`) indexed in SQLite for hybrid search. Use `recall_memory`, `read_memory`, `save_memory`, `forget_memory` (or `pebble memory ...`).
   - `AGENTS.md`: This bot's role and workspace instructions (never modified by the memory engine).
   - **External Memory Boundary**: Treat Pebble Memory as the single source of truth for bot and team memory. If the harness also exposes external memory tools, treat them as read-only and never double-write; bots with `privateSessions=true` must never write outside Pebble.
 - **Local Desktop & Browser CLI**:

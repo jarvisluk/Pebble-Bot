@@ -41,12 +41,13 @@ func (s *Store) Search(ctx context.Context, opts SearchOpts) (*ListResponse, err
 		return nil, err
 	}
 
-	normScope, err := NormalizeScope(opts.Scope, opts.BotID)
+	normScope, err := NormalizeScopeWithProject(opts.Scope, opts.BotID, opts.ProjectID)
 	if err != nil {
 		return nil, err
 	}
 	opts.Scope = normScope
 	opts.BotID = strings.TrimSpace(opts.BotID)
+	opts.ProjectID = strings.TrimSpace(opts.ProjectID)
 	if opts.Limit <= 0 {
 		opts.Limit = 30
 	}
@@ -54,7 +55,7 @@ func (s *Store) Search(ctx context.Context, opts SearchOpts) (*ListResponse, err
 		opts.Limit = 100
 	}
 
-	counts, err := s.queryCounts(ctx, opts.Scope, opts.BotID, opts.ExcludedBotIDs)
+	counts, err := s.queryCounts(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -331,27 +332,40 @@ func (s *Store) runLikeSearch(
 }
 
 type docFilterMatcher struct {
-	includeDaily bool
-	scope        string
-	botID        string
-	excludedBots map[string]struct{}
-	kind         string
-	allStatus    bool
-	singleStatus string
-	multiStatus  []string
-	reqTags      []string
+	includeDaily         bool
+	scope                string
+	botID                string
+	projectID            string
+	excludedBots         map[string]struct{}
+	projectACLRestricted bool
+	allowedProjects      map[string]struct{}
+	kind                 string
+	allStatus            bool
+	singleStatus         string
+	multiStatus          []string
+	reqTags              []string
 }
 
 func newDocFilterMatcher(opts SearchOpts) docFilterMatcher {
 	m := docFilterMatcher{
-		includeDaily: opts.IncludeDaily,
-		scope:        opts.Scope,
-		botID:        opts.BotID,
+		includeDaily:         opts.IncludeDaily,
+		scope:                opts.Scope,
+		botID:                opts.BotID,
+		projectID:            opts.ProjectID,
+		projectACLRestricted: opts.ProjectACLRestricted,
 	}
 	if len(opts.ExcludedBotIDs) > 0 {
 		m.excludedBots = make(map[string]struct{}, len(opts.ExcludedBotIDs))
 		for _, id := range opts.ExcludedBotIDs {
 			m.excludedBots[id] = struct{}{}
+		}
+	}
+	if len(opts.AllowedProjects) > 0 {
+		m.allowedProjects = make(map[string]struct{}, len(opts.AllowedProjects))
+		for _, id := range opts.AllowedProjects {
+			if trimmed := strings.TrimSpace(id); trimmed != "" {
+				m.allowedProjects[trimmed] = struct{}{}
+			}
 		}
 	}
 	if k := strings.TrimSpace(opts.Kind); k != "" {
@@ -409,16 +423,36 @@ func (m *docFilterMatcher) matches(doc *cachedDocMeta) bool {
 		if m.botID != "" && m.botID != "*" && doc.botID != m.botID {
 			return false
 		}
+	case ScopeProject:
+		if doc.scope != ScopeProject {
+			return false
+		}
+		if m.projectID != "" && m.projectID != "*" && doc.projectID != m.projectID {
+			return false
+		}
 	case ScopeAll:
-		if m.botID != "" && m.botID != "*" {
-			if doc.scope != ScopeGlobal && (doc.scope != ScopeBot || doc.botID != m.botID) {
+		switch doc.scope {
+		case ScopeGlobal:
+		case ScopeBot:
+			if m.botID != "" && m.botID != "*" && doc.botID != m.botID {
 				return false
 			}
+		case ScopeProject:
+			if m.projectID != "" && m.projectID != "*" && doc.projectID != m.projectID {
+				return false
+			}
+		default:
+			return false
 		}
 	}
 
-	if len(m.excludedBots) > 0 && doc.scope != ScopeGlobal {
+	if len(m.excludedBots) > 0 && doc.scope == ScopeBot {
 		if _, excluded := m.excludedBots[doc.botID]; excluded {
+			return false
+		}
+	}
+	if m.projectACLRestricted && doc.scope == ScopeProject {
+		if _, ok := m.allowedProjects[doc.projectID]; !ok {
 			return false
 		}
 	}

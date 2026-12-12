@@ -281,6 +281,14 @@ internal suspend fun PebbleStore.fetchMentionsImpl(botId: String, query: String)
         "/api/bots/${encodeURIComponent(botId)}/mentions?q=${encodeURIComponent(query)}"
     ).items.orEmpty()
 
+internal fun historySearchPath(botId: String, query: String, limit: Int = 50, maxChars: Int = 160): String =
+    "/api/bots/${encodeURIComponent(botId)}/history?query=${encodeURIComponent(query)}&limit=$limit&maxChars=$maxChars"
+
+internal suspend fun PebbleStore.searchHistoryImpl(botId: String, query: String): List<HistoryHit> {
+    if (baseURL.isEmpty() || query.isBlank()) return emptyList()
+    return api.call<HistorySearchResp>(historySearchPath(botId, query.trim())).hits.orEmpty()
+}
+
 internal suspend fun PebbleStore.uploadAttachmentImpl(
     botId: String,
     bytes: ByteArray,

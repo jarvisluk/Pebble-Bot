@@ -1092,6 +1092,28 @@ data class BotTaskEvent(
 
 @Serializable data class BotsResp(val bots: List<BotStatus>? = null, val server: ServerInfo? = null)
 @Serializable data class MessagesResp(val messages: List<ChatMessage>? = null)
+
+@Serializable
+data class HistoryHit(
+    val messageId: String = "",
+    val sessionId: String? = null,
+    val botId: String? = null,
+    val turn: Int? = null,
+    val role: String = "",
+    val from: String? = null,
+    val to: String? = null,
+    val excerpt: String? = null,
+    val createdAt: String? = null,
+)
+
+@Serializable
+data class HistorySearchResp(
+    val query: String? = null,
+    val total: Int? = null,
+    val returned: Int? = null,
+    val hasMore: Boolean? = null,
+    val hits: List<HistoryHit>? = null,
+)
 @Serializable data class NodesResp(val nodes: List<NodeInfo>? = null)
 @Serializable data class TakeoversResp(val ok: Boolean? = null, val items: List<TakeoverRequest>? = null)
 @Serializable data class QuestionsResp(val ok: Boolean? = null, val items: List<PendingQuestion>? = null)

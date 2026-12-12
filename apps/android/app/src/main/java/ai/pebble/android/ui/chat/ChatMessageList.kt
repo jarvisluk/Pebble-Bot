@@ -36,7 +36,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,6 +65,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -235,11 +236,21 @@ internal fun ChatMessageList(
     onCollabClick: (String) -> Unit,
     onPreviewMedia: (MessageMedia) -> Unit,
     onOpenStageRef: (ai.pebble.android.data.StageRef) -> Unit = {},
+    highlightEntryId: String? = null,
+    highlightAlpha: () -> Float = { 0f },
     bottomContentPadding: androidx.compose.ui.unit.Dp = 112.dp,
     onLayoutSettled: () -> Unit = {},
 ) {
     val p = LocalPalette.current
     val messagesIsEmpty = isEmptyMessages
+    val highlightColor = p.sel
+    fun Modifier.searchFlash(entryId: String): Modifier =
+        if (entryId != highlightEntryId) this else drawBehind {
+            val a = highlightAlpha()
+            if (a > 0f) {
+                drawRoundRect(color = highlightColor.copy(alpha = a), cornerRadius = CornerRadius(12.dp.toPx()))
+            }
+        }
     val hPad = chatHorizontalPadding(compact = compact, inDesktopSidebar = inDesktopSidebar)
 
     val currentLive = if (bot?.compacting == true) null else store.liveTurns[botId]
@@ -373,7 +384,8 @@ internal fun ChatMessageList(
                 modifier = Modifier
                     .widthIn(max = ChatThreadMaxWidth)
                     .fillMaxWidth()
-                    .padding(top = if (switchedSide) 6.dp else 0.dp),
+                    .padding(top = if (switchedSide) 6.dp else 0.dp)
+                    .searchFlash(entry.id),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (showStamp) {
@@ -506,7 +518,8 @@ internal fun ChatMessageList(
                     modifier = Modifier
                         .widthIn(max = ChatThreadMaxWidth)
                         .fillMaxWidth()
-                        .padding(top = if (switchedSide) 6.dp else 0.dp),
+                        .padding(top = if (switchedSide) 6.dp else 0.dp)
+                        .searchFlash(entry.id),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (showStamp) {

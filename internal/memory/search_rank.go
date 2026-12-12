@@ -149,7 +149,7 @@ func (s *Store) loadAccessCounts(ctx context.Context, cands map[string]*searchCa
 }
 
 func (s *Store) searchSessions(ctx context.Context, opts SearchOpts, query string, limit int) []Item {
-	if s.readerDB() == nil || limit <= 0 || opts.Scope == ScopeGlobal {
+	if s.readerDB() == nil || limit <= 0 || opts.Scope == ScopeGlobal || opts.Scope == ScopeProject {
 		return nil
 	}
 	where := []string{"m.text != ''", "m.role NOT IN ('internal', 'context_rotation')"}
@@ -224,6 +224,10 @@ func (s *Store) searchSessions(ctx context.Context, opts SearchOpts, query strin
 }
 
 func (s *Store) FindSimilar(ctx context.Context, scope, botID, title, text string, limit int) ([]Item, error) {
+	return s.findSimilarScoped(ctx, scope, botID, "", title, text, limit)
+}
+
+func (s *Store) findSimilarScoped(ctx context.Context, scope, botID, projectID, title, text string, limit int) ([]Item, error) {
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
@@ -243,6 +247,9 @@ func (s *Store) FindSimilar(ctx context.Context, scope, botID, title, text strin
 	if scope == ScopeBot {
 		where = append(where, "bot_id = ?")
 		args = append(args, botID)
+	} else if scope == ScopeProject {
+		where = append(where, "project_id = ?")
+		args = append(args, projectID)
 	}
 	rows, err := s.readerDB().QueryContext(ctx, `
 		SELECT `+docSelectCols+`
@@ -283,31 +290,63 @@ func (s *Store) FindSimilar(ctx context.Context, scope, botID, title, text strin
 	return out, nil
 }
 
-func (s *Store) queryCounts(ctx context.Context, scope, botID string, excludedBotIDs []string) (Counts, error) {
+func (s *Store) queryCounts(ctx context.Context, opts SearchOpts) (Counts, error) {
 	var c Counts
 	snap, err := s.getOrLoadMetaCache(ctx)
 	if err != nil || snap == nil {
 		return c, err
 	}
 	var excluded map[string]struct{}
-	if len(excludedBotIDs) > 0 {
-		excluded = make(map[string]struct{}, len(excludedBotIDs))
-		for _, id := range excludedBotIDs {
+	if len(opts.ExcludedBotIDs) > 0 {
+		excluded = make(map[string]struct{}, len(opts.ExcludedBotIDs))
+		for _, id := range opts.ExcludedBotIDs {
 			excluded[id] = struct{}{}
 		}
 	}
+	var allowedProj map[string]struct{}
+	if opts.ProjectACLRestricted {
+		allowedProj = make(map[string]struct{}, len(opts.AllowedProjects))
+		for _, id := range opts.AllowedProjects {
+			if trimmed := strings.TrimSpace(id); trimmed != "" {
+				allowedProj[trimmed] = struct{}{}
+			}
+		}
+	}
 	for _, b := range snap.buckets {
-		if scope == ScopeGlobal {
+		switch opts.Scope {
+		case ScopeGlobal:
 			if b.scope != ScopeGlobal {
 				continue
 			}
-		} else if scope == ScopeBot && botID != "" && botID != "*" {
-			if b.scope != ScopeBot || b.botID != botID {
+		case ScopeBot:
+			if b.scope != ScopeBot {
+				continue
+			}
+			if opts.BotID != "" && opts.BotID != "*" && b.botID != opts.BotID {
+				continue
+			}
+		case ScopeProject:
+			if b.scope != ScopeProject {
+				continue
+			}
+			if opts.ProjectID != "" && opts.ProjectID != "*" && b.projectID != opts.ProjectID {
+				continue
+			}
+		case ScopeAll:
+			if b.scope == ScopeBot && opts.BotID != "" && opts.BotID != "*" && b.botID != opts.BotID {
+				continue
+			}
+			if b.scope == ScopeProject && opts.ProjectID != "" && opts.ProjectID != "*" && b.projectID != opts.ProjectID {
 				continue
 			}
 		}
-		if len(excluded) > 0 && b.scope != ScopeGlobal {
+		if len(excluded) > 0 && b.scope == ScopeBot {
 			if _, skip := excluded[b.botID]; skip {
+				continue
+			}
+		}
+		if opts.ProjectACLRestricted && b.scope == ScopeProject {
+			if _, ok := allowedProj[b.projectID]; !ok {
 				continue
 			}
 		}
@@ -328,9 +367,12 @@ func (s *Store) queryCounts(ctx context.Context, scope, botID string, excludedBo
 			case StatusArchived:
 				c.Archived += b.count
 			}
-			if b.scope == ScopeGlobal {
+			switch b.scope {
+			case ScopeGlobal:
 				c.Global += b.count
-			} else {
+			case ScopeProject:
+				c.Project += b.count
+			default:
 				c.Bot += b.count
 			}
 		}
@@ -362,10 +404,35 @@ func buildDocFilterSQL(alias string, opts SearchOpts) ([]string, []any) {
 			where = append(where, alias+".scope = ?")
 			args = append(args, ScopeBot)
 		}
+	case ScopeProject:
+		if opts.ProjectID != "" && opts.ProjectID != "*" {
+			where = append(where, alias+".scope = ? AND "+alias+".project_id = ?")
+			args = append(args, ScopeProject, opts.ProjectID)
+		} else {
+			where = append(where, alias+".scope = ?")
+			args = append(args, ScopeProject)
+		}
 	case ScopeAll:
-		if opts.BotID != "" && opts.BotID != "*" {
-			where = append(where, "("+alias+".scope = ? OR ("+alias+".scope = ? AND "+alias+".bot_id = ?))")
-			args = append(args, ScopeGlobal, ScopeBot, opts.BotID)
+		hasBotFilter := opts.BotID != "" && opts.BotID != "*"
+		hasProjFilter := opts.ProjectID != "" && opts.ProjectID != "*"
+		if hasBotFilter || hasProjFilter {
+			branches := []string{alias + ".scope = ?"}
+			args = append(args, ScopeGlobal)
+			if hasBotFilter {
+				branches = append(branches, "("+alias+".scope = ? AND "+alias+".bot_id = ?)")
+				args = append(args, ScopeBot, opts.BotID)
+			} else {
+				branches = append(branches, alias+".scope = ?")
+				args = append(args, ScopeBot)
+			}
+			if hasProjFilter {
+				branches = append(branches, "("+alias+".scope = ? AND "+alias+".project_id = ?)")
+				args = append(args, ScopeProject, opts.ProjectID)
+			} else {
+				branches = append(branches, alias+".scope = ?")
+				args = append(args, ScopeProject)
+			}
+			where = append(where, "("+strings.Join(branches, " OR ")+")")
 		}
 	}
 
@@ -375,7 +442,25 @@ func buildDocFilterSQL(alias string, opts SearchOpts) ([]string, []any) {
 			ph[i] = "?"
 			args = append(args, id)
 		}
-		where = append(where, "("+alias+".scope = 'global' OR "+alias+".bot_id NOT IN ("+strings.Join(ph, ",")+"))")
+		where = append(where, "("+alias+".scope != 'bot' OR "+alias+".bot_id NOT IN ("+strings.Join(ph, ",")+"))")
+	}
+	if opts.ProjectACLRestricted {
+		cleanAllowed := make([]string, 0, len(opts.AllowedProjects))
+		for _, id := range opts.AllowedProjects {
+			if trimmed := strings.TrimSpace(id); trimmed != "" {
+				cleanAllowed = append(cleanAllowed, trimmed)
+			}
+		}
+		if len(cleanAllowed) == 0 {
+			where = append(where, alias+".scope != 'project'")
+		} else {
+			ph := make([]string, len(cleanAllowed))
+			for i, id := range cleanAllowed {
+				ph[i] = "?"
+				args = append(args, id)
+			}
+			where = append(where, "("+alias+".scope != 'project' OR "+alias+".project_id IN ("+strings.Join(ph, ",")+"))")
+		}
 	}
 	if k := strings.TrimSpace(opts.Kind); k != "" {
 		where = append(where, alias+".kind = ?")

@@ -14,19 +14,24 @@ const (
 )
 
 type HarnessBinding struct {
-	OwnerKind        string `json:"ownerKind"`
-	OwnerID          string `json:"ownerId"`
-	Harness          string `json:"harness"`
-	RuntimeSessionID string `json:"runtimeSessionId,omitempty"`
-	LastSyncedSeq    int64  `json:"lastSyncedSeq,omitempty"`
-	LastModel        string `json:"lastModel,omitempty"`
-	LastCacheTouchAt string `json:"lastCacheTouchAt,omitempty"`
-	UpdatedAt        string `json:"updatedAt,omitempty"`
+	OwnerKind               string `json:"ownerKind"`
+	OwnerID                 string `json:"ownerId"`
+	Harness                 string `json:"harness"`
+	RuntimeSessionID        string `json:"runtimeSessionId,omitempty"`
+	LastSyncedSeq           int64  `json:"lastSyncedSeq,omitempty"`
+	LastProvider            string `json:"lastProvider,omitempty"`
+	LastModel               string `json:"lastModel,omitempty"`
+	LastContextTokens       int    `json:"lastContextTokens,omitempty"`
+	LastContextWindowTokens int    `json:"lastContextWindowTokens,omitempty"`
+	LastCacheTouchAt        string `json:"lastCacheTouchAt,omitempty"`
+	UpdatedAt               string `json:"updatedAt,omitempty"`
 }
 
 const harnessBindingSelectCols = `
   owner_kind, owner_id, harness, runtime_session_id,
-  last_synced_seq, last_model, last_cache_touch_at, updated_at
+  last_synced_seq, last_provider, last_model,
+  last_context_tokens, last_context_window_tokens,
+  last_cache_touch_at, updated_at
 `
 
 func scanHarnessBinding(scanner interface{ Scan(...any) error }) (HarnessBinding, error) {
@@ -37,7 +42,10 @@ func scanHarnessBinding(scanner interface{ Scan(...any) error }) (HarnessBinding
 		&b.Harness,
 		&b.RuntimeSessionID,
 		&b.LastSyncedSeq,
+		&b.LastProvider,
 		&b.LastModel,
+		&b.LastContextTokens,
+		&b.LastContextWindowTokens,
 		&b.LastCacheTouchAt,
 		&b.UpdatedAt,
 	)
@@ -107,15 +115,20 @@ func (s *Store) UpsertHarnessBinding(b HarnessBinding) error {
 	_, err = s.db.Exec(`
 		INSERT INTO harness_bindings(
 			owner_kind, owner_id, harness, runtime_session_id,
-			last_synced_seq, last_model, last_cache_touch_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			last_synced_seq, last_provider, last_model,
+			last_context_tokens, last_context_window_tokens,
+			last_cache_touch_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(owner_kind, owner_id, harness) DO UPDATE SET
-			runtime_session_id  = excluded.runtime_session_id,
-			last_synced_seq     = excluded.last_synced_seq,
-			last_model          = excluded.last_model,
-			last_cache_touch_at = excluded.last_cache_touch_at,
-			updated_at          = excluded.updated_at
-	`, b.OwnerKind, b.OwnerID, b.Harness, b.RuntimeSessionID, b.LastSyncedSeq, b.LastModel, b.LastCacheTouchAt, b.UpdatedAt)
+			runtime_session_id         = excluded.runtime_session_id,
+			last_synced_seq            = excluded.last_synced_seq,
+			last_provider              = excluded.last_provider,
+			last_model                 = excluded.last_model,
+			last_context_tokens        = excluded.last_context_tokens,
+			last_context_window_tokens = excluded.last_context_window_tokens,
+			last_cache_touch_at        = excluded.last_cache_touch_at,
+			updated_at                 = excluded.updated_at
+	`, b.OwnerKind, b.OwnerID, b.Harness, b.RuntimeSessionID, b.LastSyncedSeq, b.LastProvider, b.LastModel, b.LastContextTokens, b.LastContextWindowTokens, b.LastCacheTouchAt, b.UpdatedAt)
 	return err
 }
 
@@ -127,15 +140,20 @@ func upsertHarnessBindingTx(tx *sql.Tx, b HarnessBinding) error {
 	_, err = tx.Exec(`
 		INSERT INTO harness_bindings(
 			owner_kind, owner_id, harness, runtime_session_id,
-			last_synced_seq, last_model, last_cache_touch_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			last_synced_seq, last_provider, last_model,
+			last_context_tokens, last_context_window_tokens,
+			last_cache_touch_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(owner_kind, owner_id, harness) DO UPDATE SET
-			runtime_session_id  = excluded.runtime_session_id,
-			last_synced_seq     = excluded.last_synced_seq,
-			last_model          = excluded.last_model,
-			last_cache_touch_at = excluded.last_cache_touch_at,
-			updated_at          = excluded.updated_at
-	`, b.OwnerKind, b.OwnerID, b.Harness, b.RuntimeSessionID, b.LastSyncedSeq, b.LastModel, b.LastCacheTouchAt, b.UpdatedAt)
+			runtime_session_id         = excluded.runtime_session_id,
+			last_synced_seq            = excluded.last_synced_seq,
+			last_provider              = excluded.last_provider,
+			last_model                 = excluded.last_model,
+			last_context_tokens        = excluded.last_context_tokens,
+			last_context_window_tokens = excluded.last_context_window_tokens,
+			last_cache_touch_at        = excluded.last_cache_touch_at,
+			updated_at                 = excluded.updated_at
+	`, b.OwnerKind, b.OwnerID, b.Harness, b.RuntimeSessionID, b.LastSyncedSeq, b.LastProvider, b.LastModel, b.LastContextTokens, b.LastContextWindowTokens, b.LastCacheTouchAt, b.UpdatedAt)
 	return err
 }
 
@@ -144,6 +162,7 @@ func normalizeHarnessBinding(b HarnessBinding) (HarnessBinding, error) {
 	b.OwnerID = strings.TrimSpace(b.OwnerID)
 	b.Harness = strings.TrimSpace(b.Harness)
 	b.RuntimeSessionID = strings.TrimSpace(b.RuntimeSessionID)
+	b.LastProvider = strings.TrimSpace(b.LastProvider)
 	b.LastModel = strings.TrimSpace(b.LastModel)
 	b.LastCacheTouchAt = strings.TrimSpace(b.LastCacheTouchAt)
 	b.UpdatedAt = strings.TrimSpace(b.UpdatedAt)
@@ -158,6 +177,12 @@ func normalizeHarnessBinding(b HarnessBinding) (HarnessBinding, error) {
 	}
 	if b.LastSyncedSeq < 0 {
 		b.LastSyncedSeq = 0
+	}
+	if b.LastContextTokens < 0 {
+		b.LastContextTokens = 0
+	}
+	if b.LastContextWindowTokens < 0 {
+		b.LastContextWindowTokens = 0
 	}
 	if b.UpdatedAt == "" {
 		b.UpdatedAt = formatFixedUTC(time.Now())
@@ -406,4 +431,115 @@ func (s *Store) RecentSessionContextMessagesBefore(sessionID string, limit int, 
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) FirstSessionUserMessage(sessionID, beforeMsgUID string) (ChatMessage, bool, error) {
+	if s == nil || s.reader() == nil {
+		return ChatMessage{}, false, nil
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	beforeMsgUID = strings.TrimSpace(beforeMsgUID)
+	if sessionID == "" {
+		return ChatMessage{}, false, nil
+	}
+	var (
+		beforeRowID     int64
+		beforeCreatedAt string
+	)
+	if beforeMsgUID != "" {
+		_ = s.reader().QueryRow(
+			`SELECT id, `+messageNormCreatedAtSQL+` FROM messages WHERE msg_uid = ? LIMIT 1`,
+			beforeMsgUID,
+		).Scan(&beforeRowID, &beforeCreatedAt)
+	}
+	var row *sql.Row
+	if beforeRowID > 0 {
+		row = s.reader().QueryRow(`
+			SELECT `+messageSelectCols+`
+			FROM (
+				SELECT id, `+messageSelectColsNoTS+`, `+messageNormCreatedAtSQL+` AS created_at
+				FROM messages
+				WHERE session_id = ?
+				  AND msg_uid != ?
+				  AND role IN ('user', 'bot_in')
+				  AND sender NOT LIKE 'routine:%'
+				  AND TRIM(text) != ''
+			) norm
+			WHERE created_at < ? OR (created_at = ? AND id < ?)
+			ORDER BY created_at ASC, id ASC
+			LIMIT 1
+		`, sessionID, beforeMsgUID, beforeCreatedAt, beforeCreatedAt, beforeRowID)
+	} else {
+		row = s.reader().QueryRow(`
+			SELECT `+messageSelectCols+`
+			FROM (
+				SELECT id, `+messageSelectColsNoTS+`, `+messageNormCreatedAtSQL+` AS created_at
+				FROM messages
+				WHERE session_id = ?
+				  AND msg_uid != ?
+				  AND role IN ('user', 'bot_in')
+				  AND sender NOT LIKE 'routine:%'
+				  AND TRIM(text) != ''
+			) norm
+			ORDER BY created_at ASC, id ASC
+			LIMIT 1
+		`, sessionID, beforeMsgUID)
+	}
+	m, err := scanMessageRow(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ChatMessage{}, false, nil
+	}
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+	return m, true, nil
+}
+
+func (s *Store) CountSessionContextMessagesBefore(sessionID, beforeMsgUID string) (int, error) {
+	if s == nil || s.reader() == nil {
+		return 0, nil
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	beforeMsgUID = strings.TrimSpace(beforeMsgUID)
+	if sessionID == "" {
+		return 0, nil
+	}
+	var (
+		beforeRowID     int64
+		beforeCreatedAt string
+	)
+	if beforeMsgUID != "" {
+		_ = s.reader().QueryRow(
+			`SELECT id, `+messageNormCreatedAtSQL+` FROM messages WHERE msg_uid = ? LIMIT 1`,
+			beforeMsgUID,
+		).Scan(&beforeRowID, &beforeCreatedAt)
+	}
+	var count int
+	var err error
+	if beforeRowID > 0 {
+		err = s.reader().QueryRow(`
+			SELECT COUNT(*)
+			FROM (
+				SELECT id, role, `+messageNormCreatedAtSQL+` AS created_at
+				FROM messages
+				WHERE session_id = ?
+				  AND msg_uid != ?
+				  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
+				  AND sender NOT LIKE 'routine:%'
+				  AND TRIM(text) != ''
+			) norm
+			WHERE created_at < ? OR (created_at = ? AND id < ?) OR role IN ('assistant', 'agent_reply', 'bot_out')
+		`, sessionID, beforeMsgUID, beforeCreatedAt, beforeCreatedAt, beforeRowID).Scan(&count)
+	} else {
+		err = s.reader().QueryRow(`
+			SELECT COUNT(*)
+			FROM messages
+			WHERE session_id = ?
+			  AND msg_uid != ?
+			  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
+			  AND sender NOT LIKE 'routine:%'
+			  AND TRIM(text) != ''
+		`, sessionID, beforeMsgUID).Scan(&count)
+	}
+	return count, err
 }

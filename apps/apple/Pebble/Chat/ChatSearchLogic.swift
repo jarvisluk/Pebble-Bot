@@ -1,0 +1,166 @@
+import Foundation
+
+/// One hit from `GET /api/bots/{id}/history`. `messageId` matches `ChatMessage.id`.
+struct ChatHistoryHit: Decodable, Hashable, Identifiable {
+    var messageId: String
+    var sessionId: String?
+    var botId: String?
+    var turn: Int?
+    var role: String
+    var from: String?
+    var to: String?
+    var excerpt: String?
+    var createdAt: String?
+    var tools: [String]?
+
+    var id: String { messageId }
+}
+
+struct ChatHistorySearchResp: Decodable {
+    var query: String?
+    var total: Int?
+    var returned: Int?
+    var hasMore: Bool?
+    var hits: [ChatHistoryHit]?
+}
+
+/// Minimal message shape the search / jump-to-latest logic needs.
+protocol ChatSearchMessage {
+    var id: String { get }
+    var role: String { get }
+}
+
+/// Pure, UI-free rules for in-chat search and the jump-to-latest badge.
+/// Hits arrive newest-first; "older" moves toward higher indexes.
+enum ChatSearchLogic {
+    static let limit = 50
+    static let maxChars = 160
+    static let debounceMilliseconds = 250
+
+    enum Direction {
+        case older
+        case newer
+    }
+
+    enum Sender: Equatable {
+        case you
+        case bot
+        case peer(String)
+    }
+
+    static func normalizedQuery(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// IDs of messages a hit can jump to (`context_rotation` rows are not searchable targets).
+    static func loadedIds<M: ChatSearchMessage>(_ messages: [M]) -> Set<String> {
+        var ids = Set<String>()
+        ids.reserveCapacity(messages.count)
+        for m in messages where !m.id.isEmpty && m.role != "context_rotation" {
+            ids.insert(m.id)
+        }
+        return ids
+    }
+
+    /// Next jumpable hit index from `current` (-1 = nothing selected yet), or -1 when none is jumpable.
+    static func step(_ hits: [ChatHistoryHit], loaded: Set<String>, current: Int, direction: Direction) -> Int {
+        let delta = direction == .older ? 1 : -1
+        var i = current < 0 ? (direction == .older ? -1 : hits.count) : current
+        while true {
+            i += delta
+            if i < 0 || i >= hits.count {
+                if current >= 0, current < hits.count, loaded.contains(hits[current].messageId) {
+                    return current
+                }
+                return -1
+            }
+            if loaded.contains(hits[i].messageId) { return i }
+        }
+    }
+
+    /// 1-based position of `current` among jumpable hits (1 = newest) and their count, for "n/m".
+    static func position(_ hits: [ChatHistoryHit], loaded: Set<String>, current: Int) -> (index: Int, total: Int) {
+        var total = 0
+        var index = 0
+        for (i, h) in hits.enumerated() where loaded.contains(h.messageId) {
+            total += 1
+            if i == current { index = total }
+        }
+        return (index, total)
+    }
+
+    /// Splits `text` into plain / matched segments (case-insensitive substring match).
+    static func highlightSegments(_ text: String, query: String) -> [(text: String, hit: Bool)] {
+        let q = normalizedQuery(query)
+        guard !q.isEmpty, !text.isEmpty else { return [(text, false)] }
+        var out: [(text: String, hit: Bool)] = []
+        var cursor = text.startIndex
+        while cursor < text.endIndex,
+              let r = text.range(of: q, options: [.caseInsensitive], range: cursor..<text.endIndex) {
+            if r.lowerBound > cursor { out.append((String(text[cursor..<r.lowerBound]), false)) }
+            out.append((String(text[r]), true))
+            cursor = r.upperBound
+        }
+        if cursor < text.endIndex { out.append((String(text[cursor...]), false)) }
+        return out.isEmpty ? [(text, false)] : out
+    }
+
+    /// Who sent a hit: the user, the current Bot, or a peer Bot for collaboration rows.
+    static func sender(role: String, from: String?, to: String?) -> Sender {
+        switch role {
+        case "user":
+            return .you
+        case "bot_in":
+            let peer = stripBotPrefix(from ?? "")
+            return peer.isEmpty ? .bot : .peer(peer)
+        case "bot_out":
+            let peer = stripBotPrefix(to ?? "")
+            return peer.isEmpty ? .bot : .peer(peer)
+        default:
+            return .bot
+        }
+    }
+
+    static func stripBotPrefix(_ raw: String) -> String {
+        raw.hasPrefix("bot:") ? String(raw.dropFirst(4)) : raw
+    }
+
+    /// Visible messages that arrived after the user left the bottom (`baseline` = IDs present then).
+    static func newMessageCount<M: ChatSearchMessage>(baseline: Set<String>?, messages: [M]) -> Int {
+        guard let baseline else { return 0 }
+        var n = 0
+        for m in messages {
+            if m.id.isEmpty || baseline.contains(m.id) { continue }
+            if m.role == "context_rotation" || m.role == "internal" { continue }
+            n += 1
+        }
+        return n
+    }
+
+    enum ScrollZone: Equatable {
+        case nearBottom
+        case middle
+        case far
+    }
+
+    static let nearBottomThreshold: Double = 160
+
+    static func scrollZone(distance: Double, viewport: Double) -> ScrollZone {
+        if distance < nearBottomThreshold { return .nearBottom }
+        if distance > max(240, viewport * 0.8) { return .far }
+        return .middle
+    }
+
+    static func nextAwayFromBottom(current: Bool, zone: ScrollZone) -> Bool {
+        switch zone {
+        case .far: return true
+        case .nearBottom: return false
+        case .middle: return current
+        }
+    }
+
+    /// Whether the scroll position counts as "away from the latest message" (about one screen up).
+    static func isAwayFromBottom(distance: Double, viewport: Double) -> Bool {
+        scrollZone(distance: distance, viewport: viewport) == .far
+    }
+}

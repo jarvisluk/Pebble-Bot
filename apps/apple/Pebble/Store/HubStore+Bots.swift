@@ -242,6 +242,13 @@ extension HubStore {
         return resp.items ?? []
     }
 
+    func searchChatHistory(_ botId: String, query: String) async throws -> [ChatHistoryHit] {
+        let resp: ChatHistorySearchResp = try await callAPI(
+            "/api/bots/\(enc(botId))/history?query=\(enc(query))&limit=\(ChatSearchLogic.limit)&maxChars=\(ChatSearchLogic.maxChars)"
+        )
+        return resp.hits ?? []
+    }
+
     func uploadAttachment(_ botId: String, data: Data, filename: String, mimeType: String) async throws -> InboundAttachmentResponse {
         try await performAPI { try await $0.uploadAttachment("/api/bots/\(enc(botId))/attachments", data: data, filename: filename, mimeType: mimeType) }
     }

@@ -38,6 +38,7 @@ func (s *Store) BuildSnapshot(ctx context.Context, opts SnapshotOpts) (string, e
 	now = now.UTC()
 
 	botID := strings.TrimSpace(opts.BotID)
+	projectID := strings.TrimSpace(opts.ProjectID)
 	coexistMode := NormalizeCoexistence(firstNonEmpty(opts.Coexistence, cfg.Coexistence))
 	extMem := s.detectExternalMemoryForHarness(ctx, opts.Harness)
 	dedupExternal := coexistMode == CoexistenceAuto && extMem.Detected
@@ -58,6 +59,13 @@ func (s *Store) BuildSnapshot(ctx context.Context, opts SnapshotOpts) (string, e
 		sections = append(sections, "## Global Memory\n"+truncateSnapshotSection(globalSummary, globalBudget))
 	}
 
+	if projectID != "" && validateProjectID(projectID) == nil {
+		projSummary := s.renderProjectSnapshotSection(ctx, projectID)
+		if projSummary != "" {
+			sections = append(sections, fmt.Sprintf("## Project Memory (%s)\n%s", projectID, truncateSnapshotSection(projSummary, botBudget)))
+		}
+	}
+
 	if botID != "" && validateBotID(botID) == nil {
 		botSummary := s.renderBotSnapshotSection(ctx, botID)
 		if botSummary != "" {
@@ -65,7 +73,7 @@ func (s *Store) BuildSnapshot(ctx context.Context, opts SnapshotOpts) (string, e
 		}
 	}
 
-	dailyHeadings := s.collectRecentDailyHeadings(botID, now)
+	dailyHeadings := s.collectRecentDailyHeadings(botID, projectID, now)
 	if dailyHeadings != "" {
 		sections = append(sections, "## Recent Daily Logs (48h)\n"+truncateSnapshotSection(dailyHeadings, dailyBudget))
 	}
@@ -110,7 +118,7 @@ func (s *Store) BuildSnapshot(ctx context.Context, opts SnapshotOpts) (string, e
 }
 
 func (s *Store) readSharedUserMD() string {
-	safeAbs, _, err := s.resolveSafeReadPath("_shared/USER.md", ScopeGlobal, "")
+	safeAbs, _, err := s.resolveSafeReadPath("_shared/USER.md", ScopeGlobal, "", "")
 	if err != nil {
 		return ""
 	}
@@ -132,7 +140,7 @@ func (s *Store) renderGlobalSnapshotSection(ctx context.Context, omitImportedGlo
 			return strings.TrimSpace(content)
 		}
 	}
-	return s.summarizeActiveItemsForSnapshot(ctx, ScopeGlobal, "", omitImportedGlobal)
+	return s.summarizeActiveItemsForSnapshot(ctx, ScopeGlobal, "", "", omitImportedGlobal)
 }
 
 func (s *Store) renderBotSnapshotSection(ctx context.Context, botID string) string {
@@ -140,10 +148,18 @@ func (s *Store) renderBotSnapshotSection(ctx context.Context, botID string) stri
 	if err == nil && strings.TrimSpace(idxDoc.Content) != "" {
 		return strings.TrimSpace(idxDoc.Content)
 	}
-	return s.summarizeActiveItemsForSnapshot(ctx, ScopeBot, botID, false)
+	return s.summarizeActiveItemsForSnapshot(ctx, ScopeBot, botID, "", false)
 }
 
-func (s *Store) summarizeActiveItemsForSnapshot(ctx context.Context, scope, botID string, omitImportedGlobal bool) string {
+func (s *Store) renderProjectSnapshotSection(ctx context.Context, projectID string) string {
+	idxDoc, err := s.ReadIndexFor(ctx, ScopeProject, "", projectID)
+	if err == nil && strings.TrimSpace(idxDoc.Content) != "" {
+		return strings.TrimSpace(idxDoc.Content)
+	}
+	return s.summarizeActiveItemsForSnapshot(ctx, ScopeProject, "", projectID, false)
+}
+
+func (s *Store) summarizeActiveItemsForSnapshot(ctx context.Context, scope, botID, projectID string, omitImportedGlobal bool) string {
 	if s.readerDB() == nil {
 		return ""
 	}
@@ -152,6 +168,9 @@ func (s *Store) summarizeActiveItemsForSnapshot(ctx context.Context, scope, botI
 	if scope == ScopeBot {
 		where = append(where, "bot_id = ?")
 		args = append(args, botID)
+	} else if scope == ScopeProject {
+		where = append(where, "project_id = ?")
+		args = append(args, projectID)
 	}
 	if omitImportedGlobal {
 		where = append(where, "source_author NOT IN (?, ?)")
@@ -268,7 +287,7 @@ func pruneEmptyMarkdownSections(lines []string) string {
 	return strings.TrimSpace(strings.Join(out, "\n"))
 }
 
-func (s *Store) collectRecentDailyHeadings(botID string, now time.Time) string {
+func (s *Store) collectRecentDailyHeadings(botID, projectID string, now time.Time) string {
 	dateSet := []string{
 		now.Format("2006-01-02"),
 		now.Add(-24 * time.Hour).Format("2006-01-02"),
@@ -277,12 +296,21 @@ func (s *Store) collectRecentDailyHeadings(botID string, now time.Time) string {
 	cutoff := now.Add(-48 * time.Hour)
 
 	type target struct {
-		label string
-		owner string
-		scope string
-		botID string
+		label     string
+		owner     string
+		scope     string
+		botID     string
+		projectID string
 	}
 	var targets []target
+	if projectID != "" && validateProjectID(projectID) == nil {
+		targets = append(targets, target{
+			label:     "project:" + projectID,
+			owner:     "_shared/projects/" + projectID,
+			scope:     ScopeProject,
+			projectID: projectID,
+		})
+	}
 	if botID != "" && validateBotID(botID) == nil {
 		targets = append(targets, target{
 			label: botID,
@@ -304,7 +332,7 @@ func (s *Store) collectRecentDailyHeadings(botID string, now time.Time) string {
 		for i := len(sortDates) - 1; i >= 0; i-- {
 			d := sortDates[i]
 			relPath := filepath.ToSlash(filepath.Join(tgt.owner, "memory", "daily", d+".md"))
-			safeAbs, _, err := s.resolveSafeReadPath(relPath, tgt.scope, tgt.botID)
+			safeAbs, _, err := s.resolveSafeReadPath(relPath, tgt.scope, tgt.botID, tgt.projectID)
 			if err != nil {
 				continue
 			}

@@ -36,7 +36,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -183,6 +184,7 @@ internal fun ChatTopBar(
     onSelectBot: ((String) -> Unit)?,
     onCloseSidebar: (() -> Unit)?,
     scrollBehavior: TopAppBarScrollBehavior? = null,
+    onOpenSearch: (() -> Unit)? = null,
 ) {
     val p = LocalPalette.current
     var botSwitcherOpen by remember { mutableStateOf(false) }
@@ -296,21 +298,18 @@ internal fun ChatTopBar(
             },
             actions = {
                 IconButton(onClick = { onOpenStage(botId) }) {
-                    Box {
+                    BadgedBox(
+                        badge = {
+                            if (hasUnreadLatestStage) {
+                                Badge(containerColor = p.busy)
+                            }
+                        },
+                    ) {
                         Icon(
                             painter = painterResource(PebbleIcons.WebAsset),
                             contentDescription = store.t(if (bot?.latestStage != null) "stageLatestTab" else "stageOpenWorkspace"),
                             tint = p.text,
                         )
-                        if (hasUnreadLatestStage) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(p.busy),
-                            )
-                        }
                     }
                 }
                 if (compact) {
@@ -336,6 +335,22 @@ internal fun ChatTopBar(
                             onDismissRequest = { moreMenuOpen = false },
                             containerColor = p.card,
                         ) {
+                            if (onOpenSearch != null) {
+                                DropdownMenuItem(
+                                    text = { Text(store.t("chatSearch"), color = p.text) },
+                                    leadingIcon = {
+                                        Icon(
+                                            painter = painterResource(PebbleIcons.Search),
+                                            contentDescription = null,
+                                            tint = p.text2,
+                                        )
+                                    },
+                                    onClick = {
+                                        moreMenuOpen = false
+                                        onOpenSearch()
+                                    },
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text(store.t("remoteDesktop"), color = p.text) },
                                 leadingIcon = {
@@ -385,6 +400,11 @@ internal fun ChatTopBar(
                         }
                     }
                 } else {
+                    if (onOpenSearch != null) {
+                        IconButton(onClick = onOpenSearch) {
+                            Icon(painterResource(PebbleIcons.Search), contentDescription = store.t("chatSearch"), tint = p.text)
+                        }
+                    }
                     IconButton(onClick = { openBotDesktop() }) {
                         Icon(
                             painter = painterResource(if (store.takeovers.isEmpty()) PebbleIcons.DesktopWindows else PebbleIcons.Warning),

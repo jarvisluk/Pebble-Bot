@@ -23,8 +23,9 @@ func runMemoryCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 	case "search", "list":
 		fs := newSubFlagSet("memory "+action, stderr, &co)
 		query := fs.String("query", "", "search query")
-		scope := fs.String("scope", "", "scope: global, bot, or all")
+		scope := fs.String("scope", "", "scope: global, bot, project, or all")
 		botID := fs.String("bot", "", "target bot ID")
+		projectID := fs.String("project", "", "target project ID")
 		kind := fs.String("kind", "", "kind filter")
 		var tags multiStringFlag
 		fs.Var(&tags, "tags", "tag filter (comma-separated or repeatable)")
@@ -45,6 +46,7 @@ func runMemoryCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 			Query:           qStr,
 			Scope:           *scope,
 			BotID:           *botID,
+			ProjectID:       *projectID,
 			Kind:            *kind,
 			Tags:            flattenTagFlags(tags),
 			Status:          *status,
@@ -62,8 +64,9 @@ func runMemoryCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 		fs := newSubFlagSet("memory get", stderr, &co)
 		id := fs.String("id", "", "memory item ID")
 		rawPath := fs.String("path", "", "workspace-relative memory file path")
-		scope := fs.String("scope", "", "scope for relative paths")
+		scope := fs.String("scope", "", "scope for relative paths (global|bot|project)")
 		botID := fs.String("bot", "", "target bot ID")
+		projectID := fs.String("project", "", "target project ID")
 		startLine := fs.Int("start-line", 0, "1-based start line")
 		endLine := fs.Int("end-line", 0, "1-based end line")
 		if err := fs.Parse(rest); err != nil {
@@ -86,6 +89,7 @@ func runMemoryCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 			Path:      filePath,
 			Scope:     *scope,
 			BotID:     *botID,
+			ProjectID: *projectID,
 			StartLine: *startLine,
 			EndLine:   *endLine,
 		})
@@ -97,8 +101,9 @@ func runMemoryCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 	case "save":
 		fs := newSubFlagSet("memory save", stderr, &co)
 		id := fs.String("id", "", "existing memory ID to update")
-		scope := fs.String("scope", "", "scope: bot (default when bot known) or global")
+		scope := fs.String("scope", "", "scope: project (default in project workers), bot (default when bot known), or global")
 		botID := fs.String("bot", "", "target bot ID")
+		projectID := fs.String("project", "", "target project ID")
 		kind := fs.String("kind", "", "kind: profile|preference|rule|fact|decision|procedure|reference|episode")
 		title := fs.String("title", "", "short title")
 		text := fs.String("text", "", "memory body text")
@@ -144,6 +149,7 @@ func runMemoryCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 			ID:         *id,
 			Scope:      *scope,
 			BotID:      *botID,
+			ProjectID:  *projectID,
 			Kind:       *kind,
 			Title:      *title,
 			Text:       bodyText,
