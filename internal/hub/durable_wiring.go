@@ -290,6 +290,10 @@ func (h *Hub) recordDurableTaskCreatedAndPlaced(task state.BotTask, rec taskPlac
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
+	workspaceID := strings.TrimSpace(task.WorkspaceID)
+	if workspaceID == "" {
+		workspaceID = strings.TrimSpace(rec.TargetWorkspaceID)
+	}
 	if _, err := eng.CreateTask(ctx, task.ID, durableTaskInput{
 		BotID:       task.BotID,
 		Kind:        task.Kind,
@@ -297,8 +301,8 @@ func (h *Hub) recordDurableTaskCreatedAndPlaced(task state.BotTask, rec taskPlac
 		Harness:     task.Harness,
 		Model:       task.Model,
 		DeviceID:    task.DeviceID,
-		WorkspaceID: task.WorkspaceID,
-		ProjectID:   rec.TargetWorkspaceID,
+		WorkspaceID: workspaceID,
+		ProjectID:   strings.TrimSpace(rec.ProjectID),
 	}); err != nil && !errors.Is(err, durable.ErrTaskExists) {
 		log.Printf("[durable] create task=%s failed: %v", task.ID, err)
 		return
@@ -639,6 +643,13 @@ func (r *durableTaskRunHandle) finishFailed(errMsg string) {
 	}
 }
 
+func (r *durableTaskRunHandle) finishCancelled(reason string) {
+	if r == nil || strings.TrimSpace(r.durableTaskID) == "" {
+		return
+	}
+	r.hub.cancelDurableStream(r.durableTaskID, reason)
+}
+
 func (r *durableTaskRunHandle) close() {
 	if r == nil {
 		return
@@ -677,12 +688,25 @@ func (r *durableTaskRunHandle) close() {
 	}
 }
 
-func (h *Hub) cancelDurableTask(taskID, reason string) {
+func (h *Hub) cancelDurableStream(durableTaskID, reason string) {
 	eng := h.DurableEngine()
-	if eng == nil || strings.TrimSpace(taskID) == "" {
+	targetID := strings.TrimSpace(durableTaskID)
+	if eng == nil || targetID == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_, _ = eng.CancelTask(ctx, taskID, strings.TrimSpace(reason))
+	_, _ = eng.CancelTask(ctx, targetID, strings.TrimSpace(reason))
+}
+
+func (h *Hub) cancelDurableTask(taskID, reason string) {
+	id := strings.TrimSpace(taskID)
+	if id == "" {
+		return
+	}
+	targetID := id
+	if lease, ok := h.DurableTaskLease(id); ok && strings.TrimSpace(lease.TaskID) != "" {
+		targetID = strings.TrimSpace(lease.TaskID)
+	}
+	h.cancelDurableStream(targetID, reason)
 }

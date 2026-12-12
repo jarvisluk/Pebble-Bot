@@ -8,11 +8,14 @@ import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/mesh"
 	"bot-hub/internal/node"
+	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -893,4 +896,148 @@ func TestPeerMeshE2E_WorkspaceSandboxThreadingAndValidation(t *testing.T) {
 		t.Fatalf("expected remote harness.RunOptions.WorkspaceSandbox == true, got %+v", remoteSeenOpts)
 	}
 	mu.Unlock()
+}
+
+func TestPeerMeshE2E_DurableProjectIDAndFollowUpCancel(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	tmp := t.TempDir()
+	projDir := filepath.Join(tmp, "proj-alpha-repo")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGitForE2E(t, projDir, "init", "--quiet")
+	if err := os.WriteFile(filepath.Join(projDir, "README.md"), []byte("alpha\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitForE2E(t, projDir, "add", "README.md")
+	runGitForE2E(t, projDir, "commit", "-m", "init")
+
+	followUpStarted := make(chan struct{})
+	var turnNum atomic.Int32
+	th := &taskTestHarness{
+		kind: "claude",
+		caps: harness.PermissionCapabilities{
+			Modes:                 []string{config.PermissionModeAuto},
+			SupportsNativeSandbox: true,
+		},
+		fn: func(tctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			n := turnNum.Add(1)
+			if n == 1 {
+				return &harness.TurnResult{
+					BotID:     opts.Bot.ID,
+					SessionID: "sess-1",
+					Text:      "turn-1-complete",
+				}, nil
+			}
+			close(followUpStarted)
+			<-tctx.Done()
+			return nil, tctx.Err()
+		},
+	}
+
+	h, _ := newTaskTestHub(t, th, func(cfg *config.HubConfig) {
+		cfg.Node = &config.NodeConfig{
+			ID:           "local-proj-host",
+			Name:         "Local Proj Host",
+			PriorityTier: config.PeerPriorityPrimary,
+			Workspaces: []config.NodeWorkspaceConfig{
+				{
+					ID:        "ws-alpha",
+					Name:      "WS Alpha",
+					Path:      projDir,
+					ProjectID: "proj-alpha",
+					IsGit:     true,
+				},
+			},
+		}
+		cfg.Projects = []project.ProjectConfig{
+			{
+				ID:            "proj-alpha",
+				Name:          "Alpha Project",
+				DefaultBranch: "main",
+			},
+		}
+		cfg.Bots[0].PermissionMode = config.PermissionModeAuto
+	})
+
+	// 1. Spawn task with distinct ProjectID ("proj-alpha") and WorkspaceID ("ws-alpha").
+	tk, err := h.SpawnTask(ctx, TaskSpawnRequest{
+		BotID:       "ops",
+		Prompt:      "turn 1 in proj-alpha",
+		ProjectID:   "proj-alpha",
+		WorkspaceID: "ws-alpha",
+		Isolation:   state.TaskIsolationCurrent,
+		Delivery:    state.TaskDeliverySilent,
+	})
+	if err != nil {
+		t.Fatalf("SpawnTask failed: %v", err)
+	}
+	done1, err := h.WaitTask(ctx, tk.ID)
+	if err != nil || done1.Status != state.TaskStatusCompleted {
+		t.Fatalf("unexpected turn 1 completion: %+v err=%v", done1, err)
+	}
+
+	// Verify durable EventTaskCreated payload recorded the real ProjectID ("proj-alpha"), not WorkspaceID.
+	steps, err := h.DurableStepLog().LoadSteps(ctx, tk.ID)
+	if err != nil || len(steps) == 0 {
+		t.Fatalf("LoadSteps failed: len=%d err=%v", len(steps), err)
+	}
+	var gotInput durableTaskInput
+	if err := json.Unmarshal(steps[0].Payload, &gotInput); err != nil {
+		t.Fatalf("unmarshal durableTaskInput: %v", err)
+	}
+	if gotInput.ProjectID != "proj-alpha" {
+		t.Fatalf("expected durableTaskInput.ProjectID == %q, got %q (workspace=%q)", "proj-alpha", gotInput.ProjectID, gotInput.WorkspaceID)
+	}
+	if gotInput.WorkspaceID != "ws-alpha" {
+		t.Fatalf("expected durableTaskInput.WorkspaceID == %q, got %q", "ws-alpha", gotInput.WorkspaceID)
+	}
+
+	// 2. Send follow-up turn to the completed worker task, wait for it to enter execution, then cancel it.
+	fuTask, err := h.SendToTask(ctx, tk.ID, "turn 2 follow-up that will be cancelled")
+	if err != nil {
+		t.Fatalf("SendToTask failed: %v", err)
+	}
+	select {
+	case <-followUpStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for follow-up turn to start")
+	}
+
+	lease, hasLease := h.DurableTaskLease(tk.ID)
+	if !hasLease {
+		t.Fatal("expected active durable lease during running follow-up turn")
+	}
+	expectedFollowUpStream := fmt.Sprintf("%s:followup:%d", tk.ID, fuTask.DispatchSeq)
+	if lease.TaskID != expectedFollowUpStream {
+		t.Fatalf("expected follow-up lease TaskID %q, got %q", expectedFollowUpStream, lease.TaskID)
+	}
+
+	if _, err := h.CancelTask(tk.ID); err != nil {
+		t.Fatalf("CancelTask on follow-up failed: %v", err)
+	}
+	cancelledTask, err := h.WaitTask(ctx, tk.ID)
+	if err != nil || cancelledTask.Status != state.TaskStatusCancelled {
+		t.Fatalf("expected cancelled follow-up task, got %+v err=%v", cancelledTask, err)
+	}
+
+	// Verify the :followup:<dispatchSeq> continuation durable stream transitioned to StateCancelled
+	// while the completed parent durable snapshot remains intact.
+	fuSnap, err := h.GetDurableTaskSnapshot(ctx, expectedFollowUpStream)
+	if err != nil {
+		t.Fatalf("GetDurableTaskSnapshot(%q) failed: %v", expectedFollowUpStream, err)
+	}
+	if fuSnap.State != durable.StateCancelled {
+		t.Fatalf("expected follow-up durable stream %q state == %s, got %s", expectedFollowUpStream, durable.StateCancelled, fuSnap.State)
+	}
+	if fuSnap.LeaseEpoch <= lease.Epoch {
+		t.Fatalf("expected cancel to bump follow-up LeaseEpoch > %d, got %d", lease.Epoch, fuSnap.LeaseEpoch)
+	}
+	parentSnap, err := h.GetDurableTaskSnapshot(ctx, tk.ID)
+	if err != nil || parentSnap.State != durable.StateCompleted {
+		t.Fatalf("expected completed parent durable snapshot intact, got %+v err=%v", parentSnap, err)
+	}
 }

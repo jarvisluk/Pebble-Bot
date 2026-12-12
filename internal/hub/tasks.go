@@ -478,6 +478,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 
 	placementRec := taskPlacementRecord{
 		Decision:          decision,
+		ProjectID:         rawProjectID,
 		TargetDeviceID:    rawDeviceID,
 		TargetWorkspaceID: rawWorkspaceID,
 		TargetWorkdir:     rawWorkdir,
@@ -2332,10 +2333,12 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 						_, _ = h.store.MarkDeliveriesDead(state.DeliveryTargetTask, task.ID)
 					}
 					h.tasksMu.Unlock()
+					durableRun.finishCancelled("task cancelled")
 					run.invokeOnFinished(latest)
 					return
 				}
 				h.tasksMu.Unlock()
+				durableRun.finishCancelled("task cancelled")
 				h.finalizeTaskCancelled(&task, run, req, dispatchSeq)
 				return
 			}
@@ -2387,10 +2390,12 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			h.tasksMu.Unlock()
 			_ = run.markFinishing()
 			if alreadyCancelled {
+				durableRun.finishCancelled("task cancelled")
 				h.removeRemoteBridge(task.ID)
 				run.invokeOnFinished(latest)
 				return
 			}
+			durableRun.finishCancelled("task cancelled")
 			h.finalizeTaskCancelled(&task, run, req, dispatchSeq)
 			return
 		}
@@ -2582,6 +2587,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 					_ = h.store.IncrementRippleStats(task.RippleID, 1, turnCost)
 				}
 				h.removeRemoteBridge(task.ID)
+				durableRun.finishCancelled("task cancelled")
 				if task.RippleID != "" {
 					h.broadcastRippleUpdated(task.RippleID)
 				}
@@ -2593,6 +2599,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			if task.RippleID != "" && h.store != nil {
 				_ = h.store.IncrementRippleStats(task.RippleID, 1, turnCost)
 			}
+			durableRun.finishCancelled("task cancelled")
 			h.finalizeTaskCancelled(&task, run, req, dispatchSeq)
 			return
 		}
@@ -2652,6 +2659,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			}
 			h.tasksMu.Unlock()
 			_ = run.markFinishing()
+			durableRun.finishCancelled("task cancelled")
 			h.removeRemoteBridge(task.ID)
 			run.invokeOnFinished(curAfter)
 			return
@@ -2760,6 +2768,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			_, _ = h.store.MarkDeliveriesDead(state.DeliveryTargetTask, task.ID)
 		}
 		h.removeRemoteBridge(task.ID)
+		durableRun.finishCancelled("task cancelled")
 		if task.RippleID != "" {
 			h.broadcastRippleUpdated(task.RippleID)
 		}

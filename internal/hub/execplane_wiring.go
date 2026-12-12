@@ -26,6 +26,7 @@ const (
 
 type taskPlacementRecord struct {
 	Decision          execplane.PlacementDecision
+	ProjectID         string
 	TargetDeviceID    string
 	TargetWorkspaceID string
 	TargetWorkdir     string
@@ -489,6 +490,9 @@ func (h *Hub) persistCachedTaskPlacement(taskID, botID string) {
 		"effectiveScore":  d.EffectiveScore,
 		"reason":          d.Reason,
 	}
+	if rec.ProjectID != "" {
+		payload["projectId"] = rec.ProjectID
+	}
 	if rec.TargetDeviceID != "" {
 		payload["targetDeviceId"] = rec.TargetDeviceID
 	}
@@ -540,6 +544,7 @@ func (h *Hub) getTaskPlacementRecord(taskID string) (taskPlacementRecord, bool) 
 			HarnessFallback   bool                    `json:"harnessFallback"`
 			EffectiveScore    int                     `json:"effectiveScore"`
 			Reason            string                  `json:"reason"`
+			ProjectID         string                  `json:"projectId"`
 			TargetDeviceID    string                  `json:"targetDeviceId"`
 			TargetWorkspaceID string                  `json:"targetWorkspaceId"`
 			TargetWorkdir     string                  `json:"targetWorkdir"`
@@ -559,6 +564,7 @@ func (h *Hub) getTaskPlacementRecord(taskID string) (taskPlacementRecord, bool) 
 					EffectiveScore:  p.EffectiveScore,
 					Reason:          p.Reason,
 				},
+				ProjectID:         p.ProjectID,
 				TargetDeviceID:    p.TargetDeviceID,
 				TargetWorkspaceID: p.TargetWorkspaceID,
 				TargetWorkdir:     p.TargetWorkdir,
