@@ -719,7 +719,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		if trigger == "schedule" && effectiveSlotKind == "once" {
 			s.disableOneShotRoutine(botID, rid, sched)
 		}
-		return nil, nil
+		return watchOut.skippedRun, nil
 	}
 
 	log.Printf("[scheduler] firing %s/%s (%s)", botID, rid, trigger)
