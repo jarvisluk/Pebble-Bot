@@ -55,6 +55,47 @@ func (s *HTTPServer) resolveDesktopTarget(r *http.Request, bodyTarget string) st
 	return desktop.NormalizeTarget(t)
 }
 
+func desktopClientIDFromRequest(r *http.Request, bodyClientID string) string {
+	if id := strings.TrimSpace(bodyClientID); id != "" {
+		return id
+	}
+	if r == nil {
+		return ""
+	}
+	if id := strings.TrimSpace(r.Header.Get("X-Pebble-Client-Id")); id != "" {
+		return id
+	}
+	return strings.TrimSpace(r.URL.Query().Get("clientId"))
+}
+
+func (s *HTTPServer) normalizeCoordTarget(target string) string {
+	spec := desktop.ParseTarget(target)
+	if spec.IsLocalFor(s.selfHostID()) {
+		if spec.IsVirtualSlot() {
+			return "virtual:" + spec.VirtualSlot
+		}
+		return "local"
+	}
+	return spec.Raw
+}
+
+func writeControlHeldErr(w http.ResponseWriter, err error) {
+	var held *desktop.ErrControlHeld
+	if errors.As(err, &held) {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":           err.Error(),
+			"code":            "control_held",
+			"ownerClientId":   held.OwnerClientID,
+			"ownerClientName": held.OwnerClientName,
+		})
+		return
+	}
+	writeJSON(w, http.StatusConflict, map[string]any{
+		"error": err.Error(),
+		"code":  "control_held",
+	})
+}
+
 func withSlotArg(args map[string]any, slot string) map[string]any {
 	if slot == "" {
 		return args
@@ -516,17 +557,13 @@ func (s *HTTPServer) handleDesktopControlClaim(w http.ResponseWriter, r *http.Re
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
-	target := s.resolveDesktopTarget(r, body.Target)
-	st, err := s.desktopCoord().ClaimControl(target, body.ClientID, body.ClientName, body.Force)
+	target := s.normalizeCoordTarget(s.resolveDesktopTarget(r, body.Target))
+	clientID := desktopClientIDFromRequest(r, body.ClientID)
+	st, err := s.desktopCoord().ClaimControl(target, clientID, body.ClientName, body.Force)
 	if err != nil {
 		var held *desktop.ErrControlHeld
 		if errors.As(err, &held) {
-			writeJSON(w, http.StatusConflict, map[string]any{
-				"error":           err.Error(),
-				"code":            "control_held",
-				"ownerClientId":   held.OwnerClientID,
-				"ownerClientName": held.OwnerClientName,
-			})
+			writeControlHeldErr(w, err)
 			return
 		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -544,8 +581,9 @@ func (s *HTTPServer) handleDesktopControlRelease(w http.ResponseWriter, r *http.
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
-	target := s.resolveDesktopTarget(r, body.Target)
-	st := s.desktopCoord().ReleaseControl(target, body.ClientID)
+	target := s.normalizeCoordTarget(s.resolveDesktopTarget(r, body.Target))
+	clientID := desktopClientIDFromRequest(r, body.ClientID)
+	st := s.desktopCoord().ReleaseControl(target, clientID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "screen": st})
 }
 
@@ -798,6 +836,7 @@ func (s *HTTPServer) handleDesktopWindows(w http.ResponseWriter, r *http.Request
 func (s *HTTPServer) handleDesktopFocus(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Target   string `json:"target"`
+		ClientID string `json:"clientId"`
 		App      string `json:"app"`
 		WindowID string `json:"windowId"`
 	}
@@ -806,6 +845,12 @@ func (s *HTTPServer) handleDesktopFocus(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	target := s.resolveDesktopTarget(r, body.Target)
+	coordTarget := s.normalizeCoordTarget(target)
+	clientID := desktopClientIDFromRequest(r, body.ClientID)
+	if err := s.desktopCoord().AllowManualInput(coordTarget, clientID); err != nil {
+		writeControlHeldErr(w, err)
+		return
+	}
 	spec := desktop.ParseTarget(target)
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 	defer cancel()

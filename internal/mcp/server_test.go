@@ -1448,3 +1448,113 @@ func TestServeStdioBoundedConcurrencyAndSerializedWriter(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPDesktopTaskAsyncParameterAndResponse(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config", "bots.json")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte(`{"desktopModel":"anthropic/claude-haiku-4-5","bots":[{"id":"assistant"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu        sync.Mutex
+		gotByGoal = make(map[string]map[string]any)
+	)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost && r.URL.Path == "/api/desktop/task" {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			goal, _ := body["goal"].(string)
+			mu.Lock()
+			gotByGoal[goal] = body
+			mu.Unlock()
+			if asyncFlag, _ := body["async"].(bool); asyncFlag {
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = w.Write([]byte(`{"ok":true,"async":true,"taskId":"tsk_desk_async_1","status":"queued","target":"local","mode":"desktop","message":"Desktop task started in background."}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"ok":true,"text":"sync completed"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer api.Close()
+
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_task","arguments":{"goal":"export report","mode":"desktop","nodeId":"local","async":true}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"desktop_task","arguments":{"goal":"quick check","mode":"browser","async":false}}}`,
+		"",
+	}, "\n")
+	var out bytes.Buffer
+	srv := NewServerWithConfig(api.URL, "assistant", cfgPath)
+	if err := srv.ServeStdio(context.Background(), strings.NewReader(input), &out); err != nil {
+		t.Fatalf("ServeStdio failed: %v", err)
+	}
+	byID, _ := responsesByID(t, out.String())
+	if !strings.Contains(byID["1"], `"desktop_task"`) || !strings.Contains(byID["1"], `"async"`) {
+		t.Fatalf("expected desktop_task schema to expose async parameter:\n%s", byID["1"])
+	}
+	assertToolSetEquals(t, parseListedToolNames(t, byID["1"]), CoreToolNames())
+
+	var asyncCallResp struct {
+		Result struct {
+			IsError bool `json:"isError"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(byID["2"]), &asyncCallResp); err != nil {
+		t.Fatalf("unmarshal async call resp: %v", err)
+	}
+	if asyncCallResp.Result.IsError || len(asyncCallResp.Result.Content) == 0 {
+		t.Fatalf("expected async desktop_task to succeed, got: %s", byID["2"])
+	}
+	var payload struct {
+		TaskID  string `json:"taskId"`
+		Status  string `json:"status"`
+		Target  string `json:"target"`
+		Mode    string `json:"mode"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(asyncCallResp.Result.Content[0].Text), &payload); err != nil {
+		t.Fatalf("expected structured JSON in async desktop_task response, got %q: %v", asyncCallResp.Result.Content[0].Text, err)
+	}
+	if payload.TaskID != "tsk_desk_async_1" || payload.Status != "queued" || payload.Target != "local" || payload.Mode != "desktop" || payload.Message == "" {
+		t.Fatalf("unexpected async desktop_task payload: %+v", payload)
+	}
+	if !strings.Contains(byID["3"], "sync completed") {
+		t.Fatalf("expected sync desktop_task to return text directly, got: %s", byID["3"])
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(gotByGoal) != 2 {
+		t.Fatalf("expected 2 HTTP desktop_task calls, got %d (%#v)", len(gotByGoal), gotByGoal)
+	}
+	asyncReq := gotByGoal["export report"]
+	if gotAsync, _ := asyncReq["async"].(bool); !gotAsync || asyncReq["botId"] != "assistant" {
+		t.Fatalf("expected async request to carry async=true and botId=assistant, got %#v", asyncReq)
+	}
+	syncReq := gotByGoal["quick check"]
+	if gotAsync, _ := syncReq["async"].(bool); gotAsync {
+		t.Fatalf("expected sync request not to carry async=true, got %#v", syncReq)
+	}
+
+	// computer_use workers must still be blocked from calling desktop_task even with async=true.
+	t.Setenv("PEBBLE_MCP_ROLE", "computer_use")
+	var cuOut bytes.Buffer
+	cuSrv := NewServerWithConfig(api.URL, "assistant", cfgPath)
+	cuIn := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_task","arguments":{"goal":"nested","async":true}}}` + "\n"
+	if err := cuSrv.ServeStdio(context.Background(), strings.NewReader(cuIn), &cuOut); err != nil {
+		t.Fatalf("ServeStdio(computer_use) failed: %v", err)
+	}
+	if !strings.Contains(cuOut.String(), `"isError":true`) || !strings.Contains(cuOut.String(), "computer-use worker") {
+		t.Fatalf("expected computer_use to reject async desktop_task, got: %s", cuOut.String())
+	}
+}

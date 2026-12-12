@@ -12,6 +12,7 @@ import (
 	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,10 +21,13 @@ import (
 
 	"github.com/coder/websocket"
 
+	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
+	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/state"
 )
 
 type testFakeStreamCtrl struct {
@@ -1498,4 +1502,295 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestDesktopControlLeaseEnforcedInHTTPAndV2ControlWS(t *testing.T) {
+	t.Parallel()
+	srv, _ := newTestServer(t, `{"http":{"apiToken":"lease-tok"},"bots":[{"id":"a","name":"A"}]}`)
+	srv.desktopCoord().SetControlLeaseTTL(120 * time.Millisecond)
+
+	var (
+		inMu     sync.Mutex
+		recorded []desktop.UnifiedInput
+	)
+	srv.v2LocalHooks = &desktopV2LocalHooks{
+		displayMetrics: func(context.Context, string) desktop.DisplayMetrics {
+			return desktop.DisplayMetrics{LogicalWidth: 1280, LogicalHeight: 720, PixelWidth: 1280, PixelHeight: 720}
+		},
+		permissions: func(context.Context, string) V2PermissionsState {
+			return V2PermissionsState{ScreenRecording: "granted", Accessibility: "granted"}
+		},
+		sendInput: func(_ context.Context, _ string, ev desktop.UnifiedInput) error {
+			inMu.Lock()
+			recorded = append(recorded, ev)
+			inMu.Unlock()
+			return nil
+		},
+		clipboardSet: func(context.Context, string, string) error {
+			return nil
+		},
+	}
+
+	mux := srv.srv.Handler
+	doJSON := func(method, path, body, headerClientID string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		r.Host = "127.0.0.1:3789"
+		r.Header.Set("Origin", "http://127.0.0.1:3789")
+		r.Header.Set("Authorization", "Bearer lease-tok")
+		if headerClientID != "" {
+			r.Header.Set("X-Pebble-Client-Id", headerClientID)
+		}
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, r)
+		return rr
+	}
+
+	// Disable local OS HID injection for the HTTP portion so we never synthesize real OS events on host.
+	if err := srv.localDesk().SetStreamInput(context.Background(), false); err != nil {
+		t.Fatalf("SetStreamInput(false): %v", err)
+	}
+
+	// Claim control for client-a.
+	claimRec := doJSON(http.MethodPost, "/api/desktop/control/claim", `{"target":"local","clientId":"client-a","clientName":"MacBook"}`, "")
+	if claimRec.Code != http.StatusOK {
+		t.Fatalf("claim client-a = %d: %s", claimRec.Code, claimRec.Body.String())
+	}
+
+	// HTTP input from client-b (via header), client-b (via payload), or unidentified must return 409 control_held.
+	for name, tc := range map[string]struct {
+		body   string
+		header string
+	}{
+		"header_other":  {body: `{"target":"local","kind":"key","key":"a"}`, header: "client-b"},
+		"payload_other": {body: `{"target":"local","clientId":"client-b","kind":"key","key":"a"}`, header: ""},
+		"unidentified":  {body: `{"target":"local","kind":"key","key":"a"}`, header: ""},
+	} {
+		rec := doJSON(http.MethodPost, "/api/desktop/input", tc.body, tc.header)
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"code":"control_held"`) || !strings.Contains(rec.Body.String(), `"ownerClientId":"client-a"`) {
+			t.Fatalf("%s: POST /api/desktop/input = %d %s, want 409 control_held", name, rec.Code, rec.Body.String())
+		}
+	}
+
+	// HTTP focus from client-b is also blocked with 409 control_held.
+	focusRec := doJSON(http.MethodPost, "/api/desktop/focus", `{"target":"local","app":"Finder"}`, "client-b")
+	if focusRec.Code != http.StatusConflict || !strings.Contains(focusRec.Body.String(), `"code":"control_held"`) {
+		t.Fatalf("POST /api/desktop/focus by non-owner = %d %s, want 409 control_held", focusRec.Code, focusRec.Body.String())
+	}
+
+	// HTTP input from lease owner client-a passes AllowManualInput (hits streamInputDisabled 400, not 409)
+	// and refreshes HeartbeatControl past the 120ms TTL.
+	for i := 0; i < 4; i++ {
+		time.Sleep(45 * time.Millisecond)
+		rec := doJSON(http.MethodPost, "/api/desktop/input", `{"target":"local","kind":"key","key":"a"}`, "client-a")
+		if rec.Code == http.StatusConflict {
+			t.Fatalf("lease owner client-a refresh #%d got 409 control_held: %s", i, rec.Body.String())
+		}
+	}
+	if st := srv.desktopCoord().ScreenState("local"); st.Owner != desktop.OwnerHumanManual || st.OwnerClientID != "client-a" {
+		t.Fatalf("expected client-a lease kept alive via HTTP input heartbeat, got %+v", st)
+	}
+
+	// Re-enable stream input for V2 control WS tests (uses mocked v2LocalHooks.sendInput).
+	if err := srv.localDesk().SetStreamInput(context.Background(), true); err != nil {
+		t.Fatalf("SetStreamInput(true): %v", err)
+	}
+
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+
+	dialCtrl := func(headerClientID, query string) *websocket.Conn {
+		t.Helper()
+		hdr := http.Header{"Authorization": []string{"Bearer lease-tok"}}
+		if headerClientID != "" {
+			hdr.Set("X-Pebble-Client-Id", headerClientID)
+		}
+		u := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/desktop/v2/control/ws?target=local" + query
+		c, _, err := websocket.Dial(ctx, u, &websocket.DialOptions{HTTPHeader: hdr})
+		if err != nil {
+			t.Fatalf("dial control ws (%s): %v", u, err)
+		}
+		// Consume hello frame.
+		if _, _, err := c.Read(ctx); err != nil {
+			t.Fatalf("read hello: %v", err)
+		}
+		return c
+	}
+
+	// Re-claim fresh lease for client-a before WS checks.
+	if _, err := srv.desktopCoord().ClaimControl("local", "client-a", "MacBook", true); err != nil {
+		t.Fatalf("re-claim client-a: %v", err)
+	}
+
+	ownerConn := dialCtrl("client-a", "")
+	defer ownerConn.CloseNow()
+	otherConn := dialCtrl("client-b", "")
+	defer otherConn.CloseNow()
+	anonConn := dialCtrl("", "")
+	defer anonConn.CloseNow()
+
+	// Non-owner client-b and anonymous WS clients receive input_ack{ok:false, code:"control_held"}.
+	for name, c := range map[string]*websocket.Conn{"client-b": otherConn, "anon": anonConn} {
+		if err := c.Write(ctx, websocket.MessageText, []byte(`{"type":"input","id":11,"event":{"kind":"key","key":"x"}}`)); err != nil {
+			t.Fatalf("%s write input: %v", name, err)
+		}
+		_, rawAck, err := c.Read(ctx)
+		if err != nil {
+			t.Fatalf("%s read input_ack: %v", name, err)
+		}
+		var ack V2InputAckMsg
+		if json.Unmarshal(rawAck, &ack) != nil || ack.ID != 11 || ack.OK || ack.Code != "control_held" {
+			t.Fatalf("%s expected control_held ack, got %s", name, string(rawAck))
+		}
+	}
+
+	// Non-owner clipboard_set is also blocked with code:"control_held".
+	if err := otherConn.Write(ctx, websocket.MessageText, []byte(`{"type":"clipboard_set","id":12,"text":"hijack"}`)); err != nil {
+		t.Fatalf("client-b clipboard_set write: %v", err)
+	}
+	_, rawClip, err := otherConn.Read(ctx)
+	if err != nil {
+		t.Fatalf("client-b clipboard_set read: %v", err)
+	}
+	var clipAck V2ClipboardDataMsg
+	if json.Unmarshal(rawClip, &clipAck) != nil || clipAck.ID != 12 || clipAck.OK || clipAck.Code != "control_held" {
+		t.Fatalf("expected control_held on clipboard_set, got %s", string(rawClip))
+	}
+
+	// Verify no blocked input reached the underlying input hook.
+	inMu.Lock()
+	blockedCount := len(recorded)
+	inMu.Unlock()
+	if blockedCount != 0 {
+		t.Fatalf("expected 0 injected events from non-owner clients, got %d", blockedCount)
+	}
+
+	// Lease owner client-a sends inputs past the 120ms TTL, keeping lease alive via auto HeartbeatControl.
+	for i := 1; i <= 4; i++ {
+		time.Sleep(45 * time.Millisecond)
+		msg := fmt.Sprintf(`{"type":"input","id":%d,"event":{"kind":"key","key":"a"}}`, 20+i)
+		if err := ownerConn.Write(ctx, websocket.MessageText, []byte(msg)); err != nil {
+			t.Fatalf("owner write #%d: %v", i, err)
+		}
+		_, rawAck, err := ownerConn.Read(ctx)
+		if err != nil {
+			t.Fatalf("owner read ack #%d: %v", i, err)
+		}
+		var ack V2InputAckMsg
+		if json.Unmarshal(rawAck, &ack) != nil || !ack.OK || ack.ID != uint64(20+i) {
+			t.Fatalf("owner ack #%d failed: %s", i, string(rawAck))
+		}
+	}
+	if st := srv.desktopCoord().ScreenState("local"); st.Owner != desktop.OwnerHumanManual || st.OwnerClientID != "client-a" {
+		t.Fatalf("expected client-a lease still active after WS input heartbeats, got %+v", st)
+	}
+
+	// After releasing control, client-b succeeds immediately with ok=true.
+	srv.desktopCoord().ReleaseControl("local", "client-a")
+	if err := otherConn.Write(ctx, websocket.MessageText, []byte(`{"type":"input","id":31,"event":{"kind":"key","key":"z"}}`)); err != nil {
+		t.Fatalf("client-b post-release write: %v", err)
+	}
+	_, rawAck, err := otherConn.Read(ctx)
+	if err != nil {
+		t.Fatalf("client-b post-release read: %v", err)
+	}
+	var postAck V2InputAckMsg
+	if json.Unmarshal(rawAck, &postAck) != nil || !postAck.OK || postAck.ID != 31 {
+		t.Fatalf("expected client-b ok=true after release, got %s", string(rawAck))
+	}
+}
+
+type asyncHTTPDesktopHarness struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (a *asyncHTTPDesktopHarness) Kind() string                             { return "opencode" }
+func (a *asyncHTTPDesktopHarness) Label() string                            { return "OpenCode" }
+func (a *asyncHTTPDesktopHarness) Models(context.Context) ([]string, error) { return nil, nil }
+func (a *asyncHTTPDesktopHarness) Close()                                   {}
+func (a *asyncHTTPDesktopHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	select {
+	case <-a.started:
+	default:
+		close(a.started)
+	}
+	select {
+	case <-a.release:
+		return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "async_1", Text: "async desktop done"}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestDesktopTaskHTTPAsyncRoute(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ah := &asyncHTTPDesktopHarness{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	reg := harness.NewRegistry()
+	reg.Register(ah)
+
+	cfg := &config.HubConfig{
+		ProjectRoot:    tmp,
+		SharedDir:      filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:      filepath.Join(tmp, "sessions.json"),
+		DesktopHarness: "opencode",
+		DesktopModel:   "anthropic/claude-haiku-4-5",
+		Bots: []config.BotConfig{
+			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"},
+		},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+	h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return time.Minute, true })
+
+	s := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	defer s.Shutdown(t.Context())
+
+	start := time.Now()
+	req := httptest.NewRequest(http.MethodPost, "/api/desktop/task", bytes.NewBufferString(`{"botId":"ops","nodeId":"local","goal":"run background ui job","async":true}`))
+	req.Host = "127.0.0.1:3789"
+	rec := httptest.NewRecorder()
+	s.srv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST /api/desktop/task async=true = %d: %s", rec.Code, rec.Body.String())
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("async HTTP desktop_task blocked for %v", elapsed)
+	}
+	var resp struct {
+		OK      bool   `json:"ok"`
+		Async   bool   `json:"async"`
+		TaskID  string `json:"taskId"`
+		Status  string `json:"status"`
+		Target  string `json:"target"`
+		Mode    string `json:"mode"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal async response: %v", err)
+	}
+	if !resp.OK || !resp.Async || resp.TaskID == "" || resp.Status == "" || resp.Target != "local" || resp.Mode != "desktop" || resp.Message == "" {
+		t.Fatalf("unexpected async desktop_task response: %+v", resp)
+	}
+
+	select {
+	case <-ah.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("async desktop worker did not start")
+	}
+	close(ah.release)
+
+	doneTask, err := h.WaitTask(context.Background(), resp.TaskID)
+	if err != nil || doneTask.Status != state.TaskStatusCompleted {
+		t.Fatalf("WaitTask(%s) = %+v err=%v", resp.TaskID, doneTask, err)
+	}
 }

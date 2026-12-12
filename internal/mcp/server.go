@@ -662,7 +662,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "desktop_task",
-			"description": "Delegate a multi-step desktop GUI or web/browser task to an isolated lightweight computer-use worker (runs on the configured low-cost desktopModel). Use mode='desktop' (default) for visible desktop GUI or takeover-ready visible browser tasks, or mode='browser' for background/headless web browsing and scraping without locking the visible screen.",
+			"description": "Delegate a multi-step desktop GUI or web/browser task to an isolated lightweight computer-use worker (runs on the configured low-cost desktopModel). Use mode='desktop' (default) for visible desktop GUI or takeover-ready visible browser tasks, or mode='browser' for background/headless web browsing and scraping without locking the visible screen. Set async=true to launch in the background and return immediately without blocking this turn.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -686,6 +686,10 @@ func toolDefinitions() []map[string]any {
 					"timeoutSec": map[string]any{
 						"type":        "integer",
 						"description": "Optional timeout in seconds.",
+					},
+					"async": map[string]any{
+						"type":        "boolean",
+						"description": "Optional. When true, launch the desktop/browser worker in the background and return {taskId, status, target, mode, message} immediately without blocking this turn.",
 					},
 				},
 				"required": []string{"goal"},
@@ -1419,19 +1423,70 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			NodeID     string `json:"nodeId"`
 			App        string `json:"app"`
 			TimeoutSec int    `json:"timeoutSec"`
+			Async      bool   `json:"async"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return "goal is required", true
 		}
-		body, err := s.client.DesktopTask(ctx, pebbleapi.DesktopTaskRequest{
-			Goal:       args.Goal,
-			Mode:       args.Mode,
-			NodeID:     args.NodeID,
-			App:        args.App,
-			TimeoutSec: args.TimeoutSec,
-		})
+		var (
+			body []byte
+			err  error
+		)
+		if args.Async {
+			if err := s.client.Check(pebbleapi.CapDesktopTask, "desktop_task"); err != nil {
+				return err.Error(), true
+			}
+			if s.client.SelfBotID() == "" {
+				return "caller bot ID is unknown", true
+			}
+			if strings.TrimSpace(args.Goal) == "" {
+				return "goal is required", true
+			}
+			payload := map[string]any{
+				"botId":      s.client.SelfBotID(),
+				"nodeId":     args.NodeID,
+				"goal":       args.Goal,
+				"app":        args.App,
+				"timeoutSec": args.TimeoutSec,
+				"async":      true,
+			}
+			if mode := strings.TrimSpace(args.Mode); mode != "" {
+				payload["mode"] = mode
+			}
+			body, err = s.client.DoJSON(ctx, http.MethodPost, "/api/desktop/task", payload)
+		} else {
+			body, err = s.client.DesktopTask(ctx, pebbleapi.DesktopTaskRequest{
+				Goal:       args.Goal,
+				Mode:       args.Mode,
+				NodeID:     args.NodeID,
+				App:        args.App,
+				TimeoutSec: args.TimeoutSec,
+			})
+		}
 		if err != nil {
 			return err.Error(), true
+		}
+		if args.Async {
+			var asyncResp struct {
+				TaskID  string `json:"taskId"`
+				Status  string `json:"status"`
+				Target  string `json:"target"`
+				Mode    string `json:"mode"`
+				Message string `json:"message"`
+			}
+			if json.Unmarshal(body, &asyncResp) == nil && asyncResp.TaskID != "" {
+				out, merr := json.MarshalIndent(map[string]any{
+					"taskId":  asyncResp.TaskID,
+					"status":  asyncResp.Status,
+					"target":  asyncResp.Target,
+					"mode":    asyncResp.Mode,
+					"message": asyncResp.Message,
+				}, "", "  ")
+				if merr == nil {
+					return string(out), false
+				}
+			}
+			return pebbleapi.PrettyJSON(body), false
 		}
 		var resp struct {
 			Text string `json:"text"`
