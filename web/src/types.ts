@@ -8,6 +8,7 @@ export interface PermissionCapabilities {
   modes?: PermissionMode[];
   interactiveApproval?: boolean;
   supportsAllowAlways?: boolean;
+  supportsNativeSandbox?: boolean;
 }
 
 export interface PermissionOption {
@@ -189,6 +190,7 @@ export interface BotStatus {
   projectTarget?: string;
   browserMode?: 'auto' | 'isolated' | 'attach' | string;
   permissionMode?: PermissionMode;
+  workspaceSandbox?: boolean;
   coordinatorCanApprove?: boolean;
   allowedProjects?: string[];
   sessionContext?: SessionContextConfig;
@@ -211,6 +213,7 @@ export interface CreateBotRequest {
   projectTarget?: string;
   browserMode?: 'auto' | 'isolated' | 'attach' | string;
   permissionMode?: PermissionMode;
+  workspaceSandbox?: boolean;
   coordinatorCanApprove?: boolean;
   allowedProjects?: string[];
 }
@@ -228,6 +231,7 @@ export interface BotUpdate {
   projectTarget?: string;
   browserMode?: 'auto' | 'isolated' | 'attach' | string;
   permissionMode?: PermissionMode;
+  workspaceSandbox?: boolean;
   coordinatorCanApprove?: boolean;
   allowedProjects?: string[];
   sessionContext?: SessionContextConfig;
@@ -286,6 +290,7 @@ export interface HarnessInfo {
   summary?: string;
   supportsCompact?: boolean;
   permissions?: PermissionCapabilities;
+  permissionCapabilities?: PermissionCapabilities;
   install?: {
     command?: string;
     url?: string;
@@ -304,6 +309,25 @@ export interface SetupTaskStatus {
   updatedAt?: number;
 }
 
+export type PriorityTier = 'primary' | 'standard' | 'on_demand' | 'client_only';
+
+export interface NodeSettings {
+  id?: string;
+  name?: string;
+  priorityTier?: PriorityTier | string;
+  priorityWeight?: number;
+}
+
+export interface MeshStatus {
+  enabled: boolean;
+  peerId?: string;
+  listenAddrs?: string[];
+  relayAddr?: string;
+  connectedPeers?: string[];
+  eventLogCount?: number;
+  error?: string;
+}
+
 export interface SettingsData {
   onboarding?: {
     completed?: boolean;
@@ -319,6 +343,8 @@ export interface SettingsData {
   desktopHarness?: string;
   desktopModel?: string;
   canResetDesktopMode?: boolean;
+  node?: NodeSettings;
+  mesh?: MeshStatus;
   harnesses: HarnessInfo[];
 }
 
@@ -444,6 +470,11 @@ export interface NodeInfo {
   workspaces?: NodeWorkspace[];
   maxPermissionMode?: PermissionMode | string;
   activeTaskIds?: string[];
+  priorityTier?: PriorityTier | string;
+  priorityWeight?: number;
+  activeTaskCount?: number;
+  onBattery?: boolean;
+  rttMs?: number;
 }
 
 export interface SlashCommandItem {
@@ -477,6 +508,10 @@ export interface LocalNodeState {
   status: string;
   name?: string;
   permissions?: string[];
+  priorityTier?: PriorityTier | string;
+  priorityWeight?: number;
+  localNodePriorityTier?: PriorityTier | string;
+  localNodePriorityWeight?: number;
 }
 
 export interface TailcatStatus {
@@ -793,7 +828,6 @@ export interface DesktopTarget {
   hostId?: string;
   slot?: string;
   supported?: boolean;
-  webrtcAvailable?: boolean;
   virtual?: boolean;
   virtualSupported?: boolean;
   protocolVersion?: number;
@@ -818,7 +852,6 @@ export interface DesktopWindow {
 
 export interface DesktopHostStatus {
   supported?: boolean;
-  webrtcAvailable?: boolean;
   screenRecording?: string;
   accessibility?: string;
   logicalX?: number;
@@ -933,6 +966,22 @@ export type BotTaskStatus =
   | 'cancelled';
 export type BotTaskDelivery = 'wake' | 'receipt' | 'silent';
 
+export type TaskPlacementMode =
+  | 'local_same_peer'
+  | 'remote_same_peer'
+  | 'split_git_sync'
+  | 'split_remote_shell'
+  | 'split_remote_tools';
+
+export interface TaskPlacementView {
+  mode: TaskPlacementMode | string;
+  agentHostId?: string;
+  agentHostName?: string;
+  targetDeviceId?: string;
+  targetDeviceName?: string;
+  reason?: string;
+}
+
 export interface BotTask {
   id: string;
   botId: string;
@@ -941,6 +990,7 @@ export interface BotTask {
   prompt: string;
   status: BotTaskStatus | string;
   deviceId: string;
+  placement?: TaskPlacementView;
   harness?: string;
   model?: string;
   permissionMode?: PermissionMode | string;
@@ -988,6 +1038,7 @@ export type BotTaskEventType =
   | 'approval'
   | 'question'
   | 'takeover'
+  | 'placement'
   | 'error';
 
 export interface BotTaskEvent {
@@ -1206,6 +1257,8 @@ export interface ClusterHostView {
   lastSyncAt?: string;
   allowPeerView: boolean;
   allowPeerControl: boolean;
+  priorityTier?: PriorityTier | string;
+  priorityWeight?: number;
   activeBots?: ClusterBotBadge[];
 }
 
@@ -1222,6 +1275,11 @@ export interface ClusterNodeView {
   compatReason?: string;
   requiredVersion?: string;
   online: boolean;
+  priorityTier?: PriorityTier | string;
+  priorityWeight?: number;
+  activeTaskCount?: number;
+  onBattery?: boolean;
+  rttMs?: number;
   permissions?: string[];
   workspaces?: NodeWorkspace[];
   maxPermissionMode?: string;
@@ -1269,6 +1327,7 @@ export interface ClusterStatus {
   nodes: ClusterNodeView[];
   mobileClients: ClusterMobileView[];
   conflicts: SyncConflictDetail[];
+  mesh?: MeshStatus;
   lastMergeSummary?: string;
   lastMergedAt?: string;
 }

@@ -3,12 +3,15 @@ import test from 'node:test';
 import {
   activeTasksForStrip,
   formatCloneAttributionLabel,
+  formatTaskPlacement,
+  isSplitPlacementMode,
   isTaskActive,
   isTaskTerminal,
   isTaskWaiting,
   resolveRemoteDeviceName,
   taskDisplayTitle,
   taskElapsedMs,
+  taskRoutingModeKey,
   taskStatusTone,
   tasksForStageLauncher,
   upsertTaskList,
@@ -169,4 +172,141 @@ test('formatCloneAttributionLabel prefers taskAlias, falls back to taskTitle the
     'Sub-bot: tsk_42'
   );
   assert.equal(formatCloneAttributionLabel({}, tEn), null);
+});
+
+test('formatTaskPlacement formats same-peer and split routing modes in EN and zh-CN', () => {
+  const tEn = (k, vars) => translate('en', k, vars);
+  const tZh = (k, vars) => translate('zh-CN', k, vars);
+  const nodes = [
+    { id: 'mac-studio', name: 'Mac Studio', connected: true },
+    { id: 'linux-gpu', name: 'Linux-GPU', connected: true },
+  ];
+
+  assert.equal(formatTaskPlacement({ deviceId: 'local' }, nodes, tEn), null);
+  assert.equal(isSplitPlacementMode('local_same_peer'), false);
+  assert.equal(isSplitPlacementMode('remote_same_peer'), false);
+  assert.equal(isSplitPlacementMode('split_git_sync'), true);
+  assert.equal(isSplitPlacementMode('split_remote_shell'), true);
+  assert.equal(isSplitPlacementMode('split_remote_tools'), true);
+  assert.equal(taskRoutingModeKey('local_same_peer'), 'taskRoutingLocalSamePeer');
+  assert.equal(taskRoutingModeKey('remote_same_peer'), 'taskRoutingRemoteSamePeer');
+  assert.equal(taskRoutingModeKey('split_git_sync'), 'taskRoutingSplitGitSync');
+  assert.equal(taskRoutingModeKey('split_remote_shell'), 'taskRoutingSplitRemoteShell');
+  assert.equal(taskRoutingModeKey('split_remote_tools'), 'taskRoutingSplitRemoteTools');
+
+  const localEn = formatTaskPlacement(
+    {
+      deviceId: 'local',
+      placement: { mode: 'local_same_peer', agentHostId: 'local', targetDeviceId: 'local' },
+    },
+    nodes,
+    tEn
+  );
+  assert.equal(localEn.isSplit, false);
+  assert.equal(localEn.modeLabel, 'Direct (Local)');
+  assert.equal(localEn.agentHostLabel, 'Local');
+  assert.equal(localEn.targetDeviceLabel, 'Local');
+
+  const remoteEn = formatTaskPlacement(
+    {
+      deviceId: 'linux-gpu',
+      placement: {
+        mode: 'remote_same_peer',
+        agentHostId: 'linux-gpu',
+        targetDeviceId: 'linux-gpu',
+      },
+    },
+    nodes,
+    tEn
+  );
+  assert.equal(remoteEn.isSplit, false);
+  assert.equal(remoteEn.modeLabel, 'Direct on Target');
+  assert.equal(remoteEn.targetDeviceLabel, 'Linux-GPU');
+  assert.equal(remoteEn.summary, 'Linux-GPU');
+
+  const splitEn = formatTaskPlacement(
+    {
+      deviceId: 'linux-gpu',
+      placement: {
+        mode: 'split_git_sync',
+        agentHostId: 'mac-studio',
+        agentHostName: 'Mac Studio',
+        targetDeviceId: 'linux-gpu',
+        targetDeviceName: 'Linux-GPU',
+        reason: 'target_missing_cli',
+      },
+    },
+    nodes,
+    tEn
+  );
+  assert.equal(splitEn.isSplit, true);
+  assert.equal(splitEn.modeLabel, 'Git Sync');
+  assert.equal(splitEn.summary, 'Runs on Mac Studio → Linux-GPU');
+  assert.equal(splitEn.reason, 'target_missing_cli');
+
+  const splitZh = formatTaskPlacement(
+    {
+      deviceId: 'linux-gpu',
+      placement: {
+        mode: 'split_remote_shell',
+        agentHostId: 'mac-studio',
+        targetDeviceId: 'linux-gpu',
+      },
+    },
+    nodes,
+    tZh
+  );
+  assert.equal(splitZh.isSplit, true);
+  assert.equal(splitZh.modeLabel, '远程 Shell 执行');
+  assert.equal(splitZh.summary, '在 Mac Studio 运行 → 操作 Linux-GPU');
+
+  const splitToolsZh = formatTaskPlacement(
+    {
+      deviceId: 'linux-gpu',
+      placement: {
+        mode: 'split_remote_tools',
+        agentHostName: 'Mac Studio',
+        targetDeviceName: 'Linux-GPU',
+      },
+    },
+    nodes,
+    tZh
+  );
+  assert.equal(splitToolsZh.modeLabel, '远程工具执行');
+  assert.equal(splitToolsZh.summary, '在 Mac Studio 运行 → 操作 Linux-GPU');
+});
+
+test('upsertTaskList preserves existing placement when subsequent update omits placement', () => {
+  const initial = [
+    {
+      id: 't1',
+      botId: 'b1',
+      kind: 'worker',
+      prompt: 'run',
+      status: 'running',
+      deviceId: 'linux-gpu',
+      delivery: 'receipt',
+      createdAt: '2026-11-26T10:00:00Z',
+      placement: {
+        mode: 'split_git_sync',
+        agentHostId: 'mac-studio',
+        agentHostName: 'Mac Studio',
+        targetDeviceId: 'linux-gpu',
+        targetDeviceName: 'Linux-GPU',
+      },
+    },
+  ];
+  const updated = upsertTaskList(initial, {
+    id: 't1',
+    botId: 'b1',
+    kind: 'worker',
+    prompt: 'run',
+    status: 'completed',
+    deviceId: 'linux-gpu',
+    delivery: 'receipt',
+    createdAt: '2026-11-26T10:00:00Z',
+  });
+  assert.equal(updated[0].status, 'completed');
+  assert.equal(updated[0].placement?.mode, 'split_git_sync');
+  assert.equal(updated[0].placement?.agentHostName, 'Mac Studio');
 });

@@ -14,6 +14,7 @@ import {
   executeClusterJoin,
   fetchBotTasks,
   fetchContextStats,
+  fetchMeshStatus,
   fetchProject,
   fetchProjectDiff,
   fetchProjectLog,
@@ -26,12 +27,14 @@ import {
   isWorktreeUnlandedError,
   landRippleMember,
   landTask,
+  patchNodePriority,
   previewClusterJoin,
   retireRippleMember,
   rollbackTask,
   safeHttpsUrl,
   setUnauthorizedHandler,
   updateBot,
+  updateLocalNodeSettings,
   updateRipple,
   syncProject,
   updateProject,
@@ -617,6 +620,40 @@ test('createBot, updateBot, previewClusterJoin, and executeClusterJoin encode pa
           'repo-remote': { strategy: 'unify_remote_id' },
         },
       },
+    },
+  ]);
+});
+
+test('mesh status, local node settings, and node priority patch helpers target Wave 3 endpoints', async (t) => {
+  const calls = [];
+  mockFetch(t, async (path, init) => {
+    calls.push({
+      path,
+      method: init?.method || 'GET',
+      body: init?.body ? JSON.parse(init.body) : undefined,
+    });
+    return jsonResponse({ ok: true });
+  });
+
+  await fetchMeshStatus();
+  await updateLocalNodeSettings({ priorityTier: 'primary' });
+  await patchNodePriority('node/gpu-1', { priorityTier: 'on_demand', priorityWeight: 20 });
+
+  assert.deepEqual(calls, [
+    {
+      path: '/api/mesh/status',
+      method: 'GET',
+      body: undefined,
+    },
+    {
+      path: '/api/settings',
+      method: 'PUT',
+      body: { node: { priorityTier: 'primary' } },
+    },
+    {
+      path: '/api/nodes/node%2Fgpu-1',
+      method: 'PATCH',
+      body: { priorityTier: 'on_demand', priorityWeight: 20 },
     },
   ]);
 });
