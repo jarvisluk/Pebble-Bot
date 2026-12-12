@@ -288,7 +288,7 @@ export default function App() {
   }, [markCapUnsupported, showToast]);
 
   const handleSaveUpdateConfig = useCallback(
-    async (patch: { autoCheck?: boolean; interval?: string; channel?: string }) => {
+    async (patch: { autoCheck?: boolean; autoFollowPeers?: boolean; interval?: string; channel?: string }) => {
       try {
         const st = await saveUpdateConfig(patch);
         setUpdateStatus(st);

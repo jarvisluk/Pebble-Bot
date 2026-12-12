@@ -17,7 +17,7 @@ interface GeneralTabProps {
   onCheckUpdates: () => Promise<void>;
   onApplyUpdate: () => Promise<void>;
   onCancelUpdate: () => Promise<void>;
-  onSaveUpdateConfig: (patch: { autoCheck?: boolean; interval?: string; channel?: string }) => Promise<void>;
+  onSaveUpdateConfig: (patch: { autoCheck?: boolean; autoFollowPeers?: boolean; interval?: string; channel?: string }) => Promise<void>;
   onReopenUnbox: () => void;
 }
 
@@ -78,6 +78,13 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   const applyingText = (() => {
     switch (state) {
       case 'downloading':
+        if (updateStatus?.sourcePeer) {
+          return t('updateDownloadingFromPeer', {
+            version: targetVerLabel,
+            peer: updateStatus.sourcePeer,
+            progress: updateStatus?.progress ?? 0,
+          });
+        }
         return t('updateDownloading', { version: targetVerLabel, progress: updateStatus?.progress ?? 0 });
       case 'verifying':
         return t('updateVerifying', { version: targetVerLabel });
@@ -110,6 +117,10 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
         return t('updateErrNotWritable');
       case 'asset_not_found':
         return t('updateErrAssetNotFound');
+      case 'bundle_incompatible':
+        return t('updateErrBundleIncompatible');
+      case 'peer_unavailable':
+        return t('updateErrPeerUnavailable');
       case 'checksum_mismatch':
         return t('updateErrChecksum');
       case 'verify_failed':
@@ -128,6 +139,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   })();
 
   const autoCheck = updateStatus?.config?.autoCheck ?? true;
+  const autoFollowPeers = updateStatus?.config?.autoFollowPeers ?? true;
   const interval = updateStatus?.config?.interval || '6h';
   const channel = updateStatus?.config?.channel || 'stable';
 
@@ -306,6 +318,20 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
                     aria-checked={autoCheck}
                     className={`sw${autoCheck ? ' on' : ''}`}
                     onClick={() => void onSaveUpdateConfig({ autoCheck: !autoCheck })}
+                  />
+                </div>
+              </div>
+
+              <div className="set-row">
+                <label htmlFor="sUpdateAutoFollowPeers" className="set-row-lbl">{t('updateAutoFollowPeers')}</label>
+                <div className="set-row-ctrl">
+                  <button
+                    type="button"
+                    id="sUpdateAutoFollowPeers"
+                    role="switch"
+                    aria-checked={autoFollowPeers}
+                    className={`sw${autoFollowPeers ? ' on' : ''}`}
+                    onClick={() => void onSaveUpdateConfig({ autoFollowPeers: !autoFollowPeers })}
                   />
                 </div>
               </div>

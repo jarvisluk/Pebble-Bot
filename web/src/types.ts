@@ -326,6 +326,9 @@ export interface ServerInfo {
   protocolVersion: number;
   minClientProtocol?: number;
   minNodeProtocol?: number;
+  minPeerVersion?: string;
+  minNodeVersion?: string;
+  minClientVersion?: string;
   version?: string;
   commit?: string;
   hostId?: string;
@@ -337,6 +340,7 @@ export type UpdateInterval = '30m' | '1h' | '6h' | '24h';
 
 export interface UpdateConfig {
   autoCheck: boolean;
+  autoFollowPeers?: boolean;
   interval: UpdateInterval | string;
   channel: UpdateChannel | string;
   proxy?: string;
@@ -385,6 +389,7 @@ export interface UpdateStatus {
   selfUpdateReason?: string;
   installKind?: string;
   targetVersion?: string;
+  sourcePeer?: string;
   localSource?: boolean;
   progress?: number;
   drain?: UpdateDrainStatus;
@@ -424,6 +429,12 @@ export interface NodeInfo {
   protocolVersion?: number;
   capabilities?: string[];
   version?: string;
+  installKind?: string;
+  selfUpdateSupported?: boolean;
+  updateState?: string;
+  compatStatus?: string;
+  compatReason?: string;
+  requiredVersion?: string;
   connected: boolean;
   reconnecting?: boolean;
   transport?: 'ws' | 'poll' | string;
@@ -1173,6 +1184,15 @@ export interface ClusterHostView {
   name: string;
   os?: string;
   arch?: string;
+  version?: string;
+  commit?: string;
+  installKind?: string;
+  minPeerVersion?: string;
+  updateState?: string;
+  selfBundleSupported?: boolean;
+  compatStatus?: string;
+  compatReason?: string;
+  requiredVersion?: string;
   priority: number;
   rank: number;
   isSelf: boolean;
@@ -1189,6 +1209,13 @@ export interface ClusterNodeView {
   name: string;
   os?: string;
   arch?: string;
+  version?: string;
+  installKind?: string;
+  selfUpdateSupported?: boolean;
+  updateState?: string;
+  compatStatus?: string;
+  compatReason?: string;
+  requiredVersion?: string;
   online: boolean;
   permissions?: string[];
   workspaces?: NodeWorkspace[];
@@ -1228,6 +1255,10 @@ export interface ClusterStatus {
   selfHostId: string;
   activeHostId: string;
   roleState: string;
+  version?: string;
+  minPeerVersion?: string;
+  minNodeVersion?: string;
+  minClientVersion?: string;
   offline?: boolean;
   hosts: ClusterHostView[];
   nodes: ClusterNodeView[];
@@ -1357,6 +1388,11 @@ export interface ClusterJoinPreviewResponse {
   ok: boolean;
   dryRun: boolean;
   remoteHostId: string;
+  remoteVersion?: string;
+  remoteMinPeerVersion?: string;
+  compatStatus?: string;
+  compatReason?: string;
+  requiredVersion?: string;
   plan: JoinMergePlan;
   remoteManifest: ClusterManifest | null;
 }

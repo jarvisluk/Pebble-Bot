@@ -76,8 +76,9 @@ func newDesktop(dir string) *desktop {
 
 func (d *desktop) hostHooks() desktophost.Hooks {
 	return desktophost.Hooks{
-		ServeLocal: d.serveLocal,
-		OnChange:   func(snap desktophost.Snapshot) { d.syncTrayFromSnapshot(snap) },
+		ServeLocal:      d.serveLocal,
+		OnUpdateRestart: d.requestUpdateRestart,
+		OnChange:        func(snap desktophost.Snapshot) { d.syncTrayFromSnapshot(snap) },
 		OnModeURL:  func(u string) { d.setWindowURL(u) },
 		OnReset:    func() { d.setWindowURL("/desktop-setup") },
 		OnOpenURL: func(u string) {

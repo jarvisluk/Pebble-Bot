@@ -8,6 +8,9 @@ struct ServerInfo: Codable, Equatable {
     var protocolVersion: Int
     var minClientProtocol: Int?
     var minNodeProtocol: Int?
+    var minPeerVersion: String? = nil
+    var minNodeVersion: String? = nil
+    var minClientVersion: String? = nil
     var version: String?
     var commit: String?
     var hostId: String?
@@ -886,6 +889,12 @@ struct NodeInfo: Codable, Identifiable, Hashable {
     var protocolVersion: Int?
     var capabilities: [String]?
     var version: String?
+    var installKind: String? = nil
+    var selfUpdateSupported: Bool? = nil
+    var updateState: String? = nil
+    var compatStatus: String? = nil
+    var compatReason: String? = nil
+    var requiredVersion: String? = nil
     var connected: Bool?
     var reconnecting: Bool?
     var transport: String?
@@ -1558,6 +1567,15 @@ struct ClusterHostView: Decodable, Identifiable, Hashable {
     var name: String
     var os: String?
     var arch: String?
+    var version: String? = nil
+    var commit: String? = nil
+    var installKind: String? = nil
+    var minPeerVersion: String? = nil
+    var updateState: String? = nil
+    var selfBundleSupported: Bool? = nil
+    var compatStatus: String? = nil
+    var compatReason: String? = nil
+    var requiredVersion: String? = nil
     var priority: Int
     var rank: Int
     var isSelf: Bool
@@ -1576,6 +1594,13 @@ struct ClusterNodeView: Decodable, Identifiable, Hashable {
     var name: String?
     var os: String?
     var arch: String?
+    var version: String? = nil
+    var installKind: String? = nil
+    var selfUpdateSupported: Bool? = nil
+    var updateState: String? = nil
+    var compatStatus: String? = nil
+    var compatReason: String? = nil
+    var requiredVersion: String? = nil
     var online: Bool
     var permissions: [String]?
     var workspaces: [NodeWorkspace]?
@@ -1618,6 +1643,10 @@ struct ClusterStatus: Decodable, Equatable {
     var selfHostId: String
     var activeHostId: String
     var roleState: String
+    var version: String? = nil
+    var minPeerVersion: String? = nil
+    var minNodeVersion: String? = nil
+    var minClientVersion: String? = nil
     var offline: Bool?
     var hosts: [ClusterHostView]
     var nodes: [ClusterNodeView]
@@ -1853,6 +1882,11 @@ struct ClusterJoinPreviewResponse: Decodable {
     var ok: Bool?
     var dryRun: Bool?
     var remoteHostId: String?
+    var remoteVersion: String? = nil
+    var remoteMinPeerVersion: String? = nil
+    var compatStatus: String? = nil
+    var compatReason: String? = nil
+    var requiredVersion: String? = nil
     var plan: JoinMergePlan
     var remoteManifest: ClusterManifest?
 }
@@ -2091,6 +2125,7 @@ struct PendingChatInsert: Equatable {
 
 struct UpdateConfig: Codable, Equatable {
     var autoCheck: Bool
+    var autoFollowPeers: Bool? = nil
     var interval: String
     var channel: String
     var proxy: String?
@@ -2130,6 +2165,7 @@ struct UpdateStatus: Codable, Equatable {
     var selfUpdateReason: String?
     var installKind: String?
     var targetVersion: String?
+    var sourcePeer: String? = nil
     var localSource: Bool?
     var progress: Int?
     var drain: UpdateDrainStatus?

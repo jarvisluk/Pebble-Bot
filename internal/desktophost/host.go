@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/tunnel"
+	"bot-hub/internal/update"
 	"context"
 	"encoding/json"
 	"net"
@@ -23,6 +24,7 @@ type Prefs struct {
 	NodeID              string               `json:"nodeId,omitempty"`
 	NodeName            string               `json:"nodeName,omitempty"`
 	AllowNode           bool                 `json:"allowNode,omitempty"`
+	AutoUpdate          *bool                `json:"autoUpdate,omitempty"`
 	NodePerms           []string             `json:"nodePerms"`
 	NodeWorkspaces      []node.NodeWorkspace `json:"nodeWorkspaces,omitempty"`
 	TailscaleBound      bool                 `json:"tailscaleBound,omitempty"`
@@ -61,11 +63,12 @@ type RemoteTarget struct {
 }
 
 type Hooks struct {
-	ServeLocal func(ctx context.Context, dir string) error
-	OnChange   func(Snapshot)
-	OnModeURL  func(url string)
-	OnReset    func()
-	OnOpenURL  func(url string)
+	ServeLocal      func(ctx context.Context, dir string) error
+	OnChange        func(Snapshot)
+	OnModeURL       func(url string)
+	OnReset         func()
+	OnOpenURL       func(url string)
+	OnUpdateRestart func(update.RestartRequest)
 }
 
 type Host struct {

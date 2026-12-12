@@ -811,6 +811,7 @@
   background: var(--sage-ink);
 }
 .dev-state-dot.busy { background: var(--busy); }
+.dev-state-dot.bad { background: var(--danger); }
 
 .dev-matrix-stage {
   position: relative;
@@ -920,6 +921,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.dev-chip-sub.bad { color: var(--danger); }
 .dev-chip-port {
   width: 7px;
   height: 7px;

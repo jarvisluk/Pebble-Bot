@@ -4,17 +4,31 @@
 
 ## 1. 版本号规范（SemVer + 单调构建号）
 
-全仓统一使用 **Semantic Versioning 2.0.0**（从 `0.1.0` 起步）与单调递增整数 `build`（从 `1` 起步），单一真源为根目录 [`version.json`](../../version.json)：
+全仓统一使用 **Semantic Versioning 2.0.0**（从 `0.1.0` 起步）、单调递增整数 `build`（从 `1` 起步）以及**互联兼容下限 `compat`**，单一真源为根目录 [`version.json`](../../version.json)：
 
 ```json
 {
   "version": "0.1.0",
-  "build": 1
+  "build": 1,
+  "compat": {
+    "minPeerVersion": "0.1.0",
+    "minNodeVersion": "0.1.0",
+    "minClientVersion": "0.1.0"
+  }
 }
 ```
 
 - **正式版**：`X.Y.Z`（例如 `0.2.0`、`1.0.0`），对应 Git Tag `vX.Y.Z`。
 - **预发布通道**：`X.Y.Z-alpha.N`、`X.Y.Z-beta.N`、`X.Y.Z-rc.N`（例如 `0.2.0-rc.1`），对应 Git Tag `vX.Y.Z-rc.1`；发布到 GitHub Release 时自动标记为 `prerelease`。
+- **互联兼容下限（`compat`）**：
+  - `minPeerVersion`：Peer Hub 集群允许互通同步与选主的最低版本；低于该版本的对端会被排除出跨机同步与集群加入，并提示升级（但保留 `/api/meta`、`/api/cluster/status` 与 `/api/update/self-bundle` 更新逃生通道）。
+  - `minNodeVersion`：Remote Device Node 允许调度 Agent 任务与工作区同步的最低版本；低于该版本的节点会被标记为 `incompatible` 并拒绝派单，同时可自动通过 Hub 拉取更新自愈。
+  - `minClientVersion`：Web / Apple / Android 客户端的最低推荐兼容版本（随 `ServerInfo` 下发提示升级）。
+  - **发版抬升策略**：
+    - `patch`（`X.Y.Z`）：默认不抬升 `compat`，保持向后兼容；
+    - `minor`（`X.Y.0`）：无跨机协议/同步格式破坏性变更时保持兼容窗口；存在不兼容协议或同步 schema 变更时，通过 `python3 scripts/version.py bump minor --min-peer X.Y.0 --min-node X.Y.0` 或 `--raise-compat` 显式抬升；
+    - `major`（`X.0.0`）：破坏性大版本默认随发版抬升 `compat`；
+    - CI 的 `make version-check` 强制校验三项下限均 `<= version` 且与 `internal/protocol/protocol.go` 零漂移。
 - **Apple 适配规则**：App Store / TestFlight 不允许 `CFBundleShortVersionString` / `MARKETING_VERSION` 携带 `-rc.1` 等预发布后缀，因此 [`scripts/version.py`](../../scripts/version.py) 会自动将 `<base>`（`X.Y.Z`）写入 `MARKETING_VERSION` 与 `CFBundleShortVersionString`，并通过递增 `CURRENT_PROJECT_VERSION`（`build`）区分同一版本的不同构建包。
 
 ## 2. 单一真源同步目标
@@ -23,7 +37,7 @@
 
 | 目标文件 | 同步字段 | 来源字段 |
 |---|---|---|
-| [`internal/protocol/protocol.go`](../../internal/protocol/protocol.go) | `var AppVersion = "..."` | `version` |
+| [`internal/protocol/protocol.go`](../../internal/protocol/protocol.go) | `AppVersion`、`MinPeerVersion`、`MinNodeVersion`、`MinClientVersion` | `version` / `compat.*` |
 | [`web/package.json`](../../web/package.json) & [`web/package-lock.json`](../../web/package-lock.json) | `version` | `version` |
 | [`apps/apple/Config/Version.xcconfig`](../../apps/apple/Config/Version.xcconfig) | `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` | `base` / `build` |
 | [`apps/android/version.properties`](../../apps/android/version.properties) | `VERSION_NAME` / `VERSION_CODE` | `version` / `build` |

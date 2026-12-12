@@ -38,6 +38,7 @@ const (
 	FrameAgentApprovalReq  = "agent_approval_req"
 	FrameAgentQuestionReq  = "agent_question_req"
 	FrameProjectSyncPushed = "project_sync_pushed"
+	FrameUpdateStatus      = "update_status"
 
 	FrameHelloAck          = "hello_ack"
 	FrameRPCCall           = "rpc_call"
@@ -47,6 +48,7 @@ const (
 	FrameAgentApprovalResp = "agent_approval_resp"
 	FrameAgentQuestionResp = "agent_question_resp"
 	FrameProjectSyncNotify = "project_sync_notify"
+	FrameUpdateAvailable   = "update_available"
 )
 
 type WSFrame struct {
@@ -54,30 +56,56 @@ type WSFrame struct {
 	Payload json.RawMessage `json:"payload,omitempty"`
 }
 
+type NodeUpdateOffer struct {
+	Version             string `json:"version"`
+	Commit              string `json:"commit,omitempty"`
+	OS                  string `json:"os,omitempty"`
+	Arch                string `json:"arch,omitempty"`
+	InstallKind         string `json:"installKind,omitempty"`
+	MinNodeVersion      string `json:"minNodeVersion,omitempty"`
+	SelfBundleAvailable bool   `json:"selfBundleAvailable,omitempty"`
+}
+
+type NodeUpdateStatusPayload struct {
+	State         string `json:"state"`
+	TargetVersion string `json:"targetVersion,omitempty"`
+	Progress      int    `json:"progress,omitempty"`
+	Error         string `json:"error,omitempty"`
+	ErrorCode     string `json:"errorCode,omitempty"`
+}
+
 type WSHelloPayload struct {
-	ID                string            `json:"id"`
-	Name              string            `json:"name,omitempty"`
-	OS                string            `json:"os,omitempty"`
-	Arch              string            `json:"arch,omitempty"`
-	Hostname          string            `json:"hostname,omitempty"`
-	HomeDir           string            `json:"homeDir,omitempty"`
-	Permissions       []string          `json:"permissions,omitempty"`
-	ProtocolVersion   int               `json:"protocolVersion,omitempty"`
-	Capabilities      []string          `json:"capabilities,omitempty"`
-	Version           string            `json:"version,omitempty"`
-	Harnesses         []NodeHarnessInfo `json:"harnesses,omitempty"`
-	Workspaces        []NodeWorkspace   `json:"workspaces,omitempty"`
-	MaxPermissionMode string            `json:"maxPermissionMode,omitempty"`
-	ActiveTaskIDs     []string          `json:"activeTaskIds,omitempty"`
+	ID                  string            `json:"id"`
+	Name                string            `json:"name,omitempty"`
+	OS                  string            `json:"os,omitempty"`
+	Arch                string            `json:"arch,omitempty"`
+	Hostname            string            `json:"hostname,omitempty"`
+	HomeDir             string            `json:"homeDir,omitempty"`
+	Permissions         []string          `json:"permissions,omitempty"`
+	ProtocolVersion     int               `json:"protocolVersion,omitempty"`
+	Capabilities        []string          `json:"capabilities,omitempty"`
+	Version             string            `json:"version,omitempty"`
+	InstallKind         string            `json:"installKind,omitempty"`
+	SelfUpdateSupported bool              `json:"selfUpdateSupported,omitempty"`
+	UpdateState         string            `json:"updateState,omitempty"`
+	Harnesses           []NodeHarnessInfo `json:"harnesses,omitempty"`
+	Workspaces          []NodeWorkspace   `json:"workspaces,omitempty"`
+	MaxPermissionMode   string            `json:"maxPermissionMode,omitempty"`
+	ActiveTaskIDs       []string          `json:"activeTaskIds,omitempty"`
 }
 
 type WSHelloAckPayload struct {
-	OK              bool     `json:"ok"`
-	NodeID          string   `json:"nodeId,omitempty"`
-	ProtocolVersion int      `json:"protocolVersion"`
-	Capabilities    []string `json:"capabilities,omitempty"`
-	GracePeriodSec  int      `json:"gracePeriodSec,omitempty"`
-	Error           string   `json:"error,omitempty"`
+	OK              bool             `json:"ok"`
+	NodeID          string           `json:"nodeId,omitempty"`
+	ProtocolVersion int              `json:"protocolVersion"`
+	Version         string           `json:"version,omitempty"`
+	MinNodeVersion  string           `json:"minNodeVersion,omitempty"`
+	CompatStatus    string           `json:"compatStatus,omitempty"`
+	RequiredVersion string           `json:"requiredVersion,omitempty"`
+	UpdateOffer     *NodeUpdateOffer `json:"updateOffer,omitempty"`
+	Capabilities    []string         `json:"capabilities,omitempty"`
+	GracePeriodSec  int              `json:"gracePeriodSec,omitempty"`
+	Error           string           `json:"error,omitempty"`
 }
 
 type WSPingPayload struct {
@@ -537,11 +565,17 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 	graceSec := int(r.disconnectGracePeriod.Seconds())
 	r.mu.Unlock()
 
+	offer := r.currentUpdateOffer()
 	if err := wsc.writeFrameImmediate(ctx, FrameHelloAck, WSHelloAckPayload{
 		OK:              true,
 		NodeID:          nodeID,
 		ProtocolVersion: protocol.CurrentProtocol,
-		Capabilities:    protocol.NormalizeCapabilities([]string{protocol.CapNodeWS, protocol.CapNodeAgentExec, protocol.CapNodeWorkspaces, protocol.CapNodeProjectSync, protocol.CapNodeWorktrees}),
+		Version:         offer.Version,
+		MinNodeVersion:  offer.MinNodeVersion,
+		CompatStatus:    info.CompatStatus,
+		RequiredVersion: info.RequiredVersion,
+		UpdateOffer:     &offer,
+		Capabilities:    protocol.NormalizeCapabilities([]string{protocol.CapNodeWS, protocol.CapNodeAgentExec, protocol.CapNodeWorkspaces, protocol.CapNodeProjectSync, protocol.CapNodeWorktrees, protocol.CapNodeSelfUpdate}),
 		GracePeriodSec:  graceSec,
 	}); err != nil {
 		r.requeuePendingPromptFrames(nodeID, pendingPrompts)
@@ -686,6 +720,23 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 					go hook(nodeID, pushed)
 				}
 			}
+		case FrameUpdateStatus:
+			var upd NodeUpdateStatusPayload
+			if json.Unmarshal(frame.Payload, &upd) == nil {
+				r.mu.Lock()
+				changed := false
+				if e, ok := r.nodes[nodeID]; ok {
+					nextSt := strings.TrimSpace(upd.State)
+					if e.info.UpdateState != nextSt {
+						e.info.UpdateState = nextSt
+						changed = true
+					}
+				}
+				r.mu.Unlock()
+				if changed {
+					r.notify()
+				}
+			}
 		}
 	}
 }
@@ -741,6 +792,9 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 		maxPerm = norm
 	}
 
+	compat := protocol.EvaluateNodeCompat(ver, protocol.AppVersion, protocol.MinNodeVersion)
+	installKind := strings.TrimSpace(hello.InstallKind)
+	updateState := strings.TrimSpace(hello.UpdateState)
 	changed := !ok || !wasConnected || wasInGrace ||
 		e.info.Name != name ||
 		e.info.OS != hello.OS ||
@@ -749,6 +803,12 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 		e.info.HomeDir != hello.HomeDir ||
 		e.info.ProtocolVersion != proto ||
 		e.info.Version != ver ||
+		e.info.InstallKind != installKind ||
+		e.info.SelfUpdateSupported != hello.SelfUpdateSupported ||
+		e.info.UpdateState != updateState ||
+		e.info.CompatStatus != compat.Status ||
+		e.info.CompatReason != compat.Reason ||
+		e.info.RequiredVersion != compat.RequiredVersion ||
 		e.info.MaxPermissionMode != maxPerm ||
 		!slices.Equal(e.info.Capabilities, caps) ||
 		!slices.Equal(e.info.Permissions, perms) ||
@@ -756,20 +816,26 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 		!equalNodeWorkspaces(e.info.Workspaces, hello.Workspaces)
 
 	e.info = NodeInfo{
-		ID:                id,
-		Name:              name,
-		OS:                hello.OS,
-		Arch:              hello.Arch,
-		Hostname:          hello.Hostname,
-		HomeDir:           hello.HomeDir,
-		Permissions:       perms,
-		ProtocolVersion:   proto,
-		Capabilities:      caps,
-		Version:           ver,
-		Harnesses:         append([]NodeHarnessInfo(nil), hello.Harnesses...),
-		Workspaces:        cloneNodeWorkspaces(hello.Workspaces),
-		MaxPermissionMode: maxPerm,
-		ActiveTaskIDs:     append([]string(nil), hello.ActiveTaskIDs...),
+		ID:                  id,
+		Name:                name,
+		OS:                  hello.OS,
+		Arch:                hello.Arch,
+		Hostname:            hello.Hostname,
+		HomeDir:             hello.HomeDir,
+		Permissions:         perms,
+		ProtocolVersion:     proto,
+		Capabilities:        caps,
+		Version:             ver,
+		InstallKind:         installKind,
+		SelfUpdateSupported: hello.SelfUpdateSupported,
+		UpdateState:         updateState,
+		CompatStatus:        compat.Status,
+		CompatReason:        compat.Reason,
+		RequiredVersion:     compat.RequiredVersion,
+		Harnesses:           append([]NodeHarnessInfo(nil), hello.Harnesses...),
+		Workspaces:          cloneNodeWorkspaces(hello.Workspaces),
+		MaxPermissionMode:   maxPerm,
+		ActiveTaskIDs:       append([]string(nil), hello.ActiveTaskIDs...),
 	}
 	e.connected = true
 	e.lastSeen = now
@@ -940,7 +1006,7 @@ func (r *Registry) BroadcastProjectSyncNotify(ctx context.Context, payload Proje
 	r.mu.Lock()
 	var targets []target
 	for id, e := range r.nodes {
-		if id == exclude || e.ws == nil || !e.connected {
+		if id == exclude || e.ws == nil || !e.connected || e.info.IsIncompatible() {
 			continue
 		}
 		matched := false
@@ -975,6 +1041,21 @@ func (r *Registry) StartAgentTask(ctx context.Context, nodeID string, req AgentS
 	targetID, e, err := r.resolveConnectedNodeLocked(nodeID, PermAgent)
 	if err != nil {
 		return err
+	}
+	if e.info.IsIncompatible() {
+		ver := e.info.Version
+		minVer := e.info.RequiredVersion
+		if minVer == "" {
+			minVer = protocol.MinNodeVersion
+		}
+		r.mu.Unlock()
+		return &protocol.UpgradeError{
+			Code:           protocol.ErrCodeNodeVersionTooOld,
+			Message:        fmt.Sprintf("node %q version %s is too old; minimum required node version is %s", targetID, ver, minVer),
+			MinVersion:     minVer,
+			CurrentVersion: ver,
+			ServerVersion:  protocol.AppVersion,
+		}
 	}
 	if e.ws == nil {
 		r.mu.Unlock()

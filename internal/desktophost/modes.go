@@ -15,6 +15,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -337,18 +338,22 @@ func (h *Host) startRemote(ctx context.Context, rawLink, overrideToken string, d
 	}
 	perms := append([]string(nil), h.prefs.NodePerms...)
 	workspaces := append([]node.NodeWorkspace(nil), h.prefs.NodeWorkspaces...)
+	autoUpdate := h.prefs.AutoUpdate == nil || *h.prefs.AutoUpdate
 	h.mu.Unlock()
 
 	agent := node.NewAgent(node.AgentOptions{
-		NodeID:      nodeID,
-		Name:        nodeName,
-		BaseURL:     localURL,
-		Token:       tok,
-		Permissions: perms,
-		Workspaces:  workspaces,
-		Enabled:     allowNode,
-		HTTPClient:  &http.Client{Transport: tr},
-		OnState:     func() { h.notify() },
+		NodeID:          nodeID,
+		Name:            nodeName,
+		BaseURL:         localURL,
+		Token:           tok,
+		Permissions:     perms,
+		Workspaces:      workspaces,
+		Enabled:         allowNode,
+		HTTPClient:      &http.Client{Transport: tr},
+		AutoUpdate:      autoUpdate,
+		UpdateStateDir:  filepath.Join(h.dir, "state"),
+		OnUpdateRestart: h.hooks.OnUpdateRestart,
+		OnState:         func() { h.notify() },
 		OnWorkspacesChanged: func(ws []node.NodeWorkspace) {
 			h.mu.Lock()
 			h.prefs.NodeWorkspaces = append([]node.NodeWorkspace(nil), ws...)

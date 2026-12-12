@@ -383,6 +383,7 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
 
 export async function saveUpdateConfig(patch: {
   autoCheck?: boolean;
+  autoFollowPeers?: boolean;
   interval?: string;
   channel?: string;
   proxy?: string;
@@ -395,6 +396,7 @@ export async function applyUpdate(opts: {
   channel?: string;
   proxy?: string;
   drainTimeoutSec?: number;
+  fromPeer?: string;
 } = {}): Promise<UpdateStatus> {
   return api<UpdateStatus>('/api/update/apply', { method: 'POST', body: opts });
 }

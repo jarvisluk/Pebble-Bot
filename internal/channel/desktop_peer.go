@@ -526,6 +526,16 @@ type peerRoundTripper struct {
 }
 
 func (rt *peerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req != nil && (req.Header.Get(protocol.HeaderProtocol) == "" || req.Header.Get(protocol.HeaderVersion) == "") {
+		clone := req.Clone(req.Context())
+		if clone.Header.Get(protocol.HeaderProtocol) == "" {
+			clone.Header.Set(protocol.HeaderProtocol, strconv.Itoa(protocol.CurrentProtocol))
+		}
+		if clone.Header.Get(protocol.HeaderVersion) == "" {
+			clone.Header.Set(protocol.HeaderVersion, protocol.AppVersion)
+		}
+		req = clone
+	}
 	resp, err := rt.entry.transport.RoundTrip(req)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		rt.pool.evict(rt.entry)

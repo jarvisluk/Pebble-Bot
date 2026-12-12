@@ -22,6 +22,12 @@ const (
 var AppVersion = "0.1.0"
 
 var (
+	MinPeerVersion   = "0.1.0"
+	MinNodeVersion   = "0.1.0"
+	MinClientVersion = "0.1.0"
+)
+
+var (
 	BuildCommit = ""
 	BuildDate   = ""
 )
@@ -37,6 +43,10 @@ const (
 	ErrCodeNodeUpgradeRequired     = "node_upgrade_required"
 	ErrCodeProtocolUpgradeRequired = "protocol_upgrade_required"
 	ErrCodeCapabilityUnsupported   = "capability_unsupported"
+	ErrCodePeerVersionTooOld       = "peer_version_too_old"
+	ErrCodeLocalVersionTooOld      = "local_version_too_old"
+	ErrCodeNodeVersionTooOld       = "node_version_too_old"
+	ErrCodeClientVersionTooOld     = "client_version_too_old"
 )
 
 const (
@@ -54,15 +64,16 @@ const (
 	CapDesktopV2            = "desktop.v2"
 	CapDesktopV2HEVC        = "desktop.v2_hevc"
 	CapDesktopV2RemoteVideo = "desktop.v2_remote_video"
-	CapClusterFleet         = "cluster.fleet"
-	CapSyncV2               = "sync.v2"
-	CapStageFiles           = "stage.files"
-	CapStageTabs            = "stage.tabs"
-	CapQuestions            = "questions"
-	CapRoutines             = "routines"
-	CapProjects             = "projects"
-	CapUpdateCheck          = "update.check"
-	CapUpdateApply          = "update.apply"
+	CapClusterFleet      = "cluster.fleet"
+	CapClusterAutoUpdate = "cluster.auto_update"
+	CapSyncV2            = "sync.v2"
+	CapStageFiles        = "stage.files"
+	CapStageTabs         = "stage.tabs"
+	CapQuestions         = "questions"
+	CapRoutines          = "routines"
+	CapProjects          = "projects"
+	CapUpdateCheck       = "update.check"
+	CapUpdateApply       = "update.apply"
 )
 
 const (
@@ -77,6 +88,7 @@ const (
 	CapNodeWorkspaces         = "node.workspaces"
 	CapNodeProjectSync        = "node.project_sync"
 	CapNodeWorktrees          = "node.worktrees"
+	CapNodeSelfUpdate         = "node.self_update"
 )
 
 const (
@@ -89,6 +101,9 @@ type ServerInfo struct {
 	ProtocolVersion   int      `json:"protocolVersion"`
 	MinClientProtocol int      `json:"minClientProtocol"`
 	MinNodeProtocol   int      `json:"minNodeProtocol"`
+	MinPeerVersion    string   `json:"minPeerVersion,omitempty"`
+	MinNodeVersion    string   `json:"minNodeVersion,omitempty"`
+	MinClientVersion  string   `json:"minClientVersion,omitempty"`
 	HostID            string   `json:"hostId,omitempty"`
 	Version           string   `json:"version,omitempty"`
 	Commit            string   `json:"commit,omitempty"`
@@ -208,6 +223,7 @@ func ServerCapabilitiesWithOptions(opts ServerCapabilitiesOptions) []string {
 	caps := []string{
 		CapBotBrowserIsolation,
 		CapBotDesktopBinding,
+		CapClusterAutoUpdate,
 		CapClusterFleet,
 		CapDesktopControlV2,
 		CapDesktopDirectoryV2,
@@ -260,6 +276,9 @@ func BuildServerInfoWithOptions(opts ServerCapabilitiesOptions) ServerInfo {
 		ProtocolVersion:   CurrentProtocol,
 		MinClientProtocol: MinClientProtocol,
 		MinNodeProtocol:   MinNodeProtocol,
+		MinPeerVersion:    MinPeerVersion,
+		MinNodeVersion:    MinNodeVersion,
+		MinClientVersion:  MinClientVersion,
 		Version:           AppVersion,
 		Commit:            BuildCommit,
 		Capabilities:      ServerCapabilitiesWithOptions(opts),
@@ -278,6 +297,9 @@ type UpgradeError struct {
 	Message            string
 	RequiredCapability string
 	MinProtocol        int
+	MinVersion         string
+	CurrentVersion     string
+	ServerVersion      string
 }
 
 func (e *UpgradeError) Error() string {
@@ -304,6 +326,15 @@ func WriteErrorPayload(err error) map[string]any {
 		}
 		if ue.MinProtocol > 0 {
 			out["minProtocol"] = ue.MinProtocol
+		}
+		if ue.MinVersion != "" {
+			out["minVersion"] = ue.MinVersion
+		}
+		if ue.CurrentVersion != "" {
+			out["currentVersion"] = ue.CurrentVersion
+		}
+		if ue.ServerVersion != "" {
+			out["serverVersion"] = ue.ServerVersion
 		}
 		return out
 	}

@@ -53,7 +53,7 @@ interface SettingsViewProps {
   onCheckUpdates: () => Promise<void>;
   onApplyUpdate: () => Promise<void>;
   onCancelUpdate: () => Promise<void>;
-  onSaveUpdateConfig: (patch: { autoCheck?: boolean; interval?: string; channel?: string }) => Promise<void>;
+  onSaveUpdateConfig: (patch: { autoCheck?: boolean; autoFollowPeers?: boolean; interval?: string; channel?: string }) => Promise<void>;
   onToast: (msg: string) => void;
   onConfirm: (opts: ConfirmOptions) => void;
   onSettingsUpdated: (s: SettingsData) => void;

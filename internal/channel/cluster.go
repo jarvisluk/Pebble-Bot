@@ -21,25 +21,36 @@ import (
 	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
 	"bot-hub/internal/project"
+	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
 	"bot-hub/internal/syncer"
 	"bot-hub/internal/tunnel"
+	"bot-hub/internal/update"
 )
 
 type clusterHostView struct {
-	HostID           string            `json:"hostId"`
-	Name             string            `json:"name"`
-	OS               string            `json:"os,omitempty"`
-	Arch             string            `json:"arch,omitempty"`
-	Priority         int               `json:"priority"`
-	Rank             int               `json:"rank"`
-	IsSelf           bool              `json:"isSelf"`
-	RoleState        cluster.RoleState `json:"roleState"`
-	Online           bool              `json:"online"`
-	LastSyncAt       string            `json:"lastSyncAt,omitempty"`
-	AllowPeerView    bool              `json:"allowPeerView"`
-	AllowPeerControl bool              `json:"allowPeerControl"`
-	ActiveBots       []clusterBotBadge `json:"activeBots,omitempty"`
+	HostID              string            `json:"hostId"`
+	Name                string            `json:"name"`
+	OS                  string            `json:"os,omitempty"`
+	Arch                string            `json:"arch,omitempty"`
+	Version             string            `json:"version,omitempty"`
+	Commit              string            `json:"commit,omitempty"`
+	InstallKind         string            `json:"installKind,omitempty"`
+	MinPeerVersion      string            `json:"minPeerVersion,omitempty"`
+	UpdateState         string            `json:"updateState,omitempty"`
+	SelfBundleSupported bool              `json:"selfBundleSupported,omitempty"`
+	CompatStatus        string            `json:"compatStatus,omitempty"`
+	CompatReason        string            `json:"compatReason,omitempty"`
+	RequiredVersion     string            `json:"requiredVersion,omitempty"`
+	Priority            int               `json:"priority"`
+	Rank                int               `json:"rank"`
+	IsSelf              bool              `json:"isSelf"`
+	RoleState           cluster.RoleState `json:"roleState"`
+	Online              bool              `json:"online"`
+	LastSyncAt          string            `json:"lastSyncAt,omitempty"`
+	AllowPeerView       bool              `json:"allowPeerView"`
+	AllowPeerControl    bool              `json:"allowPeerControl"`
+	ActiveBots          []clusterBotBadge `json:"activeBots,omitempty"`
 }
 
 type clusterBotBadge struct {
@@ -51,15 +62,22 @@ type clusterBotBadge struct {
 }
 
 type clusterNodeView struct {
-	ID                string            `json:"id"`
-	Name              string            `json:"name"`
-	OS                string            `json:"os,omitempty"`
-	Arch              string            `json:"arch,omitempty"`
-	Online            bool              `json:"online"`
-	Permissions       []string          `json:"permissions,omitempty"`
-	Workspaces        []any             `json:"workspaces,omitempty"`
-	MaxPermissionMode string            `json:"maxPermissionMode,omitempty"`
-	ActiveBots        []clusterBotBadge `json:"activeBots,omitempty"`
+	ID                  string            `json:"id"`
+	Name                string            `json:"name"`
+	OS                  string            `json:"os,omitempty"`
+	Arch                string            `json:"arch,omitempty"`
+	Version             string            `json:"version,omitempty"`
+	InstallKind         string            `json:"installKind,omitempty"`
+	SelfUpdateSupported bool              `json:"selfUpdateSupported,omitempty"`
+	UpdateState         string            `json:"updateState,omitempty"`
+	CompatStatus        string            `json:"compatStatus,omitempty"`
+	CompatReason        string            `json:"compatReason,omitempty"`
+	RequiredVersion     string            `json:"requiredVersion,omitempty"`
+	Online              bool              `json:"online"`
+	Permissions         []string          `json:"permissions,omitempty"`
+	Workspaces          []any             `json:"workspaces,omitempty"`
+	MaxPermissionMode   string            `json:"maxPermissionMode,omitempty"`
+	ActiveBots          []clusterBotBadge `json:"activeBots,omitempty"`
 }
 
 type clusterMobileView struct {
@@ -104,59 +122,119 @@ func (s *HTTPServer) runFleetHeartbeatLoop(ctx context.Context) {
 	}
 }
 
-func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPeerConfig) (online bool, roleState cluster.RoleState, activeHostID string, activeHostOnline bool) {
+type peerProbeResult struct {
+	online              bool
+	roleState           cluster.RoleState
+	activeHostID        string
+	activeHostOnline    bool
+	version             string
+	commit              string
+	os                  string
+	arch                string
+	installKind         string
+	minPeerVersion      string
+	updateState         string
+	selfBundleSupported bool
+}
+
+func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPeerConfig) peerProbeResult {
 	pctx, cancel := context.WithTimeout(ctx, fleetPeerProbeTimeout)
 	defer cancel()
 	cli, base, tok, cleanup, err := s.dialPeerHTTP(pctx, p, fleetPeerProbeTimeout)
 	if err != nil {
-		return false, "", "", false
+		return peerProbeResult{}
 	}
 	defer cleanup()
 	req, err := http.NewRequestWithContext(pctx, http.MethodGet, base+"/api/cluster/status", nil)
 	if err != nil {
-		return false, "", "", false
+		return peerProbeResult{}
 	}
 	if tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	resp, err := cli.Do(req)
 	if err != nil {
-		return false, "", "", false
+		return peerProbeResult{}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return false, "", "", false
+		return peerProbeResult{}
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return false, "", "", false
+		return peerProbeResult{}
 	}
 	var payload struct {
-		ActiveHostID string            `json:"activeHostId"`
-		RoleState    cluster.RoleState `json:"roleState"`
-		Hosts        []struct {
-			HostID string `json:"hostId"`
-			Online bool   `json:"online"`
+		SelfHostID     string            `json:"selfHostId"`
+		ActiveHostID   string            `json:"activeHostId"`
+		RoleState      cluster.RoleState `json:"roleState"`
+		Version        string            `json:"version"`
+		MinPeerVersion string            `json:"minPeerVersion"`
+		Hosts          []struct {
+			HostID              string `json:"hostId"`
+			OS                  string `json:"os"`
+			Arch                string `json:"arch"`
+			Version             string `json:"version"`
+			Commit              string `json:"commit"`
+			InstallKind         string `json:"installKind"`
+			MinPeerVersion      string `json:"minPeerVersion"`
+			UpdateState         string `json:"updateState"`
+			SelfBundleSupported bool   `json:"selfBundleSupported"`
+			IsSelf              bool   `json:"isSelf"`
+			Online              bool   `json:"online"`
 		} `json:"hosts"`
 	}
 	if json.Unmarshal(raw, &payload) != nil {
-		return true, "", "", false
+		return peerProbeResult{online: true}
 	}
 	activeID := strings.TrimSpace(payload.ActiveHostID)
 	role := cluster.RoleState(strings.TrimSpace(string(payload.RoleState)))
-	activeOnline := false
-	if activeID != "" {
-		for _, h := range payload.Hosts {
-			if strings.TrimSpace(h.HostID) == activeID && h.Online {
-				activeOnline = true
-				break
+	res := peerProbeResult{
+		online:         true,
+		roleState:      role,
+		activeHostID:   activeID,
+		version:        strings.TrimSpace(payload.Version),
+		minPeerVersion: strings.TrimSpace(payload.MinPeerVersion),
+	}
+	if res.version == "" {
+		res.version = strings.TrimSpace(resp.Header.Get(protocol.HeaderVersion))
+	}
+	for _, h := range payload.Hosts {
+		hid := strings.TrimSpace(h.HostID)
+		if activeID != "" && hid == activeID && h.Online {
+			res.activeHostOnline = true
+		}
+		if h.IsSelf || (payload.SelfHostID != "" && hid == strings.TrimSpace(payload.SelfHostID)) || hid == p.ID {
+			if h.Version != "" {
+				res.version = strings.TrimSpace(h.Version)
+			}
+			if h.Commit != "" {
+				res.commit = strings.TrimSpace(h.Commit)
+			}
+			if h.OS != "" {
+				res.os = strings.TrimSpace(h.OS)
+			}
+			if h.Arch != "" {
+				res.arch = strings.TrimSpace(h.Arch)
+			}
+			if h.InstallKind != "" {
+				res.installKind = strings.TrimSpace(h.InstallKind)
+			}
+			if h.MinPeerVersion != "" {
+				res.minPeerVersion = strings.TrimSpace(h.MinPeerVersion)
+			}
+			if h.UpdateState != "" {
+				res.updateState = strings.TrimSpace(h.UpdateState)
+			}
+			if h.SelfBundleSupported {
+				res.selfBundleSupported = true
 			}
 		}
-		if !activeOnline && activeID == p.ID && role == cluster.RoleActive {
-			activeOnline = true
-		}
 	}
-	return true, role, activeID, activeOnline
+	if !res.activeHostOnline && activeID != "" && activeID == p.ID && role == cluster.RoleActive {
+		res.activeHostOnline = true
+	}
+	return res
 }
 
 func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
@@ -184,6 +262,7 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 	if s.hub != nil {
 		selfPriority, _, _, _ = s.hub.ClusterSyncSnapshot()
 	}
+	selfVersion := s.updateManager().CurrentVersion()
 
 	now := time.Now()
 	s.fleetObsMu.Lock()
@@ -199,19 +278,42 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		online, peerRole, peerActive, peerActiveOnline := s.probePeerClusterStatus(ctx, p)
+		pr := s.probePeerClusterStatus(ctx, p)
 		obs := cluster.PeerObservation{
-			HostID:           p.ID,
-			Priority:         p.Priority,
-			Online:           online,
-			RoleState:        peerRole,
-			ActiveHostID:     peerActive,
-			ActiveHostOnline: peerActiveOnline,
+			HostID:              p.ID,
+			Priority:            p.Priority,
+			Online:              pr.online,
+			RoleState:           pr.roleState,
+			ActiveHostID:        pr.activeHostID,
+			ActiveHostOnline:    pr.activeHostOnline,
+			Version:             pr.version,
+			Commit:              pr.commit,
+			OS:                  pr.os,
+			Arch:                pr.arch,
+			InstallKind:         pr.installKind,
+			MinPeerVersion:      pr.minPeerVersion,
+			UpdateState:         pr.updateState,
+			SelfBundleSupported: pr.selfBundleSupported,
 		}
-		if online {
+		if pr.online {
 			obs.LastSeenAt = now
+			compat := protocol.EvaluatePeerCompat(pr.version, pr.minPeerVersion, selfVersion, protocol.MinPeerVersion)
+			obs.CompatStatus = compat.Status
+			obs.CompatReason = compat.Reason
+			obs.RequiredVersion = compat.RequiredVersion
+			obs.Incompatible = compat.Status == protocol.CompatIncompatible
 		} else if prev, ok := prevObs[p.ID]; ok {
 			obs.LastSeenAt = prev.LastSeenAt
+			obs.Version = prev.Version
+			obs.Commit = prev.Commit
+			obs.OS = prev.OS
+			obs.Arch = prev.Arch
+			obs.InstallKind = prev.InstallKind
+			obs.MinPeerVersion = prev.MinPeerVersion
+			obs.CompatStatus = prev.CompatStatus
+			obs.CompatReason = prev.CompatReason
+			obs.RequiredVersion = prev.RequiredVersion
+			obs.Incompatible = prev.Incompatible
 		}
 		nextObs[p.ID] = obs
 		obsSlice = append(obsSlice, obs)
@@ -222,6 +324,79 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 	s.fleetObsMu.Unlock()
 
 	rt.Evaluate(selfHostID, selfPriority, obsSlice, now, fleetFailoverGrace)
+	s.maybeAutoFollowPeerUpdate(ctx, filtered, nextObs)
+}
+
+func (s *HTTPServer) maybeAutoFollowPeerUpdate(
+	ctx context.Context,
+	peers []config.SyncPeerConfig,
+	obsByID map[string]cluster.PeerObservation,
+) {
+	mgr := s.updateManager()
+	st := mgr.Status()
+	if !st.Config.AutoFollowPeers || !st.SelfUpdateSupported || update.IsApplyingState(st.State) {
+		return
+	}
+	for _, obs := range obsByID {
+		if obs.Online && (obs.UpdateState == update.StateDraining || obs.UpdateState == update.StateRestarting) {
+			return
+		}
+	}
+
+	selfVer := mgr.CurrentVersion()
+	selfTarget := mgr.InstallTarget()
+	var (
+		bestPeer    config.SyncPeerConfig
+		bestObs     cluster.PeerObservation
+		bestNative  bool
+		foundBest   bool
+	)
+	for _, p := range peers {
+		obs, ok := obsByID[p.ID]
+		if !ok || !obs.Online || strings.TrimSpace(obs.Version) == "" {
+			continue
+		}
+		candV, okV := update.ParseVersion(obs.Version)
+		if !okV {
+			continue
+		}
+		if st.Config.Channel == update.ChannelStable && len(candV.Prerelease) > 0 {
+			continue
+		}
+		if !update.IsNewer(candV.Normalized, selfVer) {
+			continue
+		}
+		nativeMatch := obs.SelfBundleSupported && canPeerServeNative(obs, runtime.GOOS, runtime.GOARCH, selfTarget.Kind)
+		if !foundBest {
+			bestPeer, bestObs, bestNative, foundBest = p, obs, nativeMatch, true
+			continue
+		}
+		bestV, _ := update.ParseVersion(bestObs.Version)
+		cmp := update.Compare(candV, bestV)
+		if cmp > 0 || (cmp == 0 && nativeMatch && !bestNative) {
+			bestPeer, bestObs, bestNative = p, obs, nativeMatch
+		}
+	}
+	if !foundBest {
+		return
+	}
+
+	idleSec := update.DefaultPeerIdleSeconds
+	idleWait := s.peerAutoUpdateIdleOverride
+	if idleWait > 0 {
+		idleSec = 0
+	}
+	_, _ = s.startApplyFromPeerHost(ctx, bestPeer, bestObs.Version, idleSec, idleWait, 0, false, true)
+}
+
+func canPeerServeNative(obs cluster.PeerObservation, wantOS, wantArch, wantKind string) bool {
+	peerTarget := update.InstallTarget{
+		Supported: obs.SelfBundleSupported,
+		Kind:      obs.InstallKind,
+		Path:      "remote",
+	}
+	_, ok := update.CanServeSelfBundleFor(peerTarget, obs.OS, obs.Arch, wantOS, wantArch, wantKind)
+	return ok
 }
 
 func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request) {
@@ -273,20 +448,33 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 		lastSyncAt = syncSt.LastSync.CompletedAt
 	}
 
+	updStatus := s.updateManager().Status()
+	selfVersion := updStatus.CurrentVersion
+	if selfVersion == "" {
+		selfVersion = protocol.AppVersion
+	}
+
 	hosts := []clusterHostView{
 		{
-			HostID:           selfHostID,
-			Name:             hostDisplay,
-			OS:               runtime.GOOS,
-			Arch:             runtime.GOARCH,
-			Priority:         selfPriority,
-			IsSelf:           true,
-			RoleState:        roleState,
-			Online:           true,
-			LastSyncAt:       lastSyncAt,
-			AllowPeerView:    s.peerDesktopViewAllowed(),
-			AllowPeerControl: s.peerDesktopControlAllowed(),
-			ActiveBots:       botsByDevice[selfHostID],
+			HostID:              selfHostID,
+			Name:                hostDisplay,
+			OS:                  runtime.GOOS,
+			Arch:                runtime.GOARCH,
+			Version:             selfVersion,
+			Commit:              protocol.BuildCommit,
+			InstallKind:         updStatus.InstallKind,
+			MinPeerVersion:      protocol.MinPeerVersion,
+			UpdateState:         updStatus.State,
+			SelfBundleSupported: updStatus.SelfUpdateSupported,
+			CompatStatus:        protocol.CompatCompatible,
+			Priority:            selfPriority,
+			IsSelf:              true,
+			RoleState:           roleState,
+			Online:              true,
+			LastSyncAt:          lastSyncAt,
+			AllowPeerView:       s.peerDesktopViewAllowed(),
+			AllowPeerControl:    s.peerDesktopControlAllowed(),
+			ActiveBots:          botsByDevice[selfHostID],
 		},
 	}
 
@@ -311,21 +499,29 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 		if activeHostID == p.ID {
 			pState = cluster.RoleActive
 		}
-		peerOnline := false
-		if obs, ok := peerObsSnap[p.ID]; ok {
-			peerOnline = obs.Online
-		}
+		obs := peerObsSnap[p.ID]
 		hosts = append(hosts, clusterHostView{
-			HostID:           p.ID,
-			Name:             label,
-			Priority:         p.Priority,
-			IsSelf:           false,
-			RoleState:        pState,
-			Online:           peerOnline,
-			LastSyncAt:       lastSyncAt,
-			AllowPeerView:    true,
-			AllowPeerControl: true,
-			ActiveBots:       botsByDevice["host:"+p.ID],
+			HostID:              p.ID,
+			Name:                label,
+			OS:                  obs.OS,
+			Arch:                obs.Arch,
+			Version:             obs.Version,
+			Commit:              obs.Commit,
+			InstallKind:         obs.InstallKind,
+			MinPeerVersion:      obs.MinPeerVersion,
+			UpdateState:         obs.UpdateState,
+			SelfBundleSupported: obs.SelfBundleSupported,
+			CompatStatus:        obs.CompatStatus,
+			CompatReason:        obs.CompatReason,
+			RequiredVersion:     obs.RequiredVersion,
+			Priority:            p.Priority,
+			IsSelf:              false,
+			RoleState:           pState,
+			Online:              obs.Online,
+			LastSyncAt:          lastSyncAt,
+			AllowPeerView:       true,
+			AllowPeerControl:    true,
+			ActiveBots:          botsByDevice["host:"+p.ID],
 		})
 	}
 	sort.Slice(hosts, func(i, j int) bool {
@@ -348,15 +544,22 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 			wsList = append(wsList, ws)
 		}
 		nodesOut = append(nodesOut, clusterNodeView{
-			ID:                n.ID,
-			Name:              n.Name,
-			OS:                n.OS,
-			Arch:              n.Arch,
-			Online:            n.Connected,
-			Permissions:       n.Permissions,
-			Workspaces:        wsList,
-			MaxPermissionMode: n.MaxPermissionMode,
-			ActiveBots:        botsByDevice[n.ID],
+			ID:                  n.ID,
+			Name:                n.Name,
+			OS:                  n.OS,
+			Arch:                n.Arch,
+			Version:             n.Version,
+			InstallKind:         n.InstallKind,
+			SelfUpdateSupported: n.SelfUpdateSupported,
+			UpdateState:         n.UpdateState,
+			CompatStatus:        n.CompatStatus,
+			CompatReason:        n.CompatReason,
+			RequiredVersion:     n.RequiredVersion,
+			Online:              n.Connected,
+			Permissions:         n.Permissions,
+			Workspaces:          wsList,
+			MaxPermissionMode:   n.MaxPermissionMode,
+			ActiveBots:          botsByDevice[n.ID],
 		})
 	}
 
@@ -396,6 +599,10 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 		"selfHostId":       selfHostID,
 		"activeHostId":     activeHostID,
 		"roleState":        roleState,
+		"version":          selfVersion,
+		"minPeerVersion":   protocol.MinPeerVersion,
+		"minNodeVersion":   protocol.MinNodeVersion,
+		"minClientVersion": protocol.MinClientVersion,
 		"offline":          roleState == cluster.RoleOfflineLocal,
 		"hosts":            hosts,
 		"nodes":            nodesOut,
@@ -858,15 +1065,43 @@ func doPeerJSONGet(ctx context.Context, cli *http.Client, targetURL, token strin
 	return resp.StatusCode, nil
 }
 
-func (s *HTTPServer) fetchPeerJoinArtifacts(ctx context.Context, peerCfg config.SyncPeerConfig) (config.PortableBundle, *cluster.ClusterManifest, *http.Client, string, string, func(), error) {
+func (s *HTTPServer) fetchPeerJoinArtifacts(ctx context.Context, peerCfg config.SyncPeerConfig, rejectIncompatible bool) (config.PortableBundle, *cluster.ClusterManifest, *protocol.ServerInfo, protocol.VersionCompatResult, *http.Client, string, string, func(), error) {
 	cli, base, tok, cleanup, err := s.dialPeerHTTP(ctx, peerCfg, 15*time.Second)
 	if err != nil {
-		return config.PortableBundle{}, nil, nil, "", "", func() {}, err
+		return config.PortableBundle{}, nil, nil, protocol.VersionCompatResult{Status: protocol.CompatCompatible}, nil, "", "", func() {}, err
+	}
+	var remoteMeta *protocol.ServerInfo
+	var info protocol.ServerInfo
+	if _, metaErr := doPeerJSONGet(ctx, cli, base+"/api/meta", tok, &info); metaErr == nil && (info.Version != "" || info.MinPeerVersion != "") {
+		remoteMeta = &info
+	}
+	localVer := s.updateManager().CurrentVersion()
+	compat := protocol.VersionCompatResult{Status: protocol.CompatCompatible}
+	if remoteMeta != nil {
+		compat = protocol.EvaluatePeerCompat(remoteMeta.Version, remoteMeta.MinPeerVersion, localVer, protocol.MinPeerVersion)
+		if compat.Status == protocol.CompatIncompatible {
+			if rejectIncompatible {
+				cleanup()
+				msg := fmt.Sprintf("peer version %s is incompatible with local peer compatibility requirement >= %s", remoteMeta.Version, compat.RequiredVersion)
+				if compat.Reason == protocol.ErrCodeLocalVersionTooOld {
+					msg = fmt.Sprintf("local version %s is too old for peer %s (requires >= %s)", localVer, remoteMeta.Version, compat.RequiredVersion)
+				}
+				return config.PortableBundle{}, nil, remoteMeta, compat, nil, "", "", func() {}, &protocol.UpgradeError{
+					Code:           compat.Reason,
+					Message:        msg,
+					MinVersion:     compat.RequiredVersion,
+					CurrentVersion: localVer,
+					ServerVersion:  remoteMeta.Version,
+				}
+			}
+			// Preview mode: return early without tripping remote's 426 sync guard so UI can display clear upgrade guidance.
+			return config.PortableBundle{SourceHost: strings.TrimSpace(remoteMeta.HostID)}, nil, remoteMeta, compat, cli, base, tok, cleanup, nil
+		}
 	}
 	var bundle config.PortableBundle
 	if _, err := doPeerJSONGet(ctx, cli, base+"/api/sync/portable", tok, &bundle); err != nil {
 		cleanup()
-		return config.PortableBundle{}, nil, nil, "", "", func() {}, fmt.Errorf("fetch remote portable bundle: %w", err)
+		return config.PortableBundle{}, nil, remoteMeta, compat, nil, "", "", func() {}, fmt.Errorf("fetch remote portable bundle: %w", err)
 	}
 	var remoteManifest *cluster.ClusterManifest
 	var m cluster.ClusterManifest
@@ -875,7 +1110,7 @@ func (s *HTTPServer) fetchPeerJoinArtifacts(ctx context.Context, peerCfg config.
 		if strings.TrimSpace(m.Signature) != "" {
 			if verr := m.VerifyRootSignature(""); verr != nil {
 				cleanup()
-				return config.PortableBundle{}, nil, nil, "", "", func() {}, fmt.Errorf("invalid remote cluster manifest signature: %w", verr)
+				return config.PortableBundle{}, nil, remoteMeta, compat, nil, "", "", func() {}, fmt.Errorf("invalid remote cluster manifest signature: %w", verr)
 			}
 		}
 		remoteManifest = &m
@@ -883,7 +1118,7 @@ func (s *HTTPServer) fetchPeerJoinArtifacts(ctx context.Context, peerCfg config.
 		// Older peers may not expose /api/cluster/manifest (404); ignore 404 gracefully,
 		// and also tolerate transient non-fatal manifest absence during preview.
 	}
-	return bundle, remoteManifest, cli, base, tok, cleanup, nil
+	return bundle, remoteManifest, remoteMeta, compat, cli, base, tok, cleanup, nil
 }
 
 func derivePeerHostID(reqID, sourceHost, rawURL string, remoteManifest *cluster.ClusterManifest) string {
@@ -936,7 +1171,7 @@ func (s *HTTPServer) handleClusterJoinPreview(w http.ResponseWriter, r *http.Req
 
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	bundle, remoteManifest, _, _, _, cleanup, err := s.fetchPeerJoinArtifacts(ctx, peerCfg)
+	bundle, remoteManifest, remoteMeta, compat, _, _, _, cleanup, err := s.fetchPeerJoinArtifacts(ctx, peerCfg, false)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
@@ -950,12 +1185,23 @@ func (s *HTTPServer) handleClusterJoinPreview(w http.ResponseWriter, r *http.Req
 		plan.RemoteHostID = remoteHostID
 	}
 
+	var remoteVer, remoteMinPeer string
+	if remoteMeta != nil {
+		remoteVer = strings.TrimSpace(remoteMeta.Version)
+		remoteMinPeer = strings.TrimSpace(remoteMeta.MinPeerVersion)
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":             true,
-		"dryRun":         true,
-		"remoteHostId":   remoteHostID,
-		"plan":           plan,
-		"remoteManifest": remoteManifest,
+		"ok":                   true,
+		"dryRun":               true,
+		"remoteHostId":         remoteHostID,
+		"remoteVersion":        remoteVer,
+		"remoteMinPeerVersion": remoteMinPeer,
+		"compatStatus":         compat.Status,
+		"compatReason":         compat.Reason,
+		"requiredVersion":      compat.RequiredVersion,
+		"plan":                 plan,
+		"remoteManifest":       remoteManifest,
 	})
 }
 
@@ -1007,8 +1253,13 @@ func (s *HTTPServer) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
-	remoteBundle, remoteManifest, cli, base, tok, cleanup, err := s.fetchPeerJoinArtifacts(ctx, peerCfg)
+	remoteBundle, remoteManifest, _, _, cli, base, tok, cleanup, err := s.fetchPeerJoinArtifacts(ctx, peerCfg, true)
 	if err != nil {
+		var ue *protocol.UpgradeError
+		if errors.As(err, &ue) && ue != nil {
+			writeJSON(w, http.StatusUpgradeRequired, protocol.WriteErrorPayload(err))
+			return
+		}
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
@@ -1269,9 +1520,19 @@ func (s *HTTPServer) syncConfiguredPeers(ctx context.Context, direction string) 
 		return nil, 0, 0, 0, 0
 	}
 	svc := s.syncService()
+	s.fleetObsMu.Lock()
+	obsSnap := make(map[string]cluster.PeerObservation, len(s.fleetPeerObs))
+	for k, v := range s.fleetPeerObs {
+		obsSnap[k] = v
+	}
+	s.fleetObsMu.Unlock()
+
 	for _, p := range peers {
 		if ctx.Err() != nil {
 			break
+		}
+		if obs, ok := obsSnap[p.ID]; ok && obs.Incompatible {
+			continue
 		}
 		pctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		cli, base, tok, cleanup, err := s.dialPeerHTTP(pctx, p, 20*time.Second)

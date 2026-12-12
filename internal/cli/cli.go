@@ -162,7 +162,7 @@ func usageText() string {
   pebble project  <list|get|create|update|delete|attach|checkout|sync|status|log|diff|context> [flags] Manage and inspect cross-node synced Git projects & context
   pebble desktop  <task|takeover|setup|power|targets|focus> [flags] Delegate desktop GUI tasks, inspect viewer focus/targets, setup, or power
   pebble health   [--only-issues] [--json] [--stuck-sec N] [--no-harnesses] Check fleet health (harnesses, stuck lanes/tasks, routine/watch errors)
-  pebble update   [check|apply|cancel|status|auto|channel|proxy] [flags] Check, apply (graceful drain + restart), and configure updates
+  pebble update   [check|apply|cancel|status|auto|peer|channel|proxy] [flags] Check, apply (graceful drain + restart), and configure updates
   pebble version  [--json]                                       Print Pebble version and build metadata`
 }
 
@@ -316,6 +316,7 @@ func runConnect(args []string) {
 	fs := flag.NewFlagSet("connect", flag.ExitOnError)
 	listen := fs.String("listen", "127.0.0.1:3790", "local address to serve the remote Pebble hub on")
 	asNode := fs.Bool("node", false, "also expose this computer as a remote device node")
+	autoUpdate := fs.Bool("auto-update", true, "automatically follow hub updates when registered as a node")
 	token := fs.String("token", "", "hub apiToken for node registration (or PEBBLE_API_TOKEN)")
 	nodeID := fs.String("node-id", "", "node ID (defaults to hostname)")
 	perms := fs.String("perms", "files,exec,desktop", "comma-separated node permissions: files,exec,desktop")
@@ -328,8 +329,10 @@ func runConnect(args []string) {
 	if _, _, err := tunnel.ParseLink(link); err != nil {
 		log.Fatal(err)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	ctx, cancelRun := context.WithCancel(sigCtx)
+	defer cancelRun()
 	log.Printf("[tailcat] connecting...")
 
 	ln, err := net.Listen("tcp", *listen)
@@ -349,6 +352,11 @@ func runConnect(args []string) {
 	}
 	defer tr.CloseIdleConnections()
 
+	var (
+		restartMu  sync.Mutex
+		restartReq *update.RestartRequest
+		nodeAgent  *node.Agent
+	)
 	if *asNode {
 		tok := strings.TrimSpace(*token)
 		if tok == "" {
@@ -357,24 +365,45 @@ func runConnect(args []string) {
 		if tok == "" {
 			tok = linkTok
 		}
-		agent := node.NewAgent(node.AgentOptions{
+		nodeAgent = node.NewAgent(node.AgentOptions{
 			NodeID:      *nodeID,
 			BaseURL:     "http://" + ln.Addr().String(),
 			Token:       tok,
 			Permissions: node.ValidPerms(strings.Split(*perms, ",")),
 			Enabled:     true,
 			HTTPClient:  &http.Client{Transport: tr},
-			OnState:     nil,
+			AutoUpdate:  *autoUpdate,
+			OnUpdateRestart: func(req update.RestartRequest) {
+				restartMu.Lock()
+				cp := req
+				restartReq = &cp
+				restartMu.Unlock()
+				cancelRun()
+			},
+			OnState: nil,
 		})
-		defer agent.Close()
-		st := agent.Status()
+		st := nodeAgent.Status()
 		log.Printf("[tailcat] connected: open http://%s (node=%s perms=%v)", ln.Addr().String(), st.NodeID, st.Permissions)
 	} else {
 		log.Printf("[tailcat] connected: open http://%s", ln.Addr().String())
 	}
 
-	if err := serveConnectProxy(ctx, ln, tr); err != nil && ctx.Err() == nil {
-		log.Fatalf("%v", err)
+	proxyErr := serveConnectProxy(ctx, ln, tr)
+	if nodeAgent != nil {
+		nodeAgent.Close()
+	}
+	restartMu.Lock()
+	pendingRestart := restartReq
+	restartMu.Unlock()
+	if pendingRestart != nil && pendingRestart.Exec != nil {
+		log.Printf("[update] restarting node into v%s", pendingRestart.NewVersion)
+		if execErr := pendingRestart.Exec(); execErr != nil {
+			log.Fatalf("[update] node restart failed: %v", execErr)
+		}
+		return
+	}
+	if proxyErr != nil && ctx.Err() == nil {
+		log.Fatalf("%v", proxyErr)
 	}
 }
 

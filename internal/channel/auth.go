@@ -500,6 +500,10 @@ func isMCPRoute(method, reqPath string) bool {
 	return false
 }
 
+func isNodeBundleRoute(method, reqPath string) bool {
+	return method == http.MethodGet && cleanAPIPath(reqPath) == "/api/update/self-bundle"
+}
+
 func deviceTokenAllowsRequest(scopes []string, method, reqPath string) bool {
 	if len(scopes) == 0 {
 		return true
@@ -510,11 +514,11 @@ func deviceTokenAllowsRequest(scopes []string, method, reqPath string) bool {
 		case "*", "all", "api", "hub":
 			return true
 		case "node", "nodes", "node:ws":
-			if isNodeAgentRoute(method, reqPath) || isGitSmartHTTPRoute(method, reqPath) {
+			if isNodeAgentRoute(method, reqPath) || isGitSmartHTTPRoute(method, reqPath) || isNodeBundleRoute(method, reqPath) {
 				return true
 			}
 		case "node:agent", "agent":
-			if isNodeAgentRoute(method, reqPath) || isGitSmartHTTPRoute(method, reqPath) || isMCPRoute(method, reqPath) {
+			if isNodeAgentRoute(method, reqPath) || isGitSmartHTTPRoute(method, reqPath) || isNodeBundleRoute(method, reqPath) || isMCPRoute(method, reqPath) {
 				return true
 			}
 		case "mcp":

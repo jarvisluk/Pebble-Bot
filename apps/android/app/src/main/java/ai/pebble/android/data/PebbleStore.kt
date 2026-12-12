@@ -954,11 +954,12 @@ class PebbleStore(context: Context) {
     fun consumePendingStageOpen() = consumePendingStageOpenImpl()
     suspend fun refreshUpdateStatus() = refreshUpdateStatusImpl()
     suspend fun checkForUpdates() = checkForUpdatesImpl()
-    suspend fun applyUpdate() = applyUpdateImpl()
+    suspend fun applyUpdate(fromPeer: String? = null) = applyUpdateImpl(fromPeer)
     suspend fun cancelUpdate() = cancelUpdateImpl()
     suspend fun saveUpdateConfig(
         autoCheck: Boolean? = null,
+        autoFollowPeers: Boolean? = null,
         interval: String? = null,
         channel: String? = null,
-    ) = saveUpdateConfigImpl(autoCheck, interval, channel)
+    ) = saveUpdateConfigImpl(autoCheck, autoFollowPeers, interval, channel)
 }

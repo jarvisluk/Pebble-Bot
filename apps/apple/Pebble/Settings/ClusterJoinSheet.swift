@@ -37,8 +37,30 @@ struct ClusterJoinSheet: View {
         return stripLinkFragment(peerUrl)
     }
 
+    private var isCompatBlocked: Bool {
+        previewResp?.compatStatus == "incompatible"
+    }
+
+    private var compatBlockedMessage: String {
+        guard let resp = previewResp, resp.compatStatus == "incompatible" else { return "" }
+        let minVer = resp.requiredVersion ?? ""
+        if resp.compatReason == "local_version_too_old" {
+            return hub.t("clusterJoinCompatBlockedLocal", ["min": minVer])
+        }
+        let remoteVer = (resp.remoteVersion?.isEmpty == false) ? resp.remoteVersion! : "?"
+        return hub.t("clusterJoinCompatBlockedPeer", ["version": remoteVer, "min": minVer])
+    }
+
+    private var remoteHostDisplayWithVersion: String {
+        if let v = previewResp?.remoteVersion, !v.isEmpty {
+            return "\(remoteHostDisplay) (v\(v))"
+        }
+        return remoteHostDisplay
+    }
+
     private var canConfirmJoin: Bool {
         guard let plan = previewResp?.plan else { return false }
+        if isCompatBlocked { return false }
         for item in plan.bots where item.isCollision {
             let strategy = effectiveBotStrategy(item)
             if strategy == "rename_local" || strategy == "rename_remote" {
@@ -133,9 +155,15 @@ struct ClusterJoinSheet: View {
                 }
             }
 
+            if isCompatBlocked {
+                Section {
+                    StatusText(text: compatBlockedMessage)
+                }
+            }
+
             Section {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(hub.t("clusterJoinRemoteHost", ["host": remoteHostDisplay]))
+                    Text(hub.t("clusterJoinRemoteHost", ["host": remoteHostDisplayWithVersion]))
                         .font(AppFont.font(.body, weight: .semibold))
                         .foregroundStyle(p.text)
                     Text(hub.t("clusterJoinPreviewSummary", [

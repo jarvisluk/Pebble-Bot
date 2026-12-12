@@ -179,6 +179,18 @@ export const ClusterJoinModal: React.FC<ClusterJoinModalProps> = ({
   const hasCollisions = Boolean(
     summaryCounts && (summaryCounts.conflictsCount > 0 || plan?.summary?.requiresResolution)
   );
+  const isCompatBlocked = preview?.compatStatus === 'incompatible';
+  const compatBlockedText = isCompatBlocked
+    ? preview?.compatReason === 'local_version_too_old'
+      ? t('clusterJoinCompatBlockedLocal', { min: preview?.requiredVersion || '' })
+      : t('clusterJoinCompatBlockedPeer', {
+          version: preview?.remoteVersion || '?',
+          min: preview?.requiredVersion || '',
+        })
+    : '';
+  const remoteHostWithVersion = preview?.remoteVersion
+    ? `${remoteHostName} (v${preview.remoteVersion})`
+    : remoteHostName;
 
   return createPortal(
     <div
@@ -249,9 +261,12 @@ export const ClusterJoinModal: React.FC<ClusterJoinModalProps> = ({
         <form className="dlg wide" autoComplete="off" onSubmit={(e) => void handleConfirmJoin(e)}>
           <div className="dlg-h dlg-h-col">
             <h3 id="clusterJoinTitle">{t('clusterJoinTitle')}</h3>
-            <p>{t('clusterJoinRemoteHost', { host: remoteHostName })}</p>
+            <p>{t('clusterJoinRemoteHost', { host: remoteHostWithVersion })}</p>
           </div>
           <div className="dlg-b">
+            {isCompatBlocked && (
+              <div className="msg-err">{compatBlockedText}</div>
+            )}
             {summaryCounts && (
               <div className="note cjoin-summary">
                 <div className="cjoin-summary-counts">
@@ -491,7 +506,12 @@ export const ClusterJoinModal: React.FC<ClusterJoinModalProps> = ({
             <button type="button" className="btn" disabled={busy} onClick={onClose}>
               {t('cancel')}
             </button>
-            <button type="submit" id="clusterJoinConfirmBtn" className="btn go" disabled={busy}>
+            <button
+              type="submit"
+              id="clusterJoinConfirmBtn"
+              className="btn go"
+              disabled={busy || isCompatBlocked}
+            >
               {joining ? t('clusterJoinJoining') : t('clusterJoinConfirmBtn')}
             </button>
           </div>

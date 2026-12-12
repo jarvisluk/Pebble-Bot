@@ -234,10 +234,16 @@ extension HubStore {
         } catch {}
     }
 
-    func saveUpdateConfig(autoCheck: Bool? = nil, interval: String? = nil, channel: String? = nil) async {
+    func saveUpdateConfig(
+        autoCheck: Bool? = nil,
+        autoFollowPeers: Bool? = nil,
+        interval: String? = nil,
+        channel: String? = nil
+    ) async {
         guard !baseURL.isEmpty else { return }
         var body: [String: Any] = [:]
         if let autoCheck { body["autoCheck"] = autoCheck }
+        if let autoFollowPeers { body["autoFollowPeers"] = autoFollowPeers }
         if let interval { body["interval"] = interval }
         if let channel { body["channel"] = channel }
         guard !body.isEmpty else { return }
@@ -249,10 +255,14 @@ extension HubStore {
         } catch {}
     }
 
-    func applyUpdate() async {
+    func applyUpdate(fromPeer: String? = nil) async {
         guard !baseURL.isEmpty else { return }
+        var body: [String: Any] = [:]
+        if let fromPeer, !fromPeer.isEmpty {
+            body["fromPeer"] = fromPeer
+        }
         do {
-            let st: UpdateStatus = try await callAPI("/api/update/apply", method: "POST", body: [:])
+            let st: UpdateStatus = try await callAPI("/api/update/apply", method: "POST", body: body)
             updateStatus = st
         } catch let e as HubError {
             if e.code != "self_update_unsupported" && e.isUnsupportedCapability {

@@ -1,4 +1,9 @@
 {
   "version": "0.1.0",
-  "build": 1
+  "build": 1,
+  "compat": {
+    "minPeerVersion": "0.1.0",
+    "minNodeVersion": "0.1.0",
+    "minClientVersion": "0.1.0"
+  }
 }
