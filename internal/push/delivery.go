@@ -160,9 +160,13 @@ func (m *Manager) handleApprovals(payload any) {
 		run := m.botRuns[item.BotID]
 		var startedAt time.Time
 		var steps int
+		var queued int
+		var recentTools []string
 		if run != nil {
 			startedAt = run.StartedAt
 			steps = run.StepCount
+			queued = run.Queued
+			recentTools = cloneStrings(run.RecentTools)
 		}
 		m.mu.Unlock()
 		if seen {
@@ -207,20 +211,25 @@ func (m *Manager) handleApprovals(payload any) {
 			m.activeApprovalBots[item.BotID] = true
 			m.mu.Unlock()
 			m.pushBotActivity("bot:"+item.BotID, item.BotID, name, "update", LiveActivityContentState{
-				Phase:      "approval",
-				StatusText: "Approval required",
-				StepCount:  steps,
-				StartedAt:  float64(startedAt.UnixMilli()) / 1000.0,
-				Summary:    body,
+				Phase:       "approval",
+				StatusText:  "Approval required",
+				StepCount:   steps,
+				StartedAt:   float64(startedAt.UnixMilli()) / 1000.0,
+				Summary:     body,
+				QueuedCount: queued,
+				RecentTools: recentTools,
 			}, "")
 		}
 	}
 
 	type restoreItem struct {
-		botID     string
-		name      string
-		startedAt time.Time
-		steps     int
+		botID       string
+		name        string
+		startedAt   time.Time
+		steps       int
+		queued      int
+		lastTool    string
+		recentTools []string
 	}
 	var toRestore []restoreItem
 	m.mu.Lock()
@@ -238,10 +247,13 @@ func (m *Manager) handleApprovals(payload any) {
 					name = botID
 				}
 				toRestore = append(toRestore, restoreItem{
-					botID:     botID,
-					name:      name,
-					startedAt: run.StartedAt,
-					steps:     run.StepCount,
+					botID:       botID,
+					name:        name,
+					startedAt:   run.StartedAt,
+					steps:       run.StepCount,
+					queued:      run.Queued,
+					lastTool:    run.LastTool,
+					recentTools: cloneStrings(run.RecentTools),
 				})
 			}
 		}
@@ -249,11 +261,17 @@ func (m *Manager) handleApprovals(payload any) {
 	m.mu.Unlock()
 
 	for _, r := range toRestore {
+		statusText := "Running"
+		if r.lastTool != "" {
+			statusText = "Running " + r.lastTool
+		}
 		m.pushBotActivity("bot:"+r.botID, r.botID, r.name, "update", LiveActivityContentState{
-			Phase:      "running",
-			StatusText: "Running",
-			StepCount:  r.steps,
-			StartedAt:  float64(r.startedAt.UnixMilli()) / 1000.0,
+			Phase:       "running",
+			StatusText:  statusText,
+			StepCount:   r.steps,
+			StartedAt:   float64(r.startedAt.UnixMilli()) / 1000.0,
+			QueuedCount: r.queued,
+			RecentTools: r.recentTools,
 		}, "")
 	}
 }
@@ -317,10 +335,15 @@ func (m *Manager) pushAlert(alert APSAlert, level, collapseID, deepLink, botID, 
 }
 
 func (m *Manager) pushBotActivity(activityKey, botID, botName, event string, stateVal LiveActivityContentState, _ string) {
+	m.mu.Lock()
+	ident := m.botIdentities[botID]
+	m.mu.Unlock()
 	m.pushLiveActivity(activityKey, LiveActivityAttributes{
-		Kind:    "bot",
-		BotID:   botID,
-		BotName: botName,
+		Kind:      "bot",
+		BotID:     botID,
+		BotName:   botName,
+		BotAvatar: ident.Avatar,
+		BotColor:  ident.Color,
 	}, event, stateVal)
 }
 

@@ -590,6 +590,7 @@ internal val zhStrings: Map<String, String> = mapOf(
     "notifFgMulti" to "{n} 个 Bot 正在运行",
     "notifFgSingle" to "{name} 正在执行任务",
     "notifInterrupt" to "中断",
+    "notifRecentTools" to "最近：{tools}",
     "notifStepDoneOne" to "1 步已完成",
     "notifStepOne" to "1 步",
     "notifSteps" to "{n} 步",

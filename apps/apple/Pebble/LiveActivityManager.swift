@@ -17,7 +17,45 @@ final class LiveActivityManager {
     @ObservationIgnored private var botStartedAt: [String: Double] = [:]
     @ObservationIgnored private var botSteps: [String: Int] = [:]
     @ObservationIgnored private var botTaskCounts: [String: Int] = [:]
+    @ObservationIgnored private var botQueuedCounts: [String: Int] = [:]
+    @ObservationIgnored private var botLastStatus: [String: String] = [:]
+    @ObservationIgnored private var botRecentTools: [String: [String]] = [:]
     @ObservationIgnored private var activeApprovalBots: Set<String> = []
+
+    private static let maxRecentTools = 5
+
+    private func appendRecentTool(_ tool: String, to list: [String]) -> [String] {
+        let trimmed = tool.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return list }
+        let compact = trimmed.count > 32 ? String(trimmed.prefix(31)) + "…" : trimmed
+        if list.last == compact { return list }
+        var next = list
+        next.append(compact)
+        if next.count > Self.maxRecentTools {
+            next = Array(next.suffix(Self.maxRecentTools))
+        }
+        return next
+    }
+
+    private func seedRecentTools(from liveTurn: LiveTurn?) -> [String] {
+        var list: [String] = []
+        if let steps = liveTurn?.sortedSteps {
+            for step in steps {
+                if let tool = step.tool, !tool.isEmpty {
+                    list = appendRecentTool(tool, to: list)
+                }
+            }
+        }
+        if let last = liveTurn?.lastTool, !last.isEmpty {
+            list = appendRecentTool(last, to: list)
+        }
+        return list
+    }
+
+    private func recentToolsPayload(for botId: String) -> [String]? {
+        guard let list = botRecentTools[botId], !list.isEmpty else { return nil }
+        return list
+    }
     @ObservationIgnored private var desktopActivities: [String: Activity<PebbleActivityAttributes>] = [:]
     @ObservationIgnored private var tokenTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var startTokenTask: Task<Void, Never>?
@@ -65,6 +103,15 @@ final class LiveActivityManager {
             if botSteps[botId] == nil {
                 botSteps[botId] = act.content.state.stepCount
             }
+            if botLastStatus[botId] == nil {
+                botLastStatus[botId] = act.content.state.statusText
+            }
+            if botQueuedCounts[botId] == nil, let q = act.content.state.queuedCount {
+                botQueuedCounts[botId] = q
+            }
+            if botRecentTools[botId] == nil, let rt = act.content.state.recentTools, !rt.isEmpty {
+                botRecentTools[botId] = rt
+            }
             observeActivityToken(act, key: "bot:\(botId)")
         } else if act.attributes.kind == "desktop" {
             let target = (act.attributes.target ?? "").isEmpty ? "local" : act.attributes.target!
@@ -85,6 +132,9 @@ final class LiveActivityManager {
             botStartedAt.removeValue(forKey: botId)
             botSteps.removeValue(forKey: botId)
             botTaskCounts.removeValue(forKey: botId)
+            botQueuedCounts.removeValue(forKey: botId)
+            botLastStatus.removeValue(forKey: botId)
+            botRecentTools.removeValue(forKey: botId)
             activeApprovalBots.remove(botId)
             tokenTasks.removeValue(forKey: "bot:\(botId)")?.cancel()
             Task {
@@ -106,6 +156,9 @@ final class LiveActivityManager {
         botStartedAt.removeAll()
         botSteps.removeAll()
         botTaskCounts.removeAll()
+        botQueuedCounts.removeAll()
+        botLastStatus.removeAll()
+        botRecentTools.removeAll()
         activeApprovalBots.removeAll()
         desktopActivities.removeAll()
         for act in toEnd.values {
@@ -115,27 +168,91 @@ final class LiveActivityManager {
         }
     }
 
-    func handleBotStatus(_ bot: BotStatus) {
+    func handleBotStatus(_ bot: BotStatus, bots: [BotStatus] = [], latestSummary: String? = nil) {
         guard activitiesEnabled else { return }
+        let queued = max(0, bot.queued ?? 0)
         if bot.isBusy {
-            if botActivities[bot.id] != nil { return }
+            let statusText: String = {
+                if bot.isCompacting {
+                    return L.t("ctxCompactingStatus")
+                }
+                if let last = botLastStatus[bot.id], !last.isEmpty {
+                    return last
+                }
+                return L.t("thinking")
+            }()
+            if let existing = botActivities[bot.id] {
+                let prevQueued = botQueuedCounts[bot.id] ?? 0
+                let prevStatus = botLastStatus[bot.id] ?? ""
+                botQueuedCounts[bot.id] = queued
+                if (queued != prevQueued || statusText != prevStatus) && !activeApprovalBots.contains(bot.id) {
+                    botLastStatus[bot.id] = statusText
+                    let started = botStartedAt[bot.id] ?? Date().timeIntervalSince1970
+                    let steps = botSteps[bot.id] ?? 0
+                    let state = PebbleActivityAttributes.ContentState(
+                        phase: "running",
+                        statusText: statusText,
+                        stepCount: steps,
+                        startedAt: started,
+                        summary: nil,
+                        takeoverReason: nil,
+                        activeTaskCount: (botTaskCounts[bot.id] ?? 0) > 0 ? botTaskCounts[bot.id] : nil,
+                        queuedCount: queued > 0 ? queued : nil,
+                        recentTools: recentToolsPayload(for: bot.id)
+                    )
+                    Task {
+                        await existing.update(.init(state: state, staleDate: nil))
+                    }
+                }
+                return
+            }
+
             let now = Date().timeIntervalSince1970
-            botStartedAt[bot.id] = now
-            botSteps[bot.id] = 0
+            let startedAt: Double = {
+                if let ms = bot.liveTurn?.startedAt, ms > 0 {
+                    return Double(ms) / 1000.0
+                }
+                return now
+            }()
+            botStartedAt[bot.id] = startedAt
+            let initialSteps = bot.liveTurn?.toolCount ?? bot.liveTurn?.steps?.count ?? 0
+            botSteps[bot.id] = initialSteps
+            botQueuedCounts[bot.id] = queued
+            let initialStatus: String = {
+                if bot.isCompacting { return L.t("ctxCompactingStatus") }
+                if let tool = bot.liveTurn?.lastTool, !tool.isEmpty {
+                    return L.t("callingTool", ["tool": tool])
+                }
+                return L.t("thinking")
+            }()
+            botLastStatus[bot.id] = initialStatus
+            let seededTools = seedRecentTools(from: bot.liveTurn)
+            if !seededTools.isEmpty {
+                botRecentTools[bot.id] = seededTools
+            } else {
+                botRecentTools.removeValue(forKey: bot.id)
+            }
+
+            let idx = bots.firstIndex(where: { $0.id == bot.id }) ?? -1
+            let resolvedHex = botColorHex(bot.id, idx, custom: bot.color)
             let attrs = PebbleActivityAttributes(
                 kind: "bot",
                 botId: bot.id,
                 botName: bot.displayName,
+                botAvatar: bot.avatar,
+                botColor: resolvedHex,
                 target: nil
             )
             let state = PebbleActivityAttributes.ContentState(
                 phase: "running",
-                statusText: L.lang == "en" ? "Thinking…" : "正在思考", // i18n:allow-cjk
-                stepCount: 0,
-                startedAt: now,
+                statusText: initialStatus,
+                stepCount: initialSteps,
+                startedAt: startedAt,
                 summary: nil,
                 takeoverReason: nil,
-                activeTaskCount: botTaskCounts[bot.id]
+                activeTaskCount: (botTaskCounts[bot.id] ?? 0) > 0 ? botTaskCounts[bot.id] : nil,
+                queuedCount: queued > 0 ? queued : nil,
+                recentTools: recentToolsPayload(for: bot.id)
             )
             if let act = try? Activity.request(
                 attributes: attrs,
@@ -148,13 +265,26 @@ final class LiveActivityManager {
         } else if let act = botActivities.removeValue(forKey: bot.id) {
             let started = botStartedAt.removeValue(forKey: bot.id) ?? Date().timeIntervalSince1970
             let steps = botSteps.removeValue(forKey: bot.id) ?? 0
+            botQueuedCounts.removeValue(forKey: bot.id)
+            botLastStatus.removeValue(forKey: bot.id)
+            botRecentTools.removeValue(forKey: bot.id)
+            activeApprovalBots.remove(bot.id)
+            let cleanedSummary = (latestSummary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let finalSummary: String = {
+                if !cleanedSummary.isEmpty {
+                    return cleanedSummary.count > 90 ? String(cleanedSummary.prefix(89)) + "…" : cleanedSummary
+                }
+                return "Task completed"
+            }()
             let finalState = PebbleActivityAttributes.ContentState(
                 phase: "completed",
-                statusText: L.lang == "en" ? "Completed" : "已完成", // i18n:allow-cjk
+                statusText: L.t("taskStatus_completed"),
                 stepCount: steps,
                 startedAt: started,
-                summary: L.lang == "en" ? "Task finished" : "任务已完成", // i18n:allow-cjk
-                takeoverReason: nil
+                summary: finalSummary,
+                takeoverReason: nil,
+                activeTaskCount: nil,
+                queuedCount: nil
             )
             Task {
                 await act.end(
@@ -172,8 +302,14 @@ final class LiveActivityManager {
         botSteps[botId] = steps
         let started = botStartedAt[botId] ?? Date().timeIntervalSince1970
         let status = tool.isEmpty
-            ? (L.lang == "en" ? "Running tool" : "正在运行工具") // i18n:allow-cjk
-            : (L.lang == "en" ? "Running \(tool)" : "正在运行 \(tool)") // i18n:allow-cjk
+            ? L.t("thinking")
+            : L.t("callingTool", ["tool": tool])
+        botLastStatus[botId] = status
+        if !tool.isEmpty {
+            botRecentTools[botId] = appendRecentTool(tool, to: botRecentTools[botId] ?? [])
+        }
+        let queued = botQueuedCounts[botId] ?? 0
+        let taskCount = botTaskCounts[botId] ?? 0
         let state = PebbleActivityAttributes.ContentState(
             phase: "running",
             statusText: status,
@@ -181,7 +317,9 @@ final class LiveActivityManager {
             startedAt: started,
             summary: nil,
             takeoverReason: nil,
-            activeTaskCount: botTaskCounts[botId]
+            activeTaskCount: taskCount > 0 ? taskCount : nil,
+            queuedCount: queued > 0 ? queued : nil,
+            recentTools: recentToolsPayload(for: botId)
         )
         Task {
             await act.update(.init(state: state, staleDate: nil))
@@ -194,16 +332,21 @@ final class LiveActivityManager {
         guard activitiesEnabled, let act = botActivities[botId] else { return }
         let started = botStartedAt[botId] ?? Date().timeIntervalSince1970
         let steps = botSteps[botId] ?? 0
+        let queued = botQueuedCounts[botId] ?? 0
+        let inApproval = activeApprovalBots.contains(botId)
+        let currentStatus = inApproval
+            ? L.t("approvalTitle")
+            : (botLastStatus[botId]?.isEmpty == false ? botLastStatus[botId]! : L.t("thinking"))
         let state = PebbleActivityAttributes.ContentState(
-            phase: activeApprovalBots.contains(botId) ? "approval" : "running",
-            statusText: activeApprovalBots.contains(botId)
-                ? (L.lang == "en" ? "Approval required" : "等待批准") // i18n:allow-cjk
-                : (L.lang == "en" ? "Thinking…" : "正在思考"), // i18n:allow-cjk
+            phase: inApproval ? "approval" : "running",
+            statusText: currentStatus,
             stepCount: steps,
             startedAt: started,
-            summary: nil,
+            summary: inApproval ? act.content.state.summary : nil,
             takeoverReason: nil,
-            activeTaskCount: count > 0 ? count : nil
+            activeTaskCount: count > 0 ? count : nil,
+            queuedCount: queued > 0 ? queued : nil,
+            recentTools: recentToolsPayload(for: botId)
         )
         Task {
             await act.update(.init(state: state, staleDate: nil))
@@ -217,11 +360,11 @@ final class LiveActivityManager {
             let target = (item.target ?? "").isEmpty ? "local" : item.target!
             activeTargets.insert(target)
             let reason = (item.reason ?? "").isEmpty
-                ? (L.lang == "en" ? "Manual action required" : "需要人工接管完成操作") // i18n:allow-cjk
+                ? "Waiting for takeover"
                 : item.reason!
             let state = PebbleActivityAttributes.ContentState(
                 phase: "takeover",
-                statusText: L.lang == "en" ? "Waiting for takeover" : "等待人工接管", // i18n:allow-cjk
+                statusText: "Waiting for takeover",
                 stepCount: 0,
                 startedAt: Date().timeIntervalSince1970,
                 summary: nil,
@@ -234,6 +377,8 @@ final class LiveActivityManager {
                     kind: "desktop",
                     botId: nil,
                     botName: nil,
+                    botAvatar: nil,
+                    botColor: pebbleColor,
                     target: target
                 )
                 if let act = try? Activity.request(
@@ -252,10 +397,10 @@ final class LiveActivityManager {
             tokenTasks.removeValue(forKey: "desktop:\(target)")?.cancel()
             let doneState = PebbleActivityAttributes.ContentState(
                 phase: "completed",
-                statusText: L.lang == "en" ? "Takeover resolved" : "接管已完成", // i18n:allow-cjk
+                statusText: "Takeover resolved",
                 stepCount: 0,
                 startedAt: Date().timeIntervalSince1970,
-                summary: L.lang == "en" ? "Automation resumed" : "远程桌面已恢复自动执行", // i18n:allow-cjk
+                summary: "Automation resumed",
                 takeoverReason: nil
             )
             Task {
@@ -278,6 +423,8 @@ final class LiveActivityManager {
             guard let act = botActivities[botId] else { continue }
             let started = botStartedAt[botId] ?? Date().timeIntervalSince1970
             let steps = botSteps[botId] ?? 0
+            let queued = botQueuedCounts[botId] ?? 0
+            let taskCount = botTaskCounts[botId] ?? 0
             let label = item.toolName.isEmpty ? (item.title ?? "") : item.toolName
             let sum = (item.summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let body: String? = {
@@ -287,12 +434,14 @@ final class LiveActivityManager {
             }()
             let state = PebbleActivityAttributes.ContentState(
                 phase: "approval",
-                statusText: L.lang == "en" ? "Approval required" : "等待批准", // i18n:allow-cjk
+                statusText: L.t("approvalTitle"),
                 stepCount: steps,
                 startedAt: started,
                 summary: body,
                 takeoverReason: nil,
-                activeTaskCount: botTaskCounts[botId]
+                activeTaskCount: taskCount > 0 ? taskCount : nil,
+                queuedCount: queued > 0 ? queued : nil,
+                recentTools: recentToolsPayload(for: botId)
             )
             Task { await act.update(.init(state: state, staleDate: nil)) }
         }
@@ -302,14 +451,19 @@ final class LiveActivityManager {
                   bots.first(where: { $0.id == botId })?.isBusy == true else { continue }
             let started = botStartedAt[botId] ?? Date().timeIntervalSince1970
             let steps = botSteps[botId] ?? 0
+            let queued = botQueuedCounts[botId] ?? 0
+            let taskCount = botTaskCounts[botId] ?? 0
+            let resumedStatus = botLastStatus[botId]?.isEmpty == false ? botLastStatus[botId]! : L.t("thinking")
             let state = PebbleActivityAttributes.ContentState(
                 phase: "running",
-                statusText: L.lang == "en" ? "Thinking…" : "正在思考", // i18n:allow-cjk
+                statusText: resumedStatus,
                 stepCount: steps,
                 startedAt: started,
                 summary: nil,
                 takeoverReason: nil,
-                activeTaskCount: botTaskCounts[botId]
+                activeTaskCount: taskCount > 0 ? taskCount : nil,
+                queuedCount: queued > 0 ? queued : nil,
+                recentTools: recentToolsPayload(for: botId)
             )
             Task { await act.update(.init(state: state, staleDate: nil)) }
         }
@@ -338,7 +492,7 @@ final class LiveActivityManager {
     func reconcileExistingActivities() {}
     func syncBots(_ bots: [BotStatus]) {}
     func endAll() {}
-    func handleBotStatus(_ bot: BotStatus) {}
+    func handleBotStatus(_ bot: BotStatus, bots: [BotStatus] = [], latestSummary: String? = nil) {}
     func handleToolUse(botId: String, tool: String) {}
     func handleTasks(botId: String, tasks: [BotTask]) {}
     func handleTakeovers(_ items: [TakeoverRequest]) {}

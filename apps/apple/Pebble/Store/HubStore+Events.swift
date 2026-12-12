@@ -366,7 +366,12 @@ extension HubStore {
                 } else if let lt = st.liveTurn {
                     mergeLiveTurn(st.id, incoming: lt)
                 }
-                LiveActivityManager.shared.handleBotStatus(st)
+                let latestPreview: String? = {
+                    guard !st.isBusy, let m = last[st.id], m.role != "user" else { return nil }
+                    let p = plainPreview(m.body)
+                    return p.isEmpty ? nil : p
+                }()
+                LiveActivityManager.shared.handleBotStatus(st, bots: bots, latestSummary: latestPreview)
             }
         case "tool_use":
             if let bid = p["botId"] as? String {

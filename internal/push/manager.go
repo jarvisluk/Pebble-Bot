@@ -20,13 +20,47 @@ const (
 )
 
 type botRunState struct {
-	BotID      string
-	BotName    string
-	StartedAt  time.Time
-	StepCount  int
-	LastTool   string
-	LastPushAt time.Time
-	Busy       bool
+	BotID       string
+	BotName     string
+	StartedAt   time.Time
+	StepCount   int
+	LastTool    string
+	RecentTools []string
+	LastPushAt  time.Time
+	Queued      int
+	Busy        bool
+}
+
+const maxRecentTools = 5
+
+func appendRecentTool(list []string, tool string) []string {
+	t := compactPreview(tool, 32)
+	if t == "" {
+		return list
+	}
+	if len(list) > 0 && list[len(list)-1] == t {
+		return list
+	}
+	list = append(list, t)
+	if len(list) > maxRecentTools {
+		list = append([]string(nil), list[len(list)-maxRecentTools:]...)
+	}
+	return list
+}
+
+func cloneStrings(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
+}
+
+type botIdentity struct {
+	Name   string
+	Avatar string
+	Color  string
 }
 
 type Manager struct {
@@ -40,6 +74,7 @@ type Manager struct {
 	knownApprovals     map[string]bool
 	activeApprovalBots map[string]bool
 	botNames           map[string]string
+	botIdentities      map[string]botIdentity
 	eventCh            chan rawEvent
 	stopCh             chan struct{}
 	stopOnce           sync.Once
@@ -87,6 +122,7 @@ func NewManagerWithSender(store *state.Store, sender Sender) *Manager {
 		knownApprovals:     make(map[string]bool),
 		activeApprovalBots: make(map[string]bool),
 		botNames:           make(map[string]string),
+		botIdentities:      make(map[string]botIdentity),
 		eventCh:            make(chan rawEvent, eventQueueSize),
 		stopCh:             make(chan struct{}),
 		ctx:                ctx,
@@ -191,10 +227,13 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 	var st struct {
 		ID      string `json:"id"`
 		Name    string `json:"name"`
+		Avatar  string `json:"avatar"`
+		Color   string `json:"color"`
 		Status  string `json:"status"`
 		Busy    bool   `json:"busy"`
 		IsBusy  bool   `json:"isBusy"`
 		Running bool   `json:"running"`
+		Queued  int    `json:"queued"`
 	}
 	if !decodePayload(payload, &st) {
 		return
@@ -209,11 +248,25 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 	if name == "" {
 		name = botID
 	}
+	avatar := strings.TrimSpace(st.Avatar)
+	color := strings.TrimSpace(st.Color)
+	queued := st.Queued
+	if queued < 0 {
+		queued = 0
+	}
 	busy := st.Busy || st.IsBusy || st.Running || strings.EqualFold(st.Status, "busy") || strings.EqualFold(st.Status, "running")
 
 	now := time.Now()
 	m.mu.Lock()
 	m.botNames[botID] = name
+	if m.botIdentities == nil {
+		m.botIdentities = make(map[string]botIdentity)
+	}
+	m.botIdentities[botID] = botIdentity{
+		Name:   name,
+		Avatar: avatar,
+		Color:  color,
+	}
 	run, exists := m.botRuns[botID]
 	if busy {
 		if !exists || !run.Busy {
@@ -223,25 +276,50 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 				StartedAt:  now,
 				StepCount:  0,
 				LastPushAt: now,
+				Queued:     queued,
 				Busy:       true,
 			}
 			m.botRuns[botID] = run
 			m.mu.Unlock()
 			m.pushBotActivity("bot:"+botID, botID, name, "start", LiveActivityContentState{
-				Phase:      "running",
-				StatusText: "Thinking…",
-				StepCount:  0,
-				StartedAt:  float64(now.UnixMilli()) / 1000.0,
+				Phase:       "running",
+				StatusText:  "Thinking…",
+				StepCount:   0,
+				StartedAt:   float64(now.UnixMilli()) / 1000.0,
+				QueuedCount: queued,
 			}, "")
 			return
 		}
 		run.BotName = name
+		queuedChanged := run.Queued != queued
+		run.Queued = queued
+		inApproval := m.activeApprovalBots[botID]
+		startedAt := run.StartedAt
+		steps := run.StepCount
+		lastTool := run.LastTool
+		recentTools := cloneStrings(run.RecentTools)
 		m.mu.Unlock()
+		if queuedChanged && !inApproval {
+			statusText := "Thinking…"
+			if lastTool != "" {
+				statusText = fmt.Sprintf("Running %s", lastTool)
+			}
+			m.pushBotActivity("bot:"+botID, botID, name, "update", LiveActivityContentState{
+				Phase:       "running",
+				StatusText:  statusText,
+				StepCount:   steps,
+				StartedAt:   float64(startedAt.UnixMilli()) / 1000.0,
+				QueuedCount: queued,
+				RecentTools: recentTools,
+			}, "")
+		}
 		return
 	}
 
 	if exists && run.Busy {
 		run.Busy = false
+		run.Queued = 0
+		run.RecentTools = nil
 		startedAt := run.StartedAt
 		steps := run.StepCount
 		m.mu.Unlock()
@@ -294,6 +372,7 @@ func (m *Manager) handleToolUse(botID string, payload any) {
 	}
 	run.StepCount++
 	run.LastTool = toolName
+	run.RecentTools = appendRecentTool(run.RecentTools, toolName)
 	if now.Sub(run.LastPushAt) < toolThrottleInterval {
 		m.mu.Unlock()
 		return
@@ -301,13 +380,17 @@ func (m *Manager) handleToolUse(botID string, payload any) {
 	run.LastPushAt = now
 	startedAt := run.StartedAt
 	steps := run.StepCount
+	queued := run.Queued
+	recentTools := cloneStrings(run.RecentTools)
 	m.mu.Unlock()
 
 	m.pushBotActivity("bot:"+botID, botID, name, "update", LiveActivityContentState{
-		Phase:      "running",
-		StatusText: fmt.Sprintf("Running %s", toolName),
-		StepCount:  steps,
-		StartedAt:  float64(startedAt.UnixMilli()) / 1000.0,
+		Phase:       "running",
+		StatusText:  fmt.Sprintf("Running %s", toolName),
+		StepCount:   steps,
+		StartedAt:   float64(startedAt.UnixMilli()) / 1000.0,
+		QueuedCount: queued,
+		RecentTools: recentTools,
 	}, "")
 }
 

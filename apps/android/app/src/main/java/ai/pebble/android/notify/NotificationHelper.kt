@@ -12,6 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
@@ -20,7 +21,12 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import ai.pebble.android.PebbleApplication
+import ai.pebble.android.R
 import ai.pebble.android.i18n.L
+import ai.pebble.android.ui.theme.PEBBLE_COLOR_HEX
+import ai.pebble.android.ui.theme.botColorHex
+import ai.pebble.android.ui.theme.renderBotAvatarBitmap
+import ai.pebble.android.ui.theme.renderPebbleBrandBitmap
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -28,6 +34,12 @@ object NotificationHelper {
     const val CHANNEL_ACTIVITY = "pebble_activity"
     const val CHANNEL_ALERTS = "pebble_alerts"
     private const val FOREGROUND_ID = 9001
+    private val BRAND_COLOR_INT: Int = AndroidColor.parseColor(PEBBLE_COLOR_HEX)
+    private val BUSY_COLOR_INT: Int = AndroidColor.parseColor("#f59e0b")
+
+    private fun botAccentColorInt(botId: String, botIndex: Int, botColor: String?): Int =
+        runCatching { AndroidColor.parseColor(botColorHex(botId, botIndex, botColor)) }
+            .getOrDefault(BRAND_COLOR_INT)
 
     fun hasNotificationPermission(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -67,7 +79,9 @@ object NotificationHelper {
         }
         val text = if (botNames.isEmpty()) L.t("notifFgIdle") else botNames.joinToString(" · ")
         return NotificationCompat.Builder(context, CHANNEL_ACTIVITY)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setSmallIcon(R.drawable.ic_stat_pebble)
+            .setLargeIcon(renderPebbleBrandBitmap())
+            .setColor(BRAND_COLOR_INT)
             .setContentTitle(title)
             .setContentText(text)
             .setOngoing(true)
@@ -77,24 +91,52 @@ object NotificationHelper {
             .build()
     }
 
-    fun updateBotActivity(context: Context, botId: String, botName: String, statusText: String, stepCount: Int) {
+    private fun formatRecentToolsTrail(recentTools: List<String>, statusText: String): String {
+        val cleaned = recentTools.map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+        if (cleaned.isEmpty()) return ""
+        val last = cleaned.last()
+        if (statusText.contains(last)) {
+            cleaned.removeAt(cleaned.lastIndex)
+        }
+        if (cleaned.isEmpty()) return ""
+        return cleaned.takeLast(4).joinToString(" › ")
+    }
+
+    fun updateBotActivity(
+        context: Context,
+        botId: String,
+        botName: String,
+        statusText: String,
+        stepCount: Int,
+        botIndex: Int = -1,
+        botAvatar: String? = null,
+        botColor: String? = null,
+        startedAtMs: Long = 0L,
+        recentTools: List<String> = emptyList(),
+    ) {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
         val title = botName.ifBlank { botId }
-        val stepLabel = if (stepCount == 1) L.t("notifStepOne") else L.t("notifSteps", mapOf("n" to stepCount))
-        val content = if (stepCount > 0) "$statusText · $stepLabel" else statusText
         val openIntent = deepLinkPendingIntent(context, "pebble://bot/${Uri.encode(botId)}", botId.hashCode())
-        val interruptIntent = interruptBotPendingIntent(context, botId, "int:$botId".hashCode())
+        val recentTrail = formatRecentToolsTrail(recentTools, statusText)
         val builder = NotificationCompat.Builder(context, CHANNEL_ACTIVITY)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setSmallIcon(R.drawable.ic_stat_pebble)
+            .setLargeIcon(renderBotAvatarBitmap(botId, botIndex, botAvatar, botColor))
+            .setColor(botAccentColorInt(botId, botIndex, botColor))
             .setContentTitle(title)
-            .setContentText(content)
+            .setContentText(statusText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(0, 0, true)
             .setContentIntent(openIntent)
-            .addAction(0, L.t("notifInterrupt"), interruptIntent)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+        if (recentTrail.isNotEmpty()) {
+            val recentLine = L.t("notifRecentTools", mapOf("tools" to recentTrail))
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText("$statusText\n$recentLine"))
+        }
+        if (startedAtMs > 0L) {
+            builder.setWhen(startedAtMs).setShowWhen(true).setUsesChronometer(true)
+        }
         NotificationManagerCompat.from(context).notify(botNotificationId(botId), builder.build())
     }
 
@@ -102,7 +144,16 @@ object NotificationHelper {
         NotificationManagerCompat.from(context).cancel(botNotificationId(botId))
     }
 
-    fun endBotActivity(context: Context, botId: String, botName: String, summary: String, notify: Boolean) {
+    fun endBotActivity(
+        context: Context,
+        botId: String,
+        botName: String,
+        summary: String,
+        notify: Boolean,
+        botIndex: Int = -1,
+        botAvatar: String? = null,
+        botColor: String? = null,
+    ) {
         val mgr = NotificationManagerCompat.from(context)
         mgr.cancel(botNotificationId(botId))
         if (!notify || !hasNotificationPermission(context)) return
@@ -110,7 +161,9 @@ object NotificationHelper {
         val title = botName.ifBlank { botId }
         val openIntent = deepLinkPendingIntent(context, "pebble://bot/${Uri.encode(botId)}", "done:$botId".hashCode())
         val builder = NotificationCompat.Builder(context, CHANNEL_ALERTS)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(R.drawable.ic_stat_pebble)
+            .setLargeIcon(renderBotAvatarBitmap(botId, botIndex, botAvatar, botColor))
+            .setColor(botAccentColorInt(botId, botIndex, botColor))
             .setContentTitle(title)
             .setContentText(summary.ifBlank { L.t("notifTaskDone") })
             .setAutoCancel(true)
@@ -125,6 +178,9 @@ object NotificationHelper {
         botId: String,
         title: String,
         body: String,
+        botIndex: Int = -1,
+        botAvatar: String? = null,
+        botColor: String? = null,
     ) {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
@@ -134,7 +190,9 @@ object NotificationHelper {
             "msg:$id".hashCode(),
         )
         val builder = NotificationCompat.Builder(context, CHANNEL_ALERTS)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(R.drawable.ic_stat_pebble)
+            .setLargeIcon(renderBotAvatarBitmap(botId, botIndex, botAvatar, botColor))
+            .setColor(botAccentColorInt(botId, botIndex, botColor))
             .setContentTitle(title.ifBlank { botId })
             .setContentText(body.ifBlank { L.t("newMessage") })
             .setAutoCancel(true)
@@ -153,7 +211,9 @@ object NotificationHelper {
             "tk:$id".hashCode(),
         )
         val builder = NotificationCompat.Builder(context, CHANNEL_ALERTS)
-            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setSmallIcon(R.drawable.ic_stat_pebble)
+            .setLargeIcon(renderPebbleBrandBitmap())
+            .setColor(BUSY_COLOR_INT)
             .setContentTitle(L.t("notifTakeoverTitle", mapOf("target" to resolvedTarget)))
             .setContentText(reason.ifBlank { L.t("notifTakeoverBody") })
             .setAutoCancel(true)
@@ -173,6 +233,9 @@ object NotificationHelper {
         botId: String,
         botName: String,
         summary: String,
+        botIndex: Int = -1,
+        botAvatar: String? = null,
+        botColor: String? = null,
     ) {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
@@ -183,7 +246,12 @@ object NotificationHelper {
             "apr:$id".hashCode(),
         )
         val builder = NotificationCompat.Builder(context, CHANNEL_ALERTS)
-            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setSmallIcon(R.drawable.ic_stat_pebble)
+            .setLargeIcon(
+                if (botId.isNotBlank()) renderBotAvatarBitmap(botId, botIndex, botAvatar, botColor)
+                else renderPebbleBrandBitmap()
+            )
+            .setColor(BUSY_COLOR_INT)
             .setContentTitle(L.t("notifApprovalTitle", mapOf("name" to name)))
             .setContentText(summary.ifBlank { L.t("notifApprovalBody") })
             .setAutoCancel(true)

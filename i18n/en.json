@@ -2096,6 +2096,7 @@
     "notifFgMulti": "{n} bots running",
     "notifFgSingle": "{name} is running",
     "notifInterrupt": "Stop",
+    "notifRecentTools": "Recent: {tools}",
     "notifStepDoneOne": "1 step completed",
     "notifStepOne": "1 step",
     "notifSteps": "{n} steps",

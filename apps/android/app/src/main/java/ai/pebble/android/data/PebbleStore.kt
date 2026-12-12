@@ -584,7 +584,9 @@ class PebbleStore(context: Context) {
                     val shouldNotify = (!inForeground || activeChat != botId) &&
                         (isAutomatedReceipt || botId !in activeBusyBots)
                     if (shouldNotify) {
-                        val botName = bots.firstOrNull { it.id == botId }?.displayName ?: botId
+                        val botIdx = bots.indexOfFirst { it.id == botId }
+                        val bot = bots.getOrNull(botIdx)
+                        val botName = bot?.displayName ?: botId
                         val preview = plainPreview(msg.body)
                         val body = if (msg.role == "agent_reply") {
                             val label = L.t("agentReplyLabel")
@@ -598,6 +600,9 @@ class PebbleStore(context: Context) {
                             botId = botId,
                             title = botName,
                             body = body,
+                            botIndex = botIdx,
+                            botAvatar = bot?.avatar,
+                            botColor = bot?.color,
                         )
                     }
                 }

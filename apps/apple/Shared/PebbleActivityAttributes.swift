@@ -11,6 +11,30 @@ struct PebbleActivityAttributes: ActivityAttributes {
         var summary: String?
         var takeoverReason: String?
         var activeTaskCount: Int?
+        var queuedCount: Int?
+        var recentTools: [String]?
+
+        init(
+            phase: String,
+            statusText: String,
+            stepCount: Int,
+            startedAt: Double,
+            summary: String? = nil,
+            takeoverReason: String? = nil,
+            activeTaskCount: Int? = nil,
+            queuedCount: Int? = nil,
+            recentTools: [String]? = nil
+        ) {
+            self.phase = phase
+            self.statusText = statusText
+            self.stepCount = stepCount
+            self.startedAt = startedAt
+            self.summary = summary
+            self.takeoverReason = takeoverReason
+            self.activeTaskCount = activeTaskCount
+            self.queuedCount = queuedCount
+            self.recentTools = recentTools
+        }
 
         var startedDate: Date {
             Date(timeIntervalSince1970: startedAt)
@@ -20,7 +44,25 @@ struct PebbleActivityAttributes: ActivityAttributes {
     var kind: String
     var botId: String?
     var botName: String?
+    var botAvatar: String?
+    var botColor: String?
     var target: String?
+
+    init(
+        kind: String,
+        botId: String? = nil,
+        botName: String? = nil,
+        botAvatar: String? = nil,
+        botColor: String? = nil,
+        target: String? = nil
+    ) {
+        self.kind = kind
+        self.botId = botId
+        self.botName = botName
+        self.botAvatar = botAvatar
+        self.botColor = botColor
+        self.target = target
+    }
 }
 
 enum PebbleSharedStore {
