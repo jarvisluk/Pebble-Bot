@@ -30,6 +30,69 @@ func (s *HTTPServer) requireProjectAdmin(w http.ResponseWriter, r *http.Request)
 	return true
 }
 
+func (s *HTTPServer) requireProjectRegisterAccess(w http.ResponseWriter, r *http.Request) bool {
+	p := authPrincipalFromRequest(r)
+	if p.Kind == principalAdmin {
+		return true
+	}
+	if p.Kind == principalScoped && p.TaskID == "" && !strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
+		return true
+	}
+	writeJSON(w, http.StatusForbidden, map[string]any{
+		"error": "admin or coordinator bot privileges required",
+		"code":  "forbidden",
+	})
+	return false
+}
+
+func validateScopedProjectCreate(w http.ResponseWriter, req hub.ProjectCreateRequest) bool {
+	if mode := strings.ToLower(strings.TrimSpace(req.Relay.Mode)); mode != "" && mode != project.RelayModeHubMirror {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "bots may only register projects using hub_mirror relay mode",
+			"code":  "forbidden",
+		})
+		return false
+	}
+	if strings.TrimSpace(req.Relay.URL) != "" || strings.TrimSpace(req.Relay.CredEnvVar) != "" {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "bots cannot configure custom relay URLs or credential env vars",
+			"code":  "forbidden",
+		})
+		return false
+	}
+	if req.Upstream != nil {
+		if strings.TrimSpace(req.Upstream.CredEnvVar) != "" {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error": "bots cannot configure upstream credential env vars",
+				"code":  "forbidden",
+			})
+			return false
+		}
+		if strings.TrimSpace(req.Upstream.URL) != "" && project.IsLocalOrFileRemoteURL(req.Upstream.URL) {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error": "bots cannot configure local or file:// upstream URLs",
+				"code":  "forbidden",
+			})
+			return false
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(req.Sync.AutoFastForward), project.AutoFFCleanCurrent) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "bots cannot enable clean_current auto fast-forward",
+			"code":  "forbidden",
+		})
+		return false
+	}
+	if req.InitialMount != nil && strings.EqualFold(strings.TrimSpace(req.InitialMount.AutoFastForward), project.AutoFFCleanCurrent) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "bots cannot enable clean_current auto fast-forward",
+			"code":  "forbidden",
+		})
+		return false
+	}
+	return true
+}
+
 func (s *HTTPServer) requireProjectAccess(w http.ResponseWriter, r *http.Request, projectID string) bool {
 	p := authPrincipalFromRequest(r)
 	if !p.canAccessProject(projectID) {
@@ -72,7 +135,7 @@ func (s *HTTPServer) handleCreateProject(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
-	if !s.requireProjectAdmin(w, r) {
+	if !s.requireProjectRegisterAccess(w, r) {
 		return
 	}
 	var req hub.ProjectCreateRequest
@@ -80,12 +143,23 @@ func (s *HTTPServer) handleCreateProject(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
-	view, err := s.hub.AddProject(r.Context(), req)
+	ctx := r.Context()
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
+		if !validateScopedProjectCreate(w, req) {
+			return
+		}
+		ctx = hub.WithProjectAccessFilter(ctx, p.canAccessProject)
+	}
+	view, err := s.hub.AddProject(ctx, req)
 	if err != nil {
 		writeHubErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, view)
+	status := http.StatusCreated
+	if view != nil && view.Deduplicated {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, view)
 }
 
 func (s *HTTPServer) handleGetProject(w http.ResponseWriter, r *http.Request) {
@@ -153,13 +227,23 @@ func (s *HTTPServer) handleAttachProject(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
-	if !s.requireProjectAdmin(w, r) {
+	if !s.requireProjectRegisterAccess(w, r) {
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
+	if !s.requireProjectAccess(w, r, id) {
+		return
+	}
 	var req hub.ProjectAttachRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && strings.EqualFold(strings.TrimSpace(req.AutoFastForward), project.AutoFFCleanCurrent) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "bots cannot enable clean_current auto fast-forward",
+			"code":  "forbidden",
+		})
 		return
 	}
 	view, err := s.hub.AttachProject(r.Context(), id, req)

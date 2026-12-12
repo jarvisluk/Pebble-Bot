@@ -330,7 +330,8 @@ pebble project diff     --id <projectId> --from <ref> --to <ref> [--max-bytes 20
 
 - `CapProjectRead` (`"project.read"`): `list`, `get`, `status`, `log`, `diff`
 - `CapProjectSync` (`"project.sync"`): `sync`
-- `CapProjectAdmin` (`"project.admin"`): `create`, `update`, `delete`, `attach`, `checkout`
+- `CapProjectRegister` (`"project.register"`): `create`, `attach` (safe `hub_mirror` subset allowed for coordinator bots)
+- `CapProjectAdmin` (`"project.admin"`): `update`, `delete`, `checkout`
 
 ---
 
@@ -340,8 +341,8 @@ pebble project diff     --id <projectId> --from <ref> --to <ref> [--max-bytes 20
 |---|---|---|---|---|
 | `GET /api/projects`, `GET /api/projects/{id}`, `GET .../status`, `GET .../log`, `GET .../diff` | Allow | Deny (unless `*`/`api`/`hub` scope) | **Allow** (`CapProjectRead`) | **Deny (403)** |
 | `POST /api/projects/{id}/sync` | Allow | Deny (unless `*`/`api`/`hub` scope) | **Allow** (`CapProjectSync`) | **Deny (403)** |
-| `POST /api/projects`, `PATCH /api/projects/{id}`, `DELETE /api/projects/{id}` | **Allow** | Deny | **Deny (403)** | **Deny (403)** |
-| `POST /api/projects/{id}/attach`, `POST /api/projects/{id}/checkout` | **Allow** | Deny | **Deny (403)** | **Deny (403)** |
+| `POST /api/projects`, `POST /api/projects/{id}/attach` | **Allow** | Deny | **Coordinator only (`TaskID == ""`)** in safe mode (`hub_mirror`, no `credEnvVar`/`file://`/`clean_current`, subject to `AllowedProjects`, auto-dedup); **Sub-bot Deny (403)** | **Deny (403)** |
+| `PATCH /api/projects/{id}`, `DELETE /api/projects/{id}`, `POST /api/projects/{id}/checkout` | **Allow** | Deny | **Deny (403)** | **Deny (403)** |
 | `GET /api/git/{id}.git/info/refs?service=git-upload-pack`, `POST .../git-upload-pack` | Allow | **Allow** (scopes `node`, `nodes`, `node:ws`, `node:agent`, `agent`, `*`) | **Deny (403)** | **Deny (403)** |
 | `GET /api/git/{id}.git/info/refs?service=git-receive-pack`, `POST .../git-receive-pack` | Allow (all non-`refs/upstream/*` refs) | **Allow ONLY** `<refNamespace>/<boundNodeID>/*` (403 if unbound or out-of-namespace; NEVER `refs/upstream/*`) | **Deny (403)** | **Deny (403)** |
 | `POST /api/nodes/{id}/call` with `project_*` | Allow (requires node `PermFiles`) | Deny | **Allow `project_probe` / `project_sync` only**; deny `project_attach` / `project_checkout` | **Deny (403)** |

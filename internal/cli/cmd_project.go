@@ -83,7 +83,7 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 			return err
 		}
 		c := resolveClient(co, cwd)
-		if err := c.Check(pebbleapi.CapProjectAdmin, "project "+action); err != nil {
+		if err := c.Check(pebbleapi.CapProjectRegister, "project "+action); err != nil {
 			return err
 		}
 		visited := map[string]bool{}
@@ -93,8 +93,9 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 			*id = fs.Arg(0)
 		}
 		pid := strings.TrimSpace(*id)
-		if pid == "" {
-			return errors.New("--id is required")
+		hasMount := strings.TrimSpace(*attachPath) != "" || strings.TrimSpace(*attachWorkspaceID) != ""
+		if pid == "" && strings.TrimSpace(*name) == "" && !hasMount {
+			return errors.New("--id, --name, or --attach-path is required")
 		}
 		if visited["interval"] && *interval < 0 {
 			return errors.New("--interval must be >= 0")
@@ -333,7 +334,7 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 			return err
 		}
 		c := resolveClient(co, cwd)
-		if err := c.Check(pebbleapi.CapProjectAdmin, "project attach"); err != nil {
+		if err := c.Check(pebbleapi.CapProjectRegister, "project attach"); err != nil {
 			return err
 		}
 		visited := map[string]bool{}

@@ -185,16 +185,18 @@ func (c *Client) GetProject(ctx context.Context, projectID string) ([]byte, erro
 }
 
 func (c *Client) AddProject(ctx context.Context, req ProjectAddRequest) ([]byte, error) {
-	if err := c.Check(CapProjectAdmin, "project add"); err != nil {
+	if err := c.Check(CapProjectRegister, "project add"); err != nil {
 		return nil, err
 	}
 	id := strings.TrimSpace(req.ID)
-	if id == "" {
-		return nil, errors.New("project ID is required")
+	name := strings.TrimSpace(req.Name)
+	hasMount := req.InitialMount != nil && (strings.TrimSpace(req.InitialMount.Path) != "" || strings.TrimSpace(req.InitialMount.WorkspaceID) != "")
+	if id == "" && name == "" && !hasMount {
+		return nil, errors.New("project ID, name, or initialMount is required")
 	}
 	payload := ProjectAddRequest{
 		ID:            id,
-		Name:          strings.TrimSpace(req.Name),
+		Name:          name,
 		Description:   strings.TrimSpace(req.Description),
 		DefaultBranch: strings.TrimSpace(req.DefaultBranch),
 	}
@@ -269,7 +271,7 @@ func (c *Client) RemoveProject(ctx context.Context, projectID string, deleteMirr
 }
 
 func (c *Client) AttachProject(ctx context.Context, projectID string, req ProjectAttachRequest) ([]byte, error) {
-	if err := c.Check(CapProjectAdmin, "project attach"); err != nil {
+	if err := c.Check(CapProjectRegister, "project attach"); err != nil {
 		return nil, err
 	}
 	id := strings.TrimSpace(projectID)

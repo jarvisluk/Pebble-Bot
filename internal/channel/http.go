@@ -1086,7 +1086,7 @@ func writeHubErr(w http.ResponseWriter, err error) {
 		status = http.StatusNotFound
 	case errors.Is(err, hub.ErrForbidden), errors.Is(err, project.ErrRefForbidden), errors.Is(err, project.ErrWriteForbidden):
 		status = http.StatusForbidden
-	case errors.Is(err, scheduler.ErrRoutineAlreadyRunning), errors.Is(err, hub.ErrLandConflict), errors.Is(err, hub.ErrUnlandedWorktreeChanges), errors.Is(err, project.ErrRootCommitMismatch), errors.Is(err, project.ErrRepoBusy):
+	case errors.Is(err, scheduler.ErrRoutineAlreadyRunning), errors.Is(err, hub.ErrLandConflict), errors.Is(err, hub.ErrUnlandedWorktreeChanges), errors.Is(err, project.ErrRootCommitMismatch), errors.Is(err, project.ErrRepoBusy), errors.Is(err, project.ErrMountConflict), errors.Is(err, project.ErrNodeAlreadyMounted):
 		status = http.StatusConflict
 	case errors.Is(err, project.ErrPayloadTooLarge):
 		status = http.StatusRequestEntityTooLarge

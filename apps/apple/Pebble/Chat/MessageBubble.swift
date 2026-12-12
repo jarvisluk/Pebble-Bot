@@ -414,6 +414,8 @@ struct AgentReplyBubble: View {
                                     Text(tool)
                                         .font(AppFont.font(.caption, design: .monospaced))
                                         .foregroundStyle(p.text2)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
                                         .background(inSidebar ? p.s1 : p.card, in: Capsule())
@@ -435,6 +437,7 @@ struct AgentReplyBubble: View {
                     .padding(.horizontal, 13)
                     .padding(.vertical, 9)
                     .background(surface, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
                     .transition(.opacity)
                 }
             }

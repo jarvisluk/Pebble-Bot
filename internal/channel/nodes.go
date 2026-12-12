@@ -245,6 +245,13 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+		if !p.canAccessProject(proj.ID) {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error": "bot is not permitted to access this project",
+				"code":  "project_forbidden",
+			})
+			return
+		}
 		dir := strings.ToLower(strings.TrimSpace(syncArgs.Direction))
 		switch dir {
 		case "", "both", "push", "fetch":
