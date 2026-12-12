@@ -287,12 +287,29 @@ var platformNotificationSectionTitleKey: String {
     #endif
 }
 
+func normalizeShortGitCommit(_ raw: String?) -> String {
+    let s = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if s.isEmpty || s == "unknown" || s.hasPrefix("$(") { return "" }
+    return String(s.prefix(8))
+}
+
+func formatVersionWithCommit(_ version: String?, commit: String?) -> String {
+    let ver = (version ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !ver.isEmpty else { return "—" }
+    let sha = normalizeShortGitCommit(commit)
+    return sha.isEmpty ? ver : "\(ver) (\(sha))"
+}
+
 var platformAppVersionString: String {
     let info = Bundle.main.infoDictionary
     let ver = (info?["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let build = (info?["CFBundleVersion"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let sha = normalizeShortGitCommit(info?["PebbleGitCommit"] as? String)
     if ver.isEmpty { return "1.0.0" }
-    if !build.isEmpty && build != ver { return "\(ver) (\(build))" }
+    var meta: [String] = []
+    if !build.isEmpty && build != ver { meta.append(build) }
+    if !sha.isEmpty { meta.append(sha) }
+    if !meta.isEmpty { return "\(ver) (\(meta.joined(separator: " · ")))" }
     return ver
 }
 
@@ -1181,6 +1198,8 @@ extension View {
                 Text(title)
                     .font(AppFont.font(.cardTitle, weight: .semibold))
                     .lineLimit(1)
+                    .padding(.horizontal, 10)
+                    .fixedSize(horizontal: true, vertical: false)
             }
         }
         #else

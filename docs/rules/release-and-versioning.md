@@ -44,13 +44,31 @@ make version-check
 # 仅同步 version.json 到各端文件
 make version-sync
 
-# 预览升级结果与 Changelog（不修改文件）
+# 根据 Conventional Commits 预览下一次应升的版本号（不修改文件）
+make version-plan
+python3 scripts/version.py plan --json
+
+# 预览手动升级结果与 Changelog（不修改文件）
 ./scripts/release/prepare.sh minor --dry-run
 ```
 
-## 4. 发版标准流程
+## 4. 自动发版规则与流程（Release PR 模式）
 
-### 4.1 在 `main` 分支准备发布提交与 Tag
+日常向 `main` 推送时，[`.github/workflows/release-pr.yml`](../../.github/workflows/release-pr.yml) 会自动根据上次 `v*` tag 至 `HEAD` 的 Conventional Commits 计算最高升级级别，并在存在可发布改动时自动维护唯一一个滚动 PR（分支 `release-pr/main`，标题 `chore(release): vX.Y.Z`）：
+
+| 提交类型 / 标记 | `0.x.y` 早期阶段 | `1.0.0+` 稳定期 | 说明 |
+|---|---|---|---|
+| `feat!:` / `fix!:` / `BREAKING CHANGE:` | **Minor**（不自动跳 `1.0.0`） | **Major** | `1.0.0` 仅由人工决定发版 |
+| `feat:` / `feat(scope):` | **Minor** | **Minor** | 新功能、UI 变更、对外能力 |
+| `fix:` / `perf:` / `revert:` | **Patch** | **Patch** | 缺陷修复、性能优化、回滚 |
+| `docs:` / `chore:` / `refactor:` / `style:` / `test:` / `ci:` / `build:` | **不触发** | **不触发** | 静默跳过，不更新 Release PR |
+| 提交含 `[skip release]` / `[no-release]` | **跳过该提交** | **跳过该提交** | 显式排除触发发版 |
+
+- **合并即发版**：合并 `chore(release): vX.Y.Z` PR 进入 `main` 后，工作流自动识别未打 tag 的发布提交，创建并推送 `vX.Y.Z` 附注 tag，再通过 `workflow_call` 直接调用 [`.github/workflows/release.yml`](../../.github/workflows/release.yml) 完成全端打包、GitHub Release 与 `update-manifest` 推送（同时支持 Merge / Squash / Rebase 合并方式，且兼容 `GITHUB_TOKEN` 无需额外 PAT）。
+- **前置仓库开关（一次性配置）**：需在 GitHub 仓库 `Settings → Actions → General → Workflow permissions` 勾选 **Allow GitHub Actions to create and approve pull requests**，否则工作流无法自动创建 Release PR。
+- **日常开发构建识别**：Go 后端通过 `-ldflags` 注入 `BuildCommit`（暴露于 `ServerInfo.commit`），Apple / Android 客户端在「设置 → 关于」中展示应用版本号、构建号与短 Commit SHA（例如 `0.2.0 (2 · 0c8a702c)`），Web 端同步展示客户端版本与含短 Commit SHA 的服务端版本，无需为了区分本地真机包而频繁切正式版。
+
+### 4.1 手动在 `main` 分支准备发布提交与 Tag（兜底 / 指定版本）
 
 在工作区干净的 `main` 分支运行：
 

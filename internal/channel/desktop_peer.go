@@ -304,6 +304,8 @@ func (p *peerTunnelPool) dialEntry(kind, key, dialTarget, baseURL string) (*peer
 			MaxIdleConns:        16,
 			MaxIdleConnsPerHost: 8,
 			IdleConnTimeout:     90 * time.Second,
+			ReadBufferSize:      64 * 1024,
+			WriteBufferSize:     64 * 1024,
 		}
 		return &peerTunnelEntry{
 			key:       key,
@@ -318,6 +320,8 @@ func (p *peerTunnelPool) dialEntry(kind, key, dialTarget, baseURL string) (*peer
 			MaxIdleConns:        16,
 			MaxIdleConnsPerHost: 8,
 			IdleConnTimeout:     90 * time.Second,
+			ReadBufferSize:      64 * 1024,
+			WriteBufferSize:     64 * 1024,
 		}
 		if p.tailscaleDial != nil {
 			targetAddr := dialTarget
@@ -338,6 +342,8 @@ func (p *peerTunnelPool) dialEntry(kind, key, dialTarget, baseURL string) (*peer
 			MaxIdleConns:        16,
 			MaxIdleConnsPerHost: 8,
 			IdleConnTimeout:     90 * time.Second,
+			ReadBufferSize:      64 * 1024,
+			WriteBufferSize:     64 * 1024,
 		}
 		return &peerTunnelEntry{
 			key:       key,
@@ -729,6 +735,255 @@ func splicePeerWebSockets(ctx context.Context, clientConn, peerConn *websocket.C
 	_ = clientConn.CloseNow()
 	_ = peerConn.CloseNow()
 	<-resCh
+
+	if ctx.Err() != nil {
+		return nil
+	}
+	if code := websocket.CloseStatus(first.err); code == websocket.StatusNormalClosure || code == websocket.StatusGoingAway {
+		return nil
+	}
+	return first.err
+}
+
+type peerVideoFrame struct {
+	typ  websocket.MessageType
+	data []byte
+}
+
+func splicePeerV2VideoWebSockets(
+	ctx context.Context,
+	clientConn, peerConn *websocket.Conn,
+	clientReadLimit, peerReadLimit int64,
+	writeTimeout time.Duration,
+) error {
+	if clientReadLimit > 0 {
+		clientConn.SetReadLimit(clientReadLimit)
+	}
+	if peerReadLimit > 0 {
+		peerConn.SetReadLimit(peerReadLimit)
+	}
+	if writeTimeout <= 0 {
+		writeTimeout = v2VideoWriteTimeout
+	}
+
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	type pumpResult struct {
+		err      error
+		fromPeer bool
+	}
+	resCh := make(chan pumpResult, 2)
+
+	var (
+		qMu          sync.Mutex
+		ctrlQueue    []peerVideoFrame
+		cfgFrame     *peerVideoFrame
+		keyFrame     *peerVideoFrame
+		stillFrame   *peerVideoFrame
+		deltaQueue   []peerVideoFrame
+		needKey      bool
+		peerDone     bool
+		peerErr      error
+		peerWriteMu  sync.Mutex
+		lastKeyReqAt time.Time
+		qNotify      = make(chan struct{}, 1)
+		readerWG     sync.WaitGroup
+	)
+	const maxPeerSpliceDeltas = 3
+
+	notifyWriter := func() {
+		select {
+		case qNotify <- struct{}{}:
+		default:
+		}
+	}
+
+	writeToPeer := func(typ websocket.MessageType, data []byte) error {
+		peerWriteMu.Lock()
+		defer peerWriteMu.Unlock()
+		wctx, wcancel := context.WithTimeout(sctx, writeTimeout)
+		defer wcancel()
+		return peerConn.Write(wctx, typ, data)
+	}
+
+	requestPeerKeyframe := func() {
+		now := time.Now()
+		qMu.Lock()
+		if !lastKeyReqAt.IsZero() && now.Sub(lastKeyReqAt) < 300*time.Millisecond {
+			qMu.Unlock()
+			return
+		}
+		lastKeyReqAt = now
+		qMu.Unlock()
+		go func() {
+			_ = writeToPeer(websocket.MessageText, []byte(`{"type":"keyframe"}`))
+		}()
+	}
+
+	popNext := func() (peerVideoFrame, bool, bool, error) {
+		qMu.Lock()
+		defer qMu.Unlock()
+		if len(ctrlQueue) > 0 {
+			f := ctrlQueue[0]
+			ctrlQueue = ctrlQueue[1:]
+			return f, true, false, nil
+		}
+		if cfgFrame != nil {
+			f := *cfgFrame
+			cfgFrame = nil
+			return f, true, false, nil
+		}
+		if keyFrame != nil {
+			f := *keyFrame
+			keyFrame = nil
+			return f, true, false, nil
+		}
+		if stillFrame != nil {
+			f := *stillFrame
+			stillFrame = nil
+			return f, true, false, nil
+		}
+		if len(deltaQueue) > 0 {
+			f := deltaQueue[0]
+			deltaQueue = deltaQueue[1:]
+			return f, true, false, nil
+		}
+		return peerVideoFrame{}, false, peerDone, peerErr
+	}
+
+	readerWG.Add(1)
+	go func() {
+		defer readerWG.Done()
+		for {
+			typ, data, err := peerConn.Read(sctx)
+			if err != nil {
+				qMu.Lock()
+				peerDone = true
+				peerErr = err
+				qMu.Unlock()
+				notifyWriter()
+				return
+			}
+			f := peerVideoFrame{typ: typ, data: data}
+			if typ == websocket.MessageText {
+				qMu.Lock()
+				ctrlQueue = append(ctrlQueue, f)
+				qMu.Unlock()
+				notifyWriter()
+				continue
+			}
+			hdr, perr := DecodeV2FrameHeader(data)
+			if perr != nil {
+				qMu.Lock()
+				ctrlQueue = append(ctrlQueue, f)
+				qMu.Unlock()
+				notifyWriter()
+				continue
+			}
+			var wantKey bool
+			qMu.Lock()
+			switch hdr.MsgType {
+			case V2MsgCodecConfig:
+				cp := f
+				cfgFrame = &cp
+				deltaQueue = deltaQueue[:0]
+			case V2MsgStillJPEG:
+				cp := f
+				stillFrame = &cp
+			case V2MsgVideoFrame:
+				if hdr.Flags&V2FlagKey != 0 {
+					cp := f
+					keyFrame = &cp
+					deltaQueue = deltaQueue[:0]
+					needKey = false
+				} else if !needKey {
+					if len(deltaQueue) < maxPeerSpliceDeltas {
+						deltaQueue = append(deltaQueue, f)
+					} else {
+						deltaQueue = deltaQueue[:0]
+						needKey = true
+						wantKey = true
+					}
+				}
+			default:
+				ctrlQueue = append(ctrlQueue, f)
+			}
+			qMu.Unlock()
+			if wantKey {
+				requestPeerKeyframe()
+			}
+			notifyWriter()
+		}
+	}()
+
+	go func() {
+		for {
+			for {
+				f, ok, done, perr := popNext()
+				if !ok {
+					if done {
+						resCh <- pumpResult{err: perr, fromPeer: true}
+						return
+					}
+					break
+				}
+				wctx, wcancel := context.WithTimeout(sctx, writeTimeout)
+				werr := clientConn.Write(wctx, f.typ, f.data)
+				wcancel()
+				if werr != nil {
+					resCh <- pumpResult{err: werr, fromPeer: false}
+					return
+				}
+			}
+			select {
+			case <-sctx.Done():
+				resCh <- pumpResult{err: sctx.Err(), fromPeer: false}
+				return
+			case <-qNotify:
+			}
+		}
+	}()
+
+	go func() {
+		for {
+			typ, data, err := clientConn.Read(sctx)
+			if err != nil {
+				resCh <- pumpResult{err: err, fromPeer: false}
+				return
+			}
+			if werr := writeToPeer(typ, data); werr != nil {
+				resCh <- pumpResult{err: werr, fromPeer: false}
+				return
+			}
+		}
+	}()
+
+	first := <-resCh
+	if code := websocket.CloseStatus(first.err); isValidWireCloseCode(code) {
+		var dst *websocket.Conn
+		if first.fromPeer {
+			dst = clientConn
+		} else {
+			dst = peerConn
+		}
+		doneClose := make(chan struct{})
+		go func() {
+			defer close(doneClose)
+			_ = dst.Close(code, "")
+		}()
+		select {
+		case <-doneClose:
+		case <-time.After(300 * time.Millisecond):
+			_ = dst.CloseNow()
+			<-doneClose
+		}
+	}
+	cancel()
+	_ = clientConn.CloseNow()
+	_ = peerConn.CloseNow()
+	<-resCh
+	readerWG.Wait()
 
 	if ctx.Err() != nil {
 		return nil

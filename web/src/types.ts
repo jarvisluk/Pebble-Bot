@@ -283,6 +283,7 @@ export interface ServerInfo {
   minClientProtocol?: number;
   minNodeProtocol?: number;
   version?: string;
+  commit?: string;
   hostId?: string;
   capabilities?: string[];
 }
@@ -654,13 +655,26 @@ export interface MemoryImportResponse {
 export interface RoutineRun {
   id?: string;
   botId?: string;
+  routineId?: string;
+  routineName?: string;
   status: 'ok' | 'silent' | 'error' | string;
   trigger?: string;
+  model?: string;
   durationMs: number;
   costUsd?: number;
   output?: string;
   error?: string;
+  startedAt?: string;
   finishedAt: string;
+}
+
+export interface RoutineWatchState {
+  botId?: string;
+  routineId?: string;
+  lastHash?: string;
+  lastExitCode?: number;
+  lastCheckedAt?: string;
+  lastTriggeredAt?: string;
 }
 
 export interface RoutineItem {
@@ -685,6 +699,7 @@ export interface RoutineItem {
   running?: boolean;
   nextRunAt?: string;
   lastRun?: RoutineRun;
+  watchState?: RoutineWatchState;
 }
 
 export interface ScreenState {

@@ -277,7 +277,10 @@ struct SettingsGeneralTab: View {
     private var aboutSection: some View {
         Section {
             LabeledContent(hub.t("appVersionLbl"), value: platformAppVersionString)
-            LabeledContent(hub.t("serverVersionLbl"), value: hub.serverInfo?.version ?? "—")
+            LabeledContent(
+                hub.t("serverVersionLbl"),
+                value: formatVersionWithCommit(hub.serverInfo?.version, commit: hub.serverInfo?.commit)
+            )
             Link(destination: URL(string: "https://github.com/jarvisluk/pebble")!) {
                 HStack {
                     Text(hub.t("openSourceLinkBtn"))

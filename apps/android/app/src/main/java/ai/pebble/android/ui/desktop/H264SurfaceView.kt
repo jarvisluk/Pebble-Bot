@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
@@ -55,6 +56,11 @@ data class DesktopStreamMeta(
     val bitrateKbps: Int = 0,
 )
 
+private const val DESKTOP_LOG_TAG = "PebbleDesktop"
+private const val CELLULAR_CONNECT_TIMEOUT_MS = 10_000L
+private const val CELLULAR_FIRST_FRAME_WATCHDOG_MS = 8_000L
+private const val MAX_PENDING_DECODE_FRAMES = 8
+
 private val cachedDeviceHevcSupport: Boolean by lazy {
     runCatching {
         val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
@@ -63,6 +69,24 @@ private val cachedDeviceHevcSupport: Boolean by lazy {
         }
     }.getOrDefault(false)
 }
+
+private fun selectPreferredHardwareDecoderName(mime: String): String? = runCatching {
+    val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+    var fallback: String? = null
+    for (info in list.codecInfos) {
+        if (info.isEncoder) continue
+        if (!info.supportedTypes.any { it.equals(mime, ignoreCase = true) }) continue
+        val isHw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            info.isHardwareAccelerated && !info.isSoftwareOnly
+        } else {
+            val lower = info.name.lowercase()
+            !lower.startsWith("omx.google.") && !lower.startsWith("c2.android.")
+        }
+        if (isHw) return@runCatching info.name
+        if (fallback == null) fallback = info.name
+    }
+    fallback
+}.getOrNull()
 
 fun deviceSupportsHevcDecoder(): Boolean = cachedDeviceHevcSupport
 
@@ -112,6 +136,17 @@ class DesktopStreamHub {
     private var lastPps: ByteArray? = null
     private var activeAttemptFailedLatch: AtomicBoolean = AtomicBoolean(false)
     private val frameCounter = AtomicInteger(0)
+    private val droppedFramesCounter = AtomicInteger(0)
+    private val queueDepthGauge = AtomicInteger(0)
+    private val qosStatsLock = Any()
+    private var lastRttMs: Double = 0.0
+    private var decodeMsSum: Double = 0.0
+    private var decodeMsCount: Int = 0
+    private var activeIsCellular: Boolean = false
+    private var legacyCellularLowApplied: Boolean = false
+    private var statsLogTick: Int = 0
+    private var lastViewportSentW: Int = 0
+    private var lastViewportSentH: Int = 0
 
     private var connectTimeoutRunnable: Runnable? = null
     private var firstFrameWatchdogRunnable: Runnable? = null
@@ -130,18 +165,115 @@ class DesktopStreamHub {
         }
     }
 
+    internal fun recordDecodeSample(decodeMs: Double) {
+        if (decodeMs < 0.0 || decodeMs > 10_000.0) return
+        synchronized(qosStatsLock) {
+            decodeMsSum += decodeMs
+            decodeMsCount += 1
+        }
+    }
+
+    internal fun recordDroppedFrames(count: Int = 1) {
+        if (count > 0) droppedFramesCounter.addAndGet(count)
+    }
+
+    internal fun updateQueueDepth(depth: Int) {
+        queueDepthGauge.set(depth.coerceAtLeast(0))
+    }
+
+    internal fun updateViewportSize(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        val sock: WebSocket?
+        val presetToSend: String
+        val capW: Int
+        val capH: Int
+        synchronized(stateLock) {
+            if (!activeIsV2 || !wsOpened || activePreset != "auto") return
+            val clampedW = if (activeIsCellular) minOf(width, 1280) else minOf(width, 2560)
+            val clampedH = if (activeIsCellular) minOf(height, 1080) else minOf(height, 1600)
+            val dw = kotlin.math.abs(clampedW - lastViewportSentW)
+            val dh = kotlin.math.abs(clampedH - lastViewportSentH)
+            if (lastViewportSentW > 0 && dw < 120 && dh < 120) return
+            lastViewportSentW = clampedW
+            lastViewportSentH = clampedH
+            capW = clampedW
+            capH = clampedH
+            presetToSend = if (legacyCellularLowApplied) "low" else activePreset
+            sock = ws
+        }
+        sock?.send(
+            JSONObject()
+                .put("type", "profile")
+                .put("preset", presetToSend)
+                .put("maxWidth", capW)
+                .put("maxHeight", capH)
+                .toString(),
+        )
+    }
+
     private val fpsRunnable = object : Runnable {
         override fun run() {
             val fps = frameCounter.getAndSet(0)
-            val snap = synchronized(stateLock) {
-                if (ws != null && activeTrackFps) {
-                    Triple(activeViewLocked(), connected, true)
+            val dropped = droppedFramesCounter.getAndSet(0)
+            val qDepth = queueDepthGauge.get()
+            val rtt: Double
+            val avgDecodeMs: Double
+            synchronized(qosStatsLock) {
+                rtt = lastRttMs
+                avgDecodeMs = if (decodeMsCount > 0) {
+                    kotlin.math.round((decodeMsSum / decodeMsCount) * 10.0) / 10.0
                 } else {
-                    Triple(null, false, false)
+                    0.0
+                }
+                decodeMsSum = 0.0
+                decodeMsCount = 0
+            }
+            var feedbackSock: WebSocket? = null
+            var shouldTrack = false
+            var viewToDeliver: H264NativeSurfaceView? = null
+            var isConn = false
+            var logStats = false
+            var logPreset = ""
+            var logBitrate = 0
+            var logCodec = ""
+            synchronized(stateLock) {
+                if (ws != null) {
+                    shouldTrack = activeTrackFps || activeIsV2
+                    viewToDeliver = activeViewLocked()
+                    isConn = connected
+                    if (activeIsV2 && hadFirstFrame) {
+                        feedbackSock = ws
+                        statsLogTick += 1
+                        if (statsLogTick >= 5) {
+                            statsLogTick = 0
+                            logStats = true
+                            logPreset = lastMeta?.preset.orEmpty()
+                            logBitrate = lastMeta?.bitrateKbps ?: 0
+                            logCodec = activeCodecLabel
+                        }
+                    }
                 }
             }
-            if (snap.third) {
-                snap.first?.deliverStatus(snap.second, fps)
+            if (logStats) {
+                Log.i(
+                    DESKTOP_LOG_TAG,
+                    "stats fps=$fps rtt=${rtt.toInt()}ms decode=${avgDecodeMs}ms dropped=$dropped q=$qDepth codec=$logCodec preset=$logPreset bitrate=${logBitrate}kbps",
+                )
+            }
+            feedbackSock?.send(
+                JSONObject()
+                    .put("type", "qos_feedback")
+                    .put("rttMs", rtt)
+                    .put("decodeMs", avgDecodeMs)
+                    .put("decodedFps", fps)
+                    .put("droppedFrames", dropped)
+                    .put("queueDepth", qDepth)
+                    .toString(),
+            )
+            if (shouldTrack) {
+                if (activeTrackFps) {
+                    viewToDeliver?.deliverStatus(isConn, fps)
+                }
                 mainHandler.postDelayed(this, 1000L)
             }
         }
@@ -292,6 +424,9 @@ class DesktopStreamHub {
             activeToken = ""
             activePreset = "auto"
             activeIsV2 = false
+            activeIsCellular = false
+            legacyCellularLowApplied = false
+            statsLogTick = 0
             activeReconnectGen = 0
             connected = false
             wsOpened = false
@@ -403,6 +538,7 @@ class DesktopStreamHub {
                 }
                 if (activePreset != win.preset) {
                     activePreset = win.preset
+                    legacyCellularLowApplied = false
                     if (wsOpened) {
                         sendPresetSocket = ws
                     }
@@ -438,6 +574,7 @@ class DesktopStreamHub {
         val prevWs: WebSocket?
         val sView: H264NativeSurfaceView?
         val bView: H264NativeSurfaceView?
+        val isCellular = lease.url.contains("net=cellular")
         synchronized(stateLock) {
             myGen = ++connGen
             prevWs = ws
@@ -447,6 +584,9 @@ class DesktopStreamHub {
             activeToken = lease.token
             activePreset = lease.preset
             activeIsV2 = lease.isV2
+            activeIsCellular = isCellular
+            legacyCellularLowApplied = false
+            statsLogTick = 0
             activeTrackFps = lease.trackFps
             activeReconnectGen = lease.reconnectGen
             connected = false
@@ -455,6 +595,8 @@ class DesktopStreamHub {
             currentStreamEpoch = -1
             activeCodecLabel = ""
             lastActivityMs = SystemClock.elapsedRealtime()
+            lastViewportSentW = 0
+            lastViewportSentH = 0
             lastMeta = null
             lastV2ConfigHeader = null
             lastV2Config = null
@@ -469,7 +611,14 @@ class DesktopStreamHub {
             sView = stageView
             bView = sidebarView
         }
+        synchronized(qosStatsLock) {
+            lastRttMs = 0.0
+            decodeMsSum = 0.0
+            decodeMsCount = 0
+        }
         frameCounter.set(0)
+        droppedFramesCounter.set(0)
+        queueDepthGauge.set(0)
         prevWs?.cancel()
         sView?.beginAttempt(myAttemptId)
         bView?.beginAttempt(myAttemptId)
@@ -478,7 +627,7 @@ class DesktopStreamHub {
         if (lease.token.isNotBlank()) {
             reqBuilder.addHeader("Authorization", "Bearer ${lease.token}")
         }
-        if (lease.trackFps) {
+        if (lease.trackFps || lease.isV2) {
             mainHandler.postDelayed(fpsRunnable, 1000L)
         }
 
@@ -496,8 +645,9 @@ class DesktopStreamHub {
                     connectTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
                     connectTimeoutRunnable = null
                     activeView()?.deliverWsOpen(myAttemptId)
-                    armFirstFrameWatchdog(myGen, myAttemptId, webSocket, attemptFailedLatch)
+                    armFirstFrameWatchdog(myGen, myAttemptId, webSocket, attemptFailedLatch, isCellular)
                     if (lease.isV2) {
+                        webSocket.send(buildControlPingJson(System.currentTimeMillis()))
                         startV2PingLoop(myGen, myAttemptId, webSocket, attemptFailedLatch)
                     }
                 }
@@ -539,6 +689,15 @@ class DesktopStreamHub {
                             val codecName = obj.optString("codec", "").uppercase()
                             val presetName = obj.optString("preset", "")
                             val bitrate = obj.optInt("bitrateKbps", 0)
+                            val transport = obj.optString("transportClass", "")
+                            val backend = obj.optString("backend", "")
+                            Log.i(
+                                DESKTOP_LOG_TAG,
+                                "video_ready epoch=$epoch codec=$codecName preset=$presetName fps=$fps bitrate=${bitrate}kbps transport=$transport backend=$backend",
+                            )
+                            var shouldForceLegacyCellularLow = false
+                            var cellularCapW = 1280
+                            var cellularCapH = 1080
                             val epochChanged = synchronized(stateLock) {
                                 if (connGen != myGen) return@runCatching
                                 if (codecName.isNotEmpty()) activeCodecLabel = codecName
@@ -546,15 +705,43 @@ class DesktopStreamHub {
                                     preset = presetName.ifEmpty { lastMeta?.preset.orEmpty() },
                                     bitrateKbps = if (bitrate > 0) bitrate else lastMeta?.bitrateKbps ?: 0,
                                 )
+                                val presetLower = presetName.lowercase()
+                                val transportLower = transport.lowercase()
+                                if (
+                                    activeIsCellular &&
+                                    activePreset == "auto" &&
+                                    !legacyCellularLowApplied &&
+                                    transportLower != "cellular" &&
+                                    (presetLower == "medium" || presetLower == "high" || presetLower == "ultra")
+                                ) {
+                                    legacyCellularLowApplied = true
+                                    shouldForceLegacyCellularLow = true
+                                    if (lastViewportSentW > 0) cellularCapW = minOf(lastViewportSentW, 1280)
+                                    if (lastViewportSentH > 0) cellularCapH = minOf(lastViewportSentH, 1080)
+                                }
                                 val changed = epoch >= 0 && currentStreamEpoch >= 0 && epoch != currentStreamEpoch
                                 if (epoch >= 0) currentStreamEpoch = epoch
                                 changed
+                            }
+                            if (shouldForceLegacyCellularLow) {
+                                Log.i(
+                                    DESKTOP_LOG_TAG,
+                                    "cellular fallback: requesting preset=low (${cellularCapW}x${cellularCapH}) for server transport=$transport preset=$presetName",
+                                )
+                                webSocket.send(
+                                    JSONObject()
+                                        .put("type", "profile")
+                                        .put("preset", "low")
+                                        .put("maxWidth", cellularCapW)
+                                        .put("maxHeight", cellularCapH)
+                                        .toString(),
+                                )
                             }
                             activeView()?.updateStreamFpsSerialized(myAttemptId, fps)
                             if (epochChanged) {
                                 mainHandler.post {
                                     if (connGen != myGen) return@post
-                                    armFirstFrameWatchdog(myGen, myAttemptId, webSocket, attemptFailedLatch)
+                                    armFirstFrameWatchdog(myGen, myAttemptId, webSocket, attemptFailedLatch, isCellular)
                                 }
                             }
                         }
@@ -617,7 +804,15 @@ class DesktopStreamHub {
                             webSocket.cancel()
                             emitAttemptError(myGen, myAttemptId, attemptFailedLatch, code, msg)
                         }
-                        "pong" -> Unit
+                        "pong" -> {
+                            val ts = obj.optLong("ts", 0L)
+                            if (ts > 0L) {
+                                val rtt = (System.currentTimeMillis() - ts).coerceIn(0L, 60_000L).toDouble()
+                                synchronized(qosStatsLock) {
+                                    lastRttMs = rtt
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -684,7 +879,8 @@ class DesktopStreamHub {
             }
         }
         connectTimeoutRunnable = connectTimeout
-        mainHandler.postDelayed(connectTimeout, DesktopV2Protocol.WS_CONNECT_TIMEOUT_MS)
+        val connectTimeoutMs = if (isCellular) CELLULAR_CONNECT_TIMEOUT_MS else DesktopV2Protocol.WS_CONNECT_TIMEOUT_MS
+        mainHandler.postDelayed(connectTimeout, connectTimeoutMs)
     }
 
     private fun armFirstFrameWatchdog(
@@ -692,6 +888,7 @@ class DesktopStreamHub {
         myAttemptId: Long,
         socket: WebSocket,
         attemptFailedLatch: AtomicBoolean,
+        isCellular: Boolean = false,
     ) {
         firstFrameWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
         val task = Runnable {
@@ -706,7 +903,8 @@ class DesktopStreamHub {
             )
         }
         firstFrameWatchdogRunnable = task
-        mainHandler.postDelayed(task, DesktopV2Protocol.FIRST_FRAME_WATCHDOG_MS)
+        val watchdogMs = if (isCellular) CELLULAR_FIRST_FRAME_WATCHDOG_MS else DesktopV2Protocol.FIRST_FRAME_WATCHDOG_MS
+        mainHandler.postDelayed(task, watchdogMs)
     }
 
     private fun startV2PingLoop(
@@ -922,6 +1120,7 @@ class DesktopStreamHub {
         msg: String,
     ) {
         if (!attemptFailedLatch.compareAndSet(false, true)) return
+        Log.w(DESKTOP_LOG_TAG, "stream_error attempt=$myAttemptId code=$code msg=$msg")
         val preFirstFrame = synchronized(stateLock) {
             if (connGen != myGen) return
             val pre = !hadFirstFrame
@@ -1085,6 +1284,17 @@ internal class H264NativeSurfaceView(
     private val availableInputIndices = ArrayDeque<Int>()
     private val pendingFrames = ArrayDeque<QueuedFrame>()
     private val idlePtsSet = HashSet<Long>()
+    private val queuedInputTimeNs = LinkedHashMap<Long, Long>()
+    private data class PendingStillJpeg(
+        val attemptId: Long,
+        val header: DesktopV2FrameHeader,
+        val raw: ByteArray,
+        val payloadOffset: Int,
+        val payloadLen: Int,
+    )
+    private val stillJpegLock = Any()
+    private var latestStillJpeg: PendingStillJpeg? = null
+    private var stillJpegScheduled: Boolean = false
     private var pendingV2ConfigHeader: DesktopV2FrameHeader? = null
     private var pendingV2Config: DesktopV2CodecConfig? = null
     private var pendingKeyFrame: QueuedFrame? = null
@@ -1298,15 +1508,42 @@ internal class H264NativeSurfaceView(
         payloadOffset: Int,
         payloadLen: Int,
     ) {
-        postDecode {
-            if (attemptId != activeAttemptId) return@postDecode
-            val bmp: Bitmap? = runCatching {
-                BitmapFactory.decodeByteArray(raw, payloadOffset, payloadLen)
-            }.getOrNull()
-            if (bmp == null) {
-                hub.notifyDecoderError(attemptId, "failed to decode StillJPEG frame")
-                return@postDecode
+        val shouldSchedule: Boolean
+        synchronized(stillJpegLock) {
+            if (latestStillJpeg != null) {
+                hub.recordDroppedFrames(1)
             }
+            latestStillJpeg = PendingStillJpeg(attemptId, header, raw, payloadOffset, payloadLen)
+            shouldSchedule = !stillJpegScheduled
+            if (shouldSchedule) stillJpegScheduled = true
+        }
+        if (shouldSchedule) {
+            postDecode { drainStillJpegOnDecodeThread() }
+        }
+    }
+
+    private fun drainStillJpegOnDecodeThread() {
+        while (true) {
+            val item = synchronized(stillJpegLock) {
+                val next = latestStillJpeg
+                latestStillJpeg = null
+                if (next == null) {
+                    stillJpegScheduled = false
+                }
+                next
+            } ?: return
+            if (item.attemptId != activeAttemptId) continue
+            val t0 = SystemClock.elapsedRealtimeNanos()
+            val bmp: Bitmap? = runCatching {
+                BitmapFactory.decodeByteArray(item.raw, item.payloadOffset, item.payloadLen)
+            }.getOrNull()
+            val decodeMs = (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0
+            if (bmp == null) {
+                hub.notifyDecoderError(item.attemptId, "failed to decode StillJPEG frame")
+                continue
+            }
+            hub.recordDecodeSample(decodeMs)
+            val header = item.header
             decodeVideoW = if (header.width > 0) header.width else bmp.width
             decodeVideoH = if (header.height > 0) header.height else bmp.height
             val meta = header.toStreamMeta() ?: DesktopStreamMeta(
@@ -1325,7 +1562,7 @@ internal class H264NativeSurfaceView(
                 }
                 deliverMeta(meta)
             }
-            hub.notifyFrameRendered(attemptId, header.isIdleHeartbeat, "JPEG")
+            hub.notifyFrameRendered(item.attemptId, header.isIdleHeartbeat, "JPEG")
         }
     }
 
@@ -1437,6 +1674,11 @@ internal class H264NativeSurfaceView(
         availableInputIndices.clear()
         pendingFrames.clear()
         idlePtsSet.clear()
+        queuedInputTimeNs.clear()
+        hub.updateQueueDepth(0)
+        synchronized(stillJpegLock) {
+            latestStillJpeg = null
+        }
         configuredCodec = ""
         configuredCsd0 = null
         configuredCsd1 = null
@@ -1505,15 +1747,20 @@ internal class H264NativeSurfaceView(
         }
 
         if (frame.isKey) {
+            val dropped = pendingFrames.size
+            if (dropped > 0) hub.recordDroppedFrames(dropped)
             pendingFrames.clear()
-        } else if (pendingFrames.size >= 4) {
+        } else if (pendingFrames.size >= MAX_PENDING_DECODE_FRAMES) {
+            hub.recordDroppedFrames(pendingFrames.size + 1)
             pendingFrames.clear()
+            hub.updateQueueDepth(0)
             needKeyframe = true
             hub.requestKeyframe()
             return
         }
 
         pendingFrames.addLast(frame)
+        hub.updateQueueDepth(pendingFrames.size)
         drainPendingInputsOnDecodeThread()
     }
 
@@ -1537,10 +1784,17 @@ internal class H264NativeSurfaceView(
             csd.second?.let { csd1 ->
                 format.setByteBuffer("csd-1", ByteBuffer.wrap(csd1))
             }
+            format.setInteger(MediaFormat.KEY_PRIORITY, 0)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             }
-            val mc = MediaCodec.createDecoderByType(mime)
+            val hwName = selectPreferredHardwareDecoderName(mime)
+            val mc = if (hwName != null) {
+                runCatching { MediaCodec.createByCodecName(hwName) }
+                    .getOrElse { MediaCodec.createDecoderByType(mime) }
+            } else {
+                MediaCodec.createDecoderByType(mime)
+            }
             createdCodec = mc
             val codecLabel = if (isHevc) "HEVC" else "H.264"
             mc.setCallback(
@@ -1561,6 +1815,9 @@ internal class H264NativeSurfaceView(
                             return
                         }
                         val isIdle = idlePtsSet.remove(info.presentationTimeUs)
+                        queuedInputTimeNs.remove(info.presentationTimeUs)?.let { enqNs ->
+                            hub.recordDecodeSample((SystemClock.elapsedRealtimeNanos() - enqNs) / 1_000_000.0)
+                        }
                         runCatching { mcRef.releaseOutputBuffer(index, true) }
                             .onFailure { err ->
                                 releaseCodecOnlyOnDecodeThread()
@@ -1614,7 +1871,35 @@ internal class H264NativeSurfaceView(
                 },
                 handler,
             )
-            mc.configure(format, surf, null, 0)
+            val vendorLowLatencyKeys = arrayOf(
+                "vendor.qti-ext-dec-low-latency.enable",
+                "vendor.qti-ext-dec-picture-order.enable",
+                "vendor.low-latency.enable",
+                "vdec-lowlatency",
+            )
+            var vendorLowLatencyUsed = false
+            try {
+                format.setInteger(MediaFormat.KEY_OPERATING_RATE, maxOf(60, streamFps))
+                for (k in vendorLowLatencyKeys) {
+                    format.setInteger(k, 1)
+                }
+                mc.configure(format, surf, null, 0)
+                vendorLowLatencyUsed = true
+            } catch (_: Exception) {
+                for (k in vendorLowLatencyKeys) {
+                    format.removeKey(k)
+                }
+                try {
+                    mc.configure(format, surf, null, 0)
+                } catch (_: Exception) {
+                    format.removeKey(MediaFormat.KEY_OPERATING_RATE)
+                    mc.configure(format, surf, null, 0)
+                }
+            }
+            Log.i(
+                DESKTOP_LOG_TAG,
+                "decoder configured name=${mc.name} codec=$codecLabel ${w}x${h} vendorLowLatency=$vendorLowLatencyUsed",
+            )
             mc.start()
             codec = mc
             codecAttemptId = cfgAttemptId
@@ -1669,8 +1954,17 @@ internal class H264NativeSurfaceView(
                     if (idlePtsSet.size > 32) idlePtsSet.clear()
                     idlePtsSet.add(frame.ptsUs)
                 }
+                if (queuedInputTimeNs.size > 32) {
+                    val iter = queuedInputTimeNs.entries.iterator()
+                    if (iter.hasNext()) {
+                        iter.next()
+                        iter.remove()
+                    }
+                }
+                queuedInputTimeNs[frame.ptsUs] = SystemClock.elapsedRealtimeNanos()
                 val flags = if (frame.isKey) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                 mc.queueInputBuffer(inIdx, 0, written, frame.ptsUs, flags)
+                hub.updateQueueDepth(pendingFrames.size)
                 if (frame.isKey) {
                     needKeyframe = false
                 }
@@ -1711,6 +2005,7 @@ internal class H264NativeSurfaceView(
 
     override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
         updateTextureTransform(width, height)
+        hub.updateViewportSize(width, height)
     }
 
     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {

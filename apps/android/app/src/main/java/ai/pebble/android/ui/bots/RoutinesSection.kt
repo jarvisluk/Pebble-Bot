@@ -79,7 +79,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.RoutineItem
+import ai.pebble.android.data.RoutineRun
 import ai.pebble.android.data.errText
+import ai.pebble.android.data.formatDurationMs
+import ai.pebble.android.data.formatShortTime
+import ai.pebble.android.data.formatStamp
+import ai.pebble.android.data.plainPreview
 import ai.pebble.android.ui.desktop.H264SurfaceView
 import ai.pebble.android.ui.theme.BotAppearancePicker
 import ai.pebble.android.ui.theme.PebbleFont
@@ -93,6 +98,7 @@ import ai.pebble.android.ui.theme.PebbleDimens
 import ai.pebble.android.ui.theme.SectionCard
 import ai.pebble.android.ui.theme.SectionHeader
 import ai.pebble.android.ui.theme.StatusTextBanner
+import ai.pebble.android.ui.theme.TagPill
 import ai.pebble.android.ui.theme.copyToClipboard
 import ai.pebble.android.ui.theme.pebbleFieldColors
 import kotlinx.coroutines.Dispatchers
@@ -154,12 +160,14 @@ internal fun formatRoutineMeta(
     ).joinToString(" · ")
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun RoutinesBlock(
     store: PebbleStore,
     botId: String,
     onCreate: () -> Unit,
     onEdit: (RoutineItem) -> Unit,
+    onSelectTask: ((String, String?) -> Unit)? = null,
     onError: (String) -> Unit,
 ) {
     val p = LocalPalette.current
@@ -167,8 +175,25 @@ internal fun RoutinesBlock(
     val scope = rememberCoroutineScope()
     val list = store.routines[botId].orEmpty()
     var confirm by remember(botId) { mutableStateOf<ConfirmItem?>(null) }
+    var historyRoutine by remember(botId) { mutableStateOf<RoutineItem?>(null) }
 
     ConfirmAlertDialog(item = confirm, onDismiss = { confirm = null })
+
+    historyRoutine?.let { target ->
+        ModalBottomSheet(
+            onDismissRequest = { historyRoutine = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = p.page,
+        ) {
+            RoutineRunsHistorySheet(
+                store = store,
+                botId = botId,
+                routine = target,
+                onSelectTask = onSelectTask,
+                onDismiss = { historyRoutine = null },
+            )
+        }
+    }
 
     SectionHeader(
         title = store.t("routines"),
@@ -198,6 +223,25 @@ internal fun RoutinesBlock(
                         else -> ""
                     }
                     val meta = formatRoutineMeta(rt, store::t)
+                    val hasWatch = !rt.watchCommand?.trim().isNullOrEmpty()
+                    val watchChecked = if (hasWatch) formatShortTime(rt.watchState?.lastCheckedAt) else ""
+                    val watchExit = rt.watchState?.lastExitCode ?: 0
+                    val lastRunStamp = formatShortTime(rt.lastRun?.finishedAt ?: rt.lastRun?.startedAt)
+                    val lastRunDur = formatDurationMs(rt.lastRun?.durationMs)
+                    val nextStamp = if (rt.enabled == true) formatShortTime(rt.nextRunAt) else ""
+                    val activityLine = listOfNotNull(
+                        watchChecked.takeIf { it.isNotEmpty() }?.let { ts ->
+                            val stateText = if (watchExit == 0) store.t("rtWatchNoChange") else store.t("rtWatchFailed", mapOf("code" to watchExit))
+                            "${store.t("rtLastChecked", mapOf("time" to ts))} · $stateText"
+                        },
+                        lastRunStamp.takeIf { it.isNotEmpty() }?.let { ts ->
+                            val base = store.t("rtLastRun", mapOf("time" to ts))
+                            if (lastRunDur.isNotEmpty()) "$base · $lastRunDur" else base
+                        },
+                        nextStamp.takeIf { it.isNotEmpty() }?.let { store.t("rtNextAt", mapOf("time" to it)) },
+                    ).joinToString(" · ")
+                    val lastErr = rt.lastRun?.error?.trim().orEmpty()
+                    val lastOut = plainPreview(rt.lastRun?.output?.trim().orEmpty())
                     var menuOpen by remember { mutableStateOf(false) }
 
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -221,6 +265,15 @@ internal fun RoutinesBlock(
                                 if (meta.isNotEmpty()) {
                                     Text(meta, color = p.text2, fontSize = PebbleFont.secondary)
                                 }
+                                if (activityLine.isNotEmpty()) {
+                                    Text(
+                                        text = activityLine,
+                                        color = if (watchExit != 0) p.danger else p.text2,
+                                        fontSize = PebbleFont.caption,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                             Switch(
                                 checked = rt.enabled == true,
@@ -232,7 +285,12 @@ internal fun RoutinesBlock(
                                 },
                             )
                         }
-                        Text(rt.prompt.orEmpty(), color = p.text, fontSize = PebbleFont.body, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                        if (lastErr.isNotEmpty()) {
+                            Text(lastErr, color = p.danger, fontSize = PebbleFont.caption, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        } else if (lastOut.isNotEmpty()) {
+                            Text(lastOut, color = p.text2, fontSize = PebbleFont.caption, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text(rt.prompt.orEmpty(), color = p.text, fontSize = PebbleFont.body, maxLines = 3, overflow = TextOverflow.Ellipsis)
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -248,6 +306,12 @@ internal fun RoutinesBlock(
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                             ) {
                                 Text(if (running) store.t("rtRunningBtn") else store.t("rtRunNow"), fontSize = PebbleFont.secondary, color = p.text)
+                            }
+                            OutlinedButton(
+                                onClick = { historyRoutine = rt },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            ) {
+                                Text(store.t("rtRunsBtn"), fontSize = PebbleFont.secondary, color = p.text)
                             }
                             Box {
                                 IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
@@ -290,6 +354,170 @@ internal fun RoutinesBlock(
                                         },
                                     )
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoutineRunsHistorySheet(
+    store: PebbleStore,
+    botId: String,
+    routine: RoutineItem,
+    onSelectTask: ((String, String?) -> Unit)?,
+    onDismiss: () -> Unit,
+) {
+    val p = LocalPalette.current
+    val latestRoutine = store.routines[botId]?.firstOrNull { it.id == routine.id } ?: routine
+    var runs by remember(botId, routine.id) { mutableStateOf<List<RoutineRun>>(emptyList()) }
+    var loading by remember(botId, routine.id) { mutableStateOf(true) }
+    var err by remember(botId, routine.id) { mutableStateOf("") }
+
+    LaunchedEffect(botId, routine.id) {
+        loading = true
+        runCatching { store.fetchRoutineRuns(botId, routine.id, limit = 20) }
+            .onSuccess {
+                runs = it
+                err = ""
+            }
+            .onFailure {
+                err = errText(it, store.t("connFailed"))
+            }
+        loading = false
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 20.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = "${latestRoutine.name ?: latestRoutine.id} · ${store.t("rtRunsTitle")}",
+            color = p.text,
+            fontSize = PebbleFont.title,
+            fontWeight = FontWeight.Bold,
+        )
+
+        val ws = latestRoutine.watchState
+        if (ws != null && !ws.lastCheckedAt.isNullOrBlank()) {
+            val checked = formatStamp(ws.lastCheckedAt)
+            val exitCode = ws.lastExitCode ?: 0
+            SectionCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = store.t("rtLastChecked", mapOf("time" to checked)),
+                        color = p.text2,
+                        fontSize = PebbleFont.secondary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TagPill(
+                        text = if (exitCode == 0) store.t("rtWatchNoChange") else store.t("rtWatchFailed", mapOf("code" to exitCode)),
+                        bg = if (exitCode == 0) p.sage else p.pink,
+                        fg = if (exitCode == 0) p.sageInk else p.pinkInk,
+                    )
+                }
+            }
+        }
+
+        if (err.isNotEmpty()) {
+            StatusTextBanner(text = err, error = true)
+        }
+
+        if (loading && runs.isEmpty()) {
+            Box(modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = p.accent)
+            }
+        } else if (runs.isEmpty()) {
+            SectionCard {
+                Text(
+                    text = store.t("rtRunsEmpty"),
+                    color = p.mute,
+                    fontSize = PebbleFont.secondary,
+                    modifier = Modifier.padding(14.dp),
+                )
+            }
+        } else {
+            runs.forEach { run ->
+                val (statusText, statusBg, statusFg) = when (run.status) {
+                    "ok" -> Triple(store.t("rtStatusOk"), p.sage, p.sageInk)
+                    "silent" -> Triple(store.t("rtStatusSilent"), p.s1, p.text2)
+                    "error" -> Triple(store.t("rtStatusError"), p.pink, p.pinkInk)
+                    else -> Triple(run.status.orEmpty(), p.s1, p.text2)
+                }
+                val trigText = when (run.trigger?.lowercase(Locale.US)) {
+                    "manual" -> store.t("rtTriggerManual")
+                    "webhook" -> store.t("rtTriggerWebhook")
+                    else -> store.t("rtTriggerSchedule")
+                }
+                val stamp = formatStamp(run.startedAt ?: run.finishedAt)
+                val dur = formatDurationMs(run.durationMs)
+                val cost = run.costUsd?.takeIf { it > 0 }?.let { String.format(Locale.US, "$%.4f", it) }
+                val meta = listOfNotNull(
+                    trigText,
+                    run.model?.takeIf { it.isNotEmpty() },
+                    dur.ifEmpty { null },
+                    cost,
+                    stamp.ifEmpty { null },
+                ).joinToString(" · ")
+                val outText = run.output?.trim().orEmpty()
+                val errTextStr = run.error?.trim().orEmpty()
+                val canOpenTask = onSelectTask != null && run.id.startsWith("tsk_")
+
+                SectionCard {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (statusText.isNotEmpty()) {
+                                TagPill(statusText, statusBg, statusFg)
+                            }
+                            Text(
+                                text = meta,
+                                color = p.text2,
+                                fontSize = PebbleFont.caption,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (canOpenTask) {
+                                TextButton(
+                                    onClick = {
+                                        onDismiss()
+                                        onSelectTask(run.id, latestRoutine.name ?: latestRoutine.id)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Text(store.t("rtOpenTask"), fontSize = PebbleFont.caption, color = p.accent)
+                                }
+                            }
+                        }
+                        if (errTextStr.isNotEmpty()) {
+                            SelectionContainer {
+                                Text(errTextStr, color = p.danger, fontSize = PebbleFont.secondary)
+                            }
+                        }
+                        if (outText.isNotEmpty()) {
+                            SelectionContainer {
+                                Text(outText, color = p.text, fontSize = PebbleFont.secondary)
                             }
                         }
                     }

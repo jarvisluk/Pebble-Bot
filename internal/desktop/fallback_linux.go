@@ -58,7 +58,7 @@ func captureLinuxFallbackFrame(ctx context.Context, extraEnv []string, windowID 
 	if quality <= 0 || quality > 100 {
 		quality = 75
 	}
-	if wid := strings.TrimSpace(windowID); wid == "" && !hasAgentDesktop() {
+	if wid := strings.TrimSpace(windowID); wid == "" {
 		if fr, err := captureLinuxFFmpegFrame(ctx, extraEnv, maxDim, quality); err == nil {
 			return fr, nil
 		}
@@ -119,6 +119,23 @@ func captureLinuxFallbackFrame(ctx context.Context, extraEnv []string, windowID 
 	}, nil
 }
 
+func ffmpegMJPEGQScale(quality int) int {
+	if quality < 1 {
+		quality = 1
+	}
+	if quality > 100 {
+		quality = 100
+	}
+	q := 2 + int(math.Round(float64(100-quality)*24.0/90.0))
+	if q < 2 {
+		q = 2
+	}
+	if q > 31 {
+		q = 31
+	}
+	return q
+}
+
 func captureLinuxFFmpegFrame(ctx context.Context, extraEnv []string, maxDim, quality int) (*FrameResult, error) {
 	ffmpegPath, err := exec.LookPath("ffmpeg")
 	if err != nil {
@@ -130,7 +147,23 @@ func captureLinuxFFmpegFrame(ctx context.Context, extraEnv []string, maxDim, qua
 	if hasDim && srcW > 0 && srcH > 0 {
 		args = append(args, "-video_size", fmt.Sprintf("%dx%d", evenDim(srcW), evenDim(srcH)))
 	}
-	args = append(args, "-i", display, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1")
+	args = append(args, "-i", display, "-frames:v", "1")
+	if maxDim > 0 {
+		if hasDim && srcW > 0 && srcH > 0 {
+			tw, th := fitDimensions(srcW, srcH, maxDim)
+			if tw > 0 && th > 0 && (tw != evenDim(srcW) || th != evenDim(srcH)) {
+				args = append(args, "-vf", fmt.Sprintf("scale=%d:%d:flags=fast_bilinear", tw, th))
+			}
+		} else {
+			args = append(args, "-vf", fmt.Sprintf("scale='min(%d,iw)':'min(%d,ih)':force_original_aspect_ratio=decrease:flags=fast_bilinear", maxDim, maxDim))
+		}
+	}
+	args = append(args,
+		"-f", "image2pipe",
+		"-vcodec", "mjpeg",
+		"-q:v", strconv.Itoa(ffmpegMJPEGQScale(quality)),
+		"pipe:1",
+	)
 
 	cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
@@ -143,23 +176,18 @@ func captureLinuxFFmpegFrame(ctx context.Context, extraEnv []string, maxDim, qua
 		}
 		return nil, err
 	}
-	img, _, err := image.Decode(bytes.NewReader(raw))
-	if err != nil {
-		return nil, err
+	cfg, cerr := jpeg.DecodeConfig(bytes.NewReader(raw))
+	if cerr != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, fmt.Errorf("ffmpeg mjpeg decode config: %w", cerr)
 	}
-	origBounds := img.Bounds()
-	origW, origH := origBounds.Dx(), origBounds.Dy()
-	scaled := scaleImageToMaxDim(img, maxDim)
-	sb := scaled.Bounds()
-
-	var jpegBuf bytes.Buffer
-	if err := jpeg.Encode(&jpegBuf, scaled, &jpeg.Options{Quality: quality}); err != nil {
-		return nil, err
+	origW, origH := cfg.Width, cfg.Height
+	if hasDim && srcW > 0 && srcH > 0 {
+		origW, origH = srcW, srcH
 	}
 	return &FrameResult{
-		JPEGBase64:    base64.StdEncoding.EncodeToString(jpegBuf.Bytes()),
-		ImageWidth:    sb.Dx(),
-		ImageHeight:   sb.Dy(),
+		JPEGBase64:    base64.StdEncoding.EncodeToString(raw),
+		ImageWidth:    cfg.Width,
+		ImageHeight:   cfg.Height,
 		LogicalX:      0,
 		LogicalY:      0,
 		LogicalWidth:  float64(origW),
@@ -193,6 +221,40 @@ func scaleImageToMaxDim(src image.Image, maxDim int) image.Image {
 		newH = 1
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, newW, newH))
+	switch s := src.(type) {
+	case *image.RGBA:
+		for y := 0; y < newH; y++ {
+			sy := y * h / newH
+			srcRow := sy * s.Stride
+			dstRow := y * dst.Stride
+			for x := 0; x < newW; x++ {
+				sx := x * w / newW
+				so := srcRow + sx*4
+				do := dstRow + x*4
+				dst.Pix[do] = s.Pix[so]
+				dst.Pix[do+1] = s.Pix[so+1]
+				dst.Pix[do+2] = s.Pix[so+2]
+				dst.Pix[do+3] = s.Pix[so+3]
+			}
+		}
+		return dst
+	case *image.NRGBA:
+		for y := 0; y < newH; y++ {
+			sy := y * h / newH
+			srcRow := sy * s.Stride
+			dstRow := y * dst.Stride
+			for x := 0; x < newW; x++ {
+				sx := x * w / newW
+				so := srcRow + sx*4
+				do := dstRow + x*4
+				dst.Pix[do] = s.Pix[so]
+				dst.Pix[do+1] = s.Pix[so+1]
+				dst.Pix[do+2] = s.Pix[so+2]
+				dst.Pix[do+3] = s.Pix[so+3]
+			}
+		}
+		return dst
+	}
 	for y := 0; y < newH; y++ {
 		sy := b.Min.Y + y*h/newH
 		for x := 0; x < newW; x++ {

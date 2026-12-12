@@ -526,7 +526,8 @@ class DesktopControlClient {
             }
         }
         connectTimeoutRunnable = timeoutTask
-        mainHandler.postDelayed(timeoutTask, DesktopV2Protocol.WS_CONNECT_TIMEOUT_MS)
+        val connectTimeoutMs = if (url.contains("net=cellular")) 10_000L else DesktopV2Protocol.WS_CONNECT_TIMEOUT_MS
+        mainHandler.postDelayed(timeoutTask, connectTimeoutMs)
     }
 
     private fun startPingLoop(myGen: Long) {

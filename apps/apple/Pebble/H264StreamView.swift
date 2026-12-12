@@ -629,6 +629,10 @@ final class H264StreamController {
     @ObservationIgnored private var reportedFailureInCurrentGen = false
     @ObservationIgnored private let aliveTracker = AtomicTimestamp()
     @ObservationIgnored private var stillFrameCount: Int = 0
+    @ObservationIgnored private var lastRTTMs: Double = 0
+    @ObservationIgnored private var activeIsCellular: Bool = false
+    @ObservationIgnored private var activeRequestedPreset: String = "auto"
+    @ObservationIgnored private var legacyCellularLowApplied: Bool = false
 
     var isRunning: Bool { task != nil }
 
@@ -639,7 +643,8 @@ final class H264StreamController {
         if wsOpen {
             return Date().timeIntervalSince(lastAliveAt) < pongLimitSec
         }
-        let connectLimitSec = Double(DesktopSessionTiming.wsConnectTimeoutMs) / 1000.0 + 1.0
+        let connectMs = activeIsCellular ? max(DesktopSessionTiming.wsConnectTimeoutMs, 10_000) : DesktopSessionTiming.wsConnectTimeoutMs
+        let connectLimitSec = Double(connectMs) / 1000.0 + 1.0
         return Date().timeIntervalSince(lastAliveAt) < connectLimitSec
     }
 
@@ -698,7 +703,7 @@ final class H264StreamController {
     }
 
     func setTrackFPS(_ enabled: Bool) {
-        if !enabled {
+        if !enabled && !isV2Mode {
             fpsTimer?.cancel()
             fpsTimer = nil
             if fps != 0 { fps = 0 }
@@ -706,18 +711,32 @@ final class H264StreamController {
         }
         guard task != nil, fpsTimer == nil else { return }
         let gen = generation
-        _ = decoder.drainFrameCount()
+        _ = decoder.drainQoSStats()
         stillFrameCount = 0
         fpsTimer = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard let self, !Task.isCancelled, self.generation == gen else { break }
-                let decFps = self.decoder.drainFrameCount()
+                let stats = self.decoder.drainQoSStats()
                 let jpegFps = self.stillFrameCount
                 self.stillFrameCount = 0
-                let nextFps = decFps + jpegFps
-                if self.fps != nextFps {
+                let nextFps = stats.decoded + jpegFps
+                if enabled && self.fps != nextFps {
                     self.fps = nextFps
+                }
+                if self.isV2Mode, self.hadFirstFrameInCurrentGen, let ws = self.task {
+                    let payload: [String: Any] = [
+                        "type": "qos_feedback",
+                        "rttMs": self.lastRTTMs,
+                        "decodeMs": 0.0,
+                        "decodedFps": nextFps,
+                        "droppedFrames": stats.dropped,
+                        "queueDepth": stats.queueDepth,
+                    ]
+                    if let data = try? JSONSerialization.data(withJSONObject: payload),
+                       let txt = String(data: data, encoding: .utf8) {
+                        ws.send(.string(txt)) { _ in }
+                    }
                 }
             }
         }
@@ -747,6 +766,11 @@ final class H264StreamController {
         reportedFailureInCurrentGen = false
         aliveTracker.touch()
         stillFrameCount = 0
+        lastRTTMs = 0
+        let urlQuery = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []
+        activeIsCellular = urlQuery.contains { $0.name == "net" && $0.value?.lowercased() == "cellular" }
+        activeRequestedPreset = urlQuery.first(where: { $0.name == "preset" })?.value?.lowercased() ?? "auto"
+        legacyCellularLowApplied = false
         if !preserveDisplayedFrame {
             stillImage = nil
         }
@@ -818,6 +842,9 @@ final class H264StreamController {
         hadMetaInCurrentGen = false
         reportedFailureInCurrentGen = false
         stillFrameCount = 0
+        activeIsCellular = false
+        activeRequestedPreset = "auto"
+        legacyCellularLowApplied = false
         if clearDisplayedImage {
             stillImage = nil
         }
@@ -825,6 +852,8 @@ final class H264StreamController {
     }
 
     func setPreset(_ preset: String) {
+        activeRequestedPreset = preset.lowercased()
+        legacyCellularLowApplied = false
         guard let ws = task else { return }
         if let data = try? JSONSerialization.data(withJSONObject: ["type": "profile", "preset": preset]),
            let txt = String(data: data, encoding: .utf8) {
@@ -862,6 +891,10 @@ final class H264StreamController {
         if !wsOpen {
             wsOpen = true
             callbacks.onWSOpened?(attemptId)
+            if isV2Mode, let ws = task {
+                let ts = Int64(Date().timeIntervalSince1970 * 1000)
+                ws.send(.string("{\"type\":\"ping\",\"ts\":\(ts)}")) { _ in }
+            }
         }
     }
 
@@ -871,6 +904,10 @@ final class H264StreamController {
         if !wsOpen {
             wsOpen = true
             callbacks.onWSOpened?(attemptId)
+            if isV2Mode, let ws = task {
+                let ts = Int64(Date().timeIntervalSince1970 * 1000)
+                ws.send(.string("{\"type\":\"ping\",\"ts\":\(ts)}")) { _ in }
+            }
         }
         if !hadFirstFrameInCurrentGen {
             hadFirstFrameInCurrentGen = true
@@ -1237,6 +1274,26 @@ final class H264StreamController {
                 }
                 if meta != next { meta = next }
                 if !error.isEmpty { error = "" }
+                let presetLower = ((obj["preset"] as? String) ?? "").lowercased()
+                let transportLower = ((obj["transportClass"] as? String) ?? "").lowercased()
+                if activeIsCellular,
+                   activeRequestedPreset == "auto",
+                   !legacyCellularLowApplied,
+                   transportLower != "cellular",
+                   (presetLower == "medium" || presetLower == "high" || presetLower == "ultra"),
+                   let ws = task {
+                    legacyCellularLowApplied = true
+                    let profilePayload: [String: Any] = [
+                        "type": "profile",
+                        "preset": "low",
+                        "maxWidth": 1280,
+                        "maxHeight": 1080,
+                    ]
+                    if let pdata = try? JSONSerialization.data(withJSONObject: profilePayload),
+                       let ptxt = String(data: pdata, encoding: .utf8) {
+                        ws.send(.string(ptxt)) { _ in }
+                    }
+                }
 
             case "video_qos":
                 var next = meta ?? H264StreamMeta()
@@ -1275,6 +1332,11 @@ final class H264StreamController {
 
             case "pong":
                 aliveTracker.touch()
+                if let ts = (obj["ts"] as? NSNumber)?.int64Value, ts > 0 {
+                    let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+                    let diff = max(0, min(60_000, nowMs - ts))
+                    lastRTTMs = Double(diff)
+                }
 
             default:
                 break
@@ -1333,6 +1395,7 @@ private final class H264DecoderWorker: @unchecked Sendable {
     private let queue = DispatchQueue(label: "pebble.h264.decode", qos: .userInteractive)
     private let counterLock = NSLock()
     private var frameCounter = 0
+    private var droppedCounter = 0
     private var pendingFrameCount = 0
     private var fastNeedKeyframe = true
     private var lastKeyframeRequestAt: CFAbsoluteTime = 0
@@ -1631,6 +1694,17 @@ private final class H264DecoderWorker: @unchecked Sendable {
         return c
     }
 
+    func drainQoSStats() -> (decoded: Int, dropped: Int, queueDepth: Int) {
+        counterLock.lock()
+        let dec = frameCounter
+        let drp = droppedCounter
+        let qd = pendingFrameCount
+        frameCounter = 0
+        droppedCounter = 0
+        counterLock.unlock()
+        return (dec, drp, qd)
+    }
+
     func enqueueV2Config(
         header: DesktopV2FrameHeader,
         config: DesktopV2CodecConfig,
@@ -1667,9 +1741,10 @@ private final class H264DecoderWorker: @unchecked Sendable {
     ) {
         let isKey = header.flags.contains(.key)
         counterLock.lock()
-        if !isKey && (fastNeedKeyframe || pendingFrameCount >= 4) {
+        if !isKey && (fastNeedKeyframe || pendingFrameCount >= 8) {
             let shouldRequest = !fastNeedKeyframe
             fastNeedKeyframe = true
+            droppedCounter += 1
             counterLock.unlock()
             if shouldRequest {
                 queue.async { [weak self] in

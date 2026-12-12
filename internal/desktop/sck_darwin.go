@@ -23,12 +23,13 @@ import (
 )
 
 type sckSession struct {
-	mu      sync.Mutex
-	cbMu    sync.RWMutex
-	ptr     unsafe.Pointer
-	closed  atomic.Bool
-	onChunk func(H264Chunk) error
-	errCh   chan error
+	mu         sync.Mutex
+	cbMu       sync.RWMutex
+	ptr        unsafe.Pointer
+	closed     atomic.Bool
+	skipAnnexB bool
+	onChunk    func(H264Chunk) error
+	errCh      chan error
 
 	cfgMu     sync.RWMutex
 	paramSets [][]byte
@@ -238,7 +239,10 @@ func (s *sckSession) deliverAVCCFrame(avccBuf []byte, isKey bool, ptsUs uint64, 
 	if isKey {
 		desc, paramSets = s.snapshotConfig()
 	}
-	annexB := avccToAnnexB(avccBuf, paramSets)
+	var annexB []byte
+	if !s.skipAnnexB {
+		annexB = avccToAnnexB(avccBuf, paramSets)
+	}
 	chunk := H264Chunk{
 		Data:          annexB,
 		Key:           isKey,
@@ -320,6 +324,7 @@ func startNativeVideoStream(
 	sess := &sckSession{
 		onChunk:         onChunk,
 		errCh:           make(chan error, 1),
+		skipAnnexB:      lazyAnnexBFromContext(ctx),
 		setBitrateFn:    sckSetBitrateFn,
 		forceKeyframeFn: sckForceKeyframeFn,
 		stopFn:          sckStopFn,

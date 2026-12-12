@@ -345,6 +345,20 @@ test('isLocalDesktopTarget recognizes host:<selfHostId> and fallback ladder matc
 
   assert.deepEqual(
     buildTransportLadder({
+      supportsV2: true,
+      supportsV2Hevc: true,
+      supportsV1Ws: true,
+      supportsV1Hevc: true,
+      isLocalTarget: false,
+      hasWebCodecs: true,
+      clientHwHevc: true,
+      supportsV2RemoteVideo: true,
+    }),
+    ['v2-hevc', 'v2-h264', 'v2-jpeg', 'degraded_polling']
+  );
+
+  assert.deepEqual(
+    buildTransportLadder({
       supportsV2: false,
       supportsV2Hevc: false,
       supportsV1Ws: true,

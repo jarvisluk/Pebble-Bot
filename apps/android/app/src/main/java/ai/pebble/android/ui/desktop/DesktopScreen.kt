@@ -102,6 +102,7 @@ private fun buildDesktopLadder(store: PebbleStore, target: String): List<Desktop
         supportsV1Hevc = store.supports("desktop.ws_hevc"),
         isLocalTarget = store.isLocalDesktopTarget(target),
         clientHwHevc = deviceSupportsHevcDecoder(),
+        supportsV2RemoteVideo = store.supports("desktop.v2_remote_video") && !DesktopV2Protocol.isNodeDesktopTarget(target),
     )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -387,10 +388,12 @@ fun DesktopScreen(
         }
     }
 
-    LaunchedEffect(target, streaming, activeKind, isStarted, retrySeq) {
+    LaunchedEffect(target, streaming, activeKind, isStarted, retrySeq, useV2Control, controlClient.connected) {
         if (activeKind != StageKind.DESKTOP || !isStarted) return@LaunchedEffect
+        if (useV2Control && controlClient.connected) return@LaunchedEffect
         delay(80L)
         while (isActive && streaming && activeKind == StageKind.DESKTOP && isStarted) {
+            if (useV2Control && controlClient.connected) return@LaunchedEffect
             runCatching { store.fetchDesktopState(target) }.getOrNull()?.let { st ->
                 if (st.status?.screenRecording == "denied") {
                     syncFsm(fsm.onPermissionDenied(eventAttemptId = -1L, code = DesktopV2Protocol.ERR_SCREEN_RECORDING_DENIED))
@@ -538,9 +541,29 @@ fun DesktopScreen(
             else -> false
         }
 
+    val displayMetrics = LocalView.current.resources.displayMetrics
+    val isCellularNet = store.isCellularNetwork()
+    val viewportCap = remember(displayMetrics.widthPixels, displayMetrics.heightPixels, isCellularNet) {
+        val rawMax = maxOf(displayMetrics.widthPixels, displayMetrics.heightPixels).coerceIn(640, 2560)
+        val rawMin = minOf(displayMetrics.widthPixels, displayMetrics.heightPixels).coerceIn(480, 1600)
+        if (isCellularNet) {
+            val cap = minOf(rawMax, 1280)
+            cap to minOf(rawMin, 1080)
+        } else {
+            minOf(rawMax, 2560) to minOf(rawMin, 1600)
+        }
+    }
+
     val wsUrl = when {
         fsmSnap.tier == DesktopTransportTier.DEGRADED_POLLING -> ""
-        fsmSnap.tier.isV2 -> store.makeDesktopV2VideoWsUrl(target, codec = fsmSnap.tier.codecParam, preset = preset).orEmpty()
+        fsmSnap.tier.isV2 -> store.makeDesktopV2VideoWsUrl(
+            target = target,
+            codec = fsmSnap.tier.codecParam,
+            preset = preset,
+            maxWidth = viewportCap.first,
+            maxHeight = viewportCap.second,
+            cellular = isCellularNet,
+        ).orEmpty()
         else -> store.makeDesktopWsUrl(target, preset = preset, codec = fsmSnap.tier.codecParam).orEmpty()
     }
     val wsStreamKey = "${store.baseURL}|$target|${fsmSnap.tier.wireName}"

@@ -25,6 +25,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -344,15 +345,17 @@ internal fun BotTasksBlock(
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
     var filter by remember(botId) { mutableStateOf(TaskFilterKind.ALL) }
+    var showAll by remember(botId) { mutableStateOf(false) }
     var loading by remember(botId) { mutableStateOf(false) }
 
     val allTasks = store.tasks[botId].orEmpty()
-    val filtered = when (filter) {
+    val matching = when (filter) {
         TaskFilterKind.ALL -> allTasks
         TaskFilterKind.WORKER -> allTasks.filter { it.kind == "worker" }
         TaskFilterKind.ROUTINE -> allTasks.filter { it.kind == "routine" }
         TaskFilterKind.DESKTOP -> allTasks.filter { it.kind == "desktop" }
-    }.take(6)
+    }
+    val filtered = if (showAll) matching else matching.take(6)
 
     SectionHeader(
         title = store.t("tasksTitle"),
@@ -470,6 +473,19 @@ internal fun BotTasksBlock(
                             task.prompt.isNotEmpty() -> {
                                 Text(task.prompt, color = p.mute, fontSize = PebbleFont.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
+                        }
+                    }
+                }
+                if (matching.size > 6) {
+                    CardDivider()
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        TextButton(onClick = { showAll = !showAll }) {
+                            Text(
+                                text = if (showAll) store.t("tasksShowLess") else store.t("tasksShowAll", mapOf("count" to matching.size)),
+                                color = p.text2,
+                                fontSize = PebbleFont.caption,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
                     }
                 }

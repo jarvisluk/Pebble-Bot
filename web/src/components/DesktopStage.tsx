@@ -45,6 +45,7 @@ interface DesktopStageProps {
   lang: ResolvedLang;
   supportsV2?: boolean;
   supportsV2HEVC?: boolean;
+  supportsV2RemoteVideo?: boolean;
   supportsWS?: boolean;
   supportsHEVC?: boolean;
   selfHostId?: string;
@@ -73,6 +74,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   lang,
   supportsV2 = false,
   supportsV2HEVC = false,
+  supportsV2RemoteVideo = false,
   supportsWS = true,
   supportsHEVC = true,
   selfHostId = '',
@@ -261,6 +263,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     target,
     supportsV2,
     supportsV2HEVC,
+    supportsV2RemoteVideo,
     supportsWS,
     supportsHEVC,
     selfHostId,

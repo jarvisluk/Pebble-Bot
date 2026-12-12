@@ -151,6 +151,77 @@ class VersionManagerTests(unittest.TestCase):
             text = cl.read_text(encoding="utf-8")
             self.assertEqual(text.count("## [v0.1.0]"), 1)
 
+    def test_plan_release_rules_and_detect_release_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._make_repo_fixture(root, ver="0.1.0", build=1)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Tester"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True)
+
+            def commit(msg: str, filename: str, content: str | None = None) -> None:
+                (root / filename).write_text(content or msg, encoding="utf-8")
+                subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+                subprocess.run(["git", "commit", "-m", msg], cwd=root, check=True, capture_output=True)
+
+            # Docs/chore only -> no release
+            commit("docs(rules): clarify workflow", "d1.txt")
+            commit("chore: clean formatting", "d2.txt")
+            plan = vm.plan_release(root)
+            self.assertFalse(plan["shouldRelease"])
+            self.assertEqual(plan["bump"], "none")
+
+            # [skip release] fix -> still no release
+            commit("fix(ui): tweak spacing [skip release]", "d3.txt")
+            plan = vm.plan_release(root)
+            self.assertFalse(plan["shouldRelease"])
+            self.assertEqual(plan["counts"]["skipped"], 1)
+
+            # Regular fix -> patch
+            commit("fix(chat): align bubble width", "f1.txt")
+            plan = vm.plan_release(root)
+            self.assertTrue(plan["shouldRelease"])
+            self.assertEqual(plan["bump"], "patch")
+            self.assertEqual(plan["nextVersion"], "0.1.1")
+            self.assertEqual(plan["nextBuild"], 2)
+
+            # Breaking change on 0.x -> stays minor (never auto-jumps to 1.0.0)
+            commit("feat(api)!: change wire format", "b1.txt")
+            plan = vm.plan_release(root)
+            self.assertTrue(plan["shouldRelease"])
+            self.assertEqual(plan["bump"], "minor")
+            self.assertEqual(plan["nextVersion"], "0.2.0")
+            self.assertEqual(plan["nextBuild"], 2)
+
+            # Release commit detection before & after tagging
+            vm.save_version(root, "0.2.0", 2)
+            vm.sync_all(root, vm.load_version(root))
+            commit("chore(release): v0.2.0 (#42)", "CHANGELOG.md", "## [v0.2.0]\n")
+            det = vm.detect_release_commit(root)
+            self.assertTrue(det["isReleaseCommit"])
+            self.assertEqual(det["tag"], "v0.2.0")
+            self.assertTrue(det["needsTag"])
+
+            subprocess.run(["git", "tag", "-a", "v0.2.0", "-m", "Release v0.2.0"], cwd=root, check=True)
+            det_after = vm.detect_release_commit(root)
+            self.assertTrue(det_after["isReleaseCommit"])
+            self.assertFalse(det_after["needsTag"])
+
+            # After tag, no new commits -> no release
+            plan_after = vm.plan_release(root)
+            self.assertFalse(plan_after["shouldRelease"])
+
+            # Breaking change on 1.x -> major
+            vm.save_version(root, "1.0.0", 10)
+            commit("chore(release): v1.0.0", "CHANGELOG.md", "## [v1.0.0]\n")
+            subprocess.run(["git", "tag", "-a", "v1.0.0", "-m", "Release v1.0.0"], cwd=root, check=True)
+            commit("feat(core)!: drop v1 protocol", "b2.txt")
+            plan_v2 = vm.plan_release(root)
+            self.assertTrue(plan_v2["shouldRelease"])
+            self.assertEqual(plan_v2["bump"], "major")
+            self.assertEqual(plan_v2["nextVersion"], "2.0.0")
+            self.assertEqual(plan_v2["nextBuild"], 11)
+
 
 if __name__ == "__main__":
     unittest.main()

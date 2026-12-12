@@ -86,6 +86,7 @@ final class PushManager {
         let hex = tokenData.map { String(format: "%02x", $0) }.joined()
         guard !hex.isEmpty, hex != pushToken else { return }
         pushToken = hex
+        lastError = ""
         Task { await syncRegistration() }
     }
 
@@ -112,14 +113,42 @@ final class PushManager {
         }
     }
 
+    nonisolated static func detectAPNsEnvironment(provisioningProfileData: Data? = nil) -> String {
+        let data: Data?
+        if let provisioningProfileData {
+            data = provisioningProfileData
+        } else if let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision") {
+            data = try? Data(contentsOf: url)
+        } else {
+            data = nil
+        }
+        if let data,
+           let start = data.range(of: Data("<?xml".utf8))?.lowerBound ?? data.range(of: Data("<plist".utf8))?.lowerBound,
+           let end = data.range(of: Data("</plist>".utf8), in: start..<data.endIndex)?.upperBound {
+            let plistData = Data(data[start..<end])
+            if let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
+               let entitlements = plist["Entitlements"] as? [String: Any],
+               let apsEnv = entitlements["aps-environment"] as? String {
+                let normalized = apsEnv.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if normalized == "development" {
+                    return "sandbox"
+                }
+                if normalized == "production" {
+                    return "production"
+                }
+            }
+        }
+        #if DEBUG
+        return "sandbox"
+        #else
+        return "production"
+        #endif
+    }
+
     func syncRegistration() async {
         guard !apiBase.isEmpty else { return }
         guard !pushToken.isEmpty || !liveActivityStartToken.isEmpty else { return }
-        #if DEBUG
-        let env = "sandbox"
-        #else
-        let env = "production"
-        #endif
+        let env = Self.detectAPNsEnvironment()
         let bundleId = Bundle.main.bundleIdentifier ?? "local.pebble.mobile"
         let body: [String: Any] = [
             "deviceId": deviceId,
@@ -130,8 +159,29 @@ final class PushManager {
             "liveActivityStartToken": liveActivityStartToken,
             "enabled": true,
         ]
-        _ = try? await APIClient(base: apiBase, token: apiToken).raw("/api/push/register", method: "POST", body: body)
+        do {
+            _ = try await APIClient(base: apiBase, token: apiToken).raw("/api/push/register", method: "POST", body: body)
+            lastError = ""
+        } catch {
+            lastError = error.localizedDescription
+        }
         await fetchServerStatus()
+    }
+
+    func postLocalNotification(id: String, botId: String?, title: String, body: String, deepLink: String) {
+        guard isAuthorized, !(serverStatus.configured && !pushToken.isEmpty) else { return }
+        if let botId, !botId.isEmpty, activeChatBotId?() == botId {
+            return
+        }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        var userInfo: [String: Any] = ["deepLink": deepLink]
+        if let botId, !botId.isEmpty { userInfo["botId"] = botId }
+        content.userInfo = userInfo
+        let req = UNNotificationRequest(identifier: id, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req)
     }
 }
 

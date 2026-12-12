@@ -1,6 +1,38 @@
 import Foundation
+import Network
+
+private final class DesktopNetworkPathMonitor: @unchecked Sendable {
+    static let shared = DesktopNetworkPathMonitor()
+
+    private let monitor = NWPathMonitor()
+    private let queue = DispatchQueue(label: "ai.pebble.desktop.netpath", qos: .utility)
+    private let lock = NSLock()
+    private var cellular = false
+
+    private init() {
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
+            let isCell = path.usesInterfaceType(.cellular)
+                || (path.isExpensive && !path.usesInterfaceType(.wifi) && !path.usesInterfaceType(.wiredEthernet))
+            self.lock.lock()
+            self.cellular = isCell
+            self.lock.unlock()
+        }
+        monitor.start(queue: queue)
+    }
+
+    var isCellular: Bool {
+        lock.lock()
+        let v = cellular
+        lock.unlock()
+        return v
+    }
+}
 
 extension HubStore {
+    var isCellularNetwork: Bool {
+        DesktopNetworkPathMonitor.shared.isCellular
+    }
     func refreshNodes() async throws {
         guard !baseURL.isEmpty else { return }
         let d: NodesResp = try await callAPI("/api/nodes")
@@ -170,10 +202,18 @@ extension HubStore {
         return req
     }
 
-    func makeDesktopV2VideoWSRequest(target: String, preset: String? = "auto", codec: String = "hevc") -> URLRequest? {
+    func makeDesktopV2VideoWSRequest(
+        target: String,
+        preset: String? = "auto",
+        codec: String = "hevc",
+        maxWidth: Int = 0,
+        maxHeight: Int = 0,
+        cellular: Bool? = nil
+    ) -> URLRequest? {
         guard !baseURL.isEmpty, var comps = URLComponents(string: baseURL) else { return nil }
         comps.scheme = (comps.scheme?.lowercased() == "https") ? "wss" : "ws"
         comps.path = "/api/desktop/v2/video/ws"
+        let isCell = cellular ?? isCellularNetwork
         var q = [
             URLQueryItem(name: "target", value: target),
             URLQueryItem(name: "codec", value: codec.isEmpty ? "auto" : codec),
@@ -181,6 +221,17 @@ extension HubStore {
         let cleanPreset = (preset ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanPreset.isEmpty {
             q.append(URLQueryItem(name: "preset", value: cleanPreset))
+        }
+        let effW = maxWidth > 0 ? maxWidth : (isCell ? 1280 : 0)
+        let effH = maxHeight > 0 ? maxHeight : (isCell ? 1080 : 0)
+        if effW > 0 {
+            q.append(URLQueryItem(name: "maxW", value: String(effW)))
+        }
+        if effH > 0 {
+            q.append(URLQueryItem(name: "maxH", value: String(effH)))
+        }
+        if isCell {
+            q.append(URLQueryItem(name: "net", value: "cellular"))
         }
         comps.queryItems = q
         guard let url = comps.url else { return nil }
@@ -196,7 +247,11 @@ extension HubStore {
         guard !baseURL.isEmpty, var comps = URLComponents(string: baseURL) else { return nil }
         comps.scheme = (comps.scheme?.lowercased() == "https") ? "wss" : "ws"
         comps.path = "/api/desktop/v2/control/ws"
-        comps.queryItems = [URLQueryItem(name: "target", value: target)]
+        var q = [URLQueryItem(name: "target", value: target)]
+        if isCellularNetwork {
+            q.append(URLQueryItem(name: "net", value: "cellular"))
+        }
+        comps.queryItems = q
         guard let url = comps.url else { return nil }
         var req = URLRequest(url: url)
         APIClient.attachClientHeaders(&req)

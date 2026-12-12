@@ -77,6 +77,7 @@ struct CollabSheetView: View {
                         .font(AppFont.font(.title, weight: .bold))
                         .lineLimit(1)
                 }
+                .hubNavPrincipalPill()
             }
         }
         .inlineNavTitle()

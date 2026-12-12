@@ -555,6 +555,7 @@ export function connectDesktopV2VideoWs(
     connectTimer = null;
     onOpen(attemptId);
     armFirstFrameWatchdog();
+    sendJson({ type: 'ping', ts: Date.now() });
 
     pingTimer = window.setInterval(() => {
       if (disposed || failureLatched || ws.readyState !== WebSocket.OPEN) return;

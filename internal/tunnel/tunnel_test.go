@@ -427,3 +427,70 @@ func TestManagedTailcatClientDetachedReconnectCompletesAfterCallerCancel(t *test
 		t.Fatalf("expected exactly 2 clients, got %d", got)
 	}
 }
+
+func TestManagedTailcatClientPreservesActiveStreamOnDialTimeout(t *testing.T) {
+	t.Parallel()
+
+	var created atomic.Int32
+	var slowDial atomic.Bool
+	var firstClient *fakeTailcatClient
+
+	factory := func() tailcatClientIface {
+		id := int(created.Add(1))
+		fc := &fakeTailcatClient{
+			id: id,
+			dialFn: func(ctx context.Context, port uint16) (net.Conn, error) {
+				if id == 1 && slowDial.Load() {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				a, b := net.Pipe()
+				go func() {
+					defer b.Close()
+					_, _ = b.Write([]byte("video-frame"))
+					_, _ = io.Copy(io.Discard, b)
+				}()
+				return a, nil
+			},
+		}
+		if id == 1 {
+			firstClient = fc
+		}
+		return fc
+	}
+
+	m, err := newManagedTailcatClient(context.Background(), Port, factory)
+	if err != nil {
+		t.Fatalf("newManagedTailcatClient: %v", err)
+	}
+	defer m.Close()
+	m.dialAttemptTimeout = 40 * time.Millisecond
+	m.reconnectTimeout = time.Second
+	m.minReconnectGap = 20 * time.Millisecond
+	m.recentTrafficWindow = 2 * time.Second
+
+	liveConn, err := m.Dial(context.Background())
+	if err != nil {
+		t.Fatalf("initial live stream dial failed: %v", err)
+	}
+	defer liveConn.Close()
+
+	buf := make([]byte, len("video-frame"))
+	if _, err := io.ReadFull(liveConn, buf); err != nil {
+		t.Fatalf("read from live stream failed: %v", err)
+	}
+
+	slowDial.Store(true)
+	bgCtx, bgCancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer bgCancel()
+	if _, err := m.Dial(bgCtx); err == nil {
+		t.Fatal("expected slow background dial to fail under cellular stall")
+	}
+
+	if created.Load() != 1 {
+		t.Fatalf("active live stream must prevent tearing down client #1; created=%d", created.Load())
+	}
+	if firstClient.closed.Load() {
+		t.Fatal("client #1 was closed while active video stream had recent inbound traffic")
+	}
+}

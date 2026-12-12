@@ -28,6 +28,7 @@ data class ServerInfo(
     val minClientProtocol: Int? = null,
     val minNodeProtocol: Int? = null,
     val version: String? = null,
+    val commit: String? = null,
     val hostId: String? = null,
     val capabilities: List<String>? = null,
 )
@@ -737,8 +738,20 @@ data class RoutineRun(
     val error: String? = null,
     val durationMs: Double? = null,
     val costUsd: Double? = null,
+    val inputTokens: Int? = null,
+    val outputTokens: Int? = null,
     val startedAt: String? = null,
     val finishedAt: String? = null,
+)
+
+@Serializable
+data class RoutineWatchState(
+    val botId: String? = null,
+    val routineId: String? = null,
+    val lastHash: String? = null,
+    val lastExitCode: Int? = null,
+    val lastCheckedAt: String? = null,
+    val lastTriggeredAt: String? = null,
 )
 
 @Serializable
@@ -764,6 +777,7 @@ data class RoutineItem(
     val running: Boolean? = null,
     val nextRunAt: String? = null,
     val lastRun: RoutineRun? = null,
+    val watchState: RoutineWatchState? = null,
 )
 
 @Serializable

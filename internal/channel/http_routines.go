@@ -40,10 +40,11 @@ type routineDTO struct {
 	Model            string            `json:"model,omitempty"`
 	PermissionMode   string            `json:"permissionMode,omitempty"`
 	MainDelivery     string            `json:"mainDelivery"`
-	Enabled          bool              `json:"enabled"`
-	Running          bool              `json:"running"`
-	NextRunAt        string            `json:"nextRunAt,omitempty"`
-	LastRun          *state.RoutineRun `json:"lastRun,omitempty"`
+	Enabled          bool                     `json:"enabled"`
+	Running          bool                     `json:"running"`
+	NextRunAt        string                   `json:"nextRunAt,omitempty"`
+	LastRun          *state.RoutineRun        `json:"lastRun,omitempty"`
+	WatchState       *state.RoutineWatchState `json:"watchState,omitempty"`
 }
 
 func (s *HTTPServer) buildRoutineDTO(botID string, sc config.ScheduleConfig, rt map[string]scheduler.RoutineRuntimeStatus) routineDTO {
@@ -77,6 +78,12 @@ func (s *HTTPServer) buildRoutineDTO(botID string, sc config.ScheduleConfig, rt 
 	} else if last, ok := s.hub.LatestRoutineRun(botID, rid); ok {
 		copyLast := last
 		dto.LastRun = &copyLast
+	}
+	if strings.TrimSpace(sc.WatchCommand) != "" {
+		if ws, ok := s.hub.GetRoutineWatchState(botID, rid); ok {
+			copyWS := ws
+			dto.WatchState = &copyWS
+		}
 	}
 	return dto
 }

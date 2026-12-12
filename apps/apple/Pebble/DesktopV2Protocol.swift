@@ -429,6 +429,10 @@ enum DesktopTransportTier: String, Equatable, Sendable {
     }
 }
 
+func isNodeDesktopTarget(_ target: String) -> Bool {
+    target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("node:")
+}
+
 struct DesktopSessionCapabilities: Equatable, Sendable {
     var supportsV2: Bool
     var supportsV2HEVC: Bool
@@ -436,10 +440,11 @@ struct DesktopSessionCapabilities: Equatable, Sendable {
     var supportsV1HEVC: Bool
     var isLocalTarget: Bool
     var clientHWHEVC: Bool
+    var supportsV2RemoteVideo: Bool = false
 
     func buildTierLadder() -> [DesktopTransportTier] {
         if supportsV2 {
-            if isLocalTarget {
+            if isLocalTarget || supportsV2RemoteVideo {
                 if supportsV2HEVC && clientHWHEVC {
                     return [.v2HEVC, .v2H264, .v2JPEG, .degradedPolling]
                 }

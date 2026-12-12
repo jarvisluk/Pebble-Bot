@@ -4,8 +4,10 @@ struct RoutinesSection: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
     var botId: String
+    var onSelectTask: ((String, String?) -> Void)? = nil
 
     @State private var editing: RoutineItem?
+    @State private var historyTarget: RoutineItem?
     @State private var creating = false
     @State private var err = ""
     @State private var confirm: ConfirmItem?
@@ -65,6 +67,14 @@ struct RoutinesSection: View {
             RoutineEditor(botId: botId, routine: rt)
                 .hubSheetFrame(width: 520, height: 640)
         }
+        .sheet(item: $historyTarget) { rt in
+            RoutineRunsSheet(
+                botId: botId,
+                routine: rt,
+                onSelectTask: onSelectTask
+            )
+            .hubSheetFrame(width: 560, height: 620)
+        }
     }
 
     private func statusText(_ s: String?) -> String {
@@ -102,6 +112,25 @@ struct RoutinesSection: View {
             (rt.webhookUrl ?? "").isEmpty ? "" : hub.t("rtWebhookPushTag"),
             rt.model ?? "",
         ].filter { !$0.isEmpty }.joined(separator: " · ")
+
+        let nextStamp = (rt.enabled ?? false) ? formatShortTime(rt.nextRunAt) : ""
+        let lastRunStamp = formatShortTime(rt.lastRun?.finishedAt ?? rt.lastRun?.startedAt)
+        let lastRunDur = formatDurationMs(rt.lastRun?.durationMs)
+        let watchCheckedStamp = hasWatch ? formatShortTime(rt.watchState?.lastCheckedAt) : ""
+        let watchExit = rt.watchState?.lastExitCode ?? 0
+        let activityLine = [
+            watchCheckedStamp.isEmpty
+                ? ""
+                : "\(hub.t("rtLastChecked", ["time": watchCheckedStamp])) · \(watchExit == 0 ? hub.t("rtWatchNoChange") : hub.t("rtWatchFailed", ["code": watchExit]))",
+            lastRunStamp.isEmpty
+                ? ""
+                : (lastRunDur.isEmpty ? hub.t("rtLastRun", ["time": lastRunStamp]) : "\(hub.t("rtLastRun", ["time": lastRunStamp])) · \(lastRunDur)"),
+            nextStamp.isEmpty ? "" : hub.t("rtNextAt", ["time": nextStamp]),
+        ].filter { !$0.isEmpty }.joined(separator: " · ")
+
+        let lastErr = (rt.lastRun?.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let lastOut = plainPreview((rt.lastRun?.output ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(rt.name ?? rt.id).font(AppFont.font(.body, weight: .semibold)).lineLimit(1)
@@ -118,13 +147,33 @@ struct RoutinesSection: View {
                 .controlSize(.small)
             }
             Text(meta).font(AppFont.font(.caption)).foregroundStyle(.secondary)
-            Text(rt.prompt ?? "").font(AppFont.font(.secondary)).lineLimit(4)
+            if !activityLine.isEmpty {
+                Text(activityLine)
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(watchExit != 0 ? p.danger : p.text2)
+                    .lineLimit(2)
+            }
+            if !lastErr.isEmpty {
+                Text(lastErr)
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.danger)
+                    .lineLimit(2)
+            } else if !lastOut.isEmpty {
+                Text(lastOut)
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.text2)
+                    .lineLimit(2)
+            }
+            Text(rt.prompt ?? "").font(AppFont.font(.secondary)).lineLimit(3)
             HStack(spacing: 8) {
                 Button(running ? hub.t("rtRunningBtn") : hub.t("rtRunNow")) {
                     err = ""
                     Task { do { try await hub.runRoutine(botId, rt.id) } catch { err = errText(error, hub.t("rtRunFailed")) } }
                 }
                 .disabled(running)
+                Button(hub.t("rtRunsBtn")) {
+                    historyTarget = rt
+                }
                 Menu {
                     Button(hub.t("edit"), systemImage: "pencil") { editing = rt }
                     if rt.webhookTrigger == true, let path = rt.webhookPath, !path.isEmpty {
@@ -150,5 +199,160 @@ struct RoutinesSection: View {
             .controlSize(.small)
         }
         .padding(.vertical, 4)
+    }
+}
+
+private struct RoutineRunsSheet: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+    @Environment(\.dismiss) private var dismiss
+
+    var botId: String
+    var routine: RoutineItem
+    var onSelectTask: ((String, String?) -> Void)?
+
+    @State private var runs: [RoutineRun] = []
+    @State private var loading = false
+    @State private var err = ""
+
+    private var latestRoutine: RoutineItem {
+        hub.routines[botId]?.first(where: { $0.id == routine.id }) ?? routine
+    }
+
+    var body: some View {
+        HubSheetScaffold(
+            title: "\(latestRoutine.name ?? latestRoutine.id) · \(hub.t("rtRunsTitle"))",
+            onClose: { dismiss() }
+        ) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let ws = latestRoutine.watchState,
+                       !(ws.lastCheckedAt ?? "").isEmpty {
+                        let checked = formatStamp(ws.lastCheckedAt)
+                        let exitCode = ws.lastExitCode ?? 0
+                        HStack(spacing: 8) {
+                            Text(hub.t("rtLastChecked", ["time": checked]))
+                                .font(AppFont.font(.caption, weight: .medium))
+                                .foregroundStyle(p.text2)
+                            Spacer(minLength: 6)
+                            Tag(
+                                text: exitCode == 0 ? hub.t("rtWatchNoChange") : hub.t("rtWatchFailed", ["code": exitCode]),
+                                bg: exitCode == 0 ? p.sage : p.pink,
+                                fg: exitCode == 0 ? p.sageInk : p.pinkInk
+                            )
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+
+                    if !err.isEmpty {
+                        StatusText(text: err)
+                    }
+
+                    if loading && runs.isEmpty {
+                        ProgressView()
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 24)
+                    } else if runs.isEmpty {
+                        Text(hub.t("rtRunsEmpty"))
+                            .font(AppFont.font(.secondary))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                            .background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    } else {
+                        ForEach(runs) { run in
+                            runCard(run)
+                        }
+                    }
+                }
+                .padding(16)
+            }
+            .background(p.page.ignoresSafeArea())
+        }
+        .task(id: "\(botId)-\(routine.id)") {
+            await reload()
+        }
+    }
+
+    private func triggerLabel(_ t: String?) -> String {
+        switch (t ?? "").lowercased() {
+        case "manual": return hub.t("rtTriggerManual")
+        case "webhook": return hub.t("rtTriggerWebhook")
+        default: return hub.t("rtTriggerSchedule")
+        }
+    }
+
+    private func statusBadge(_ s: String?) -> (text: String, bg: Color, fg: Color) {
+        switch s {
+        case "ok": return (hub.t("rtStatusOk"), p.sage, p.sageInk)
+        case "silent": return (hub.t("rtStatusSilent"), p.s1, p.text2)
+        case "error": return (hub.t("rtStatusError"), p.pink, p.pinkInk)
+        default: return (s ?? "", p.s1, p.text2)
+        }
+    }
+
+    private func runCard(_ run: RoutineRun) -> some View {
+        let badge = statusBadge(run.status)
+        let stamp = formatStamp(run.startedAt ?? run.finishedAt)
+        let dur = formatDurationMs(run.durationMs)
+        let cost = (run.costUsd ?? 0) > 0 ? String(format: "$%.4f", run.costUsd!) : ""
+        let meta = [triggerLabel(run.trigger), run.model ?? "", dur, cost, stamp]
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+        let outText = (run.output ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let errText = (run.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let canOpenTask = onSelectTask != nil && run.id.hasPrefix("tsk_")
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                if !badge.text.isEmpty {
+                    Tag(text: badge.text, bg: badge.bg, fg: badge.fg)
+                }
+                Text(meta)
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if canOpenTask {
+                    Button(hub.t("rtOpenTask")) {
+                        dismiss()
+                        onSelectTask?(run.id, latestRoutine.name ?? latestRoutine.id)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+            if !errText.isEmpty {
+                Text(errText)
+                    .font(AppFont.font(.secondary))
+                    .foregroundStyle(p.danger)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !outText.isEmpty {
+                Text(outText)
+                    .font(AppFont.font(.secondary))
+                    .foregroundStyle(p.text)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func reload() async {
+        loading = true
+        defer { loading = false }
+        do {
+            runs = try await hub.fetchRoutineRuns(botId, routine.id, limit: 20)
+            err = ""
+        } catch {
+            err = errText(error, hub.t("connFailed"))
+        }
     }
 }

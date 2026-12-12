@@ -1,4 +1,4 @@
-.PHONY: worktree-bootstrap ensure-web-deps web build desktop verify-wails app app-fast app-ui app-wails serve chat status vet test test-fast check-i18n check-native check-arch test-web e2e-remote ios-tunnel ios-sim android-tunnel android-native android-native-debug android-fast regress-sandbox regress-ui regress-parallels provision-linux-vm version version-check version-sync release-prepare release-cli release-macos release-android release-ios release-checksums
+.PHONY: worktree-bootstrap ensure-web-deps web build desktop verify-wails app app-fast app-ui app-wails serve chat status vet test test-fast check-i18n check-native check-arch test-web e2e-remote ios-tunnel ios-sim android-tunnel android-native android-native-debug android-fast regress-sandbox regress-ui regress-parallels provision-linux-vm version version-check version-sync version-plan release-prepare release-cli release-macos release-android release-ios release-checksums
 
 VERSION ?= $(shell python3 scripts/version.py show --field version)
 GIT_COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
@@ -133,6 +133,7 @@ app:
 	go_pid=$$!; \
 	xcodebuild -project apps/apple/Pebble.xcodeproj -scheme PebbleMac -configuration "$(APP_CONFIG)" -derivedDataPath build/apple-mac \
 		$$dest_args $$arch_args $$dsym_args $$swift_args \
+		PEBBLE_GIT_COMMIT="$(GIT_COMMIT)" \
 		ENABLE_PREVIEWS=NO \
 		COMPILATION_CACHE_ENABLE_CACHING=YES \
 		COMPILATION_CACHE_CAS_PATH="$$cas_path" \
@@ -259,6 +260,7 @@ app-ui:
 	xcodebuild -project apps/apple/Pebble.xcodeproj -scheme PebbleMac -configuration Debug -derivedDataPath build/apple-mac \
 		-destination "platform=macOS,arch=$$arch" ONLY_ACTIVE_ARCH=YES \
 		DEBUG_INFORMATION_FORMAT=dwarf \
+		PEBBLE_GIT_COMMIT="$(GIT_COMMIT)" \
 		ENABLE_PREVIEWS=NO \
 		COMPILATION_CACHE_ENABLE_CACHING=YES \
 		COMPILATION_CACHE_CAS_PATH="$$cas_path" \
@@ -457,6 +459,7 @@ ios-sim:
 		-destination "generic/platform=iOS Simulator" \
 		ARCHS="$$arch" \
 		ONLY_ACTIVE_ARCH=YES \
+		PEBBLE_GIT_COMMIT="$(GIT_COMMIT)" \
 		ENABLE_PREVIEWS=NO \
 		DEBUG_INFORMATION_FORMAT=dwarf \
 		COMPILATION_CACHE_ENABLE_CACHING=YES \
@@ -496,6 +499,9 @@ version-check:
 
 version-sync:
 	python3 scripts/version.py sync
+
+version-plan:
+	python3 scripts/version.py plan
 
 release-prepare:
 	@if [ -z "$(BUMP)" ]; then \

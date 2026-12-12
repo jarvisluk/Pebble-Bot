@@ -9,6 +9,7 @@ struct ServerInfo: Codable, Equatable {
     var minClientProtocol: Int?
     var minNodeProtocol: Int?
     var version: String?
+    var commit: String?
     var hostId: String?
     var capabilities: [String]?
 }
@@ -983,8 +984,19 @@ struct RoutineRun: Codable, Identifiable, Hashable {
     var error: String?
     var durationMs: Double?
     var costUsd: Double?
+    var inputTokens: Int?
+    var outputTokens: Int?
     var startedAt: String?
     var finishedAt: String?
+}
+
+struct RoutineWatchState: Codable, Hashable {
+    var botId: String?
+    var routineId: String?
+    var lastHash: String?
+    var lastExitCode: Int?
+    var lastCheckedAt: String?
+    var lastTriggeredAt: String?
 }
 
 struct RoutineItem: Codable, Identifiable, Hashable {
@@ -1009,6 +1021,7 @@ struct RoutineItem: Codable, Identifiable, Hashable {
     var running: Bool?
     var nextRunAt: String?
     var lastRun: RoutineRun?
+    var watchState: RoutineWatchState?
 }
 
 enum RoutineTriggerMode: String, CaseIterable {

@@ -575,6 +575,32 @@ class PebbleStore(context: Context) {
                 if (activeChat != botId) {
                     unread[botId] = (unread[botId] ?: 0) + 1
                 }
+                if (msg.role == "assistant" || msg.role == "agent_reply") {
+                    val from = msg.from.orEmpty().trim().lowercase()
+                    val isAutomatedReceipt = from.startsWith("routine:") ||
+                        from.startsWith("task:") ||
+                        from.startsWith("schedule") ||
+                        from.startsWith("webhook")
+                    val shouldNotify = (!inForeground || activeChat != botId) &&
+                        (isAutomatedReceipt || botId !in activeBusyBots)
+                    if (shouldNotify) {
+                        val botName = bots.firstOrNull { it.id == botId }?.displayName ?: botId
+                        val preview = plainPreview(msg.body)
+                        val body = if (msg.role == "agent_reply") {
+                            val label = L.t("agentReplyLabel")
+                            if (preview.isEmpty()) label else "$label: $preview"
+                        } else {
+                            preview.ifEmpty { L.t("newMessage") }
+                        }
+                        NotificationHelper.showBotMessageAlert(
+                            context = appContext,
+                            id = msg.id.ifEmpty { "$botId:${System.currentTimeMillis()}" },
+                            botId = botId,
+                            title = botName,
+                            body = body,
+                        )
+                    }
+                }
             }
         }
     }
@@ -868,9 +894,16 @@ class PebbleStore(context: Context) {
         openSettings: Boolean = false,
     ) : DesktopPermissionRequestResp = requestDesktopPermissionImpl(target, permission, openSettings)
     suspend fun fetchDesktopFrame(target: String) : DesktopFrame = fetchDesktopFrameImpl(target)
+    fun isCellularNetwork(): Boolean = isCellularNetworkImpl()
     fun makeDesktopWsUrl(target: String, preset: String? = null, codec: String = "hevc") : String? = makeDesktopWsUrlImpl(target, preset, codec)
-    fun makeDesktopV2VideoWsUrl(target: String, codec: String = "auto", preset: String? = null) : String? =
-        makeDesktopV2VideoWsUrlImpl(target, codec, preset)
+    fun makeDesktopV2VideoWsUrl(
+        target: String,
+        codec: String = "auto",
+        preset: String? = null,
+        maxWidth: Int = 0,
+        maxHeight: Int = 0,
+        cellular: Boolean = false,
+    ) : String? = makeDesktopV2VideoWsUrlImpl(target, codec, preset, maxWidth, maxHeight, cellular)
     fun makeDesktopV2ControlWsUrl(target: String) : String? = makeDesktopV2ControlWsUrlImpl(target)
     suspend fun sendDesktopInput(body: Map<String, Any?>) = sendDesktopInputImpl(body)
     suspend fun resolveTakeover(id: String) = resolveTakeoverImpl(id)

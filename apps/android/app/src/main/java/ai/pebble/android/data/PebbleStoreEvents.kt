@@ -236,6 +236,23 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             activeApprovalIds.addAll(nextIds)
         }
         "routine_updated", "routine_run" -> {
+            if (type == "routine_run") {
+                val run = runCatching { HubJson.decodeFromJsonElement<RoutineRun>(p) }.getOrNull()
+                val bid = p["botId"]?.asDisplayString().orEmpty()
+                if (run != null && run.status == "error" && bid.isNotEmpty() && (!inForeground || activeChat != bid)) {
+                    val botName = bots.firstOrNull { it.id == bid }?.displayName ?: bid
+                    val rtName = (run.routineName ?: run.routineId).orEmpty().trim()
+                    val title = if (rtName.isEmpty()) botName else "$botName · ${L.t("rtRunErrorTitle", mapOf("name" to rtName))}"
+                    val errBody = plainPreview(run.error.orEmpty().trim()).ifEmpty { L.t("rtStatusError") }
+                    NotificationHelper.showBotMessageAlert(
+                        context = appContext,
+                        id = "routine-err-${run.id}",
+                        botId = bid,
+                        title = title,
+                        body = errBody,
+                    )
+                }
+            }
             val bid = p["botId"]?.asDisplayString() ?: return
             scope.launch {
                 runCatching { ApiClient(url, tok).call<RoutinesResp>("/api/bots/${encodeURIComponent(bid)}/routines") }

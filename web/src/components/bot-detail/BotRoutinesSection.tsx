@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import type { ConfirmOptions, ResolvedLang, RoutineItem } from '../../types';
+import type { ConfirmOptions, ResolvedLang, RoutineItem, RoutineRun } from '../../types';
 import { api } from '../../lib/api';
 import { normalizePermissionMode } from '../../lib/composerModel';
 import { translate } from '../../lib/i18n';
-import { formatStamp } from '../../lib/theme';
+import { formatDurationMs, formatStamp, plainPreviewText } from '../../lib/theme';
 
 type RoutineTriggerMode = 'interval' | 'daily' | 'cron' | 'once' | 'webhook';
 
@@ -14,6 +14,7 @@ interface BotRoutinesSectionProps {
   lang: ResolvedLang;
   onToast: (msg: string) => void;
   onConfirm: (opts: ConfirmOptions) => void;
+  onInspectTask?: (taskId: string) => void;
 }
 
 export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
@@ -23,6 +24,7 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
   lang,
   onToast,
   onConfirm,
+  onInspectTask,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const [routines, setRoutines] = useState<RoutineItem[]>([]);
@@ -49,6 +51,25 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
   const [rtPrompt, setRtPrompt] = useState('');
   const [rtEnabled, setRtEnabled] = useState(true);
   const [rtSaving, setRtSaving] = useState(false);
+  const [expandedRunsId, setExpandedRunsId] = useState('');
+  const [runsByRoutine, setRunsByRoutine] = useState<Record<string, RoutineRun[]>>({});
+  const [runsLoadingId, setRunsLoadingId] = useState('');
+  const [runsErr, setRunsErr] = useState('');
+
+  const loadRoutineRuns = async (targetBotId: string, routineId: string) => {
+    setRunsLoadingId(routineId);
+    setRunsErr('');
+    try {
+      const d = await api<{ runs?: RoutineRun[] }>(
+        `/api/bots/${encodeURIComponent(targetBotId)}/routine-runs?routineId=${encodeURIComponent(routineId)}&limit=20`
+      );
+      setRunsByRoutine((prev) => ({ ...prev, [routineId]: d.runs || [] }));
+    } catch (e) {
+      if (e instanceof Error && e.message !== 'unauthorized') setRunsErr(e.message);
+    } finally {
+      setRunsLoadingId((cur) => (cur === routineId ? '' : cur));
+    }
+  };
 
   const loadRoutines = async (targetBotId: string) => {
     if (!routines.length) setRtLoading(true);
@@ -67,12 +88,18 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
     if (!open || !botId) return;
     setRtFormOpen(false);
     setRtErr('');
+    setExpandedRunsId('');
+    setRunsByRoutine({});
+    setRunsErr('');
     void loadRoutines(botId);
   }, [open, botId]);
 
   useEffect(() => {
     if (open && botId && routineRefreshSeq > 0) {
       void loadRoutines(botId);
+      if (expandedRunsId) {
+        void loadRoutineRuns(botId, expandedRunsId);
+      }
     }
   }, [routineRefreshSeq, open, botId]);
 
@@ -516,8 +543,15 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
                 ? ''
                 : t('rtDisabled');
           const lastTxt = rt.lastRun
-            ? `${formatStamp(rt.lastRun.finishedAt, lang)} · ${(rt.lastRun.durationMs / 1000).toFixed(1)}s`
+            ? `${t('rtLastRun', { time: formatStamp(rt.lastRun.finishedAt || rt.lastRun.startedAt, lang) })} · ${(rt.lastRun.durationMs / 1000).toFixed(1)}s`
             : '';
+          const watchExit = rt.watchState?.lastExitCode ?? 0;
+          const watchTxt =
+            rt.watchCommand?.trim() && rt.watchState?.lastCheckedAt
+              ? `${t('rtLastChecked', { time: formatStamp(rt.watchState.lastCheckedAt, lang) })} · ${
+                  watchExit === 0 ? t('rtWatchNoChange') : t('rtWatchFailed', { code: watchExit })
+                }`
+              : '';
           const meta = [
             trig,
             rt.timezone?.trim() || '',
@@ -531,11 +565,16 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
               : '',
             rt.webhookUrl ? t('rtWebhookPushTag') : '',
             rt.model,
+            watchTxt,
             nextTxt,
             lastTxt,
           ]
             .filter(Boolean)
             .join(' · ');
+          const runsOpen = expandedRunsId === rt.id;
+          const runsList = runsByRoutine[rt.id] || [];
+          const lastErr = (rt.lastRun?.error || '').trim();
+          const lastOut = plainPreviewText((rt.lastRun?.output || '').trim(), lang);
 
           return (
             <div key={rt.id} className="mem-row">
@@ -591,6 +630,20 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
                   >
                     {rt.running ? t('rtRunningBtn') : t('rtRunBtn')}
                   </button>
+                  <button
+                    type="button"
+                    className={`mp${runsOpen ? ' on' : ''}`}
+                    onClick={() => {
+                      if (runsOpen) {
+                        setExpandedRunsId('');
+                      } else {
+                        setExpandedRunsId(rt.id);
+                        void loadRoutineRuns(botId, rt.id);
+                      }
+                    }}
+                  >
+                    {runsOpen ? t('rtRunsHide') : t('rtRunsBtn')}
+                  </button>
                   <button type="button" className="mp" onClick={() => openRoutineForm(rt)}>
                     {t('rtEditBtn')}
                   </button>
@@ -631,7 +684,72 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
                 </div>
               </div>
               <div className="mem-time">{meta}</div>
+              {lastErr ? (
+                <div className="msg-err mt-4">{lastErr}</div>
+              ) : lastOut ? (
+                <div className="mem-time mt-4">{lastOut}</div>
+              ) : null}
               <div className="mem-txt">{rt.prompt}</div>
+              {runsOpen && (
+                <div className="stack6 mt-6">
+                  {runsErr && <div className="msg-err">{runsErr}</div>}
+                  {runsLoadingId === rt.id && runsList.length === 0 ? (
+                    <div className="set-card-desc">{t('loadingEllipsis')}</div>
+                  ) : runsList.length === 0 ? (
+                    <div className="set-card-desc">{t('rtRunsEmpty')}</div>
+                  ) : (
+                    runsList.map((run, rIdx) => {
+                      const trigLbl =
+                        run.trigger === 'manual'
+                          ? t('rtTriggerManual')
+                          : run.trigger === 'webhook'
+                            ? t('rtTriggerWebhook')
+                            : t('rtTriggerSchedule');
+                      const runMeta = [
+                        trigLbl,
+                        run.model || '',
+                        formatDurationMs(run.durationMs),
+                        run.costUsd ? `$${Number(run.costUsd).toFixed(4)}` : '',
+                        formatStamp(run.startedAt || run.finishedAt, lang),
+                      ]
+                        .filter(Boolean)
+                        .join(' · ');
+                      const runOut = (run.output || '').trim();
+                      const runErr = (run.error || '').trim();
+                      const canTrace = Boolean(onInspectTask && run.id && run.id.startsWith('tsk_'));
+                      return (
+                        <div key={run.id || `${rt.id}-${rIdx}`} className="mem-row">
+                          <div className="mem-top">
+                            <div className="mem-meta">
+                              {run.status === 'ok' ? (
+                                <span className="mp ok">{t('rtStatusOk')}</span>
+                              ) : run.status === 'silent' ? (
+                                <span className="mp">{t('rtStatusSilent')}</span>
+                              ) : run.status === 'error' ? (
+                                <span className="mp bad">{t('rtStatusError')}</span>
+                              ) : (
+                                <span className="mp">{run.status}</span>
+                              )}
+                              <span className="mem-time">{runMeta}</span>
+                            </div>
+                            {canTrace && run.id && (
+                              <button
+                                type="button"
+                                className="mp"
+                                onClick={() => onInspectTask?.(run.id!)}
+                              >
+                                {t('rtOpenTask')}
+                              </button>
+                            )}
+                          </div>
+                          {runErr && <div className="msg-err mt-4">{runErr}</div>}
+                          {runOut && <div className="mem-txt mt-4">{runOut}</div>}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
             </div>
           );
         })

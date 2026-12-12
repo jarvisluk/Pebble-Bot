@@ -32,8 +32,8 @@ type VideoPresetConfig struct {
 var videoPresets = map[string]VideoPresetConfig{
 	"ultra":   {FPS: 60, MaxDim: 3840, BitrateKbps: 35000},
 	"high":    {FPS: 60, MaxDim: 2560, BitrateKbps: 16000},
-	"medium":  {FPS: 30, MaxDim: 1600, BitrateKbps: 6000},
-	"low":     {FPS: 15, MaxDim: 1080, BitrateKbps: 2000},
+	"medium":  {FPS: 30, MaxDim: 1600, BitrateKbps: 3000},
+	"low":     {FPS: 15, MaxDim: 1080, BitrateKbps: 1200},
 	"preview": {FPS: 4, MaxDim: 640, BitrateKbps: 600},
 }
 
@@ -973,7 +973,7 @@ func (e *Engine) StartVideoStream(
 		return errors.New("ffmpeg is required to enable video streaming")
 	}
 
-	encoders := h264EncodersForOS()
+	encoders := orderedFFmpegH264EncodersForOS()
 	if len(encoders) == 0 {
 		return fmt.Errorf("video streaming unsupported on %s", runtime.GOOS)
 	}
@@ -1001,6 +1001,7 @@ func (e *Engine) StartVideoStream(
 		err := runFFmpegH264(ctx, ffmpegPath, ffmpegEnv, args, func(c H264Chunk) error {
 			if !metaSent {
 				metaSent = true
+				recordWorkingFFmpegEncoder(enc)
 				if onMeta != nil {
 					if merr := onMeta(meta); merr != nil {
 						return merr
@@ -1071,6 +1072,51 @@ func evenDim(v int) int {
 	return v
 }
 
+var (
+	preferredFFmpegEncMu   sync.RWMutex
+	preferredFFmpegEncoder string
+)
+
+func recordWorkingFFmpegEncoder(enc string) {
+	if enc == "" {
+		return
+	}
+	preferredFFmpegEncMu.Lock()
+	preferredFFmpegEncoder = enc
+	preferredFFmpegEncMu.Unlock()
+}
+
+func orderedFFmpegH264EncodersForOS() []string {
+	base := h264EncodersForOS()
+	if len(base) <= 1 {
+		return base
+	}
+	preferredFFmpegEncMu.RLock()
+	pref := preferredFFmpegEncoder
+	preferredFFmpegEncMu.RUnlock()
+	if pref == "" || base[0] == pref {
+		return base
+	}
+	out := make([]string, 0, len(base))
+	found := false
+	for _, enc := range base {
+		if enc == pref {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return base
+	}
+	out = append(out, pref)
+	for _, enc := range base {
+		if enc != pref {
+			out = append(out, enc)
+		}
+	}
+	return out
+}
+
 func h264EncodersForOS() []string {
 	switch runtime.GOOS {
 	case "darwin":
@@ -1094,9 +1140,15 @@ func buildFFmpegH264ArgsForOS(goos, encoder string, env []string, srcW, srcH, w,
 		fpsVal = 30
 	}
 	fps := strconv.Itoa(fpsVal)
-	gop := strconv.Itoa(fpsVal)
+	gop := strconv.Itoa(fpsVal * 3)
 	kbps := strconv.Itoa(cfg.BitrateKbps)
 	maxKbps := strconv.Itoa((cfg.BitrateKbps * 15) / 10)
+	nvencCQ := "24"
+	x264CRF := "23"
+	if cfg.BitrateKbps > 0 && cfg.BitrateKbps <= 1500 {
+		nvencCQ = "27"
+		x264CRF = "26"
+	}
 
 	var args []string
 	args = append(args, "-loglevel", "error", "-nostdin", "-fflags", "nobuffer", "-flags", "low_delay")
@@ -1150,22 +1202,25 @@ func buildFFmpegH264ArgsForOS(goos, encoder string, env []string, srcW, srcH, w,
 			"-preset", "p1",
 			"-tune", "ull",
 			"-rc", "vbr",
-			"-cq", "24",
+			"-cq", nvencCQ,
 			"-b:v", "0",
 			"-aud", "1",
 			"-bf", "0",
+			"-refs", "1",
 			"-pix_fmt", "yuv420p",
 		)
 	case "h264_vaapi":
 		args = append(args,
 			"-c:v", "h264_vaapi",
 			"-bf", "0",
+			"-refs", "1",
 		)
 	case "h264_qsv":
 		args = append(args,
 			"-c:v", "h264_qsv",
 			"-preset", "veryfast",
 			"-bf", "0",
+			"-refs", "1",
 			"-pix_fmt", "nv12",
 		)
 	case "h264_mf":
@@ -1184,8 +1239,8 @@ func buildFFmpegH264ArgsForOS(goos, encoder string, env []string, srcW, srcH, w,
 			"-bf", "0",
 			"-pix_fmt", "yuv420p",
 			"-threads", "0",
-			"-crf", "23",
-			"-x264-params", "repeat-headers=1:aud=1",
+			"-crf", x264CRF,
+			"-x264-params", "repeat-headers=1:aud=1:ref=1",
 		)
 	}
 	args = append(args,

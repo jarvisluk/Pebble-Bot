@@ -59,13 +59,15 @@ EXPORT_DIR="$OUT_DIR/Pebble-iOS-${VERSION}-export"
 mkdir -p "$OUT_DIR"
 make ios-tunnel
 
+GIT_COMMIT="$(git rev-parse --short=8 HEAD 2>/dev/null || true)"
 rm -rf "$ARCHIVE_PATH"
 xcodebuild archive \
   -project "$ROOT/apps/apple/Pebble.xcodeproj" \
   -scheme Pebble \
   -configuration Release \
   -destination 'generic/platform=iOS' \
-  -archivePath "$ARCHIVE_PATH"
+  -archivePath "$ARCHIVE_PATH" \
+  PEBBLE_GIT_COMMIT="$GIT_COMMIT"
 
 echo "Created $ARCHIVE_PATH"
 
