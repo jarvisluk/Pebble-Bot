@@ -17,7 +17,7 @@
 </p>
 
 - **Bot-first multi-agent orchestration on your machine.** Built strictly around `1 Bot = 1 Workspace = 1 Session`: every bot gets its own directory, `AGENTS.md` instructions, serialized execution queue, and long-lived session.
-- **Bring your own agent runtime.** Drives **OpenCode**, **Claude Code**, **Pi**, **Codex**, **Grok**, **Agy**, and **DeepSeek Harness (`dsh`)** directly on your computer using each CLI's native subscriptions, API keys, and model configuration.
+- **Bring your own agent runtime.** Drives **OpenCode** (`opencode`), **Claude Code** (`claude`), **Codex** (`codex`), **Pi** (`pi`), **DeepSeek Harness** (`dsh`), **Antigravity CLI** (`agy`), **CodeBuddy CLI** (`codebuddy`), **Qoder CLI** (`qoder`), **Trae CLI** (`trae`), and **Grok CLI** (`grok`) directly on your computer using each CLI's native subscriptions, API keys, and model configuration.
 - **Multi-device reach, local data.** One Go binary ships the Web UI, native desktop/mobile companion protocol, scheduled routines, remote node execution, and a **Tailcat** peer-to-peer tunnel—no public IP, no Tailscale account, and no system VPN required.
 
 ## Cool features
@@ -109,7 +109,7 @@ Bot-to-bot calls enforce `hop <= 4` loop protection and appear live in **both** 
   </tr>
 </table>
 
-<p><b>MCP toolset &amp; role policy:</b> By default (<code>PEBBLE_MCP_TOOLSET=core</code>), <code>tools/list</code> exposes the 10 core runtime primitives above. Set <code>PEBBLE_MCP_TOOLSET=full</code> (or run <code>pebble mcp --toolset full</code>) to expose all 18 tools (adding <code>forget_memory</code>, <code>node_exec</code>, <code>node_file</code>, <code>task_spawn</code>, <code>task_status</code>, <code>task_read</code>, <code>task_send</code>, <code>task_cancel</code>, plus conditional <code>task_approve</code> when <code>PEBBLE_COORDINATOR_CAN_APPROVE=1</code>). Inside computer-use workers (<code>PEBBLE_MCP_ROLE=computer_use</code>), both MCP and CLI enforce a strict allowlist (MCP: <code>node_exec</code>, <code>node_file</code>, <code>request_takeover</code>; CLI: <code>node exec</code>, <code>node file</code>, <code>desktop takeover</code>).</p>
+<p><b>MCP toolset &amp; role policy:</b> By default (<code>PEBBLE_MCP_TOOLSET=core</code>), <code>tools/list</code> exposes the 10 core runtime primitives above. Set <code>PEBBLE_MCP_TOOLSET=full</code> (or run <code>pebble mcp --toolset full</code>) to expose all 31 unconditional tools (32 with conditional <code>task_approve</code> when <code>PEBBLE_COORDINATOR_CAN_APPROVE=1</code>), adding <code>forget_memory</code>, <code>node_exec</code>, <code>node_file</code>, <code>task_spawn</code>, <code>task_status</code>, <code>task_read</code>, <code>task_send</code>, <code>task_cancel</code>, <code>task_diff</code>, <code>task_land</code>, <code>task_rollback</code>, <code>task_update</code>, <code>ripple_start</code>, <code>ripple_status</code>, <code>ripple_add</code>, <code>ripple_post</code>, <code>ripple_read</code>, <code>ripple_model</code>, <code>ripple_land</code>, <code>ripple_retire</code>, <code>ripple_close</code>, and conditional <code>task_approve</code>. Inside computer-use workers (<code>PEBBLE_MCP_ROLE=computer_use</code>), both MCP and CLI enforce a strict allowlist (MCP: <code>node_exec</code>, <code>node_file</code>, <code>request_takeover</code>; CLI: <code>node exec</code>, <code>node file</code>, <code>desktop takeover</code>).</p>
 
 <p><b>Full <code>pebble</code> CLI superset</b> (auto-discovers bot context from flags, env vars, <code>.pebble/context.json</code>, or legacy workspace MCP configs, outputs JSON): <code>pebble bot list|get|create|update|delete|message|send</code>, <code>pebble settings get|models|set</code>, <code>pebble session list|search|recall|rotate</code>, <code>pebble cache list|probe|cancel|delete</code>, <code>pebble memory search|list|get|save|forget|status|dream|reindex|embed</code>, <code>pebble stage open</code>, <code>pebble task list|get|spawn|read|send|cancel|approve|diff|rollback|land</code>, <code>pebble ripple start|list|status|add|post|read|model|land|retire|close</code>, <code>pebble routine list|upsert|delete|run</code>, <code>pebble node list|exec|file</code>, <code>pebble desktop focus|targets|task|takeover|setup|power</code>.</p>
 
@@ -117,7 +117,7 @@ Bot-to-bot calls enforce `hop <= 4` loop protection and appear live in **both** 
 
 </details>
 
-### Bring your own harness: OpenCode, Claude Code, Pi or DeepSeek
+### Bring your own harness: 10 supported agent CLIs
 
 `pebble` does not lock you into a custom agent loop or provider SDK. Different bots in the same hub can run on different harnesses side by side, with each CLI using its own native subscriptions, API keys, and model list—plus per-harness or per-bot default model overrides configurable from the UI and CLI.
 
@@ -133,12 +133,17 @@ Bot-to-bot calls enforce `hop <= 4` loop protection and appear live in **both** 
   <tr>
     <td><code>opencode</code></td>
     <td>OpenCode (default)</td>
-    <td>Manages one shared <code>opencode serve</code> process (or connects to an external server), driving sessions over HTTP + a single SSE stream with workspace <code>opencode.json</code> MCP wiring.</td>
+    <td>Manages one shared <code>opencode serve</code> process (or isolated per-task servers / external URL), driving sessions over HTTP + SSE with scoped <code>opencode.json</code> MCP and instruction wiring.</td>
   </tr>
   <tr>
     <td><code>claude</code></td>
     <td>Claude Code</td>
-    <td>Keeps one long-lived <code>claude -p --input-format stream-json</code> process per bot, bridging <code>CLAUDE.md</code> → <code>@AGENTS.md</code> and passing MCP config per process.</td>
+    <td>Keeps one long-lived <code>claude -p --input-format stream-json</code> process per bot, bridging <code>CLAUDE.md</code> → <code>@AGENTS.md</code> and passing MCP config and system prompts per process.</td>
+  </tr>
+  <tr>
+    <td><code>codex</code></td>
+    <td>Codex</td>
+    <td>Keeps a pooled <code>codex app-server --stdio</code> JSON-RPC 2.0 process per bot (with <code>codex exec --json</code> fallback), supporting interactive approvals, questions, and compaction.</td>
   </tr>
   <tr>
     <td><code>pi</code></td>
@@ -149,6 +154,31 @@ Bot-to-bot calls enforce `hop <= 4` loop protection and appear live in **both** 
     <td><code>dsh</code></td>
     <td>DeepSeek Harness</td>
     <td>Multiplexes bots as independent ACP sessions over a single long-lived <code>dsh --profile acp</code> stdio connection.</td>
+  </tr>
+  <tr>
+    <td><code>agy</code></td>
+    <td>Antigravity CLI</td>
+    <td>Runs <code>agy acp</code> over JSON-RPC stdio (with legacy stream-json fallback), supporting interactive permissions, model switching, and workspace rules/MCP config.</td>
+  </tr>
+  <tr>
+    <td><code>codebuddy</code></td>
+    <td>CodeBuddy CLI</td>
+    <td>Drives <code>codebuddy --acp</code> over ACP stdio with pooled sessions, scoped MCP servers, Turn-1 instructions, and best-effort model switching.</td>
+  </tr>
+  <tr>
+    <td><code>qoder</code></td>
+    <td>Qoder CLI</td>
+    <td>Drives <code>qoderclicn acp</code> / <code>qoder acp</code> over ACP stdio with pooled sessions, scoped MCP servers, Turn-1 instructions, and best-effort model switching.</td>
+  </tr>
+  <tr>
+    <td><code>trae</code></td>
+    <td>Trae CLI</td>
+    <td>Drives <code>traecli acp serve</code> over ACP stdio with pooled sessions, scoped MCP servers, Turn-1 instructions, and best-effort model switching.</td>
+  </tr>
+  <tr>
+    <td><code>grok</code></td>
+    <td>Grok CLI</td>
+    <td>Drives <code>grok agent stdio</code> over ACP stdio with pooled sessions, scoped MCP servers, Turn-1 instructions, and best-effort model switching.</td>
   </tr>
 </table>
 
@@ -203,7 +233,7 @@ Bots do not just wait in a browser tab. Built-in `schedules` wake a bot up at a 
 
 ## Quick start
 
-You need **Go** and at least one supported agent CLI on `PATH` (`opencode` by default, or `claude`, `pi`, `dsh`).
+You need **Go** and at least one supported agent CLI on `PATH` (`opencode` by default, or `claude`, `codex`, `pi`, `dsh`, `agy`, `codebuddy`, `qoder`, `trae`, `grok`).
 
 ### Option 1: CLI & background server
 
@@ -330,6 +360,6 @@ To reach a `pebble` hub running at home or in the office from your laptop:
 
 `Pebble` builds on these projects:
 
-- **[OpenCode](https://opencode.ai)**, **Claude Code**, **Pi**, and **DeepSeek Harness:** The agent runtimes that execute tools and turns inside each workspace.
+- **[OpenCode](https://opencode.ai)**, **Claude Code**, **Codex**, **Pi**, **DeepSeek Harness**, **Antigravity CLI**, **CodeBuddy CLI**, **Qoder CLI**, **Trae CLI**, and **Grok CLI:** The agent runtimes that execute tools and turns inside each workspace.
 - **[Tailcat](https://github.com/tailscale/tailcat):** Account-free peer-to-peer encrypted tunneling over WireGuard and DERP.
 - **[Wails](https://wails.io):** Lightweight native desktop window and system tray wrapper.

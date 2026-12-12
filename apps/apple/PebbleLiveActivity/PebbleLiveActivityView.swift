@@ -1,164 +1,136 @@
 import ActivityKit
-import AppIntents
 import SwiftUI
 import WidgetKit
 
-struct PebbleLiveActivityWidget: Widget {
-    private var isEn: Bool { PebbleSharedStore.isEnglish }
+private enum LiveActivityL10n {
+    static func t(_ key: String) -> String {
+        let code = PebbleSharedStore.isEnglish ? "en" : "zh-Hans"
+        if let path = Bundle.main.path(forResource: code, ofType: "lproj"),
+           let bundle = Bundle(path: path) {
+            return bundle.localizedString(forKey: key, value: nil, table: nil)
+        }
+        return Bundle.main.localizedString(forKey: key, value: nil, table: nil)
+    }
 
-    var body: some WidgetConfiguration {
-        ActivityConfiguration(for: PebbleActivityAttributes.self) { context in
-            LockScreenView(context: context)
-                .widgetURL(deepLinkURL(for: context))
-                .activityBackgroundTint(backgroundColor(for: context.state.phase))
-                .activitySystemActionForegroundColor(.primary)
-        } dynamicIsland: { context in
-            DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) {
-                    Label {
-                        Text(displayTitle(for: context))
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                    } icon: {
-                        Image(systemName: iconName(for: context))
-                            .foregroundStyle(accentColor(for: context.state.phase))
-                    }
-                }
-                DynamicIslandExpandedRegion(.trailing) {
-                    if context.state.phase == "running" || context.state.phase == "takeover" || context.state.phase == "approval" {
-                        Text(timerInterval: context.state.startedDate...Date.distantFuture, countsDown: false)
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.trailing)
-                    } else if context.state.stepCount > 0 {
-                        Text(stepText(context.state.stepCount))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(subtitleText(for: context))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
+    static func format(_ key: String, _ args: CVarArg...) -> String {
+        String(format: t(key), arguments: args)
+    }
 
-                        HStack(spacing: 8) {
-                            if context.attributes.kind == "desktop" || context.state.phase == "takeover" {
-                                if let url = deepLinkURL(for: context) {
-                                    Link(destination: url) {
-                                        Label(isEn ? "Take Over" : "立即接管", systemImage: "hand.tap.fill") // i18n:allow-cjk
-                                            .font(.caption.weight(.semibold))
-                                            .frame(maxWidth: .infinity)
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(.orange)
-                                }
-                            } else {
-                                if context.state.phase == "running" || context.state.phase == "approval",
-                                   let botId = context.attributes.botId, !botId.isEmpty {
-                                    Button(intent: InterruptBotIntent(botId: botId)) {
-                                        Label(isEn ? "Stop" : "中断", systemImage: "stop.fill") // i18n:allow-cjk
-                                            .font(.caption.weight(.semibold))
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .tint(.red)
-                                }
-                                if let url = deepLinkURL(for: context) {
-                                    Link(destination: url) {
-                                        Label(isEn ? "Open Chat" : "查看会话", systemImage: "arrow.up.right") // i18n:allow-cjk
-                                            .font(.caption.weight(.semibold))
-                                            .frame(maxWidth: .infinity)
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(Color(red: 0.85, green: 0.47, blue: 0.29))
-                                }
-                            }
-                        }
-                    }
-                    .padding(.top, 4)
+    static func localizeStatus(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return t("la.status.thinking") }
+        guard !PebbleSharedStore.isEnglish else { return trimmed }
+
+        switch trimmed {
+        case "Thinking…", "Thinking...":
+            return t("la.status.thinking")
+        case "Running":
+            return t("la.status.running")
+        case "Approval required":
+            return t("la.status.approval")
+        case "Waiting for takeover":
+            return t("la.status.takeover")
+        case "Takeover completed", "Takeover resolved":
+            return t("la.status.takeoverDone")
+        case "Automation resumed":
+            return t("la.status.resumed")
+        case "Completed":
+            return t("la.status.completed")
+        case "Task completed", "Task finished":
+            return t("la.status.taskDone")
+        default:
+            if trimmed.hasPrefix("Running ") {
+                let tool = String(trimmed.dropFirst("Running ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !tool.isEmpty {
+                    return format("la.status.runningTool", tool)
                 }
-            } compactLeading: {
-                Image(systemName: iconName(for: context))
-                    .foregroundStyle(accentColor(for: context.state.phase))
-            } compactTrailing: {
-                if context.state.phase == "running" || context.state.phase == "takeover" || context.state.phase == "approval" {
-                    Text(timerInterval: context.state.startedDate...Date.distantFuture, countsDown: false)
-                        .font(.caption2.monospacedDigit())
-                        .frame(maxWidth: 44)
-                } else {
-                    Image(systemName: context.state.phase == "error" ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                        .foregroundStyle(accentColor(for: context.state.phase))
-                }
-            } minimal: {
-                Image(systemName: iconName(for: context))
-                    .foregroundStyle(accentColor(for: context.state.phase))
             }
-            .widgetURL(deepLinkURL(for: context))
+            return trimmed
         }
     }
+}
 
-    private func stepText(_ n: Int) -> String {
-        isEn ? (n == 1 ? "1 step" : "\(n) steps") : "\(n) 步" // i18n:allow-cjk
+private struct ActivityModel {
+    let context: ActivityViewContext<PebbleActivityAttributes>
+
+    var isDesktop: Bool { context.attributes.kind == "desktop" }
+    var phase: String { context.state.phase }
+    var isActive: Bool {
+        phase == "running" || phase == "takeover" || phase == "approval"
     }
 
-    private func desktopTitle(_ target: String?) -> String {
-        let resolved = (target ?? "").isEmpty ? "local" : target!
-        let base = isEn ? "Remote Desktop" : "远程桌面" // i18n:allow-cjk
-        return resolved == "local" ? base : "\(base) · \(resolved)"
+    var botHex: String {
+        if isDesktop { return PebbleBrand.brandHex }
+        return PebbleBrand.resolvedBotHex(
+            botId: context.attributes.botId,
+            customColor: context.attributes.botColor
+        )
     }
 
-    private func displayTitle(for context: ActivityViewContext<PebbleActivityAttributes>) -> String {
-        if context.attributes.kind == "desktop" {
-            return desktopTitle(context.attributes.target)
+    var botAccent: Color { PebbleBrand.color(botHex) }
+
+    var title: String {
+        if isDesktop {
+            let resolved = (context.attributes.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let base = LiveActivityL10n.t("la.desktop.title")
+            return resolved.isEmpty || resolved == "local" ? base : "\(base) · \(resolved)"
         }
         return context.attributes.botName ?? context.attributes.botId ?? "Pebble"
     }
 
-    private func subtitleText(for context: ActivityViewContext<PebbleActivityAttributes>) -> String {
-        let taskSuffix: String = {
-            let n = context.state.activeTaskCount ?? 0
-            guard n > 0 else { return "" }
-            return isEn ? (n == 1 ? " · 1 task" : " · \(n) tasks") : " · \(n) 个子任务" // i18n:allow-cjk
-        }()
-        if context.state.phase == "takeover", let reason = context.state.takeoverReason, !reason.isEmpty {
-            return reason
+    var phasePrefix: String? {
+        switch phase {
+        case "approval": return LiveActivityL10n.t("la.phase.approval")
+        case "takeover": return LiveActivityL10n.t("la.phase.takeover")
+        case "error": return LiveActivityL10n.t("la.phase.error")
+        default: return nil
         }
-        if context.state.phase == "completed", let summary = context.state.summary, !summary.isEmpty {
+    }
+
+    var statusLine: String {
+        if phase == "takeover", let reason = context.state.takeoverReason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
+            return LiveActivityL10n.localizeStatus(reason)
+        }
+        if phase == "approval", let summary = context.state.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
             return summary
         }
-        if context.state.stepCount > 0 {
-            return "\(context.state.statusText) · \(stepText(context.state.stepCount))\(taskSuffix)"
+        if phase == "completed", let summary = context.state.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+            return LiveActivityL10n.localizeStatus(summary)
         }
-        return context.state.statusText + taskSuffix
+        return LiveActivityL10n.localizeStatus(context.state.statusText)
     }
 
-    private func iconName(for context: ActivityViewContext<PebbleActivityAttributes>) -> String {
-        if context.state.phase == "takeover" || context.attributes.kind == "desktop" {
-            return "display"
+    var recentToolTrail: String {
+        guard !isDesktop, phase != "completed" else { return "" }
+        var items = (context.state.recentTools ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !items.isEmpty else { return "" }
+        if phase == "running", let last = items.last {
+            let raw = context.state.statusText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if raw.contains(last) {
+                items.removeLast()
+            }
         }
-        switch context.state.phase {
-        case "approval": return "checkmark.shield.fill"
-        case "completed": return "checkmark.circle.fill"
-        case "error": return "exclamationmark.triangle.fill"
-        default: return "sparkles"
-        }
+        guard !items.isEmpty else { return "" }
+        return items.suffix(4).joined(separator: " › ")
     }
 
-    private func accentColor(for phase: String) -> Color {
+    func phaseDotColor(tokens: PebbleSurfaceTokens) -> Color {
         switch phase {
-        case "takeover", "approval": return .orange
-        case "completed": return .green
-        case "error": return .red
-        default: return Color(red: 0.85, green: 0.47, blue: 0.29)
+        case "takeover", "approval": return tokens.busy
+        case "completed": return tokens.sageInk
+        case "error": return tokens.danger
+        default: return botAccent
         }
     }
 
-    private func backgroundColor(for phase: String) -> Color {
+    func keylineTint() -> Color {
         switch phase {
-        case "takeover", "approval": return Color.orange.opacity(0.18)
-        case "error": return Color.red.opacity(0.15)
-        default: return Color(UIColor.secondarySystemBackground).opacity(0.88)
+        case "takeover", "approval": return PebbleBrand.color("#ff9f0a")
+        case "completed": return PebbleBrand.color("#30d158")
+        case "error": return PebbleBrand.color("#ff453a")
+        default: return botAccent
         }
     }
 
@@ -168,8 +140,8 @@ struct PebbleLiveActivityWidget: Widget {
         return allowed
     }()
 
-    private func deepLinkURL(for context: ActivityViewContext<PebbleActivityAttributes>) -> URL? {
-        if context.attributes.kind == "desktop" {
+    var deepLinkURL: URL? {
+        if isDesktop {
             let rawTarget = (context.attributes.target ?? "").isEmpty ? "local" : (context.attributes.target ?? "local")
             let target = rawTarget.addingPercentEncoding(withAllowedCharacters: Self.uriComponentAllowed) ?? "local"
             return URL(string: "pebble://desktop?target=\(target)")
@@ -182,70 +154,248 @@ struct PebbleLiveActivityWidget: Widget {
     }
 }
 
-private struct LockScreenView: View {
-    let context: ActivityViewContext<PebbleActivityAttributes>
+struct PebbleLiveActivityWidget: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: PebbleActivityAttributes.self) { context in
+            let model = ActivityModel(context: context)
+            PebbleLockScreenView(model: model)
+                .widgetURL(model.deepLinkURL)
+                .activityBackgroundTint(PebbleBrand.adaptiveCardTint)
+                .activitySystemActionForegroundColor(.primary)
+        } dynamicIsland: { context in
+            let model = ActivityModel(context: context)
+            let darkTokens = PebbleSurfaceTokens(dark: true)
+            let dotColor = model.phaseDotColor(tokens: darkTokens)
 
-    private var isEn: Bool { PebbleSharedStore.isEnglish }
+            return DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) {
+                    PebbleActivityAvatar(
+                        kind: context.attributes.kind,
+                        botId: context.attributes.botId,
+                        botAvatar: context.attributes.botAvatar,
+                        botColorHex: model.botHex,
+                        phase: model.phase,
+                        size: 32,
+                        compact: false,
+                        badgeRingColor: .black
+                    )
+                    .padding(.leading, 4)
+                }
 
-    private var titleText: String {
-        if context.attributes.kind == "desktop" {
-            let resolved = (context.attributes.target ?? "").isEmpty ? "local" : context.attributes.target!
-            let base = isEn ? "Remote Desktop" : "远程桌面" // i18n:allow-cjk
-            return resolved == "local" ? base : "\(base) · \(resolved)"
+                DynamicIslandExpandedRegion(.trailing) {
+                    Group {
+                        if model.isActive {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(dotColor)
+                                    .frame(width: 6, height: 6)
+                                Text(timerInterval: context.state.startedDate...Date.distantFuture, countsDown: false)
+                                    .font(.subheadline.monospacedDigit().weight(.medium))
+                                    .foregroundStyle(darkTokens.text)
+                                    .multilineTextAlignment(.trailing)
+                            }
+                            .fixedSize()
+                        } else {
+                            Image(systemName: model.phase == "error" ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(dotColor)
+                        }
+                    }
+                    .padding(.trailing, 4)
+                }
+
+                DynamicIslandExpandedRegion(.bottom) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(model.title)
+                                .font(.headline)
+                                .foregroundStyle(darkTokens.text)
+                                .lineLimit(1)
+
+                            Spacer(minLength: 6)
+
+                            if let prefix = model.phasePrefix {
+                                Text(prefix)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(dotColor)
+                                    .fixedSize()
+                            }
+                        }
+
+                        Text(model.statusLine)
+                            .font(.subheadline)
+                            .foregroundStyle(darkTokens.text2)
+                            .lineLimit(1)
+
+                        if !model.recentToolTrail.isEmpty {
+                            HStack(spacing: 6) {
+                                Text(LiveActivityL10n.t("la.recentTools"))
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(darkTokens.mute)
+                                    .fixedSize()
+                                Text(model.recentToolTrail)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(darkTokens.mute)
+                                    .lineLimit(1)
+                                    .truncationMode(.head)
+                            }
+                            .padding(.top, 1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 6)
+                    .padding(.bottom, 4)
+                }
+            } compactLeading: {
+                PebbleActivityAvatar(
+                    kind: context.attributes.kind,
+                    botId: context.attributes.botId,
+                    botAvatar: context.attributes.botAvatar,
+                    botColorHex: model.botHex,
+                    phase: model.phase,
+                    size: 21,
+                    compact: true,
+                    badgeRingColor: nil
+                )
+            } compactTrailing: {
+                if model.isActive {
+                    HStack(spacing: 3) {
+                        if model.phase == "approval" {
+                            Image(systemName: "checkmark.shield.fill")
+                                .font(.caption2)
+                                .foregroundStyle(darkTokens.busy)
+                        } else if model.phase == "takeover" {
+                            Image(systemName: "display")
+                                .font(.caption2)
+                                .foregroundStyle(darkTokens.busy)
+                        } else {
+                            Circle()
+                                .fill(model.botAccent)
+                                .frame(width: 5, height: 5)
+                        }
+                        Text(timerInterval: context.state.startedDate...Date.distantFuture, countsDown: false)
+                            .font(.caption2.monospacedDigit().weight(.medium))
+                            .foregroundStyle(darkTokens.text)
+                            .frame(maxWidth: 40, alignment: .trailing)
+                    }
+                } else {
+                    Image(systemName: model.phase == "error" ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(model.phaseDotColor(tokens: darkTokens))
+                }
+            } minimal: {
+                ZStack(alignment: .bottomTrailing) {
+                    PebbleActivityAvatar(
+                        kind: context.attributes.kind,
+                        botId: context.attributes.botId,
+                        botAvatar: context.attributes.botAvatar,
+                        botColorHex: model.botHex,
+                        phase: model.phase,
+                        size: 20,
+                        compact: true,
+                        badgeRingColor: nil
+                    )
+                    if model.phase != "running" {
+                        Circle()
+                            .fill(model.phaseDotColor(tokens: darkTokens))
+                            .frame(width: 6, height: 6)
+                            .overlay(Circle().stroke(.black, lineWidth: 1.2))
+                            .offset(x: 1, y: 1)
+                    }
+                }
+            }
+            .keylineTint(model.keylineTint())
+            .widgetURL(model.deepLinkURL)
         }
-        return context.attributes.botName ?? context.attributes.botId ?? "Pebble"
     }
+}
 
-    private var accent: Color {
-        switch context.state.phase {
-        case "takeover", "approval": return .orange
-        case "completed": return .green
-        case "error": return .red
-        default: return Color(red: 0.85, green: 0.47, blue: 0.29)
-        }
+private struct PebbleLockScreenView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let model: ActivityModel
+
+    private var tokens: PebbleSurfaceTokens {
+        PebbleSurfaceTokens(dark: colorScheme == .dark)
     }
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: context.attributes.kind == "desktop" || context.state.phase == "takeover"
-                  ? "display"
-                  : (context.state.phase == "approval" ? "checkmark.shield.fill" : "sparkles"))
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(accent)
-                .frame(width: 34, height: 34)
-                .background(accent.opacity(0.14), in: Circle())
+        let context = model.context
+        let dotColor = model.phaseDotColor(tokens: tokens)
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack {
-                    Text(titleText)
-                        .font(.subheadline.weight(.semibold))
+        HStack(alignment: .center, spacing: 14) {
+            PebbleActivityAvatar(
+                kind: context.attributes.kind,
+                botId: context.attributes.botId,
+                botAvatar: context.attributes.botAvatar,
+                botColorHex: model.botHex,
+                phase: model.phase,
+                size: 44,
+                compact: false,
+                badgeRingColor: tokens.card
+            )
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(model.title)
+                        .font(.headline)
+                        .foregroundStyle(tokens.text)
                         .lineLimit(1)
-                    Spacer()
-                    if context.state.phase == "running" || context.state.phase == "takeover" || context.state.phase == "approval" {
-                        Text(timerInterval: context.state.startedDate...Date.distantFuture, countsDown: false)
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
+
+                    Spacer(minLength: 8)
+
+                    if model.isActive {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(dotColor)
+                                .frame(width: 6, height: 6)
+                            Text(timerInterval: context.state.startedDate...Date.distantFuture, countsDown: false)
+                                .font(.subheadline.monospacedDigit().weight(.medium))
+                                .foregroundStyle(tokens.text)
+                                .multilineTextAlignment(.trailing)
+                        }
+                        .fixedSize()
+                    } else {
+                        Image(systemName: model.phase == "error" ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(dotColor)
                     }
                 }
-                Text(context.state.takeoverReason?.isEmpty == false ? (context.state.takeoverReason ?? "") :
-                        (context.state.summary?.isEmpty == false ? (context.state.summary ?? "") : context.state.statusText))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
 
-            if context.state.phase == "running" || context.state.phase == "approval",
-               let botId = context.attributes.botId, !botId.isEmpty {
-                Button(intent: InterruptBotIntent(botId: botId)) {
-                    Image(systemName: "stop.fill")
-                        .font(.caption.weight(.bold))
-                        .padding(8)
+                Group {
+                    if let prefix = model.phasePrefix {
+                        Text("\(prefix) · ")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(dotColor)
+                        + Text(model.statusLine)
+                            .font(.subheadline)
+                            .foregroundStyle(tokens.text2)
+                    } else {
+                        Text(model.statusLine)
+                            .font(.subheadline)
+                            .foregroundStyle(tokens.text2)
+                    }
                 }
-                .buttonStyle(.bordered)
-                .tint(.red)
+                .lineLimit(1)
+
+                if !model.recentToolTrail.isEmpty {
+                    HStack(spacing: 6) {
+                        Text(LiveActivityL10n.t("la.recentTools"))
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(tokens.mute)
+                            .fixedSize()
+                        Text(model.recentToolTrail)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(tokens.mute)
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                    }
+                    .padding(.top, 1)
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 16)
     }
 }

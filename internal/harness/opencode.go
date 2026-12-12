@@ -196,7 +196,10 @@ func (h *OpenCodeHarness) requiresStrictIsolation(opts RunOptions) bool {
 	if opts.isTextOnly() {
 		return true
 	}
-	if opts.mcpRole() != "" || strings.TrimSpace(opts.ExtraEnv["PEBBLE_TASK_ID"]) != "" {
+	if opts.mcpRole() != "" ||
+		strings.TrimSpace(opts.ExtraEnv["PEBBLE_TASK_ID"]) != "" ||
+		strings.TrimSpace(opts.MCPEnv["PEBBLE_TASK_ID"]) != "" ||
+		strings.TrimSpace(opts.SystemPromptAppend) != "" {
 		return true
 	}
 	return false
@@ -227,6 +230,9 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 	}
 	textOnly := opts.isTextOnly()
 	isComputerUse := opts.isComputerUseRole()
+	sysAppend := strings.TrimSpace(opts.SystemPromptAppend)
+	hasTaskID := strings.TrimSpace(opts.ExtraEnv["PEBBLE_TASK_ID"]) != "" ||
+		strings.TrimSpace(opts.MCPEnv["PEBBLE_TASK_ID"]) != ""
 	loadedFromConfigWS := false
 	if !textOnly && !isComputerUse {
 		var raw []byte
@@ -256,17 +262,19 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 			hasPlatFile = true
 		}
 	}
-	appendPrompt := strings.TrimSpace(opts.SystemPromptAppend)
-	var appendPath string
-	if !opts.ProbeMode && !textOnly && !isComputerUse && appendPrompt != "" {
-		appendPath = filepath.Join(tmpDir, "system-append.md")
-		if werr := os.WriteFile(appendPath, []byte(appendPrompt+"\n"), 0o600); werr != nil {
-			_ = os.RemoveAll(tmpDir)
-			return "", "", nil, fmt.Errorf("write opencode system-append.md: %w", werr)
-		}
-	}
 	externalOrIsolated := shouldAvoidWorkspaceMutation(opts)
-	if !opts.ProbeMode && !textOnly && !isComputerUse && (loadedFromConfigWS || (externalOrIsolated && hasPlatFile) || appendPath != "") {
+	if !textOnly && (sysAppend != "" || hasTaskID) {
+		if sysAppend != "" {
+			instrPath := filepath.Join(tmpDir, "instructions.md")
+			if werr := os.WriteFile(instrPath, []byte(sysAppend+"\n"), 0o600); werr != nil {
+				_ = os.RemoveAll(tmpDir)
+				return "", "", nil, fmt.Errorf("write isolated opencode instructions: %w", werr)
+			}
+			doc["instructions"] = []string{instrPath}
+		} else {
+			doc["instructions"] = []string{}
+		}
+	} else if !opts.ProbeMode && !textOnly && !isComputerUse && (loadedFromConfigWS || (externalOrIsolated && hasPlatFile)) {
 		var nextInstr []string
 		seenInstr := map[string]bool{}
 		addInstr := func(p string) {
@@ -305,9 +313,6 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 		}
 		if hasPlatFile && externalOrIsolated {
 			addInstr(platPath)
-		}
-		if appendPath != "" {
-			addInstr(appendPath)
 		}
 		if len(nextInstr) > 0 {
 			doc["instructions"] = nextInstr

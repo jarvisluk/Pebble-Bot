@@ -95,8 +95,10 @@ type RippleListFilter struct {
 
 type RipplePostFilter struct {
 	AfterSeq int64
+	UpToSeq  int64
 	Limit    int
 	Member   string
+	Latest   bool
 }
 
 const rippleSelectCols = `
@@ -432,6 +434,9 @@ func (s *Store) ListRipplePosts(rippleID string, filter RipplePostFilter) ([]Rip
 	if s == nil || s.reader() == nil {
 		return []RipplePost{}, nil
 	}
+	if filter.UpToSeq > 0 && filter.UpToSeq <= filter.AfterSeq {
+		return []RipplePost{}, nil
+	}
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = 200
@@ -439,14 +444,25 @@ func (s *Store) ListRipplePosts(rippleID string, filter RipplePostFilter) ([]Rip
 	if limit > 1000 {
 		limit = 1000
 	}
+	where := "ripple_id = ? AND seq > ?"
+	args := []any{strings.TrimSpace(rippleID), filter.AfterSeq}
+	if filter.UpToSeq > 0 {
+		where += " AND seq <= ?"
+		args = append(args, filter.UpToSeq)
+	}
+	order := "ASC"
+	if filter.Latest {
+		order = "DESC"
+	}
+	args = append(args, limit)
 	rows, err := s.reader().Query(`
 		SELECT seq, ripple_id, bot_id, author_kind, author_id, author_alias,
 		       mentions_json, kind, body, attachments_json, hop, created_at
 		FROM ripple_posts
-		WHERE ripple_id = ? AND seq > ?
-		ORDER BY seq ASC
+		WHERE `+where+`
+		ORDER BY seq `+order+`
 		LIMIT ?
-	`, strings.TrimSpace(rippleID), filter.AfterSeq, limit)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -475,7 +491,38 @@ func (s *Store) ListRipplePosts(rippleID string, filter RipplePostFilter) ([]Rip
 		}
 		out = append(out, p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if filter.Latest && len(out) > 1 {
+		for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+			out[i], out[j] = out[j], out[i]
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) CountRipplePostsInRange(rippleID string, afterSeq, upToSeq int64) (int, error) {
+	if s == nil || s.reader() == nil {
+		return 0, nil
+	}
+	if upToSeq > 0 && upToSeq <= afterSeq {
+		return 0, nil
+	}
+	var n int
+	var err error
+	if upToSeq > 0 {
+		err = s.reader().QueryRow(
+			`SELECT COUNT(*) FROM ripple_posts WHERE ripple_id = ? AND seq > ? AND seq <= ?`,
+			strings.TrimSpace(rippleID), afterSeq, upToSeq,
+		).Scan(&n)
+	} else {
+		err = s.reader().QueryRow(
+			`SELECT COUNT(*) FROM ripple_posts WHERE ripple_id = ? AND seq > ?`,
+			strings.TrimSpace(rippleID), afterSeq,
+		).Scan(&n)
+	}
+	return n, err
 }
 
 func (s *Store) CountRipplePosts(rippleID string) (int, error) {

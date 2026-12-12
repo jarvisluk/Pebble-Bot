@@ -97,6 +97,7 @@ private struct VaporizingInterimBubble<Content: View>: View {
 
     var vaporizeToken: Int
     var duration: Double = 0.60
+    var collapseOnExit: Bool = false
     var onSwap: () -> Void
     var onFinish: () -> Void
     @ViewBuilder var content: () -> Content
@@ -104,6 +105,7 @@ private struct VaporizingInterimBubble<Content: View>: View {
     @State private var startedAt: Date? = nil
     @State private var particles: [DustParticleSpec] = []
     @State private var didSwap = false
+    @State private var measuredHeight: CGFloat = 0
 
     var body: some View {
         Group {
@@ -119,11 +121,32 @@ private struct VaporizingInterimBubble<Content: View>: View {
                     .animation(.easeOut(duration: 0.16), value: didSwap)
             } else {
                 content()
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear
+                                .onAppear {
+                                    if geo.size.height > 0 { measuredHeight = geo.size.height }
+                                }
+                                .onChange(of: geo.size.height) { _, h in
+                                    if h > 0 { measuredHeight = h }
+                                }
+                        }
+                    )
             }
         }
-        .onChange(of: vaporizeToken) { _, newToken in
-            guard newToken > 0 else { return }
-            startVaporize(seed: UInt64(bitPattern: Int64(newToken)) &* 0x9e3779b97f4a7c15)
+        .task(id: vaporizeToken) {
+            guard vaporizeToken > 0 else { return }
+            let seed = UInt64(bitPattern: Int64(vaporizeToken)) &* 0x9e3779b97f4a7c15
+            await runVaporize(seed: seed)
+        }
+        .onDisappear {
+            if startedAt != nil {
+                let needSwap = !didSwap
+                startedAt = nil
+                didSwap = false
+                if needSwap { onSwap() }
+                onFinish()
+            }
         }
     }
 
@@ -133,8 +156,23 @@ private struct VaporizingInterimBubble<Content: View>: View {
         let stopClear = max(0.0, min(1.0, front - 0.20))
         let stopSolid = max(stopClear, min(1.0, front))
         let isDark = colorScheme == .dark
+        let collapseT = collapseOnExit ? max(0.0, min(1.0, (progress - 0.50) / 0.50)) : 0.0
+        let collapseEase = collapseT * collapseT * (3.0 - 2.0 * collapseT)
+        let targetHeight: CGFloat? = (collapseOnExit && measuredHeight > 0 && collapseT > 0)
+            ? max(0, measuredHeight * CGFloat(1.0 - collapseEase))
+            : nil
 
-        content()
+        let maskedBubble = content()
+            .background(
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear {
+                            if measuredHeight == 0, geo.size.height > 0 {
+                                measuredHeight = geo.size.height
+                            }
+                        }
+                }
+            )
             .opacity(progress < 0.48 ? 1.0 : 0.0)
             .mask {
                 LinearGradient(
@@ -146,48 +184,61 @@ private struct VaporizingInterimBubble<Content: View>: View {
                     endPoint: .trailing
                 )
             }
-            .overlay {
-                Canvas { context, size in
-                    let w = size.width
-                    let h = size.height
-                    guard w > 4, h > 4 else { return }
-                    let textColor = isDark ? Color(red: 0.88, green: 0.86, blue: 0.83) : Color(red: 0.14, green: 0.14, blue: 0.16)
-                    let surfaceColor = isDark ? Color(red: 0.42, green: 0.41, blue: 0.40) : Color(red: 0.72, green: 0.72, blue: 0.76)
 
-                    for pt in particles {
-                        let local = (progress - pt.delay) / pt.life
-                        guard local > 0, local < 1 else { continue }
-                        let ease = 1.0 - pow(1.0 - local, 2.0)
-                        let swirl = sin(CGFloat(local) * pt.curlFreq + pt.curlPhase) * pt.curlAmp * CGFloat(local)
-                        let x = pt.nx * w + pt.vx * CGFloat(ease) + swirl * 0.5
-                        let y = pt.ny * h + pt.vy * CGFloat(ease) + swirl * 0.35
-                        let alpha = pt.alpha0 * (1.0 - local * local)
-                        let sz = pt.size * CGFloat(1.0 - local * 0.4)
-                        let rect = CGRect(x: x, y: y, width: sz, height: sz)
-                        let base = pt.isTextMote ? textColor : surfaceColor
-                        context.fill(Path(rect), with: .color(base.opacity(alpha)))
-                    }
-                }
-                .padding(.top, -20)
-                .padding(.bottom, -20)
-                .padding(.leading, -12)
-                .padding(.trailing, -48)
-                .allowsHitTesting(false)
+        Group {
+            if let targetHeight {
+                maskedBubble
+                    .frame(height: targetHeight, alignment: .top)
+                    .clipped()
+            } else {
+                maskedBubble
             }
+        }
+        .overlay(alignment: .topLeading) {
+            Canvas { context, size in
+                let w = size.width
+                let h = size.height
+                guard w > 4, h > 4 else { return }
+                let textColor = isDark ? Color(red: 0.88, green: 0.86, blue: 0.83) : Color(red: 0.14, green: 0.14, blue: 0.16)
+                let surfaceColor = isDark ? Color(red: 0.42, green: 0.41, blue: 0.40) : Color(red: 0.72, green: 0.72, blue: 0.76)
+
+                for pt in particles {
+                    let local = (progress - pt.delay) / pt.life
+                    guard local > 0, local < 1 else { continue }
+                    let ease = 1.0 - pow(1.0 - local, 2.0)
+                    let swirl = sin(CGFloat(local) * pt.curlFreq + pt.curlPhase) * pt.curlAmp * CGFloat(local)
+                    let x = pt.nx * w + pt.vx * CGFloat(ease) + swirl * 0.5
+                    let y = pt.ny * h + pt.vy * CGFloat(ease) + swirl * 0.35
+                    let alpha = pt.alpha0 * (1.0 - local * local)
+                    let sz = pt.size * CGFloat(1.0 - local * 0.4)
+                    let rect = CGRect(x: x, y: y, width: sz, height: sz)
+                    let base = pt.isTextMote ? textColor : surfaceColor
+                    context.fill(Path(rect), with: .color(base.opacity(alpha)))
+                }
+            }
+            .frame(height: measuredHeight > 0 ? measuredHeight : nil)
+            .padding(.top, -20)
+            .padding(.bottom, -20)
+            .padding(.leading, -12)
+            .padding(.trailing, -48)
+            .allowsHitTesting(false)
+        }
     }
 
-    private func startVaporize(seed: UInt64) {
+    @MainActor
+    private func runVaporize(seed: UInt64) async {
         didSwap = false
         if reduceMotion {
             startedAt = Date()
-            Task { @MainActor in
-                didSwap = true
-                try? await Task.sleep(for: .milliseconds(165))
-                onSwap()
-                startedAt = nil
-                didSwap = false
-                onFinish()
-            }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            didSwap = true
+            try? await Task.sleep(for: .milliseconds(165))
+            guard !Task.isCancelled, startedAt != nil else { return }
+            startedAt = nil
+            didSwap = false
+            onSwap()
+            onFinish()
             return
         }
 
@@ -195,17 +246,16 @@ private struct VaporizingInterimBubble<Content: View>: View {
         startedAt = Date()
         let swapMs = Int((duration * 0.78 * 1000.0).rounded())
         let finishMs = Int((duration * 1000.0).rounded())
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(swapMs))
-            guard startedAt != nil else { return }
-            didSwap = true
-            onSwap()
-            let rem = max(0, finishMs - swapMs)
-            try? await Task.sleep(for: .milliseconds(rem))
-            startedAt = nil
-            didSwap = false
-            onFinish()
-        }
+        try? await Task.sleep(for: .milliseconds(swapMs))
+        guard !Task.isCancelled, startedAt != nil else { return }
+        didSwap = true
+        onSwap()
+        let rem = max(0, finishMs - swapMs)
+        try? await Task.sleep(for: .milliseconds(rem))
+        guard !Task.isCancelled else { return }
+        startedAt = nil
+        didSwap = false
+        onFinish()
     }
 }
 
@@ -473,6 +523,8 @@ struct LiveTurnCardView: View {
                                         Text(chip)
                                             .font(AppFont.font(.caption, design: .monospaced))
                                             .foregroundStyle(p.text2)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
                                             .padding(.horizontal, 8)
                                             .padding(.vertical, 3)
                                             .background(inSidebar ? p.s1 : p.card, in: Capsule())
@@ -494,6 +546,7 @@ struct LiveTurnCardView: View {
                                             Text("\(tag) · \(seg.text)")
                                                 .font(AppFont.font(.caption))
                                                 .foregroundStyle(p.text2)
+                                                .fixedSize(horizontal: false, vertical: true)
                                                 .frame(maxWidth: .infinity, alignment: .leading)
                                         }
                                     }
@@ -509,6 +562,7 @@ struct LiveTurnCardView: View {
                         .padding(.horizontal, 13)
                         .padding(.vertical, 9)
                         .background(surface, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
                         .transition(.opacity)
                     }
 
@@ -627,6 +681,7 @@ struct DepartingInterimVaporView: View {
         ) {
             VaporizingInterimBubble(
                 vaporizeToken: token,
+                collapseOnExit: true,
                 onSwap: onSwap,
                 onFinish: onDone
             ) {

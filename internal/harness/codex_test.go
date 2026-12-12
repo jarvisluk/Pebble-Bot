@@ -180,6 +180,10 @@ while IFS= read -r line; do
       echo "THREAD_START:$line" >> "` + logFile + `"
       printf '{"id":%s,"result":{"thread":{"id":"th-app-1"}}}\n' "$id"
       ;;
+    *'"method":"thread/resume"'*)
+      echo "THREAD_RESUME:$line" >> "` + logFile + `"
+      printf '{"id":%s,"result":{"thread":{"id":"th-app-1"}}}\n' "$id"
+      ;;
     *'"method":"turn/start"'*)
       echo "TURN_START:$line" >> "` + logFile + `"
       printf '{"id":%s,"result":{"turn":{"id":"turn-1","status":"inProgress"}}}\n' "$id"
@@ -278,8 +282,8 @@ done
 	}
 
 	pidRaw, _ := os.ReadFile(pidLog)
-	if lines := strings.Split(strings.TrimSpace(string(pidRaw)), "\n"); len(lines) != 1 {
-		t.Fatalf("expected 1 pooled codex app-server across ask->legacy edit->plan, got %d:\n%s", len(lines), pidRaw)
+	if lines := strings.Split(strings.TrimSpace(string(pidRaw)), "\n"); len(lines) != 2 {
+		t.Fatalf("expected 2 pooled codex app-servers (1 reused across ask->legacy edit, recycled on ->plan), got %d:\n%s", len(lines), pidRaw)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -997,4 +1001,293 @@ exit 1
 	if res.Usage.InputTokens != 100 || res.Usage.OutputTokens != 30 {
 		t.Fatalf("duplicate tokenUsage inflated tokens: %+v", res.Usage)
 	}
+}
+
+func TestCodexAppServerPoolRecyclesOnEnvAndPermissionChange(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	dir := t.TempDir()
+	pidLog := filepath.Join(dir, "pids.log")
+	envLog := filepath.Join(dir, "env.log")
+	script := filepath.Join(dir, "mock-codex-pool")
+	body := `#!/bin/sh
+if [ "$1" = "app-server" ] && [ "$2" = "--help" ]; then
+  echo "Usage: codex app-server --stdio"
+  exit 0
+fi
+echo "$$" >> "` + pidLog + `"
+echo "TOK=$PEBBLE_API_TOKEN ROLE=$PEBBLE_MCP_ROLE CUSTOM=$BOT_CUSTOM" >> "` + envLog + `"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"id":%s,"result":{"userAgent":"codex-test"}}\n' "$id"
+      ;;
+    *'"method":"thread/start"'*|*'"method":"thread/resume"'*)
+      printf '{"id":%s,"result":{"thread":{"id":"th-pool-1"}}}\n' "$id"
+      ;;
+    *'"method":"turn/start"'*)
+      printf '{"id":%s,"result":{"turn":{"id":"t1","status":"inProgress"}}}\n' "$id"
+      printf '{"method":"item/agentMessage/delta","params":{"threadId":"th-pool-1","delta":"ok"}}\n'
+      printf '{"method":"turn/completed","params":{"threadId":"th-pool-1","turn":{"id":"t1","status":"completed"}}}\n'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	h := NewCodexHarness()
+	h.binary = script
+	h.appServerSupported = map[string]bool{script: true}
+	defer h.Close()
+
+	bot := config.BotConfig{
+		ID:             "cx-pool",
+		Workspace:      dir,
+		PermissionMode: config.PermissionModeAuto,
+		Env:            map[string]string{"BOT_CUSTOM": "v1"},
+	}
+	res1, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:      bot,
+		Prompt:   "turn 1",
+		ExtraEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-1", "PEBBLE_HOP": "0"},
+		MCPEnv:   map[string]string{"PEBBLE_API_TOKEN": "tok-1"},
+	})
+	if err != nil {
+		t.Fatalf("turn 1: %v", err)
+	}
+
+	// Changing only transient PEBBLE_HOP must reuse pooled proc (still 1 PID).
+	if _, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:       bot,
+		SessionID: res1.SessionID,
+		Prompt:    "turn 2 same pool",
+		ExtraEnv:  map[string]string{"PEBBLE_API_TOKEN": "tok-1", "PEBBLE_HOP": "2"},
+		MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-1"},
+	}); err != nil {
+		t.Fatalf("turn 2: %v", err)
+	}
+
+	// Rotating scoped token must recycle pooled proc (2 PIDs).
+	if _, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:       bot,
+		SessionID: res1.SessionID,
+		Prompt:    "turn 3 rotated token",
+		ExtraEnv:  map[string]string{"PEBBLE_API_TOKEN": "tok-2"},
+		MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-2"},
+	}); err != nil {
+		t.Fatalf("turn 3: %v", err)
+	}
+
+	// Changing permission mode must recycle pooled proc (3 PIDs).
+	botAsk := bot
+	botAsk.PermissionMode = config.PermissionModeAsk
+	if _, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:       botAsk,
+		SessionID: res1.SessionID,
+		Prompt:    "turn 4 ask mode",
+		ExtraEnv:  map[string]string{"PEBBLE_API_TOKEN": "tok-2"},
+		MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-2"},
+	}); err != nil {
+		t.Fatalf("turn 4: %v", err)
+	}
+
+	// Changing Bot.Env must recycle pooled proc (4 PIDs).
+	botEnv2 := botAsk
+	botEnv2.Env = map[string]string{"BOT_CUSTOM": "v2"}
+	if _, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:       botEnv2,
+		SessionID: res1.SessionID,
+		Prompt:    "turn 5 env v2",
+		ExtraEnv:  map[string]string{"PEBBLE_API_TOKEN": "tok-2"},
+		MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-2"},
+	}); err != nil {
+		t.Fatalf("turn 5: %v", err)
+	}
+
+	pidRaw, _ := os.ReadFile(pidLog)
+	pids := strings.Split(strings.TrimSpace(string(pidRaw)), "\n")
+	if len(pids) != 4 {
+		t.Fatalf("expected 4 codex app-server starts (reuse on PEBBLE_HOP, recycle on token/perm/env), got %d:\n%s", len(pids), pidRaw)
+	}
+	envRaw, _ := os.ReadFile(envLog)
+	if !strings.Contains(string(envRaw), "TOK=tok-2") || !strings.Contains(string(envRaw), "CUSTOM=v2") {
+		t.Fatalf("recycled codex app-server missing updated env:\n%s", envRaw)
+	}
+}
+
+func TestCodexSystemPromptAppendAndPlatformInstructions(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+
+	t.Run("app-server injects SystemPromptAppend on Turn 1 only and honors PlatformInstructionsPath fallback", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		platPath := filepath.Join(dir, "PEBBLE.md")
+		if err := os.WriteFile(platPath, []byte("# Main Platform Guide\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		promptLog := filepath.Join(dir, "prompts.log")
+		script := filepath.Join(dir, "mock-codex-inst")
+		body := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"id":%s,"result":{"userAgent":"codex-test"}}\n' "$id"
+      ;;
+    *'"method":"thread/start"'*)
+      printf '{"id":%s,"result":{"thread":{"id":"th-inst-1"}}}\n' "$id"
+      ;;
+    *'"method":"thread/resume"'*)
+      printf '{"id":%s,"result":{"thread":{"id":"th-inst-1"}}}\n' "$id"
+      ;;
+    *'"method":"turn/start"'*)
+      printf '%s\n' "$line" >> "` + promptLog + `"
+      printf '{"id":%s,"result":{"turn":{"id":"t1","status":"inProgress"}}}\n' "$id"
+      printf '{"method":"item/agentMessage/delta","params":{"threadId":"th-inst-1","delta":"ok"}}\n'
+      printf '{"method":"turn/completed","params":{"threadId":"th-inst-1","turn":{"id":"t1","status":"completed"}}}\n'
+      ;;
+  esac
+done
+`
+		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		h := NewCodexHarness()
+		h.binary = script
+		h.appServerSupported = map[string]bool{script: true}
+		defer h.Close()
+
+		bot := config.BotConfig{ID: "cx-inst", Workspace: dir, PermissionMode: config.PermissionModeAuto}
+
+		// Turn 1 with SystemPromptAppend must inject SystemPromptAppend (NOT PlatformInstructionsPath).
+		res1, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:                      bot,
+			Prompt:                   "worker turn 1",
+			SystemPromptAppend:       "# Pebble Sub-bot Worker Guide",
+			PlatformInstructionsPath: platPath,
+		})
+		if err != nil {
+			t.Fatalf("turn 1: %v", err)
+		}
+		// Turn 2 on same session must NOT duplicate instructions.
+		if _, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:                      bot,
+			SessionID:                res1.SessionID,
+			Prompt:                   "worker turn 2",
+			SystemPromptAppend:       "# Pebble Sub-bot Worker Guide",
+			PlatformInstructionsPath: platPath,
+		}); err != nil {
+			t.Fatalf("turn 2: %v", err)
+		}
+		// Fresh main-bot turn with PlatformInstructionsPath only falls back to PEBBLE.md.
+		if _, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:                      bot,
+			Prompt:                   "main turn 1",
+			PlatformInstructionsPath: platPath,
+		}); err != nil {
+			t.Fatalf("main turn 1: %v", err)
+		}
+		// TextOnly turn must NOT inject either SystemPromptAppend or PlatformInstructionsPath.
+		if _, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:                      bot,
+			Prompt:                   "text only turn",
+			TextOnly:                 true,
+			SystemPromptAppend:       "MUST_NOT_INJECT",
+			PlatformInstructionsPath: platPath,
+		}); err != nil {
+			t.Fatalf("text only turn: %v", err)
+		}
+		// computer_use turn must NOT fall back to PlatformInstructionsPath.
+		if _, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:                      bot,
+			Prompt:                   "cu turn",
+			Ephemeral:                true,
+			PlatformInstructionsPath: platPath,
+			MCPEnv:                   map[string]string{"PEBBLE_MCP_ROLE": "computer_use"},
+		}); err != nil {
+			t.Fatalf("computer_use turn: %v", err)
+		}
+
+		raw, err := os.ReadFile(promptLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		if len(lines) != 5 {
+			t.Fatalf("expected 5 turn/start lines, got %d:\n%s", len(lines), raw)
+		}
+		if !strings.Contains(lines[0], "[Pebble Platform Instructions]") || !strings.Contains(lines[0], "# Pebble Sub-bot Worker Guide") || strings.Contains(lines[0], "Main Platform Guide") {
+			t.Fatalf("turn 1 should inject SystemPromptAppend only:\n%s", lines[0])
+		}
+		if strings.Contains(lines[1], "[Pebble Platform Instructions]") {
+			t.Fatalf("turn 2 must not duplicate instructions:\n%s", lines[1])
+		}
+		if !strings.Contains(lines[2], "[Pebble Platform Instructions]") || !strings.Contains(lines[2], "# Main Platform Guide") {
+			t.Fatalf("main turn 1 missing PlatformInstructionsPath fallback:\n%s", lines[2])
+		}
+		if strings.Contains(lines[3], "MUST_NOT_INJECT") || strings.Contains(lines[3], "Main Platform Guide") {
+			t.Fatalf("TextOnly turn leaked instructions:\n%s", lines[3])
+		}
+		if strings.Contains(lines[4], "Main Platform Guide") {
+			t.Fatalf("computer_use turn leaked PlatformInstructionsPath:\n%s", lines[4])
+		}
+	})
+
+	t.Run("exec fallback injects on fresh/ephemeral turns only", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		stdinLog := filepath.Join(dir, "stdin.log")
+		script := filepath.Join(dir, "mock-codex-exec-inst")
+		body := `#!/bin/sh
+echo "===TURN===" >> "` + stdinLog + `"
+cat >> "` + stdinLog + `"
+echo "" >> "` + stdinLog + `"
+echo '{"type":"thread.started","thread_id":"th-exec-inst"}'
+echo '{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"ok"}}'
+echo '{"type":"turn.completed"}'
+`
+		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		h := &CodexHarness{binary: script, appServerSupported: map[string]bool{script: false}}
+		bot := config.BotConfig{ID: "cx-ex", Workspace: dir}
+
+		res1, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:                bot,
+			Prompt:             "exec fresh",
+			SystemPromptAppend: "# Subtask Exec Guide",
+		})
+		if err != nil {
+			t.Fatalf("exec turn 1: %v", err)
+		}
+		if _, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:                bot,
+			SessionID:          res1.SessionID,
+			Prompt:             "exec resumed",
+			SystemPromptAppend: "# Subtask Exec Guide",
+		}); err != nil {
+			t.Fatalf("exec turn 2: %v", err)
+		}
+
+		raw, err := os.ReadFile(stdinLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sections := strings.Split(string(raw), "===TURN===")
+		if len(sections) != 3 {
+			t.Fatalf("expected 2 exec turns, got:\n%s", raw)
+		}
+		if !strings.Contains(sections[1], "[Pebble Platform Instructions]") || !strings.Contains(sections[1], "# Subtask Exec Guide") {
+			t.Fatalf("exec turn 1 missing SystemPromptAppend:\n%s", sections[1])
+		}
+		if strings.Contains(sections[2], "[Pebble Platform Instructions]") {
+			t.Fatalf("exec resumed turn 2 duplicated instructions:\n%s", sections[2])
+		}
+	})
 }

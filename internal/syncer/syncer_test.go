@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -22,7 +23,7 @@ func TestShouldSyncPathFilters(t *testing.T) {
 		"workspaces/_shared/USER.md",
 		"workspaces/assistant/AGENTS.md",
 		"workspaces/assistant/memory/notes.md",
-		"media/img_123.png",
+		"state/media/med_123_abcd.png",
 	}
 	for _, p := range allowed {
 		if !ShouldSyncPath(p) {
@@ -52,7 +53,21 @@ func TestShouldSyncPathFilters(t *testing.T) {
 		"workspaces/assistant/node_modules/pkg/index.js",
 		"workspaces/assistant/notes.conflict-macbook.md",
 		"workspaces/assistant/data.db",
+		"media/img_123.png",
+		"state/media",
+		"state/media/",
+		"state/media/../hub.db",
+		"state/media/../tailcat-identity.json",
+		"state/media/.env",
+		"state/media/.pebble/context.json",
+		"state/media/leak.db",
+		"state/media/med_1.conflict-host.png",
 		"state/hub.db",
+		"state/hub.db-wal",
+		"state/hub.db-shm",
+		"state/tailcat-identity.json",
+		"state/mirrors/repo/HEAD",
+		"state/worktrees/task1/file.go",
 		"config/bots.json",
 	}
 	for _, p := range blocked {
@@ -633,5 +648,333 @@ func TestResolvePeerTokenOriginGuard(t *testing.T) {
 		if tok != "explicit-token" {
 			t.Fatalf("explicit token not preserved for %q: got %q", foreign, tok)
 		}
+	}
+}
+
+func TestBidirectionalEchoPreventionAndLogicalSessionSync(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	aDir := filepath.Join(dir, "host-a")
+	bDir := filepath.Join(dir, "host-b")
+
+	aStore, err := state.NewStore(filepath.Join(aDir, "state", "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer aStore.Close()
+	_ = aStore.SetMeta("sync_host_id", "host-a")
+
+	bStore, err := state.NewStore(filepath.Join(bDir, "state", "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bStore.Close()
+	_ = bStore.SetMeta("sync_host_id", "host-b")
+
+	// Host A creates a session with host-local runtime_session_id and a message with OriginHost="host-a".
+	sessA, err := aStore.EnsureActiveSession("assistant", "opencode", "sonnet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := aStore.RecordTurnDetail(sessA.ID, state.TurnRecordUpdate{
+		RuntimeSessionID: "rt_hostA_only",
+		Harness:          "opencode",
+		Model:            "sonnet",
+		PromptTitle:      "Cluster sync design",
+		CostUSD:          0.08,
+		IncrementTurn:    true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := aStore.AppendMessage(state.ChatMessage{
+		ID:         "msg_a1",
+		SessionID:  sessA.ID,
+		BotID:      "assistant",
+		Turn:       1,
+		Role:       "user",
+		Text:       "hello from host A",
+		OriginHost: "host-a",
+		CreatedAt:  "2026-12-12T10:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	aCfg := &config.HubConfig{
+		ProjectRoot:    aDir,
+		SharedDir:      filepath.Join(aDir, "workspaces", "_shared"),
+		DefaultHarness: "opencode",
+		Bots: []config.BotConfig{
+			{ID: "assistant", Name: "Assistant", Workspace: filepath.Join(aDir, "workspaces", "assistant")},
+		},
+	}
+	bCfg := &config.HubConfig{
+		ProjectRoot:    bDir,
+		SharedDir:      filepath.Join(bDir, "workspaces", "_shared"),
+		DefaultHarness: "claude",
+	}
+
+	var pushedToAMsgUIDs []string
+	var lastGetExcludeOrigin string
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/sync/portable", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(config.ExportPortable(aCfg, "host-a"))
+	})
+	mux.HandleFunc("POST /api/sync/portable", func(w http.ResponseWriter, r *http.Request) {
+		var b config.PortableBundle
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		changed, _, _, _ := config.ApplyPortable(aCfg, b)
+		_ = json.NewEncoder(w).Encode(map[string]any{"changed": changed})
+	})
+	mux.HandleFunc("GET /api/sync/manifest", func(w http.ResponseWriter, _ *http.Request) {
+		m, _ := BuildManifestWithStore(aDir, "host-a", aStore, true)
+		_ = json.NewEncoder(w).Encode(m)
+	})
+	mux.HandleFunc("GET /api/sync/file", func(w http.ResponseWriter, r *http.Request) {
+		data, _, err := ReadSyncedFile(aDir, r.URL.Query().Get("path"))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(data)
+	})
+	mux.HandleFunc("PUT /api/sync/file", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	})
+	mux.HandleFunc("GET /api/sync/delta", func(w http.ResponseWriter, r *http.Request) {
+		afterMsg, _ := strconv.ParseInt(r.URL.Query().Get("afterMsgId"), 10, 64)
+		afterRun := r.URL.Query().Get("afterRunAt")
+		afterSess := r.URL.Query().Get("afterSessionAt")
+		excludeOrigin := r.URL.Query().Get("excludeOrigin")
+		lastGetExcludeOrigin = excludeOrigin
+		msgs, nextMsg, _ := aStore.ExportMessagesSinceExcludingOrigin(afterMsg, 500, excludeOrigin)
+		runs, nextRun, _ := aStore.ExportRoutineRunsSince(afterRun, 500)
+		sessions, nextSess, _ := aStore.ExportSessionsSince(afterSess, 500)
+		_ = json.NewEncoder(w).Encode(state.SyncDelta{
+			Messages:          msgs,
+			NextMsgCursor:     nextMsg,
+			RoutineRuns:       runs,
+			NextRunCursor:     nextRun,
+			Sessions:          sessions,
+			NextSessionCursor: nextSess,
+		})
+	})
+	mux.HandleFunc("POST /api/sync/delta", func(w http.ResponseWriter, r *http.Request) {
+		var d state.SyncDelta
+		_ = json.NewDecoder(r.Body).Decode(&d)
+		for _, m := range d.Messages {
+			pushedToAMsgUIDs = append(pushedToAMsgUIDs, m.MsgUID)
+		}
+		sIns, _ := aStore.ImportSessions(d.Sessions)
+		mIns, _ := aStore.ImportMessages(d.Messages)
+		rIns, _ := aStore.ImportRoutineRuns(d.RoutineRuns)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"messagesInserted":    mIns,
+			"routineRunsInserted": rIns,
+			"sessionsSynced":      sIns,
+		})
+	})
+
+	srvA := httptest.NewServer(mux)
+	defer srvA.Close()
+
+	bSvc := NewWithStore(bCfg, bStore)
+
+	// 1. Host B pulls from Host A -> receives session (without runtime_session_id) and msg_a1.
+	pullSum, err := bSvc.PullFromPeer(context.Background(), srvA.Client(), srvA.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lastGetExcludeOrigin != "host-b" {
+		t.Fatalf("expected pullDelta to send excludeOrigin=host-b, got %q", lastGetExcludeOrigin)
+	}
+	if pullSum.MessagesSynced != 1 || pullSum.SessionsSynced != 1 {
+		t.Fatalf("expected 1 message and 1 session synced on pull, got %+v", pullSum)
+	}
+	gotSessB, ok := bStore.GetSessionByID(sessA.ID)
+	if !ok || gotSessB.RuntimeSessionID != "" || gotSessB.Title != "Cluster sync design" {
+		t.Fatalf("unexpected synced session on host B: ok=%v rec=%+v", ok, gotSessB)
+	}
+	recalledB, err := bStore.RecallSession(state.RecallOptions{BotID: "assistant", SessionID: sessA.ID})
+	if err != nil || recalledB.TotalCount != 1 || recalledB.Messages[0].ID != "msg_a1" {
+		t.Fatalf("expected RecallSession to work across hosts on B, got %+v err=%v", recalledB, err)
+	}
+
+	// 2. Host B adds a local message and pushes back to Host A.
+	// msg_a1 (origin=host-a) MUST NOT be echoed back on the wire!
+	if _, err := bStore.AppendMessage(state.ChatMessage{
+		ID:         "msg_b1",
+		SessionID:  sessA.ID,
+		BotID:      "assistant",
+		Turn:       2,
+		Role:       "user",
+		Text:       "follow-up from host B",
+		OriginHost: "host-b",
+		CreatedAt:  "2026-12-12T10:05:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pushSum, err := bSvc.PushToPeer(context.Background(), srvA.Client(), srvA.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pushSum.MessagesSynced != 1 {
+		t.Fatalf("expected 1 message pushed to host A, got %+v", pushSum)
+	}
+	if len(pushedToAMsgUIDs) != 1 || pushedToAMsgUIDs[0] != "msg_b1" {
+		t.Fatalf("echo prevention failed: pushed message UIDs = %v, want [msg_b1] only", pushedToAMsgUIDs)
+	}
+	// Host A's local runtime_session_id must remain intact after Host B's push.
+	gotSessA, _ := aStore.GetSessionByID(sessA.ID)
+	if gotSessA.RuntimeSessionID != "rt_hostA_only" {
+		t.Fatalf("host A runtime_session_id corrupted after sync: %+v", gotSessA)
+	}
+}
+
+func TestPullDeltaDoesNotAdvanceCursorOnImportFailureAndAdvancesOnEchoOnly(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "state.db")
+	store, err := state.NewStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	_ = store.SetMeta("sync_host_id", "host-b")
+
+	cfg := &config.HubConfig{
+		ProjectRoot: dir,
+		SharedDir:   filepath.Join(dir, "workspaces", "_shared"),
+		Bots:        []config.BotConfig{{ID: "assistant", Name: "Assistant", Workspace: filepath.Join(dir, "workspaces", "assistant")}},
+		Sync: &config.SyncConfig{
+			PeerURL: "tailscale://host-a.ts.net:3789#token=secret-status-tok",
+		},
+	}
+
+	echoOnly := false
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/sync/portable", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(config.ExportPortable(cfg, "host-a"))
+	})
+	mux.HandleFunc("GET /api/sync/manifest", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(Manifest{
+			HostID: "host-a",
+			Files:  []FileEntry{},
+		})
+	})
+	mux.HandleFunc("GET /api/sync/delta", func(w http.ResponseWriter, _ *http.Request) {
+		if echoOnly {
+			_ = json.NewEncoder(w).Encode(state.SyncDelta{
+				Messages:      nil,
+				NextMsgCursor: 25,
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(state.SyncDelta{
+			Sessions: []state.SyncSessionRow{{
+				ID:           "sess_pull_1",
+				BotID:        "assistant",
+				Title:        "Pull retry test",
+				Status:       "active",
+				CreatedAt:    "2026-12-12T10:00:00.000000000Z",
+				LastActiveAt: "2026-12-12T10:00:00.000000000Z",
+			}},
+			NextSessionCursor: state.FormatSessionSyncCursor("2026-12-12T10:00:00.000000000Z", "sess_pull_1"),
+			Messages: []state.SyncMessageRow{{
+				RowID:      10,
+				MsgUID:     "msg_pull_1",
+				SessionID:  "sess_pull_1",
+				BotID:      "assistant",
+				Turn:       1,
+				Role:       "user",
+				Text:       "must not be skipped on retry",
+				OriginHost: "host-a",
+				CreatedAt:  "2026-12-12T10:00:01Z",
+			}},
+			NextMsgCursor: 10,
+		})
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	svc := NewWithStore(cfg, store)
+
+	// Verify SyncStatus sanitizes embedded PeerURL token.
+	st := svc.Status()
+	if strings.Contains(st.PeerURL, "secret-status-tok") || st.PeerURL != "tailscale://host-a.ts.net:3789" {
+		t.Fatalf("expected sanitized PeerURL in Status(), got %q", st.PeerURL)
+	}
+
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rawDB.Close()
+
+	// 1. Failing ImportSessions must NOT advance msg or session pull cursors.
+	if _, err := rawDB.Exec(`
+		CREATE TRIGGER fail_session_import BEFORE INSERT ON sessions
+		BEGIN SELECT RAISE(ABORT, 'simulated_session_import_failure'); END;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PullFromPeer(context.Background(), srv.Client(), srv.URL, ""); err == nil {
+		t.Fatal("expected PullFromPeer error when ImportSessions fails")
+	}
+	if cur := store.GetMeta("sync_cursor:pull_msg:host-a"); cur != "" {
+		t.Fatalf("pull message cursor advanced despite ImportSessions failure: %q", cur)
+	}
+	if cur := store.GetMeta("sync_cursor:pull_session:host-a"); cur != "" {
+		t.Fatalf("pull session cursor advanced despite ImportSessions failure: %q", cur)
+	}
+	if _, err := rawDB.Exec(`DROP TRIGGER fail_session_import`); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Failing ImportMessages must NOT advance pull message cursor.
+	if _, err := rawDB.Exec(`
+		CREATE TRIGGER fail_msg_import BEFORE INSERT ON messages
+		BEGIN SELECT RAISE(ABORT, 'simulated_msg_import_failure'); END;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PullFromPeer(context.Background(), srv.Client(), srv.URL, ""); err == nil {
+		t.Fatal("expected PullFromPeer error when ImportMessages fails")
+	}
+	if cur := store.GetMeta("sync_cursor:pull_msg:host-a"); cur != "" {
+		t.Fatalf("pull message cursor advanced despite ImportMessages failure: %q", cur)
+	}
+	if _, err := rawDB.Exec(`DROP TRIGGER fail_msg_import`); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Retry succeeds and imports the message without skipping it, then advances cursors.
+	sum, err := svc.PullFromPeer(context.Background(), srv.Client(), srv.URL, "")
+	if err != nil {
+		t.Fatalf("retry PullFromPeer failed: %v", err)
+	}
+	if sum.MessagesSynced != 1 {
+		t.Fatalf("expected 1 message imported on retry, got %+v", sum)
+	}
+	if cur := store.GetMeta("sync_cursor:pull_msg:host-a"); cur != "10" {
+		t.Fatalf("expected pull message cursor=10 after successful import, got %q", cur)
+	}
+	msgs, err := store.ListMessages("assistant", 10)
+	if err != nil || len(msgs) != 1 || msgs[0].ID != "msg_pull_1" {
+		t.Fatalf("expected msg_pull_1 imported on retry, got %+v err=%v", msgs, err)
+	}
+
+	// 4. Echo-only batch (len(Messages)==0 && NextMsgCursor > afterMsgID) still advances cursor cleanly.
+	echoOnly = true
+	sumEcho, err := svc.PullFromPeer(context.Background(), srv.Client(), srv.URL, "")
+	if err != nil {
+		t.Fatalf("echo-only PullFromPeer failed: %v", err)
+	}
+	if sumEcho.MessagesSynced != 0 {
+		t.Fatalf("expected 0 messages synced on echo-only batch, got %+v", sumEcho)
+	}
+	if cur := store.GetMeta("sync_cursor:pull_msg:host-a"); cur != "25" {
+		t.Fatalf("expected pull message cursor=25 after echo-only batch, got %q", cur)
 	}
 }

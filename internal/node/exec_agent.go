@@ -105,12 +105,24 @@ func slugifyWorkspaceID(raw string) string {
 	return s
 }
 
+func canonicalNodePath(p string) string {
+	clean := filepath.Clean(strings.TrimSpace(p))
+	if clean == "" || clean == "." {
+		return clean
+	}
+	if resolved, err := resolvePathFollowingSymlinks(clean); err == nil && resolved != "" {
+		return filepath.Clean(resolved)
+	}
+	return clean
+}
+
 func NormalizeWorkspaces(in []NodeWorkspace, homeDir string) []NodeWorkspace {
 	if len(in) == 0 {
 		return nil
 	}
 	out := make([]NodeWorkspace, 0, len(in))
 	usedIDs := make(map[string]int, len(in))
+	seenCanon := make(map[string]int, len(in))
 	for _, ws := range in {
 		p := expandHome(ws.Path, homeDir)
 		if p == "" {
@@ -120,6 +132,38 @@ func NormalizeWorkspaces(in []NodeWorkspace, homeDir string) []NodeWorkspace {
 			p = abs
 		}
 		p = filepath.Clean(p)
+		canon := canonicalNodePath(p)
+		if idx, dup := seenCanon[canon]; dup {
+			dst := &out[idx]
+			if dst.ProjectID == "" && strings.TrimSpace(ws.ProjectID) != "" {
+				dst.ProjectID = strings.TrimSpace(ws.ProjectID)
+			}
+			if dst.SyncEnabled == nil && ws.SyncEnabled != nil {
+				dst.SyncEnabled = cloneBoolPtr(ws.SyncEnabled)
+			}
+			if dst.AutoFastForward == "" && strings.TrimSpace(ws.AutoFastForward) != "" {
+				dst.AutoFastForward = strings.ToLower(strings.TrimSpace(ws.AutoFastForward))
+			}
+			if dst.ShadowWIP == nil && ws.ShadowWIP != nil {
+				dst.ShadowWIP = cloneBoolPtr(ws.ShadowWIP)
+			}
+			if dst.DefaultBranch == "" && strings.TrimSpace(ws.DefaultBranch) != "" {
+				dst.DefaultBranch = strings.TrimSpace(ws.DefaultBranch)
+			}
+			if dst.RootCommit == "" && strings.TrimSpace(ws.RootCommit) != "" {
+				dst.RootCommit = strings.TrimSpace(ws.RootCommit)
+			}
+			if dst.CanonicalOrigin == "" && strings.TrimSpace(ws.CanonicalOrigin) != "" {
+				dst.CanonicalOrigin = strings.TrimSpace(ws.CanonicalOrigin)
+			}
+			if dst.UpstreamURL == "" && strings.TrimSpace(ws.UpstreamURL) != "" {
+				dst.UpstreamURL = strings.TrimSpace(ws.UpstreamURL)
+			}
+			if !dst.IsGit && ws.IsGit {
+				dst.IsGit = true
+			}
+			continue
+		}
 		name := strings.TrimSpace(ws.Name)
 		if name == "" {
 			name = filepath.Base(p)
@@ -147,6 +191,7 @@ func NormalizeWorkspaces(in []NodeWorkspace, homeDir string) []NodeWorkspace {
 				isGit = true
 			}
 		}
+		seenCanon[canon] = len(out)
 		out = append(out, NodeWorkspace{
 			ID:              id,
 			Name:            name,
@@ -1170,9 +1215,14 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 		Status:      "running",
 	}, false)
 
+	effectivePrompt := prompt
+	if runner.Kind() == "dsh" && task.systemPromptAppend != "" && sessionID == "" {
+		effectivePrompt = task.systemPromptAppend + "\n\n" + effectivePrompt
+	}
+
 	res, err := runner.RunTurn(turnCtx, harness.RunOptions{
 		Bot:                 botCopy,
-		Prompt:              prompt,
+		Prompt:              effectivePrompt,
 		SessionID:           sessionID,
 		PermissionMode:      effectiveMode,
 		NoPool:              true,

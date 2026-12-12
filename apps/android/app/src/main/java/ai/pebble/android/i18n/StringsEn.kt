@@ -594,6 +594,7 @@ internal val enStrings: Map<String, String> = mapOf(
     "notifFgMulti" to "{n} bots running",
     "notifFgSingle" to "{name} is running",
     "notifInterrupt" to "Stop",
+    "notifRecentTools" to "Recent: {tools}",
     "notifStepDoneOne" to "1 step completed",
     "notifStepOne" to "1 step",
     "notifSteps" to "{n} steps",

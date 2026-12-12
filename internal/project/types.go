@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/url"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -48,6 +49,8 @@ const (
 	ErrCodeWriteForbidden      = "write_forbidden"
 	ErrCodeRepoBusy            = "repo_busy"
 	ErrCodeNotGitRepo          = "not_git_repo"
+	ErrCodeMountConflict       = "project_mount_conflict"
+	ErrCodeNodeAlreadyMounted  = "project_node_already_mounted"
 	ErrCodePayloadTooLarge     = "payload_too_large"
 	ErrCodeInvalidGitRequest   = "invalid_git_request"
 	ErrCodeUpstreamSyncFailed  = "upstream_sync_failed"
@@ -62,6 +65,8 @@ var (
 	ErrWriteForbidden     = errors.New("write operation forbidden")
 	ErrRepoBusy           = errors.New("repository is busy with an active git operation")
 	ErrNotGitRepo         = errors.New("directory is not a git repository")
+	ErrMountConflict      = errors.New("directory is already mounted to another project")
+	ErrNodeAlreadyMounted = errors.New("project is already mounted at another directory on this node")
 	ErrPayloadTooLarge    = errors.New("git request payload exceeds maximum allowed size")
 )
 
@@ -497,6 +502,45 @@ func ValidateRemoteURL(rawURL string) error {
 		}
 	}
 	return nil
+}
+
+func IsLocalOrFileRemoteURL(rawURL string) bool {
+	s := strings.TrimSpace(rawURL)
+	if s == "" {
+		return false
+	}
+	if strings.Contains(s, "://") {
+		u, err := url.Parse(s)
+		if err != nil {
+			return true
+		}
+		switch strings.ToLower(u.Scheme) {
+		case "http", "https", "ssh", "git":
+			return false
+		default:
+			return true
+		}
+	}
+	return !scpURLRe.MatchString(s)
+}
+
+func MainWorktreeRoot(probe *RepoProbe) string {
+	if probe == nil {
+		return ""
+	}
+	gitDir := strings.TrimSpace(probe.GitDir)
+	commonDir := strings.TrimSpace(probe.CommonDir)
+	if gitDir == "" || commonDir == "" || gitDir == commonDir {
+		return ""
+	}
+	if filepath.Base(commonDir) != ".git" {
+		return ""
+	}
+	mainRoot := filepath.Dir(commonDir)
+	if mainRoot == "" || mainRoot == "." || mainRoot == commonDir {
+		return ""
+	}
+	return mainRoot
 }
 
 func SanitizeURL(rawURL string) string {

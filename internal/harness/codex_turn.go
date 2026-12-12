@@ -69,12 +69,39 @@ func (h *CodexHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResul
 	return h.runExecTurn(ctx, bin, opts, started)
 }
 
+func resolveCodexInstructions(opts RunOptions) string {
+	if opts.isTextOnly() {
+		return ""
+	}
+	if _, _, isSlash := ParseSlashCommand(opts.Prompt); isSlash {
+		return ""
+	}
+	inst := strings.TrimSpace(opts.SystemPromptAppend)
+	if inst == "" && !opts.isComputerUseRole() {
+		inst = readPlatformInstructions(opts.PlatformInstructionsPath)
+	}
+	return inst
+}
+
+func prependPlatformInstructions(prompt, inst string) string {
+	inst = strings.TrimSpace(inst)
+	if inst == "" {
+		return prompt
+	}
+	const prefix = "[Pebble Platform Instructions]\n"
+	const suffix = "\n[/Pebble Platform Instructions]"
+	if strings.TrimSpace(prompt) == "" {
+		return prefix + inst + suffix
+	}
+	return prefix + inst + suffix + "\n\n" + prompt
+}
+
 func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts RunOptions, started time.Time) (res *TurnResult, fallback bool, err error) {
 	bot := opts.Bot
 	var (
 		p        *codexAppProc
 		release  func()
-		unpooled = opts.Ephemeral || opts.NoPool
+		unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	)
 	if unpooled {
 		p, release, err = h.pool.acquireUnpooled(func() (*codexAppProc, error) {
@@ -122,10 +149,18 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
+	isCompact := IsCompactCommand(opts.Prompt)
+	turnPrompt := opts.Prompt
+	if p.needsInstructions && !isCompact {
+		if inst := resolveCodexInstructions(opts); inst != "" {
+			turnPrompt = prependPlatformInstructions(turnPrompt, inst)
+		}
+		p.needsInstructions = false
+	}
 	inputItems := []map[string]any{
 		{
 			"type": "text",
-			"text": AppendAttachmentContext(opts.Prompt, opts.Attachments),
+			"text": AppendAttachmentContext(turnPrompt, opts.Attachments),
 		},
 	}
 	for _, att := range opts.Attachments {
@@ -183,7 +218,6 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		turnFailed        string
 		interrupted       bool
 	)
-	isCompact := IsCompactCommand(opts.Prompt)
 
 	onNotify := func(msg rpcMessage) {
 		switch msg.Method {
@@ -574,8 +608,14 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 	if bot.Workspace != "" {
 		cmd.Dir = bot.Workspace
 	}
-	cmd.Env = mergedEnv(bot.Env, opts.ExtraEnv)
-	cmd.Stdin = strings.NewReader(AppendAttachmentContext(opts.Prompt, opts.Attachments))
+	cmd.Env = procEnv(cmd, opts)
+	turnPrompt := opts.Prompt
+	if opts.Ephemeral || strings.TrimSpace(opts.SessionID) == "" {
+		if inst := resolveCodexInstructions(opts); inst != "" {
+			turnPrompt = prependPlatformInstructions(turnPrompt, inst)
+		}
+	}
+	cmd.Stdin = strings.NewReader(AppendAttachmentContext(turnPrompt, opts.Attachments))
 	configureProcessGroup(cmd)
 
 	stdout, err := cmd.StdoutPipe()

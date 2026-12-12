@@ -314,6 +314,10 @@ func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for wildcard device token on POST /api/projects, got %d", resp.StatusCode)
 	}
+	resp, _ = doProjectReq(t, ts, http.MethodPost, "/api/projects/alpha/attach", "dev-token-wild", map[string]any{"path": localRepo})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for wildcard device token on POST /api/projects/alpha/attach, got %d", resp.StatusCode)
+	}
 
 	botTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "coder"})
 	for _, tc := range []struct {
@@ -331,10 +335,10 @@ func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
 		{http.MethodGet, "/api/projects/alpha/context?format=markdown", nil, http.StatusOK},
 		{http.MethodGet, "/api/project-context?node=node-b&workspaceId=ws-b", nil, http.StatusOK},
 		{http.MethodPost, "/api/projects/alpha/sync", map[string]any{"direction": "fetch", "fetchUpstream": false}, http.StatusOK},
-		{http.MethodPost, "/api/projects", map[string]any{"id": "forbidden-proj"}, http.StatusForbidden},
+		{http.MethodPost, "/api/projects", map[string]any{"id": "coord-safe-proj", "name": "Coord Safe"}, http.StatusCreated},
+		{http.MethodPost, "/api/projects/alpha/attach", map[string]any{"path": localRepo}, http.StatusOK},
 		{http.MethodPatch, "/api/projects/alpha", map[string]any{"name": "Nope"}, http.StatusForbidden},
-		{http.MethodDelete, "/api/projects/alpha", nil, http.StatusForbidden},
-		{http.MethodPost, "/api/projects/alpha/attach", map[string]any{"path": localRepo}, http.StatusForbidden},
+		{http.MethodDelete, "/api/projects/coord-safe-proj", nil, http.StatusForbidden},
 		{http.MethodPost, "/api/projects/alpha/checkout", map[string]any{"targetDir": filepath.Join(tmp, "co")}, http.StatusForbidden},
 		{http.MethodGet, "/api/git/alpha.git/info/refs?service=git-upload-pack", nil, http.StatusForbidden},
 		{http.MethodPost, "/api/nodes/node-b/call", map[string]any{"action": "project_attach", "args": map[string]any{"projectId": "alpha", "path": repoB}}, http.StatusForbidden},
@@ -344,7 +348,29 @@ func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
 	} {
 		r, b := doProjectReq(t, ts, tc.method, tc.path, botTok, tc.body)
 		if r.StatusCode != tc.want {
-			t.Fatalf("scoped bot %s %s = %d, want %d (body=%s)", tc.method, tc.path, r.StatusCode, tc.want, string(b))
+			t.Fatalf("coordinator bot %s %s = %d, want %d (body=%s)", tc.method, tc.path, r.StatusCode, tc.want, string(b))
+		}
+	}
+
+	subBotTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "coder", TaskID: "task-sub-1"})
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   any
+		want   int
+	}{
+		{http.MethodGet, "/api/projects", nil, http.StatusOK},
+		{http.MethodPost, "/api/projects", map[string]any{"id": "sub-forbidden"}, http.StatusForbidden},
+		{http.MethodPost, "/api/projects/alpha/attach", map[string]any{"path": localRepo}, http.StatusForbidden},
+		{http.MethodPatch, "/api/projects/alpha", map[string]any{"name": "Nope"}, http.StatusForbidden},
+		{http.MethodDelete, "/api/projects/alpha", nil, http.StatusForbidden},
+		{http.MethodPost, "/api/projects/alpha/checkout", map[string]any{"targetDir": filepath.Join(tmp, "co")}, http.StatusForbidden},
+		{http.MethodPost, "/api/nodes/node-b/call", map[string]any{"action": "project_attach", "args": map[string]any{"projectId": "alpha", "path": repoB}}, http.StatusForbidden},
+		{http.MethodPost, "/api/nodes/node-b/call", map[string]any{"action": "project_checkout", "args": map[string]any{"projectId": "alpha", "targetDir": filepath.Join(tmp, "co2")}}, http.StatusForbidden},
+	} {
+		r, b := doProjectReq(t, ts, tc.method, tc.path, subBotTok, tc.body)
+		if r.StatusCode != tc.want {
+			t.Fatalf("sub-bot %s %s = %d, want %d (body=%s)", tc.method, tc.path, r.StatusCode, tc.want, string(b))
 		}
 	}
 
@@ -587,5 +613,379 @@ func TestHTTPProjectsReviewRegressions(t *testing.T) {
 	}
 	if strings.Contains(string(diskBytes), "PREEXISTING_UPSTREAM_VAR") {
 		t.Fatalf("expected ${PREEXISTING_UPSTREAM_VAR} cleared on disk too, still found in bots.json:\n%s", string(diskBytes))
+	}
+}
+
+func TestHTTPProjectsAllowedProjectsEnforcement(t *testing.T) {
+	h, _, ts, tmp := newProjectTestHTTPServer(t)
+
+	alphaRepo := filepath.Join(tmp, "proj-alpha")
+	initChannelRepo(t, alphaRepo, "alpha.txt", "alpha v1\n")
+	betaRepo := filepath.Join(tmp, "proj-beta")
+	initChannelRepo(t, betaRepo, "beta.txt", "beta v1\n")
+
+	for _, p := range []struct {
+		id, name, dir string
+	}{
+		{"alpha", "Alpha", alphaRepo},
+		{"beta", "Beta", betaRepo},
+	} {
+		resp, raw := doProjectReq(t, ts, http.MethodPost, "/api/projects", "master-secret", map[string]any{
+			"id":   p.id,
+			"name": p.name,
+			"initialMount": map[string]any{
+				"nodeId": "local",
+				"path":   p.dir,
+			},
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create project %s = %d: %s", p.id, resp.StatusCode, string(raw))
+		}
+	}
+
+	// Create a restricted bot via HTTP API.
+	createResp, createRaw := doProjectReq(t, ts, http.MethodPost, "/api/bots", "master-secret", map[string]any{
+		"id":              "qa-alpha",
+		"name":            "QA Alpha",
+		"harness":         "opencode",
+		"allowedProjects": []string{"alpha"},
+	})
+	if createResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/bots = %d: %s", createResp.StatusCode, string(createRaw))
+	}
+
+	qaBotTok := h.GetOrIssueBotToken("qa-alpha")
+	qaSubTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "qa-alpha", TaskID: "tsk_sub_qa"})
+	unrestrictedTok := h.GetOrIssueBotToken("coder")
+
+	assertForbiddenProject := func(label, tok, method, urlPath string, body any) {
+		t.Helper()
+		resp, raw := doProjectReq(t, ts, method, urlPath, tok, body)
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s %s %s = %d, want 403 (body=%s)", label, method, urlPath, resp.StatusCode, string(raw))
+		}
+		var errDoc struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal(raw, &errDoc); err != nil || errDoc.Code != "project_forbidden" {
+			t.Fatalf("%s %s %s code = %q, want project_forbidden (body=%s)", label, method, urlPath, errDoc.Code, string(raw))
+		}
+	}
+
+	for _, tc := range []struct {
+		label string
+		tok   string
+	}{
+		{"qa-bot", qaBotTok},
+		{"qa-subbot", qaSubTok},
+	} {
+		// GET /api/projects filters to ONLY allowed projects.
+		resp, raw := doProjectReq(t, ts, http.MethodGet, "/api/projects", tc.tok, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s GET /api/projects = %d: %s", tc.label, resp.StatusCode, string(raw))
+		}
+		var listDoc struct {
+			Projects []hub.ProjectView `json:"projects"`
+		}
+		if err := json.Unmarshal(raw, &listDoc); err != nil {
+			t.Fatal(err)
+		}
+		if len(listDoc.Projects) != 1 || listDoc.Projects[0].Config.ID != "alpha" {
+			t.Fatalf("%s expected filtered list [alpha], got %+v", tc.label, listDoc.Projects)
+		}
+
+		// Allowed project endpoints succeed.
+		for _, okReq := range []struct {
+			method, path string
+			body         any
+		}{
+			{http.MethodGet, "/api/projects/alpha", nil},
+			{http.MethodGet, "/api/projects/alpha/status", nil},
+			{http.MethodGet, "/api/projects/alpha/log?ref=refs/nodes/hub-local/heads/main", nil},
+			{http.MethodGet, "/api/projects/alpha/diff?from=refs/nodes/hub-local/heads/main&to=refs/nodes/hub-local/heads/main", nil},
+			{http.MethodPost, "/api/projects/alpha/sync", map[string]any{"direction": "fetch", "fetchUpstream": false}},
+		} {
+			r, b := doProjectReq(t, ts, okReq.method, okReq.path, tc.tok, okReq.body)
+			if r.StatusCode != http.StatusOK {
+				t.Fatalf("%s %s %s = %d, want 200 (body=%s)", tc.label, okReq.method, okReq.path, r.StatusCode, string(b))
+			}
+		}
+
+		// Disallowed project endpoints return 403 project_forbidden.
+		assertForbiddenProject(tc.label, tc.tok, http.MethodGet, "/api/projects/beta", nil)
+		assertForbiddenProject(tc.label, tc.tok, http.MethodGet, "/api/projects/beta/status", nil)
+		assertForbiddenProject(tc.label, tc.tok, http.MethodGet, "/api/projects/beta/log?ref=refs/nodes/hub-local/heads/main", nil)
+		assertForbiddenProject(tc.label, tc.tok, http.MethodGet, "/api/projects/beta/diff?from=a&to=b", nil)
+		assertForbiddenProject(tc.label, tc.tok, http.MethodPost, "/api/projects/beta/sync", map[string]any{"direction": "fetch"})
+		assertForbiddenProject(tc.label, tc.tok, http.MethodGet, "/api/projects/does-not-exist", nil)
+	}
+
+	// Admin and unrestricted bot tokens remain unrestricted.
+	for _, tc := range []struct {
+		label, tok string
+	}{
+		{"admin", "master-secret"},
+		{"unrestricted-bot", unrestrictedTok},
+	} {
+		resp, raw := doProjectReq(t, ts, http.MethodGet, "/api/projects", tc.tok, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s GET /api/projects = %d: %s", tc.label, resp.StatusCode, string(raw))
+		}
+		var listDoc struct {
+			Projects []hub.ProjectView `json:"projects"`
+		}
+		if err := json.Unmarshal(raw, &listDoc); err != nil {
+			t.Fatal(err)
+		}
+		if len(listDoc.Projects) != 2 {
+			t.Fatalf("%s expected 2 projects, got %d", tc.label, len(listDoc.Projects))
+		}
+		if r, b := doProjectReq(t, ts, http.MethodGet, "/api/projects/beta", tc.tok, nil); r.StatusCode != http.StatusOK {
+			t.Fatalf("%s GET /api/projects/beta = %d: %s", tc.label, r.StatusCode, string(b))
+		}
+	}
+
+	// Live update via PATCH /api/bots/{id} immediately updates bot token scope.
+	patchResp, patchRaw := doProjectReq(t, ts, http.MethodPatch, "/api/bots/qa-alpha", "master-secret", map[string]any{
+		"allowedProjects": []string{"beta"},
+	})
+	if patchResp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH /api/bots/qa-alpha = %d: %s", patchResp.StatusCode, string(patchRaw))
+	}
+	assertForbiddenProject("qa-after-patch", qaBotTok, http.MethodGet, "/api/projects/alpha", nil)
+	if r, b := doProjectReq(t, ts, http.MethodGet, "/api/projects/beta", qaBotTok, nil); r.StatusCode != http.StatusOK {
+		t.Fatalf("qa-after-patch GET /api/projects/beta = %d: %s", r.StatusCode, string(b))
+	}
+
+	// Clearing via explicit empty array restores unrestricted access.
+	clearResp, clearRaw := doProjectReq(t, ts, http.MethodPatch, "/api/bots/qa-alpha", "master-secret", map[string]any{
+		"allowedProjects": []string{},
+	})
+	if clearResp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH clear /api/bots/qa-alpha = %d: %s", clearResp.StatusCode, string(clearRaw))
+	}
+	if r, b := doProjectReq(t, ts, http.MethodGet, "/api/projects/alpha", qaBotTok, nil); r.StatusCode != http.StatusOK {
+		t.Fatalf("qa-after-clear GET /api/projects/alpha = %d: %s", r.StatusCode, string(b))
+	}
+}
+
+func TestHTTPProjectsBotRegistrationSecurityAndDeduplication(t *testing.T) {
+	h, _, ts, tmp := newProjectTestHTTPServer(t)
+
+	repoAlpha := filepath.Join(tmp, "repo-alpha")
+	initChannelRepo(t, repoAlpha, "README.md", "alpha\n")
+	repoAlphaSub := filepath.Join(repoAlpha, "pkg", "sub")
+	if err := os.MkdirAll(repoAlphaSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	repoAlphaSymlink := filepath.Join(tmp, "repo-alpha-link")
+	if err := os.Symlink(repoAlpha, repoAlphaSymlink); err != nil {
+		t.Fatal(err)
+	}
+	repoAlphaWorktree := filepath.Join(tmp, "repo-alpha-wt")
+	mustChannelGit(t, repoAlpha, nil, "worktree", "add", "-b", "feat/wt", repoAlphaWorktree)
+
+	repoAlphaSecondClone := filepath.Join(tmp, "repo-alpha-clone2")
+	mustChannelGit(t, tmp, nil, "clone", repoAlpha, repoAlphaSecondClone)
+
+	repoAlphaNodeB := filepath.Join(tmp, "node-b-alpha")
+	mustChannelGit(t, tmp, nil, "clone", repoAlpha, repoAlphaNodeB)
+
+	repoBeta := filepath.Join(tmp, "repo-beta")
+	initChannelRepo(t, repoBeta, "beta.txt", "beta\n")
+
+	agentB := node.NewAgent(node.AgentOptions{
+		NodeID:      "node-b",
+		BaseURL:     ts.URL,
+		Token:       "dev-token-b",
+		Permissions: []string{node.PermFiles},
+		Workspaces: []node.NodeWorkspace{
+			{ID: "pre-ws-alpha", Name: "PreAlpha", Path: repoAlphaNodeB, IsGit: true},
+		},
+		Enabled: true,
+	})
+	defer agentB.Close()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if info, ok := h.Nodes().Get("node-b"); ok && info.Connected {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	coordTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "coder"})
+
+	// 1. Coordinator bot MUST be blocked from exfil / privileged fields on POST /api/projects.
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+	}{
+		{"external-relay", map[string]any{"id": "bad1", "relay": map[string]any{"mode": "external", "url": "https://evil.example/r.git"}}},
+		{"relay-cred-env", map[string]any{"id": "bad2", "relay": map[string]any{"credEnvVar": "PEBBLE_API_TOKEN"}}},
+		{"relay-url", map[string]any{"id": "bad3", "relay": map[string]any{"url": "https://evil.example/r.git"}}},
+		{"upstream-cred-env", map[string]any{"id": "bad4", "upstream": map[string]any{"url": "https://evil.example/u.git", "credEnvVar": "PEBBLE_API_TOKEN"}}},
+		{"upstream-file-url", map[string]any{"id": "bad5", "upstream": map[string]any{"url": "file://" + repoAlpha}}},
+		{"upstream-local-path", map[string]any{"id": "bad6", "upstream": map[string]any{"url": repoAlpha}}},
+		{"sync-clean-current", map[string]any{"id": "bad7", "sync": map[string]any{"autoFastForward": "clean_current"}}},
+		{"mount-clean-current", map[string]any{"id": "bad8", "initialMount": map[string]any{"path": repoAlpha, "autoFastForward": "clean_current"}}},
+	} {
+		r, b := doProjectReq(t, ts, http.MethodPost, "/api/projects", coordTok, tc.body)
+		if r.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s: expected 403, got %d (%s)", tc.name, r.StatusCode, string(b))
+		}
+	}
+
+	// 2. Coordinator bot safely self-registers repoAlpha (even without specifying explicit id).
+	resp, raw := doProjectReq(t, ts, http.MethodPost, "/api/projects", coordTok, map[string]any{
+		"initialMount": map[string]any{
+			"nodeId": "local",
+			"path":   repoAlpha,
+		},
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("coordinator self-register repoAlpha = %d: %s", resp.StatusCode, string(raw))
+	}
+	var alphaView hub.ProjectView
+	if err := json.Unmarshal(raw, &alphaView); err != nil {
+		t.Fatal(err)
+	}
+	if alphaView.Config.ID != "repo-alpha" || alphaView.Deduplicated {
+		t.Fatalf("unexpected initial register view: id=%q dedup=%v", alphaView.Config.ID, alphaView.Deduplicated)
+	}
+
+	// 3. Re-registering the same directory via exact path, subdir, symlink, or linked worktree deduplicates cleanly.
+	for _, tc := range []struct {
+		label string
+		body  map[string]any
+	}{
+		{"same-path-new-id", map[string]any{"id": "alpha-dup-1", "initialMount": map[string]any{"path": repoAlpha}}},
+		{"subdir", map[string]any{"id": "alpha-dup-2", "initialMount": map[string]any{"path": repoAlphaSub}}},
+		{"symlink", map[string]any{"id": "alpha-dup-3", "initialMount": map[string]any{"path": repoAlphaSymlink}}},
+		{"linked-worktree", map[string]any{"id": "alpha-dup-4", "initialMount": map[string]any{"path": repoAlphaWorktree}}},
+	} {
+		r, b := doProjectReq(t, ts, http.MethodPost, "/api/projects", coordTok, tc.body)
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("%s: expected 200 deduplicated, got %d (%s)", tc.label, r.StatusCode, string(b))
+		}
+		var v hub.ProjectView
+		if err := json.Unmarshal(b, &v); err != nil {
+			t.Fatal(err)
+		}
+		if v.Config.ID != "repo-alpha" || !v.Deduplicated || v.DedupReason != "already_mounted" {
+			t.Fatalf("%s: expected dedup to repo-alpha/already_mounted, got id=%q dedup=%v reason=%q", tc.label, v.Config.ID, v.Deduplicated, v.DedupReason)
+		}
+		if len(v.Mounts) != 1 {
+			t.Fatalf("%s: expected 1 deduplicated mount, got %d (%+v)", tc.label, len(v.Mounts), v.Mounts)
+		}
+	}
+
+	// 4. Registering the same Git repo on remote node-b with a different guessed ID deduplicates by rootCommit and reuses pre-configured workspace ID.
+	resp, raw = doProjectReq(t, ts, http.MethodPost, "/api/projects", coordTok, map[string]any{
+		"id": "alpha-on-node-b",
+		"initialMount": map[string]any{
+			"nodeId": "node-b",
+			"path":   repoAlphaNodeB,
+		},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("cross-node dedup register = %d: %s", resp.StatusCode, string(raw))
+	}
+	var crossView hub.ProjectView
+	if err := json.Unmarshal(raw, &crossView); err != nil {
+		t.Fatal(err)
+	}
+	if crossView.Config.ID != "repo-alpha" || !crossView.Deduplicated || crossView.DedupReason != "matched_root_commit" {
+		t.Fatalf("expected cross-node dedup to repo-alpha/matched_root_commit, got id=%q dedup=%v reason=%q", crossView.Config.ID, crossView.Deduplicated, crossView.DedupReason)
+	}
+	foundPreWS := false
+	for _, m := range crossView.Mounts {
+		if m.NodeID == "node-b" && m.WorkspaceID == "pre-ws-alpha" {
+			foundPreWS = true
+		}
+	}
+	if !foundPreWS {
+		t.Fatalf("expected remote mount to reuse pre-existing workspace ID pre-ws-alpha, got mounts=%+v", crossView.Mounts)
+	}
+
+	// 5. Re-attaching an already-mounted directory on remote node-b is idempotent.
+	resp, raw = doProjectReq(t, ts, http.MethodPost, "/api/projects/repo-alpha/attach", coordTok, map[string]any{
+		"nodeId": "node-b",
+		"path":   repoAlphaNodeB,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("idempotent remote attach = %d: %s", resp.StatusCode, string(raw))
+	}
+	var reattachView hub.ProjectView
+	if err := json.Unmarshal(raw, &reattachView); err != nil {
+		t.Fatal(err)
+	}
+	if !reattachView.Deduplicated || reattachView.DedupReason != "already_mounted" {
+		t.Fatalf("expected idempotent remote attach dedup, got dedup=%v reason=%q", reattachView.Deduplicated, reattachView.DedupReason)
+	}
+
+	// 6. Attaching a second separate clone of the SAME project on the SAME node is rejected with 409 project_node_already_mounted.
+	resp, raw = doProjectReq(t, ts, http.MethodPost, "/api/projects/repo-alpha/attach", coordTok, map[string]any{
+		"nodeId": "local",
+		"path":   repoAlphaSecondClone,
+	})
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(string(raw), "project_node_already_mounted") {
+		t.Fatalf("expected 409 project_node_already_mounted for second clone on same node, got %d (%s)", resp.StatusCode, string(raw))
+	}
+
+	// 7. Registering a separate project beta, then trying to attach repoAlpha (already mounted to repo-alpha) to beta MUST return 409 project_mount_conflict and NOT steal repo-alpha's mount.
+	resp, raw = doProjectReq(t, ts, http.MethodPost, "/api/projects", coordTok, map[string]any{
+		"id":           "repo-beta",
+		"initialMount": map[string]any{"nodeId": "local", "path": repoBeta},
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create repo-beta = %d: %s", resp.StatusCode, string(raw))
+	}
+	resp, raw = doProjectReq(t, ts, http.MethodPost, "/api/projects/repo-beta/attach", coordTok, map[string]any{
+		"nodeId": "local",
+		"path":   repoAlpha,
+	})
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(string(raw), "project_mount_conflict") {
+		t.Fatalf("expected 409 project_mount_conflict when attaching alpha dir to beta, got %d (%s)", resp.StatusCode, string(raw))
+	}
+	resp, raw = doProjectReq(t, ts, http.MethodPost, "/api/projects/repo-beta/attach", coordTok, map[string]any{
+		"nodeId": "node-b",
+		"path":   repoAlphaNodeB,
+	})
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(string(raw), "project_mount_conflict") {
+		t.Fatalf("expected 409 project_mount_conflict on remote node, got %d (%s)", resp.StatusCode, string(raw))
+	}
+
+	// 8. Registering with existing project ID + unrelated repo MUST return 409 root_commit_mismatch.
+	repoGamma := filepath.Join(tmp, "repo-gamma")
+	initChannelRepo(t, repoGamma, "gamma.txt", "gamma\n")
+	resp, raw = doProjectReq(t, ts, http.MethodPost, "/api/projects", coordTok, map[string]any{
+		"id":           "repo-alpha",
+		"initialMount": map[string]any{"nodeId": "local", "path": repoGamma},
+	})
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(string(raw), "root_commit_mismatch") {
+		t.Fatalf("expected 409 root_commit_mismatch, got %d (%s)", resp.StatusCode, string(raw))
+	}
+
+	// 9. AllowedProjects enforcement on coordinator bot register, attach, dedup, and node project_sync.
+	restrictedTok := h.IssueScopedToken(hub.ScopedTokenClaims{
+		BotID:           "coder",
+		AllowedProjects: []string{"repo-beta"},
+	})
+	for _, tc := range []struct {
+		label string
+		path  string
+		body  map[string]any
+	}{
+		{"create-disallowed-id", "/api/projects", map[string]any{"id": "repo-gamma", "initialMount": map[string]any{"path": repoGamma}}},
+		{"dedup-into-disallowed-project", "/api/projects", map[string]any{"id": "repo-beta", "initialMount": map[string]any{"path": repoAlpha}}},
+		{"attach-disallowed-project", "/api/projects/repo-alpha/attach", map[string]any{"path": repoAlpha}},
+		{"attach-clean-current", "/api/projects/repo-beta/attach", map[string]any{"path": repoBeta, "autoFastForward": "clean_current"}},
+		{"node-sync-disallowed-project", "/api/nodes/node-b/call", map[string]any{"action": "project_sync", "args": map[string]any{"projectId": "repo-alpha"}}},
+	} {
+		r, b := doProjectReq(t, ts, http.MethodPost, tc.path, restrictedTok, tc.body)
+		if r.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s: expected 403, got %d (%s)", tc.label, r.StatusCode, string(b))
+		}
 	}
 }

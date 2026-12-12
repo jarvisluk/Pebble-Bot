@@ -47,6 +47,9 @@ type codexAppProc struct {
 	model              string
 	appliedModel       string
 	provider           string
+	permissionMode     string
+	envDigest          string
+	needsInstructions  bool
 	hasTotalBaseline   bool
 	prevTotalInput     int
 	prevTotalOutput    int
@@ -56,12 +59,17 @@ type codexAppProc struct {
 
 func (h *CodexHarness) appProcFor(ctx context.Context, bin string, opts RunOptions) (*codexAppProc, func(), error) {
 	bot := opts.Bot
+	mode := EffectivePermissionMode(opts)
+	envDigest := poolEnvDigest(opts)
 	return h.pool.acquire(
 		bot.ID,
 		func(p *codexAppProc) bool {
 			return p.binary == bin &&
 				p.workspace == bot.Workspace &&
-				p.threadID == opts.SessionID
+				opts.SessionID != "" &&
+				p.threadID == opts.SessionID &&
+				p.permissionMode == mode &&
+				p.envDigest == envDigest
 		},
 		func() (*codexAppProc, error) {
 			return h.startAppServerProc(ctx, bin, opts, false)
@@ -75,17 +83,19 @@ func (h *CodexHarness) startAppServerProc(ctx context.Context, bin string, opts 
 	if bot.Workspace != "" {
 		cmd.Dir = bot.Workspace
 	}
-	cmd.Env = mergedEnv(bot.Env, opts.ExtraEnv)
+	cmd.Env = procEnv(cmd, opts)
 
 	lp, err := startLineProc(cmd)
 	if err != nil {
 		return nil, err
 	}
 	ap := &codexAppProc{
-		lineProc:  lp,
-		binary:    bin,
-		workspace: bot.Workspace,
-		model:     strings.TrimSpace(bot.Model),
+		lineProc:       lp,
+		binary:         bin,
+		workspace:      bot.Workspace,
+		model:          strings.TrimSpace(bot.Model),
+		permissionMode: EffectivePermissionMode(opts),
+		envDigest:      poolEnvDigest(opts),
 	}
 
 	if err := ap.initialize(ctx, h.effectiveInitTimeout()); err != nil {
@@ -177,6 +187,7 @@ func (p *codexAppProc) openThread(ctx context.Context, opts RunOptions, ephemera
 		if err != nil {
 			return fmt.Errorf("codex thread/start: %w", err)
 		}
+		p.needsInstructions = true
 	}
 
 	var out struct {

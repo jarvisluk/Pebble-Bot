@@ -191,6 +191,8 @@ internal fun ChatMessageList(
     onCollabClick: (String) -> Unit,
     onPreviewMedia: (MessageMedia) -> Unit,
     onOpenStageRef: (ai.pebble.android.data.StageRef) -> Unit = {},
+    bottomContentPadding: androidx.compose.ui.unit.Dp = 112.dp,
+    onLayoutSettled: () -> Unit = {},
 ) {
     val p = LocalPalette.current
     val messagesIsEmpty = isEmptyMessages
@@ -245,7 +247,7 @@ internal fun ChatMessageList(
             start = hPad,
             end = hPad,
             top = 12.dp,
-            bottom = 112.dp,
+            bottom = bottomContentPadding,
         ),
         verticalArrangement = Arrangement.spacedBy(6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -279,24 +281,30 @@ internal fun ChatMessageList(
             }
         }
 
+        val visibleEntries = timelineEntries.filterNot { entry ->
+            entry is TimelineEntry.Message &&
+                entry.msg.role == "assistant" &&
+                heldFinalMsgId == entry.msg.id &&
+                departingInterim != null
+        }
         val liveInsertIdx = if (currentLive != null && bot?.compacting != true) {
-            findLiveTurnInsertIndex(timelineEntries, currentLive.sessionId, currentLive.turn)
+            findLiveTurnInsertIndex(visibleEntries, currentLive.sessionId, currentLive.turn)
         } else {
-            timelineEntries.size
+            visibleEntries.size
         }
-        val entriesBeforeLive = if (liveInsertIdx < timelineEntries.size) {
-            timelineEntries.subList(0, liveInsertIdx)
+        val entriesBeforeLive = if (liveInsertIdx < visibleEntries.size) {
+            visibleEntries.subList(0, liveInsertIdx)
         } else {
-            timelineEntries
+            visibleEntries
         }
-        val entriesAfterLive = if (liveInsertIdx < timelineEntries.size) {
-            timelineEntries.subList(liveInsertIdx, timelineEntries.size)
+        val entriesAfterLive = if (liveInsertIdx < visibleEntries.size) {
+            visibleEntries.subList(liveInsertIdx, visibleEntries.size)
         } else {
             emptyList()
         }
 
         itemsIndexed(entriesBeforeLive, key = { _, e -> e.id }) { i, entry ->
-            val prevEntry = if (i > 0) timelineEntries[i - 1] else null
+            val prevEntry = if (i > 0) visibleEntries[i - 1] else null
             val showStamp = shouldShowStamp(entry.createdAt, prevEntry?.createdAt)
             val switchedSide = !showStamp && prevEntry != null && run {
                 val a = timelineEntrySide(prevEntry)
@@ -363,23 +371,21 @@ internal fun ChatMessageList(
                         }
                     }
                     is TimelineEntry.Message -> {
-                        if (!(entry.msg.role == "assistant" && heldFinalMsgId == entry.msg.id && departingInterim != null)) {
-                            MessageBubble(
-                                store = store,
-                                msg = entry.msg,
-                                soft = pal.soft,
-                                onPreviewMedia = onPreviewMedia,
-                                botId = botId,
-                                inSidebar = inDesktopSidebar,
-                                onOpenStageRef = onOpenStageRef,
-                            )
-                        }
+                        MessageBubble(
+                            store = store,
+                            msg = entry.msg,
+                            soft = pal.soft,
+                            onPreviewMedia = onPreviewMedia,
+                            botId = botId,
+                            inSidebar = inDesktopSidebar,
+                            onOpenStageRef = onOpenStageRef,
+                        )
                     }
                 }
             }
         }
 
-        if (currentLive != null && bot?.compacting != true && liveInsertIdx < timelineEntries.size) {
+        if (currentLive != null && bot?.compacting != true && liveInsertIdx < visibleEntries.size) {
             item(key = "busy_indicator") {
                 Box(
                     modifier = Modifier
@@ -401,7 +407,7 @@ internal fun ChatMessageList(
         if (entriesAfterLive.isNotEmpty()) {
             itemsIndexed(entriesAfterLive, key = { _, e -> e.id }) { offset, entry ->
                 val globalIdx = liveInsertIdx + offset
-                val prevEntry = if (globalIdx > 0) timelineEntries[globalIdx - 1] else null
+                val prevEntry = if (globalIdx > 0) visibleEntries[globalIdx - 1] else null
                 val showStamp = shouldShowStamp(entry.createdAt, prevEntry?.createdAt)
                 val switchedSide = !showStamp && prevEntry != null && run {
                     val a = timelineEntrySide(prevEntry)
@@ -426,9 +432,7 @@ internal fun ChatMessageList(
                                 .padding(top = 6.dp, bottom = 2.dp),
                         )
                     }
-                    if (entry is TimelineEntry.Message &&
-                        !(entry.msg.role == "assistant" && heldFinalMsgId == entry.msg.id && departingInterim != null)
-                    ) {
+                    if (entry is TimelineEntry.Message) {
                         MessageBubble(
                             store = store,
                             msg = entry.msg,
@@ -469,7 +473,7 @@ internal fun ChatMessageList(
                 }
             }
         } else if (currentLive != null) {
-            if (liveInsertIdx >= timelineEntries.size) {
+            if (liveInsertIdx >= visibleEntries.size) {
                 item(key = "busy_indicator") {
                     Box(
                         modifier = Modifier
@@ -501,10 +505,14 @@ internal fun ChatMessageList(
                         store = store,
                         snapshot = snap,
                         inSidebar = inDesktopSidebar,
-                        onSwap = { heldFinalMsgId = null },
+                        onSwap = {
+                            heldFinalMsgId = null
+                            onLayoutSettled()
+                        },
                         onDone = {
                             heldFinalMsgId = null
                             departingInterim = null
+                            onLayoutSettled()
                         },
                     )
                 }

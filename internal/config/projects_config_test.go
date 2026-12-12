@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/project"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -242,5 +243,79 @@ func TestValidateProjectsAndPortableSync(t *testing.T) {
 	}
 	if !strings.Contains(diskStr, "Synced description") {
 		t.Fatalf("expected portable description merged to disk:\n%s", diskStr)
+	}
+}
+
+func TestBotAllowedProjectsNormalizeValidateAndCanAccess(t *testing.T) {
+	unrestricted := BotConfig{ID: "open"}
+	if !unrestricted.CanAccessProject("alpha") || !unrestricted.CanAccessProject("") {
+		t.Fatal("expected empty AllowedProjects to be unrestricted")
+	}
+
+	blankOnly := BotConfig{ID: "blank", AllowedProjects: []string{"  ", ""}}
+	if !blankOnly.CanAccessProject("alpha") {
+		t.Fatal("expected blank-only AllowedProjects to be treated as unrestricted")
+	}
+	if norm, err := NormalizeAllowedProjects([]string{" ", ""}); err != nil || norm != nil {
+		t.Fatalf("NormalizeAllowedProjects(blank) = (%v, %v), want (nil, nil)", norm, err)
+	}
+
+	norm, err := NormalizeAllowedProjects([]string{" alpha ", "beta", "alpha", "", "  Proj_1  "})
+	if err != nil {
+		t.Fatalf("NormalizeAllowedProjects failed: %v", err)
+	}
+	want := []string{"alpha", "beta", "Proj_1"}
+	if !slices.Equal(norm, want) {
+		t.Fatalf("NormalizeAllowedProjects = %v, want %v", norm, want)
+	}
+
+	restricted := BotConfig{ID: "qa", AllowedProjects: []string{" alpha ", "Proj_1"}}
+	if !restricted.CanAccessProject("alpha") || !restricted.CanAccessProject(" alpha ") || !restricted.CanAccessProject("Proj_1") {
+		t.Fatal("expected listed project IDs to be permitted")
+	}
+	if restricted.CanAccessProject("beta") || restricted.CanAccessProject("") {
+		t.Fatal("expected unlisted or empty project ID to be denied")
+	}
+
+	for _, bad := range [][]string{
+		{"../escape"},
+		{"bad id"},
+		{"repo.git"},
+		{".hidden"},
+		{"alpha", "bad/slash"},
+	} {
+		if _, err := NormalizeAllowedProjects(bad); err == nil {
+			t.Fatalf("expected NormalizeAllowedProjects(%v) to fail", bad)
+		}
+	}
+
+	root := t.TempDir()
+	cfgDir := filepath.Join(root, "config")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(cfgDir, "bots.json")
+	raw := `{
+  "bots": [
+    {
+      "id": "qa",
+      "name": "QA",
+      "workspace": "./workspaces/qa",
+      "allowedProjects": ["demo-app", "mobile-app"]
+    }
+  ]
+}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := Load(root, cfgPath)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if !slices.Equal(cfg.Bots[0].AllowedProjects, []string{"demo-app", "mobile-app"}) {
+		t.Fatalf("loaded AllowedProjects = %v", cfg.Bots[0].AllowedProjects)
+	}
+	if !cfg.Bots[0].CanAccessProject("demo-app") || cfg.Bots[0].CanAccessProject("other") {
+		t.Fatalf("unexpected CanAccessProject result on loaded bot: %+v", cfg.Bots[0])
 	}
 }

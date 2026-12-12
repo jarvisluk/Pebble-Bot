@@ -81,7 +81,7 @@ func TestBuildIsolatedOpenCodeConfigSystemPromptAppend(t *testing.T) {
 	if !ok || len(rawInstr) == 0 {
 		t.Fatalf("expected instructions entry in opencode config, got %#v", doc["instructions"])
 	}
-	appendFile := filepath.Join(tmpDir, "system-append.md")
+	appendFile := filepath.Join(tmpDir, "instructions.md")
 	found := false
 	for _, it := range rawInstr {
 		if s, _ := it.(string); s == appendFile {
@@ -94,13 +94,13 @@ func TestBuildIsolatedOpenCodeConfigSystemPromptAppend(t *testing.T) {
 	}
 	body, err := os.ReadFile(appendFile)
 	if err != nil {
-		t.Fatalf("read system-append.md: %v", err)
+		t.Fatalf("read instructions.md: %v", err)
 	}
 	if !strings.Contains(string(body), "Follow AGENTS.md.") {
-		t.Fatalf("unexpected system-append.md content: %q", string(body))
+		t.Fatalf("unexpected instructions.md content: %q", string(body))
 	}
 
-	// TextOnly must not include system-append.md.
+	// TextOnly must not include instructions.md.
 	tmp2, _, cfg2, err := buildIsolatedOpenCodeConfig(RunOptions{
 		Bot:                config.BotConfig{ID: "coder", Workspace: ws},
 		TextOnly:           true,
@@ -110,7 +110,7 @@ func TestBuildIsolatedOpenCodeConfigSystemPromptAppend(t *testing.T) {
 		t.Fatalf("buildIsolatedOpenCodeConfig textOnly: %v", err)
 	}
 	defer os.RemoveAll(tmp2)
-	if strings.Contains(string(cfg2), "system-append.md") {
-		t.Fatalf("textOnly config must not reference system-append.md: %s", string(cfg2))
+	if strings.Contains(string(cfg2), "instructions.md") {
+		t.Fatalf("textOnly config must not reference instructions.md: %s", string(cfg2))
 	}
 }

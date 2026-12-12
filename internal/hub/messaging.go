@@ -20,6 +20,21 @@ type SendOptions struct {
 	OnToolUse func(toolName string)
 
 	autoCompact bool
+	displayText string
+}
+
+func isInternalSystemWakeupSource(opts SendOptions) bool {
+	if opts.FromBotID != "" {
+		return false
+	}
+	if opts.autoCompact {
+		return true
+	}
+	src := strings.TrimSpace(opts.Source)
+	return src == "ripple" || strings.HasPrefix(src, "ripple:") ||
+		src == "task" || strings.HasPrefix(src, "task:") ||
+		src == "routine" || strings.HasPrefix(src, "routine:") ||
+		src == "system" || strings.HasPrefix(src, "system:")
 }
 
 var askCmdRe = regexp.MustCompile(`(?s)^/ask\s+([a-zA-Z0-9_-]+)\s+(.+)$`)
@@ -188,6 +203,9 @@ func (h *Hub) leaveSyncCall(fromBotID, toBotID string) {
 }
 
 func (h *Hub) appendMessage(msg state.ChatMessage) state.ChatMessage {
+	if strings.TrimSpace(msg.OriginHost) == "" {
+		msg.OriginHost = h.HostID()
+	}
 	var (
 		saved state.ChatMessage
 		err   error
@@ -606,7 +624,9 @@ func (h *Hub) HandleInput(ctx context.Context, botID, rawInput string, opts Send
 		if err != nil {
 			return nil, err
 		}
-		return h.Send(ctx, botID, buildCoordinatorDirectivePrompt(*r, goal), opts)
+		sendOpts := opts
+		sendOpts.displayText = input
+		return h.Send(ctx, botID, buildCoordinatorDirectivePrompt(*r, goal), sendOpts)
 	}
 
 	if m := askCmdRe.FindStringSubmatch(input); len(m) == 3 {
@@ -697,7 +717,9 @@ func (h *Hub) HandleInputAsync(botID, rawInput string, opts SendOptions) (*harne
 		if err != nil {
 			return nil, "", false, err
 		}
-		msgID, err := h.SendAsync(botID, buildCoordinatorDirectivePrompt(*r, goal), opts)
+		sendOpts := opts
+		sendOpts.displayText = input
+		msgID, err := h.SendAsync(botID, buildCoordinatorDirectivePrompt(*r, goal), sendOpts)
 		if err != nil {
 			return nil, "", false, err
 		}
@@ -983,23 +1005,46 @@ func (h *Hub) enqueueTurnJob(ctx context.Context, botID, prompt string, opts Sen
 		h.inboundAttsMu.Unlock()
 	}
 
-	userMsg := h.appendMessage(state.ChatMessage{
-		BotID:     botID,
-		SessionID: queuedSessID,
-		Turn:      queuedTurn,
-		Role:      role,
-		From:      from,
-		To:        to,
-		Text:      prompt,
-		Media:     media,
-	})
+	persistedText := prompt
+	if strings.TrimSpace(opts.displayText) != "" {
+		persistedText = opts.displayText
+	}
 
+	var userMsg state.ChatMessage
+	internalWakeup := isInternalSystemWakeupSource(opts)
+	if internalWakeup {
+		userMsg = h.appendInternalMessage(state.ChatMessage{
+			BotID:     botID,
+			SessionID: queuedSessID,
+			Turn:      queuedTurn,
+			From:      from,
+			To:        to,
+			Text:      persistedText,
+			Media:     media,
+		})
+	} else {
+		userMsg = h.appendMessage(state.ChatMessage{
+			BotID:     botID,
+			SessionID: queuedSessID,
+			Turn:      queuedTurn,
+			Role:      role,
+			From:      from,
+			To:        to,
+			Text:      persistedText,
+			Media:     media,
+		})
+	}
+
+	jobUserMsgID := userMsg.ID
+	if internalWakeup {
+		jobUserMsgID = ""
+	}
 	job := turnJob{
 		ctx:             ctx,
 		prompt:          prompt,
 		attachments:     atts,
 		opts:            opts,
-		userMsgID:       userMsg.ID,
+		userMsgID:       jobUserMsgID,
 		queuedSessionID: queuedSessID,
 	}
 	if withResp {
@@ -1060,16 +1105,71 @@ func (h *Hub) Interrupt(botID string) (bool, error) {
 		cancel(errTurnUserStopped)
 		interrupted = true
 	}
-	if h.cancelIsolatedByBot(botID) > 0 {
-		interrupted = true
-	}
-	if h.cancelTasksByBot(botID) > 0 {
+	if h.cancelDesktopTasksByBot(botID) > 0 {
 		interrupted = true
 	}
 	if interrupted {
-		h.desktop.CancelTakeoversByBot(botID)
-		h.CancelApprovalsByBot(botID)
-		h.CancelQuestionsByBot(botID)
+		if h.desktop != nil {
+			h.desktop.CancelTakeoversByBot(botID)
+		}
+		h.cancelMainSessionApprovalsByBot(botID)
+		h.cancelMainSessionQuestionsByBot(botID)
 	}
 	return interrupted, nil
+}
+
+func (h *Hub) cancelMainSessionApprovalsByBot(botID string) int {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return 0
+	}
+	h.approvalsMu.Lock()
+	var cancelled []*pendingApprovalEntry
+	for id, entry := range h.approvals {
+		if entry.item.BotID == botID && strings.TrimSpace(entry.item.TaskID) == "" {
+			delete(h.approvals, id)
+			cancelled = append(cancelled, entry)
+		}
+	}
+	items := h.listApprovalsLocked("")
+	h.approvalsMu.Unlock()
+
+	for _, entry := range cancelled {
+		select {
+		case entry.ch <- harness.PermissionResponse{Decision: "cancelled", Reason: "cancelled"}:
+		default:
+		}
+	}
+	if len(cancelled) > 0 {
+		h.broadcastApprovals(items)
+	}
+	return len(cancelled)
+}
+
+func (h *Hub) cancelMainSessionQuestionsByBot(botID string) int {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return 0
+	}
+	h.questionsMu.Lock()
+	var cancelled []*pendingQuestionEntry
+	for id, entry := range h.questions {
+		if entry.item.BotID == botID && strings.TrimSpace(entry.item.TaskID) == "" {
+			delete(h.questions, id)
+			cancelled = append(cancelled, entry)
+		}
+	}
+	items := h.listQuestionsLocked("")
+	h.questionsMu.Unlock()
+
+	for _, entry := range cancelled {
+		select {
+		case entry.ch <- harness.QuestionResponse{Cancelled: true}:
+		default:
+		}
+	}
+	if len(cancelled) > 0 {
+		h.broadcastQuestions(items)
+	}
+	return len(cancelled)
 }

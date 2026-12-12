@@ -32,21 +32,21 @@ pebble settings get                  # [Admin-only] Global defaults (defaultHarn
 pebble settings get --fresh          # [Admin-only] Refresh cached harness auth status
 ```
 
-> **Scoped Bot Token vs Admin CLI**: Inside bot turns, Pebble injects a hub-issued bot-scoped token (`pbl_s_...`). Bot-scoped tokens can read bots, models (`pebble settings models`), desktop focus/targets (`pebble desktop focus`, `pebble desktop targets`), memory, sessions, tasks, inspect synced Git projects and project context (`pebble project list|get|status|log|diff|context`), trigger safe relay sync (`pebble project sync`), and manage the bot's own routines. Commands that mutate hub/bot/project configuration (`pebble settings get|set`, `pebble bot create|update|delete`, `pebble project create|add|init|update|delete|remove|attach|checkout`, `pebble memory dream|reindex|embed`, `pebble cache probe|cancel|delete`, `pebble desktop setup|power`, and `pebble update ...`) are **admin-only** (they require operator credentials / master `http.apiToken` and return `403` under a `pbl_s_` bot token). When running inside a bot turn, guide the user or provide the exact operator command rather than bypassing `403`.
+> **Scoped Bot Token vs Admin CLI**: Inside bot turns, Pebble injects a hub-issued bot-scoped token (`pbl_s_...`). Bot-scoped tokens can read bots, models (`pebble settings models`), desktop focus/targets (`pebble desktop focus`, `pebble desktop targets`), memory, sessions, tasks, inspect synced Git projects and project context (`pebble project list|get|status|log|diff|context`), trigger safe relay sync (`pebble project sync`), register/attach safe `hub_mirror` projects from coordinator turns (`pebble project create|add|init|attach` without `credEnvVar`/`external` relay/`clean_current`, with automatic mount & repo deduplication), and manage the bot's own routines. Commands that mutate hub/bot or privileged project configuration (`pebble settings get|set`, `pebble bot create|update|delete`, `pebble project update|delete|remove|checkout`, `pebble memory dream|reindex|embed`, `pebble cache probe|cancel|delete`, `pebble desktop setup|power`, and `pebble update ...`) are **admin-only** (they require operator credentials / master `http.apiToken` and return `403` under a `pbl_s_` bot token). When running inside a bot turn, guide the user or provide the exact operator command rather than bypassing `403`.
 
 ## Safety & Risk Guardrails
 
 1. **Minimum Scope**: When asked to switch "my model" or "your model", change **only the current bot** via `pebble bot update --model ...` (admin-only). Only touch global defaults (`pebble settings set`, admin-only) when the user explicitly asks to change global/default settings for the whole hub.
 2. **Pre-Flight Validation & Dry-Run Preview**:
    - `pebble bot create`, `pebble bot update`, and `pebble settings set` send `validate=1` by default so the hub verifies the target harness is installed/authenticated and the model ID exists in that harness's catalog before mutating config.
-   - **Always run `--dry-run` first** before changing global defaults (check `affectedBots`) or switching a bot's `harness` (check `sessionWillArchive` and resulting `model`).
+   - **Always run `--dry-run` first** before changing global defaults (check `affectedBots`) or switching a bot's `harness` (check resulting `model` and harness compatibility).
    - **Never pass `--force`** unless the user explicitly supplied a custom or unlisted model ID and asked to apply it anyway.
 3. **Record Before/After & Rollback**:
    - Note the previous `harness` / `model` / global value from `bot get` or `settings get` before editing.
    - Verify the post-edit state with `pebble bot get` or `pebble settings get`, then tell the user in 1–2 lines: old vs new value, when it takes effect, and the exact rollback command.
 4. **Confirm Before High-Impact Changes**:
    - Updating hub-wide defaults (`defaultHarness`, `defaultModel`, `defaultModels`, `desktopHarness`, `desktopModel`) that affect multiple inheriting bots (`affectedBots`).
-   - Switching a bot's `harness` (immediately archives the current active session; save unfinished context to `memory/` first, and pass a compatible `--model` or `--inherit-model`).
+   - Switching a bot's `harness` (preserves the active logical session and carries recent messages into the new harness runtime via incremental handoff on the next turn; pass a compatible `--model` or `--inherit-model`).
    - Modifying or deleting another bot (`--id <other-bot>`), or deleting self (`--confirm-self`).
    - Updating `_shared/USER.md`: **always read current content (`pebble settings get`), merge carefully, and write back** — never blindly overwrite existing preferences.
    - Clearing settings (`--clear-default-model`, `--clear-harness-model`, `--clear-desktop-harness`, `--clear-desktop-model`).
@@ -73,7 +73,7 @@ pebble bot update --model <model-id>
 # 3. Revert this bot to inherit the hub default model (admin-only)
 pebble bot update --inherit-model
 
-# 4. Preview switching harness (admin-only; ALWAYS dry-run first; archives current session!)
+# 4. Preview switching harness (admin-only; ALWAYS dry-run first; preserves active logical session with incremental handoff)
 pebble bot update --harness <harness> --inherit-model --dry-run
 pebble bot update --harness <harness> --model <model-id> --dry-run
 pebble bot update --harness <harness> --inherit-model
@@ -82,10 +82,10 @@ pebble bot update --harness <harness> --inherit-model
 ### Timing & Harness Compatibility Notes
 
 - **Next-Turn Activation**: Model changes are persisted immediately and take effect on the **next turn** without resetting the active session on `opencode`, `claude`, `pi`, `dsh`, `agy`, and `codex`.
-- **Generic ACP Harnesses**: `codebuddy`, `qoder`, `trae`, and `grok` currently run with each CLI's own configured model rather than per-bot `model` overrides.
+- **Generic ACP Harnesses**: `codebuddy`, `qoder`, `trae`, and `grok` apply per-bot `model` overrides on a best-effort basis via ACP `session/set_model` or `session/set_config_option` when advertised by the CLI, falling back gracefully to each CLI's configured model.
 - **Model ID Format**: Always copy model IDs verbatim from `pebble settings models --harness <h>`.
 - **Empty Inherited Fallback**: On `opencode` and `pi`, using `--inherit-model` when the hub default resolves to `""` preserves the existing session's current model until the session rotates or restarts.
-- **Harness Switch Archives Session**: Changing `harness` via `pebble bot update --harness <h>` immediately archives the active session (`reason=harness_changed`) and starts a fresh session on the next turn; use `recall_session` on the next turn if prior context is needed.
+- **Harness Switch Preserves Logical Session**: Changing `harness` via `pebble bot update --harness <h>` keeps the active logical session open and binds the new harness runtime on the next turn with incremental handoff of recent messages (use `recall_session` only if older earlier-session context is needed).
 
 ## Global Settings (Admin-Only)
 
@@ -142,7 +142,7 @@ pebble ripple add --id <rippleId> --alias worker --project <projectId> --from-re
 
 ### Project Sync Guardrails
 
-- **Scoped Bot vs Admin Boundary**: Bot-scoped tokens (`pbl_s_...`) may call `pebble project list|get|status|log|diff|context` and `pebble project sync`. Registering, attaching, checking out, updating, or removing projects (`pebble project create|add|init|attach|checkout|update|delete|remove`) is **admin-only** (`403` under bot tokens). Inside `PEBBLE_MCP_ROLE=computer_use`, all `pebble project` commands are denied.
+- **Scoped Bot vs Admin Boundary**: Bot-scoped tokens (`pbl_s_...`) may call `pebble project list|get|status|log|diff|context` and `pebble project sync` (subject to `allowedProjects`). Coordinator bots (without `PEBBLE_TASK_ID`) may also safely register or attach projects via `pebble project create|add|init --attach-path <dir>` and `pebble project attach` (restricted to `hub_mirror` mode, no `credEnvVar` / `file://` upstream / `clean_current`, subject to `allowedProjects`, and automatically deduplicating already-mounted paths, symlinks, linked worktrees, or repos matching an existing `rootCommit`/`canonicalOrigin`). Sub-bots (`PEBBLE_TASK_ID` set) cannot create or attach projects. Updating, removing, or checking out projects (`pebble project update|delete|remove|checkout`) remains **admin-only** (`403` under bot tokens). Inside `PEBBLE_MCP_ROLE=computer_use`, all `pebble project` commands are denied.
 - **Never Auto-Push to Upstream**: Pebble mirrors `upstream.url` read-only into `refs/upstream/*` and **never** pushes to GitHub or any upstream remote automatically. Pushing upstream remains an explicit user/repository action.
 - **Credential Hygiene**: Never embed tokens or passwords in `--upstream-url` or `--relay-url`; pass environment variable *names* via `--upstream-cred-env` / `--relay-cred-env` instead.
 
@@ -246,10 +246,10 @@ By default (`PEBBLE_MCP_TOOLSET=core`, when unset), `tools/list` exposes **10 co
   - `pebble project diff --id <projectId> --from <ref> --to <ref> [--max-bytes 2097152]`
   - `pebble project context [--id <projectId>] [--node <nodeId>] [--workspace-id <wsId>] [--path <dir>] [--ref <ref>] [--max-chars N] [--format markdown|json]` (read project `AGENTS.md`/`CLAUDE.md`, rules, skills, subagents, and key doc index from local mount, remote node, or Hub mirror)
   - `pebble project sync --id <projectId> [--node <nodeId>] [--direction both|push|fetch] [--no-upstream] [--auto-ff off|non_current|clean_current]`
-  - `pebble project create|add|init --id <projectId> [--name <name>] [--description <desc>] [--default-branch <b>] [--upstream-url <url>] [--upstream-cred-env <VAR>] [--upstream-interval <sec>] [--mirror-fetch=true|false] [--relay-mode hub_mirror|external] [--relay-url <url>] [--ref-namespace <ns>] [--relay-cred-env <VAR>] [--auto-push=true|false] [--auto-fetch=true|false] [--interval <sec>] [--auto-ff off|non_current|clean_current] [--shadow-wip] [--attach-path <dir>] [--attach-node <nodeId>] [--attach-workspace-id <wsId>]` (admin-only)
+  - `pebble project create|add|init [--id <projectId>] [--name <name>] [--description <desc>] [--default-branch <b>] [--upstream-url <url>] [--upstream-cred-env <VAR>] [--upstream-interval <sec>] [--mirror-fetch=true|false] [--relay-mode hub_mirror|external] [--relay-url <url>] [--ref-namespace <ns>] [--relay-cred-env <VAR>] [--auto-push=true|false] [--auto-fetch=true|false] [--interval <sec>] [--auto-ff off|non_current|clean_current] [--shadow-wip] [--attach-path <dir>] [--attach-node <nodeId>] [--attach-workspace-id <wsId>]` (coordinator-safe with `hub_mirror` & no `credEnvVar`, auto-deduplicates existing mounts/repos; `external`/`credEnvVar`/`clean_current` admin-only)
   - `pebble project update --id <projectId> [--name ...] [--description ...] [--default-branch ...] [--relay-mode ...] [--relay-url ...] [--ref-namespace ...] [--relay-cred-env ...] [--upstream-url ...] [--upstream-cred-env ...] [--upstream-interval ...] [--mirror-fetch=true|false] [--auto-push=true|false] [--auto-fetch=true|false] [--interval ...] [--auto-ff ...] [--shadow-wip=true|false]` (admin-only)
   - `pebble project delete|remove --id <projectId> [--delete-mirror]` (admin-only)
-  - `pebble project attach --id <projectId> [--node <nodeId>] [--workspace-id <wsId>] [--path <dir>] [--sync-enabled=true|false] [--auto-ff <mode>] [--shadow-wip=true|false]` (admin-only)
+  - `pebble project attach --id <projectId> [--node <nodeId>] [--workspace-id <wsId>] [--path <dir>] [--sync-enabled=true|false] [--auto-ff <mode>] [--shadow-wip=true|false]` (coordinator-safe without `clean_current`, auto-deduplicates existing mounts)
   - `pebble project checkout --id <projectId> --dir <targetDir> [--node <nodeId>] [--workspace-name <name>] [--from-ref <ref>] [--branch <name>] [--no-upstream] [--no-register]` (admin-only)
 - **Nodes & Desktop**:
   - `pebble node list`

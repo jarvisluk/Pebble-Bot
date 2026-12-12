@@ -220,7 +220,7 @@ internal fun ChatTopBar(
                         avatar = bot?.avatar,
                         color = bot?.color,
                         busy = bot?.isBusy == true,
-                        interactive = true,
+                        interactive = !canSwitchBot,
                     )
                     Column(
                         modifier = Modifier.weight(1f, fill = false),
@@ -282,7 +282,7 @@ internal fun ChatTopBar(
                         avatar = bot?.avatar,
                         color = bot?.color,
                         busy = bot?.isBusy == true,
-                        interactive = true,
+                        interactive = onOpenBotInfo == null,
                     )
                     Text(
                         text = botName,

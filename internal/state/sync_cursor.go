@@ -70,10 +70,12 @@ func CompareRoutineRunCursor(a, b string) int {
 }
 
 type SyncDelta struct {
-	Messages      []SyncMessageRow `json:"messages,omitempty"`
-	NextMsgCursor int64            `json:"nextMsgCursor"`
-	RoutineRuns   []RoutineRun     `json:"routineRuns,omitempty"`
-	NextRunCursor string           `json:"nextRunCursor,omitempty"`
+	Messages          []SyncMessageRow `json:"messages,omitempty"`
+	NextMsgCursor     int64            `json:"nextMsgCursor"`
+	RoutineRuns       []RoutineRun     `json:"routineRuns,omitempty"`
+	NextRunCursor     string           `json:"nextRunCursor,omitempty"`
+	Sessions          []SyncSessionRow `json:"sessions,omitempty"`
+	NextSessionCursor string           `json:"nextSessionCursor,omitempty"`
 }
 
 func (s *Store) GetMeta(key string) string {
@@ -112,21 +114,80 @@ func (s *Store) setMetaLocked(key, value string) error {
 }
 
 func (s *Store) ExportMessagesSince(afterRowID int64, limit int) ([]SyncMessageRow, int64, error) {
+	return s.ExportMessagesSinceExcludingOrigin(afterRowID, limit, "")
+}
+
+// ExportMessagesSinceExcludingOrigin exports messages after the monotonic local
+// rowid watermark while omitting rows whose origin_host matches excludeOriginHost
+// to prevent bidirectional sync echo amplification.
+// archcheck:allow - local monotonic sync cursor watermark
+func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, excludeOriginHost string) ([]SyncMessageRow, int64, error) {
 	if s == nil || s.reader() == nil {
 		return nil, afterRowID, nil
 	}
 	if limit <= 0 || limit > 1000 {
 		limit = 500
 	}
-	rows, err := s.reader().Query(`
+	excludeOrigin := strings.TrimSpace(excludeOriginHost)
+	if excludeOrigin == "" {
+		rows, err := s.reader().Query(`
+			SELECT id, msg_uid, session_id, bot_id, turn, role, sender, recipient,
+			       text, media_json, stage_json, tools_json, duration_ms, cost_usd,
+			       input_tokens, output_tokens, client_msg_id, origin_host, created_at
+			FROM messages
+			WHERE id > ?
+			ORDER BY id ASC -- archcheck:allow
+			LIMIT ?
+		`, afterRowID, limit)
+		if err != nil {
+			return nil, afterRowID, err
+		}
+		defer rows.Close()
+
+		var out []SyncMessageRow
+		next := afterRowID
+		for rows.Next() {
+			var r SyncMessageRow
+			if err := rows.Scan(
+				&r.RowID, &r.MsgUID, &r.SessionID, &r.BotID, &r.Turn, &r.Role,
+				&r.Sender, &r.Recipient, &r.Text, &r.MediaJSON, &r.StageJSON, &r.ToolsJSON,
+				&r.DurationMs, &r.CostUSD, &r.InputTokens, &r.OutputTokens,
+				&r.ClientMsgID, &r.OriginHost, &r.CreatedAt,
+			); err != nil {
+				return nil, afterRowID, err
+			}
+			r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt)
+			if r.RowID > next {
+				next = r.RowID
+			}
+			out = append(out, r)
+		}
+		return out, next, rows.Err()
+	}
+
+	tx, err := s.reader().Begin()
+	if err != nil {
+		return nil, afterRowID, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var maxID int64
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM messages`).Scan(&maxID); err != nil {
+		return nil, afterRowID, err
+	}
+	if maxID <= afterRowID {
+		return nil, afterRowID, nil
+	}
+
+	rows, err := tx.Query(`
 		SELECT id, msg_uid, session_id, bot_id, turn, role, sender, recipient,
 		       text, media_json, stage_json, tools_json, duration_ms, cost_usd,
 		       input_tokens, output_tokens, client_msg_id, origin_host, created_at
 		FROM messages
-		WHERE id > ?
-		ORDER BY id ASC
+		WHERE id > ? AND id <= ? AND LOWER(TRIM(origin_host)) != LOWER(?)
+		ORDER BY id ASC -- archcheck:allow
 		LIMIT ?
-	`, afterRowID, limit)
+	`, afterRowID, maxID, excludeOrigin, limit)
 	if err != nil {
 		return nil, afterRowID, err
 	}
@@ -144,12 +205,21 @@ func (s *Store) ExportMessagesSince(afterRowID int64, limit int) ([]SyncMessageR
 		); err != nil {
 			return nil, afterRowID, err
 		}
+		r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt)
 		if r.RowID > next {
 			next = r.RowID
 		}
 		out = append(out, r)
 	}
-	return out, next, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, afterRowID, err
+	}
+	// If fewer than limit non-echo rows exist up to maxID, we safely scanned all
+	// rows through maxID (including skipped echo rows) and can advance cursor to maxID.
+	if len(out) < limit && maxID > next {
+		next = maxID
+	}
+	return out, next, nil
 }
 
 func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
@@ -191,7 +261,7 @@ func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 		res, err := stmt.Exec(
 			uid, r.SessionID, r.BotID, r.Turn, r.Role, r.Sender, r.Recipient,
 			r.Text, mediaJSON, r.StageJSON, toolsJSON, r.DurationMs, r.CostUSD,
-			r.InputTokens, r.OutputTokens, r.ClientMsgID, r.OriginHost, r.CreatedAt,
+			r.InputTokens, r.OutputTokens, r.ClientMsgID, r.OriginHost, NormalizeTimestampUTC(r.CreatedAt),
 		)
 		if err != nil {
 			return 0, err
@@ -401,9 +471,15 @@ func (s *Store) RecentMessagesForHandoff(botID string, limit int) ([]SyncMessage
 		SELECT id, msg_uid, session_id, bot_id, turn, role, sender, recipient,
 		       text, media_json, tools_json, duration_ms, cost_usd,
 		       input_tokens, output_tokens, client_msg_id, origin_host, created_at
-		FROM messages
-		WHERE bot_id = ? AND role IN ('user', 'assistant', 'agent_reply') AND text != ''
-		ORDER BY id DESC
+		FROM (
+			SELECT id, msg_uid, session_id, bot_id, turn, role, sender, recipient,
+			       text, media_json, tools_json, duration_ms, cost_usd,
+			       input_tokens, output_tokens, client_msg_id, origin_host,
+			       `+messageNormCreatedAtSQL+` AS created_at
+			FROM messages
+			WHERE bot_id = ? AND role IN ('user', 'assistant', 'agent_reply') AND text != ''
+		) norm
+		ORDER BY created_at DESC, id DESC
 		LIMIT ?
 	`, botID, limit)
 	if err != nil {

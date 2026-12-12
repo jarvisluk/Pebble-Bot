@@ -119,15 +119,15 @@ type AgentContextFile struct {
 }
 
 type AgentStartRequest struct {
-	TaskID         string             `json:"taskId"`
-	DispatchSeq    int64              `json:"dispatchSeq,omitempty"`
-	BotID          string             `json:"botId"`
-	BotName        string             `json:"botName,omitempty"`
-	Harness        string             `json:"harness,omitempty"`
-	Model          string             `json:"model,omitempty"`
-	Agent          string             `json:"agent,omitempty"`
-	PermissionMode string             `json:"permissionMode,omitempty"`
-	SessionID      string             `json:"sessionId,omitempty"`
+	TaskID             string             `json:"taskId"`
+	DispatchSeq        int64              `json:"dispatchSeq,omitempty"`
+	BotID              string             `json:"botId"`
+	BotName            string             `json:"botName,omitempty"`
+	Harness            string             `json:"harness,omitempty"`
+	Model              string             `json:"model,omitempty"`
+	Agent              string             `json:"agent,omitempty"`
+	PermissionMode     string             `json:"permissionMode,omitempty"`
+	SessionID          string             `json:"sessionId,omitempty"`
 	Workdir            string             `json:"workdir,omitempty"`
 	WorkspaceID        string             `json:"workspaceId,omitempty"`
 	Isolation          string             `json:"isolation,omitempty"`
@@ -136,12 +136,12 @@ type AgentStartRequest struct {
 	BaseRef            string             `json:"baseRef,omitempty"`
 	Prompt             string             `json:"prompt"`
 	ContextSummary     string             `json:"contextSummary,omitempty"`
-	ContextFiles       []AgentContextFile `json:"contextFiles,omitempty"`
 	SystemPromptAppend string             `json:"systemPromptAppend,omitempty"`
+	ContextFiles       []AgentContextFile `json:"contextFiles,omitempty"`
 	MCPHubURL          string             `json:"mcpHubUrl,omitempty"`
-	TunnelProxy    string             `json:"tunnelProxy,omitempty"`
-	TimeoutSec     int                `json:"timeoutSec,omitempty"`
-	ExtraEnv       map[string]string  `json:"extraEnv,omitempty"`
+	TunnelProxy        string             `json:"tunnelProxy,omitempty"`
+	TimeoutSec         int                `json:"timeoutSec,omitempty"`
+	ExtraEnv           map[string]string  `json:"extraEnv,omitempty"`
 }
 
 type AgentSendRequest struct {

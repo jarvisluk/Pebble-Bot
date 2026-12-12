@@ -1488,3 +1488,289 @@ func TestRippleAutoPostDoesNotDuplicateBeyond200Posts(t *testing.T) {
 		return false
 	})
 }
+
+func TestRippleCoordinatorWakeCoalescesConcurrentBurst(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	var (
+		mu             sync.Mutex
+		coordPrompts   []string
+		blockNextCoord bool
+		coordEntered   chan struct{}
+		releaseCoord   chan struct{}
+	)
+	th := &taskTestHarness{
+		kind: "rcoalesce",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if opts.ExtraEnv["PEBBLE_TASK_ID"] == "" {
+				mu.Lock()
+				shouldBlock := blockNextCoord
+				blockNextCoord = false
+				entered := coordEntered
+				release := releaseCoord
+				if !shouldBlock {
+					coordPrompts = append(coordPrompts, opts.Prompt)
+				}
+				mu.Unlock()
+				if shouldBlock {
+					close(entered)
+					<-release
+				}
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "coord_coalesce", Text: "ok"}, nil
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "worker_coalesce", Text: "ok"}, nil
+		},
+	}
+
+	h, _ := newTaskTestHub(t, th, nil)
+
+	r, err := h.CreateRipple(ctx, RippleCreateRequest{
+		BotID: "ops",
+		Title: "Burst Coalescing",
+		Goal:  "Verify concurrent @coordinator posts coalesce into one coordinator turn",
+	})
+	if err != nil {
+		t.Fatalf("CreateRipple: %v", err)
+	}
+
+	// 1. Four concurrent @coordinator posts arriving in a burst while coordinator lane is idle
+	// must merge into a single consolidated Coordinator turn containing all 4 posts.
+	startBarrier := make(chan struct{})
+	var wg sync.WaitGroup
+	var seqMu sync.Mutex
+	var maxBurstSeq int64
+	errs := make(chan error, 4)
+
+	for i := 1; i <= 4; i++ {
+		wg.Add(1)
+		idx := i
+		go func() {
+			defer wg.Done()
+			<-startBarrier
+			p, pErr := h.PostRippleBoard(ctx, r.ID, RipplePostRequest{
+				AuthorKind:  state.RippleAuthorWorker,
+				AuthorID:    fmt.Sprintf("tsk_w%d", idx),
+				AuthorAlias: fmt.Sprintf("worker-%d", idx),
+				Kind:        state.RipplePostKindUpdate,
+				Body:        fmt.Sprintf("@coordinator worker-%d finished slice #%d cleanly", idx, idx),
+			})
+			if pErr != nil {
+				errs <- pErr
+				return
+			}
+			seqMu.Lock()
+			if p.Seq > maxBurstSeq {
+				maxBurstSeq = p.Seq
+			}
+			seqMu.Unlock()
+		}()
+	}
+	close(startBarrier)
+	wg.Wait()
+	close(errs)
+	for pErr := range errs {
+		t.Fatalf("concurrent PostRippleBoard failed: %v", pErr)
+	}
+
+	waitCondition(t, 4*time.Second, "consolidated coordinator turn ran", func() bool {
+		cur, gErr := h.GetRipple(r.ID)
+		mu.Lock()
+		n := len(coordPrompts)
+		mu.Unlock()
+		return gErr == nil && cur.CoordinatorReadSeq == maxBurstSeq && n >= 1
+	})
+
+	// Wait past another full coalesce window to confirm no duplicate coordinator turns fire.
+	time.Sleep(250 * time.Millisecond)
+
+	mu.Lock()
+	burstPrompts := append([]string(nil), coordPrompts...)
+	mu.Unlock()
+	if len(burstPrompts) != 1 {
+		t.Fatalf("expected exactly 1 consolidated coordinator turn for 4 concurrent posts, got %d", len(burstPrompts))
+	}
+	for i := 1; i <= 4; i++ {
+		want := fmt.Sprintf("worker-%d finished slice #%d cleanly", i, i)
+		if !strings.Contains(burstPrompts[0], want) {
+			t.Fatalf("consolidated coordinator digest missing %q:\n%s", want, burstPrompts[0])
+		}
+		if strings.Count(burstPrompts[0], want) != 1 {
+			t.Fatalf("expected %q once in consolidated digest, got %d:\n%s", want, strings.Count(burstPrompts[0], want), burstPrompts[0])
+		}
+	}
+
+	// 2. While the coordinator botLane is busy on an in-flight turn, @coordinator posts and
+	// failure alerts arriving across multiple coalesce windows merge into one follow-up turn.
+	h.setRippleCoordWakeWindow(45 * time.Millisecond)
+
+	coordEntered = make(chan struct{})
+	releaseCoord = make(chan struct{})
+	mu.Lock()
+	blockNextCoord = true
+	promptsBeforeBusy := len(coordPrompts)
+	mu.Unlock()
+
+	busyDone := make(chan error, 1)
+	go func() {
+		_, sErr := h.Send(ctx, "ops", "user blocking turn", SendOptions{Source: "web"})
+		busyDone <- sErr
+	}()
+	<-coordEntered
+
+	if _, err := h.PostRippleBoard(ctx, r.ID, RipplePostRequest{
+		AuthorKind:  state.RippleAuthorWorker,
+		AuthorID:    "tsk_w1",
+		AuthorAlias: "worker-1",
+		Kind:        state.RipplePostKindUpdate,
+		Body:        "@coordinator busy-wave update A",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(70 * time.Millisecond)
+
+	if _, err := h.PostRippleBoard(ctx, r.ID, RipplePostRequest{
+		AuthorKind:  state.RippleAuthorWorker,
+		AuthorID:    "tsk_w2",
+		AuthorAlias: "worker-2",
+		Kind:        state.RipplePostKindUpdate,
+		Body:        "@coordinator busy-wave update B",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(70 * time.Millisecond)
+
+	h.notifyRippleWorkerFailed(state.BotTask{
+		RippleID: r.ID,
+		Alias:    "worker-3",
+	}, "simulated worker crash")
+
+	lastBusyPost, err := h.store.LatestRipplePost(r.ID)
+	if err != nil || lastBusyPost == nil {
+		t.Fatalf("LatestRipplePost: %v", err)
+	}
+
+	close(releaseCoord)
+	if sErr := <-busyDone; sErr != nil {
+		t.Fatalf("blocking Send failed: %v", sErr)
+	}
+
+	waitCondition(t, 4*time.Second, "single follow-up coordinator turn after busy lane cleared", func() bool {
+		cur, gErr := h.GetRipple(r.ID)
+		mu.Lock()
+		n := len(coordPrompts)
+		mu.Unlock()
+		return gErr == nil && cur.CoordinatorReadSeq == lastBusyPost.Seq && n > promptsBeforeBusy
+	})
+	time.Sleep(150 * time.Millisecond)
+
+	mu.Lock()
+	busyFollowUps := append([]string(nil), coordPrompts[promptsBeforeBusy:]...)
+	mu.Unlock()
+	if len(busyFollowUps) != 1 {
+		t.Fatalf("expected 1 consolidated follow-up turn after busy lane, got %d", len(busyFollowUps))
+	}
+	for _, want := range []string{"busy-wave update A", "busy-wave update B", "Member @worker-3 failed: simulated worker crash"} {
+		if !strings.Contains(busyFollowUps[0], want) {
+			t.Fatalf("expected busy-lane follow-up digest to include %q, got:\n%s", want, busyFollowUps[0])
+		}
+	}
+
+	// 3. P0 cursor safety: failed SendAsync during coalesced flush must NOT advance CoordinatorReadSeq.
+	extraPost, err := h.PostRippleBoard(ctx, r.ID, RipplePostRequest{
+		AuthorKind:   state.RippleAuthorWorker,
+		AuthorID:     "tsk_w4",
+		AuthorAlias:  "worker-4",
+		Kind:         state.RipplePostKindUpdate,
+		Body:         "@coordinator unread post for failed-send test",
+		SuppressWake: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeFail, _ := h.GetRipple(r.ID)
+	badRipple := *beforeFail
+	badRipple.BotID = "nonexistent-bot"
+	h.wakeRippleCoordinator(badRipple, *extraPost)
+	time.Sleep(120 * time.Millisecond)
+	afterFail, _ := h.GetRipple(r.ID)
+	if afterFail.CoordinatorReadSeq != beforeFail.CoordinatorReadSeq {
+		t.Fatalf("CoordinatorReadSeq advanced on failed coalesced SendAsync: before=%d after=%d", beforeFail.CoordinatorReadSeq, afterFail.CoordinatorReadSeq)
+	}
+}
+
+func TestRippleCoordinatorWakeCancelledCleanlyOnHubClose(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	var coordCalls atomic.Int32
+	th := &taskTestHarness{
+		kind: "rclosewake",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if opts.ExtraEnv["PEBBLE_TASK_ID"] == "" {
+				coordCalls.Add(1)
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_close", Text: "ok"}, nil
+		},
+	}
+
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgStore, err := state.NewMessageStore(filepath.Join(tmp, "messages"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(th)
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		MessagesDir: filepath.Join(tmp, "messages"),
+		Bots: []config.BotConfig{
+			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "ops"), Harness: th.Kind()},
+		},
+	}
+	h := New(cfg, store, msgStore, reg)
+	h.setRippleCoordWakeWindow(5 * time.Second)
+
+	r, err := h.CreateRipple(ctx, RippleCreateRequest{
+		BotID: "ops",
+		Title: "Shutdown Cancel",
+		Goal:  "Verify pending wake timer stops promptly on Hub.Close",
+	})
+	if err != nil {
+		h.Close()
+		t.Fatal(err)
+	}
+	if _, err := h.PostRippleBoard(ctx, r.ID, RipplePostRequest{
+		AuthorKind:  state.RippleAuthorWorker,
+		AuthorID:    "tsk_shutdown",
+		AuthorAlias: "w1",
+		Kind:        state.RipplePostKindUpdate,
+		Body:        "@coordinator pending wake before shutdown",
+	}); err != nil {
+		h.Close()
+		t.Fatal(err)
+	}
+
+	if regState := h.rippleCoordWakeReg(false); regState == nil {
+		h.Close()
+		t.Fatal("expected pending coordinator wake registry entry before Close")
+	}
+
+	closeStart := time.Now()
+	h.Close()
+	if elapsed := time.Since(closeStart); elapsed > 2*time.Second {
+		t.Fatalf("Hub.Close waited too long (%v); pending wake timer was not cancelled promptly", elapsed)
+	}
+	if got := coordCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 coordinator turns dispatched after Close cancelled pending wake, got %d", got)
+	}
+	if regAfter := h.rippleCoordWakeReg(false); regAfter != nil {
+		t.Fatalf("expected coordinator wake registry entry removed on Hub.Close")
+	}
+}

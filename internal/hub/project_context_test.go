@@ -486,17 +486,18 @@ func TestLocalExternalWorkdirTaskInjectsBotAndProjectContext(t *testing.T) {
 	}
 	app := opts.SystemPromptAppend
 	idxPlat := strings.Index(app, "# Pebble Sub-bot Worker Guide")
-	idxRole := strings.Index(app, "Bot Role (AGENTS.md):")
 	idxUser := strings.Index(app, "User Preferences (_shared/USER.md):")
 	idxProj := strings.Index(app, "[Supplemental Project Context]")
-	if idxPlat < 0 || idxRole < 0 || idxUser < 0 || idxProj < 0 {
+	if idxPlat < 0 || idxUser < 0 || idxProj < 0 {
 		t.Fatalf("SystemPromptAppend missing expected sections:\n%s", app)
 	}
-	if !(idxPlat < idxRole && idxRole < idxUser && idxUser < idxProj) {
-		t.Fatalf("unexpected section order (plat=%d role=%d user=%d proj=%d):\n%s", idxPlat, idxRole, idxUser, idxProj, app)
+	if !(idxPlat < idxUser && idxUser < idxProj) {
+		t.Fatalf("unexpected section order (plat=%d user=%d proj=%d):\n%s", idxPlat, idxUser, idxProj, app)
 	}
-	if !strings.Contains(app, "Always verify diffs carefully.") {
-		t.Fatalf("missing bot AGENTS.md body in SystemPromptAppend:\n%s", app)
+	// Per P1 persona isolation (docs/rules/orchestration-and-context.md), sub-bot workers
+	// must NOT inherit parent bot AGENTS.md, while still receiving shared USER.md and supplemental project rules.
+	if strings.Contains(app, "Bot Role (AGENTS.md):") || strings.Contains(app, "Always verify diffs carefully.") {
+		t.Fatalf("sub-bot worker SystemPromptAppend must not leak parent bot AGENTS.md:\n%s", app)
 	}
 	if !strings.Contains(app, "Prefer concise Chinese replies.") {
 		t.Fatalf("missing _shared/USER.md body in SystemPromptAppend:\n%s", app)

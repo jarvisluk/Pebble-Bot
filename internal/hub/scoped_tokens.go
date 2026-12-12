@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bot-hub/internal/config"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,13 +14,40 @@ const ScopedTokenPrefix = "pbl_s_"
 const defaultScopedTokenTTL = 24 * time.Hour
 
 type ScopedTokenClaims struct {
-	BotID          string
-	TaskID         string
-	DeviceID       string
-	Role           string
-	CanApprove     bool
-	DynamicApprove bool
-	ExpiresAt      time.Time
+	BotID           string
+	TaskID          string
+	DeviceID        string
+	Role            string
+	CanApprove      bool
+	DynamicApprove  bool
+	AllowedProjects []string
+	ExpiresAt       time.Time
+}
+
+func (h *Hub) botAllowedProjects(botID string) []string {
+	if h == nil || botID == "" {
+		return nil
+	}
+	h.lanesMu.RLock()
+	var raw []string
+	if lane, ok := h.lanes[botID]; ok {
+		raw = config.CloneAllowedProjects(lane.bot.AllowedProjects)
+	} else if h.cfg != nil {
+		for _, b := range h.cfg.Bots {
+			if b.ID == botID {
+				raw = config.CloneAllowedProjects(b.AllowedProjects)
+				break
+			}
+		}
+	}
+	h.lanesMu.RUnlock()
+	if len(raw) == 0 {
+		return nil
+	}
+	if norm, err := config.NormalizeAllowedProjects(raw); err == nil {
+		return norm
+	}
+	return raw
 }
 
 func hashScopedToken(token string) [32]byte {
@@ -43,6 +71,16 @@ func (h *Hub) IssueScopedToken(claims ScopedTokenClaims) string {
 	if strings.EqualFold(claims.Role, "computer_use") {
 		claims.CanApprove = false
 		claims.DynamicApprove = false
+	}
+	if len(claims.AllowedProjects) > 0 {
+		if norm, err := config.NormalizeAllowedProjects(claims.AllowedProjects); err == nil {
+			claims.AllowedProjects = norm
+		} else {
+			claims.AllowedProjects = config.CloneAllowedProjects(claims.AllowedProjects)
+		}
+	}
+	if len(claims.AllowedProjects) == 0 && claims.BotID != "" {
+		claims.AllowedProjects = h.botAllowedProjects(claims.BotID)
 	}
 	now := time.Now()
 	if claims.ExpiresAt.IsZero() {
@@ -162,6 +200,9 @@ func (h *Hub) LookupScopedToken(token string) (ScopedTokenClaims, bool) {
 		delete(h.scopedTokens, key)
 		ok = false
 	}
+	if ok {
+		claims.AllowedProjects = config.CloneAllowedProjects(claims.AllowedProjects)
+	}
 	h.scopedTokensMu.Unlock()
 	if !ok {
 		return ScopedTokenClaims{}, false
@@ -170,6 +211,7 @@ func (h *Hub) LookupScopedToken(token string) (ScopedTokenClaims, bool) {
 		claims.CanApprove = false
 	} else if claims.DynamicApprove && claims.BotID != "" {
 		claims.CanApprove = h.canCoordinatorApprove(claims.BotID)
+		claims.AllowedProjects = h.botAllowedProjects(claims.BotID)
 	}
 	return claims, true
 }

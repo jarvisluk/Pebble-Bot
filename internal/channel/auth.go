@@ -24,15 +24,23 @@ const (
 )
 
 type authPrincipal struct {
-	Kind       principalKind
-	TokenID    string
-	NodeID     string
-	Scopes     []string
-	BotID      string
-	TaskID     string
-	DeviceID   string
-	Role       string
-	CanApprove bool
+	Kind            principalKind
+	TokenID         string
+	NodeID          string
+	Scopes          []string
+	BotID           string
+	TaskID          string
+	DeviceID        string
+	Role            string
+	CanApprove      bool
+	AllowedProjects []string
+}
+
+func (p authPrincipal) canAccessProject(projectID string) bool {
+	if p.Kind != principalScoped {
+		return true
+	}
+	return config.AllowedProjectsPermit(p.AllowedProjects, projectID)
 }
 
 const authPrincipalKey ctxKey = 2
@@ -79,12 +87,13 @@ func (s *HTTPServer) authenticateRequest(r *http.Request, tunneled bool) (authPr
 		if s.hub != nil {
 			if claims, ok := s.hub.LookupScopedToken(got); ok {
 				p := authPrincipal{
-					Kind:       principalScoped,
-					BotID:      claims.BotID,
-					TaskID:     claims.TaskID,
-					DeviceID:   claims.DeviceID,
-					Role:       claims.Role,
-					CanApprove: claims.CanApprove,
+					Kind:            principalScoped,
+					BotID:           claims.BotID,
+					TaskID:          claims.TaskID,
+					DeviceID:        claims.DeviceID,
+					Role:            claims.Role,
+					CanApprove:      claims.CanApprove,
+					AllowedProjects: config.CloneAllowedProjects(claims.AllowedProjects),
 				}
 				if !scopedTokenAllowsRequest(p, r.Method, r.URL.Path) {
 					return authPrincipal{}, http.StatusForbidden, false
@@ -285,6 +294,21 @@ func isScopedProjectRoute(method, reqPath string) bool {
 		case "sync":
 			return method == http.MethodPost
 		}
+	}
+	return false
+}
+
+func isCoordinatorProjectRegisterRoute(method, reqPath string) bool {
+	p := cleanAPIPath(reqPath)
+	if p == "/api/projects" {
+		return method == http.MethodPost
+	}
+	if !strings.HasPrefix(p, "/api/projects/") {
+		return false
+	}
+	parts := strings.Split(strings.TrimPrefix(p, "/api/projects/"), "/")
+	if len(parts) == 2 && isSingleSegment(parts[0]) && parts[1] == "attach" {
+		return method == http.MethodPost
 	}
 	return false
 }
@@ -566,6 +590,9 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 	}
 
 	if p.TaskID == "" {
+		if isCoordinatorProjectRegisterRoute(method, cp) {
+			return true
+		}
 		if cp == "/api/worktrees" && method == http.MethodGet {
 			return true
 		}

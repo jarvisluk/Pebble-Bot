@@ -339,22 +339,14 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		IdleStop:              time.Duration(cfg.Desktop.EffectiveIdleStopMinutes()) * time.Minute,
 		StopOnlyWhenNoWindows: cfg.Desktop.ShouldStopOnlyWhenNoWindows(),
 	}
-	mediaDir := filepath.Join(os.TempDir(), "pebble-media")
+	dbPath := ""
+	if store != nil {
+		dbPath = store.DBPath()
+	}
+	mediaDir := config.MediaDirWithDB(cfg, dbPath)
 	localEmbedDir := filepath.Join(os.TempDir(), "pebble-local-embed")
-	if store != nil && store.DBPath() != "" && store.DBPath() != ":memory:" {
-		stateDir := filepath.Dir(store.DBPath())
-		mediaDir = filepath.Join(stateDir, "media")
-		localEmbedDir = filepath.Join(stateDir, "local-embed")
-	} else if cfg != nil && cfg.StateFile != "" {
-		stateDir := filepath.Dir(cfg.StateFile)
-		mediaDir = filepath.Join(stateDir, "media")
-		localEmbedDir = filepath.Join(stateDir, "local-embed")
-	} else if cfg != nil && cfg.MessagesDir != "" {
-		stateDir := filepath.Dir(cfg.MessagesDir)
-		mediaDir = filepath.Join(stateDir, "media")
-		localEmbedDir = filepath.Join(stateDir, "local-embed")
-	} else if cfg != nil && cfg.ProjectRoot != "" {
-		localEmbedDir = filepath.Join(cfg.ProjectRoot, "state", "local-embed")
+	if sd := config.StateDir(cfg, dbPath); sd != "" {
+		localEmbedDir = filepath.Join(sd, "local-embed")
 	}
 	bgCtx, bgCancel := context.WithCancelCause(context.Background())
 	var memStore *memory.Store
@@ -421,6 +413,30 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		drainNotify:              make(chan struct{}, 1),
 	}
 	h.mirrors = project.NewMirrorManagerFromStateDir(h.stateDir())
+	if h.push != nil {
+		h.push.SetBotLookup(func(botID string) (push.BotProfile, bool) {
+			h.lanesMu.RLock()
+			defer h.lanesMu.RUnlock()
+			lane, ok := h.lanes[botID]
+			if !ok || lane == nil {
+				return push.BotProfile{}, false
+			}
+			idx := -1
+			for i, id := range h.order {
+				if id == botID {
+					idx = i
+					break
+				}
+			}
+			return push.BotProfile{
+				ID:     lane.bot.ID,
+				Name:   lane.bot.Name,
+				Avatar: lane.bot.Avatar,
+				Color:  lane.bot.Color,
+				Index:  idx,
+			}, true
+		})
+	}
 	h.probeRunner = newHubProbeRunner(h)
 	h.cacheProber = cachewindow.NewProber(h.probeRunner)
 	if h.memory != nil && h.memory.LocalLlama() != nil {

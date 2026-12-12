@@ -50,9 +50,10 @@ type TaskUpdateRequest struct {
 }
 
 type TaskReadRequest struct {
-	TaskID   string
-	AfterSeq int64
-	Limit    int
+	TaskID        string
+	AfterSeq      int64
+	Limit         int
+	IncludeChunks bool
 }
 
 type TaskApproveRequest struct {
@@ -200,6 +201,9 @@ func (c *Client) ReadTask(ctx context.Context, req TaskReadRequest) ([]byte, err
 	}
 	if req.Limit > 0 {
 		q.Set("limit", strconv.Itoa(req.Limit))
+	}
+	if !req.IncludeChunks {
+		q.Set("excludeChunks", "1")
 	}
 	evPath := "/api/tasks/" + url.PathEscape(tid) + "/events"
 	if enc := q.Encode(); enc != "" {

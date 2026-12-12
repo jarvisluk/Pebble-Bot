@@ -70,6 +70,7 @@ type Scheduler struct {
 	probeMu            sync.Mutex
 	primaryProbe       func(context.Context) bool
 	peerProbe          func(context.Context, string) bool
+	tailscaleDial      func(context.Context, string) (net.Conn, error)
 	firstUnreachableAt map[string]time.Time
 	probeInterval      time.Duration
 	nowFn              func() time.Time
@@ -97,6 +98,12 @@ func (s *Scheduler) SetPeerProbe(fn func(context.Context, string) bool) {
 	s.probeMu.Lock()
 	s.peerProbe = fn
 	s.firstUnreachableAt = make(map[string]time.Time)
+	s.probeMu.Unlock()
+}
+
+func (s *Scheduler) SetTailscaleDialer(fn func(context.Context, string) (net.Conn, error)) {
+	s.probeMu.Lock()
+	s.tailscaleDial = fn
 	s.probeMu.Unlock()
 }
 
@@ -971,6 +978,7 @@ func (s *Scheduler) probeHigherPeersOnce(ctx context.Context) (anyAlive bool, mi
 	s.probeMu.Lock()
 	peerProbe := s.peerProbe
 	primaryProbe := s.primaryProbe
+	tsDial := s.tailscaleDial
 	s.probeMu.Unlock()
 
 	results := make([]bool, len(targets))
@@ -987,7 +995,7 @@ func (s *Scheduler) probeHigherPeersOnce(ctx context.Context) (anyAlive bool, mi
 			case primaryProbe != nil:
 				results[idx] = primaryProbe(pctx)
 			case peerURL != "__primary__":
-				results[idx] = probeHealthz(pctx, peerURL)
+				results[idx] = probeHealthzWithDialer(pctx, peerURL, tsDial)
 			default:
 				results[idx] = false
 			}
@@ -1078,26 +1086,55 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, sched config.Schedul
 }
 
 func probeHealthz(ctx context.Context, peerURL string) bool {
+	return probeHealthzWithDialer(ctx, peerURL, nil)
+}
+
+func probeHealthzWithDialer(ctx context.Context, peerURL string, tsDial func(context.Context, string) (net.Conn, error)) bool {
 	peerURL = strings.TrimSpace(peerURL)
 	if peerURL == "" {
 		return false
 	}
+	cleanLink, _ := tunnel.ExtractTokenFromLink(peerURL)
+	cleanLink = strings.TrimSpace(cleanLink)
+	lower := strings.ToLower(cleanLink)
+
 	cli := &http.Client{Timeout: 3 * time.Second}
-	healthURL := strings.TrimRight(peerURL, "/") + "/healthz"
-	if strings.HasPrefix(peerURL, "tailcat://") {
-		link, _ := tunnel.ExtractTokenFromLink(peerURL)
-		dial, closeClient, err := tunnel.Connect(ctx, link)
+	healthURL := strings.TrimRight(cleanLink, "/") + "/healthz"
+	switch {
+	case strings.HasPrefix(lower, "tailcat://"):
+		dial, closeClient, err := tunnel.Connect(ctx, cleanLink)
 		if err != nil {
 			return false
 		}
 		defer func() { _ = closeClient() }()
+		tr := &http.Transport{
+			DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) },
+		}
+		defer tr.CloseIdleConnections()
 		cli = &http.Client{
-			Timeout: 3 * time.Second,
-			Transport: &http.Transport{
-				DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) },
-			},
+			Timeout:   3 * time.Second,
+			Transport: tr,
 		}
 		healthURL = "http://tailcat.local/healthz"
+
+	case strings.HasPrefix(lower, "tailscale://"):
+		addr, err := tunnel.ParseTailscaleLink(cleanLink)
+		if err != nil {
+			return false
+		}
+		tr := &http.Transport{}
+		if tsDial != nil {
+			targetAddr := addr
+			tr.DialContext = func(dctx context.Context, _, _ string) (net.Conn, error) {
+				return tsDial(dctx, targetAddr)
+			}
+		}
+		defer tr.CloseIdleConnections()
+		cli = &http.Client{
+			Timeout:   3 * time.Second,
+			Transport: tr,
+		}
+		healthURL = "http://" + addr + "/healthz"
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, healthURL, nil)
 	if err != nil {

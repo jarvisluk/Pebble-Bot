@@ -2,7 +2,6 @@ package channel
 
 import (
 	"bot-hub/internal/desktop"
-	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/protocol"
 	"context"
@@ -103,7 +102,8 @@ func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) 
 
 func (s *HTTPServer) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Target string `json:"target"`
+		Target   string `json:"target"`
+		ClientID string `json:"clientId"`
 		desktop.UnifiedInput
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
@@ -111,6 +111,12 @@ func (s *HTTPServer) handleDesktopInput(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	target := s.resolveDesktopTarget(r, body.Target)
+	coordTarget := s.normalizeCoordTarget(target)
+	clientID := desktopClientIDFromRequest(r, body.ClientID)
+	if err := s.desktopCoord().AllowManualInput(coordTarget, clientID); err != nil {
+		writeControlHeldErr(w, err)
+		return
+	}
 	spec := desktop.ParseTarget(target)
 
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
@@ -385,7 +391,8 @@ func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http
 		s.hub.NotifyTaskTakeoverStarted(body.TaskID, body.Target)
 		defer s.hub.NotifyTaskTakeoverEnded(body.TaskID)
 	}
-	note, err := s.desktopCoord().RequestTakeoverWithTask(ctx, body.Target, body.BotID, botName, body.Reason, body.App, body.TaskID, body.DeviceID)
+	coordTarget := s.normalizeCoordTarget(desktop.NormalizeTarget(body.Target))
+	note, err := s.desktopCoord().RequestTakeoverWithTask(ctx, coordTarget, body.BotID, botName, body.Reason, body.App, body.TaskID, body.DeviceID)
 	if err != nil {
 		writeJSON(w, http.StatusRequestTimeout, map[string]any{"error": err.Error()})
 		return
@@ -420,6 +427,7 @@ func (s *HTTPServer) handleDesktopTask(w http.ResponseWriter, r *http.Request) {
 		Goal       string `json:"goal"`
 		App        string `json:"app"`
 		TimeoutSec int    `json:"timeoutSec"`
+		Async      bool   `json:"async"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
@@ -428,14 +436,15 @@ func (s *HTTPServer) handleDesktopTask(w http.ResponseWriter, r *http.Request) {
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" {
 		body.BotID = p.BotID
 	}
-	res, err, disconnected := runDetached(s.hub, r.Context(), s.hub.TurnContext(), func(ctx context.Context) (*harness.TurnResult, error) {
-		return s.hub.RunDesktopTask(ctx, hub.DesktopTaskRequest{
+	res, err, disconnected := runDetached(s.hub, r.Context(), s.hub.TurnContext(), func(ctx context.Context) (*hub.DesktopTaskResult, error) {
+		return s.hub.RunDesktopTaskResult(ctx, hub.DesktopTaskRequest{
 			BotID:      body.BotID,
 			Target:     body.NodeID,
 			Mode:       body.Mode,
 			Goal:       body.Goal,
 			App:        body.App,
 			TimeoutSec: body.TimeoutSec,
+			Async:      body.Async,
 		})
 	})
 	if disconnected {
@@ -462,21 +471,36 @@ func (s *HTTPServer) handleDesktopTask(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusForbidden
 		case errors.Is(err, hub.ErrBoundDesktopOffline):
 			status = http.StatusServiceUnavailable
+		case errors.Is(err, context.DeadlineExceeded):
+			status = http.StatusGatewayTimeout
 		case strings.Contains(err.Error(), "goal is required"), strings.Contains(err.Error(), "invalid mode"):
 			status = http.StatusBadRequest
 		}
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
+	if res.Async {
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"ok":      true,
+			"async":   true,
+			"taskId":  res.TaskID,
+			"status":  res.Status,
+			"target":  res.Target,
+			"mode":    res.Mode,
+			"message": res.Message,
+		})
+		return
+	}
+	turn := res.Turn
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
-		"botId":      res.BotID,
-		"sessionId":  res.SessionID,
-		"harness":    res.Provider,
-		"model":      res.Model,
-		"text":       res.Text,
-		"tools":      res.Tools,
-		"durationMs": res.DurationMs,
-		"usage":      res.Usage,
+		"botId":      turn.BotID,
+		"sessionId":  turn.SessionID,
+		"harness":    turn.Provider,
+		"model":      turn.Model,
+		"text":       turn.Text,
+		"tools":      turn.Tools,
+		"durationMs": turn.DurationMs,
+		"usage":      turn.Usage,
 	})
 }

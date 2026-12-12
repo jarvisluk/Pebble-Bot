@@ -2100,6 +2100,7 @@
     "notifFgMulti": "{n} 个 Bot 正在运行",
     "notifFgSingle": "{name} 正在执行任务",
     "notifInterrupt": "中断",
+    "notifRecentTools": "最近：{tools}",
     "notifStepDoneOne": "1 步已完成",
     "notifStepOne": "1 步",
     "notifSteps": "{n} 步",

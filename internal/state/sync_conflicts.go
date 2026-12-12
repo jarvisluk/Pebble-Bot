@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -165,4 +166,194 @@ func (s *Store) FindMessageByClientMsgID(botID, clientMsgID string) (string, boo
 		return "", false
 	}
 	return msgUID, true
+}
+
+const portableMetaKey = "sync_portable_meta_v1"
+
+type PortableScheduleMeta struct {
+	UpdatedAt string `json:"updatedAt,omitempty"`
+	UpdatedBy string `json:"updatedBy,omitempty"`
+	Deleted   bool   `json:"deleted,omitempty"`
+	DeletedAt string `json:"deletedAt,omitempty"`
+	Digest    string `json:"digest,omitempty"`
+}
+
+type PortableBotMeta struct {
+	UpdatedAt string                          `json:"updatedAt,omitempty"`
+	UpdatedBy string                          `json:"updatedBy,omitempty"`
+	Deleted   bool                            `json:"deleted,omitempty"`
+	DeletedAt string                          `json:"deletedAt,omitempty"`
+	Digest    string                          `json:"digest,omitempty"`
+	Schedules map[string]PortableScheduleMeta `json:"schedules,omitempty"`
+}
+
+type PortableMetaState struct {
+	Bots map[string]PortableBotMeta `json:"bots,omitempty"`
+}
+
+func (st *PortableMetaState) ensureMaps() {
+	if st.Bots == nil {
+		st.Bots = make(map[string]PortableBotMeta)
+	}
+}
+
+func (s *Store) LoadPortableMeta() (PortableMetaState, error) {
+	out := PortableMetaState{Bots: make(map[string]PortableBotMeta)}
+	if s == nil || s.reader() == nil {
+		return out, nil
+	}
+	var raw string
+	err := s.reader().QueryRow(`SELECT value FROM meta WHERE key = ?`, portableMetaKey).Scan(&raw)
+	if err == sql.ErrNoRows || strings.TrimSpace(raw) == "" {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return PortableMetaState{Bots: make(map[string]PortableBotMeta)}, nil
+	}
+	out.ensureMaps()
+	return out, nil
+}
+
+func (s *Store) SavePortableMeta(st PortableMetaState) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	st.ensureMaps()
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	return s.SetMeta(portableMetaKey, string(raw))
+}
+
+func (s *Store) UpdatePortableMeta(fn func(st *PortableMetaState) error) (PortableMetaState, error) {
+	out := PortableMetaState{Bots: make(map[string]PortableBotMeta)}
+	if s == nil || s.db == nil {
+		if fn != nil {
+			if err := fn(&out); err != nil {
+				return out, err
+			}
+		}
+		return out, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return out, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var raw string
+	qerr := tx.QueryRow(`SELECT value FROM meta WHERE key = ?`, portableMetaKey).Scan(&raw)
+	if qerr != nil && qerr != sql.ErrNoRows {
+		return out, qerr
+	}
+	if strings.TrimSpace(raw) != "" {
+		_ = json.Unmarshal([]byte(raw), &out)
+	}
+	out.ensureMaps()
+
+	if fn != nil {
+		if err := fn(&out); err != nil {
+			return out, err
+		}
+	}
+	out.ensureMaps()
+	encoded, err := json.Marshal(out)
+	if err != nil {
+		return out, err
+	}
+	if _, err := tx.Exec(`
+		INSERT INTO meta(key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value
+	`, portableMetaKey, string(encoded)); err != nil {
+		return out, err
+	}
+	if err := tx.Commit(); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+func (s *Store) RecordBotTombstone(botID, hostID string, at time.Time) error {
+	botID = strings.TrimSpace(botID)
+	if s == nil || botID == "" {
+		return nil
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+	ts := formatFixedUTC(at)
+	hostID = strings.TrimSpace(hostID)
+	_, err := s.UpdatePortableMeta(func(st *PortableMetaState) error {
+		cur := st.Bots[botID]
+		cur.Deleted = true
+		cur.DeletedAt = ts
+		cur.UpdatedAt = ts
+		cur.UpdatedBy = hostID
+		cur.Digest = ""
+		st.Bots[botID] = cur
+		return nil
+	})
+	return err
+}
+
+func (s *Store) RecordScheduleTombstone(botID, scheduleID, hostID string, at time.Time) error {
+	botID = strings.TrimSpace(botID)
+	scheduleID = strings.TrimSpace(scheduleID)
+	if s == nil || botID == "" || scheduleID == "" {
+		return nil
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+	ts := formatFixedUTC(at)
+	hostID = strings.TrimSpace(hostID)
+	_, err := s.UpdatePortableMeta(func(st *PortableMetaState) error {
+		cur := st.Bots[botID]
+		if cur.Schedules == nil {
+			cur.Schedules = make(map[string]PortableScheduleMeta)
+		}
+		cur.Schedules[scheduleID] = PortableScheduleMeta{
+			UpdatedAt: ts,
+			UpdatedBy: hostID,
+			Deleted:   true,
+			DeletedAt: ts,
+		}
+		cur.UpdatedAt = ts
+		cur.UpdatedBy = hostID
+		st.Bots[botID] = cur
+		return nil
+	})
+	return err
+}
+
+func (s *Store) ReassignBotData(oldBotID, newBotID string) error {
+	oldBotID = strings.TrimSpace(oldBotID)
+	newBotID = strings.TrimSpace(newBotID)
+	if s == nil || s.db == nil || oldBotID == "" || newBotID == "" || oldBotID == newBotID {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, stmt := range []string{
+		`UPDATE sessions SET bot_id = ? WHERE bot_id = ?`,
+		`UPDATE messages SET bot_id = ? WHERE bot_id = ?`,
+		`UPDATE routine_runs SET bot_id = ? WHERE bot_id = ?`,
+		`UPDATE bot_tasks SET bot_id = ? WHERE bot_id = ?`,
+	} {
+		if _, err := tx.Exec(stmt, newBotID, oldBotID); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM sync_files WHERE path LIKE ?`, "workspaces/"+oldBotID+"/%"); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
