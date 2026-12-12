@@ -397,7 +397,6 @@ fun ProjectsSettingsTab(
                             scope.launch { loadAll(showError = true) }
                         },
                         enabled = !store.projectsLoading,
-                        modifier = Modifier.size(28.dp),
                     ) {
                         Icon(
                             painter = painterResource(PebbleIcons.Refresh),

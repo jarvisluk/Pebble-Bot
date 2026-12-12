@@ -1076,7 +1076,6 @@ private fun BotListRow(
                     IconButton(
                         onClick = onMoveUp,
                         enabled = canMoveUp,
-                        modifier = Modifier.size(30.dp),
                     ) {
                         Icon(painterResource( PebbleIcons.ArrowUpward),
                             contentDescription = store.t("moveUp"),
@@ -1087,7 +1086,6 @@ private fun BotListRow(
                     IconButton(
                         onClick = onMoveDown,
                         enabled = canMoveDown,
-                        modifier = Modifier.size(30.dp),
                     ) {
                         Icon(painterResource( PebbleIcons.ArrowDownward),
                             contentDescription = store.t("moveDown"),

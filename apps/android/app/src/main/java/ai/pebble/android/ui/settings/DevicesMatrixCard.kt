@@ -203,7 +203,6 @@ fun DevicesMatrixCard(
                             busy = false
                         }
                     },
-                    modifier = Modifier.size(28.dp),
                 ) {
                     Icon(
                         painter = painterResource(PebbleIcons.Refresh),
@@ -846,13 +845,13 @@ private fun HostMatrixPill(
         if (canMoveUp || canMoveDown) {
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 if (canMoveUp) {
-                    IconButton(onClick = { onMove(-1) }, modifier = Modifier.size(26.dp)) {
-                        Icon(painterResource(PebbleIcons.ArrowUpward), contentDescription = null, tint = p.text2, modifier = Modifier.size(14.dp))
+                    IconButton(onClick = { onMove(-1) }) {
+                        Icon(painterResource(PebbleIcons.ArrowUpward), contentDescription = store.t("moveUp"), tint = p.text2, modifier = Modifier.size(16.dp))
                     }
                 }
                 if (canMoveDown) {
-                    IconButton(onClick = { onMove(1) }, modifier = Modifier.size(26.dp)) {
-                        Icon(painterResource(PebbleIcons.ArrowDownward), contentDescription = null, tint = p.text2, modifier = Modifier.size(14.dp))
+                    IconButton(onClick = { onMove(1) }) {
+                        Icon(painterResource(PebbleIcons.ArrowDownward), contentDescription = store.t("moveDown"), tint = p.text2, modifier = Modifier.size(16.dp))
                     }
                 }
             }

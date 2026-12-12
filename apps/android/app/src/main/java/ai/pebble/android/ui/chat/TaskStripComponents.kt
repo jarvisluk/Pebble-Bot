@@ -371,7 +371,6 @@ internal fun BotTasksBlock(
                         }
                     }
                 },
-                modifier = Modifier.size(28.dp),
             ) {
                 Icon(
                     painterResource(PebbleIcons.Refresh),

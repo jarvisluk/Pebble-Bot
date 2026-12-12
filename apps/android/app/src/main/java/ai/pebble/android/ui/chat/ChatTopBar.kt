@@ -251,7 +251,7 @@ internal fun ChatTopBar(
             }
             Spacer(Modifier.weight(1f))
             if (onCloseSidebar != null) {
-                IconButton(onClick = onCloseSidebar, modifier = Modifier.size(28.dp)) {
+                IconButton(onClick = onCloseSidebar) {
                     Icon(painterResource(PebbleIcons.Close), contentDescription = store.t("close"), tint = p.text, modifier = Modifier.size(18.dp))
                 }
             }

@@ -686,7 +686,7 @@ fun DesktopScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
+                            IconButton(onClick = onClose) {
                                 Icon(painterResource(PebbleIcons.ArrowBackIosNew), contentDescription = store.t("close"), tint = p.text, modifier = Modifier.size(20.dp))
                             }
                             IconButton(
@@ -694,12 +694,16 @@ fun DesktopScreen(
                                     if (isWide) showChatSidebarWide = !showChatSidebarWide
                                     else showChatSidebarCompact = !showChatSidebarCompact
                                 },
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(if (showChatSidebar) p.s1 else Color.Transparent),
                             ) {
-                                Icon(painterResource(PebbleIcons.Chat), contentDescription = store.t("deskChatSidebar"), tint = p.text, modifier = Modifier.size(20.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(if (showChatSidebar) p.s1 else Color.Transparent),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(painterResource(PebbleIcons.Chat), contentDescription = store.t("deskChatSidebar"), tint = p.text, modifier = Modifier.size(20.dp))
+                                }
                             }
                         }
                     },
@@ -718,7 +722,7 @@ fun DesktopScreen(
                     actions = {
                         when (activeKind) {
                             StageKind.FILES -> {
-                                IconButton(onClick = { showHiddenFiles = !showHiddenFiles }, modifier = Modifier.size(36.dp)) {
+                                IconButton(onClick = { showHiddenFiles = !showHiddenFiles }) {
                                     Icon(
                                         painter = painterResource(if (showHiddenFiles) PebbleIcons.Visibility else PebbleIcons.VisibilityOff),
                                         contentDescription = store.t("showHiddenFiles"),
@@ -726,12 +730,12 @@ fun DesktopScreen(
                                         modifier = Modifier.size(20.dp),
                                     )
                                 }
-                                IconButton(onClick = { filesRefreshSeq += 1 }, modifier = Modifier.size(36.dp)) {
+                                IconButton(onClick = { filesRefreshSeq += 1 }) {
                                     Icon(painterResource(PebbleIcons.Refresh), contentDescription = store.t("refreshFiles"), tint = p.text, modifier = Modifier.size(20.dp))
                                 }
                             }
                             StageKind.FILE -> {
-                                IconButton(onClick = { filesRefreshSeq += 1 }, modifier = Modifier.size(36.dp)) {
+                                IconButton(onClick = { filesRefreshSeq += 1 }) {
                                     Icon(painterResource(PebbleIcons.Refresh), contentDescription = store.t("refreshFiles"), tint = p.text, modifier = Modifier.size(20.dp))
                                 }
                             }
@@ -740,7 +744,6 @@ fun DesktopScreen(
                                     onClick = {
                                         streaming = !streaming
                                     },
-                                    modifier = Modifier.size(36.dp),
                                 ) {
                                     Icon(
                                         painter = painterResource(if (streaming) PebbleIcons.Pause else PebbleIcons.PlayArrow),
@@ -750,7 +753,7 @@ fun DesktopScreen(
                                     )
                                 }
                                 Box {
-                                    IconButton(onClick = { keyMenuOpen = true }, modifier = Modifier.size(36.dp)) {
+                                    IconButton(onClick = { keyMenuOpen = true }) {
                                         Icon(painterResource(PebbleIcons.Keyboard), contentDescription = store.t("aaInput"), tint = p.text, modifier = Modifier.size(20.dp))
                                     }
                                     DropdownMenu(
@@ -798,7 +801,6 @@ fun DesktopScreen(
                                 }
                                 IconButton(
                                     onClick = { isFullscreen = true },
-                                    modifier = Modifier.size(36.dp),
                                 ) {
                                     Icon(
                                         painter = painterResource(PebbleIcons.OpenInFull),
@@ -808,7 +810,7 @@ fun DesktopScreen(
                                     )
                                 }
                                 Box {
-                                    IconButton(onClick = { settingsMenuOpen = true }, modifier = Modifier.size(36.dp)) {
+                                    IconButton(onClick = { settingsMenuOpen = true }) {
                                         Icon(painterResource(PebbleIcons.Tune), contentDescription = store.t("settings"), tint = p.text, modifier = Modifier.size(20.dp))
                                     }
                                     DropdownMenu(

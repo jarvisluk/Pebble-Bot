@@ -585,7 +585,6 @@ internal fun BoxScope.ChatComposer(
                                     canPasteClipboard = onPasteUris != null && hasClipboardAttachment(context)
                                     attachMenuOpen = true
                                 },
-                                modifier = Modifier.size(44.dp),
                             ) {
                                 Icon(
                                     painter = painterResource(PebbleIcons.Add),
@@ -732,9 +731,7 @@ internal fun BoxScope.ChatComposer(
                                 disabledContainerColor = btnBg,
                                 disabledContentColor = btnFg,
                             ),
-                            modifier = Modifier
-                                .size(40.dp)
-                                .testTag("chat.composer.send"),
+                            modifier = Modifier.testTag("chat.composer.send"),
                         ) {
                             Icon(
                                 painter = painterResource(if (showStop) PebbleIcons.Stop else PebbleIcons.ArrowUpward),
@@ -785,7 +782,6 @@ internal fun ComposerContextRing(
         IconButton(
             onClick = { menuOpen = true },
             modifier = Modifier
-                .size(34.dp)
                 .semantics { contentDescription = desc }
                 .testTag("chat.composer.contextRing"),
         ) {

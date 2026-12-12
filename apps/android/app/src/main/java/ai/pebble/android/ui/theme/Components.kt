@@ -133,7 +133,7 @@ fun TagPill(
         Text(
             text = text,
             color = fg,
-            fontSize = PebbleFont.secondary,
+            fontSize = PebbleFont.caption,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),

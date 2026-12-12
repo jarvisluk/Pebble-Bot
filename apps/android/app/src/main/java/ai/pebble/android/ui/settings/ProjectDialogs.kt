@@ -1484,7 +1484,6 @@ internal fun ProjectHistoryDiffSheet(
                                         copyToClipboard(context, selectedRef)
                                         onFeedback(store.t("projectRefCopied"))
                                     },
-                                    modifier = Modifier.size(36.dp),
                                 ) {
                                     Icon(
                                         painter = painterResource(PebbleIcons.ContentPaste),
@@ -1548,7 +1547,6 @@ internal fun ProjectHistoryDiffSheet(
                                                         copyToClipboard(context, c.sha.ifBlank { c.displayShortSha })
                                                         onFeedback(store.t("projectShaCopied"))
                                                     },
-                                                    modifier = Modifier.size(28.dp),
                                                 ) {
                                                     Icon(
                                                         painter = painterResource(PebbleIcons.ContentPaste),

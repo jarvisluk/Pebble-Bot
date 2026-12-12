@@ -743,7 +743,6 @@ internal fun StageTaskView(
                 if (task != null) {
                     IconButton(
                         onClick = { inspectorOpen = true },
-                        modifier = Modifier.size(34.dp),
                     ) {
                         Icon(
                             painter = painterResource(PebbleIcons.Tune),
@@ -1236,7 +1235,6 @@ internal fun StageTaskView(
                             containerColor = p.card,
                             contentColor = p.text2,
                         ),
-                        modifier = Modifier.size(36.dp),
                     ) {
                         Icon(
                             painter = painterResource(PebbleIcons.ArrowDownward),

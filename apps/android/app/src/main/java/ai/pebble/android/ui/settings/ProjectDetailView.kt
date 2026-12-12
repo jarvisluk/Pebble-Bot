@@ -104,7 +104,6 @@ internal fun ProjectDetailView(
         IconButton(
             onClick = onRefresh,
             enabled = !syncing,
-            modifier = Modifier.size(32.dp),
         ) {
             Icon(
                 painter = painterResource(PebbleIcons.Refresh),
@@ -810,7 +809,6 @@ private fun BranchNodeRow(
                 }
                 IconButton(
                     onClick = { onCopySha(node.sha.ifBlank { node.displayShortSha }) },
-                    modifier = Modifier.size(24.dp),
                 ) {
                     Icon(
                         painter = painterResource(PebbleIcons.ContentPaste),
@@ -937,7 +935,6 @@ private fun ProjectMetaRow(
         if (onCopy != null) {
             IconButton(
                 onClick = onCopy,
-                modifier = Modifier.size(28.dp),
             ) {
                 Icon(
                     painter = painterResource(PebbleIcons.ContentPaste),

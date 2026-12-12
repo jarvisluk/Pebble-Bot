@@ -198,7 +198,7 @@ internal fun RoutinesBlock(
     SectionHeader(
         title = store.t("routines"),
         trailing = {
-            IconButton(onClick = onCreate, modifier = Modifier.size(28.dp)) {
+            IconButton(onClick = onCreate) {
                 Icon(painterResource(PebbleIcons.Add), contentDescription = store.t("addShort"), tint = p.accent, modifier = Modifier.size(20.dp))
             }
         },
@@ -314,7 +314,7 @@ internal fun RoutinesBlock(
                                 Text(store.t("rtRunsBtn"), fontSize = PebbleFont.secondary, color = p.text)
                             }
                             Box {
-                                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
+                                IconButton(onClick = { menuOpen = true }) {
                                     Icon(painterResource(PebbleIcons.MoreVert), contentDescription = store.t("moreActions"), tint = p.text2)
                                 }
                                 DropdownMenu(

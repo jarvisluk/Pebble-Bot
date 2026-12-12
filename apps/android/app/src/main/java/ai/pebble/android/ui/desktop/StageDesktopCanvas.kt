@@ -754,7 +754,6 @@ internal fun StageDesktopCanvas(
                                 }
                                 IconButton(
                                     onClick = onDismissControlWarning,
-                                    modifier = Modifier.size(28.dp),
                                 ) {
                                     Icon(
                                         painter = painterResource(PebbleIcons.Close),
@@ -811,7 +810,6 @@ internal fun StageDesktopCanvas(
                         ) {
                             IconButton(
                                 onClick = onToggleStreaming,
-                                modifier = Modifier.size(34.dp),
                             ) {
                                 Icon(
                                     painter = painterResource(if (streaming) PebbleIcons.Pause else PebbleIcons.PlayArrow),
@@ -822,31 +820,39 @@ internal fun StageDesktopCanvas(
                             }
                             IconButton(
                                 onClick = onToggleText,
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (showText) pillText else Color.Transparent),
                             ) {
-                                Icon(
-                                    painter = painterResource(PebbleIcons.Keyboard),
-                                    contentDescription = store.t("aaInput"),
-                                    tint = if (showText) stageBg else pillMute,
-                                    modifier = Modifier.size(18.dp),
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (showText) pillText else Color.Transparent),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        painter = painterResource(PebbleIcons.Keyboard),
+                                        contentDescription = store.t("aaInput"),
+                                        tint = if (showText) stageBg else pillMute,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
                             }
                             IconButton(
                                 onClick = onExitFullscreen,
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(pillText),
                             ) {
-                                Icon(
-                                    painter = painterResource(PebbleIcons.CloseFullscreen),
-                                    contentDescription = store.t("deskExitFullscreen"),
-                                    tint = stageBg,
-                                    modifier = Modifier.size(18.dp),
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(pillText),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        painter = painterResource(PebbleIcons.CloseFullscreen),
+                                        contentDescription = store.t("deskExitFullscreen"),
+                                        tint = stageBg,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
                             }
                         }
                     }
