@@ -139,6 +139,7 @@ func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string
 			if lane := h.lanes[b.ID]; lane != nil {
 				lane.bot.Model = b.Model
 				if b.Model != prevModel {
+					lane.sessionGen.Add(1)
 					changedSnaps = append(changedSnaps, h.snapshotLaneLocked(lane))
 				}
 			}
@@ -146,8 +147,14 @@ func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string
 	}
 	h.lanesMu.Unlock()
 	for _, snap := range changedSnaps {
+		if h.store != nil {
+			_ = h.store.InvalidateActiveSessionModelContext(snap.bot.ID)
+		}
 		h.InvalidateBotStatusCache(snap.bot.ID)
-		st := h.buildBotStatus(snap)
+		st, err := h.statusOne(snap.bot.ID)
+		if err != nil {
+			st = h.buildBotStatus(snap)
+		}
 		h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
 	}
 	return nil

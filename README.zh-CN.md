@@ -85,7 +85,7 @@ pebble/
   </tr>
   <tr>
     <td><code>save_memory</code></td>
-    <td>创建或更新长期记忆（<code>bot</code> 或 <code>global</code>），或追加当日工作日志（<code>daily=true</code>）。</td>
+    <td>创建或更新长期记忆（<code>project</code>、<code>bot</code> 或 <code>global</code>），或追加当日工作日志（<code>daily=true</code>）。</td>
   </tr>
   <tr>
     <td><code>search_history</code></td>

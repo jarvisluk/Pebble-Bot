@@ -19,7 +19,7 @@ type embCacheKey struct {
 	sha256  string
 }
 
-const docSelectCols = `doc_id, path, scope, bot_id, doc_type, kind, title, body, why, tags_json, status, pin, confidence, valid_from, valid_until, superseded_by, source_session, source_author, created_at, updated_at`
+const docSelectCols = `doc_id, path, scope, bot_id, project_id, doc_type, kind, title, body, why, tags_json, status, pin, confidence, valid_from, valid_until, superseded_by, source_session, source_author, created_at, updated_at`
 
 func parseDiskDoc(meta diskFileMeta, raw, sum string) parsedDoc {
 	mtimeISO := time.Unix(0, meta.mtime).UTC().Format(time.RFC3339)
@@ -27,6 +27,7 @@ func parseDiskDoc(meta diskFileMeta, raw, sum string) parsedDoc {
 		relPath:    meta.relPath,
 		scope:      meta.scope,
 		botID:      meta.botID,
+		projectID:  meta.projectID,
 		docType:    meta.docType,
 		status:     StatusActive,
 		confidence: DefaultConfidence,
@@ -77,21 +78,21 @@ func parseDiskDoc(meta diskFileMeta, raw, sum string) parsedDoc {
 			doc.docID = "file_" + sha256Hex([]byte(meta.relPath))[:12]
 		}
 	case DocTypeIndex:
-		doc.docID = indexDocID(meta.scope, meta.botID)
+		doc.docID = indexDocID(meta.scope, meta.botID, meta.projectID)
 		doc.kind = OriginIndex
 		doc.title = "MEMORY.md"
 		doc.body = strings.TrimSpace(raw)
 		doc.sourceAuthor = AuthorUser
 	case DocTypeDaily:
 		date := strings.TrimSuffix(filepath.Base(meta.relPath), ".md")
-		doc.docID = dailyDocID(meta.scope, meta.botID, date)
+		doc.docID = dailyDocID(meta.scope, meta.botID, meta.projectID, date)
 		doc.kind = KindEpisode
 		doc.title = "Daily log " + date
 		doc.body = strings.TrimSpace(raw)
 		doc.sourceAuthor = AuthorAgent
 	case DocTypeDream:
 		date := strings.TrimSuffix(filepath.Base(meta.relPath), ".md")
-		doc.docID = dreamDocID(meta.scope, meta.botID, date)
+		doc.docID = dreamDocID(meta.scope, meta.botID, meta.projectID, date)
 		doc.kind = KindEpisode
 		doc.title = "Dream diary " + date
 		doc.body = strings.TrimSpace(raw)
@@ -142,11 +143,11 @@ func isReservedMemoryDocID(id string) bool {
 }
 
 func upsertParsedDocTx(ctx context.Context, tx *sql.Tx, doc parsedDoc, preserved map[embCacheKey]savedEmbedding, replaceExisting bool) error {
-	var existPath, existScope, existBotID string
-	if qErr := tx.QueryRowContext(ctx, `SELECT path, scope, bot_id FROM memory_docs WHERE doc_id = ? LIMIT 1`, doc.docID).Scan(&existPath, &existScope, &existBotID); qErr == nil {
-		if existScope != doc.scope || existBotID != doc.botID {
-			return fmt.Errorf("%w: %q owned by %s/%s (%s), rejected from %s/%s (%s)",
-				ErrDocIDCollision, doc.docID, existScope, existBotID, existPath, doc.scope, doc.botID, doc.relPath)
+	var existPath, existScope, existBotID, existProjectID string
+	if qErr := tx.QueryRowContext(ctx, `SELECT path, scope, bot_id, project_id FROM memory_docs WHERE doc_id = ? LIMIT 1`, doc.docID).Scan(&existPath, &existScope, &existBotID, &existProjectID); qErr == nil {
+		if existScope != doc.scope || existBotID != doc.botID || existProjectID != doc.projectID {
+			return fmt.Errorf("%w: %q owned by %s/%s/%s (%s), rejected from %s/%s/%s (%s)",
+				ErrDocIDCollision, doc.docID, existScope, existBotID, existProjectID, existPath, doc.scope, doc.botID, doc.projectID, doc.relPath)
 		}
 	}
 
@@ -172,12 +173,13 @@ func upsertParsedDocTx(ctx context.Context, tx *sql.Tx, doc parsedDoc, preserved
 
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO memory_docs(
-			doc_id, path, scope, bot_id, doc_type, kind, title, body, why, tags_json,
+			doc_id, path, scope, bot_id, project_id, doc_type, kind, title, body, why, tags_json,
 			status, pin, confidence, valid_from, valid_until, superseded_by,
 			source_session, source_author, created_at, updated_at, mtime_unix, size, sha256
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(doc_id) DO UPDATE SET
 			path = excluded.path, scope = excluded.scope, bot_id = excluded.bot_id,
+			project_id = excluded.project_id,
 			doc_type = excluded.doc_type, kind = excluded.kind, title = excluded.title,
 			body = excluded.body, why = excluded.why, tags_json = excluded.tags_json,
 			status = excluded.status, pin = excluded.pin, confidence = excluded.confidence,
@@ -187,7 +189,7 @@ func upsertParsedDocTx(ctx context.Context, tx *sql.Tx, doc parsedDoc, preserved
 			updated_at = excluded.updated_at, mtime_unix = excluded.mtime_unix,
 			size = excluded.size, sha256 = excluded.sha256
 	`,
-		doc.docID, doc.relPath, doc.scope, doc.botID, doc.docType, doc.kind,
+		doc.docID, doc.relPath, doc.scope, doc.botID, doc.projectID, doc.docType, doc.kind,
 		doc.title, doc.body, doc.why, tagsJSON, doc.status, pinInt, doc.confidence,
 		doc.validFrom, doc.validUntil, doc.supersededBy, doc.sourceSession,
 		doc.sourceAuthor, doc.createdAt, doc.updatedAt, doc.mtime, doc.size, doc.sha256,
@@ -424,25 +426,37 @@ func chunkMarkdownWithTitle(docID, title, body string, startLineOffset int) []do
 	return chunks
 }
 
-func indexDocID(scope, botID string) string {
-	if scope == ScopeGlobal {
+func indexDocID(scope, botID, projectID string) string {
+	switch scope {
+	case ScopeGlobal:
 		return "index:global"
+	case ScopeProject:
+		return "index:project:" + projectID
+	default:
+		return "index:bot:" + botID
 	}
-	return "index:bot:" + botID
 }
 
-func dailyDocID(scope, botID, date string) string {
-	if scope == ScopeGlobal {
+func dailyDocID(scope, botID, projectID, date string) string {
+	switch scope {
+	case ScopeGlobal:
 		return "daily:global:" + date
+	case ScopeProject:
+		return "daily:project:" + projectID + ":" + date
+	default:
+		return "daily:bot:" + botID + ":" + date
 	}
-	return "daily:bot:" + botID + ":" + date
 }
 
-func dreamDocID(scope, botID, date string) string {
-	if scope == ScopeGlobal {
+func dreamDocID(scope, botID, projectID, date string) string {
+	switch scope {
+	case ScopeGlobal:
 		return "dream:global:" + date
+	case ScopeProject:
+		return "dream:project:" + projectID + ":" + date
+	default:
+		return "dream:bot:" + botID + ":" + date
 	}
-	return "dream:bot:" + botID + ":" + date
 }
 
 func sha256Hex(b []byte) string {
@@ -482,7 +496,7 @@ func itemFromDocRow(scanner interface{ Scan(...any) error }) (Item, string, erro
 		pinInt   int
 	)
 	if err := scanner.Scan(
-		&it.ID, &it.Path, &it.Scope, &it.BotID, &docType, &it.Kind, &it.Title,
+		&it.ID, &it.Path, &it.Scope, &it.BotID, &it.ProjectID, &docType, &it.Kind, &it.Title,
 		&it.Text, &it.Why, &tagsJSON, &it.Status, &pinInt, &it.Confidence,
 		&it.ValidFrom, &it.ValidUntil, &it.SupersededBy, &it.SourceSession,
 		&it.SourceAuthor, &it.CreatedAt, &it.UpdatedAt,

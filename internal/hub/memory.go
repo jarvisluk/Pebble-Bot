@@ -139,6 +139,75 @@ func (h *Hub) buildMemorySnapshot(ctx context.Context, bot config.BotConfig, max
 	return snap
 }
 
+func (h *Hub) buildProjectMemorySnapshot(ctx context.Context, bot config.BotConfig, projectID string, maxCharsOverride int) string {
+	projectID = strings.TrimSpace(projectID)
+	if h.memory == nil || !h.memoryEnabled() || projectID == "" {
+		return ""
+	}
+	if !bot.CanAccessProject(projectID) {
+		return ""
+	}
+	h.lanesMu.RLock()
+	memCfg := h.cfg.Memory
+	h.lanesMu.RUnlock()
+
+	maxChars := memCfg.EffectiveSnapshotMaxChars()
+	if maxCharsOverride > 0 && maxCharsOverride < maxChars {
+		maxChars = maxCharsOverride
+	}
+	snap, err := h.memory.BuildSnapshot(ctx, memory.SnapshotOpts{
+		ProjectID:       projectID,
+		Harness:         bot.Harness,
+		PrivateSessions: bot.PrivateSessions,
+		Coexistence:     mapMemoryCoexistence(memCfg),
+		MaxChars:        maxChars,
+	})
+	if err != nil {
+		log.Printf("[memory] build project snapshot for %s (%s) failed: %v", bot.ID, projectID, err)
+		return ""
+	}
+	return snap
+}
+
+func ownerProjectFromMemoryPath(rawPath string) string {
+	p := filepath.ToSlash(strings.TrimSpace(rawPath))
+	p = strings.TrimPrefix(p, "./")
+	p = strings.TrimPrefix(p, "workspaces/")
+	cleaned := filepath.ToSlash(filepath.Clean(p))
+	cleaned = strings.TrimPrefix(cleaned, "./")
+	cleaned = strings.TrimPrefix(cleaned, "workspaces/")
+	parts := strings.Split(cleaned, "/")
+	if len(parts) >= 4 && parts[0] == "_shared" && parts[1] == "projects" && parts[3] == "memory" {
+		return strings.TrimSpace(parts[2])
+	}
+	return ""
+}
+
+func (h *Hub) checkCallerProjectAccess(callerBotID, projectID string) error {
+	callerBotID = strings.TrimSpace(callerBotID)
+	projectID = strings.TrimSpace(projectID)
+	if callerBotID == "" || projectID == "" || projectID == "*" {
+		return nil
+	}
+	bot, ok := h.GetBot(callerBotID)
+	if ok && !bot.CanAccessProject(projectID) {
+		return fmt.Errorf("%w: bot %q cannot access project %q memory", ErrForbidden, callerBotID, projectID)
+	}
+	return nil
+}
+
+func (h *Hub) callerProjectACL(callerBotID string) (bool, []string) {
+	callerBotID = strings.TrimSpace(callerBotID)
+	if callerBotID == "" {
+		return false, nil
+	}
+	bot, ok := h.GetBot(callerBotID)
+	if !ok || len(bot.AllowedProjects) == 0 {
+		return false, nil
+	}
+	return true, config.CloneAllowedProjects(bot.AllowedProjects)
+}
+
 func ownerBotFromMemoryPath(rawPath string) string {
 	p := filepath.ToSlash(strings.TrimSpace(rawPath))
 	p = strings.TrimPrefix(p, "./")
@@ -171,6 +240,7 @@ func (h *Hub) MemorySearch(ctx context.Context, callerBotID string, opts memory.
 	}
 	callerBotID = strings.TrimSpace(callerBotID)
 	opts.BotID = strings.TrimSpace(opts.BotID)
+	opts.ProjectID = strings.TrimSpace(opts.ProjectID)
 	if opts.BotID != "" && opts.BotID != "*" {
 		if _, ok := h.GetBot(opts.BotID); !ok {
 			return nil, fmt.Errorf("bot %q not found: %w", opts.BotID, ErrBotNotFound)
@@ -179,21 +249,27 @@ func (h *Hub) MemorySearch(ctx context.Context, callerBotID string, opts memory.
 			return nil, fmt.Errorf("%w: bot %q memory is private", ErrForbidden, opts.BotID)
 		}
 	}
+	if err := h.checkCallerProjectAccess(callerBotID, opts.ProjectID); err != nil {
+		return nil, err
+	}
+	if restricted, allowed := h.callerProjectACL(callerBotID); restricted {
+		opts.ProjectACLRestricted = true
+		opts.AllowedProjects = allowed
+	}
 	opts.ExcludedBotIDs = append(opts.ExcludedBotIDs, h.privateBotIDsExcept(callerBotID)...)
 	return h.memory.Search(ctx, opts)
 }
 
-func (h *Hub) memoryItemOwnerBot(ctx context.Context, id string) string {
+func (h *Hub) memoryItemOwner(ctx context.Context, id string) (botID, projectID string) {
 	id = strings.TrimSpace(id)
 	if id == "" || h.store == nil || h.store.DB() == nil {
-		return ""
+		return "", ""
 	}
 	if h.memory != nil {
 		_, _ = h.memory.SyncFromDisk(ctx)
 	}
-	var botID string
-	_ = h.store.DB().QueryRowContext(ctx, `SELECT bot_id FROM memory_docs WHERE doc_id = ? LIMIT 1`, id).Scan(&botID)
-	return strings.TrimSpace(botID)
+	_ = h.store.DB().QueryRowContext(ctx, `SELECT bot_id, project_id FROM memory_docs WHERE doc_id = ? LIMIT 1`, id).Scan(&botID, &projectID)
+	return strings.TrimSpace(botID), strings.TrimSpace(projectID)
 }
 
 func (h *Hub) MemoryGet(ctx context.Context, callerBotID string, opts memory.GetOpts) (*memory.GetResult, error) {
@@ -202,6 +278,7 @@ func (h *Hub) MemoryGet(ctx context.Context, callerBotID string, opts memory.Get
 	}
 	callerBotID = strings.TrimSpace(callerBotID)
 	opts.BotID = strings.TrimSpace(opts.BotID)
+	opts.ProjectID = strings.TrimSpace(opts.ProjectID)
 	if opts.BotID != "" {
 		if _, ok := h.GetBot(opts.BotID); !ok {
 			return nil, fmt.Errorf("bot %q not found: %w", opts.BotID, ErrBotNotFound)
@@ -210,23 +287,45 @@ func (h *Hub) MemoryGet(ctx context.Context, callerBotID string, opts memory.Get
 			return nil, fmt.Errorf("%w: bot %q memory is private", ErrForbidden, opts.BotID)
 		}
 	}
+	if err := h.checkCallerProjectAccess(callerBotID, opts.ProjectID); err != nil {
+		return nil, err
+	}
 	if owner := ownerBotFromMemoryPath(opts.Path); owner != "" && h.isPrivateFor(owner, callerBotID) {
 		return nil, fmt.Errorf("%w: bot %q memory is private", ErrForbidden, owner)
 	}
+	if ownerProj := ownerProjectFromMemoryPath(opts.Path); ownerProj != "" {
+		if err := h.checkCallerProjectAccess(callerBotID, ownerProj); err != nil {
+			return nil, err
+		}
+	}
 	if id := strings.TrimSpace(opts.ID); id != "" {
-		if owner := h.memoryItemOwnerBot(ctx, id); owner != "" && h.isPrivateFor(owner, callerBotID) {
-			return nil, fmt.Errorf("%w: bot %q memory is private", ErrForbidden, owner)
+		ownerBot, ownerProj := h.memoryItemOwner(ctx, id)
+		if ownerBot != "" && h.isPrivateFor(ownerBot, callerBotID) {
+			return nil, fmt.Errorf("%w: bot %q memory is private", ErrForbidden, ownerBot)
+		}
+		if err := h.checkCallerProjectAccess(callerBotID, ownerProj); err != nil {
+			return nil, err
 		}
 	}
 	res, err := h.memory.Get(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
-	if res.Item != nil && res.Item.BotID != "" && h.isPrivateFor(res.Item.BotID, callerBotID) {
-		return nil, fmt.Errorf("%w: bot %q memory is private", ErrForbidden, res.Item.BotID)
+	if res.Item != nil {
+		if res.Item.BotID != "" && h.isPrivateFor(res.Item.BotID, callerBotID) {
+			return nil, fmt.Errorf("%w: bot %q memory is private", ErrForbidden, res.Item.BotID)
+		}
+		if err := h.checkCallerProjectAccess(callerBotID, res.Item.ProjectID); err != nil {
+			return nil, err
+		}
 	}
 	if owner := ownerBotFromMemoryPath(res.Path); owner != "" && h.isPrivateFor(owner, callerBotID) {
 		return nil, fmt.Errorf("%w: bot %q memory is private", ErrForbidden, owner)
+	}
+	if ownerProj := ownerProjectFromMemoryPath(res.Path); ownerProj != "" {
+		if err := h.checkCallerProjectAccess(callerBotID, ownerProj); err != nil {
+			return nil, err
+		}
 	}
 	return res, nil
 }
@@ -237,6 +336,7 @@ func (h *Hub) MemorySave(ctx context.Context, callerBotID string, req MemorySave
 	}
 	callerBotID = strings.TrimSpace(callerBotID)
 	req.BotID = strings.TrimSpace(req.BotID)
+	req.ProjectID = strings.TrimSpace(req.ProjectID)
 	if req.BotID != "" {
 		if _, ok := h.GetBot(req.BotID); !ok {
 			return nil, fmt.Errorf("bot %q not found: %w", req.BotID, ErrBotNotFound)
@@ -245,15 +345,26 @@ func (h *Hub) MemorySave(ctx context.Context, callerBotID string, req MemorySave
 			return nil, fmt.Errorf("%w: bot %q memory is private", ErrForbidden, req.BotID)
 		}
 	}
+	if err := h.checkCallerProjectAccess(callerBotID, req.ProjectID); err != nil {
+		return nil, err
+	}
 	if id := strings.TrimSpace(req.ID); id != "" {
-		if owner := h.memoryItemOwnerBot(ctx, id); owner != "" && h.isPrivateFor(owner, callerBotID) {
-			return nil, fmt.Errorf("%w: bot %q memory is private", ErrForbidden, owner)
+		ownerBot, ownerProj := h.memoryItemOwner(ctx, id)
+		if ownerBot != "" && h.isPrivateFor(ownerBot, callerBotID) {
+			return nil, fmt.Errorf("%w: bot %q memory is private", ErrForbidden, ownerBot)
+		}
+		if err := h.checkCallerProjectAccess(callerBotID, ownerProj); err != nil {
+			return nil, err
 		}
 	}
 	supersedes := strings.TrimSpace(req.Supersedes)
 	if supersedes != "" {
-		if owner := h.memoryItemOwnerBot(ctx, supersedes); owner != "" && h.isPrivateFor(owner, callerBotID) {
-			return nil, fmt.Errorf("%w: bot %q memory is private", ErrForbidden, owner)
+		ownerBot, ownerProj := h.memoryItemOwner(ctx, supersedes)
+		if ownerBot != "" && h.isPrivateFor(ownerBot, callerBotID) {
+			return nil, fmt.Errorf("%w: bot %q memory is private", ErrForbidden, ownerBot)
+		}
+		if err := h.checkCallerProjectAccess(callerBotID, ownerProj); err != nil {
+			return nil, err
 		}
 	}
 
@@ -278,8 +389,12 @@ func (h *Hub) MemoryPatch(ctx context.Context, callerBotID, id string, req memor
 	if h.memory == nil {
 		return nil, errors.New("memory store unavailable")
 	}
-	if owner := h.memoryItemOwnerBot(ctx, id); owner != "" && h.isPrivateFor(owner, strings.TrimSpace(callerBotID)) {
-		return nil, fmt.Errorf("%w: bot %q memory is private", ErrForbidden, owner)
+	ownerBot, ownerProj := h.memoryItemOwner(ctx, id)
+	if ownerBot != "" && h.isPrivateFor(ownerBot, strings.TrimSpace(callerBotID)) {
+		return nil, fmt.Errorf("%w: bot %q memory is private", ErrForbidden, ownerBot)
+	}
+	if err := h.checkCallerProjectAccess(callerBotID, ownerProj); err != nil {
+		return nil, err
 	}
 	return h.memory.Patch(ctx, id, req)
 }
@@ -288,17 +403,26 @@ func (h *Hub) MemoryForget(ctx context.Context, callerBotID, id string, opts mem
 	if h.memory == nil {
 		return nil, errors.New("memory store unavailable")
 	}
-	if owner := h.memoryItemOwnerBot(ctx, id); owner != "" && h.isPrivateFor(owner, strings.TrimSpace(callerBotID)) {
-		return nil, fmt.Errorf("%w: bot %q memory is private", ErrForbidden, owner)
+	ownerBot, ownerProj := h.memoryItemOwner(ctx, id)
+	if ownerBot != "" && h.isPrivateFor(ownerBot, strings.TrimSpace(callerBotID)) {
+		return nil, fmt.Errorf("%w: bot %q memory is private", ErrForbidden, ownerBot)
+	}
+	if err := h.checkCallerProjectAccess(callerBotID, ownerProj); err != nil {
+		return nil, err
 	}
 	return h.memory.Forget(ctx, id, opts)
 }
 
 func (h *Hub) MemoryReadIndex(ctx context.Context, callerBotID, scope, botID string) (*memory.IndexDoc, error) {
+	return h.MemoryReadIndexFor(ctx, callerBotID, scope, botID, "")
+}
+
+func (h *Hub) MemoryReadIndexFor(ctx context.Context, callerBotID, scope, botID, projectID string) (*memory.IndexDoc, error) {
 	if h.memory == nil {
 		return nil, errors.New("memory store unavailable")
 	}
 	botID = strings.TrimSpace(botID)
+	projectID = strings.TrimSpace(projectID)
 	if botID != "" {
 		if _, ok := h.GetBot(botID); !ok {
 			return nil, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
@@ -307,14 +431,22 @@ func (h *Hub) MemoryReadIndex(ctx context.Context, callerBotID, scope, botID str
 			return nil, fmt.Errorf("%w: bot %q memory is private", ErrForbidden, botID)
 		}
 	}
-	return h.memory.ReadIndex(ctx, scope, botID)
+	if err := h.checkCallerProjectAccess(callerBotID, projectID); err != nil {
+		return nil, err
+	}
+	return h.memory.ReadIndexFor(ctx, scope, botID, projectID)
 }
 
 func (h *Hub) MemoryWriteIndex(ctx context.Context, callerBotID, scope, botID, content string) (*memory.IndexDoc, error) {
+	return h.MemoryWriteIndexFor(ctx, callerBotID, scope, botID, "", content)
+}
+
+func (h *Hub) MemoryWriteIndexFor(ctx context.Context, callerBotID, scope, botID, projectID, content string) (*memory.IndexDoc, error) {
 	if h.memory == nil {
 		return nil, errors.New("memory store unavailable")
 	}
 	botID = strings.TrimSpace(botID)
+	projectID = strings.TrimSpace(projectID)
 	if botID != "" {
 		if _, ok := h.GetBot(botID); !ok {
 			return nil, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
@@ -323,7 +455,10 @@ func (h *Hub) MemoryWriteIndex(ctx context.Context, callerBotID, scope, botID, c
 			return nil, fmt.Errorf("%w: bot %q memory is private", ErrForbidden, botID)
 		}
 	}
-	return h.memory.WriteIndex(ctx, scope, botID, content)
+	if err := h.checkCallerProjectAccess(callerBotID, projectID); err != nil {
+		return nil, err
+	}
+	return h.memory.WriteIndexFor(ctx, scope, botID, projectID, content)
 }
 
 func (h *Hub) MemoryStatus(ctx context.Context, callerBotID, botID string) (*MemoryStatusResponse, error) {

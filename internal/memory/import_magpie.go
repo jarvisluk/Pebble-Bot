@@ -136,7 +136,7 @@ func (s *Store) ImportFromMagpie(ctx context.Context, opts ImportOpts) (*ImportR
 			Why:          strings.TrimSpace(fm.Why),
 		}
 
-		targetDir, dirErr := s.memoryDir(targetScope, targetBot)
+		targetDir, dirErr := s.memoryDir(targetScope, targetBot, "")
 		if dirErr != nil {
 			res.Failed++
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", name, dirErr))

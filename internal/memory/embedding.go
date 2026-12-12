@@ -331,6 +331,7 @@ type cachedDocMeta struct {
 	docType    string
 	scope      string
 	botID      string
+	projectID  string
 	kind       string
 	status     string
 	pin        bool
@@ -355,11 +356,12 @@ type vecCacheSnapshot struct {
 }
 
 type countBucket struct {
-	docType string
-	scope   string
-	botID   string
-	status  string
-	count   int
+	docType   string
+	scope     string
+	botID     string
+	projectID string
+	status    string
+	count     int
 }
 
 type metaCacheSnapshot struct {
@@ -412,9 +414,9 @@ func (s *Store) loadMetaCacheFromDB(ctx context.Context) (*metaCacheSnapshot, er
 		return nil, nil
 	}
 	rows, err := rdb.QueryContext(ctx, `
-		SELECT doc_type, scope, bot_id, status, COUNT(*)
+		SELECT doc_type, scope, bot_id, project_id, status, COUNT(*)
 		FROM memory_docs
-		GROUP BY doc_type, scope, bot_id, status
+		GROUP BY doc_type, scope, bot_id, project_id, status
 	`)
 	if err != nil {
 		return nil, err
@@ -422,7 +424,7 @@ func (s *Store) loadMetaCacheFromDB(ctx context.Context) (*metaCacheSnapshot, er
 	var buckets []countBucket
 	for rows.Next() {
 		var b countBucket
-		if rows.Scan(&b.docType, &b.scope, &b.botID, &b.status, &b.count) == nil {
+		if rows.Scan(&b.docType, &b.scope, &b.botID, &b.projectID, &b.status, &b.count) == nil {
 			buckets = append(buckets, b)
 		}
 	}
@@ -488,7 +490,7 @@ func (s *Store) loadVecCacheFromDB(ctx context.Context, model string) (*vecCache
 		return nil, nil
 	}
 	rows, err := rdb.QueryContext(ctx, `
-		SELECT c.doc_id, d.doc_type, d.scope, d.bot_id, d.kind, d.status, d.pin,
+		SELECT c.doc_id, d.doc_type, d.scope, d.bot_id, d.project_id, d.kind, d.status, d.pin,
 		       d.created_at, d.updated_at, d.tags_json, e.chunk_id, e.vec
 		FROM memory_embeddings e
 		JOIN memory_chunks c ON c.chunk_id = e.chunk_id
@@ -507,14 +509,14 @@ func (s *Store) loadVecCacheFromDB(ctx context.Context, model string) (*vecCache
 	)
 	for rows.Next() {
 		var (
-			docID, docType, scope, botID, kind, status string
-			pinInt                                     int
-			createdAt, updatedAt, tagsJSON             string
-			chunkID                                    string
-			vecBlob                                    []byte
+			docID, docType, scope, botID, projectID, kind, status string
+			pinInt                                                int
+			createdAt, updatedAt, tagsJSON                        string
+			chunkID                                               string
+			vecBlob                                               []byte
 		)
 		if err := rows.Scan(
-			&docID, &docType, &scope, &botID, &kind, &status, &pinInt,
+			&docID, &docType, &scope, &botID, &projectID, &kind, &status, &pinInt,
 			&createdAt, &updatedAt, &tagsJSON, &chunkID, &vecBlob,
 		); err != nil {
 			continue
@@ -544,6 +546,7 @@ func (s *Store) loadVecCacheFromDB(ctx context.Context, model string) (*vecCache
 				docType:    docType,
 				scope:      scope,
 				botID:      botID,
+				projectID:  projectID,
 				kind:       kind,
 				status:     status,
 				pin:        pinInt != 0,

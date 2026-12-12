@@ -6,24 +6,37 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
 )
 
+var memoryProjectIDRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+
 func NormalizeScope(scope, botID string) (string, error) {
+	return NormalizeScopeWithProject(scope, botID, "")
+}
+
+func NormalizeScopeWithProject(scope, botID, projectID string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(scope))
 	b := strings.TrimSpace(botID)
+	p := strings.TrimSpace(projectID)
 	switch s {
 	case "":
+		if p != "" && p != "*" {
+			return ScopeProject, nil
+		}
 		if b != "" && b != "*" {
 			return ScopeBot, nil
 		}
 		return ScopeGlobal, nil
 	case ScopeGlobal:
 		return ScopeGlobal, nil
-	case ScopeBot, "project":
+	case ScopeBot:
 		return ScopeBot, nil
+	case ScopeProject:
+		return ScopeProject, nil
 	case ScopeAll:
 		return ScopeAll, nil
 	default:
@@ -213,6 +226,19 @@ func validateBotID(botID string) error {
 	}
 	if id == "_shared" || strings.Contains(id, "/") || strings.Contains(id, `\`) || strings.Contains(id, "..") {
 		return fmt.Errorf("%w: invalid botId %q", ErrInvalidRequest, botID)
+	}
+	return nil
+}
+
+func validateProjectID(projectID string) error {
+	id := strings.TrimSpace(projectID)
+	if id == "" {
+		return fmt.Errorf("%w: projectId is required for project scope", ErrInvalidRequest)
+	}
+	if id != projectID || !memoryProjectIDRe.MatchString(id) ||
+		strings.Contains(id, "..") || strings.HasSuffix(id, ".") ||
+		strings.HasSuffix(strings.ToLower(id), ".git") || strings.HasSuffix(strings.ToLower(id), ".lock") {
+		return fmt.Errorf("%w: invalid projectId %q", ErrInvalidRequest, projectID)
 	}
 	return nil
 }

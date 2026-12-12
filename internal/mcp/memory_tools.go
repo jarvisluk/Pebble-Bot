@@ -21,12 +21,16 @@ func memoryToolDefinitions() []map[string]any {
 					},
 					"scope": map[string]any{
 						"type":        "string",
-						"enum":        []string{"global", "bot", "all"},
+						"enum":        []string{"global", "bot", "project", "all"},
 						"description": "Memory scope to search ('all' by default).",
 					},
 					"botId": map[string]any{
 						"type":        "string",
 						"description": "Optional target bot ID when scope is 'bot'. Defaults to this bot when scope='bot'.",
+					},
+					"projectId": map[string]any{
+						"type":        "string",
+						"description": "Optional target project ID when scope is 'project' (defaults to PEBBLE_PROJECT_ID inside project workers).",
 					},
 					"kind": map[string]any{
 						"type":        "string",
@@ -68,9 +72,18 @@ func memoryToolDefinitions() []map[string]any {
 						"type":        "string",
 						"description": "Workspace-relative memory file path (e.g. '_shared/USER.md', 'MEMORY.md', 'daily/2026-11-27.md').",
 					},
+					"scope": map[string]any{
+						"type":        "string",
+						"enum":        []string{"global", "bot", "project"},
+						"description": "Optional scope when reading a relative path ('global', 'bot', or 'project').",
+					},
 					"botId": map[string]any{
 						"type":        "string",
 						"description": "Optional bot ID when reading a bot-relative path (defaults to this bot).",
+					},
+					"projectId": map[string]any{
+						"type":        "string",
+						"description": "Optional project ID when reading a project-relative path.",
 					},
 					"startLine": map[string]any{
 						"type":        "integer",
@@ -99,8 +112,12 @@ func memoryToolDefinitions() []map[string]any {
 					},
 					"scope": map[string]any{
 						"type":        "string",
-						"enum":        []string{"bot", "global"},
-						"description": "Target scope ('bot' by default for bot-local notes, 'global' for hub-wide user preferences).",
+						"enum":        []string{"bot", "project", "global"},
+						"description": "Target scope ('project' by default inside project workers, 'bot' for bot-local notes, 'global' for hub-wide user preferences).",
+					},
+					"projectId": map[string]any{
+						"type":        "string",
+						"description": "Target project ID when scope is 'project' (defaults to PEBBLE_PROJECT_ID inside project workers).",
 					},
 					"kind": map[string]any{
 						"type":        "string",
@@ -178,6 +195,7 @@ func (s *Server) callMemoryTool(ctx context.Context, name string, rawArgs json.R
 			Query           string   `json:"query"`
 			Scope           string   `json:"scope"`
 			BotID           string   `json:"botId"`
+			ProjectID       string   `json:"projectId"`
 			Kind            string   `json:"kind"`
 			Tags            []string `json:"tags"`
 			Status          string   `json:"status"`
@@ -193,6 +211,7 @@ func (s *Server) callMemoryTool(ctx context.Context, name string, rawArgs json.R
 			Query:           args.Query,
 			Scope:           args.Scope,
 			BotID:           args.BotID,
+			ProjectID:       args.ProjectID,
 			Kind:            args.Kind,
 			Tags:            args.Tags,
 			Status:          args.Status,
@@ -209,7 +228,9 @@ func (s *Server) callMemoryTool(ctx context.Context, name string, rawArgs json.R
 		var args struct {
 			ID        string `json:"id"`
 			Path      string `json:"path"`
+			Scope     string `json:"scope"`
 			BotID     string `json:"botId"`
+			ProjectID string `json:"projectId"`
 			StartLine int    `json:"startLine"`
 			EndLine   int    `json:"endLine"`
 		}
@@ -221,7 +242,9 @@ func (s *Server) callMemoryTool(ctx context.Context, name string, rawArgs json.R
 		body, err := s.client.ReadMemory(ctx, pebbleapi.MemoryReadRequest{
 			ID:        args.ID,
 			Path:      args.Path,
+			Scope:     args.Scope,
 			BotID:     args.BotID,
+			ProjectID: args.ProjectID,
 			StartLine: args.StartLine,
 			EndLine:   args.EndLine,
 		})
@@ -235,6 +258,7 @@ func (s *Server) callMemoryTool(ctx context.Context, name string, rawArgs json.R
 			Text       string   `json:"text"`
 			Title      string   `json:"title"`
 			Scope      string   `json:"scope"`
+			ProjectID  string   `json:"projectId"`
 			Kind       string   `json:"kind"`
 			Tags       []string `json:"tags"`
 			Why        string   `json:"why"`
@@ -251,6 +275,7 @@ func (s *Server) callMemoryTool(ctx context.Context, name string, rawArgs json.R
 			Text:         args.Text,
 			Title:        args.Title,
 			Scope:        args.Scope,
+			ProjectID:    args.ProjectID,
 			Kind:         args.Kind,
 			Tags:         args.Tags,
 			Why:          args.Why,

@@ -20,6 +20,7 @@ type Options struct {
 	Hop                   *int
 	TaskID                string
 	TaskKind              string
+	ProjectID             string
 	DeviceID              string
 	RippleID              string
 	RippleAlias           string
@@ -36,6 +37,7 @@ func ResolveOptions(explicit Options, cwd string) Options {
 		Hop:                   explicit.Hop,
 		TaskID:                strings.TrimSpace(explicit.TaskID),
 		TaskKind:              strings.TrimSpace(explicit.TaskKind),
+		ProjectID:             strings.TrimSpace(explicit.ProjectID),
 		DeviceID:              strings.TrimSpace(explicit.DeviceID),
 		RippleID:              strings.TrimSpace(explicit.RippleID),
 		RippleAlias:           strings.TrimSpace(explicit.RippleAlias),
@@ -69,6 +71,9 @@ func ResolveOptions(explicit Options, cwd string) Options {
 	}
 	if out.TaskKind == "" {
 		out.TaskKind = config.LookupEnv("PEBBLE_TASK_KIND", "")
+	}
+	if out.ProjectID == "" {
+		out.ProjectID = config.LookupEnv("PEBBLE_PROJECT_ID", "")
 	}
 	if out.DeviceID == "" {
 		out.DeviceID = config.LookupEnv("PEBBLE_DEVICE_ID", "")

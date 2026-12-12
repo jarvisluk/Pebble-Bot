@@ -1402,4 +1402,48 @@ done
 			t.Fatalf("expected res2.Model to retain server currentModelId=default-m, got %q", res2.Model)
 		}
 	})
+
+	t.Run("stops with error on explicit model rejection without silent fallback", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		dir := t.TempDir()
+		rpcLog := filepath.Join(dir, "rpc-reject.log")
+		scriptReject := filepath.Join(dir, "mock-acp-reject")
+		bodyReject := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"acp-r1","models":{"currentModelId":"default-m"}}}\n' "$id"
+      ;;
+    *'"method":"session/set_model"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"unknown model id"}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf 'PROMPT_SHOULD_NOT_RUN\n' >> "` + rpcLog + `"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+		if err := os.WriteFile(scriptReject, []byte(bodyReject), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		h3 := NewACPHarness(ACPOptions{Kind: "trae", Label: "Trae", Binaries: []string{scriptReject}, EnvPrefix: "TR_REJ_TEST"})
+		defer h3.Close()
+
+		_, err := h3.RunTurn(context.Background(), RunOptions{
+			Bot:    config.BotConfig{ID: "b3", Workspace: dir, Model: "nonexistent-model"},
+			Prompt: "hi",
+		})
+		if err == nil || !strings.Contains(err.Error(), "unknown model id") {
+			t.Fatalf("expected explicit model rejection error, got %v", err)
+		}
+		if raw, _ := os.ReadFile(rpcLog); strings.Contains(string(raw), "PROMPT_SHOULD_NOT_RUN") {
+			t.Fatalf("must not silently fall back and execute prompt after explicit model rejection")
+		}
+	})
 }

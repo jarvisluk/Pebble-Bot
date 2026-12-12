@@ -85,7 +85,7 @@ Bot-to-bot calls enforce `hop <= 4` loop protection and appear live in **both** 
   </tr>
   <tr>
     <td><code>save_memory</code></td>
-    <td>Creates or updates a durable memory item (<code>bot</code> or <code>global</code>) or appends to today's daily log (<code>daily=true</code>).</td>
+    <td>Creates or updates a durable memory item (<code>project</code>, <code>bot</code>, or <code>global</code>) or appends to today's daily log (<code>daily=true</code>).</td>
   </tr>
   <tr>
     <td><code>search_history</code></td>

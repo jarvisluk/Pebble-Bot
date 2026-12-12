@@ -407,10 +407,21 @@ func (p *acpProc) setModelBestEffort(ctx context.Context, modelID string) error 
 			if ctx.Err() != nil || !p.alive() {
 				return cErr
 			}
-			log.Printf("[%s] best-effort model switch to %q failed (set_model=%v, set_config_option=%v); keeping server default", p.logPrefix, modelID, mErr, cErr)
+			mUnsupported := isACPMethodUnsupported(mErr)
+			cUnsupported := isACPMethodUnsupported(cErr)
+			if !cUnsupported {
+				return fmt.Errorf("switch model to %q failed: %w", modelID, cErr)
+			}
+			if !mUnsupported {
+				return fmt.Errorf("switch model to %q failed: %w", modelID, mErr)
+			}
+			log.Printf("[%s] model switch RPC unsupported for %q (set_model=%v, set_config_option=%v); keeping server default", p.logPrefix, modelID, mErr, cErr)
 			return nil
 		}
-		log.Printf("[%s] best-effort session/set_model %q failed (%v); keeping server default", p.logPrefix, modelID, mErr)
+		if !isACPMethodUnsupported(mErr) {
+			return fmt.Errorf("switch model to %q failed: %w", modelID, mErr)
+		}
+		log.Printf("[%s] session/set_model unsupported for %q (%v); keeping server default", p.logPrefix, modelID, mErr)
 		return nil
 	}
 
@@ -428,7 +439,10 @@ func (p *acpProc) setModelBestEffort(ctx context.Context, modelID string) error 
 	if ctx.Err() != nil || !p.alive() {
 		return cErr
 	}
-	log.Printf("[%s] best-effort session/set_config_option(%s=%q) failed (%v); keeping server default", p.logPrefix, p.modelConfigID, modelID, cErr)
+	if !isACPMethodUnsupported(cErr) {
+		return fmt.Errorf("switch model to %q failed: %w", modelID, cErr)
+	}
+	log.Printf("[%s] session/set_config_option(%s=%q) unsupported (%v); keeping server default", p.logPrefix, p.modelConfigID, modelID, cErr)
 	return nil
 }
 

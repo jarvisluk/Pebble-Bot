@@ -75,6 +75,7 @@ func (s *HTTPServer) handleMemorySearch(w http.ResponseWriter, r *http.Request) 
 	res, err := s.hub.MemorySearch(ctx, callerBotID, memory.SearchOpts{
 		Scope:           q.Get("scope"),
 		BotID:           q.Get("botId"),
+		ProjectID:       q.Get("projectId"),
 		Query:           q.Get("query"),
 		Kind:            q.Get("kind"),
 		Tags:            parseTagsQuery(q["tags"]),
@@ -109,6 +110,7 @@ func (s *HTTPServer) handleMemoryGet(w http.ResponseWriter, r *http.Request) {
 		Path:      rawPath,
 		Scope:     q.Get("scope"),
 		BotID:     q.Get("botId"),
+		ProjectID: q.Get("projectId"),
 		StartLine: startLine,
 		EndLine:   endLine,
 	})
@@ -124,6 +126,7 @@ func (s *HTTPServer) handleMemorySave(w http.ResponseWriter, r *http.Request) {
 		ID            string   `json:"id,omitempty"`
 		Scope         string   `json:"scope,omitempty"`
 		BotID         string   `json:"botId,omitempty"`
+		ProjectID     string   `json:"projectId,omitempty"`
 		CallerBotID   string   `json:"callerBotId,omitempty"`
 		Kind          string   `json:"kind,omitempty"`
 		Title         string   `json:"title,omitempty"`
@@ -158,6 +161,7 @@ func (s *HTTPServer) handleMemorySave(w http.ResponseWriter, r *http.Request) {
 			ID:            body.ID,
 			Scope:         body.Scope,
 			BotID:         body.BotID,
+			ProjectID:     body.ProjectID,
 			Kind:          body.Kind,
 			Title:         body.Title,
 			Text:          body.Text,
@@ -254,7 +258,7 @@ func (s *HTTPServer) handleMemoryIndexGet(w http.ResponseWriter, r *http.Request
 	q := r.URL.Query()
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	doc, err := s.hub.MemoryReadIndex(ctx, s.effectiveCallerBotID(r, q.Get("callerBotId")), q.Get("scope"), q.Get("botId"))
+	doc, err := s.hub.MemoryReadIndexFor(ctx, s.effectiveCallerBotID(r, q.Get("callerBotId")), q.Get("scope"), q.Get("botId"), q.Get("projectId"))
 	if err != nil {
 		writeMemoryErr(w, err)
 		return
@@ -266,6 +270,7 @@ func (s *HTTPServer) handleMemoryIndexPut(w http.ResponseWriter, r *http.Request
 	var body struct {
 		Scope       string `json:"scope,omitempty"`
 		BotID       string `json:"botId,omitempty"`
+		ProjectID   string `json:"projectId,omitempty"`
 		CallerBotID string `json:"callerBotId,omitempty"`
 		Content     string `json:"content"`
 	}
@@ -280,7 +285,7 @@ func (s *HTTPServer) handleMemoryIndexPut(w http.ResponseWriter, r *http.Request
 	callerBotID = s.effectiveCallerBotID(r, callerBotID)
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	doc, err := s.hub.MemoryWriteIndex(ctx, callerBotID, body.Scope, body.BotID, body.Content)
+	doc, err := s.hub.MemoryWriteIndexFor(ctx, callerBotID, body.Scope, body.BotID, body.ProjectID, body.Content)
 	if err != nil {
 		writeMemoryErr(w, err)
 		return

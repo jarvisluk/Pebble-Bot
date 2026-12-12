@@ -36,7 +36,7 @@ func (s *Store) RebuildIndex(ctx context.Context, scope, botID string) (*IndexDo
 	if err := s.ensureSynced(ctx); err != nil {
 		return nil, err
 	}
-	absPath, relPath, maxLines, maxBytes, err := s.indexPathAndLimit(scope, botID)
+	absPath, relPath, maxLines, maxBytes, err := s.indexPathAndLimit(scope, botID, "")
 	if err != nil {
 		return nil, err
 	}
@@ -198,7 +198,7 @@ func (s *Store) appendDreamDiary(
 	res *DreamApplyResult,
 	now time.Time,
 ) (string, error) {
-	memDir, err := s.memoryDir(scope, botID)
+	memDir, err := s.memoryDir(scope, botID, "")
 	if err != nil {
 		return "", err
 	}
@@ -226,7 +226,7 @@ func (s *Store) appendDreamDiary(
 
 	s.mu.Lock()
 	var existing string
-	if safeAbs, _, safeErr := s.resolveSafeReadPath(relPath, scope, botID); safeErr != nil {
+	if safeAbs, _, safeErr := s.resolveSafeReadPath(relPath, scope, botID, ""); safeErr != nil {
 		s.mu.Unlock()
 		return "", safeErr
 	} else if raw, err := os.ReadFile(safeAbs); err == nil {
