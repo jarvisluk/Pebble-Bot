@@ -1084,6 +1084,7 @@ internal val enStrings: Map<String, String> = mapOf(
     "rtAddForBot" to "New Routine",
     "rtAllSubtitle" to "Manage scheduled routines across all bots.",
     "rtAllowWebhook" to "Also allow Webhook trigger",
+    "rtBannerErrors" to "{n} routine error(s)",
     "rtBotField" to "Bot",
     "rtBotRequired" to "Please select a bot",
     "rtCopyWebhook" to "Copy URL",

@@ -230,6 +230,12 @@ class PebbleRouter {
         settingsTab = if (compact) null else SettingsTab.GENERAL
     }
 
+    fun openSettingsTab(tab: SettingsTab) {
+        detailOpen = false
+        inSettings = true
+        settingsTab = tab
+    }
+
     fun requestSelectSettingsTab(target: SettingsTab) {
         if (target == settingsTab || settingsSaving) return
         if (settingsDirty) {
@@ -862,6 +868,7 @@ fun RootScaffold(
                         onSelectRipple = { bid, rp -> router.openRipple(bid, rp) },
                         onDeletedBot = { if (router.selectedBotId == it) router.closeBot() },
                         onOpenSettings = { router.openSettings(compact = true) },
+                        onOpenRoutines = { router.openSettingsTab(SettingsTab.ROUTINES) },
                         onOpenDesktop = { router.openDesktop(it) },
                         onCreateBot = { router.sheet = SheetRoute.CreateBot },
                     )
@@ -911,6 +918,7 @@ fun RootScaffold(
                             onSelectRipple = { bid, rp -> router.openRipple(bid, rp) },
                             onDeletedBot = { if (router.selectedBotId == it) router.closeBot() },
                             onOpenSettings = { router.openSettings(compact = false) },
+                            onOpenRoutines = { router.openSettingsTab(SettingsTab.ROUTINES) },
                             onOpenDesktop = { router.openDesktop(it) },
                             onCreateBot = { router.sheet = SheetRoute.CreateBot },
                         )

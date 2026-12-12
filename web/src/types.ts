@@ -195,6 +195,7 @@ export interface BotStatus {
   session?: BotSessionInfo;
   latestStage?: StageRef;
   liveTurn?: BotLiveTurn;
+  routineErrorCount?: number;
 }
 
 export interface CreateBotRequest {

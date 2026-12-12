@@ -749,6 +749,12 @@ export default function App() {
     removeBotLocally,
     applyActiveDesktopTarget,
     onStageOpenEvent: handleStageOpenEvent,
+    onRoutineRunError: (run) => {
+      const botName = botsRef.current.find((b) => b.id === run.botId)?.name || run.botId || 'Bot';
+      const rtName = (run.routineName || run.routineId || '').trim();
+      const title = rtName ? `${botName} · ${t('rtRunErrorTitle', { name: rtName })}` : `${botName} · ${t('rtStatusError')}`;
+      showToast(title);
+    },
     setMsgsMap,
     setLastMap,
     setUnreadMap,
@@ -1261,6 +1267,13 @@ export default function App() {
               setView('settings');
               void loadSettings();
             }
+          }}
+          onOpenRoutines={() => {
+            closeAllOverlays();
+            setDeskOpen(false);
+            setSettingsTab('routines');
+            setView('settings');
+            void loadSettings();
           }}
           onBackToChat={leaveSettings}
           onSwitchSettingsTab={(nextTab) => {

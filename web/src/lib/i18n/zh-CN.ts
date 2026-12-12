@@ -1081,6 +1081,7 @@ export const zhCN: Record<string, string> = {
   rtAddForBot: '新建定时任务',
   rtAllSubtitle: '统一管理全部 Bot 的定时任务与运行状态。',
   rtAllowWebhook: '同时允许 Webhook 触发',
+  rtBannerErrors: '{n} 个定时任务异常',
   rtBotField: '所属 Bot',
   rtBotRequired: '请选择所属 Bot',
   rtCopyWebhook: '复制 Webhook',

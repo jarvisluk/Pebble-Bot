@@ -60,12 +60,14 @@ func (j *scheduledJob) getNext() time.Time {
 type Scheduler struct {
 	hub *hub.Hub
 
-	mu       sync.Mutex
-	ctx      context.Context
-	jobs     map[string]*scheduledJob
-	dreamJob *dreamScheduledJob
-	active   map[string]bool
-	wg       sync.WaitGroup
+	mu               sync.Mutex
+	ctx              context.Context
+	jobs             map[string]*scheduledJob
+	dreamJob         *dreamScheduledJob
+	active           map[string]bool
+	watchFailState   map[string]watchFailBackoff
+	lastChatErrByJob map[string]string
+	wg               sync.WaitGroup
 
 	probeMu            sync.Mutex
 	primaryProbe       func(context.Context) bool
@@ -75,6 +77,7 @@ type Scheduler struct {
 	probeInterval      time.Duration
 	nowFn              func() time.Time
 	webhookBackoffs    []time.Duration
+	watchFailBackoffs  []time.Duration
 }
 
 func New(h *hub.Hub) *Scheduler {
@@ -82,6 +85,8 @@ func New(h *hub.Hub) *Scheduler {
 		hub:                h,
 		jobs:               make(map[string]*scheduledJob),
 		active:             make(map[string]bool),
+		watchFailState:     make(map[string]watchFailBackoff),
+		lastChatErrByJob:   make(map[string]string),
 		firstUnreachableAt: make(map[string]time.Time),
 		nowFn:              time.Now,
 	}
@@ -207,6 +212,8 @@ func (s *Scheduler) Sync() {
 		if !ok || !reflect.DeepEqual(job.spec, want.spec) {
 			job.cancel()
 			delete(s.jobs, key)
+			delete(s.watchFailState, key)
+			delete(s.lastChatErrByJob, key)
 			log.Printf("[scheduler] unarmed %s", key)
 		}
 	}
@@ -533,6 +540,38 @@ func (s *Scheduler) tryStartRun(key string) bool {
 	return true
 }
 
+func (s *Scheduler) notifyRoutineFailure(botID, rid, routineName, errText, trigger string) {
+	if s.hub == nil {
+		return
+	}
+	sig := strings.TrimSpace(errText)
+	if sig == "" {
+		sig = "execution failed"
+	}
+	key := jobKey(botID, rid)
+	shouldPost := trigger == "manual"
+	s.mu.Lock()
+	if s.lastChatErrByJob == nil {
+		s.lastChatErrByJob = make(map[string]string)
+	}
+	if s.lastChatErrByJob[key] != sig {
+		shouldPost = true
+	}
+	s.lastChatErrByJob[key] = sig
+	s.mu.Unlock()
+	if shouldPost {
+		s.hub.AppendRoutineError(botID, routineName, sig)
+	}
+}
+
+func (s *Scheduler) clearRoutineFailureState(botID, rid string) {
+	key := jobKey(botID, rid)
+	s.mu.Lock()
+	delete(s.watchFailState, key)
+	delete(s.lastChatErrByJob, key)
+	s.mu.Unlock()
+}
+
 func (s *Scheduler) finishRun(key string) {
 	s.mu.Lock()
 	delete(s.active, key)
@@ -751,6 +790,14 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		if recErr == nil {
 			run = saved
 		}
+		if ctx == nil || ctx.Err() == nil {
+			if !errors.Is(err, hub.ErrHubDraining) {
+				if trigger == "schedule" && watchOut.probeHash != "" {
+					s.recordWatchFailure(botID, rid, watchOut.probeHash)
+				}
+				s.notifyRoutineFailure(botID, rid, sched.Name, run.Error, trigger)
+			}
+		}
 		s.hub.BroadcastRoutineRun(run)
 		return &run, err
 	}
@@ -781,6 +828,14 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		saved, recErr := s.hub.RecordRoutineRun(run)
 		if recErr == nil {
 			run = saved
+		}
+		if ctx == nil || ctx.Err() == nil {
+			if !errors.Is(waitErr, hub.ErrHubDraining) {
+				if trigger == "schedule" && watchOut.probeHash != "" {
+					s.recordWatchFailure(botID, rid, watchOut.probeHash)
+				}
+				s.notifyRoutineFailure(botID, rid, sched.Name, run.Error, trigger)
+			}
 		}
 		s.hub.BroadcastRoutineRun(run)
 		return &run, waitErr
@@ -832,6 +887,12 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		if recErr == nil {
 			run = saved
 		}
+		if finishedTask.Status != state.TaskStatusCancelled && (ctx == nil || ctx.Err() == nil) {
+			if trigger == "schedule" && watchOut.probeHash != "" {
+				s.recordWatchFailure(botID, rid, watchOut.probeHash)
+			}
+			s.notifyRoutineFailure(botID, rid, sched.Name, run.Error, trigger)
+		}
 		s.hub.BroadcastRoutineRun(run)
 		return &run, errors.New(errText)
 	}
@@ -843,6 +904,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 			run = saved
 		}
 		s.commitWatchState(watchOut.pendingState)
+		s.clearRoutineFailureState(botID, rid)
 		if trigger == "schedule" && effectiveSlotKind == "once" {
 			s.disableOneShotRoutine(botID, rid, sched)
 		}
@@ -877,6 +939,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	}
 
 	s.commitWatchState(watchOut.pendingState)
+	s.clearRoutineFailureState(botID, rid)
 	if trigger == "schedule" && effectiveSlotKind == "once" {
 		s.disableOneShotRoutine(botID, rid, sched)
 	}

@@ -38,6 +38,7 @@ type BotStatus struct {
 	Queued                int64                        `json:"queued"`
 	Session               *state.SessionRecord         `json:"session,omitempty"`
 	LatestStage           *state.StageRef              `json:"latestStage,omitempty"`
+	RoutineErrorCount     int                          `json:"routineErrorCount,omitempty"`
 }
 
 type BotDetail struct {
@@ -122,22 +123,29 @@ func (h *Hub) GetBot(botID string) (config.BotConfig, bool) {
 	return cp, true
 }
 
+type botRoutineRef struct {
+	id       string
+	hasWatch bool
+}
+
 type botStatusStats struct {
-	hasSession    bool
-	session       state.SessionRecord
-	archivedCount int
-	profileKey    string
-	profileFound  bool
-	profile       cachewindow.Profile
+	hasSession        bool
+	session           state.SessionRecord
+	archivedCount     int
+	routineErrorCount int
+	profileKey        string
+	profileFound      bool
+	profile           cachewindow.Profile
 }
 
 type botLaneSnapshot struct {
-	bot         config.BotConfig
-	effectiveSC *config.SessionContextConfig
-	busy        bool
-	compacting  bool
-	queued      int64
-	live        *LiveTurnStatus
+	bot             config.BotConfig
+	effectiveSC     *config.SessionContextConfig
+	enabledRoutines []botRoutineRef
+	busy            bool
+	compacting      bool
+	queued          int64
+	live            *LiveTurnStatus
 }
 
 func (h *Hub) InvalidateBotStatusCache(botID string) {
@@ -227,7 +235,7 @@ func (h *Hub) onSessionMessageAppended(saved state.ChatMessage) {
 	h.botStatsMu.Unlock()
 }
 
-func (h *Hub) loadBotStatusStats(botID, harnessKind, botModel string) botStatusStats {
+func (h *Hub) loadBotStatusStats(botID, harnessKind, botModel string, enabledRoutines []botRoutineRef) botStatusStats {
 	if h.store == nil {
 		return botStatusStats{}
 	}
@@ -288,6 +296,20 @@ func (h *Hub) loadBotStatusStats(botID, harnessKind, botModel string) botStatusS
 				}
 			}
 			stats.archivedCount = h.store.ArchivedCount(botID)
+			for _, ref := range enabledRoutines {
+				failed := false
+				if lr, found := h.store.LatestRoutineRun(botID, ref.id); found && lr.Status == "error" {
+					failed = true
+				}
+				if !failed && ref.hasWatch {
+					if ws, found := h.store.GetRoutineWatchState(botID, ref.id); found && ws.LastExitCode != 0 {
+						failed = true
+					}
+				}
+				if failed {
+					stats.routineErrorCount++
+				}
+			}
 
 			h.botStatsMu.Lock()
 			if h.botStatsAllGen == allGen && h.botStatsGen[botID] == botGen {
@@ -312,22 +334,39 @@ func (h *Hub) snapshotLaneLocked(lane *botLane) botLaneSnapshot {
 	}
 	botCopy.AllowedProjects = config.CloneAllowedProjects(lane.bot.AllowedProjects)
 	botCopy.SessionContext = cloneSessionContextConfig(lane.bot.SessionContext)
+	var enabledRoutines []botRoutineRef
+	for _, sc := range lane.bot.Schedules {
+		if !sc.IsEnabled() {
+			continue
+		}
+		rid := sc.EffectiveID()
+		if rid == "" {
+			continue
+		}
+		enabledRoutines = append(enabledRoutines, botRoutineRef{
+			id:       rid,
+			hasWatch: strings.TrimSpace(sc.WatchCommand) != "",
+		})
+	}
 	return botLaneSnapshot{
-		bot:         botCopy,
-		effectiveSC: lane.bot.EffectiveSessionContext(h.cfg),
-		busy:        lane.busy.Load(),
-		compacting:  lane.compacting.Load(),
-		queued:      lane.queued.Load(),
-		live:        lane.liveTurnSnapshot(),
+		bot:             botCopy,
+		effectiveSC:     lane.bot.EffectiveSessionContext(h.cfg),
+		enabledRoutines: enabledRoutines,
+		busy:            lane.busy.Load(),
+		compacting:      lane.compacting.Load(),
+		queued:          lane.queued.Load(),
+		live:            lane.liveTurnSnapshot(),
 	}
 }
 
 func (h *Hub) buildBotStatus(snap botLaneSnapshot) BotStatus {
 	var sessPtr *state.SessionRecord
 	archivedCount := 0
+	routineErrorCount := 0
 	if h.store != nil {
-		stats := h.loadBotStatusStats(snap.bot.ID, snap.bot.Harness, snap.bot.Model)
+		stats := h.loadBotStatusStats(snap.bot.ID, snap.bot.Harness, snap.bot.Model, snap.enabledRoutines)
 		archivedCount = stats.archivedCount
+		routineErrorCount = stats.routineErrorCount
 		if stats.hasSession {
 			recCopy := stats.session
 			var prof cachewindow.Profile
@@ -364,6 +403,7 @@ func (h *Hub) buildBotStatus(snap botLaneSnapshot) BotStatus {
 		LiveTurn:              snap.live,
 		Session:               sessPtr,
 		LatestStage:           h.getBotLatestStage(snap.bot.ID),
+		RoutineErrorCount:     routineErrorCount,
 	}
 }
 

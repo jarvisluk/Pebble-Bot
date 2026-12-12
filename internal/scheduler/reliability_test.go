@@ -775,3 +775,147 @@ func TestOutboundWebhookBoundedRetryAndContextCancel(t *testing.T) {
 		t.Fatalf("unexpected default webhook retry backoff: %v", defaultWebhookRetryBackoff)
 	}
 }
+
+func TestWatchFailureBackoffChatErrorDedupAndRecovery(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell test uses POSIX sh commands")
+	}
+	t.Parallel()
+
+	fh := &controllableRoutineHarness{
+		reply:         "handled",
+		failEphemeral: errors.New("acp initialize timeout"),
+	}
+	h, store, _ := newControllableTestHub(t, fh, nil, "", false)
+	s := New(h)
+
+	now := time.Date(2026, 12, 13, 1, 0, 0, 0, time.UTC)
+	var nowMu sync.Mutex
+	s.nowFn = func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		now = now.Add(d)
+		return now
+	}
+	s.watchFailBackoffs = []time.Duration{0, 15 * time.Minute, 30 * time.Minute}
+
+	ws := h.Config().Bots[0].Workspace
+	probeFile := filepath.Join(ws, "probe.txt")
+	if err := os.WriteFile(probeFile, []byte("ALERT: dns unreachable"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sched, err := h.CreateRoutine("ops", config.ScheduleConfig{
+		ID:              "dns-watch",
+		Name:            "DNS Watch",
+		EveryMinutes:    5,
+		WatchCommand:    `cat probe.txt 2>/dev/null || true`,
+		WatchTimeoutSec: 10,
+		Prompt:          "Investigate alert.",
+		MainDelivery:    config.RoutineDeliveryReceipt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	countErrorCards := func() []state.ChatMessage {
+		msgs, err := h.Messages("ops", 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []state.ChatMessage
+		for _, m := range msgs {
+			if m.Role == "system" && m.From == "error" {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+
+	// Failure #1: runs Agent, records error, posts 1 system error card, next tick allowed (backoff[0] == 0).
+	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", now, "interval"); err == nil || run == nil || run.Status != "error" {
+		t.Fatalf("expected failure #1 error run, got run=%+v err=%v", run, err)
+	}
+	if fh.callCount() != 1 {
+		t.Fatalf("expected 1 LLM call, got %d", fh.callCount())
+	}
+	if errs := countErrorCards(); len(errs) != 1 || !strings.Contains(errs[0].Text, `Routine "DNS Watch" failed:`) || !strings.Contains(errs[0].Text, "acp initialize timeout") {
+		t.Fatalf("expected 1 routine error card in chat, got %+v", errs)
+	}
+	if sts, err := h.Status("ops"); err != nil || len(sts) != 1 || sts[0].RoutineErrorCount != 1 {
+		t.Fatalf("expected RoutineErrorCount=1 after failure, got %+v err=%v", sts, err)
+	}
+
+	// Failure #2 at +5m: confirmation retry executes, fails with identical error -> error card deduplicated, enters 15m backoff.
+	t5 := advance(5 * time.Minute)
+	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t5, "interval"); err == nil || run == nil || run.Status != "error" {
+		t.Fatalf("expected failure #2 error run, got run=%+v err=%v", run, err)
+	}
+	if fh.callCount() != 2 {
+		t.Fatalf("expected 2 LLM calls after confirmation retry, got %d", fh.callCount())
+	}
+	if errs := countErrorCards(); len(errs) != 1 {
+		t.Fatalf("identical consecutive error must be deduplicated in chat, got %d cards", len(errs))
+	}
+
+	// At +10m (5m into 15m backoff): identical probe output MUST be skipped with zero LLM calls.
+	t10 := advance(5 * time.Minute)
+	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t10, "interval"); err != nil || run != nil {
+		t.Fatalf("expected backoff skip at +10m, got run=%+v err=%v", run, err)
+	}
+	if fh.callCount() != 2 {
+		t.Fatalf("expected 0 extra LLM calls during backoff, got %d", fh.callCount())
+	}
+
+	// Manual RunNow during backoff bypasses backoff and always posts error card on failure.
+	if run, err := s.RunNow(context.Background(), "ops", "dns-watch"); err == nil || run == nil || run.Status != "error" {
+		t.Fatalf("expected manual RunNow to execute and fail, got run=%+v err=%v", run, err)
+	}
+	if fh.callCount() != 3 {
+		t.Fatalf("expected manual RunNow to bypass backoff (3 calls), got %d", fh.callCount())
+	}
+	if errs := countErrorCards(); len(errs) != 2 {
+		t.Fatalf("manual failure should post a fresh error card, got %d", len(errs))
+	}
+
+	// Changed probe output during backoff clears backoff and fires immediately; new error text posts a new card.
+	if err := os.WriteFile(probeFile, []byte("ALERT: secondary endpoint down"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fh.mu.Lock()
+	fh.failEphemeral = errors.New("acp auth rejected")
+	fh.mu.Unlock()
+	t15 := advance(5 * time.Minute)
+	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t15, "interval"); err == nil || run == nil || run.Status != "error" {
+		t.Fatalf("expected new probe output to bypass backoff, got run=%+v err=%v", run, err)
+	}
+	if fh.callCount() != 4 {
+		t.Fatalf("expected 4 LLM calls on new probe hash, got %d", fh.callCount())
+	}
+	if errs := countErrorCards(); len(errs) != 3 || !strings.Contains(errs[2].Text, "acp auth rejected") {
+		t.Fatalf("expected new error message card in chat, got %+v", errs)
+	}
+
+	// Watch recovery (empty stdout, exit 0): skips LLM, clears backoff, records silent recovery run, clears RoutineErrorCount.
+	if err := os.WriteFile(probeFile, []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t20 := advance(5 * time.Minute)
+	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t20, "interval"); err != nil || run != nil {
+		t.Fatalf("expected watch recovery skip, got run=%+v err=%v", run, err)
+	}
+	if fh.callCount() != 4 {
+		t.Fatalf("expected 0 extra LLM calls on recovery, got %d", fh.callCount())
+	}
+	lastRun, ok := store.LatestRoutineRun("ops", "dns-watch")
+	if !ok || lastRun.Status != "silent" {
+		t.Fatalf("expected silent recovery run recorded after error -> empty watch, got ok=%v run=%+v", ok, lastRun)
+	}
+	if sts, err := h.Status("ops"); err != nil || len(sts) != 1 || sts[0].RoutineErrorCount != 0 {
+		t.Fatalf("expected RoutineErrorCount=0 after watch recovery, got %+v err=%v", sts, err)
+	}
+}

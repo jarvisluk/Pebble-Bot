@@ -263,6 +263,34 @@ func (h *Hub) AppendRoutineReceipt(botID, routineName, text string, durMs int64,
 	})
 }
 
+func (h *Hub) AppendRoutineError(botID, routineName, errText string) state.ChatMessage {
+	var sessID string
+	var turn int
+	if h.store != nil {
+		if rec, ok := h.store.Get(botID); ok {
+			sessID = rec.ID
+			turn = rec.TurnCount
+		}
+	}
+	name := strings.TrimSpace(routineName)
+	detail := strings.TrimSpace(errText)
+	if detail == "" {
+		detail = "execution failed"
+	}
+	text := detail
+	if name != "" {
+		text = fmt.Sprintf("Routine %q failed: %s", name, detail)
+	}
+	return h.appendMessage(state.ChatMessage{
+		BotID:     botID,
+		SessionID: sessID,
+		Turn:      turn,
+		Role:      "system",
+		From:      "error",
+		Text:      text,
+	})
+}
+
 func (h *Hub) ListRoutines(botID string) ([]config.ScheduleConfig, error) {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()
@@ -678,6 +706,9 @@ func (h *Hub) UpsertRoutineWatchState(st state.RoutineWatchState) error {
 	}
 	if err := h.store.UpsertRoutineWatchState(st); err != nil {
 		return err
+	}
+	if st.BotID != "" {
+		h.InvalidateBotStatusCache(st.BotID)
 	}
 	h.broadcast(Event{
 		Type:  "routine_updated",

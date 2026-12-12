@@ -1084,6 +1084,7 @@ internal val zhStrings: Map<String, String> = mapOf(
     "rtAddForBot" to "新建定时任务",
     "rtAllSubtitle" to "统一管理全部 Bot 的定时任务与运行状态。",
     "rtAllowWebhook" to "同时允许 Webhook 触发",
+    "rtBannerErrors" to "{n} 个定时任务异常",
     "rtBotField" to "所属 Bot",
     "rtBotRequired" to "请选择所属 Bot",
     "rtCopyWebhook" to "复制地址",
