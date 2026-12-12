@@ -266,7 +266,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 );
               } else if (!m) {
                 previewNode = (
-                  <div className="pv">
+                  <div className="pv empty">
                     <span>{b.description || t('noMessages')}</span>
                     {count > 0 && <i className="badge">{count}</i>}
                   </div>

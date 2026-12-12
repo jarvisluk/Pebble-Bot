@@ -1,5 +1,116 @@
 import SwiftUI
 
+enum ChatThreadMetrics {
+    static let maxContentWidth: CGFloat = 760
+    static let maxBubbleWidth: CGFloat = 540
+
+    static func horizontalPadding(compact: Bool, inSidebar: Bool) -> CGFloat {
+        (inSidebar || compact) ? 12 : 24
+    }
+
+    static func bubbleMaxWidthFraction(inSidebar: Bool) -> CGFloat {
+        inSidebar ? 0.86 : 0.80
+    }
+
+    static func bubbleMaxWidthCap(inSidebar: Bool) -> CGFloat? {
+        inSidebar ? nil : maxBubbleWidth
+    }
+}
+
+/// 主对话与侧栏对话气泡的左右对称布局容器：
+/// - 单子节点模式：仅做最大宽上限与贴边对齐（用于折叠 `AgentReplyBubble`、`LiveTurnCardView`）。
+/// - 双子节点模式（subview[0]=背景形状, subview[1]=内边距内容）：短消息按内容自然收缩；
+///   一旦触发自动折行（idealW >= cappedW）或含弹性块（fitted.width >= cappedW），
+///   背景与内容严格锁齐 cappedW 基线，杜绝折行词边界回缩造成的边缘参差。
+struct ChatBubbleRowLayout: Layout {
+    var alignment: HorizontalAlignment
+    var maxWidthFraction: CGFloat
+    var maxBubbleWidth: CGFloat? = nil
+
+    private func cappedWidth(for containerWidth: CGFloat) -> CGFloat {
+        let fracCap = floor(containerWidth * maxWidthFraction)
+        if let maxBubbleWidth {
+            return max(1, min(fracCap, maxBubbleWidth))
+        }
+        return max(1, fracCap)
+    }
+
+    private func resolvedBubbleSize(
+        content: LayoutSubview,
+        cappedW: CGFloat,
+        heightProposal: CGFloat?
+    ) -> (width: CGFloat, height: CGFloat) {
+        let idealW = content.sizeThatFits(.unspecified).width
+        let fitted = content.sizeThatFits(ProposedViewSize(width: cappedW, height: heightProposal))
+        let targetW: CGFloat
+        if idealW >= cappedW || fitted.width >= cappedW {
+            targetW = cappedW
+        } else {
+            targetW = min(cappedW, max(ceil(fitted.width), 1))
+        }
+        return (targetW, fitted.height)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let first = subviews.first else { return .zero }
+        let containerW = proposal.width ?? .infinity
+        if !containerW.isFinite {
+            let content = subviews.count >= 2 ? subviews[1] : first
+            return content.sizeThatFits(proposal)
+        }
+        let cappedW = cappedWidth(for: containerW)
+        if subviews.count >= 2 {
+            let resolved = resolvedBubbleSize(content: subviews[1], cappedW: cappedW, heightProposal: proposal.height)
+            return CGSize(width: containerW, height: resolved.height)
+        }
+        let childSize = first.sizeThatFits(ProposedViewSize(width: cappedW, height: proposal.height))
+        return CGSize(width: containerW, height: childSize.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let first = subviews.first else { return }
+        let cappedW = cappedWidth(for: bounds.width)
+        if subviews.count >= 2 {
+            let bg = first
+            let content = subviews[1]
+            let resolved = resolvedBubbleSize(content: content, cappedW: cappedW, heightProposal: nil)
+            let x: CGFloat = alignment == .trailing ? bounds.maxX - resolved.width : bounds.minX
+            let childProposal = ProposedViewSize(width: resolved.width, height: resolved.height)
+            bg.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: childProposal)
+            content.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: childProposal)
+            return
+        }
+        let childSize = first.sizeThatFits(ProposedViewSize(width: cappedW, height: nil))
+        let w = min(childSize.width, cappedW)
+        let x: CGFloat = alignment == .trailing ? bounds.maxX - w : bounds.minX
+        first.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: ProposedViewSize(width: w, height: bounds.height))
+    }
+}
+
+private struct ChatBubbleSurface<Content: View>: View {
+    var alignment: HorizontalAlignment
+    var inSidebar: Bool
+    var fill: Color
+    var cornerRadius: CGFloat
+    var hPad: CGFloat
+    var vPad: CGFloat
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        ChatBubbleRowLayout(
+            alignment: alignment,
+            maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar),
+            maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)
+        ) {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(fill)
+            content()
+                .padding(.horizontal, hPad)
+                .padding(.vertical, vPad)
+        }
+    }
+}
+
 struct MessageBubble: View {
     @Environment(HubStore.self) private var hub
     @Environment(Router.self) private var router
@@ -26,18 +137,30 @@ struct MessageBubble: View {
             let linkIdx = max(0, hub.bots.firstIndex { $0.id == botId } ?? 0)
             let linkBot = hub.bots.first { $0.id == botId }
             let linkColor = p.botCollab(botId, linkIdx, custom: linkBot?.color).ink
-            HStack {
-                Spacer(minLength: inSidebar ? 28 : 48)
-                VStack(alignment: .trailing, spacing: 6) {
-                    if !userImages.isEmpty {
+            VStack(alignment: .trailing, spacing: 6) {
+                if !userImages.isEmpty {
+                    ChatBubbleRowLayout(
+                        alignment: .trailing,
+                        maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar),
+                        maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)
+                    ) {
                         UserImageThumbStrip(
                             images: userImages,
                             alignment: .trailing,
                             onPreviewMedia: onPreviewMedia
                         )
                     }
-                    if showBubble {
-                        VStack(alignment: .trailing, spacing: 6) {
+                }
+                if showBubble {
+                    ChatBubbleSurface(
+                        alignment: .trailing,
+                        inSidebar: inSidebar,
+                        fill: (inSidebar && p.dark) ? p.s2 : soft,
+                        cornerRadius: radius,
+                        hPad: hPad,
+                        vPad: vPad
+                    ) {
+                        VStack(alignment: .leading, spacing: 6) {
                             if !trimmedBody.isEmpty {
                                 if !userImages.isEmpty {
                                     UserMessageInlineText(
@@ -56,8 +179,6 @@ struct MessageBubble: View {
                                 MessageMediaGrid(media: userFiles, hideImages: true, onPreviewMedia: onPreviewMedia)
                             }
                         }
-                        .padding(.horizontal, hPad).padding(.vertical, vPad)
-                        .background((inSidebar && p.dark) ? p.s2 : soft, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
                     }
                 }
             }
@@ -75,22 +196,28 @@ struct MessageBubble: View {
                 contextMeta,
                 (msg.costUsd ?? 0) > 0 ? String(format: "$%.4f", msg.costUsd!) : nil,
             ].compactMap { $0 }
-            VStack(alignment: .leading, spacing: 6) {
-                if let from = msg.from, from.hasPrefix("routine:") {
-                    Text(hub.t("routineReceiptFrom", ["name": String(from.dropFirst(8))]))
-                        .font(.system(size: AppFont.caption, weight: .semibold)).foregroundStyle(p.accent)
-                }
-                if !msg.body.isEmpty {
-                    MarkdownText(text: msg.body)
-                }
-                mediaGrid
-                if !meta.isEmpty {
-                    Text(meta.joined(separator: " · ")).font(.system(size: AppFont.caption)).foregroundStyle(p.mute)
+            ChatBubbleSurface(
+                alignment: .leading,
+                inSidebar: inSidebar,
+                fill: inSidebar ? p.s1 : p.card,
+                cornerRadius: radius,
+                hPad: hPad,
+                vPad: vPad
+            ) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let from = msg.from, from.hasPrefix("routine:") {
+                        Text(hub.t("routineReceiptFrom", ["name": String(from.dropFirst(8))]))
+                            .font(.system(size: AppFont.caption, weight: .semibold)).foregroundStyle(p.accent)
+                    }
+                    if !msg.body.isEmpty {
+                        MarkdownText(text: msg.body)
+                    }
+                    mediaGrid
+                    if !meta.isEmpty {
+                        Text(meta.joined(separator: " · ")).font(.system(size: AppFont.caption)).foregroundStyle(p.mute)
+                    }
                 }
             }
-            .padding(.horizontal, hPad).padding(.vertical, vPad)
-            .background(inSidebar ? p.s1 : p.card, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-            .padding(.trailing, inSidebar ? 8 : 24)
             .accessibilityIdentifier("chat.message.assistant")
         case "agent_reply":
             AgentReplyBubble(
@@ -108,21 +235,26 @@ struct MessageBubble: View {
             let senderIdx = max(0, hub.bots.firstIndex { $0.id == senderId } ?? 0)
             let senderObj = hub.bots.first { $0.id == senderId }
             let senderCollab = p.botCollab(senderId, senderIdx, custom: senderObj?.color)
-            VStack(alignment: .leading, spacing: 6) {
-                if showCollabHeader {
-                    let peerDisplay = hub.bots.first { $0.id == peerId }?.displayName ?? peerId
-                    Text(isOut ? hub.t("delegateTo", ["peer": peerDisplay]) : hub.t("fromPeer", ["peer": peerDisplay]))
-                        .font(.system(size: AppFont.caption, weight: .semibold)).foregroundStyle(senderCollab.ink)
+            ChatBubbleSurface(
+                alignment: isOut ? .trailing : .leading,
+                inSidebar: inSidebar,
+                fill: bubbleColor ?? senderCollab.bg,
+                cornerRadius: radius,
+                hPad: hPad,
+                vPad: vPad
+            ) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if showCollabHeader {
+                        let peerDisplay = hub.bots.first { $0.id == peerId }?.displayName ?? peerId
+                        Text(isOut ? hub.t("delegateTo", ["peer": peerDisplay]) : hub.t("fromPeer", ["peer": peerDisplay]))
+                            .font(.system(size: AppFont.caption, weight: .semibold)).foregroundStyle(senderCollab.ink)
+                    }
+                    if !msg.body.isEmpty {
+                        MarkdownText(text: msg.body)
+                    }
+                    mediaGrid
                 }
-                if !msg.body.isEmpty {
-                    MarkdownText(text: msg.body)
-                }
-                mediaGrid
             }
-            .padding(.horizontal, hPad).padding(.vertical, vPad)
-            .background(bubbleColor ?? senderCollab.bg, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-            .padding(.leading, isOut ? 24 : 0)
-            .padding(.trailing, isOut ? 0 : 24)
         case "stage":
             if let ref = msg.stage {
                 let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!
@@ -141,13 +273,19 @@ struct MessageBubble: View {
             }
         default:
             if msg.from == "command" {
-                Text(msg.body)
-                    .font(.system(size: AppFont.secondary, design: .monospaced))
-                    .foregroundStyle(p.text)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, hPad).padding(.vertical, vPad)
-                    .background(inSidebar ? p.s1 : p.card, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-                    .padding(.trailing, inSidebar ? 8 : 24)
+                ChatBubbleSurface(
+                    alignment: .leading,
+                    inSidebar: inSidebar,
+                    fill: inSidebar ? p.s1 : p.card,
+                    cornerRadius: radius,
+                    hPad: hPad,
+                    vPad: vPad
+                ) {
+                    Text(msg.body)
+                        .font(.system(size: AppFont.secondary, design: .monospaced))
+                        .foregroundStyle(p.text)
+                        .textSelection(.enabled)
+                }
             } else if msg.from == "error" {
                 ChatErrorCard(text: msg.body, inSidebar: inSidebar)
             } else {
@@ -187,11 +325,17 @@ struct AgentReplyBubble: View {
         }
     }
 
+    private var pillLabel: String {
+        let semantic = formatToolSummary(msg.tools) { k, vars in hub.t(k, vars) }
+        return semantic.isEmpty ? hub.t("agentReplyLabel") : semantic
+    }
+
     private var pillMeta: String {
+        let semantic = formatToolSummary(msg.tools) { k, vars in hub.t(k, vars) }
         let toolCalls = countToolCalls(msg.tools)
         let dur = (msg.durationMs ?? 0) >= 1000 ? formatDurationMs(msg.durationMs) : ""
         let parts: [String] = [
-            toolCalls > 0 ? hub.t("msgToolCalls", ["count": "\(toolCalls)"]) : nil,
+            semantic.isEmpty && toolCalls > 0 ? hub.t("msgToolCalls", ["count": "\(toolCalls)"]) : nil,
             dur.isEmpty ? nil : dur,
         ].compactMap { $0 }
         return parts.joined(separator: " · ")
@@ -211,18 +355,22 @@ struct AgentReplyBubble: View {
     var body: some View {
         let surface = inSidebar ? p.s2 : p.s1
         let radius: CGFloat = inSidebar ? 16 : 20
-        let label = hub.t("agentReplyLabel")
+        let label = pillLabel
         let meta = pillMeta
         let accessibilityTitle = meta.isEmpty ? label : "\(label), \(meta)"
 
-        HStack(alignment: .top, spacing: 0) {
+        ChatBubbleRowLayout(
+            alignment: .leading,
+            maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar),
+            maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)
+        ) {
             VStack(alignment: .leading, spacing: 6) {
                 Button {
                     withAnimation(.easeOut(duration: 0.18)) {
                         toggleExpanded()
                     }
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 6) {
                         Image(systemName: "chevron.right")
                             .font(.system(size: AppFont.caption, weight: .semibold))
                             .foregroundStyle(p.mute)
@@ -232,7 +380,7 @@ struct AgentReplyBubble: View {
                             .font(.system(size: AppFont.caption, weight: .medium))
                             .foregroundStyle(p.text2)
                             .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+                            .truncationMode(.tail)
                         if !meta.isEmpty {
                             Text("·")
                                 .font(.system(size: AppFont.caption))
@@ -242,8 +390,7 @@ struct AgentReplyBubble: View {
                                 .font(.system(size: AppFont.caption))
                                 .monospacedDigit()
                                 .foregroundStyle(p.mute)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
+                                .fixedSize()
                         }
                     }
                     .padding(.horizontal, 10)
@@ -289,8 +436,6 @@ struct AgentReplyBubble: View {
                     .transition(.opacity)
                 }
             }
-            .layoutPriority(1)
-            Spacer(minLength: inSidebar ? 8 : 36)
         }
     }
 }

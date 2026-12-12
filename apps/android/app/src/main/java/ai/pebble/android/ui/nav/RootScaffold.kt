@@ -847,6 +847,7 @@ fun RootScaffold(
                         onDeletedBot = { if (router.selectedBotId == it) router.closeBot() },
                         onOpenSettings = { router.openSettings(compact = true) },
                         onOpenDesktop = { router.openDesktop(it) },
+                        onCreateBot = { router.sheet = SheetRoute.CreateBot },
                     )
                 }
             }

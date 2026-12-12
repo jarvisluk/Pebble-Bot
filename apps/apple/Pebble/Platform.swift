@@ -715,6 +715,15 @@ extension View {
     }
 
     @ViewBuilder
+    func hubHiddenNavBar(_ hidden: Bool) -> some View {
+        #if os(iOS)
+        self.toolbar(hidden ? .hidden : .automatic, for: .navigationBar)
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder
     func noAutocap() -> some View {
         #if os(iOS)
         self.textInputAutocapitalization(.never)

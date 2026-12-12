@@ -137,11 +137,7 @@ body.resizing-side, body.resizing-side * { cursor: col-resize !important; user-s
     z-index: 7;
     box-shadow: 12px 0 32px rgba(0, 0, 0, .35);
   }
-  .thread { padding: 12px 0 calc(var(--composer-h, 84px) + 12px); }
   .set-body { padding: 8px 12px 28px; }
-  .bubble { max-width: 92%; }
-  .msg.me .bubble { max-width: 85%; }
-  .composer-wrap { padding: 24px 12px max(12px, env(safe-area-inset-bottom)); }
 }
 
 @media (max-width: 520px) {

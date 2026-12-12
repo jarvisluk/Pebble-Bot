@@ -517,6 +517,11 @@ type acpSessionUpdateParams struct {
 	Update    acpSessionUpdate `json:"update"`
 }
 
+type acpPlanEntry struct {
+	Content string `json:"content"`
+	Status  string `json:"status"`
+}
+
 type acpSessionUpdate struct {
 	SessionUpdate     string                `json:"sessionUpdate"`
 	ToolCallID        string                `json:"toolCallId"`
@@ -524,6 +529,7 @@ type acpSessionUpdate struct {
 	Kind              string                `json:"kind"`
 	ToolName          string                `json:"toolName"`
 	Content           json.RawMessage       `json:"content"`
+	Entries           []acpPlanEntry        `json:"entries"`
 	Used              int                   `json:"used"`
 	Size              int                   `json:"size"`
 	AvailableCommands []acpAvailableCommand `json:"availableCommands"`
@@ -617,6 +623,43 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 			if a.opts.OnText != nil {
 				a.opts.OnText(chunk)
 			}
+		}
+	case "agent_thought_chunk":
+		if chunk := extractACPChunkText(u.Content); chunk != "" && a.opts.OnThought != nil {
+			a.opts.OnThought(chunk)
+		}
+	case "plan":
+		if a.opts.OnPlan != nil && len(u.Entries) > 0 {
+			done := 0
+			current := ""
+			firstPending := ""
+			for _, e := range u.Entries {
+				st := strings.ToLower(strings.TrimSpace(e.Status))
+				label := strings.TrimSpace(e.Content)
+				switch st {
+				case "completed", "done":
+					done++
+				case "in_progress", "inprogress", "active":
+					if current == "" && label != "" {
+						current = label
+					}
+				default:
+					if firstPending == "" && label != "" {
+						firstPending = label
+					}
+				}
+			}
+			if current == "" {
+				current = firstPending
+			}
+			if current == "" {
+				current = strings.TrimSpace(u.Entries[len(u.Entries)-1].Content)
+			}
+			a.opts.OnPlan(PlanProgress{
+				Done:    done,
+				Total:   len(u.Entries),
+				Current: current,
+			})
 		}
 	case "tool_call", "tool_call_update":
 		if toolName := u.toolDisplayName(); toolName != "" {

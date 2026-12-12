@@ -17,12 +17,13 @@ import { translate } from '../../lib/i18n';
 import { renderMarkdownHtml } from '../../lib/markdown';
 import type { LiveTurnState } from '../../lib/liveTurn';
 import { botColor, countToolCalls, formatClockTime, formatDurationMs, formatStamp } from '../../lib/theme';
+import { formatToolSummary } from '../../lib/toolSummary';
 import { ApprovalCard } from '../ApprovalCard';
 import { BotAvatar } from '../BotAvatar';
 import { QuestionCard } from '../QuestionCard';
 import { StageJumpCard } from '../stage/StageJumpCard';
 import { ChatErrorCard } from './ChatErrorCard';
-import { LiveTurnCard } from './LiveTurnCard';
+import { DepartingInterimVapor, LiveTurnCard, type InterimSnapshot } from './LiveTurnCard';
 import {
   isImageMedia,
   MessageAttachments,
@@ -83,6 +84,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const [expandedTurns, setExpandedTurns] = useState<Record<string, boolean>>({});
   const [expandedReplies, setExpandedReplies] = useState<Record<string, boolean>>({});
+  const [departingInterim, setDepartingInterim] = useState<InterimSnapshot | null>(null);
+  const [heldFinalMsgId, setHeldFinalMsgId] = useState<string | null>(null);
   const pendingCarryoverRef = useRef<{
     botId: string;
     sessionId?: string;
@@ -94,20 +97,37 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
     turnId: string;
     sessionId?: string;
     turn?: number;
+    interimText: string;
+    interimKind: '' | 'prose' | 'thought';
+    plan?: LiveTurnState['plan'];
+    lastTool: string;
+    prevCount: number;
   } | null>(null);
 
   const liveKey = liveTurn ? liveTurn.turnId || `${activeBot?.id || ''}:live` : '';
   const liveExpanded = Boolean(liveKey && expandedTurns[liveKey]);
 
+  // Track whether the active live turn was expanded so its open state carries
+  // straight into the finalized agent_reply card with zero collapse flicker,
+  // and trigger a 600ms whole-bubble dust vaporize on the outgoing interim bubble.
   useEffect(() => {
     const botId = activeBot?.id || '';
     const prev = prevLiveRef.current;
     if (liveTurn && botId) {
+      if (departingInterim) {
+        setDepartingInterim(null);
+        setHeldFinalMsgId(null);
+      }
       prevLiveRef.current = {
         botId,
         turnId: liveKey,
         sessionId: liveTurn.sessionId,
         turn: liveTurn.turn,
+        interimText: liveTurn.interimText,
+        interimKind: liveTurn.interimKind,
+        plan: liveTurn.plan,
+        lastTool: liveTurn.lastTool,
+        prevCount: prev && prev.botId === botId && prev.turnId === liveKey ? prev.prevCount : messages.length,
       };
       if (expandedTurns[liveKey]) {
         pendingCarryoverRef.current = {
@@ -122,10 +142,32 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
     } else if (prev && (!botId || prev.botId !== botId)) {
       prevLiveRef.current = null;
       pendingCarryoverRef.current = null;
+      setDepartingInterim(null);
+      setHeldFinalMsgId(null);
     } else if (prev && !liveTurn) {
+      if (prev.interimText.trim() && !activeBot?.compacting) {
+        const newest = messages.length > 0 ? messages[messages.length - 1] : undefined;
+        const newlyArrivedAssistant =
+          newest &&
+          newest.role === 'assistant' &&
+          ((prev.sessionId &&
+            typeof prev.turn === 'number' &&
+            prev.turn > 0 &&
+            newest.sessionId === prev.sessionId &&
+            newest.turn === prev.turn) ||
+            messages.length > prev.prevCount);
+        setHeldFinalMsgId(newlyArrivedAssistant ? newest.id : null);
+        setDepartingInterim({
+          key: `${prev.turnId}:${Date.now()}`,
+          kind: prev.interimKind,
+          text: prev.interimText,
+          plan: prev.plan,
+          shimmer: prev.lastTool ? t('callingToolEllipsis', { tool: prev.lastTool }) : t('thinking'),
+        });
+      }
       prevLiveRef.current = null;
     }
-  }, [activeBot?.id, liveTurn, liveKey, expandedTurns, messages.length]);
+  }, [activeBot?.id, activeBot?.compacting, liveTurn, liveKey, expandedTurns, messages.length]);
 
   useEffect(() => {
     const carry = pendingCarryoverRef.current;
@@ -449,6 +491,9 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                   </div>
                 );
               } else if (m.role === 'assistant') {
+                if (heldFinalMsgId && m.id === heldFinalMsgId && departingInterim) {
+                  return null;
+                }
                 const rt =
                   m.from && m.from.startsWith('routine:') ? (
                     <div className="label">{t('routineReceiptFrom', { name: m.from.slice(8) })}</div>
@@ -489,14 +534,15 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                   </div>
                 );
               } else if (m.role === 'agent_reply') {
+                const tools = m.tools?.filter(Boolean) || [];
+                const semanticSummary = formatToolSummary(tools, t);
                 const summaryDur = (m.durationMs || 0) >= 1000 ? durText : '';
                 const summaryMeta = [
-                  toolCount > 0 ? t('msgToolCalls', { count: toolCount }) : '',
+                  !semanticSummary && toolCount > 0 ? t('msgToolCalls', { count: toolCount }) : '',
                   summaryDur,
                 ]
                   .filter(Boolean)
                   .join(' · ');
-                const tools = m.tools?.filter(Boolean) || [];
                 const isReplyOpen = Boolean(expandedReplies[m.id]);
                 body = (
                   <div className={`msg bot agent-reply-row${fresh}`}>
@@ -520,7 +566,9 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                         >
                           <path d="m9 18 6-6-6-6" />
                         </svg>
-                        <span className="agent-reply-label">{t('agentReplyLabel')}</span>
+                        <span className="agent-reply-label">
+                          {semanticSummary || t('agentReplyLabel')}
+                        </span>
                         {summaryMeta && (
                           <span className="agent-reply-meta">{`· ${summaryMeta}`}</span>
                         )}
@@ -615,7 +663,19 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                 }
               />
             )}
-            {(activeBot.compacting || (activeBot.busy && !liveTurn)) && (
+            {!liveTurn && departingInterim && !activeBot.compacting && (
+              <DepartingInterimVapor
+                key={departingInterim.key}
+                snapshot={departingInterim}
+                lang={lang}
+                onSwap={() => setHeldFinalMsgId(null)}
+                onDone={() => {
+                  setHeldFinalMsgId(null);
+                  setDepartingInterim(null);
+                }}
+              />
+            )}
+            {(activeBot.compacting || (activeBot.busy && !liveTurn && !departingInterim)) && (
               <div className="live">
                 <BotAvatar id={activeBot.id} bots={bots} />
                 <span className="shimmer">

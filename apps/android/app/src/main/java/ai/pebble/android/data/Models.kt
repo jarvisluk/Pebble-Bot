@@ -137,6 +137,21 @@ data class LiveTurnStep(
 )
 
 @Serializable
+data class LiveTurnSegment(
+    val seq: Long = 0L,
+    val kind: String = "prose",
+    val text: String = "",
+    val createdAt: Long = 0L,
+)
+
+@Serializable
+data class LiveTurnPlan(
+    val done: Int = 0,
+    val total: Int = 0,
+    val current: String? = null,
+)
+
+@Serializable
 data class LiveTurn(
     val turnId: String = "",
     val sessionId: String? = null,
@@ -147,6 +162,11 @@ data class LiveTurn(
     val toolCount: Int = 0,
     val lastTool: String? = null,
     val text: String? = null,
+    val segmentSeq: Long = 0L,
+    val interimKind: String? = null,
+    val interimText: String? = null,
+    val segments: List<LiveTurnSegment>? = null,
+    val plan: LiveTurnPlan? = null,
 )
 
 @Serializable

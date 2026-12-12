@@ -362,6 +362,12 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			if opts.OnText != nil && d.Delta != "" {
 				opts.OnText(d.Delta)
 			}
+		case "session.reasoning.delta":
+			sawTurnActivity = true
+			h.clearPendingInterrupt(sid)
+			if opts.OnThought != nil && d.Delta != "" {
+				opts.OnThought(d.Delta)
+			}
 		case "session.text.ended":
 			sawTurnActivity = true
 			h.clearPendingInterrupt(sid)

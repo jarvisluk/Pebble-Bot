@@ -163,6 +163,13 @@ type Attachment struct {
 	WorkspacePath string `json:"workspacePath,omitempty"`
 }
 
+// PlanProgress summarizes a harness-reported checklist or plan during a live turn.
+type PlanProgress struct {
+	Done    int    `json:"done"`
+	Total   int    `json:"total"`
+	Current string `json:"current,omitempty"`
+}
+
 type RunOptions struct {
 	Bot                      config.BotConfig
 	Prompt                   string
@@ -175,15 +182,26 @@ type RunOptions struct {
 	SkipWorkspaceWrites      bool
 	PermissionMode           string
 	PlatformInstructionsPath string
-	ConfigWorkspace          string
-	SystemPromptAppend       string
-	MCPCommand               []string
-	MCPEnv                   map[string]string
-	ExtraEnv                 map[string]string
-	OnText                   func(chunk string)
-	OnToolUse                func(toolName string)
-	OnQuestion               func(ctx context.Context, req QuestionRequest) (QuestionResponse, error)
-	OnPermission             func(ctx context.Context, req PermissionRequest) (PermissionResponse, error)
+	// ConfigWorkspace optionally holds the bot's home workspace when Bot.Workspace
+	// points to an external project repo or isolated worktree. When non-empty and
+	// different from Bot.Workspace, harnesses read base config from ConfigWorkspace
+	// without mutating Bot.Workspace.
+	ConfigWorkspace string
+	// SystemPromptAppend provides inline platform instructions appended via
+	// non-file harness flags (e.g. --append-system-prompt) instead of writing
+	// files into Bot.Workspace.
+	SystemPromptAppend string
+	// MCPCommand/MCPEnv describe the bot-hub MCP server for harnesses that
+	// take MCP config per process rather than from the workspace.
+	MCPCommand   []string
+	MCPEnv       map[string]string
+	ExtraEnv     map[string]string
+	OnText       func(chunk string)
+	OnThought    func(chunk string)
+	OnToolUse    func(toolName string)
+	OnPlan       func(plan PlanProgress)
+	OnQuestion   func(ctx context.Context, req QuestionRequest) (QuestionResponse, error)
+	OnPermission func(ctx context.Context, req PermissionRequest) (PermissionResponse, error)
 }
 
 func (o RunOptions) isTextOnly() bool {

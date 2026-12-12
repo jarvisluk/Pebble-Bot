@@ -268,8 +268,8 @@ struct ChatComposerView: View {
 
             composerInputBar(hasContent: hasContent, hasUploading: hasUploading)
         }
-        .frame(maxWidth: 840)
-        .padding(.horizontal, inDesktopSidebar ? 12 : (compact ? 10 : 14))
+        .frame(maxWidth: ChatThreadMetrics.maxContentWidth)
+        .padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar))
         .padding(.top, inDesktopSidebar ? 8 : 6)
         .padding(.bottom, inDesktopSidebar ? 10 : 8)
         .frame(maxWidth: .infinity)

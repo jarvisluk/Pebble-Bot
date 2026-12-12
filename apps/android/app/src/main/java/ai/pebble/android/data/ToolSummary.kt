@@ -1,0 +1,158 @@
+package ai.pebble.android.data
+
+import java.util.Locale
+
+internal enum class ToolSummaryCategory {
+    READ,
+    EDIT,
+    RUN,
+    SEARCH,
+    OTHER,
+}
+
+private val SUMMARY_READ_TOOLS = setOf(
+    "read", "read_file", "view_file", "view_file_outline", "view_code_item",
+    "cat", "ls", "list_dir", "list_directory", "read_memory", "recall_session",
+    "recall_memory", "node_file", "read_terminal", "command_status", "get_file",
+    "fetch", "web_fetch", "read_resource",
+)
+
+private val SUMMARY_EDIT_TOOLS = setOf(
+    "edit", "edit_file", "write", "write_file", "write_to_file", "multi_edit",
+    "replace_file_content", "multi_replace_file_content", "notebook_edit",
+    "file_change", "apply_patch", "save_memory", "patch", "create_file", "delete_file",
+)
+
+private val SUMMARY_RUN_TOOLS = setOf(
+    "run_command", "bash", "shell", "shell_command", "exec", "exec_command",
+    "terminal", "node_exec", "run_in_terminal", "send_command_input", "command",
+)
+
+private val SUMMARY_SEARCH_TOOLS = setOf(
+    "grep", "grep_search", "search", "search_web", "web_search", "search_history",
+    "find", "find_by_name", "glob", "ripgrep", "rg", "fd", "list_resources",
+)
+
+internal fun classifyToolName(raw: String): ToolSummaryCategory {
+    var s = raw.trim().lowercase(Locale.ROOT)
+    val mulIdx = s.lastIndexOf('\u00d7')
+    if (mulIdx >= 0) {
+        s = s.substring(0, mulIdx).trim()
+    }
+    val dunderIdx = s.lastIndexOf("__")
+    if (dunderIdx >= 0) {
+        s = s.substring(dunderIdx + 2)
+    }
+    val sepIdx = maxOf(s.lastIndexOf('/'), s.lastIndexOf(':'), s.lastIndexOf('.'))
+    if (sepIdx >= 0) {
+        s = s.substring(sepIdx + 1)
+    }
+    s = s.replace('-', '_').replace(' ', '_')
+    if (s.isEmpty()) return ToolSummaryCategory.OTHER
+    return when {
+        s in SUMMARY_READ_TOOLS -> ToolSummaryCategory.READ
+        s in SUMMARY_EDIT_TOOLS -> ToolSummaryCategory.EDIT
+        s in SUMMARY_RUN_TOOLS -> ToolSummaryCategory.RUN
+        s in SUMMARY_SEARCH_TOOLS -> ToolSummaryCategory.SEARCH
+        s.contains("read") || s.contains("view_file") || s.contains("list_dir") -> ToolSummaryCategory.READ
+        s.contains("edit") || s.contains("write") || s.contains("patch") -> ToolSummaryCategory.EDIT
+        s.contains("bash") || s.contains("shell") || s.contains("exec") || s.contains("command") -> ToolSummaryCategory.RUN
+        s.contains("grep") || s.contains("search") || s.contains("glob") || s.contains("find") -> ToolSummaryCategory.SEARCH
+        else -> ToolSummaryCategory.OTHER
+    }
+}
+
+internal fun aggregateToolChips(
+    steps: List<LiveTurnStep>,
+    fallbackTools: List<String>? = null,
+): List<String> {
+    if (steps.isNotEmpty()) {
+        val order = ArrayList<String>()
+        val counts = HashMap<String, Int>()
+        for (step in steps) {
+            val name = step.tool.trim()
+            if (name.isEmpty()) continue
+            if (!counts.containsKey(name)) order.add(name)
+            counts[name] = (counts[name] ?: 0) + 1
+        }
+        return order.map { name ->
+            val n = counts[name] ?: 1
+            if (n > 1) "$name \u00d7$n" else name
+        }
+    }
+    return fallbackTools.orEmpty().filter { it.isNotBlank() }
+}
+
+internal fun formatToolSummary(
+    tools: List<String>?,
+    t: (String, Map<String, Any>) -> String,
+): String {
+    if (tools.isNullOrEmpty()) return ""
+    var readCount = 0
+    var editCount = 0
+    var runCount = 0
+    var searchCount = 0
+    var otherCount = 0
+
+    for (raw in tools) {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) continue
+        val idx = trimmed.lastIndexOf('\u00d7')
+        val name: String
+        val count: Int
+        if (idx >= 0) {
+            val parsed = trimmed.substring(idx + 1).trim().toIntOrNull()
+            name = trimmed.substring(0, idx).trim()
+            count = if (parsed != null && parsed > 0) parsed else 1
+        } else {
+            name = trimmed
+            count = 1
+        }
+        if (name.isEmpty()) continue
+        when (classifyToolName(name)) {
+            ToolSummaryCategory.READ -> readCount += count
+            ToolSummaryCategory.EDIT -> editCount += count
+            ToolSummaryCategory.RUN -> runCount += count
+            ToolSummaryCategory.SEARCH -> searchCount += count
+            ToolSummaryCategory.OTHER -> otherCount += count
+        }
+    }
+
+    val parts = buildList {
+        if (readCount > 0) {
+            add(
+                if (readCount == 1) t("toolSummaryReadOne", emptyMap())
+                else t("toolSummaryRead", mapOf("count" to readCount))
+            )
+        }
+        if (editCount > 0) {
+            add(
+                if (editCount == 1) t("toolSummaryEditOne", emptyMap())
+                else t("toolSummaryEdit", mapOf("count" to editCount))
+            )
+        }
+        if (runCount > 0) {
+            add(
+                if (runCount == 1) t("toolSummaryRunOne", emptyMap())
+                else t("toolSummaryRun", mapOf("count" to runCount))
+            )
+        }
+        if (searchCount > 0) {
+            add(
+                if (searchCount == 1) t("toolSummarySearchOne", emptyMap())
+                else t("toolSummarySearch", mapOf("count" to searchCount))
+            )
+        }
+        if (otherCount > 0) {
+            add(
+                if (otherCount == 1) t("toolSummaryOtherOne", emptyMap())
+                else t("toolSummaryOther", mapOf("count" to otherCount))
+            )
+        }
+    }
+    if (parts.isEmpty()) return ""
+    val joined = parts.joinToString(t("toolSummaryListSep", emptyMap()))
+    return joined.replaceFirstChar { ch ->
+        if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString()
+    }
+}

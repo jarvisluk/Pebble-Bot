@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.LinkAnnotation
@@ -63,6 +64,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -76,6 +79,7 @@ import ai.pebble.android.data.formatClockTime
 import ai.pebble.android.data.formatCompactTokens
 import ai.pebble.android.data.formatDurationMs
 import ai.pebble.android.data.formatPercent
+import ai.pebble.android.data.formatToolSummary
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.MonoFont
@@ -89,6 +93,59 @@ import java.util.Locale
 import androidx.compose.ui.res.painterResource
 import ai.pebble.android.data.StageRef
 import ai.pebble.android.ui.theme.PebbleIcons
+
+internal val ChatThreadMaxWidth = 760.dp
+internal val ChatBubbleMaxWidth = 540.dp
+
+internal fun chatHorizontalPadding(compact: Boolean, inDesktopSidebar: Boolean) =
+    if (inDesktopSidebar || compact) 12.dp else 24.dp
+
+internal fun chatBubbleMaxWidthFraction(inSidebar: Boolean): Float =
+    if (inSidebar) 0.86f else 0.80f
+
+internal fun chatBubbleMaxWidthCap(inSidebar: Boolean): Dp =
+    if (inSidebar) Dp.Unspecified else ChatBubbleMaxWidth
+
+@Composable
+internal fun ChatBubbleRow(
+    alignEnd: Boolean,
+    maxWidthFraction: Float,
+    modifier: Modifier = Modifier,
+    maxBubbleWidth: Dp = Dp.Unspecified,
+    lockWrappedWidth: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    Layout(
+        content = content,
+        modifier = modifier.fillMaxWidth(),
+    ) { measurables, constraints ->
+        val measurable = measurables.firstOrNull()
+            ?: return@Layout layout(constraints.maxWidth, 0) {}
+        val maxRowW = constraints.maxWidth
+        val fracCap = (maxRowW * maxWidthFraction).toInt().coerceAtLeast(1)
+        val absCap = if (maxBubbleWidth != Dp.Unspecified) {
+            maxBubbleWidth.roundToPx().coerceAtLeast(1)
+        } else {
+            fracCap
+        }
+        val cappedW = minOf(fracCap, absCap)
+        val idealW = if (lockWrappedWidth) {
+            runCatching { measurable.maxIntrinsicWidth(Constraints.Infinity) }.getOrDefault(0)
+        } else {
+            0
+        }
+        val childConstraints = if (lockWrappedWidth && idealW >= cappedW) {
+            constraints.copy(minWidth = cappedW, maxWidth = cappedW)
+        } else {
+            constraints.copy(minWidth = 0, maxWidth = cappedW)
+        }
+        val placeable = measurable.measure(childConstraints)
+        layout(maxRowW, placeable.height) {
+            val x = if (alignEnd) (maxRowW - placeable.width).coerceAtLeast(0) else 0
+            placeable.placeRelative(x, 0)
+        }
+    }
+}
 
 @Composable
 fun MessageBubble(
@@ -107,6 +164,8 @@ fun MessageBubble(
     val bubbleShape = if (inSidebar) RoundedCornerShape(16.dp) else PebbleDimens.bubbleShape
     val hPad = if (inSidebar) 12.dp else 16.dp
     val vPad = if (inSidebar) 9.dp else 10.dp
+    val maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar)
+    val maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar)
 
     when (msg.role) {
         "user" -> {
@@ -119,17 +178,18 @@ fun MessageBubble(
             val botCustom = if (botIdx >= 0) store.bots[botIdx].color else null
             val linkColor = p.bot(botId, botIdx.coerceAtLeast(0), botCustom).collabInk
 
-            Row(
+            Column(
                 modifier = modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Spacer(Modifier.weight(if (inSidebar) 0.1f else 0.15f, fill = false))
-                Column(
-                    modifier = Modifier.widthIn(max = 560.dp),
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (userImages.isNotEmpty()) {
+                if (userImages.isNotEmpty()) {
+                    ChatBubbleRow(
+                        alignEnd = true,
+                        maxWidthFraction = maxWidthFraction,
+                        maxBubbleWidth = maxBubbleWidth,
+                        lockWrappedWidth = false,
+                    ) {
                         UserImageThumbStrip(
                             store = store,
                             images = userImages,
@@ -137,14 +197,20 @@ fun MessageBubble(
                             onPreviewMedia = onPreviewMedia,
                         )
                     }
-                    if (showBubble) {
+                }
+                if (showBubble) {
+                    ChatBubbleRow(
+                        alignEnd = true,
+                        maxWidthFraction = maxWidthFraction,
+                        maxBubbleWidth = maxBubbleWidth,
+                    ) {
                         Surface(
                             color = if (inSidebar && p.dark) p.s2 else soft,
                             shape = bubbleShape,
                         ) {
                             Column(
                                 modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
-                                horizontalAlignment = Alignment.End,
+                                horizontalAlignment = Alignment.Start,
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 if (trimmedBody.isNotEmpty()) {
@@ -196,37 +262,41 @@ fun MessageBubble(
                 if (cost > 0.0) add(String.format(Locale.US, "$%.4f", cost))
             }
 
-            Surface(
-                modifier = modifier
-                    .testTag("chat.message.assistant")
-                    .padding(end = if (inSidebar) 8.dp else 24.dp)
-                    .widthIn(max = 680.dp),
-                color = if (inSidebar) p.s1 else p.card,
-                shape = bubbleShape,
+            ChatBubbleRow(
+                alignEnd = false,
+                maxWidthFraction = maxWidthFraction,
+                maxBubbleWidth = maxBubbleWidth,
+                modifier = modifier,
             ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                Surface(
+                    modifier = Modifier.testTag("chat.message.assistant"),
+                    color = if (inSidebar) p.s1 else p.card,
+                    shape = bubbleShape,
                 ) {
-                    val from = msg.from.orEmpty()
-                    if (from.startsWith("routine:")) {
-                        Text(
-                            text = store.t("routineReceiptFrom", mapOf("name" to from.removePrefix("routine:"))),
-                            color = p.accent,
-                            fontSize = PebbleFont.secondary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    if (msg.body.isNotEmpty()) {
-                        MarkdownText(text = msg.body)
-                    }
-                    MediaGrid(store = store, media = msg.media.orEmpty(), onPreviewMedia = onPreviewMedia)
-                    if (meta.isNotEmpty()) {
-                        Text(
-                            text = meta.joinToString(" · "),
-                            color = p.mute,
-                            fontSize = PebbleFont.secondary,
-                        )
+                    Column(
+                        modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val from = msg.from.orEmpty()
+                        if (from.startsWith("routine:")) {
+                            Text(
+                                text = store.t("routineReceiptFrom", mapOf("name" to from.removePrefix("routine:"))),
+                                color = p.accent,
+                                fontSize = PebbleFont.secondary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        if (msg.body.isNotEmpty()) {
+                            MarkdownText(text = msg.body)
+                        }
+                        MediaGrid(store = store, media = msg.media.orEmpty(), onPreviewMedia = onPreviewMedia)
+                        if (meta.isNotEmpty()) {
+                            Text(
+                                text = meta.joinToString(" · "),
+                                color = p.mute,
+                                fontSize = PebbleFont.secondary,
+                            )
+                        }
                     }
                 }
             }
@@ -248,38 +318,39 @@ fun MessageBubble(
             val senderIdx = store.bots.indexOfFirst { it.id == senderId }.coerceAtLeast(0)
             val senderBot = store.bots.getOrNull(senderIdx)
             val senderPal = p.bot(senderId, senderIdx, senderBot?.color)
-            Surface(
-                modifier = modifier
-                    .padding(
-                        start = if (isOut) 24.dp else 0.dp,
-                        end = if (isOut) 0.dp else 24.dp,
-                    )
-                    .widthIn(max = 680.dp),
-                color = bubbleColor ?: senderPal.collabBg,
-                shape = PebbleDimens.bubbleShape,
+            ChatBubbleRow(
+                alignEnd = isOut,
+                maxWidthFraction = maxWidthFraction,
+                maxBubbleWidth = maxBubbleWidth,
+                modifier = modifier,
             ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                Surface(
+                    color = bubbleColor ?: senderPal.collabBg,
+                    shape = bubbleShape,
                 ) {
-                    if (showCollabHeader) {
-                        val peerDisplay = store.bots.firstOrNull { it.id == rawPeer }?.displayName ?: rawPeer
-                        val label = if (isOut) {
-                            store.t("delegateTo", mapOf("peer" to peerDisplay))
-                        } else {
-                            store.t("fromPeer", mapOf("peer" to peerDisplay))
+                    Column(
+                        modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (showCollabHeader) {
+                            val peerDisplay = store.bots.firstOrNull { it.id == rawPeer }?.displayName ?: rawPeer
+                            val label = if (isOut) {
+                                store.t("delegateTo", mapOf("peer" to peerDisplay))
+                            } else {
+                                store.t("fromPeer", mapOf("peer" to peerDisplay))
+                            }
+                            Text(
+                                text = label,
+                                color = senderPal.collabInk,
+                                fontSize = PebbleFont.secondary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
-                        Text(
-                            text = label,
-                            color = senderPal.collabInk,
-                            fontSize = PebbleFont.secondary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                        if (msg.body.isNotEmpty()) {
+                            MarkdownText(text = msg.body)
+                        }
+                        MediaGrid(store = store, media = msg.media.orEmpty(), onPreviewMedia = onPreviewMedia)
                     }
-                    if (msg.body.isNotEmpty()) {
-                        MarkdownText(text = msg.body)
-                    }
-                    MediaGrid(store = store, media = msg.media.orEmpty(), onPreviewMedia = onPreviewMedia)
                 }
             }
         }
@@ -309,21 +380,25 @@ fun MessageBubble(
         }
         else -> {
             if (msg.from == "command") {
-                Surface(
-                    modifier = modifier
-                        .padding(end = if (inSidebar) 8.dp else 24.dp)
-                        .widthIn(max = 680.dp),
-                    color = if (inSidebar) p.s1 else p.card,
-                    shape = bubbleShape,
+                ChatBubbleRow(
+                    alignEnd = false,
+                    maxWidthFraction = maxWidthFraction,
+                    maxBubbleWidth = maxBubbleWidth,
+                    modifier = modifier,
                 ) {
-                    SelectionContainer {
-                        Text(
-                            text = msg.body,
-                            fontFamily = MonoFont,
-                            fontSize = PebbleFont.body,
-                            color = p.text,
-                            modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
-                        )
+                    Surface(
+                        color = if (inSidebar) p.s1 else p.card,
+                        shape = bubbleShape,
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                text = msg.body,
+                                fontFamily = MonoFont,
+                                fontSize = PebbleFont.body,
+                                color = p.text,
+                                modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
+                            )
+                        }
                     }
                 }
             } else if (msg.from == "error") {
@@ -351,11 +426,14 @@ fun MessageBubble(
 internal fun formatAgentReplyPillMeta(
     t: (String, Map<String, Any>) -> String,
     msg: ChatMessage,
+    omitToolCount: Boolean = false,
 ): String {
     val parts = buildList {
-        val toolCalls = countToolCalls(msg.tools)
-        if (toolCalls > 0) {
-            add(t("msgToolCalls", mapOf("count" to toolCalls)))
+        if (!omitToolCount) {
+            val toolCalls = countToolCalls(msg.tools)
+            if (toolCalls > 0) {
+                add(t("msgToolCalls", mapOf("count" to toolCalls)))
+            }
         }
         val durMs = msg.durationMs ?: 0.0
         if (durMs >= 1000.0) {
@@ -380,106 +458,115 @@ private fun AgentReplyBubble(
     val expanded = store.expandedReplyKeys[msg.id] == true
     val hPad = if (inSidebar) 12.dp else 16.dp
     val vPad = if (inSidebar) 9.dp else 10.dp
-    val pillMeta = formatAgentReplyPillMeta(store::t, msg)
     val msgTools = msg.tools.orEmpty().filter { it.isNotBlank() }
+    val semanticSummary = formatToolSummary(msgTools, store::t)
+    val pillMeta = formatAgentReplyPillMeta(store::t, msg, omitToolCount = semanticSummary.isNotEmpty())
+    val surface = if (inSidebar) p.s2 else p.s1
+    val drawerRadius = if (inSidebar) 16.dp else 20.dp
 
-    Column(
-        modifier = modifier
-            .padding(end = if (inSidebar) 8.dp else 24.dp)
-            .widthIn(max = 680.dp),
-        horizontalAlignment = Alignment.Start,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ChatBubbleRow(
+        alignEnd = false,
+        maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar),
+        maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar),
+        lockWrappedWidth = false,
+        modifier = modifier,
     ) {
-        Surface(
-            color = p.s1,
-            shape = CircleShape,
-            modifier = Modifier
-                .clip(CircleShape)
-                .clickable { store.expandedReplyKeys[msg.id] = !expanded },
+        Column(
+            horizontalAlignment = Alignment.Start,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            Surface(
+                color = surface,
+                shape = CircleShape,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable { store.expandedReplyKeys[msg.id] = !expanded },
             ) {
-                Icon(
-                    painter = painterResource(if (expanded) PebbleIcons.ExpandMore else PebbleIcons.ChevronRight),
-                    contentDescription = store.t(if (expanded) "agentReplyCollapse" else "agentReplyExpand"),
-                    tint = p.mute,
-                    modifier = Modifier.size(14.dp),
-                )
-                Text(
-                    text = store.t("agentReplyLabel"),
-                    color = p.text2,
-                    fontSize = PebbleFont.caption,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-                if (pillMeta.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(if (expanded) PebbleIcons.ExpandMore else PebbleIcons.ChevronRight),
+                        contentDescription = store.t(if (expanded) "agentReplyCollapse" else "agentReplyExpand"),
+                        tint = p.mute,
+                        modifier = Modifier.size(14.dp),
+                    )
                     Text(
-                        text = "\u00b7 $pillMeta",
-                        color = p.mute,
+                        text = semanticSummary.ifEmpty { store.t("agentReplyLabel") },
+                        color = p.text2,
                         fontSize = PebbleFont.caption,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
+                    if (pillMeta.isNotEmpty()) {
+                        Text(
+                            text = "\u00b7 $pillMeta",
+                            color = p.mute,
+                            fontSize = PebbleFont.caption,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
-        }
 
-        AnimatedVisibility(visible = expanded) {
-            val clock = formatClockTime(msg.createdAt)
-            val footerMeta = buildList {
-                if (clock.isNotEmpty()) add(clock)
-                if (store.showContextStatsInChatFor(botId)) {
-                    addAll(formatReplyContextMeta(store, msg))
+            AnimatedVisibility(visible = expanded) {
+                val clock = formatClockTime(msg.createdAt)
+                val footerMeta = buildList {
+                    if (clock.isNotEmpty()) add(clock)
+                    if (store.showContextStatsInChatFor(botId)) {
+                        addAll(formatReplyContextMeta(store, msg))
+                    }
+                    val cost = msg.costUsd ?: 0.0
+                    if (cost > 0.0) add(String.format(Locale.US, "$%.4f", cost))
                 }
-                val cost = msg.costUsd ?: 0.0
-                if (cost > 0.0) add(String.format(Locale.US, "$%.4f", cost))
-            }
 
-            Surface(
-                color = p.s1,
-                shape = RoundedCornerShape(16.dp),
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                Surface(
+                    color = surface,
+                    shape = RoundedCornerShape(drawerRadius),
                 ) {
-                    if (msgTools.isNotEmpty()) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            msgTools.forEach { toolName ->
-                                Surface(
-                                    color = p.card,
-                                    shape = RoundedCornerShape(8.dp),
-                                ) {
-                                    Text(
-                                        text = toolName,
-                                        color = p.text2,
-                                        fontSize = PebbleFont.caption,
-                                        fontFamily = MonoFont,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                    )
+                    Column(
+                        modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (msgTools.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                msgTools.forEach { toolName ->
+                                    Surface(
+                                        color = p.card,
+                                        shape = RoundedCornerShape(8.dp),
+                                    ) {
+                                        Text(
+                                            text = toolName,
+                                            color = p.text2,
+                                            fontSize = PebbleFont.caption,
+                                            fontFamily = MonoFont,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
-                    if (msg.body.isNotEmpty()) {
-                        MarkdownText(text = msg.body)
-                    }
-                    MediaGrid(store = store, media = msg.media.orEmpty(), onPreviewMedia = onPreviewMedia)
-                    if (footerMeta.isNotEmpty()) {
-                        Text(
-                            text = footerMeta.joinToString(" \u00b7 "),
-                            color = p.mute,
-                            fontSize = PebbleFont.caption,
-                        )
+                        if (msg.body.isNotEmpty()) {
+                            MarkdownText(text = msg.body)
+                        }
+                        MediaGrid(store = store, media = msg.media.orEmpty(), onPreviewMedia = onPreviewMedia)
+                        if (footerMeta.isNotEmpty()) {
+                            Text(
+                                text = footerMeta.joinToString(" \u00b7 "),
+                                color = p.mute,
+                                fontSize = PebbleFont.caption,
+                            )
+                        }
                     }
                 }
             }

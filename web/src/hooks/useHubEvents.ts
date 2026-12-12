@@ -33,12 +33,14 @@ import { isAgentReplyShadowedByAssistant, messageTurnKey } from '../lib/messageP
 import {
   applyToolUseEvent,
   applyTurnChunkEvent,
+  applyTurnPlanEvent,
   clearLiveTurn,
   mergeLiveTurnFromStatus,
   type LiveTurnFromStatus,
   type LiveTurnState,
   type ToolUsePayload,
   type TurnChunkPayload,
+  type TurnPlanPayload,
 } from '../lib/liveTurn';
 import { isTaskTerminal, upsertRippleList, upsertTaskList } from '../lib/tasks';
 
@@ -342,6 +344,13 @@ export function useHubEvents(opts: UseHubEventsOpts) {
       cur.onBotMessagesMutated?.(m.botId);
       if (m.role === 'agent_reply') {
         cur.setLiveTurnMap((prev) => clearLiveTurn(prev, m.botId));
+      } else if (m.role === 'assistant') {
+        cur.setLiveTurnMap((prev) => {
+          const lt = prev[m.botId];
+          if (!lt || !lt.turn || m.turn !== lt.turn) return prev;
+          if (lt.sessionId && m.sessionId && lt.sessionId !== m.sessionId) return prev;
+          return clearLiveTurn(prev, m.botId);
+        });
       }
       if (m.role === 'assistant') {
         const key = messageTurnKey(m);
@@ -439,8 +448,14 @@ export function useHubEvents(opts: UseHubEventsOpts) {
     });
 
     on('turn_chunk', ({ payload: p }: { payload?: TurnChunkPayload }) => {
-      if (!p?.botId || !p.turnId || !p.chunk) return;
+      if (!p?.botId || !p.turnId) return;
+      if (!p.chunk && !p.interimText && !(p.segmentSeq && p.segmentSeq > 0)) return;
       optsRef.current.setLiveTurnMap((prev) => applyTurnChunkEvent(prev, p.botId!, p));
+    });
+
+    on('turn_plan', ({ payload: p }: { payload?: TurnPlanPayload }) => {
+      if (!p?.botId || !p.turnId || !p.plan) return;
+      optsRef.current.setLiveTurnMap((prev) => applyTurnPlanEvent(prev, p.botId!, p));
     });
 
     on('bot_created', ({ payload: st }: { payload?: BotStatus }) => {

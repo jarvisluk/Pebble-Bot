@@ -326,6 +326,7 @@ struct HubSearchBar: View {
     var placeholder: String
     var identifier: String? = nil
     var floatingGlass: Bool = false
+    var height: CGFloat = 32
     @FocusState private var isFocused: Bool
 
     var body: some View {
@@ -352,7 +353,7 @@ struct HubSearchBar: View {
             }
         }
         .padding(.horizontal, 10)
-        .frame(height: 32)
+        .frame(height: height)
         .onReceive(NotificationCenter.default.publisher(for: .hubFocusSearch)) { _ in
             isFocused = true
         }
@@ -361,14 +362,45 @@ struct HubSearchBar: View {
             if #available(iOS 26.0, macOS 26.0, *) {
                 field.glassEffect(.regular.interactive(), in: Capsule())
             } else {
-                field.background(Color.primary.opacity(p.dark ? 0.12 : 0.07), in: Capsule())
+                field.background(p.s1, in: Capsule())
             }
         } else {
-            field.background(Color.primary.opacity(p.dark ? 0.12 : 0.07), in: Capsule())
+            field.background(p.s1, in: Capsule())
         }
     }
 }
 
+/// 跨平台列表行按钮样式：提供统一圆角、宽屏选中胶囊与悬停/按压反馈。
+struct HubListRowButtonStyle: ButtonStyle {
+    @Environment(\.palette) private var p
+    var selected: Bool = false
+    var cornerRadius: CGFloat = 12
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let fill: Color = if selected {
+            Color.primary.opacity(p.dark ? 0.14 : 0.08)
+        } else if configuration.isPressed {
+            Color.primary.opacity(p.dark ? 0.12 : 0.07)
+        } else if hovering {
+            Color.primary.opacity(p.dark ? 0.06 : 0.04)
+        } else {
+            Color.clear
+        }
+        configuration.label
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(fill)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .onHover { hovering = $0 }
+    }
+}
+
+/// 跨平台高对比度主操作胶囊按钮（深色白底黑字 / 浅色黑底白字）。
+/// 按钮加载态：保留原按钮与标题占位，仅隐藏标题并原位叠加转圈。
+/// 禁止把按钮整体替换为裸 `ProgressView`，否则胶囊 / 工具栏项会塌陷变形、宽度跳动。
 struct HubLoadingLabel<Label: View>: View {
     var loading: Bool
     @ViewBuilder var label: () -> Label

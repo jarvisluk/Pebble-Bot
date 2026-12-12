@@ -134,6 +134,8 @@ extension HubStore {
                     merged.text = curText
                 }
 
+                mergeInterimState(into: &merged, from: incoming)
+
                 liveTurns[botId] = merged
                 return
             } else {
@@ -151,7 +153,67 @@ extension HubStore {
             steps.sort { $0.seq < $1.seq }
             fresh.steps = steps
         }
+        if (fresh.interimText ?? "").isEmpty, let t = fresh.text?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+            fresh.interimText = t
+            if (fresh.interimKind ?? "").isEmpty { fresh.interimKind = "prose" }
+            if (fresh.segmentSeq ?? 0) == 0 { fresh.segmentSeq = 1 }
+        }
         liveTurns[botId] = fresh
+    }
+
+    private func mergeInterimState(into target: inout LiveTurn, from incoming: LiveTurn) {
+        let curSeq = target.segmentSeq ?? 0
+        let inSeq = incoming.segmentSeq ?? 0
+        let inKind = (incoming.interimKind ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let inInterim = incoming.interimText ?? ""
+
+        if inSeq > curSeq {
+            target.segmentSeq = inSeq
+            if !inKind.isEmpty { target.interimKind = inKind }
+            target.interimText = inInterim
+        } else if inSeq == curSeq, inSeq > 0 {
+            if !inKind.isEmpty && (target.interimKind ?? "").isEmpty {
+                target.interimKind = inKind
+            }
+            let curInterim = target.interimText ?? ""
+            if inInterim.count >= curInterim.count && inInterim != curInterim {
+                target.interimText = inInterim
+            } else if inKind == "thought" && !inInterim.isEmpty && inInterim != curInterim {
+                target.interimText = inInterim
+            }
+        } else if curSeq == 0, !inInterim.isEmpty {
+            target.segmentSeq = inSeq > 0 ? inSeq : 1
+            target.interimKind = inKind.isEmpty ? "prose" : inKind
+            target.interimText = inInterim
+        }
+
+        if let inSegments = incoming.segments, !inSegments.isEmpty {
+            var bySeq: [Int: LiveTurnSegment] = [:]
+            for seg in target.segments ?? [] { bySeq[seg.seq] = seg }
+            for seg in inSegments where !seg.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                bySeq[seg.seq] = seg
+            }
+            var mergedSegs = bySeq.values.sorted { $0.seq < $1.seq }
+            if mergedSegs.count > 40 {
+                mergedSegs = Array(mergedSegs.suffix(40))
+            }
+            target.segments = mergedSegs.isEmpty ? nil : mergedSegs
+        }
+
+        if let inPlan = incoming.plan, inPlan.total > 0 {
+            target.plan = inPlan
+        }
+    }
+
+    private func decodeLiveTurnSegments(_ raw: Any?) -> [LiveTurnSegment]? {
+        guard let raw else { return nil }
+        return decodeAny(raw, as: [LiveTurnSegment].self)
+    }
+
+    private func decodeLiveTurnPlan(_ raw: Any?) -> LiveTurnPlan? {
+        guard let raw else { return nil }
+        guard let plan = decodeAny(raw, as: LiveTurnPlan.self), plan.total > 0 else { return nil }
+        return plan
     }
 
     func pushIncoming(_ botId: String, _ msg: ChatMessage) {
@@ -283,6 +345,13 @@ extension HubStore {
                         }
                     }
                     tools.removeValue(forKey: bid)
+                } else if m.role == "assistant", let cur = liveTurns[bid],
+                          let turn = cur.turn, turn > 0, m.turn == turn,
+                          (cur.sessionId ?? "").isEmpty || cur.sessionId == m.sessionId {
+                    if let finished = liveTurns.removeValue(forKey: bid) {
+                        expandedLiveTurnIds.remove(liveTurnExpandKey(botId: bid, turnId: finished.turnId))
+                    }
+                    tools.removeValue(forKey: bid)
                 }
                 pushIncoming(bid, m)
             }
@@ -321,14 +390,26 @@ extension HubStore {
                     tools: p["tools"] as? [String],
                     toolCount: (p["toolCount"] as? NSNumber)?.intValue,
                     lastTool: tool.isEmpty ? nil : tool,
-                    text: nil
+                    text: nil,
+                    segmentSeq: (p["segmentSeq"] as? NSNumber)?.intValue,
+                    interimKind: p["interimKind"] as? String,
+                    interimText: p["interimText"] as? String,
+                    segments: decodeLiveTurnSegments(p["segments"]),
+                    plan: decodeLiveTurnPlan(p["plan"])
                 )
                 mergeLiveTurn(bid, incoming: incoming)
                 LiveActivityManager.shared.handleToolUse(botId: bid, tool: tool)
             }
         case "turn_chunk":
-            if let bid = p["botId"] as? String,
-               let chunk = p["chunk"] as? String, !chunk.isEmpty {
+            if let bid = p["botId"] as? String {
+                let chunk = (p["chunk"] as? String) ?? ""
+                let segSeq = (p["segmentSeq"] as? NSNumber)?.intValue
+                let interimKind = p["interimKind"] as? String
+                let interimText = p["interimText"] as? String
+                let segments = decodeLiveTurnSegments(p["segments"])
+                let hasInterim = !(interimText ?? "").isEmpty || (segSeq ?? 0) > 0
+                if chunk.isEmpty && !hasInterim { break }
+
                 let turnId = (p["turnId"] as? String) ?? ""
                 let startedAt = epochMsFromAny(p["startedAt"])
                 let sessionId = p["sessionId"] as? String
@@ -340,17 +421,37 @@ extension HubStore {
                     if cur.startedAt == nil { cur.startedAt = startedAt }
                     if cur.sessionId == nil { cur.sessionId = sessionId }
                     if cur.turn == nil { cur.turn = turnNum }
-                    let existing = cur.text ?? ""
-                    if existing.count < maxLiveChars {
-                        let rem = maxLiveChars - existing.count
-                        cur.text = existing + (chunk.count > rem ? String(chunk.prefix(rem)) : chunk)
+                    if !chunk.isEmpty {
+                        let existing = cur.text ?? ""
+                        if existing.count < maxLiveChars {
+                            let rem = maxLiveChars - existing.count
+                            cur.text = existing + (chunk.count > rem ? String(chunk.prefix(rem)) : chunk)
+                        }
                     }
+                    let fallbackInterim = !hasInterim && !chunk.isEmpty
+                        ? (cur.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        : interimText
+                    let fallbackKind = !hasInterim && !chunk.isEmpty ? "prose" : interimKind
+                    mergeInterimState(
+                        into: &cur,
+                        from: LiveTurn(
+                            turnId: turnId,
+                            segmentSeq: segSeq,
+                            interimKind: fallbackKind,
+                            interimText: fallbackInterim,
+                            segments: segments
+                        )
+                    )
                     liveTurns[bid] = cur
                 } else {
                     if let old = liveTurns[bid] {
                         expandedLiveTurnIds.remove(liveTurnExpandKey(botId: bid, turnId: old.turnId))
                     }
                     let trimmedChunk = chunk.count > maxLiveChars ? String(chunk.prefix(maxLiveChars)) : chunk
+                    let effectiveInterim = (interimText ?? "").isEmpty
+                        ? trimmedChunk.trimmingCharacters(in: .whitespacesAndNewlines)
+                        : (interimText ?? "")
+                    let effectiveKind = (interimKind ?? "").isEmpty && !effectiveInterim.isEmpty ? "prose" : interimKind
                     liveTurns[bid] = LiveTurn(
                         turnId: turnId,
                         sessionId: sessionId,
@@ -360,9 +461,25 @@ extension HubStore {
                         tools: nil,
                         toolCount: nil,
                         lastTool: nil,
-                        text: trimmedChunk
+                        text: trimmedChunk.isEmpty ? nil : trimmedChunk,
+                        segmentSeq: segSeq ?? (effectiveInterim.isEmpty ? nil : 1),
+                        interimKind: effectiveKind,
+                        interimText: effectiveInterim.isEmpty ? nil : effectiveInterim,
+                        segments: segments,
+                        plan: nil
                     )
                 }
+            }
+        case "turn_plan":
+            if let bid = p["botId"] as? String, let plan = decodeLiveTurnPlan(p["plan"]) {
+                let incoming = LiveTurn(
+                    turnId: (p["turnId"] as? String) ?? "",
+                    sessionId: p["sessionId"] as? String,
+                    turn: (p["turn"] as? NSNumber)?.intValue,
+                    startedAt: epochMsFromAny(p["startedAt"]),
+                    plan: plan
+                )
+                mergeLiveTurn(bid, incoming: incoming)
             }
         case "bot_created":
             if let st = decodeAny(p, as: BotStatus.self), !bots.contains(where: { $0.id == st.id }) { bots.append(st) }

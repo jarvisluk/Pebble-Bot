@@ -105,12 +105,13 @@ func TestStreamlineOutputAndMedia(t *testing.T) {
 		t.Fatalf("expected silent webhook turn (only user/webhook input added), got %d msgs: %+v", len(msgs), msgs)
 	}
 
+	// 3. Direct user turn without send_message promotes native res.Text directly into a formal assistant bubble.
 	if _, err := h.Send(context.Background(), "alpha", "DIRECT_CHAT", SendOptions{Source: "web"}); err != nil {
 		t.Fatal(err)
 	}
 	msgs, _ = h.Messages("alpha", 50)
-	if len(msgs) != 8 || msgs[7].Role != "agent_reply" || msgs[7].Text != "fallback or silent" {
-		t.Fatalf("expected direct turn without message_user to emit agent_reply, got %+v", msgs)
+	if len(msgs) != 8 || msgs[7].Role != "assistant" || msgs[7].Text != "fallback or silent" {
+		t.Fatalf("expected direct turn without message_user to promote native reply to assistant, got %+v", msgs)
 	}
 
 	if _, err := h.MessageBot(context.Background(), "alpha", "beta", "hello beta", 0); err != nil {

@@ -91,13 +91,6 @@ struct BotListView: View {
         UserDefaults.standard.set(pinnedIds, forKey: "bothub_pinned_bots")
     }
 
-    private func moveBots(from source: IndexSet, to destination: Int) {
-        var ids = orderedBots.map(\.1.id)
-        ids.move(fromOffsets: source, toOffset: destination)
-        manualOrder = ids
-        UserDefaults.standard.set(manualOrder, forKey: "bothub_manual_order")
-    }
-
     private func moveBot(id: String, before targetId: String) {
         guard id != targetId else { return }
         var ids = orderedBots.map(\.1.id)
@@ -110,51 +103,53 @@ struct BotListView: View {
     }
 
     var body: some View {
-        @Bindable var r = router
+        let listContent = ScrollView {
+            LazyVStack(alignment: .leading, spacing: 4) {
+                botRows
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 4)
+            .padding(.bottom, 8)
+        }
+        .background {
+            if compact {
+                p.page.ignoresSafeArea()
+            }
+        }
+        .refreshable {
+            if hub.isConnected { try? await hub.refreshBots() } else { await hub.reconnect() }
+        }
+        .hubSafeAreaBar(edge: .top, fadeColor: compact ? p.page : nil) { sidebarSearchSortBar }
+        .hubSafeAreaBar(edge: .bottom, fadeColor: compact ? p.page : nil) { sidebarFooterBar }
+        .frame(minWidth: 0, maxWidth: .infinity)
+        .navigationTitle("")
+        .inlineNavTitle()
+        .hubHiddenNavBar(compact)
+        .confirmAlert($confirm)
+
         if compact {
-            List(selection: $r.selected) { compactRows }
-                .hubColumnList(compact: true, page: p.page)
-                .hubListSectionSpacing(12)
-                .contentMargins(.top, 8, for: .scrollContent)
-                .refreshable {
-                    if hub.isConnected { try? await hub.refreshBots() } else { await hub.reconnect() }
-                }
-                .navigationTitle("")
-                .inlineNavTitle()
-                .toolbar { compactToolbar }
+            listContent
                 .navigationDestination(isPresented: Binding(
                     get: { compact && router.inSettings },
                     set: { if !$0 { router.leaveSettings() } }
                 )) {
                     SettingsSidebarView(compact: true)
                 }
-                .confirmAlert($confirm)
         } else {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    wideRows
-                }
-                .padding(.horizontal, 12)
-                .padding(.top, 4)
-                .padding(.bottom, 8)
-            }
-            .refreshable {
-                if hub.isConnected { try? await hub.refreshBots() } else { await hub.reconnect() }
-            }
-            .hubSafeAreaBar(edge: .top) { sidebarSearchSortBar }
-            .hubSafeAreaBar(edge: .bottom) { sidebarFooterBar }
-            .frame(minWidth: 0, maxWidth: .infinity)
-            .navigationTitle("")
-            .inlineNavTitle()
-            .confirmAlert($confirm)
+            listContent
         }
     }
 
     @ViewBuilder
     private var sidebarSearchSortBar: some View {
         HStack(spacing: 6) {
-            HubSearchBar(text: $query, placeholder: hub.t("searchBot"), floatingGlass: true)
-                .frame(minWidth: 0, maxWidth: .infinity)
+            HubSearchBar(
+                text: $query,
+                placeholder: hub.t("searchBot"),
+                floatingGlass: !compact,
+                height: compact ? 36 : 32
+            )
+            .frame(minWidth: 0, maxWidth: .infinity)
             Menu {
                 Picker(hub.t("sortBots"), selection: $sortModeRaw) {
                     Text(hub.t("sortByRecent")).tag(BotSortMode.recent.rawValue)
@@ -164,7 +159,8 @@ struct BotListView: View {
                 Label(hub.t("sortBots"), systemImage: "arrow.up.arrow.down")
                     .labelStyle(.iconOnly)
                     .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
+                    .frame(width: compact ? 36 : 28, height: compact ? 36 : 28)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .hubBorderlessMenu()
@@ -172,8 +168,8 @@ struct BotListView: View {
             .help(hub.t("sortBots"))
         }
         .padding(.horizontal, 12)
-        .padding(.top, 4)
-        .padding(.bottom, 6)
+        .padding(.top, compact ? 8 : 4)
+        .padding(.bottom, compact ? 8 : 6)
     }
 
     @ViewBuilder
@@ -183,6 +179,8 @@ struct BotListView: View {
                 Label(hub.t("newBot"), systemImage: "plus")
                     .font(.system(size: AppFont.secondary, weight: .medium))
                     .foregroundStyle(.primary)
+                    .padding(.vertical, compact ? 4 : 0)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             Spacer()
@@ -190,15 +188,17 @@ struct BotListView: View {
                 Label(hub.t("settings"), systemImage: "gearshape")
                     .font(.system(size: AppFont.secondary, weight: .medium))
                     .foregroundStyle(.secondary)
+                    .padding(.vertical, compact ? 4 : 0)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, compact ? 16 : 12)
+        .padding(.vertical, compact ? 12 : 10)
     }
 
     @ViewBuilder
-    private var wideRows: some View {
+    private var botRows: some View {
         let canReorder = sortMode == .manual && query.isEmpty
         if hub.showCompatBanner {
             compatBanner
@@ -232,7 +232,7 @@ struct BotListView: View {
             )
             let expanded = !tree.isEmpty && !collapsedTrees.contains(bot.id)
             let stageSel = activeStageSelection(for: bot.id)
-            let active = router.selected == bot.id && stageSel.taskId == nil && stageSel.rippleId == nil
+            let active = !compact && router.selected == bot.id && stageSel.taskId == nil && stageSel.rippleId == nil
             let row = VStack(alignment: .leading, spacing: 2) {
                 Button {
                     router.openBot(bot.id)
@@ -247,15 +247,9 @@ struct BotListView: View {
                         onToggleTree: tree.isEmpty ? nil : { toggleTree(bot.id) }
                     )
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(active ? Color.primary.opacity(p.dark ? 0.14 : 0.08) : Color.clear)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.vertical, 10)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(HubListRowButtonStyle(selected: active, cornerRadius: 12))
                 .accessibilityIdentifier("bot.row.\(bot.id)")
                 .contextMenu { botContextMenu(bot, pinned: pinned) }
 
@@ -285,74 +279,6 @@ struct BotListView: View {
     }
 
     @ViewBuilder
-    private var compactRows: some View {
-        HubSearchBar(text: $query, placeholder: hub.t("searchBot"))
-            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-            .selectionDisabled()
-        if hub.showCompatBanner {
-            Section {
-                compatBanner
-                    .listRowBackground(hub.isClientUpgradeRequired ? p.pink : p.s1)
-            }
-            .selectionDisabled()
-        }
-        if hub.showUpdateBanner {
-            Section {
-                updateBanner
-                    .listRowBackground(p.s1)
-            }
-            .selectionDisabled()
-        }
-        if let to = hub.takeovers.first {
-            Section { takeoverCard(to) }.selectionDisabled()
-        }
-        Section {
-            ForEach(orderedBots, id: \.1.id) { idx, bot in
-                let pinned = pinnedIds.contains(bot.id)
-                let tree = visibleSubBotsForSidebar(
-                    tasks: hub.tasks[bot.id] ?? [],
-                    ripples: hub.ripples[bot.id] ?? []
-                )
-                let expanded = !tree.isEmpty && !collapsedTrees.contains(bot.id)
-                let stageSel = activeStageSelection(for: bot.id)
-                NavigationLink(value: bot.id) {
-                    BotRow(
-                        bot: bot,
-                        index: idx,
-                        pinned: pinned,
-                        subBotCount: tree.totalSubCount,
-                        hasSubTree: !tree.isEmpty,
-                        treeExpanded: expanded,
-                        onToggleTree: tree.isEmpty ? nil : { toggleTree(bot.id) }
-                    )
-                }
-                .tag(bot.id)
-                .accessibilityIdentifier("bot.row.\(bot.id)")
-                .listRowInsets(EdgeInsets(top: 11, leading: 10, bottom: 11, trailing: 10))
-                .listRowBackground(router.selected == bot.id ? p.s1 : p.card)
-                .listRowSeparator(.hidden)
-                .contextMenu { botContextMenu(bot, pinned: pinned) }
-
-                if expanded {
-                    subBotTreeView(bot: bot, tree: tree, activeTaskId: stageSel.taskId, activeRippleId: stageSel.rippleId)
-                        .listRowInsets(EdgeInsets(top: 2, leading: 10, bottom: 8, trailing: 10))
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                        .selectionDisabled()
-                }
-            }
-            .onMove(perform: sortMode == .manual && query.isEmpty ? moveBots : nil)
-        }
-        if orderedBots.isEmpty {
-            Text(query.isEmpty ? hub.t("noBotsYet") : hub.t("noMatchedBots"))
-                .foregroundStyle(.secondary)
-                .selectionDisabled()
-        }
-    }
-
-    @ViewBuilder
     private func botContextMenu(_ bot: BotStatus, pinned: Bool) -> some View {
         let isUnread = (hub.unread[bot.id] ?? 0) > 0
         Button {
@@ -375,23 +301,6 @@ struct BotListView: View {
             } label: {
                 Label(hub.t("delete"), systemImage: "trash")
             }
-        }
-    }
-
-    @ToolbarContentBuilder
-    private var compactToolbar: some ToolbarContent {
-        ToolbarItem(placement: .hubLeading) {
-            Menu {
-                Picker(hub.t("sortBots"), selection: $sortModeRaw) {
-                    Text(hub.t("sortByRecent")).tag(BotSortMode.recent.rawValue)
-                    Text(hub.t("sortManual")).tag(BotSortMode.manual.rawValue)
-                }
-            } label: {
-                Label(hub.t("sortBots"), systemImage: "arrow.up.arrow.down")
-            }
-        }
-        ToolbarItemGroup(placement: .hubTrailing) {
-            Button { router.openSettings(compact: compact) } label: { Label(hub.t("settings"), systemImage: "gearshape") }
         }
     }
 
@@ -482,14 +391,8 @@ struct BotListView: View {
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(rpSelected ? Color.primary.opacity(p.dark ? 0.14 : 0.08) : Color.clear)
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(HubListRowButtonStyle(selected: !compact && rpSelected, cornerRadius: 10))
 
                     ForEach(members) { tk in
                         subBotTreeRow(bot: bot, task: tk, selected: activeTaskId == tk.id)
@@ -550,14 +453,8 @@ struct BotListView: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(selected ? Color.primary.opacity(p.dark ? 0.14 : 0.08) : Color.clear)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HubListRowButtonStyle(selected: !compact && selected, cornerRadius: 10))
     }
 
     private func takeoverCard(_ to: TakeoverRequest) -> some View {
@@ -642,7 +539,7 @@ struct BotRow: View {
         HStack(spacing: 12) {
             BotAvatar(id: bot.id, size: 40, index: index, avatar: bot.avatar, color: bot.color, busy: bot.isBusy, bounceTrigger: selectBounce)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
                     if pinned {
                         Image(systemName: "pin.fill")
                             .font(.system(size: AppFont.caption))
@@ -650,7 +547,12 @@ struct BotRow: View {
                     }
                     Text(bot.displayName).font(.system(size: AppFont.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(1)
                     Spacer(minLength: 4)
-                    Text(formatShortTime(lastMsg?.createdAt)).font(.system(size: AppFont.caption)).foregroundStyle(p.mute)
+                    Text(formatShortTime(lastMsg?.createdAt))
+                        .font(.system(size: AppFont.caption))
+                        .monospacedDigit()
+                        .foregroundStyle(p.mute)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 HStack(spacing: 6) {
                     Text(sub).font(.system(size: AppFont.secondary)).foregroundStyle(subColor).lineLimit(1)
@@ -681,7 +583,6 @@ struct BotRow: View {
                 }
             }
         }
-        .padding(.vertical, 4)
         .onChange(of: router.selected) { _, newId in
             if newId == bot.id { selectBounce += 1 }
         }

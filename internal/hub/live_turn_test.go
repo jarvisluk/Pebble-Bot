@@ -673,3 +673,136 @@ func TestTaskIsolatedTempDirClearsAttachmentWorkspacePath(t *testing.T) {
 		t.Fatalf("current-isolation task attachments = %+v, want WorkspacePath preserved", gotCurrent)
 	}
 }
+
+func TestLiveTurnThoughtProsePlanAndOrcaSplit(t *testing.T) {
+	t.Parallel()
+	bigPostTool := "Final report: " + strings.Repeat("verified-item ", 400)
+	th := &taskTestHarness{
+		kind: "orca-split",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if opts.OnThought != nil {
+				opts.OnThought("**Inspecting catalog**\nCatalog registration missing the new study module.")
+			}
+			if opts.OnPlan != nil {
+				opts.OnPlan(harness.PlanProgress{Done: 1, Total: 3, Current: "Register module"})
+			}
+			if opts.OnToolUse != nil {
+				opts.OnToolUse("read_file")
+			}
+			if opts.OnText != nil {
+				opts.OnText("Found the missing registration, updating catalog now.")
+			}
+			if opts.OnToolUse != nil {
+				opts.OnToolUse("edit_file")
+			}
+			if opts.OnText != nil {
+				opts.OnText(bigPostTool)
+			}
+			// Simulate ACP-style concatenated res.Text (pre-tool + post-tool).
+			return &harness.TurnResult{
+				BotID: opts.Bot.ID,
+				Text:  "Found the missing registration, updating catalog now.\n" + bigPostTool,
+			}, nil
+		},
+	}
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "state", "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(th)
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "state", "hub.db"),
+		Bots: []config.BotConfig{
+			{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "orca-split", Model: "m1"},
+		},
+	}
+	h := New(cfg, store, nil, reg)
+	t.Cleanup(func() { h.Close() })
+
+	sub, ch, _ := h.SubscribeSince(0, false)
+	defer h.Unsubscribe(sub)
+
+	if _, err := h.Send(context.Background(), "alpha", "fix catalog", SendOptions{Source: "web"}); err != nil {
+		t.Fatal(err)
+	}
+
+	evts := drainEvents(ch, 200*time.Millisecond)
+	var sawPlan bool
+	var maxSegSeq float64
+	for _, evt := range evts {
+		if evt.Type == "turn_plan" {
+			sawPlan = true
+		}
+		if evt.Type == "turn_chunk" {
+			var p map[string]any
+			if json.Unmarshal(mustJSON(evt.Payload), &p) == nil {
+				if v, ok := p["segmentSeq"].(float64); ok && v > maxSegSeq {
+					maxSegSeq = v
+				}
+			}
+		}
+	}
+	if !sawPlan {
+		t.Fatalf("expected turn_plan event in SSE stream")
+	}
+	if maxSegSeq < 3 {
+		t.Fatalf("expected >=3 interim segments (thought -> pre-tool prose -> post-tool prose), got maxSegSeq=%v", maxSegSeq)
+	}
+
+	msgs, err := h.Messages("alpha", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Expected visible sequence: user -> agent_reply (tools + pre-tool trace) -> assistant (untruncated post-tool finalText).
+	if len(msgs) != 3 {
+		t.Fatalf("expected 3 messages (user, agent_reply, assistant), got %d: %+v", len(msgs), msgs)
+	}
+	if msgs[1].Role != "agent_reply" || len(msgs[1].Tools) != 2 || !strings.Contains(msgs[1].Text, "Found the missing registration") {
+		t.Fatalf("unexpected agent_reply: %+v", msgs[1])
+	}
+	if msgs[2].Role != "assistant" || msgs[2].Text != strings.TrimSpace(bigPostTool) {
+		t.Fatalf("expected untruncated post-tool prose promoted to assistant (len=%d), got role=%q len=%d", len(strings.TrimSpace(bigPostTool)), msgs[2].Role, len(msgs[2].Text))
+	}
+}
+
+func TestLiveTurnNoReplyStaysSilent(t *testing.T) {
+	t.Parallel()
+	th := &taskTestHarness{
+		kind: "no-reply",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "NO_REPLY"}, nil
+		},
+	}
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "state", "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(th)
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "state", "hub.db"),
+		Bots: []config.BotConfig{
+			{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "no-reply", Model: "m1"},
+		},
+	}
+	h := New(cfg, store, nil, reg)
+	t.Cleanup(func() { h.Close() })
+
+	if _, err := h.Send(context.Background(), "alpha", "noted", SendOptions{Source: "web"}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := h.Messages("alpha", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || msgs[0].Role != "user" {
+		t.Fatalf("NO_REPLY turn must emit no visible assistant/agent_reply bubble, got %+v", msgs)
+	}
+}

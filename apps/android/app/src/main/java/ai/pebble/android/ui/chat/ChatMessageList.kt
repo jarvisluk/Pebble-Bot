@@ -145,24 +145,67 @@ internal fun ChatMessageList(
 ) {
     val p = LocalPalette.current
     val messagesIsEmpty = isEmptyMessages
+    val hPad = chatHorizontalPadding(compact = compact, inDesktopSidebar = inDesktopSidebar)
+
+    val currentLive = if (bot?.compacting == true) null else store.liveTurns[botId]
+    var departingInterim by remember(botId) { mutableStateOf<DepartingInterimSnapshot?>(null) }
+    var heldFinalMsgId by remember(botId) { mutableStateOf<String?>(null) }
+    var cachedLive by remember(botId) { mutableStateOf<ai.pebble.android.data.LiveTurn?>(null) }
+    var cachedMsgCount by remember(botId) { mutableStateOf(0) }
+
+    LaunchedEffect(botId, currentLive, bot?.compacting) {
+        if (currentLive != null) {
+            departingInterim = null
+            heldFinalMsgId = null
+            if (cachedLive?.turnId != currentLive.turnId) {
+                cachedMsgCount = timelineEntries.size
+            }
+            cachedLive = currentLive
+        } else if (cachedLive != null) {
+            val prev = cachedLive!!
+            val prevText = prev.interimText.orEmpty().trim()
+            if (prevText.isNotEmpty() && bot?.compacting != true) {
+                val newestMsg = (timelineEntries.lastOrNull() as? TimelineEntry.Message)?.msg
+                val newlyArrivedAssistant = newestMsg != null &&
+                    newestMsg.role == "assistant" &&
+                    ((prev.turn != null && prev.turn > 0 && newestMsg.turn == prev.turn &&
+                        (prev.sessionId.isNullOrEmpty() || newestMsg.sessionId == prev.sessionId)) ||
+                        timelineEntries.size > cachedMsgCount)
+                heldFinalMsgId = if (newlyArrivedAssistant) newestMsg?.id else null
+                val lt = prev.lastTool.orEmpty()
+                departingInterim = DepartingInterimSnapshot(
+                    key = "${prev.turnId}_${UUID.randomUUID()}",
+                    kind = prev.interimKind.orEmpty().ifEmpty { "prose" },
+                    text = prevText,
+                    plan = prev.plan,
+                    shimmer = if (lt.isNotEmpty()) {
+                        store.t("callingTool", mapOf("tool" to lt))
+                    } else {
+                        store.t("thinking")
+                    },
+                )
+            }
+            cachedLive = null
+        }
+    }
 
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
-            start = if (inDesktopSidebar) 12.dp else if (compact) 10.dp else 16.dp,
-            end = if (inDesktopSidebar) 12.dp else if (compact) 10.dp else 16.dp,
+            start = hPad,
+            end = hPad,
             top = 12.dp,
             bottom = 112.dp,
         ),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (messagesIsEmpty) {
             item(key = "empty_state") {
                 Column(
                     modifier = Modifier
-                        .widthIn(max = 840.dp)
+                        .widthIn(max = ChatThreadMaxWidth)
                         .fillMaxWidth()
                         .padding(top = 40.dp, bottom = 20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -188,12 +231,18 @@ internal fun ChatMessageList(
         }
 
         itemsIndexed(timelineEntries, key = { _, e -> e.id }) { i, entry ->
-            val prevAt = if (i > 0) timelineEntries[i - 1].createdAt else null
-            val showStamp = shouldShowStamp(entry.createdAt, prevAt)
+            val prevEntry = if (i > 0) timelineEntries[i - 1] else null
+            val showStamp = shouldShowStamp(entry.createdAt, prevEntry?.createdAt)
+            val switchedSide = !showStamp && prevEntry != null && run {
+                val a = timelineEntrySide(prevEntry)
+                val b = timelineEntrySide(entry)
+                a != TimelineSide.NEUTRAL && b != TimelineSide.NEUTRAL && a != b
+            }
             Column(
                 modifier = Modifier
-                    .widthIn(max = 840.dp)
-                    .fillMaxWidth(),
+                    .widthIn(max = ChatThreadMaxWidth)
+                    .fillMaxWidth()
+                    .padding(top = if (switchedSide) 6.dp else 0.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (showStamp) {
@@ -204,7 +253,7 @@ internal fun ChatMessageList(
                         textAlign = TextAlign.Center,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 4.dp),
+                            .padding(top = 6.dp, bottom = 2.dp),
                     )
                 }
                 when (entry) {
@@ -249,73 +298,121 @@ internal fun ChatMessageList(
                         }
                     }
                     is TimelineEntry.Message -> {
-                        MessageBubble(
-                            store = store,
-                            msg = entry.msg,
-                            soft = pal.soft,
-                            onPreviewMedia = onPreviewMedia,
-                            botId = botId,
-                            inSidebar = inDesktopSidebar,
-                            onOpenStageRef = onOpenStageRef,
-                        )
+                        if (!(entry.msg.role == "assistant" && heldFinalMsgId == entry.msg.id && departingInterim != null)) {
+                            MessageBubble(
+                                store = store,
+                                msg = entry.msg,
+                                soft = pal.soft,
+                                onPreviewMedia = onPreviewMedia,
+                                botId = botId,
+                                inSidebar = inDesktopSidebar,
+                                onOpenStageRef = onOpenStageRef,
+                            )
+                        }
                     }
                 }
             }
         }
 
-        if (bot?.isBusy == true || bot?.compacting == true) {
+        if (bot?.compacting == true) {
+            item(key = "compacting_indicator") {
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = ChatThreadMaxWidth)
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    BotAvatar(
+                        id = botId,
+                        size = 24.dp,
+                        index = index,
+                        avatar = bot.avatar,
+                        color = bot.color,
+                        busy = true,
+                    )
+                    Text(
+                        text = store.t("ctxCompactingStatus"),
+                        color = p.busy,
+                        fontSize = PebbleFont.body,
+                    )
+                }
+            }
+        } else if (currentLive != null) {
             item(key = "busy_indicator") {
-                val liveTurn = if (!bot.compacting) store.liveTurns[botId] else null
-                if (liveTurn != null) {
-                    Box(
-                        modifier = Modifier
-                            .widthIn(max = 840.dp)
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        LiveTurnCard(
-                            store = store,
-                            liveTurn = liveTurn,
-                            inSidebar = inDesktopSidebar,
-                            expandKey = liveTurn.turnId.ifEmpty { "live_$botId" },
-                        )
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .widthIn(max = 840.dp)
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        BotAvatar(
-                            id = botId,
-                            size = 24.dp,
-                            index = index,
-                            avatar = bot.avatar,
-                            color = bot.color,
-                            busy = true,
-                        )
-                        val tool = store.tools[botId].orEmpty()
-                        Text(
-                            text = when {
-                                bot.compacting -> store.t("ctxCompactingStatus")
-                                tool.isNotEmpty() -> store.t("callingTool", mapOf("tool" to tool))
-                                else -> store.t("processing")
-                            },
-                            color = p.busy,
-                            fontSize = PebbleFont.body,
-                        )
-                    }
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = ChatThreadMaxWidth)
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    LiveTurnCard(
+                        store = store,
+                        liveTurn = currentLive,
+                        inSidebar = inDesktopSidebar,
+                        expandKey = currentLive.turnId.ifEmpty { "live_$botId" },
+                    )
+                }
+            }
+        } else if (departingInterim != null) {
+            val snap = departingInterim!!
+            item(key = "departing_${snap.key}") {
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = ChatThreadMaxWidth)
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    DepartingInterimVapor(
+                        store = store,
+                        snapshot = snap,
+                        inSidebar = inDesktopSidebar,
+                        onSwap = { heldFinalMsgId = null },
+                        onDone = {
+                            heldFinalMsgId = null
+                            departingInterim = null
+                        },
+                    )
+                }
+            }
+        } else if (bot?.isBusy == true) {
+            item(key = "busy_indicator") {
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = ChatThreadMaxWidth)
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    BotAvatar(
+                        id = botId,
+                        size = 24.dp,
+                        index = index,
+                        avatar = bot.avatar,
+                        color = bot.color,
+                        busy = true,
+                    )
+                    val tool = store.tools[botId].orEmpty()
+                    Text(
+                        text = if (tool.isNotEmpty()) {
+                            store.t("callingTool", mapOf("tool" to tool))
+                        } else {
+                            store.t("processing")
+                        },
+                        color = p.busy,
+                        fontSize = PebbleFont.body,
+                    )
                 }
             }
         }
 
         botApprovals.forEach { apr ->
             item(key = "apr_${apr.id}") {
-                Box(modifier = Modifier.widthIn(max = 840.dp)) {
+                Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) {
                     ApprovalCardView(store = store, approval = apr, pal = pal)
                 }
             }
@@ -323,7 +420,7 @@ internal fun ChatMessageList(
 
         botQuestions.forEach { q ->
             item(key = "q_${q.id}") {
-                Box(modifier = Modifier.widthIn(max = 840.dp)) {
+                Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) {
                     QuestionCardView(store = store, question = q, pal = pal)
                 }
             }
@@ -331,7 +428,7 @@ internal fun ChatMessageList(
 
         if (sendErr.isNotEmpty()) {
             item(key = "send_err") {
-                Box(modifier = Modifier.widthIn(max = 840.dp)) {
+                Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) {
                     StatusTextBanner(text = sendErr, error = true)
                 }
             }
@@ -340,6 +437,17 @@ internal fun ChatMessageList(
         item(key = "bottom_pad") {
             Spacer(Modifier.height(4.dp))
         }
+    }
+}
+
+private enum class TimelineSide { USER, BOT, NEUTRAL }
+
+private fun timelineEntrySide(entry: TimelineEntry): TimelineSide = when (entry) {
+    is TimelineEntry.Collab -> TimelineSide.BOT
+    is TimelineEntry.Message -> when (entry.msg.role) {
+        "user", "bot_out" -> TimelineSide.USER
+        "assistant", "agent_reply", "bot_in", "stage" -> TimelineSide.BOT
+        else -> if (entry.msg.from == "command") TimelineSide.BOT else TimelineSide.NEUTRAL
     }
 }
 

@@ -209,6 +209,52 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 					opts.OnText(d.Delta)
 				}
 			}
+		case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
+			var d struct {
+				ThreadID string `json:"threadId"`
+				Delta    string `json:"delta"`
+			}
+			if json.Unmarshal(msg.Params, &d) == nil && d.Delta != "" && (d.ThreadID == "" || d.ThreadID == p.threadID) {
+				if opts.OnThought != nil {
+					opts.OnThought(d.Delta)
+				}
+			}
+		case "turn/plan/updated":
+			var pl struct {
+				ThreadID string `json:"threadId"`
+				Plan     []struct {
+					Step   string `json:"step"`
+					Status string `json:"status"`
+				} `json:"plan"`
+			}
+			if opts.OnPlan != nil && json.Unmarshal(msg.Params, &pl) == nil && len(pl.Plan) > 0 && (pl.ThreadID == "" || pl.ThreadID == p.threadID) {
+				done := 0
+				current := ""
+				firstPending := ""
+				for _, step := range pl.Plan {
+					st := strings.ToLower(strings.TrimSpace(step.Status))
+					label := strings.TrimSpace(step.Step)
+					switch st {
+					case "completed", "done":
+						done++
+					case "inprogress", "in_progress", "active":
+						if current == "" && label != "" {
+							current = label
+						}
+					default:
+						if firstPending == "" && label != "" {
+							firstPending = label
+						}
+					}
+				}
+				if current == "" {
+					current = firstPending
+				}
+				if current == "" {
+					current = strings.TrimSpace(pl.Plan[len(pl.Plan)-1].Step)
+				}
+				opts.OnPlan(PlanProgress{Done: done, Total: len(pl.Plan), Current: current})
+			}
 		case "item/started":
 			var pld struct {
 				ThreadID string `json:"threadId"`
@@ -614,6 +660,10 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 									opts.OnText(evt.Item.Text)
 								}
 								lastText = evt.Item.Text
+							}
+						case "reasoning":
+							if t := strings.TrimSpace(evt.Item.Text); t != "" && opts.OnThought != nil {
+								opts.OnThought(t + "\n\n")
 							}
 						case "command_execution":
 							if evt.Item.ID != "" {

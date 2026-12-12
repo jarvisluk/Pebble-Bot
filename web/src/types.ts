@@ -138,6 +138,19 @@ export interface BotLiveTurnStep {
   createdAt: number;
 }
 
+export interface BotLiveTurnSegment {
+  seq: number;
+  kind: 'prose' | 'thought' | string;
+  text: string;
+  createdAt: number;
+}
+
+export interface BotLiveTurnPlan {
+  done: number;
+  total: number;
+  current?: string;
+}
+
 export interface BotLiveTurn {
   turnId: string;
   sessionId?: string;
@@ -148,6 +161,11 @@ export interface BotLiveTurn {
   toolCount?: number;
   lastTool?: string;
   text?: string;
+  segmentSeq?: number;
+  interimKind?: 'prose' | 'thought' | string;
+  interimText?: string;
+  segments?: BotLiveTurnSegment[];
+  plan?: BotLiveTurnPlan;
 }
 
 export interface BotStatus {

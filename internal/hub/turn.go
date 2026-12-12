@@ -71,10 +71,12 @@ type botLane struct {
 	turnLastMsgID   string
 	turnSentTexts   []string
 
-	liveMu    sync.Mutex
-	live      *LiveTurnStatus
-	liveChunk []byte
-	liveTimer *time.Timer
+	// Live in-flight turn state for direct user-visible turns.
+	liveMu         sync.Mutex
+	live           *LiveTurnStatus
+	liveChunk      []byte
+	liveChunkDirty bool
+	liveTimer      *time.Timer
 
 	rotateMu       sync.Mutex
 	pendingRotate  bool
@@ -1320,6 +1322,14 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					opts.OnText(chunk)
 				}
 			},
+			OnThought: func(chunk string) {
+				if chunk != "" {
+					h.liveAppendThought(lane, chunk)
+				}
+			},
+			OnPlan: func(plan harness.PlanProgress) {
+				h.emitLivePlan(lane, plan.Done, plan.Total, plan.Current)
+			},
 			OnQuestion:   onQuestion,
 			OnPermission: onPermission,
 			OnToolUse: func(toolName string) {
@@ -1343,7 +1353,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		lane.activeTurn = 0
 		lane.turnMu.Unlock()
 
-		h.endLiveTurn(lane)
+		// Flush any pending coalesced chunk and clear live turn state BEFORE the
+		// terminal message is persisted/emitted, so clients observe chunk -> reply.
+		liveSnap := h.endLiveTurn(lane)
 
 		toolMu.Lock()
 		tools := formatToolCounts(toolOrder, toolCounts)
@@ -1808,34 +1820,85 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 
 			if trimmedText := strings.TrimSpace(res.Text); trimmedText != "" {
-				if isUserDirectSource(opts) {
-					dupOfOutbound := false
+				quietMarker := trimmedText == "NO_REPLY"
+				if isUserDirectSource(opts) && !quietMarker {
 					if sentCount > 0 {
+						dupOfOutbound := false
 						for _, st := range sentTexts {
 							if st == trimmedText {
 								dupOfOutbound = true
 								break
 							}
 						}
-					}
-					if !dupOfOutbound {
-						h.appendMessage(state.ChatMessage{
-							BotID:            bot.ID,
-							SessionID:        sess.ID,
-							Turn:             turnNum,
-							Role:             "agent_reply",
-							From:             "bot:" + bot.ID,
-							Text:             res.Text,
-							Tools:            tools,
-							DurationMs:       res.DurationMs,
-							CostUSD:          res.Usage.CostUSD,
-							InputTokens:      res.Usage.InputTokens,
-							OutputTokens:     res.Usage.OutputTokens,
-							CacheReadTokens:  res.Usage.CacheReadTokens,
-							CacheWriteTokens: res.Usage.CacheWriteTokens,
-							ContextTokens:    actualContextTokens,
-							CacheHitRate:     cacheHitRate,
-						})
+						if !dupOfOutbound {
+							h.appendMessage(state.ChatMessage{
+								BotID:            bot.ID,
+								SessionID:        sess.ID,
+								Turn:             turnNum,
+								Role:             "agent_reply",
+								From:             "bot:" + bot.ID,
+								Text:             res.Text,
+								Tools:            tools,
+								DurationMs:       res.DurationMs,
+								CostUSD:          res.Usage.CostUSD,
+								InputTokens:      res.Usage.InputTokens,
+								OutputTokens:     res.Usage.OutputTokens,
+								CacheReadTokens:  res.Usage.CacheReadTokens,
+								CacheWriteTokens: res.Usage.CacheWriteTokens,
+								ContextTokens:    actualContextTokens,
+								CacheHitRate:     cacheHitRate,
+							})
+						}
+					} else {
+						finalText, processTrace := liveSnap.finalizeTurnTexts(res.Text)
+						if finalText == "NO_REPLY" {
+							h.appendInternalMessage(state.ChatMessage{
+								BotID:            bot.ID,
+								SessionID:        sess.ID,
+								Turn:             turnNum,
+								From:             "bot:" + bot.ID,
+								Text:             res.Text,
+								Tools:            tools,
+								DurationMs:       res.DurationMs,
+								CostUSD:          res.Usage.CostUSD,
+								InputTokens:      res.Usage.InputTokens,
+								OutputTokens:     res.Usage.OutputTokens,
+								CacheReadTokens:  res.Usage.CacheReadTokens,
+								CacheWriteTokens: res.Usage.CacheWriteTokens,
+								ContextTokens:    actualContextTokens,
+								CacheHitRate:     cacheHitRate,
+							})
+						} else {
+							if len(tools) > 0 || processTrace != "" {
+								h.appendMessage(state.ChatMessage{
+									BotID:      bot.ID,
+									SessionID:  sess.ID,
+									Turn:       turnNum,
+									Role:       "agent_reply",
+									From:       "bot:" + bot.ID,
+									Text:       processTrace,
+									Tools:      tools,
+									DurationMs: res.DurationMs,
+								})
+							}
+							h.appendMessage(state.ChatMessage{
+								BotID:            bot.ID,
+								SessionID:        sess.ID,
+								Turn:             turnNum,
+								Role:             "assistant",
+								From:             "bot:" + bot.ID,
+								Text:             finalText,
+								Tools:            tools,
+								DurationMs:       res.DurationMs,
+								CostUSD:          res.Usage.CostUSD,
+								InputTokens:      res.Usage.InputTokens,
+								OutputTokens:     res.Usage.OutputTokens,
+								CacheReadTokens:  res.Usage.CacheReadTokens,
+								CacheWriteTokens: res.Usage.CacheWriteTokens,
+								ContextTokens:    actualContextTokens,
+								CacheHitRate:     cacheHitRate,
+							})
+						}
 					}
 				} else {
 					h.appendInternalMessage(state.ChatMessage{

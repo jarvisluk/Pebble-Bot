@@ -9,9 +9,14 @@ import (
 	"unicode/utf8"
 )
 
+// Live-turn streaming limits: coalesce OnText/OnThought chunks for ~80ms or
+// 512 bytes, cap the retained live text at 64KiB, active interim text at 4KiB,
+// recorded live steps at 200, and archived interim segments at 40.
 const (
 	liveTextMaxBytes    = 64 << 10
+	liveInterimMaxBytes = 4 << 10
 	liveStepsMax        = 200
+	liveSegmentsMax     = 40
 	liveChunkFlushBytes = 512
 	liveChunkFlushDelay = 80 * time.Millisecond
 )
@@ -23,21 +28,51 @@ type LiveTurnStep struct {
 	CreatedAt int64  `json:"createdAt"`
 }
 
-type LiveTurnStatus struct {
-	TurnID    string         `json:"turnId"`
-	SessionID string         `json:"sessionId"`
-	Turn      int            `json:"turn"`
-	StartedAt int64          `json:"startedAt"`
-	Steps     []LiveTurnStep `json:"steps,omitempty"`
-	Tools     []string       `json:"tools,omitempty"`
-	ToolCount int            `json:"toolCount"`
-	LastTool  string         `json:"lastTool,omitempty"`
-	Text      string         `json:"text,omitempty"`
+// LiveTurnSegment is an archived intermediate prose or thought summary produced
+// earlier in an active turn before being superseded by a later update.
+type LiveTurnSegment struct {
+	Seq       int64  `json:"seq"`
+	Kind      string `json:"kind"` // "prose" | "thought"
+	Text      string `json:"text"`
+	CreatedAt int64  `json:"createdAt"` // ms epoch
+}
 
-	nextSeq     int64
-	toolOrder   []string
-	toolCounts  map[string]int
-	needNewline bool
+// LiveTurnPlan is an optional compact checklist/plan progress indicator.
+type LiveTurnPlan struct {
+	Done    int    `json:"done"`
+	Total   int    `json:"total"`
+	Current string `json:"current,omitempty"`
+}
+
+// LiveTurnStatus is the live in-flight turn state surfaced on BotStatus for
+// direct user-visible turns. It is omitted (nil) while the bot is idle.
+type LiveTurnStatus struct {
+	TurnID      string            `json:"turnId"`
+	SessionID   string            `json:"sessionId"`
+	Turn        int               `json:"turn"`
+	StartedAt   int64             `json:"startedAt"` // ms epoch
+	Steps       []LiveTurnStep    `json:"steps,omitempty"`
+	Tools       []string          `json:"tools,omitempty"`
+	ToolCount   int               `json:"toolCount"`
+	LastTool    string            `json:"lastTool,omitempty"`
+	Text        string            `json:"text,omitempty"` // capped at liveTextMaxBytes
+	SegmentSeq  int64             `json:"segmentSeq,omitempty"`
+	InterimKind string            `json:"interimKind,omitempty"` // "prose" | "thought"
+	InterimText string            `json:"interimText,omitempty"` // active stay-readable interim text
+	Segments    []LiveTurnSegment `json:"segments,omitempty"`
+	Plan        *LiveTurnPlan     `json:"plan,omitempty"`
+
+	nextSeq          int64
+	toolOrder        []string
+	toolCounts       map[string]int
+	needNewline      bool
+	proseSealed      bool
+	thoughtSealed    bool
+	sawTool          bool
+	hasStreamedProse bool
+	activeProse      string
+	activeProseFull  string
+	activeThoughtRaw string
 }
 
 func (l *LiveTurnStatus) clone() *LiveTurnStatus {
@@ -51,11 +86,58 @@ func (l *LiveTurnStatus) clone() *LiveTurnStatus {
 	if l.Tools != nil {
 		cp.Tools = append([]string(nil), l.Tools...)
 	}
+	if l.Segments != nil {
+		cp.Segments = append([]LiveTurnSegment(nil), l.Segments...)
+	}
+	if l.Plan != nil {
+		p := *l.Plan
+		cp.Plan = &p
+	}
 	cp.toolOrder = nil
 	cp.toolCounts = nil
 	return &cp
 }
 
+// finalizeTurnTexts splits a finished turn's output into:
+//   - finalText: prose written after the last tool call (falling back to fallbackText)
+//   - processTrace: archived pre-tool prose / thought summaries for the collapsible pill
+func (l *LiveTurnStatus) finalizeTurnTexts(fallbackText string) (finalText, processTrace string) {
+	fallback := strings.TrimSpace(fallbackText)
+	if l == nil {
+		return fallback, ""
+	}
+	postToolProse := ""
+	if l.sawTool && !l.proseSealed {
+		postToolProse = strings.TrimSpace(l.activeProseFull)
+	}
+	if postToolProse != "" && (fallback == "" || strings.HasSuffix(fallback, postToolProse)) {
+		finalText = postToolProse
+	} else {
+		finalText = fallback
+	}
+
+	var traceParts []string
+	seen := make(map[string]bool)
+	addTrace := func(s string) {
+		t := strings.TrimSpace(s)
+		if t == "" || t == finalText || seen[t] {
+			return
+		}
+		seen[t] = true
+		traceParts = append(traceParts, t)
+	}
+	for _, seg := range l.Segments {
+		addTrace(seg.Text)
+	}
+	if l.InterimKind == "thought" {
+		addTrace(l.InterimText)
+	} else if l.sawTool && (l.proseSealed || postToolProse != finalText) {
+		addTrace(l.InterimText)
+	}
+	return finalText, strings.Join(traceParts, "\n\n")
+}
+
+// liveTurnSnapshot returns a deep copy of the lane's live turn (nil when idle).
 func (l *botLane) liveTurnSnapshot() *LiveTurnStatus {
 	l.liveMu.Lock()
 	defer l.liveMu.Unlock()
@@ -76,16 +158,81 @@ func (h *Hub) startLiveTurn(lane *botLane, sessionID string, turnNum int, starte
 	lane.liveMu.Unlock()
 }
 
-func (h *Hub) endLiveTurn(lane *botLane) {
+// endLiveTurn flushes any pending coalesced chunk, clears the live turn atomically,
+// and returns a final snapshot of the turn's segmented progress.
+func (h *Hub) endLiveTurn(lane *botLane) *LiveTurnStatus {
 	if lane == nil {
-		return
+		return nil
 	}
 	lane.liveMu.Lock()
 	h.flushLiveChunkLocked(lane)
+	snap := lane.live.clone()
 	lane.live = nil
 	lane.liveChunk = nil
+	lane.liveChunkDirty = false
 	lane.stopLiveTimerLocked()
 	lane.liveMu.Unlock()
+	return snap
+}
+
+func (l *LiveTurnStatus) archiveCurrentInterimLocked(nowMs int64) {
+	t := strings.TrimSpace(l.InterimText)
+	if t == "" || l.InterimKind == "" {
+		return
+	}
+	if n := len(l.Segments); n > 0 && l.Segments[n-1].Text == t && l.Segments[n-1].Kind == l.InterimKind {
+		return
+	}
+	seg := LiveTurnSegment{
+		Seq:       l.SegmentSeq,
+		Kind:      l.InterimKind,
+		Text:      t,
+		CreatedAt: nowMs,
+	}
+	if len(l.Segments) >= liveSegmentsMax {
+		copy(l.Segments, l.Segments[1:])
+		l.Segments[len(l.Segments)-1] = seg
+	} else {
+		l.Segments = append(l.Segments, seg)
+	}
+}
+
+// extractThoughtSummary distills raw streaming thought/reasoning text into a
+// single calm, readable summary line (latest non-empty paragraph or heading),
+// capped so verbose CoT drafts never bloat the interim bubble.
+func extractThoughtSummary(raw string) string {
+	norm := strings.ReplaceAll(raw, "\r\n", "\n")
+	parts := strings.Split(norm, "\n\n")
+	candidate := ""
+	for i := len(parts) - 1; i >= 0; i-- {
+		p := strings.TrimSpace(parts[i])
+		if p != "" {
+			candidate = p
+			break
+		}
+	}
+	if candidate == "" {
+		return ""
+	}
+	lines := strings.Split(candidate, "\n")
+	var cleaned []string
+	for _, ln := range lines {
+		s := strings.TrimSpace(ln)
+		s = strings.TrimLeft(s, "#>-*• ")
+		s = strings.ReplaceAll(s, "**", "")
+		s = strings.ReplaceAll(s, "__", "")
+		s = strings.TrimSpace(s)
+		if s != "" {
+			cleaned = append(cleaned, s)
+		}
+	}
+	out := strings.Join(cleaned, " ")
+	runes := []rune(out)
+	const maxRunes = 200
+	if len(runes) > maxRunes {
+		out = strings.TrimSpace(string(runes[:maxRunes])) + "…"
+	}
+	return out
 }
 
 func (l *botLane) stopLiveTimerLocked() {
@@ -95,6 +242,10 @@ func (l *botLane) stopLiveTimerLocked() {
 	}
 }
 
+// liveAppendText buffers an OnText chunk on the lane, capping total live text,
+// auto-separating text across tool boundaries with "\n", updating the active
+// stay-readable interim segment, and coalescing emission (~80ms or >=512 bytes).
+// No-op while no live turn is active (auto-compact / non-user-visible turns).
 func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 	if lane == nil || chunk == "" {
 		return
@@ -105,6 +256,26 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 		lane.liveMu.Unlock()
 		return
 	}
+	lt.hasStreamedProse = true
+	// Transitioning from sealed pre-tool prose or a thought phase into fresh prose:
+	// flush any buffered prior chunk first, archive the previous interim segment,
+	// and bump SegmentSeq so clients trigger the dust-vaporize swap.
+	if lt.proseSealed || lt.InterimKind == "thought" {
+		h.flushLiveChunkLocked(lane)
+		lt.archiveCurrentInterimLocked(h.now().UnixMilli())
+		lt.activeProse = ""
+		lt.activeProseFull = ""
+		lt.activeThoughtRaw = ""
+		lt.proseSealed = false
+		lt.thoughtSealed = false
+		lt.SegmentSeq++
+		lt.InterimKind = "prose"
+		lt.InterimText = ""
+	} else if lt.SegmentSeq == 0 {
+		lt.SegmentSeq = 1
+		lt.InterimKind = "prose"
+	}
+
 	if lt.needNewline {
 		lt.needNewline = false
 		if lt.Text != "" && !strings.HasSuffix(lt.Text, "\n") && !strings.HasPrefix(chunk, "\n") {
@@ -118,7 +289,18 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 			lt.Text += chunk
 		}
 	}
+	if rem := liveInterimMaxBytes - len(lt.activeProse); rem > 0 {
+		if len(chunk) > rem {
+			lt.activeProse += truncateUTF8(chunk, rem)
+		} else {
+			lt.activeProse += chunk
+		}
+	}
+	lt.activeProseFull += chunk
+	lt.InterimText = strings.TrimSpace(lt.activeProse)
+
 	lane.liveChunk = append(lane.liveChunk, chunk...)
+	lane.liveChunkDirty = true
 	if len(lane.liveChunk) >= liveChunkFlushBytes {
 		h.flushLiveChunkLocked(lane)
 	} else if lane.liveTimer == nil {
@@ -129,6 +311,96 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 	lane.liveMu.Unlock()
 }
 
+// liveAppendThought distills streaming thought/reasoning chunks into a concise
+// summary when no prose segment is currently occupying the interim bubble.
+func (h *Hub) liveAppendThought(lane *botLane, chunk string) {
+	if lane == nil || chunk == "" {
+		return
+	}
+	lane.liveMu.Lock()
+	lt := lane.live
+	if lt == nil {
+		lane.liveMu.Unlock()
+		return
+	}
+	// Prose takes priority over thought (Scheme B: stay-readable prose stays visible
+	// across tool calls until the next prose segment or final reply arrives).
+	if lt.InterimKind == "prose" {
+		lane.liveMu.Unlock()
+		return
+	}
+	newParagraph := lt.thoughtSealed ||
+		(strings.Contains(chunk, "\n\n") && strings.TrimSpace(lt.InterimText) != "")
+	if newParagraph {
+		h.flushLiveChunkLocked(lane)
+		lt.archiveCurrentInterimLocked(h.now().UnixMilli())
+		lt.activeThoughtRaw = ""
+		lt.thoughtSealed = false
+		lt.SegmentSeq++
+		lt.InterimKind = "thought"
+		lt.InterimText = ""
+	} else if lt.SegmentSeq == 0 {
+		lt.SegmentSeq = 1
+		lt.InterimKind = "thought"
+	}
+	if rem := liveInterimMaxBytes - len(lt.activeThoughtRaw); rem > 0 {
+		if len(chunk) > rem {
+			lt.activeThoughtRaw += truncateUTF8(chunk, rem)
+		} else {
+			lt.activeThoughtRaw += chunk
+		}
+	}
+	summary := extractThoughtSummary(lt.activeThoughtRaw)
+	if summary != "" && summary != lt.InterimText {
+		lt.InterimText = summary
+		lane.liveChunkDirty = true
+		if lane.liveTimer == nil {
+			lane.liveTimer = time.AfterFunc(liveChunkFlushDelay, func() {
+				h.flushLiveChunk(lane)
+			})
+		}
+	}
+	lane.liveMu.Unlock()
+}
+
+// emitLivePlan updates the optional checklist/plan progress on the active live turn.
+func (h *Hub) emitLivePlan(lane *botLane, done, total int, current string) {
+	if lane == nil || total <= 0 {
+		return
+	}
+	lane.liveMu.Lock()
+	lt := lane.live
+	if lt == nil {
+		lane.liveMu.Unlock()
+		return
+	}
+	plan := &LiveTurnPlan{
+		Done:    done,
+		Total:   total,
+		Current: strings.TrimSpace(current),
+	}
+	if lt.Plan != nil && *lt.Plan == *plan {
+		lane.liveMu.Unlock()
+		return
+	}
+	lt.Plan = plan
+	payload := map[string]any{
+		"botId":     lane.bot.ID,
+		"turnId":    lt.TurnID,
+		"sessionId": lt.SessionID,
+		"turn":      lt.Turn,
+		"startedAt": lt.StartedAt,
+		"plan":      plan,
+	}
+	h.broadcast(Event{
+		Type:    "turn_plan",
+		BotID:   lane.bot.ID,
+		Payload: payload,
+	})
+	lane.liveMu.Unlock()
+}
+
+// flushLiveChunk broadcasts any pending coalesced turn_chunk event.
 func (h *Hub) flushLiveChunk(lane *botLane) {
 	if lane == nil {
 		return
@@ -140,23 +412,38 @@ func (h *Hub) flushLiveChunk(lane *botLane) {
 
 func (h *Hub) flushLiveChunkLocked(lane *botLane) {
 	chunk := lane.liveChunk
+	dirty := lane.liveChunkDirty
 	lane.liveChunk = nil
+	lane.liveChunkDirty = false
 	lane.stopLiveTimerLocked()
 	lt := lane.live
-	if lt == nil || len(chunk) == 0 {
+	if lt == nil || (len(chunk) == 0 && !dirty) {
 		return
 	}
+	payload := map[string]any{
+		"botId":     lane.bot.ID,
+		"turnId":    lt.TurnID,
+		"sessionId": lt.SessionID,
+		"turn":      lt.Turn,
+		"chunk":     string(chunk),
+		"startedAt": lt.StartedAt,
+	}
+	if lt.SegmentSeq > 0 {
+		payload["segmentSeq"] = lt.SegmentSeq
+	}
+	if lt.InterimKind != "" {
+		payload["interimKind"] = lt.InterimKind
+	}
+	if lt.InterimText != "" {
+		payload["interimText"] = lt.InterimText
+	}
+	if len(lt.Segments) > 0 {
+		payload["segments"] = append([]LiveTurnSegment(nil), lt.Segments...)
+	}
 	evt := Event{
-		Type:  "turn_chunk",
-		BotID: lane.bot.ID,
-		Payload: map[string]any{
-			"botId":     lane.bot.ID,
-			"turnId":    lt.TurnID,
-			"sessionId": lt.SessionID,
-			"turn":      lt.Turn,
-			"chunk":     string(chunk),
-			"startedAt": lt.StartedAt,
-		},
+		Type:    "turn_chunk",
+		BotID:   lane.bot.ID,
+		Payload: payload,
 	}
 	h.broadcast(evt)
 }
@@ -198,8 +485,15 @@ func (h *Hub) emitLiveToolStep(lane *botLane, botID, tool string) {
 		lt.ToolCount++
 		lt.LastTool = tool
 		lt.Tools = formatToolCounts(lt.toolOrder, lt.toolCounts)
+		lt.sawTool = true
 		if lt.Text != "" {
 			lt.needNewline = true
+		}
+		if strings.TrimSpace(lt.activeProse) != "" {
+			lt.proseSealed = true
+		}
+		if lt.InterimKind == "thought" && strings.TrimSpace(lt.InterimText) != "" {
+			lt.thoughtSealed = true
 		}
 		snap = lt.clone()
 	}
@@ -229,6 +523,21 @@ func liveToolUsePayload(botID, tool string, lt *LiveTurnStatus) map[string]any {
 	payload["startedAt"] = lt.StartedAt
 	payload["tools"] = append([]string(nil), lt.Tools...)
 	payload["toolCount"] = lt.ToolCount
+	if lt.SegmentSeq > 0 {
+		payload["segmentSeq"] = lt.SegmentSeq
+	}
+	if lt.InterimKind != "" {
+		payload["interimKind"] = lt.InterimKind
+	}
+	if lt.InterimText != "" {
+		payload["interimText"] = lt.InterimText
+	}
+	if len(lt.Segments) > 0 {
+		payload["segments"] = append([]LiveTurnSegment(nil), lt.Segments...)
+	}
+	if lt.Plan != nil {
+		payload["plan"] = lt.Plan
+	}
 	return payload
 }
 

@@ -58,6 +58,13 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                     expandedReplyKeys[m.id] = true
                 }
                 clearLiveTurn(bid)
+            } else if (m.role == "assistant") {
+                val prevLive = liveTurns[bid]
+                if (prevLive != null && prevLive.turn != null && prevLive.turn > 0 && m.turn == prevLive.turn &&
+                    (prevLive.sessionId.isNullOrEmpty() || prevLive.sessionId == m.sessionId)
+                ) {
+                    clearLiveTurn(bid)
+                }
             }
             pushIncoming(bid, m)
         }
@@ -268,6 +275,10 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
         "turn_chunk" -> {
             val bid = p["botId"]?.asDisplayString() ?: return
             applyTurnChunkEvent(bid, p)
+        }
+        "turn_plan" -> {
+            val bid = p["botId"]?.asDisplayString() ?: return
+            applyTurnPlanEvent(bid, p)
         }
         "task_tool_use" -> {
             val taskId = p["taskId"]?.asDisplayString() ?: return

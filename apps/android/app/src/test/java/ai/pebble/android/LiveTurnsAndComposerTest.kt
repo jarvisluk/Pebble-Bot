@@ -5,10 +5,15 @@ import ai.pebble.android.data.BotTaskEvent
 import ai.pebble.android.data.HubJson
 import ai.pebble.android.data.LiveTurn
 import ai.pebble.android.data.LiveTurnStep
+import ai.pebble.android.data.ToolSummaryCategory
+import ai.pebble.android.data.aggregateToolChips
+import ai.pebble.android.data.classifyToolName
+import ai.pebble.android.data.formatToolSummary
 import ai.pebble.android.data.mergeLiveTurnStatus
 import ai.pebble.android.data.mergeTaskToolEvent
 import ai.pebble.android.data.reduceToolUseEvent
 import ai.pebble.android.data.reduceTurnChunkEvent
+import ai.pebble.android.data.reduceTurnPlanEvent
 import ai.pebble.android.ui.chat.insertImageTokensAtCursor
 import ai.pebble.android.ui.chat.isImageFileName
 import ai.pebble.android.ui.chat.removeImageTokenFromDraft
@@ -123,6 +128,58 @@ class LiveTurnsAndComposerTest {
         )!!
         assertEquals(1764720000000L, zeroStartChunk.startedAt)
         assertEquals("Hello", zeroStartChunk.text)
+
+        // Thought-only turn_chunk and turn_plan reduce cleanly without requiring non-empty chunk text.
+        val thought = reduceTurnChunkEvent(
+            existing = null,
+            p = jsonObj("""{"botId":"b1","turnId":"t3","chunk":"","segmentSeq":1,"interimKind":"thought","interimText":"Checking catalog."}"""),
+            nowMs = 1764720001000L,
+        )!!
+        assertEquals(1L, thought.segmentSeq)
+        assertEquals("thought", thought.interimKind)
+        assertEquals("Checking catalog.", thought.interimText)
+
+        val withPlan = reduceTurnPlanEvent(
+            existing = thought,
+            p = jsonObj("""{"botId":"b1","turnId":"t3","plan":{"done":2,"total":4,"current":"Register module"}}"""),
+            nowMs = 1764720002000L,
+        )!!
+        assertEquals(2, withPlan.plan?.done)
+        assertEquals(4, withPlan.plan?.total)
+        assertEquals("Register module", withPlan.plan?.current)
+
+        val nextSeg = reduceTurnChunkEvent(
+            existing = withPlan,
+            p = jsonObj("""{"botId":"b1","turnId":"t3","chunk":"Patching now.","segmentSeq":2,"interimKind":"prose","interimText":"Patching now.","segments":[{"seq":1,"kind":"thought","text":"Checking catalog.","createdAt":1764720001000}]}"""),
+            nowMs = 1764720003000L,
+        )!!
+        assertEquals(2L, nextSeg.segmentSeq)
+        assertEquals("prose", nextSeg.interimKind)
+        assertEquals("Patching now.", nextSeg.interimText)
+        assertEquals(1, nextSeg.segments?.size)
+
+        // Semantic tool summary matches Web and Apple.
+        assertEquals(ToolSummaryCategory.READ, classifyToolName("mcp__fs__read_file"))
+        assertEquals(ToolSummaryCategory.RUN, classifyToolName("Bash"))
+        assertEquals(
+            listOf("read_file \u00d72", "bash"),
+            aggregateToolChips(
+                listOf(
+                    LiveTurnStep(1, "tool", "read_file", 1),
+                    LiveTurnStep(2, "tool", "bash", 2),
+                    LiveTurnStep(3, "tool", "read_file", 3),
+                )
+            )
+        )
+        val fakeT: (String, Map<String, Any>) -> String = { k, vars ->
+            when (k) {
+                "toolSummaryRead" -> "read ${vars["count"]} files"
+                "toolSummaryRunOne" -> "ran 1 command"
+                "toolSummaryListSep" -> ", "
+                else -> k
+            }
+        }
+        assertEquals("Read 4 files, ran 1 command", formatToolSummary(listOf("read_file \u00d74", "bash"), fakeT))
     }
 
     @Test

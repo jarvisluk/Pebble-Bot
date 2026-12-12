@@ -163,6 +163,7 @@ private func stripTasks(from allTasks: [BotTask], activeRippleIds: Set<String>) 
 struct BotChatTaskStrip: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
+    @Environment(\.hubCompact) private var compact
 
     var botId: String
     var pal: (accent: Color, text: Color, soft: Color)
@@ -192,11 +193,11 @@ struct BotChatTaskStrip: View {
                         taskCapsule(task)
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: false))
                 .padding(.top, 4)
                 .padding(.bottom, 2)
             }
-            .frame(maxWidth: 840)
+            .frame(maxWidth: ChatThreadMetrics.maxContentWidth + ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: false) * 2)
             .frame(maxWidth: .infinity)
         }
     }

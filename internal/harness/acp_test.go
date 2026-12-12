@@ -1022,3 +1022,43 @@ func TestWithTurnTimeoutAndPoolEnvDigest(t *testing.T) {
 		t.Fatal("poolEnvDigest must change when Bot.Env changes")
 	}
 }
+
+func TestACPTurnAccumulatorThoughtAndPlan(t *testing.T) {
+	t.Parallel()
+	var texts, thoughts []string
+	var plans []PlanProgress
+	acc := &acpTurnAccumulator{
+		opts: RunOptions{
+			OnText:    func(c string) { texts = append(texts, c) },
+			OnThought: func(c string) { thoughts = append(thoughts, c) },
+			OnPlan:    func(p PlanProgress) { plans = append(plans, p) },
+		},
+	}
+
+	acc.applyUpdate(acpSessionUpdate{
+		SessionUpdate: "agent_thought_chunk",
+		Content:       json.RawMessage(`{"type":"text","text":"Checking catalog registry."}`),
+	})
+	acc.applyUpdate(acpSessionUpdate{
+		SessionUpdate: "plan",
+		Entries: []acpPlanEntry{
+			{Content: "Inspect catalog", Status: "completed"},
+			{Content: "Register module", Status: "in_progress"},
+			{Content: "Rebuild index", Status: "pending"},
+		},
+	})
+	acc.applyUpdate(acpSessionUpdate{
+		SessionUpdate: "agent_message_chunk",
+		Content:       json.RawMessage(`{"type":"text","text":"All done."}`),
+	})
+
+	if acc.text() != "All done." {
+		t.Fatalf("acc.text() = %q, want %q (thoughts must not pollute text)", acc.text(), "All done.")
+	}
+	if len(thoughts) != 1 || thoughts[0] != "Checking catalog registry." {
+		t.Fatalf("thoughts = %+v, want [Checking catalog registry.]", thoughts)
+	}
+	if len(plans) != 1 || plans[0].Done != 1 || plans[0].Total != 3 || plans[0].Current != "Register module" {
+		t.Fatalf("plans = %+v, want Done=1 Total=3 Current=Register module", plans)
+	}
+}

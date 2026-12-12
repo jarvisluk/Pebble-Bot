@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   applyToolUseEvent,
   applyTurnChunkEvent,
+  applyTurnPlanEvent,
   clearLiveTurn,
   hydrateLiveTurnsFromBots,
   mergeLiveTurnFromStatus,
@@ -177,4 +178,39 @@ test('clearLiveTurn removes only the target bot', () => {
   assert.equal('a' in map, false);
   assert.equal('b' in map, true);
   assert.equal(clearLiveTurn(map, 'a'), map);
+});
+
+test('applyTurnChunkEvent handles thought-only updates, segment transitions, and applyTurnPlanEvent', () => {
+  let map = {};
+  map = applyTurnChunkEvent(map, BOT, {
+    turnId: 't1',
+    chunk: '',
+    segmentSeq: 1,
+    interimKind: 'thought',
+    interimText: 'Checking catalog entries.',
+    startedAt: 100,
+  });
+  assert.equal(map[BOT].segmentSeq, 1);
+  assert.equal(map[BOT].interimKind, 'thought');
+  assert.equal(map[BOT].interimText, 'Checking catalog entries.');
+
+  map = applyTurnPlanEvent(map, BOT, {
+    turnId: 't1',
+    plan: { done: 2, total: 4, current: 'Register study' },
+  });
+  assert.deepEqual(map[BOT].plan, { done: 2, total: 4, current: 'Register study' });
+
+  map = applyTurnChunkEvent(map, BOT, {
+    turnId: 't1',
+    chunk: 'Missing module registration found.',
+    segmentSeq: 2,
+    interimKind: 'prose',
+    interimText: 'Missing module registration found.',
+    segments: [{ seq: 1, kind: 'thought', text: 'Checking catalog entries.', createdAt: 105 }],
+  });
+  assert.equal(map[BOT].segmentSeq, 2);
+  assert.equal(map[BOT].interimKind, 'prose');
+  assert.equal(map[BOT].interimText, 'Missing module registration found.');
+  assert.equal(map[BOT].segments.length, 1);
+  assert.equal(map[BOT].segments[0].kind, 'thought');
 });

@@ -66,14 +66,16 @@ type claudeEvent struct {
 			Model string `json:"model"`
 		} `json:"message"`
 		ContentBlock *struct {
-			Type string `json:"type"`
-			ID   string `json:"id"`
-			Name string `json:"name"`
-			Text string `json:"text"`
+			Type     string `json:"type"`
+			ID       string `json:"id"`
+			Name     string `json:"name"`
+			Text     string `json:"text"`
+			Thinking string `json:"thinking"`
 		} `json:"content_block"`
 		Delta *struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			Thinking string `json:"thinking"`
 		} `json:"delta"`
 	} `json:"event"`
 	Message *struct {
@@ -654,6 +656,10 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 								opts.OnText(se.ContentBlock.Text)
 							}
 						}
+					case "thinking":
+						if se.ContentBlock.Thinking != "" && opts.OnThought != nil {
+							opts.OnThought(se.ContentBlock.Thinking)
+						}
 					case "tool_use":
 						sawToolUse = true
 						name := strings.TrimSpace(se.ContentBlock.Name)
@@ -683,6 +689,10 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						streamedTextBuf.WriteString(se.Delta.Text)
 						if opts.OnText != nil {
 							opts.OnText(se.Delta.Text)
+						}
+					} else if se.Delta != nil && se.Delta.Type == "thinking_delta" && se.Delta.Thinking != "" {
+						if opts.OnThought != nil {
+							opts.OnThought(se.Delta.Thinking)
 						}
 					}
 				}

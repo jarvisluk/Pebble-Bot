@@ -524,7 +524,7 @@ func toolDefinitions() []map[string]any {
 	defs := []map[string]any{
 		{
 			"name":        "send_message",
-			"description": "Send a visible message (text, images, and/or files) to the user in Pebble. Your ordinary text output is internal and hidden from the user; call this tool whenever you want the user to see a reply, progress update, image, or file.",
+			"description": "Optionally send an explicit visible message (text, local images, and/or files) to the user in Pebble. In direct user chat, your final post-tool text reply is already shown automatically; call send_message when attaching local images/files, posting a mid-turn update before finishing, or notifying the user from a background routine/webhook.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{

@@ -151,7 +151,7 @@ pebble ripple add --id <rippleId> --alias worker --project <projectId> --from-re
 
 By default (`PEBBLE_MCP_TOOLSET=core`, when unset), `tools/list` exposes **10 core runtime primitives**:
 
-- `send_message(text?, images?, files?)`: Send visible Markdown text, local images, and/or files to the user in Pebble. Ordinary text output is internal trace hidden from the user (except when replying to another bot via `message_bot`, where ordinary text is the reply).
+- `send_message(text?, images?, files?)`: Optionally send visible Markdown text, local images, and/or files to the user in Pebble. In direct chat, the final post-tool ordinary text reply is shown automatically; use `send_message` for local image/file attachments, mid-turn proactive updates, or background routine/webhook notifications (output `NO_REPLY` to remain silent).
 - `message_bot(botId, message, async?)`: Send a message/task to another bot and wait for its reply (or dispatch asynchronously as a background task when `async=true`; enforces `hop <= 4` loop protection; recorded in both timelines).
 - `recall_memory(query?, scope?, botId?, kind?, tags?, status?, includeSessions?, limit?)`: Search Pebble's native Markdown memory index (returns compact L1 hits; set `includeSessions=true` to also fuse historical chat sessions).
 - `read_memory(id?, path?, botId?, startLine?, endLine?)`: Read a complete L2 memory item by `id` or a line-sliced workspace memory file (`path` jailed to `_shared/USER.md` and `<owner>/memory/`).

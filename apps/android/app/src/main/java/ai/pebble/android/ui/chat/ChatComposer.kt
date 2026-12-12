@@ -226,16 +226,17 @@ internal fun BoxScope.ChatComposer(
         if (inDesktopSidebar) {
             HorizontalDivider(thickness = 0.5.dp, color = p.s2)
         }
+        val hPad = chatHorizontalPadding(compact = compact, inDesktopSidebar = inDesktopSidebar)
         Column(
             modifier = Modifier
-                .widthIn(max = 840.dp)
-                .fillMaxWidth()
                 .padding(
-                    start = if (inDesktopSidebar) 12.dp else if (compact) 10.dp else 14.dp,
-                    end = if (inDesktopSidebar) 12.dp else if (compact) 10.dp else 14.dp,
+                    start = hPad,
+                    end = hPad,
                     top = if (inDesktopSidebar) 10.dp else 24.dp,
                     bottom = if (inDesktopSidebar) 10.dp else 8.dp,
-                ),
+                )
+                .widthIn(max = ChatThreadMaxWidth)
+                .fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             topDock?.invoke()

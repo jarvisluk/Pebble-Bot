@@ -1,46 +1,398 @@
 package ai.pebble.android.ui.chat
 
+import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.LiveTurn
+import ai.pebble.android.data.LiveTurnPlan
+import ai.pebble.android.data.LiveTurnSegment
 import ai.pebble.android.data.PebbleStore
+import ai.pebble.android.data.aggregateToolChips
 import ai.pebble.android.data.formatClockTime
 import ai.pebble.android.data.formatDurationMs
+import ai.pebble.android.data.formatToolSummary
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.Instant
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
 
+internal const val VAPORIZE_DURATION_MS = 600
+
+internal data class DepartingInterimSnapshot(
+    val key: String,
+    val kind: String,
+    val text: String,
+    val plan: LiveTurnPlan?,
+    val shimmer: String,
+)
+
+private data class DisplayedInterimState(
+    val seq: Long,
+    val kind: String,
+    val text: String,
+    val plan: LiveTurnPlan?,
+)
+
+private data class DustParticleSpec(
+    val nx: Float,
+    val ny: Float,
+    val vx: Float,
+    val vy: Float,
+    val curlFreq: Float,
+    val curlAmp: Float,
+    val curlPhase: Float,
+    val sizePx: Float,
+    val delay: Float,
+    val life: Float,
+    val alpha0: Float,
+    val isTextMote: Boolean,
+)
+
+private class SplitMix64(private var state: Long) {
+    fun nextLong(): Long {
+        state += -7046029254386353131L
+        var z = state
+        z = (z xor (z ushr 30)) * -4658895280553007687L
+        z = (z xor (z ushr 27)) * -7723592293110705685L
+        return z xor (z ushr 31)
+    }
+
+    fun nextUnit(): Float {
+        val bits = (nextLong() ushr 40).toInt() and 0xFFFFFF
+        return bits / 16777215f
+    }
+}
+
+private fun buildBubbleDustParticles(seed: Long, count: Int = 260): List<DustParticleSpec> {
+    val rng = SplitMix64(if (seed == 0L) 0x517cc1b727220a95L else seed)
+    val textCount = (count * 0.65f).toInt()
+    return List(count) { idx ->
+        val isText = idx < textCount
+        val nx: Float
+        val ny: Float
+        if (isText) {
+            val lineSlot = (idx % 3).toFloat()
+            nx = 0.05f + rng.nextUnit() * 0.88f
+            ny = 0.20f + lineSlot * 0.24f + (rng.nextUnit() - 0.5f) * 0.14f
+        } else {
+            nx = 0.02f + rng.nextUnit() * 0.96f
+            ny = 0.05f + rng.nextUnit() * 0.90f
+        }
+        val delay = (nx * 0.36f + (rng.nextUnit() - 0.5f) * 0.11f + ny * 0.04f).coerceIn(0f, 0.46f)
+        val speed = (if (isText) 42f else 32f) + rng.nextUnit() * (if (isText) 68f else 52f)
+        val angle = -0.30f - rng.nextUnit() * 0.70f
+        DustParticleSpec(
+            nx = nx,
+            ny = ny,
+            vx = (cos(angle.toDouble()) * speed + (rng.nextUnit() - 0.3f) * 16f).toFloat(),
+            vy = (sin(angle.toDouble()) * speed - 8f - rng.nextUnit() * 22f).toFloat(),
+            curlFreq = 2.2f + rng.nextUnit() * 4.0f,
+            curlAmp = 3.5f + rng.nextUnit() * 8.0f,
+            curlPhase = (rng.nextUnit() * PI * 2.0).toFloat(),
+            sizePx = (if (isText) 3.2f else 3.6f) + rng.nextUnit() * 2.8f,
+            delay = delay,
+            life = 0.45f + rng.nextUnit() * 0.24f,
+            alpha0 = if (isText) 0.68f + rng.nextUnit() * 0.26f else 0.38f + rng.nextUnit() * 0.22f,
+            isTextMote = isText,
+        )
+    }
+}
+
+@Composable
+private fun rememberReducedMotion(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        val scale = runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        }.getOrDefault(1f)
+        scale <= 0f
+    }
+}
+
+@Composable
+private fun LivePulseDot(color: Color, reducedMotion: Boolean) {
+    val alpha = if (reducedMotion) {
+        1f
+    } else {
+        val transition = rememberInfiniteTransition(label = "live_dot")
+        val anim by transition.animateFloat(
+            initialValue = 1f,
+            targetValue = 0.35f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 750),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "live_dot_alpha",
+        )
+        anim
+    }
+    Canvas(modifier = Modifier.size(7.dp)) {
+        drawCircle(color = color.copy(alpha = alpha), radius = size.minDimension / 2f)
+    }
+}
+
+@Composable
+private fun InterimShimmerFooter(text: String, color: Color, reducedMotion: Boolean) {
+    val alpha = if (reducedMotion) {
+        0.82f
+    } else {
+        val transition = rememberInfiniteTransition(label = "interim_shimmer")
+        val anim by transition.animateFloat(
+            initialValue = 0.95f,
+            targetValue = 0.42f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1050),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "interim_shimmer_alpha",
+        )
+        anim
+    }
+    Text(
+        text = text,
+        color = color.copy(alpha = alpha),
+        fontSize = PebbleFont.caption,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+private fun InterimBubbleBody(
+    store: PebbleStore,
+    kind: String,
+    text: String,
+    plan: LiveTurnPlan?,
+    shimmer: String,
+    inSidebar: Boolean,
+    reducedMotion: Boolean,
+) {
+    val p = LocalPalette.current
+    val radius = if (inSidebar) 16.dp else 20.dp
+    val hPad = if (inSidebar) 12.dp else 16.dp
+    val vPad = if (inSidebar) 9.dp else 10.dp
+    val fill = if (inSidebar) p.s1 else p.card
+
+    Surface(
+        color = fill,
+        shape = RoundedCornerShape(radius),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (plan != null && plan.total > 0) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(PebbleIcons.FormatListBulleted),
+                        contentDescription = null,
+                        tint = p.mute,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = store.t(
+                            "planProgress",
+                            mapOf("done" to plan.done, "total" to plan.total),
+                        ),
+                        color = p.text2,
+                        fontSize = PebbleFont.caption,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    val cur = plan.current?.trim().orEmpty()
+                    if (cur.isNotEmpty()) {
+                        Text(
+                            text = "\u00b7 $cur",
+                            color = p.mute,
+                            fontSize = PebbleFont.caption,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            val cleanText = text.trim()
+            if (cleanText.isNotEmpty()) {
+                Text(
+                    text = cleanText,
+                    color = if (kind == "prose") p.text else p.text2,
+                    fontSize = PebbleFont.body,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            InterimShimmerFooter(text = shimmer, color = p.mute, reducedMotion = reducedMotion)
+        }
+    }
+}
+
+@Composable
+private fun VaporizingInterimBubble(
+    vaporizeToken: Int,
+    reducedMotion: Boolean,
+    onSwap: () -> Unit,
+    onFinish: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val p = LocalPalette.current
+    val isDark = p.card.luminance() < 0.5f
+    val progress = remember { Animatable(0f) }
+    var active by remember { mutableStateOf(false) }
+    var particles by remember { mutableStateOf<List<DustParticleSpec>>(emptyList()) }
+
+    LaunchedEffect(vaporizeToken) {
+        if (vaporizeToken <= 0) return@LaunchedEffect
+        active = true
+        progress.snapTo(0f)
+        if (reducedMotion) {
+            progress.animateTo(1f, animationSpec = tween(durationMillis = 160, easing = LinearEasing))
+            onSwap()
+            active = false
+            progress.snapTo(0f)
+            onFinish()
+            return@LaunchedEffect
+        }
+        particles = buildBubbleDustParticles(vaporizeToken.toLong() * -7046029254386353131L)
+        val swapJob = launch {
+            delay((VAPORIZE_DURATION_MS * 0.78f).toLong())
+            onSwap()
+        }
+        progress.animateTo(1f, animationSpec = tween(durationMillis = VAPORIZE_DURATION_MS, easing = LinearEasing))
+        swapJob.join()
+        active = false
+        progress.snapTo(0f)
+        onFinish()
+    }
+
+    val pr = progress.value
+    Box {
+        Box(
+            modifier = if (!active) {
+                Modifier
+            } else if (reducedMotion) {
+                Modifier.graphicsLayer { alpha = (1f - pr).coerceIn(0f, 1f) }
+            } else {
+                Modifier
+                    .graphicsLayer {
+                        compositingStrategy = CompositingStrategy.Offscreen
+                        alpha = if (pr < 0.48f) 1f else 0f
+                    }
+                    .drawWithContent {
+                        drawContent()
+                        if (pr < 0.48f) {
+                            val front = ((pr / 0.44f) * 1.18f).coerceIn(0f, 1.18f)
+                            val clearStop = (front - 0.20f).coerceIn(0f, 1f)
+                            val solidStop = front.coerceIn(clearStop, 1f)
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    colorStops = arrayOf(
+                                        0f to Color.Transparent,
+                                        clearStop to Color.Transparent,
+                                        solidStop to Color.Black,
+                                        1f to Color.Black,
+                                    ),
+                                ),
+                                blendMode = BlendMode.DstIn,
+                            )
+                        }
+                    }
+            },
+        ) {
+            content()
+        }
+
+        if (active && !reducedMotion) {
+            val textColor = if (isDark) Color(0xFFE2DDD6) else Color(0xFF242429)
+            val surfaceColor = if (isDark) Color(0xFF6B6966) else Color(0xFFB8B8C2)
+            Canvas(modifier = Modifier.matchParentSize()) {
+                val w = size.width
+                val h = size.height
+                if (w <= 4f || h <= 4f) return@Canvas
+                for (pt in particles) {
+                    val local = (pr - pt.delay) / pt.life
+                    if (local <= 0f || local >= 1f) continue
+                    val ease = 1f - (1f - local).pow(2)
+                    val swirl = sin((local * pt.curlFreq + pt.curlPhase).toDouble()).toFloat() * pt.curlAmp * local
+                    val x = pt.nx * w + pt.vx * ease + swirl * 0.5f
+                    val y = pt.ny * h + pt.vy * ease + swirl * 0.35f
+                    val alpha = (pt.alpha0 * (1f - local * local)).coerceIn(0f, 1f)
+                    val sz = pt.sizePx * (1f - local * 0.4f)
+                    val base = if (pt.isTextMote) textColor else surfaceColor
+                    drawRect(
+                        color = base.copy(alpha = alpha),
+                        topLeft = Offset(x, y),
+                        size = Size(sz, sz),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Unified Pebble live-turn pill + expandable drawer + stay-readable interim bubble
+ * with 600ms whole-bubble dust vaporization on interim transitions.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun LiveTurnCard(
     store: PebbleStore,
@@ -50,6 +402,7 @@ internal fun LiveTurnCard(
     modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
+    val reducedMotion = rememberReducedMotion()
     val resolvedKey = expandKey.ifEmpty { "live_default" }
     val expanded = store.expandedReplyKeys[resolvedKey] == true
     var nowMs by remember(resolvedKey) { mutableLongStateOf(System.currentTimeMillis()) }
@@ -60,135 +413,296 @@ internal fun LiveTurnCard(
         }
     }
 
-    val steps = liveTurn.steps.orEmpty()
-    val lastTool = liveTurn.lastTool.orEmpty()
-    val metaParts = buildList {
-        if (liveTurn.toolCount > 0) {
-            add(store.t("msgToolCalls", mapOf("count" to liveTurn.toolCount)))
-        }
-        val elapsed = if (liveTurn.startedAt > 0L) (nowMs - liveTurn.startedAt).coerceAtLeast(0L) else 0L
-        if (elapsed >= 1000L) {
-            val dur = formatDurationMs(elapsed.toDouble())
-            if (dur.isNotEmpty()) add(store.t("msgDuration", mapOf("dur" to dur)))
+    var displayed by remember(resolvedKey) {
+        mutableStateOf(
+            DisplayedInterimState(
+                seq = liveTurn.segmentSeq,
+                kind = liveTurn.interimKind.orEmpty(),
+                text = liveTurn.interimText.orEmpty().trim(),
+                plan = liveTurn.plan,
+            )
+        )
+    }
+    var vaporizeToken by remember(resolvedKey) { mutableIntStateOf(0) }
+    var isVaporizing by remember(resolvedKey) { mutableStateOf(false) }
+
+    val incomingInterim = DisplayedInterimState(
+        seq = liveTurn.segmentSeq,
+        kind = liveTurn.interimKind.orEmpty(),
+        text = liveTurn.interimText.orEmpty().trim(),
+        plan = liveTurn.plan,
+    )
+
+    LaunchedEffect(incomingInterim) {
+        if (isVaporizing) return@LaunchedEffect
+        if (incomingInterim.seq > displayed.seq && displayed.text.isNotEmpty()) {
+            isVaporizing = true
+            vaporizeToken += 1
+        } else if (incomingInterim != displayed) {
+            displayed = incomingInterim
         }
     }
-    val pillMeta = metaParts.joinToString(" \u00b7 ")
 
-    Column(
-        modifier = modifier
-            .padding(end = if (inSidebar) 8.dp else 24.dp)
-            .widthIn(max = 680.dp)
-            .testTag("chat.liveTurn.card"),
-        horizontalAlignment = Alignment.Start,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+    val steps = liveTurn.steps.orEmpty()
+    val toolChips = remember(steps, liveTurn.tools) {
+        aggregateToolChips(steps, liveTurn.tools)
+    }
+    val semanticSummary = formatToolSummary(toolChips, store::t)
+    val lastTool = liveTurn.lastTool.orEmpty()
+    val pillLabel = when {
+        semanticSummary.isNotEmpty() -> semanticSummary
+        lastTool.isNotEmpty() -> store.t("callingTool", mapOf("tool" to lastTool))
+        else -> store.t("processing")
+    }
+    val elapsed = if (liveTurn.startedAt > 0L) (nowMs - liveTurn.startedAt).coerceAtLeast(0L) else 0L
+    val elapsedText = if (elapsed >= 1000L) formatDurationMs(elapsed.toDouble()) else ""
+    val shimmerLabel = if (lastTool.isNotEmpty()) {
+        store.t("callingTool", mapOf("tool" to lastTool))
+    } else {
+        store.t("thinking")
+    }
+
+    val drawerSegments: List<LiveTurnSegment> = remember(
+        liveTurn.segments,
+        liveTurn.interimText,
+        liveTurn.interimKind,
+        liveTurn.segmentSeq,
+        liveTurn.startedAt,
     ) {
-        Surface(
-            color = p.s1,
-            shape = CircleShape,
-            modifier = Modifier
-                .clip(CircleShape)
-                .clickable { store.expandedReplyKeys[resolvedKey] = !expanded }
-                .testTag("chat.liveTurn.toggle"),
+        val list = liveTurn.segments.orEmpty().toMutableList()
+        val active = liveTurn.interimText.orEmpty().trim()
+        val kind = liveTurn.interimKind.orEmpty()
+        if (active.isNotEmpty() && kind.isNotEmpty() && list.lastOrNull()?.text != active) {
+            list.add(
+                LiveTurnSegment(
+                    seq = maxOf(liveTurn.segmentSeq, (list.lastOrNull()?.seq ?: 0L) + 1L),
+                    kind = kind,
+                    text = active,
+                    createdAt = liveTurn.startedAt,
+                )
+            )
+        }
+        list
+    }
+
+    val showInterim = displayed.text.isNotEmpty() || (displayed.plan?.total ?: 0) > 0
+    val surface = if (inSidebar) p.s2 else p.s1
+    val drawerRadius = if (inSidebar) 16.dp else 20.dp
+
+    ChatBubbleRow(
+        alignEnd = false,
+        maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar),
+        maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar),
+        lockWrappedWidth = false,
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.testTag("chat.liveTurn.card"),
+            horizontalAlignment = Alignment.Start,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            Surface(
+                color = surface,
+                shape = CircleShape,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable { store.expandedReplyKeys[resolvedKey] = !expanded }
+                    .testTag("chat.liveTurn.toggle"),
             ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(12.dp),
-                    strokeWidth = 1.5.dp,
-                    color = p.busy,
-                )
-                Text(
-                    text = if (lastTool.isNotEmpty()) {
-                        store.t("callingTool", mapOf("tool" to lastTool))
-                    } else {
-                        store.t("processing")
-                    },
-                    color = p.text2,
-                    fontSize = PebbleFont.caption,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (pillMeta.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(if (expanded) PebbleIcons.ExpandMore else PebbleIcons.ChevronRight),
+                        contentDescription = store.t(if (expanded) "agentReplyCollapse" else "agentReplyExpand"),
+                        tint = p.mute,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    LivePulseDot(color = p.busy, reducedMotion = reducedMotion)
                     Text(
-                        text = "\u00b7 $pillMeta",
-                        color = p.mute,
+                        text = pillLabel,
+                        color = p.text2,
                         fontSize = PebbleFont.caption,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
-                }
-                Icon(
-                    painter = painterResource(if (expanded) PebbleIcons.ExpandMore else PebbleIcons.ChevronRight),
-                    contentDescription = store.t(if (expanded) "agentReplyCollapse" else "agentReplyExpand"),
-                    tint = p.mute,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-        }
-
-        AnimatedVisibility(visible = expanded) {
-            val text = liveTurn.text.orEmpty().trim()
-            Surface(
-                color = p.s1,
-                shape = RoundedCornerShape(16.dp),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = if (inSidebar) 12.dp else 16.dp, vertical = if (inSidebar) 9.dp else 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (steps.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            steps.forEach { step ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Canvas(modifier = Modifier.size(6.dp)) {
-                                        drawCircle(color = p.busy, radius = size.minDimension / 2f)
-                                    }
-                                    Text(
-                                        text = step.tool.ifEmpty { store.t("processing") },
-                                        color = p.text2,
-                                        fontSize = PebbleFont.caption,
-                                        fontFamily = MonoFont,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (step.createdAt > 0L) {
-                                        val ts = formatClockTime(Instant.ofEpochMilli(step.createdAt).toString())
-                                        if (ts.isNotEmpty()) {
-                                            Text(
-                                                text = ts,
-                                                color = p.mute,
-                                                fontSize = PebbleFont.caption,
-                                                fontFamily = MonoFont,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (text.isNotEmpty()) {
-                        MarkdownText(text = text)
-                    } else if (steps.isEmpty()) {
+                    if (elapsedText.isNotEmpty()) {
                         Text(
-                            text = store.t("processing"),
+                            text = "\u00b7 $elapsedText",
                             color = p.mute,
                             fontSize = PebbleFont.caption,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
             }
+
+            AnimatedVisibility(visible = expanded) {
+                val text = liveTurn.text.orEmpty().trim()
+                Surface(
+                    color = surface,
+                    shape = RoundedCornerShape(drawerRadius),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = if (inSidebar) 12.dp else 16.dp,
+                                vertical = if (inSidebar) 9.dp else 10.dp,
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (toolChips.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                toolChips.forEach { chip ->
+                                    Surface(
+                                        color = if (inSidebar) p.s1 else p.card,
+                                        shape = CircleShape,
+                                    ) {
+                                        Text(
+                                            text = chip,
+                                            color = p.text2,
+                                            fontSize = PebbleFont.caption,
+                                            fontFamily = MonoFont,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (drawerSegments.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                drawerSegments.forEach { seg ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        if (seg.createdAt > 0L) {
+                                            val ts = formatClockTime(Instant.ofEpochMilli(seg.createdAt).toString())
+                                            if (ts.isNotEmpty()) {
+                                                Text(
+                                                    text = ts,
+                                                    color = p.mute,
+                                                    fontSize = PebbleFont.caption,
+                                                    fontFamily = MonoFont,
+                                                )
+                                            }
+                                        }
+                                        val tag = if (seg.kind == "thought") {
+                                            store.t("worklogThoughtTag")
+                                        } else {
+                                            store.t("worklogProseTag")
+                                        }
+                                        Text(
+                                            text = "$tag \u00b7 ${seg.text}",
+                                            color = p.text2,
+                                            fontSize = PebbleFont.caption,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (text.isNotEmpty()) {
+                            MarkdownText(text = text)
+                        } else if (toolChips.isEmpty()) {
+                            Text(
+                                text = store.t("processing"),
+                                color = p.mute,
+                                fontSize = PebbleFont.caption,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (showInterim) {
+                VaporizingInterimBubble(
+                    vaporizeToken = vaporizeToken,
+                    reducedMotion = reducedMotion,
+                    onSwap = {
+                        displayed = DisplayedInterimState(
+                            seq = liveTurn.segmentSeq,
+                            kind = liveTurn.interimKind.orEmpty(),
+                            text = liveTurn.interimText.orEmpty().trim(),
+                            plan = liveTurn.plan,
+                        )
+                    },
+                    onFinish = {
+                        isVaporizing = false
+                        val latest = DisplayedInterimState(
+                            seq = liveTurn.segmentSeq,
+                            kind = liveTurn.interimKind.orEmpty(),
+                            text = liveTurn.interimText.orEmpty().trim(),
+                            plan = liveTurn.plan,
+                        )
+                        if (latest != displayed) {
+                            displayed = latest
+                        }
+                    },
+                ) {
+                    InterimBubbleBody(
+                        store = store,
+                        kind = displayed.kind,
+                        text = displayed.text,
+                        plan = displayed.plan,
+                        shimmer = shimmerLabel,
+                        inSidebar = inSidebar,
+                        reducedMotion = reducedMotion,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DepartingInterimVapor(
+    store: PebbleStore,
+    snapshot: DepartingInterimSnapshot,
+    inSidebar: Boolean,
+    onSwap: () -> Unit,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val reducedMotion = rememberReducedMotion()
+    var token by remember(snapshot.key) { mutableIntStateOf(0) }
+    LaunchedEffect(snapshot.key) {
+        token = 1
+    }
+
+    ChatBubbleRow(
+        alignEnd = false,
+        maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar),
+        maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar),
+        lockWrappedWidth = false,
+        modifier = modifier,
+    ) {
+        VaporizingInterimBubble(
+            vaporizeToken = token,
+            reducedMotion = reducedMotion,
+            onSwap = onSwap,
+            onFinish = onDone,
+        ) {
+            InterimBubbleBody(
+                store = store,
+                kind = snapshot.kind,
+                text = snapshot.text,
+                plan = snapshot.plan,
+                shimmer = snapshot.shimmer,
+                inSidebar = inSidebar,
+                reducedMotion = reducedMotion,
+            )
         }
     }
 }

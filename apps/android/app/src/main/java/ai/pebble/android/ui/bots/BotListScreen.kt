@@ -24,12 +24,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import ai.pebble.android.ui.theme.ScrollEdgeDivider
-import ai.pebble.android.ui.theme.pebbleTopAppBarColors
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,8 +38,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
@@ -53,6 +50,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -158,155 +156,101 @@ fun BotListScreen(
     val listState = rememberLazyListState()
     val scrolledTop by remember { derivedStateOf { listState.canScrollBackward } }
     val scrolledBottom by remember { derivedStateOf { listState.canScrollForward } }
-    val topBarScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (compact) p.page else p.card)
-            .then(if (compact) Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection) else Modifier),
+            .background(if (compact) p.page else p.card),
     ) {
-        if (compact) {
-            TopAppBar(
-                scrollBehavior = topBarScrollBehavior,
-                colors = pebbleTopAppBarColors(containerColor = p.page, scrolledContainerColor = p.card),
-                navigationIcon = {
-                    Box {
-                        IconButton(onClick = { sortMenuOpen = true }) {
-                            Icon(painterResource(PebbleIcons.SwapVert), contentDescription = store.t("sortBots"), tint = p.text)
-                        }
-                        DropdownMenu(
-                            expanded = sortMenuOpen,
-                            onDismissRequest = { sortMenuOpen = false },
-                            containerColor = p.card,
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text(store.t("sortByRecent"), color = p.text) },
-                                trailingIcon = {
-                                    if (store.sortMode == BotSortMode.RECENT) {
-                                        Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.accent, modifier = Modifier.size(16.dp))
-                                    }
-                                },
-                                onClick = {
-                                    store.updateSortMode(BotSortMode.RECENT)
-                                    sortMenuOpen = false
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(store.t("sortManual"), color = p.text) },
-                                trailingIcon = {
-                                    if (store.sortMode == BotSortMode.MANUAL) {
-                                        Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.accent, modifier = Modifier.size(16.dp))
-                                    }
-                                },
-                                onClick = {
-                                    store.updateSortMode(BotSortMode.MANUAL)
-                                    sortMenuOpen = false
-                                },
-                            )
-                        }
-                    }
-                },
-                title = {},
-                actions = {
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(painterResource(PebbleIcons.Settings), contentDescription = store.t("settings"), tint = p.text)
-                    }
-                },
-            )
-        } else {
-            Row(
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = if (compact) 8.dp else 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Surface(
+                color = p.s1,
+                shape = CircleShape,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    .weight(1f)
+                    .height(36.dp),
             ) {
-                Surface(
-                    color = p.s1,
-                    shape = RoundedCornerShape(10.dp),
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(36.dp),
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(painterResource(PebbleIcons.Search), contentDescription = null, tint = p.mute, modifier = Modifier.size(17.dp))
-                        Box(modifier = Modifier.weight(1f)) {
-                            if (query.isEmpty()) {
-                                Text(store.t("searchBot"), color = p.mute, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            BasicTextField(
-                                value = query,
-                                onValueChange = { query = it },
-                                singleLine = true,
-                                textStyle = TextStyle(color = p.text, fontSize = PebbleFont.secondary),
-                                cursorBrush = SolidColor(p.accent),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                    Icon(painterResource(PebbleIcons.Search), contentDescription = null, tint = p.mute, modifier = Modifier.size(17.dp))
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (query.isEmpty()) {
+                            Text(store.t("searchBot"), color = p.mute, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        if (query.isNotEmpty()) {
-                            Icon(
-                                painter = painterResource( PebbleIcons.Close),
-                                contentDescription = store.t("clear"),
-                                tint = p.mute,
-                                modifier = Modifier
-                                    .size(16.dp)
-                                    .clickable { query = "" },
-                            )
-                        }
-                    }
-                }
-                Box {
-                    IconButton(
-                        onClick = { sortMenuOpen = true },
-                        modifier = Modifier.size(34.dp),
-                    ) {
-                        Icon(painterResource(PebbleIcons.SwapVert), contentDescription = store.t("sortBots"), tint = p.text2, modifier = Modifier.size(19.dp))
-                    }
-                    DropdownMenu(
-                        expanded = sortMenuOpen,
-                        onDismissRequest = { sortMenuOpen = false },
-                        containerColor = p.card,
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(store.t("sortByRecent"), color = p.text) },
-                            trailingIcon = {
-                                if (store.sortMode == BotSortMode.RECENT) {
-                                    Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.accent, modifier = Modifier.size(16.dp))
-                                }
-                            },
-                            onClick = {
-                                store.updateSortMode(BotSortMode.RECENT)
-                                sortMenuOpen = false
-                            },
+                        BasicTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = p.text, fontSize = PebbleFont.secondary),
+                            cursorBrush = SolidColor(p.accent),
+                            modifier = Modifier.fillMaxWidth(),
                         )
-                        DropdownMenuItem(
-                            text = { Text(store.t("sortManual"), color = p.text) },
-                            trailingIcon = {
-                                if (store.sortMode == BotSortMode.MANUAL) {
-                                    Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.accent, modifier = Modifier.size(16.dp))
-                                }
-                            },
-                            onClick = {
-                                store.updateSortMode(BotSortMode.MANUAL)
-                                sortMenuOpen = false
-                            },
+                    }
+                    if (query.isNotEmpty()) {
+                        Icon(
+                            painter = painterResource(PebbleIcons.Close),
+                            contentDescription = store.t("clear"),
+                            tint = p.mute,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clickable { query = "" },
                         )
                     }
                 }
             }
+            Box {
+                IconButton(
+                    onClick = { sortMenuOpen = true },
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(painterResource(PebbleIcons.SwapVert), contentDescription = store.t("sortBots"), tint = p.text2, modifier = Modifier.size(19.dp))
+                }
+                DropdownMenu(
+                    expanded = sortMenuOpen,
+                    onDismissRequest = { sortMenuOpen = false },
+                    containerColor = p.card,
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(store.t("sortByRecent"), color = p.text) },
+                        trailingIcon = {
+                            if (store.sortMode == BotSortMode.RECENT) {
+                                Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.accent, modifier = Modifier.size(16.dp))
+                            }
+                        },
+                        onClick = {
+                            store.updateSortMode(BotSortMode.RECENT)
+                            sortMenuOpen = false
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(store.t("sortManual"), color = p.text) },
+                        trailingIcon = {
+                            if (store.sortMode == BotSortMode.MANUAL) {
+                                Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.accent, modifier = Modifier.size(16.dp))
+                            }
+                        },
+                        onClick = {
+                            store.updateSortMode(BotSortMode.MANUAL)
+                            sortMenuOpen = false
+                        },
+                    )
+                }
+            }
         }
 
-        if (!compact) {
-            ScrollEdgeDivider(visible = scrolledTop)
-        }
+        ScrollEdgeDivider(visible = scrolledTop)
 
         PullToRefreshBox(
             isRefreshing = refreshing,
@@ -323,67 +267,23 @@ fun BotListScreen(
         ) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .let { if (compact) it.navigationBarsPadding() else it },
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (compact) {
-                    item(key = "search") {
-                        Surface(
-                            color = p.card,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(40.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(painterResource(PebbleIcons.Search), contentDescription = null, tint = p.mute, modifier = Modifier.size(18.dp))
-                                Box(modifier = Modifier.weight(1f)) {
-                                    if (query.isEmpty()) {
-                                        Text(store.t("searchBot"), color = p.mute, fontSize = PebbleFont.body)
-                                    }
-                                    BasicTextField(
-                                        value = query,
-                                        onValueChange = { query = it },
-                                        singleLine = true,
-                                        textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body),
-                                        cursorBrush = SolidColor(p.accent),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
-                                if (query.isNotEmpty()) {
-                                    Icon(
-                                        painter = painterResource( PebbleIcons.Close),
-                                        contentDescription = store.t("clear"),
-                                        tint = p.mute,
-                                        modifier = Modifier
-                                            .size(18.dp)
-                                            .clickable { query = "" },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
+                // Compatibility notice banner
                 if (store.showCompatBanner) {
                     item(key = "compat_notice") {
                         val req = store.isClientUpgradeRequired
                         Surface(
                             color = if (req) p.pink else p.s1,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth(),
+                            shape = PebbleDimens.rowShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 4.dp),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
@@ -414,11 +314,13 @@ fun BotListScreen(
                     item(key = "update_notice") {
                         Surface(
                             color = p.s1,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth(),
+                            shape = PebbleDimens.rowShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 4.dp),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
@@ -455,14 +357,15 @@ fun BotListScreen(
                     item(key = "takeover_${to.id}") {
                         Surface(
                             color = p.pink,
-                            shape = RoundedCornerShape(16.dp),
+                            shape = PebbleDimens.rowShape,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
+                                .padding(bottom = 4.dp)
+                                .clip(PebbleDimens.rowShape)
                                 .clickable { onOpenDesktop(to.target ?: "local") },
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
@@ -490,137 +393,124 @@ fun BotListScreen(
                     }
                 }
 
+                // Flat bot rows (unified across compact and wide)
                 if (orderedBots.isEmpty()) {
                     item(key = "empty") {
                         Text(
                             text = if (query.isEmpty()) store.t("noBotsYet") else store.t("noMatchedBots"),
                             color = p.mute,
                             fontSize = PebbleFont.body,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 20.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
                         )
                     }
                 } else {
-                    item(key = "bots_card") {
-                        Surface(
-                            color = p.card,
-                            shape = PebbleDimens.cardShape,
+                    itemsIndexed(orderedBots, key = { _, (_, b) -> "bot_${b.id}" }) { pos, (rawIdx, bot) ->
+                        val pinned = bot.id in store.pinnedIds
+                        val isUnread = (store.unread[bot.id] ?: 0) > 0
+                        val showMove = store.sortMode == BotSortMode.MANUAL && query.isEmpty() && !pinned && orderedBots.size > 1
+                        val tree = visibleSubBotsForSidebar(
+                            tasks = store.tasks[bot.id].orEmpty(),
+                            ripples = store.ripples[bot.id].orEmpty(),
+                        )
+                        val expanded = !tree.isEmpty && bot.id !in collapsedTrees
+                        val parentSelected = !compact && selectedBotId == bot.id && activeStageTaskId == null && activeStageRippleId == null
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                orderedBots.forEachIndexed { pos, (rawIdx, bot) ->
-                                    if (pos > 0) {
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(start = 64.dp, end = 14.dp),
-                                            thickness = 0.5.dp,
-                                            color = p.s2,
-                                        )
+                            BotListRow(
+                                store = store,
+                                bot = bot,
+                                index = rawIdx,
+                                selected = parentSelected,
+                                pinned = pinned,
+                                isUnread = isUnread,
+                                subBotCount = tree.totalSubCount,
+                                hasSubTree = !tree.isEmpty,
+                                treeExpanded = expanded,
+                                onToggleTree = if (tree.isEmpty) null else {
+                                    {
+                                        collapsedTrees = if (bot.id in collapsedTrees) {
+                                            collapsedTrees - bot.id
+                                        } else {
+                                            collapsedTrees + bot.id
+                                        }
                                     }
-                                    val pinned = bot.id in store.pinnedIds
-                                    val isUnread = (store.unread[bot.id] ?: 0) > 0
-                                    val showMove = store.sortMode == BotSortMode.MANUAL && query.isEmpty() && !pinned && orderedBots.size > 1
-                                    val tree = visibleSubBotsForSidebar(
-                                        tasks = store.tasks[bot.id].orEmpty(),
-                                        ripples = store.ripples[bot.id].orEmpty(),
-                                    )
-                                    val expanded = !tree.isEmpty && bot.id !in collapsedTrees
-                                    val parentSelected = selectedBotId == bot.id && activeStageTaskId == null && activeStageRippleId == null
-                                    BotListRow(
-                                        store = store,
-                                        bot = bot,
-                                        index = rawIdx,
-                                        selected = parentSelected,
-                                        pinned = pinned,
-                                        isUnread = isUnread,
-                                        subBotCount = tree.totalSubCount,
-                                        hasSubTree = !tree.isEmpty,
-                                        treeExpanded = expanded,
-                                        onToggleTree = if (tree.isEmpty) null else {
-                                            {
-                                                collapsedTrees = if (bot.id in collapsedTrees) {
-                                                    collapsedTrees - bot.id
-                                                } else {
-                                                    collapsedTrees + bot.id
+                                },
+                                showMoveControls = showMove,
+                                canMoveUp = pos > 0 && orderedBots[pos - 1].second.id !in store.pinnedIds,
+                                canMoveDown = pos < orderedBots.lastIndex,
+                                onMoveUp = { moveBot(bot.id, -1) },
+                                onMoveDown = { moveBot(bot.id, 1) },
+                                onClick = { onSelectBot(bot.id) },
+                                onTogglePin = { store.togglePin(bot.id) },
+                                onToggleUnread = { store.toggleUnread(bot.id) },
+                                onDelete = if (store.bots.size > 1) {
+                                    {
+                                        confirm = ConfirmItem(
+                                            title = store.t("deleteBotTitle", mapOf("name" to bot.displayName)),
+                                            message = store.t("deleteBotDesc"),
+                                        ) {
+                                            scope.launch {
+                                                runCatching {
+                                                    store.deleteBot(bot.id)
+                                                    onDeletedBot(bot.id)
                                                 }
                                             }
-                                        },
-                                        showMoveControls = showMove,
-                                        canMoveUp = pos > 0 && orderedBots[pos - 1].second.id !in store.pinnedIds,
-                                        canMoveDown = pos < orderedBots.lastIndex,
-                                        onMoveUp = { moveBot(bot.id, -1) },
-                                        onMoveDown = { moveBot(bot.id, 1) },
-                                        onClick = { onSelectBot(bot.id) },
-                                        onTogglePin = { store.togglePin(bot.id) },
-                                        onToggleUnread = { store.toggleUnread(bot.id) },
-                                        onDelete = if (store.bots.size > 1) {
-                                            {
-                                                confirm = ConfirmItem(
-                                                    title = store.t("deleteBotTitle", mapOf("name" to bot.displayName)),
-                                                    message = store.t("deleteBotDesc"),
-                                                ) {
-                                                    scope.launch {
-                                                        runCatching {
-                                                            store.deleteBot(bot.id)
-                                                            onDeletedBot(bot.id)
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        } else null,
-                                    )
-                                    if (expanded) {
-                                        SubBotTreeSection(
-                                            store = store,
-                                            bot = bot,
-                                            tree = tree,
-                                            activeTaskId = activeStageTaskId,
-                                            activeRippleId = activeStageRippleId,
-                                            onSelectSubBot = { tk -> onSelectSubBot(bot.id, tk) },
-                                            onSelectRipple = { rp -> onSelectRipple(bot.id, rp) },
-                                        )
+                                        }
                                     }
-                                }
+                                } else null,
+                            )
+                            if (expanded) {
+                                SubBotTreeSection(
+                                    store = store,
+                                    bot = bot,
+                                    tree = tree,
+                                    compact = compact,
+                                    activeTaskId = activeStageTaskId,
+                                    activeRippleId = activeStageRippleId,
+                                    onSelectSubBot = { tk -> onSelectSubBot(bot.id, tk) },
+                                    onSelectRipple = { rp -> onSelectRipple(bot.id, rp) },
+                                )
                             }
                         }
                     }
                 }
 
                 item(key = "bottom_spacer") {
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(8.dp))
                 }
             }
         }
-        if (!compact) {
-            ScrollEdgeDivider(visible = scrolledBottom)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+
+        ScrollEdgeDivider(visible = scrolledBottom)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = if (compact) 12.dp else 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onCreateBot != null) {
+                TextButton(
+                    onClick = onCreateBot,
+                    colors = ButtonDefaults.textButtonColors(contentColor = p.text),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                ) {
+                    Icon(painterResource(PebbleIcons.Add), contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(store.t("newBot"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            TextButton(
+                onClick = onOpenSettings,
+                colors = ButtonDefaults.textButtonColors(contentColor = p.text2),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
             ) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onCreateBot?.invoke() }
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(painterResource(PebbleIcons.Add), contentDescription = null, tint = p.text, modifier = Modifier.size(17.dp))
-                    Text(store.t("newBot"), color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
-                }
-                Spacer(Modifier.weight(1f))
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onOpenSettings() }
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(painterResource(PebbleIcons.Settings), contentDescription = null, tint = p.text2, modifier = Modifier.size(17.dp))
-                    Text(store.t("settings"), color = p.text2, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
-                }
+                Icon(painterResource(PebbleIcons.Settings), contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(5.dp))
+                Text(store.t("settings"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
             }
         }
     }
@@ -631,6 +521,7 @@ private fun SubBotTreeSection(
     store: PebbleStore,
     bot: BotStatus,
     tree: SidebarSubBotTree,
+    compact: Boolean,
     activeTaskId: String?,
     activeRippleId: String?,
     onSelectSubBot: (BotTask) -> Unit,
@@ -641,7 +532,7 @@ private fun SubBotTreeSection(
         modifier = Modifier
             .fillMaxWidth()
             .height(IntrinsicSize.Min)
-            .padding(start = 24.dp, end = 10.dp, bottom = 8.dp),
+            .padding(start = 20.dp, end = 0.dp, bottom = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box(
@@ -657,12 +548,12 @@ private fun SubBotTreeSection(
         ) {
             tree.activeRipples.forEach { rp ->
                 val members = tree.tasksByRipple[rp.id].orEmpty().ifEmpty { rp.members.orEmpty() }
-                val selected = activeRippleId == rp.id
+                val selected = !compact && activeRippleId == rp.id
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(if (selected) p.sel else p.card)
+                        .background(if (selected) p.sel else Color.Transparent)
                         .clickable { onSelectRipple(rp) }
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -702,7 +593,7 @@ private fun SubBotTreeSection(
                     SubBotTreeRow(
                         store = store,
                         task = tk,
-                        selected = activeTaskId == tk.id,
+                        selected = !compact && activeTaskId == tk.id,
                         onClick = { onSelectSubBot(tk) },
                     )
                 }
@@ -711,7 +602,7 @@ private fun SubBotTreeSection(
                 SubBotTreeRow(
                     store = store,
                     task = tk,
-                    selected = activeTaskId == tk.id,
+                    selected = !compact && activeTaskId == tk.id,
                     onClick = { onSelectSubBot(tk) },
                 )
             }
@@ -739,7 +630,7 @@ private fun SubBotTreeRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) p.sel else p.card)
+            .background(if (selected) p.sel else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -836,7 +727,8 @@ private fun BotListRow(
     val previewColor = when {
         hasTakeover -> p.danger
         hasApproval || hasQuestion || bot.isBusy -> p.busy
-        else -> p.text2
+        lastMsg != null -> p.text2
+        else -> p.mute
     }
     val preview = when {
         hasTakeover -> store.t("takeoverWaitingBadge")
@@ -846,7 +738,7 @@ private fun BotListRow(
             bot.compacting -> store.t("ctxCompactingStatus")
             liveLastTool.isNotEmpty() -> store.t("callingTool", mapOf("tool" to liveLastTool))
             tool.isNotEmpty() -> store.t("callingTool", mapOf("tool" to tool))
-            else -> store.t("thinking")
+            else -> store.t("processing")
         }
         lastMsg != null -> formatLastMessagePreview(lastMsg) { store.t(it) }
         else -> bot.description.orEmpty()
@@ -857,12 +749,13 @@ private fun BotListRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("bot.row.${bot.id}")
-                .background(if (selected) p.sel else p.card)
+                .clip(PebbleDimens.rowShape)
+                .background(if (selected) p.sel else Color.Transparent)
                 .combinedClickable(
                     onClick = onClick,
                     onLongClick = { menuOpen = true },
                 )
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 10.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -877,18 +770,26 @@ private fun BotListRow(
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Row(
                         modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        if (pinned) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.PushPin),
+                                contentDescription = null,
+                                tint = p.mute,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
                         Text(
                             text = bot.displayName,
                             color = p.text,
@@ -898,19 +799,12 @@ private fun BotListRow(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
-                        if (pinned) {
-                            Icon(
-                                painter = painterResource( PebbleIcons.PushPin),
-                                contentDescription = null,
-                                tint = p.mute,
-                                modifier = Modifier.size(13.dp),
-                            )
-                        }
                     }
                     Text(
                         text = formatShortTime(lastMsg?.createdAt),
                         color = p.mute,
                         fontSize = PebbleFont.caption,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
                         maxLines = 1,
                     )
                 }

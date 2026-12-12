@@ -288,6 +288,51 @@ struct LiveTurnStep: Codable, Hashable, Identifiable {
     }
 }
 
+struct LiveTurnSegment: Codable, Hashable, Identifiable {
+    var seq: Int
+    var kind: String
+    var text: String
+    var createdAt: Int64?
+    var id: String { "\(seq)-\(kind)" }
+
+    var createdDate: Date? {
+        guard let createdAt, createdAt > 0 else { return nil }
+        return Date(timeIntervalSince1970: Double(createdAt) / 1000.0)
+    }
+
+    init(seq: Int, kind: String, text: String, createdAt: Int64? = nil) {
+        self.seq = seq
+        self.kind = kind
+        self.text = text
+        self.createdAt = createdAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case seq, kind, text, createdAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        seq = (try? c.decodeIfPresent(Int.self, forKey: .seq)) ?? 0
+        kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? "prose"
+        text = (try? c.decodeIfPresent(String.self, forKey: .text)) ?? ""
+        createdAt = decodeFlexibleEpochMs(from: c, forKey: .createdAt)
+    }
+}
+
+struct LiveTurnPlan: Codable, Hashable {
+    var done: Int
+    var total: Int
+    var current: String?
+
+    init(done: Int, total: Int, current: String? = nil) {
+        self.done = done
+        self.total = total
+        self.current = current
+    }
+}
+
+/// Active in-flight bot turn merged from SSE tool_use / turn_chunk / turn_plan / bot_status.liveTurn.
 struct LiveTurn: Codable, Hashable {
     var turnId: String
     var sessionId: String?
@@ -298,6 +343,11 @@ struct LiveTurn: Codable, Hashable {
     var toolCount: Int?
     var lastTool: String?
     var text: String?
+    var segmentSeq: Int?
+    var interimKind: String?
+    var interimText: String?
+    var segments: [LiveTurnSegment]?
+    var plan: LiveTurnPlan?
 
     var startedDate: Date? {
         guard let startedAt, startedAt > 0 else { return nil }
@@ -306,6 +356,10 @@ struct LiveTurn: Codable, Hashable {
 
     var sortedSteps: [LiveTurnStep] {
         (steps ?? []).sorted { $0.seq < $1.seq }
+    }
+
+    var sortedSegments: [LiveTurnSegment] {
+        (segments ?? []).sorted { $0.seq < $1.seq }
     }
 
     init(
@@ -317,7 +371,12 @@ struct LiveTurn: Codable, Hashable {
         tools: [String]? = nil,
         toolCount: Int? = nil,
         lastTool: String? = nil,
-        text: String? = nil
+        text: String? = nil,
+        segmentSeq: Int? = nil,
+        interimKind: String? = nil,
+        interimText: String? = nil,
+        segments: [LiveTurnSegment]? = nil,
+        plan: LiveTurnPlan? = nil
     ) {
         self.turnId = turnId
         self.sessionId = sessionId
@@ -328,10 +387,16 @@ struct LiveTurn: Codable, Hashable {
         self.toolCount = toolCount
         self.lastTool = lastTool
         self.text = text
+        self.segmentSeq = segmentSeq
+        self.interimKind = interimKind
+        self.interimText = interimText
+        self.segments = segments
+        self.plan = plan
     }
 
     enum CodingKeys: String, CodingKey {
         case turnId, sessionId, turn, startedAt, steps, tools, toolCount, lastTool, text
+        case segmentSeq, interimKind, interimText, segments, plan
     }
 
     init(from decoder: Decoder) throws {
@@ -345,6 +410,11 @@ struct LiveTurn: Codable, Hashable {
         toolCount = try? c.decodeIfPresent(Int.self, forKey: .toolCount)
         lastTool = try? c.decodeIfPresent(String.self, forKey: .lastTool)
         text = try? c.decodeIfPresent(String.self, forKey: .text)
+        segmentSeq = try? c.decodeIfPresent(Int.self, forKey: .segmentSeq)
+        interimKind = try? c.decodeIfPresent(String.self, forKey: .interimKind)
+        interimText = try? c.decodeIfPresent(String.self, forKey: .interimText)
+        segments = try? c.decodeIfPresent([LiveTurnSegment].self, forKey: .segments)
+        plan = try? c.decodeIfPresent(LiveTurnPlan.self, forKey: .plan)
     }
 }
 

@@ -568,13 +568,133 @@ func countToolCalls(_ tools: [String]?) -> Int {
     guard let tools, !tools.isEmpty else { return 0 }
     var total = 0
     for item in tools {
-        if let idx = item.lastIndex(of: "\u{00d7}"), let n = Int(item[item.index(after: idx)...]), n > 0 {
+        if let idx = item.lastIndex(of: "\u{00d7}"), let n = Int(item[item.index(after: idx)...].trimmingCharacters(in: .whitespaces)), n > 0 {
             total += n
         } else {
             total += 1
         }
     }
     return total
+}
+
+enum ToolSummaryCategory {
+    case read, edit, run, search, other
+}
+
+private let summaryReadTools: Set<String> = [
+    "read", "read_file", "view_file", "view_file_outline", "view_code_item",
+    "cat", "ls", "list_dir", "list_directory", "read_memory", "recall_session",
+    "recall_memory", "node_file", "read_terminal", "command_status", "get_file",
+    "fetch", "web_fetch", "read_resource",
+]
+private let summaryEditTools: Set<String> = [
+    "edit", "edit_file", "write", "write_file", "write_to_file", "multi_edit",
+    "replace_file_content", "multi_replace_file_content", "notebook_edit",
+    "file_change", "apply_patch", "save_memory", "patch", "create_file", "delete_file",
+]
+private let summaryRunTools: Set<String> = [
+    "run_command", "bash", "shell", "shell_command", "exec", "exec_command",
+    "terminal", "node_exec", "run_in_terminal", "send_command_input", "command",
+]
+private let summarySearchTools: Set<String> = [
+    "grep", "grep_search", "search", "search_web", "web_search", "search_history",
+    "find", "find_by_name", "glob", "ripgrep", "rg", "fd", "list_resources",
+]
+
+func classifyToolName(_ raw: String) -> ToolSummaryCategory {
+    var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if let mul = s.lastIndex(of: "\u{00d7}") {
+        s = String(s[..<mul]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    if let range = s.range(of: "__", options: .backwards) {
+        s = String(s[range.upperBound...])
+    }
+    if let sep = s.lastIndex(where: { $0 == "/" || $0 == ":" || $0 == "." }) {
+        s = String(s[s.index(after: sep)...])
+    }
+    s = s.replacingOccurrences(of: "-", with: "_").replacingOccurrences(of: " ", with: "_")
+    if s.isEmpty { return .other }
+    if summaryReadTools.contains(s) { return .read }
+    if summaryEditTools.contains(s) { return .edit }
+    if summaryRunTools.contains(s) { return .run }
+    if summarySearchTools.contains(s) { return .search }
+    if s.contains("read") || s.contains("view_file") || s.contains("list_dir") { return .read }
+    if s.contains("edit") || s.contains("write") || s.contains("patch") { return .edit }
+    if s.contains("bash") || s.contains("shell") || s.contains("exec") || s.contains("command") { return .run }
+    if s.contains("grep") || s.contains("search") || s.contains("glob") || s.contains("find") { return .search }
+    return .other
+}
+
+func aggregateToolChips(steps: [LiveTurnStep], fallbackTools: [String]? = nil) -> [String] {
+    if !steps.isEmpty {
+        var order: [String] = []
+        var counts: [String: Int] = [:]
+        for step in steps {
+            let name = (step.tool ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { continue }
+            if counts[name] == nil { order.append(name) }
+            counts[name, default: 0] += 1
+        }
+        return order.map { name in
+            let n = counts[name] ?? 1
+            return n > 1 ? "\(name) \u{00d7}\(n)" : name
+        }
+    }
+    return (fallbackTools ?? []).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+}
+
+func formatToolSummary(_ tools: [String]?, t: (String, [String: String]) -> String) -> String {
+    guard let tools, !tools.isEmpty else { return "" }
+    var readCount = 0
+    var editCount = 0
+    var runCount = 0
+    var searchCount = 0
+    var otherCount = 0
+
+    for item in tools {
+        let trimmed = item.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { continue }
+        let name: String
+        let count: Int
+        if let idx = trimmed.lastIndex(of: "\u{00d7}"),
+           let n = Int(trimmed[trimmed.index(after: idx)...].trimmingCharacters(in: .whitespaces)),
+           n > 0 {
+            name = String(trimmed[..<idx]).trimmingCharacters(in: .whitespaces)
+            count = n
+        } else {
+            name = trimmed
+            count = 1
+        }
+        guard !name.isEmpty else { continue }
+        switch classifyToolName(name) {
+        case .read: readCount += count
+        case .edit: editCount += count
+        case .run: runCount += count
+        case .search: searchCount += count
+        case .other: otherCount += count
+        }
+    }
+
+    var parts: [String] = []
+    if readCount > 0 {
+        parts.append(readCount == 1 ? t("toolSummaryReadOne", [:]) : t("toolSummaryRead", ["count": "\(readCount)"]))
+    }
+    if editCount > 0 {
+        parts.append(editCount == 1 ? t("toolSummaryEditOne", [:]) : t("toolSummaryEdit", ["count": "\(editCount)"]))
+    }
+    if runCount > 0 {
+        parts.append(runCount == 1 ? t("toolSummaryRunOne", [:]) : t("toolSummaryRun", ["count": "\(runCount)"]))
+    }
+    if searchCount > 0 {
+        parts.append(searchCount == 1 ? t("toolSummarySearchOne", [:]) : t("toolSummarySearch", ["count": "\(searchCount)"]))
+    }
+    if otherCount > 0 {
+        parts.append(otherCount == 1 ? t("toolSummaryOtherOne", [:]) : t("toolSummaryOther", ["count": "\(otherCount)"]))
+    }
+    guard !parts.isEmpty else { return "" }
+    let joined = parts.joined(separator: t("toolSummaryListSep", [:]))
+    guard let first = joined.first else { return joined }
+    return String(first).uppercased() + joined.dropFirst()
 }
 
 func formatDurationMs(_ ms: Double?) -> String {
