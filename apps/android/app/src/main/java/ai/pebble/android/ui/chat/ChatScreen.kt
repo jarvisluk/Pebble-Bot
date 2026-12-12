@@ -53,6 +53,7 @@ import androidx.compose.ui.draganddrop.mimeTypes
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.MentionCandidate
 import ai.pebble.android.data.MessageMedia
@@ -86,9 +87,15 @@ fun ChatScreen(
 ) {
     val p = LocalPalette.current
     val context = LocalContext.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val listState = remember(botId) { LazyListState() }
     var didInitialScroll by remember(botId) { mutableStateOf(false) }
+    var userSendSeq by remember(botId) { mutableStateOf(0) }
+    var lastHandledSendSeq by remember(botId) { mutableStateOf(0) }
+    var lastHandledMsgId by remember(botId) { mutableStateOf<String?>(null) }
+    var layoutSettledSeq by remember(botId) { mutableStateOf(0) }
+    var composerHeightPx by remember(botId) { mutableStateOf(0) }
 
     val textFieldState = remember(botId) { TextFieldState() }
     val input = textFieldState.text.toString()
@@ -134,8 +141,6 @@ fun ChatScreen(
 
     val haptic = LocalHapticFeedback.current
     val focusManager = LocalFocusManager.current
-    val density = LocalDensity.current
-    var composerHeightPx by remember(botId) { mutableIntStateOf(0) }
 
     // In-chat search.
     var searchActive by remember(botId) { mutableStateOf(false) }
@@ -220,36 +225,66 @@ fun ChatScreen(
     }
 
     val liveTurn = store.liveTurns[botId]
+    fun isNearBottom(): Boolean {
+        val itemCount = listState.layoutInfo.totalItemsCount
+        if (itemCount == 0) return true
+        if (!listState.canScrollForward) return true
+        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+        return lastVisible >= itemCount - 2
+    }
+
     LaunchedEffect(
         botId,
         timelineEntries.size,
         botApprovals.size,
         botQuestions.size,
         bot?.isBusy,
+        bot?.queued,
         scrollRequest?.seq,
-        liveTurn?.toolCount,
-        liveTurn?.text?.length,
-        liveTurn?.steps?.size,
+        userSendSeq,
     ) {
         val req = scrollRequest?.takeIf { it.botId == botId }
-        if (timelineEntries.isNotEmpty() || botApprovals.isNotEmpty() || botQuestions.isNotEmpty() || liveTurn != null) {
-            if (req?.position == "top") {
-                didInitialScroll = true
-                runCatching { listState.scrollToItem(0) }
-            } else {
-                val total = timelineEntries.size + botApprovals.size + botQuestions.size + 1
-                if (!didInitialScroll) {
-                    didInitialScroll = true
-                    runCatching { listState.scrollToItem(total) }
-                } else {
-                    val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                    val itemCount = listState.layoutInfo.totalItemsCount
-                    val nearBottom = itemCount == 0 || lastVisible >= itemCount - 3
-                    if (nearBottom || req != null) {
-                        runCatching { listState.animateScrollToItem(total) }
-                    }
-                }
+        val hasContent = timelineEntries.isNotEmpty() || botApprovals.isNotEmpty() || botQuestions.isNotEmpty() || liveTurn != null
+        if (!hasContent) return@LaunchedEffect
+        if (req?.position == "top") {
+            didInitialScroll = true
+            runCatching { listState.scrollToItem(0) }
+            return@LaunchedEffect
+        }
+        val lastIdx = (listState.layoutInfo.totalItemsCount - 1)
+            .coerceAtLeast((timelineEntries.size + botApprovals.size + botQuestions.size).coerceAtLeast(0))
+        val lastEntry = timelineEntries.lastOrNull() as? TimelineEntry.Message
+        val newUserMsg = lastEntry?.msg?.role == "user" && lastEntry.msg.id != lastHandledMsgId
+        if (lastEntry != null) {
+            lastHandledMsgId = lastEntry.msg.id
+        }
+        val justSent = userSendSeq != lastHandledSendSeq
+        lastHandledSendSeq = userSendSeq
+        if (!didInitialScroll) {
+            didInitialScroll = true
+            runCatching { listState.scrollToItem(lastIdx) }
+        } else {
+            if (isNearBottom() || req != null || newUserMsg || justSent) {
+                runCatching { listState.animateScrollToItem(lastIdx) }
             }
+        }
+    }
+
+    LaunchedEffect(
+        botId,
+        liveTurn?.toolCount,
+        liveTurn?.text?.length,
+        liveTurn?.interimText?.length,
+        liveTurn?.segmentSeq,
+        liveTurn?.steps?.size,
+        layoutSettledSeq,
+        composerHeightPx,
+    ) {
+        if (!didInitialScroll) return@LaunchedEffect
+        val itemCount = listState.layoutInfo.totalItemsCount
+        if (itemCount <= 0) return@LaunchedEffect
+        if (isNearBottom()) {
+            runCatching { listState.scrollToItem(itemCount - 1) }
         }
     }
 
@@ -330,6 +365,7 @@ fun ChatScreen(
         pendingAttachments.removeAll { it.id in sentIds }
         sendErr = ""
         sending = true
+        userSendSeq += 1
         scope.launch {
             try {
                 store.sendMessage(botId, trimmed, readyMediaIds)
@@ -378,7 +414,15 @@ fun ChatScreen(
         focusManager.clearFocus()
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         val live = if (bot?.compacting == true) null else store.liveTurns[botId]
-        val liveIdx = live?.let { findLiveTurnInsertIndex(timelineEntries, it.sessionId, it.turn) }
+        val liveIdx = live?.let {
+            findLiveTurnInsertIndex(
+                entries = timelineEntries,
+                sessionId = it.sessionId,
+                turn = it.turn,
+                queuedCount = (bot?.queued ?: 0).coerceAtLeast(0),
+                liveStartedAtMs = it.startedAt,
+            )
+        }
         val lazyIdx = lazyIndexForEntry(entryIdx, liveIdx, timelineEntries.size)
         scope.launch {
             var expanded = false
@@ -524,6 +568,11 @@ fun ChatScreen(
                     target = dndTarget,
                 ),
         ) {
+            val bottomPad = if (composerHeightPx > 0) {
+                with(density) { composerHeightPx.toDp() }.coerceAtLeast(112.dp) + 8.dp
+            } else {
+                112.dp
+            }
             ChatMessageList(
                 store = store,
                 botId = botId,
@@ -544,6 +593,8 @@ fun ChatScreen(
                 onOpenStageRef = { ref -> onOpenStageRef(botId, ref) },
                 highlightEntryId = flashEntryId,
                 highlightAlpha = { flashAlpha.value },
+                bottomContentPadding = bottomPad,
+                onLayoutSettled = { layoutSettledSeq += 1 },
             )
 
             ChatComposer(
@@ -627,7 +678,11 @@ fun ChatScreen(
                     )
                 },
                 showContextRing = true,
-                onHeightChanged = { composerHeightPx = it },
+                onHeightPxChanged = { h ->
+                    if (h > 0 && h != composerHeightPx) {
+                        composerHeightPx = h
+                    }
+                },
             )
 
             val searchOverlayVisible = searchActive && searchListVisible && searchQuery.isNotBlank()

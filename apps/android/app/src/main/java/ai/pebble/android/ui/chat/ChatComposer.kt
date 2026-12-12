@@ -69,6 +69,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -132,7 +133,7 @@ internal fun BoxScope.ChatComposer(
     onCustomUpdateRuntime: (suspend (Map<String, Any?>) -> Unit)? = null,
     onPasteUris: ((List<Uri>) -> Unit)? = null,
     showContextRing: Boolean = true,
-    onHeightChanged: ((Int) -> Unit)? = null,
+    onHeightPxChanged: ((Int) -> Unit)? = null,
 ) {
     val p = LocalPalette.current
     val context = LocalContext.current
@@ -219,7 +220,7 @@ internal fun BoxScope.ChatComposer(
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
-            .then(if (onHeightChanged != null) Modifier.onSizeChanged { onHeightChanged(it.height) } else Modifier)
+            .onSizeChanged { onHeightPxChanged?.invoke(it.height) }
             .then(
                 if (inDesktopSidebar) {
                     Modifier.background(p.card)
@@ -246,6 +247,31 @@ internal fun BoxScope.ChatComposer(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             topDock?.invoke()
+
+            val queuedCount = if (showContextRing) (bot?.queued ?: 0).coerceAtLeast(0) else 0
+            if (queuedCount > 0) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        color = p.s1,
+                        shape = CircleShape,
+                        modifier = Modifier.testTag("chat.composer.queuedPill"),
+                    ) {
+                        Text(
+                            text = store.t("botQueuedCount", mapOf("n" to queuedCount)),
+                            color = p.text2,
+                            fontSize = PebbleFont.caption,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
 
             if (showSlashAC || showMentionAC) {
                 Surface(

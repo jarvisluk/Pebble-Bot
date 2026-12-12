@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -67,6 +68,13 @@ type ProjectProbeArgs struct {
 	Path        string `json:"path,omitempty"`
 }
 
+type ProjectContextArgs struct {
+	ProjectID   string `json:"projectId,omitempty"`
+	WorkspaceID string `json:"workspaceId,omitempty"`
+	Path        string `json:"path,omitempty"`
+	MaxChars    int    `json:"maxChars,omitempty"`
+}
+
 type ProjectAttachArgs struct {
 	ProjectID       string `json:"projectId"`
 	WorkspaceID     string `json:"workspaceId,omitempty"`
@@ -83,9 +91,10 @@ type ProjectAttachArgs struct {
 }
 
 type ProjectAttachResponse struct {
-	Attached    bool               `json:"attached"`
-	Probe       *project.RepoProbe `json:"probe"`
-	WorkspaceID string             `json:"workspaceId"`
+	Attached     bool               `json:"attached"`
+	Deduplicated bool               `json:"deduplicated,omitempty"`
+	Probe        *project.RepoProbe `json:"probe"`
+	WorkspaceID  string             `json:"workspaceId"`
 }
 
 type ProjectSyncArgs struct {
@@ -228,10 +237,11 @@ func (a *Agent) resolveProjectDir(projectID, workspaceID, rawPath string) (strin
 			return "", nil, fmt.Errorf("path %q must be an absolute path", rawPath)
 		}
 		clean := filepath.Clean(expanded)
+		canon := canonicalNodePath(clean)
 		for i := range workspaces {
-			if workspaces[i].Path == clean {
+			if canonicalNodePath(workspaces[i].Path) == canon {
 				ws := workspaces[i]
-				return clean, &ws, nil
+				return ws.Path, &ws, nil
 			}
 		}
 		return clean, nil, nil
@@ -251,9 +261,10 @@ func (a *Agent) resolveProjectDir(projectID, workspaceID, rawPath string) (strin
 func (a *Agent) upsertBoundWorkspace(ws NodeWorkspace) NodeWorkspace {
 	a.mu.Lock()
 	existing := cloneNodeWorkspaces(a.workspaces)
+	targetCanon := canonicalNodePath(ws.Path)
 	matched := -1
 	for i := range existing {
-		if (ws.ID != "" && existing[i].ID == ws.ID) || (ws.Path != "" && existing[i].Path == ws.Path) {
+		if (ws.ID != "" && existing[i].ID == ws.ID) || (targetCanon != "" && canonicalNodePath(existing[i].Path) == targetCanon) {
 			matched = i
 			break
 		}
@@ -274,7 +285,7 @@ func (a *Agent) upsertBoundWorkspace(ws NodeWorkspace) NodeWorkspace {
 	connected := a.connected
 	var result NodeWorkspace
 	for _, item := range norm {
-		if (ws.ID != "" && item.ID == ws.ID) || (ws.Path != "" && item.Path == ws.Path) {
+		if (ws.ID != "" && item.ID == ws.ID) || (targetCanon != "" && canonicalNodePath(item.Path) == targetCanon) {
 			result = cloneNodeWorkspace(item)
 			break
 		}
@@ -332,6 +343,40 @@ func (a *Agent) rpcProjectProbe(ctx context.Context, raw json.RawMessage) Result
 	return Result{OK: true, Output: string(b)}
 }
 
+func (a *Agent) rpcProjectContext(ctx context.Context, raw json.RawMessage) Result {
+	var args ProjectContextArgs
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return Result{OK: false, Error: "invalid project_context args"}
+		}
+	}
+	dir, ws, err := a.resolveProjectDir(args.ProjectID, args.WorkspaceID, args.Path)
+	if err != nil {
+		return projectErrorResult(err)
+	}
+	opts := project.ContextOptions{
+		ProjectID: strings.TrimSpace(args.ProjectID),
+		NodeID:    a.nodeID,
+		MaxChars:  args.MaxChars,
+	}
+	if ws != nil {
+		opts.WorkspaceID = ws.ID
+		if opts.ProjectID == "" {
+			opts.ProjectID = strings.TrimSpace(ws.ProjectID)
+		}
+	}
+	pctx, err := project.CollectProjectContext(ctx, dir, opts)
+	if err != nil {
+		return projectErrorResult(err)
+	}
+	pctx.Source = project.ContextSourceNode
+	b, err := json.Marshal(pctx)
+	if err != nil {
+		return Result{OK: false, Error: err.Error()}
+	}
+	return Result{OK: true, Output: string(b)}
+}
+
 func (a *Agent) rpcProjectAttach(ctx context.Context, raw json.RawMessage) Result {
 	var args ProjectAttachArgs
 	if err := json.Unmarshal(raw, &args); err != nil {
@@ -357,6 +402,39 @@ func (a *Agent) rpcProjectAttach(ctx context.Context, raw json.RawMessage) Resul
 			Err:     project.ErrNotGitRepo,
 		})
 	}
+
+	workspaces := a.snapshotWorkspaces()
+	repoCanon := canonicalNodePath(probe.RepoRoot)
+	if mainRoot := project.MainWorktreeRoot(probe); mainRoot != "" {
+		mainCanon := canonicalNodePath(mainRoot)
+		for i := range workspaces {
+			if canonicalNodePath(workspaces[i].Path) == mainCanon {
+				if mainProbe, merr := project.ProbeRepo(ctx, mainRoot); merr == nil && mainProbe != nil && mainProbe.IsGit {
+					probe = mainProbe
+					repoCanon = canonicalNodePath(probe.RepoRoot)
+				}
+				wsCopy := workspaces[i]
+				existingWS = &wsCopy
+				break
+			}
+		}
+	}
+	if existingWS == nil {
+		for i := range workspaces {
+			if canonicalNodePath(workspaces[i].Path) == repoCanon {
+				wsCopy := workspaces[i]
+				existingWS = &wsCopy
+				break
+			}
+		}
+	}
+	if existingWS != nil && strings.TrimSpace(existingWS.ProjectID) != "" && strings.TrimSpace(existingWS.ProjectID) != projectID {
+		return projectErrorResult(&project.Error{
+			Code:    project.ErrCodeMountConflict,
+			Message: fmt.Sprintf("directory %q is already mounted to project %q (workspace %q)", existingWS.Path, existingWS.ProjectID, existingWS.ID),
+			Err:     project.ErrMountConflict,
+		})
+	}
 	if expected := strings.TrimSpace(args.ExpectedRoot); expected != "" {
 		if err := project.ValidateRootCommit(expected); err != nil {
 			return projectErrorResult(err)
@@ -369,6 +447,22 @@ func (a *Agent) rpcProjectAttach(ctx context.Context, raw json.RawMessage) Resul
 			})
 		}
 	}
+	for _, other := range workspaces {
+		if strings.TrimSpace(other.ProjectID) != projectID {
+			continue
+		}
+		if canonicalNodePath(other.Path) == repoCanon {
+			continue
+		}
+		if info, serr := os.Stat(other.Path); serr == nil && info.IsDir() {
+			return projectErrorResult(&project.Error{
+				Code:    project.ErrCodeNodeAlreadyMounted,
+				Message: fmt.Sprintf("project %q is already mounted on this node at %q (workspace %q)", projectID, other.Path, other.ID),
+				Err:     project.ErrNodeAlreadyMounted,
+			})
+		}
+	}
+	alreadyMounted := existingWS != nil && strings.TrimSpace(existingWS.ProjectID) == projectID
 
 	remoteURL, _, _, err := a.projectRelayURLAndAuth(projectID, args.RelayMode, args.RelayURL, args.CredEnvVar)
 	if err != nil {
@@ -417,6 +511,17 @@ func (a *Agent) rpcProjectAttach(ctx context.Context, raw json.RawMessage) Resul
 	if existingWS != nil {
 		ws.ID = existingWS.ID
 		ws.Name = existingWS.Name
+		if alreadyMounted {
+			if ws.SyncEnabled == nil {
+				ws.SyncEnabled = cloneBoolPtr(existingWS.SyncEnabled)
+			}
+			if ws.AutoFastForward == "" {
+				ws.AutoFastForward = strings.ToLower(strings.TrimSpace(existingWS.AutoFastForward))
+			}
+			if ws.ShadowWIP == nil {
+				ws.ShadowWIP = cloneBoolPtr(existingWS.ShadowWIP)
+			}
+		}
 	} else {
 		ws.ID = strings.TrimSpace(args.WorkspaceID)
 		ws.Name = filepath.Base(probe.RepoRoot)
@@ -424,9 +529,10 @@ func (a *Agent) rpcProjectAttach(ctx context.Context, raw json.RawMessage) Resul
 	saved := a.upsertBoundWorkspace(ws)
 
 	resp := ProjectAttachResponse{
-		Attached:    true,
-		Probe:       probe,
-		WorkspaceID: saved.ID,
+		Attached:     true,
+		Deduplicated: alreadyMounted,
+		Probe:        probe,
+		WorkspaceID:  saved.ID,
 	}
 	b, err := json.Marshal(resp)
 	if err != nil {

@@ -105,6 +105,7 @@ sealed interface DesktopControlMessage {
         val inputEnabled: Boolean,
         val permissions: DesktopControlPermissions,
         val screenOwner: String,
+        val screenOwnerClientName: String = "",
     ) : DesktopControlMessage
 
     data class DisplayMetrics(
@@ -120,6 +121,7 @@ sealed interface DesktopControlMessage {
         val ok: Boolean,
         val code: String,
         val error: String,
+        val ownerClientName: String = "",
     ) : DesktopControlMessage
 
     data class TargetState(
@@ -132,6 +134,7 @@ sealed interface DesktopControlMessage {
     data class ScreenState(
         val target: String,
         val owner: String,
+        val ownerClientName: String = "",
     ) : DesktopControlMessage
 
     data class ClipboardData(
@@ -140,6 +143,7 @@ sealed interface DesktopControlMessage {
         val text: String,
         val code: String,
         val error: String,
+        val ownerClientName: String = "",
     ) : DesktopControlMessage
 
     data class Pong(val ts: Long) : DesktopControlMessage
@@ -148,6 +152,7 @@ sealed interface DesktopControlMessage {
         val code: String,
         val error: String,
         val retryable: Boolean,
+        val ownerClientName: String = "",
     ) : DesktopControlMessage
 }
 
@@ -192,6 +197,7 @@ fun parseControlTextMessage(text: String): DesktopControlMessage? = runCatching 
                 inputEnabled = obj["inputEnabled"]?.jsonPrimitive?.booleanOrNull ?: true,
                 permissions = perms,
                 screenOwner = screenObj?.get("owner")?.asDisplayString().orEmpty(),
+                screenOwnerClientName = screenObj?.get("ownerClientName")?.asDisplayString().orEmpty(),
             )
         }
         "display_metrics" -> {
@@ -204,6 +210,7 @@ fun parseControlTextMessage(text: String): DesktopControlMessage? = runCatching 
             ok = obj["ok"]?.jsonPrimitive?.booleanOrNull ?: false,
             code = obj["code"]?.asDisplayString().orEmpty(),
             error = obj["error"]?.asDisplayString().orEmpty(),
+            ownerClientName = obj["ownerClientName"]?.asDisplayString().orEmpty(),
         )
         "target_state" -> DesktopControlMessage.TargetState(
             target = obj["target"]?.asDisplayString().orEmpty(),
@@ -214,6 +221,7 @@ fun parseControlTextMessage(text: String): DesktopControlMessage? = runCatching 
         "screen_state" -> DesktopControlMessage.ScreenState(
             target = obj["target"]?.asDisplayString().orEmpty(),
             owner = obj["owner"]?.asDisplayString().orEmpty(),
+            ownerClientName = obj["ownerClientName"]?.asDisplayString().orEmpty(),
         )
         "clipboard_data" -> DesktopControlMessage.ClipboardData(
             id = obj["id"]?.jsonPrimitive?.longOrNull ?: 0L,
@@ -221,6 +229,7 @@ fun parseControlTextMessage(text: String): DesktopControlMessage? = runCatching 
             text = obj["text"]?.asDisplayString().orEmpty(),
             code = obj["code"]?.asDisplayString().orEmpty(),
             error = obj["error"]?.asDisplayString().orEmpty(),
+            ownerClientName = obj["ownerClientName"]?.asDisplayString().orEmpty(),
         )
         "pong" -> DesktopControlMessage.Pong(
             ts = obj["ts"]?.jsonPrimitive?.longOrNull ?: 0L,
@@ -229,6 +238,7 @@ fun parseControlTextMessage(text: String): DesktopControlMessage? = runCatching 
             code = obj["code"]?.asDisplayString().orEmpty(),
             error = obj["error"]?.asDisplayString().orEmpty(),
             retryable = obj["retryable"]?.jsonPrimitive?.booleanOrNull ?: true,
+            ownerClientName = obj["ownerClientName"]?.asDisplayString().orEmpty(),
         )
         else -> null
     }
@@ -270,6 +280,8 @@ class DesktopControlClient {
         private set
     var screenOwner by mutableStateOf("")
         private set
+    var screenOwnerClientName by mutableStateOf("")
+        private set
     var accessibilityDenied by mutableStateOf(false)
         private set
     var screenRecordingDenied by mutableStateOf(false)
@@ -277,6 +289,8 @@ class DesktopControlClient {
     var inputWarningCode by mutableStateOf("")
         private set
     var inputWarningMessage by mutableStateOf("")
+        private set
+    var controlHolderName by mutableStateOf("")
         private set
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -346,6 +360,7 @@ class DesktopControlClient {
         accessibilityDenied = false
         inputWarningCode = ""
         inputWarningMessage = ""
+        controlHolderName = ""
     }
 
     fun sendMove(event: DesktopControlInputEvent): Boolean {
@@ -426,10 +441,12 @@ class DesktopControlClient {
         inputEnabled = true
         targetState = ""
         screenOwner = ""
+        screenOwnerClientName = ""
         accessibilityDenied = false
         screenRecordingDenied = false
         inputWarningCode = ""
         inputWarningMessage = ""
+        controlHolderName = ""
     }
 
     private fun cancelTimers() {
@@ -569,6 +586,7 @@ class DesktopControlClient {
                 inputEnabled = msg.inputEnabled
                 if (msg.targetState.isNotEmpty()) targetState = msg.targetState
                 if (msg.screenOwner.isNotEmpty()) screenOwner = msg.screenOwner
+                if (msg.screenOwnerClientName.isNotEmpty()) screenOwnerClientName = msg.screenOwnerClientName
                 screenRecordingDenied = msg.permissions.screenRecording == "denied" || msg.targetState == "permission_denied"
                 if (msg.permissions.accessibility == "denied") {
                     accessibilityDenied = true
@@ -608,10 +626,11 @@ class DesktopControlClient {
                 if (msg.ok) {
                     if (accessibilityDenied) accessibilityDenied = false
                     if (inputWarningCode != DesktopV2Protocol.ERR_PEER_CONTROL_DISABLED &&
-                        (inputWarningCode.isNotEmpty() || inputWarningMessage.isNotEmpty())
+                        (inputWarningCode.isNotEmpty() || inputWarningMessage.isNotEmpty() || controlHolderName.isNotEmpty())
                     ) {
                         inputWarningCode = ""
                         inputWarningMessage = ""
+                        controlHolderName = ""
                     }
                 } else {
                     val code = msg.code.trim().lowercase()
@@ -621,11 +640,17 @@ class DesktopControlClient {
                     if (code == DesktopV2Protocol.ERR_INPUT_DISABLED && inputEnabled) {
                         inputEnabled = false
                     }
+                    val holder = if (code == DesktopV2Protocol.ERR_CONTROL_HELD) {
+                        msg.ownerClientName.ifBlank { screenOwnerClientName }
+                    } else {
+                        ""
+                    }
                     if ((code.isNotEmpty() || msg.error.isNotEmpty()) &&
-                        (inputWarningCode != code || inputWarningMessage != msg.error)
+                        (inputWarningCode != code || inputWarningMessage != msg.error || controlHolderName != holder)
                     ) {
                         inputWarningCode = code
                         inputWarningMessage = msg.error
+                        controlHolderName = holder
                     }
                 }
             }
@@ -639,6 +664,10 @@ class DesktopControlClient {
             }
             is DesktopControlMessage.ScreenState -> {
                 screenOwner = msg.owner
+                screenOwnerClientName = msg.ownerClientName
+                if (inputWarningCode == DesktopV2Protocol.ERR_CONTROL_HELD && msg.ownerClientName.isNotEmpty()) {
+                    controlHolderName = msg.ownerClientName
+                }
             }
             is DesktopControlMessage.Error -> {
                 val code = msg.code.trim().lowercase()
@@ -648,6 +677,12 @@ class DesktopControlClient {
                         accessibilityDenied = true
                         inputWarningCode = code
                         inputWarningMessage = msg.error
+                        controlHolderName = ""
+                    }
+                    DesktopV2Protocol.ERR_CONTROL_HELD -> {
+                        inputWarningCode = code
+                        inputWarningMessage = msg.error
+                        controlHolderName = msg.ownerClientName.ifBlank { screenOwnerClientName }
                     }
                     DesktopV2Protocol.ERR_INPUT_DISABLED,
                     DesktopV2Protocol.ERR_INPUT_OVERLOADED,
@@ -655,10 +690,18 @@ class DesktopControlClient {
                     -> {
                         inputWarningCode = code
                         inputWarningMessage = msg.error
+                        controlHolderName = ""
                     }
                 }
             }
-            is DesktopControlMessage.ClipboardData,
+            is DesktopControlMessage.ClipboardData -> {
+                val code = msg.code.trim().lowercase()
+                if (!msg.ok && code == DesktopV2Protocol.ERR_CONTROL_HELD) {
+                    inputWarningCode = code
+                    inputWarningMessage = msg.error
+                    controlHolderName = msg.ownerClientName.ifBlank { screenOwnerClientName }
+                }
+            }
             is DesktopControlMessage.Pong,
             -> Unit
         }

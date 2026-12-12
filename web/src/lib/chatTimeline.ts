@@ -27,24 +27,79 @@ export function orderMessagesForDisplay(messages: ChatMessage[]): ChatMessage[] 
 }
 
 export function findLiveTurnInsertIndex(
-  entries: Array<{ kind: string; msg?: ChatMessage }>,
+  entries: Array<{ kind: string; msg?: ChatMessage; items?: ChatMessage[] }>,
   sessionId?: string,
-  turn?: number
+  turn?: number,
+  queuedCount = 0
 ): number {
   if (!turn || turn <= 0) return entries.length;
   const targetSession = sessionId ?? '';
+  const matchesSession = (msg: ChatMessage): boolean =>
+    !targetSession || (msg.sessionId ?? '') === targetSession;
+  const matchesSessionOrEmpty = (msg: ChatMessage): boolean =>
+    !targetSession || !msg.sessionId || msg.sessionId === targetSession;
+
+  const hasEarlierCurrentTurnEntry = (beforeIdx: number): boolean => {
+    for (let i = beforeIdx - 1; i >= 0; i -= 1) {
+      const entry = entries[i];
+      if (entry.kind === 'collab') {
+        const items = entry.items;
+        if (!items || items.length === 0) continue;
+        const first = items[0];
+        if (matchesSession(first) && (first.turn ?? 0) === turn) {
+          return true;
+        }
+        return false;
+      }
+      if (entry.kind !== 'msg' || !entry.msg) return false;
+      const m = entry.msg;
+      if (m.role !== 'user' && m.role !== 'assistant' && m.role !== 'stage') {
+        return false;
+      }
+      if (!matchesSessionOrEmpty(m)) return false;
+      const mTurn = m.turn ?? 0;
+      if (mTurn === turn) return true;
+      if ((mTurn > turn || mTurn === 0) && m.role === 'user') continue;
+      return false;
+    }
+    return false;
+  };
+
+  let remainingQueued = Math.max(0, Math.floor(queuedCount || 0));
   let idx = entries.length;
   while (idx > 0) {
     const entry = entries[idx - 1];
     if (entry.kind !== 'msg' || !entry.msg) break;
-    if (entry.msg.role !== 'assistant' && entry.msg.role !== 'stage') break;
-    const msgTurn = entry.msg.turn ?? 0;
-    const msgSession = entry.msg.sessionId ?? '';
-    if (msgTurn === turn && (!targetSession || msgSession === targetSession)) {
-      idx -= 1;
-    } else {
+    const msg = entry.msg;
+    const msgTurn = msg.turn ?? 0;
+
+    if (msg.role === 'assistant' || msg.role === 'stage') {
+      if (msgTurn === turn && matchesSession(msg)) {
+        idx -= 1;
+        continue;
+      }
       break;
     }
+
+    if (msg.role === 'user') {
+      if (msgTurn > turn && matchesSession(msg)) {
+        idx -= 1;
+        if (remainingQueued > 0) remainingQueued -= 1;
+        continue;
+      }
+      if (
+        remainingQueued > 0 &&
+        matchesSessionOrEmpty(msg) &&
+        (msgTurn === 0 || msgTurn === turn) &&
+        hasEarlierCurrentTurnEntry(idx - 1)
+      ) {
+        idx -= 1;
+        remainingQueued -= 1;
+        continue;
+      }
+    }
+
+    break;
   }
   return idx;
 }

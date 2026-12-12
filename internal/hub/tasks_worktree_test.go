@@ -118,7 +118,7 @@ func TestLandTaskHappyPathDoubleLandAndTempDirRejection(t *testing.T) {
 		t.Fatalf("expected bin.dat with Binary=true in diff, got %+v", diff.Files)
 	}
 
-	landRes, err := h.LandTask(context.Background(), tk.ID, true)
+	landRes, err := h.LandTaskWithOptions(context.Background(), tk.ID, TaskLandOptions{RemoveWorktree: true, LandToMain: true})
 	if err != nil {
 		t.Fatalf("LandTask: %v", err)
 	}
@@ -247,7 +247,7 @@ func TestLandTaskThreeWayFallbackAndTrueConflictWithSpaces(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res3, err := h.LandTask(context.Background(), tkClean3Way.ID, true)
+	res3, err := h.LandTaskWithOptions(context.Background(), tkClean3Way.ID, TaskLandOptions{RemoveWorktree: true, LandToMain: true})
 	if err != nil {
 		t.Fatalf("expected 3-way clean merge to succeed, got err=%v res=%+v", err, res3)
 	}
@@ -263,7 +263,7 @@ func TestLandTaskThreeWayFallbackAndTrueConflictWithSpaces(t *testing.T) {
 		t.Fatalf("unrelated untracked user file clobbered: %q", string(gotKeep))
 	}
 
-	confRes, err := h.LandTask(context.Background(), tkConflict.ID, false)
+	confRes, err := h.LandTaskWithOptions(context.Background(), tkConflict.ID, TaskLandOptions{RemoveWorktree: false, LandToMain: true})
 	if !errors.Is(err, ErrLandConflict) {
 		t.Fatalf("expected ErrLandConflict, got err=%v res=%+v", err, confRes)
 	}
@@ -332,7 +332,7 @@ func TestLandTaskMultiTurnWithGitGCPruneNowAndActiveDiff(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	land1, err := h.LandTask(context.Background(), tk.ID, false)
+	land1, err := h.LandTaskWithOptions(context.Background(), tk.ID, TaskLandOptions{RemoveWorktree: false, LandToMain: true})
 	if err != nil || !land1.Landed || land1.RemovedWorktree || len(land1.AppliedFiles) != 1 || land1.AppliedFiles[0] != "t1.txt" {
 		t.Fatalf("unexpected land1: %+v err=%v", land1, err)
 	}
@@ -368,7 +368,7 @@ func TestLandTaskMultiTurnWithGitGCPruneNowAndActiveDiff(t *testing.T) {
 		t.Fatalf("second git gc --prune=now: %v", err)
 	}
 
-	land2, err := h.LandTask(context.Background(), tk.ID, true)
+	land2, err := h.LandTaskWithOptions(context.Background(), tk.ID, TaskLandOptions{RemoveWorktree: true, LandToMain: true})
 	if err != nil || !land2.Landed || !land2.RemovedWorktree || len(land2.AppliedFiles) != 1 || land2.AppliedFiles[0] != "t2.txt" {
 		t.Fatalf("unexpected land2: %+v err=%v", land2, err)
 	}
@@ -424,7 +424,7 @@ func TestLandTaskConcurrentRaceAndTaskOpMutualExclusion(t *testing.T) {
 		wg.Add(1)
 		go func(idx int, tid string) {
 			defer wg.Done()
-			res, err := h.LandTask(context.Background(), tid, true)
+			res, err := h.LandTaskWithOptions(context.Background(), tid, TaskLandOptions{RemoveWorktree: true, LandToMain: true})
 			if err != nil {
 				errs[idx] = err
 				return
@@ -567,7 +567,7 @@ func TestGitConfigPollutionAndEnvScrubbingImmunity(t *testing.T) {
 	if !strings.Contains(diff.Patch, "a/ws.txt") || !strings.Contains(diff.Patch, "b/ws.txt") {
 		t.Fatalf("expected standard a/ b/ diff prefixes despite diff.noprefix=true:\n%s", diff.Patch)
 	}
-	landRes, err := h.LandTask(context.Background(), tk.ID, true)
+	landRes, err := h.LandTaskWithOptions(context.Background(), tk.ID, TaskLandOptions{RemoveWorktree: true, LandToMain: true})
 	if err != nil || !landRes.Landed || len(landRes.AppliedFiles) != 2 {
 		t.Fatalf("LandTask failed under polluted gitconfig: res=%+v err=%v", landRes, err)
 	}
@@ -647,7 +647,7 @@ func TestPebbleSecretFilesExcludedFromIncludeDirtyDiffAndLand(t *testing.T) {
 		t.Fatalf("expected only [feature.go, CLAUDE.md] in diff, got %+v", gotPaths)
 	}
 
-	landRes, err := h.LandTask(context.Background(), tk.ID, true)
+	landRes, err := h.LandTaskWithOptions(context.Background(), tk.ID, TaskLandOptions{RemoveWorktree: true, LandToMain: true})
 	if err != nil || !landRes.Landed {
 		t.Fatalf("LandTask: res=%+v err=%v", landRes, err)
 	}
@@ -1358,7 +1358,7 @@ func TestLandTaskStreamsBeyondDiffPreviewCap(t *testing.T) {
 		t.Fatalf("expected truncated preview diff, got trunc=%v err=%v", diff != nil && diff.Truncated, err)
 	}
 
-	res, err := h.LandTask(context.Background(), tk.ID, true)
+	res, err := h.LandTaskWithOptions(context.Background(), tk.ID, TaskLandOptions{RemoveWorktree: true, LandToMain: true})
 	if err != nil || !res.Landed {
 		t.Fatalf("streaming LandTask failed under small maxTaskDiffBytes: res=%+v err=%v", res, err)
 	}

@@ -294,7 +294,13 @@ enum DesktopV2ErrorMapper {
 
     static func i18nKey(for code: String) -> String? {
         let normalized = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return allErrorCodes[normalized]
+        if let key = allErrorCodes[normalized] {
+            return key
+        }
+        if normalized == "control_held" {
+            return "deskControlHeld"
+        }
+        return nil
     }
 
     static func stateI18nKey(for state: DesktopSessionState) -> String? {

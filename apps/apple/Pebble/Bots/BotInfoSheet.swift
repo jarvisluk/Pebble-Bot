@@ -19,9 +19,12 @@ struct BotInfoSheet: View {
     @State private var editInst = ""
     @State private var editPrivate = false
     @State private var editDesktopTarget = ""
+    @State private var editProjectTarget = ""
     @State private var editBrowserMode = ""
     @State private var editPermMode = "auto"
     @State private var editRecentMessages = ""
+    @State private var editRestrictProjects = false
+    @State private var editAllowedProjects: Set<String> = []
     @State private var saving = false
     @State private var err = ""
     @State private var confirm: ConfirmItem?
@@ -44,6 +47,14 @@ struct BotInfoSheet: View {
             : per
     }
 
+    private var effectiveAllowedProjects: [String] {
+        editRestrictProjects ? editAllowedProjects.sorted() : []
+    }
+
+    private var originalAllowedProjects: [String] {
+        Set(active?.allowedProjects ?? []).sorted()
+    }
+
     private var dirty: Bool {
         guard let a = active else { return false }
         let activePerm = hub.clampPermissionMode(a.permissionMode, harnessId: a.harness)
@@ -56,9 +67,11 @@ struct BotInfoSheet: View {
             || editModel.trimmingCharacters(in: .whitespaces) != baseModel
             || editPrivate != (a.privateSessions ?? false)
             || (canBindDesktop && editDesktopTarget != (a.desktopTarget ?? ""))
+            || editProjectTarget != (a.projectTarget ?? "")
             || (canIsolateBrowser && editBrowserMode != (a.browserMode ?? ""))
             || currentEditPerm != activePerm
             || editRecentMessages.trimmingCharacters(in: .whitespacesAndNewlines) != baseRecentMessages
+            || effectiveAllowedProjects != originalAllowedProjects
             || editInst != (detail?.instructions ?? "")
     }
 
@@ -88,6 +101,32 @@ struct BotInfoSheet: View {
         }
         if !editDesktopTarget.isEmpty, !seen.contains(editDesktopTarget) {
             opts.append((editDesktopTarget, hub.t("deskBindOfflineTag", ["id": editDesktopTarget])))
+        }
+        return opts
+    }
+
+    private var projectTargetOptions: [(String, String)] {
+        var opts: [(String, String)] = [
+            ("", hub.t("botProjectTargetNone")),
+        ]
+        var seen: Set<String> = [""]
+        for proj in hub.projects {
+            let pid = proj.config.id
+            let pname = proj.config.displayName
+            if !seen.contains(pid) {
+                seen.insert(pid)
+                opts.append((pid, pname))
+            }
+            for m in proj.mountList {
+                let val = "\(pid)@\(m.nodeId)"
+                if !seen.contains(val) {
+                    seen.insert(val)
+                    opts.append((val, "\(pname) @ \(m.displayNodeName)"))
+                }
+            }
+        }
+        if !editProjectTarget.isEmpty, !seen.contains(editProjectTarget) {
+            opts.append((editProjectTarget, hub.t("botProjectTargetMissing", ["target": editProjectTarget])))
         }
         return opts
     }
@@ -143,6 +182,14 @@ struct BotInfoSheet: View {
 
                 BotMemorySectionView(botId: botId, accent: pal.accent, error: $err, confirm: $confirm)
 
+                if hub.projectsSupported || !(active?.allowedProjects ?? []).isEmpty {
+                    BotAllowedProjectsSection(
+                        restrictProjects: $editRestrictProjects,
+                        selectedProjectIds: $editAllowedProjects,
+                        accent: pal.accent
+                    )
+                }
+
                 Section {
                     DisclosureGroup(hub.t("techDetails"), isExpanded: $techOpen) {
                         HubMenuPicker(
@@ -191,6 +238,13 @@ struct BotInfoSheet: View {
                                 }
                             }
                             .buttonStyle(.plain)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            HubMenuPicker(title: hub.t("botProjectTarget"), selection: $editProjectTarget, options: projectTargetOptions)
+                            Text(hub.t("botProjectTargetHint"))
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.mute)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         if canBindDesktop {
                             HubMenuPicker(title: hub.t("botDesktopTarget"), selection: $editDesktopTarget, options: desktopTargetOptions)
@@ -308,11 +362,18 @@ struct BotInfoSheet: View {
         editInst = detail?.instructions ?? ""
         editPrivate = src?.privateSessions ?? false
         editDesktopTarget = src?.desktopTarget ?? ""
+        editProjectTarget = src?.projectTarget ?? ""
         editBrowserMode = src?.browserMode ?? ""
         editPermMode = hub.clampPermissionMode(src?.permissionMode, harnessId: src?.harness)
         editRecentMessages = src?.sessionContext?.recentMessages.map(String.init) ?? ""
+        let initialProjects = Set(src?.allowedProjects ?? [])
+        editAllowedProjects = initialProjects
+        editRestrictProjects = !initialProjects.isEmpty
         loading = true
         Task { _ = try? await hub.refreshDesktopTargets() }
+        Task {
+            if hub.projectsSupported { _ = try? await hub.refreshProjects(quiet: true) }
+        }
         Task {
             if hub.settings == nil { _ = try? await hub.loadSettings() }
             if !editHarness.isEmpty { _ = try? await hub.loadModels(editHarness) }
@@ -332,9 +393,13 @@ struct BotInfoSheet: View {
         editInst = d.instructions ?? ""
         editPrivate = d.privateSessions ?? false
         editDesktopTarget = d.desktopTarget ?? ""
+        editProjectTarget = d.projectTarget ?? ""
         editBrowserMode = d.browserMode ?? ""
         editPermMode = hub.clampPermissionMode(d.permissionMode, harnessId: d.harness)
         editRecentMessages = d.sessionContext?.recentMessages.map(String.init) ?? ""
+        let nextProjects = Set(d.allowedProjects ?? [])
+        editAllowedProjects = nextProjects
+        editRestrictProjects = !nextProjects.isEmpty
         if !editHarness.isEmpty {
             Task { _ = try? await hub.loadModels(editHarness) }
         }
@@ -384,8 +449,18 @@ struct BotInfoSheet: View {
                     "permissionMode": hub.clampPermissionMode(editPermMode, harnessId: editHarness),
                 ]
                 if canBindDesktop { body["desktopTarget"] = editDesktopTarget }
+                body["projectTarget"] = editProjectTarget
                 if canIsolateBrowser { body["browserMode"] = editBrowserMode }
-                try await hub.updateBot(botId, body, sessionContext: scOverride, clearSessionContext: clearSC)
+                let allowedPatch: [String]? = (effectiveAllowedProjects != originalAllowedProjects)
+                    ? effectiveAllowedProjects
+                    : nil
+                try await hub.updateBot(
+                    botId,
+                    body,
+                    sessionContext: scOverride,
+                    clearSessionContext: clearSC,
+                    allowedProjects: allowedPatch
+                )
                 apply(try await hub.botDetail(botId))
             } catch { err = errText(error, hub.t("saveFailed")) }
             saving = false

@@ -202,6 +202,9 @@ func TestHTTPWorktreesAndStructured409Conflicts(t *testing.T) {
 	if rec := doReq(http.MethodPost, "/api/worktrees/prune", alphaTok, `{"botId":"beta"}`); rec.Code != http.StatusForbidden {
 		t.Fatalf("alpha prune beta = %d, want 403", rec.Code)
 	}
+	if rec := doReq(http.MethodPost, "/api/nodes/_default/call", alphaTok, `{"action":"worktree_prepare","args":{}}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("scoped bot direct worktree_prepare RPC = %d %s, want 403", rec.Code, rec.Body.String())
+	}
 
 	delDirtyRec := doReq(http.MethodDelete, "/api/worktrees/"+dirtyTask.ID, alphaTok, "")
 	if delDirtyRec.Code != http.StatusConflict || !strings.Contains(delDirtyRec.Body.String(), `"code":"worktree_dirty"`) {

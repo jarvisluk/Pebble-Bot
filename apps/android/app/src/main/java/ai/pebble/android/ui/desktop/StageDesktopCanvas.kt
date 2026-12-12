@@ -134,6 +134,7 @@ internal fun StageDesktopCanvas(
     controlConnected: Boolean,
     controlWarningCode: String,
     controlWarningMessage: String,
+    controlHolderName: String = "",
     accessibilityDenied: Boolean,
     streamCtrl: H264StreamController,
     errorCode: String,
@@ -734,9 +735,11 @@ internal fun StageDesktopCanvas(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = DesktopV2Protocol.resolveErrorMessage(
-                                            effectiveWarnCode,
-                                            controlWarningMessage,
-                                            store::t,
+                                            code = effectiveWarnCode,
+                                            rawError = controlWarningMessage,
+                                            translate = store::t,
+                                            ownerClientName = controlHolderName,
+                                            translateWithVars = store::t,
                                         ),
                                         color = pillText,
                                         fontSize = PebbleFont.secondary,

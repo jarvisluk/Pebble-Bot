@@ -1167,3 +1167,107 @@ func TestManagerAlertIncludesBotAvatarMetadataAndMutableContent(t *testing.T) {
 		t.Fatalf("expected escaped takeover deep link, got %q", tkPl.DeepLink)
 	}
 }
+
+func TestManagerLiveActivityBotIdentityAndQueuedUpdates(t *testing.T) {
+	t.Parallel()
+	store, err := state.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if err := store.UpsertPushDevice(state.PushDevice{
+		DeviceID:               "iphone-1",
+		Platform:               "ios",
+		Env:                    "sandbox",
+		BundleID:               "local.pebble.mobile",
+		PushToken:              "push-tok",
+		LiveActivityStartToken: "start-tok",
+		Enabled:                true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sender := &mockSender{}
+	mgr := NewManagerWithSender(store, sender)
+	defer mgr.Close()
+
+	mgr.processEvent(rawEvent{
+		Type:  "bot_status",
+		BotID: "coder",
+		Payload: map[string]any{
+			"id":     "coder",
+			"name":   "Code Bot",
+			"avatar": "pebble-3",
+			"color":  "#5b8bb5",
+			"busy":   true,
+			"queued": 0,
+		},
+	})
+	reqs := sender.list()
+	if len(reqs) != 1 || reqs[0].PushType != PushTypeLiveActivity {
+		t.Fatalf("expected 1 push-to-start live activity, got %+v", reqs)
+	}
+	startPl, _ := reqs[0].Payload.(APNSPayload)
+	if startPl.APS.Attributes == nil ||
+		startPl.APS.Attributes.BotAvatar != "pebble-3" ||
+		startPl.APS.Attributes.BotColor != "#5b8bb5" {
+		t.Fatalf("expected bot avatar & color in attributes, got %+v", startPl.APS.Attributes)
+	}
+
+	_ = store.SetPushActivityToken("iphone-1", "bot:coder", "act-tok")
+	mgr.processEvent(rawEvent{
+		Type:  "bot_status",
+		BotID: "coder",
+		Payload: map[string]any{
+			"id":     "coder",
+			"name":   "Code Bot",
+			"avatar": "pebble-3",
+			"color":  "#5b8bb5",
+			"busy":   true,
+			"queued": 2,
+		},
+	})
+	reqs = sender.list()
+	if len(reqs) != 2 {
+		t.Fatalf("expected queued count change to push update, got %d requests", len(reqs))
+	}
+	updPl, _ := reqs[1].Payload.(APNSPayload)
+	if updPl.APS.Event != "update" || updPl.APS.ContentState == nil || updPl.APS.ContentState.QueuedCount != 2 {
+		t.Fatalf("expected queuedCount=2 in update payload, got %+v", updPl.APS)
+	}
+
+	mgr.mu.Lock()
+	mgr.botRuns["coder"].LastPushAt = time.Now().Add(-10 * time.Second)
+	mgr.mu.Unlock()
+	for _, tool := range []string{"read_file", "read_file", "grep", "edit_file", "bash"} {
+		mgr.processEvent(rawEvent{
+			Type:    "tool_use",
+			BotID:   "coder",
+			Payload: map[string]any{"botId": "coder", "tool": tool},
+		})
+	}
+	mgr.mu.Lock()
+	mgr.botRuns["coder"].LastPushAt = time.Now().Add(-10 * time.Second)
+	mgr.mu.Unlock()
+	mgr.processEvent(rawEvent{
+		Type:    "tool_use",
+		BotID:   "coder",
+		Payload: map[string]any{"botId": "coder", "tool": "web_search"},
+	})
+	reqs = sender.list()
+	lastPl, _ := reqs[len(reqs)-1].Payload.(APNSPayload)
+	if lastPl.APS.ContentState == nil {
+		t.Fatalf("expected content state on tool_use push, got %+v", lastPl.APS)
+	}
+	wantTools := []string{"read_file", "grep", "edit_file", "bash", "web_search"}
+	gotTools := lastPl.APS.ContentState.RecentTools
+	if len(gotTools) != len(wantTools) {
+		t.Fatalf("expected recentTools=%v, got %v", wantTools, gotTools)
+	}
+	for i := range wantTools {
+		if gotTools[i] != wantTools[i] {
+			t.Fatalf("expected recentTools[%d]=%q, got %q (all=%v)", i, wantTools[i], gotTools[i], gotTools)
+		}
+	}
+}

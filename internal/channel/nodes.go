@@ -181,14 +181,21 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 	}
 	p := authPrincipalFromRequest(r)
 	action := strings.TrimSpace(req.Action)
-	if p.Kind == principalDevice && strings.HasPrefix(action, "project_") {
+	if p.Kind == principalDevice && (strings.HasPrefix(action, "project_") || strings.HasPrefix(action, "worktree_")) {
 		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "device token is not permitted to invoke project RPCs",
+			"error": "device token is not permitted to invoke project or worktree RPCs",
 			"code":  "forbidden",
 		})
 		return
 	}
 	isScoped := p.Kind == principalScoped
+	if isScoped && strings.HasPrefix(action, "worktree_") {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "worktree RPCs are internal; use task, ripple, or worktree APIs instead",
+			"code":  "forbidden",
+		})
+		return
+	}
 	var enforcedSlot string
 	if isScoped {
 		req.BotID = p.BotID
@@ -242,6 +249,13 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]any{
 				"error": fmt.Sprintf("project %q not found", syncArgs.ProjectID),
 				"code":  "project_not_found",
+			})
+			return
+		}
+		if !p.canAccessProject(proj.ID) {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error": "bot is not permitted to access this project",
+				"code":  "project_forbidden",
 			})
 			return
 		}

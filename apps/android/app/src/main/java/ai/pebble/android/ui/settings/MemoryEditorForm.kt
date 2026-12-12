@@ -38,6 +38,7 @@ import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleDimens
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
+import ai.pebble.android.ui.theme.PebbleSwitch
 import ai.pebble.android.ui.theme.pebbleFieldColors
 
 data class MemoryFormInput(

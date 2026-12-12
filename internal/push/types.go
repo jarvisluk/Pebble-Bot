@@ -46,19 +46,24 @@ type Status struct {
 }
 
 type LiveActivityContentState struct {
-	Phase          string  `json:"phase"`
-	StatusText     string  `json:"statusText"`
-	StepCount      int     `json:"stepCount"`
-	StartedAt      float64 `json:"startedAt"`
-	Summary        string  `json:"summary,omitempty"`
-	TakeoverReason string  `json:"takeoverReason,omitempty"`
+	Phase           string   `json:"phase"`
+	StatusText      string   `json:"statusText"`
+	StepCount       int      `json:"stepCount"`
+	StartedAt       float64  `json:"startedAt"`
+	Summary         string   `json:"summary,omitempty"`
+	TakeoverReason  string   `json:"takeoverReason,omitempty"`
+	ActiveTaskCount int      `json:"activeTaskCount,omitempty"`
+	QueuedCount     int      `json:"queuedCount,omitempty"`
+	RecentTools     []string `json:"recentTools,omitempty"`
 }
 
 type LiveActivityAttributes struct {
-	Kind    string `json:"kind"`
-	BotID   string `json:"botId,omitempty"`
-	BotName string `json:"botName,omitempty"`
-	Target  string `json:"target,omitempty"`
+	Kind      string `json:"kind"`
+	BotID     string `json:"botId,omitempty"`
+	BotName   string `json:"botName,omitempty"`
+	BotAvatar string `json:"botAvatar,omitempty"`
+	BotColor  string `json:"botColor,omitempty"`
+	Target    string `json:"target,omitempty"`
 }
 
 type BotProfile struct {

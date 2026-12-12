@@ -68,7 +68,7 @@ func PermLabel(p string) string {
 func RequiredPerm(action string) (string, error) {
 	switch action {
 	case "file_read", "file_write", "file_list",
-		"project_probe", "project_attach", "project_sync", "project_checkout":
+		"project_probe", "project_context", "project_attach", "project_sync", "project_checkout":
 		return PermFiles, nil
 	case "exec", "osascript":
 		return PermExec, nil
@@ -79,7 +79,11 @@ func RequiredPerm(action string) (string, error) {
 		"desktop_stream_close", "desktop_stream_set_input",
 		"desktop_setup", "desktop_power":
 		return PermDesktop, nil
-	case "agent_start", "agent_send", "agent_cancel":
+	case "agent_start", "agent_send", "agent_cancel",
+		"worktree_prepare", "worktree_checkpoint", "worktree_diff",
+		"worktree_land", "worktree_rollback", "worktree_remove",
+		"worktree_ensure_target", "worktree_cleanup_target",
+		"worktree_list", "worktree_prune":
 		return PermAgent, nil
 	default:
 		return "", fmt.Errorf("unsupported node action %q", action)

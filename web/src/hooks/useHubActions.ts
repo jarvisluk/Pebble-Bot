@@ -206,10 +206,21 @@ export function useHubActions(opts: UseHubActionsOpts) {
           `/api/bots/${encodeURIComponent(activeBotId)}/message`,
           { method: 'POST', body }
         );
-        if ((/^\/(bots|status|reset|mode)$/.test(text) || /^\/mode\s+/.test(text)) && data.text) {
+        if (
+          (/^\/(bots|status|reset|mode|project)$/.test(text) || /^\/(mode|project)\s+/.test(text)) &&
+          data.text
+        ) {
           pushLocal('command', data.text);
         }
-        if (text === '/reset' || text === '/mode' || /^\/mode\s+/.test(text)) void loadBots();
+        if (
+          text === '/reset' ||
+          text === '/mode' ||
+          /^\/mode\s+/.test(text) ||
+          text === '/project' ||
+          /^\/project\s+/.test(text)
+        ) {
+          void loadBots();
+        }
         return true;
       } catch (e) {
         if (

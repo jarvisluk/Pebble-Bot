@@ -277,7 +277,7 @@ func isGitSmartHTTPRoute(method, reqPath string) bool {
 
 func isScopedProjectRoute(method, reqPath string) bool {
 	p := cleanAPIPath(reqPath)
-	if p == "/api/projects" {
+	if p == "/api/projects" || p == "/api/project-context" {
 		return method == http.MethodGet
 	}
 	if !strings.HasPrefix(p, "/api/projects/") {
@@ -289,11 +289,26 @@ func isScopedProjectRoute(method, reqPath string) bool {
 	}
 	if len(parts) == 2 && isSingleSegment(parts[0]) {
 		switch parts[1] {
-		case "status", "log", "diff":
+		case "status", "log", "diff", "context":
 			return method == http.MethodGet
 		case "sync":
 			return method == http.MethodPost
 		}
+	}
+	return false
+}
+
+func isCoordinatorProjectRegisterRoute(method, reqPath string) bool {
+	p := cleanAPIPath(reqPath)
+	if p == "/api/projects" {
+		return method == http.MethodPost
+	}
+	if !strings.HasPrefix(p, "/api/projects/") {
+		return false
+	}
+	parts := strings.Split(strings.TrimPrefix(p, "/api/projects/"), "/")
+	if len(parts) == 2 && isSingleSegment(parts[0]) && parts[1] == "attach" {
+		return method == http.MethodPost
 	}
 	return false
 }
@@ -575,6 +590,9 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 	}
 
 	if p.TaskID == "" {
+		if isCoordinatorProjectRegisterRoute(method, cp) {
+			return true
+		}
 		if cp == "/api/worktrees" && method == http.MethodGet {
 			return true
 		}

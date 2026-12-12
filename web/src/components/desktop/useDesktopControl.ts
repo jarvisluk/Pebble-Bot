@@ -16,6 +16,8 @@ import {
 export interface DesktopControlInputError {
   code: string;
   message: string;
+  ownerClientId?: string;
+  ownerClientName?: string;
   at: number;
 }
 
@@ -57,6 +59,7 @@ export interface DesktopControlHandle {
   ) => boolean;
   sendBlur: () => boolean;
   dismissAccessibilityBanner: () => void;
+  reportInputError: (err: Omit<DesktopControlInputError, 'at'>) => void;
   clearInputError: () => void;
   reconnectControl: () => void;
 }
@@ -84,6 +87,8 @@ interface ControlServerMsg {
   accessibility?: string;
   screen?: ScreenState;
   owner?: string;
+  ownerClientId?: string;
+  ownerClientName?: string;
   botId?: string;
   botName?: string;
   code?: string;
@@ -205,6 +210,10 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
 
   const dismissAccessibilityBanner = useCallback(() => {
     setAccessibilityDismissed(true);
+  }, []);
+
+  const reportInputError = useCallback((err: Omit<DesktopControlInputError, 'at'>) => {
+    setInputError({ ...err, at: Date.now() });
   }, []);
 
   const clearInputError = useCallback(() => {
@@ -469,7 +478,8 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
             );
             break;
           }
-          case 'input_ack': {
+          case 'input_ack':
+          case 'clipboard_data': {
             if (msg.ok === false) {
               const code = msg.code || '';
               if (code === 'accessibility_denied') {
@@ -481,9 +491,11 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
               setInputError({
                 code,
                 message: msg.error || '',
+                ownerClientId: msg.ownerClientId,
+                ownerClientName: msg.ownerClientName,
                 at: Date.now(),
               });
-            } else if (msg.ok === true) {
+            } else if (msg.ok === true && msg.type === 'input_ack') {
               setInputError((prev) => (prev ? null : prev));
               setAccessibilityDenied((prev) => (prev ? false : prev));
             }
@@ -505,6 +517,8 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
             const screen: ScreenState = msg.screen ?? {
               target: msg.target || target,
               owner: msg.owner || 'idle',
+              ownerClientId: msg.ownerClientId,
+              ownerClientName: msg.ownerClientName,
               botId: msg.botId,
               botName: msg.botName,
             };
@@ -531,6 +545,8 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
               setInputError({
                 code: msg.code || '',
                 message: msg.error || '',
+                ownerClientId: msg.ownerClientId,
+                ownerClientName: msg.ownerClientName,
                 at: Date.now(),
               });
             }
@@ -602,6 +618,7 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     sendControlInput,
     sendBlur,
     dismissAccessibilityBanner,
+    reportInputError,
     clearInputError,
     reconnectControl,
   };

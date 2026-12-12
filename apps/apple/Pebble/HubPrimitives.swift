@@ -55,25 +55,32 @@ struct FlowLayout: Layout {
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxW = proposal.width ?? .infinity
+        let boundedW = maxW.isFinite && maxW > 0
+        let itemProposal = ProposedViewSize(width: boundedW ? maxW : nil, height: nil)
         var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0, width: CGFloat = 0
         for v in subviews {
-            let s = v.sizeThatFits(.unspecified)
-            if x > 0, x + s.width > maxW { x = 0; y += rowH + spacing; rowH = 0 }
-            x += s.width + spacing
-            rowH = max(rowH, s.height)
+            let raw = v.sizeThatFits(itemProposal)
+            let w = boundedW ? min(raw.width, maxW) : raw.width
+            if x > 0, x + w > maxW { x = 0; y += rowH + spacing; rowH = 0 }
+            x += w + spacing
+            rowH = max(rowH, raw.height)
             width = max(width, x - spacing)
         }
         return CGSize(width: proposal.width ?? width, height: y + rowH)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let maxW = bounds.width
+        let boundedW = maxW.isFinite && maxW > 0
+        let itemProposal = ProposedViewSize(width: boundedW ? maxW : nil, height: nil)
         var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0
         for v in subviews {
-            let s = v.sizeThatFits(.unspecified)
-            if x > bounds.minX, x + s.width > bounds.maxX { x = bounds.minX; y += rowH + spacing; rowH = 0 }
-            v.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(s))
-            x += s.width + spacing
-            rowH = max(rowH, s.height)
+            let raw = v.sizeThatFits(itemProposal)
+            let w = boundedW ? min(raw.width, maxW) : raw.width
+            if x > bounds.minX, x + w > bounds.maxX { x = bounds.minX; y += rowH + spacing; rowH = 0 }
+            v.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: w, height: raw.height))
+            x += w + spacing
+            rowH = max(rowH, raw.height)
         }
     }
 }
@@ -129,10 +136,12 @@ struct HubMenuPicker<Selection: Hashable>: View {
     }
 
     var body: some View {
-        LabeledContent(title) {
+        LabeledContent {
             if disabled || options.isEmpty {
                 Text(currentLabel)
                     .foregroundStyle(p.mute)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             } else {
                 Menu {
                     ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
@@ -152,18 +161,28 @@ struct HubMenuPicker<Selection: Hashable>: View {
                         + Text(Image(systemName: "chevron.up.chevron.down"))
                             .font(AppFont.font(.caption, weight: .medium))
                             .foregroundStyle(p.mute))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                 }
                 .buttonStyle(.plain)
                 .hubBorderlessMenu()
                 .menuIndicator(.hidden)
-                .fixedSize()
+                .fixedSize(horizontal: false, vertical: true)
             }
+        } label: {
+            Text(title)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(1)
         }
     }
 }
 
 struct HubSheetScaffold<Content: View>: View {
     @Environment(\.palette) private var p
+    #if !os(iOS)
+    @Environment(\.controlActiveState) private var controlActiveState
+    #endif
     var title: String
     var closeTitle: String = L.t("close")
     var onClose: (() -> Void)? = nil
@@ -203,17 +222,22 @@ struct HubSheetScaffold<Content: View>: View {
                     }
                     Spacer()
                     if let actionTitle, let onAction {
+                        let isDisabled = actionDisabled || loading
                         Button(action: onAction) {
                             HubLoadingLabel(loading: loading) {
                                 Text(actionTitle)
-                                    .foregroundStyle(actionDisabled ? p.mute : p.card)
+                                    .foregroundStyle(
+                                        isDisabled
+                                            ? p.mute
+                                            : (controlActiveState == .inactive ? p.text : p.card)
+                                    )
                             }
                         }
                         .buttonStyle(.borderedProminent)
                         .buttonBorderShape(.capsule)
                         .controlSize(.regular)
                         .tint(p.accent)
-                        .disabled(actionDisabled || loading)
+                        .disabled(isDisabled)
                         .accessibilityIdentifier(actionIdentifier ?? "")
                     }
                 }
@@ -282,7 +306,65 @@ struct HubSheetScaffold<Content: View>: View {
     }
 }
 
+private struct HubChatScrollMetrics: Equatable {
+    let isNearBottom: Bool
+    let isCloseToBottom: Bool
+    let contentHeightBucket: Int
+    let needsBottomSnap: Bool
+}
+
+private struct HubChatScrollObserverModifier: ViewModifier {
+    var onPinChanged: (Bool) -> Void
+    var onContentHeightChanged: () -> Void
+    @State private var userScrolling = false
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, macOS 15.0, *) {
+            content
+                .onScrollPhaseChange { _, nextPhase in
+                    userScrolling = (nextPhase == .interacting || nextPhase == .decelerating)
+                }
+                .onScrollGeometryChange(for: HubChatScrollMetrics.self) { geo in
+                    let visibleBottom = geo.contentOffset.y + geo.containerSize.height - geo.contentInsets.bottom
+                    let dist = max(0, geo.contentSize.height - visibleBottom)
+                    let heightBucket = Int((geo.contentSize.height / 4.0).rounded())
+                    return HubChatScrollMetrics(
+                        isNearBottom: dist <= 96,
+                        isCloseToBottom: dist <= 40,
+                        contentHeightBucket: heightBucket,
+                        needsBottomSnap: dist > 4
+                    )
+                } action: { oldVal, newVal in
+                    if userScrolling {
+                        if !newVal.isNearBottom {
+                            onPinChanged(false)
+                        } else if newVal.isCloseToBottom {
+                            onPinChanged(true)
+                        }
+                    } else if newVal.isCloseToBottom {
+                        onPinChanged(true)
+                    }
+                    if oldVal.contentHeightBucket != newVal.contentHeightBucket && !userScrolling && newVal.needsBottomSnap {
+                        onContentHeightChanged()
+                    }
+                }
+        } else {
+            content
+        }
+    }
+}
+
 extension View {
+    func hubChatScrollObserver(
+        onPinChanged: @escaping (Bool) -> Void,
+        onContentHeightChanged: @escaping () -> Void
+    ) -> some View {
+        modifier(HubChatScrollObserverModifier(
+            onPinChanged: onPinChanged,
+            onContentHeightChanged: onContentHeightChanged
+        ))
+    }
+
     @ViewBuilder
     func hubSafeAreaBar<Bar: View>(
         edge: VerticalEdge,

@@ -1,5 +1,11 @@
 package ai.pebble.android.ui.theme
 
+import android.graphics.Bitmap
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Color as AndroidColor
+import android.graphics.Paint as AndroidPaint
+import android.graphics.Path as AndroidPath
+import android.graphics.RectF
 import android.provider.Settings
 import android.util.LruCache
 import androidx.compose.animation.core.RepeatMode
@@ -443,4 +449,165 @@ fun BotAvatar(
             )
         }
     }
+}
+
+private val botAvatarBitmapCache = LruCache<String, Bitmap>(64)
+
+internal fun renderBotAvatarBitmap(
+    id: String,
+    index: Int = -1,
+    avatar: String? = null,
+    colorHex: String? = null,
+    sizePx: Int = 128,
+): Bitmap {
+    val resolvedHex = botColorHex(id, index, colorHex)
+    val seed = resolvePebbleSeed(id, avatar)
+    val key = "$seed|$resolvedHex|$sizePx"
+    botAvatarBitmapCache.get(key)?.let { return it }
+
+    val params = buildPebbleParams(seed)
+    val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    val canvas = AndroidCanvas(bmp)
+    val k = sizePx / 100f
+
+    val circ = when (params.n) {
+        3 -> 54.0
+        4 -> 49.0
+        5 -> 46.0
+        else -> 45.0
+    }
+    val asym = 0.35
+    val rawX = DoubleArray(params.n)
+    val rawY = DoubleArray(params.n)
+    var minX = Double.POSITIVE_INFINITY
+    var maxX = Double.NEGATIVE_INFINITY
+    var minY = Double.POSITIVE_INFINITY
+    var maxY = Double.NEGATIVE_INFINITY
+    for (i in 0 until params.n) {
+        val v = params.verts[i]
+        val a = params.rot0 + (i.toDouble() / params.n.toDouble()) * PI * 2.0 + v.d * asym * 0.5
+        val rr = circ * (1.0 + (v.s - 1.0) * asym)
+        val px = cos(a) * rr * params.sx
+        val py = sin(a) * rr / params.sx
+        minX = min(minX, px); maxX = max(maxX, px)
+        minY = min(minY, py); maxY = max(maxY, py)
+        rawX[i] = px
+        rawY[i] = py
+    }
+    val ox = 50.0 - (minX + maxX) / 2.0
+    val oy = 50.0 - (minY + maxY) / 2.0
+    val ptX = FloatArray(params.n) { ((rawX[it] + ox) * k).toFloat() }
+    val ptY = FloatArray(params.n) { ((rawY[it] + oy) * k).toFloat() }
+
+    val c = min(0.5, params.corner).toFloat()
+    val bodyPath = AndroidPath()
+    for (i in 0 until params.n) {
+        val prev = (i - 1 + params.n) % params.n
+        val next = (i + 1) % params.n
+        val cx = ptX[i]
+        val cy = ptY[i]
+        val p1x = cx + (ptX[prev] - cx) * c
+        val p1y = cy + (ptY[prev] - cy) * c
+        val p2x = cx + (ptX[next] - cx) * c
+        val p2y = cy + (ptY[next] - cy) * c
+        if (i == 0) bodyPath.moveTo(p1x, p1y) else bodyPath.lineTo(p1x, p1y)
+        bodyPath.quadTo(cx, cy, p2x, p2y)
+    }
+    bodyPath.close()
+
+    val bodyPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.parseColor(resolvedHex)
+        style = AndroidPaint.Style.FILL
+    }
+    canvas.save()
+    canvas.rotate((params.tilt * 57.3).toFloat(), 50f * k, 50f * k)
+    canvas.drawPath(bodyPath, bodyPaint)
+    canvas.restore()
+
+    val lookQ = Mulberry32(params.lookSeed xor 2654435761u)
+    val r1 = lookQ.next()
+    val r2 = lookQ.next()
+    val r3 = lookQ.next()
+    val lx = params.side * (3.0 + r1 * 5.0) - (if (r2 < 0.2) params.side * 6.5 else 0.0)
+    val ly = -1.5 + r3 * 3.0
+
+    val ew = 5.0
+    val eh = 9.5
+    val gap = 19.0
+    val lean = (-params.side * 14.0).toFloat()
+    val ex = 50.0 + lx
+    val ey = 47.0 + ly
+    val rx = (ew * k).toFloat()
+    val eyePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.parseColor("#1c1917")
+        style = AndroidPaint.Style.FILL
+    }
+    for (eyeIdx in 0..1) {
+        val cx = if (eyeIdx == 0) ex - gap / 2.0 else ex + gap / 2.0
+        canvas.save()
+        canvas.rotate(lean, (cx * k).toFloat(), (ey * k).toFloat())
+        val rect = RectF(
+            ((cx - ew) * k).toFloat(),
+            ((ey - eh) * k).toFloat(),
+            ((cx + ew) * k).toFloat(),
+            ((ey + eh) * k).toFloat(),
+        )
+        canvas.drawRoundRect(rect, rx, rx, eyePaint)
+        canvas.restore()
+    }
+
+    botAvatarBitmapCache.put(key, bmp)
+    return bmp
+}
+
+internal fun renderPebbleBrandBitmap(sizePx: Int = 128): Bitmap {
+    val key = "__pebble_brand__|$sizePx"
+    botAvatarBitmapCache.get(key)?.let { return it }
+
+    val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    val canvas = AndroidCanvas(bmp)
+    val k = sizePx / 100f
+
+    val bodyPath = AndroidPath().apply {
+        moveTo(85.73f * k, 56.25f * k)
+        quadTo(85.43f * k, 83.23f * k, 56.79f * k, 83.63f * k)
+        lineTo(42.47f * k, 83.83f * k)
+        quadTo(13.82f * k, 84.23f * k, 14.47f * k, 57.25f * k)
+        lineTo(14.79f * k, 43.76f * k)
+        quadTo(15.44f * k, 16.77f * k, 43.73f * k, 16.37f * k)
+        lineTo(57.88f * k, 16.17f * k)
+        quadTo(86.18f * k, 15.77f * k, 85.88f * k, 42.75f * k)
+        close()
+    }
+    val bodyPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.parseColor(PEBBLE_COLOR_HEX)
+        style = AndroidPaint.Style.FILL
+    }
+    canvas.save()
+    canvas.scale(1.12f, 1.12f, 50f * k, 50f * k)
+    canvas.save()
+    canvas.rotate(-8f, 50f * k, 50f * k)
+    canvas.drawPath(bodyPath, bodyPaint)
+    canvas.restore()
+
+    val eyePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.parseColor("#1c1917")
+        style = AndroidPaint.Style.FILL
+    }
+    for (cx in floatArrayOf(45f, 64f)) {
+        canvas.save()
+        canvas.rotate(-14f, cx * k, 46f * k)
+        val rect = RectF(
+            (cx - 5.0f) * k,
+            (46f - 9.5f) * k,
+            (cx + 5.0f) * k,
+            (46f + 9.5f) * k,
+        )
+        canvas.drawRoundRect(rect, 5.0f * k, 5.0f * k, eyePaint)
+        canvas.restore()
+    }
+    canvas.restore()
+
+    botAvatarBitmapCache.put(key, bmp)
+    return bmp
 }

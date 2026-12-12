@@ -43,6 +43,7 @@ import ai.pebble.android.ui.theme.pebbleTopAppBarColors
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import ai.pebble.android.data.CreateBotRequest
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.errText
 import ai.pebble.android.data.resolveDefaultModel
@@ -86,6 +87,8 @@ fun CreateBotSheet(
     var model by remember { mutableStateOf("") }
     var loadingModelsFor by remember { mutableStateOf(setOf<String>()) }
     var instructions by remember { mutableStateOf("") }
+    var projectsRestricted by remember { mutableStateOf(false) }
+    var selectedProjects by remember { mutableStateOf(emptySet<String>()) }
     var submitting by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf("") }
 
@@ -113,6 +116,7 @@ fun CreateBotSheet(
 
     LaunchedEffect(Unit) {
         if (store.settings == null) runCatching { store.loadSettings() }
+        if (store.isConnected) runCatching { store.refreshProjects() }
     }
 
     LaunchedEffect(harnesses, store.settings?.defaultHarness, store.settings?.defaultPermissionMode) {
@@ -153,21 +157,28 @@ fun CreateBotSheet(
             err = store.t("engineNoInstalled")
             return
         }
-        val body = mutableMapOf<String, Any?>("id" to id, "name" to n, "harness" to harness)
-        body["permissionMode"] = store.clampPermissionMode(permMode, harness)
-        val d = desc.trim()
-        val m = model.trim()
-        val ins = instructions.trim()
-        if (d.isNotEmpty()) body["description"] = d
-        if (avatar.isNotEmpty()) body["avatar"] = avatar
-        if (color.isNotEmpty()) body["color"] = color
-        if (m.isNotEmpty()) body["model"] = m
-        if (ins.isNotEmpty()) body["instructions"] = ins
+        val allowedList = if (projectsRestricted && selectedProjects.isNotEmpty()) {
+            selectedProjects.sorted()
+        } else {
+            null
+        }
+        val request = CreateBotRequest(
+            id = id,
+            name = n,
+            description = desc.trim().takeIf { it.isNotEmpty() },
+            avatar = avatar.takeIf { it.isNotEmpty() },
+            color = color.takeIf { it.isNotEmpty() },
+            harness = harness,
+            model = model.trim().takeIf { it.isNotEmpty() },
+            permissionMode = store.clampPermissionMode(permMode, harness),
+            instructions = instructions.trim().takeIf { it.isNotEmpty() },
+            allowedProjects = allowedList,
+        )
 
         submitting = true
         scope.launch {
             try {
-                val st = store.createBot(body)
+                val st = store.createBot(request)
                 onCreated(st.id)
             } catch (e: Throwable) {
                 err = errText(e, store.t("createFailed"))
@@ -425,6 +436,24 @@ fun CreateBotSheet(
                         )
                     }
                 }
+
+                BotAllowedProjectsSection(
+                    store = store,
+                    restricted = projectsRestricted,
+                    selectedProjectIds = selectedProjects,
+                    onToggleUnrestricted = { unrestricted ->
+                        if (unrestricted) {
+                            projectsRestricted = false
+                            selectedProjects = emptySet()
+                        } else {
+                            projectsRestricted = true
+                        }
+                    },
+                    onToggleProject = { projId, checked ->
+                        projectsRestricted = true
+                        selectedProjects = if (checked) selectedProjects + projId else selectedProjects - projId
+                    },
+                )
 
                 SectionHeader(store.t("agentsCreateLbl"))
                 SectionCard {

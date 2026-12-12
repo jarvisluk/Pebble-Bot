@@ -24,6 +24,7 @@ func (h *Hub) ResetSession(botID string) (state.SessionRecord, bool, error) {
 	lane.pendingRotate = false
 	lane.pendingHandoff = ""
 	lane.rotateMu.Unlock()
+	lane.clearInjectedProjectContext()
 
 	lane.cancelMu.Lock()
 	cancel := lane.cancel
@@ -78,6 +79,7 @@ func (h *Hub) RotateSession(botID, handoffNote string, deferUntilTurnEnd bool) (
 	lane.pendingRotate = false
 	lane.pendingHandoff = ""
 	lane.rotateMu.Unlock()
+	lane.clearInjectedProjectContext()
 	h.CancelApprovalsByBot(botID)
 	h.clearSessionAllow(botID)
 

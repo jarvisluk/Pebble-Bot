@@ -163,10 +163,4 @@ enum ChatSearchLogic {
     static func isAwayFromBottom(distance: Double, viewport: Double) -> Bool {
         scrollZone(distance: distance, viewport: viewport) == .far
     }
-
-    /// Whether a timeline change should keep auto-following the bottom: near the bottom it always does;
-    /// away from it only right after this client sent a message (`forced`).
-    static func shouldAutoFollow(awayFromBottom: Bool, forced: Bool) -> Bool {
-        !awayFromBottom || forced
-    }
 }

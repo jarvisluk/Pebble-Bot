@@ -114,8 +114,6 @@ final class HubStore {
     var liveTurns: [String: LiveTurn] = [:]
     var expandedLiveTurnIds: Set<String> = []
     var expandedAgentReplyIds: Set<String> = []
-    /// Bumped when this client sends a message to a Bot, so the open chat jumps back to the latest message.
-    var localSendSeq: [String: Int] = [:]
     var ripples: [String: [Ripple]] = [:]
     var ripplePosts: [String: [RipplePost]] = [:]
     var rippleEventSeq: [String: Int] = [:]

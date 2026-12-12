@@ -39,6 +39,8 @@ export type TimelineEntry =
 
 interface ChatMessageListProps {
   scrollRef: React.RefObject<HTMLDivElement | null>;
+  onScroll?: () => void;
+  onLayoutSettled?: () => void;
   inDesktopSidebar: boolean;
   bots: BotStatus[];
   activeBot?: BotStatus;
@@ -67,6 +69,8 @@ interface ChatMessageListProps {
 
 export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   scrollRef,
+  onScroll,
+  onLayoutSettled,
   inDesktopSidebar,
   bots,
   activeBot,
@@ -235,7 +239,12 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   const hasVisibleMessages = messages.some(isMessageVisible);
   const liveInsertIdx =
     liveTurn && !activeBot?.compacting
-      ? findLiveTurnInsertIndex(timelineItems, liveTurn.sessionId, liveTurn.turn)
+      ? findLiveTurnInsertIndex(
+          timelineItems,
+          liveTurn.sessionId,
+          liveTurn.turn,
+          activeBot?.queued ?? 0
+        )
       : timelineItems.length;
 
   const liveTurnEl =
@@ -260,7 +269,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   };
 
   return (
-    <div ref={scrollRef} id={inDesktopSidebar ? undefined : 'scroll'} className="scroll">
+    <div ref={scrollRef} id={inDesktopSidebar ? undefined : 'scroll'} className="scroll" onScroll={onScroll}>
       <div ref={threadRef} id={inDesktopSidebar ? undefined : 'thread'} className="thread">
         {!activeBot ? (
           <div className="hello">
@@ -725,10 +734,14 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                 key={departingInterim.key}
                 snapshot={departingInterim}
                 lang={lang}
-                onSwap={() => setHeldFinalMsgId(null)}
+                onSwap={() => {
+                  setHeldFinalMsgId(null);
+                  onLayoutSettled?.();
+                }}
                 onDone={() => {
                   setHeldFinalMsgId(null);
                   setDepartingInterim(null);
+                  onLayoutSettled?.();
                 }}
               />
             )}

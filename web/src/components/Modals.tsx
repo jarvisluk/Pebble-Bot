@@ -1,12 +1,26 @@
 import React, { useEffect, useState } from 'react';
-import type { BotStatus, ConfirmOptions, PermissionMode, ResolvedLang, SettingsData } from '../types';
-import { api } from '../lib/api';
+import type {
+  BotStatus,
+  ConfirmOptions,
+  CreateBotRequest,
+  PermissionMode,
+  ProjectSummary,
+  ResolvedLang,
+  SettingsData,
+} from '../types';
+import { api, createBot, fetchProjects } from '../lib/api';
 import { clampPermissionMode, resolveDefaultModel, resolveHarnessPermissionModes } from '../lib/composerModel';
 import { installedHarnesses } from '../lib/harnesses';
 import { translate } from '../lib/i18n';
 import { BotAppearancePicker } from './BotAppearancePicker';
 import { BotAvatar } from './BotAvatar';
 import { ModelPickerField } from './ModelPickerField';
+import {
+  BotAllowedProjectsField,
+  formatAllowedProjectsSummary,
+  normalizeAllowedProjects,
+  type AllowedProjectsMode,
+} from './bot-detail/BotAllowedProjectsSection';
 
 interface CreateBotModalProps {
   open: boolean;
@@ -43,6 +57,9 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
   const [permMode, setPermMode] = useState<PermissionMode>('auto');
   const [inst, setInst] = useState('');
   const [priv, setPriv] = useState(false);
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [projectsMode, setProjectsMode] = useState<AllowedProjectsMode>('all');
+  const [allowedProjects, setAllowedProjects] = useState<string[]>([]);
   const [err, setErr] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -64,8 +81,13 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
     setPermMode(clampPermissionMode(settings?.defaultPermissionMode || 'auto', defaultModes));
     setInst('');
     setPriv(false);
+    setProjectsMode('all');
+    setAllowedProjects([]);
     setErr('');
     if (defaultH) void onLoadModels(defaultH);
+    void fetchProjects()
+      .then((list) => setProjects(list))
+      .catch(() => setProjects([]));
   }, [open]);
 
   const selectedHarness = installed.find((h) => h.id === harness);
@@ -86,21 +108,24 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
     setSubmitting(true);
     setErr('');
     try {
-      const st = await api<BotStatus>('/api/bots', {
-        method: 'POST',
-        body: {
-          id: id.trim(),
-          name: name.trim(),
-          description: desc.trim(),
-          avatar,
-          color,
-          harness,
-          model: model.trim(),
-          permissionMode: effectivePermMode,
-          instructions: inst.trim(),
-          privateSessions: priv,
-        },
-      });
+      const normalizedAllowed =
+        projectsMode === 'selected' ? normalizeAllowedProjects(allowedProjects) : [];
+      const req: CreateBotRequest = {
+        id: id.trim(),
+        name: name.trim(),
+        description: desc.trim(),
+        avatar,
+        color,
+        harness,
+        model: model.trim(),
+        permissionMode: effectivePermMode,
+        instructions: inst.trim(),
+        privateSessions: priv,
+      };
+      if (normalizedAllowed.length > 0) {
+        req.allowedProjects = normalizedAllowed;
+      }
+      const st = await createBot(req);
       await onCreated(st);
     } catch (error) {
       setErr(error instanceof Error ? error.message : String(error));
@@ -257,6 +282,21 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
               spellCheck={false}
               value={inst}
               onChange={(e) => setInst(e.target.value)}
+            />
+          </div>
+          <div className="fld">
+            <label>
+              <span>{t('botAllowedProjects')}</span>
+              <em>{formatAllowedProjectsSummary(projectsMode, allowedProjects, t)}</em>
+            </label>
+            <BotAllowedProjectsField
+              mode={projectsMode}
+              selectedIds={allowedProjects}
+              projects={projects}
+              lang={lang}
+              disabled={submitting}
+              onChangeMode={setProjectsMode}
+              onChangeSelectedIds={setAllowedProjects}
             />
           </div>
           <label className="perm self-start">

@@ -739,3 +739,76 @@ func pickLastPreviewMessage(from list: [ChatMessage]) -> ChatMessage? {
     }
     return list.last(where: { $0.role != "context_rotation" }) ?? list.last
 }
+
+func findLiveTurnInsertIndex(
+    count: Int,
+    messageAt: (Int) -> ChatMessage?,
+    live: LiveTurn?,
+    isBusy: Bool,
+    queuedCount: Int,
+    isCompacting: Bool
+) -> Int {
+    guard !isCompacting else { return count }
+    let queued = max(0, queuedCount)
+    if let live, let liveTurnNum = live.turn, liveTurnNum > 0 {
+        let targetSession = live.sessionId ?? ""
+        func matchesSession(_ m: ChatMessage) -> Bool {
+            targetSession.isEmpty || (m.sessionId ?? "").isEmpty || (m.sessionId ?? "") == targetSession
+        }
+        let startedDate = live.startedDate
+        var idx = count
+        while idx > 0 {
+            guard let m = messageAt(idx - 1) else { break }
+            if (m.role == "assistant" || m.role == "stage"),
+               (m.turn ?? 0) == liveTurnNum,
+               (targetSession.isEmpty || (m.sessionId ?? "") == targetSession) {
+                idx -= 1
+                continue
+            }
+            if m.role == "user", matchesSession(m) {
+                let mTurn = m.turn ?? 0
+                if mTurn > liveTurnNum {
+                    idx -= 1
+                    continue
+                }
+                var hasEarlierSameTurn = false
+                if idx > 1 {
+                    for prevIdx in 0..<(idx - 1) {
+                        if let pm = messageAt(prevIdx),
+                           matchesSession(pm),
+                           (pm.turn ?? 0) == liveTurnNum,
+                           (pm.role == "user" || pm.role == "assistant" || pm.role == "stage") {
+                            hasEarlierSameTurn = true
+                            break
+                        }
+                    }
+                }
+                if mTurn == liveTurnNum && hasEarlierSameTurn {
+                    idx -= 1
+                    continue
+                }
+                if queued > 0, let startedDate, let msgDate = parseISO(m.createdAt),
+                   msgDate.timeIntervalSince(startedDate) > 0.1 {
+                    idx -= 1
+                    continue
+                }
+            }
+            break
+        }
+        return idx
+    }
+
+    if isBusy && queued > 0 {
+        var trailingUsers = 0
+        var scan = count
+        while scan > 0 {
+            guard let m = messageAt(scan - 1), m.role == "user" else { break }
+            trailingUsers += 1
+            scan -= 1
+        }
+        if trailingUsers > 1 {
+            return count - min(queued, trailingUsers - 1)
+        }
+    }
+    return count
+}

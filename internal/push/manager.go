@@ -76,14 +76,42 @@ const (
 )
 
 type botRunState struct {
-	BotID      string
-	BotName    string
-	StartedAt  time.Time
-	StepCount  int
-	LastTool   string
-	LastPushAt time.Time
-	MainBusy   bool
-	Busy       bool
+	BotID       string
+	BotName     string
+	StartedAt   time.Time
+	StepCount   int
+	LastTool    string
+	RecentTools []string
+	LastPushAt  time.Time
+	Queued      int
+	MainBusy    bool
+	Busy        bool
+}
+
+const maxRecentTools = 5
+
+func appendRecentTool(list []string, tool string) []string {
+	t := compactPreview(tool, 32)
+	if t == "" {
+		return list
+	}
+	if len(list) > 0 && list[len(list)-1] == t {
+		return list
+	}
+	list = append(list, t)
+	if len(list) > maxRecentTools {
+		list = append([]string(nil), list[len(list)-maxRecentTools:]...)
+	}
+	return list
+}
+
+func cloneStrings(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
 }
 
 type activeCloneInfo struct {
@@ -479,6 +507,7 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 		Busy    bool   `json:"busy"`
 		IsBusy  bool   `json:"isBusy"`
 		Running bool   `json:"running"`
+		Queued  int    `json:"queued"`
 	}
 	if !decodePayload(payload, &st) {
 		return
@@ -492,6 +521,10 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 	name := strings.TrimSpace(st.Name)
 	if name == "" {
 		name = botID
+	}
+	queued := st.Queued
+	if queued < 0 {
+		queued = 0
 	}
 	busy := st.Busy || st.IsBusy || st.Running || strings.EqualFold(st.Status, "busy") || strings.EqualFold(st.Status, "running")
 
@@ -519,36 +552,59 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 				StartedAt:  now,
 				StepCount:  0,
 				LastPushAt: now,
+				Queued:     queued,
 				MainBusy:   true,
 				Busy:       true,
 			}
 			m.botRuns[botID] = run
 			m.mu.Unlock()
 			m.pushBotActivity("bot:"+botID, botID, name, "start", LiveActivityContentState{
-				Phase:      "running",
-				StatusText: "Thinking…",
-				StepCount:  0,
-				StartedAt:  float64(now.UnixMilli()) / 1000.0,
+				Phase:       "running",
+				StatusText:  "Thinking…",
+				StepCount:   0,
+				StartedAt:   float64(now.UnixMilli()) / 1000.0,
+				QueuedCount: queued,
 			}, "")
 			return
 		}
 		wasMainBusy := run.MainBusy
 		run.BotName = name
+		queuedChanged := run.Queued != queued
+		run.Queued = queued
 		run.MainBusy = true
-		if !wasMainBusy && !m.activeApprovalBots[botID] {
+		inApproval := m.activeApprovalBots[botID]
+		startedAt := run.StartedAt
+		steps := run.StepCount
+		lastTool := run.LastTool
+		recentTools := cloneStrings(run.RecentTools)
+		if !wasMainBusy && !inApproval {
 			run.LastPushAt = now
-			startedAt := run.StartedAt
-			steps := run.StepCount
 			m.mu.Unlock()
 			m.pushBotActivity("bot:"+botID, botID, name, "update", LiveActivityContentState{
-				Phase:      "running",
-				StatusText: "Thinking…",
-				StepCount:  steps,
-				StartedAt:  float64(startedAt.UnixMilli()) / 1000.0,
+				Phase:       "running",
+				StatusText:  "Thinking…",
+				StepCount:   steps,
+				StartedAt:   float64(startedAt.UnixMilli()) / 1000.0,
+				QueuedCount: queued,
+				RecentTools: recentTools,
 			}, "")
 			return
 		}
 		m.mu.Unlock()
+		if queuedChanged && !inApproval {
+			statusText := "Thinking…"
+			if lastTool != "" {
+				statusText = fmt.Sprintf("Running %s", lastTool)
+			}
+			m.pushBotActivity("bot:"+botID, botID, name, "update", LiveActivityContentState{
+				Phase:       "running",
+				StatusText:  statusText,
+				StepCount:   steps,
+				StartedAt:   float64(startedAt.UnixMilli()) / 1000.0,
+				QueuedCount: queued,
+				RecentTools: recentTools,
+			}, "")
+		}
 		return
 	}
 
@@ -576,6 +632,8 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 			return
 		}
 		run.Busy = false
+		run.Queued = 0
+		run.RecentTools = nil
 		startedAt := run.StartedAt
 		steps := run.StepCount
 		m.mu.Unlock()
@@ -716,6 +774,8 @@ func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 	}
 	if remaining == 0 {
 		run.Busy = false
+		run.Queued = 0
+		run.RecentTools = nil
 		startedAt := run.StartedAt
 		steps := run.StepCount
 		m.mu.Unlock()
@@ -809,6 +869,7 @@ func (m *Manager) handleTaskToolUse(botID string, payload any) {
 	}
 	run.StepCount++
 	run.LastTool = toolName
+	run.RecentTools = appendRecentTool(run.RecentTools, toolName)
 	if run.MainBusy || m.activeApprovalBots[botID] {
 		m.mu.Unlock()
 		return
@@ -820,14 +881,16 @@ func (m *Manager) handleTaskToolUse(botID string, payload any) {
 	run.LastPushAt = now
 	startedAt := run.StartedAt
 	steps := run.StepCount
+	recentTools := cloneStrings(run.RecentTools)
 	statusText := formatActiveClonesStatus(clones, taskID, toolName)
 	m.mu.Unlock()
 
 	m.pushBotActivity("bot:"+botID, botID, name, "update", LiveActivityContentState{
-		Phase:      "running",
-		StatusText: statusText,
-		StepCount:  steps,
-		StartedAt:  float64(startedAt.UnixMilli()) / 1000.0,
+		Phase:       "running",
+		StatusText:  statusText,
+		StepCount:   steps,
+		StartedAt:   float64(startedAt.UnixMilli()) / 1000.0,
+		RecentTools: recentTools,
 	}, "")
 }
 
@@ -871,6 +934,7 @@ func (m *Manager) handleToolUse(botID string, payload any) {
 	}
 	run.StepCount++
 	run.LastTool = toolName
+	run.RecentTools = appendRecentTool(run.RecentTools, toolName)
 	if now.Sub(run.LastPushAt) < toolThrottleInterval {
 		m.mu.Unlock()
 		return
@@ -878,13 +942,17 @@ func (m *Manager) handleToolUse(botID string, payload any) {
 	run.LastPushAt = now
 	startedAt := run.StartedAt
 	steps := run.StepCount
+	queued := run.Queued
+	recentTools := cloneStrings(run.RecentTools)
 	m.mu.Unlock()
 
 	m.pushBotActivity("bot:"+botID, botID, name, "update", LiveActivityContentState{
-		Phase:      "running",
-		StatusText: fmt.Sprintf("Running %s", toolName),
-		StepCount:  steps,
-		StartedAt:  float64(startedAt.UnixMilli()) / 1000.0,
+		Phase:       "running",
+		StatusText:  fmt.Sprintf("Running %s", toolName),
+		StepCount:   steps,
+		StartedAt:   float64(startedAt.UnixMilli()) / 1000.0,
+		QueuedCount: queued,
+		RecentTools: recentTools,
 	}, "")
 }
 

@@ -118,6 +118,15 @@ type ProjectDiffRequest struct {
 	MaxBytes int
 }
 
+type ProjectContextRequest struct {
+	ProjectID   string
+	NodeID      string
+	WorkspaceID string
+	Path        string
+	Ref         string
+	MaxChars    int
+}
+
 type ProjectMountView struct {
 	NodeID        string `json:"nodeId"`
 	NodeName      string `json:"nodeName,omitempty"`
@@ -185,16 +194,18 @@ func (c *Client) GetProject(ctx context.Context, projectID string) ([]byte, erro
 }
 
 func (c *Client) AddProject(ctx context.Context, req ProjectAddRequest) ([]byte, error) {
-	if err := c.Check(CapProjectAdmin, "project add"); err != nil {
+	if err := c.Check(CapProjectRegister, "project add"); err != nil {
 		return nil, err
 	}
 	id := strings.TrimSpace(req.ID)
-	if id == "" {
-		return nil, errors.New("project ID is required")
+	name := strings.TrimSpace(req.Name)
+	hasMount := req.InitialMount != nil && (strings.TrimSpace(req.InitialMount.Path) != "" || strings.TrimSpace(req.InitialMount.WorkspaceID) != "")
+	if id == "" && name == "" && !hasMount {
+		return nil, errors.New("project ID, name, or initialMount is required")
 	}
 	payload := ProjectAddRequest{
 		ID:            id,
-		Name:          strings.TrimSpace(req.Name),
+		Name:          name,
 		Description:   strings.TrimSpace(req.Description),
 		DefaultBranch: strings.TrimSpace(req.DefaultBranch),
 	}
@@ -269,7 +280,7 @@ func (c *Client) RemoveProject(ctx context.Context, projectID string, deleteMirr
 }
 
 func (c *Client) AttachProject(ctx context.Context, projectID string, req ProjectAttachRequest) ([]byte, error) {
-	if err := c.Check(CapProjectAdmin, "project attach"); err != nil {
+	if err := c.Check(CapProjectRegister, "project attach"); err != nil {
 		return nil, err
 	}
 	id := strings.TrimSpace(projectID)
@@ -400,4 +411,42 @@ func (c *Client) GetProjectDiff(ctx context.Context, projectID string, req Proje
 		q.Set("maxBytes", strconv.Itoa(req.MaxBytes))
 	}
 	return c.DoJSON(ctx, http.MethodGet, "/api/projects/"+url.PathEscape(id)+"/diff?"+q.Encode(), nil)
+}
+
+func (c *Client) GetProjectContext(ctx context.Context, req ProjectContextRequest) ([]byte, error) {
+	if err := c.Check(CapProjectRead, "project context"); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(req.ProjectID)
+	nodeID := strings.TrimSpace(req.NodeID)
+	wsID := strings.TrimSpace(req.WorkspaceID)
+	p := strings.TrimSpace(req.Path)
+	ref := strings.TrimSpace(req.Ref)
+	if id == "" && wsID == "" && p == "" {
+		return nil, errors.New("project ID, workspace ID, or path is required")
+	}
+	q := url.Values{}
+	if nodeID != "" {
+		q.Set("node", nodeID)
+	}
+	if wsID != "" {
+		q.Set("workspaceId", wsID)
+	}
+	if p != "" {
+		q.Set("path", p)
+	}
+	if ref != "" {
+		q.Set("ref", ref)
+	}
+	if req.MaxChars > 0 {
+		q.Set("maxChars", strconv.Itoa(req.MaxChars))
+	}
+	apiPath := "/api/project-context"
+	if id != "" {
+		apiPath = "/api/projects/" + url.PathEscape(id) + "/context"
+	}
+	if enc := q.Encode(); enc != "" {
+		apiPath += "?" + enc
+	}
+	return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
 }

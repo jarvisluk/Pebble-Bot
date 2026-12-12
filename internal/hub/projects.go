@@ -48,10 +48,39 @@ type ProjectMountView struct {
 	LastError       string `json:"lastError,omitempty"`
 }
 
+type projectAccessFilterKey struct{}
+
+func WithProjectAccessFilter(ctx context.Context, allow func(projectID string) bool) context.Context {
+	if allow == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, projectAccessFilterKey{}, allow)
+}
+
+func checkProjectAccessFilter(ctx context.Context, projectID string) error {
+	if ctx == nil {
+		return nil
+	}
+	allow, ok := ctx.Value(projectAccessFilterKey{}).(func(string) bool)
+	if !ok || allow == nil {
+		return nil
+	}
+	if !allow(projectID) {
+		return &project.Error{
+			Code:    "project_forbidden",
+			Message: "bot is not permitted to access this project",
+			Err:     ErrForbidden,
+		}
+	}
+	return nil
+}
+
 type ProjectView struct {
-	Config project.ProjectConfig `json:"config"`
-	Mounts []ProjectMountView    `json:"mounts"`
-	Mirror *project.MirrorStatus `json:"mirror,omitempty"`
+	Config       project.ProjectConfig `json:"config"`
+	Mounts       []ProjectMountView    `json:"mounts"`
+	Mirror       *project.MirrorStatus `json:"mirror,omitempty"`
+	Deduplicated bool                  `json:"deduplicated,omitempty"`
+	DedupReason  string                `json:"dedupReason,omitempty"`
 }
 
 type ProjectInitialMount struct {
@@ -556,6 +585,170 @@ func (h *Hub) GetProject(ctx context.Context, id string) (*ProjectView, error) {
 	return h.buildProjectView(ctx, proj), nil
 }
 
+func (h *Hub) probeMountTarget(ctx context.Context, nodeID, workspaceID, rawPath string) (probe *project.RepoProbe, existingProjectID string, err error) {
+	wsID := strings.TrimSpace(workspaceID)
+	dir := strings.TrimSpace(rawPath)
+
+	if h.isLocalNodeTarget(nodeID) {
+		localWS := h.snapshotLocalWorkspaces()
+		var matchedWS *config.NodeWorkspaceConfig
+		if wsID != "" {
+			for i := range localWS {
+				if localWS[i].ID == wsID {
+					cp := localWS[i]
+					matchedWS = &cp
+					if dir == "" {
+						dir = cp.Path
+					}
+					break
+				}
+			}
+		}
+		if dir == "" {
+			return nil, "", errors.New("path or workspaceId is required")
+		}
+		if hasDotDotPathSegment(dir) {
+			return nil, "", fmt.Errorf("path %q contains invalid path traversal segment", rawPath)
+		}
+		dir = expandHomePath(dir)
+		if !filepath.IsAbs(dir) && h.cfg != nil && h.cfg.ProjectRoot != "" {
+			dir = filepath.Join(h.cfg.ProjectRoot, dir)
+		}
+		dir = filepath.Clean(dir)
+
+		p, perr := project.ProbeRepo(ctx, dir)
+		if perr != nil {
+			return nil, "", perr
+		}
+		if !p.IsGit {
+			return nil, "", &project.Error{
+				Code:    project.ErrCodeNotGitRepo,
+				Message: fmt.Sprintf("%q is not a git repository", dir),
+				Err:     project.ErrNotGitRepo,
+			}
+		}
+		repoCanon := evalCleanPath(p.RepoRoot)
+		if mainRoot := project.MainWorktreeRoot(p); mainRoot != "" {
+			mainCanon := evalCleanPath(mainRoot)
+			for i := range localWS {
+				if evalCleanPath(localWS[i].Path) == mainCanon {
+					if mainProbe, merr := project.ProbeRepo(ctx, mainRoot); merr == nil && mainProbe != nil && mainProbe.IsGit {
+						p = mainProbe
+						repoCanon = evalCleanPath(p.RepoRoot)
+					}
+					cp := localWS[i]
+					matchedWS = &cp
+					break
+				}
+			}
+		}
+		if matchedWS == nil {
+			for i := range localWS {
+				if evalCleanPath(localWS[i].Path) == repoCanon {
+					cp := localWS[i]
+					matchedWS = &cp
+					break
+				}
+			}
+		}
+		if matchedWS != nil {
+			existingProjectID = strings.TrimSpace(matchedWS.ProjectID)
+		}
+		return p, existingProjectID, nil
+	}
+
+	targetNodeID := strings.TrimSpace(nodeID)
+	if h.nodes == nil {
+		return nil, "", fmt.Errorf("node %q is offline: %w", targetNodeID, ErrNodeOffline)
+	}
+	info, found := h.nodes.Get(targetNodeID)
+	if !found || !info.Connected {
+		return nil, "", fmt.Errorf("node %q is offline: %w", targetNodeID, ErrNodeOffline)
+	}
+	res, _, callErr := h.nodes.Call(ctx, targetNodeID, "project_probe", node.ProjectProbeArgs{
+		WorkspaceID: wsID,
+		Path:        dir,
+	}, 30*time.Second)
+	if callErr != nil {
+		return nil, "", callErr
+	}
+	if !res.OK {
+		return nil, "", parseNodeRPCError(res, "remote project_probe failed")
+	}
+	var p project.RepoProbe
+	if uerr := json.Unmarshal([]byte(res.Output), &p); uerr != nil {
+		return nil, "", fmt.Errorf("decode remote project_probe response: %w", uerr)
+	}
+	if !p.IsGit {
+		return nil, "", &project.Error{
+			Code:    project.ErrCodeNotGitRepo,
+			Message: fmt.Sprintf("%q is not a git repository", dir),
+			Err:     project.ErrNotGitRepo,
+		}
+	}
+
+	var matchedWS *node.NodeWorkspace
+	if wsID != "" {
+		for i := range info.Workspaces {
+			if info.Workspaces[i].ID == wsID {
+				cp := info.Workspaces[i]
+				matchedWS = &cp
+				break
+			}
+		}
+	}
+	if mainRoot := project.MainWorktreeRoot(&p); mainRoot != "" {
+		mainClean := filepath.Clean(mainRoot)
+		for i := range info.Workspaces {
+			if filepath.Clean(info.Workspaces[i].Path) == mainClean {
+				cp := info.Workspaces[i]
+				matchedWS = &cp
+				break
+			}
+		}
+	}
+	if matchedWS == nil && p.RepoRoot != "" {
+		repoClean := filepath.Clean(p.RepoRoot)
+		for i := range info.Workspaces {
+			if filepath.Clean(info.Workspaces[i].Path) == repoClean {
+				cp := info.Workspaces[i]
+				matchedWS = &cp
+				break
+			}
+		}
+	}
+	if matchedWS != nil {
+		existingProjectID = strings.TrimSpace(matchedWS.ProjectID)
+	}
+	return &p, existingProjectID, nil
+}
+
+func (h *Hub) findMatchingProjectForProbe(probe *project.RepoProbe) (project.ProjectConfig, string, bool) {
+	if probe == nil {
+		return project.ProjectConfig{}, "", false
+	}
+	cfgs := h.snapshotProjectConfigs()
+	if probe.RootCommit != "" {
+		for _, p := range cfgs {
+			if p.RootCommit != "" && strings.EqualFold(p.RootCommit, probe.RootCommit) {
+				return p, "matched_root_commit", true
+			}
+		}
+	}
+	if probe.CanonicalOrigin != "" {
+		for _, p := range cfgs {
+			if p.CanonicalOrigin == "" || !strings.EqualFold(p.CanonicalOrigin, probe.CanonicalOrigin) {
+				continue
+			}
+			if p.RootCommit != "" && probe.RootCommit != "" && !strings.EqualFold(p.RootCommit, probe.RootCommit) {
+				continue
+			}
+			return p, "matched_canonical_origin", true
+		}
+	}
+	return project.ProjectConfig{}, "", false
+}
+
 func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*ProjectView, error) {
 	if h.isClosed() {
 		return nil, ErrHubClosed
@@ -566,11 +759,106 @@ func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*Projec
 
 	id := strings.TrimSpace(req.ID)
 	name := strings.TrimSpace(req.Name)
+	hasInitialMount := req.InitialMount != nil && (strings.TrimSpace(req.InitialMount.Path) != "" || strings.TrimSpace(req.InitialMount.WorkspaceID) != "")
+
+	var preProbe *project.RepoProbe
+	if hasInitialMount {
+		probe, mountedProjID, perr := h.probeMountTarget(ctx, req.InitialMount.NodeID, req.InitialMount.WorkspaceID, req.InitialMount.Path)
+		if perr != nil {
+			return nil, perr
+		}
+		preProbe = probe
+		if mountedProjID != "" {
+			if existingProj, ok := h.findProjectConfig(mountedProjID); ok {
+				if err := checkProjectAccessFilter(ctx, existingProj.ID); err != nil {
+					return nil, err
+				}
+				view, aerr := h.AttachProject(ctx, existingProj.ID, ProjectAttachRequest{
+					NodeID:          req.InitialMount.NodeID,
+					WorkspaceID:     req.InitialMount.WorkspaceID,
+					Path:            req.InitialMount.Path,
+					SyncEnabled:     req.InitialMount.SyncEnabled,
+					AutoFastForward: req.InitialMount.AutoFastForward,
+					ShadowWIP:       req.InitialMount.ShadowWIP,
+				})
+				if aerr != nil {
+					return nil, aerr
+				}
+				view.Deduplicated = true
+				view.DedupReason = "already_mounted"
+				return view, nil
+			}
+		}
+		if id != "" {
+			if existingByID, ok := h.findProjectConfig(id); ok {
+				if existingByID.RootCommit != "" && probe.RootCommit != "" && !strings.EqualFold(existingByID.RootCommit, probe.RootCommit) {
+					return nil, &project.Error{
+						Code:    project.ErrCodeRootCommitMismatch,
+						Message: fmt.Sprintf("repository root commit %s does not match existing project %q root commit %s", probe.RootCommit, existingByID.ID, existingByID.RootCommit),
+						Err:     project.ErrRootCommitMismatch,
+					}
+				}
+				if err := checkProjectAccessFilter(ctx, existingByID.ID); err != nil {
+					return nil, err
+				}
+				view, aerr := h.AttachProject(ctx, existingByID.ID, ProjectAttachRequest{
+					NodeID:          req.InitialMount.NodeID,
+					WorkspaceID:     req.InitialMount.WorkspaceID,
+					Path:            req.InitialMount.Path,
+					SyncEnabled:     req.InitialMount.SyncEnabled,
+					AutoFastForward: req.InitialMount.AutoFastForward,
+					ShadowWIP:       req.InitialMount.ShadowWIP,
+				})
+				if aerr != nil {
+					return nil, aerr
+				}
+				view.Deduplicated = true
+				if view.DedupReason == "" {
+					view.DedupReason = "matched_project_id"
+				}
+				return view, nil
+			}
+		}
+		if matchedProj, reason, ok := h.findMatchingProjectForProbe(probe); ok {
+			if err := checkProjectAccessFilter(ctx, matchedProj.ID); err != nil {
+				return nil, err
+			}
+			view, aerr := h.AttachProject(ctx, matchedProj.ID, ProjectAttachRequest{
+				NodeID:          req.InitialMount.NodeID,
+				WorkspaceID:     req.InitialMount.WorkspaceID,
+				Path:            req.InitialMount.Path,
+				SyncEnabled:     req.InitialMount.SyncEnabled,
+				AutoFastForward: req.InitialMount.AutoFastForward,
+				ShadowWIP:       req.InitialMount.ShadowWIP,
+			})
+			if aerr != nil {
+				return nil, aerr
+			}
+			view.Deduplicated = true
+			if view.DedupReason == "" {
+				view.DedupReason = reason
+			}
+			return view, nil
+		}
+	}
+
 	if id == "" && name != "" {
 		id = project.SlugifyProjectID(name)
 	}
+	if id == "" && preProbe != nil && strings.TrimSpace(preProbe.RepoRoot) != "" {
+		id = project.SlugifyProjectID(filepath.Base(preProbe.RepoRoot))
+	}
 	if name == "" {
-		name = id
+		if preProbe != nil && strings.TrimSpace(preProbe.RepoRoot) != "" && id == project.SlugifyProjectID(filepath.Base(preProbe.RepoRoot)) {
+			name = filepath.Base(preProbe.RepoRoot)
+		} else {
+			name = id
+		}
+	}
+	if id != "" {
+		if err := checkProjectAccessFilter(ctx, id); err != nil {
+			return nil, err
+		}
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 
@@ -1001,6 +1289,10 @@ func parseNodeRPCError(res *node.Result, fallback string) error {
 				cause = project.ErrRootCommitMismatch
 			case project.ErrCodeNotGitRepo:
 				cause = project.ErrNotGitRepo
+			case project.ErrCodeMountConflict:
+				cause = project.ErrMountConflict
+			case project.ErrCodeNodeAlreadyMounted:
+				cause = project.ErrNodeAlreadyMounted
 			case project.ErrCodeRepoBusy:
 				cause = project.ErrRepoBusy
 			case project.ErrCodeMirrorNotFound:
@@ -1102,9 +1394,10 @@ func (h *Hub) upsertLocalProjectWorkspace(ws config.NodeWorkspaceConfig) (string
 		}
 		list := (*nc).Workspaces
 		cleanPath := filepath.Clean(ws.Path)
+		canonPath := evalCleanPath(cleanPath)
 		matched := -1
 		for i := range list {
-			if (ws.ID != "" && list[i].ID == ws.ID) || filepath.Clean(list[i].Path) == cleanPath {
+			if (ws.ID != "" && list[i].ID == ws.ID) || evalCleanPath(list[i].Path) == canonPath {
 				matched = i
 				break
 			}
@@ -1125,6 +1418,14 @@ func (h *Hub) upsertLocalProjectWorkspace(ws config.NodeWorkspaceConfig) (string
 			ws.Name = wsName
 			ws.Path = cleanPath
 			list[matched] = ws
+			deduped := list[:0]
+			for i, item := range list {
+				if i != matched && evalCleanPath(item.Path) == canonPath {
+					continue
+				}
+				deduped = append(deduped, item)
+			}
+			list = deduped
 		} else {
 			if wsID == "" {
 				base := slugifyLocalWorkspaceID(wsName)
@@ -1154,15 +1455,24 @@ func (h *Hub) upsertLocalProjectWorkspace(ws config.NodeWorkspaceConfig) (string
 			raw.Node = &config.NodeConfig{}
 		}
 		cleanPath := filepath.Clean(rawWS.Path)
+		canonPath := evalCleanPath(cleanPath)
 		matched := -1
 		for i := range raw.Node.Workspaces {
-			if raw.Node.Workspaces[i].ID == wsID || filepath.Clean(raw.Node.Workspaces[i].Path) == cleanPath {
+			if raw.Node.Workspaces[i].ID == wsID || evalCleanPath(raw.Node.Workspaces[i].Path) == canonPath {
 				matched = i
 				break
 			}
 		}
 		if matched >= 0 {
 			raw.Node.Workspaces[matched] = rawWS
+			deduped := raw.Node.Workspaces[:0]
+			for i, item := range raw.Node.Workspaces {
+				if i != matched && evalCleanPath(item.Path) == canonPath {
+					continue
+				}
+				deduped = append(deduped, item)
+			}
+			raw.Node.Workspaces = deduped
 		} else {
 			raw.Node.Workspaces = append(raw.Node.Workspaces, rawWS)
 		}
@@ -1191,11 +1501,13 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 		return nil, err
 	}
 
+	alreadyMounted := false
 	if h.isLocalNodeTarget(req.NodeID) {
 		dir := strings.TrimSpace(req.Path)
+		localWS := h.snapshotLocalWorkspaces()
 		var existingWS *config.NodeWorkspaceConfig
 		if wsID := strings.TrimSpace(req.WorkspaceID); wsID != "" {
-			for _, ws := range h.snapshotLocalWorkspaces() {
+			for _, ws := range localWS {
 				if ws.ID == wsID {
 					cp := ws
 					existingWS = &cp
@@ -1229,6 +1541,37 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 				Err:     project.ErrNotGitRepo,
 			}
 		}
+		repoCanon := evalCleanPath(probe.RepoRoot)
+		if mainRoot := project.MainWorktreeRoot(probe); mainRoot != "" {
+			mainCanon := evalCleanPath(mainRoot)
+			for _, ws := range localWS {
+				if evalCleanPath(ws.Path) == mainCanon {
+					if mainProbe, merr := project.ProbeRepo(ctx, mainRoot); merr == nil && mainProbe != nil && mainProbe.IsGit {
+						probe = mainProbe
+						repoCanon = evalCleanPath(probe.RepoRoot)
+					}
+					cp := ws
+					existingWS = &cp
+					break
+				}
+			}
+		}
+		if existingWS == nil {
+			for _, ws := range localWS {
+				if evalCleanPath(ws.Path) == repoCanon {
+					cp := ws
+					existingWS = &cp
+					break
+				}
+			}
+		}
+		if existingWS != nil && strings.TrimSpace(existingWS.ProjectID) != "" && strings.TrimSpace(existingWS.ProjectID) != proj.ID {
+			return nil, &project.Error{
+				Code:    project.ErrCodeMountConflict,
+				Message: fmt.Sprintf("directory %q is already mounted to project %q (workspace %q)", existingWS.Path, existingWS.ProjectID, existingWS.ID),
+				Err:     project.ErrMountConflict,
+			}
+		}
 		if proj.RootCommit != "" && probe.RootCommit != "" && !strings.EqualFold(proj.RootCommit, probe.RootCommit) {
 			return nil, &project.Error{
 				Code:    project.ErrCodeRootCommitMismatch,
@@ -1236,6 +1579,22 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 				Err:     project.ErrRootCommitMismatch,
 			}
 		}
+		for _, other := range localWS {
+			if strings.TrimSpace(other.ProjectID) != proj.ID {
+				continue
+			}
+			if evalCleanPath(other.Path) == repoCanon {
+				continue
+			}
+			if info, serr := os.Stat(other.Path); serr == nil && info.IsDir() {
+				return nil, &project.Error{
+					Code:    project.ErrCodeNodeAlreadyMounted,
+					Message: fmt.Sprintf("project %q is already mounted on node %q at %q (workspace %q)", proj.ID, h.localProjectNodeID(), other.Path, other.ID),
+					Err:     project.ErrNodeAlreadyMounted,
+				}
+			}
+		}
+		alreadyMounted = existingWS != nil && strings.TrimSpace(existingWS.ProjectID) == proj.ID
 
 		remoteURL, credEnv, err := h.localRelayURLForProject(ctx, proj)
 		if err != nil {
@@ -1269,6 +1628,17 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 		if existingWS != nil {
 			wsCfg.ID = existingWS.ID
 			wsCfg.Name = existingWS.Name
+			if alreadyMounted {
+				if wsCfg.SyncEnabled == nil {
+					wsCfg.SyncEnabled = cloneBoolPtrHub(existingWS.SyncEnabled)
+				}
+				if wsCfg.AutoFastForward == "" {
+					wsCfg.AutoFastForward = strings.ToLower(strings.TrimSpace(existingWS.AutoFastForward))
+				}
+				if wsCfg.ShadowWIP == nil {
+					wsCfg.ShadowWIP = cloneBoolPtrHub(existingWS.ShadowWIP)
+				}
+			}
 		}
 		if _, err := h.upsertLocalProjectWorkspace(wsCfg); err != nil {
 			return nil, fmt.Errorf("save local mount: %w", err)
@@ -1334,6 +1704,7 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 		if err := json.Unmarshal([]byte(res.Output), &attachResp); err != nil {
 			return nil, fmt.Errorf("decode remote project_attach response: %w", err)
 		}
+		alreadyMounted = attachResp.Deduplicated
 		if err := h.updateProjectMetadataFromProbe(proj.ID, attachResp.Probe); err != nil {
 			return nil, fmt.Errorf("update project metadata: %w", err)
 		}
@@ -1382,7 +1753,15 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 		},
 	})
 	h.wakeProjectSyncLoop()
-	return h.GetProject(ctx, proj.ID)
+	view, err := h.GetProject(ctx, proj.ID)
+	if err != nil {
+		return nil, err
+	}
+	if alreadyMounted {
+		view.Deduplicated = true
+		view.DedupReason = "already_mounted"
+	}
+	return view, nil
 }
 
 func (h *Hub) CheckoutProject(ctx context.Context, id string, req ProjectCheckoutRequest) (*ProjectCheckoutResponse, error) {

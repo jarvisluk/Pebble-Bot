@@ -98,6 +98,21 @@ type botLane struct {
 
 	cancelMu sync.Mutex
 	cancel   context.CancelCauseFunc
+
+	projCtxMu       sync.Mutex
+	lastProjSessID  string
+	lastProjHarness string
+	lastProjTarget  string
+	lastProjDigest  string
+}
+
+func (l *botLane) clearInjectedProjectContext() {
+	l.projCtxMu.Lock()
+	l.lastProjSessID = ""
+	l.lastProjHarness = ""
+	l.lastProjTarget = ""
+	l.lastProjDigest = ""
+	l.projCtxMu.Unlock()
 }
 
 func (l *botLane) beginStop(cause error) {
@@ -1063,6 +1078,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 	if scopedTok != "" {
 		extraEnv["PEBBLE_API_TOKEN"] = scopedTok
 	}
+	if strings.TrimSpace(bot.ProjectTarget) != "" {
+		extraEnv["PEBBLE_PROJECT_TARGET"] = strings.TrimSpace(bot.ProjectTarget)
+	}
 	if h.memoryDisableClaudeAutoMemory() {
 		if _, overridden := bot.Env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]; !overridden {
 			extraEnv["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
@@ -1299,6 +1317,57 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			effectivePrompt = h.buildCrossHarnessSeedPrompt(bot, sess.ID, prompt, seedMsgs, sc.EffectiveSeedMaxChars(), workspaceNote, platPath, pendingReceipts, pendingTasks, memSnapshot)
 		default:
 			effectivePrompt = h.buildTurnPromptForSession(bot, prompt, isFreshSession, userMsgID, platPath, pendingReceipts, pendingTasks, memSnapshot)
+		}
+
+		// Prompt-cache-friendly focused project context injection for the Main Bot:
+		// inject only on fresh session/seed handoff, target change, or digest change.
+		var (
+			projCtxTracked  bool
+			projCtxTarget   string
+			projCtxDigest   string
+			projCtxCleared  bool
+		)
+		if !isSlashCmd && !isAutoCompact {
+			curTarget := strings.TrimSpace(bot.ProjectTarget)
+			lane.projCtxMu.Lock()
+			prevSessID := lane.lastProjSessID
+			prevHarness := lane.lastProjHarness
+			prevTarget := lane.lastProjTarget
+			prevDigest := lane.lastProjDigest
+			lane.projCtxMu.Unlock()
+
+			if curTarget != "" {
+				projID, nodeID := config.ParseProjectTarget(curTarget)
+				pctxCtx, pctxCancel := context.WithTimeout(ctx, 5*time.Second)
+				pctx, pErr := h.GetProjectContext(pctxCtx, ProjectContextRequest{
+					ProjectID: projID,
+					NodeID:    nodeID,
+				})
+				pctxCancel()
+
+				sameSessionAndTarget := !isFreshSession && handoffKind != handoffSeed &&
+					prevSessID == sess.ID && prevHarness == bot.Harness && prevTarget == curTarget
+				if pErr == nil && pctx != nil && !pctx.IsEmpty() {
+					if !sameSessionAndTarget || (pctx.Digest != "" && prevDigest != pctx.Digest) {
+						if block := strings.TrimSpace(pctx.FormatForCoordinator()); block != "" {
+							effectivePrompt = block + "\n\n" + effectivePrompt
+						}
+						projCtxTracked = true
+						projCtxTarget = curTarget
+						projCtxDigest = pctx.Digest
+					}
+				} else if pErr != nil && !sameSessionAndTarget {
+					note := fmt.Sprintf("[Focused Project: %s — context currently unavailable: %v]", curTarget, pErr)
+					effectivePrompt = note + "\n\n" + effectivePrompt
+					projCtxTracked = true
+					projCtxTarget = curTarget
+					projCtxDigest = ""
+				}
+			} else if prevTarget != "" && prevSessID == sess.ID && prevHarness == bot.Harness && !isFreshSession {
+				note := fmt.Sprintf("[Focused Project cleared — no longer bound to %s]", prevTarget)
+				effectivePrompt = note + "\n\n" + effectivePrompt
+				projCtxCleared = true
+			}
 		}
 
 		var toolMu sync.Mutex
@@ -1746,6 +1815,17 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 
 		if rotatedPrevSessionID != "" && rotatedPrevTurns >= 3 {
 			h.triggerSessionFlushAsync(bot.ID, rotatedPrevSessionID, "cache_rotate")
+		}
+
+		if projCtxTracked {
+			lane.projCtxMu.Lock()
+			lane.lastProjSessID = sess.ID
+			lane.lastProjHarness = bot.Harness
+			lane.lastProjTarget = projCtxTarget
+			lane.lastProjDigest = projCtxDigest
+			lane.projCtxMu.Unlock()
+		} else if projCtxCleared {
+			lane.clearInjectedProjectContext()
 		}
 
 		if !isCompactTurn && h.store != nil && prevTurnCount == 0 && sess.ID != "" && firstExact && firstTotal > 0 {

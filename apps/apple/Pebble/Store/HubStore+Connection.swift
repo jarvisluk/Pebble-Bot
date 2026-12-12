@@ -199,7 +199,7 @@ extension HubStore {
                     let taskList = t.tasks ?? []
                     self.tasks[b.id] = taskList
                     for tk in taskList { self.syncTaskLiveState(tk) }
-                    LiveActivityManager.shared.handleTasks(botId: b.id, tasks: taskList)
+                    LiveActivityManager.shared.handleTasks(botId: b.id, tasks: taskList, botName: b.displayName)
                 }
             }
             Task {

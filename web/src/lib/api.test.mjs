@@ -6,10 +6,12 @@ import {
   api,
   attachProject,
   checkAuthStatus,
+  createBot,
   fetchBotMessages,
   checkoutProject,
   createProject,
   deleteProject,
+  executeClusterJoin,
   fetchBotTasks,
   fetchContextStats,
   fetchProject,
@@ -24,10 +26,12 @@ import {
   isWorktreeUnlandedError,
   landRippleMember,
   landTask,
+  previewClusterJoin,
   retireRippleMember,
   rollbackTask,
   safeHttpsUrl,
   setUnauthorizedHandler,
+  updateBot,
   updateRipple,
   syncProject,
   updateProject,
@@ -538,4 +542,81 @@ test('project API helpers encode project IDs, query params, HTTP methods, and pa
     seen[11].path,
     '/api/projects/pebble-app/diff?from=refs%2Fupstream%2Fheads%2Fmain&to=refs%2Fnodes%2Fmac%2Fheads%2Fmain&maxBytes=1024'
   );
+});
+
+test('createBot, updateBot, previewClusterJoin, and executeClusterJoin encode paths and payloads accurately', async (t) => {
+  const seen = [];
+  mockFetch(t, async (path, init) => {
+    seen.push({ path, method: init.method, body: JSON.parse(init.body) });
+    return jsonResponse({ ok: true });
+  });
+
+  await createBot({
+    id: 'infra',
+    name: 'Infra',
+    harness: 'claude',
+    allowedProjects: ['alpha', 'beta'],
+  });
+  await updateBot('bot/1', { name: 'Updated', allowedProjects: ['alpha'] });
+  await updateBot('bot/1', { allowedProjects: [] });
+  await updateBot('bot/1', { name: 'KeepScope' });
+
+  await previewClusterJoin({
+    peerUrl: 'https://studio.example#token=secret',
+    peerLabel: 'Studio Mac',
+  });
+  await executeClusterJoin({
+    peerUrl: 'https://studio.example',
+    peerToken: 'tok-1',
+    peerId: 'host-studio',
+    botResolutions: {
+      coder: { strategy: 'rename_local', newId: 'coder-mac' },
+    },
+    projectResolutions: {
+      'repo-remote': { strategy: 'unify_remote_id' },
+    },
+  });
+
+  assert.deepEqual(seen, [
+    {
+      path: '/api/bots',
+      method: 'POST',
+      body: { id: 'infra', name: 'Infra', harness: 'claude', allowedProjects: ['alpha', 'beta'] },
+    },
+    {
+      path: '/api/bots/bot%2F1',
+      method: 'PATCH',
+      body: { name: 'Updated', allowedProjects: ['alpha'] },
+    },
+    {
+      path: '/api/bots/bot%2F1',
+      method: 'PATCH',
+      body: { allowedProjects: [] },
+    },
+    {
+      path: '/api/bots/bot%2F1',
+      method: 'PATCH',
+      body: { name: 'KeepScope' },
+    },
+    {
+      path: '/api/cluster/join/preview',
+      method: 'POST',
+      body: { peerUrl: 'https://studio.example#token=secret', peerLabel: 'Studio Mac' },
+    },
+    {
+      path: '/api/cluster/join',
+      method: 'POST',
+      body: {
+        peerUrl: 'https://studio.example',
+        peerToken: 'tok-1',
+        peerId: 'host-studio',
+        botResolutions: {
+          coder: { strategy: 'rename_local', newId: 'coder-mac' },
+        },
+        projectResolutions: {
+          'repo-remote': { strategy: 'unify_remote_id' },
+        },
+      },
+    },
+  ]);
 });

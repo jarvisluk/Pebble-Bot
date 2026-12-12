@@ -23,11 +23,13 @@ struct ChatComposerView: View {
     var onCustomSend: ((String, [String]) async throws -> Void)? = nil
     var onCustomStop: (() async throws -> Void)? = nil
     var onCustomUpdateRuntime: (([String: Any]) async throws -> Void)? = nil
+    var onWillSend: (() -> Void)? = nil
 
     @State private var input = ""
     @State private var sending = false
     @State private var mentions: [MentionCandidate] = []
     @State private var mentionTask: Task<Void, Never>?
+    @State private var pickerPresentTask: Task<Void, Never>?
     @State private var acDismissed = false
     @State private var pendingAttachments: [PendingAttachment] = []
     @State private var showPhotoPicker = false
@@ -276,10 +278,18 @@ struct ChatComposerView: View {
         .padding(.bottom, inDesktopSidebar ? 10 : 8)
         .frame(maxWidth: .infinity)
         .task(id: runtimeOverride?.id ?? botId) {
+            pickerPresentTask?.cancel()
+            pickerPresentTask = nil
             pendingAttachments = []
             mentions = []
             acDismissed = false
             showChatSettings = false
+            showPhotoPicker = false
+            showFileImporter = false
+        }
+        .onDisappear {
+            pickerPresentTask?.cancel()
+            pickerPresentTask = nil
         }
         .onChange(of: openSettingsTrigger) { _, n in
             if n > 0 {
@@ -302,15 +312,22 @@ struct ChatComposerView: View {
             }
         }
         #if os(iOS)
-        .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItems, maxSelectionCount: 5, matching: .images)
+        .background {
+            Color.clear
+                .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItems, maxSelectionCount: 5, matching: .images)
+        }
         .onChange(of: selectedPhotoItems) { _, items in
             guard !items.isEmpty else { return }
             let picked = items
             selectedPhotoItems = []
+            sendErr = ""
             let ts = Int(Date().timeIntervalSince1970)
             for (idx, item) in picked.enumerated() {
                 Task {
-                    guard let raw = try? await item.loadTransferable(type: Data.self) else { return }
+                    guard let raw = try? await item.loadTransferable(type: Data.self) else {
+                        sendErr = hub.t("uploadFailed")
+                        return
+                    }
                     let norm = await Task.detached(priority: .userInitiated) {
                         hubNormalizeWebImageData(raw, filename: "photo_\(ts)_\(idx).jpg", mimeType: "image/jpeg")
                     }.value
@@ -319,9 +336,20 @@ struct ChatComposerView: View {
             }
         }
         #endif
-        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-            guard case .success(let urls) = result else { return }
-            importFileURLs(urls)
+        .background {
+            Color.clear
+                .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+                    switch result {
+                    case .success(let urls):
+                        sendErr = ""
+                        importFileURLs(urls)
+                    case .failure(let err):
+                        let nsErr = err as NSError
+                        if nsErr.domain != NSCocoaErrorDomain || nsErr.code != NSUserCancelledError {
+                            sendErr = errText(err, hub.t("uploadFailed"))
+                        }
+                    }
+                }
         }
         .sensoryFeedback(.impact(weight: .light), trigger: sendFeedbackSeq)
         .sensoryFeedback(.impact(weight: .medium), trigger: stopFeedbackSeq)
@@ -373,8 +401,12 @@ struct ChatComposerView: View {
             HStack(alignment: .center, spacing: 6) {
                 #if os(iOS)
                 Menu {
-                    Button { showPhotoPicker = true } label: { Label(hub.t("photoLibrary"), systemImage: "photo") }
-                    Button { showFileImporter = true } label: { Label(hub.t("chooseFile"), systemImage: "doc") }
+                    Button {
+                        schedulePickerPresentation { showPhotoPicker = true }
+                    } label: { Label(hub.t("photoLibrary"), systemImage: "photo") }
+                    Button {
+                        schedulePickerPresentation { showFileImporter = true }
+                    } label: { Label(hub.t("chooseFile"), systemImage: "doc") }
                     if clipboardHasAttachments {
                         Button { pasteFromClipboard() } label: { Label(hub.t("pasteClipboard"), systemImage: "doc.on.clipboard") }
                     }
@@ -529,6 +561,15 @@ struct ChatComposerView: View {
 
     private static let maxAttachmentBytes = 50 * 1024 * 1024
 
+    private func schedulePickerPresentation(_ present: @escaping @MainActor () -> Void) {
+        pickerPresentTask?.cancel()
+        pickerPresentTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(160))
+            guard !Task.isCancelled else { return }
+            present()
+        }
+    }
+
     private func pasteFromClipboard() {
         guard let (urls, images) = hubExtractPasteboardAttachments() else { return }
         if !urls.isEmpty { importFileURLs(urls) }
@@ -656,6 +697,7 @@ struct ChatComposerView: View {
         input = ""
         pendingAttachments = []
         sendFeedbackSeq += 1
+        onWillSend?()
         send(text, mediaIds: readyMediaIds, restore: true, restoreAttachments: sentAttachments)
     }
 

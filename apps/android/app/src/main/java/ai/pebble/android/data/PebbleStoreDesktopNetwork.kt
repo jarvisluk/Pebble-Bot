@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import ai.pebble.android.i18n.L
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -212,9 +214,13 @@ internal fun PebbleStore.makeDesktopV2VideoWsUrlImpl(
     return sb.toString()
 }
 
-internal fun PebbleStore.makeDesktopV2ControlWsUrlImpl(target: String): String? {
+internal fun PebbleStore.makeDesktopV2ControlWsUrlImpl(target: String, clientId: String? = null): String? {
     val wsBase = wsBaseUrl() ?: return null
-    val suffix = if (isCellularNetworkImpl()) "&net=cellular" else ""
+    val suffix = buildString {
+        if (isCellularNetworkImpl()) append("&net=cellular")
+        val cid = clientId?.trim().orEmpty()
+        if (cid.isNotEmpty()) append("&clientId=").append(encodeURIComponent(cid))
+    }
     return "$wsBase/api/desktop/v2/control/ws?target=${encodeURIComponent(target)}$suffix"
 }
 
@@ -262,6 +268,24 @@ internal suspend fun PebbleStore.fetchClusterStatusImpl(): ClusterStatus {
     val st = api.call<ClusterStatus>("/api/cluster/status")
     clusterStatus = st
     return st
+}
+
+internal suspend fun PebbleStore.previewClusterJoinImpl(
+    req: ClusterJoinPreviewRequest,
+): ClusterJoinPreviewResponse = api.previewClusterJoin(req)
+
+internal suspend fun PebbleStore.joinClusterImpl(
+    req: ClusterJoinRequest,
+): ClusterJoinResponse {
+    val res = api.joinCluster(req)
+    coroutineScope {
+        val c = async { runCatching { fetchClusterStatus() } }
+        val cf = async { runCatching { fetchSyncConflicts(diff = false) } }
+        val b = async { runCatching { refreshBots() } }
+        val pr = async { if (supports("projects")) runCatching { refreshProjects() } }
+        c.await(); cf.await(); b.await(); pr.await()
+    }
+    return res
 }
 
 internal suspend fun PebbleStore.reorderClusterHostsImpl(hostIds: List<String>) {

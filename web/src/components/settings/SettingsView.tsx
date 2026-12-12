@@ -62,6 +62,7 @@ interface SettingsViewProps {
   onLoadModels: (harness: string, force?: boolean) => Promise<string[]>;
   onResetModels: () => void;
   onOpenDesktopTarget: (target: string) => void;
+  onClusterJoined?: () => Promise<void> | void;
   onReopenUnbox: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   saveRef?: React.MutableRefObject<(() => Promise<boolean>) | null>;
@@ -107,6 +108,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onLoadModels,
   onResetModels,
   onOpenDesktopTarget,
+  onClusterJoined,
   onReopenUnbox,
   onDirtyChange,
   saveRef,
@@ -338,6 +340,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onToast={onToast}
               onConfirm={onConfirm}
               onOpenDesktopTarget={onOpenDesktopTarget}
+              onClusterJoined={onClusterJoined}
             />
           )}
           {tab === 'projects' && (

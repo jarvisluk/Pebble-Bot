@@ -71,6 +71,7 @@ interface ChatComposerProps {
   onApplyMention: (item: MentionCandidate) => void;
   placeholder?: string;
   openSettingsTrigger?: number;
+  queuedCount?: number;
   topDock?: React.ReactNode;
 }
 
@@ -119,6 +120,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   onApplyMention,
   placeholder,
   openSettingsTrigger,
+  queuedCount = 0,
   topDock,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
@@ -274,6 +276,19 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   return (
     <div ref={composerWrapRef} className="composer-wrap">
       {topDock}
+      {queuedCount > 0 && (
+        <div className="composer-status-row">
+          <span
+            className="composer-queued-pill"
+            role="status"
+            aria-live="polite"
+            data-testid={inDesktopSidebar ? undefined : 'chat.composer.queued'}
+          >
+            <span className="composer-queued-dot" aria-hidden="true" />
+            <span>{t('botQueuedCount', { n: queuedCount })}</span>
+          </span>
+        </div>
+      )}
       {attachments.length > 0 && (
         <div className="composer-attachments">
           {(() => {

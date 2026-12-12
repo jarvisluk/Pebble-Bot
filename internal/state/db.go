@@ -318,6 +318,9 @@ CREATE TABLE IF NOT EXISTS ripples (
   goal                 TEXT NOT NULL DEFAULT '',
   status               TEXT NOT NULL DEFAULT 'active',
   workdir              TEXT NOT NULL DEFAULT '',
+  device_id            TEXT NOT NULL DEFAULT '',
+  project_id           TEXT NOT NULL DEFAULT '',
+  workspace_id         TEXT NOT NULL DEFAULT '',
   repo_root            TEXT NOT NULL DEFAULT '',
   target_branch        TEXT NOT NULL DEFAULT '',
   target_worktree_path TEXT NOT NULL DEFAULT '',
@@ -873,6 +876,9 @@ func ensureRipplesWorktreeColumns(db *sql.DB) error {
 		def  string
 	}{
 		{"workdir", "TEXT NOT NULL DEFAULT ''"},
+		{"device_id", "TEXT NOT NULL DEFAULT ''"},
+		{"project_id", "TEXT NOT NULL DEFAULT ''"},
+		{"workspace_id", "TEXT NOT NULL DEFAULT ''"},
 		{"repo_root", "TEXT NOT NULL DEFAULT ''"},
 		{"target_branch", "TEXT NOT NULL DEFAULT ''"},
 		{"target_worktree_path", "TEXT NOT NULL DEFAULT ''"},

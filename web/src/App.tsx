@@ -1429,6 +1429,11 @@ export default function App() {
                 openStageShell();
               }
             }}
+            onClusterJoined={async () => {
+              setClusterRefreshSeq((n) => n + 1);
+              setProjectRefreshSeq((n) => n + 1);
+              await Promise.allSettled([loadBots(), loadSettings(), refreshNodes()]);
+            }}
             onReopenUnbox={() => {
               closeAllOverlays();
               setView('chat');

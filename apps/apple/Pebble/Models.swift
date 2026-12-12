@@ -431,8 +431,10 @@ struct BotStatus: Codable, Identifiable, Hashable {
     var modelInherited: Bool?
     var privateSessions: Bool?
     var desktopTarget: String?
+    var projectTarget: String?
     var browserMode: String?
     var permissionMode: String?
+    var allowedProjects: [String]?
     var archivedSessions: Int?
     var busy: Bool?
     var compacting: Bool?
@@ -899,8 +901,13 @@ struct NodeInfo: Codable, Identifiable, Hashable {
 struct ScreenState: Codable, Hashable {
     var target: String?
     var owner: String?
+    var ownerClientId: String?
+    var ownerClientName: String?
     var botId: String?
     var botName: String?
+    var taskId: String?
+    var originHostId: String?
+    var since: String?
 }
 
 struct TakeoverRequest: Codable, Identifiable, Hashable {
@@ -1237,6 +1244,9 @@ struct PendingQuestion: Codable, Identifiable, Hashable {
     var botId: String
     var botName: String?
     var taskId: String?
+    var taskAlias: String?
+    var taskTitle: String?
+    var rippleId: String?
     var deviceId: String?
     var title: String?
     var fields: [QuestionField]
@@ -1257,6 +1267,9 @@ struct PendingApproval: Codable, Identifiable, Hashable {
     var botId: String
     var botName: String?
     var taskId: String?
+    var taskAlias: String?
+    var taskTitle: String?
+    var rippleId: String?
     var deviceId: String?
     var toolName: String
     var kind: String?
@@ -1612,6 +1625,275 @@ struct ClusterStatus: Decodable, Equatable {
     var conflicts: [SyncConflictDetail]?
     var lastMergeSummary: String?
     var lastMergedAt: String?
+}
+
+struct ClusterManifestHost: Codable, Identifiable, Hashable {
+    var hostId: String
+    var name: String?
+    var os: String?
+    var arch: String?
+    var priority: Int?
+    var url: String?
+    var addresses: [String]?
+    var pubKey: String?
+
+    var id: String { hostId }
+}
+
+struct ClusterManifest: Codable, Equatable, Hashable {
+    var clusterId: String?
+    var epoch: Int64?
+    var prevHash: String?
+    var rootPubKey: String?
+    var updatedAt: String?
+    var hosts: [ClusterManifestHost]?
+    var revokedHostIds: [String]?
+    var signature: String?
+}
+
+struct BotMergeItem: Codable, Identifiable, Hashable {
+    var botId: String
+    var classification: String
+    var localName: String?
+    var remoteName: String?
+    var localDescription: String?
+    var remoteDescription: String?
+    var localScheduleCount: Int?
+    var remoteScheduleCount: Int?
+    var remoteUpdatedAt: String?
+    var suggestedRenameId: String?
+    var defaultStrategy: String?
+    var strategyOptions: [String]?
+    var diffFields: [String]?
+
+    var id: String { botId }
+
+    var displayName: String {
+        let r = (remoteName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !r.isEmpty { return r }
+        let l = (localName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !l.isEmpty { return l }
+        return botId
+    }
+
+    var isCollision: Bool {
+        classification == "collision" || !(strategyOptions ?? []).isEmpty
+    }
+}
+
+struct ProjectMergeItem: Codable, Identifiable, Hashable {
+    var projectId: String
+    var localProjectId: String?
+    var remoteProjectId: String?
+    var classification: String
+    var localName: String?
+    var remoteName: String?
+    var localRootCommit: String?
+    var remoteRootCommit: String?
+    var suggestion: String?
+    var suggestedRenameId: String?
+    var defaultStrategy: String?
+    var strategyOptions: [String]?
+
+    var id: String {
+        "\(projectId)|\(localProjectId ?? "")|\(remoteProjectId ?? "")|\(classification)"
+    }
+
+    var resolutionKey: String {
+        if let rid = remoteProjectId?.trimmingCharacters(in: .whitespacesAndNewlines), !rid.isEmpty {
+            return rid
+        }
+        return projectId
+    }
+
+    var displayName: String {
+        let r = (remoteName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !r.isEmpty { return r }
+        let l = (localName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !l.isEmpty { return l }
+        return projectId
+    }
+
+    var isCollision: Bool {
+        classification == "id_collision_different_repo"
+            || classification == "same_repo_different_id"
+            || !(strategyOptions ?? []).isEmpty
+    }
+}
+
+struct JoinMergeSummary: Codable, Equatable, Hashable {
+    var botsAddFromRemote: Int
+    var botsKeepLocalOnly: Int
+    var botsIdentical: Int
+    var botsCollision: Int
+    var projectsAddFromRemote: Int
+    var projectsKeepLocalOnly: Int
+    var projectsIdentical: Int
+    var projectsUpdateFromRemote: Int
+    var projectsIdCollisionDifferentRepo: Int
+    var projectsSameRepoDifferentId: Int
+    var requiresResolution: Bool
+
+    init(
+        botsAddFromRemote: Int = 0,
+        botsKeepLocalOnly: Int = 0,
+        botsIdentical: Int = 0,
+        botsCollision: Int = 0,
+        projectsAddFromRemote: Int = 0,
+        projectsKeepLocalOnly: Int = 0,
+        projectsIdentical: Int = 0,
+        projectsUpdateFromRemote: Int = 0,
+        projectsIdCollisionDifferentRepo: Int = 0,
+        projectsSameRepoDifferentId: Int = 0,
+        requiresResolution: Bool = false
+    ) {
+        self.botsAddFromRemote = botsAddFromRemote
+        self.botsKeepLocalOnly = botsKeepLocalOnly
+        self.botsIdentical = botsIdentical
+        self.botsCollision = botsCollision
+        self.projectsAddFromRemote = projectsAddFromRemote
+        self.projectsKeepLocalOnly = projectsKeepLocalOnly
+        self.projectsIdentical = projectsIdentical
+        self.projectsUpdateFromRemote = projectsUpdateFromRemote
+        self.projectsIdCollisionDifferentRepo = projectsIdCollisionDifferentRepo
+        self.projectsSameRepoDifferentId = projectsSameRepoDifferentId
+        self.requiresResolution = requiresResolution
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case botsAddFromRemote, botsKeepLocalOnly, botsIdentical, botsCollision
+        case projectsAddFromRemote, projectsKeepLocalOnly, projectsIdentical
+        case projectsUpdateFromRemote, projectsIdCollisionDifferentRepo, projectsSameRepoDifferentId
+        case requiresResolution
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        botsAddFromRemote = (try? c.decodeIfPresent(Int.self, forKey: .botsAddFromRemote)) ?? 0
+        botsKeepLocalOnly = (try? c.decodeIfPresent(Int.self, forKey: .botsKeepLocalOnly)) ?? 0
+        botsIdentical = (try? c.decodeIfPresent(Int.self, forKey: .botsIdentical)) ?? 0
+        botsCollision = (try? c.decodeIfPresent(Int.self, forKey: .botsCollision)) ?? 0
+        projectsAddFromRemote = (try? c.decodeIfPresent(Int.self, forKey: .projectsAddFromRemote)) ?? 0
+        projectsKeepLocalOnly = (try? c.decodeIfPresent(Int.self, forKey: .projectsKeepLocalOnly)) ?? 0
+        projectsIdentical = (try? c.decodeIfPresent(Int.self, forKey: .projectsIdentical)) ?? 0
+        projectsUpdateFromRemote = (try? c.decodeIfPresent(Int.self, forKey: .projectsUpdateFromRemote)) ?? 0
+        projectsIdCollisionDifferentRepo = (try? c.decodeIfPresent(Int.self, forKey: .projectsIdCollisionDifferentRepo)) ?? 0
+        projectsSameRepoDifferentId = (try? c.decodeIfPresent(Int.self, forKey: .projectsSameRepoDifferentId)) ?? 0
+        requiresResolution = (try? c.decodeIfPresent(Bool.self, forKey: .requiresResolution)) ?? false
+    }
+
+    var totalNew: Int { botsAddFromRemote + projectsAddFromRemote + projectsUpdateFromRemote }
+    var totalLocalOnly: Int { botsKeepLocalOnly + projectsKeepLocalOnly }
+    var totalIdentical: Int { botsIdentical + projectsIdentical }
+    var totalConflicts: Int { botsCollision + projectsIdCollisionDifferentRepo + projectsSameRepoDifferentId }
+}
+
+struct JoinMergePlan: Codable, Equatable, Hashable {
+    var localHostId: String
+    var remoteHostId: String?
+    var generatedAt: String?
+    var bots: [BotMergeItem]
+    var projects: [ProjectMergeItem]
+    var summary: JoinMergeSummary
+
+    enum CodingKeys: String, CodingKey {
+        case localHostId, remoteHostId, generatedAt, bots, projects, summary
+    }
+
+    init(
+        localHostId: String = "",
+        remoteHostId: String? = nil,
+        generatedAt: String? = nil,
+        bots: [BotMergeItem] = [],
+        projects: [ProjectMergeItem] = [],
+        summary: JoinMergeSummary = JoinMergeSummary()
+    ) {
+        self.localHostId = localHostId
+        self.remoteHostId = remoteHostId
+        self.generatedAt = generatedAt
+        self.bots = bots
+        self.projects = projects
+        self.summary = summary
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        localHostId = (try? c.decodeIfPresent(String.self, forKey: .localHostId)) ?? ""
+        remoteHostId = try? c.decodeIfPresent(String.self, forKey: .remoteHostId)
+        generatedAt = try? c.decodeIfPresent(String.self, forKey: .generatedAt)
+        bots = (try? c.decodeIfPresent([BotMergeItem].self, forKey: .bots)) ?? []
+        projects = (try? c.decodeIfPresent([ProjectMergeItem].self, forKey: .projects)) ?? []
+        summary = (try? c.decodeIfPresent(JoinMergeSummary.self, forKey: .summary)) ?? JoinMergeSummary()
+    }
+}
+
+struct JoinResolutionChoice: Codable, Equatable, Hashable {
+    var strategy: String
+    var newId: String?
+}
+
+struct ClusterJoinPreviewRequest: Encodable {
+    var peerUrl: String
+    var peerToken: String?
+    var peerId: String?
+    var peerLabel: String?
+}
+
+struct ClusterJoinRequest: Encodable {
+    var peerUrl: String
+    var peerToken: String?
+    var peerId: String?
+    var peerLabel: String?
+    var priority: Int?
+    var botResolutions: [String: JoinResolutionChoice]?
+    var projectResolutions: [String: JoinResolutionChoice]?
+}
+
+struct ClusterJoinPreviewResponse: Decodable {
+    var ok: Bool?
+    var dryRun: Bool?
+    var remoteHostId: String?
+    var plan: JoinMergePlan
+    var remoteManifest: ClusterManifest?
+}
+
+struct ClusterJoinPeerInfo: Decodable {
+    var id: String?
+    var label: String?
+    var url: String?
+    var priority: Int?
+}
+
+struct ClusterJoinAppliedResult: Decodable {
+    var changed: Bool?
+    var added: [String]?
+    var updated: [String]?
+    var deleted: [String]?
+    var skippedBots: [String]?
+}
+
+struct ClusterSyncSummary: Decodable {
+    var direction: String?
+    var peerUrl: String?
+    var portableBots: Int?
+    var configChanged: Bool?
+    var filesChecked: Int?
+    var filesSynced: Int?
+    var messagesSynced: Int?
+    var sessionsSynced: Int?
+    var routineRunsSynced: Int?
+    var conflicts: [String]?
+    var completedAt: String?
+}
+
+struct ClusterJoinResponse: Decodable {
+    var ok: Bool?
+    var peer: ClusterJoinPeerInfo?
+    var plan: JoinMergePlan?
+    var applied: ClusterJoinAppliedResult?
+    var pull: ClusterSyncSummary?
+    var push: ClusterSyncSummary?
+    var manifest: ClusterManifest?
 }
 
 struct ActiveTargetResp: Decodable {

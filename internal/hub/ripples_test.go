@@ -297,15 +297,17 @@ func TestRippleWorktreeDirtyInheritLandConflictAndRetireGuard(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	r, err := h.CreateRipple(ctx, RippleCreateRequest{BotID: "ops", Title: "WT Test", Goal: "Test dirty worktree + land"})
+	r, err := h.CreateRipple(ctx, RippleCreateRequest{BotID: "ops", Title: "WT Test", Goal: "Test dirty worktree + land", LandToMain: true})
 	if err != nil {
 		t.Fatal(err)
 	}
+	includeDirty := true
 	members, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{
-		Alias:     "editor",
-		Role:      state.TaskRoleWorker,
-		Isolation: state.TaskIsolationWorktree,
-		Brief:     "Create feature.txt",
+		Alias:        "editor",
+		Role:         state.TaskRoleWorker,
+		Isolation:    state.TaskIsolationWorktree,
+		IncludeDirty: &includeDirty,
+		Brief:        "Create feature.txt",
 	})
 	if err != nil {
 		t.Fatalf("AddRippleMembers: %v", err)
@@ -1288,10 +1290,11 @@ func TestRippleCloseSafeCleanupAndCoordinatorReminder(t *testing.T) {
 	ctx := context.Background()
 
 	r, err := h.CreateRipple(ctx, RippleCreateRequest{
-		BotID:   "ops",
-		Title:   "Safe Close",
-		Goal:    "Verify clean vs dirty cleanup on close",
-		Workdir: repo,
+		BotID:      "ops",
+		Title:      "Safe Close",
+		Goal:       "Verify clean vs dirty cleanup on close",
+		Workdir:    repo,
+		LandToMain: true,
 	})
 	if err != nil {
 		t.Fatal(err)

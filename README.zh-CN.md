@@ -294,11 +294,11 @@ macOS 桌面端采用「系统 `PATH` 优先、App 内置 `Contents/Resources/bi
 | 命令 | 说明 |
 | --- | --- |
 | `pebble serve [-config path]` | 启动内嵌 Web UI、HTTP/SSE API 与定时调度器 |
-| `pebble chat [-config path] [bot]` | 在终端与指定 Bot 交互对话（支持 `/status`、`/reset`、`/bots`、`/ask`、`/exit`） |
+| `pebble chat [-config path] [bot]` | 在终端与指定 Bot 交互对话（支持 `/status`、`/reset`、`/bots`、`/mode`、`/project`、`/ask`、`/exit`） |
 | `pebble status [-config path]` | 查看所有已配置 Bot、工作区路径与持久化 Session 统计 |
 | `pebble connect [-listen addr] <link>` | 通过 Tailcat 链接将远端 `pebble` 映射到本地地址（默认 `127.0.0.1:3790`） |
 | `pebble mcp [--hub-url url] [--bot-id id] [--config path] [--toolset core\|full]` | 启动 stdio MCP 服务（默认暴露 10 个核心工具，`--toolset full` 或 `PEBBLE_MCP_TOOLSET=full` 暴露全量工具） |
-| `pebble <bot\|settings\|session\|cache\|memory\|stage\|task\|routine\|node\|desktop> ...` | 对接运行中 Hub API 的全量 JSON CLI 超集（自动发现 `.pebble/context.json`、环境变量或工作区 MCP 配置） |
+| `pebble <bot\|settings\|session\|cache\|memory\|stage\|task\|ripple\|worktree\|routine\|project\|node\|desktop> ...` | 对接运行中 Hub API 的全量 JSON CLI 超集（自动发现 `.pebble/context.json`、环境变量或工作区 MCP 配置） |
 
 ### HTTP / SSE API（默认仅监听 `127.0.0.1:3789`）
 
@@ -308,7 +308,8 @@ macOS 桌面端采用「系统 `PATH` 优先、App 内置 `Contents/Resources/bi
 - `GET  /api/bots`（或 `/api/status`）：查看所有 Bot 状态与会话统计
 - `POST /api/bots`：热创建新 Bot
 - `GET  /api/bots/{id}`：查看 Bot 详情与 `AGENTS.md` 全文
-- `PATCH /api/bots/{id}`：在线修改 Bot 名称、简介、Harness 或模型
+- `PATCH /api/bots/{id}`：在线修改 Bot 名称、简介、Harness、模型、绑定屏幕或焦点项目（`projectTarget`）
+- `GET  /api/projects/{id}/context`、`GET /api/project-context`：从本地挂载、远端节点或 Hub 裸仓库镜像读取项目的 `AGENTS.md`/`CLAUDE.md`、规则、技能、子代理与关键文档索引
 - `GET  /api/bots/{id}/messages`：获取持久化聊天记录（支持 `?limit=`）
 - `POST /api/bots/{id}/message`：发送消息（支持 `fromBotId` / `hop` 跨 Bot 调用）
 - `POST /api/bots/{id}/interrupt`：中断该 Bot 正在执行的轮次

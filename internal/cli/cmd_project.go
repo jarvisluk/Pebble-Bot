@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,7 +16,7 @@ import (
 
 func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: pebble project <list|get|create|add|init|update|delete|remove|attach|checkout|sync|status|log|diff> [flags]")
+		return errors.New("usage: pebble project <list|get|create|add|init|update|delete|remove|attach|checkout|sync|status|log|diff|context> [flags]")
 	}
 	action := args[0]
 	rest := args[1:]
@@ -83,7 +84,7 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 			return err
 		}
 		c := resolveClient(co, cwd)
-		if err := c.Check(pebbleapi.CapProjectAdmin, "project "+action); err != nil {
+		if err := c.Check(pebbleapi.CapProjectRegister, "project "+action); err != nil {
 			return err
 		}
 		visited := map[string]bool{}
@@ -93,8 +94,9 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 			*id = fs.Arg(0)
 		}
 		pid := strings.TrimSpace(*id)
-		if pid == "" {
-			return errors.New("--id is required")
+		hasMount := strings.TrimSpace(*attachPath) != "" || strings.TrimSpace(*attachWorkspaceID) != ""
+		if pid == "" && strings.TrimSpace(*name) == "" && !hasMount {
+			return errors.New("--id, --name, or --attach-path is required")
 		}
 		if visited["interval"] && *interval < 0 {
 			return errors.New("--interval must be >= 0")
@@ -333,7 +335,7 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 			return err
 		}
 		c := resolveClient(co, cwd)
-		if err := c.Check(pebbleapi.CapProjectAdmin, "project attach"); err != nil {
+		if err := c.Check(pebbleapi.CapProjectRegister, "project attach"); err != nil {
 			return err
 		}
 		visited := map[string]bool{}
@@ -551,8 +553,67 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		}
 		return writeJSONOut(stdout, body)
 
+	case "context":
+		fs := newSubFlagSet("project context", stderr, &co)
+		id := fs.String("id", "", "project ID")
+		nodeID := fs.String("node", "", "optional target node ID (default auto: local -> online node -> Hub mirror)")
+		workspaceID := fs.String("workspace-id", "", "optional workspace ID on the target node")
+		path := fs.String("path", "", "optional directory path on local host or target node")
+		ref := fs.String("ref", "", "optional Git ref to read from Hub mirror (e.g. refs/nodes/<node>/heads/<branch>)")
+		maxChars := fs.Int("max-chars", 0, "optional max instruction characters budget")
+		format := fs.String("format", "markdown", "output format (markdown|json)")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		c := resolveClient(co, cwd)
+		if err := c.Check(pebbleapi.CapProjectRead, "project context"); err != nil {
+			return err
+		}
+		if *id == "" && fs.NArg() > 0 {
+			*id = fs.Arg(0)
+		}
+		pid := strings.TrimSpace(*id)
+		nID := strings.TrimSpace(*nodeID)
+		wsID := strings.TrimSpace(*workspaceID)
+		p := resolveLocalProjectPath(*path, nID, cwd)
+		if pid == "" && wsID == "" && p == "" {
+			return errors.New("--id, --workspace-id, or --path is required")
+		}
+		if *maxChars < 0 {
+			return errors.New("--max-chars must be >= 0")
+		}
+		fmtMode := strings.ToLower(strings.TrimSpace(*format))
+		if fmtMode != "" && fmtMode != "markdown" && fmtMode != "md" && fmtMode != "json" {
+			return fmt.Errorf("invalid --format %q (expected markdown or json)", *format)
+		}
+		body, err := c.GetProjectContext(ctx, pebbleapi.ProjectContextRequest{
+			ProjectID:   pid,
+			NodeID:      nID,
+			WorkspaceID: wsID,
+			Path:        p,
+			Ref:         strings.TrimSpace(*ref),
+			MaxChars:    *maxChars,
+		})
+		if err != nil {
+			return err
+		}
+		if fmtMode == "json" {
+			return writeJSONOut(stdout, body)
+		}
+		var pctx project.ProjectContext
+		if err := json.Unmarshal(body, &pctx); err != nil {
+			return writeJSONOut(stdout, body)
+		}
+		md := pctx.FormatForCoordinator()
+		if md == "" {
+			_, err = fmt.Fprintln(stdout, "(no project instructions, rules, skills, or key docs found)")
+			return err
+		}
+		_, err = fmt.Fprintln(stdout, md)
+		return err
+
 	default:
-		return fmt.Errorf("unknown project action %q (expected list|get|create|add|init|update|delete|remove|attach|checkout|sync|status|log|diff)", action)
+		return fmt.Errorf("unknown project action %q (expected list|get|create|add|init|update|delete|remove|attach|checkout|sync|status|log|diff|context)", action)
 	}
 }
 

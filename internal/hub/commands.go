@@ -29,6 +29,7 @@ func (h *Hub) ListBotCommands(ctx context.Context, botID string) ([]harness.Slas
 		{Name: "status", Description: "Show current session status and cost", Source: "hub"},
 		{Name: "bots", Description: "List all bots", Source: "hub"},
 		{Name: "mode", Description: "View or switch permission mode", ArgumentHint: "[auto|ask|plan]", Source: "hub"},
+		{Name: "project", Description: "View or bind focused project context", ArgumentHint: "[project[@node]|off]", Source: "hub"},
 		{Name: "ask", Description: "Delegate a task to another bot", ArgumentHint: "<bot> <message>", Source: "hub"},
 		{Name: "reset", Description: "Archive current session and start fresh", Source: "hub"},
 	}

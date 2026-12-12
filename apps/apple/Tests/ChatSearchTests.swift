@@ -100,9 +100,6 @@ enum ChatSearchTests {
         expectEqual(ChatSearchLogic.nextAwayFromBottom(current: false, zone: .far), true, "far enters away")
         expectEqual(ChatSearchLogic.nextAwayFromBottom(current: true, zone: .middle), true, "middle keeps true")
         expectEqual(ChatSearchLogic.nextAwayFromBottom(current: true, zone: .nearBottom), false, "nearBottom exits away")
-        expectEqual(ChatSearchLogic.shouldAutoFollow(awayFromBottom: false, forced: false), true, "near bottom follows")
-        expectEqual(ChatSearchLogic.shouldAutoFollow(awayFromBottom: true, forced: false), false, "away does not follow")
-        expectEqual(ChatSearchLogic.shouldAutoFollow(awayFromBottom: true, forced: true), true, "own send follows")
 
         print("ChatSearchTests: \(passed) passed, \(failed) failed")
         if failed > 0 {
