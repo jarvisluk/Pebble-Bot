@@ -390,9 +390,9 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
           if (e.target === e.currentTarget && !rtSaving) setFormOpen(false);
         }}
       >
-        <div className="dlg rt-set-form-dlg">
-          <div className="dlg-hd">
-            <h2>{isEditing ? rtName || t('rtEditBtn') : t('rtAddForBot')}</h2>
+        <div className="dlg">
+          <div className="dlg-h row-between">
+            <h3>{isEditing ? rtName || t('rtEditBtn') : t('rtAddForBot')}</h3>
             <button
               type="button"
               className="ghost"
@@ -403,7 +403,7 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
               ×
             </button>
           </div>
-          <div className="stack">
+          <div className="dlg-b">
             {rtFormErr && <div className="msg-err">{rtFormErr}</div>}
             <div className="fld">
               <label htmlFor="setRtBot">{t('rtBotField')}</label>
@@ -652,7 +652,7 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
               {t('rtEnabled')}
             </label>
           </div>
-          <div className="dlg-ft">
+          <div className="dlg-f">
             <button type="button" className="btn" disabled={rtSaving} onClick={() => setFormOpen(false)}>
               {t('cancel')}
             </button>
