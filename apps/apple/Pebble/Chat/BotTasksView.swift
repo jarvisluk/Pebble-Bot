@@ -409,8 +409,11 @@ struct BotTasksSection: View {
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             .background(cardFill, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
-        .task(id: botId) {
+        .onChange(of: botId) { _, _ in
             showAll = false
+        }
+        .task(id: "\(botId)-\(hub.isConnected)") {
+            guard hub.isConnected else { return }
             await reload()
         }
     }

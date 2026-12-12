@@ -38,6 +38,7 @@ export const VALID_SETTINGS_TABS: readonly SettingsTab[] = [
   'models',
   'context',
   'memory',
+  'routines',
   'desktop',
   'remote',
   'projects',

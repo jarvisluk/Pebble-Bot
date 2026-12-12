@@ -506,18 +506,12 @@ export function useHubEvents(opts: UseHubEventsOpts) {
       optsRef.current.setApprovals(payload?.items || []);
     });
 
-    on('routine_updated', ({ botId }: { botId?: string }) => {
-      const cur = optsRef.current;
-      if (cur.panelOpenRef.current && cur.panelDetailRef.current?.id === botId) {
-        cur.setRoutineRefreshSeq((n) => n + 1);
-      }
+    on('routine_updated', () => {
+      optsRef.current.setRoutineRefreshSeq((n) => n + 1);
     });
 
-    on('routine_run', ({ payload: run }: { payload?: { botId?: string } }) => {
-      const cur = optsRef.current;
-      if (run?.botId && cur.panelOpenRef.current && cur.panelDetailRef.current?.id === run.botId) {
-        cur.setRoutineRefreshSeq((n) => n + 1);
-      }
+    on('routine_run', () => {
+      optsRef.current.setRoutineRefreshSeq((n) => n + 1);
     });
 
     on('settings_changed', () => {

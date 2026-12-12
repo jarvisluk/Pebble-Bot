@@ -553,6 +553,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
           <button
             type="button"
+            className={`snav-item${settingsTab === 'routines' ? ' on' : ''}`}
+            role="tab"
+            aria-selected={settingsTab === 'routines'}
+            data-stab="routines"
+            onClick={() => onSwitchSettingsTab('routines')}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 7v5l3 2" />
+            </svg>
+            <span>{t('tabRoutines')}</span>
+          </button>
+          <button
+            type="button"
             className={`snav-item${settingsTab === 'desktop' ? ' on' : ''}`}
             role="tab"
             aria-selected={settingsTab === 'desktop'}

@@ -15,7 +15,24 @@ import (
 	"bot-hub/internal/config"
 )
 
-const acpControlRPCTimeout = 15 * time.Second
+const (
+	acpControlRPCTimeout  = 30 * time.Second
+	acpSessionOpenTimeout = 60 * time.Second
+)
+
+func formatACPTimeoutError(prefix, method string, timeout time.Duration, stderr string, err error) error {
+	if prefix == "" {
+		prefix = "acp"
+	}
+	detail := strings.TrimSpace(stderr)
+	if len(detail) > 240 {
+		detail = strings.TrimSpace(detail[len(detail)-240:])
+	}
+	if detail != "" {
+		return fmt.Errorf("%s %s timed out after %s (%s): %w", prefix, method, timeout, detail, err)
+	}
+	return fmt.Errorf("%s %s timed out after %s: %w", prefix, method, timeout, err)
+}
 
 type acpRPCError struct {
 	prefix  string
@@ -807,15 +824,38 @@ type acpSessionInfo struct {
 type acpClient struct {
 	*lineProc
 	acpTurnState
-	logPrefix      string
-	onInitLine     func([]byte) error
-	workspace      string
-	sessionID      string
-	envDigest      string
-	nextID         atomic.Int64
-	availableModes map[string]bool
-	appliedMode    string
-	bypassSession  bool
+	logPrefix          string
+	onInitLine         func([]byte) error
+	workspace          string
+	sessionID          string
+	envDigest          string
+	nextID             atomic.Int64
+	availableModes     map[string]bool
+	appliedMode        string
+	bypassSession      bool
+	sessionOpenTimeout time.Duration
+	controlRPCTimeout  time.Duration
+}
+
+func (c *acpClient) effectiveSessionOpenTimeout() time.Duration {
+	if c != nil && c.sessionOpenTimeout > 0 {
+		return c.sessionOpenTimeout
+	}
+	return acpSessionOpenTimeout
+}
+
+func (c *acpClient) effectiveControlRPCTimeout() time.Duration {
+	if c != nil && c.controlRPCTimeout > 0 {
+		return c.controlRPCTimeout
+	}
+	return acpControlRPCTimeout
+}
+
+func (c *acpClient) stderrDetail() string {
+	if c == nil || c.lineProc == nil || c.lineProc.stderr == nil {
+		return ""
+	}
+	return strings.TrimSpace(c.lineProc.stderr.String())
 }
 
 func newACPClient(lp *lineProc, workspace, logPrefix string, onInitLine func([]byte) error) *acpClient {
@@ -897,15 +937,18 @@ func (c *acpClient) handleServerRequest(msg rpcMessage) {
 }
 
 func (c *acpClient) initialize(ctx context.Context) error {
-	initCtx, cancel := context.WithTimeout(ctx, acpControlRPCTimeout)
+	timeout := c.effectiveSessionOpenTimeout()
+	initCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	_, err := c.call(initCtx, "initialize", acpInitializeParams(), nil)
+	if err != nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return formatACPTimeoutError(c.logPrefix, "initialize", timeout, c.stderrDetail(), err)
+	}
 	return err
 }
 
 func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunOptions, tryResume bool, fallbackPrefix string, onMsg func(rpcMessage)) (acpSessionInfo, error) {
-	sessCtx, cancel := context.WithTimeout(ctx, acpControlRPCTimeout)
-	defer cancel()
+	timeout := c.effectiveSessionOpenTimeout()
 	cwd := workspace
 	if cwd == "" {
 		cwd, _ = os.Getwd()
@@ -918,12 +961,17 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 		sid string
 	)
 	if tryResume && !opts.Ephemeral && opts.SessionID != "" {
-		res, err = c.call(sessCtx, "session/resume", map[string]any{
+		resumeCtx, resumeCancel := context.WithTimeout(ctx, timeout)
+		res, err = c.call(resumeCtx, "session/resume", map[string]any{
 			"sessionId":  opts.SessionID,
 			"cwd":        cwd,
 			"mcpServers": mcpServers,
 		}, onMsg)
+		resumeCancel()
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				err = formatACPTimeoutError(c.logPrefix, "session/resume", timeout, c.stderrDetail(), err)
+			}
 			fallback, retErr := classifyACPResumeError(opts.SessionID, err)
 			if !fallback {
 				return acpSessionInfo{}, retErr
@@ -935,11 +983,16 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 		}
 	}
 	if res == nil {
-		res, err = c.call(sessCtx, "session/new", map[string]any{
+		newCtx, newCancel := context.WithTimeout(ctx, timeout)
+		res, err = c.call(newCtx, "session/new", map[string]any{
 			"cwd":        cwd,
 			"mcpServers": mcpServers,
 		}, onMsg)
+		newCancel()
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				return acpSessionInfo{}, formatACPTimeoutError(c.logPrefix, "session/new", timeout, c.stderrDetail(), err)
+			}
 			return acpSessionInfo{}, err
 		}
 	}
@@ -1011,12 +1064,16 @@ func (c *acpClient) setMode(ctx context.Context, modeID string) error {
 	if modeID == "" || c.appliedMode == modeID {
 		return nil
 	}
-	mCtx, mCancel := context.WithTimeout(ctx, acpControlRPCTimeout)
+	timeout := c.effectiveControlRPCTimeout()
+	mCtx, mCancel := context.WithTimeout(ctx, timeout)
 	defer mCancel()
 	if _, err := c.call(mCtx, "session/set_mode", map[string]any{
 		"sessionId": c.sessionID,
 		"modeId":    modeID,
 	}, nil); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return formatACPTimeoutError(c.logPrefix, "session/set_mode", timeout, c.stderrDetail(), err)
+		}
 		return err
 	}
 	c.appliedMode = modeID

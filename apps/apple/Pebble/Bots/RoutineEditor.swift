@@ -6,14 +6,18 @@ struct RoutineEditor: View {
     @Environment(\.palette) private var p
     var botId: String
     var routine: RoutineItem?
+    var allowBotSelection: Bool = false
 
+    @State private var selectedBotId: String
     @State private var draft: RoutineFormDraft
     @State private var saving = false
     @State private var err = ""
 
-    init(botId: String, routine: RoutineItem?) {
+    init(botId: String, routine: RoutineItem?, allowBotSelection: Bool = false) {
         self.botId = botId
         self.routine = routine
+        self.allowBotSelection = allowBotSelection
+        _selectedBotId = State(initialValue: botId)
         _draft = State(initialValue: RoutineFormDraft.from(routine))
     }
 
@@ -39,6 +43,13 @@ struct RoutineEditor: View {
             Form {
                 if !err.isEmpty { Section { StatusText(text: err) } }
                 Section {
+                    if allowBotSelection && routine == nil {
+                        HubMenuPicker(
+                            title: hub.t("rtBotField"),
+                            selection: $selectedBotId,
+                            options: hub.bots.map { ($0.id, $0.displayName) }
+                        )
+                    }
                     TextField(hub.t("rtNamePh"), text: $draft.name)
                     HubMenuPicker(
                         title: hub.t("memType"),
@@ -133,13 +144,25 @@ struct RoutineEditor: View {
             }
             .hubForm()
         }
+        .onAppear {
+            if selectedBotId.isEmpty, let first = hub.bots.first?.id {
+                selectedBotId = first
+            }
+        }
         .onChange(of: routine?.id) { _, _ in
+            selectedBotId = botId
             draft = RoutineFormDraft.from(routine)
             err = ""
         }
     }
 
     private func save() {
+        let targetBotId = (routine == nil && allowBotSelection ? selectedBotId : botId)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if targetBotId.isEmpty {
+            err = hub.t("rtBotRequired")
+            return
+        }
         let result = draft.buildPayload()
         if let errKey = result.errorKey {
             err = hub.t(errKey)
@@ -151,9 +174,9 @@ struct RoutineEditor: View {
         Task {
             do {
                 if let id = routine?.id {
-                    try await hub.updateRoutine(botId, id, body)
+                    try await hub.updateRoutine(targetBotId, id, body)
                 } else {
-                    try await hub.createRoutine(botId, body)
+                    try await hub.createRoutine(targetBotId, body)
                 }
                 dismiss()
             } catch {

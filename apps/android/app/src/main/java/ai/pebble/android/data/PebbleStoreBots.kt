@@ -420,8 +420,35 @@ internal suspend fun PebbleStore.deleteBotImpl(botId: String) {
 
 internal suspend fun PebbleStore.fetchRoutinesImpl(botId: String): List<RoutineItem> {
     val list = api.call<RoutinesResp>("/api/bots/${encodeURIComponent(botId)}/routines").routines.orEmpty()
+        .map { item -> if (item.botId.isNullOrBlank()) item.copy(botId = botId) else item }
     routines[botId] = list
     return list
+}
+
+internal suspend fun PebbleStore.fetchAllRoutinesImpl(): List<RoutineItem> {
+    return try {
+        val list = api.call<RoutinesResp>("/api/routines").routines.orEmpty()
+        val grouped = LinkedHashMap<String, MutableList<RoutineItem>>()
+        for (b in bots) {
+            grouped[b.id] = mutableListOf()
+        }
+        for (item in list) {
+            val bid = item.botId?.trim().orEmpty()
+            if (bid.isEmpty()) continue
+            grouped.getOrPut(bid) { mutableListOf() }.add(item)
+        }
+        for ((bid, items) in grouped) {
+            routines[bid] = items
+        }
+        list
+    } catch (e: HubException) {
+        if (!e.isUnsupportedCapability) throw e
+        val all = mutableListOf<RoutineItem>()
+        for (b in bots) {
+            runCatching { fetchRoutines(b.id) }.onSuccess { all.addAll(it) }
+        }
+        all
+    }
 }
 
 internal suspend fun PebbleStore.createRoutineImpl(botId: String, body: Map<String, Any?>) {

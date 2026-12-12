@@ -850,6 +850,8 @@ data class RoutineWatchState(
 @Serializable
 data class RoutineItem(
     val id: String,
+    val botId: String? = null,
+    val botName: String? = null,
     val name: String? = null,
     val everyMinutes: Int? = null,
     val dailyAt: String? = null,

@@ -1,6 +1,8 @@
 package ai.pebble.android.ui.bots
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -14,9 +16,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -32,6 +37,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -47,8 +54,10 @@ import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleDimens
 import ai.pebble.android.ui.theme.PebbleFont
+import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.PebbleSwitch
 import ai.pebble.android.ui.theme.ScrollEdgeDivider
+import ai.pebble.android.ui.theme.SectionCard
 import ai.pebble.android.ui.theme.StatusTextBanner
 import ai.pebble.android.ui.theme.pebbleFieldColors
 import kotlinx.coroutines.launch
@@ -166,6 +175,7 @@ internal fun RoutineEditorSheet(
     botId: String,
     routine: RoutineItem?,
     onDismiss: () -> Unit,
+    allowBotSelection: Boolean = false,
 ) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
@@ -177,6 +187,10 @@ internal fun RoutineEditorSheet(
     val hasCron = !routine?.cron.isNullOrBlank()
     val initialMode = detectRoutineMode(routine)
 
+    var selectedBotId by remember(routine?.id, botId) {
+        mutableStateOf(botId.ifBlank { store.bots.firstOrNull()?.id.orEmpty() })
+    }
+    var botMenuOpen by remember(routine?.id, botId) { mutableStateOf(false) }
     var name by remember(routine?.id) { mutableStateOf(routine?.name.orEmpty()) }
     var mode by remember(routine?.id) { mutableStateOf(initialMode) }
     var every by remember(routine?.id) { mutableStateOf(if (hasEvery) "${routine?.everyMinutes}" else "60") }
@@ -210,6 +224,11 @@ internal fun RoutineEditorSheet(
     var err by remember(routine?.id) { mutableStateOf("") }
 
     fun save() {
+        val targetBotId = (if (routine == null && allowBotSelection) selectedBotId else botId).trim()
+        if (targetBotId.isEmpty()) {
+            err = store.t("rtBotRequired")
+            return
+        }
         val result = validateAndBuildRoutineBody(
             RoutineEditorInput(
                 name = name,
@@ -241,8 +260,8 @@ internal fun RoutineEditorSheet(
                 saving = true
                 scope.launch {
                     try {
-                        if (routine != null) store.updateRoutine(botId, routine.id, result.body)
-                        else store.createRoutine(botId, result.body)
+                        if (routine != null) store.updateRoutine(targetBotId, routine.id, result.body)
+                        else store.createRoutine(targetBotId, result.body)
                         onDismiss()
                     } catch (e: Throwable) {
                         err = errText(e, store.t("rtSaveFailed"))
@@ -302,6 +321,54 @@ internal fun RoutineEditorSheet(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (routine == null && allowBotSelection) {
+                val activeBotName = store.bots.firstOrNull { it.id == selectedBotId }?.displayName
+                    ?: selectedBotId.ifBlank { store.t("rtNoBots") }
+                SectionCard {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(PebbleDimens.rowShape)
+                                .clickable(enabled = store.bots.isNotEmpty()) { botMenuOpen = true }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = store.t("rtBotField"),
+                                color = p.text2,
+                                fontSize = PebbleFont.secondary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = activeBotName,
+                                color = p.text,
+                                fontSize = PebbleFont.body,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Icon(painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.mute)
+                        }
+                        DropdownMenu(
+                            expanded = botMenuOpen,
+                            onDismissRequest = { botMenuOpen = false },
+                            containerColor = p.card,
+                        ) {
+                            store.bots.forEach { b ->
+                                DropdownMenuItem(
+                                    text = { Text(b.displayName, color = p.text, fontSize = PebbleFont.body) },
+                                    onClick = {
+                                        selectedBotId = b.id
+                                        botMenuOpen = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
