@@ -1,0 +1,784 @@
+package execplane
+
+import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+const maxLocalShellOutputBytes = 512 * 1024
+
+type TurnRequest struct {
+	TaskID              string
+	DispatchSeq         int64
+	IsFollowUp          bool
+	Bot                 config.BotConfig
+	Prompt              string
+	Attachments         []harness.Attachment
+	SessionID           string
+	Ephemeral           bool
+	NoPool              bool
+	SkipWorkspaceWrites bool
+	PermissionMode      string
+	ConfigWorkspace     string
+	Workdir             string
+	WorkspaceID         string
+	Isolation           string
+	WorktreePath        string
+	WorktreeBranch      string
+	BaseRef             string
+	ContextSummary      string
+	SystemPromptAppend  string
+	MCPHubURL           string
+	MCPCommand          []string
+	MCPEnv              map[string]string
+	ExtraEnv            map[string]string
+	TimeoutSec          int
+	OnText              func(chunk string)
+	OnToolUse           func(toolName string)
+	OnStatus            func(status string)
+	OnCheckpoint        func(checkpointRef string)
+	OnQuestion          func(context.Context, harness.QuestionRequest) (harness.QuestionResponse, error)
+	OnPermission        func(context.Context, harness.PermissionRequest) (harness.PermissionResponse, error)
+}
+
+type ShellRequest struct {
+	Command    string            `json:"command"`
+	Cwd        string            `json:"cwd,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
+	TimeoutSec int               `json:"timeoutSec,omitempty"`
+}
+
+type ShellResult struct {
+	OK       bool   `json:"ok"`
+	ExitCode int    `json:"exitCode"`
+	Output   string `json:"output,omitempty"`
+	Error    string `json:"error,omitempty"`
+}
+
+type Executor interface {
+	PeerID() string
+	IsLocal() bool
+	RunTurn(ctx context.Context, req TurnRequest) (*harness.TurnResult, error)
+	CancelTurn(ctx context.Context, taskID string, dispatchSeq int64, reason string) error
+	RunShell(ctx context.Context, req ShellRequest) (*ShellResult, error)
+	InspectCapabilities(ctx context.Context) (PeerCapability, error)
+}
+
+type LocalExecutorConfig struct {
+	PeerID    string
+	Name      string
+	Harnesses *harness.Registry
+	InspectFn func(ctx context.Context) PeerCapability
+}
+
+type localCancelEntry struct {
+	dispatchSeq int64
+	cancel      context.CancelFunc
+}
+
+type LocalExecutor struct {
+	peerID    string
+	name      string
+	harnesses *harness.Registry
+	inspectFn func(ctx context.Context) PeerCapability
+
+	mu      sync.Mutex
+	cancels map[string]localCancelEntry
+}
+
+var _ Executor = (*LocalExecutor)(nil)
+
+func NewLocalExecutor(cfg LocalExecutorConfig) *LocalExecutor {
+	id := strings.TrimSpace(cfg.PeerID)
+	if id == "" {
+		id = "local"
+	}
+	name := strings.TrimSpace(cfg.Name)
+	if name == "" {
+		name = id
+	}
+	return &LocalExecutor{
+		peerID:    id,
+		name:      name,
+		harnesses: cfg.Harnesses,
+		inspectFn: cfg.InspectFn,
+		cancels:   make(map[string]localCancelEntry),
+	}
+}
+
+func (e *LocalExecutor) PeerID() string { return e.peerID }
+func (e *LocalExecutor) IsLocal() bool  { return true }
+
+func (e *LocalExecutor) RunTurn(ctx context.Context, req TurnRequest) (*harness.TurnResult, error) {
+	if e == nil || e.harnesses == nil {
+		return nil, errors.New("local harness registry unavailable")
+	}
+	runner, err := e.harnesses.Get(strings.TrimSpace(req.Bot.Harness))
+	if err != nil {
+		return nil, err
+	}
+	turnCtx, cancel := context.WithCancel(ctx)
+	taskID := strings.TrimSpace(req.TaskID)
+	if taskID != "" {
+		e.mu.Lock()
+		e.cancels[taskID] = localCancelEntry{dispatchSeq: req.DispatchSeq, cancel: cancel}
+		e.mu.Unlock()
+		defer func() {
+			e.mu.Lock()
+			if cur, ok := e.cancels[taskID]; ok && cur.dispatchSeq == req.DispatchSeq {
+				delete(e.cancels, taskID)
+			}
+			e.mu.Unlock()
+			cancel()
+		}()
+	} else {
+		defer cancel()
+	}
+
+	return runner.RunTurn(turnCtx, harness.RunOptions{
+		Bot:                 req.Bot,
+		Prompt:              req.Prompt,
+		Attachments:         req.Attachments,
+		SessionID:           req.SessionID,
+		Ephemeral:           req.Ephemeral,
+		NoPool:              req.NoPool,
+		SkipWorkspaceWrites: req.SkipWorkspaceWrites,
+		PermissionMode:      req.PermissionMode,
+		ConfigWorkspace:     req.ConfigWorkspace,
+		SystemPromptAppend:  req.SystemPromptAppend,
+		MCPCommand:          req.MCPCommand,
+		MCPEnv:              req.MCPEnv,
+		ExtraEnv:            req.ExtraEnv,
+		OnText:              req.OnText,
+		OnToolUse:           req.OnToolUse,
+		OnQuestion:          req.OnQuestion,
+		OnPermission:        req.OnPermission,
+	})
+}
+
+func (e *LocalExecutor) CancelTurn(_ context.Context, taskID string, dispatchSeq int64, _ string) error {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return nil
+	}
+	e.mu.Lock()
+	cur, ok := e.cancels[taskID]
+	if ok && dispatchSeq > 0 && cur.dispatchSeq > 0 && cur.dispatchSeq != dispatchSeq {
+		e.mu.Unlock()
+		return nil
+	}
+	if ok {
+		delete(e.cancels, taskID)
+	}
+	e.mu.Unlock()
+	if ok && cur.cancel != nil {
+		cur.cancel()
+	}
+	return nil
+}
+
+func (e *LocalExecutor) RunShell(ctx context.Context, req ShellRequest) (*ShellResult, error) {
+	cmdText := strings.TrimSpace(req.Command)
+	if cmdText == "" {
+		return &ShellResult{OK: false, ExitCode: 1, Error: "command is required"}, errors.New("command is required")
+	}
+	runCtx := ctx
+	var cancel context.CancelFunc
+	if req.TimeoutSec > 0 {
+		runCtx, cancel = context.WithTimeout(ctx, time.Duration(req.TimeoutSec)*time.Second)
+		defer cancel()
+	}
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.CommandContext(runCtx, "powershell", "-NoProfile", "-NonInteractive", "-Command", cmdText)
+	} else {
+		cmd = exec.CommandContext(runCtx, "/bin/sh", "-c", cmdText)
+	}
+	if cwd := strings.TrimSpace(req.Cwd); cwd != "" {
+		cmd.Dir = cwd
+	}
+	if len(req.Env) > 0 {
+		env := append([]string(nil), os.Environ()...)
+		for k, v := range req.Env {
+			if k != "" {
+				env = append(env, k+"="+v)
+			}
+		}
+		cmd.Env = env
+	}
+	buf := &cappedBuffer{limit: maxLocalShellOutputBytes}
+	cmd.Stdout = buf
+	cmd.Stderr = buf
+	err := cmd.Run()
+	out := buf.String()
+	if buf.truncated {
+		out += "\n[output truncated at 512KB]"
+	}
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return &ShellResult{OK: true, ExitCode: ee.ExitCode(), Output: out}, nil
+		}
+		return &ShellResult{OK: false, ExitCode: 1, Output: out, Error: err.Error()}, err
+	}
+	return &ShellResult{OK: true, ExitCode: 0, Output: out}, nil
+}
+
+func (e *LocalExecutor) InspectCapabilities(ctx context.Context) (PeerCapability, error) {
+	e.mu.Lock()
+	activeCount := len(e.cancels)
+	e.mu.Unlock()
+
+	if e.inspectFn != nil {
+		cap := e.inspectFn(ctx)
+		if strings.TrimSpace(cap.PeerID) == "" {
+			cap.PeerID = e.peerID
+		}
+		if strings.TrimSpace(cap.Name) == "" {
+			cap.Name = e.name
+		}
+		cap.IsLocal = true
+		cap.Online = true
+		cap.RTTMs = 0
+		if activeCount > cap.ActiveTasks {
+			cap.ActiveTasks = activeCount
+		}
+		return cap, nil
+	}
+
+	var harnesses []HarnessCap
+	if e.harnesses != nil {
+		for _, r := range e.harnesses.All() {
+			harnesses = append(harnesses, HarnessCap{
+				Kind:       r.Kind(),
+				Label:      r.Label(),
+				Installed:  true,
+				AuthStatus: "ready",
+			})
+		}
+	}
+	return PeerCapability{
+		PeerID:         e.peerID,
+		Name:           e.name,
+		IsLocal:        true,
+		Online:         true,
+		PriorityTier:   PriorityStandard,
+		PriorityWeight: DefaultWeightStandard,
+		ActiveTasks:    activeCount,
+		RTTMs:          0,
+		Harnesses:      harnesses,
+		HasAgent:       e.harnesses != nil,
+		HasShell:       true,
+	}, nil
+}
+
+type cappedBuffer struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if rem := b.limit - b.buf.Len(); rem > 0 {
+		if len(p) > rem {
+			_, _ = b.buf.Write(p[:rem])
+			b.truncated = true
+		} else {
+			_, _ = b.buf.Write(p)
+		}
+	} else if len(p) > 0 {
+		b.truncated = true
+	}
+	return len(p), nil
+}
+
+func (b *cappedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+const (
+	RemoteEventChunk   = "chunk"
+	RemoteEventToolUse = "tool_use"
+	RemoteEventStatus  = "status"
+	RemoteEventDone    = "done"
+	RemoteEventError   = "error"
+)
+
+type RemoteTurnEvent struct {
+	TaskID        string
+	DispatchSeq   int64
+	Type          string
+	Chunk         string
+	ToolName      string
+	Status        string
+	Text          string
+	SessionID     string
+	Tools         []string
+	DurationMs    int64
+	Usage         *harness.Usage
+	CheckpointRef string
+	Error         string
+}
+
+type RemoteTurnCallbacks struct {
+	OnEvent    func(RemoteTurnEvent)
+	OnApproval func(context.Context, harness.PermissionRequest) (harness.PermissionResponse, error)
+	OnQuestion func(context.Context, harness.QuestionRequest) (harness.QuestionResponse, error)
+}
+
+type RemoteNodeBridge interface {
+	InspectPeer(ctx context.Context, peerID string) (PeerCapability, bool)
+	StartTurn(ctx context.Context, peerID string, req TurnRequest, cb RemoteTurnCallbacks) error
+	SendTurn(ctx context.Context, peerID string, req TurnRequest) error
+	CancelTurn(ctx context.Context, peerID, taskID string, dispatchSeq int64, reason string) error
+	RunShell(ctx context.Context, peerID string, req ShellRequest) (*ShellResult, error)
+}
+
+type remoteTurnStream struct {
+	mu           sync.Mutex
+	dispatchSeq  int64
+	sawStart     bool
+	queue        []RemoteTurnEvent
+	notifyCh     chan struct{}
+	onPermission func(context.Context, harness.PermissionRequest) (harness.PermissionResponse, error)
+	onQuestion   func(context.Context, harness.QuestionRequest) (harness.QuestionResponse, error)
+}
+
+func newRemoteTurnStream(
+	dispatchSeq int64,
+	onPermission func(context.Context, harness.PermissionRequest) (harness.PermissionResponse, error),
+	onQuestion func(context.Context, harness.QuestionRequest) (harness.QuestionResponse, error),
+) *remoteTurnStream {
+	return &remoteTurnStream{
+		dispatchSeq:  dispatchSeq,
+		notifyCh:     make(chan struct{}, 1),
+		onPermission: onPermission,
+		onQuestion:   onQuestion,
+	}
+}
+
+func (s *remoteTurnStream) push(evt RemoteTurnEvent) {
+	s.mu.Lock()
+	if s.dispatchSeq > 0 && evt.DispatchSeq > 0 && evt.DispatchSeq != s.dispatchSeq {
+		s.mu.Unlock()
+		return
+	}
+	if evt.Type == RemoteEventStatus || evt.Type == RemoteEventChunk || evt.Type == RemoteEventToolUse || evt.Type == RemoteEventDone {
+		s.sawStart = true
+	}
+	s.queue = append(s.queue, evt)
+	s.mu.Unlock()
+	select {
+	case s.notifyCh <- struct{}{}:
+	default:
+	}
+}
+
+func (s *remoteTurnStream) popAll() []RemoteTurnEvent {
+	s.mu.Lock()
+	if len(s.queue) == 0 {
+		s.mu.Unlock()
+		return nil
+	}
+	out := s.queue
+	s.queue = nil
+	s.mu.Unlock()
+	return out
+}
+
+func (s *remoteTurnStream) hasStarted() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sawStart
+}
+
+type RemoteNodeExecutor struct {
+	peerID string
+	bridge RemoteNodeBridge
+
+	mu      sync.Mutex
+	streams map[string]*remoteTurnStream
+	started map[string]bool
+}
+
+var _ Executor = (*RemoteNodeExecutor)(nil)
+
+func NewRemoteNodeExecutor(peerID string, bridge RemoteNodeBridge) *RemoteNodeExecutor {
+	return &RemoteNodeExecutor{
+		peerID:  strings.TrimSpace(peerID),
+		bridge:  bridge,
+		streams: make(map[string]*remoteTurnStream),
+		started: make(map[string]bool),
+	}
+}
+
+func (e *RemoteNodeExecutor) PeerID() string { return e.peerID }
+func (e *RemoteNodeExecutor) IsLocal() bool  { return false }
+
+func (e *RemoteNodeExecutor) InspectCapabilities(ctx context.Context) (PeerCapability, error) {
+	if e == nil || e.bridge == nil {
+		return PeerCapability{PeerID: e.peerID, Online: false}, fmt.Errorf("remote device %q is unavailable", e.peerID)
+	}
+	cap, ok := e.bridge.InspectPeer(ctx, e.peerID)
+	if !ok {
+		return PeerCapability{PeerID: e.peerID, Online: false}, fmt.Errorf("remote device %q not found", e.peerID)
+	}
+	return cap, nil
+}
+
+func (e *RemoteNodeExecutor) PushExternalEvent(taskID string, evt RemoteTurnEvent) {
+	e.mu.Lock()
+	s := e.streams[strings.TrimSpace(taskID)]
+	e.mu.Unlock()
+	if s != nil {
+		s.push(evt)
+	}
+}
+
+func (e *RemoteNodeExecutor) EvictTask(taskID string) {
+	tid := strings.TrimSpace(taskID)
+	e.mu.Lock()
+	delete(e.started, tid)
+	delete(e.streams, tid)
+	e.mu.Unlock()
+}
+
+func (e *RemoteNodeExecutor) HasStartedTask(taskID string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.started[strings.TrimSpace(taskID)]
+}
+
+func normalizeRemoteError(errMsg string) string {
+	msg := strings.TrimSpace(errMsg)
+	lower := strings.ToLower(msg)
+	if strings.Contains(lower, "remote device node disconnected") ||
+		strings.Contains(lower, "remote device node offline") ||
+		strings.Contains(lower, "remote device offline") {
+		return "remote device offline"
+	}
+	if msg == "" {
+		return "remote task failed"
+	}
+	return msg
+}
+
+func (e *RemoteNodeExecutor) RunTurn(ctx context.Context, req TurnRequest) (*harness.TurnResult, error) {
+	if e == nil || e.bridge == nil {
+		return nil, fmt.Errorf("remote device %q is unavailable", e.peerID)
+	}
+	taskID := strings.TrimSpace(req.TaskID)
+	stream := newRemoteTurnStream(req.DispatchSeq, req.OnPermission, req.OnQuestion)
+	e.mu.Lock()
+	wasStarted := e.started[taskID]
+	e.streams[taskID] = stream
+	e.mu.Unlock()
+
+	failed := false
+	defer func() {
+		e.mu.Lock()
+		if e.streams[taskID] == stream {
+			delete(e.streams, taskID)
+		}
+		if failed {
+			delete(e.started, taskID)
+		} else if stream.hasStarted() {
+			e.started[taskID] = true
+		}
+		e.mu.Unlock()
+	}()
+
+	callbacks := RemoteTurnCallbacks{
+		OnEvent: func(evt RemoteTurnEvent) {
+			e.PushExternalEvent(taskID, evt)
+		},
+		OnApproval: func(pCtx context.Context, pReq harness.PermissionRequest) (harness.PermissionResponse, error) {
+			e.mu.Lock()
+			cur := e.streams[taskID]
+			e.mu.Unlock()
+			if cur != nil && cur.onPermission != nil {
+				return cur.onPermission(pCtx, pReq)
+			}
+			return harness.PermissionResponse{Decision: "reject", Reason: "approval handler unavailable"}, nil
+		},
+		OnQuestion: func(qCtx context.Context, qReq harness.QuestionRequest) (harness.QuestionResponse, error) {
+			e.mu.Lock()
+			cur := e.streams[taskID]
+			e.mu.Unlock()
+			if cur != nil && cur.onQuestion != nil {
+				return cur.onQuestion(qCtx, qReq)
+			}
+			return harness.QuestionResponse{Cancelled: true, Message: "question handler unavailable"}, nil
+		},
+	}
+
+	var dispatchErr error
+	if req.IsFollowUp && wasStarted {
+		dispatchErr = e.bridge.SendTurn(ctx, e.peerID, req)
+		if dispatchErr != nil && strings.Contains(dispatchErr.Error(), "unknown remote agent task") {
+			dispatchErr = e.bridge.StartTurn(ctx, e.peerID, req, callbacks)
+		}
+	} else {
+		dispatchErr = e.bridge.StartTurn(ctx, e.peerID, req, callbacks)
+	}
+	if dispatchErr != nil {
+		return nil, dispatchErr
+	}
+
+	var chunkBuf strings.Builder
+	var tools []string
+	buildPartial := func() *harness.TurnResult {
+		return &harness.TurnResult{
+			BotID:     req.Bot.ID,
+			SessionID: req.SessionID,
+			Text:      strings.TrimSpace(chunkBuf.String()),
+			Tools:     append([]string(nil), tools...),
+		}
+	}
+
+	for {
+		for _, evt := range stream.popAll() {
+			if req.DispatchSeq > 0 && evt.DispatchSeq > 0 && evt.DispatchSeq != req.DispatchSeq {
+				continue
+			}
+			switch evt.Type {
+			case RemoteEventChunk:
+				if evt.Chunk != "" {
+					chunkBuf.WriteString(evt.Chunk)
+				}
+				if req.OnText != nil {
+					req.OnText(evt.Chunk)
+				}
+			case RemoteEventToolUse:
+				if evt.ToolName != "" {
+					tools = append(tools, evt.ToolName)
+				}
+				if req.OnToolUse != nil {
+					req.OnToolUse(evt.ToolName)
+				}
+			case RemoteEventStatus:
+				if req.OnStatus != nil {
+					req.OnStatus(evt.Status)
+				}
+			case RemoteEventDone:
+				if ckpt := strings.TrimSpace(evt.CheckpointRef); ckpt != "" && req.OnCheckpoint != nil {
+					req.OnCheckpoint(ckpt)
+				}
+				text := evt.Text
+				if strings.TrimSpace(text) == "" {
+					text = strings.TrimSpace(chunkBuf.String())
+				}
+				finalTools := append([]string(nil), tools...)
+				if len(evt.Tools) > 0 {
+					finalTools = append([]string(nil), evt.Tools...)
+				}
+				var usage harness.Usage
+				if evt.Usage != nil {
+					usage = *evt.Usage
+				}
+				return &harness.TurnResult{
+					BotID:      req.Bot.ID,
+					SessionID:  evt.SessionID,
+					Text:       text,
+					Tools:      finalTools,
+					DurationMs: evt.DurationMs,
+					Usage:      usage,
+				}, nil
+			case RemoteEventError:
+				if ckpt := strings.TrimSpace(evt.CheckpointRef); ckpt != "" && req.OnCheckpoint != nil {
+					req.OnCheckpoint(ckpt)
+				}
+				failed = true
+				return buildPartial(), errors.New(normalizeRemoteError(evt.Error))
+			}
+		}
+
+		select {
+		case <-stream.notifyCh:
+		case <-ctx.Done():
+			failed = true
+			cctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = e.bridge.CancelTurn(cctx, e.peerID, taskID, req.DispatchSeq, "task cancelled")
+			cancel()
+			return buildPartial(), ctx.Err()
+		}
+	}
+}
+
+func (e *RemoteNodeExecutor) CancelTurn(ctx context.Context, taskID string, dispatchSeq int64, reason string) error {
+	if e == nil || e.bridge == nil {
+		return nil
+	}
+	return e.bridge.CancelTurn(ctx, e.peerID, taskID, dispatchSeq, reason)
+}
+
+func (e *RemoteNodeExecutor) RunShell(ctx context.Context, req ShellRequest) (*ShellResult, error) {
+	if e == nil || e.bridge == nil {
+		return nil, fmt.Errorf("remote device %q is unavailable", e.peerID)
+	}
+	return e.bridge.RunShell(ctx, e.peerID, req)
+}
+
+type Registry struct {
+	mu        sync.RWMutex
+	local     Executor
+	remotes   map[string]Executor
+	dynamicFn func(ctx context.Context) []Executor
+	router    *Router
+}
+
+func NewRegistry(local Executor, router *Router) *Registry {
+	if router == nil {
+		router = NewRouter()
+	}
+	return &Registry{
+		local:   local,
+		remotes: make(map[string]Executor),
+		router:  router,
+	}
+}
+
+func (r *Registry) Router() *Router {
+	if r == nil || r.router == nil {
+		return NewRouter()
+	}
+	return r.router
+}
+
+func (r *Registry) SetDynamicRemoteProvider(fn func(ctx context.Context) []Executor) {
+	r.mu.Lock()
+	r.dynamicFn = fn
+	r.mu.Unlock()
+}
+
+func (r *Registry) Local() Executor {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.local
+}
+
+func (r *Registry) Register(exec Executor) {
+	if exec == nil {
+		return
+	}
+	id := strings.TrimSpace(exec.PeerID())
+	if id == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if exec.IsLocal() {
+		r.local = exec
+		return
+	}
+	if r.remotes == nil {
+		r.remotes = make(map[string]Executor)
+	}
+	r.remotes[id] = exec
+}
+
+func (r *Registry) Unregister(peerID string) {
+	id := strings.TrimSpace(peerID)
+	if id == "" {
+		return
+	}
+	r.mu.Lock()
+	delete(r.remotes, id)
+	r.mu.Unlock()
+}
+
+func (r *Registry) Get(peerID string) (Executor, bool) {
+	id := strings.TrimSpace(peerID)
+	r.mu.RLock()
+	local := r.local
+	if id == "" || strings.EqualFold(id, "local") || (local != nil && local.PeerID() == id) {
+		r.mu.RUnlock()
+		return local, local != nil
+	}
+	if ex, ok := r.remotes[id]; ok {
+		r.mu.RUnlock()
+		return ex, true
+	}
+	dyn := r.dynamicFn
+	r.mu.RUnlock()
+
+	if dyn != nil {
+		for _, ex := range dyn(context.Background()) {
+			if ex != nil && strings.TrimSpace(ex.PeerID()) == id {
+				return ex, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func (r *Registry) InspectAll(ctx context.Context) []PeerCapability {
+	r.mu.RLock()
+	local := r.local
+	staticRemotes := make([]Executor, 0, len(r.remotes))
+	for _, ex := range r.remotes {
+		staticRemotes = append(staticRemotes, ex)
+	}
+	dyn := r.dynamicFn
+	r.mu.RUnlock()
+
+	seen := make(map[string]bool)
+	var out []PeerCapability
+	if local != nil {
+		if cap, err := local.InspectCapabilities(ctx); err == nil {
+			out = append(out, cap)
+			seen[cap.PeerID] = true
+		}
+	}
+	appendRemote := func(ex Executor) {
+		if ex == nil {
+			return
+		}
+		pid := strings.TrimSpace(ex.PeerID())
+		if pid == "" || seen[pid] {
+			return
+		}
+		seen[pid] = true
+		cap, _ := ex.InspectCapabilities(ctx)
+		if strings.TrimSpace(cap.PeerID) == "" {
+			cap.PeerID = pid
+		}
+		out = append(out, cap)
+	}
+	for _, ex := range staticRemotes {
+		appendRemote(ex)
+	}
+	if dyn != nil {
+		for _, ex := range dyn(ctx) {
+			appendRemote(ex)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].IsLocal != out[j].IsLocal {
+			return out[i].IsLocal
+		}
+		return out[i].PeerID < out[j].PeerID
+	})
+	return out
+}
+
+func (r *Registry) DecidePlacement(ctx context.Context, req PlacementRequest) (PlacementDecision, error) {
+	peers := r.InspectAll(ctx)
+	return r.Router().DecidePlacement(peers, req)
+}

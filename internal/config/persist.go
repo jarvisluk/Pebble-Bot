@@ -160,6 +160,14 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 	if cfg.Node != nil {
 		cfg.Node.ID = strings.TrimSpace(cfg.Node.ID)
 		cfg.Node.Name = strings.TrimSpace(cfg.Node.Name)
+		pt, err := NormalizePriorityTier(cfg.Node.PriorityTier)
+		if err != nil {
+			return nil, cfgPath, fmt.Errorf("node priorityTier: %w", err)
+		}
+		cfg.Node.PriorityTier = pt
+		if err := ValidatePriorityWeight(cfg.Node.PriorityWeight); err != nil {
+			return nil, cfgPath, fmt.Errorf("node priorityWeight: %w", err)
+		}
 		mpm, err := NormalizePermissionMode(cfg.Node.MaxPermissionMode)
 		if err != nil {
 			return nil, cfgPath, fmt.Errorf("node maxPermissionMode: %w", err)

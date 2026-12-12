@@ -61,6 +61,7 @@ const (
 	CapQuestions            = "questions"
 	CapRoutines             = "routines"
 	CapProjects             = "projects"
+	CapExecPlane            = "execplane"
 	CapUpdateCheck          = "update.check"
 	CapUpdateApply          = "update.apply"
 )
@@ -77,6 +78,7 @@ const (
 	CapNodeWorkspaces         = "node.workspaces"
 	CapNodeProjectSync        = "node.project_sync"
 	CapNodeWorktrees          = "node.worktrees"
+	CapNodeExecPlane          = "node.execplane"
 )
 
 const (
@@ -216,6 +218,7 @@ func ServerCapabilitiesWithOptions(opts ServerCapabilitiesOptions) []string {
 		CapDesktopPermissions,
 		CapDesktopRemoteWSVideo,
 		CapDesktopWSH264,
+		CapExecPlane,
 		CapProjects,
 		CapQuestions,
 		CapRoutines,

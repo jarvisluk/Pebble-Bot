@@ -2,6 +2,7 @@ package config
 
 import (
 	"bot-hub/internal/project"
+	"bot-hub/internal/protocol"
 	"fmt"
 	"strings"
 	"time"
@@ -22,6 +23,11 @@ const (
 	PermissionModeAuto = "auto"
 	PermissionModeAsk  = "ask"
 	PermissionModePlan = "plan"
+
+	PeerPriorityPrimary    = protocol.PeerPriorityPrimary
+	PeerPriorityStandard   = protocol.PeerPriorityStandard
+	PeerPriorityOnDemand   = protocol.PeerPriorityOnDemand
+	PeerPriorityClientOnly = protocol.PeerPriorityClientOnly
 
 	MemoryCoexistenceAuto     = "auto"
 	MemoryCoexistenceIsolated = "isolated"
@@ -317,9 +323,25 @@ type NodeConfig struct {
 	Enabled           bool                  `json:"enabled,omitempty"`
 	ID                string                `json:"id,omitempty"`
 	Name              string                `json:"name,omitempty"`
+	PriorityTier      string                `json:"priorityTier,omitempty"`
+	PriorityWeight    int                   `json:"priorityWeight,omitempty"`
 	Permissions       []string              `json:"permissions,omitempty"`
 	Workspaces        []NodeWorkspaceConfig `json:"workspaces,omitempty"`
 	MaxPermissionMode string                `json:"maxPermissionMode,omitempty"`
+}
+
+func (n *NodeConfig) EffectivePriorityTier() string {
+	if n == nil {
+		return protocol.PeerPriorityStandard
+	}
+	return protocol.EffectivePriorityTier(n.PriorityTier)
+}
+
+func (n *NodeConfig) EffectivePriorityWeight() int {
+	if n == nil {
+		return protocol.DefaultWeightStandard
+	}
+	return protocol.EffectivePriorityWeight(n.PriorityTier, n.PriorityWeight)
 }
 
 type HTTPConfig struct {

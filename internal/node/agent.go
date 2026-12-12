@@ -33,6 +33,9 @@ const (
 type AgentOptions struct {
 	NodeID                       string
 	Name                         string
+	PriorityTier                 string
+	PriorityWeight               int
+	OnBatteryFunc                func() bool
 	BaseURL                      string
 	Token                        string
 	Permissions                  []string
@@ -59,6 +62,10 @@ type AgentStatus struct {
 	Error             string            `json:"error,omitempty"`
 	NodeID            string            `json:"nodeId"`
 	Name              string            `json:"name"`
+	PriorityTier      string            `json:"priorityTier,omitempty"`
+	PriorityWeight    int               `json:"priorityWeight,omitempty"`
+	ActiveTaskCount   int               `json:"activeTaskCount,omitempty"`
+	OnBattery         bool              `json:"onBattery,omitempty"`
 	Permissions       []string          `json:"permissions"`
 	Harnesses         []NodeHarnessInfo `json:"harnesses,omitempty"`
 	Workspaces        []NodeWorkspace   `json:"workspaces,omitempty"`
@@ -116,6 +123,10 @@ type Agent struct {
 	mu                sync.Mutex
 	enabled           bool
 	name              string
+	priorityTier      string
+	priorityWeight    int
+	onBatteryFunc     func() bool
+	helloDirty        bool
 	perms             []string
 	token             string
 	status            string
@@ -171,6 +182,8 @@ func NewAgent(opts AgentOptions) *Agent {
 		client = &http.Client{Timeout: 40 * time.Second}
 	}
 	perms := ValidPerms(opts.Permissions)
+	prioTier := protocol.EffectivePriorityTier(opts.PriorityTier)
+	prioWeight := protocol.EffectivePriorityWeight(prioTier, opts.PriorityWeight)
 	taskCtx, taskCancel := context.WithCancel(context.Background())
 	a := &Agent{
 		nodeID:                id,
@@ -189,6 +202,9 @@ func NewAgent(opts AgentOptions) *Agent {
 		projReconcileInterval: opts.ProjectSyncReconcileInterval,
 		enabled:               opts.Enabled,
 		name:                  name,
+		priorityTier:          prioTier,
+		priorityWeight:        prioWeight,
+		onBatteryFunc:         opts.OnBatteryFunc,
 		perms:                 perms,
 		token:                 strings.TrimSpace(opts.Token),
 		status:                "disabled",
@@ -218,6 +234,8 @@ func (a *Agent) notifyState() {
 }
 
 func (a *Agent) Status() AgentStatus {
+	activeCnt := len(a.activeTaskIDs())
+	onBatt := a.isOnBattery()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return AgentStatus{
@@ -228,6 +246,10 @@ func (a *Agent) Status() AgentStatus {
 		Error:             a.errMsg,
 		NodeID:            a.nodeID,
 		Name:              a.name,
+		PriorityTier:      a.priorityTier,
+		PriorityWeight:    a.priorityWeight,
+		ActiveTaskCount:   activeCnt,
+		OnBattery:         onBatt,
 		Permissions:       append([]string(nil), a.perms...),
 		Harnesses:         append([]NodeHarnessInfo(nil), a.harnesses...),
 		Workspaces:        cloneNodeWorkspaces(a.workspaces),
@@ -235,16 +257,48 @@ func (a *Agent) Status() AgentStatus {
 	}
 }
 
+func (a *Agent) SetPriority(tier string, weight int) {
+	effTier := protocol.EffectivePriorityTier(tier)
+	effWeight := protocol.EffectivePriorityWeight(effTier, weight)
+	a.mu.Lock()
+	a.priorityTier = effTier
+	a.priorityWeight = effWeight
+	a.helloDirty = true
+	a.mu.Unlock()
+	a.pushLiveHello()
+}
+
+func (a *Agent) SetOnBatteryFunc(fn func() bool) {
+	a.mu.Lock()
+	a.onBatteryFunc = fn
+	a.mu.Unlock()
+}
+
+func (a *Agent) isOnBattery() bool {
+	a.mu.Lock()
+	fn := a.onBatteryFunc
+	a.mu.Unlock()
+	if fn != nil {
+		return fn()
+	}
+	return DetectOnBattery()
+}
+
+func (a *Agent) snapshotPriority() (string, int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	tier := protocol.EffectivePriorityTier(a.priorityTier)
+	return tier, protocol.EffectivePriorityWeight(tier, a.priorityWeight)
+}
+
 func (a *Agent) SetWorkspaces(ws []NodeWorkspace) {
 	norm := NormalizeWorkspaces(ws, a.homeDir)
 	a.mu.Lock()
 	a.workspaces = norm
-	connected := a.connected
+	a.helloDirty = true
 	a.mu.Unlock()
 	a.wakeProjectSync()
-	if connected {
-		a.pushLiveHello()
-	}
+	a.pushLiveHello()
 	if a.onWorkspacesChanged != nil {
 		go a.onWorkspacesChanged(cloneNodeWorkspaces(norm))
 	}
@@ -254,11 +308,9 @@ func (a *Agent) SetMaxPermissionMode(mode string) {
 	norm := normalizeCeilingMode(mode)
 	a.mu.Lock()
 	a.maxPermissionMode = norm
-	connected := a.connected
+	a.helloDirty = true
 	a.mu.Unlock()
-	if connected {
-		a.pushLiveHello()
-	}
+	a.pushLiveHello()
 }
 
 func (a *Agent) pushLiveHello() {
@@ -268,6 +320,9 @@ func (a *Agent) pushLiveHello() {
 	if wsc == nil {
 		return
 	}
+	a.mu.Lock()
+	a.helloDirty = false
+	a.mu.Unlock()
 	hello := a.buildHelloPayload(context.Background())
 	_ = wsc.writeFrame(context.Background(), FrameHello, hello)
 }
@@ -599,6 +654,9 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 	defer rawConn.CloseNow()
 
 	wsc := newWSConn(rawConn)
+	a.mu.Lock()
+	a.helloDirty = false
+	a.mu.Unlock()
 	hello := a.buildHelloPayload(ctx)
 	if err := wsc.writeFrame(ctx, FrameHello, hello); err != nil {
 		return false, 0, err
@@ -628,6 +686,13 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 		return false, 0, werr
 	}
 
+	a.mu.Lock()
+	dirty := a.helloDirty
+	a.mu.Unlock()
+	if dirty {
+		a.pushLiveHello()
+	}
+
 	defer func() {
 		a.wsMu.Lock()
 		if a.wsActive == wsc {
@@ -651,7 +716,7 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 			case <-connCtx.Done():
 				return
 			case <-ticker.C:
-				_ = wsc.writeFrame(connCtx, FramePing, WSPingPayload{Timestamp: time.Now().UnixMilli()})
+				_ = wsc.writeFrame(connCtx, FramePing, a.buildHeartbeatPayload(connCtx, time.Now().UnixMilli()))
 			}
 		}
 	}()
@@ -665,7 +730,7 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 		case FramePing:
 			var p WSPingPayload
 			_ = json.Unmarshal(frame.Payload, &p)
-			_ = wsc.writeFrame(connCtx, FramePong, p)
+			_ = wsc.writeFrame(connCtx, FramePong, a.buildHeartbeatPayload(connCtx, p.Timestamp))
 		case FramePong:
 		case FrameRPCCall:
 			var cmd Command
@@ -726,6 +791,7 @@ func (a *Agent) runWSCommand(parentCtx context.Context, wsc *wsConn, cmd Command
 func (a *Agent) capabilities() []string {
 	caps := []string{
 		protocol.CapNodeExecEnv,
+		protocol.CapNodeExecPlane,
 		protocol.CapNodeBrowserProfile,
 		protocol.CapNodeDesktopPermissions,
 		protocol.CapNodeDesktopPower,
@@ -747,6 +813,13 @@ func (a *Agent) capabilities() []string {
 
 func (a *Agent) pollOnce(ctx context.Context) (*Command, int, error) {
 	name, perms, token := a.snapshot()
+	prioTier, prioWeight := a.snapshotPriority()
+	var harnesses []NodeHarnessInfo
+	harnessesProbed := false
+	if a.hasPerm(PermAgent) {
+		harnesses = a.probeLocalHarnesses(ctx)
+		harnessesProbed = true
+	}
 	payload, _ := json.Marshal(PollRequest{
 		ID:              a.nodeID,
 		Name:            name,
@@ -754,10 +827,16 @@ func (a *Agent) pollOnce(ctx context.Context) (*Command, int, error) {
 		Arch:            runtime.GOARCH,
 		Hostname:        a.hostname,
 		HomeDir:         a.homeDir,
+		PriorityTier:    prioTier,
+		PriorityWeight:  prioWeight,
+		ActiveTaskCount: len(a.activeTaskIDs()),
+		OnBattery:       a.isOnBattery(),
 		Permissions:     perms,
 		ProtocolVersion: protocol.CurrentProtocol,
 		Capabilities:    a.capabilities(),
 		Version:         protocol.AppVersion,
+		Harnesses:       harnesses,
+		HarnessesProbed: harnessesProbed,
 		Workspaces:      a.snapshotWorkspaces(),
 	})
 	reqCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
