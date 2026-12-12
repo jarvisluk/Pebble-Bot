@@ -2,8 +2,12 @@ package config
 
 import (
 	"bot-hub/internal/project"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"time"
 )
@@ -20,6 +24,43 @@ type PortableBotConfig struct {
 	DeletedSchedules []string         `json:"deletedSchedules,omitempty"`
 	UpdatedAt        string           `json:"updatedAt,omitempty"`
 	UpdatedBy        string           `json:"updatedBy,omitempty"`
+}
+
+type PortableBotMeta struct {
+	UpdatedAt         string            `json:"updatedAt,omitempty"`
+	UpdatedBy         string            `json:"updatedBy,omitempty"`
+	Deleted           bool              `json:"deleted,omitempty"`
+	DeletedSchedules  []string          `json:"deletedSchedules,omitempty"`
+	DeletedScheduleAt map[string]string `json:"deletedScheduleAt,omitempty"`
+}
+
+type PortableExportOptions struct {
+	BotMeta map[string]PortableBotMeta
+	Now     time.Time
+}
+
+type ProjectCollision struct {
+	ProjectID        string `json:"projectId"`
+	LocalRootCommit  string `json:"localRootCommit"`
+	RemoteRootCommit string `json:"remoteRootCommit"`
+	Reason           string `json:"reason"`
+}
+
+type PortableApplyOptions struct {
+	LocalBotMeta    map[string]PortableBotMeta
+	SkipBots        map[string]bool
+	ForceRemoteBots map[string]bool
+	MergeBots       map[string]bool
+	SkipProjects    map[string]bool
+}
+
+type PortableApplyResult struct {
+	Changed           bool               `json:"changed"`
+	Added             []string           `json:"added,omitempty"`
+	Updated           []string           `json:"updated,omitempty"`
+	Deleted           []string           `json:"deleted,omitempty"`
+	SkippedBots       []string           `json:"skippedBots,omitempty"`
+	ProjectCollisions []ProjectCollision `json:"projectCollisions,omitempty"`
 }
 
 type PortableMemoryConfig struct {
@@ -40,32 +81,178 @@ type PortableBundle struct {
 	Bots       []PortableBotConfig     `json:"bots"`
 }
 
+func SanitizePortableSchedules(in []ScheduleConfig) []ScheduleConfig {
+	if len(in) == 0 {
+		return nil
+	}
+	scheds := make([]ScheduleConfig, len(in))
+	for i, sc := range in {
+		sc.WebhookSecret = ""
+		sc.WebhookURL = ""
+		scheds[i] = sc
+	}
+	return scheds
+}
+
+func PortableScheduleDigest(sc ScheduleConfig) string {
+	sc.WebhookSecret = ""
+	sc.WebhookURL = ""
+	raw, _ := json.Marshal(sc)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:12])
+}
+
+func PortableBotDigest(b BotConfig) string {
+	snap := PortableBotConfig{
+		ID:              strings.TrimSpace(b.ID),
+		Name:            strings.TrimSpace(b.Name),
+		Description:     b.Description,
+		Avatar:          b.Avatar,
+		Color:           b.Color,
+		PrivateSessions: b.PrivateSessions,
+		Schedules:       SanitizePortableSchedules(b.Schedules),
+	}
+	raw, _ := json.Marshal(snap)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:12])
+}
+
+func parsePortableTime(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t.UTC(), true
+	}
+	return time.Time{}, false
+}
+
+func isLocalNewerThanRemote(localUpdatedAt, remoteUpdatedAt string) bool {
+	lt, lok := parsePortableTime(localUpdatedAt)
+	rt, rok := parsePortableTime(remoteUpdatedAt)
+	return lok && rok && lt.After(rt)
+}
+
+func isRemoteStrictlyNewer(localUpdatedAt, remoteUpdatedAt string) bool {
+	lt, lok := parsePortableTime(localUpdatedAt)
+	rt, rok := parsePortableTime(remoteUpdatedAt)
+	return lok && rok && rt.After(lt)
+}
+
 func ExportPortable(cfg *HubConfig, sourceHost string) PortableBundle {
+	return ExportPortableWithOptions(cfg, sourceHost, PortableExportOptions{})
+}
+
+func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableExportOptions) PortableBundle {
+	now := opts.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	nowStr := now.UTC().Format(time.RFC3339)
+	host := strings.TrimSpace(sourceHost)
+
+	if cfg == nil {
+		return PortableBundle{
+			Version:    1,
+			UpdatedAt:  nowStr,
+			SourceHost: host,
+			Bots:       []PortableBotConfig{},
+		}
+	}
+
 	out := PortableBundle{
 		Version:    1,
-		UpdatedAt:  time.Now().UTC().Format(time.RFC3339),
-		SourceHost: strings.TrimSpace(sourceHost),
+		UpdatedAt:  nowStr,
+		SourceHost: host,
 		Memory:     exportPortableMemory(cfg.Memory),
 		Projects:   exportPortableProjects(cfg.Projects),
 		Bots:       make([]PortableBotConfig, 0, len(cfg.Bots)),
 	}
+	activeBots := make(map[string]bool, len(cfg.Bots))
 	for _, b := range cfg.Bots {
-		scheds := make([]ScheduleConfig, len(b.Schedules))
-		for i, sc := range b.Schedules {
-			sc.WebhookSecret = ""
-			sc.WebhookURL = ""
-			scheds[i] = sc
+		activeBots[b.ID] = true
+		scheds := SanitizePortableSchedules(b.Schedules)
+		activeScheds := make(map[string]bool, len(scheds))
+		for _, sc := range scheds {
+			activeScheds[sc.EffectiveID()] = true
 		}
+
+		meta := opts.BotMeta[b.ID]
+		updatedAt := strings.TrimSpace(meta.UpdatedAt)
+		if updatedAt == "" {
+			updatedAt = nowStr
+		}
+		updatedBy := strings.TrimSpace(meta.UpdatedBy)
+		if updatedBy == "" {
+			updatedBy = host
+		}
+
+		delSchedSet := make(map[string]bool)
+		for _, sid := range meta.DeletedSchedules {
+			sid = strings.TrimSpace(sid)
+			if sid != "" && !activeScheds[sid] {
+				delSchedSet[sid] = true
+			}
+		}
+		for sid := range meta.DeletedScheduleAt {
+			sid = strings.TrimSpace(sid)
+			if sid != "" && !activeScheds[sid] {
+				delSchedSet[sid] = true
+			}
+		}
+		var delScheds []string
+		if len(delSchedSet) > 0 {
+			delScheds = make([]string, 0, len(delSchedSet))
+			for sid := range delSchedSet {
+				delScheds = append(delScheds, sid)
+			}
+			sort.Strings(delScheds)
+		}
+
 		out.Bots = append(out.Bots, PortableBotConfig{
-			ID:              b.ID,
-			Name:            b.Name,
-			Description:     b.Description,
-			Avatar:          b.Avatar,
-			Color:           b.Color,
-			PrivateSessions: b.PrivateSessions,
-			Schedules:       scheds,
+			ID:               b.ID,
+			Name:             b.Name,
+			Description:      b.Description,
+			Avatar:           b.Avatar,
+			Color:            b.Color,
+			PrivateSessions:  b.PrivateSessions,
+			Schedules:        scheds,
+			DeletedSchedules: delScheds,
+			UpdatedAt:        updatedAt,
+			UpdatedBy:        updatedBy,
 		})
 	}
+
+	if len(opts.BotMeta) > 0 {
+		tombstoneIDs := make([]string, 0, len(opts.BotMeta))
+		for id, meta := range opts.BotMeta {
+			id = strings.TrimSpace(id)
+			if id == "" || activeBots[id] || !meta.Deleted || !botIDRe.MatchString(id) {
+				continue
+			}
+			tombstoneIDs = append(tombstoneIDs, id)
+		}
+		sort.Strings(tombstoneIDs)
+		for _, id := range tombstoneIDs {
+			meta := opts.BotMeta[id]
+			updatedAt := strings.TrimSpace(meta.UpdatedAt)
+			if updatedAt == "" {
+				updatedAt = nowStr
+			}
+			updatedBy := strings.TrimSpace(meta.UpdatedBy)
+			if updatedBy == "" {
+				updatedBy = host
+			}
+			out.Bots = append(out.Bots, PortableBotConfig{
+				ID:        id,
+				Deleted:   true,
+				UpdatedAt: updatedAt,
+				UpdatedBy: updatedBy,
+			})
+		}
+	}
+
 	return out
 }
 
@@ -198,8 +385,14 @@ func applyPortableMemory(dst *MemoryConfig, src *PortableMemoryConfig) (*MemoryC
 }
 
 func ApplyPortable(cfg *HubConfig, bundle PortableBundle) (changed bool, added []string, updated []string, err error) {
+	res, err := ApplyPortableWithOptions(cfg, bundle, PortableApplyOptions{})
+	return res.Changed, res.Added, res.Updated, err
+}
+
+func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts PortableApplyOptions) (PortableApplyResult, error) {
+	var res PortableApplyResult
 	if cfg == nil {
-		return false, nil, nil, nil
+		return res, nil
 	}
 	byID := make(map[string]int, len(cfg.Bots))
 	for i, b := range cfg.Bots {
@@ -211,51 +404,107 @@ func ApplyPortable(cfg *HubConfig, bundle PortableBundle) (changed bool, added [
 		defHarness = "opencode"
 	}
 
+	skippedBots := make(map[string]bool)
+	deletedBots := make(map[string]bool)
+	resolvedBots := make(map[string]BotConfig)
+	appliedRemoteBots := make(map[string]PortableBotConfig)
+
 	for _, pb := range bundle.Bots {
 		id := strings.TrimSpace(pb.ID)
 		if id == "" || !botIDRe.MatchString(id) {
 			continue
 		}
+		if opts.SkipBots[id] {
+			skippedBots[id] = true
+			res.SkippedBots = append(res.SkippedBots, id)
+			continue
+		}
+
+		localMeta := opts.LocalBotMeta[id]
+		forceRemote := opts.ForceRemoteBots[id]
+		mergeMode := opts.MergeBots[id]
+
 		if pb.Deleted {
 			if idx, exists := byID[id]; exists {
+				if !forceRemote && isLocalNewerThanRemote(localMeta.UpdatedAt, pb.UpdatedAt) {
+					skippedBots[id] = true
+					res.SkippedBots = append(res.SkippedBots, id)
+					continue
+				}
 				cfg.Bots = append(cfg.Bots[:idx], cfg.Bots[idx+1:]...)
 				delete(byID, id)
 				for i, b := range cfg.Bots {
 					byID[b.ID] = i
 				}
-				changed = true
-				updated = append(updated, id)
+				deletedBots[id] = true
+				res.Changed = true
+				res.Deleted = append(res.Deleted, id)
+				res.Updated = append(res.Updated, id)
 			}
 			continue
 		}
+
 		name := strings.TrimSpace(pb.Name)
 		if name == "" {
 			name = id
 		}
 
 		if idx, exists := byID[id]; exists {
+			if !forceRemote && !mergeMode && isLocalNewerThanRemote(localMeta.UpdatedAt, pb.UpdatedAt) {
+				skippedBots[id] = true
+				res.SkippedBots = append(res.SkippedBots, id)
+				continue
+			}
 			cur := cfg.Bots[idx]
-			mergedScheds := mergeSchedules(cur.Schedules, pb.Schedules, pb.DeletedSchedules)
-			if cur.Name != name ||
-				cur.Description != pb.Description ||
-				cur.Avatar != pb.Avatar ||
-				cur.Color != pb.Color ||
-				cur.PrivateSessions != pb.PrivateSessions ||
+			mergedScheds := mergeSchedulesWithTombstones(cur.Schedules, pb.Schedules, pb.DeletedSchedules, localMeta, pb.UpdatedAt, forceRemote)
+			nextName := name
+			nextDesc := pb.Description
+			nextAvatar := pb.Avatar
+			nextColor := pb.Color
+			nextPrivate := pb.PrivateSessions
+			if mergeMode {
+				if strings.TrimSpace(cur.Name) != "" {
+					nextName = cur.Name
+				}
+				if strings.TrimSpace(cur.Description) != "" {
+					nextDesc = cur.Description
+				}
+				if strings.TrimSpace(cur.Avatar) != "" {
+					nextAvatar = cur.Avatar
+				}
+				if strings.TrimSpace(cur.Color) != "" {
+					nextColor = cur.Color
+				}
+				nextPrivate = cur.PrivateSessions || pb.PrivateSessions
+			}
+			if cur.Name != nextName ||
+				cur.Description != nextDesc ||
+				cur.Avatar != nextAvatar ||
+				cur.Color != nextColor ||
+				cur.PrivateSessions != nextPrivate ||
 				!reflect.DeepEqual(cur.Schedules, mergedScheds) {
-				cur.Name = name
-				cur.Description = pb.Description
-				cur.Avatar = pb.Avatar
-				cur.Color = pb.Color
-				cur.PrivateSessions = pb.PrivateSessions
+				cur.Name = nextName
+				cur.Description = nextDesc
+				cur.Avatar = nextAvatar
+				cur.Color = nextColor
+				cur.PrivateSessions = nextPrivate
 				cur.Schedules = mergedScheds
 				cfg.Bots[idx] = cur
-				changed = true
-				updated = append(updated, id)
+				resolvedBots[id] = cur
+				appliedRemoteBots[id] = pb
+				res.Changed = true
+				res.Updated = append(res.Updated, id)
 			}
 			continue
 		}
 
-		scheds := mergeSchedules(nil, pb.Schedules, pb.DeletedSchedules)
+		if !forceRemote && localMeta.Deleted && !isRemoteStrictlyNewer(localMeta.UpdatedAt, pb.UpdatedAt) {
+			skippedBots[id] = true
+			res.SkippedBots = append(res.SkippedBots, id)
+			continue
+		}
+
+		scheds := mergeSchedulesWithTombstones(nil, pb.Schedules, pb.DeletedSchedules, localMeta, pb.UpdatedAt, forceRemote)
 		ws := "./workspaces/" + id
 		if cfg.ProjectRoot != "" {
 			ws = filepath.Join(cfg.ProjectRoot, "workspaces", id)
@@ -276,36 +525,40 @@ func ApplyPortable(cfg *HubConfig, bundle PortableBundle) (changed bool, added [
 		}
 		byID[id] = len(cfg.Bots)
 		cfg.Bots = append(cfg.Bots, nb)
-		changed = true
-		added = append(added, id)
+		resolvedBots[id] = nb
+		appliedRemoteBots[id] = pb
+		res.Changed = true
+		res.Added = append(res.Added, id)
 	}
 
 	if bundle.Memory != nil {
 		if nextMem, memChanged := applyPortableMemory(cfg.Memory, bundle.Memory); memChanged {
 			cfg.Memory = nextMem
-			changed = true
+			res.Changed = true
 		}
 	}
 
 	if len(bundle.Projects) > 0 {
-		if nextProjs, projChanged := mergePortableProjects(cfg.Projects, bundle.Projects); projChanged {
+		nextProjs, projChanged, collisions := mergePortableProjectsWithOptions(cfg.Projects, bundle.Projects, opts.SkipProjects)
+		res.ProjectCollisions = collisions
+		if projChanged {
 			cfg.Projects = nextProjs
-			changed = true
+			res.Changed = true
 		}
 	}
 
-	if !changed || strings.TrimSpace(cfg.ConfigPath) == "" {
-		return changed, added, updated, nil
+	if !res.Changed || strings.TrimSpace(cfg.ConfigPath) == "" {
+		return res, nil
 	}
 
-	err = UpdateRaw(cfg, func(raw *HubConfig) error {
+	err := UpdateRaw(cfg, func(raw *HubConfig) error {
 		if bundle.Memory != nil {
 			if nextMem, _ := applyPortableMemory(raw.Memory, bundle.Memory); nextMem != nil {
 				raw.Memory = nextMem
 			}
 		}
 		if len(bundle.Projects) > 0 {
-			if nextProjs, projChanged := mergePortableProjects(raw.Projects, bundle.Projects); projChanged {
+			if nextProjs, projChanged, _ := mergePortableProjectsWithOptions(raw.Projects, bundle.Projects, opts.SkipProjects); projChanged {
 				raw.Projects = nextProjs
 			}
 		}
@@ -315,10 +568,10 @@ func ApplyPortable(cfg *HubConfig, bundle PortableBundle) (changed bool, added [
 		}
 		for _, pb := range bundle.Bots {
 			id := strings.TrimSpace(pb.ID)
-			if id == "" || !botIDRe.MatchString(id) {
+			if id == "" || !botIDRe.MatchString(id) || skippedBots[id] {
 				continue
 			}
-			if pb.Deleted {
+			if deletedBots[id] {
 				if idx, ok := rawIdx[id]; ok {
 					raw.Bots = append(raw.Bots[:idx], raw.Bots[idx+1:]...)
 					delete(rawIdx, id)
@@ -328,45 +581,78 @@ func ApplyPortable(cfg *HubConfig, bundle PortableBundle) (changed bool, added [
 				}
 				continue
 			}
-			name := strings.TrimSpace(pb.Name)
-			if name == "" {
-				name = id
+			resolved, wasApplied := resolvedBots[id]
+			if !wasApplied {
+				continue
 			}
+			appliedPB := appliedRemoteBots[id]
+			localMeta := opts.LocalBotMeta[id]
+			forceRemote := opts.ForceRemoteBots[id]
 			if idx, ok := rawIdx[id]; ok {
 				cur := raw.Bots[idx]
-				cur.Name = name
-				cur.Description = pb.Description
-				cur.Avatar = pb.Avatar
-				cur.Color = pb.Color
-				cur.PrivateSessions = pb.PrivateSessions
-				cur.Schedules = mergeSchedules(cur.Schedules, pb.Schedules, pb.DeletedSchedules)
+				cur.Name = resolved.Name
+				cur.Description = resolved.Description
+				cur.Avatar = resolved.Avatar
+				cur.Color = resolved.Color
+				cur.PrivateSessions = resolved.PrivateSessions
+				cur.Schedules = mergeSchedulesWithTombstones(cur.Schedules, appliedPB.Schedules, appliedPB.DeletedSchedules, localMeta, appliedPB.UpdatedAt, forceRemote)
 				raw.Bots[idx] = cur
 			} else {
 				rawIdx[id] = len(raw.Bots)
 				raw.Bots = append(raw.Bots, BotConfig{
 					ID:              id,
-					Name:            name,
-					Description:     pb.Description,
-					Avatar:          pb.Avatar,
-					Color:           pb.Color,
+					Name:            resolved.Name,
+					Description:     resolved.Description,
+					Avatar:          resolved.Avatar,
+					Color:           resolved.Color,
 					Workspace:       "./workspaces/" + id,
-					PrivateSessions: pb.PrivateSessions,
-					Schedules:       mergeSchedules(nil, pb.Schedules, pb.DeletedSchedules),
+					PrivateSessions: resolved.PrivateSessions,
+					Schedules:       mergeSchedulesWithTombstones(nil, appliedPB.Schedules, appliedPB.DeletedSchedules, localMeta, appliedPB.UpdatedAt, forceRemote),
 				})
 			}
 		}
 		return nil
 	})
-	return changed, added, updated, err
+	return res, err
 }
 
 func mergeSchedules(local, remote []ScheduleConfig, deletedIDs []string) []ScheduleConfig {
+	return mergeSchedulesWithTombstones(local, remote, deletedIDs, PortableBotMeta{}, "", false)
+}
+
+func mergeSchedulesWithTombstones(local, remote []ScheduleConfig, deletedIDs []string, localMeta PortableBotMeta, remoteBotUpdatedAt string, forceRemote bool) []ScheduleConfig {
 	deleted := make(map[string]bool, len(deletedIDs))
 	for _, id := range deletedIDs {
 		if id = strings.TrimSpace(id); id != "" {
 			deleted[id] = true
 		}
 	}
+	localBlocked := make(map[string]bool)
+	if !forceRemote {
+		for _, id := range localMeta.DeletedSchedules {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				continue
+			}
+			delAt := localMeta.DeletedScheduleAt[id]
+			if delAt == "" {
+				delAt = localMeta.UpdatedAt
+			}
+			if !isRemoteStrictlyNewer(delAt, remoteBotUpdatedAt) {
+				localBlocked[id] = true
+			}
+		}
+		for id, delAt := range localMeta.DeletedScheduleAt {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				continue
+			}
+			if !isRemoteStrictlyNewer(delAt, remoteBotUpdatedAt) {
+				localBlocked[id] = true
+			}
+		}
+	}
+
 	var out []ScheduleConfig
 	idxByID := make(map[string]int)
 	for _, s := range local {
@@ -379,7 +665,7 @@ func mergeSchedules(local, remote []ScheduleConfig, deletedIDs []string) []Sched
 	}
 	for _, s := range remote {
 		id := s.EffectiveID()
-		if deleted[id] {
+		if deleted[id] || localBlocked[id] {
 			continue
 		}
 		if idx, exists := idxByID[id]; exists {
@@ -438,15 +724,24 @@ func exportPortableProjects(in []project.ProjectConfig) []project.ProjectConfig 
 }
 
 func mergePortableProjects(local, remote []project.ProjectConfig) ([]project.ProjectConfig, bool) {
+	out, changed, _ := mergePortableProjectsWithOptions(local, remote, nil)
+	return out, changed
+}
+
+func mergePortableProjectsWithOptions(local, remote []project.ProjectConfig, skipProjects map[string]bool) ([]project.ProjectConfig, bool, []ProjectCollision) {
 	out := CloneProjects(local)
 	idxByID := make(map[string]int, len(out))
 	for i, p := range out {
 		idxByID[p.ID] = i
 	}
 	changed := false
+	var collisions []ProjectCollision
 	for _, rp := range remote {
 		cand := CloneProjectConfig(rp)
 		cand.ID = strings.TrimSpace(cand.ID)
+		if skipProjects[cand.ID] {
+			continue
+		}
 		if err := ValidateProjectConfig(cand); err != nil {
 			continue
 		}
@@ -455,6 +750,20 @@ func mergePortableProjects(local, remote []project.ProjectConfig) ([]project.Pro
 		}
 		if idx, exists := idxByID[cand.ID]; exists {
 			cur := out[idx]
+			localRoot := strings.TrimSpace(cur.RootCommit)
+			remoteRoot := strings.TrimSpace(cand.RootCommit)
+			if localRoot != "" && remoteRoot != "" && !strings.EqualFold(localRoot, remoteRoot) {
+				collisions = append(collisions, ProjectCollision{
+					ProjectID:        cand.ID,
+					LocalRootCommit:  localRoot,
+					RemoteRootCommit: remoteRoot,
+					Reason:           "root_commit_mismatch",
+				})
+				continue
+			}
+			if isLocalNewerThanRemote(cur.UpdatedAt, cand.UpdatedAt) {
+				continue
+			}
 			if ContainsEnvRef(cur.Relay.URL) {
 				cand.Relay.URL = cur.Relay.URL
 			}
@@ -486,7 +795,7 @@ func mergePortableProjects(local, remote []project.ProjectConfig) ([]project.Pro
 		}
 	}
 	if !changed {
-		return local, false
+		return local, false, collisions
 	}
-	return out, true
+	return out, true, collisions
 }

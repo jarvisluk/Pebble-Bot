@@ -177,23 +177,29 @@ func (s *Store) sessionSnippets(sessionID, query string, max int) ([]SearchSnipp
 	args = append(args, max)
 
 	rows, err := s.reader().Query(`
-		SELECT m.msg_uid, m.turn, m.role, m.text, m.created_at
-		FROM messages m
-		WHERE m.session_id = ?
-		  AND m.role NOT IN ('internal', 'context_rotation')
-		  AND `+cond+`
-		ORDER BY m.id DESC
+		SELECT msg_uid, turn, role, text, created_at
+		FROM (
+			SELECT m.id, m.msg_uid, m.turn, m.role, m.text, `+messageNormCreatedAtSQL+` AS created_at
+			FROM messages m
+			WHERE m.session_id = ?
+			  AND m.role NOT IN ('internal', 'context_rotation')
+			  AND `+cond+`
+		) norm
+		ORDER BY created_at DESC, id DESC
 		LIMIT ?
 	`, args...)
 	if err != nil {
 		like := "%" + escapeLike(strings.ToLower(strings.TrimSpace(query))) + "%"
 		rows, err = s.reader().Query(`
-			SELECT m.msg_uid, m.turn, m.role, m.text, m.created_at
-			FROM messages m
-			WHERE m.session_id = ?
-			  AND m.role NOT IN ('internal', 'context_rotation')
-			  AND LOWER(m.text) LIKE ? ESCAPE '\'
-			ORDER BY m.id DESC
+			SELECT msg_uid, turn, role, text, created_at
+			FROM (
+				SELECT m.id, m.msg_uid, m.turn, m.role, m.text, `+messageNormCreatedAtSQL+` AS created_at
+				FROM messages m
+				WHERE m.session_id = ?
+				  AND m.role NOT IN ('internal', 'context_rotation')
+				  AND LOWER(m.text) LIKE ? ESCAPE '\'
+			) norm
+			ORDER BY created_at DESC, id DESC
 			LIMIT ?
 		`, sessionID, like, max)
 		if err != nil {
@@ -327,9 +333,12 @@ func (s *Store) RecallSession(opts RecallOptions) (*RecallResult, error) {
 			if off < total {
 				rows, err = s.reader().Query(`
 					SELECT `+messageSelectCols+`
-					FROM messages
-					WHERE session_id = ?
-					ORDER BY id ASC
+					FROM (
+						SELECT id, `+messageSelectColsNoTS+`, `+messageNormCreatedAtSQL+` AS created_at
+						FROM messages
+						WHERE session_id = ?
+					) norm
+					ORDER BY created_at ASC, id ASC
 					LIMIT ? OFFSET ?
 				`, sess.ID, lim, off)
 				if err != nil {
@@ -357,12 +366,15 @@ func (s *Store) RecallSession(opts RecallOptions) (*RecallResult, error) {
 				SELECT `+messageSelectCols+`
 				FROM (
 					SELECT `+messageSelectCols+`, id AS _row_id
-					FROM messages
-					WHERE session_id = ?
-					ORDER BY id DESC
+					FROM (
+						SELECT id, `+messageSelectColsNoTS+`, `+messageNormCreatedAtSQL+` AS created_at
+						FROM messages
+						WHERE session_id = ?
+					) norm
+					ORDER BY created_at DESC, id DESC
 					LIMIT ?
 				) sub
-				ORDER BY _row_id ASC
+				ORDER BY created_at ASC, _row_id ASC
 			`, sess.ID, tail)
 			if err != nil {
 				return nil, err
@@ -384,9 +396,12 @@ func (s *Store) RecallSession(opts RecallOptions) (*RecallResult, error) {
 	} else {
 		rows, err := s.reader().Query(`
 			SELECT `+messageSelectCols+`
-			FROM messages
-			WHERE session_id = ?
-			ORDER BY id ASC
+			FROM (
+				SELECT id, `+messageSelectColsNoTS+`, `+messageNormCreatedAtSQL+` AS created_at
+				FROM messages
+				WHERE session_id = ?
+			) norm
+			ORDER BY created_at ASC, id ASC
 		`, sess.ID)
 		if err != nil {
 			return nil, err

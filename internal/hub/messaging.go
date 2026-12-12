@@ -203,6 +203,9 @@ func (h *Hub) leaveSyncCall(fromBotID, toBotID string) {
 }
 
 func (h *Hub) appendMessage(msg state.ChatMessage) state.ChatMessage {
+	if strings.TrimSpace(msg.OriginHost) == "" {
+		msg.OriginHost = h.HostID()
+	}
 	var (
 		saved state.ChatMessage
 		err   error

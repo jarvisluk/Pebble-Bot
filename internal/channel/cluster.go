@@ -2,10 +2,17 @@ package channel
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"strings"
@@ -13,6 +20,7 @@ import (
 
 	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
+	"bot-hub/internal/project"
 	"bot-hub/internal/state"
 	"bot-hub/internal/syncer"
 )
@@ -415,6 +423,7 @@ func (s *HTTPServer) handleClusterHostsReorder(w http.ResponseWriter, r *http.Re
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	_, _ = s.syncClusterManifest("", nil, "")
 	s.hub.BroadcastEvent("cluster_status", "", map[string]any{
 		"selfHostId": selfHostID,
 		"reordered":  body.HostIDs,
@@ -451,6 +460,7 @@ func (s *HTTPServer) handleClusterHostsRemove(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	_, _ = s.syncClusterManifest("", nil, targetID)
 	s.hub.BroadcastEvent("cluster_status", "", map[string]any{
 		"removedHostId": targetID,
 	})
@@ -511,40 +521,734 @@ func (s *HTTPServer) handleSyncConflictResolve(w http.ResponseWriter, r *http.Re
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "conflict": resolved})
 }
 
-func (s *HTTPServer) handleSyncNow(w http.ResponseWriter, r *http.Request) {
+const clusterManifestMetaKey = "cluster_manifest_v1"
+
+func (s *HTTPServer) clusterIdentityPath() string {
+	if s.hub != nil && s.hub.Config() != nil {
+		cfg := s.hub.Config()
+		if sf := strings.TrimSpace(cfg.StateFile); sf != "" {
+			return filepath.Join(filepath.Dir(sf), "cluster-identity.json")
+		}
+		if root := strings.TrimSpace(cfg.ProjectRoot); root != "" {
+			return filepath.Join(root, "state", "cluster-identity.json")
+		}
+	}
+	return filepath.Join(os.TempDir(), "pebble-cluster-identity.json")
+}
+
+func (s *HTTPServer) ensureHostIdentityLocked() (*cluster.HostIdentity, error) {
+	if s.hostIdentity != nil {
+		return s.hostIdentity, nil
+	}
+	id, err := cluster.LoadOrCreateIdentity(s.clusterIdentityPath(), s.selfHostID())
+	if err != nil {
+		return nil, err
+	}
+	s.hostIdentity = id
+	return id, nil
+}
+
+func (s *HTTPServer) ensureHostIdentity() (*cluster.HostIdentity, error) {
+	s.clusterMu.Lock()
+	defer s.clusterMu.Unlock()
+	return s.ensureHostIdentityLocked()
+}
+
+func (s *HTTPServer) clusterManifest() (cluster.ClusterManifest, error) {
+	return s.syncClusterManifest("", nil, "")
+}
+
+func (s *HTTPServer) syncClusterManifest(adoptClusterID string, extraHost *cluster.ManifestHost, revokedHostID string) (cluster.ClusterManifest, error) {
+	s.clusterMu.Lock()
+	defer s.clusterMu.Unlock()
+
+	id, err := s.ensureHostIdentityLocked()
+	if err != nil {
+		return cluster.ClusterManifest{}, err
+	}
+	selfHostID := s.selfHostID()
+	hostDisplay, _ := os.Hostname()
+	hostDisplay = strings.TrimSpace(hostDisplay)
+	if hostDisplay == "" {
+		hostDisplay = selfHostID
+	}
+	selfPriority := 10
+	if s.hub != nil {
+		selfPriority, _, _, _ = s.hub.ClusterSyncSnapshot()
+	}
+
+	var cur cluster.ClusterManifest
+	hasCur := false
+	if s.manifestState != nil {
+		cur = *s.manifestState
+		hasCur = true
+	} else if s.hub != nil && s.hub.Store() != nil {
+		if raw := strings.TrimSpace(s.hub.Store().GetMeta(clusterManifestMetaKey)); raw != "" {
+			if err := json.Unmarshal([]byte(raw), &cur); err == nil && cur.ClusterID != "" && cur.Epoch > 0 {
+				hasCur = true
+			}
+		}
+	}
+
+	prevHostsByID := make(map[string]cluster.ManifestHost, len(cur.Hosts))
+	for _, h := range cur.Hosts {
+		prevHostsByID[strings.TrimSpace(h.HostID)] = h
+	}
+
+	nextHosts := make([]cluster.ManifestHost, 0, len(s.configuredPeerHosts())+2)
+	seen := make(map[string]bool)
+	selfEntry := cluster.ManifestHost{
+		HostID:   selfHostID,
+		Name:     hostDisplay,
+		OS:       runtime.GOOS,
+		Arch:     runtime.GOARCH,
+		Priority: selfPriority,
+		PubKey:   id.PublicKeyBase64(),
+	}
+	nextHosts = append(nextHosts, selfEntry)
+	seen[selfHostID] = true
+
+	for _, p := range s.configuredPeerHosts() {
+		pid := strings.TrimSpace(p.ID)
+		if pid == "" || seen[pid] {
+			continue
+		}
+		seen[pid] = true
+		label := strings.TrimSpace(p.Label)
+		if label == "" {
+			label = pid
+		}
+		entry := cluster.ManifestHost{
+			HostID:   pid,
+			Name:     label,
+			Priority: p.Priority,
+			URL:      strings.TrimRight(strings.TrimSpace(p.URL), "/"),
+		}
+		if prev, ok := prevHostsByID[pid]; ok {
+			entry.OS = prev.OS
+			entry.Arch = prev.Arch
+			entry.PubKey = prev.PubKey
+			entry.Addresses = append([]string(nil), prev.Addresses...)
+		}
+		if extraHost != nil && strings.TrimSpace(extraHost.HostID) == pid {
+			if extraHost.Name != "" {
+				entry.Name = extraHost.Name
+			}
+			if extraHost.OS != "" {
+				entry.OS = extraHost.OS
+			}
+			if extraHost.Arch != "" {
+				entry.Arch = extraHost.Arch
+			}
+			if extraHost.PubKey != "" {
+				entry.PubKey = extraHost.PubKey
+			}
+			if extraHost.URL != "" {
+				entry.URL = extraHost.URL
+			}
+		}
+		nextHosts = append(nextHosts, entry)
+	}
+	if extraHost != nil {
+		ehID := strings.TrimSpace(extraHost.HostID)
+		if ehID != "" && !seen[ehID] {
+			seen[ehID] = true
+			cp := *extraHost
+			if cp.Priority <= 0 {
+				cp.Priority = 20
+			}
+			if cp.Name == "" {
+				cp.Name = ehID
+			}
+			nextHosts = append(nextHosts, cp)
+		}
+	}
+
+	sort.Slice(nextHosts, func(i, j int) bool {
+		if nextHosts[i].Priority != nextHosts[j].Priority {
+			return nextHosts[i].Priority < nextHosts[j].Priority
+		}
+		return nextHosts[i].HostID < nextHosts[j].HostID
+	})
+
+	revokedSet := make(map[string]bool, len(cur.RevokedHostIDs)+1)
+	for _, rid := range cur.RevokedHostIDs {
+		rid = strings.TrimSpace(rid)
+		if rid != "" && !seen[rid] {
+			revokedSet[rid] = true
+		}
+	}
+	if rid := strings.TrimSpace(revokedHostID); rid != "" && rid != selfHostID {
+		revokedSet[rid] = true
+	}
+	var nextRevoked []string
+	if len(revokedSet) > 0 {
+		nextRevoked = make([]string, 0, len(revokedSet))
+		for rid := range revokedSet {
+			nextRevoked = append(nextRevoked, rid)
+		}
+		sort.Strings(nextRevoked)
+	}
+
+	adoptID := strings.TrimSpace(adoptClusterID)
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+
+	if !hasCur {
+		clusterID := adoptID
+		if clusterID == "" {
+			sum := sha256.Sum256(id.PublicKey)
+			clusterID = "cls_" + hex.EncodeToString(sum[:8])
+		}
+		m := cluster.ClusterManifest{
+			ClusterID:      clusterID,
+			Epoch:          1,
+			UpdatedAt:      nowStr,
+			Hosts:          nextHosts,
+			RevokedHostIDs: nextRevoked,
+		}
+		if err := m.SignWithRoot(id.PrivateKey); err != nil {
+			return cluster.ClusterManifest{}, err
+		}
+		s.persistManifestLocked(m)
+		return m, nil
+	}
+
+	if adoptID != "" && cur.ClusterID != adoptID && len(cur.Hosts) <= 1 {
+		m := cluster.ClusterManifest{
+			ClusterID:      adoptID,
+			Epoch:          1,
+			UpdatedAt:      nowStr,
+			Hosts:          nextHosts,
+			RevokedHostIDs: nextRevoked,
+		}
+		if err := m.SignWithRoot(id.PrivateKey); err != nil {
+			return cluster.ClusterManifest{}, err
+		}
+		s.persistManifestLocked(m)
+		return m, nil
+	}
+
+	if reflect.DeepEqual(cur.Hosts, nextHosts) &&
+		reflect.DeepEqual(cur.RevokedHostIDs, nextRevoked) &&
+		strings.TrimSpace(cur.Signature) != "" {
+		s.manifestState = &cur
+		return cur, nil
+	}
+
+	prevHash, err := cur.Hash()
+	if err != nil {
+		return cluster.ClusterManifest{}, err
+	}
+	next := cluster.ClusterManifest{
+		ClusterID:      cur.ClusterID,
+		Epoch:          cur.Epoch + 1,
+		PrevHash:       prevHash,
+		UpdatedAt:      nowStr,
+		Hosts:          nextHosts,
+		RevokedHostIDs: nextRevoked,
+	}
+	if err := next.SignWithRoot(id.PrivateKey); err != nil {
+		return cluster.ClusterManifest{}, err
+	}
+	s.persistManifestLocked(next)
+	return next, nil
+}
+
+func (s *HTTPServer) persistManifestLocked(m cluster.ClusterManifest) {
+	cp := m
+	s.manifestState = &cp
+	if s.hub != nil && s.hub.Store() != nil {
+		if raw, err := json.Marshal(m); err == nil {
+			_ = s.hub.Store().SetMeta(clusterManifestMetaKey, string(raw))
+		}
+	}
+}
+
+func (s *HTTPServer) handleClusterManifest(w http.ResponseWriter, _ *http.Request) {
 	if s.hub == nil || s.hub.Config() == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
-	peers := s.configuredPeerHosts()
-	if len(peers) == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "syncedPeers": 0})
+	m, err := s.clusterManifest()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	writeJSON(w, http.StatusOK, m)
+}
+
+func doPeerJSONGet(ctx context.Context, cli *http.Client, targetURL, token string, out any) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return 0, err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return resp.StatusCode, err
+	}
+	if resp.StatusCode >= 400 {
+		return resp.StatusCode, fmt.Errorf("http %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	if out != nil && len(raw) > 0 {
+		if err := json.Unmarshal(raw, out); err != nil {
+			return resp.StatusCode, err
+		}
+	}
+	return resp.StatusCode, nil
+}
+
+func (s *HTTPServer) fetchPeerJoinArtifacts(ctx context.Context, peerCfg config.SyncPeerConfig) (config.PortableBundle, *cluster.ClusterManifest, *http.Client, string, string, func(), error) {
+	cli, base, tok, cleanup, err := s.dialPeerHTTP(ctx, peerCfg, 15*time.Second)
+	if err != nil {
+		return config.PortableBundle{}, nil, nil, "", "", func() {}, err
+	}
+	var bundle config.PortableBundle
+	if _, err := doPeerJSONGet(ctx, cli, base+"/api/sync/portable", tok, &bundle); err != nil {
+		cleanup()
+		return config.PortableBundle{}, nil, nil, "", "", func() {}, fmt.Errorf("fetch remote portable bundle: %w", err)
+	}
+	var remoteManifest *cluster.ClusterManifest
+	var m cluster.ClusterManifest
+	status, merr := doPeerJSONGet(ctx, cli, base+"/api/cluster/manifest", tok, &m)
+	if merr == nil && m.ClusterID != "" {
+		if strings.TrimSpace(m.Signature) != "" {
+			if verr := m.VerifyRootSignature(""); verr != nil {
+				cleanup()
+				return config.PortableBundle{}, nil, nil, "", "", func() {}, fmt.Errorf("invalid remote cluster manifest signature: %w", verr)
+			}
+		}
+		remoteManifest = &m
+	} else if merr != nil && status != http.StatusNotFound {
+		// Older peers may not expose /api/cluster/manifest (404); ignore 404 gracefully,
+		// and also tolerate transient non-fatal manifest absence during preview.
+	}
+	return bundle, remoteManifest, cli, base, tok, cleanup, nil
+}
+
+func derivePeerHostID(reqID, sourceHost, rawURL string, remoteManifest *cluster.ClusterManifest) string {
+	if id := strings.TrimSpace(reqID); id != "" {
+		return id
+	}
+	if id := strings.TrimSpace(sourceHost); id != "" {
+		return id
+	}
+	if remoteManifest != nil {
+		for _, h := range remoteManifest.Hosts {
+			if id := strings.TrimSpace(h.HostID); id != "" {
+				return id
+			}
+		}
+	}
+	if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil && u.Hostname() != "" {
+		return strings.ToLower(u.Hostname())
+	}
+	return "peer"
+}
+
+func (s *HTTPServer) handleClusterJoinPreview(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil || s.hub.Config() == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	var body struct {
+		PeerURL   string `json:"peerUrl"`
+		PeerToken string `json:"peerToken"`
+		PeerID    string `json:"peerId"`
+		PeerLabel string `json:"peerLabel"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	peerURL := strings.TrimSpace(body.PeerURL)
+	if peerURL == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "peerUrl is required"})
+		return
+	}
+	peerCfg := config.SyncPeerConfig{
+		ID:    strings.TrimSpace(body.PeerID),
+		Label: strings.TrimSpace(body.PeerLabel),
+		URL:   peerURL,
+		Token: strings.TrimSpace(body.PeerToken),
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	bundle, remoteManifest, _, _, _, cleanup, err := s.fetchPeerJoinArtifacts(ctx, peerCfg)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	cleanup()
+
+	localCfg := s.hub.ConfigSnapshotForJoin()
+	plan := syncer.BuildJoinMergePlan(localCfg, bundle, s.selfHostID())
+	remoteHostID := derivePeerHostID(body.PeerID, bundle.SourceHost, peerURL, remoteManifest)
+	if plan.RemoteHostID == "" {
+		plan.RemoteHostID = remoteHostID
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"dryRun":         true,
+		"remoteHostId":   remoteHostID,
+		"plan":           plan,
+		"remoteManifest": remoteManifest,
+	})
+}
+
+func isValidJoinBotID(id string) bool {
+	if id == "" || len(id) > 64 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *HTTPServer) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil || s.hub.Config() == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	var body struct {
+		PeerURL            string                             `json:"peerUrl"`
+		PeerToken          string                             `json:"peerToken"`
+		PeerID             string                             `json:"peerId"`
+		PeerLabel          string                             `json:"peerLabel"`
+		Priority           int                                `json:"priority"`
+		BotResolutions     map[string]syncer.ResolutionChoice `json:"botResolutions"`
+		ProjectResolutions map[string]syncer.ResolutionChoice `json:"projectResolutions"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<18)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	peerURL := strings.TrimSpace(body.PeerURL)
+	if peerURL == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "peerUrl is required"})
+		return
+	}
+	peerCfg := config.SyncPeerConfig{
+		ID:       strings.TrimSpace(body.PeerID),
+		Label:    strings.TrimSpace(body.PeerLabel),
+		URL:      peerURL,
+		Token:    strings.TrimSpace(body.PeerToken),
+		Priority: body.Priority,
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	remoteBundle, remoteManifest, cli, base, tok, cleanup, err := s.fetchPeerJoinArtifacts(ctx, peerCfg)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	defer cleanup()
+
+	localCfg := s.hub.ConfigSnapshotForJoin()
+	plan := syncer.BuildJoinMergePlan(localCfg, remoteBundle, s.selfHostID())
+
+	type renameOp struct {
+		oldID string
+		newID string
+	}
+	var botRenames []renameOp
+	var projRenames []renameOp
+	remoteProjRewrite := make(map[string]string)
+	applyOpts := config.PortableApplyOptions{
+		SkipBots:        make(map[string]bool),
+		ForceRemoteBots: make(map[string]bool),
+		MergeBots:       make(map[string]bool),
+		SkipProjects:    make(map[string]bool),
+	}
+
+	for _, item := range plan.Bots {
+		if item.Classification != syncer.BotPlanCollision {
+			continue
+		}
+		choice := body.BotResolutions[item.BotID]
+		strategy := strings.ToLower(strings.TrimSpace(choice.Strategy))
+		if strategy == "" {
+			strategy = item.DefaultStrategy
+		}
+		switch strategy {
+		case syncer.BotStrategyKeepRemote:
+			applyOpts.ForceRemoteBots[item.BotID] = true
+		case syncer.BotStrategyMerge:
+			applyOpts.MergeBots[item.BotID] = true
+		case syncer.BotStrategyKeepLocal:
+			applyOpts.SkipBots[item.BotID] = true
+		case syncer.BotStrategyRenameLocal:
+			newID := strings.TrimSpace(choice.NewID)
+			if newID == "" {
+				newID = item.SuggestedRenameID
+			}
+			if newID == "" || newID == item.BotID || !isValidJoinBotID(newID) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("invalid newId %q for bot %q", newID, item.BotID)})
+				return
+			}
+			if _, exists := s.hub.GetBot(newID); exists {
+				writeJSON(w, http.StatusConflict, map[string]any{"error": fmt.Sprintf("bot %q already exists", newID)})
+				return
+			}
+			botRenames = append(botRenames, renameOp{oldID: item.BotID, newID: newID})
+			applyOpts.ForceRemoteBots[item.BotID] = true
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": fmt.Sprintf("unsupported bot resolution strategy %q for bot %q", strategy, item.BotID),
+			})
+			return
+		}
+	}
+
+	for _, item := range plan.Projects {
+		switch item.Classification {
+		case syncer.ProjectPlanIDCollisionDiffRepo:
+			choice := body.ProjectResolutions[item.ProjectID]
+			strategy := strings.ToLower(strings.TrimSpace(choice.Strategy))
+			if strategy == "" {
+				strategy = item.DefaultStrategy
+			}
+			switch strategy {
+			case syncer.ProjectStrategyKeepLocal, syncer.ProjectStrategySkip:
+				applyOpts.SkipProjects[item.RemoteProjectID] = true
+			case syncer.ProjectStrategyRenameLocal:
+				newID := strings.TrimSpace(choice.NewID)
+				if newID == "" {
+					newID = item.SuggestedRenameID
+				}
+				if err := project.ValidateProjectID(newID); err != nil || newID == item.LocalProjectID {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("invalid newId %q for project %q", newID, item.LocalProjectID)})
+					return
+				}
+				projRenames = append(projRenames, renameOp{oldID: item.LocalProjectID, newID: newID})
+			case syncer.ProjectStrategyRenameRemote:
+				newID := strings.TrimSpace(choice.NewID)
+				if newID == "" {
+					newID = item.SuggestedRenameID
+				}
+				if err := project.ValidateProjectID(newID); err != nil || newID == item.RemoteProjectID {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("invalid newId %q for remote project %q", newID, item.RemoteProjectID)})
+					return
+				}
+				remoteProjRewrite[item.RemoteProjectID] = newID
+			default:
+				writeJSON(w, http.StatusBadRequest, map[string]any{
+					"error": fmt.Sprintf("unsupported project resolution strategy %q for project %q", strategy, item.ProjectID),
+				})
+				return
+			}
+
+		case syncer.ProjectPlanSameRepoDiffID:
+			choice, ok := body.ProjectResolutions[item.RemoteProjectID]
+			if !ok {
+				choice = body.ProjectResolutions[item.LocalProjectID]
+			}
+			strategy := strings.ToLower(strings.TrimSpace(choice.Strategy))
+			if strategy == "" {
+				strategy = item.DefaultStrategy
+			}
+			switch strategy {
+			case syncer.ProjectStrategyUnifyRemote:
+				projRenames = append(projRenames, renameOp{oldID: item.LocalProjectID, newID: item.RemoteProjectID})
+			case syncer.ProjectStrategyUnifyLocal:
+				remoteProjRewrite[item.RemoteProjectID] = item.LocalProjectID
+			case syncer.ProjectStrategySkip:
+				applyOpts.SkipProjects[item.RemoteProjectID] = true
+			default:
+				writeJSON(w, http.StatusBadRequest, map[string]any{
+					"error": fmt.Sprintf("unsupported project resolution strategy %q for project %q", strategy, item.ProjectID),
+				})
+				return
+			}
+		}
+	}
+
+	for _, op := range botRenames {
+		if err := s.hub.RenameLocalBotForJoin(op.oldID, op.newID); err != nil {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	for _, op := range projRenames {
+		if err := s.hub.RenameLocalProjectForJoin(op.oldID, op.newID); err != nil {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+
+	applyBundle := remoteBundle
+	if len(remoteProjRewrite) > 0 && len(applyBundle.Projects) > 0 {
+		rewritten := config.CloneProjects(applyBundle.Projects)
+		for i := range rewritten {
+			if nextID, ok := remoteProjRewrite[rewritten[i].ID]; ok {
+				rewritten[i].ID = nextID
+			}
+		}
+		applyBundle.Projects = rewritten
+	}
+
+	applyRes, cfgSnap, err := s.hub.ApplyPortableBundleWithOptions(applyBundle, applyOpts)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if err := syncer.RebuildWorkspaceGlue(cfgSnap); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
+	remoteHostID := derivePeerHostID(body.PeerID, remoteBundle.SourceHost, peerURL, remoteManifest)
+	peerCfg.ID = remoteHostID
+	if peerCfg.Label == "" {
+		peerCfg.Label = remoteHostID
+		if remoteManifest != nil {
+			for _, h := range remoteManifest.Hosts {
+				if h.HostID == remoteHostID && strings.TrimSpace(h.Name) != "" {
+					peerCfg.Label = h.Name
+					break
+				}
+			}
+		}
+	}
+	if peerCfg.Priority <= 0 {
+		peerCfg.Priority = 10
+		if remoteManifest != nil {
+			for _, h := range remoteManifest.Hosts {
+				if h.HostID == remoteHostID && h.Priority > 0 {
+					peerCfg.Priority = h.Priority
+					break
+				}
+			}
+		}
+	}
+	if err := s.hub.UpsertClusterPeer(peerCfg); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
 	svc := s.syncService()
-	var summaries []syncer.SyncSummary
-	totalMsgs := 0
-	totalFiles := 0
-	totalConflicts := 0
+	pullSum, pullErr := svc.PullFromPeerWithOptions(ctx, cli, base, tok, syncer.PullOptions{SkipPortable: true})
+	if pullErr != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("join pull sync failed: %v", pullErr)})
+		return
+	}
+	pushSum, pushErr := svc.PushToPeer(ctx, cli, base, tok)
+	if pushErr != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("join push sync failed: %v", pushErr)})
+		return
+	}
+	_, _ = s.syncPeerProjectMirrors(ctx, peerCfg)
+
+	var adoptClusterID string
+	var extraHost *cluster.ManifestHost
+	if remoteManifest != nil {
+		adoptClusterID = remoteManifest.ClusterID
+		for i := range remoteManifest.Hosts {
+			if remoteManifest.Hosts[i].HostID == remoteHostID {
+				cp := remoteManifest.Hosts[i]
+				cp.URL = strings.TrimRight(peerURL, "/")
+				extraHost = &cp
+				break
+			}
+		}
+	}
+	manifest, merr := s.syncClusterManifest(adoptClusterID, extraHost, "")
+	if merr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": merr.Error()})
+		return
+	}
+
+	s.ensureAutoSyncLoop()
+	s.hub.BroadcastEvent("cluster_status", "", map[string]any{
+		"joinedHostId": remoteHostID,
+		"clusterId":    manifest.ClusterID,
+		"epoch":        manifest.Epoch,
+	})
+	totalMsgs := pullSum.MessagesSynced + pushSum.MessagesSynced
+	totalFiles := pullSum.FilesSynced + pushSum.FilesSynced
+	totalConflicts := len(pullSum.Conflicts) + len(pushSum.Conflicts)
+	if totalMsgs > 0 || totalFiles > 0 || totalConflicts > 0 {
+		s.hub.BroadcastEvent("sync_merged", "", map[string]any{
+			"messagesSynced": totalMsgs,
+			"filesSynced":    totalFiles,
+			"conflicts":      totalConflicts,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"peer":     peerCfg,
+		"plan":     plan,
+		"applied":  applyRes,
+		"pull":     pullSum,
+		"push":     pushSum,
+		"manifest": manifest,
+	})
+}
+
+func (s *HTTPServer) syncConfiguredPeers(ctx context.Context, direction string) (summaries []syncer.SyncSummary, syncedPeers int, totalMsgs int, totalFiles int, totalConflicts int) {
+	if s.hub == nil || s.hub.Config() == nil {
+		return nil, 0, 0, 0, 0
+	}
+	peers := s.configuredPeerHosts()
+	if len(peers) == 0 {
+		return nil, 0, 0, 0, 0
+	}
+	svc := s.syncService()
 	for _, p := range peers {
-		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
-		cli, base, tok, cleanup, err := s.dialPeerHTTP(ctx, p, 20*time.Second)
+		if ctx.Err() != nil {
+			break
+		}
+		pctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		cli, base, tok, cleanup, err := s.dialPeerHTTP(pctx, p, 20*time.Second)
 		if err != nil {
 			cancel()
 			continue
 		}
-		sum, serr := svc.PullFromPeer(ctx, cli, base, tok)
+		peerOK := false
+		if direction == "pull" || direction == "both" {
+			sum, serr := svc.PullFromPeer(pctx, cli, base, tok)
+			if serr == nil {
+				peerOK = true
+				summaries = append(summaries, sum)
+				totalMsgs += sum.MessagesSynced
+				totalFiles += sum.FilesSynced
+				totalConflicts += len(sum.Conflicts)
+			}
+		}
+		if direction == "push" || direction == "both" {
+			sum, serr := svc.PushToPeer(pctx, cli, base, tok)
+			if serr == nil {
+				peerOK = true
+				summaries = append(summaries, sum)
+				totalMsgs += sum.MessagesSynced
+				totalFiles += sum.FilesSynced
+				totalConflicts += len(sum.Conflicts)
+			}
+		}
 		cleanup()
 		cancel()
-		if serr == nil {
-			summaries = append(summaries, sum)
-			totalMsgs += sum.MessagesSynced
-			totalFiles += sum.FilesSynced
-			totalConflicts += len(sum.Conflicts)
+		if peerOK {
+			syncedPeers++
+			mctx, mcancel := context.WithTimeout(ctx, 30*time.Second)
+			_, _ = s.syncPeerProjectMirrors(mctx, p)
+			mcancel()
 		}
-		mctx, mcancel := context.WithTimeout(r.Context(), 30*time.Second)
-		_, _ = s.syncPeerProjectMirrors(mctx, p)
-		mcancel()
 	}
 	if totalMsgs > 0 || totalFiles > 0 || totalConflicts > 0 {
 		s.hub.BroadcastEvent("sync_merged", "", map[string]any{
@@ -553,9 +1257,42 @@ func (s *HTTPServer) handleSyncNow(w http.ResponseWriter, r *http.Request) {
 			"conflicts":      totalConflicts,
 		})
 	}
+	return summaries, syncedPeers, totalMsgs, totalFiles, totalConflicts
+}
+
+func (s *HTTPServer) handleSyncNow(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil || s.hub.Config() == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	var body struct {
+		Direction string `json:"direction"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+			return
+		}
+	}
+	direction := strings.ToLower(strings.TrimSpace(body.Direction))
+	if direction == "" {
+		direction = "pull"
+	}
+	switch direction {
+	case "pull", "push", "both":
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid direction (expected pull, push, or both)"})
+		return
+	}
+	if len(s.configuredPeerHosts()) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "direction": direction, "syncedPeers": 0})
+		return
+	}
+	summaries, syncedPeers, _, _, _ := s.syncConfiguredPeers(r.Context(), direction)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
-		"syncedPeers": len(summaries),
+		"direction":   direction,
+		"syncedPeers": syncedPeers,
 		"summaries":   summaries,
 	})
 }

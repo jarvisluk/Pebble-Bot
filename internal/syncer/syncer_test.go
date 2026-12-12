@@ -649,3 +649,182 @@ func TestResolvePeerTokenOriginGuard(t *testing.T) {
 		}
 	}
 }
+
+func TestBidirectionalEchoPreventionAndLogicalSessionSync(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	aDir := filepath.Join(dir, "host-a")
+	bDir := filepath.Join(dir, "host-b")
+
+	aStore, err := state.NewStore(filepath.Join(aDir, "state", "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer aStore.Close()
+	_ = aStore.SetMeta("sync_host_id", "host-a")
+
+	bStore, err := state.NewStore(filepath.Join(bDir, "state", "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bStore.Close()
+	_ = bStore.SetMeta("sync_host_id", "host-b")
+
+	// Host A creates a session with host-local runtime_session_id and a message with OriginHost="host-a".
+	sessA, err := aStore.EnsureActiveSession("assistant", "opencode", "sonnet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := aStore.RecordTurnDetail(sessA.ID, state.TurnRecordUpdate{
+		RuntimeSessionID: "rt_hostA_only",
+		Harness:          "opencode",
+		Model:            "sonnet",
+		PromptTitle:      "Cluster sync design",
+		CostUSD:          0.08,
+		IncrementTurn:    true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := aStore.AppendMessage(state.ChatMessage{
+		ID:         "msg_a1",
+		SessionID:  sessA.ID,
+		BotID:      "assistant",
+		Turn:       1,
+		Role:       "user",
+		Text:       "hello from host A",
+		OriginHost: "host-a",
+		CreatedAt:  "2026-12-12T10:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	aCfg := &config.HubConfig{
+		ProjectRoot:    aDir,
+		SharedDir:      filepath.Join(aDir, "workspaces", "_shared"),
+		DefaultHarness: "opencode",
+		Bots: []config.BotConfig{
+			{ID: "assistant", Name: "Assistant", Workspace: filepath.Join(aDir, "workspaces", "assistant")},
+		},
+	}
+	bCfg := &config.HubConfig{
+		ProjectRoot:    bDir,
+		SharedDir:      filepath.Join(bDir, "workspaces", "_shared"),
+		DefaultHarness: "claude",
+	}
+
+	var pushedToAMsgUIDs []string
+	var lastGetExcludeOrigin string
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/sync/portable", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(config.ExportPortable(aCfg, "host-a"))
+	})
+	mux.HandleFunc("POST /api/sync/portable", func(w http.ResponseWriter, r *http.Request) {
+		var b config.PortableBundle
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		changed, _, _, _ := config.ApplyPortable(aCfg, b)
+		_ = json.NewEncoder(w).Encode(map[string]any{"changed": changed})
+	})
+	mux.HandleFunc("GET /api/sync/manifest", func(w http.ResponseWriter, _ *http.Request) {
+		m, _ := BuildManifestWithStore(aDir, "host-a", aStore, true)
+		_ = json.NewEncoder(w).Encode(m)
+	})
+	mux.HandleFunc("GET /api/sync/file", func(w http.ResponseWriter, r *http.Request) {
+		data, _, err := ReadSyncedFile(aDir, r.URL.Query().Get("path"))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(data)
+	})
+	mux.HandleFunc("PUT /api/sync/file", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	})
+	mux.HandleFunc("GET /api/sync/delta", func(w http.ResponseWriter, r *http.Request) {
+		afterMsg, _ := strconv.ParseInt(r.URL.Query().Get("afterMsgId"), 10, 64)
+		afterRun := r.URL.Query().Get("afterRunAt")
+		afterSess := r.URL.Query().Get("afterSessionAt")
+		excludeOrigin := r.URL.Query().Get("excludeOrigin")
+		lastGetExcludeOrigin = excludeOrigin
+		msgs, nextMsg, _ := aStore.ExportMessagesSinceExcludingOrigin(afterMsg, 500, excludeOrigin)
+		runs, nextRun, _ := aStore.ExportRoutineRunsSince(afterRun, 500)
+		sessions, nextSess, _ := aStore.ExportSessionsSince(afterSess, 500)
+		_ = json.NewEncoder(w).Encode(state.SyncDelta{
+			Messages:          msgs,
+			NextMsgCursor:     nextMsg,
+			RoutineRuns:       runs,
+			NextRunCursor:     nextRun,
+			Sessions:          sessions,
+			NextSessionCursor: nextSess,
+		})
+	})
+	mux.HandleFunc("POST /api/sync/delta", func(w http.ResponseWriter, r *http.Request) {
+		var d state.SyncDelta
+		_ = json.NewDecoder(r.Body).Decode(&d)
+		for _, m := range d.Messages {
+			pushedToAMsgUIDs = append(pushedToAMsgUIDs, m.MsgUID)
+		}
+		sIns, _ := aStore.ImportSessions(d.Sessions)
+		mIns, _ := aStore.ImportMessages(d.Messages)
+		rIns, _ := aStore.ImportRoutineRuns(d.RoutineRuns)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"messagesInserted":    mIns,
+			"routineRunsInserted": rIns,
+			"sessionsSynced":      sIns,
+		})
+	})
+
+	srvA := httptest.NewServer(mux)
+	defer srvA.Close()
+
+	bSvc := NewWithStore(bCfg, bStore)
+
+	// 1. Host B pulls from Host A -> receives session (without runtime_session_id) and msg_a1.
+	pullSum, err := bSvc.PullFromPeer(context.Background(), srvA.Client(), srvA.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lastGetExcludeOrigin != "host-b" {
+		t.Fatalf("expected pullDelta to send excludeOrigin=host-b, got %q", lastGetExcludeOrigin)
+	}
+	if pullSum.MessagesSynced != 1 || pullSum.SessionsSynced != 1 {
+		t.Fatalf("expected 1 message and 1 session synced on pull, got %+v", pullSum)
+	}
+	gotSessB, ok := bStore.GetSessionByID(sessA.ID)
+	if !ok || gotSessB.RuntimeSessionID != "" || gotSessB.Title != "Cluster sync design" {
+		t.Fatalf("unexpected synced session on host B: ok=%v rec=%+v", ok, gotSessB)
+	}
+	recalledB, err := bStore.RecallSession(state.RecallOptions{BotID: "assistant", SessionID: sessA.ID})
+	if err != nil || recalledB.TotalCount != 1 || recalledB.Messages[0].ID != "msg_a1" {
+		t.Fatalf("expected RecallSession to work across hosts on B, got %+v err=%v", recalledB, err)
+	}
+
+	// 2. Host B adds a local message and pushes back to Host A.
+	// msg_a1 (origin=host-a) MUST NOT be echoed back on the wire!
+	if _, err := bStore.AppendMessage(state.ChatMessage{
+		ID:         "msg_b1",
+		SessionID:  sessA.ID,
+		BotID:      "assistant",
+		Turn:       2,
+		Role:       "user",
+		Text:       "follow-up from host B",
+		OriginHost: "host-b",
+		CreatedAt:  "2026-12-12T10:05:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pushSum, err := bSvc.PushToPeer(context.Background(), srvA.Client(), srvA.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pushSum.MessagesSynced != 1 {
+		t.Fatalf("expected 1 message pushed to host A, got %+v", pushSum)
+	}
+	if len(pushedToAMsgUIDs) != 1 || pushedToAMsgUIDs[0] != "msg_b1" {
+		t.Fatalf("echo prevention failed: pushed message UIDs = %v, want [msg_b1] only", pushedToAMsgUIDs)
+	}
+	// Host A's local runtime_session_id must remain intact after Host B's push.
+	gotSessA, _ := aStore.GetSessionByID(sessA.ID)
+	if gotSessA.RuntimeSessionID != "rt_hostA_only" {
+		t.Fatalf("host A runtime_session_id corrupted after sync: %+v", gotSessA)
+	}
+}

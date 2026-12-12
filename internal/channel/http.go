@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -64,6 +65,14 @@ type HTTPServer struct {
 	fleetRt          *cluster.FleetRuntime
 	fleetObsMu       sync.Mutex
 	fleetPeerObs     map[string]cluster.PeerObservation
+	clusterMu        sync.Mutex
+	hostIdentity     *cluster.HostIdentity
+	manifestState    *cluster.ClusterManifest
+
+	autoSyncMu               sync.Mutex
+	autoSyncRunning          bool
+	autoSyncInFlight         atomic.Bool
+	autoSyncIntervalOverride time.Duration
 
 	mediaTicketsMu sync.Mutex
 	mediaTickets   map[string]mediaTicket
@@ -75,6 +84,7 @@ type HTTPServer struct {
 	baseCtx    context.Context
 	baseCancel context.CancelFunc
 	wsWG       sync.WaitGroup
+	bgWG       sync.WaitGroup
 
 	sseResetMu sync.Mutex
 	sseReset   chan struct{}
@@ -111,6 +121,20 @@ func (s *HTTPServer) SetScheduler(sched RoutineScheduler) {
 	s.schedMu.Lock()
 	s.sched = sched
 	s.schedMu.Unlock()
+	if tsSetter, ok := sched.(interface {
+		SetTailscaleDialer(func(context.Context, string) (net.Conn, error))
+	}); ok {
+		tsSetter.SetTailscaleDialer(func(ctx context.Context, addr string) (net.Conn, error) {
+			s.tailscale.mu.Lock()
+			n := s.tailscale.node
+			s.tailscale.mu.Unlock()
+			if n != nil {
+				return n.Dial(ctx, addr)
+			}
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", addr)
+		})
+	}
 }
 
 func (s *HTTPServer) scheduler() RoutineScheduler {
@@ -226,7 +250,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 
 	mux.HandleFunc("GET /api/status", s.handleStatus)
 	mux.HandleFunc("GET /api/bots", s.handleStatus)
-	mux.HandleFunc("POST /api/bots", s.handleCreateBot)
+	mux.HandleFunc("POST /api/bots", s.handleCreateBotWithMeta)
 	mux.HandleFunc("GET /api/bots/{id}", s.handleBotDetail)
 	mux.HandleFunc("GET /api/bots/{id}/messages", s.handleBotMessages)
 	mux.HandleFunc("GET /api/bots/{id}/collab/{peerId}", s.handleBotCollabMessages)
@@ -271,17 +295,17 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/memory/{id}", s.handleMemoryGet)
 	mux.HandleFunc("PATCH /api/memory/{id}", s.handleMemoryPatch)
 	mux.HandleFunc("DELETE /api/memory/{id}", s.handleMemoryDelete)
-	mux.HandleFunc("PATCH /api/bots/{id}", s.handleUpdateBot)
-	mux.HandleFunc("DELETE /api/bots/{id}", s.handleDeleteBot)
+	mux.HandleFunc("PATCH /api/bots/{id}", s.handleUpdateBotWithMeta)
+	mux.HandleFunc("DELETE /api/bots/{id}", s.handleDeleteBotWithTombstone)
 	mux.HandleFunc("POST /api/bots/{id}/interrupt", s.handleInterrupt)
 	mux.HandleFunc("GET /api/questions", s.handleQuestions)
 	mux.HandleFunc("POST /api/questions/{id}/reply", s.handleQuestionReply)
 	mux.HandleFunc("GET /api/approvals", s.handleApprovals)
 	mux.HandleFunc("POST /api/approvals/{id}/reply", s.handleApprovalReply)
 	mux.HandleFunc("GET /api/bots/{id}/routines", s.handleListRoutines)
-	mux.HandleFunc("POST /api/bots/{id}/routines", s.handleCreateRoutine)
-	mux.HandleFunc("PATCH /api/bots/{id}/routines/{routineId}", s.handleUpdateRoutine)
-	mux.HandleFunc("DELETE /api/bots/{id}/routines/{routineId}", s.handleDeleteRoutine)
+	mux.HandleFunc("POST /api/bots/{id}/routines", s.handleCreateRoutineWithMeta)
+	mux.HandleFunc("PATCH /api/bots/{id}/routines/{routineId}", s.handleUpdateRoutineWithMeta)
+	mux.HandleFunc("DELETE /api/bots/{id}/routines/{routineId}", s.handleDeleteRoutineWithTombstone)
 	mux.HandleFunc("POST /api/bots/{id}/routines/{routineId}/run", s.handleRunRoutine)
 	mux.HandleFunc("GET /api/bots/{id}/routine-runs", s.handleListRoutineRuns)
 	mux.HandleFunc("GET /api/bots/{id}/tasks", s.handleListBotTasks)
@@ -396,6 +420,9 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/git/{rest...}", s.handleGitSmartHTTP)
 
 	mux.HandleFunc("GET /api/cluster/status", s.handleClusterStatus)
+	mux.HandleFunc("GET /api/cluster/manifest", s.handleClusterManifest)
+	mux.HandleFunc("POST /api/cluster/join/preview", s.handleClusterJoinPreview)
+	mux.HandleFunc("POST /api/cluster/join", s.handleClusterJoin)
 	mux.HandleFunc("POST /api/cluster/hosts/reorder", s.handleClusterHostsReorder)
 	mux.HandleFunc("POST /api/cluster/hosts/remove", s.handleClusterHostsRemove)
 	mux.HandleFunc("POST /api/cluster/yield", s.handleClusterYield)
@@ -421,6 +448,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 
 	if h != nil {
 		h.SetStandbyMirrorSyncFunc(s.syncStandbyProjectMirrors)
+		h.SyncPortableMetaSnapshot()
 	}
 	s.srv = &http.Server{
 		Addr:              fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
@@ -452,6 +480,7 @@ func (s *HTTPServer) Start() error {
 			s.hub.WarmModelsCache(ctx)
 		}()
 		go s.runFleetHeartbeatLoop(s.serverBaseContext())
+		s.ensureAutoSyncLoop()
 	}
 	log.Printf("[http] Web UI & API listening on http://%s", s.srv.Addr)
 	err := s.srv.ListenAndServe()
@@ -594,6 +623,7 @@ func (s *HTTPServer) Shutdown(ctx context.Context) error {
 	wsDone := make(chan struct{})
 	go func() {
 		s.wsWG.Wait()
+		s.bgWG.Wait()
 		close(wsDone)
 	}()
 	select {
