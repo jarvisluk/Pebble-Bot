@@ -605,6 +605,9 @@ extension HubStore {
                     taskTools[taskId] = tool
                 }
                 let bid = (p["botId"] as? String) ?? ""
+                if !bid.isEmpty {
+                    LiveActivityManager.shared.handleTaskToolUse(botId: bid, taskId: taskId, tool: tool)
+                }
                 if let toolsList = p["tools"] as? [String], !toolsList.isEmpty,
                    !bid.isEmpty,
                    var list = tasks[bid],

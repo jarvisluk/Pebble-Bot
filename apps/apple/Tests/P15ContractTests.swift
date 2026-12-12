@@ -1,0 +1,375 @@
+import Foundation
+#if canImport(AppKit)
+import AppKit
+typealias PlatformImage = NSImage
+#elseif canImport(UIKit)
+import UIKit
+typealias PlatformImage = UIImage
+#endif
+
+@main
+enum P15ContractTests {
+    private static var passed = 0
+    private static var failed = 0
+
+    private static func expectEqual<T: Equatable>(
+        _ actual: T,
+        _ expected: T,
+        _ label: String,
+        file: StaticString = #file,
+        line: UInt = #line
+    ) {
+        if actual == expected {
+            passed += 1
+        } else {
+            failed += 1
+            fputs("FAIL [\(label)] (\(file):\(line))\n  expected: \(expected)\n  actual:   \(actual)\n", stderr)
+        }
+    }
+
+    private static func expectTrue(
+        _ cond: Bool,
+        _ label: String,
+        file: StaticString = #file,
+        line: UInt = #line
+    ) {
+        expectEqual(cond, true, label, file: file, line: line)
+    }
+
+    private static func decode<T: Decodable>(_ type: T.Type, _ json: String, _ label: String) -> T? {
+        do {
+            let value = try JSONDecoder().decode(T.self, from: Data(json.utf8))
+            passed += 1
+            return value
+        } catch {
+            failed += 1
+            fputs("FAIL [\(label)] decode error: \(error)\n", stderr)
+            return nil
+        }
+    }
+
+    static func main() {
+        testBotAllowedProjectsAndQueued()
+        testCloneAttributionModels()
+        testClusterJoinDTOs()
+        testDesktopControlHeldMapping()
+        testLiveTurnInsertIndexWithQueuedMessages()
+        testLiveActivityCloneTracker()
+
+        print("P15ContractTests: \(passed) passed, \(failed) failed")
+        if failed > 0 {
+            exit(1)
+        }
+    }
+
+    private static func testBotAllowedProjectsAndQueued() {
+        if let bot = decode(
+            BotStatus.self,
+            """
+            {
+              "id": "coder",
+              "name": "Coder",
+              "busy": true,
+              "queued": 2,
+              "allowedProjects": ["proj-a", "proj-b"]
+            }
+            """,
+            "BotStatus allowedProjects + queued"
+        ) {
+            expectEqual(bot.allowedProjects, ["proj-a", "proj-b"], "BotStatus.allowedProjects decoded")
+            expectEqual(bot.queued, 2, "BotStatus.queued decoded")
+            expectEqual(bot.isBusy, true, "BotStatus.isBusy decoded")
+        }
+
+        if let unrestricted = decode(
+            BotStatus.self,
+            """
+            { "id": "general", "queued": 0 }
+            """,
+            "BotStatus unrestricted"
+        ) {
+            expectEqual(unrestricted.allowedProjects, nil, "BotStatus.allowedProjects nil when omitted")
+            expectEqual(unrestricted.queued, 0, "BotStatus.queued == 0")
+        }
+    }
+
+    private static func testCloneAttributionModels() {
+        if let apr = decode(
+            PendingApproval.self,
+            """
+            {
+              "id": "apr-1",
+              "botId": "coder",
+              "taskId": "task-42",
+              "taskAlias": "reviewer",
+              "taskTitle": "Review PR #12",
+              "rippleId": "rip-7",
+              "toolName": "Bash",
+              "kind": "shell"
+            }
+            """,
+            "PendingApproval clone attribution"
+        ) {
+            expectEqual(apr.taskAlias, "reviewer", "approval.taskAlias")
+            expectEqual(apr.taskTitle, "Review PR #12", "approval.taskTitle")
+            expectEqual(apr.rippleId, "rip-7", "approval.rippleId")
+            expectEqual(apr.taskId, "task-42", "approval.taskId")
+        }
+
+        if let q = decode(
+            PendingQuestion.self,
+            """
+            {
+              "id": "q-1",
+              "botId": "coder",
+              "taskId": "task-99",
+              "taskAlias": "worker-1",
+              "taskTitle": "Migrate DB",
+              "rippleId": "rip-3",
+              "fields": []
+            }
+            """,
+            "PendingQuestion clone attribution"
+        ) {
+            expectEqual(q.taskAlias, "worker-1", "question.taskAlias")
+            expectEqual(q.taskTitle, "Migrate DB", "question.taskTitle")
+            expectEqual(q.rippleId, "rip-3", "question.rippleId")
+        }
+    }
+
+    private static func testClusterJoinDTOs() {
+        let previewJSON = """
+        {
+          "ok": true,
+          "dryRun": true,
+          "remoteHostId": "studio-mac",
+          "plan": {
+            "localHostId": "laptop",
+            "remoteHostId": "studio-mac",
+            "generatedAt": "2026-12-12T10:00:00Z",
+            "bots": [
+              {
+                "botId": "assistant",
+                "classification": "collision",
+                "localName": "Local Assistant",
+                "remoteName": "Studio Assistant",
+                "suggestedRenameId": "assistant-laptop",
+                "defaultStrategy": "merge",
+                "strategyOptions": ["keep_remote", "rename_local", "merge"],
+                "diffFields": ["name", "allowedProjects"]
+              },
+              {
+                "botId": "ops",
+                "classification": "add_from_remote",
+                "remoteName": "Ops"
+              }
+            ],
+            "projects": [
+              {
+                "projectId": "web",
+                "localProjectId": "web",
+                "remoteProjectId": "web",
+                "classification": "id_collision_different_repo",
+                "localName": "Web A",
+                "remoteName": "Web B",
+                "suggestedRenameId": "web-laptop",
+                "defaultStrategy": "keep_local",
+                "strategyOptions": ["keep_local", "rename_local", "rename_remote", "skip"]
+              },
+              {
+                "projectId": "pebble-main",
+                "localProjectId": "bot-hub",
+                "remoteProjectId": "pebble-main",
+                "classification": "same_repo_different_id",
+                "defaultStrategy": "unify_remote_id",
+                "strategyOptions": ["unify_remote_id", "unify_local_id", "skip"]
+              }
+            ],
+            "summary": {
+              "botsAddFromRemote": 1,
+              "botsKeepLocalOnly": 0,
+              "botsIdentical": 0,
+              "botsCollision": 1,
+              "projectsAddFromRemote": 0,
+              "projectsKeepLocalOnly": 0,
+              "projectsIdentical": 0,
+              "projectsUpdateFromRemote": 0,
+              "projectsIdCollisionDifferentRepo": 1,
+              "projectsSameRepoDifferentId": 1,
+              "requiresResolution": true
+            }
+          },
+          "remoteManifest": {
+            "clusterId": "cls-1",
+            "epoch": 3,
+            "hosts": [{ "hostId": "studio-mac", "name": "Studio Mac", "priority": 10 }]
+          }
+        }
+        """
+        if let resp = decode(ClusterJoinPreviewResponse.self, previewJSON, "ClusterJoinPreviewResponse") {
+            expectEqual(resp.remoteHostId, "studio-mac", "preview.remoteHostId")
+            expectEqual(resp.plan.bots.count, 2, "preview.plan.bots.count")
+            expectEqual(resp.plan.projects.count, 2, "preview.plan.projects.count")
+            expectEqual(resp.plan.projects[1].resolutionKey, "pebble-main", "same_repo_different_id resolutionKey uses remoteProjectId")
+            expectEqual(resp.plan.summary.totalNew, 1, "summary.totalNew")
+            expectEqual(resp.plan.summary.totalConflicts, 3, "summary.totalConflicts")
+            expectTrue(resp.plan.summary.requiresResolution, "summary.requiresResolution")
+        }
+
+        let joinJSON = """
+        {
+          "ok": true,
+          "peer": { "id": "studio-mac", "label": "Studio Mac", "url": "http://10.0.0.2:3789", "priority": 10 },
+          "applied": { "changed": true, "added": ["ops"] },
+          "pull": { "direction": "pull", "filesSynced": 3, "messagesSynced": 12 },
+          "push": { "direction": "push", "filesSynced": 1, "messagesSynced": 4 }
+        }
+        """
+        if let joinResp = decode(ClusterJoinResponse.self, joinJSON, "ClusterJoinResponse") {
+            expectEqual(joinResp.peer?.label, "Studio Mac", "join.peer.label")
+            expectEqual((joinResp.pull?.messagesSynced ?? 0) + (joinResp.push?.messagesSynced ?? 0), 16, "total messages synced")
+            expectEqual((joinResp.pull?.filesSynced ?? 0) + (joinResp.push?.filesSynced ?? 0), 4, "total files synced")
+        }
+    }
+
+    private static func testDesktopControlHeldMapping() {
+        expectEqual(DesktopV2ErrorMapper.i18nKey(for: "control_held"), "deskControlHeld", "DesktopV2ErrorMapper maps control_held")
+        expectEqual(DesktopV2ErrorMapper.allErrorCodes.count, 13, "v2 13-code table preserved")
+
+        if let screen = decode(
+            ScreenState.self,
+            """
+            {
+              "target": "local",
+              "owner": "user",
+              "ownerClientId": "cli-a",
+              "ownerClientName": "MacBook Pro"
+            }
+            """,
+            "ScreenState with ownerClientName"
+        ) {
+            expectEqual(screen.ownerClientId, "cli-a", "screen.ownerClientId")
+            expectEqual(screen.ownerClientName, "MacBook Pro", "screen.ownerClientName")
+        }
+
+        let heldJSON = Data("""
+        {
+          "error": "control is held by another client",
+          "code": "control_held",
+          "ownerClientId": "cli-a",
+          "ownerClientName": "Studio Mac"
+        }
+        """.utf8)
+        let heldErr = HubError.fromHTTPResponse(status: 409, data: heldJSON)
+        expectEqual(heldErr.status, 409, "control_held status")
+        expectEqual(heldErr.code, "control_held", "control_held code")
+        expectEqual(heldErr.ownerClientId, "cli-a", "control_held ownerClientId")
+        expectEqual(heldErr.ownerClientName, "Studio Mac", "control_held ownerClientName")
+    }
+
+    private static func msg(_ id: String, role: String, session: String = "s1", turn: Int = 1, ts: String? = nil) -> ChatMessage {
+        ChatMessage(id: id, botId: "b1", sessionId: session, turn: turn, role: role, createdAt: ts)
+    }
+
+    private static func anchor(_ list: [ChatMessage], live: LiveTurn?, isBusy: Bool = true, queued: Int = 0, compacting: Bool = false) -> Int {
+        findLiveTurnInsertIndex(
+            count: list.count,
+            messageAt: { list[$0] },
+            live: live,
+            isBusy: isBusy,
+            queuedCount: queued,
+            isCompacting: compacting
+        )
+    }
+
+    private static func testLiveTurnInsertIndexWithQueuedMessages() {
+        let tStart: Int64 = 1_765_000_000_000
+        let tsBefore = "2025-12-06T04:26:39.000Z"
+        let tsAfter1 = "2025-12-06T04:26:42.000Z"
+        let tsAfter2 = "2025-12-06T04:26:45.000Z"
+        let live1 = LiveTurn(turnId: "s1:1:\(tStart)", sessionId: "s1", turn: 1, startedAt: tStart)
+
+        // 1. Normal turn with no queued messages
+        expectEqual(
+            anchor([msg("u1", role: "user", turn: 1, ts: tsBefore)], live: live1, queued: 0),
+            1,
+            "normal turn: live card after user prompt"
+        )
+
+        // 2. Turn 1 with 1 trailing queued user bubble (same turn number from backend enqueue)
+        expectEqual(
+            anchor([
+                msg("u1", role: "user", turn: 1, ts: tsBefore),
+                msg("u2", role: "user", turn: 1, ts: tsAfter1),
+            ], live: live1, queued: 1),
+            1,
+            "1 queued user bubble: live card stays above queued bubble"
+        )
+
+        // 3. Turn 1 with 2 trailing queued user bubbles
+        expectEqual(
+            anchor([
+                msg("u1", role: "user", turn: 1, ts: tsBefore),
+                msg("u2", role: "user", turn: 1, ts: tsAfter1),
+                msg("u3", role: "user", turn: 1, ts: tsAfter2),
+            ], live: live1, queued: 2),
+            1,
+            "2 queued user bubbles: live card stays above both"
+        )
+
+        // 4. Turn 1 with mid-turn assistant + queued user + second mid-turn assistant
+        expectEqual(
+            anchor([
+                msg("u1", role: "user", turn: 1, ts: tsBefore),
+                msg("a1", role: "assistant", turn: 1, ts: tsAfter1),
+                msg("u2", role: "user", turn: 1, ts: tsAfter1),
+                msg("a2", role: "assistant", turn: 1, ts: tsAfter2),
+            ], live: live1, queued: 1),
+            1,
+            "mid-turn assistant + queued user + mid-turn assistant: anchored right after u1"
+        )
+
+        // 5. Internal queued job (e.g. auto-compact) with NO queued user bubble must NOT jump above u1
+        expectEqual(
+            anchor([
+                msg("a0", role: "assistant", turn: 0, ts: tsBefore),
+                msg("u1", role: "user", turn: 1, ts: tsBefore),
+            ], live: live1, queued: 1),
+            2,
+            "non-user queued job does not pull live card above u1"
+        )
+
+        // 6. Fallback when live is nil, busy=true, queued=1, two trailing user bubbles
+        expectEqual(
+            anchor([
+                msg("u1", role: "user", turn: 1, ts: tsBefore),
+                msg("u2", role: "user", turn: 1, ts: tsAfter1),
+            ], live: nil, isBusy: true, queued: 1),
+            1,
+            "live==nil busy fallback keeps card above queued bubble"
+        )
+    }
+
+    private static func makeTask(_ id: String, status: String) -> BotTask {
+        BotTask(id: id, botId: "b1", kind: "worker", prompt: "do work", status: status)
+    }
+
+    private static func testLiveActivityCloneTracker() {
+        let tasks = [
+            makeTask("t1", status: "running"),
+            makeTask("t2", status: "queued"),
+            makeTask("t3", status: "waiting_approval"),
+            makeTask("t4", status: "waiting_question"),
+            makeTask("t5", status: "waiting_takeover"),
+            makeTask("t6", status: "waiting"),
+            makeTask("t7", status: "paused_quota"),
+            makeTask("t8", status: "completed"),
+            makeTask("t9", status: "failed"),
+            makeTask("t10", status: "cancelled"),
+        ]
+        expectEqual(LiveActivityCloneTracker.activeCloneCount(in: tasks), 5, "only 5 active running/waiting-input clone statuses count")
+        expectTrue(LiveActivityCloneTracker.shouldKeepBotActivityAlive(mainBusy: false, activeCloneCount: 1), "idle main + active clone stays alive")
+        expectTrue(LiveActivityCloneTracker.shouldKeepBotActivityAlive(mainBusy: true, activeCloneCount: 0), "busy main + 0 clones stays alive")
+        expectEqual(LiveActivityCloneTracker.shouldKeepBotActivityAlive(mainBusy: false, activeCloneCount: 0), false, "idle main + 0 clones ends activity")
+    }
+}

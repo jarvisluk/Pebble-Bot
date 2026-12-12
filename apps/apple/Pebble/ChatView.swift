@@ -70,24 +70,17 @@ struct ChatView: View {
     }
 
     private func liveTurnInsertIndex(in entries: [TimelineEntry]) -> Int {
-        guard bot?.isCompacting != true,
-              let live = hub.liveTurns[botId],
-              let liveTurnNum = live.turn,
-              liveTurnNum > 0 else {
-            return entries.count
-        }
-        let targetSession = live.sessionId ?? ""
-        var idx = entries.count
-        while idx > 0 {
-            guard case let .message(m) = entries[idx - 1],
-                  m.role == "assistant" || m.role == "stage",
-                  (m.turn ?? 0) == liveTurnNum,
-                  targetSession.isEmpty || (m.sessionId ?? "") == targetSession else {
-                break
-            }
-            idx -= 1
-        }
-        return idx
+        findLiveTurnInsertIndex(
+            count: entries.count,
+            messageAt: { idx in
+                if case let .message(m) = entries[idx] { return m }
+                return nil
+            },
+            live: hub.liveTurns[botId],
+            isBusy: (bot?.isBusy ?? false) || departingInterim != nil,
+            queuedCount: bot?.queued ?? 0,
+            isCompacting: bot?.isCompacting == true
+        )
     }
 
     private var timelineEntries: [TimelineEntry] {
@@ -175,6 +168,25 @@ struct ChatView: View {
                                     router.openRipple(botId: botId, ripple: ripple)
                                 }
                             )
+                        }
+                        if let queued = bot?.queued, queued > 0 {
+                            HStack(spacing: 5) {
+                                Image(systemName: "clock")
+                                    .font(AppFont.font(.caption, weight: .medium))
+                                    .foregroundStyle(p.mute)
+                                Text(hub.t("botQueuedCount", ["n": queued]))
+                                    .font(AppFont.font(.caption, weight: .medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(p.text2)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(inDesktopSidebar ? p.s2 : p.s1, in: Capsule())
+                            .frame(maxWidth: ChatThreadMetrics.maxContentWidth, alignment: .leading)
+                            .padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar))
+                            .padding(.top, 4)
+                            .frame(maxWidth: .infinity)
+                            .accessibilityIdentifier("chat.queuedCount")
                         }
                         ChatComposerView(
                             botId: botId,

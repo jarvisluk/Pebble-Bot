@@ -287,9 +287,13 @@ extension HubStore {
         _ botId: String,
         _ body: [String: Any],
         sessionContext: SessionContextConfig? = nil,
-        clearSessionContext: Bool = false
+        clearSessionContext: Bool = false,
+        allowedProjects: [String]? = nil
     ) async throws -> BotStatus {
         var payload = body
+        if let allowedProjects {
+            payload["allowedProjects"] = allowedProjects
+        }
         if clearSessionContext {
             payload["clearSessionContext"] = true
         } else if let sc = sessionContext {
@@ -374,7 +378,8 @@ extension HubStore {
         }
         tasks[task.botId] = list
         syncTaskLiveState(task)
-        LiveActivityManager.shared.handleTasks(botId: task.botId, tasks: list)
+        let botName = bots.first(where: { $0.id == task.botId })?.displayName
+        LiveActivityManager.shared.handleTasks(botId: task.botId, tasks: list, botName: botName)
     }
 
     @discardableResult
@@ -396,7 +401,8 @@ extension HubStore {
         if isUnfiltered, taskLoadSeq[botId] == seq, !Task.isCancelled {
             tasks[botId] = list
             for tk in list { syncTaskLiveState(tk) }
-            LiveActivityManager.shared.handleTasks(botId: botId, tasks: list)
+            let botName = bots.first(where: { $0.id == botId })?.displayName
+            LiveActivityManager.shared.handleTasks(botId: botId, tasks: list, botName: botName)
         }
         return list
     }

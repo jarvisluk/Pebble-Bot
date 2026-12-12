@@ -22,6 +22,8 @@ struct BotInfoSheet: View {
     @State private var editBrowserMode = ""
     @State private var editPermMode = "auto"
     @State private var editRecentMessages = ""
+    @State private var editRestrictProjects = false
+    @State private var editAllowedProjects: Set<String> = []
     @State private var saving = false
     @State private var err = ""
     @State private var confirm: ConfirmItem?
@@ -44,6 +46,14 @@ struct BotInfoSheet: View {
             : per
     }
 
+    private var effectiveAllowedProjects: [String] {
+        editRestrictProjects ? editAllowedProjects.sorted() : []
+    }
+
+    private var originalAllowedProjects: [String] {
+        Set(active?.allowedProjects ?? []).sorted()
+    }
+
     private var dirty: Bool {
         guard let a = active else { return false }
         let activePerm = hub.clampPermissionMode(a.permissionMode, harnessId: a.harness)
@@ -59,6 +69,7 @@ struct BotInfoSheet: View {
             || (canIsolateBrowser && editBrowserMode != (a.browserMode ?? ""))
             || currentEditPerm != activePerm
             || editRecentMessages.trimmingCharacters(in: .whitespacesAndNewlines) != baseRecentMessages
+            || effectiveAllowedProjects != originalAllowedProjects
             || editInst != (detail?.instructions ?? "")
     }
 
@@ -142,6 +153,14 @@ struct BotInfoSheet: View {
                 }
 
                 BotMemorySectionView(botId: botId, accent: pal.accent, error: $err, confirm: $confirm)
+
+                if hub.projectsSupported || !(active?.allowedProjects ?? []).isEmpty {
+                    BotAllowedProjectsSection(
+                        restrictProjects: $editRestrictProjects,
+                        selectedProjectIds: $editAllowedProjects,
+                        accent: pal.accent
+                    )
+                }
 
                 Section {
                     DisclosureGroup(hub.t("techDetails"), isExpanded: $techOpen) {
@@ -311,8 +330,14 @@ struct BotInfoSheet: View {
         editBrowserMode = src?.browserMode ?? ""
         editPermMode = hub.clampPermissionMode(src?.permissionMode, harnessId: src?.harness)
         editRecentMessages = src?.sessionContext?.recentMessages.map(String.init) ?? ""
+        let initialProjects = Set(src?.allowedProjects ?? [])
+        editAllowedProjects = initialProjects
+        editRestrictProjects = !initialProjects.isEmpty
         loading = true
         Task { _ = try? await hub.refreshDesktopTargets() }
+        Task {
+            if hub.projectsSupported { _ = try? await hub.refreshProjects(quiet: true) }
+        }
         Task {
             if hub.settings == nil { _ = try? await hub.loadSettings() }
             if !editHarness.isEmpty { _ = try? await hub.loadModels(editHarness) }
@@ -335,6 +360,9 @@ struct BotInfoSheet: View {
         editBrowserMode = d.browserMode ?? ""
         editPermMode = hub.clampPermissionMode(d.permissionMode, harnessId: d.harness)
         editRecentMessages = d.sessionContext?.recentMessages.map(String.init) ?? ""
+        let nextProjects = Set(d.allowedProjects ?? [])
+        editAllowedProjects = nextProjects
+        editRestrictProjects = !nextProjects.isEmpty
         if !editHarness.isEmpty {
             Task { _ = try? await hub.loadModels(editHarness) }
         }
@@ -385,7 +413,16 @@ struct BotInfoSheet: View {
                 ]
                 if canBindDesktop { body["desktopTarget"] = editDesktopTarget }
                 if canIsolateBrowser { body["browserMode"] = editBrowserMode }
-                try await hub.updateBot(botId, body, sessionContext: scOverride, clearSessionContext: clearSC)
+                let allowedPatch: [String]? = (effectiveAllowedProjects != originalAllowedProjects)
+                    ? effectiveAllowedProjects
+                    : nil
+                try await hub.updateBot(
+                    botId,
+                    body,
+                    sessionContext: scOverride,
+                    clearSessionContext: clearSC,
+                    allowedProjects: allowedPatch
+                )
                 apply(try await hub.botDetail(botId))
             } catch { err = errText(error, hub.t("saveFailed")) }
             saving = false

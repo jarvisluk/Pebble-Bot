@@ -37,6 +37,7 @@ final class DesktopControlClient {
     var screenRecordingDenied: Bool = false
     var lastInputErrorCode: String = ""
     var lastInputErrorMessage: String = ""
+    var lastInputErrorOwnerName: String = ""
     var lastInputErrorSeq: Int = 0
 
     @ObservationIgnored private var task: URLSessionWebSocketTask?
@@ -96,11 +97,23 @@ final class DesktopControlClient {
         screenRecordingDenied = false
         lastInputErrorCode = ""
         lastInputErrorMessage = ""
+        lastInputErrorOwnerName = ""
     }
 
     func clearTransientInputError() {
         if !lastInputErrorCode.isEmpty { lastInputErrorCode = "" }
         if !lastInputErrorMessage.isEmpty { lastInputErrorMessage = "" }
+        if !lastInputErrorOwnerName.isEmpty { lastInputErrorOwnerName = "" }
+    }
+
+    func recordInputError(code: String, message: String, ownerName: String = "") {
+        let cleanOwner = ownerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if lastInputErrorCode != code || lastInputErrorMessage != message || lastInputErrorOwnerName != cleanOwner {
+            lastInputErrorCode = code
+            lastInputErrorMessage = message
+            lastInputErrorOwnerName = cleanOwner
+            lastInputErrorSeq += 1
+        }
     }
 
     @discardableResult
@@ -356,24 +369,31 @@ final class DesktopControlClient {
             let ok = (obj["ok"] as? Bool) ?? true
             if ok {
                 if accessibilityDenied { accessibilityDenied = false }
-                if !lastInputErrorCode.isEmpty || !lastInputErrorMessage.isEmpty {
+                if !lastInputErrorCode.isEmpty || !lastInputErrorMessage.isEmpty || !lastInputErrorOwnerName.isEmpty {
                     lastInputErrorCode = ""
                     lastInputErrorMessage = ""
+                    lastInputErrorOwnerName = ""
                 }
             } else {
                 let code = (obj["code"] as? String) ?? ""
                 let msg = (obj["error"] as? String) ?? ""
+                let owner = (obj["ownerClientName"] as? String) ?? ""
                 if code == "accessibility_denied" && !accessibilityDenied {
                     accessibilityDenied = true
                 }
                 if code == "input_disabled" && inputEnabled {
                     inputEnabled = false
                 }
-                if lastInputErrorCode != code || lastInputErrorMessage != msg {
-                    lastInputErrorCode = code
-                    lastInputErrorMessage = msg
-                    lastInputErrorSeq += 1
-                }
+                recordInputError(code: code, message: msg, ownerName: owner)
+            }
+
+        case "clipboard_data":
+            let ok = (obj["ok"] as? Bool) ?? true
+            if !ok {
+                let code = (obj["code"] as? String) ?? ""
+                let msg = (obj["error"] as? String) ?? ""
+                let owner = (obj["ownerClientName"] as? String) ?? ""
+                recordInputError(code: code, message: msg, ownerName: owner)
             }
 
         case "target_state":
@@ -390,6 +410,7 @@ final class DesktopControlClient {
         case "error":
             let code = (obj["code"] as? String) ?? ""
             let msg = (obj["error"] as? String) ?? ""
+            let owner = (obj["ownerClientName"] as? String) ?? ""
             if code == "screen_recording_denied" {
                 screenRecordingDenied = true
             } else if code == "accessibility_denied" {
@@ -397,11 +418,7 @@ final class DesktopControlClient {
             } else if code == "input_disabled" {
                 inputEnabled = false
             }
-            if lastInputErrorCode != code || lastInputErrorMessage != msg {
-                lastInputErrorCode = code
-                lastInputErrorMessage = msg
-                lastInputErrorSeq += 1
-            }
+            recordInputError(code: code, message: msg, ownerName: owner)
 
         case "pong":
             lastAliveAt = Date()

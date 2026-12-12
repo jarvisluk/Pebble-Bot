@@ -17,6 +17,8 @@ struct CreateBotView: View {
     @State private var permModeTouched = false
     @State private var model = ""
     @State private var instructions = ""
+    @State private var restrictProjects = false
+    @State private var allowedProjectIds: Set<String> = []
     @State private var submitting = false
     @State private var err = ""
 
@@ -128,6 +130,13 @@ struct CreateBotView: View {
                     .lineLimit(4...16)
                     .labelsHidden()
             }
+            if hub.projectsSupported {
+                BotAllowedProjectsSection(
+                    restrictProjects: $restrictProjects,
+                    selectedProjectIds: $allowedProjectIds,
+                    accent: p.accent
+                )
+            }
             if !err.isEmpty { Section { StatusText(text: err) } }
         }
         .hubForm()
@@ -179,6 +188,9 @@ struct CreateBotView: View {
         if !color.isEmpty { body["color"] = color }
         if !m.isEmpty { body["model"] = m }
         if !ins.isEmpty { body["instructions"] = ins }
+        if restrictProjects && !allowedProjectIds.isEmpty {
+            body["allowedProjects"] = allowedProjectIds.sorted()
+        }
         submitting = true
         Task {
             do {

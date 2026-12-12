@@ -314,6 +314,14 @@ extension HubStore {
         try await callAPI("/api/cluster/status")
     }
 
+    func previewClusterJoin(_ request: ClusterJoinPreviewRequest) async throws -> ClusterJoinPreviewResponse {
+        try await performAPI { try await $0.previewClusterJoin(request) }
+    }
+
+    func executeClusterJoin(_ request: ClusterJoinRequest) async throws -> ClusterJoinResponse {
+        try await performAPI { try await $0.executeClusterJoin(request) }
+    }
+
     func reorderClusterHosts(_ hostIds: [String]) async throws {
         _ = try await rawAPI("/api/cluster/hosts/reorder", method: "POST", body: ["hostIds": hostIds])
     }

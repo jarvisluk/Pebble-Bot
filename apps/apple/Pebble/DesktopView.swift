@@ -554,7 +554,16 @@ struct DesktopView: View {
         var b = body
         b["target"] = target
         Task {
-            do { try await hub.sendDesktopInput(b) } catch { self.error = errText(error, hub.t("opFailed")) }
+            do { try await hub.sendDesktopInput(b) } catch {
+                if let hubErr = error as? HubError, !hubErr.code.isEmpty {
+                    hub.desktopStream.controlClient.recordInputError(
+                        code: hubErr.code,
+                        message: hubErr.message,
+                        ownerName: hubErr.ownerClientName ?? ""
+                    )
+                }
+                self.error = errText(error, hub.t("opFailed"))
+            }
         }
     }
 

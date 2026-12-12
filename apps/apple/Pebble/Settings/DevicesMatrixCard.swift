@@ -14,6 +14,7 @@ struct DevicesMatrixCard: View {
     @State private var selectedHost: ClusterHostView?
     @State private var selectedNode: ClusterNodeView?
     @State private var showConflictsSheet = false
+    @State private var showJoinSheet = false
     @State private var busy = false
 
     var body: some View {
@@ -26,6 +27,16 @@ struct DevicesMatrixCard: View {
                     mobileRowView(st)
                 }
                 .padding(.vertical, 4)
+            } else if hub.isConnected {
+                HStack {
+                    Spacer()
+                    Button(hub.t("clusterJoinBtn")) {
+                        showJoinSheet = true
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(busy)
+                }
             }
         } header: {
             Text(hub.t("devicesCardTitle"))
@@ -47,22 +58,43 @@ struct DevicesMatrixCard: View {
         .sheet(isPresented: $showConflictsSheet) {
             conflictsSheet
         }
+        .sheet(isPresented: $showJoinSheet) {
+            ClusterJoinSheet(
+                onJoined: { toastMsg in
+                    showJoinSheet = false
+                    saved = toastMsg
+                    Task {
+                        await refresh()
+                        try? await hub.refreshBots()
+                        if hub.projectsSupported {
+                            _ = try? await hub.refreshProjects(quiet: true)
+                        }
+                        _ = try? await hub.refreshNodes()
+                    }
+                },
+                onClose: { showJoinSheet = false }
+            )
+            .hubSheetFrame(width: 540, height: 620)
+        }
     }
 
     @ViewBuilder
     private func headerRow(_ st: ClusterStatus) -> some View {
-        if st.hosts.count > 1 {
-            HStack {
-                Spacer()
+        HStack(spacing: 8) {
+            Spacer()
+            Button(hub.t("clusterJoinBtn")) {
+                showJoinSheet = true
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(busy)
+
+            if st.hosts.count > 1 {
                 Button(hub.t("devicesSyncNow")) {
                     Task { await syncNow() }
                 }
-                .font(AppFont.font(.caption, weight: .semibold))
-                .foregroundStyle(p.text)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(p.s1, in: Capsule())
-                .buttonStyle(.plain)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
                 .disabled(busy)
             }
         }

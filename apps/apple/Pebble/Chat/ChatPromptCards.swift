@@ -1,5 +1,46 @@
 import SwiftUI
 
+@MainActor
+private func cloneAttributionBadgeText(
+    taskAlias: String?,
+    taskTitle: String?,
+    taskId: String?,
+    hub: HubStore
+) -> String? {
+    let alias = (taskAlias ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if !alias.isEmpty {
+        let clean = alias.hasPrefix("@") ? String(alias.dropFirst()) : alias
+        if !clean.isEmpty {
+            return hub.t("cloneFromBadge", ["name": clean])
+        }
+    }
+    let title = (taskTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if !title.isEmpty {
+        return hub.t("cloneSourceBadge", ["name": title])
+    }
+    let tid = (taskId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if !tid.isEmpty {
+        return hub.t("cloneSourceBadge", ["name": tid])
+    }
+    return nil
+}
+
+private struct CloneAttributionTag: View {
+    @Environment(\.palette) private var p
+    var text: String
+
+    var body: some View {
+        Text(text)
+            .font(AppFont.font(.caption, weight: .medium))
+            .foregroundStyle(p.text2)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(p.s1, in: Capsule())
+    }
+}
+
 struct QuestionCardView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
@@ -27,6 +68,15 @@ struct QuestionCardView: View {
                     .font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.busy)
                     .padding(.horizontal, 8).padding(.vertical, 3)
                     .background(p.s1, in: Capsule())
+            }
+
+            if let cloneBadge = cloneAttributionBadgeText(
+                taskAlias: question.taskAlias,
+                taskTitle: question.taskTitle,
+                taskId: question.taskId,
+                hub: hub
+            ) {
+                CloneAttributionTag(text: cloneBadge)
             }
 
             ForEach(question.fields, id: \.key) { f in
@@ -284,6 +334,15 @@ struct ApprovalCardView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(p.busy.opacity(0.16), in: Capsule())
+            }
+
+            if let cloneBadge = cloneAttributionBadgeText(
+                taskAlias: approval.taskAlias,
+                taskTitle: approval.taskTitle,
+                taskId: approval.taskId,
+                hub: hub
+            ) {
+                CloneAttributionTag(text: cloneBadge)
             }
 
             if let title = approval.title?.trimmingCharacters(in: .whitespacesAndNewlines),

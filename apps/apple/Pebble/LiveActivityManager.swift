@@ -1,6 +1,28 @@
 import Foundation
 import Observation
 
+enum LiveActivityCloneTracker {
+    static let activeCloneStatuses: Set<String> = [
+        "running",
+        "queued",
+        "waiting_approval",
+        "waiting_question",
+        "waiting_takeover",
+    ]
+
+    static func isActiveClone(_ task: BotTask) -> Bool {
+        activeCloneStatuses.contains(task.status)
+    }
+
+    static func activeCloneCount(in tasks: [BotTask]) -> Int {
+        tasks.reduce(0) { $0 + (isActiveClone($1) ? 1 : 0) }
+    }
+
+    static func shouldKeepBotActivityAlive(mainBusy: Bool, activeCloneCount: Int) -> Bool {
+        mainBusy || activeCloneCount > 0
+    }
+}
+
 #if os(iOS)
 import ActivityKit
 
@@ -16,7 +38,11 @@ final class LiveActivityManager {
     @ObservationIgnored private var botActivities: [String: Activity<PebbleActivityAttributes>] = [:]
     @ObservationIgnored private var botStartedAt: [String: Double] = [:]
     @ObservationIgnored private var botSteps: [String: Int] = [:]
+    @ObservationIgnored private var botBusy: [String: Bool] = [:]
+    @ObservationIgnored private var botNames: [String: String] = [:]
     @ObservationIgnored private var botTaskCounts: [String: Int] = [:]
+    @ObservationIgnored private var botActiveMainTools: [String: String] = [:]
+    @ObservationIgnored private var botActiveCloneTools: [String: String] = [:]
     @ObservationIgnored private var activeApprovalBots: Set<String> = []
     @ObservationIgnored private var desktopActivities: [String: Activity<PebbleActivityAttributes>] = [:]
     @ObservationIgnored private var tokenTasks: [String: Task<Void, Never>] = [:]
@@ -59,6 +85,9 @@ final class LiveActivityManager {
                 Task { await existing.end(nil, dismissalPolicy: .immediate) }
             }
             botActivities[botId] = act
+            if let name = act.attributes.botName, !name.isEmpty, botNames[botId] == nil {
+                botNames[botId] = name
+            }
             if botStartedAt[botId] == nil {
                 botStartedAt[botId] = act.content.state.startedAt
             }
@@ -78,13 +107,32 @@ final class LiveActivityManager {
 
     func syncBots(_ bots: [BotStatus]) {
         reconcileExistingActivities()
+        let validIds = Set(bots.map(\.id))
         let busyBotIds = Set(bots.filter(\.isBusy).map(\.id))
-        let staleIds = botActivities.keys.filter { !busyBotIds.contains($0) }
+        for b in bots {
+            botBusy[b.id] = b.isBusy
+            botNames[b.id] = b.displayName
+        }
+        botBusy = botBusy.filter { validIds.contains($0.key) }
+        botNames = botNames.filter { validIds.contains($0.key) }
+        botTaskCounts = botTaskCounts.filter { validIds.contains($0.key) }
+        botActiveMainTools = botActiveMainTools.filter { validIds.contains($0.key) && busyBotIds.contains($0.key) }
+        botActiveCloneTools = botActiveCloneTools.filter { validIds.contains($0.key) }
+
+        let staleIds = botActivities.keys.filter { botId in
+            !validIds.contains(botId)
+                || !LiveActivityCloneTracker.shouldKeepBotActivityAlive(
+                    mainBusy: busyBotIds.contains(botId),
+                    activeCloneCount: botTaskCounts[botId] ?? 0
+                )
+        }
         for botId in staleIds {
             guard let act = botActivities.removeValue(forKey: botId) else { continue }
             botStartedAt.removeValue(forKey: botId)
             botSteps.removeValue(forKey: botId)
             botTaskCounts.removeValue(forKey: botId)
+            botActiveMainTools.removeValue(forKey: botId)
+            botActiveCloneTools.removeValue(forKey: botId)
             activeApprovalBots.remove(botId)
             tokenTasks.removeValue(forKey: "bot:\(botId)")?.cancel()
             Task {
@@ -105,7 +153,11 @@ final class LiveActivityManager {
         botActivities.removeAll()
         botStartedAt.removeAll()
         botSteps.removeAll()
+        botBusy.removeAll()
+        botNames.removeAll()
         botTaskCounts.removeAll()
+        botActiveMainTools.removeAll()
+        botActiveCloneTools.removeAll()
         activeApprovalBots.removeAll()
         desktopActivities.removeAll()
         for act in toEnd.values {
@@ -115,65 +167,165 @@ final class LiveActivityManager {
         }
     }
 
-    func handleBotStatus(_ bot: BotStatus) {
-        guard activitiesEnabled else { return }
-        if bot.isBusy {
-            if botActivities[bot.id] != nil { return }
-            let now = Date().timeIntervalSince1970
-            botStartedAt[bot.id] = now
-            botSteps[bot.id] = 0
-            let attrs = PebbleActivityAttributes(
-                kind: "bot",
-                botId: bot.id,
-                botName: bot.displayName,
-                target: nil
-            )
-            let state = PebbleActivityAttributes.ContentState(
-                phase: "running",
-                statusText: L.lang == "en" ? "Thinking…" : "正在思考", // i18n:allow-cjk
-                stepCount: 0,
-                startedAt: now,
-                summary: nil,
-                takeoverReason: nil,
-                activeTaskCount: botTaskCounts[bot.id]
-            )
-            if let act = try? Activity.request(
-                attributes: attrs,
-                content: .init(state: state, staleDate: nil),
-                pushType: .token
-            ) {
-                botActivities[bot.id] = act
-                observeActivityToken(act, key: "bot:\(bot.id)")
+    private func cloneStatusText(for botId: String, count: Int) -> String {
+        if let tool = botActiveCloneTools[botId]?.trimmingCharacters(in: .whitespacesAndNewlines), !tool.isEmpty {
+            return L.t("callingTool", ["tool": tool])
+        }
+        if count == 1 {
+            return L.t("subBotsWorkingOne")
+        }
+        return L.t("subBotsWorkingCount", ["n": max(count, 1)])
+    }
+
+    private func activeStatusText(for botId: String) -> String {
+        if activeApprovalBots.contains(botId) {
+            return L.lang == "en" ? "Approval required" : "等待批准" // i18n:allow-cjk
+        }
+        if botBusy[botId] == true {
+            if let tool = botActiveMainTools[botId]?.trimmingCharacters(in: .whitespacesAndNewlines), !tool.isEmpty {
+                return L.t("callingTool", ["tool": tool])
             }
-        } else if let act = botActivities.removeValue(forKey: bot.id) {
-            let started = botStartedAt.removeValue(forKey: bot.id) ?? Date().timeIntervalSince1970
-            let steps = botSteps.removeValue(forKey: bot.id) ?? 0
-            let finalState = PebbleActivityAttributes.ContentState(
-                phase: "completed",
-                statusText: L.lang == "en" ? "Completed" : "已完成", // i18n:allow-cjk
+            return L.t("thinking")
+        }
+        let count = botTaskCounts[botId] ?? 0
+        if count > 0 {
+            return cloneStatusText(for: botId, count: count)
+        }
+        return L.t("thinking")
+    }
+
+    private func startOrUpdateBotActivity(
+        botId: String,
+        botName: String?,
+        phase: String,
+        statusText: String,
+        summary: String? = nil,
+        activeTaskCount: Int?
+    ) {
+        guard activitiesEnabled else { return }
+        if let botName, !botName.isEmpty {
+            botNames[botId] = botName
+        }
+        let countParam = (activeTaskCount ?? 0) > 0 ? activeTaskCount : nil
+        if let act = botActivities[botId] {
+            let started = botStartedAt[botId] ?? Date().timeIntervalSince1970
+            let steps = botSteps[botId] ?? 0
+            let state = PebbleActivityAttributes.ContentState(
+                phase: phase,
+                statusText: statusText,
                 stepCount: steps,
                 startedAt: started,
-                summary: L.lang == "en" ? "Task finished" : "任务已完成", // i18n:allow-cjk
-                takeoverReason: nil
+                summary: summary,
+                takeoverReason: nil,
+                activeTaskCount: countParam
             )
             Task {
-                await act.end(
-                    .init(state: finalState, staleDate: nil),
-                    dismissalPolicy: .after(Date().addingTimeInterval(180))
-                )
+                await act.update(.init(state: state, staleDate: nil))
             }
-            tokenTasks.removeValue(forKey: "bot:\(bot.id)")?.cancel()
+            return
+        }
+        let now = Date().timeIntervalSince1970
+        botStartedAt[botId] = now
+        botSteps[botId] = 0
+        let resolvedName = botNames[botId] ?? botId
+        let attrs = PebbleActivityAttributes(
+            kind: "bot",
+            botId: botId,
+            botName: resolvedName,
+            target: nil
+        )
+        let state = PebbleActivityAttributes.ContentState(
+            phase: phase,
+            statusText: statusText,
+            stepCount: 0,
+            startedAt: now,
+            summary: summary,
+            takeoverReason: nil,
+            activeTaskCount: countParam
+        )
+        if let act = try? Activity.request(
+            attributes: attrs,
+            content: .init(state: state, staleDate: nil),
+            pushType: .token
+        ) {
+            botActivities[botId] = act
+            observeActivityToken(act, key: "bot:\(botId)")
+        }
+    }
+
+    private func endBotActivity(botId: String) {
+        guard let act = botActivities.removeValue(forKey: botId) else { return }
+        let started = botStartedAt.removeValue(forKey: botId) ?? Date().timeIntervalSince1970
+        let steps = botSteps.removeValue(forKey: botId) ?? 0
+        botActiveMainTools.removeValue(forKey: botId)
+        botActiveCloneTools.removeValue(forKey: botId)
+        activeApprovalBots.remove(botId)
+        let finalState = PebbleActivityAttributes.ContentState(
+            phase: "completed",
+            statusText: L.lang == "en" ? "Completed" : "已完成", // i18n:allow-cjk
+            stepCount: steps,
+            startedAt: started,
+            summary: L.lang == "en" ? "Task finished" : "任务已完成", // i18n:allow-cjk
+            takeoverReason: nil
+        )
+        Task {
+            await act.end(
+                .init(state: finalState, staleDate: nil),
+                dismissalPolicy: .after(Date().addingTimeInterval(180))
+            )
+        }
+        tokenTasks.removeValue(forKey: "bot:\(botId)")?.cancel()
+    }
+
+    func handleBotStatus(_ bot: BotStatus) {
+        let wasBusy = botBusy[bot.id] == true
+        botBusy[bot.id] = bot.isBusy
+        botNames[bot.id] = bot.displayName
+        if !bot.isBusy {
+            botActiveMainTools.removeValue(forKey: bot.id)
+        }
+        guard activitiesEnabled else { return }
+        let activeClones = botTaskCounts[bot.id] ?? 0
+        if bot.isBusy {
+            if wasBusy && botActivities[bot.id] != nil {
+                return
+            }
+            startOrUpdateBotActivity(
+                botId: bot.id,
+                botName: bot.displayName,
+                phase: activeApprovalBots.contains(bot.id) ? "approval" : "running",
+                statusText: activeStatusText(for: bot.id),
+                activeTaskCount: activeClones
+            )
+        } else if LiveActivityCloneTracker.shouldKeepBotActivityAlive(mainBusy: false, activeCloneCount: activeClones) {
+            if !wasBusy && botActivities[bot.id] != nil {
+                return
+            }
+            startOrUpdateBotActivity(
+                botId: bot.id,
+                botName: bot.displayName,
+                phase: activeApprovalBots.contains(bot.id) ? "approval" : "running",
+                statusText: activeStatusText(for: bot.id),
+                activeTaskCount: activeClones
+            )
+        } else {
+            endBotActivity(botId: bot.id)
         }
     }
 
     func handleToolUse(botId: String, tool: String) {
+        let cleanTool = tool.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanTool.isEmpty {
+            botActiveMainTools[botId] = cleanTool
+        }
         guard activitiesEnabled, let act = botActivities[botId] else { return }
         let steps = (botSteps[botId] ?? 0) + 1
         botSteps[botId] = steps
         let started = botStartedAt[botId] ?? Date().timeIntervalSince1970
-        let status = tool.isEmpty
+        let status = cleanTool.isEmpty
             ? (L.lang == "en" ? "Running tool" : "正在运行工具") // i18n:allow-cjk
-            : (L.lang == "en" ? "Running \(tool)" : "正在运行 \(tool)") // i18n:allow-cjk
+            : L.t("callingTool", ["tool": cleanTool])
+        let activeClones = botTaskCounts[botId] ?? 0
         let state = PebbleActivityAttributes.ContentState(
             phase: "running",
             statusText: status,
@@ -181,32 +333,63 @@ final class LiveActivityManager {
             startedAt: started,
             summary: nil,
             takeoverReason: nil,
-            activeTaskCount: botTaskCounts[botId]
+            activeTaskCount: activeClones > 0 ? activeClones : nil
         )
         Task {
             await act.update(.init(state: state, staleDate: nil))
         }
     }
 
-    func handleTasks(botId: String, tasks: [BotTask]) {
-        let count = tasks.filter(\.isActive).count
-        botTaskCounts[botId] = count
-        guard activitiesEnabled, let act = botActivities[botId] else { return }
-        let started = botStartedAt[botId] ?? Date().timeIntervalSince1970
-        let steps = botSteps[botId] ?? 0
-        let state = PebbleActivityAttributes.ContentState(
-            phase: activeApprovalBots.contains(botId) ? "approval" : "running",
-            statusText: activeApprovalBots.contains(botId)
-                ? (L.lang == "en" ? "Approval required" : "等待批准") // i18n:allow-cjk
-                : (L.lang == "en" ? "Thinking…" : "正在思考"), // i18n:allow-cjk
-            stepCount: steps,
-            startedAt: started,
-            summary: nil,
-            takeoverReason: nil,
-            activeTaskCount: count > 0 ? count : nil
+    func handleTaskToolUse(botId: String, taskId: String, tool: String) {
+        guard !botId.isEmpty else { return }
+        let cleanTool = tool.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanTool.isEmpty {
+            botActiveCloneTools[botId] = cleanTool
+        }
+        let activeClones = botTaskCounts[botId] ?? 0
+        guard activitiesEnabled, activeClones > 0 else { return }
+        guard botBusy[botId] != true, !activeApprovalBots.contains(botId) else { return }
+        let steps = (botSteps[botId] ?? 0) + 1
+        botSteps[botId] = steps
+        startOrUpdateBotActivity(
+            botId: botId,
+            botName: nil,
+            phase: "running",
+            statusText: cloneStatusText(for: botId, count: activeClones),
+            activeTaskCount: activeClones
         )
-        Task {
-            await act.update(.init(state: state, staleDate: nil))
+    }
+
+    func handleTasks(botId: String, tasks: [BotTask], botName: String? = nil) {
+        if let botName, !botName.isEmpty {
+            botNames[botId] = botName
+        }
+        let count = LiveActivityCloneTracker.activeCloneCount(in: tasks)
+        botTaskCounts[botId] = count
+        if count == 0 {
+            botActiveCloneTools.removeValue(forKey: botId)
+        }
+        guard activitiesEnabled else { return }
+        let mainBusy = botBusy[botId] == true
+
+        if count > 0 {
+            startOrUpdateBotActivity(
+                botId: botId,
+                botName: botName,
+                phase: activeApprovalBots.contains(botId) ? "approval" : "running",
+                statusText: activeStatusText(for: botId),
+                activeTaskCount: count
+            )
+        } else if !LiveActivityCloneTracker.shouldKeepBotActivityAlive(mainBusy: mainBusy, activeCloneCount: 0) {
+            endBotActivity(botId: botId)
+        } else if botActivities[botId] != nil {
+            startOrUpdateBotActivity(
+                botId: botId,
+                botName: botName,
+                phase: activeApprovalBots.contains(botId) ? "approval" : "running",
+                statusText: activeStatusText(for: botId),
+                activeTaskCount: nil
+            )
         }
     }
 
@@ -269,15 +452,17 @@ final class LiveActivityManager {
 
     func handleApprovals(_ items: [PendingApproval], bots: [BotStatus] = []) {
         guard activitiesEnabled else { return }
+        for b in bots {
+            botBusy[b.id] = b.isBusy
+            botNames[b.id] = b.displayName
+        }
         var latestByBot: [String: PendingApproval] = [:]
         for item in items where !item.botId.isEmpty {
             latestByBot[item.botId] = item
         }
         for (botId, item) in latestByBot {
             activeApprovalBots.insert(botId)
-            guard let act = botActivities[botId] else { continue }
-            let started = botStartedAt[botId] ?? Date().timeIntervalSince1970
-            let steps = botSteps[botId] ?? 0
+            guard botActivities[botId] != nil else { continue }
             let label = item.toolName.isEmpty ? (item.title ?? "") : item.toolName
             let sum = (item.summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let body: String? = {
@@ -285,33 +470,28 @@ final class LiveActivityManager {
                 if !label.isEmpty { return label }
                 return sum.isEmpty ? nil : sum
             }()
-            let state = PebbleActivityAttributes.ContentState(
+            startOrUpdateBotActivity(
+                botId: botId,
+                botName: item.botName,
                 phase: "approval",
                 statusText: L.lang == "en" ? "Approval required" : "等待批准", // i18n:allow-cjk
-                stepCount: steps,
-                startedAt: started,
                 summary: body,
-                takeoverReason: nil,
                 activeTaskCount: botTaskCounts[botId]
             )
-            Task { await act.update(.init(state: state, staleDate: nil)) }
         }
         for botId in activeApprovalBots where latestByBot[botId] == nil {
             activeApprovalBots.remove(botId)
-            guard let act = botActivities[botId],
-                  bots.first(where: { $0.id == botId })?.isBusy == true else { continue }
-            let started = botStartedAt[botId] ?? Date().timeIntervalSince1970
-            let steps = botSteps[botId] ?? 0
-            let state = PebbleActivityAttributes.ContentState(
+            let mainBusy = bots.first(where: { $0.id == botId })?.isBusy ?? (botBusy[botId] == true)
+            let activeClones = botTaskCounts[botId] ?? 0
+            guard botActivities[botId] != nil,
+                  LiveActivityCloneTracker.shouldKeepBotActivityAlive(mainBusy: mainBusy, activeCloneCount: activeClones) else { continue }
+            startOrUpdateBotActivity(
+                botId: botId,
+                botName: nil,
                 phase: "running",
-                statusText: L.lang == "en" ? "Thinking…" : "正在思考", // i18n:allow-cjk
-                stepCount: steps,
-                startedAt: started,
-                summary: nil,
-                takeoverReason: nil,
-                activeTaskCount: botTaskCounts[botId]
+                statusText: activeStatusText(for: botId),
+                activeTaskCount: activeClones
             )
-            Task { await act.update(.init(state: state, staleDate: nil)) }
         }
     }
 
@@ -340,7 +520,8 @@ final class LiveActivityManager {
     func endAll() {}
     func handleBotStatus(_ bot: BotStatus) {}
     func handleToolUse(botId: String, tool: String) {}
-    func handleTasks(botId: String, tasks: [BotTask]) {}
+    func handleTaskToolUse(botId: String, taskId: String, tool: String) {}
+    func handleTasks(botId: String, tasks: [BotTask], botName: String? = nil) {}
     func handleTakeovers(_ items: [TakeoverRequest]) {}
     func handleApprovals(_ items: [PendingApproval], bots: [BotStatus] = []) {}
 }
