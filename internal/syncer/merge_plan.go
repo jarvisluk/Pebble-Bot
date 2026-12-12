@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -198,6 +199,11 @@ func diffPortableBot(local config.BotConfig, remote config.PortableBotConfig) []
 	}
 	if local.PrivateSessions != remote.PrivateSessions {
 		diffs = append(diffs, "privateSessions")
+	}
+	localAllowed := config.SanitizePortableAllowedProjects(local.AllowedProjects)
+	remoteAllowed := config.SanitizePortableAllowedProjects(remote.AllowedProjects)
+	if !slices.Equal(localAllowed, remoteAllowed) {
+		diffs = append(diffs, "allowedProjects")
 	}
 	localScheds := config.SanitizePortableSchedules(local.Schedules)
 	remoteScheds := config.SanitizePortableSchedules(remote.Schedules)

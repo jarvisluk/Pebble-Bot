@@ -2,8 +2,10 @@ package config
 
 import (
 	"bot-hub/internal/project"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -429,5 +431,160 @@ func TestApplyPortableRefusesDifferentRootCommitProjectMerge(t *testing.T) {
 	}
 	if strings.Contains(string(diskBytes), "Completely Different Repo") || !strings.Contains(string(diskBytes), "Local App Repo") {
 		t.Fatalf("colliding remote project leaked to disk:\n%s", string(diskBytes))
+	}
+}
+
+func TestExportAndApplyPortableSyncsAllowedProjects(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config", "bots.json")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{
+  "defaultHarness": "claude",
+  "bots": [
+    {
+      "id": "assistant",
+      "name": "Assistant",
+      "workspace": "./workspaces/assistant",
+      "allowedProjects": ["proj-local"],
+      "env": { "SECRET_KEY": "${MY_SECRET}" }
+    },
+    {
+      "id": "merged-bot",
+      "name": "Merged Bot",
+      "workspace": "./workspaces/merged-bot",
+      "allowedProjects": ["proj-a"]
+    }
+  ]
+}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	localCfg, _, err := Load(tmp, cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if d1, d2 := PortableBotDigest(BotConfig{ID: "assistant", Name: "Assistant", AllowedProjects: []string{"proj-a"}}),
+		PortableBotDigest(BotConfig{ID: "assistant", Name: "Assistant", AllowedProjects: []string{"proj-b"}}); d1 == d2 {
+		t.Fatalf("expected PortableBotDigest to differ when AllowedProjects changes (both=%q)", d1)
+	}
+
+	remoteCfg := &HubConfig{
+		Bots: []BotConfig{
+			{
+				ID:              "assistant",
+				Name:            "Assistant",
+				AllowedProjects: []string{" proj-remote ", "proj-shared", "proj-remote", "../invalid"},
+			},
+			{
+				ID:              "merged-bot",
+				Name:            "Merged Bot Remote",
+				AllowedProjects: []string{"proj-b", "proj-a"},
+			},
+			{
+				ID:              "scoped-new",
+				Name:            "Scoped New",
+				AllowedProjects: []string{"proj-only"},
+			},
+		},
+	}
+
+	bundle := ExportPortable(remoteCfg, "mac-mini")
+	if len(bundle.Bots) != 3 {
+		t.Fatalf("expected 3 exported bots, got %d", len(bundle.Bots))
+	}
+	if !slices.Equal(bundle.Bots[0].AllowedProjects, []string{"proj-remote", "proj-shared"}) {
+		t.Fatalf("unexpected exported AllowedProjects for assistant: %v", bundle.Bots[0].AllowedProjects)
+	}
+	if !slices.Equal(bundle.Bots[2].AllowedProjects, []string{"proj-only"}) {
+		t.Fatalf("unexpected exported AllowedProjects for scoped-new: %v", bundle.Bots[2].AllowedProjects)
+	}
+
+	// Verify JSON serialization uses allowedProjects and omits empty allowlists.
+	bundleJSON, err := json.Marshal(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(bundleJSON), `"allowedProjects":["proj-remote","proj-shared"]`) {
+		t.Fatalf("expected allowedProjects in exported portable JSON:\n%s", string(bundleJSON))
+	}
+
+	res, err := ApplyPortableWithOptions(localCfg, bundle, PortableApplyOptions{
+		MergeBots: map[string]bool{"merged-bot": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Changed || !slices.Equal(res.Added, []string{"scoped-new"}) || len(res.Updated) != 2 {
+		t.Fatalf("unexpected apply result: %+v", res)
+	}
+
+	botsByID := make(map[string]BotConfig, len(localCfg.Bots))
+	for _, b := range localCfg.Bots {
+		botsByID[b.ID] = b
+	}
+	if !slices.Equal(botsByID["assistant"].AllowedProjects, []string{"proj-remote", "proj-shared"}) {
+		t.Fatalf("assistant AllowedProjects = %v, want [proj-remote proj-shared]", botsByID["assistant"].AllowedProjects)
+	}
+	if !slices.Equal(botsByID["merged-bot"].AllowedProjects, []string{"proj-a", "proj-b"}) {
+		t.Fatalf("merged-bot AllowedProjects = %v, want [proj-a proj-b]", botsByID["merged-bot"].AllowedProjects)
+	}
+	if !slices.Equal(botsByID["scoped-new"].AllowedProjects, []string{"proj-only"}) {
+		t.Fatalf("scoped-new AllowedProjects = %v, want [proj-only]", botsByID["scoped-new"].AllowedProjects)
+	}
+
+	// Reload from disk and verify UpdateRaw persisted AllowedProjects without expanding env placeholders.
+	diskBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(diskBytes), "${MY_SECRET}") {
+		t.Fatalf("expected ${MY_SECRET} placeholder preserved on disk:\n%s", string(diskBytes))
+	}
+	reloaded, _, err := Load(tmp, cfgPath)
+	if err != nil {
+		t.Fatalf("reload config after ApplyPortable: %v", err)
+	}
+	reloadedByID := make(map[string]BotConfig, len(reloaded.Bots))
+	for _, b := range reloaded.Bots {
+		reloadedByID[b.ID] = b
+	}
+	if !slices.Equal(reloadedByID["assistant"].AllowedProjects, []string{"proj-remote", "proj-shared"}) ||
+		!slices.Equal(reloadedByID["merged-bot"].AllowedProjects, []string{"proj-a", "proj-b"}) ||
+		!slices.Equal(reloadedByID["scoped-new"].AllowedProjects, []string{"proj-only"}) {
+		t.Fatalf("reloaded AllowedProjects mismatch: assistant=%v merged=%v new=%v",
+			reloadedByID["assistant"].AllowedProjects,
+			reloadedByID["merged-bot"].AllowedProjects,
+			reloadedByID["scoped-new"].AllowedProjects)
+	}
+
+	// Clearing AllowedProjects on a newer remote bundle propagates and clears local restriction on disk.
+	clearBundle := PortableBundle{
+		Version: 1,
+		Bots: []PortableBotConfig{
+			{
+				ID:        "assistant",
+				Name:      "Assistant",
+				UpdatedAt: "2026-12-13T00:00:00Z",
+			},
+		},
+	}
+	changed, _, updated, err := ApplyPortable(localCfg, clearBundle)
+	if err != nil || !changed || !slices.Equal(updated, []string{"assistant"}) {
+		t.Fatalf("expected clearing AllowedProjects to update assistant, got changed=%v updated=%v err=%v", changed, updated, err)
+	}
+	if len(localCfg.Bots[0].AllowedProjects) != 0 {
+		t.Fatalf("expected assistant AllowedProjects cleared in memory, got %v", localCfg.Bots[0].AllowedProjects)
+	}
+	reloadedAfterClear, _, err := Load(tmp, cfgPath)
+	if err != nil {
+		t.Fatalf("reload config after clearing AllowedProjects: %v", err)
+	}
+	if len(reloadedAfterClear.Bots[0].AllowedProjects) != 0 {
+		t.Fatalf("expected assistant AllowedProjects cleared on disk, got %v", reloadedAfterClear.Bots[0].AllowedProjects)
 	}
 }

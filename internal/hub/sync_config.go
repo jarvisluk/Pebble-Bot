@@ -51,6 +51,7 @@ func cloneBotsSlice(bots []config.BotConfig) []config.BotConfig {
 			v := *b.AutoApprove
 			cp.AutoApprove = &v
 		}
+		cp.AllowedProjects = config.CloneAllowedProjects(b.AllowedProjects)
 		cp.SessionContext = cloneSessionContextConfig(b.SessionContext)
 		out[i] = cp
 	}

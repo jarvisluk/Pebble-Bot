@@ -590,6 +590,75 @@ func checkHandoffNoteNotTruncated(rel, src string) []string {
 	return violations
 }
 
+func fileCallsSymbol(rel, src, symbol string) (bool, error) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, rel, src, 0)
+	if err != nil {
+		return false, fmt.Errorf("%s: failed to parse Go source: %w", rel, err)
+	}
+	found := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		switch fn := call.Fun.(type) {
+		case *ast.Ident:
+			if fn.Name == symbol {
+				found = true
+				return false
+			}
+		case *ast.SelectorExpr:
+			if fn.Sel.Name == symbol {
+				found = true
+				return false
+			}
+		}
+		return true
+	})
+	return found, nil
+}
+
+func fileReferencesSymbolInFuncBody(rel, src, symbol string) (bool, error) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, rel, src, 0)
+	if err != nil {
+		return false, fmt.Errorf("%s: failed to parse Go source: %w", rel, err)
+	}
+	found := false
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if found {
+				return false
+			}
+			switch node := n.(type) {
+			case *ast.SelectorExpr:
+				if node.Sel.Name == symbol {
+					found = true
+					return false
+				}
+			case *ast.Ident:
+				if node.Name == symbol {
+					found = true
+					return false
+				}
+			}
+			return true
+		})
+		if found {
+			break
+		}
+	}
+	return found, nil
+}
+
 // ---------------------------------------------------------------------------
 // Live repository architecture guards
 // ---------------------------------------------------------------------------
@@ -600,6 +669,8 @@ func TestMessagesQueriesNotOrderedByLocalIDOnly(t *testing.T) {
 	targets := []string{
 		"internal/state/store_messages.go",
 		"internal/state/sync_cursor.go",
+		"internal/state/recall.go",
+		"internal/state/harness_bindings.go",
 	}
 	var violations []string
 	for _, rel := range targets {
@@ -793,6 +864,81 @@ func TestHandoffNoteNotTruncatedTo120InTurnPrompt(t *testing.T) {
 	}
 	if violations := checkHandoffNoteNotTruncated(rel, string(raw)); len(violations) > 0 {
 		t.Fatalf("found truncated HandoffNote in turn prompt:\n%s", strings.Join(violations, "\n"))
+	}
+}
+
+func TestP1ProductionWiringNotDeadCode(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+
+	requiredCalls := []struct {
+		rel    string
+		symbol string
+	}{
+		{rel: "internal/hub/desktop.go", symbol: "WaitHumanYield"},
+		{rel: "internal/channel/desktop_stream.go", symbol: "AllowManualInput"},
+		{rel: "internal/channel/desktop_v2_control.go", symbol: "AllowManualInput"},
+	}
+	for _, req := range requiredCalls {
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(req.rel)))
+		if err != nil {
+			t.Fatalf("read %s: %v", req.rel, err)
+		}
+		called, err := fileCallsSymbol(req.rel, string(raw), req.symbol)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !called {
+			t.Errorf("%s must call %s in production code (dead-code regression guard)", req.rel, req.symbol)
+		}
+	}
+
+	channelFiles := walkGoFiles(t, root, "internal/channel")
+	if len(channelFiles) == 0 {
+		t.Fatal("expected Go files under internal/channel")
+	}
+	autoSyncCalled := false
+	for _, abs := range channelFiles {
+		rel, err := filepath.Rel(root, abs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		called, err := fileCallsSymbol(filepath.ToSlash(rel), string(raw), "runAutoSyncLoop")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if called {
+			autoSyncCalled = true
+			break
+		}
+	}
+	if !autoSyncCalled {
+		t.Errorf("internal/channel/ must call runAutoSyncLoop in production code (dead-code regression guard)")
+	}
+
+	requiredRefs := []struct {
+		rel    string
+		symbol string
+	}{
+		{rel: "internal/harness/opencode.go", symbol: "SystemPromptAppend"},
+		{rel: "internal/harness/acp.go", symbol: "SystemPromptAppend"},
+	}
+	for _, req := range requiredRefs {
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(req.rel)))
+		if err != nil {
+			t.Fatalf("read %s: %v", req.rel, err)
+		}
+		referenced, err := fileReferencesSymbolInFuncBody(req.rel, string(raw), req.symbol)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !referenced {
+			t.Errorf("%s must reference %s in production code (harness contract regression guard)", req.rel, req.symbol)
+		}
 	}
 }
 
@@ -1021,5 +1167,38 @@ func buildTurnPromptForSession(prev session) string {
 `
 	if got := checkHandoffNoteNotTruncated("internal/hub/turn.go", goodTurn); len(got) != 0 {
 		t.Fatalf("expected 0 violations for LastError summary + truncateRunes + comment + archcheck:allow, got %v", got)
+	}
+
+	// 6. Production wiring dead-code guards.
+	deadDeclOnly := `package channel
+// go s.runAutoSyncLoop(ctx)
+func (s *HTTPServer) runAutoSyncLoop() {}
+`
+	if called, err := fileCallsSymbol("internal/channel/sync.go", deadDeclOnly, "runAutoSyncLoop"); err != nil || called {
+		t.Fatalf("expected fileCallsSymbol to reject unused declaration/comment, got called=%v err=%v", called, err)
+	}
+	liveGoCall := `package channel
+func (s *HTTPServer) start() {
+	go s.runAutoSyncLoop()
+}
+`
+	if called, err := fileCallsSymbol("internal/channel/sync.go", liveGoCall, "runAutoSyncLoop"); err != nil || !called {
+		t.Fatalf("expected fileCallsSymbol to detect goroutine call, got called=%v err=%v", called, err)
+	}
+	structFieldOnly := `package harness
+// opts.SystemPromptAppend
+type opts struct { SystemPromptAppend string }
+func run() {}
+`
+	if ref, err := fileReferencesSymbolInFuncBody("internal/harness/acp.go", structFieldOnly, "SystemPromptAppend"); err != nil || ref {
+		t.Fatalf("expected fileReferencesSymbolInFuncBody to reject struct-field/comment only, got ref=%v err=%v", ref, err)
+	}
+	liveFieldRef := `package harness
+func run(o opts) string {
+	return o.SystemPromptAppend
+}
+`
+	if ref, err := fileReferencesSymbolInFuncBody("internal/harness/acp.go", liveFieldRef, "SystemPromptAppend"); err != nil || !ref {
+		t.Fatalf("expected fileReferencesSymbolInFuncBody to detect live selector reference, got ref=%v err=%v", ref, err)
 	}
 }

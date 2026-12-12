@@ -175,3 +175,26 @@ func TestResolutionChoiceJSONUnmarshal(t *testing.T) {
 		t.Fatalf("unexpected full choice: %+v", full)
 	}
 }
+
+func TestBuildJoinMergePlanDetectsAllowedProjectsDiff(t *testing.T) {
+	t.Parallel()
+	localCfg := &config.HubConfig{
+		Bots: []config.BotConfig{
+			{ID: "qa", Name: "QA", AllowedProjects: []string{"proj-a"}},
+		},
+	}
+	remoteBundle := config.PortableBundle{
+		Version:    1,
+		SourceHost: "mac-mini",
+		Bots: []config.PortableBotConfig{
+			{ID: "qa", Name: "QA", AllowedProjects: []string{"proj-b"}},
+		},
+	}
+	plan := BuildJoinMergePlan(localCfg, remoteBundle, "laptop")
+	if len(plan.Bots) != 1 || plan.Bots[0].Classification != BotPlanCollision {
+		t.Fatalf("expected collision when AllowedProjects differs, got %+v", plan.Bots)
+	}
+	if !strings.Contains(strings.Join(plan.Bots[0].DiffFields, ","), "allowedProjects") {
+		t.Fatalf("expected allowedProjects in DiffFields, got %v", plan.Bots[0].DiffFields)
+	}
+}
