@@ -314,6 +314,11 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 			return nil, cfgPath, fmt.Errorf("bot %q: %w", b.ID, err)
 		}
 		b.DesktopTarget = dt
+		pt, err := NormalizeProjectTarget(b.ProjectTarget)
+		if err != nil {
+			return nil, cfgPath, fmt.Errorf("bot %q: %w", b.ID, err)
+		}
+		b.ProjectTarget = pt
 		bm, err := NormalizeBrowserMode(b.BrowserMode)
 		if err != nil {
 			return nil, cfgPath, fmt.Errorf("bot %q: %w", b.ID, err)

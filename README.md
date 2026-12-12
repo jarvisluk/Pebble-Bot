@@ -264,11 +264,11 @@ To reach a `pebble` hub running at home or in the office from your laptop:
 | Command | Description |
 | --- | --- |
 | `pebble serve [-config path]` | Start Web UI, HTTP/SSE API, and scheduler |
-| `pebble chat [-config path] [bot]` | Interactive terminal chat (`/status`, `/reset`, `/bots`, `/ask`, `/exit`) |
+| `pebble chat [-config path] [bot]` | Interactive terminal chat (`/status`, `/reset`, `/bots`, `/mode`, `/project`, `/ask`, `/exit`) |
 | `pebble status [-config path]` | Show configured bots, workspaces, and persisted session stats |
 | `pebble connect [-listen addr] <link>` | Expose a remote Pebble hub over Tailcat on a local address (default `127.0.0.1:3790`) |
 | `pebble mcp [--hub-url url] [--bot-id id] [--config path] [--toolset core\|full]` | Run stdio MCP server (defaults to 10 core tools; `--toolset full` or `PEBBLE_MCP_TOOLSET=full` exposes all tools) |
-| `pebble <bot\|settings\|session\|cache\|memory\|stage\|task\|routine\|node\|desktop> ...` | Full JSON CLI superset talking to the running Hub API (auto-discovers `.pebble/context.json`, env vars, or workspace MCP config) |
+| `pebble <bot\|settings\|session\|cache\|memory\|stage\|task\|ripple\|worktree\|routine\|project\|node\|desktop> ...` | Full JSON CLI superset talking to the running Hub API (auto-discovers `.pebble/context.json`, env vars, or workspace MCP config) |
 
 ### HTTP / SSE API (listens on `127.0.0.1:3789` by default)
 
@@ -278,7 +278,8 @@ To reach a `pebble` hub running at home or in the office from your laptop:
 - `GET  /api/bots` (alias `/api/status`) — List all bots and session stats
 - `POST /api/bots` — Hot-create and start a new bot
 - `GET  /api/bots/{id}` — Bot details and full `AGENTS.md` content
-- `PATCH /api/bots/{id}` — Update a bot's name, description, harness, or model
+- `PATCH /api/bots/{id}` — Update a bot's name, description, harness, model, desktop target, or focused `projectTarget`
+- `GET  /api/projects/{id}/context`, `GET /api/project-context` — Read a project's `AGENTS.md`/`CLAUDE.md`, rules, skills, subagents, and key doc index from local mount, remote node, or Hub bare Git mirror
 - `GET  /api/bots/{id}/messages` — Persisted chat history (`?limit=`)
 - `POST /api/bots/{id}/message` — Send a message (supports `fromBotId` / `hop` for cross-bot calls)
 - `POST /api/bots/{id}/interrupt` — Interrupt the bot's in-flight turn

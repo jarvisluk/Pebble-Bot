@@ -41,6 +41,7 @@ type codexEvent struct {
 
 func (h *CodexHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, error) {
 	started := time.Now()
+	opts = prependFirstTurnSystemPrompt(opts)
 	bot := opts.Bot
 	ctx, cancel := withTurnTimeout(ctx, bot.TimeoutSec, opts)
 	defer cancel()

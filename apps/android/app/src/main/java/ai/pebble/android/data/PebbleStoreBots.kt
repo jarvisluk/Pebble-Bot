@@ -298,7 +298,10 @@ internal suspend fun PebbleStore.sendMessageImpl(botId: String, text: String, me
         longTimeout = true,
     )
     val trimmed = text.trim()
-    if ((trimmed in listOf("/bots", "/status", "/reset", "/mode") || trimmed.startsWith("/mode ")) && !d.text.isNullOrEmpty()) {
+    if ((trimmed in listOf("/bots", "/status", "/reset", "/mode", "/project") ||
+            trimmed.startsWith("/mode ") ||
+            trimmed.startsWith("/project ")) && !d.text.isNullOrEmpty()
+    ) {
         pushIncoming(
             botId,
             ChatMessage(
@@ -311,7 +314,7 @@ internal suspend fun PebbleStore.sendMessageImpl(botId: String, text: String, me
             ),
         )
     }
-    if (trimmed == "/reset" || trimmed.startsWith("/mode ")) refreshBots()
+    if (trimmed == "/reset" || trimmed.startsWith("/mode ") || trimmed.startsWith("/project ")) refreshBots()
 }
 
 internal suspend fun PebbleStore.interruptBotImpl(botId: String): Boolean =

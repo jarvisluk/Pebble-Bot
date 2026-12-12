@@ -266,6 +266,46 @@ func (s *HTTPServer) handleProjectDiff(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, diff)
 }
 
+func (s *HTTPServer) handleProjectContext(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	q := r.URL.Query()
+	projectID := strings.TrimSpace(r.PathValue("id"))
+	if projectID == "" {
+		projectID = strings.TrimSpace(q.Get("projectId"))
+	}
+	maxChars := 0
+	if raw := strings.TrimSpace(q.Get("maxChars")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid maxChars parameter"})
+			return
+		}
+		maxChars = n
+	}
+	pctx, err := s.hub.GetProjectContext(scopedCallerContext(r), hub.ProjectContextRequest{
+		ProjectID:   projectID,
+		NodeID:      strings.TrimSpace(q.Get("node")),
+		WorkspaceID: strings.TrimSpace(q.Get("workspaceId")),
+		Path:        strings.TrimSpace(q.Get("path")),
+		Ref:         strings.TrimSpace(q.Get("ref")),
+		MaxChars:    maxChars,
+	})
+	if err != nil {
+		writeHubErr(w, err)
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(q.Get("format")), "markdown") {
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, pctx.FormatForCoordinator())
+		return
+	}
+	writeJSON(w, http.StatusOK, pctx)
+}
+
 func (s *HTTPServer) gitSmartHTTPHandler() *project.SmartHTTPHandler {
 	s.gitHandlerOnce.Do(func() {
 		var mirrors *project.MirrorManager

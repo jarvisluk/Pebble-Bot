@@ -209,7 +209,7 @@ func (h *OpenCodeHarness) needsIsolatedServer(opts RunOptions) bool {
 	if h.external != "" {
 		return false
 	}
-	return opts.Ephemeral || opts.NoPool || opts.SkipWorkspaceWrites || isExternalWorkspace(opts)
+	return opts.Ephemeral || opts.NoPool || opts.SkipWorkspaceWrites || isExternalWorkspace(opts) || strings.TrimSpace(opts.SystemPromptAppend) != ""
 }
 
 func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJSON []byte, err error) {
@@ -256,8 +256,17 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 			hasPlatFile = true
 		}
 	}
+	appendPrompt := strings.TrimSpace(opts.SystemPromptAppend)
+	var appendPath string
+	if !opts.ProbeMode && !textOnly && !isComputerUse && appendPrompt != "" {
+		appendPath = filepath.Join(tmpDir, "system-append.md")
+		if werr := os.WriteFile(appendPath, []byte(appendPrompt+"\n"), 0o600); werr != nil {
+			_ = os.RemoveAll(tmpDir)
+			return "", "", nil, fmt.Errorf("write opencode system-append.md: %w", werr)
+		}
+	}
 	externalOrIsolated := shouldAvoidWorkspaceMutation(opts)
-	if !opts.ProbeMode && !textOnly && !isComputerUse && (loadedFromConfigWS || (externalOrIsolated && hasPlatFile)) {
+	if !opts.ProbeMode && !textOnly && !isComputerUse && (loadedFromConfigWS || (externalOrIsolated && hasPlatFile) || appendPath != "") {
 		var nextInstr []string
 		seenInstr := map[string]bool{}
 		addInstr := func(p string) {
@@ -296,6 +305,9 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 		}
 		if hasPlatFile && externalOrIsolated {
 			addInstr(platPath)
+		}
+		if appendPath != "" {
+			addInstr(appendPath)
 		}
 		if len(nextInstr) > 0 {
 			doc["instructions"] = nextInstr

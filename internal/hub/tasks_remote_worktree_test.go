@@ -337,25 +337,21 @@ drainSSE:
 	}
 	mu.Unlock()
 
-	for _, iso := range []string{state.TaskIsolationWorktree, state.TaskIsolationTempDir} {
-		if _, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
-			BotID:     "ops",
-			Prompt:    "unsupported remote iso",
-			DeviceID:  "mac-studio",
-			Isolation: iso,
-			Delivery:  state.TaskDeliverySilent,
-		}); err == nil || !strings.Contains(err.Error(), "not supported for remote device") {
-			t.Fatalf("expected remote isolation %q error, got %v", iso, err)
-		}
+	// Remote worktree requires a workspaceId or workdir; remote temp_dir works natively.
+	if _, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:     "ops",
+		Prompt:    "remote wt missing workdir",
+		DeviceID:  "mac-studio",
+		Isolation: state.TaskIsolationWorktree,
+		Delivery:  state.TaskDeliverySilent,
+	}); err == nil || !strings.Contains(err.Error(), "workspaceId or workdir is required") {
+		t.Fatalf("expected remote worktree missing workdir error, got %v", err)
 	}
-	if _, err := h.GetTaskDiff(context.Background(), tk.ID); err == nil || !strings.Contains(err.Error(), "not supported for remote device") {
-		t.Fatalf("expected GetTaskDiff remote error, got %v", err)
+	if _, err := h.GetTaskDiff(context.Background(), tk.ID); err == nil {
+		t.Fatalf("expected GetTaskDiff on scratch non-git remote task to fail")
 	}
-	if _, err := h.RollbackTask(context.Background(), tk.ID, false); err == nil || !strings.Contains(err.Error(), "not supported for remote device") {
-		t.Fatalf("expected RollbackTask remote error, got %v", err)
-	}
-	if _, err := h.LandTask(context.Background(), tk.ID, false); err == nil || !strings.Contains(err.Error(), "not supported for remote device") {
-		t.Fatalf("expected LandTask remote error, got %v", err)
+	if _, err := h.LandTask(context.Background(), tk.ID, false); err == nil {
+		t.Fatalf("expected LandTask on non-worktree remote task to fail")
 	}
 
 	_ = blockCancelTurn
@@ -546,8 +542,8 @@ func TestBotTaskWorktreeIsolationCheckpointDiffAndRollback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnTask worktree failed: %v", err)
 	}
-	wantBranch := "pebble/task-" + tk.ID
-	if tk.WorktreeBranch != wantBranch || !strings.Contains(tk.WorktreePath, filepath.Join("worktrees", tk.ID)) {
+	wantBranch := tk.WorktreeBranch
+	if !strings.HasPrefix(wantBranch, "pebble/edit-in-worktree-") || !strings.Contains(tk.WorktreePath, filepath.Join("worktrees", tk.ID)) {
 		t.Fatalf("unexpected worktree metadata: %+v", tk)
 	}
 

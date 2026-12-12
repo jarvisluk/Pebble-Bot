@@ -113,6 +113,7 @@ data class BotStatus(
     val modelInherited: Boolean? = null,
     val privateSessions: Boolean? = null,
     val desktopTarget: String? = null,
+    val projectTarget: String? = null,
     val browserMode: String? = null,
     val permissionMode: String? = null,
     val archivedSessions: Int? = null,

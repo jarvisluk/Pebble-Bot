@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/worktree"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -40,6 +41,7 @@ type AgentOptions struct {
 	OnState                      func()
 	OnWorkspacesChanged          func([]NodeWorkspace)
 	Workspaces                   []NodeWorkspace
+	StateDir                     string
 	MaxPermissionMode            string
 	HarnessRegistry              *harness.Registry
 	DisableWS                    bool
@@ -99,6 +101,8 @@ type Agent struct {
 	baseURL             string
 	hostname            string
 	homeDir             string
+	stateDir            string
+	wtLocker            *worktree.Locker
 	client              *http.Client
 	onState             func()
 	onWorkspacesChanged func([]NodeWorkspace)
@@ -173,6 +177,8 @@ func NewAgent(opts AgentOptions) *Agent {
 		baseURL:               strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/"),
 		hostname:              host,
 		homeDir:               home,
+		stateDir:              strings.TrimSpace(opts.StateDir),
+		wtLocker:              worktree.NewLocker(),
 		client:                client,
 		onState:               opts.OnState,
 		onWorkspacesChanged:   opts.OnWorkspacesChanged,
@@ -728,7 +734,7 @@ func (a *Agent) capabilities() []string {
 		caps = append(caps, protocol.CapNodeWS)
 	}
 	if a.hasPerm(PermAgent) {
-		caps = append(caps, protocol.CapNodeAgentExec, protocol.CapNodeWorkspaces)
+		caps = append(caps, protocol.CapNodeAgentExec, protocol.CapNodeWorkspaces, protocol.CapNodeWorktrees)
 	}
 	if a.hasPerm(PermFiles) {
 		caps = append(caps, protocol.CapNodeWorkspaces, protocol.CapNodeProjectSync)
@@ -867,12 +873,34 @@ func (a *Agent) execute(ctx context.Context, cmd Command) Result {
 		return a.fileList(cmd.Args)
 	case "project_probe":
 		return a.rpcProjectProbe(ctx, cmd.Args)
+	case "project_context":
+		return a.rpcProjectContext(ctx, cmd.Args)
 	case "project_attach":
 		return a.rpcProjectAttach(ctx, cmd.Args)
 	case "project_sync":
 		return a.rpcProjectSync(ctx, cmd.Args)
 	case "project_checkout":
 		return a.rpcProjectCheckout(ctx, cmd.Args)
+	case "worktree_prepare":
+		return a.rpcWorktreePrepare(ctx, cmd.Args)
+	case "worktree_checkpoint":
+		return a.rpcWorktreeCheckpoint(ctx, cmd.Args)
+	case "worktree_diff":
+		return a.rpcWorktreeDiff(ctx, cmd.Args)
+	case "worktree_land":
+		return a.rpcWorktreeLand(ctx, cmd.Args)
+	case "worktree_rollback":
+		return a.rpcWorktreeRollback(ctx, cmd.Args)
+	case "worktree_remove":
+		return a.rpcWorktreeRemove(ctx, cmd.Args)
+	case "worktree_ensure_target":
+		return a.rpcWorktreeEnsureTarget(ctx, cmd.Args)
+	case "worktree_cleanup_target":
+		return a.rpcWorktreeCleanupTarget(ctx, cmd.Args)
+	case "worktree_list":
+		return a.rpcWorktreeList(ctx, cmd.Args)
+	case "worktree_prune":
+		return a.rpcWorktreePrune(ctx, cmd.Args)
 	case "screenshot":
 		return a.takeScreenshot(ctx, cmd.Args)
 	case "osascript":

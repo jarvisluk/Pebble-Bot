@@ -62,6 +62,7 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 		harnessName := fs.String("harness", "", "agent runtime (opencode|codebuddy|qoder|codex|claude|grok|trae|pi|dsh|agy)")
 		priv := fs.Bool("private-sessions", false, "enable private sessions")
 		deskTarget := fs.String("desktop-target", "", "bound desktop screen target (e.g. local, virtual:<slot>, <nodeId>, <nodeId>:virtual:<slot>)")
+		projTarget := fs.String("project-target", "", "focused project target (e.g. <projectId> or <projectId>@<nodeId>)")
 		browserMode := fs.String("browser-mode", "", "browser isolation mode (auto|isolated|attach)")
 		permMode := fs.String("permission-mode", "", "permission mode (auto|ask|plan)")
 		force := fs.Bool("force", false, "skip strict harness/model validation")
@@ -109,6 +110,9 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 		if visited["desktop-target"] {
 			payload["desktopTarget"] = *deskTarget
 		}
+		if visited["project-target"] {
+			payload["projectTarget"] = *projTarget
+		}
 		if visited["browser-mode"] {
 			payload["browserMode"] = *browserMode
 		}
@@ -135,6 +139,8 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 		harnessName := fs.String("harness", "", "agent runtime (opencode|codebuddy|qoder|codex|claude|grok|trae|pi|dsh|agy)")
 		priv := fs.Bool("private-sessions", false, "enable private sessions")
 		deskTarget := fs.String("desktop-target", "", "bound desktop screen target (empty string follows default)")
+		projTarget := fs.String("project-target", "", "focused project target (<projectId> or <projectId>@<nodeId>; empty string clears)")
+		clearProjTarget := fs.Bool("clear-project-target", false, "clear focused project target")
 		browserMode := fs.String("browser-mode", "", "browser isolation mode (auto|isolated|attach)")
 		permMode := fs.String("permission-mode", "", "permission mode (auto|ask|plan)")
 		dryRun := fs.Bool("dry-run", false, "validate and preview update without applying changes")
@@ -150,6 +156,9 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 		fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
 		if *inheritModel && visited["model"] && strings.TrimSpace(*model) != "" {
 			return errors.New("cannot combine --inherit-model with a non-empty --model")
+		}
+		if *clearProjTarget && visited["project-target"] && strings.TrimSpace(*projTarget) != "" {
+			return errors.New("cannot combine --clear-project-target with a non-empty --project-target")
 		}
 		instructions, hasInstr, err := readTextInput(*instr, *instrFile, cwd, visited["instructions"], visited["instructions-file"], "instructions")
 		if err != nil {
@@ -185,6 +194,11 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 		if visited["desktop-target"] {
 			payload["desktopTarget"] = *deskTarget
 		}
+		if *clearProjTarget {
+			payload["projectTarget"] = ""
+		} else if visited["project-target"] {
+			payload["projectTarget"] = *projTarget
+		}
 		if visited["browser-mode"] {
 			payload["browserMode"] = *browserMode
 		}
@@ -192,7 +206,7 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 			payload["permissionMode"] = *permMode
 		}
 		if len(payload) == 0 {
-			return errors.New("specify at least one field to update (--name, --description, --avatar, --color, --instructions, --instructions-file, --model, --inherit-model, --harness, --private-sessions, --desktop-target, --browser-mode, --permission-mode)")
+			return errors.New("specify at least one field to update (--name, --description, --avatar, --color, --instructions, --instructions-file, --model, --inherit-model, --harness, --private-sessions, --desktop-target, --project-target, --clear-project-target, --browser-mode, --permission-mode)")
 		}
 		body, err := c.UpdateBot(ctx, *id, payload, !*force, *dryRun)
 		if err != nil {

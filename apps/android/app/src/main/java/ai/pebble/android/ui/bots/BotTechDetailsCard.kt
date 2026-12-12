@@ -61,6 +61,7 @@ internal fun BotTechDetailsCard(
     canBindDesktop: Boolean,
     canIsolateBrowser: Boolean,
     desktopTargetOptions: List<Pair<String, String>>,
+    projectTargetOptions: List<Pair<String, String>>,
     browserModeOptions: List<Pair<String, String>>,
     editHarness: String,
     onEditHarnessChange: (String) -> Unit,
@@ -70,6 +71,8 @@ internal fun BotTechDetailsCard(
     onEditPermModeChange: (String) -> Unit,
     editDesktopTarget: String,
     onEditDesktopTargetChange: (String) -> Unit,
+    editProjectTarget: String,
+    onEditProjectTargetChange: (String) -> Unit,
     editBrowserMode: String,
     onEditBrowserModeChange: (String) -> Unit,
     editPrivate: Boolean,
@@ -88,6 +91,7 @@ internal fun BotTechDetailsCard(
     var harnessMenuOpen by remember(botId) { mutableStateOf(false) }
     var loadingModels by remember(botId) { mutableStateOf(false) }
     var screenMenuOpen by remember(botId) { mutableStateOf(false) }
+    var projectMenuOpen by remember(botId) { mutableStateOf(false) }
     var browserMenuOpen by remember(botId) { mutableStateOf(false) }
     var permMenuOpen by remember(botId) { mutableStateOf(false) }
 
@@ -277,6 +281,52 @@ internal fun BotTechDetailsCard(
                                 modifier = Modifier.size(16.dp),
                             )
                         }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            val currentProjectLabel = projectTargetOptions.firstOrNull { it.first == editProjectTarget }?.second ?: editProjectTarget
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(PebbleDimens.rowShape)
+                                    .clickable { projectMenuOpen = true }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(store.t("botProjectTarget"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
+                                Text(
+                                    text = currentProjectLabel,
+                                    color = p.text2,
+                                    fontSize = PebbleFont.secondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 170.dp),
+                                )
+                                Icon(painterResource(PebbleIcons.ExpandMore), contentDescription = null, tint = p.mute, modifier = Modifier.size(18.dp))
+                            }
+                            DropdownMenu(
+                                expanded = projectMenuOpen,
+                                onDismissRequest = { projectMenuOpen = false },
+                                containerColor = p.card,
+                            ) {
+                                projectTargetOptions.forEach { (id, label) ->
+                                    DropdownMenuItem(
+                                        text = { Text(label, color = p.text, fontSize = PebbleFont.body) },
+                                        trailingIcon = {
+                                            if (editProjectTarget == id) {
+                                                Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = pal.accent, modifier = Modifier.size(16.dp))
+                                            }
+                                        },
+                                        onClick = {
+                                            onEditProjectTargetChange(id)
+                                            projectMenuOpen = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        Text(store.t("botProjectTargetHint"), color = p.mute, fontSize = PebbleFont.caption)
                     }
                     if (canBindDesktop) {
                         Box(modifier = Modifier.fillMaxWidth()) {

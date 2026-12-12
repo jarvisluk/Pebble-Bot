@@ -379,7 +379,9 @@ func (s *HTTPServer) handleTaskLand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		RemoveWorktree bool `json:"removeWorktree"`
+		RemoveWorktree bool   `json:"removeWorktree"`
+		LandToMain     bool   `json:"landToMain"`
+		CommitMessage  string `json:"commitMessage"`
 	}
 	if r.Body != nil {
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
@@ -390,7 +392,14 @@ func (s *HTTPServer) handleTaskLand(w http.ResponseWriter, r *http.Request) {
 	if !body.RemoveWorktree && queryBool(r, "removeWorktree") {
 		body.RemoveWorktree = true
 	}
-	res, err := s.hub.LandTask(r.Context(), taskID, body.RemoveWorktree)
+	if !body.LandToMain && queryBool(r, "landToMain") {
+		body.LandToMain = true
+	}
+	res, err := s.hub.LandTaskWithOptions(r.Context(), taskID, hub.TaskLandOptions{
+		RemoveWorktree: body.RemoveWorktree,
+		LandToMain:     body.LandToMain,
+		CommitMessage:  body.CommitMessage,
+	})
 	if err != nil {
 		if errors.Is(err, hub.ErrLandConflict) && res != nil {
 			writeLandConflictJSON(w, res)

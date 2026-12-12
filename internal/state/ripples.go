@@ -49,6 +49,9 @@ type Ripple struct {
 	Goal               string      `json:"goal"`
 	Status             string      `json:"status"`
 	Workdir            string      `json:"workdir,omitempty"`
+	DeviceID           string      `json:"deviceId,omitempty"`
+	ProjectID          string      `json:"projectId,omitempty"`
+	WorkspaceID        string      `json:"workspaceId,omitempty"`
 	RepoRoot           string      `json:"repoRoot,omitempty"`
 	TargetBranch       string      `json:"targetBranch,omitempty"`
 	TargetWorktreePath string      `json:"targetWorktreePath,omitempty"`
@@ -97,9 +100,9 @@ type RipplePostFilter struct {
 }
 
 const rippleSelectCols = `
-  id, bot_id, title, goal, status, workdir, repo_root, target_branch,
-  target_worktree_path, setup_cmd, coordinator_read_seq, max_turns,
-  total_turns, total_cost_usd, stall_timeout_sec, created_at, updated_at, finished_at
+  id, bot_id, title, goal, status, workdir, device_id, project_id, workspace_id,
+  repo_root, target_branch, target_worktree_path, setup_cmd, coordinator_read_seq,
+  max_turns, total_turns, total_cost_usd, stall_timeout_sec, created_at, updated_at, finished_at
 `
 
 func scanRippleRow(scanner interface{ Scan(...any) error }) (Ripple, error) {
@@ -111,6 +114,9 @@ func scanRippleRow(scanner interface{ Scan(...any) error }) (Ripple, error) {
 		&r.Goal,
 		&r.Status,
 		&r.Workdir,
+		&r.DeviceID,
+		&r.ProjectID,
+		&r.WorkspaceID,
 		&r.RepoRoot,
 		&r.TargetBranch,
 		&r.TargetWorktreePath,
@@ -187,11 +193,11 @@ func (s *Store) CreateRipple(r Ripple) (Ripple, error) {
 
 	_, err := s.db.Exec(`
 		INSERT INTO ripples(`+rippleSelectCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
-		r.ID, r.BotID, r.Title, r.Goal, r.Status, r.Workdir, r.RepoRoot, r.TargetBranch,
-		r.TargetWorktreePath, r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns,
-		r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.CreatedAt, r.UpdatedAt, r.FinishedAt,
+		r.ID, r.BotID, r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID,
+		r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, r.SetupCmd, r.CoordinatorReadSeq,
+		r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.CreatedAt, r.UpdatedAt, r.FinishedAt,
 	)
 	return r, err
 }
@@ -219,14 +225,14 @@ func (s *Store) UpdateRipple(r Ripple) error {
 	r.TotalCostUSD = roundCost(r.TotalCostUSD)
 	res, err := s.db.Exec(`
 		UPDATE ripples
-		SET title = ?, goal = ?, status = ?, workdir = ?, repo_root = ?,
-		    target_branch = ?, target_worktree_path = ?, setup_cmd = ?,
+		SET title = ?, goal = ?, status = ?, workdir = ?, device_id = ?, project_id = ?, workspace_id = ?,
+		    repo_root = ?, target_branch = ?, target_worktree_path = ?, setup_cmd = ?,
 		    coordinator_read_seq = ?, max_turns = ?, total_turns = ?,
 		    total_cost_usd = ?, stall_timeout_sec = ?, updated_at = ?, finished_at = ?
 		WHERE id = ?
 	`,
-		r.Title, r.Goal, r.Status, r.Workdir, r.RepoRoot,
-		r.TargetBranch, r.TargetWorktreePath, r.SetupCmd,
+		r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID,
+		r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, r.SetupCmd,
 		r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns,
 		r.TotalCostUSD, r.StallTimeoutSec, r.UpdatedAt, r.FinishedAt, r.ID,
 	)

@@ -118,6 +118,15 @@ type ProjectDiffRequest struct {
 	MaxBytes int
 }
 
+type ProjectContextRequest struct {
+	ProjectID   string
+	NodeID      string
+	WorkspaceID string
+	Path        string
+	Ref         string
+	MaxChars    int
+}
+
 type ProjectMountView struct {
 	NodeID        string `json:"nodeId"`
 	NodeName      string `json:"nodeName,omitempty"`
@@ -400,4 +409,42 @@ func (c *Client) GetProjectDiff(ctx context.Context, projectID string, req Proje
 		q.Set("maxBytes", strconv.Itoa(req.MaxBytes))
 	}
 	return c.DoJSON(ctx, http.MethodGet, "/api/projects/"+url.PathEscape(id)+"/diff?"+q.Encode(), nil)
+}
+
+func (c *Client) GetProjectContext(ctx context.Context, req ProjectContextRequest) ([]byte, error) {
+	if err := c.Check(CapProjectRead, "project context"); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(req.ProjectID)
+	nodeID := strings.TrimSpace(req.NodeID)
+	wsID := strings.TrimSpace(req.WorkspaceID)
+	p := strings.TrimSpace(req.Path)
+	ref := strings.TrimSpace(req.Ref)
+	if id == "" && wsID == "" && p == "" {
+		return nil, errors.New("project ID, workspace ID, or path is required")
+	}
+	q := url.Values{}
+	if nodeID != "" {
+		q.Set("node", nodeID)
+	}
+	if wsID != "" {
+		q.Set("workspaceId", wsID)
+	}
+	if p != "" {
+		q.Set("path", p)
+	}
+	if ref != "" {
+		q.Set("ref", ref)
+	}
+	if req.MaxChars > 0 {
+		q.Set("maxChars", strconv.Itoa(req.MaxChars))
+	}
+	apiPath := "/api/project-context"
+	if id != "" {
+		apiPath = "/api/projects/" + url.PathEscape(id) + "/context"
+	}
+	if enc := q.Encode(); enc != "" {
+		apiPath += "?" + enc
+	}
+	return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
 }

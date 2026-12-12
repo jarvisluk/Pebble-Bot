@@ -129,10 +129,12 @@ struct HubMenuPicker<Selection: Hashable>: View {
     }
 
     var body: some View {
-        LabeledContent(title) {
+        LabeledContent {
             if disabled || options.isEmpty {
                 Text(currentLabel)
                     .foregroundStyle(p.mute)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             } else {
                 Menu {
                     ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
@@ -152,12 +154,19 @@ struct HubMenuPicker<Selection: Hashable>: View {
                         + Text(Image(systemName: "chevron.up.chevron.down"))
                             .font(AppFont.font(.caption, weight: .medium))
                             .foregroundStyle(p.mute))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                 }
                 .buttonStyle(.plain)
                 .hubBorderlessMenu()
                 .menuIndicator(.hidden)
-                .fixedSize()
+                .fixedSize(horizontal: false, vertical: true)
             }
+        } label: {
+            Text(title)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(1)
         }
     }
 }

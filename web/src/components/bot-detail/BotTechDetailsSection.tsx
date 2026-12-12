@@ -1,5 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import type { BotDetail, DesktopTarget, PermissionMode, ResolvedLang, SettingsData } from '../../types';
+import type {
+  BotDetail,
+  DesktopTarget,
+  PermissionMode,
+  ProjectSummary,
+  ResolvedLang,
+  SettingsData,
+} from '../../types';
 import { clampPermissionMode, resolveDefaultModel, resolveHarnessPermissionModes } from '../../lib/composerModel';
 import { harnessSelectionLabel, installedHarnesses as getInstalledHarnesses } from '../../lib/harnesses';
 import { translate } from '../../lib/i18n';
@@ -12,9 +19,11 @@ interface BotTechDetailsSectionProps {
   models: Record<string, string[]>;
   modelNames?: Record<string, Record<string, string>>;
   desktopTargets: DesktopTarget[];
+  projects: ProjectSummary[];
   editHarness: string;
   editModel: string;
   editDesktopTarget: string;
+  editProjectTarget: string;
   editBrowserMode: string;
   editPermissionMode: PermissionMode;
   editRecentMessages: string;
@@ -26,6 +35,7 @@ interface BotTechDetailsSectionProps {
   onChangeHarness: (v: string) => void;
   onChangeModel: (v: string) => void;
   onChangeDesktopTarget: (v: string) => void;
+  onChangeProjectTarget: (v: string) => void;
   onChangeBrowserMode: (v: string) => void;
   onChangePermissionMode: (v: PermissionMode) => void;
   onChangeRecentMessages: (v: string) => void;
@@ -42,9 +52,11 @@ export const BotTechDetailsSection: React.FC<BotTechDetailsSectionProps> = ({
   models,
   modelNames = {},
   desktopTargets,
+  projects,
   editHarness,
   editModel,
   editDesktopTarget,
+  editProjectTarget,
   editBrowserMode,
   editPermissionMode,
   editRecentMessages,
@@ -56,6 +68,7 @@ export const BotTechDetailsSection: React.FC<BotTechDetailsSectionProps> = ({
   onChangeHarness,
   onChangeModel,
   onChangeDesktopTarget,
+  onChangeProjectTarget,
   onChangeBrowserMode,
   onChangePermissionMode,
   onChangeRecentMessages,
@@ -194,6 +207,50 @@ export const BotTechDetailsSection: React.FC<BotTechDetailsSectionProps> = ({
             })()}
           </div>
         </div>
+        {(() => {
+          const seenProj = new Set<string>(['']);
+          const projOpts: Array<{ value: string; label: string }> = [
+            { value: '', label: t('botProjectTargetNone') },
+          ];
+          for (const proj of projects) {
+            const pid = proj.config.id;
+            const pname = proj.config.name || pid;
+            if (!seenProj.has(pid)) {
+              seenProj.add(pid);
+              projOpts.push({ value: pid, label: pname });
+            }
+            for (const m of proj.mounts || []) {
+              const val = `${pid}@${m.nodeId}`;
+              if (!seenProj.has(val)) {
+                seenProj.add(val);
+                projOpts.push({ value: val, label: `${pname} @ ${m.nodeName || m.nodeId}` });
+              }
+            }
+          }
+          if (editProjectTarget && !seenProj.has(editProjectTarget)) {
+            projOpts.push({
+              value: editProjectTarget,
+              label: t('botProjectTargetMissing', { target: editProjectTarget }),
+            });
+          }
+          return (
+            <div className="fld mt-10">
+              <label htmlFor="peProjectTarget">{t('botProjectTarget')}</label>
+              <select
+                id="peProjectTarget"
+                value={editProjectTarget}
+                onChange={(e) => onChangeProjectTarget(e.target.value)}
+              >
+                {projOpts.map((opt) => (
+                  <option key={opt.value || '_none'} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              <div className="set-card-desc mt-4">{t('botProjectTargetHint')}</div>
+            </div>
+          );
+        })()}
         {(() => {
           const seenOpts = new Set<string>(['', 'local']);
           const screenOpts: Array<{ value: string; label: string }> = [

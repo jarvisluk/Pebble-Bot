@@ -139,6 +139,7 @@ fun BotInfoSheet(
     var editPrivate by remember(botId) { mutableStateOf(false) }
     var editRecentMessages by remember(botId) { mutableStateOf("") }
     var editDesktopTarget by remember(botId) { mutableStateOf("") }
+    var editProjectTarget by remember(botId) { mutableStateOf("") }
     var editBrowserMode by remember(botId) { mutableStateOf("") }
     var editPermMode by remember(botId) { mutableStateOf("auto") }
     var saving by remember(botId) { mutableStateOf(false) }
@@ -167,7 +168,7 @@ fun BotInfoSheet(
         store.t("botRecentMessagesPh", mapOf("n" to globalN))
     }
 
-    val dirty = remember(active, detail, store.settings, editName, editDesc, editAvatar, editColor, editHarness, editModel, editPrivate, editRecentMessages, editDesktopTarget, editBrowserMode, editPermMode, editInst, canBindDesktop, canIsolateBrowser) {
+    val dirty = remember(active, detail, store.settings, editName, editDesc, editAvatar, editColor, editHarness, editModel, editPrivate, editRecentMessages, editDesktopTarget, editProjectTarget, editBrowserMode, editPermMode, editInst, canBindDesktop, canIsolateBrowser) {
         val activePerm = store.clampPermissionMode(active?.permissionMode, active?.harness)
         val effectiveEditPerm = store.clampPermissionMode(editPermMode, editHarness)
         val baseModel = (if (active?.modelInherited == true) "" else active?.model.orEmpty()).trim()
@@ -182,6 +183,7 @@ fun BotInfoSheet(
                 editPrivate != (active.privateSessions == true) ||
                 editRecentMessages.trim() != baseRecent ||
                 (canBindDesktop && editDesktopTarget != active.desktopTarget.orEmpty()) ||
+                editProjectTarget != active.projectTarget.orEmpty() ||
                 (canIsolateBrowser && editBrowserMode != active.browserMode.orEmpty()) ||
                 effectiveEditPerm != activePerm ||
                 editInst != detail?.instructions.orEmpty()
@@ -216,6 +218,28 @@ fun BotInfoSheet(
         opts
     }
 
+    val projectTargetOptions = remember(store.projects, editProjectTarget, store.langRevision) {
+        val opts = mutableListOf("" to store.t("botProjectTargetNone"))
+        val seen = linkedSetOf("")
+        store.projects.forEach { proj ->
+            val pid = proj.config.id
+            val pname = proj.config.displayName
+            if (seen.add(pid)) {
+                opts.add(pid to pname)
+            }
+            proj.mounts.forEach { m ->
+                val value = "$pid@${m.nodeId}"
+                if (seen.add(value)) {
+                    opts.add(value to "$pname @ ${m.displayNodeName}")
+                }
+            }
+        }
+        if (editProjectTarget.isNotEmpty() && seen.add(editProjectTarget)) {
+            opts.add(editProjectTarget to store.t("botProjectTargetMissing", mapOf("target" to editProjectTarget)))
+        }
+        opts
+    }
+
     val browserModeOptions = remember(store.langPref) {
         listOf(
             "" to store.t("browserModeAuto"),
@@ -236,6 +260,7 @@ fun BotInfoSheet(
         editPrivate = d.privateSessions == true
         editRecentMessages = d.sessionContext?.recentMessages?.toString().orEmpty()
         editDesktopTarget = d.desktopTarget.orEmpty()
+        editProjectTarget = d.projectTarget.orEmpty()
         editBrowserMode = d.browserMode.orEmpty()
         editPermMode = store.clampPermissionMode(d.permissionMode, d.harness)
         if (editHarness.isNotEmpty()) {
@@ -255,10 +280,12 @@ fun BotInfoSheet(
         editPrivate = src?.privateSessions == true
         editRecentMessages = src?.sessionContext?.recentMessages?.toString().orEmpty()
         editDesktopTarget = src?.desktopTarget.orEmpty()
+        editProjectTarget = src?.projectTarget.orEmpty()
         editBrowserMode = src?.browserMode.orEmpty()
         editPermMode = store.clampPermissionMode(src?.permissionMode, src?.harness)
         loading = true
         scope.launch { runCatching { store.refreshDesktopTargets() } }
+        scope.launch { runCatching { store.refreshProjects() } }
         scope.launch {
             if (store.settings == null) runCatching { store.loadSettings() }
             if (editHarness.isNotEmpty()) runCatching { store.loadModels(editHarness) }
@@ -289,6 +316,7 @@ fun BotInfoSheet(
                     "permissionMode" to store.clampPermissionMode(editPermMode, editHarness),
                 )
                 if (canBindDesktop) payload["desktopTarget"] = editDesktopTarget
+                payload["projectTarget"] = editProjectTarget
                 if (canIsolateBrowser) payload["browserMode"] = editBrowserMode
                 applyBotSessionContextPatch(payload, active?.sessionContext, editRecentMessages)
                 store.updateBot(botId, payload)
@@ -473,6 +501,7 @@ fun BotInfoSheet(
                 canBindDesktop = canBindDesktop,
                 canIsolateBrowser = canIsolateBrowser,
                 desktopTargetOptions = desktopTargetOptions,
+                projectTargetOptions = projectTargetOptions,
                 browserModeOptions = browserModeOptions,
                 editHarness = editHarness,
                 onEditHarnessChange = { editHarness = it },
@@ -482,6 +511,8 @@ fun BotInfoSheet(
                 onEditPermModeChange = { editPermMode = it },
                 editDesktopTarget = editDesktopTarget,
                 onEditDesktopTargetChange = { editDesktopTarget = it },
+                editProjectTarget = editProjectTarget,
+                onEditProjectTargetChange = { editProjectTarget = it },
                 editBrowserMode = editBrowserMode,
                 onEditBrowserModeChange = { editBrowserMode = it },
                 editPrivate = editPrivate,

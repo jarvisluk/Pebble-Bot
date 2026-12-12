@@ -153,6 +153,7 @@ type BotConfig struct {
 	TimeoutSec            int                   `json:"timeoutSec,omitempty"`
 	PrivateSessions       bool                  `json:"privateSessions,omitempty"`
 	DesktopTarget         string                `json:"desktopTarget,omitempty"`
+	ProjectTarget         string                `json:"projectTarget,omitempty"`
 	BrowserMode           string                `json:"browserMode,omitempty"`
 	CoordinatorCanApprove *bool                 `json:"coordinatorCanApprove,omitempty"`
 	SessionContext        *SessionContextConfig `json:"sessionContext,omitempty"`

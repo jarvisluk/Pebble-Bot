@@ -15,6 +15,7 @@ type PortableBotConfig struct {
 	Avatar           string           `json:"avatar,omitempty"`
 	Color            string           `json:"color,omitempty"`
 	PrivateSessions  bool             `json:"privateSessions,omitempty"`
+	ProjectTarget    string           `json:"projectTarget,omitempty"`
 	Schedules        []ScheduleConfig `json:"schedules,omitempty"`
 	Deleted          bool             `json:"deleted,omitempty"`
 	DeletedSchedules []string         `json:"deletedSchedules,omitempty"`
@@ -63,6 +64,7 @@ func ExportPortable(cfg *HubConfig, sourceHost string) PortableBundle {
 			Avatar:          b.Avatar,
 			Color:           b.Color,
 			PrivateSessions: b.PrivateSessions,
+			ProjectTarget:   b.ProjectTarget,
 			Schedules:       scheds,
 		})
 	}
@@ -233,6 +235,11 @@ func ApplyPortable(cfg *HubConfig, bundle PortableBundle) (changed bool, added [
 			name = id
 		}
 
+		projTarget, ptErr := NormalizeProjectTarget(pb.ProjectTarget)
+		if ptErr != nil {
+			projTarget = ""
+		}
+
 		if idx, exists := byID[id]; exists {
 			cur := cfg.Bots[idx]
 			mergedScheds := mergeSchedules(cur.Schedules, pb.Schedules, pb.DeletedSchedules)
@@ -241,12 +248,14 @@ func ApplyPortable(cfg *HubConfig, bundle PortableBundle) (changed bool, added [
 				cur.Avatar != pb.Avatar ||
 				cur.Color != pb.Color ||
 				cur.PrivateSessions != pb.PrivateSessions ||
+				cur.ProjectTarget != projTarget ||
 				!reflect.DeepEqual(cur.Schedules, mergedScheds) {
 				cur.Name = name
 				cur.Description = pb.Description
 				cur.Avatar = pb.Avatar
 				cur.Color = pb.Color
 				cur.PrivateSessions = pb.PrivateSessions
+				cur.ProjectTarget = projTarget
 				cur.Schedules = mergedScheds
 				cfg.Bots[idx] = cur
 				changed = true
@@ -272,6 +281,7 @@ func ApplyPortable(cfg *HubConfig, bundle PortableBundle) (changed bool, added [
 			Model:           defModel,
 			ModelInherited:  defModel != "",
 			PrivateSessions: pb.PrivateSessions,
+			ProjectTarget:   projTarget,
 			Schedules:       scheds,
 		}
 		byID[id] = len(cfg.Bots)
@@ -332,6 +342,10 @@ func ApplyPortable(cfg *HubConfig, bundle PortableBundle) (changed bool, added [
 			if name == "" {
 				name = id
 			}
+			projTarget, ptErr := NormalizeProjectTarget(pb.ProjectTarget)
+			if ptErr != nil {
+				projTarget = ""
+			}
 			if idx, ok := rawIdx[id]; ok {
 				cur := raw.Bots[idx]
 				cur.Name = name
@@ -339,6 +353,7 @@ func ApplyPortable(cfg *HubConfig, bundle PortableBundle) (changed bool, added [
 				cur.Avatar = pb.Avatar
 				cur.Color = pb.Color
 				cur.PrivateSessions = pb.PrivateSessions
+				cur.ProjectTarget = projTarget
 				cur.Schedules = mergeSchedules(cur.Schedules, pb.Schedules, pb.DeletedSchedules)
 				raw.Bots[idx] = cur
 			} else {
@@ -351,6 +366,7 @@ func ApplyPortable(cfg *HubConfig, bundle PortableBundle) (changed bool, added [
 					Color:           pb.Color,
 					Workspace:       "./workspaces/" + id,
 					PrivateSessions: pb.PrivateSessions,
+					ProjectTarget:   projTarget,
 					Schedules:       mergeSchedules(nil, pb.Schedules, pb.DeletedSchedules),
 				})
 			}

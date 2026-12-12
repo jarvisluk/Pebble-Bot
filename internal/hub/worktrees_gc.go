@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bot-hub/internal/node"
 	"bot-hub/internal/state"
 	"bytes"
 	"context"
@@ -37,6 +38,7 @@ type WorktreeEntry struct {
 	ID           string `json:"id"`
 	TaskID       string `json:"taskId,omitempty"`
 	BotID        string `json:"botId,omitempty"`
+	DeviceID     string `json:"deviceId,omitempty"`
 	RippleID     string `json:"rippleId,omitempty"`
 	Alias        string `json:"alias,omitempty"`
 	RepoRoot     string `json:"repoRoot,omitempty"`
@@ -176,6 +178,7 @@ func (h *Hub) listWorktreesWithMeta(ctx context.Context, botID, repoRoot, status
 	knownRepos := make(map[string]bool)
 	prunableRepos := make(map[string]bool)
 	rippleTargetPaths := make(map[string]bool)
+	remoteRippleTargetPaths := make(map[string][]string)
 	rippleTargetBranches := make(map[string]bool)
 	var terminalTargetRipples []state.Ripple
 	activeTaskSegs := h.snapshotActiveTaskSegments()
@@ -194,8 +197,13 @@ func (h *Hub) listWorktreesWithMeta(ctx context.Context, botID, repoRoot, status
 	if h.store != nil {
 		if ripples, err := h.store.ListRipplesWithTargetWorktree(); err == nil {
 			for _, r := range ripples {
+				isRemoteRip := isRemoteAgentTask(state.TaskKindWorker, r.DeviceID)
 				if p := strings.TrimSpace(r.TargetWorktreePath); p != "" {
-					rippleTargetPaths[evalCleanPath(p)] = true
+					if isRemoteRip {
+						remoteRippleTargetPaths[r.DeviceID] = append(remoteRippleTargetPaths[r.DeviceID], p)
+					} else {
+						rippleTargetPaths[evalCleanPath(p)] = true
+					}
 					if state.IsRippleTerminalStatus(r.Status) {
 						terminalTargetRipples = append(terminalTargetRipples, r)
 					}
@@ -203,8 +211,10 @@ func (h *Hub) listWorktreesWithMeta(ctx context.Context, botID, repoRoot, status
 				if b := strings.TrimSpace(r.TargetBranch); b != "" {
 					rippleTargetBranches[b] = true
 				}
-				addKnownRepo(r.RepoRoot)
-				addKnownRepo(r.Workdir)
+				if !isRemoteRip {
+					addKnownRepo(r.RepoRoot)
+					addKnownRepo(r.Workdir)
+				}
 			}
 		}
 		if dirs, err := h.store.ListDistinctKnownRepoDirs(200); err == nil {
@@ -235,6 +245,7 @@ func (h *Hub) listWorktreesWithMeta(ctx context.Context, botID, repoRoot, status
 	}
 
 	var entries []WorktreeEntry
+	remoteTasksByDevice := make(map[string][]state.BotTask)
 
 	if h.store != nil {
 		allTasks, err := h.store.ListBotTasksWithWorktree("")
@@ -242,16 +253,29 @@ func (h *Hub) listWorktreesWithMeta(ctx context.Context, botID, repoRoot, status
 			return nil, worktreeInventoryMeta{}, err
 		}
 		for _, t := range allTasks {
-			if t.WorktreePath != "" {
+			isRemoteTask := isRemoteAgentTask(t.Kind, t.DeviceID)
+			if t.WorktreePath != "" && !isRemoteTask {
 				knownTaskPaths[evalCleanPath(t.WorktreePath)] = true
 			}
 			if t.WorktreeBranch != "" {
 				knownTaskBranches[t.WorktreeBranch] = true
 			}
-			if isPureCurrentRefTask(t) {
-				if t.Workdir != "" {
+			// Preserved delivered standalone branch: temporary worktree & refs already removed.
+			if t.WorktreePath == "" && t.WorktreeBranch != "" && t.BaseRef == "" && t.CheckpointRef == "" {
+				rippleTargetBranches[t.WorktreeBranch] = true
+				if t.Workdir != "" && !isRemoteTask {
 					addKnownRepo(t.Workdir)
 				}
+				continue
+			}
+			if isPureCurrentRefTask(t) {
+				if t.Workdir != "" && !isRemoteTask {
+					addKnownRepo(t.Workdir)
+				}
+				continue
+			}
+			if isRemoteTask {
+				remoteTasksByDevice[t.DeviceID] = append(remoteTasksByDevice[t.DeviceID], t)
 				continue
 			}
 
@@ -310,6 +334,90 @@ func (h *Hub) listWorktreesWithMeta(ctx context.Context, botID, repoRoot, status
 			}
 			if matchesWorktreeFilters(entry, botFilter, repoFilter, stFilter) {
 				entries = append(entries, entry)
+			}
+		}
+	}
+
+	if len(remoteTasksByDevice) > 0 {
+		devIDs := make([]string, 0, len(remoteTasksByDevice))
+		for devID := range remoteTasksByDevice {
+			devIDs = append(devIDs, devID)
+		}
+		sort.Strings(devIDs)
+		for _, devID := range devIDs {
+			tasks := remoteTasksByDevice[devID]
+			specs := make([]node.WorktreeInspectSpec, 0, len(tasks))
+			for _, t := range tasks {
+				specs = append(specs, node.WorktreeInspectSpec{
+					TaskID:        t.ID,
+					Isolation:     t.Isolation,
+					WorkspaceID:   t.WorkspaceID,
+					Workdir:       t.Workdir,
+					WorktreePath:  t.WorktreePath,
+					Branch:        t.WorktreeBranch,
+					BaseRef:       t.BaseRef,
+					CheckpointRef: t.CheckpointRef,
+				})
+			}
+			statusByTask := make(map[string]node.WorktreeStatusItem, len(tasks))
+			remoteList, lerr := h.listRemoteWorktrees(ctx, devID, specs, remoteRippleTargetPaths[devID])
+			if lerr == nil && remoteList != nil {
+				for _, item := range remoteList.Items {
+					if item.TaskID != "" {
+						statusByTask[item.TaskID] = item
+					}
+				}
+			}
+			for _, t := range tasks {
+				dirty := 0
+				taskRepo := t.Workdir
+				if st, ok := statusByTask[t.ID]; ok {
+					dirty = st.DirtyFiles
+					if st.RepoRoot != "" {
+						taskRepo = st.RepoRoot
+					}
+				} else if t.Isolation == state.TaskIsolationWorktree && t.WorktreePath != "" {
+					dirty = 1
+				}
+				wtState := h.classifyTaskWorktreeState(t, dirty)
+				entry := WorktreeEntry{
+					ID:           t.ID,
+					TaskID:       t.ID,
+					BotID:        t.BotID,
+					DeviceID:     devID,
+					RippleID:     t.RippleID,
+					Alias:        t.Alias,
+					RepoRoot:     taskRepo,
+					WorktreePath: t.WorktreePath,
+					Branch:       t.WorktreeBranch,
+					Isolation:    t.Isolation,
+					TaskStatus:   t.Status,
+					State:        wtState,
+					DirtyFiles:   dirty,
+					CreatedAt:    t.CreatedAt,
+					FinishedAt:   t.FinishedAt,
+				}
+				if matchesWorktreeFilters(entry, botFilter, repoFilter, stFilter) {
+					entries = append(entries, entry)
+				}
+			}
+			if lerr == nil && remoteList != nil && botFilter == "" {
+				for _, o := range remoteList.Orphans {
+					entry := WorktreeEntry{
+						ID:           "orphan:" + devID + ":" + filepath.Base(o.Path),
+						DeviceID:     devID,
+						RepoRoot:     o.RepoRoot,
+						WorktreePath: o.Path,
+						Branch:       o.Branch,
+						Isolation:    o.Kind,
+						State:        WorktreeStateOrphan,
+						DirtyFiles:   o.DirtyFiles,
+						CreatedAt:    o.UpdatedAt,
+					}
+					if matchesWorktreeFilters(entry, botFilter, repoFilter, stFilter) {
+						entries = append(entries, entry)
+					}
+				}
 			}
 		}
 	}
@@ -558,7 +666,7 @@ func (h *Hub) pruneWorktreesInternal(ctx context.Context, req WorktreePruneReque
 			continue
 		}
 		res.Removed = append(res.Removed, entry)
-		if entry.RepoRoot != "" {
+		if entry.RepoRoot != "" && !isRemoteAgentTask(state.TaskKindWorker, entry.DeviceID) {
 			touchedRepos[entry.RepoRoot] = true
 		}
 	}
@@ -568,8 +676,9 @@ func (h *Hub) pruneWorktreesInternal(ctx context.Context, req WorktreePruneReque
 			if botFilter != "" && r.BotID != botFilter {
 				continue
 			}
+			isRemoteRip := isRemoteAgentTask(state.TaskKindWorker, r.DeviceID)
 			rr := strings.TrimSpace(r.RepoRoot)
-			if rr != "" {
+			if rr != "" && !isRemoteRip {
 				if mr, ok := gitMainRepoRoot(ctx, rr); ok {
 					rr = mr
 				} else {
@@ -592,6 +701,33 @@ func (h *Hub) pruneWorktreesInternal(ctx context.Context, req WorktreePruneReque
 
 			wtPath := strings.TrimSpace(r.TargetWorktreePath)
 			if wtPath == "" {
+				continue
+			}
+			if isRemoteRip {
+				if !req.IncludeDirty {
+					rl, lerr := h.listRemoteWorktrees(ctx, r.DeviceID, []node.WorktreeInspectSpec{{
+						TaskID:       r.ID,
+						Isolation:    state.TaskIsolationWorktree,
+						WorkspaceID:  r.WorkspaceID,
+						Workdir:      firstNonEmpty(r.RepoRoot, r.Workdir),
+						WorktreePath: wtPath,
+						Branch:       r.TargetBranch,
+					}}, nil)
+					if lerr != nil || rl == nil || len(rl.Items) == 0 || rl.Items[0].DirtyFiles > 0 {
+						continue
+					}
+				}
+				if req.DryRun {
+					continue
+				}
+				if cerr := h.CleanupRippleTargetWorktreeForDevice(ctx, r.DeviceID, r.WorkspaceID, firstNonEmpty(r.RepoRoot, r.Workdir), wtPath, r.TargetBranch, false); cerr != nil {
+					res.Errors = append(res.Errors, fmt.Sprintf("ripple:%s target worktree: %v", r.ID, cerr))
+					continue
+				}
+				if fresh, found, gerr := h.store.GetRipple(r.ID); gerr == nil && found && state.IsRippleTerminalStatus(fresh.Status) {
+					fresh.TargetWorktreePath = ""
+					_ = h.store.UpdateRipple(fresh)
+				}
 				continue
 			}
 			dirExists := false
@@ -723,6 +859,9 @@ func (h *Hub) pruneCurrentAndOrphanTaskRefs(
 					continue
 				}
 				if !state.IsTaskTerminalStatus(t.Status) || h.isTaskRunActive(t.ID) {
+					continue
+				}
+				if isRemoteAgentTask(t.Kind, t.DeviceID) {
 					continue
 				}
 				ageRef := firstNonEmpty(t.FinishedAt, t.CreatedAt)
@@ -941,6 +1080,65 @@ func (h *Hub) RemoveWorktree(ctx context.Context, id string, force bool) (*Workt
 func (h *Hub) removeWorktreeEntry(ctx context.Context, entry WorktreeEntry, protectedBranches map[string]bool) error {
 	cleanCtx, cancel := detachedGitContext(ctx, taskCleanupTimeout)
 	defer cancel()
+
+	if isRemoteAgentTask(state.TaskKindWorker, entry.DeviceID) {
+		if entry.TaskID != "" {
+			releaseOp, err := h.AcquireTaskOp(entry.TaskID, "prune", true)
+			if err != nil {
+				return err
+			}
+			defer releaseOp()
+
+			task := state.BotTask{
+				ID:             entry.TaskID,
+				DeviceID:       entry.DeviceID,
+				Isolation:      entry.Isolation,
+				WorktreePath:   entry.WorktreePath,
+				WorktreeBranch: entry.Branch,
+			}
+			if h.store != nil {
+				t, ok, gerr := h.store.GetBotTask(entry.TaskID)
+				if gerr != nil {
+					return gerr
+				}
+				if ok {
+					task = t
+				}
+			}
+			branch := entry.Branch
+			if branch == "" {
+				branch = task.WorktreeBranch
+			}
+			keepBranch := branch != "" && (!strings.HasPrefix(branch, "pebble/") || protectedBranches[branch])
+			if err := h.cleanupRemoteTaskIsolation(cleanCtx, task, keepBranch); err != nil {
+				return err
+			}
+			if h.store != nil {
+				if err := h.store.UpdateBotTaskWorktree(entry.TaskID, "", "", "", ""); err != nil && !errors.Is(err, state.ErrTaskNotFound) {
+					return err
+				}
+			}
+			releaseOp()
+			if h.store != nil {
+				if latest, ok, gerr := h.store.GetBotTask(entry.TaskID); gerr == nil && ok {
+					h.broadcast(Event{
+						Type:    "task_updated",
+						BotID:   latest.BotID,
+						Payload: latest,
+					})
+				}
+			}
+			return nil
+		}
+		isRippleOrphanDir := entry.WorktreePath != "" && strings.HasPrefix(filepath.Base(entry.WorktreePath), "ripple-")
+		keepBranch := isRippleOrphanDir || (entry.Branch != "" && (!strings.HasPrefix(entry.Branch, "pebble/") || protectedBranches[entry.Branch]))
+		return h.callNodeWorktreeRPC(cleanCtx, entry.DeviceID, "worktree_remove", node.WorktreeRemoveArgs{
+			Isolation:    entry.Isolation,
+			WorktreePath: entry.WorktreePath,
+			Branch:       entry.Branch,
+			KeepBranch:   keepBranch,
+		}, nil, taskCleanupTimeout)
+	}
 
 	if entry.TaskID != "" {
 		releaseOp, err := h.AcquireTaskOp(entry.TaskID, "prune", true)

@@ -182,6 +182,7 @@ export interface BotStatus {
   compacting?: boolean;
   privateSessions?: boolean;
   desktopTarget?: string;
+  projectTarget?: string;
   browserMode?: 'auto' | 'isolated' | 'attach' | string;
   permissionMode?: PermissionMode;
   sessionContext?: SessionContextConfig;

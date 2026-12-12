@@ -392,6 +392,8 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/projects/{id}/status", s.handleProjectStatus)
 	mux.HandleFunc("GET /api/projects/{id}/log", s.handleProjectLog)
 	mux.HandleFunc("GET /api/projects/{id}/diff", s.handleProjectDiff)
+	mux.HandleFunc("GET /api/projects/{id}/context", s.handleProjectContext)
+	mux.HandleFunc("GET /api/project-context", s.handleProjectContext)
 	mux.HandleFunc("GET /api/git/{rest...}", s.handleGitSmartHTTP)
 	mux.HandleFunc("POST /api/git/{rest...}", s.handleGitSmartHTTP)
 

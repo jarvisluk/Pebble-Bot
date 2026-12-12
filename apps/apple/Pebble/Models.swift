@@ -431,6 +431,7 @@ struct BotStatus: Codable, Identifiable, Hashable {
     var modelInherited: Bool?
     var privateSessions: Bool?
     var desktopTarget: String?
+    var projectTarget: String?
     var browserMode: String?
     var permissionMode: String?
     var archivedSessions: Int?

@@ -15,7 +15,11 @@ type RippleCreateRequest struct {
 	Title           string
 	Goal            string
 	Workdir         string
+	DeviceID        string
+	ProjectID       string
+	WorkspaceID     string
 	TargetBranch    string
+	LandToMain      bool
 	SetupCmd        string
 	MaxTurns        int
 	StallTimeoutSec int
@@ -46,6 +50,7 @@ type RippleAddMembersRequest struct {
 	WorkspaceID    string
 	ProjectID      string `json:"projectId,omitempty"`
 	FromRef        string `json:"fromRef,omitempty"`
+	Branch         string `json:"branch,omitempty"`
 	PermissionMode string
 	ForkFrom       string
 	TimeoutSec     int
@@ -112,8 +117,20 @@ func (c *Client) CreateRipple(ctx context.Context, req RippleCreateRequest) ([]b
 	if strings.TrimSpace(req.Workdir) != "" {
 		payload["workdir"] = strings.TrimSpace(req.Workdir)
 	}
+	if strings.TrimSpace(req.DeviceID) != "" {
+		payload["deviceId"] = strings.TrimSpace(req.DeviceID)
+	}
+	if strings.TrimSpace(req.ProjectID) != "" {
+		payload["projectId"] = strings.TrimSpace(req.ProjectID)
+	}
+	if strings.TrimSpace(req.WorkspaceID) != "" {
+		payload["workspaceId"] = strings.TrimSpace(req.WorkspaceID)
+	}
 	if strings.TrimSpace(req.TargetBranch) != "" {
 		payload["targetBranch"] = strings.TrimSpace(req.TargetBranch)
+	}
+	if req.LandToMain {
+		payload["landToMain"] = true
 	}
 	if strings.TrimSpace(req.SetupCmd) != "" {
 		payload["setupCmd"] = strings.TrimSpace(req.SetupCmd)
@@ -253,6 +270,9 @@ func (c *Client) AddRippleMembers(ctx context.Context, req RippleAddMembersReque
 	}
 	if strings.TrimSpace(req.FromRef) != "" {
 		payload["fromRef"] = strings.TrimSpace(req.FromRef)
+	}
+	if strings.TrimSpace(req.Branch) != "" {
+		payload["branch"] = strings.TrimSpace(req.Branch)
 	}
 	if strings.TrimSpace(req.PermissionMode) != "" {
 		payload["permissionMode"] = strings.TrimSpace(req.PermissionMode)

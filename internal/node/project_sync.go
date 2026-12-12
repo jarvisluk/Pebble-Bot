@@ -67,6 +67,13 @@ type ProjectProbeArgs struct {
 	Path        string `json:"path,omitempty"`
 }
 
+type ProjectContextArgs struct {
+	ProjectID   string `json:"projectId,omitempty"`
+	WorkspaceID string `json:"workspaceId,omitempty"`
+	Path        string `json:"path,omitempty"`
+	MaxChars    int    `json:"maxChars,omitempty"`
+}
+
 type ProjectAttachArgs struct {
 	ProjectID       string `json:"projectId"`
 	WorkspaceID     string `json:"workspaceId,omitempty"`
@@ -326,6 +333,40 @@ func (a *Agent) rpcProjectProbe(ctx context.Context, raw json.RawMessage) Result
 		return projectErrorResult(err)
 	}
 	b, err := json.Marshal(probe)
+	if err != nil {
+		return Result{OK: false, Error: err.Error()}
+	}
+	return Result{OK: true, Output: string(b)}
+}
+
+func (a *Agent) rpcProjectContext(ctx context.Context, raw json.RawMessage) Result {
+	var args ProjectContextArgs
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return Result{OK: false, Error: "invalid project_context args"}
+		}
+	}
+	dir, ws, err := a.resolveProjectDir(args.ProjectID, args.WorkspaceID, args.Path)
+	if err != nil {
+		return projectErrorResult(err)
+	}
+	opts := project.ContextOptions{
+		ProjectID: strings.TrimSpace(args.ProjectID),
+		NodeID:    a.nodeID,
+		MaxChars:  args.MaxChars,
+	}
+	if ws != nil {
+		opts.WorkspaceID = ws.ID
+		if opts.ProjectID == "" {
+			opts.ProjectID = strings.TrimSpace(ws.ProjectID)
+		}
+	}
+	pctx, err := project.CollectProjectContext(ctx, dir, opts)
+	if err != nil {
+		return projectErrorResult(err)
+	}
+	pctx.Source = project.ContextSourceNode
+	b, err := json.Marshal(pctx)
 	if err != nil {
 		return Result{OK: false, Error: err.Error()}
 	}

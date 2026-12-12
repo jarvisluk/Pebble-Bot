@@ -317,26 +317,48 @@ func (h *Hub) executeRemoteBotTaskTurn(
 			} else {
 				contextSummary = projNote
 			}
+			if strings.TrimSpace(task.Workdir) == "" && strings.TrimSpace(task.WorkspaceID) == "" && strings.TrimSpace(task.WorktreePath) == "" {
+				pctxCtx, pctxCancel := context.WithTimeout(turnCtx, 5*time.Second)
+				pctx, pErr := h.GetProjectContext(pctxCtx, ProjectContextRequest{
+					ProjectID: pid,
+					Ref:       strings.TrimSpace(req.FromRef),
+				})
+				pctxCancel()
+				if pErr == nil && pctx != nil && !pctx.IsEmpty() {
+					if block := strings.TrimSpace(pctx.FormatForCoordinator()); block != "" {
+						contextSummary += "\n\n" + block
+					}
+				}
+			}
 		}
+	}
+	var sysPromptAppend string
+	if !strings.EqualFold(strings.TrimSpace(extraEnv["PEBBLE_MCP_ROLE"]), "computer_use") {
+		sysPromptAppend = subtaskPlatformInstructions(*task)
 	}
 	startRemote := func() error {
 		return h.nodes.StartAgentTask(turnCtx, task.DeviceID, node.AgentStartRequest{
-			TaskID:         task.ID,
-			DispatchSeq:    dispatchSeq,
-			BotID:          bot.ID,
-			BotName:        bot.Name,
-			Harness:        bot.Harness,
-			Model:          bot.Model,
-			Agent:          bot.Agent,
-			PermissionMode: permMode,
-			SessionID:      task.RuntimeSessionID,
-			Workdir:        task.Workdir,
-			WorkspaceID:    task.WorkspaceID,
-			Prompt:         prompt,
-			ContextSummary: contextSummary,
-			MCPHubURL:      hubURL,
-			TimeoutSec:     bot.TimeoutSec,
-			ExtraEnv:       extraEnv,
+			TaskID:             task.ID,
+			DispatchSeq:        dispatchSeq,
+			BotID:              bot.ID,
+			BotName:            bot.Name,
+			Harness:            bot.Harness,
+			Model:              bot.Model,
+			Agent:              bot.Agent,
+			PermissionMode:     permMode,
+			SessionID:          task.RuntimeSessionID,
+			Workdir:            task.Workdir,
+			WorkspaceID:        task.WorkspaceID,
+			Isolation:          task.Isolation,
+			WorktreePath:       task.WorktreePath,
+			WorktreeBranch:     task.WorktreeBranch,
+			BaseRef:            task.BaseRef,
+			Prompt:             prompt,
+			ContextSummary:     contextSummary,
+			SystemPromptAppend: sysPromptAppend,
+			MCPHubURL:          hubURL,
+			TimeoutSec:         bot.TimeoutSec,
+			ExtraEnv:           extraEnv,
 		}, callbacks)
 	}
 	if isFollowUp && existed && bridge.hasStartedOnNode() {
@@ -437,6 +459,12 @@ func (h *Hub) executeRemoteBotTaskTurn(
 				}
 
 			case node.AgentEventDone:
+				if ckpt := strings.TrimSpace(evt.CheckpointRef); ckpt != "" {
+					task.CheckpointRef = ckpt
+					if h.store != nil {
+						_ = h.store.UpdateBotTaskCheckpoint(task.ID, ckpt)
+					}
+				}
 				tools := streamer.Close()
 				text := evt.Text
 				if strings.TrimSpace(text) == "" {
@@ -459,6 +487,12 @@ func (h *Hub) executeRemoteBotTaskTurn(
 				}, nil
 
 			case node.AgentEventError:
+				if ckpt := strings.TrimSpace(evt.CheckpointRef); ckpt != "" {
+					task.CheckpointRef = ckpt
+					if h.store != nil {
+						_ = h.store.UpdateBotTaskCheckpoint(task.ID, ckpt)
+					}
+				}
 				return buildPartial(), errors.New(normalizeRemoteAgentError(evt.Error))
 			}
 		}
