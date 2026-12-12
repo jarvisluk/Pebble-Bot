@@ -3491,6 +3491,28 @@ func (h *Hub) deliverTaskBotReply(task state.BotTask, hop int) {
 		}
 	}
 
+	if taskBotID := strings.TrimSpace(task.BotID); taskBotID != "" && taskBotID != replyBotID {
+		var taskSessID string
+		var taskTurn int
+		if h.store != nil {
+			if rec, ok := h.store.Get(taskBotID); ok {
+				taskSessID = rec.ID
+				taskTurn = rec.TurnCount
+			}
+		}
+		h.appendMessage(state.ChatMessage{
+			BotID:      taskBotID,
+			SessionID:  taskSessID,
+			Turn:       taskTurn,
+			Role:       "bot_out",
+			From:       "bot:" + taskBotID,
+			To:         "bot:" + replyBotID,
+			Text:       replyText,
+			DurationMs: task.DurationMs,
+			CostUSD:    task.CostUSD,
+		})
+	}
+
 	replyDelivery := strings.ToLower(strings.TrimSpace(task.ReplyDelivery))
 	if replyDelivery == "" {
 		replyDelivery = state.TaskReplyDeliveryRecord
