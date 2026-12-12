@@ -265,11 +265,11 @@ type NodeInfo struct {
 	Arch                string            `json:"arch"`
 	Hostname            string            `json:"hostname"`
 	HomeDir             string            `json:"homeDir,omitempty"`
-	PriorityTier        string            `json:"priorityTier,omitempty"`
-	PriorityWeight      int               `json:"priorityWeight,omitempty"`
-	ActiveTaskCount     int               `json:"activeTaskCount,omitempty"`
-	OnBattery           bool              `json:"onBattery,omitempty"`
-	RTTMs               int               `json:"rttMs,omitempty"`
+	PriorityTier        string            `json:"priorityTier"`
+	PriorityWeight      int               `json:"priorityWeight"`
+	ActiveTaskCount     int               `json:"activeTaskCount"`
+	OnBattery           bool              `json:"onBattery"`
+	RTTMs               int               `json:"rttMs"`
 	Permissions         []string          `json:"permissions"`
 	ProtocolVersion     int               `json:"protocolVersion"`
 	Capabilities        []string          `json:"capabilities,omitempty"`
@@ -355,20 +355,23 @@ type NodeAuth struct {
 }
 
 type nodeEntry struct {
-	info                NodeInfo
-	ownerTokenID        string
-	lastSeen            time.Time
-	activePolls         int
-	connected           bool
-	inGrace             bool
-	transport           string
-	cmdCh               chan Command
-	ws                  *wsConn
-	offlineTimer        *time.Timer
-	graceTimer          *time.Timer
-	activeTasks         map[string]struct{}
-	reportedActiveTasks int
-	rttMs               int
+	info                   NodeInfo
+	ownerTokenID           string
+	lastSeen               time.Time
+	activePolls            int
+	connected              bool
+	inGrace                bool
+	transport              string
+	cmdCh                  chan Command
+	ws                     *wsConn
+	offlineTimer           *time.Timer
+	graceTimer             *time.Timer
+	activeTasks            map[string]struct{}
+	reportedActiveTasks    int
+	rttMs                  int
+	priorityOverride       bool
+	reportedPriorityTier   string
+	reportedPriorityWeight int
 }
 
 type NodeLifecycleHooks struct {
@@ -619,6 +622,63 @@ func (r *Registry) Get(nodeID string) (NodeInfo, bool) {
 	return snapshotInfoLocked(e, time.Now()), true
 }
 
+var ErrNodeNotFound = errors.New("node not found")
+
+func (r *Registry) SetPriority(nodeID string, tier *string, weight *int) (NodeInfo, error) {
+	id := strings.TrimSpace(nodeID)
+	if id == "" {
+		return NodeInfo{}, ErrNodeNotFound
+	}
+	var normTier string
+	if tier != nil {
+		var err error
+		normTier, err = protocol.NormalizePriorityTier(*tier)
+		if err != nil {
+			return NodeInfo{}, err
+		}
+		if normTier == "" {
+			normTier = protocol.PeerPriorityStandard
+		}
+	}
+	if weight != nil {
+		if err := protocol.ValidatePriorityWeight(*weight); err != nil {
+			return NodeInfo{}, err
+		}
+	}
+
+	r.mu.Lock()
+	e, ok := r.nodes[id]
+	if !ok {
+		r.mu.Unlock()
+		return NodeInfo{}, fmt.Errorf("node %q not found: %w", id, ErrNodeNotFound)
+	}
+	nextTier := protocol.EffectivePriorityTier(e.info.PriorityTier)
+	nextWeight := e.info.PriorityWeight
+	if tier != nil {
+		nextTier = normTier
+		if weight == nil {
+			nextWeight = protocol.DefaultPriorityWeight(nextTier)
+		}
+	}
+	if weight != nil {
+		nextWeight = protocol.EffectivePriorityWeight(nextTier, *weight)
+	}
+	if nextTier == protocol.PeerPriorityClientOnly {
+		nextWeight = 0
+	}
+	changed := e.info.PriorityTier != nextTier || e.info.PriorityWeight != nextWeight
+	e.info.PriorityTier = nextTier
+	e.info.PriorityWeight = nextWeight
+	e.priorityOverride = true
+	snap := snapshotInfoLocked(e, time.Now())
+	r.mu.Unlock()
+
+	if changed {
+		r.notify()
+	}
+	return snap, nil
+}
+
 func (r *Registry) Poll(ctx context.Context, req PollRequest, wait time.Duration) (*Command, error) {
 	return r.PollWithAuth(ctx, req, wait, NodeAuth{})
 }
@@ -655,6 +715,14 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 	}
 	prioTier := protocol.EffectivePriorityTier(req.PriorityTier)
 	prioWeight := protocol.EffectivePriorityWeight(prioTier, req.PriorityWeight)
+	if ok && e.priorityOverride && e.reportedPriorityTier == prioTier && e.reportedPriorityWeight == prioWeight {
+		prioTier = protocol.EffectivePriorityTier(e.info.PriorityTier)
+		prioWeight = protocol.EffectivePriorityWeight(prioTier, e.info.PriorityWeight)
+	} else {
+		e.reportedPriorityTier = prioTier
+		e.reportedPriorityWeight = prioWeight
+		e.priorityOverride = false
+	}
 	reportedActive := req.ActiveTaskCount
 	if reportedActive < 0 {
 		reportedActive = 0

@@ -1,0 +1,668 @@
+package channel
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"bot-hub/internal/desktop"
+	"bot-hub/internal/hub"
+	"bot-hub/internal/mesh"
+)
+
+// MeshDesktopInputEnvelope is the JSON payload carried inside mesh.DatagramInputEvent
+// datagrams for low-latency QUIC desktop control. Callers may either wrap a V2InputEvent
+// in this envelope or send a raw V2InputEvent JSON object directly.
+type MeshDesktopInputEnvelope struct {
+	ClientID string                `json:"clientId,omitempty"`
+	Event    *V2InputEvent         `json:"event,omitempty"`
+	Unified  *desktop.UnifiedInput `json:"unified,omitempty"`
+}
+
+// DesktopMeshBridgeStats exposes lightweight runtime counters for the Desktop QUIC Datagram bridge.
+type DesktopMeshBridgeStats struct {
+	ActiveVideoStreams int    `json:"activeVideoStreams"`
+	VideoFramesSent    uint64 `json:"videoFramesSent"`
+	VideoFramesRecv    uint64 `json:"videoFramesRecv"`
+	PLIReceived        uint64 `json:"pliReceived"`
+	InputEventsHandled uint64 `json:"inputEventsHandled"`
+	InputEventsDenied  uint64 `json:"inputEventsDenied"`
+}
+
+type meshPeerSlotKey struct {
+	peer        mesh.PeerID
+	displaySlot uint16
+}
+
+type meshInputKey struct {
+	peer        mesh.PeerID
+	displaySlot uint16
+	clientID    string
+}
+
+type meshVideoStreamSession struct {
+	key        meshPeerSlotKey
+	slotName   string
+	cancel     context.CancelFunc
+	release    func()
+	ctrlMu     sync.Mutex
+	ctrl       desktop.StreamControl
+	lastActive atomic.Int64
+}
+
+func (s *meshVideoStreamSession) setControl(ctrl desktop.StreamControl) {
+	s.ctrlMu.Lock()
+	s.ctrl = ctrl
+	s.ctrlMu.Unlock()
+}
+
+func (s *meshVideoStreamSession) forceKeyframe() bool {
+	s.ctrlMu.Lock()
+	ctrl := s.ctrl
+	s.ctrlMu.Unlock()
+	if ctrl == nil {
+		return false
+	}
+	ctrl.ForceKeyframe()
+	return true
+}
+
+type meshInputSession struct {
+	dispatcher *inputDispatcher
+	eng        *desktop.Engine
+	slotName   string
+	target     string
+	coordKey   string
+	clientID   string
+	metrics    V2DisplayMetrics
+}
+
+// DesktopMeshBridge connects a live QUIC mesh.Node's unreliable datagrams
+// (DatagramVideoNALU, DatagramInputEvent, DatagramVideoPLI) directly to
+// HTTPServer's Desktop v2 capture/control pipeline without touching existing WS routes.
+type DesktopMeshBridge struct {
+	srv  *HTTPServer
+	node *mesh.Node
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+
+	mu           sync.Mutex
+	closed       bool
+	slotNames    map[uint16]string
+	videoStreams map[meshPeerSlotKey]*meshVideoStreamSession
+	videoReasm   map[mesh.PeerID]*mesh.DatagramReassembler
+	inputReasm   map[mesh.PeerID]*mesh.DatagramReassembler
+	inputSess    map[meshInputKey]*meshInputSession
+	onVideoFrame func(peer mesh.PeerID, frame mesh.ReassembledFrame)
+
+	framesSent   atomic.Uint64
+	framesRecv   atomic.Uint64
+	pliRecv      atomic.Uint64
+	inputHandled atomic.Uint64
+	inputDenied  atomic.Uint64
+}
+
+// NewDesktopMeshBridge mounts QUIC Datagram desktop video/input/PLI handlers on node.
+func NewDesktopMeshBridge(srv *HTTPServer, node *mesh.Node) *DesktopMeshBridge {
+	if srv == nil || node == nil {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(srv.serverBaseContext())
+	b := &DesktopMeshBridge{
+		srv:          srv,
+		node:         node,
+		ctx:          ctx,
+		cancel:       cancel,
+		slotNames:    make(map[uint16]string),
+		videoStreams: make(map[meshPeerSlotKey]*meshVideoStreamSession),
+		videoReasm:   make(map[mesh.PeerID]*mesh.DatagramReassembler),
+		inputReasm:   make(map[mesh.PeerID]*mesh.DatagramReassembler),
+		inputSess:    make(map[meshInputKey]*meshInputSession),
+	}
+	node.HandleDatagram(mesh.DatagramVideoNALU, b.handleInboundVideoNALU)
+	node.HandleDatagram(mesh.DatagramInputEvent, b.handleInboundInputEvent)
+	node.HandleDatagram(mesh.DatagramVideoPLI, b.handleInboundVideoPLI)
+	return b
+}
+
+// SetOnVideoFrame registers an optional callback invoked when a complete
+// DatagramVideoNALU frame is reassembled from a remote mesh peer.
+func (b *DesktopMeshBridge) SetOnVideoFrame(fn func(peer mesh.PeerID, frame mesh.ReassembledFrame)) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.onVideoFrame = fn
+	b.mu.Unlock()
+}
+
+// RegisterDisplaySlot associates a numeric QUIC displaySlot ID with a virtual desktop slot name.
+// DisplaySlot 0 always maps to the default local primary display ("").
+func (b *DesktopMeshBridge) RegisterDisplaySlot(displaySlot uint16, slotName string) {
+	if b == nil || displaySlot == 0 {
+		return
+	}
+	b.mu.Lock()
+	if strings.TrimSpace(slotName) == "" {
+		delete(b.slotNames, displaySlot)
+	} else {
+		b.slotNames[displaySlot] = strings.TrimSpace(slotName)
+	}
+	b.mu.Unlock()
+}
+
+func (b *DesktopMeshBridge) resolveSlotName(displaySlot uint16) string {
+	if displaySlot == 0 {
+		return ""
+	}
+	b.mu.Lock()
+	name := b.slotNames[displaySlot]
+	b.mu.Unlock()
+	return name
+}
+
+func (b *DesktopMeshBridge) targetForSlot(slot string) (target, canonical, coordTarget string) {
+	target = "local"
+	if strings.TrimSpace(slot) != "" {
+		target = "virtual:" + strings.TrimSpace(slot)
+	}
+	canonical = desktop.CanonicalTarget(target, b.srv.selfHostID())
+	coordTarget = b.srv.normalizeCoordTarget(target)
+	return target, canonical, coordTarget
+}
+
+// Stats returns live bridge counters.
+func (b *DesktopMeshBridge) Stats() DesktopMeshBridgeStats {
+	if b == nil {
+		return DesktopMeshBridgeStats{}
+	}
+	b.mu.Lock()
+	active := len(b.videoStreams)
+	b.mu.Unlock()
+	return DesktopMeshBridgeStats{
+		ActiveVideoStreams: active,
+		VideoFramesSent:    b.framesSent.Load(),
+		VideoFramesRecv:    b.framesRecv.Load(),
+		PLIReceived:        b.pliRecv.Load(),
+		InputEventsHandled: b.inputHandled.Load(),
+		InputEventsDenied:  b.inputDenied.Load(),
+	}
+}
+
+// StartVideoStream subscribes to Desktop v2 video capture for displaySlot and
+// streams encoded H.264/HEVC frames directly to peer over QUIC DatagramVideoNALU.
+func (b *DesktopMeshBridge) StartVideoStream(peer mesh.PeerID, displaySlot uint16, rawCodec, rawPreset string) error {
+	if b == nil || b.node == nil || b.srv == nil {
+		return errors.New("desktop mesh bridge unavailable")
+	}
+	if peer.IsZero() {
+		return mesh.ErrInvalidPeerID
+	}
+	if !b.srv.peerDesktopViewAllowed() {
+		return errors.New(ErrCodePeerViewDisabled)
+	}
+
+	slot := b.resolveSlotName(displaySlot)
+	_, canonical, _ := b.targetForSlot(slot)
+	key := meshPeerSlotKey{peer: peer, displaySlot: displaySlot}
+
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return mesh.ErrNodeClosed
+	}
+	if existing, ok := b.videoStreams[key]; ok {
+		b.mu.Unlock()
+		existing.lastActive.Store(time.Now().UnixNano())
+		existing.forceKeyframe()
+		return nil
+	}
+	b.mu.Unlock()
+
+	eng, err := b.srv.localDeskPool().ForSlot(slot)
+	if err != nil {
+		return err
+	}
+
+	releaseViewer, ok := b.srv.acquireDesktopV2Viewer(canonical)
+	if !ok {
+		return errors.New(ErrCodeTooManyViewers)
+	}
+
+	reqCodec := b.srv.resolveRequestedV2VideoCodec(rawCodec)
+	if reqCodec == "jpeg" {
+		reqCodec = "h264"
+	}
+	preset := strings.ToLower(strings.TrimSpace(rawPreset))
+	if preset == "" {
+		preset = "balanced"
+	}
+
+	sctx, scancel := context.WithCancel(b.ctx)
+	sess := &meshVideoStreamSession{
+		key:      key,
+		slotName: slot,
+		cancel:   scancel,
+		release:  releaseViewer,
+	}
+	sess.lastActive.Store(time.Now().UnixNano())
+
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		scancel()
+		releaseViewer()
+		return mesh.ErrNodeClosed
+	}
+	if existing, exists := b.videoStreams[key]; exists {
+		b.mu.Unlock()
+		scancel()
+		releaseViewer()
+		existing.forceKeyframe()
+		return nil
+	}
+	b.videoStreams[key] = sess
+	b.wg.Add(1)
+	b.mu.Unlock()
+
+	go func() {
+		defer b.wg.Done()
+		defer func() {
+			scancel()
+			b.mu.Lock()
+			if cur, exists := b.videoStreams[key]; exists && cur == sess {
+				delete(b.videoStreams, key)
+			}
+			b.mu.Unlock()
+			releaseViewer()
+		}()
+
+		var (
+			metaMu   sync.Mutex
+			lastMeta desktop.H264Meta
+			frameSeq atomic.Uint32
+		)
+
+		subscribeV2 := func(
+			subCtx context.Context,
+			onMeta func(desktop.H264Meta) error,
+			onReady func(desktop.StreamControl),
+			onPacket func(desktop.VideoPacketV2) error,
+		) error {
+			if hooks := b.srv.v2LocalHooks; hooks != nil && hooks.streamHub != nil {
+				return hooks.streamHub.SubscribeV2(subCtx, preset, reqCodec, onMeta, onReady, onPacket)
+			}
+			return eng.SubscribeVideoStreamV2(subCtx, preset, reqCodec, onMeta, onReady, onPacket)
+		}
+
+		_ = subscribeV2(
+			sctx,
+			func(meta desktop.H264Meta) error {
+				metaMu.Lock()
+				lastMeta = meta
+				metaMu.Unlock()
+				return nil
+			},
+			func(ctrl desktop.StreamControl) {
+				sess.setControl(ctrl)
+			},
+			func(pkt desktop.VideoPacketV2) error {
+				if sctx.Err() != nil {
+					return sctx.Err()
+				}
+				metaMu.Lock()
+				meta := lastMeta
+				metaMu.Unlock()
+
+				ep := pkt.Epoch
+				if ep == 0 {
+					ep = 1
+				}
+				wireBytes, encErr := encodeVideoPacketV2ToWire(pkt, ep, meta)
+				if encErr != nil {
+					return encErr
+				}
+				fid := frameSeq.Add(1)
+				isKey := pkt.Kind == desktop.PacketCodecConfig || pkt.Flags&desktop.FlagIDR != 0
+				sendCtx, sendCancel := context.WithTimeout(sctx, 2*time.Second)
+				sendErr := b.node.SendVideoNALU(sendCtx, peer, displaySlot, fid, isKey, wireBytes)
+				sendCancel()
+				if sendErr != nil {
+					if errors.Is(sendErr, mesh.ErrPeerRevoked) || errors.Is(sendErr, mesh.ErrNodeClosed) || errors.Is(sendErr, mesh.ErrUnknownPeer) {
+						return sendErr
+					}
+					return nil
+				}
+				sess.lastActive.Store(time.Now().UnixNano())
+				b.framesSent.Add(1)
+				return nil
+			},
+		)
+	}()
+
+	return nil
+}
+
+// StopVideoStream cancels an active QUIC Desktop v2 video stream for (peer, displaySlot).
+func (b *DesktopMeshBridge) StopVideoStream(peer mesh.PeerID, displaySlot uint16) {
+	if b == nil {
+		return
+	}
+	key := meshPeerSlotKey{peer: peer, displaySlot: displaySlot}
+	b.mu.Lock()
+	sess := b.videoStreams[key]
+	if sess != nil {
+		delete(b.videoStreams, key)
+	}
+	b.mu.Unlock()
+	if sess != nil {
+		sess.cancel()
+	}
+}
+
+func (b *DesktopMeshBridge) handleInboundVideoPLI(peer mesh.PeerID, hdr mesh.DatagramHeader, _ []byte) {
+	if b == nil || peer.IsZero() {
+		return
+	}
+	b.pliRecv.Add(1)
+	key := meshPeerSlotKey{peer: peer, displaySlot: hdr.DisplaySlot}
+
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
+	sess := b.videoStreams[key]
+	b.mu.Unlock()
+
+	if sess != nil {
+		sess.lastActive.Store(time.Now().UnixNano())
+		sess.forceKeyframe()
+		return
+	}
+
+	// No active stream yet: if peer viewing is enabled, start streaming for this display slot.
+	if !b.srv.peerDesktopViewAllowed() {
+		return
+	}
+	_ = b.StartVideoStream(peer, hdr.DisplaySlot, "", "")
+}
+
+func (b *DesktopMeshBridge) handleInboundVideoNALU(peer mesh.PeerID, hdr mesh.DatagramHeader, payload []byte) {
+	if b == nil || peer.IsZero() {
+		return
+	}
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
+	reasm := b.videoReasm[peer]
+	if reasm == nil {
+		p := peer
+		reasm = mesh.NewDatagramReassembler(mesh.ReassemblerConfig{
+			OnPLI: func(displaySlot uint16, lostFrameID uint32, _ string) {
+				if b.ctx.Err() != nil {
+					return
+				}
+				pctx, pcancel := context.WithTimeout(b.ctx, time.Second)
+				_ = b.node.SendVideoPLI(pctx, p, displaySlot, lostFrameID)
+				pcancel()
+			},
+		})
+		b.videoReasm[peer] = reasm
+	}
+	cb := b.onVideoFrame
+	b.mu.Unlock()
+
+	frame, err := reasm.PushDecoded(hdr, payload)
+	if err != nil || frame == nil {
+		return
+	}
+	b.framesRecv.Add(1)
+	if cb != nil {
+		cb(peer, *frame)
+	}
+}
+
+func (b *DesktopMeshBridge) getOrCreateInputSession(peer mesh.PeerID, displaySlot uint16, clientID string) (*meshInputSession, error) {
+	effClient := strings.TrimSpace(clientID)
+	if effClient == "" {
+		effClient = "mesh:" + peer.ShortString()
+	}
+	key := meshInputKey{peer: peer, displaySlot: displaySlot, clientID: effClient}
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return nil, mesh.ErrNodeClosed
+	}
+	if sess, ok := b.inputSess[key]; ok {
+		b.mu.Unlock()
+		return sess, nil
+	}
+	b.mu.Unlock()
+
+	slot := b.resolveSlotName(displaySlot)
+	target, _, coordTarget := b.targetForSlot(slot)
+	eng, err := b.srv.localDeskPool().ForSlot(slot)
+	if err != nil {
+		return nil, err
+	}
+
+	mctx, mcancel := context.WithTimeout(b.ctx, 2*time.Second)
+	metrics := b.srv.localDisplayMetricsV2(mctx, eng, slot)
+	mcancel()
+
+	disp := newInputDispatcher(
+		b.ctx,
+		func(ictx context.Context, ev desktop.UnifiedInput) error {
+			if !b.srv.peerDesktopControlAllowed() {
+				return errors.New(ErrCodePeerControlDisabled)
+			}
+			if err := b.srv.desktopCoord().AllowManualInput(coordTarget, effClient); err != nil {
+				return err
+			}
+			return b.srv.localSendInputV2(ictx, eng, slot, ev)
+		},
+		nil,
+	)
+
+	sess := &meshInputSession{
+		dispatcher: disp,
+		eng:        eng,
+		slotName:   slot,
+		target:     target,
+		coordKey:   coordTarget,
+		clientID:   effClient,
+		metrics:    metrics,
+	}
+
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		disp.Close()
+		return nil, mesh.ErrNodeClosed
+	}
+	if existing, exists := b.inputSess[key]; exists {
+		b.mu.Unlock()
+		disp.Close()
+		return existing, nil
+	}
+	b.inputSess[key] = sess
+	b.mu.Unlock()
+	return sess, nil
+}
+
+func (b *DesktopMeshBridge) handleInboundInputEvent(peer mesh.PeerID, hdr mesh.DatagramHeader, payload []byte) {
+	if b == nil || peer.IsZero() {
+		return
+	}
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
+	reasm := b.inputReasm[peer]
+	if reasm == nil {
+		reasm = mesh.NewDatagramReassembler(mesh.ReassemblerConfig{})
+		b.inputReasm[peer] = reasm
+	}
+	b.mu.Unlock()
+
+	frame, err := reasm.PushDecoded(hdr, payload)
+	if err != nil || frame == nil || len(frame.Payload) == 0 {
+		return
+	}
+
+	if !b.srv.peerDesktopControlAllowed() {
+		b.inputDenied.Add(1)
+		return
+	}
+
+	var env MeshDesktopInputEnvelope
+	if err := json.Unmarshal(frame.Payload, &env); err != nil {
+		return
+	}
+	if env.Event == nil && env.Unified == nil {
+		var direct V2InputEvent
+		if json.Unmarshal(frame.Payload, &direct) == nil && strings.TrimSpace(direct.Kind) != "" {
+			env.Event = &direct
+		}
+	}
+	if env.Event == nil && env.Unified == nil {
+		return
+	}
+
+	clientID := strings.TrimSpace(env.ClientID)
+	if clientID == "" {
+		clientID = "mesh:" + peer.ShortString()
+	}
+
+	slot := b.resolveSlotName(hdr.DisplaySlot)
+	_, _, coordTarget := b.targetForSlot(slot)
+	if err := b.srv.desktopCoord().AllowManualInput(coordTarget, clientID); err != nil {
+		b.inputDenied.Add(1)
+		return
+	}
+
+	sess, err := b.getOrCreateInputSession(peer, hdr.DisplaySlot, clientID)
+	if err != nil {
+		b.inputDenied.Add(1)
+		return
+	}
+
+	var ev desktop.UnifiedInput
+	if env.Unified != nil {
+		ev = *env.Unified
+	} else {
+		ev = v2EventToUnified(*env.Event, sess.metrics)
+	}
+	if sess.dispatcher.Enqueue(uint64(hdr.FrameID), ev) {
+		b.inputHandled.Add(1)
+	} else {
+		b.inputDenied.Add(1)
+	}
+}
+
+// Close detaches datagram handlers from mesh.Node, cancels all active video
+// streams, releases held input keys, and waits for all background goroutines.
+func (b *DesktopMeshBridge) Close() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
+	b.closed = true
+	streams := make([]*meshVideoStreamSession, 0, len(b.videoStreams))
+	for _, st := range b.videoStreams {
+		streams = append(streams, st)
+	}
+	b.videoStreams = make(map[meshPeerSlotKey]*meshVideoStreamSession)
+	inputs := make([]*meshInputSession, 0, len(b.inputSess))
+	for _, in := range b.inputSess {
+		inputs = append(inputs, in)
+	}
+	b.inputSess = make(map[meshInputKey]*meshInputSession)
+	b.videoReasm = make(map[mesh.PeerID]*mesh.DatagramReassembler)
+	b.inputReasm = make(map[mesh.PeerID]*mesh.DatagramReassembler)
+	b.mu.Unlock()
+
+	if b.node != nil {
+		b.node.HandleDatagram(mesh.DatagramVideoNALU, nil)
+		b.node.HandleDatagram(mesh.DatagramInputEvent, nil)
+		b.node.HandleDatagram(mesh.DatagramVideoPLI, nil)
+	}
+	b.cancel()
+	for _, st := range streams {
+		st.cancel()
+	}
+	b.wg.Wait()
+	for _, in := range inputs {
+		in.dispatcher.Close()
+	}
+}
+
+func (s *HTTPServer) attachDesktopMeshBridge(mn *mesh.Node) {
+	if s == nil || mn == nil {
+		return
+	}
+	s.meshBridgeMu.Lock()
+	if s.meshBridge != nil && s.meshBridge.node == mn {
+		s.meshBridgeMu.Unlock()
+		return
+	}
+	prev := s.meshBridge
+	next := NewDesktopMeshBridge(s, mn)
+	s.meshBridge = next
+	s.meshBridgeMu.Unlock()
+	if prev != nil {
+		prev.Close()
+	}
+}
+
+// DesktopMeshBridge returns the active QUIC Datagram desktop bridge, if mesh is running.
+func (s *HTTPServer) DesktopMeshBridge() *DesktopMeshBridge {
+	if s == nil {
+		return nil
+	}
+	s.meshBridgeMu.Lock()
+	defer s.meshBridgeMu.Unlock()
+	return s.meshBridge
+}
+
+func (s *HTTPServer) closeDesktopMeshBridge() {
+	if s == nil {
+		return
+	}
+	s.meshBridgeMu.Lock()
+	b := s.meshBridge
+	s.meshBridge = nil
+	s.meshBridgeMu.Unlock()
+	if b != nil {
+		b.Close()
+	}
+}
+
+func (s *HTTPServer) meshStatus() hub.MeshStatus {
+	if s == nil || s.hub == nil {
+		return hub.MeshStatus{
+			ListenAddrs:    []string{},
+			ConnectedPeers: []string{},
+		}
+	}
+	return s.hub.MeshStatus()
+}
+
+func (s *HTTPServer) handleMeshStatus(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.meshStatus())
+}

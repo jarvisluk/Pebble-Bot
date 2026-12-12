@@ -574,12 +574,114 @@ func (h *Hub) getTaskPlacementRecord(taskID string) (taskPlacementRecord, bool) 
 	return taskPlacementRecord{}, false
 }
 
+// TaskPlacementView is the human-friendly task execution placement summary exposed in API/SSE payloads.
+type TaskPlacementView = state.TaskPlacementView
+
 func (h *Hub) GetTaskPlacement(taskID string) (execplane.PlacementDecision, bool) {
 	rec, ok := h.getTaskPlacementRecord(taskID)
 	if !ok {
 		return execplane.PlacementDecision{}, false
 	}
 	return rec.Decision, true
+}
+
+func (h *Hub) resolvePlacementPeerDisplayName(peerID, recordedName string, isLocal bool) string {
+	id := strings.TrimSpace(peerID)
+	recName := strings.TrimSpace(recordedName)
+	if isLocal || id == "" || strings.EqualFold(id, "local") {
+		h.lanesMu.RLock()
+		var nodeName, nodeID string
+		if h.cfg != nil && h.cfg.Node != nil {
+			nodeName = strings.TrimSpace(h.cfg.Node.Name)
+			nodeID = strings.TrimSpace(h.cfg.Node.ID)
+		}
+		h.lanesMu.RUnlock()
+		if nodeName != "" {
+			return nodeName
+		}
+		if nodeID != "" {
+			return nodeID
+		}
+		if host := strings.TrimSpace(h.HostID()); host != "" {
+			return host
+		}
+		if recName != "" {
+			return recName
+		}
+		if id != "" {
+			return id
+		}
+		return "local"
+	}
+	if h.nodes != nil {
+		if info, ok := h.nodes.Get(id); ok {
+			if name := strings.TrimSpace(info.Name); name != "" {
+				return name
+			}
+		}
+	}
+	if recName != "" {
+		return recName
+	}
+	return id
+}
+
+func sanitizeTaskPlacementReason(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	replacer := strings.NewReplacer(
+		"brain-hands split", "split execution",
+		"Brain-Hands split", "Split execution",
+		"Brain-Hands Split", "Split Execution",
+		"routed brain to", "routed agent host to",
+		"higher-tier brain peer", "higher-tier agent host",
+		"brain peer", "agent host",
+		"Brain peer", "Agent host",
+		"brain tasks", "agent tasks",
+		"hands target peer", "target device",
+		"hands desktop peer", "target device",
+		"hands peer", "target device",
+		"Hands peer", "Target device",
+	)
+	return replacer.Replace(s)
+}
+
+// BuildTaskPlacementView resolves a human-friendly TaskPlacementView for taskID
+// using live host/node display names (falling back to recorded name or ID if offline).
+func (h *Hub) BuildTaskPlacementView(taskID string) *state.TaskPlacementView {
+	rec, ok := h.getTaskPlacementRecord(taskID)
+	if !ok || rec.Decision.Mode == "" {
+		return nil
+	}
+	d := rec.Decision
+	agentID := strings.TrimSpace(d.BrainPeerID)
+	targetID := strings.TrimSpace(rec.TargetDeviceID)
+	if targetID == "" {
+		targetID = strings.TrimSpace(d.HandsPeerID)
+	}
+	agentIsLocal := d.BrainIsLocal || agentID == "" || strings.EqualFold(agentID, "local")
+	targetIsLocal := d.HandsIsLocal || targetID == "" || strings.EqualFold(targetID, "local")
+	if targetID != "" && !strings.EqualFold(targetID, "local") && strings.TrimSpace(rec.TargetDeviceID) != "" {
+		targetIsLocal = h.isLocalNodeTarget(targetID)
+	}
+	return &state.TaskPlacementView{
+		Mode:             string(d.Mode),
+		AgentHostID:      agentID,
+		AgentHostName:    h.resolvePlacementPeerDisplayName(agentID, d.BrainPeerName, agentIsLocal),
+		TargetDeviceID:   targetID,
+		TargetDeviceName: h.resolvePlacementPeerDisplayName(targetID, d.HandsPeerName, targetIsLocal),
+		Reason:           sanitizeTaskPlacementReason(d.Reason),
+	}
+}
+
+// HydrateTaskPlacement populates t.Placement if placement metadata exists for t.ID.
+func (h *Hub) HydrateTaskPlacement(t *state.BotTask) {
+	if h == nil || t == nil || t.Placement != nil || strings.TrimSpace(t.ID) == "" {
+		return
+	}
+	t.Placement = h.BuildTaskPlacementView(t.ID)
 }
 
 func buildSplitPlacementInstructions(rec taskPlacementRecord) string {

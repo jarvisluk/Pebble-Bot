@@ -930,6 +930,32 @@ func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionCon
 	return out
 }
 
+type MeshConfig struct {
+	Enabled    *bool  `json:"enabled,omitempty"`
+	ListenAddr string `json:"listenAddr,omitempty"`
+	RelayAddr  string `json:"relayAddr,omitempty"`
+}
+
+func (m *MeshConfig) IsEnabled() bool {
+	return m == nil || m.Enabled == nil || *m.Enabled
+}
+
+func (m *MeshConfig) EffectiveListenAddr() string {
+	if m != nil {
+		if addr := strings.TrimSpace(m.ListenAddr); addr != "" {
+			return addr
+		}
+	}
+	return ":0"
+}
+
+func (m *MeshConfig) EffectiveRelayAddr() string {
+	if m == nil {
+		return ""
+	}
+	return strings.TrimSpace(m.RelayAddr)
+}
+
 type HubConfig struct {
 	ProjectRoot           string                  `json:"-"`
 	ConfigPath            string                  `json:"-"`
@@ -947,6 +973,7 @@ type HubConfig struct {
 	StateFile             string                  `json:"stateFile,omitempty"`
 	MessagesDir           string                  `json:"messagesDir,omitempty"`
 	HTTP                  HTTPConfig              `json:"http,omitempty"`
+	Mesh                  *MeshConfig             `json:"mesh,omitempty"`
 	Node                  *NodeConfig             `json:"node,omitempty"`
 	Sync                  *SyncConfig             `json:"sync,omitempty"`
 	Projects              []project.ProjectConfig `json:"projects,omitempty"`

@@ -103,6 +103,9 @@ type HTTPServer struct {
 	v2MaxViewers int
 	v2LocalHooks *desktopV2LocalHooks
 
+	meshBridgeMu sync.Mutex
+	meshBridge   *DesktopMeshBridge
+
 	startedAt         time.Time
 	healthNowFn       func() time.Time
 	healthHarnessesFn func(context.Context) []hub.HarnessInfo
@@ -299,6 +302,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("PATCH /api/memory/{id}", s.handleMemoryPatch)
 	mux.HandleFunc("DELETE /api/memory/{id}", s.handleMemoryDelete)
 	mux.HandleFunc("PATCH /api/bots/{id}", s.handleUpdateBotWithMeta)
+	mux.HandleFunc("POST /api/bots/{id}/validate", s.handleValidateBot)
 	mux.HandleFunc("DELETE /api/bots/{id}", s.handleDeleteBotWithTombstone)
 	mux.HandleFunc("POST /api/bots/{id}/interrupt", s.handleInterrupt)
 	mux.HandleFunc("GET /api/questions", s.handleQuestions)
@@ -401,8 +405,10 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/tailscale", s.handleTailscale)
 	mux.HandleFunc("POST /api/tailscale", s.handleSetTailscale)
 	mux.HandleFunc("GET /api/tailscale/qr.png", s.handleTailscaleQR)
+	mux.HandleFunc("GET /api/mesh/status", s.handleMeshStatus)
 
 	mux.HandleFunc("GET /api/nodes", s.handleNodes)
+	mux.HandleFunc("PATCH /api/nodes/{id}", s.handlePatchNode)
 	mux.HandleFunc("GET /api/local-node", s.handleLocalNodeStub)
 	mux.HandleFunc("GET /api/nodes/ws", s.handleNodeWS)
 	mux.HandleFunc("POST /api/nodes/poll", s.handleNodePoll)
@@ -456,6 +462,8 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	if h != nil {
 		h.SetStandbyMirrorSyncFunc(s.syncStandbyProjectMirrors)
 		h.SyncPortableMetaSnapshot()
+		h.SetMeshRevocationChecker(s.isMeshPeerRevoked)
+		h.OnMeshReady(s.attachDesktopMeshBridge)
 	}
 	s.srv = &http.Server{
 		Addr:              fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
@@ -481,6 +489,9 @@ func (s *HTTPServer) Start() error {
 	s.startTailcat(s.srv.Handler)
 	s.startTailscale(s.srv.Handler)
 	if s.hub != nil {
+		if err := s.hub.StartMesh(); err != nil {
+			log.Printf("[mesh] failed to start peer mesh: %v", err)
+		}
 		go func() {
 			ctx, cancel := context.WithTimeout(s.serverBaseContext(), 30*time.Second)
 			defer cancel()
@@ -599,6 +610,7 @@ func (s *HTTPServer) closeAllSSE(permanent bool) {
 }
 
 func (s *HTTPServer) Shutdown(ctx context.Context) error {
+	s.closeDesktopMeshBridge()
 	s.closeAllSSE(true)
 	s.cancelBaseContext()
 

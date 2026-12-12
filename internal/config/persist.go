@@ -197,6 +197,10 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 		cfg.HTTP.Tailscale.ControlURL = strings.TrimSpace(expandEnv(cfg.HTTP.Tailscale.ControlURL))
 		cfg.HTTP.Tailscale.AuthKey = strings.TrimSpace(expandEnv(cfg.HTTP.Tailscale.AuthKey))
 	}
+	if cfg.Mesh != nil {
+		cfg.Mesh.ListenAddr = strings.TrimSpace(expandEnv(cfg.Mesh.ListenAddr))
+		cfg.Mesh.RelayAddr = strings.TrimSpace(expandEnv(cfg.Mesh.RelayAddr))
+	}
 	if cfg.Sync != nil {
 		cfg.Sync.PeerURL = strings.TrimRight(strings.TrimSpace(expandEnv(cfg.Sync.PeerURL)), "/")
 		cfg.Sync.PeerToken = strings.TrimSpace(expandEnv(cfg.Sync.PeerToken))

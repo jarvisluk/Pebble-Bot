@@ -815,6 +815,14 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 	}
 	prioTier := protocol.EffectivePriorityTier(hello.PriorityTier)
 	prioWeight := protocol.EffectivePriorityWeight(prioTier, hello.PriorityWeight)
+	if ok && e.priorityOverride && e.reportedPriorityTier == prioTier && e.reportedPriorityWeight == prioWeight {
+		prioTier = protocol.EffectivePriorityTier(e.info.PriorityTier)
+		prioWeight = protocol.EffectivePriorityWeight(prioTier, e.info.PriorityWeight)
+	} else {
+		e.reportedPriorityTier = prioTier
+		e.reportedPriorityWeight = prioWeight
+		e.priorityOverride = false
+	}
 	reportedActive := hello.ActiveTaskCount
 	if reportedActive < len(hello.ActiveTaskIDs) {
 		reportedActive = len(hello.ActiveTaskIDs)
@@ -936,17 +944,22 @@ func (r *Registry) applyWSHeartbeat(nodeID string, wsc *wsConn, p WSPingPayload,
 		}
 	}
 	if strings.TrimSpace(p.PriorityTier) != "" || p.PriorityWeight > 0 {
-		tier := e.info.PriorityTier
+		tier := e.reportedPriorityTier
 		if strings.TrimSpace(p.PriorityTier) != "" {
 			tier = protocol.EffectivePriorityTier(p.PriorityTier)
 		} else {
 			tier = protocol.EffectivePriorityTier(tier)
 		}
 		weight := protocol.EffectivePriorityWeight(tier, p.PriorityWeight)
-		if e.info.PriorityTier != tier || e.info.PriorityWeight != weight {
-			e.info.PriorityTier = tier
-			e.info.PriorityWeight = weight
-			changed = true
+		if !e.priorityOverride || tier != e.reportedPriorityTier || weight != e.reportedPriorityWeight {
+			e.reportedPriorityTier = tier
+			e.reportedPriorityWeight = weight
+			e.priorityOverride = false
+			if e.info.PriorityTier != tier || e.info.PriorityWeight != weight {
+				e.info.PriorityTier = tier
+				e.info.PriorityWeight = weight
+				changed = true
+			}
 		}
 	}
 	if p.ActiveTaskCount != nil {

@@ -574,6 +574,9 @@ func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drain
 	for _, b := range h.Bots() {
 		log.Printf("[hub] bot=%s workspace=%s model=%s", b.ID, b.Workspace, b.Model)
 	}
+	if err := h.StartMesh(); err != nil {
+		log.Printf("[mesh] failed to start peer mesh: %v", err)
+	}
 
 	sched := scheduler.New(h)
 	h.SetOnSchedulesChanged(sched.Sync)

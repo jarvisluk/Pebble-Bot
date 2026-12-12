@@ -199,7 +199,11 @@ func applyTaskLiveSnapshot(t *state.BotTask, run *activeTaskRun) {
 }
 
 func (h *Hub) hydrateTaskLiveState(t *state.BotTask) {
-	if t == nil || state.IsTaskTerminalStatus(t.Status) || t.Status == state.TaskStatusWaiting {
+	if t == nil {
+		return
+	}
+	h.HydrateTaskPlacement(t)
+	if state.IsTaskTerminalStatus(t.Status) || t.Status == state.TaskStatusWaiting {
 		return
 	}
 	if run := h.lookupTaskRun(t.ID); run != nil {
@@ -210,6 +214,9 @@ func (h *Hub) hydrateTaskLiveState(t *state.BotTask) {
 func (h *Hub) hydrateTasksLiveState(tasks []state.BotTask) {
 	if len(tasks) == 0 {
 		return
+	}
+	for i := range tasks {
+		h.HydrateTaskPlacement(&tasks[i])
 	}
 	h.tasksMu.Lock()
 	if len(h.taskRuns) == 0 {
@@ -764,6 +771,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	h.tasksMu.Unlock()
 
 	h.cacheTaskPlacement(task.ID, placementRec)
+	h.HydrateTaskPlacement(&task)
 	h.recordDurableTaskCreatedAndPlaced(task, placementRec)
 
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
@@ -1713,6 +1721,7 @@ func (h *Hub) UpdateTask(_ context.Context, taskID string, patch TaskUpdate) (*s
 		"model":          task.Model,
 		"permissionMode": task.PermissionMode,
 	})
+	h.HydrateTaskPlacement(&task)
 	h.broadcast(Event{
 		Type:    "task_updated",
 		BotID:   task.BotID,
@@ -1790,6 +1799,7 @@ func (h *Hub) CancelTask(taskID string) (*state.BotTask, error) {
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
 		"status": state.TaskStatusCancelled,
 	})
+	h.HydrateTaskPlacement(&task)
 	h.broadcast(Event{
 		Type:    "task_updated",
 		BotID:   task.BotID,

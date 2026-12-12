@@ -2,12 +2,108 @@ package hub
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/protocol"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 )
+
+type NodeSettingsSnapshot struct {
+	ID             string `json:"id,omitempty"`
+	Name           string `json:"name,omitempty"`
+	PriorityTier   string `json:"priorityTier"`
+	PriorityWeight int    `json:"priorityWeight"`
+}
+
+func (h *Hub) NodeSettings() NodeSettingsSnapshot {
+	h.lanesMu.RLock()
+	var nc *config.NodeConfig
+	if h.cfg != nil {
+		nc = h.cfg.Node
+	}
+	h.lanesMu.RUnlock()
+
+	snap := NodeSettingsSnapshot{
+		PriorityTier:   nc.EffectivePriorityTier(),
+		PriorityWeight: nc.EffectivePriorityWeight(),
+	}
+	if nc != nil {
+		snap.ID = strings.TrimSpace(nc.ID)
+		snap.Name = strings.TrimSpace(nc.Name)
+	}
+	if snap.Name == "" {
+		if snap.ID != "" {
+			snap.Name = snap.ID
+		} else {
+			snap.Name = strings.TrimSpace(h.HostID())
+		}
+	}
+	return snap
+}
+
+func (h *Hub) SetNodePriority(tier *string, weight *int) error {
+	if tier == nil && weight == nil {
+		return nil
+	}
+	var normTier string
+	if tier != nil {
+		var err error
+		normTier, err = protocol.NormalizePriorityTier(*tier)
+		if err != nil {
+			return err
+		}
+		if normTier == "" {
+			normTier = protocol.PeerPriorityStandard
+		}
+	}
+	if weight != nil {
+		if err := protocol.ValidatePriorityWeight(*weight); err != nil {
+			return err
+		}
+	}
+
+	h.lanesMu.Lock()
+	defer h.lanesMu.Unlock()
+
+	nextTier := h.cfg.Node.EffectivePriorityTier()
+	nextWeight := 0
+	if h.cfg.Node != nil {
+		nextWeight = h.cfg.Node.PriorityWeight
+	}
+	if tier != nil {
+		nextTier = normTier
+		if weight == nil {
+			nextWeight = 0
+		}
+	}
+	if weight != nil {
+		nextWeight = *weight
+	}
+	if nextTier == protocol.PeerPriorityClientOnly {
+		nextWeight = 0
+	}
+
+	if h.cfg.ConfigPath != "" {
+		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
+			if raw.Node == nil {
+				raw.Node = &config.NodeConfig{}
+			}
+			raw.Node.PriorityTier = nextTier
+			raw.Node.PriorityWeight = nextWeight
+			return nil
+		}); err != nil {
+			return fmt.Errorf("save config: %w", err)
+		}
+	}
+	if h.cfg.Node == nil {
+		h.cfg.Node = &config.NodeConfig{}
+	}
+	h.cfg.Node.PriorityTier = nextTier
+	h.cfg.Node.PriorityWeight = nextWeight
+	return nil
+}
 
 func (h *Hub) DefaultHarness() string {
 	h.lanesMu.RLock()

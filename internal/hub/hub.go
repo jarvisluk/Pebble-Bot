@@ -8,6 +8,7 @@ import (
 	"bot-hub/internal/eventlog"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/memory"
+	"bot-hub/internal/mesh"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
 	"bot-hub/internal/push"
@@ -17,6 +18,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -339,6 +341,18 @@ type Hub struct {
 	durableStepLog  durable.StepLog
 	durableEngine   *durable.Engine
 	durableLeases   map[string]durable.Lease
+
+	meshMu         sync.Mutex
+	meshClosed     bool
+	meshIdentity   *mesh.Identity
+	meshManifest   *mesh.ClusterManifest
+	meshRevokedFn  func(mesh.PeerID) bool
+	meshNode       *mesh.Node
+	meshSync       *eventlog.MeshSync
+	meshSSH        *mesh.SSHServer
+	meshRelay      mesh.RelayTransport
+	meshReadyHooks []func(*mesh.Node)
+	meshErr        string
 }
 
 func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore, reg *harness.Registry) *Hub {
@@ -502,6 +516,11 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		h.syncBotWorkspaceTokenLocked(&cfg.Bots[i])
 	}
 	h.initDurableRuntime()
+	if cfg != nil && cfg.Mesh != nil && cfg.Mesh.IsEnabled() {
+		if err := h.StartMesh(); err != nil {
+			log.Printf("[mesh] startup failed: %v", err)
+		}
+	}
 	h.startRippleWatchdog()
 	h.startPendingDeliveryRecovery()
 	h.startWorktreeGC()
@@ -685,6 +704,7 @@ func (h *Hub) Close() {
 	if h.memory != nil {
 		h.memory.Close()
 	}
+	h.closeMesh()
 	h.closeExecPlane()
 	h.closeDurable()
 	if h.store != nil {
@@ -891,7 +911,30 @@ func (h *Hub) Unsubscribe(id uint64) {
 	h.subsMu.Unlock()
 }
 
+func (h *Hub) enrichBroadcastEvent(evt *Event) {
+	if h == nil || evt == nil {
+		return
+	}
+	switch evt.Type {
+	case "task_created", "task_updated", "task_completed":
+		switch p := evt.Payload.(type) {
+		case state.BotTask:
+			if p.Placement == nil {
+				h.HydrateTaskPlacement(&p)
+				evt.Payload = p
+			}
+		case *state.BotTask:
+			if p != nil && p.Placement == nil {
+				cp := *p
+				h.HydrateTaskPlacement(&cp)
+				evt.Payload = cp
+			}
+		}
+	}
+}
+
 func (h *Hub) broadcast(evt Event) {
+	h.enrichBroadcastEvent(&evt)
 	h.subsMu.Lock()
 	h.eventSeq++
 	evt.Seq = h.eventSeq

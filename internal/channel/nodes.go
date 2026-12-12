@@ -50,6 +50,90 @@ func (s *HTTPServer) handleNodes(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"nodes": s.nodes().List()})
 }
 
+func (s *HTTPServer) handlePatchNode(w http.ResponseWriter, r *http.Request) {
+	p := authPrincipalFromRequest(r)
+	if p.Kind != principalAdmin && (p.Kind != principalDevice || p.isRestrictedDeviceToken()) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "updating node priority requires admin privileges",
+			"code":  "forbidden",
+		})
+		return
+	}
+	nodeID := strings.TrimSpace(r.PathValue("id"))
+	if nodeID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "node id is required"})
+		return
+	}
+	var req struct {
+		PriorityTier   *string `json:"priorityTier,omitempty"`
+		PriorityWeight *int    `json:"priorityWeight,omitempty"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	if req.PriorityTier == nil && req.PriorityWeight == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "priorityTier or priorityWeight is required"})
+		return
+	}
+	if req.PriorityTier != nil {
+		if _, err := protocol.NormalizePriorityTier(*req.PriorityTier); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	if req.PriorityWeight != nil {
+		if err := protocol.ValidatePriorityWeight(*req.PriorityWeight); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+
+	isLocalTarget := strings.EqualFold(nodeID, "local")
+	if !isLocalTarget && s.hub != nil {
+		ns := s.hub.NodeSettings()
+		if (ns.ID != "" && ns.ID == nodeID) || (s.selfHostID() != "" && s.selfHostID() == nodeID) {
+			if _, existsInRemote := s.nodes().Get(nodeID); !existsInRemote {
+				isLocalTarget = true
+			}
+		}
+	}
+	if isLocalTarget {
+		if s.hub == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+			return
+		}
+		if err := s.hub.SetNodePriority(req.PriorityTier, req.PriorityWeight); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		ns := s.hub.NodeSettings()
+		id := ns.ID
+		if id == "" {
+			id = "local"
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id":             id,
+			"name":           ns.Name,
+			"isLocal":        true,
+			"priorityTier":   ns.PriorityTier,
+			"priorityWeight": ns.PriorityWeight,
+		})
+		return
+	}
+
+	updated, err := s.nodes().SetPriority(nodeID, req.PriorityTier, req.PriorityWeight)
+	if err != nil {
+		if errors.Is(err, node.ErrNodeNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
 func (s *HTTPServer) handleNodeWS(w http.ResponseWriter, r *http.Request) {
 	if !s.enforceNodeProtocol(w, r, 0) {
 		return
