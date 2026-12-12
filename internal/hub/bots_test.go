@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -276,5 +277,137 @@ func TestDeleteBotCleansRipplesTargetWorktreeAndCleanWorktrees(t *testing.T) {
 	}
 	if _, err := os.Stat(dirtyTaskBefore.WorktreePath); err != nil {
 		t.Fatalf("expected dirty worktree preserved on DeleteBot (IncludeDirty=false), err=%v", err)
+	}
+}
+
+func TestBotAllowedProjectsCRUDTokensAndPreviewSessionPreserved(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "config")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(cfgDir, "bots.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"bots":[{"id":"alpha","name":"Alpha","harness":"opencode"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := config.Load(tmp, cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(&desktopWorkerFakeHarness{kind: "opencode"})
+	reg.Register(&desktopWorkerFakeHarness{kind: "claude"})
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+
+	if err := h.ValidateCreateBot(context.Background(), CreateBotRequest{
+		ID:              "bad-proj",
+		Name:            "Bad",
+		AllowedProjects: []string{"../evil"},
+	}, false); err == nil {
+		t.Fatal("expected ValidateCreateBot to reject invalid allowedProjects")
+	}
+	if _, err := h.CreateBot(CreateBotRequest{
+		ID:              "bad-proj",
+		Name:            "Bad",
+		AllowedProjects: []string{"bad id"},
+	}); err == nil {
+		t.Fatal("expected CreateBot to reject invalid allowedProjects")
+	}
+
+	created, err := h.CreateBot(CreateBotRequest{
+		ID:              "qa",
+		Name:            "QA Bot",
+		Harness:         "opencode",
+		AllowedProjects: []string{" proj-a ", "proj-b", "proj-a"},
+	})
+	if err != nil {
+		t.Fatalf("CreateBot failed: %v", err)
+	}
+	if !slices.Equal(created.AllowedProjects, []string{"proj-a", "proj-b"}) {
+		t.Fatalf("created AllowedProjects = %v, want [proj-a proj-b]", created.AllowedProjects)
+	}
+
+	// Verify bot token dynamically carries AllowedProjects and sub-bot token inherits them.
+	botTok := h.GetOrIssueBotToken("qa")
+	claims, ok := h.LookupScopedToken(botTok)
+	if !ok || !slices.Equal(claims.AllowedProjects, []string{"proj-a", "proj-b"}) {
+		t.Fatalf("bot token claims AllowedProjects = %v (ok=%v), want [proj-a proj-b]", claims.AllowedProjects, ok)
+	}
+	subTok := h.IssueScopedToken(ScopedTokenClaims{BotID: "qa", TaskID: "tsk_sub_1"})
+	subClaims, ok := h.LookupScopedToken(subTok)
+	if !ok || !slices.Equal(subClaims.AllowedProjects, []string{"proj-a", "proj-b"}) {
+		t.Fatalf("sub-bot token claims AllowedProjects = %v (ok=%v), want [proj-a proj-b]", subClaims.AllowedProjects, ok)
+	}
+
+	// Omitting AllowedProjects on UpdateBot must preserve existing allowlist.
+	updDesc := "Updated QA"
+	stPreserved, err := h.UpdateBot("qa", BotUpdate{Description: &updDesc})
+	if err != nil {
+		t.Fatalf("UpdateBot description failed: %v", err)
+	}
+	if !slices.Equal(stPreserved.AllowedProjects, []string{"proj-a", "proj-b"}) {
+		t.Fatalf("omitted AllowedProjects clobbered allowlist: %v", stPreserved.AllowedProjects)
+	}
+
+	// Invalid AllowedProjects update must fail without mutating state.
+	if _, err := h.UpdateBot("qa", BotUpdate{AllowedProjects: []string{"bad.git"}}); err == nil {
+		t.Fatal("expected UpdateBot to reject invalid allowedProjects")
+	}
+
+	// Updating AllowedProjects persists cleanly via UpdateRaw and updates live bot token claims.
+	stUpdated, err := h.UpdateBot("qa", BotUpdate{AllowedProjects: []string{" proj-c "}})
+	if err != nil {
+		t.Fatalf("UpdateBot allowedProjects failed: %v", err)
+	}
+	if !slices.Equal(stUpdated.AllowedProjects, []string{"proj-c"}) {
+		t.Fatalf("updated AllowedProjects = %v, want [proj-c]", stUpdated.AllowedProjects)
+	}
+	claimsAfter, ok := h.LookupScopedToken(botTok)
+	if !ok || !slices.Equal(claimsAfter.AllowedProjects, []string{"proj-c"}) {
+		t.Fatalf("expected live bot token claims updated to [proj-c], got %v", claimsAfter.AllowedProjects)
+	}
+
+	reloaded, _, err := config.Load(tmp, cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found *config.BotConfig
+	for i := range reloaded.Bots {
+		if reloaded.Bots[i].ID == "qa" {
+			found = &reloaded.Bots[i]
+			break
+		}
+	}
+	if found == nil || !slices.Equal(found.AllowedProjects, []string{"proj-c"}) {
+		t.Fatalf("expected persisted allowedProjects=[proj-c], got %+v", found)
+	}
+
+	// Explicit empty slice clears back to unrestricted.
+	stCleared, err := h.UpdateBot("qa", BotUpdate{AllowedProjects: []string{}})
+	if err != nil {
+		t.Fatalf("UpdateBot clear allowedProjects failed: %v", err)
+	}
+	if len(stCleared.AllowedProjects) != 0 {
+		t.Fatalf("expected cleared AllowedProjects to be empty, got %v", stCleared.AllowedProjects)
+	}
+	claimsCleared, ok := h.LookupScopedToken(botTok)
+	if !ok || len(claimsCleared.AllowedProjects) != 0 {
+		t.Fatalf("expected cleared live bot token claims to be unrestricted, got %v", claimsCleared.AllowedProjects)
+	}
+
+	// ValidateBotUpdate must report SessionWillArchive=false on harness switch.
+	nextH := "claude"
+	preview, err := h.ValidateBotUpdate(context.Background(), "qa", BotUpdate{Harness: &nextH}, false)
+	if err != nil {
+		t.Fatalf("ValidateBotUpdate failed: %v", err)
+	}
+	if !preview.HarnessChanged || preview.SessionWillArchive {
+		t.Fatalf("expected HarnessChanged=true and SessionWillArchive=false, got %+v", preview)
 	}
 }

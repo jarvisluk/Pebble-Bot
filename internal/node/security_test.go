@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -347,4 +349,159 @@ func TestRequiredPermForCallAndOpenTargetHardening(t *testing.T) {
 func mustMarshalJSON(v any) json.RawMessage {
 	b, _ := json.Marshal(v)
 	return b
+}
+
+func TestNodeExecAndFileWorkspaceJailing(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	wsDir := filepath.Join(base, "ws")
+	outsideDir := filepath.Join(base, "outside")
+	prefixTrickDir := filepath.Join(base, "ws-evil")
+	for _, d := range []string{wsDir, outsideDir, prefixTrickDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outsideSecret := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(outsideSecret, []byte("top-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prefixFile := filepath.Join(prefixTrickDir, "leak.txt")
+	if err := os.WriteFile(prefixFile, []byte("prefix-leak"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Symlinks inside wsDir pointing outside: file, dir, and dangling target.
+	symFile := filepath.Join(wsDir, "link-secret.txt")
+	if err := os.Symlink(outsideSecret, symFile); err != nil {
+		t.Fatal(err)
+	}
+	symDir := filepath.Join(wsDir, "link-outside")
+	if err := os.Symlink(outsideDir, symDir); err != nil {
+		t.Fatal(err)
+	}
+	danglingTarget := filepath.Join(outsideDir, "dangling-write.txt")
+	symDangling := filepath.Join(wsDir, "link-dangling.txt")
+	if err := os.Symlink(danglingTarget, symDangling); err != nil {
+		t.Fatal(err)
+	}
+
+	jailed := NewAgent(AgentOptions{
+		NodeID:      "jailed-node",
+		Permissions: []string{PermFiles, PermExec},
+		Workspaces:  []NodeWorkspace{{ID: "main", Name: "Main", Path: wsDir}},
+		Enabled:     false,
+	})
+	defer jailed.Close()
+
+	// 1. Authorized workspace operations succeed.
+	insideFile := filepath.Join(wsDir, "sub", "ok.txt")
+	if res := jailed.fileWrite(mustMarshalJSON(map[string]any{"path": insideFile, "content": "hello"})); !res.OK {
+		t.Fatalf("fileWrite inside workspace failed: %+v", res)
+	}
+	if res := jailed.fileRead(mustMarshalJSON(map[string]any{"path": insideFile})); !res.OK || res.Output != "hello" {
+		t.Fatalf("fileRead inside workspace failed: %+v", res)
+	}
+	if res := jailed.fileList(mustMarshalJSON(map[string]any{"path": wsDir})); !res.OK || !strings.Contains(res.Output, "sub") {
+		t.Fatalf("fileList inside workspace failed: %+v", res)
+	}
+	if res := jailed.execShell(context.Background(), mustMarshalJSON(map[string]any{"command": "pwd", "cwd": wsDir})); !res.OK || res.ExitCode != 0 {
+		t.Fatalf("execShell inside workspace failed: %+v", res)
+	}
+	// Empty cwd defaults cleanly into the authorized workspace.
+	if res := jailed.execShell(context.Background(), mustMarshalJSON(map[string]any{"command": "echo ok"})); !res.OK || !strings.Contains(res.Output, "ok") {
+		t.Fatalf("execShell with empty cwd failed: %+v", res)
+	}
+
+	// 2. Agent scratch temp dir operations succeed.
+	scratchParent, err := nodeScratchParentDir("test-jail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scratchDir, err := os.MkdirTemp(scratchParent, "case-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(scratchDir) })
+	scratchFile := filepath.Join(scratchDir, "note.txt")
+	if res := jailed.fileWrite(mustMarshalJSON(map[string]any{"path": scratchFile, "content": "scratch"})); !res.OK {
+		t.Fatalf("fileWrite in scratch dir failed: %+v", res)
+	}
+	if res := jailed.fileRead(mustMarshalJSON(map[string]any{"path": scratchFile})); !res.OK || res.Output != "scratch" {
+		t.Fatalf("fileRead in scratch dir failed: %+v", res)
+	}
+	if res := jailed.execShell(context.Background(), mustMarshalJSON(map[string]any{"command": "pwd", "cwd": scratchDir})); !res.OK || res.ExitCode != 0 {
+		t.Fatalf("execShell in scratch dir failed: %+v", res)
+	}
+
+	// 3. Paths outside authorized workspaces (absolute, .., prefix trick, symlinks, dangling symlinks) are rejected.
+	blockedReadPaths := []string{
+		outsideSecret,
+		filepath.Join(wsDir, "..", "outside", "secret.txt"),
+		prefixFile,
+		symFile,
+		filepath.Join(symDir, "secret.txt"),
+	}
+	for _, p := range blockedReadPaths {
+		res := jailed.fileRead(mustMarshalJSON(map[string]any{"path": p}))
+		if res.OK || !strings.Contains(res.Error, "outside authorized workspaces") {
+			t.Fatalf("fileRead(%q) expected workspace jail rejection, got %+v", p, res)
+		}
+	}
+
+	blockedListPaths := []string{
+		outsideDir,
+		filepath.Join(wsDir, "..", "outside"),
+		prefixTrickDir,
+		symDir,
+	}
+	for _, p := range blockedListPaths {
+		res := jailed.fileList(mustMarshalJSON(map[string]any{"path": p}))
+		if res.OK || !strings.Contains(res.Error, "outside authorized workspaces") {
+			t.Fatalf("fileList(%q) expected workspace jail rejection, got %+v", p, res)
+		}
+	}
+
+	blockedWritePaths := []string{
+		filepath.Join(outsideDir, "new-dir", "pwn.txt"),
+		filepath.Join(wsDir, "..", "outside", "pwn2.txt"),
+		filepath.Join(prefixTrickDir, "pwn3.txt"),
+		filepath.Join(symDir, "pwn4.txt"),
+		symDangling,
+	}
+	for _, p := range blockedWritePaths {
+		res := jailed.fileWrite(mustMarshalJSON(map[string]any{"path": p, "content": "evil"}))
+		if res.OK || !strings.Contains(res.Error, "outside authorized workspaces") {
+			t.Fatalf("fileWrite(%q) expected workspace jail rejection, got %+v", p, res)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(outsideDir, "new-dir")); !os.IsNotExist(err) {
+		t.Fatalf("blocked fileWrite created directory outside workspace: err=%v", err)
+	}
+	if _, err := os.Stat(danglingTarget); !os.IsNotExist(err) {
+		t.Fatalf("blocked dangling symlink fileWrite created target outside workspace: err=%v", err)
+	}
+
+	for _, badCwd := range []string{outsideDir, filepath.Join(wsDir, "..", "outside"), prefixTrickDir, symDir} {
+		res := jailed.execShell(context.Background(), mustMarshalJSON(map[string]any{"command": "pwd", "cwd": badCwd}))
+		if res.OK || !strings.Contains(res.Error, "outside authorized workspaces") {
+			t.Fatalf("execShell(cwd=%q) expected workspace jail rejection, got %+v", badCwd, res)
+		}
+	}
+
+	// 4. Backward compatibility: node without configured Workspaces remains unrestricted.
+	unrestricted := NewAgent(AgentOptions{
+		NodeID:      "legacy-node",
+		Permissions: []string{PermFiles, PermExec},
+		Enabled:     false,
+	})
+	defer unrestricted.Close()
+
+	if res := unrestricted.fileRead(mustMarshalJSON(map[string]any{"path": outsideSecret})); !res.OK || res.Output != "top-secret" {
+		t.Fatalf("unrestricted node fileRead failed: %+v", res)
+	}
+	if res := unrestricted.execShell(context.Background(), mustMarshalJSON(map[string]any{"command": "pwd", "cwd": outsideDir})); !res.OK || res.ExitCode != 0 {
+		t.Fatalf("unrestricted node execShell failed: %+v", res)
+	}
 }

@@ -273,6 +273,9 @@ func (h *Hub) buildTurnPromptForSession(bot config.BotConfig, prompt string, isF
 		if strings.TrimSpace(memorySnapshot) != "" {
 			prefixParts = append(prefixParts, strings.TrimSpace(memorySnapshot))
 		}
+		if projCtx := strings.TrimSpace(h.BuildBotProjectsContext(bot.ID)); projCtx != "" {
+			prefixParts = append(prefixParts, projCtx)
+		}
 		if h.store != nil {
 			h.lanesMu.RLock()
 			sc := bot.EffectiveSessionContext(h.cfg)
@@ -677,6 +680,9 @@ func (h *Hub) buildCrossHarnessSeedPrompt(
 	var prefixParts []string
 	if strings.TrimSpace(memorySnapshot) != "" {
 		prefixParts = append(prefixParts, strings.TrimSpace(memorySnapshot))
+	}
+	if projCtx := strings.TrimSpace(h.BuildBotProjectsContext(bot.ID)); projCtx != "" {
+		prefixParts = append(prefixParts, projCtx)
 	}
 	if len(seedMsgs) > 0 {
 		prefixParts = append(prefixParts, fmt.Sprintf(

@@ -582,3 +582,156 @@ func TestHTTPProjectsReviewRegressions(t *testing.T) {
 		t.Fatalf("expected ${PREEXISTING_UPSTREAM_VAR} cleared on disk too, still found in bots.json:\n%s", string(diskBytes))
 	}
 }
+
+func TestHTTPProjectsAllowedProjectsEnforcement(t *testing.T) {
+	h, _, ts, tmp := newProjectTestHTTPServer(t)
+
+	alphaRepo := filepath.Join(tmp, "proj-alpha")
+	initChannelRepo(t, alphaRepo, "alpha.txt", "alpha v1\n")
+	betaRepo := filepath.Join(tmp, "proj-beta")
+	initChannelRepo(t, betaRepo, "beta.txt", "beta v1\n")
+
+	for _, p := range []struct {
+		id, name, dir string
+	}{
+		{"alpha", "Alpha", alphaRepo},
+		{"beta", "Beta", betaRepo},
+	} {
+		resp, raw := doProjectReq(t, ts, http.MethodPost, "/api/projects", "master-secret", map[string]any{
+			"id":   p.id,
+			"name": p.name,
+			"initialMount": map[string]any{
+				"nodeId": "local",
+				"path":   p.dir,
+			},
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create project %s = %d: %s", p.id, resp.StatusCode, string(raw))
+		}
+	}
+
+	// Create a restricted bot via HTTP API.
+	createResp, createRaw := doProjectReq(t, ts, http.MethodPost, "/api/bots", "master-secret", map[string]any{
+		"id":              "qa-alpha",
+		"name":            "QA Alpha",
+		"harness":         "opencode",
+		"allowedProjects": []string{"alpha"},
+	})
+	if createResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/bots = %d: %s", createResp.StatusCode, string(createRaw))
+	}
+
+	qaBotTok := h.GetOrIssueBotToken("qa-alpha")
+	qaSubTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "qa-alpha", TaskID: "tsk_sub_qa"})
+	unrestrictedTok := h.GetOrIssueBotToken("coder")
+
+	assertForbiddenProject := func(label, tok, method, urlPath string, body any) {
+		t.Helper()
+		resp, raw := doProjectReq(t, ts, method, urlPath, tok, body)
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s %s %s = %d, want 403 (body=%s)", label, method, urlPath, resp.StatusCode, string(raw))
+		}
+		var errDoc struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal(raw, &errDoc); err != nil || errDoc.Code != "project_forbidden" {
+			t.Fatalf("%s %s %s code = %q, want project_forbidden (body=%s)", label, method, urlPath, errDoc.Code, string(raw))
+		}
+	}
+
+	for _, tc := range []struct {
+		label string
+		tok   string
+	}{
+		{"qa-bot", qaBotTok},
+		{"qa-subbot", qaSubTok},
+	} {
+		// GET /api/projects filters to ONLY allowed projects.
+		resp, raw := doProjectReq(t, ts, http.MethodGet, "/api/projects", tc.tok, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s GET /api/projects = %d: %s", tc.label, resp.StatusCode, string(raw))
+		}
+		var listDoc struct {
+			Projects []hub.ProjectView `json:"projects"`
+		}
+		if err := json.Unmarshal(raw, &listDoc); err != nil {
+			t.Fatal(err)
+		}
+		if len(listDoc.Projects) != 1 || listDoc.Projects[0].Config.ID != "alpha" {
+			t.Fatalf("%s expected filtered list [alpha], got %+v", tc.label, listDoc.Projects)
+		}
+
+		// Allowed project endpoints succeed.
+		for _, okReq := range []struct {
+			method, path string
+			body         any
+		}{
+			{http.MethodGet, "/api/projects/alpha", nil},
+			{http.MethodGet, "/api/projects/alpha/status", nil},
+			{http.MethodGet, "/api/projects/alpha/log?ref=refs/nodes/hub-local/heads/main", nil},
+			{http.MethodGet, "/api/projects/alpha/diff?from=refs/nodes/hub-local/heads/main&to=refs/nodes/hub-local/heads/main", nil},
+			{http.MethodPost, "/api/projects/alpha/sync", map[string]any{"direction": "fetch", "fetchUpstream": false}},
+		} {
+			r, b := doProjectReq(t, ts, okReq.method, okReq.path, tc.tok, okReq.body)
+			if r.StatusCode != http.StatusOK {
+				t.Fatalf("%s %s %s = %d, want 200 (body=%s)", tc.label, okReq.method, okReq.path, r.StatusCode, string(b))
+			}
+		}
+
+		// Disallowed project endpoints return 403 project_forbidden.
+		assertForbiddenProject(tc.label, tc.tok, http.MethodGet, "/api/projects/beta", nil)
+		assertForbiddenProject(tc.label, tc.tok, http.MethodGet, "/api/projects/beta/status", nil)
+		assertForbiddenProject(tc.label, tc.tok, http.MethodGet, "/api/projects/beta/log?ref=refs/nodes/hub-local/heads/main", nil)
+		assertForbiddenProject(tc.label, tc.tok, http.MethodGet, "/api/projects/beta/diff?from=a&to=b", nil)
+		assertForbiddenProject(tc.label, tc.tok, http.MethodPost, "/api/projects/beta/sync", map[string]any{"direction": "fetch"})
+		assertForbiddenProject(tc.label, tc.tok, http.MethodGet, "/api/projects/does-not-exist", nil)
+	}
+
+	// Admin and unrestricted bot tokens remain unrestricted.
+	for _, tc := range []struct {
+		label, tok string
+	}{
+		{"admin", "master-secret"},
+		{"unrestricted-bot", unrestrictedTok},
+	} {
+		resp, raw := doProjectReq(t, ts, http.MethodGet, "/api/projects", tc.tok, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s GET /api/projects = %d: %s", tc.label, resp.StatusCode, string(raw))
+		}
+		var listDoc struct {
+			Projects []hub.ProjectView `json:"projects"`
+		}
+		if err := json.Unmarshal(raw, &listDoc); err != nil {
+			t.Fatal(err)
+		}
+		if len(listDoc.Projects) != 2 {
+			t.Fatalf("%s expected 2 projects, got %d", tc.label, len(listDoc.Projects))
+		}
+		if r, b := doProjectReq(t, ts, http.MethodGet, "/api/projects/beta", tc.tok, nil); r.StatusCode != http.StatusOK {
+			t.Fatalf("%s GET /api/projects/beta = %d: %s", tc.label, r.StatusCode, string(b))
+		}
+	}
+
+	// Live update via PATCH /api/bots/{id} immediately updates bot token scope.
+	patchResp, patchRaw := doProjectReq(t, ts, http.MethodPatch, "/api/bots/qa-alpha", "master-secret", map[string]any{
+		"allowedProjects": []string{"beta"},
+	})
+	if patchResp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH /api/bots/qa-alpha = %d: %s", patchResp.StatusCode, string(patchRaw))
+	}
+	assertForbiddenProject("qa-after-patch", qaBotTok, http.MethodGet, "/api/projects/alpha", nil)
+	if r, b := doProjectReq(t, ts, http.MethodGet, "/api/projects/beta", qaBotTok, nil); r.StatusCode != http.StatusOK {
+		t.Fatalf("qa-after-patch GET /api/projects/beta = %d: %s", r.StatusCode, string(b))
+	}
+
+	// Clearing via explicit empty array restores unrestricted access.
+	clearResp, clearRaw := doProjectReq(t, ts, http.MethodPatch, "/api/bots/qa-alpha", "master-secret", map[string]any{
+		"allowedProjects": []string{},
+	})
+	if clearResp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH clear /api/bots/qa-alpha = %d: %s", clearResp.StatusCode, string(clearRaw))
+	}
+	if r, b := doProjectReq(t, ts, http.MethodGet, "/api/projects/alpha", qaBotTok, nil); r.StatusCode != http.StatusOK {
+		t.Fatalf("qa-after-clear GET /api/projects/alpha = %d: %s", r.StatusCode, string(b))
+	}
+}

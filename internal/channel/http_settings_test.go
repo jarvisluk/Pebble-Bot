@@ -381,7 +381,7 @@ func TestSettingsPatchDryRunValidationAndBotRoutes(t *testing.T) {
 	if err := json.Unmarshal(botDryRec.Body.Bytes(), &botDry); err != nil {
 		t.Fatal(err)
 	}
-	if !botDry.DryRun || !botDry.Valid || !botDry.HarnessChanged || !botDry.SessionWillArchive {
+	if !botDry.DryRun || !botDry.Valid || !botDry.HarnessChanged || botDry.SessionWillArchive {
 		t.Fatalf("unexpected bot dryRun output: %+v", botDry)
 	}
 	if botB, _ := h.GetBot("b"); botB.Harness != "opencode" {

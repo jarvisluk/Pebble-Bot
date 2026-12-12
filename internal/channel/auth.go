@@ -24,15 +24,23 @@ const (
 )
 
 type authPrincipal struct {
-	Kind       principalKind
-	TokenID    string
-	NodeID     string
-	Scopes     []string
-	BotID      string
-	TaskID     string
-	DeviceID   string
-	Role       string
-	CanApprove bool
+	Kind            principalKind
+	TokenID         string
+	NodeID          string
+	Scopes          []string
+	BotID           string
+	TaskID          string
+	DeviceID        string
+	Role            string
+	CanApprove      bool
+	AllowedProjects []string
+}
+
+func (p authPrincipal) canAccessProject(projectID string) bool {
+	if p.Kind != principalScoped {
+		return true
+	}
+	return config.AllowedProjectsPermit(p.AllowedProjects, projectID)
 }
 
 const authPrincipalKey ctxKey = 2
@@ -79,12 +87,13 @@ func (s *HTTPServer) authenticateRequest(r *http.Request, tunneled bool) (authPr
 		if s.hub != nil {
 			if claims, ok := s.hub.LookupScopedToken(got); ok {
 				p := authPrincipal{
-					Kind:       principalScoped,
-					BotID:      claims.BotID,
-					TaskID:     claims.TaskID,
-					DeviceID:   claims.DeviceID,
-					Role:       claims.Role,
-					CanApprove: claims.CanApprove,
+					Kind:            principalScoped,
+					BotID:           claims.BotID,
+					TaskID:          claims.TaskID,
+					DeviceID:        claims.DeviceID,
+					Role:            claims.Role,
+					CanApprove:      claims.CanApprove,
+					AllowedProjects: config.CloneAllowedProjects(claims.AllowedProjects),
 				}
 				if !scopedTokenAllowsRequest(p, r.Method, r.URL.Path) {
 					return authPrincipal{}, http.StatusForbidden, false
