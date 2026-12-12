@@ -349,6 +349,7 @@ internal val zhStrings: Map<String, String> = mapOf(
     "devicesMobileEntries" to "移动入口",
     "devicesMoveDown" to "下移优先级",
     "devicesMoveUp" to "上移优先级",
+    "devicesNoConflicts" to "暂无文件冲突",
     "devicesNoOtherNodes" to "暂无其他执行设备",
     "devicesOfflineHost" to "离线",
     "devicesOpenDesktop" to "打开远程桌面",

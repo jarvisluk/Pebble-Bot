@@ -44,7 +44,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -95,6 +94,7 @@ import ai.pebble.android.ui.theme.ConfirmItem
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleDimens
+import ai.pebble.android.ui.theme.PebbleSwitch
 import ai.pebble.android.ui.theme.SectionCard
 import ai.pebble.android.ui.theme.SectionHeader
 import ai.pebble.android.ui.theme.StatusTextBanner
@@ -275,7 +275,7 @@ internal fun RoutinesBlock(
                                     )
                                 }
                             }
-                            Switch(
+                            PebbleSwitch(
                                 checked = rt.enabled == true,
                                 onCheckedChange = { enabled ->
                                     scope.launch {

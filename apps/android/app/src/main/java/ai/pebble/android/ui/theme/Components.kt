@@ -32,6 +32,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarColors
@@ -456,4 +458,27 @@ fun BotAppearancePicker(
             modifier = Modifier.fillMaxWidth(),
         )
     }
+}
+
+@Composable
+fun PebbleSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val p = LocalPalette.current
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        modifier = modifier,
+        enabled = enabled,
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = Color.White,
+            checkedTrackColor = p.sageInk,
+            uncheckedThumbColor = Color.White,
+            uncheckedTrackColor = p.s3,
+            uncheckedBorderColor = Color.Transparent,
+        ),
+    )
 }

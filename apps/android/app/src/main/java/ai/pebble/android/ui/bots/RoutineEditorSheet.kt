@@ -21,7 +21,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -48,6 +47,7 @@ import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleDimens
 import ai.pebble.android.ui.theme.PebbleFont
+import ai.pebble.android.ui.theme.PebbleSwitch
 import ai.pebble.android.ui.theme.ScrollEdgeDivider
 import ai.pebble.android.ui.theme.StatusTextBanner
 import ai.pebble.android.ui.theme.pebbleFieldColors
@@ -433,7 +433,7 @@ internal fun RoutineEditorSheet(
             if (mode != RoutineMode.WEBHOOK) {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(store.t("rtAllowWebhook"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
-                    Switch(checked = webhookTrigger, onCheckedChange = { webhookTrigger = it })
+                    PebbleSwitch(checked = webhookTrigger, onCheckedChange = { webhookTrigger = it })
                 }
             }
 
@@ -454,7 +454,7 @@ internal fun RoutineEditorSheet(
                 if (secretSet) {
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(store.t("rtWebhookClearSecret"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
-                        Switch(checked = clearSecret, onCheckedChange = { clearSecret = it; if (it) secret = "" })
+                        PebbleSwitch(checked = clearSecret, onCheckedChange = { clearSecret = it; if (it) secret = "" })
                     }
                 }
             }
@@ -518,7 +518,7 @@ internal fun RoutineEditorSheet(
 
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(store.t("rtEnabled"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
-                Switch(checked = enabled, onCheckedChange = { enabled = it })
+                PebbleSwitch(checked = enabled, onCheckedChange = { enabled = it })
             }
 
             Spacer(Modifier.height(16.dp))

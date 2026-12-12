@@ -349,6 +349,7 @@ internal val enStrings: Map<String, String> = mapOf(
     "devicesMobileEntries" to "Mobile Access",
     "devicesMoveDown" to "Move down priority",
     "devicesMoveUp" to "Move up priority",
+    "devicesNoConflicts" to "No file conflicts",
     "devicesNoOtherNodes" to "No execution devices connected",
     "devicesOfflineHost" to "Offline",
     "devicesOpenDesktop" to "Open Remote Desktop",

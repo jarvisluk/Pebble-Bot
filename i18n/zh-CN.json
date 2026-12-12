@@ -2117,6 +2117,7 @@
     "ctxWaterlineLabel": "上下文水位",
     "ctxWaterlineTtl": "缓存窗口 {ttl}",
     "customColorHex": "自定义颜色 HEX",
+    "devicesNoConflicts": "暂无文件冲突",
     "downloadSuccess": "已下载文件",
     "hotkeyEsc": "Esc",
     "hotkeyTab": "Tab",

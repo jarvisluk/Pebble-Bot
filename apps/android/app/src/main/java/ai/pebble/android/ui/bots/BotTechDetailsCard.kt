@@ -17,7 +17,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -44,6 +43,7 @@ import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleDimens
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
+import ai.pebble.android.ui.theme.PebbleSwitch
 import ai.pebble.android.ui.theme.SectionCard
 import ai.pebble.android.ui.theme.pebbleFieldColors
 import kotlinx.coroutines.launch
@@ -373,7 +373,7 @@ internal fun BotTechDetailsCard(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(store.t("privateSessions"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
-                        Switch(checked = editPrivate, onCheckedChange = { onEditPrivateChange(it) })
+                        PebbleSwitch(checked = editPrivate, onCheckedChange = { onEditPrivateChange(it) })
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(store.t("botRecentMessagesLabel"), color = p.text2, fontSize = PebbleFont.secondary)

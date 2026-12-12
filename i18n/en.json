@@ -2117,6 +2117,7 @@
     "ctxWaterlineLabel": "Context",
     "ctxWaterlineTtl": "Cache TTL {ttl}",
     "customColorHex": "Custom Hex Color",
+    "devicesNoConflicts": "No file conflicts",
     "downloadSuccess": "File downloaded",
     "hotkeyEsc": "Esc",
     "hotkeyTab": "Tab",
