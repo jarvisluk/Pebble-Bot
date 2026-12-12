@@ -193,7 +193,6 @@ CREATE TABLE IF NOT EXISTS memory_docs (
   sha256         TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_memory_docs_scope_bot ON memory_docs(scope, bot_id, status);
-CREATE INDEX IF NOT EXISTS idx_memory_docs_project   ON memory_docs(scope, project_id, status);
 CREATE INDEX IF NOT EXISTS idx_memory_docs_type      ON memory_docs(doc_type, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS memory_chunks (

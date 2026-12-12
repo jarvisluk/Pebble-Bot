@@ -455,3 +455,46 @@ func TestStageMessageAndBotLatestStagePersistence(t *testing.T) {
 		t.Fatalf("expected latestStage to be deleted")
 	}
 }
+
+func TestLegacyMemoryDocsProjectColumnMigration(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	dbFile := filepath.Join(dir, "hub.db")
+	rawDB, err := sql.Open("sqlite", dbFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Pre-project_id memory_docs schema (as shipped before project memory scope).
+	_, err = rawDB.Exec(`
+		CREATE TABLE memory_docs (
+			doc_id TEXT PRIMARY KEY,
+			path TEXT NOT NULL UNIQUE,
+			scope TEXT NOT NULL DEFAULT 'global',
+			bot_id TEXT NOT NULL DEFAULT '',
+			doc_type TEXT NOT NULL DEFAULT 'item',
+			kind TEXT NOT NULL DEFAULT '',
+			title TEXT NOT NULL DEFAULT '',
+			body TEXT NOT NULL DEFAULT '',
+			why TEXT NOT NULL DEFAULT '',
+			tags_json TEXT NOT NULL DEFAULT '[]',
+			status TEXT NOT NULL DEFAULT 'active',
+			pin INTEGER NOT NULL DEFAULT 0,
+			updated_at TEXT NOT NULL DEFAULT ''
+		);
+	`)
+	_ = rawDB.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := NewStore(filepath.Join(dir, "sessions.json"))
+	if err != nil {
+		t.Fatalf("NewStore on legacy memory_docs db: %v", err)
+	}
+	defer st.Close()
+
+	var idxName string
+	if err := st.db.QueryRow(`SELECT name FROM sqlite_master WHERE type='index' AND name='idx_memory_docs_project'`).Scan(&idxName); err != nil {
+		t.Fatalf("expected idx_memory_docs_project after migration: %v", err)
+	}
+}
