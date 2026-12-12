@@ -143,7 +143,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 	defer p.clearTurn()
 
 	mode := EffectivePermissionMode(opts)
-	approvalPolicy, _, sandboxPolicyType := codexPolicies(mode)
+	approvalPolicy, _, sandboxPolicyType := codexPoliciesWithSandbox(mode, opts.WorkspaceSandbox)
 
 	cwd := bot.Workspace
 	if cwd == "" {
@@ -574,12 +574,19 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 }
 
 func codexExecModeArgs(mode string) []string {
+	return codexExecModeArgsWithSandbox(mode, false)
+}
+
+func codexExecModeArgsWithSandbox(mode string, workspaceSandbox bool) []string {
 	switch mode {
 	case config.PermissionModeAsk:
 		return []string{"--sandbox", "workspace-write"}
 	case config.PermissionModePlan:
 		return []string{"--sandbox", "read-only"}
 	default:
+		if workspaceSandbox {
+			return []string{"--sandbox", "workspace-write"}
+		}
 		return []string{"--full-auto"}
 	}
 }
@@ -593,7 +600,7 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 		args = append(args, "resume", opts.SessionID)
 	}
 	args = append(args, "--json")
-	args = append(args, codexExecModeArgs(mode)...)
+	args = append(args, codexExecModeArgsWithSandbox(mode, opts.WorkspaceSandbox)...)
 	if m := strings.TrimSpace(bot.Model); m != "" && m != "default" {
 		args = append(args, "--model", m)
 	}

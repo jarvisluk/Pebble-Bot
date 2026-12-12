@@ -25,13 +25,14 @@ type ClaudeHarness struct {
 
 type claudeProc struct {
 	*lineProc
-	binary         string
-	workspace      string
-	model          string
-	sessionID      string
-	permissionMode string
-	hasPromptTool  bool
-	envDigest      string
+	binary           string
+	workspace        string
+	model            string
+	sessionID        string
+	permissionMode   string
+	hasPromptTool    bool
+	workspaceSandbox bool
+	envDigest        string
 }
 
 type claudeUsage struct {
@@ -120,12 +121,72 @@ func (h *ClaudeHarness) PermissionCapabilities() PermissionCapabilities {
 			config.PermissionModeAsk,
 			config.PermissionModePlan,
 		},
-		InteractiveApproval: true,
-		SupportsAllowAlways: true,
+		InteractiveApproval:   true,
+		SupportsAllowAlways:   true,
+		SupportsNativeSandbox: true,
 	}
 }
 
 func (h *ClaudeHarness) SupportsCompact() bool { return true }
+
+const claudeWorkspaceSandboxSettingsJSON = `{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true}}`
+
+// applyClaudeWorkspaceSandboxArgs injects Claude Code's native OS sandbox
+// setting via --settings JSON when enabled is true, safely merging with any
+// pre-existing --settings JSON object or file argument.
+func applyClaudeWorkspaceSandboxArgs(args []string, enabled bool) []string {
+	if !enabled {
+		return args
+	}
+	out := append([]string(nil), args...)
+	for i := 0; i < len(out); i++ {
+		switch {
+		case out[i] == "--settings" && i+1 < len(out):
+			if merged, ok := mergeClaudeSandboxSettingsValue(out[i+1]); ok {
+				out[i+1] = merged
+				return out
+			}
+		case strings.HasPrefix(out[i], "--settings="):
+			raw := strings.TrimPrefix(out[i], "--settings=")
+			if merged, ok := mergeClaudeSandboxSettingsValue(raw); ok {
+				out[i] = "--settings=" + merged
+				return out
+			}
+		}
+	}
+	return append(out, "--settings", claudeWorkspaceSandboxSettingsJSON)
+}
+
+func mergeClaudeSandboxSettingsValue(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return claudeWorkspaceSandboxSettingsJSON, true
+	}
+	data := []byte(trimmed)
+	if !strings.HasPrefix(trimmed, "{") {
+		fileBytes, err := os.ReadFile(trimmed)
+		if err != nil {
+			return "", false
+		}
+		data = fileBytes
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil || doc == nil {
+		return "", false
+	}
+	sandbox, _ := doc["sandbox"].(map[string]any)
+	if sandbox == nil {
+		sandbox = make(map[string]any)
+	}
+	sandbox["enabled"] = true
+	sandbox["autoAllowBashIfSandboxed"] = true
+	doc["sandbox"] = sandbox
+	merged, err := json.Marshal(doc)
+	if err != nil {
+		return "", false
+	}
+	return string(merged), true
+}
 
 func claudeCLIPermMode(mode string) string {
 	switch mode {
@@ -247,6 +308,7 @@ func (h *ClaudeHarness) proc(opts RunOptions) (*claudeProc, func(), error) {
 				p.sessionID == opts.SessionID &&
 				p.permissionMode == mode &&
 				p.hasPromptTool == needPromptTool &&
+				p.workspaceSandbox == opts.WorkspaceSandbox &&
 				p.envDigest == envDigest
 		},
 		func() (*claudeProc, error) {
@@ -320,6 +382,7 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 	if needPromptTool {
 		args = append(args, "--permission-prompt-tool", "stdio")
 	}
+	args = applyClaudeWorkspaceSandboxArgs(args, opts.WorkspaceSandbox)
 	if !textOnly {
 		appendPrompt := strings.TrimSpace(opts.SystemPromptAppend)
 		if appendPrompt == "" && skipWorkspaceWrites && !isComputerUse {
@@ -353,14 +416,15 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 		return nil, err
 	}
 	return &claudeProc{
-		lineProc:       lp,
-		binary:         bin,
-		workspace:      bot.Workspace,
-		model:          bot.Model,
-		sessionID:      opts.SessionID,
-		permissionMode: mode,
-		hasPromptTool:  needPromptTool,
-		envDigest:      poolEnvDigest(opts),
+		lineProc:         lp,
+		binary:           bin,
+		workspace:        bot.Workspace,
+		model:            bot.Model,
+		sessionID:        opts.SessionID,
+		permissionMode:   mode,
+		hasPromptTool:    needPromptTool,
+		workspaceSandbox: opts.WorkspaceSandbox,
+		envDigest:        poolEnvDigest(opts),
 	}, nil
 }
 
