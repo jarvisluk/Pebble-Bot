@@ -557,6 +557,7 @@ struct StageRippleView: View {
     private func memberRow(_ member: BotTask, fill: Color) -> some View {
         let vis = taskStatusVisual(member.status, palette: p)
         let alias = (member.alias ?? "").isEmpty ? member.displayTitle : "@\(member.alias!)"
+        let routing = taskRoutingDisplay(for: member.placement, nodes: hub.nodes, hub: hub)
         let activeTool = member.status == "running" ? (hub.taskTools[member.id] ?? "") : ""
         let meta = [
             member.role,
@@ -586,6 +587,13 @@ struct StageRippleView: View {
                 Spacer(minLength: 4)
 
                 Tag(text: taskStatusText(member.status, hub: hub), bg: vis.bg, fg: vis.fg)
+            }
+
+            if let routing {
+                TaskRoutingInlineView(
+                    routing: routing,
+                    neutralBg: inWideStage ? p.card : p.s1
+                )
             }
 
             if !meta.isEmpty {

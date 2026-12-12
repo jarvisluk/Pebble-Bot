@@ -18,6 +18,43 @@ func taskDeviceLabel(_ deviceId: String?, nodes: [NodeInfo]) -> String? {
 }
 
 @MainActor
+func taskRoutingDisplay(
+    for placement: TaskPlacementView?,
+    nodes: [NodeInfo],
+    hub: HubStore
+) -> TaskRoutingInfo? {
+    TaskRoutingInfo.resolve(placement: placement, nodes: nodes) { key, vars in
+        hub.t(key, vars)
+    }
+}
+
+struct TaskRoutingInlineView: View {
+    @Environment(\.palette) private var p
+    var routing: TaskRoutingInfo
+    var neutralBg: Color? = nil
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(routing.modeLabel)
+                .font(AppFont.font(.caption, weight: .semibold))
+                .foregroundStyle(routing.isRemote ? p.lilacInk : p.text2)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(routing.isRemote ? p.lilac : (neutralBg ?? p.s1), in: Capsule())
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            if let summary = routing.summary {
+                Text(summary)
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.text2)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+    }
+}
+
+@MainActor
 func taskStatusVisual(_ status: String, palette p: Palette) -> (fg: Color, bg: Color) {
     switch status {
     case "running":
@@ -248,6 +285,7 @@ struct BotChatTaskStrip: View {
     private func taskCapsule(_ task: BotTask) -> some View {
         let vis = taskStatusVisual(task.status, palette: p)
         let deviceLabel = taskDeviceLabel(task.deviceId, nodes: hub.nodes)
+        let routing = taskRoutingDisplay(for: task.placement, nodes: hub.nodes, hub: hub)
         let activeTool = task.status == "running" ? (hub.taskTools[task.id] ?? "") : ""
         let harness = (task.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -269,7 +307,29 @@ struct BotChatTaskStrip: View {
                     .lineLimit(1)
                     .frame(maxWidth: 160, alignment: .leading)
 
-                if let deviceLabel {
+                if let routing {
+                    Text(routing.modeLabel)
+                        .font(AppFont.font(.caption, weight: .medium))
+                        .foregroundStyle(routing.isRemote ? p.lilacInk : p.text2)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(routing.isRemote ? p.lilac : p.s1, in: Capsule())
+                        .lineLimit(1)
+                    if let summary = routing.summary {
+                        Text(summary)
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.text2)
+                            .lineLimit(1)
+                    } else if let deviceLabel {
+                        Text(deviceLabel)
+                            .font(AppFont.font(.caption, weight: .medium))
+                            .foregroundStyle(p.lilacInk)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(p.lilac, in: Capsule())
+                            .lineLimit(1)
+                    }
+                } else if let deviceLabel {
                     Text(deviceLabel)
                         .font(AppFont.font(.caption, weight: .medium))
                         .foregroundStyle(p.lilacInk)
@@ -421,6 +481,7 @@ struct BotTasksSection: View {
     private func taskRow(_ task: BotTask) -> some View {
         let vis = taskStatusVisual(task.status, palette: p)
         let deviceLabel = taskDeviceLabel(task.deviceId, nodes: hub.nodes)
+        let routing = taskRoutingDisplay(for: task.placement, nodes: hub.nodes, hub: hub)
         let activeTool = task.status == "running" ? (hub.taskTools[task.id] ?? "") : ""
         let dur = formatDurationMs(task.durationMs)
         let stamp = formatShortTime(task.startedAt ?? task.createdAt)
@@ -443,10 +504,25 @@ struct BotTasksSection: View {
                         .foregroundStyle(p.text)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    if let deviceLabel {
+                    if let routing {
+                        if !routing.isSplit, let deviceLabel {
+                            Tag(text: deviceLabel, bg: p.lilac, fg: p.lilacInk)
+                        }
+                        Tag(
+                            text: routing.modeLabel,
+                            bg: routing.isRemote ? p.lilac : p.s1,
+                            fg: routing.isRemote ? p.lilacInk : p.text2
+                        )
+                    } else if let deviceLabel {
                         Tag(text: deviceLabel, bg: p.lilac, fg: p.lilacInk)
                     }
                     Tag(text: taskStatusText(task.status, hub: hub), bg: vis.bg, fg: vis.fg)
+                }
+                if let summary = routing?.summary {
+                    Text(summary)
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.text2)
+                        .lineLimit(1)
                 }
                 if !meta.isEmpty {
                     Text(meta)

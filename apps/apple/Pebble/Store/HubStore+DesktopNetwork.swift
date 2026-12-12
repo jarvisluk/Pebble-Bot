@@ -39,6 +39,26 @@ extension HubStore {
         nodes = d.nodes ?? []
     }
 
+    func updateNodePriority(nodeId: String, priorityTier: String, priorityWeight: Int? = nil) async throws {
+        let normTier = NodePriorityTiers.normalize(priorityTier)
+        let data = try await performAPI {
+            try await $0.patchNodePriority(id: nodeId, priorityTier: normTier, priorityWeight: priorityWeight)
+        }
+        if let updatedNode = try? JSONDecoder().decode(NodeInfo.self, from: data),
+           !updatedNode.id.isEmpty,
+           let idx = nodes.firstIndex(where: { $0.id == updatedNode.id }) {
+            nodes[idx] = updatedNode
+        } else if let localSnap = try? JSONDecoder().decode(NodeSettingsSnapshot.self, from: data),
+                  localSnap.priorityTier != nil {
+            if var cur = settings {
+                cur.node = localSnap
+                settings = cur
+            }
+        } else {
+            _ = try? await refreshNodes()
+        }
+    }
+
     private func applyRotatedAPIToken(_ newTok: String?) {
         guard let tok = newTok, !tok.isEmpty, tok != authToken else { return }
         authToken = tok
@@ -319,7 +339,11 @@ extension HubStore {
     }
 
     func fetchClusterStatus() async throws -> ClusterStatus {
-        try await callAPI("/api/cluster/status")
+        let st: ClusterStatus = try await callAPI("/api/cluster/status")
+        if let m = st.mesh {
+            meshStatus = m
+        }
+        return st
     }
 
     func previewClusterJoin(_ request: ClusterJoinPreviewRequest) async throws -> ClusterJoinPreviewResponse {
