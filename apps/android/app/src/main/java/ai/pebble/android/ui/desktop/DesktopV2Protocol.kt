@@ -230,19 +230,33 @@ object DesktopV2Protocol {
         length: Int,
         dst: ByteBuffer,
     ): Int {
-        if (length <= 4 || dst.remaining() < length) return -1
-        val count = validateLengthPrefixedNalus(src, offset, length)
-        if (count <= 0) return -1
+        if (offset < 0 || length <= 4 || offset + length > src.size || dst.remaining() < length) return -1
+        val startPos = dst.position()
         val end = offset + length
         var pos = offset
+        var count = 0
         while (pos < end) {
-            val nalLen = u32be(src, pos).toInt()
+            if (pos + 4 > end) {
+                dst.position(startPos)
+                return -1
+            }
+            val nalLen = u32be(src, pos)
+            if (nalLen <= 0L || pos.toLong() + 4L + nalLen > end.toLong()) {
+                dst.position(startPos)
+                return -1
+            }
+            val lenInt = nalLen.toInt()
             dst.put(0x00.toByte())
             dst.put(0x00.toByte())
             dst.put(0x00.toByte())
             dst.put(0x01.toByte())
-            dst.put(src, pos + 4, nalLen)
-            pos += 4 + nalLen
+            dst.put(src, pos + 4, lenInt)
+            pos += 4 + lenInt
+            count += 1
+        }
+        if (count <= 0 || pos != end) {
+            dst.position(startPos)
+            return -1
         }
         return length
     }
@@ -289,6 +303,9 @@ object DesktopV2Protocol {
         }
     }
 
+    fun isNodeDesktopTarget(target: String): Boolean =
+        target.trim().startsWith("node:", ignoreCase = true)
+
     fun buildFallbackLadder(
         supportsV2: Boolean,
         supportsV2Hevc: Boolean,
@@ -296,9 +313,10 @@ object DesktopV2Protocol {
         supportsV1Hevc: Boolean,
         isLocalTarget: Boolean,
         clientHwHevc: Boolean,
+        supportsV2RemoteVideo: Boolean = false,
     ): List<DesktopTransportTier> {
         if (supportsV2) {
-            if (!isLocalTarget) {
+            if (!isLocalTarget && !supportsV2RemoteVideo) {
                 return listOf(DesktopTransportTier.V2_JPEG, DesktopTransportTier.DEGRADED_POLLING)
             }
             val list = ArrayList<DesktopTransportTier>(4)

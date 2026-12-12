@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tailscale/tailcat"
@@ -21,15 +22,20 @@ import (
 const (
 	Port = 3789
 
-	tailcatDialAttemptTimeout = 3 * time.Second
-	tailcatReconnectTimeout   = 15 * time.Second
-	tailcatMinReconnectGap    = 3 * time.Second
+	tailcatDialAttemptTimeout  = 8 * time.Second
+	tailcatReconnectTimeout    = 15 * time.Second
+	tailcatMinReconnectGap     = 3 * time.Second
+	tailcatRecentTrafficWindow = 10 * time.Second
 )
 
 type tailcatClientIface interface {
 	Ping(ctx context.Context) error
 	DialTCPPort(ctx context.Context, port uint16) (net.Conn, error)
 	Close() error
+}
+
+type directPathNudger interface {
+	NudgeDirectPath(ctx context.Context)
 }
 
 type realTailcatClient struct {
@@ -49,15 +55,29 @@ func (r *realTailcatClient) Close() error {
 	return r.c.Close()
 }
 
+func (r *realTailcatClient) NudgeDirectPath(ctx context.Context) {
+	if r == nil || r.c == nil {
+		return
+	}
+	pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	_, _ = r.c.DiscoPing(pctx)
+}
+
 type managedTailcatClient struct {
-	newClient          func() tailcatClientIface
-	port               uint16
-	dialAttemptTimeout time.Duration
-	reconnectTimeout   time.Duration
-	minReconnectGap    time.Duration
+	newClient            func() tailcatClientIface
+	port                 uint16
+	dialAttemptTimeout   time.Duration
+	reconnectTimeout     time.Duration
+	minReconnectGap      time.Duration
+	recentTrafficWindow  time.Duration
 
 	lifeCtx    context.Context
 	lifeCancel context.CancelFunc
+
+	activeGen      atomic.Uint64
+	activeConns    atomic.Int64
+	lastReadUnixNs atomic.Int64
 
 	mu               sync.Mutex
 	client           tailcatClientIface
@@ -66,6 +86,35 @@ type managedTailcatClient struct {
 	lastReconnectAt  time.Time
 	lastReconnectErr error
 	closed           bool
+}
+
+type trackedTailcatConn struct {
+	net.Conn
+	m      *managedTailcatClient
+	gen    uint64
+	closed atomic.Bool
+}
+
+func (c *trackedTailcatConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 && c.m.activeGen.Load() == c.gen {
+		c.m.lastReadUnixNs.Store(time.Now().UnixNano())
+	}
+	return n, err
+}
+
+func (c *trackedTailcatConn) Close() error {
+	if c.closed.CompareAndSwap(false, true) && c.m.activeGen.Load() == c.gen {
+		c.m.activeConns.Add(-1)
+	}
+	return c.Conn.Close()
+}
+
+func (c *trackedTailcatConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
 }
 
 func newManagedTailcatClient(
@@ -82,17 +131,44 @@ func newManagedTailcatClient(
 		return nil, fmt.Errorf("tailcat: server unreachable: %w", err)
 	}
 	lifeCtx, lifeCancel := context.WithCancel(context.Background())
-	return &managedTailcatClient{
-		newClient:          newClient,
-		port:               port,
-		dialAttemptTimeout: tailcatDialAttemptTimeout,
-		reconnectTimeout:   tailcatReconnectTimeout,
-		minReconnectGap:    tailcatMinReconnectGap,
-		lifeCtx:            lifeCtx,
-		lifeCancel:         lifeCancel,
-		client:             initial,
-		gen:                1,
-	}, nil
+	m := &managedTailcatClient{
+		newClient:           newClient,
+		port:                port,
+		dialAttemptTimeout:  tailcatDialAttemptTimeout,
+		reconnectTimeout:    tailcatReconnectTimeout,
+		minReconnectGap:     tailcatMinReconnectGap,
+		recentTrafficWindow: tailcatRecentTrafficWindow,
+		lifeCtx:             lifeCtx,
+		lifeCancel:          lifeCancel,
+		client:              initial,
+		gen:                 1,
+	}
+	m.activeGen.Store(1)
+	if nudger, ok := initial.(directPathNudger); ok {
+		go nudger.NudgeDirectPath(lifeCtx)
+	}
+	return m, nil
+}
+
+func (m *managedTailcatClient) wrapConn(conn net.Conn, gen uint64) net.Conn {
+	if m.activeGen.Load() == gen {
+		m.activeConns.Add(1)
+	}
+	return &trackedTailcatConn{Conn: conn, m: m, gen: gen}
+}
+
+func (m *managedTailcatClient) hasRecentInboundTraffic(gen uint64) bool {
+	if m.recentTrafficWindow <= 0 {
+		return false
+	}
+	if m.activeGen.Load() != gen || m.activeConns.Load() <= 0 {
+		return false
+	}
+	last := m.lastReadUnixNs.Load()
+	if last <= 0 {
+		return false
+	}
+	return time.Since(time.Unix(0, last)) < m.recentTrafficWindow
 }
 
 func (m *managedTailcatClient) currentClient(dctx context.Context) (tailcatClientIface, uint64, error) {
@@ -131,10 +207,23 @@ func (m *managedTailcatClient) Dial(dctx context.Context) (net.Conn, error) {
 	conn, err := cli.DialTCPPort(attemptCtx, m.port)
 	cancel()
 	if err == nil {
-		return conn, nil
+		return m.wrapConn(conn, gen), nil
 	}
 	if dctx.Err() != nil {
 		return nil, dctx.Err()
+	}
+
+	if m.hasRecentInboundTraffic(gen) {
+		retryConn, rerr := cli.DialTCPPort(dctx, m.port)
+		if rerr == nil {
+			return m.wrapConn(retryConn, gen), nil
+		}
+		if dctx.Err() != nil {
+			return nil, dctx.Err()
+		}
+		if m.hasRecentInboundTraffic(gen) {
+			return nil, rerr
+		}
 	}
 
 	if rerr := m.reconnect(dctx, gen); rerr != nil {
@@ -144,11 +233,15 @@ func (m *managedTailcatClient) Dial(dctx context.Context) (net.Conn, error) {
 		return nil, err
 	}
 
-	cli2, _, err := m.currentClient(dctx)
+	cli2, gen2, err := m.currentClient(dctx)
 	if err != nil {
 		return nil, err
 	}
-	return cli2.DialTCPPort(dctx, m.port)
+	conn2, err := cli2.DialTCPPort(dctx, m.port)
+	if err != nil {
+		return nil, err
+	}
+	return m.wrapConn(conn2, gen2), nil
 }
 
 func (m *managedTailcatClient) reconnect(dctx context.Context, failedGen uint64) error {
@@ -208,6 +301,9 @@ func (m *managedTailcatClient) reconnect(dctx context.Context, failedGen uint64)
 			m.client = nextCli
 			m.gen++
 			newGen = m.gen
+			m.activeGen.Store(newGen)
+			m.activeConns.Store(0)
+			m.lastReadUnixNs.Store(0)
 			m.lastReconnectAt = now
 			m.lastReconnectErr = nil
 		} else {
@@ -222,6 +318,9 @@ func (m *managedTailcatClient) reconnect(dctx context.Context, failedGen uint64)
 		if oldCli != nil {
 			log.Printf("[tailcat] reconnected tunnel after dial failure (gen=%d)", newGen)
 			_ = oldCli.Close()
+			if nudger, ok := nextCli.(directPathNudger); ok {
+				go nudger.NudgeDirectPath(m.lifeCtx)
+			}
 		} else {
 			_ = nextCli.Close()
 		}
@@ -381,6 +480,9 @@ func ServeForward(ctx context.Context, ln net.Listener, dial func(context.Contex
 			return ctx.Err()
 		}
 		go func() {
+			if tc, ok := c.(*net.TCPConn); ok {
+				_ = tc.SetNoDelay(true)
+			}
 			dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cancel()
 			remote, err := dial(dctx)

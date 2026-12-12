@@ -570,8 +570,12 @@ func (h *StreamHub) Subscribe(
 	cachedCtrl := st.ctrl
 	needLiveIDR := false
 	if st.lastV1IDR != nil {
+		replayChunk := *st.lastV1IDR
+		if len(replayChunk.Data) == 0 && len(replayChunk.AVCCData) > 0 {
+			replayChunk.Data = avccToAnnexB(replayChunk.AVCCData, replayChunk.ParamSets)
+		}
 		liveAhead := st.lastSeq > st.lastV1IDRSeq
-		sub.queue.SeedReplay(*st.lastV1IDR, liveAhead)
+		sub.queue.SeedReplay(replayChunk, liveAhead)
 		needLiveIDR = liveAhead
 	} else if !created && cachedCtrl != nil {
 		needLiveIDR = true
@@ -800,6 +804,9 @@ func (h *StreamHub) SubscribeV2(
 
 func (st *sharedVideoStream) setSubscriberBitrate(subID uint64, kbps int) {
 	floorKbps, _, ceilKbps := PresetBitrateBounds(st.key.preset)
+	if st.key.preset == "low" && floorKbps > 300 {
+		floorKbps = 300
+	}
 	if kbps < floorKbps {
 		kbps = floorKbps
 	}
@@ -1000,6 +1007,20 @@ func configFingerprint(codecName string, meta *H264Meta, paramSets [][]byte, cod
 	return b.String()
 }
 
+type lazyAnnexBCtxKey struct{}
+
+func withLazyAnnexB(ctx context.Context) context.Context {
+	return context.WithValue(ctx, lazyAnnexBCtxKey{}, true)
+}
+
+func lazyAnnexBFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(lazyAnnexBCtxKey{}).(bool)
+	return v
+}
+
 func (h *StreamHub) runShared(ctx context.Context, st *sharedVideoStream) {
 	defer func() {
 		h.mu.Lock()
@@ -1038,7 +1059,7 @@ func (h *StreamHub) runShared(ctx context.Context, st *sharedVideoStream) {
 	}
 
 	err := h.startFn(
-		runCtx,
+		withLazyAnnexB(runCtx),
 		st.key.preset,
 		st.key.codec,
 		func(meta H264Meta) error {
@@ -1210,9 +1231,15 @@ func (h *StreamHub) runShared(ctx context.Context, st *sharedVideoStream) {
 				}
 			}
 
-			for _, sub := range st.subs {
-				if sub.queue.Push(chunk) {
-					needKeyframe = true
+			if len(st.subs) > 0 {
+				v1Chunk := chunk
+				if len(v1Chunk.Data) == 0 && len(avcc) > 0 {
+					v1Chunk.Data = avccToAnnexB(avcc, paramSets)
+				}
+				for _, sub := range st.subs {
+					if sub.queue.Push(v1Chunk) {
+						needKeyframe = true
+					}
 				}
 			}
 			st.mu.Unlock()

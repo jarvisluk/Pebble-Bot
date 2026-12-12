@@ -528,6 +528,17 @@ enum DesktopV2ConformanceTests {
             clientHWHEVC: true
         )
         expectEqual(v2RemoteCaps.buildTierLadder(), [.v2JPEG, .degradedPolling], "v2 remote starts directly on v2-jpeg")
+
+        let v2PeerVideoCaps = DesktopSessionCapabilities(
+            supportsV2: true,
+            supportsV2HEVC: true,
+            supportsV1H264: true,
+            supportsV1HEVC: true,
+            isLocalTarget: false,
+            clientHWHEVC: true,
+            supportsV2RemoteVideo: true
+        )
+        expectEqual(v2PeerVideoCaps.buildTierLadder(), [.v2HEVC, .v2H264, .v2JPEG, .degradedPolling], "v2 peer remote video uses hevc/h264")
     }
 
     private static func runExternalFixtureTestsIfPresent() {

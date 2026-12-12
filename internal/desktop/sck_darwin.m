@@ -543,18 +543,30 @@ void *bh_sck_start(uintptr_t handle, int width, int height, int fps, int bitrate
 
         VTSessionSetProperty(vt, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
         VTSessionSetProperty(vt, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
+        int maxDelay = 1;
+        CFNumberRef maxDelayNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &maxDelay);
+        if (maxDelayNum) {
+            VTSessionSetProperty(vt, kVTCompressionPropertyKey_MaxFrameDelayCount, maxDelayNum);
+            CFRelease(maxDelayNum);
+        }
+        double expectedFps = (double)cap.fps;
+        CFNumberRef fpsNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &expectedFps);
+        if (fpsNum) {
+            VTSessionSetProperty(vt, kVTCompressionPropertyKey_ExpectedFrameRate, fpsNum);
+            CFRelease(fpsNum);
+        }
         if (isHEVC) {
             VTSessionSetProperty(vt, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_HEVC_Main_AutoLevel);
         } else {
             VTSessionSetProperty(vt, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel);
         }
-        int gopFrames = cap.fps * 2;
+        int gopFrames = cap.fps * 5;
         CFNumberRef gopNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &gopFrames);
         if (gopNum) {
             VTSessionSetProperty(vt, kVTCompressionPropertyKey_MaxKeyFrameInterval, gopNum);
             CFRelease(gopNum);
         }
-        double maxKeyDurSec = 2.0;
+        double maxKeyDurSec = 5.0;
         CFNumberRef maxDurNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &maxKeyDurSec);
         if (maxDurNum) {
             VTSessionSetProperty(vt, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, maxDurNum);

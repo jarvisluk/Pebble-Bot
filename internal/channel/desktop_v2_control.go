@@ -44,10 +44,24 @@ type desktopV2LocalHooks struct {
 	writeTimeout   time.Duration
 }
 
+const headerClientTransportClass = "X-Pebble-Client-Transport"
+
 func classifyTransportClass(r *http.Request) desktop.TransportClass {
 	if r == nil {
 		return desktop.TransportWAN
 	}
+	localClass := classifyDirectSocketTransport(r)
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("net")), "cellular") ||
+		strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Pebble-Client-Net")), "cellular") {
+		localClass = desktop.MinTransportClass(localClass, desktop.TransportCellular)
+	}
+	if hinted, ok := desktop.ParseTransportClass(r.Header.Get(headerClientTransportClass)); ok {
+		localClass = desktop.MinTransportClass(localClass, hinted)
+	}
+	return localClass
+}
+
+func classifyDirectSocketTransport(r *http.Request) desktop.TransportClass {
 	if viaTailcat(r) {
 		return desktop.TransportTailcat
 	}

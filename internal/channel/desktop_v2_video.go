@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -29,6 +30,86 @@ const (
 	v2StillPollInterval         = 160 * time.Millisecond
 	v2StillOfflineRetryInterval = 2 * time.Second
 )
+
+type priorityWSWriter struct {
+	conn         *websocket.Conn
+	writeTimeout time.Duration
+	writeMu      sync.Mutex
+	ctrlPending  atomic.Int32
+	ctrlDone     chan struct{}
+	ctrlMu       sync.Mutex
+}
+
+func newPriorityWSWriter(conn *websocket.Conn, writeTimeout time.Duration) *priorityWSWriter {
+	return &priorityWSWriter{
+		conn:         conn,
+		writeTimeout: writeTimeout,
+	}
+}
+
+func (w *priorityWSWriter) writeJSON(ctx context.Context, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	w.ctrlMu.Lock()
+	if w.ctrlPending.Add(1) == 1 {
+		w.ctrlDone = make(chan struct{})
+	}
+	w.ctrlMu.Unlock()
+
+	defer func() {
+		w.ctrlMu.Lock()
+		if w.ctrlPending.Add(-1) == 0 && w.ctrlDone != nil {
+			close(w.ctrlDone)
+			w.ctrlDone = nil
+		}
+		w.ctrlMu.Unlock()
+	}()
+
+	w.writeMu.Lock()
+	defer w.writeMu.Unlock()
+	wctx, wcancel := context.WithTimeout(ctx, w.writeTimeout)
+	defer wcancel()
+	return w.conn.Write(wctx, websocket.MessageText, b)
+}
+
+func (w *priorityWSWriter) writeBinary(ctx context.Context, payload []byte) (time.Duration, error) {
+	for w.ctrlPending.Load() > 0 {
+		w.ctrlMu.Lock()
+		ch := w.ctrlDone
+		w.ctrlMu.Unlock()
+		if ch == nil {
+			break
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+	t0 := time.Now()
+	w.writeMu.Lock()
+	defer w.writeMu.Unlock()
+	wctx, wcancel := context.WithTimeout(ctx, w.writeTimeout)
+	err := w.conn.Write(wctx, websocket.MessageBinary, payload)
+	wcancel()
+	return time.Since(t0), err
+}
+
+func parsePositiveQueryInt(r *http.Request, key string, maxVal int) int {
+	if r == nil {
+		return 0
+	}
+	v, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get(key)))
+	if err != nil || v <= 0 {
+		return 0
+	}
+	if maxVal > 0 && v > maxVal {
+		return maxVal
+	}
+	return v
+}
 
 func (s *HTTPServer) acquireDesktopV2Viewer(canonicalTarget string) (func(), bool) {
 	key := strings.TrimSpace(canonicalTarget)
@@ -121,17 +202,19 @@ func (s *HTTPServer) handleDesktopV2VideoWS(w http.ResponseWriter, r *http.Reque
 
 	rawCodec := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("codec")))
 	reqPreset := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("preset")))
+	reqMaxW := parsePositiveQueryInt(r, "maxW", 4096)
+	reqMaxH := parsePositiveQueryInt(r, "maxH", 4096)
 	transportClass := classifyTransportClass(r)
 
 	if spec.IsLocalFor(selfHostID) {
-		s.serveLocalDesktopV2VideoWS(ctx, conn, target, spec.VirtualSlot, rawCodec, reqPreset, transportClass)
+		s.serveLocalDesktopV2VideoWS(ctx, conn, target, spec.VirtualSlot, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass)
 		return
 	}
 	if spec.IsPeerHost(selfHostID) {
-		s.servePeerDesktopV2VideoWS(ctx, conn, target, spec, rawCodec, reqPreset, transportClass)
+		s.servePeerDesktopV2VideoWS(ctx, conn, target, spec, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass)
 		return
 	}
-	s.serveNodeDesktopV2VideoWS(ctx, conn, target, spec, reqPreset, transportClass)
+	s.serveNodeDesktopV2VideoWS(ctx, conn, target, spec, reqPreset, reqMaxW, reqMaxH, transportClass)
 }
 
 func (s *HTTPServer) handlePeerDesktopV2VideoWS(w http.ResponseWriter, r *http.Request) {
@@ -195,8 +278,10 @@ func (s *HTTPServer) handlePeerDesktopV2VideoWS(w http.ResponseWriter, r *http.R
 
 	rawCodec := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("codec")))
 	reqPreset := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("preset")))
+	reqMaxW := parsePositiveQueryInt(r, "maxW", 4096)
+	reqMaxH := parsePositiveQueryInt(r, "maxH", 4096)
 	transportClass := classifyTransportClass(r)
-	s.serveLocalDesktopV2VideoWS(ctx, conn, target, slot, rawCodec, reqPreset, transportClass)
+	s.serveLocalDesktopV2VideoWS(ctx, conn, target, slot, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass)
 }
 
 func writeV2WSJSONDirect(ctx context.Context, conn *websocket.Conn, v any) error {
@@ -249,32 +334,19 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(
 	slot string,
 	rawCodec string,
 	reqPreset string,
+	reqMaxW int,
+	reqMaxH int,
 	transportClass desktop.TransportClass,
 ) {
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
-	var writeMu sync.Mutex
-	writeTimeout := s.v2VideoWriteDeadline()
+	pw := newPriorityWSWriter(conn, s.v2VideoWriteDeadline())
 	writeJSONMsg := func(v any) error {
-		b, err := json.Marshal(v)
-		if err != nil {
-			return err
-		}
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		wctx, wcancel := context.WithTimeout(ctx, writeTimeout)
-		defer wcancel()
-		return conn.Write(wctx, websocket.MessageText, b)
+		return pw.writeJSON(ctx, v)
 	}
 	writeBinaryMsg := func(sctx context.Context, payload []byte) (time.Duration, error) {
-		t0 := time.Now()
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		wctx, wcancel := context.WithTimeout(sctx, writeTimeout)
-		err := conn.Write(wctx, websocket.MessageBinary, payload)
-		wcancel()
-		return time.Since(t0), err
+		return pw.writeBinary(sctx, payload)
 	}
 
 	eng, err := s.localDeskPool().ForSlot(slot)
@@ -290,13 +362,14 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(
 
 	reqCodec := s.resolveRequestedV2VideoCodec(rawCodec)
 	if reqCodec == "jpeg" {
-		s.serveLocalDesktopV2JPEGWS(ctx, cancel, conn, eng, target, slot, reqPreset, transportClass, writeJSONMsg, writeBinaryMsg)
+		s.serveLocalDesktopV2JPEGWS(ctx, cancel, conn, eng, target, slot, reqPreset, reqMaxW, reqMaxH, transportClass, writeJSONMsg, writeBinaryMsg)
 		return
 	}
 
 	qos := s.newV2QoSController(desktop.QoSOptions{
 		RequestedPreset: reqPreset,
 		Transport:       transportClass,
+		MaxViewportDim:  max(reqMaxW, reqMaxH),
 	})
 
 	var (
@@ -795,6 +868,31 @@ func stillMaxDimForPreset(preset string, reqMaxW, reqMaxH int) int {
 	return maxDim
 }
 
+func stillBaseQualityForTransport(transport desktop.TransportClass) int {
+	switch transport {
+	case desktop.TransportCellular:
+		return 50
+	case desktop.TransportTailcat:
+		return 58
+	case desktop.TransportWAN, desktop.TransportTailscale:
+		return 66
+	default:
+		return 75
+	}
+}
+
+func stillDefaultPresetForTransport(reqPreset string, transport desktop.TransportClass) string {
+	clean := strings.ToLower(strings.TrimSpace(reqPreset))
+	if clean == "" || clean == "auto" {
+		if transport == desktop.TransportCellular {
+			return "low"
+		}
+		return "medium"
+	}
+	resolved, _ := desktop.ResolveVideoPreset(clean)
+	return resolved
+}
+
 func resolveJPEGDimensions(raw []byte, imgW, imgH int) (int, int) {
 	if imgW > 0 && imgH > 0 {
 		return imgW, imgH
@@ -815,22 +913,21 @@ func (s *HTTPServer) serveLocalDesktopV2JPEGWS(
 	target string,
 	slot string,
 	reqPreset string,
+	reqMaxW int,
+	reqMaxH int,
 	transportClass desktop.TransportClass,
 	writeJSONMsg func(any) error,
 	writeBinaryMsg func(context.Context, []byte) (time.Duration, error),
 ) {
-	preset := reqPreset
-	if preset == "" || preset == "auto" {
-		preset = "medium"
-	} else {
-		preset, _ = desktop.ResolveVideoPreset(preset)
-	}
+	preset := stillDefaultPresetForTransport(reqPreset, transportClass)
 	s.serveStillJPEGV2Loop(
 		ctx,
 		cancel,
 		conn,
 		target,
 		preset,
+		reqMaxW,
+		reqMaxH,
 		"local/v2-jpeg",
 		transportClass,
 		0,
@@ -906,6 +1003,8 @@ func (s *HTTPServer) servePeerDesktopV2VideoWS(
 	spec desktop.TargetSpec,
 	rawCodec string,
 	reqPreset string,
+	reqMaxW int,
+	reqMaxH int,
 	transportClass desktop.TransportClass,
 ) {
 	q := url.Values{}
@@ -918,43 +1017,41 @@ func (s *HTTPServer) servePeerDesktopV2VideoWS(
 	if reqPreset != "" {
 		q.Set("preset", reqPreset)
 	}
+	if reqMaxW > 0 {
+		q.Set("maxW", strconv.Itoa(reqMaxW))
+	}
+	if reqMaxH > 0 {
+		q.Set("maxH", strconv.Itoa(reqMaxH))
+	}
+	if transportClass == desktop.TransportCellular {
+		q.Set("net", "cellular")
+	}
 	endpoint := "/api/peer/desktop/v2/video/ws"
 	if enc := q.Encode(); enc != "" {
 		endpoint += "?" + enc
 	}
 
-	peerConn, resp, cleanup, err := s.dialPeerWebSocket(parentCtx, spec.HostID, endpoint, nil)
+	extraHdr := make(http.Header)
+	if transportClass != "" {
+		extraHdr.Set(headerClientTransportClass, string(transportClass))
+	}
+	peerConn, resp, cleanup, err := s.dialPeerWebSocket(parentCtx, spec.HostID, endpoint, extraHdr)
 	if err == nil {
 		defer cleanup()
 		defer peerConn.CloseNow()
-		_ = splicePeerWebSockets(parentCtx, conn, peerConn, v2VideoReadLimit, v2VideoPeerSpliceReadLimit)
+		_ = splicePeerV2VideoWebSockets(parentCtx, conn, peerConn, v2VideoReadLimit, v2VideoPeerSpliceReadLimit, s.v2VideoWriteDeadline())
 		return
 	}
 
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
-	var writeMu sync.Mutex
-	writeTimeout := s.v2VideoWriteDeadline()
+	pw := newPriorityWSWriter(conn, s.v2VideoWriteDeadline())
 	writeJSONMsg := func(v any) error {
-		b, merr := json.Marshal(v)
-		if merr != nil {
-			return merr
-		}
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		wctx, wcancel := context.WithTimeout(ctx, writeTimeout)
-		defer wcancel()
-		return conn.Write(wctx, websocket.MessageText, b)
+		return pw.writeJSON(ctx, v)
 	}
 	writeBinaryMsg := func(sctx context.Context, payload []byte) (time.Duration, error) {
-		t0 := time.Now()
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		wctx, wcancel := context.WithTimeout(sctx, writeTimeout)
-		werr := conn.Write(wctx, websocket.MessageBinary, payload)
-		wcancel()
-		return time.Since(t0), werr
+		return pw.writeBinary(sctx, payload)
 	}
 
 	if resp != nil && resp.StatusCode == http.StatusForbidden {
@@ -975,16 +1072,15 @@ func (s *HTTPServer) servePeerDesktopV2VideoWS(
 	}
 
 	if resp != nil && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusNotImplemented) {
-		preset := reqPreset
-		if preset == "" || preset == "auto" {
-			preset = "medium"
-		}
+		preset := stillDefaultPresetForTransport(reqPreset, transportClass)
 		s.serveStillJPEGV2Loop(
 			ctx,
 			cancel,
 			conn,
 			target,
 			preset,
+			reqMaxW,
+			reqMaxH,
 			"peer/v2-jpeg-fallback",
 			transportClass,
 			V2FlagRemoteFallback,
@@ -1086,32 +1182,19 @@ func (s *HTTPServer) serveNodeDesktopV2VideoWS(
 	target string,
 	spec desktop.TargetSpec,
 	reqPreset string,
+	reqMaxW int,
+	reqMaxH int,
 	transportClass desktop.TransportClass,
 ) {
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
-	var writeMu sync.Mutex
-	writeTimeout := s.v2VideoWriteDeadline()
+	pw := newPriorityWSWriter(conn, s.v2VideoWriteDeadline())
 	writeJSONMsg := func(v any) error {
-		b, merr := json.Marshal(v)
-		if merr != nil {
-			return merr
-		}
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		wctx, wcancel := context.WithTimeout(ctx, writeTimeout)
-		defer wcancel()
-		return conn.Write(wctx, websocket.MessageText, b)
+		return pw.writeJSON(ctx, v)
 	}
 	writeBinaryMsg := func(sctx context.Context, payload []byte) (time.Duration, error) {
-		t0 := time.Now()
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		wctx, wcancel := context.WithTimeout(sctx, writeTimeout)
-		werr := conn.Write(wctx, websocket.MessageBinary, payload)
-		wcancel()
-		return time.Since(t0), werr
+		return pw.writeBinary(sctx, payload)
 	}
 
 	if _, msg, _, ok := s.checkRemoteDesktopCapability(spec.NodeID, spec.VirtualSlot, ""); !ok {
@@ -1120,16 +1203,15 @@ func (s *HTTPServer) serveNodeDesktopV2VideoWS(
 		return
 	}
 
-	preset := reqPreset
-	if preset == "" || preset == "auto" {
-		preset = "medium"
-	}
+	preset := stillDefaultPresetForTransport(reqPreset, transportClass)
 	s.serveStillJPEGV2Loop(
 		ctx,
 		cancel,
 		conn,
 		target,
 		preset,
+		reqMaxW,
+		reqMaxH,
 		"node/v2-jpeg",
 		transportClass,
 		V2FlagRemoteFallback,
@@ -1250,6 +1332,8 @@ func (s *HTTPServer) serveStillJPEGV2Loop(
 	conn *websocket.Conn,
 	target string,
 	initialPreset string,
+	initialMaxW int,
+	initialMaxH int,
 	backend string,
 	transportClass desktop.TransportClass,
 	baseFlags uint8,
@@ -1257,13 +1341,36 @@ func (s *HTTPServer) serveStillJPEGV2Loop(
 	writeBinaryMsg func(context.Context, []byte) (time.Duration, error),
 	fetchFn func(ctx context.Context, maxDim, quality int, ifNoneMatch string) (v2RemoteFrame, error),
 ) {
+	baseQuality := stillBaseQualityForTransport(transportClass)
 	var (
-		mu       sync.Mutex
-		preset   = initialPreset
-		maxDim   = stillMaxDimForPreset(initialPreset, 0, 0)
-		paused   bool
-		forceKey bool
+		mu          sync.Mutex
+		preset      = initialPreset
+		viewportW   = initialMaxW
+		viewportH   = initialMaxH
+		baseMaxDim  = stillMaxDimForPreset(initialPreset, initialMaxW, initialMaxH)
+		curQuality  = baseQuality
+		dimScale    = 1.0
+		clientRTTMs float64
+		paused      bool
+		forceKey    bool
 	)
+	effectiveStillParamsLocked := func() (int, int) {
+		dim := int(math.Round(float64(baseMaxDim) * dimScale))
+		if dim < 480 {
+			dim = 480
+		}
+		if dim > baseMaxDim {
+			dim = baseMaxDim
+		}
+		q := curQuality
+		if q < 36 {
+			q = 36
+		}
+		if q > 85 {
+			q = 85
+		}
+		return dim, q
+	}
 	wakeCh := make(chan struct{}, 1)
 	triggerWake := func() {
 		select {
@@ -1304,16 +1411,49 @@ func (s *HTTPServer) serveStillJPEGV2Loop(
 			case "profile":
 				mu.Lock()
 				if msg.Preset != "" {
-					if strings.EqualFold(strings.TrimSpace(msg.Preset), "auto") {
-						preset = "medium"
-					} else {
-						preset, _ = desktop.ResolveVideoPreset(msg.Preset)
-					}
+					preset = stillDefaultPresetForTransport(msg.Preset, transportClass)
 				}
-				maxDim = stillMaxDimForPreset(preset, msg.MaxWidth, msg.MaxHeight)
+				if msg.MaxWidth > 0 {
+					viewportW = msg.MaxWidth
+				}
+				if msg.MaxHeight > 0 {
+					viewportH = msg.MaxHeight
+				}
+				baseMaxDim = stillMaxDimForPreset(preset, viewportW, viewportH)
+				dimScale = 1.0
+				curQuality = baseQuality
 				forceKey = true
 				mu.Unlock()
 				triggerWake()
+			case "qos_feedback":
+				mu.Lock()
+				clientRTTMs = msg.RTTMs
+				if msg.RTTMs >= 450 {
+					if curQuality > 38 {
+						curQuality -= 8
+					}
+					if dimScale > 0.65 {
+						dimScale -= 0.15
+					}
+				} else if msg.RTTMs >= 260 {
+					if curQuality > 44 {
+						curQuality -= 4
+					}
+				} else if msg.RTTMs > 0 && msg.RTTMs < 110 {
+					if curQuality < baseQuality {
+						curQuality += 3
+						if curQuality > baseQuality {
+							curQuality = baseQuality
+						}
+					}
+					if dimScale < 1.0 {
+						dimScale += 0.1
+						if dimScale > 1.0 {
+							dimScale = 1.0
+						}
+					}
+				}
+				mu.Unlock()
 			}
 		}
 	}()
@@ -1330,7 +1470,7 @@ func (s *HTTPServer) serveStillJPEGV2Loop(
 	for ctx.Err() == nil {
 		mu.Lock()
 		isPaused := paused
-		curDim := maxDim
+		curDim, curQual := effectiveStillParamsLocked()
 		curPreset := preset
 		wantKey := forceKey
 		forceKey = false
@@ -1351,7 +1491,7 @@ func (s *HTTPServer) serveStillJPEGV2Loop(
 		}
 
 		fctx, fcancel := context.WithTimeout(ctx, 5*time.Second)
-		fr, ferr := fetchFn(fctx, curDim, 75, ifNone)
+		fr, ferr := fetchFn(fctx, curDim, curQual, ifNone)
 		fcancel()
 
 		if ctx.Err() != nil {
@@ -1447,8 +1587,35 @@ func (s *HTTPServer) serveStillJPEGV2Loop(
 					JPEG:        sendFr.JPEG,
 				})
 				if berr == nil {
-					if _, werr := writeBinaryMsg(ctx, wireBytes); werr != nil {
+					writeDur, werr := writeBinaryMsg(ctx, wireBytes)
+					if werr != nil {
 						return
+					}
+					mu.Lock()
+					if writeDur > 350*time.Millisecond {
+						if curQuality > 36 {
+							curQuality -= 6
+						}
+						if dimScale > 0.6 {
+							dimScale -= 0.15
+						}
+					} else if writeDur < 90*time.Millisecond && (clientRTTMs <= 0 || clientRTTMs < 150) {
+						if curQuality < baseQuality {
+							curQuality += 2
+							if curQuality > baseQuality {
+								curQuality = baseQuality
+							}
+						}
+						if dimScale < 1.0 {
+							dimScale += 0.08
+							if dimScale > 1.0 {
+								dimScale = 1.0
+							}
+						}
+					}
+					mu.Unlock()
+					if writeDur > nextDelay {
+						nextDelay = min(writeDur, time.Second)
 					}
 				}
 			}

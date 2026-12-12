@@ -524,8 +524,30 @@ func ParseV2AVCCPayload(payload []byte) ([][]byte, error) {
 	return nalus, nil
 }
 
+func ValidateV2AVCCPayload(payload []byte) error {
+	if len(payload) == 0 {
+		return fmt.Errorf("%w: empty video payload", ErrV2InvalidVideoPayload)
+	}
+	off := 0
+	for off < len(payload) {
+		if off+4 > len(payload) {
+			return fmt.Errorf("%w: truncated 4-byte NALU length at offset %d", ErrV2InvalidVideoPayload, off)
+		}
+		nalLen := uint64(binary.BigEndian.Uint32(payload[off : off+4]))
+		off += 4
+		if nalLen == 0 {
+			return fmt.Errorf("%w: zero-length NALU at offset %d", ErrV2InvalidVideoPayload, off-4)
+		}
+		if nalLen > uint64(len(payload)-off) {
+			return fmt.Errorf("%w: NALU length %d exceeds remaining %d bytes", ErrV2InvalidVideoPayload, nalLen, len(payload)-off)
+		}
+		off += int(nalLen)
+	}
+	return nil
+}
+
 func BuildV2VideoFrame(h V2FrameHeader, avccPayload []byte) ([]byte, error) {
-	if _, err := ParseV2AVCCPayload(avccPayload); err != nil {
+	if err := ValidateV2AVCCPayload(avccPayload); err != nil {
 		return nil, err
 	}
 	h.Version = V2WireVersion

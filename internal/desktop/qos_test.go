@@ -118,3 +118,40 @@ func TestQoSControllerLANRampUpToHighAndUltra(t *testing.T) {
 		t.Fatalf("Tailcat exceeded medium/4000 ceiling: (%s, %d)", tc.CurrentPreset(), tc.CurrentBitrateKbps())
 	}
 }
+
+func TestQoSControllerCellularInitialAndSevereBackoff(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 3, 1, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	cell := NewQoSController(QoSOptions{
+		RequestedPreset: "auto",
+		Transport:       TransportCellular,
+		MaxViewportDim:  1080,
+		Now:             clock,
+	})
+	if cell.CurrentPreset() != "low" || cell.CurrentBitrateKbps() != 1000 {
+		t.Fatalf("Cellular auto initial = (%s, %d), want (low, 1000)", cell.CurrentPreset(), cell.CurrentBitrateKbps())
+	}
+
+	_ = cell.OnFrameWrite(15*time.Millisecond, true, 30_000)
+	now = now.Add(1 * time.Second)
+	act := cell.OnClientFeedback(QoSFeedback{RTTMs: 650, DecodedFPS: 12, DroppedFrames: 0})
+	if !act.BitrateChanged || act.NewBitrateKbps != 500 {
+		t.Fatalf("expected severe RTT >=500ms to halve cellular bitrate to 500, got act=%+v", act)
+	}
+
+	now = now.Add(900 * time.Millisecond)
+	act = cell.OnClientFeedback(QoSFeedback{RTTMs: 700, DecodedFPS: 10, DroppedFrames: 0})
+	if !act.BitrateChanged || act.NewBitrateKbps != 300 {
+		t.Fatalf("expected cellular low floor to reach 300 kbps under sustained severe RTT, got act=%+v", act)
+	}
+
+	if got := MinTransportClass(TransportLAN, TransportCellular); got != TransportCellular {
+		t.Fatalf("MinTransportClass(lan, cellular) = %s, want cellular", got)
+	}
+	if got := MinTransportClass(TransportTailcat, TransportLAN); got != TransportTailcat {
+		t.Fatalf("MinTransportClass(tailcat, lan) = %s, want tailcat", got)
+	}
+}

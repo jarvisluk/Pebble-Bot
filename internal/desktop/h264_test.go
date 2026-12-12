@@ -238,14 +238,14 @@ func TestBuildFFmpegLinuxArgsX11GrabAndVAAPI(t *testing.T) {
 	if !strings.Contains(joined, "-fflags nobuffer -flags low_delay") || !strings.Contains(joined, "-flush_packets 1") {
 		t.Fatalf("missing low-latency ffmpeg flags: %s", joined)
 	}
-	if !strings.Contains(joined, "-g 30") {
-		t.Fatalf("expected 1s GOP (-g 30) for faster recovery: %s", joined)
+	if !strings.Contains(joined, "-g 90") {
+		t.Fatalf("expected 3s GOP (-g 90) to avoid cellular IDR bursts: %s", joined)
 	}
 	if !strings.Contains(joined, "-crf 23") || !strings.Contains(joined, "-maxrate 3000k -bufsize 3000k") || strings.Contains(joined, "-b:v ") {
 		t.Fatalf("expected constrained VBR (-crf + -maxrate, no -b:v) for libx264: %s", joined)
 	}
-	if !strings.Contains(joined, "-x264-params repeat-headers=1:aud=1") {
-		t.Fatalf("expected aud=1 in x264-params: %s", joined)
+	if !strings.Contains(joined, "-x264-params repeat-headers=1:aud=1:ref=1") {
+		t.Fatalf("expected aud=1 and ref=1 in x264-params: %s", joined)
 	}
 
 	vaapiArgs := buildFFmpegH264ArgsForOS("linux", "h264_vaapi", []string{"DISPLAY=:99"}, 1920, 1080, 1600, 900, cfg)
@@ -256,8 +256,8 @@ func TestBuildFFmpegLinuxArgsX11GrabAndVAAPI(t *testing.T) {
 	if !strings.Contains(vaapiJoined, "-i :99") {
 		t.Fatalf("expected extraEnv DISPLAY=:99 to override process DISPLAY: %s", vaapiJoined)
 	}
-	if !strings.Contains(vaapiJoined, "-c:v h264_vaapi") || strings.Contains(vaapiJoined, "libx264") {
-		t.Fatalf("h264_vaapi fell through to libx264: %s", vaapiJoined)
+	if !strings.Contains(vaapiJoined, "-c:v h264_vaapi") || !strings.Contains(vaapiJoined, "-refs 1") || strings.Contains(vaapiJoined, "libx264") {
+		t.Fatalf("h264_vaapi args mismatch: %s", vaapiJoined)
 	}
 	if !strings.Contains(vaapiJoined, "-b:v 3000k") {
 		t.Fatalf("expected hardware encoder h264_vaapi to retain -b:v: %s", vaapiJoined)
@@ -268,7 +268,17 @@ func TestBuildFFmpegLinuxArgsX11GrabAndVAAPI(t *testing.T) {
 
 	nvencArgs := buildFFmpegH264ArgsForOS("linux", "h264_nvenc", []string{"DISPLAY=:0"}, 1920, 1080, 1920, 1080, cfg)
 	nvencJoined := strings.Join(nvencArgs, " ")
-	if !strings.Contains(nvencJoined, "-c:v h264_nvenc") || !strings.Contains(nvencJoined, "-rc vbr -cq 24 -b:v 0 -aud 1") || !strings.Contains(nvencJoined, "-maxrate 3000k -bufsize 3000k") {
+	if !strings.Contains(nvencJoined, "-c:v h264_nvenc") || !strings.Contains(nvencJoined, "-rc vbr -cq 24 -b:v 0 -aud 1 -bf 0 -refs 1") || !strings.Contains(nvencJoined, "-g 90") || !strings.Contains(nvencJoined, "-maxrate 3000k -bufsize 3000k") {
 		t.Fatalf("unexpected h264_nvenc args: %s", nvencJoined)
+	}
+
+	lowCfg := VideoPresetConfig{FPS: 15, MaxDim: 1080, BitrateKbps: 1200}
+	lowNvenc := strings.Join(buildFFmpegH264ArgsForOS("linux", "h264_nvenc", []string{"DISPLAY=:0"}, 1920, 1080, 1080, 608, lowCfg), " ")
+	if !strings.Contains(lowNvenc, "-cq 27") || !strings.Contains(lowNvenc, "-g 45") || !strings.Contains(lowNvenc, "-maxrate 1200k -bufsize 1200k") {
+		t.Fatalf("unexpected low-bitrate nvenc args: %s", lowNvenc)
+	}
+	lowX264 := strings.Join(buildFFmpegH264ArgsForOS("linux", "libx264", []string{"DISPLAY=:0"}, 1920, 1080, 1080, 608, lowCfg), " ")
+	if !strings.Contains(lowX264, "-crf 26") || !strings.Contains(lowX264, "-g 45") || !strings.Contains(lowX264, "-maxrate 1200k -bufsize 1200k") {
+		t.Fatalf("unexpected low-bitrate libx264 args: %s", lowX264)
 	}
 }
