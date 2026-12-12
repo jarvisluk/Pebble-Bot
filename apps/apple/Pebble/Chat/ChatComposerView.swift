@@ -141,15 +141,15 @@ struct ChatComposerView: View {
                                     HStack(spacing: 10) {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text("/\(cmd.name)" + ((cmd.argumentHint ?? "").isEmpty ? "" : " \(cmd.argumentHint!)"))
-                                                .font(.system(size: AppFont.body, weight: .medium, design: .monospaced))
+                                                .font(AppFont.font(.body, weight: .medium, design: .monospaced))
                                                 .foregroundStyle(p.text)
                                             if let d = cmd.description, !d.isEmpty {
-                                                Text(d).font(.system(size: AppFont.caption)).foregroundStyle(p.mute).lineLimit(1)
+                                                Text(d).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1)
                                             }
                                         }
                                         Spacer()
                                         Text(sourceLabel(cmd.source))
-                                            .font(.system(size: AppFont.caption, weight: .semibold))
+                                            .font(AppFont.font(.caption, weight: .semibold))
                                             .foregroundStyle(p.text2)
                                             .padding(.horizontal, 8).padding(.vertical, 3)
                                             .background(p.s1, in: Capsule())
@@ -168,16 +168,16 @@ struct ChatComposerView: View {
                                     HStack(spacing: 10) {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(item.kind == "file" ? item.value : "@\(item.value)")
-                                                .font(.system(size: AppFont.body, weight: .medium, design: .monospaced))
+                                                .font(AppFont.font(.body, weight: .medium, design: .monospaced))
                                                 .foregroundStyle(p.text)
                                                 .lineLimit(1)
                                             if let d = item.description, !d.isEmpty, d != item.value {
-                                                Text(d).font(.system(size: AppFont.caption)).foregroundStyle(p.mute).lineLimit(1)
+                                                Text(d).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1)
                                             }
                                         }
                                         Spacer()
                                         Text(mentionLabel(item.kind))
-                                            .font(.system(size: AppFont.caption, weight: .semibold))
+                                            .font(AppFont.font(.caption, weight: .semibold))
                                             .foregroundStyle(p.text2)
                                             .padding(.horizontal, 8).padding(.vertical, 3)
                                             .background(p.s1, in: Capsule())
@@ -217,7 +217,7 @@ struct ChatComposerView: View {
                                                 }
                                             if imgIdx > 0 {
                                                 Text("#\(imgIdx)")
-                                                    .font(.system(size: AppFont.caption, weight: .semibold))
+                                                    .font(AppFont.font(.caption, weight: .semibold))
                                                     .foregroundStyle(Color.white)
                                                     .padding(.horizontal, 4)
                                                     .padding(.vertical, 1)
@@ -228,10 +228,10 @@ struct ChatComposerView: View {
                                     } else {
                                         HStack(spacing: 6) {
                                             Image(systemName: "doc")
-                                                .font(.system(size: AppFont.secondary))
+                                                .font(AppFont.font(.secondary))
                                                 .foregroundStyle(p.text2)
                                             Text(att.name)
-                                                .font(.system(size: AppFont.secondary))
+                                                .font(AppFont.font(.secondary))
                                                 .foregroundStyle(p.text)
                                                 .lineLimit(1)
                                             if att.uploading {
@@ -254,7 +254,7 @@ struct ChatComposerView: View {
                                     pendingAttachments.removeAll { $0.id == att.id }
                                 } label: {
                                     Image(systemName: "xmark.circle.fill")
-                                        .font(.system(size: AppFont.cardTitle))
+                                        .font(AppFont.font(.cardTitle))
                                         .foregroundStyle(p.text, p.card)
                                 }
                                 .offset(x: 5, y: -5)
@@ -376,7 +376,7 @@ struct ChatComposerView: View {
                     }
                 } label: {
                     Image(systemName: "plus")
-                        .font(.system(size: AppFont.cardTitle, weight: .semibold))
+                        .font(AppFont.font(.cardTitle, weight: .semibold))
                         .frame(width: composerInlineActionSize, height: composerInlineActionSize)
                         .contentShape(Circle())
                 }
@@ -390,7 +390,7 @@ struct ChatComposerView: View {
                     }
                 } label: {
                     Image(systemName: "plus")
-                        .font(.system(size: AppFont.cardTitle, weight: .semibold))
+                        .font(AppFont.font(.cardTitle, weight: .semibold))
                         .frame(width: composerInlineActionSize, height: composerInlineActionSize)
                         .contentShape(Circle())
                 }
@@ -416,19 +416,19 @@ struct ChatComposerView: View {
                             HarnessIconView(id: effectiveHarness, size: 16)
                         }
                         Text(display.label)
-                            .font(.system(size: AppFont.secondary, weight: .medium))
+                            .font(AppFont.font(.secondary, weight: .medium))
                             .foregroundStyle(p.text)
                             .lineLimit(1)
                             .truncationMode(.tail)
                         if let lvl = display.thinkingLevel {
                             Text(hub.t("thinkingLevel_\(lvl)"))
-                                .font(.system(size: AppFont.caption, weight: .medium))
+                                .font(AppFont.font(.caption, weight: .medium))
                                 .foregroundStyle(p.mute)
                                 .fixedSize()
                         }
                         if botPerm == "plan" {
                             Text(hub.t("permMode_plan"))
-                                .font(.system(size: AppFont.caption, weight: .medium))
+                                .font(AppFont.font(.caption, weight: .medium))
                                 .foregroundStyle(p.lilacInk)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
@@ -436,7 +436,7 @@ struct ChatComposerView: View {
                                 .fixedSize()
                         }
                         Image(systemName: "chevron.down")
-                            .font(.system(size: AppFont.caption, weight: .medium))
+                            .font(AppFont.font(.caption, weight: .medium))
                             .foregroundStyle(p.mute)
                     }
                 }
@@ -468,7 +468,7 @@ struct ChatComposerView: View {
                     showStop ? interrupt() : submit()
                 } label: {
                     Image(systemName: showStop ? "stop.fill" : "arrow.up")
-                        .font(.system(size: showStop ? AppFont.secondary : AppFont.cardTitle, weight: .bold))
+                        .font(AppFont.font(showStop ? .secondary : .cardTitle, weight: .bold))
                         .frame(width: composerInlineActionSize, height: composerInlineActionSize)
                         .contentShape(Circle())
                 }
@@ -478,6 +478,7 @@ struct ChatComposerView: View {
                 .accessibilityLabel(showStop ? hub.t("stopOutput") : hub.t("sendMsg"))
                 .accessibilityIdentifier("chat.composer.send")
             }
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
             .padding(.horizontal, 10)
             .padding(.bottom, 8)
         }
@@ -495,7 +496,7 @@ struct ChatComposerView: View {
                     RoundedRectangle(cornerRadius: 24, style: .continuous)
                         .stroke(pal.accent, lineWidth: 1.5)
                     Text(hub.t("dropFilesHint"))
-                        .font(.system(size: AppFont.body, weight: .medium))
+                        .font(AppFont.font(.body, weight: .medium))
                         .foregroundStyle(pal.accent)
                 }
                 .padding(2)

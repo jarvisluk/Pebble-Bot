@@ -135,12 +135,12 @@ struct StageRippleView: View {
                             hub.t("taskLandConflictTitle", ["n": conflictFiles.count]),
                             systemImage: "exclamationmark.triangle.fill"
                         )
-                        .font(.system(size: AppFont.secondary, weight: .semibold))
+                        .font(AppFont.font(.secondary, weight: .semibold))
                         .foregroundStyle(p.pinkInk)
 
                         if let br = conflictBranch, !br.isEmpty {
                             Text("\(hub.t("taskWorktreeBranch")): \(br)")
-                                .font(.system(size: AppFont.caption, design: .monospaced))
+                                .font(AppFont.font(.caption, design: .monospaced))
                                 .foregroundStyle(p.text2)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
@@ -148,7 +148,7 @@ struct StageRippleView: View {
 
                         if !err.isEmpty {
                             Text(err)
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                                 .foregroundStyle(p.text2)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -156,7 +156,7 @@ struct StageRippleView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             ForEach(conflictFiles, id: \.self) { file in
                                 Text(file)
-                                    .font(.system(size: AppFont.caption, design: .monospaced))
+                                    .font(AppFont.font(.caption, design: .monospaced))
                                     .foregroundStyle(p.text)
                                     .textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -255,11 +255,11 @@ struct StageRippleView: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
                 Image(systemName: StageStateOps.symbolName(for: .ripple))
-                    .font(.system(size: AppFont.cardTitle, weight: .semibold))
+                    .font(AppFont.font(.cardTitle, weight: .semibold))
                     .foregroundStyle(pal.accent)
 
                 Text(r?.displayTitle ?? rippleId)
-                    .font(.system(size: AppFont.cardTitle, weight: .bold))
+                    .font(AppFont.font(.cardTitle, weight: .bold))
                     .foregroundStyle(p.text)
                     .lineLimit(2)
 
@@ -270,7 +270,7 @@ struct StageRippleView: View {
 
             if let goal = r?.goal?.trimmingCharacters(in: .whitespacesAndNewlines), !goal.isEmpty {
                 Text(goal)
-                    .font(.system(size: AppFont.secondary))
+                    .font(AppFont.font(.secondary))
                     .foregroundStyle(p.text2)
                     .lineLimit(3)
             }
@@ -280,10 +280,10 @@ struct StageRippleView: View {
                     if let dir = projectDir {
                         HStack(spacing: 5) {
                             Image(systemName: "folder")
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                                 .foregroundStyle(p.mute)
                             Text("\(hub.t("rippleProjectDir")): \(dir)")
-                                .font(.system(size: AppFont.caption, design: .monospaced))
+                                .font(AppFont.font(.caption, design: .monospaced))
                                 .foregroundStyle(p.text2)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
@@ -293,10 +293,10 @@ struct StageRippleView: View {
                     if let tb = targetBranch {
                         HStack(spacing: 5) {
                             Image(systemName: "arrow.triangle.branch")
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                                 .foregroundStyle(pal.accent)
                             Text("\(hub.t("rippleTargetBranch")): \(tb)")
-                                .font(.system(size: AppFont.caption, design: .monospaced))
+                                .font(AppFont.font(.caption, design: .monospaced))
                                 .foregroundStyle(p.text2)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
@@ -308,7 +308,7 @@ struct StageRippleView: View {
 
             HStack(spacing: 8) {
                 Text(meta)
-                    .font(.system(size: AppFont.caption, design: .monospaced))
+                    .font(AppFont.font(.caption, design: .monospaced))
                     .foregroundStyle(p.mute)
                     .lineLimit(1)
 
@@ -358,7 +358,7 @@ struct StageRippleView: View {
 
                     if filteredPosts.isEmpty {
                         Text(hub.t("rippleBoardEmpty"))
-                            .font(.system(size: AppFont.secondary))
+                            .font(AppFont.font(.secondary))
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(14)
@@ -380,7 +380,7 @@ struct StageRippleView: View {
                     TextField(hub.t("ripplePostPlaceholder"), text: $postDraft, axis: .vertical)
                         .lineLimit(1...4)
                         .textFieldStyle(.plain)
-                        .font(.system(size: AppFont.body))
+                        .font(AppFont.font(.body))
                         .focused($postFocused)
                         .frame(maxWidth: .infinity, minHeight: 40, alignment: .topLeading)
                         .padding(.horizontal, 12)
@@ -451,14 +451,14 @@ struct StageRippleView: View {
                     )
                 }
                 Text(author)
-                    .font(.system(size: AppFont.secondary, weight: .semibold))
+                    .font(AppFont.font(.secondary, weight: .semibold))
                     .foregroundStyle(isCoord || isUser ? pal.accent : (isSystem ? p.mute : p.text))
                     .lineLimit(1)
 
                 Spacer(minLength: 4)
 
                 Text(timeStr.isEmpty ? "#\(post.seq)" : "#\(post.seq) · \(timeStr)")
-                    .font(.system(size: AppFont.caption, design: .monospaced))
+                    .font(AppFont.font(.caption, design: .monospaced))
                     .foregroundStyle(p.mute)
                     .lineLimit(1)
             }
@@ -468,7 +468,7 @@ struct StageRippleView: View {
                     HStack(spacing: 4) {
                         ForEach(mentions, id: \.self) { m in
                             Text("@\(m)")
-                                .font(.system(size: AppFont.caption, weight: .medium, design: .monospaced))
+                                .font(AppFont.font(.caption, weight: .medium, design: .monospaced))
                                 .foregroundStyle(pal.accent)
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
@@ -511,7 +511,7 @@ struct StageRippleView: View {
 
                 if members.isEmpty {
                     Text(hub.t("rippleMembersEmpty"))
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(14)
@@ -539,11 +539,11 @@ struct StageRippleView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(title)
-                    .font(.system(size: AppFont.caption, weight: .semibold))
+                    .font(AppFont.font(.caption, weight: .semibold))
                     .foregroundStyle(p.mute)
                 Spacer()
                 Text("\(list.count)")
-                    .font(.system(size: AppFont.caption, design: .monospaced))
+                    .font(AppFont.font(.caption, design: .monospaced))
                     .foregroundStyle(p.mute)
             }
             .padding(.horizontal, 4)
@@ -579,7 +579,7 @@ struct StageRippleView: View {
                     subBot: true
                 )
                 Text(alias)
-                    .font(.system(size: AppFont.body, weight: .semibold))
+                    .font(AppFont.font(.body, weight: .semibold))
                     .foregroundStyle(p.text)
                     .lineLimit(1)
 
@@ -590,19 +590,19 @@ struct StageRippleView: View {
 
             if !meta.isEmpty {
                 Text(meta)
-                    .font(.system(size: AppFont.caption, design: .monospaced))
+                    .font(AppFont.font(.caption, design: .monospaced))
                     .foregroundStyle(p.mute)
                     .lineLimit(2)
             }
 
             if !activeTool.isEmpty {
                 Text(hub.t("callingTool", ["tool": activeTool]))
-                    .font(.system(size: AppFont.caption, design: .monospaced))
+                    .font(AppFont.font(.caption, design: .monospaced))
                     .foregroundStyle(pal.accent)
                     .lineLimit(1)
             } else if let e = member.error, !e.isEmpty {
                 Text(e)
-                    .font(.system(size: AppFont.secondary))
+                    .font(AppFont.font(.secondary))
                     .foregroundStyle(p.danger)
                     .lineLimit(2)
             }
@@ -700,7 +700,7 @@ struct StageRippleView: View {
             VStack(alignment: .leading, spacing: 12) {
                 if allPosts.isEmpty && members.isEmpty {
                     Text(hub.t("rippleGraphEmpty"))
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(14)
@@ -745,7 +745,7 @@ struct StageRippleView: View {
                                 Spacer()
 
                                 Text(hub.t("rippleGraphStep", ["step": clampedStep, "total": allPosts.count]))
-                                    .font(.system(size: AppFont.caption, design: .monospaced))
+                                    .font(AppFont.font(.caption, design: .monospaced))
                                     .foregroundStyle(p.mute)
                             }
 
@@ -825,7 +825,7 @@ struct StageRippleView: View {
                                         }
                                     } label: {
                                         Text(node.label)
-                                            .font(.system(size: AppFont.caption, weight: .semibold))
+                                            .font(AppFont.font(.caption, weight: .semibold))
                                             .foregroundStyle(isSender ? pal.text : p.text)
                                             .lineLimit(1)
                                             .padding(.horizontal, 10)
@@ -1056,7 +1056,7 @@ struct StageRippleView: View {
             Form {
                 Section {
                     Text(hub.t("rippleCloseConfirmDesc"))
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.text2)
                         .fixedSize(horizontal: false, vertical: true)
                     Toggle(hub.t("rippleCloseCleanupWorktrees"), isOn: $closeCleanupWorktrees)
@@ -1089,7 +1089,7 @@ struct StageRippleView: View {
             Form {
                 Section {
                     Text(hub.t("taskLandConfirmDesc"))
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.text2)
                         .fixedSize(horizontal: false, vertical: true)
                     Toggle(hub.t("taskLandRemoveWorktree"), isOn: $landRemoveWorktree)

@@ -26,20 +26,20 @@ struct MemoryRow: View {
 
             if let title = item.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
                 Text(title)
-                    .font(.system(size: AppFont.body, weight: .semibold))
+                    .font(AppFont.font(.body, weight: .semibold))
                     .foregroundStyle(isMutedStatus ? p.text2 : p.text)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             Text(item.displayBody)
-                .font(.system(size: AppFont.body))
+                .font(AppFont.font(.body))
                 .foregroundStyle(isMutedStatus ? p.text2 : p.text)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
 
             if let why = item.why?.trimmingCharacters(in: .whitespacesAndNewlines), !why.isEmpty {
                 Text(hub.t("memWhyPrefix") + why)
-                    .font(.system(size: AppFont.secondary))
+                    .font(AppFont.font(.secondary))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -48,7 +48,7 @@ struct MemoryRow: View {
                 FlowLayout(spacing: 6) {
                     ForEach(item.visibleTags, id: \.self) { tag in
                         Text("#\(tag)")
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -104,7 +104,7 @@ struct MemoryRow: View {
                 badge(hub.t("memOriginSession"), bg: p.s1, fg: p.text2)
             } else {
                 Text(localizedMemoryKind(item.kind, hub: hub))
-                    .font(.system(size: AppFont.caption, weight: .semibold))
+                    .font(AppFont.font(.caption, weight: .semibold))
                     .foregroundStyle(isMutedStatus ? p.mute : p.sageInk)
             }
 
@@ -113,7 +113,7 @@ struct MemoryRow: View {
                     Image(systemName: "pin.fill")
                     Text(hub.t("memPinnedTag"))
                 }
-                .font(.system(size: AppFont.caption, weight: .semibold))
+                .font(AppFont.font(.caption, weight: .semibold))
                 .foregroundStyle(p.text)
             }
 
@@ -219,7 +219,7 @@ struct MemoryRow: View {
 
     private func badge(_ text: String, bg: Color, fg: Color) -> some View {
         Text(text)
-            .font(.system(size: AppFont.caption, weight: .medium))
+            .font(AppFont.font(.caption, weight: .medium))
             .foregroundStyle(fg)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)

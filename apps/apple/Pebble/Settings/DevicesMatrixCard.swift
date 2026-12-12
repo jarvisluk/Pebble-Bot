@@ -57,7 +57,7 @@ struct DevicesMatrixCard: View {
                 Button(hub.t("devicesSyncNow")) {
                     Task { await syncNow() }
                 }
-                .font(.system(size: AppFont.caption, weight: .semibold))
+                .font(AppFont.font(.caption, weight: .semibold))
                 .foregroundStyle(p.text)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
@@ -77,7 +77,7 @@ struct DevicesMatrixCard: View {
                     HStack(spacing: 8) {
                         Circle().fill(p.busy).frame(width: 7, height: 7)
                         Text(hub.t("devicesRunningOffline"))
-                            .font(.system(size: AppFont.secondary))
+                            .font(AppFont.font(.secondary))
                             .foregroundStyle(p.text)
                     }
                 }
@@ -85,13 +85,13 @@ struct DevicesMatrixCard: View {
                     HStack(spacing: 8) {
                         Circle().fill(p.busy).frame(width: 7, height: 7)
                         Text(hub.t("devicesConflictBanner", ["n": "\(unresolved.count)"]))
-                            .font(.system(size: AppFont.secondary))
+                            .font(AppFont.font(.secondary))
                             .foregroundStyle(p.text)
                         Spacer(minLength: 6)
                         Button(hub.t("devicesViewConflict")) {
                             showConflictsSheet = true
                         }
-                        .font(.system(size: AppFont.caption, weight: .semibold))
+                        .font(AppFont.font(.caption, weight: .semibold))
                         .foregroundStyle(p.text)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
@@ -159,7 +159,7 @@ struct DevicesMatrixCard: View {
     private func hostsColumn(_ st: ClusterStatus) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(hub.t("devicesBotHosts"))
-                .font(.system(size: AppFont.caption, weight: .semibold))
+                .font(AppFont.font(.caption, weight: .semibold))
                 .foregroundStyle(p.mute)
 
             ForEach(Array(st.hosts.enumerated()), id: \.element.id) { idx, host in
@@ -170,15 +170,15 @@ struct DevicesMatrixCard: View {
                     } label: {
                         HStack(spacing: 10) {
                             Text("#\(host.rank)")
-                                .font(.system(size: AppFont.caption, weight: .bold, design: .monospaced))
+                                .font(AppFont.font(.caption, weight: .bold, design: .monospaced))
                                 .foregroundStyle(isActive ? p.text : p.mute)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(host.name)
-                                    .font(.system(size: AppFont.body, weight: .semibold))
+                                    .font(AppFont.font(.body, weight: .semibold))
                                     .foregroundStyle(p.text)
                                     .lineLimit(1)
                                 Text(!host.online ? hub.t("devicesOfflineHost") : (isActive ? hub.t("devicesActiveHost") : hub.t("devicesStandbyHost")))
-                                    .font(.system(size: AppFont.caption))
+                                    .font(AppFont.font(.caption))
                                     .foregroundStyle(p.mute)
                                     .lineLimit(1)
                             }
@@ -199,7 +199,7 @@ struct DevicesMatrixCard: View {
                                 Task { await moveHost(host.hostId, delta: -1) }
                             } label: {
                                 Image(systemName: "arrow.up")
-                                    .font(.system(size: AppFont.caption))
+                                    .font(AppFont.font(.caption))
                                     .frame(width: 24, height: 24)
                             }
                             .buttonStyle(.plain)
@@ -209,7 +209,7 @@ struct DevicesMatrixCard: View {
                                 Task { await moveHost(host.hostId, delta: 1) }
                             } label: {
                                 Image(systemName: "arrow.down")
-                                    .font(.system(size: AppFont.caption))
+                                    .font(AppFont.font(.caption))
                                     .frame(width: 24, height: 24)
                             }
                             .buttonStyle(.plain)
@@ -231,12 +231,12 @@ struct DevicesMatrixCard: View {
     private func nodesColumn(_ st: ClusterStatus) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(hub.t("devicesOtherNodes"))
-                .font(.system(size: AppFont.caption, weight: .semibold))
+                .font(AppFont.font(.caption, weight: .semibold))
                 .foregroundStyle(p.mute)
 
             if st.nodes.isEmpty {
                 Text(hub.t("devicesNoOtherNodes"))
-                    .font(.system(size: AppFont.secondary))
+                    .font(AppFont.font(.secondary))
                     .foregroundStyle(p.mute)
                     .frame(maxWidth: .infinity)
                     .padding(12)
@@ -252,11 +252,11 @@ struct DevicesMatrixCard: View {
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(node.displayName)
-                                    .font(.system(size: AppFont.body, weight: .semibold))
+                                    .font(AppFont.font(.body, weight: .semibold))
                                     .foregroundStyle(p.text)
                                     .lineLimit(1)
                                 Text(node.online ? ([node.os, node.arch].compactMap { $0 }.joined(separator: " · ")) : hub.t("devicesOfflineHost"))
-                                    .font(.system(size: AppFont.caption))
+                                    .font(AppFont.font(.caption))
                                     .foregroundStyle(p.mute)
                                     .lineLimit(1)
                             }
@@ -283,11 +283,11 @@ struct DevicesMatrixCard: View {
             Divider()
             HStack(spacing: 8) {
                 Text(hub.t("devicesMobileEntries"))
-                    .font(.system(size: AppFont.caption, weight: .semibold))
+                    .font(AppFont.font(.caption, weight: .semibold))
                     .foregroundStyle(p.mute)
                 ForEach(st.mobileClients.prefix(4)) { m in
                     Text(m.name)
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .foregroundStyle(p.text2)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
@@ -295,7 +295,7 @@ struct DevicesMatrixCard: View {
                 }
                 Spacer(minLength: 4)
                 Text(hub.t("devicesConnectedTo", ["host": activeName]))
-                    .font(.system(size: AppFont.caption))
+                    .font(AppFont.font(.caption))
                     .foregroundStyle(p.mute)
                     .lineLimit(1)
             }
@@ -308,10 +308,10 @@ struct DevicesMatrixCard: View {
                 VStack(alignment: .leading, spacing: 14) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(hub.t("devicesRoleAndPriority"))
-                            .font(.system(size: AppFont.caption, weight: .semibold))
+                            .font(AppFont.font(.caption, weight: .semibold))
                             .foregroundStyle(p.mute)
                         Text(hub.t("devicesPriorityRank", ["rank": "\(host.rank)"]))
-                            .font(.system(size: AppFont.body))
+                            .font(AppFont.font(.body))
                             .foregroundStyle(p.text)
                     }
 
@@ -362,12 +362,12 @@ struct DevicesMatrixCard: View {
                     if let perms = node.permissions, !perms.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(hub.t("devicesPermissions"))
-                                .font(.system(size: AppFont.caption, weight: .semibold))
+                                .font(AppFont.font(.caption, weight: .semibold))
                                 .foregroundStyle(p.mute)
                             HStack(spacing: 6) {
                                 ForEach(perms, id: \.self) { perm in
                                     Text(perm)
-                                        .font(.system(size: AppFont.caption))
+                                        .font(AppFont.font(.caption))
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 4)
                                         .background(p.s1, in: Capsule())
@@ -395,13 +395,13 @@ struct DevicesMatrixCard: View {
                     ForEach(conflicts.filter { $0.status != "resolved" }) { c in
                         VStack(alignment: .leading, spacing: 8) {
                             Text(c.path)
-                                .font(.system(size: AppFont.secondary, weight: .semibold, design: .monospaced))
+                                .font(AppFont.font(.secondary, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(p.text)
 
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
                                     Text(hub.t("devicesConflictLocal"))
-                                        .font(.system(size: AppFont.caption, weight: .semibold))
+                                        .font(AppFont.font(.caption, weight: .semibold))
                                         .foregroundStyle(p.text2)
                                     Spacer()
                                     Button(hub.t("devicesKeepLocal")) {
@@ -411,7 +411,7 @@ struct DevicesMatrixCard: View {
                                     .controlSize(.small)
                                 }
                                 Text(c.localPreview ?? "—")
-                                    .font(.system(size: AppFont.caption, design: .monospaced))
+                                    .font(AppFont.font(.caption, design: .monospaced))
                                     .foregroundStyle(p.text)
                                     .lineLimit(6)
                             }
@@ -421,7 +421,7 @@ struct DevicesMatrixCard: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
                                     Text(hub.t("devicesConflictRemote", ["host": c.remoteHost ?? "peer"]))
-                                        .font(.system(size: AppFont.caption, weight: .semibold))
+                                        .font(AppFont.font(.caption, weight: .semibold))
                                         .foregroundStyle(p.text2)
                                     Spacer()
                                     Button(hub.t("devicesKeepConflict")) {
@@ -431,7 +431,7 @@ struct DevicesMatrixCard: View {
                                     .controlSize(.small)
                                 }
                                 Text(c.conflictPreview ?? "—")
-                                    .font(.system(size: AppFont.caption, design: .monospaced))
+                                    .font(AppFont.font(.caption, design: .monospaced))
                                     .foregroundStyle(p.text)
                                     .lineLimit(6)
                             }

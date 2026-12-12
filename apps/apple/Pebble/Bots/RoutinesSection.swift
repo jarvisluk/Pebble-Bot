@@ -22,7 +22,7 @@ struct RoutinesSection: View {
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
             }
-            .font(.system(size: AppFont.secondary))
+            .font(AppFont.font(.secondary))
             .foregroundStyle(p.mute)
             .padding(.horizontal, 16)
 
@@ -104,9 +104,9 @@ struct RoutinesSection: View {
         ].filter { !$0.isEmpty }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text(rt.name ?? rt.id).font(.system(size: AppFont.body, weight: .semibold)).lineLimit(1)
+                Text(rt.name ?? rt.id).font(AppFont.font(.body, weight: .semibold)).lineLimit(1)
                 if !status.isEmpty {
-                    Text(status).font(.system(size: AppFont.caption, weight: .semibold))
+                    Text(status).font(AppFont.font(.caption, weight: .semibold))
                         .foregroundStyle(rt.lastRun?.status == "error" && !running ? p.danger : p.sageInk)
                 }
                 Spacer()
@@ -117,8 +117,8 @@ struct RoutinesSection: View {
                 .toggleStyle(.switch)
                 .controlSize(.small)
             }
-            Text(meta).font(.system(size: AppFont.caption)).foregroundStyle(.secondary)
-            Text(rt.prompt ?? "").font(.system(size: AppFont.secondary)).lineLimit(4)
+            Text(meta).font(AppFont.font(.caption)).foregroundStyle(.secondary)
+            Text(rt.prompt ?? "").font(AppFont.font(.secondary)).lineLimit(4)
             HStack(spacing: 8) {
                 Button(running ? hub.t("rtRunningBtn") : hub.t("rtRunNow")) {
                     err = ""

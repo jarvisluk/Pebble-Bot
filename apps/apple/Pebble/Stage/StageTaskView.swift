@@ -260,7 +260,7 @@ struct StageTaskView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(displayName)
-                            .font(.system(size: AppFont.cardTitle, weight: .semibold))
+                            .font(AppFont.font(.cardTitle, weight: .semibold))
                             .foregroundStyle(p.text)
                             .lineLimit(1)
 
@@ -281,7 +281,7 @@ struct StageTaskView: View {
                                 .joined(separator: " · ")
                         if !subtitle.isEmpty {
                             Text(subtitle)
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                                 .foregroundStyle(!liveTool.isEmpty ? p.busy : p.mute)
                                 .lineLimit(1)
                         }
@@ -390,7 +390,7 @@ struct StageTaskView: View {
                         ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                             if let stamp = stampText(at: idx, in: items) {
                                 Text(stamp)
-                                    .font(.system(size: AppFont.caption))
+                                    .font(AppFont.font(.caption))
                                     .foregroundStyle(p.mute)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 3)
@@ -420,12 +420,12 @@ struct StageTaskView: View {
                                         VStack(alignment: .leading, spacing: 6) {
                                             HStack(spacing: 6) {
                                                 Text(who)
-                                                    .font(.system(size: AppFont.caption, weight: .semibold))
+                                                    .font(AppFont.font(.caption, weight: .semibold))
                                                     .foregroundStyle(p.text2)
                                                 Spacer(minLength: 8)
                                                 if !clock.isEmpty {
                                                     Text(clock)
-                                                        .font(.system(size: AppFont.caption))
+                                                        .font(AppFont.font(.caption))
                                                         .foregroundStyle(p.mute)
                                                 }
                                             }
@@ -441,7 +441,7 @@ struct StageTaskView: View {
                                                     .frame(maxWidth: .infinity, alignment: .leading)
                                                 } else {
                                                     Text(text)
-                                                        .font(.system(size: AppFont.body))
+                                                        .font(AppFont.font(.body))
                                                         .foregroundStyle(p.text)
                                                         .textSelection(.enabled)
                                                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -457,7 +457,7 @@ struct StageTaskView: View {
                                         .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                                     } else {
                                         Text(clock.isEmpty ? who : "\(who) · \(clock)")
-                                            .font(.system(size: AppFont.caption))
+                                            .font(AppFont.font(.caption))
                                             .foregroundStyle(p.mute)
                                     }
                                 }
@@ -482,12 +482,12 @@ struct StageTaskView: View {
                                         ForEach(entries) { entry in
                                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                                 Text(entry.text)
-                                                    .font(.system(size: AppFont.caption))
+                                                    .font(AppFont.font(.caption))
                                                     .foregroundStyle(p.text2)
                                                     .frame(maxWidth: .infinity, alignment: .leading)
                                                 if let ts = entry.createdAt, !ts.isEmpty {
                                                     Text(formatShortTime(ts))
-                                                        .font(.system(size: AppFont.caption, design: .monospaced))
+                                                        .font(AppFont.font(.caption, design: .monospaced))
                                                         .foregroundStyle(p.mute)
                                                 }
                                             }
@@ -503,7 +503,7 @@ struct StageTaskView: View {
                                     }
                                 } label: {
                                     Text(summary)
-                                        .font(.system(size: AppFont.caption, weight: .medium))
+                                        .font(AppFont.font(.caption, weight: .medium))
                                         .foregroundStyle(p.mute)
                                         .lineLimit(1)
                                 }
@@ -525,7 +525,7 @@ struct StageTaskView: View {
                                         HStack(spacing: 10) {
                                             if !clock.isEmpty {
                                                 Text(clock)
-                                                    .font(.system(size: AppFont.caption))
+                                                    .font(AppFont.font(.caption))
                                                     .foregroundStyle(p.mute)
                                             }
                                             if !text.isEmpty {
@@ -538,7 +538,7 @@ struct StageTaskView: View {
                                                     }
                                                 }
                                                 .buttonStyle(.borderless)
-                                                .font(.system(size: AppFont.caption))
+                                                .font(AppFont.font(.caption))
                                                 .foregroundStyle(p.mute)
                                             }
                                         }
@@ -559,7 +559,7 @@ struct StageTaskView: View {
                                         .controlSize(.mini)
                                         .fixedSize()
                                     Text(!liveTool.isEmpty ? hub.t("callingTool", ["tool": liveTool]) : hub.t("subBotWorking"))
-                                        .font(.system(size: AppFont.secondary, weight: .semibold))
+                                        .font(AppFont.font(.secondary, weight: .semibold))
                                         .foregroundStyle(p.busy)
                                         .lineLimit(1)
                                 }
@@ -586,7 +586,7 @@ struct StageTaskView: View {
                         if let t, t.status == "paused_quota" {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text((t.error ?? "").isEmpty ? hub.t("subBotQuotaPausedHint") : t.error!)
-                                    .font(.system(size: AppFont.secondary, weight: .medium))
+                                    .font(AppFont.font(.secondary, weight: .medium))
                                     .foregroundStyle(p.pinkInk)
                                 Button(hub.t("subBotSwitchModelBtn")) {
                                     openSettingsTrigger += 1
@@ -670,7 +670,7 @@ struct StageTaskView: View {
         .overlay {
             if stageDropTargeted {
                 Text(hub.t("dropFilesHint"))
-                    .font(.system(size: AppFont.body, weight: .medium))
+                    .font(AppFont.font(.body, weight: .medium))
                     .foregroundStyle(subPal.accent)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
@@ -726,7 +726,7 @@ struct StageTaskView: View {
     private func takeoverActionCard(_ to: TakeoverRequest) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Label(to.reason ?? hub.t("taskWaitingTakeoverTitle"), systemImage: "hand.raised.fill")
-                .font(.system(size: AppFont.body, weight: .medium))
+                .font(AppFont.font(.body, weight: .medium))
                 .foregroundStyle(p.pinkInk)
             HStack(spacing: 8) {
                 Button(hub.t("taskOpenTakeover")) {
@@ -762,12 +762,12 @@ struct StageTaskView: View {
                     hub.t("taskLandConflictTitle", ["n": landConflictFiles.count]),
                     systemImage: "exclamationmark.triangle.fill"
                 )
-                .font(.system(size: AppFont.secondary, weight: .semibold))
+                .font(AppFont.font(.secondary, weight: .semibold))
                 .foregroundStyle(inForm ? p.danger : p.pinkInk)
 
                 if let br = landConflictBranch, !br.isEmpty {
                     Text("\(hub.t("taskWorktreeBranch")): \(br)")
-                        .font(.system(size: AppFont.caption, design: .monospaced))
+                        .font(AppFont.font(.caption, design: .monospaced))
                         .foregroundStyle(p.text2)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -775,7 +775,7 @@ struct StageTaskView: View {
 
                 if !diffErr.isEmpty {
                     Text(diffErr)
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .foregroundStyle(p.text2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -783,7 +783,7 @@ struct StageTaskView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     ForEach(landConflictFiles, id: \.self) { file in
                         Text(file)
-                            .font(.system(size: AppFont.caption, design: .monospaced))
+                            .font(AppFont.font(.caption, design: .monospaced))
                             .foregroundStyle(p.text)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -808,7 +808,7 @@ struct StageTaskView: View {
                 StatusText(text: landMsg, error: false)
             } else {
                 Label(landMsg, systemImage: "checkmark.circle.fill")
-                    .font(.system(size: AppFont.caption, weight: .semibold))
+                    .font(AppFont.font(.caption, weight: .semibold))
                     .foregroundStyle(p.sageInk)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
@@ -859,7 +859,7 @@ struct StageTaskView: View {
             Form {
                 Section {
                     Text(desc)
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.text2)
                         .fixedSize(horizontal: false, vertical: true)
                     if showRemoveWorktreeToggle {
@@ -906,7 +906,7 @@ struct StageTaskView: View {
 
                         if diff?.truncated == true {
                             Label(hub.t("taskDiffTruncated"), systemImage: "exclamationmark.triangle.fill")
-                                .font(.system(size: AppFont.caption, weight: .medium))
+                                .font(AppFont.font(.caption, weight: .medium))
                                 .foregroundStyle(p.busy)
                         }
 
@@ -915,29 +915,29 @@ struct StageTaskView: View {
                                 ProgressView()
                             } else if files.isEmpty && patch.isEmpty {
                                 Text(hub.t("taskDiffEmpty"))
-                                    .font(.system(size: AppFont.secondary))
+                                    .font(AppFont.font(.secondary))
                                     .foregroundStyle(.secondary)
                             } else {
                                 ForEach(files) { f in
                                     let st = f.status ?? ""
                                     HStack(spacing: 8) {
                                         Text(st.isEmpty ? "M" : st)
-                                            .font(.system(size: AppFont.caption, weight: .bold, design: .monospaced))
+                                            .font(AppFont.font(.caption, weight: .bold, design: .monospaced))
                                             .foregroundStyle(p.text2)
                                             .frame(width: 20)
                                         Text(f.path)
-                                            .font(.system(size: AppFont.caption, design: .monospaced))
+                                            .font(AppFont.font(.caption, design: .monospaced))
                                             .foregroundStyle(p.text)
                                             .lineLimit(1)
                                             .truncationMode(.middle)
                                         Spacer(minLength: 4)
                                         if (f.additions ?? 0) > 0 || (f.deletions ?? 0) > 0 {
                                             Text("+\(f.additions ?? 0) -\(f.deletions ?? 0)")
-                                                .font(.system(size: AppFont.caption, design: .monospaced))
+                                                .font(AppFont.font(.caption, design: .monospaced))
                                                 .foregroundStyle(p.mute)
                                         } else if f.binary == true {
                                             Text("BIN")
-                                                .font(.system(size: AppFont.caption, design: .monospaced))
+                                                .font(AppFont.font(.caption, design: .monospaced))
                                                 .foregroundStyle(p.mute)
                                         }
                                     }
@@ -946,7 +946,7 @@ struct StageTaskView: View {
                                     DisclosureGroup(hub.t(patchOpen ? "taskDiffHidePatch" : "taskDiffShowPatch"), isExpanded: $patchOpen) {
                                         ScrollView([.horizontal, .vertical]) {
                                             Text(patch)
-                                                .font(.system(size: AppFont.caption, design: .monospaced))
+                                                .font(AppFont.font(.caption, design: .monospaced))
                                                 .textSelection(.enabled)
                                                 .frame(maxWidth: .infinity, alignment: .leading)
                                         }
@@ -1013,7 +1013,7 @@ struct StageTaskView: View {
                     if let br = resolvedBranch, !br.isEmpty {
                         LabeledContent(hub.t("taskWorktreeBranch")) {
                             Text(br)
-                                .font(.system(size: AppFont.caption, design: .monospaced))
+                                .font(AppFont.font(.caption, design: .monospaced))
                                 .foregroundStyle(p.mute)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
@@ -1023,7 +1023,7 @@ struct StageTaskView: View {
                     if let wt = resolvedWorktreePath, !wt.isEmpty {
                         LabeledContent(hub.t("taskWorktreePath")) {
                             Text(wt)
-                                .font(.system(size: AppFont.caption, design: .monospaced))
+                                .font(AppFont.font(.caption, design: .monospaced))
                                 .foregroundStyle(p.mute)
                                 .lineLimit(2)
                                 .truncationMode(.middle)
@@ -1033,7 +1033,7 @@ struct StageTaskView: View {
                     if let wd = t.workdir, !wd.isEmpty {
                         LabeledContent(hub.t("taskWorkdirLabel")) {
                             Text(wd)
-                                .font(.system(size: AppFont.caption, design: .monospaced))
+                                .font(AppFont.font(.caption, design: .monospaced))
                                 .foregroundStyle(p.mute)
                                 .lineLimit(2)
                                 .truncationMode(.middle)

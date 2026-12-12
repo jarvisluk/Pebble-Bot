@@ -13,7 +13,7 @@ struct Tag: View {
     var fg: Color
     var body: some View {
         Text(text)
-            .font(.system(size: AppFont.secondary, weight: .semibold))
+            .font(AppFont.font(.secondary, weight: .semibold))
             .foregroundStyle(fg)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
@@ -27,7 +27,7 @@ struct StatusText: View {
     var error = true
     var body: some View {
         Label(text, systemImage: error ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-            .font(.system(size: AppFont.body))
+            .font(AppFont.font(.body))
             .foregroundStyle(error ? p.danger : p.sageInk)
     }
 }
@@ -93,7 +93,7 @@ struct HubSegmentedPicker<Selection: Hashable>: View {
                     }
                 } label: {
                     Text(opt.1)
-                        .font(.system(size: AppFont.secondary, weight: active ? .semibold : .regular))
+                        .font(AppFont.font(.secondary, weight: active ? .semibold : .regular))
                         .foregroundStyle(active ? p.text : p.text2)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity)
@@ -150,7 +150,7 @@ struct HubMenuPicker<Selection: Hashable>: View {
                     (Text(currentLabel).foregroundStyle(p.text2)
                         + Text(" ")
                         + Text(Image(systemName: "chevron.up.chevron.down"))
-                            .font(.system(size: AppFont.caption - 1, weight: .medium))
+                            .font(AppFont.font(.caption, weight: .medium))
                             .foregroundStyle(p.mute))
                 }
                 .buttonStyle(.plain)
@@ -184,7 +184,7 @@ struct HubSheetScaffold<Content: View>: View {
         VStack(spacing: 0) {
             ZStack {
                 Text(title)
-                    .font(.system(size: AppFont.cardTitle, weight: .semibold))
+                    .font(AppFont.font(.cardTitle, weight: .semibold))
                     .foregroundStyle(p.text)
                     .lineLimit(1)
                     .padding(.horizontal, 92)
@@ -332,11 +332,11 @@ struct HubSearchBar: View {
     var body: some View {
         let field = HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: AppFont.secondary))
+                .font(AppFont.font(.secondary))
                 .foregroundStyle(.secondary)
             TextField(placeholder, text: $text)
                 .textFieldStyle(.plain)
-                .font(.system(size: AppFont.secondary))
+                .font(AppFont.font(.secondary))
                 .autocorrectionDisabled()
                 .noAutocap()
                 .focused($isFocused)
@@ -346,14 +346,15 @@ struct HubSearchBar: View {
                     text = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 10)
-        .frame(height: height)
+        .padding(.vertical, 4)
+        .frame(minHeight: height)
         .onReceive(NotificationCenter.default.publisher(for: .hubFocusSearch)) { _ in
             isFocused = true
         }
@@ -422,7 +423,7 @@ struct HubPrimaryButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: AppFont.secondary, weight: .semibold))
+            .font(AppFont.font(.secondary, weight: .semibold))
             .foregroundStyle(isEnabled ? p.card : p.mute)
             .padding(.horizontal, 12)
             .padding(.vertical, 5)

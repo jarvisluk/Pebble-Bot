@@ -14,7 +14,7 @@ extension SettingsContextTab {
             HubLoadingLabel(loading: busy == "cache:refresh") { Text(hub.t("refresh")) }
         }
         .buttonStyle(.borderless)
-        .font(.system(size: AppFont.secondary))
+        .font(AppFont.font(.secondary))
         .textCase(nil)
         .disabled(busy == "cache:refresh")
     }
@@ -25,7 +25,7 @@ extension SettingsContextTab {
 
         Section {
             Text(hub.t("cacheWindowsNote"))
-                .font(.system(size: AppFont.caption))
+                .font(AppFont.font(.caption))
                 .foregroundStyle(p.mute)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -37,7 +37,7 @@ extension SettingsContextTab {
 
             if hub.cacheWindowProfiles.isEmpty {
                 Text(hub.t("cacheWindowsEmpty"))
-                    .font(.system(size: AppFont.secondary))
+                    .font(AppFont.font(.secondary))
                     .foregroundStyle(p.mute)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
@@ -79,21 +79,21 @@ extension SettingsContextTab {
             }
 
             Text(job.displayTarget)
-                .font(.system(size: AppFont.secondary, weight: .semibold, design: .monospaced))
+                .font(AppFont.font(.secondary, weight: .semibold, design: .monospaced))
                 .foregroundStyle(p.text)
                 .fixedSize(horizontal: false, vertical: true)
 
             let progressText = formatProbeProgress(job)
             if !progressText.isEmpty {
                 Text(progressText)
-                    .font(.system(size: AppFont.caption))
+                    .font(AppFont.font(.caption))
                     .foregroundStyle(p.mute)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if let errMsg = job.error, !errMsg.isEmpty {
                 Text(errMsg)
-                    .font(.system(size: AppFont.caption))
+                    .font(AppFont.font(.caption))
                     .foregroundStyle(p.danger)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -117,16 +117,16 @@ extension SettingsContextTab {
             }
 
             Text(profile.displayTarget)
-                .font(.system(size: AppFont.secondary, weight: .semibold, design: .monospaced))
+                .font(AppFont.font(.secondary, weight: .semibold, design: .monospaced))
                 .foregroundStyle(p.text)
                 .fixedSize(horizontal: false, vertical: true)
 
             FlowLayout(spacing: 8) {
                 Text(formatCacheWindow(profile))
-                    .font(.system(size: AppFont.caption, design: .monospaced))
+                    .font(AppFont.font(.caption, design: .monospaced))
                     .foregroundStyle(p.text2)
                 Text(hub.t("cacheWindowSamples", ["n": profile.sampleCount ?? 0]))
-                    .font(.system(size: AppFont.caption))
+                    .font(AppFont.font(.caption))
                     .foregroundStyle(p.mute)
             }
 
@@ -179,7 +179,7 @@ extension SettingsContextTab {
 
         VStack(alignment: .leading, spacing: 10) {
             Text(hub.t("cacheProbeManualTitle"))
-                .font(.system(size: AppFont.secondary, weight: .semibold))
+                .font(AppFont.font(.secondary, weight: .semibold))
                 .foregroundStyle(p.text)
 
             HubMenuPicker(

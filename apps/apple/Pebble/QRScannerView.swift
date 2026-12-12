@@ -149,7 +149,7 @@ struct QRScannerBox: View {
             Spacer()
             VStack(spacing: 8) {
                 Text(hub.t("scanHint"))
-                    .font(.system(size: AppFont.caption))
+                    .font(AppFont.font(.caption))
                     .foregroundStyle(Color.white.opacity(0.90))
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
@@ -183,7 +183,7 @@ struct QRScannerBox: View {
     private var fallbackView: some View {
         VStack(spacing: 14) {
             Text(hub.t("scanAlbumFallback"))
-                .font(.system(size: AppFont.secondary))
+                .font(AppFont.font(.secondary))
                 .foregroundStyle(Color.white.opacity(0.85))
                 .multilineTextAlignment(.center)
 
@@ -211,7 +211,7 @@ struct QRScannerBox: View {
                 }
             } label: {
                 Text(hub.t("scanGrantCamera"))
-                    .font(.system(size: AppFont.body, weight: .semibold))
+                    .font(AppFont.font(.body, weight: .semibold))
                     .foregroundStyle(p.dark ? p.card : p.text)
                     .lineLimit(1)
                     .fixedSize(horizontal: fixedWidth, vertical: false)
@@ -232,7 +232,7 @@ struct QRScannerBox: View {
                         .tint(.white)
                 }
                 Text(hub.t("scanPickPhoto"))
-                    .font(.system(size: AppFont.body, weight: .semibold))
+                    .font(AppFont.font(.body, weight: .semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .fixedSize(horizontal: fixedWidth, vertical: false)
@@ -309,11 +309,11 @@ private struct ScannerPillButton: View {
                         .tint(.white)
                 } else {
                     Image(systemName: systemImage)
-                        .font(.system(size: AppFont.secondary, weight: .medium))
+                        .font(AppFont.font(.secondary, weight: .medium))
                         .foregroundStyle(.white)
                 }
                 Text(label)
-                    .font(.system(size: AppFont.secondary, weight: .medium))
+                    .font(AppFont.font(.secondary, weight: .medium))
                     .foregroundStyle(.white)
                     .lineLimit(1)
             }

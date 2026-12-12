@@ -77,10 +77,10 @@ struct StageNewTabView: View {
             VStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(hub.t("stageNewTab"))
-                        .font(.system(size: AppFont.title, weight: .bold))
+                        .font(AppFont.font(.title, weight: .bold))
                         .foregroundStyle(p.text)
                     Text(hub.t("stageNewTabSubtitle"))
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.mute)
                 }
 
@@ -91,17 +91,17 @@ struct StageNewTabView: View {
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: item.symbol)
-                                    .font(.system(size: AppFont.cardTitle, weight: .medium))
+                                    .font(AppFont.font(.cardTitle, weight: .medium))
                                     .foregroundStyle(p.text)
                                     .frame(width: 34, height: 34)
                                     .background(inWideStage ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(item.title)
-                                        .font(.system(size: AppFont.body, weight: .semibold))
+                                        .font(AppFont.font(.body, weight: .semibold))
                                         .foregroundStyle(p.text)
                                     Text(item.desc)
-                                        .font(.system(size: AppFont.secondary))
+                                        .font(AppFont.font(.secondary))
                                         .foregroundStyle(p.mute)
                                         .lineLimit(2)
                                 }
@@ -109,7 +109,7 @@ struct StageNewTabView: View {
                                 Spacer(minLength: 8)
 
                                 Image(systemName: "chevron.right")
-                                    .font(.system(size: AppFont.caption, weight: .semibold))
+                                    .font(AppFont.font(.caption, weight: .semibold))
                                     .foregroundStyle(p.mute)
                             }
                             .padding(.horizontal, 14)
@@ -129,11 +129,11 @@ struct StageNewTabView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text(hub.t("stageOnlineScreens"))
-                                .font(.system(size: AppFont.caption, weight: .semibold))
+                                .font(AppFont.font(.caption, weight: .semibold))
                                 .foregroundStyle(p.mute)
                             Spacer()
                             Text("\(onlineDesktopNodes.count)")
-                                .font(.system(size: AppFont.caption, weight: .semibold))
+                                .font(AppFont.font(.caption, weight: .semibold))
                                 .foregroundStyle(p.text2)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
@@ -149,23 +149,23 @@ struct StageNewTabView: View {
                                 } label: {
                                     HStack(spacing: 12) {
                                         Image(systemName: "display")
-                                            .font(.system(size: AppFont.cardTitle, weight: .medium))
+                                            .font(AppFont.font(.cardTitle, weight: .medium))
                                             .foregroundStyle(p.text)
                                             .frame(width: 34, height: 34)
                                             .background(inWideStage ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(label)
-                                                .font(.system(size: AppFont.body, weight: .semibold))
+                                                .font(AppFont.font(.body, weight: .semibold))
                                                 .foregroundStyle(p.text)
                                                 .lineLimit(1)
                                             Text([n.os, n.arch].compactMap { $0 }.joined(separator: " · "))
-                                                .font(.system(size: AppFont.caption))
+                                                .font(AppFont.font(.caption))
                                                 .foregroundStyle(p.mute)
                                                 .lineLimit(1)
                                         }
                                         Spacer(minLength: 8)
                                         Image(systemName: "chevron.right")
-                                            .font(.system(size: AppFont.caption, weight: .semibold))
+                                            .font(AppFont.font(.caption, weight: .semibold))
                                             .foregroundStyle(p.mute)
                                     }
                                     .padding(.horizontal, 14)
@@ -186,11 +186,11 @@ struct StageNewTabView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text(hub.t("stageRipplesSection"))
-                                .font(.system(size: AppFont.caption, weight: .semibold))
+                                .font(AppFont.font(.caption, weight: .semibold))
                                 .foregroundStyle(p.mute)
                             Spacer()
                             Text("\(launcherRipples.count)")
-                                .font(.system(size: AppFont.caption, weight: .semibold))
+                                .font(AppFont.font(.caption, weight: .semibold))
                                 .foregroundStyle(p.text2)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
@@ -212,19 +212,19 @@ struct StageNewTabView: View {
                                 } label: {
                                     HStack(spacing: 12) {
                                         Image(systemName: StageStateOps.symbolName(for: .ripple))
-                                            .font(.system(size: AppFont.cardTitle, weight: .medium))
+                                            .font(AppFont.font(.cardTitle, weight: .medium))
                                             .foregroundStyle(p.text)
                                             .frame(width: 34, height: 34)
                                             .background(inWideStage ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(r.displayTitle)
-                                                .font(.system(size: AppFont.body, weight: .semibold))
+                                                .font(AppFont.font(.body, weight: .semibold))
                                                 .foregroundStyle(p.text)
                                                 .lineLimit(1)
                                             if !meta.isEmpty {
                                                 Text(meta)
-                                                    .font(.system(size: AppFont.caption))
+                                                    .font(AppFont.font(.caption))
                                                     .foregroundStyle(p.mute)
                                                     .lineLimit(1)
                                             }
@@ -253,11 +253,11 @@ struct StageNewTabView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text(hub.t("stageTasksSection"))
-                                .font(.system(size: AppFont.caption, weight: .semibold))
+                                .font(AppFont.font(.caption, weight: .semibold))
                                 .foregroundStyle(p.mute)
                             Spacer()
                             Text("\(launcherTasks.count)")
-                                .font(.system(size: AppFont.caption, weight: .semibold))
+                                .font(AppFont.font(.caption, weight: .semibold))
                                 .foregroundStyle(p.text2)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
@@ -276,19 +276,19 @@ struct StageNewTabView: View {
                                 } label: {
                                     HStack(spacing: 12) {
                                         Image(systemName: "terminal")
-                                            .font(.system(size: AppFont.cardTitle, weight: .medium))
+                                            .font(AppFont.font(.cardTitle, weight: .medium))
                                             .foregroundStyle(p.text)
                                             .frame(width: 34, height: 34)
                                             .background(inWideStage ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(task.displayTitle)
-                                                .font(.system(size: AppFont.body, weight: .semibold))
+                                                .font(AppFont.font(.body, weight: .semibold))
                                                 .foregroundStyle(p.text)
                                                 .lineLimit(1)
                                             if !meta.isEmpty {
                                                 Text(meta)
-                                                    .font(.system(size: AppFont.caption))
+                                                    .font(AppFont.font(.caption))
                                                     .foregroundStyle(p.mute)
                                                     .lineLimit(1)
                                             }

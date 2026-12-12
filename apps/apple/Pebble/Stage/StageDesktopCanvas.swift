@@ -416,7 +416,7 @@ struct StageDesktopCanvas: View {
             if hub.activeDesktopTarget.temporary {
                 HStack(spacing: 10) {
                     Text(hub.t("tempDesktopBanner", ["name": hub.activeDesktopTarget.name ?? hub.activeDesktopTarget.target]))
-                        .font(.system(size: AppFont.secondary, weight: .semibold)).foregroundStyle(pillText)
+                        .font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(pillText)
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     Button(hub.t("switchBackLocal")) {
@@ -433,7 +433,7 @@ struct StageDesktopCanvas: View {
             if let to = activeTakeover {
                 HStack(spacing: 10) {
                     Label(hub.t("takeoverBanner", ["bot": to.botName ?? to.botId ?? "Bot", "reason": to.reason ?? ""]), systemImage: "hand.raised.fill")
-                        .font(.system(size: AppFont.body)).foregroundStyle(p.pinkInk)
+                        .font(AppFont.font(.body)).foregroundStyle(p.pinkInk)
                     Spacer(minLength: 4)
                     Button(hub.t("doneResumeAI")) { Task { try? await hub.resolveTakeover(to.id) } }
                         .buttonStyle(.borderedProminent).controlSize(.small)
@@ -561,16 +561,16 @@ struct StageDesktopCanvas: View {
     private var accessibilityBanner: some View {
         HStack(spacing: 10) {
             Image(systemName: "hand.raised.slash")
-                .font(.system(size: AppFont.body, weight: .semibold))
+                .font(AppFont.font(.body, weight: .semibold))
                 .foregroundStyle(pillText)
             VStack(alignment: .leading, spacing: 2) {
                 Text(hub.t("deskAccessibilityDenied"))
-                    .font(.system(size: AppFont.secondary, weight: .semibold))
+                    .font(AppFont.font(.secondary, weight: .semibold))
                     .foregroundStyle(pillText)
                     .lineLimit(2)
                 if !platformSupportsAppRelaunch {
                     Text(hub.t("deskRestartToApplyPerm"))
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .foregroundStyle(pillMute)
                         .lineLimit(1)
                 }
@@ -593,7 +593,7 @@ struct StageDesktopCanvas: View {
                 accessibilityBannerDismissed = true
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: AppFont.caption, weight: .semibold))
+                    .font(AppFont.font(.caption, weight: .semibold))
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -646,7 +646,7 @@ struct StageDesktopCanvas: View {
                                 .controlSize(.small)
                                 .tint(pillText)
                             Text(hub.t("deskStateReconnecting"))
-                                .font(.system(size: AppFont.secondary, weight: .medium))
+                                .font(AppFont.font(.secondary, weight: .medium))
                                 .foregroundStyle(pillText)
                             Button(hub.t("retry")) {
                                 streaming = true
@@ -665,7 +665,7 @@ struct StageDesktopCanvas: View {
                     VStack {
                         Spacer()
                         Text(transientInputToastText)
-                            .font(.system(size: AppFont.secondary))
+                            .font(AppFont.font(.secondary))
                             .foregroundStyle(pillText)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
@@ -702,7 +702,7 @@ struct StageDesktopCanvas: View {
             VStack(spacing: 10) {
                 ProgressView().tint(pillText)
                 Text(hub.t("deskStateConnecting"))
-                    .font(.system(size: AppFont.body))
+                    .font(AppFont.font(.body))
                     .foregroundStyle(pillMute)
                     .multilineTextAlignment(.center)
             }
@@ -712,7 +712,7 @@ struct StageDesktopCanvas: View {
             VStack(spacing: 10) {
                 ProgressView().tint(pillText)
                 Text(hub.t("deskStateWaitingFrame"))
-                    .font(.system(size: AppFont.body))
+                    .font(AppFont.font(.body))
                     .foregroundStyle(pillMute)
                     .multilineTextAlignment(.center)
             }
@@ -721,7 +721,7 @@ struct StageDesktopCanvas: View {
         case .paused:
             VStack(spacing: 12) {
                 Text(hub.t("deskStatePaused"))
-                    .font(.system(size: AppFont.cardTitle, weight: .semibold))
+                    .font(AppFont.font(.cardTitle, weight: .semibold))
                     .foregroundStyle(pillText)
                 Button(hub.t("connect")) {
                     streaming = true
@@ -736,16 +736,16 @@ struct StageDesktopCanvas: View {
         case .blockedPermission:
             VStack(spacing: 12) {
                 Image(systemName: "lock.shield")
-                    .font(.system(size: AppFont.hero))
+                    .font(AppFont.font(.hero))
                     .foregroundStyle(pillText)
                 Text(hub.t("deskScreenRecordingDenied"))
-                    .font(.system(size: AppFont.body))
+                    .font(AppFont.font(.body))
                     .foregroundStyle(pillText)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 420)
                 if !platformSupportsAppRelaunch {
                     Text(hub.t("deskRestartToApplyPerm"))
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(pillMute)
                         .multilineTextAlignment(.center)
                 }
@@ -785,10 +785,10 @@ struct StageDesktopCanvas: View {
             let isAsleep = coordinator.lastTargetState == "frozen" || coordinator.lastTargetState == "stopped"
             VStack(spacing: 12) {
                 Image(systemName: "exclamationmark.triangle")
-                    .font(.system(size: AppFont.hero))
+                    .font(AppFont.font(.hero))
                     .foregroundStyle(pillMute)
                 Text(errMessage)
-                    .font(.system(size: AppFont.body))
+                    .font(AppFont.font(.body))
                     .foregroundStyle(pillText)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 420)
@@ -922,7 +922,7 @@ struct StageDesktopCanvas: View {
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: AppFont.secondary, weight: .semibold))
+                .font(AppFont.font(.secondary, weight: .semibold))
                 .foregroundStyle(active ? stageBg : pillMute)
                 .frame(width: 30, height: 30)
                 .background(
@@ -944,7 +944,7 @@ struct StageDesktopCanvas: View {
                 draftFocused.wrappedValue = false
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: AppFont.cardTitle, weight: .semibold))
+                    .font(AppFont.font(.cardTitle, weight: .semibold))
                     .frame(width: composerControlHeight, height: composerControlHeight)
                     .contentShape(Circle())
             }
@@ -953,7 +953,7 @@ struct StageDesktopCanvas: View {
 
             TextField(hub.t("typeDesktopPh"), text: $draft)
                 .textFieldStyle(.plain)
-                .font(.system(size: AppFont.body))
+                .font(AppFont.font(.body))
                 .focused(draftFocused)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
@@ -962,7 +962,7 @@ struct StageDesktopCanvas: View {
 
             Button { sendText() } label: {
                 Image(systemName: "arrow.up")
-                    .font(.system(size: AppFont.cardTitle, weight: .bold))
+                    .font(AppFont.font(.cardTitle, weight: .bold))
                     .frame(width: composerControlHeight, height: composerControlHeight)
                     .contentShape(Circle())
             }

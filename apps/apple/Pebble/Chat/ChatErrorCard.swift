@@ -248,18 +248,18 @@ struct ChatErrorCard: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: AppFont.caption, weight: .semibold))
+                    .font(AppFont.font(.caption, weight: .semibold))
                     .foregroundStyle(p.pinkInk)
 
                 Text(pillText)
-                    .font(.system(size: AppFont.caption))
+                    .font(AppFont.font(.caption))
                     .foregroundStyle(p.text2)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
                 if let code = info.code, !code.isEmpty {
                     Text(code)
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .foregroundStyle(p.mute)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
@@ -267,7 +267,7 @@ struct ChatErrorCard: View {
                 }
 
                 Image(systemName: "chevron.right")
-                    .font(.system(size: AppFont.caption, weight: .semibold))
+                    .font(AppFont.font(.caption, weight: .semibold))
                     .foregroundStyle(p.mute)
             }
             .padding(.horizontal, 10)
@@ -297,17 +297,17 @@ struct ChatErrorCard: View {
                             if !meta.isEmpty {
                                 Label {
                                     Text(meta)
-                                        .font(.system(size: AppFont.secondary))
+                                        .font(AppFont.font(.secondary))
                                         .foregroundStyle(p.mute)
                                 } icon: {
                                     Image(systemName: "exclamationmark.triangle.fill")
-                                        .font(.system(size: AppFont.secondary, weight: .semibold))
+                                        .font(AppFont.font(.secondary, weight: .semibold))
                                         .foregroundStyle(p.pinkInk)
                                 }
                             }
                             if info.hasDetails {
                                 Text(info.summary)
-                                    .font(.system(size: AppFont.body))
+                                    .font(AppFont.font(.body))
                                     .foregroundStyle(p.text)
                                     .fixedSize(horizontal: false, vertical: true)
                                     .textSelection(.enabled)
@@ -317,7 +317,7 @@ struct ChatErrorCard: View {
 
                     Section {
                         Text(info.raw)
-                            .font(.system(size: AppFont.caption, design: .monospaced))
+                            .font(AppFont.font(.caption, design: .monospaced))
                             .foregroundStyle(p.text2)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)

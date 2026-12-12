@@ -213,24 +213,24 @@ struct BotChatTaskStrip: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: StageStateOps.symbolName(for: .ripple))
-                    .font(.system(size: AppFont.caption, weight: .semibold))
+                    .font(AppFont.font(.caption, weight: .semibold))
                     .foregroundStyle(pal.accent)
 
                 Text(r.displayTitle)
-                    .font(.system(size: AppFont.caption, weight: .semibold))
+                    .font(AppFont.font(.caption, weight: .semibold))
                     .foregroundStyle(p.text)
                     .lineLimit(1)
                     .frame(maxWidth: 160, alignment: .leading)
 
                 if total > 0 {
                     Text(running > 0 ? "\(running)/\(total)" : "\(total)")
-                        .font(.system(size: AppFont.caption, design: .monospaced))
+                        .font(AppFont.font(.caption, design: .monospaced))
                         .foregroundStyle(p.text2)
                         .lineLimit(1)
                 }
 
                 Text(rippleStatusText(r.status, hub: hub))
-                    .font(.system(size: AppFont.caption, weight: .semibold))
+                    .font(AppFont.font(.caption, weight: .semibold))
                     .foregroundStyle(vis.fg)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
@@ -264,14 +264,14 @@ struct BotChatTaskStrip: View {
                 )
 
                 Text(subBotLabel(task))
-                    .font(.system(size: AppFont.caption, weight: .semibold))
+                    .font(AppFont.font(.caption, weight: .semibold))
                     .foregroundStyle(p.text)
                     .lineLimit(1)
                     .frame(maxWidth: 160, alignment: .leading)
 
                 if let deviceLabel {
                     Text(deviceLabel)
-                        .font(.system(size: AppFont.caption, weight: .medium))
+                        .font(AppFont.font(.caption, weight: .medium))
                         .foregroundStyle(p.lilacInk)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -281,20 +281,20 @@ struct BotChatTaskStrip: View {
 
                 if !harness.isEmpty {
                     Text(harness)
-                        .font(.system(size: AppFont.caption, design: .monospaced))
+                        .font(AppFont.font(.caption, design: .monospaced))
                         .foregroundStyle(p.text2)
                         .lineLimit(1)
                 }
 
                 if !activeTool.isEmpty {
                     Text(activeTool)
-                        .font(.system(size: AppFont.caption, design: .monospaced))
+                        .font(AppFont.font(.caption, design: .monospaced))
                         .foregroundStyle(pal.accent)
                         .lineLimit(1)
                 }
 
                 Text(taskStatusText(task.status, hub: hub))
-                    .font(.system(size: AppFont.caption, weight: .semibold))
+                    .font(AppFont.font(.caption, weight: .semibold))
                     .foregroundStyle(vis.fg)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
@@ -347,7 +347,7 @@ struct BotTasksSection: View {
                 .buttonStyle(.borderless)
                 .disabled(loading)
             }
-            .font(.system(size: AppFont.secondary))
+            .font(AppFont.font(.secondary))
             .foregroundStyle(p.mute)
             .padding(.horizontal, 16)
 
@@ -369,7 +369,7 @@ struct BotTasksSection: View {
                 }
                 if filteredTasks.isEmpty {
                     Text(hub.t("taskEmpty"))
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 16)
@@ -417,7 +417,7 @@ struct BotTasksSection: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Text(task.displayTitle)
-                        .font(.system(size: AppFont.body, weight: .semibold))
+                        .font(AppFont.font(.body, weight: .semibold))
                         .foregroundStyle(p.text)
                         .lineLimit(1)
                     Spacer(minLength: 4)
@@ -428,28 +428,28 @@ struct BotTasksSection: View {
                 }
                 if !meta.isEmpty {
                     Text(meta)
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
                 if !activeTool.isEmpty {
                     Text(hub.t("callingTool", ["tool": activeTool]))
-                        .font(.system(size: AppFont.caption, design: .monospaced))
+                        .font(AppFont.font(.caption, design: .monospaced))
                         .foregroundStyle(p.busy)
                         .lineLimit(1)
                 } else if let e = task.error, !e.isEmpty {
                     Text(e)
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.danger)
                         .lineLimit(2)
                 } else if let out = task.output?.trimmingCharacters(in: .whitespacesAndNewlines), !out.isEmpty {
                     Text(plainPreview(out))
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.text2)
                         .lineLimit(2)
                 } else if !task.prompt.isEmpty {
                     Text(task.prompt)
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }

@@ -157,7 +157,7 @@ struct SettingsNetworkTab: View {
                     }
                     LabeledContent(hub.t("connAddr")) {
                         Text(s.address)
-                            .font(.system(size: AppFont.secondary, design: .monospaced))
+                            .font(AppFont.font(.secondary, design: .monospaced))
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
@@ -175,7 +175,7 @@ struct SettingsNetworkTab: View {
                     }
                     if hub.isClientOutdated {
                         Text(hub.t(hub.isClientUpgradeRequired ? "clientUpgradeRequired" : "clientUpdateHint"))
-                            .font(.system(size: AppFont.secondary))
+                            .font(AppFont.font(.secondary))
                             .foregroundStyle(hub.isClientUpgradeRequired ? p.pinkInk : .secondary)
                     }
                 } else {
@@ -262,7 +262,7 @@ struct SettingsNetworkTab: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text(hub.t(canIncludeToken ? "pairingLinkTitle" : "tunnelAddressTitle"))
-                    .font(.system(size: AppFont.body, weight: .semibold))
+                    .font(AppFont.font(.body, weight: .semibold))
                     .foregroundStyle(p.text)
                 Tag(
                     text: hub.t(canIncludeToken ? "pairingLinkWithToken" : "pairingLinkNoToken"),
@@ -275,13 +275,13 @@ struct SettingsNetworkTab: View {
             if canIncludeToken {
                 if let full = revealed {
                     Text(full)
-                        .font(.system(size: AppFont.caption, design: .monospaced))
+                        .font(AppFont.font(.caption, design: .monospaced))
                         .foregroundStyle(p.text2)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
                     Text(maskedPairingLink(baseLink))
-                        .font(.system(size: AppFont.caption, design: .monospaced))
+                        .font(AppFont.font(.caption, design: .monospaced))
                         .foregroundStyle(p.text2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -303,13 +303,13 @@ struct SettingsNetworkTab: View {
                 }
             } else {
                 Text(stripLinkFragment(baseLink))
-                    .font(.system(size: AppFont.caption, design: .monospaced))
+                    .font(AppFont.font(.caption, design: .monospaced))
                     .foregroundStyle(p.text2)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 Text(!envRef.isEmpty ? hub.t("pairingLinkEnvNote", ["ref": envRef]) : hub.t("pairingLinkNoTokenNote"))
-                    .font(.system(size: AppFont.caption))
+                    .font(AppFont.font(.caption))
                     .foregroundStyle(.secondary)
             }
         }
@@ -432,15 +432,15 @@ struct SettingsNetworkTab: View {
 
                     if !envRef.isEmpty {
                         Text(hub.t("accessTokenEnvHint", ["ref": envRef]))
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(.secondary)
                     } else {
                         Text(tcTokenShow && !tcTokenVal.isEmpty ? tcTokenVal : String(repeating: "•", count: 24))
-                            .font(.system(size: AppFont.caption, design: .monospaced))
+                            .font(AppFont.font(.caption, design: .monospaced))
                             .foregroundStyle(p.text2)
                             .textSelection(.enabled)
                         Text(hub.t("accessTokenStandaloneHint"))
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -529,7 +529,7 @@ struct SettingsNetworkTab: View {
                     if let hostDesc, !hostDesc.isEmpty {
                         let suffix = (hub.hostTailscale?.dnsName?.isEmpty == false && !(hub.hostTailscale?.ip ?? "").isEmpty) ? " (\(hub.hostTailscale!.ip!))" : ""
                         Text(hostDesc + suffix)
-                            .font(.system(size: AppFont.caption, design: .monospaced))
+                            .font(AppFont.font(.caption, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
                     }
@@ -621,7 +621,7 @@ struct SettingsNetworkTab: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
                             Text(node.name ?? node.id)
-                                .font(.system(size: AppFont.body, weight: .semibold))
+                                .font(AppFont.font(.body, weight: .semibold))
                             Spacer()
                             if activeCount > 0 {
                                 Tag(text: hub.t("nodeActiveTasks", ["n": activeCount]), bg: p.sage, fg: p.sageInk)
@@ -632,16 +632,16 @@ struct SettingsNetworkTab: View {
                             Tag(text: on ? hub.t("online") : hub.t("offline"), bg: on ? p.sage : p.s2, fg: on ? p.sageInk : .secondary)
                         }
                         Text("\(node.os ?? "")/\(node.arch ?? "")\((node.hostname ?? "").isEmpty ? "" : " · \(node.hostname!)")")
-                            .font(.system(size: AppFont.caption, design: .monospaced))
+                            .font(AppFont.font(.caption, design: .monospaced))
                             .foregroundStyle(.secondary)
                         if let modeLabel = hub.permissionModeLabel(node.maxPermissionMode) {
                             Text(hub.t("nodeMaxPermMode", ["mode": modeLabel]))
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                                 .foregroundStyle(.secondary)
                         }
                         if outdated {
                             Text(hub.t("nodeOutdatedHint"))
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                                 .foregroundStyle(.secondary)
                         }
                         if !perms.isEmpty || (on && perms.contains("desktop")) {
@@ -669,7 +669,7 @@ struct SettingsNetworkTab: View {
                         if !harnesses.isEmpty {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(hub.t("nodeHarnesses"))
-                                    .font(.system(size: AppFont.caption, weight: .medium))
+                                    .font(AppFont.font(.caption, weight: .medium))
                                     .foregroundStyle(.secondary)
                                 FlowLayout(spacing: 6) {
                                     ForEach(harnesses) { h in
@@ -695,15 +695,15 @@ struct SettingsNetworkTab: View {
                         if !workspaces.isEmpty {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(hub.t("nodeWorkspaces"))
-                                    .font(.system(size: AppFont.caption, weight: .medium))
+                                    .font(AppFont.font(.caption, weight: .medium))
                                     .foregroundStyle(.secondary)
                                 ForEach(workspaces) { ws in
                                     HStack(spacing: 6) {
                                         Text(ws.name.isEmpty ? ws.id : ws.name)
-                                            .font(.system(size: AppFont.caption, weight: .semibold))
+                                            .font(AppFont.font(.caption, weight: .semibold))
                                             .foregroundStyle(p.text)
                                         Text(ws.path)
-                                            .font(.system(size: AppFont.caption, design: .monospaced))
+                                            .font(AppFont.font(.caption, design: .monospaced))
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
                                             .truncationMode(.middle)

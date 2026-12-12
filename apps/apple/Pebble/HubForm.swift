@@ -19,7 +19,7 @@ extension View {
     }
 
     func monoInput() -> some View {
-        self.font(.system(size: AppFont.secondary, design: .monospaced))
+        self.font(AppFont.font(.secondary, design: .monospaced))
             .autocorrectionDisabled()
             .noAutocap()
     }
@@ -42,7 +42,7 @@ struct HubFormField<Field: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label)
-                .font(.system(size: AppFont.caption, weight: .medium))
+                .font(AppFont.font(.caption, weight: .medium))
                 .foregroundStyle(p.mute)
             field()
                 .labelsHidden()
@@ -150,7 +150,7 @@ struct HubFormStyle: FormStyle {
                         VStack(alignment: .leading, spacing: 7) {
                             if !section.header.isEmpty {
                                 section.header
-                                    .font(.system(size: AppFont.secondary, weight: .semibold))
+                                    .font(AppFont.font(.secondary, weight: .semibold))
                                     .foregroundStyle(p.mute)
                                     .padding(.horizontal, 16)
                             }
@@ -178,7 +178,7 @@ struct HubFormStyle: FormStyle {
                             }
                             if !section.footer.isEmpty {
                                 section.footer
-                                    .font(.system(size: AppFont.caption))
+                                    .font(AppFont.font(.caption))
                                     .foregroundStyle(p.mute)
                                     .fixedSize(horizontal: false, vertical: true)
                                     .padding(.horizontal, 16)
@@ -211,13 +211,13 @@ struct HubSurface: ViewModifier {
                 .formStyle(HubFormStyle(maxWidth: maxWidth))
                 .scrollDismissesKeyboard(.interactively)
                 .background(p.page.ignoresSafeArea())
-                .font(.system(size: AppFont.body))
+                .font(AppFont.font(.body))
         } else {
             content
                 .formStyle(.grouped)
                 .scrollContentBackground(.hidden)
                 .background(p.page.ignoresSafeArea())
-                .font(.system(size: AppFont.body))
+                .font(AppFont.font(.body))
         }
     }
 }

@@ -449,14 +449,14 @@ struct BotAppearancePicker: View {
         let ring = accent ?? p.accent
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(hub.t("avatarShape")).font(.system(size: AppFont.secondary)).foregroundStyle(.secondary)
+                Text(hub.t("avatarShape")).font(AppFont.font(.secondary)).foregroundStyle(.secondary)
                 Spacer()
                 if hasCustom {
                     Button(hub.t("resetDefault")) {
                         avatar = ""
                         color = ""
                     }
-                    .font(.system(size: AppFont.secondary))
+                    .font(AppFont.font(.secondary))
                     .buttonStyle(.borderless)
                 }
             }
@@ -478,7 +478,7 @@ struct BotAppearancePicker: View {
                     .buttonStyle(.plain)
                 }
             }
-            Text(hub.t("botColorLabel")).font(.system(size: AppFont.secondary)).foregroundStyle(.secondary)
+            Text(hub.t("botColorLabel")).font(AppFont.font(.secondary)).foregroundStyle(.secondary)
             FlowLayout(spacing: 8) {
                 ForEach(botColors, id: \.self) { hex in
                     let active = normalizeBotHex(color) == hex
@@ -486,7 +486,7 @@ struct BotAppearancePicker: View {
                         Circle().fill(Color(hex: hex)).frame(width: 25, height: 25)
                             .overlay {
                                 if active {
-                                    Image(systemName: "checkmark").font(.system(size: AppFont.caption, weight: .bold)).foregroundStyle(.white)
+                                    Image(systemName: "checkmark").font(AppFont.font(.caption, weight: .bold)).foregroundStyle(.white)
                                 }
                             }
                     }

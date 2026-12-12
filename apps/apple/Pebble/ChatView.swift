@@ -87,7 +87,7 @@ struct ChatView: View {
                             HStack(spacing: 6) {
                                 sidebarTitleView
                                 Image(systemName: "chevron.down")
-                                    .font(.system(size: AppFont.caption, weight: .semibold))
+                                    .font(AppFont.font(.caption, weight: .semibold))
                                     .foregroundStyle(.secondary)
                             }
                         }
@@ -100,7 +100,7 @@ struct ChatView: View {
                     if let onCloseSidebar {
                         Button { onCloseSidebar() } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: AppFont.caption, weight: .semibold))
+                                .font(AppFont.font(.caption, weight: .semibold))
                         }
                         .buttonStyle(.borderless)
                         .accessibilityLabel(hub.t("close"))
@@ -154,7 +154,7 @@ struct ChatView: View {
             .overlay {
                 if chatDropTargeted {
                     Text(hub.t("dropFilesHint"))
-                        .font(.system(size: AppFont.body, weight: .medium))
+                        .font(AppFont.font(.body, weight: .medium))
                         .foregroundStyle(pal.accent)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
@@ -260,7 +260,7 @@ struct ChatView: View {
                 if showStandby {
                     HStack(spacing: 8) {
                         Label(hub.t("standbyActiveBanner"), systemImage: "arrow.triangle.2.circlepath")
-                            .font(.system(size: AppFont.body, weight: .medium)).foregroundStyle(p.text).lineLimit(1)
+                            .font(AppFont.font(.body, weight: .medium)).foregroundStyle(p.text).lineLimit(1)
                         Spacer(minLength: 4)
                         Button(hub.t("retryPrimary")) {
                             Task { await hub.reconnect() }
@@ -277,7 +277,7 @@ struct ChatView: View {
                             hub.t("tempDesktopBanner", ["name": hub.activeDesktopTarget.name ?? hub.activeDesktopTarget.target]),
                             systemImage: "desktopcomputer"
                         )
-                        .font(.system(size: AppFont.body, weight: .medium)).foregroundStyle(p.text).lineLimit(1)
+                        .font(AppFont.font(.body, weight: .medium)).foregroundStyle(p.text).lineLimit(1)
                         Spacer(minLength: 4)
                         Button(hub.t("desktopShort")) {
                             router.openDesktop(hub.activeDesktopTarget.target)
@@ -295,7 +295,7 @@ struct ChatView: View {
                 if let to = takeover {
                     HStack(spacing: 8) {
                         Label(hub.t("takeoverInline", ["reason": to.reason ?? ""]), systemImage: "hand.raised.fill")
-                            .font(.system(size: AppFont.body)).foregroundStyle(p.pinkInk).lineLimit(2)
+                            .font(AppFont.font(.body)).foregroundStyle(p.pinkInk).lineLimit(2)
                         Spacer(minLength: 4)
                         Button(hub.t("handleAction")) { router.openDesktop(to.target ?? "local") }
                             .buttonStyle(.bordered)
@@ -314,7 +314,7 @@ struct ChatView: View {
     private var titleView: some View {
         HStack(spacing: 8) {
             BotAvatar(id: botId, size: 28, index: index, avatar: bot?.avatar, color: bot?.color, busy: bot?.isBusy ?? false)
-            Text(name).font(.system(size: AppFont.cardTitle, weight: .bold)).lineLimit(1)
+            Text(name).font(AppFont.font(.cardTitle, weight: .bold)).lineLimit(1)
         }
         .padding(.horizontal, 6)
         .fixedSize(horizontal: !compact, vertical: false)
@@ -324,7 +324,7 @@ struct ChatView: View {
         HStack(spacing: 8) {
             BotAvatar(id: botId, size: 24, index: index, avatar: bot?.avatar, color: bot?.color, busy: bot?.isBusy ?? false)
             Text(name)
-                .font(.system(size: AppFont.cardTitle, weight: .semibold))
+                .font(AppFont.font(.cardTitle, weight: .semibold))
                 .foregroundStyle(p.text)
                 .lineLimit(1)
         }
@@ -352,7 +352,7 @@ struct ChatView: View {
                                 return a != .neutral && b != .neutral && a != b
                             }()
                             if stampVisible {
-                                Text(formatStamp(entry.createdAt)).font(.system(size: AppFont.caption)).foregroundStyle(p.mute)
+                                Text(formatStamp(entry.createdAt)).font(AppFont.font(.caption)).foregroundStyle(p.mute)
                                     .frame(maxWidth: .infinity).padding(.top, 6).padding(.bottom, 2)
                             }
                             Group {
@@ -368,10 +368,10 @@ struct ChatView: View {
                                         HStack(spacing: 8) {
                                             BotAvatar(id: peerId, size: 16, index: peerIdx, avatar: peerBot?.avatar, color: peerBot?.color)
                                             Text("\(hub.t("collabWith", ["peer": peerName])) · \(hub.t("collabCount", ["count": "\(items.count)"]))")
-                                                .font(.system(size: AppFont.caption, weight: .semibold))
+                                                .font(AppFont.font(.caption, weight: .semibold))
                                                 .foregroundStyle(peerCollab.ink)
                                             Image(systemName: "chevron.right")
-                                                .font(.system(size: AppFont.caption, weight: .semibold))
+                                                .font(AppFont.font(.caption, weight: .semibold))
                                                 .foregroundStyle(peerCollab.ink.opacity(0.75))
                                         }
                                         .padding(.horizontal, 12).padding(.vertical, 7)
@@ -436,7 +436,7 @@ struct ChatView: View {
             HStack(spacing: 8) {
                 BotAvatar(id: botId, size: 24, index: index, avatar: bot?.avatar, color: bot?.color, busy: true)
                 Text(hub.t("ctxCompactingStatus"))
-                    .font(.system(size: AppFont.body)).foregroundStyle(p.busy)
+                    .font(AppFont.font(.body)).foregroundStyle(p.busy)
             }
             .padding(.vertical, 6)
         } else if hub.liveTurns[botId] != nil {
@@ -569,9 +569,9 @@ struct ChatView: View {
     private func emptyState(_ pal: (accent: Color, text: Color, soft: Color)) -> some View {
         VStack(spacing: 10) {
             BotAvatar(id: botId, size: 72, index: index, avatar: bot?.avatar, color: bot?.color)
-            Text(name).font(.system(size: AppFont.hero, weight: .bold))
+            Text(name).font(AppFont.font(.hero, weight: .bold))
             Text((bot?.description ?? "").isEmpty ? hub.t("emptyChatHint") : bot!.description!)
-                .font(.system(size: AppFont.secondary)).foregroundStyle(p.text2).multilineTextAlignment(.center)
+                .font(AppFont.font(.secondary)).foregroundStyle(p.text2).multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
     }

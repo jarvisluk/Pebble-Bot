@@ -111,8 +111,8 @@ struct BotInfoSheet: View {
                         VStack(alignment: .leading, spacing: 4) {
                             TextField("", text: $editName, prompt: Text(hub.t("botNamePh")))
                                 .labelsHidden()
-                                .font(.system(size: AppFont.body, weight: .semibold))
-                            Text("@\(botId)").font(.system(size: AppFont.caption, design: .monospaced)).foregroundStyle(.secondary)
+                                .font(AppFont.font(.body, weight: .semibold))
+                            Text("@\(botId)").font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(.secondary)
                         }
                     }
                     TextField("", text: $editDesc, prompt: Text(hub.t("descPh")), axis: .vertical)
@@ -181,12 +181,12 @@ struct BotInfoSheet: View {
                             } label: {
                                 HStack(spacing: 4) {
                                     Text(active?.workspace ?? "-")
-                                        .font(.system(size: AppFont.secondary, design: .monospaced))
+                                        .font(AppFont.font(.secondary, design: .monospaced))
                                         .foregroundStyle(p.text2)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
                                     Image(systemName: "folder")
-                                        .font(.system(size: AppFont.caption))
+                                        .font(AppFont.font(.caption))
                                         .foregroundStyle(p.text2)
                                 }
                             }
@@ -206,7 +206,7 @@ struct BotInfoSheet: View {
                                     Text(hub.t("permMode_\(onlyMode)")).foregroundStyle(p.text2)
                                 }
                                 Text(hub.t("permModeUnsupported", ["mode": hub.t("permMode_\(onlyMode)")]))
-                                    .font(.system(size: AppFont.caption))
+                                    .font(AppFont.font(.caption))
                                     .foregroundStyle(p.mute)
                             }
                         } else {
@@ -221,7 +221,7 @@ struct BotInfoSheet: View {
                                     options: permModes.map { ($0, hub.t("permMode_\($0)")) }
                                 )
                                 Text(hub.t("permDesc_\(activeEditPerm)"))
-                                    .font(.system(size: AppFont.caption))
+                                    .font(AppFont.font(.caption))
                                     .foregroundStyle(p.mute)
                             }
                         }
@@ -237,18 +237,18 @@ struct BotInfoSheet: View {
                                 .numberPadKeyboard()
                             }
                             Text(hub.t("botRecentMessagesHint"))
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                                 .foregroundStyle(p.mute)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("AGENTS.md").font(.system(size: AppFont.secondary)).foregroundStyle(.secondary)
+                            Text("AGENTS.md").font(AppFont.font(.secondary)).foregroundStyle(.secondary)
                             if loading && detail == nil {
                                 ProgressView()
                             } else {
                                 TextField(hub.t("agentsPh"), text: $editInst, axis: .vertical)
                                     .lineLimit(6...24)
-                                    .font(.system(size: AppFont.secondary, design: .monospaced))
+                                    .font(AppFont.font(.secondary, design: .monospaced))
                             }
                         }
                     }

@@ -151,19 +151,19 @@ struct ProjectHistoryDiffSheet: View {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text(hub.t("loading"))
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.mute)
                 }
             } else if commits.isEmpty {
                 Text(hub.t("projectHistoryEmpty"))
-                    .font(.system(size: AppFont.secondary))
+                    .font(AppFont.font(.secondary))
                     .foregroundStyle(p.mute)
             } else {
                 ForEach(commits) { commit in
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(alignment: .top, spacing: 8) {
                             Text(commit.subject)
-                                .font(.system(size: AppFont.body, weight: .medium))
+                                .font(AppFont.font(.body, weight: .medium))
                                 .foregroundStyle(p.text)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 8)
@@ -172,7 +172,7 @@ struct ProjectHistoryDiffSheet: View {
                                 copiedNote = hub.t("projectShaCopied")
                             } label: {
                                 Text(commit.displayShortSha)
-                                    .font(.system(size: AppFont.caption, design: .monospaced))
+                                    .font(AppFont.font(.caption, design: .monospaced))
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.mini)
@@ -181,13 +181,13 @@ struct ProjectHistoryDiffSheet: View {
 
                         HStack(spacing: 8) {
                             Text(commit.author)
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                                 .foregroundStyle(p.text2)
                                 .lineLimit(1)
                             Spacer()
                             let stamp = formatStamp(commit.date)
                             Text(stamp.isEmpty ? commit.date : stamp)
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                                 .foregroundStyle(p.mute)
                         }
                     }
@@ -264,7 +264,7 @@ struct ProjectHistoryDiffSheet: View {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text(hub.t("loading"))
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.mute)
                 }
             } else if let diff = diffResult {
@@ -272,19 +272,19 @@ struct ProjectHistoryDiffSheet: View {
                 let patch = diff.patch ?? ""
                 if files.isEmpty && patch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text(hub.t("projectDiffEmpty"))
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.mute)
                 } else {
                     if diff.truncated == true {
                         Label(hub.t("projectDiffTruncated"), systemImage: "exclamationmark.triangle.fill")
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(p.busy)
                     }
 
                     if !files.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(hub.t("projectDiffFilesChanged", ["n": files.count]))
-                                .font(.system(size: AppFont.caption, weight: .semibold))
+                                .font(AppFont.font(.caption, weight: .semibold))
                                 .foregroundStyle(p.mute)
 
                             ForEach(files) { file in
@@ -293,7 +293,7 @@ struct ProjectHistoryDiffSheet: View {
                                         Tag(text: st, bg: p.s1, fg: p.text2)
                                     }
                                     Text(file.path)
-                                        .font(.system(size: AppFont.caption, design: .monospaced))
+                                        .font(AppFont.font(.caption, design: .monospaced))
                                         .foregroundStyle(p.text)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
@@ -301,12 +301,12 @@ struct ProjectHistoryDiffSheet: View {
                                     HStack(spacing: 4) {
                                         if let add = file.additions, add > 0 {
                                             Text("+\(add)")
-                                                .font(.system(size: AppFont.caption, design: .monospaced))
+                                                .font(AppFont.font(.caption, design: .monospaced))
                                                 .foregroundStyle(p.sageInk)
                                         }
                                         if let del = file.deletions, del > 0 {
                                             Text("-\(del)")
-                                                .font(.system(size: AppFont.caption, design: .monospaced))
+                                                .font(AppFont.font(.caption, design: .monospaced))
                                                 .foregroundStyle(p.pinkInk)
                                         }
                                     }
@@ -320,7 +320,7 @@ struct ProjectHistoryDiffSheet: View {
                             VStack(alignment: .leading, spacing: 1) {
                                 ForEach(Array(patch.components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
                                     Text(line.isEmpty ? " " : line)
-                                        .font(.system(size: AppFont.caption, design: .monospaced))
+                                        .font(AppFont.font(.caption, design: .monospaced))
                                         .foregroundStyle(diffLineColor(line))
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
@@ -332,7 +332,7 @@ struct ProjectHistoryDiffSheet: View {
                 }
             } else {
                 Text(hub.t("projectDiffEmpty"))
-                    .font(.system(size: AppFont.secondary))
+                    .font(AppFont.font(.secondary))
                     .foregroundStyle(p.mute)
             }
         }

@@ -43,6 +43,15 @@ func platformRenderAvatarMenuImage<V: View>(size: CGFloat, @ViewBuilder content:
 }
 
 enum AppFont {
+    enum Role {
+        case caption
+        case secondary
+        case body
+        case cardTitle
+        case title
+        case hero
+    }
+
     #if os(macOS)
     static let caption: CGFloat = 12
     static let secondary: CGFloat = 13
@@ -52,11 +61,79 @@ enum AppFont {
     static let hero: CGFloat = 20
     #else
     static let caption: CGFloat = 12
-    static let secondary: CGFloat = 13
-    static let body: CGFloat = 15
-    static let cardTitle: CGFloat = 16
-    static let title: CGFloat = 17
-    static let hero: CGFloat = 20
+    static let secondary: CGFloat = 15
+    static let body: CGFloat = 17
+    static let cardTitle: CGFloat = 17
+    static let title: CGFloat = 20
+    static let hero: CGFloat = 22
+    #endif
+
+    static func pointSize(for role: Role) -> CGFloat {
+        switch role {
+        case .caption: return caption
+        case .secondary: return secondary
+        case .body: return body
+        case .cardTitle: return cardTitle
+        case .title: return title
+        case .hero: return hero
+        }
+    }
+
+    #if !os(macOS)
+    static func textStyle(for role: Role) -> Font.TextStyle {
+        switch role {
+        case .caption: return .caption
+        case .secondary: return .subheadline
+        case .body: return .body
+        case .cardTitle: return .headline
+        case .title: return .title3
+        case .hero: return .title2
+        }
+    }
+    #endif
+
+    static func font(_ role: Role, weight: Font.Weight? = nil, design: Font.Design? = nil) -> Font {
+        #if os(macOS)
+        return .system(size: pointSize(for: role), weight: weight ?? .regular, design: design ?? .default)
+        #else
+        return .system(textStyle(for: role), design: design, weight: weight ?? .regular)
+        #endif
+    }
+
+    #if canImport(UIKit)
+    static func uiTextStyle(for role: Role) -> UIFont.TextStyle {
+        switch role {
+        case .caption: return .caption1
+        case .secondary: return .subheadline
+        case .body: return .body
+        case .cardTitle: return .headline
+        case .title: return .title3
+        case .hero: return .title2
+        }
+    }
+
+    static func platformFont(_ role: Role, weight: UIFont.Weight = .regular, for dynamicTypeSize: DynamicTypeSize? = nil) -> UIFont {
+        let base = UIFont.systemFont(ofSize: pointSize(for: role), weight: weight)
+        let metrics = UIFontMetrics(forTextStyle: uiTextStyle(for: role))
+        if let dynamicTypeSize {
+            let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
+            return metrics.scaledFont(for: base, compatibleWith: traits)
+        }
+        return metrics.scaledFont(for: base)
+    }
+
+    static func scaledPointSize(_ role: Role, for dynamicTypeSize: DynamicTypeSize) -> CGFloat {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
+        return UIFontMetrics(forTextStyle: uiTextStyle(for: role)).scaledValue(for: pointSize(for: role), compatibleWith: traits)
+    }
+    #elseif canImport(AppKit)
+    static func platformFont(_ role: Role, weight: NSFont.Weight = .regular, for _: DynamicTypeSize? = nil) -> NSFont {
+        NSFont.systemFont(ofSize: pointSize(for: role), weight: weight)
+    }
+
+    static func scaledPointSize(_ role: Role, for _: DynamicTypeSize) -> CGFloat {
+        pointSize(for: role)
+    }
     #endif
 }
 
@@ -340,7 +417,7 @@ struct PlatformDesktopHostModeSection: View {
             if !snap.dataDir.isEmpty {
                 LabeledContent(hub.t("macDataDir")) {
                     Text(snap.dataDir)
-                        .font(.system(size: AppFont.caption, design: .monospaced))
+                        .font(AppFont.font(.caption, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -689,11 +766,11 @@ struct HubToolbarImageMenu<MenuContent: View>: View {
                     Image(systemName: fallbackSystemImage)
                 }
                 Text(title)
-                    .font(.system(size: AppFont.secondary, weight: .semibold))
+                    .font(AppFont.font(.secondary, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Image(systemName: "chevron.down")
-                    .font(.system(size: AppFont.caption, weight: .semibold))
+                    .font(AppFont.font(.caption, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 4)
@@ -1073,7 +1150,7 @@ extension View {
         self.toolbar {
             ToolbarItem(placement: .principal) {
                 Text(title)
-                    .font(.system(size: AppFont.cardTitle, weight: .semibold))
+                    .font(AppFont.font(.cardTitle, weight: .semibold))
                     .lineLimit(1)
             }
         }
@@ -1456,6 +1533,7 @@ struct HubComposerTextView: View {
     var onPasteAttachments: (([URL], [Data], Int?) -> Void)? = nil
 
     @Environment(\.palette) private var p
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var textHeight: CGFloat?
 
     var body: some View {
@@ -1464,7 +1542,7 @@ struct HubComposerTextView: View {
             .overlay(alignment: .topLeading) {
                 if text.isEmpty {
                     Text(placeholder)
-                        .font(.system(size: AppFont.body))
+                        .font(AppFont.font(.body))
                         .foregroundStyle(p.mute)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -1482,7 +1560,7 @@ struct HubComposerTextView: View {
         HubMacComposerText(
             text: $text,
             pendingCursorOffset: $pendingCursorOffset,
-            font: .systemFont(ofSize: AppFont.body),
+            font: AppFont.platformFont(.body),
             color: NSColor(p.text),
             focusTrigger: focusTrigger,
             minHeight: minHeight,
@@ -1499,7 +1577,7 @@ struct HubComposerTextView: View {
         HubIOSComposerText(
             text: $text,
             pendingCursorOffset: $pendingCursorOffset,
-            font: .systemFont(ofSize: AppFont.body),
+            font: AppFont.platformFont(.body, for: dynamicTypeSize),
             color: UIColor(p.text),
             focusTrigger: focusTrigger,
             minHeight: minHeight,
@@ -1831,11 +1909,13 @@ final class HubUIComposerContainer: UIView, UITextViewDelegate {
     func recomputeHeight(async: Bool = false) {
         let width = bounds.width > 1 ? bounds.width : UIScreen.main.bounds.width
         let fit = textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        let capped = fit.height > maxHeight + 1
+        let singleLine = ceil((textView.font?.lineHeight ?? 20) + textView.textContainerInset.top + textView.textContainerInset.bottom)
+        let needed = max(fit.height, singleLine)
+        let capped = needed > maxHeight + 1
         if textView.isScrollEnabled != capped {
             textView.isScrollEnabled = capped
         }
-        let h = min(max(fit.height, minHeight), maxHeight)
+        let h = min(max(needed, minHeight), maxHeight)
         if abs(h - lastHeight) > 0.5 {
             lastHeight = h
             if async {

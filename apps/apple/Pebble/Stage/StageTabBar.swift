@@ -24,10 +24,10 @@ struct StageTabBar: View {
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: StageStateOps.symbolName(for: tab.kind, rawKind: tab.rawKind))
-                                    .font(.system(size: AppFont.caption, weight: .medium))
+                                    .font(AppFont.font(.caption, weight: .medium))
                                     .foregroundStyle(active ? p.text : p.text2)
                                 Text(tab.title)
-                                    .font(.system(size: AppFont.secondary, weight: active ? .semibold : .medium))
+                                    .font(AppFont.font(.secondary, weight: active ? .semibold : .medium))
                                     .foregroundStyle(active ? p.text : p.text2)
                                     .lineLimit(1)
                             }
@@ -43,7 +43,8 @@ struct StageTabBar: View {
                                 onClose(tab.id)
                             } label: {
                                 Image(systemName: "xmark")
-                                    .font(.system(size: AppFont.caption - 2, weight: .semibold))
+                                    .font(AppFont.font(.caption, weight: .semibold))
+                                    .imageScale(.small)
                                     .foregroundStyle(p.mute.opacity(active ? 0.9 : 0.6))
                                     .frame(width: 20, height: 20)
                                     .contentShape(Circle())
@@ -71,7 +72,7 @@ struct StageTabBar: View {
                     onNewTab()
                 } label: {
                     Image(systemName: "plus")
-                        .font(.system(size: AppFont.secondary, weight: .medium))
+                        .font(AppFont.font(.secondary, weight: .medium))
                         .foregroundStyle(p.text2)
                         .frame(width: 28, height: 28)
                         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))

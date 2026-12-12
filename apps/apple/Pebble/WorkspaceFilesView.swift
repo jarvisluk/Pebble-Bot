@@ -59,13 +59,13 @@ struct WorkspaceFilesView: View {
             } else if !listErr.isEmpty && listResult == nil {
                 VStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle")
-                        .font(.system(size: AppFont.hero))
+                        .font(AppFont.font(.hero))
                         .foregroundStyle(p.mute)
                     Text(hub.t("workspaceFiles"))
-                        .font(.system(size: AppFont.title, weight: .semibold))
+                        .font(AppFont.font(.title, weight: .semibold))
                         .foregroundStyle(p.text)
                     Text(listErr)
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.text2)
                         .multilineTextAlignment(.center)
                     Button(hub.t("retry")) {
@@ -78,10 +78,10 @@ struct WorkspaceFilesView: View {
             } else if let entries = listResult?.entries, entries.isEmpty, dirPath.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "folder")
-                        .font(.system(size: AppFont.hero))
+                        .font(AppFont.font(.hero))
                         .foregroundStyle(p.mute)
                     Text(hub.t("emptyFolder"))
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.text2)
                 }
                 .padding(24)
@@ -93,7 +93,7 @@ struct WorkspaceFilesView: View {
                         VStack(spacing: 0) {
                             parentBackRow(inCard: inCard)
                             Text(hub.t("emptyFolder"))
-                                .font(.system(size: AppFont.secondary))
+                                .font(AppFont.font(.secondary))
                                 .foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .center)
                                 .padding(.vertical, 24)
@@ -143,11 +143,11 @@ struct WorkspaceFilesView: View {
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "arrow.uturn.backward")
-                    .font(.system(size: AppFont.body, weight: .medium))
+                    .font(AppFont.font(.body, weight: .medium))
                     .foregroundStyle(p.text2)
                     .frame(width: 24)
                 Text("..")
-                    .font(.system(size: AppFont.body, weight: .medium))
+                    .font(AppFont.font(.body, weight: .medium))
                     .foregroundStyle(p.text)
                 Spacer()
             }
@@ -173,21 +173,21 @@ struct WorkspaceFilesView: View {
                     Task { await loadDir("") }
                 } label: {
                     Label(hub.t("rootWorkspace"), systemImage: "folder")
-                        .font(.system(size: AppFont.secondary, weight: .medium))
+                        .font(AppFont.font(.secondary, weight: .medium))
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
 
                 ForEach(Array(segments.enumerated()), id: \.offset) { idx, seg in
                     Image(systemName: "chevron.right")
-                        .font(.system(size: AppFont.caption, weight: .semibold))
+                        .font(AppFont.font(.caption, weight: .semibold))
                         .foregroundStyle(.tertiary)
                     let target = segments.prefix(idx + 1).joined(separator: "/")
                     Button(seg) {
                         Task { await loadDir(target) }
                     }
                     .buttonStyle(.plain)
-                    .font(.system(size: AppFont.secondary, weight: idx == segments.count - 1 ? .semibold : .medium))
+                    .font(AppFont.font(.secondary, weight: idx == segments.count - 1 ? .semibold : .medium))
                     .foregroundStyle(idx == segments.count - 1 ? p.text : .secondary)
                 }
             }
@@ -203,20 +203,20 @@ struct WorkspaceFilesView: View {
         let meta = fileSymbol(for: ent)
         return HStack(spacing: 12) {
             Image(systemName: meta.symbol)
-                .font(.system(size: AppFont.cardTitle, weight: .medium))
+                .font(AppFont.font(.cardTitle, weight: .medium))
                 .foregroundStyle(meta.color)
                 .frame(width: 24)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(ent.name)
-                    .font(.system(size: AppFont.body, weight: .medium))
+                    .font(AppFont.font(.body, weight: .medium))
                     .foregroundStyle(p.text)
                     .lineLimit(1)
                 if ent.isShared == true || !ent.isDir {
                     HStack(spacing: 6) {
                         if ent.isShared == true {
                             Text(hub.t("sharedBadge"))
-                                .font(.system(size: AppFont.caption, weight: .semibold))
+                                .font(AppFont.font(.caption, weight: .semibold))
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1)
                                 .background(botCollab.bg, in: Capsule())
@@ -224,7 +224,7 @@ struct WorkspaceFilesView: View {
                         }
                         if !ent.isDir {
                             Text(formatByteSize(ent.size))
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -232,7 +232,7 @@ struct WorkspaceFilesView: View {
             }
             Spacer(minLength: 4)
             Image(systemName: "chevron.right")
-                .font(.system(size: AppFont.caption, weight: .semibold))
+                .font(AppFont.font(.caption, weight: .semibold))
                 .foregroundStyle(.tertiary)
         }
         .padding(.horizontal, 12)

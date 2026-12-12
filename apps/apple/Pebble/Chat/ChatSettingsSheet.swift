@@ -188,7 +188,7 @@ struct ChatSettingsSheet: View {
                 Text(harness.title)
                 if !catalog.isEmpty {
                     Text("\(catalog.count)")
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                 }
                 Spacer(minLength: 6)
                 if isLoading {
@@ -199,7 +199,7 @@ struct ChatSettingsSheet: View {
                         Task { await loadModels(for: harness.id, force: true) }
                     } label: {
                         Image(systemName: "arrow.clockwise")
-                            .font(.system(size: AppFont.caption, weight: .medium))
+                            .font(AppFont.font(.caption, weight: .medium))
                             .foregroundStyle(p.mute)
                     }
                     .buttonStyle(.plain)
@@ -241,7 +241,7 @@ struct ChatSettingsSheet: View {
             HStack(spacing: 8) {
                 HarnessIconView(id: harness.id, size: 18)
                 Text(harness.title)
-                    .font(.system(size: AppFont.body, weight: isSelectedHarness ? .semibold : .regular))
+                    .font(AppFont.font(.body, weight: isSelectedHarness ? .semibold : .regular))
                     .foregroundStyle(p.text)
                     .lineLimit(1)
                 if isSelectedHarness {
@@ -251,7 +251,7 @@ struct ChatSettingsSheet: View {
                 }
                 if !catalog.isEmpty {
                     Text("\(catalog.count)")
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .foregroundStyle(p.mute)
                 }
                 Spacer(minLength: 6)
@@ -312,12 +312,12 @@ struct ChatSettingsSheet: View {
             } label: {
                 HStack(spacing: 8) {
                     Text(hub.t("defaultModelLabel"))
-                        .font(.system(size: AppFont.body, weight: isSelected ? .semibold : .regular))
+                        .font(AppFont.font(.body, weight: isSelected ? .semibold : .regular))
                         .foregroundStyle(p.text)
                         .lineLimit(1)
                     if !resolvedDefaultDisplay.isEmpty {
                         Text(resolvedDefaultDisplay)
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(p.mute)
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -325,7 +325,7 @@ struct ChatSettingsSheet: View {
                     Spacer(minLength: 8)
                     if isSelected {
                         Image(systemName: "checkmark")
-                            .font(.system(size: AppFont.secondary, weight: .semibold))
+                            .font(AppFont.font(.secondary, weight: .semibold))
                             .foregroundStyle(pal.accent)
                     }
                 }
@@ -350,26 +350,26 @@ struct ChatSettingsSheet: View {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
                 Text(hub.t("loading"))
-                    .font(.system(size: AppFont.secondary))
+                    .font(AppFont.font(.secondary))
                     .foregroundStyle(p.mute)
             }
             .padding(.vertical, insideDisclosure ? 6 : 0)
         } else if hasNoMatchRow {
             Text(hub.t("noMatchingModels"))
-                .font(.system(size: AppFont.secondary))
+                .font(AppFont.font(.secondary))
                 .foregroundStyle(p.mute)
                 .padding(.vertical, insideDisclosure ? 6 : 0)
         } else if hasEmptyCatalogRow {
             HStack(spacing: 8) {
                 Text(hub.t("noModels"))
-                    .font(.system(size: AppFont.secondary))
+                    .font(AppFont.font(.secondary))
                     .foregroundStyle(p.mute)
                 Spacer(minLength: 8)
                 Button {
                     Task { await loadModels(for: harness.id, force: true) }
                 } label: {
                     Label(hub.t("refresh"), systemImage: "arrow.clockwise")
-                        .font(.system(size: AppFont.caption, weight: .medium))
+                        .font(AppFont.font(.caption, weight: .medium))
                         .foregroundStyle(p.text2)
                 }
                 .buttonStyle(.plain)
@@ -401,17 +401,17 @@ struct ChatSettingsSheet: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "plus.circle")
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(pal.accent)
                     Text(hub.t("useCustomModel", ["model": trimmedQuery]))
-                        .font(.system(size: AppFont.secondary, weight: .medium))
+                        .font(AppFont.font(.secondary, weight: .medium))
                         .foregroundStyle(p.text)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 8)
                     if isSelected {
                         Image(systemName: "checkmark")
-                            .font(.system(size: AppFont.secondary, weight: .semibold))
+                            .font(AppFont.font(.secondary, weight: .semibold))
                             .foregroundStyle(pal.accent)
                     }
                 }
@@ -432,13 +432,13 @@ struct ChatSettingsSheet: View {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(size: AppFont.body, weight: isSelected ? .semibold : .regular))
+                        .font(AppFont.font(.body, weight: isSelected ? .semibold : .regular))
                         .foregroundStyle(p.text)
                         .lineLimit(1)
                         .truncationMode(.tail)
                     if let subtitle, !subtitle.isEmpty {
                         Text(subtitle)
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(p.mute)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -447,7 +447,7 @@ struct ChatSettingsSheet: View {
                 Spacer(minLength: 8)
                 if isSelected {
                     Image(systemName: "checkmark")
-                        .font(.system(size: AppFont.secondary, weight: .semibold))
+                        .font(AppFont.font(.secondary, weight: .semibold))
                         .foregroundStyle(pal.accent)
                 }
             }

@@ -177,7 +177,7 @@ struct BotListView: View {
         HStack {
             Button { go(.createBot) } label: {
                 Label(hub.t("newBot"), systemImage: "plus")
-                    .font(.system(size: AppFont.secondary, weight: .medium))
+                    .font(AppFont.font(.secondary, weight: .medium))
                     .foregroundStyle(.primary)
                     .padding(.vertical, compact ? 4 : 0)
                     .contentShape(Rectangle())
@@ -186,7 +186,7 @@ struct BotListView: View {
             Spacer()
             Button { router.openSettings(compact: compact) } label: {
                 Label(hub.t("settings"), systemImage: "gearshape")
-                    .font(.system(size: AppFont.secondary, weight: .medium))
+                    .font(AppFont.font(.secondary, weight: .medium))
                     .foregroundStyle(.secondary)
                     .padding(.vertical, compact ? 4 : 0)
                     .contentShape(Rectangle())
@@ -307,14 +307,14 @@ struct BotListView: View {
     private var compatBanner: some View {
         HStack(alignment: .center, spacing: 8) {
             Text(hub.t(hub.isClientUpgradeRequired ? "clientUpgradeRequired" : "clientUpdateHint"))
-                .font(.system(size: AppFont.secondary))
+                .font(AppFont.font(.secondary))
                 .foregroundStyle(hub.isClientUpgradeRequired ? p.pinkInk : p.text2)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if !hub.isClientUpgradeRequired {
                 Button(hub.t("dismiss")) {
                     hub.dismissCompatBanner()
                 }
-                .font(.system(size: AppFont.caption, weight: .medium))
+                .font(AppFont.font(.caption, weight: .medium))
                 .buttonStyle(.bordered)
                 .controlSize(.small)
             }
@@ -327,7 +327,7 @@ struct BotListView: View {
         let ver = (latest?.tag.isEmpty == false ? latest?.tag : nil) ?? "v\(latest?.version ?? "")"
         return HStack(alignment: .center, spacing: 8) {
             Text(hub.t("updateBannerText", ["version": ver]))
-                .font(.system(size: AppFont.secondary))
+                .font(AppFont.font(.secondary))
                 .foregroundStyle(p.text2)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let rawURL = latest?.url, let u = validatedExternalWebURL(rawURL) {
@@ -335,7 +335,7 @@ struct BotListView: View {
                     openExternalURL(u)
                 } label: {
                     Text(hub.t("updateBannerView"))
-                        .font(.system(size: AppFont.caption, weight: .semibold))
+                        .font(AppFont.font(.caption, weight: .semibold))
                         .foregroundStyle(p.page)
                 }
                 .tint(p.accent)
@@ -345,7 +345,7 @@ struct BotListView: View {
             Button(hub.t("dismiss")) {
                 hub.dismissUpdateBanner()
             }
-            .font(.system(size: AppFont.caption, weight: .medium))
+            .font(AppFont.font(.caption, weight: .medium))
             .buttonStyle(.bordered)
             .controlSize(.small)
         }
@@ -376,17 +376,17 @@ struct BotListView: View {
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: StageStateOps.symbolName(for: .ripple))
-                                .font(.system(size: AppFont.caption, weight: .semibold))
+                                .font(AppFont.font(.caption, weight: .semibold))
                                 .foregroundStyle(p.text2)
                                 .frame(width: 24, height: 24)
                                 .background(p.s1, in: Circle())
                             Text(rp.displayTitle)
-                                .font(.system(size: AppFont.secondary, weight: .semibold))
+                                .font(AppFont.font(.secondary, weight: .semibold))
                                 .foregroundStyle(p.text)
                                 .lineLimit(1)
                             Spacer(minLength: 4)
                             Text("\(rp.activeCount ?? 0)/\(members.count)")
-                                .font(.system(size: AppFont.caption, design: .monospaced))
+                                .font(AppFont.font(.caption, design: .monospaced))
                                 .foregroundStyle(p.mute)
                         }
                         .padding(.horizontal, 8)
@@ -429,12 +429,12 @@ struct BotListView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
                         Text(subBotLabel(task))
-                            .font(.system(size: AppFont.secondary, weight: .semibold))
+                            .font(AppFont.font(.secondary, weight: .semibold))
                             .foregroundStyle(p.text)
                             .lineLimit(1)
                         if let role = task.role, !role.isEmpty {
                             Text(role)
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                                 .foregroundStyle(p.mute)
                                 .lineLimit(1)
                         }
@@ -444,7 +444,7 @@ struct BotListView: View {
                             .fill(vis.fg)
                             .frame(width: 6, height: 6)
                         Text(statusLine)
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(p.mute)
                             .lineLimit(1)
                     }
@@ -460,7 +460,7 @@ struct BotListView: View {
     private func takeoverCard(_ to: TakeoverRequest) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Label(hub.t("takeoverBanner", ["bot": to.botName ?? to.botId ?? "Bot", "reason": to.reason ?? ""]), systemImage: "hand.raised.fill")
-                .font(.system(size: AppFont.body)).foregroundStyle(p.pinkInk)
+                .font(AppFont.font(.body)).foregroundStyle(p.pinkInk)
             HStack {
                 Button(hub.t("desktopShort")) { router.openDesktop(to.target ?? "local") }
                     .buttonStyle(.bordered)
@@ -542,20 +542,20 @@ struct BotRow: View {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     if pinned {
                         Image(systemName: "pin.fill")
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(.secondary)
                     }
-                    Text(bot.displayName).font(.system(size: AppFont.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(1)
+                    Text(bot.displayName).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(1)
                     Spacer(minLength: 4)
                     Text(formatShortTime(lastMsg?.createdAt))
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .monospacedDigit()
                         .foregroundStyle(p.mute)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 }
                 HStack(spacing: 6) {
-                    Text(sub).font(.system(size: AppFont.secondary)).foregroundStyle(subColor).lineLimit(1)
+                    Text(sub).font(AppFont.font(.secondary)).foregroundStyle(subColor).lineLimit(1)
                     Spacer(minLength: 4)
                     if hasSubTree, let toggle = onToggleTree {
                         Button {
@@ -564,10 +564,10 @@ struct BotRow: View {
                             HStack(spacing: 3) {
                                 if subBotCount > 0 {
                                     Text("\(subBotCount)")
-                                        .font(.system(size: AppFont.caption, weight: .semibold, design: .monospaced))
+                                        .font(AppFont.font(.caption, weight: .semibold, design: .monospaced))
                                 }
                                 Image(systemName: treeExpanded ? "chevron.down" : "chevron.right")
-                                    .font(.system(size: AppFont.caption, weight: .semibold))
+                                    .font(AppFont.font(.caption, weight: .semibold))
                             }
                         }
                         .buttonStyle(.bordered)
@@ -576,7 +576,7 @@ struct BotRow: View {
                     }
                     if unread > 0 {
                         Text(unread > 99 ? "99+" : "\(unread)")
-                            .font(.system(size: AppFont.caption, weight: .semibold)).foregroundStyle(p.lilacInk)
+                            .font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.lilacInk)
                             .padding(.horizontal, 6).frame(minWidth: 20, minHeight: 18)
                             .background(p.lilac, in: Capsule())
                     }

@@ -229,7 +229,7 @@ struct ModelPickerSheet: View {
                 customQueryRow(insideDisclosure: false)
             } else if draftModel.isEmpty {
                 Text(hub.t("noModels"))
-                    .font(.system(size: AppFont.secondary))
+                    .font(AppFont.font(.secondary))
                     .foregroundStyle(p.mute)
             }
         }
@@ -248,7 +248,7 @@ struct ModelPickerSheet: View {
                 Text(harness.title)
                 if !catalog.isEmpty {
                     Text("\(catalog.count)")
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                 }
                 Spacer(minLength: 6)
                 if isLoading {
@@ -259,7 +259,7 @@ struct ModelPickerSheet: View {
                         Task { await loadModels(for: harness.id, force: true) }
                     } label: {
                         Image(systemName: "arrow.clockwise")
-                            .font(.system(size: AppFont.caption, weight: .medium))
+                            .font(AppFont.font(.caption, weight: .medium))
                             .foregroundStyle(p.mute)
                     }
                     .buttonStyle(.plain)
@@ -301,7 +301,7 @@ struct ModelPickerSheet: View {
             HStack(spacing: 8) {
                 HarnessIconView(id: harness.id, size: 18)
                 Text(harness.title)
-                    .font(.system(size: AppFont.body, weight: isSelectedHarness ? .semibold : .regular))
+                    .font(AppFont.font(.body, weight: isSelectedHarness ? .semibold : .regular))
                     .foregroundStyle(p.text)
                     .lineLimit(1)
                 if isSelectedHarness {
@@ -311,7 +311,7 @@ struct ModelPickerSheet: View {
                 }
                 if !catalog.isEmpty {
                     Text("\(catalog.count)")
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .foregroundStyle(p.mute)
                 }
                 Spacer(minLength: 6)
@@ -393,26 +393,26 @@ struct ModelPickerSheet: View {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
                 Text(hub.t("loading"))
-                    .font(.system(size: AppFont.secondary))
+                    .font(AppFont.font(.secondary))
                     .foregroundStyle(p.mute)
             }
             .padding(.vertical, insideDisclosure ? 6 : 0)
         } else if hasNoMatchRow {
             Text(hub.t("noMatchingModels"))
-                .font(.system(size: AppFont.secondary))
+                .font(AppFont.font(.secondary))
                 .foregroundStyle(p.mute)
                 .padding(.vertical, insideDisclosure ? 6 : 0)
         } else if hasEmptyCatalogRow {
             HStack(spacing: 8) {
                 Text(hub.t("noModels"))
-                    .font(.system(size: AppFont.secondary))
+                    .font(AppFont.font(.secondary))
                     .foregroundStyle(p.mute)
                 Spacer(minLength: 8)
                 Button {
                     Task { await loadModels(for: harness.id, force: true) }
                 } label: {
                     Label(hub.t("refresh"), systemImage: "arrow.clockwise")
-                        .font(.system(size: AppFont.caption, weight: .medium))
+                        .font(AppFont.font(.caption, weight: .medium))
                         .foregroundStyle(p.text2)
                 }
                 .buttonStyle(.plain)
@@ -450,12 +450,12 @@ struct ModelPickerSheet: View {
         } label: {
             HStack(spacing: 8) {
                 Text(hub.t("defaultModelLabel"))
-                    .font(.system(size: AppFont.body, weight: isSelected ? .semibold : .regular))
+                    .font(AppFont.font(.body, weight: isSelected ? .semibold : .regular))
                     .foregroundStyle(p.text)
                     .lineLimit(1)
                 if !displaySubtitle.isEmpty {
                     Text(displaySubtitle)
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .foregroundStyle(p.mute)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -463,7 +463,7 @@ struct ModelPickerSheet: View {
                 Spacer(minLength: 8)
                 if isSelected {
                     Image(systemName: "checkmark")
-                        .font(.system(size: AppFont.secondary, weight: .semibold))
+                        .font(AppFont.font(.secondary, weight: .semibold))
                         .foregroundStyle(accent)
                 }
             }
@@ -479,17 +479,17 @@ struct ModelPickerSheet: View {
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "plus.circle")
-                    .font(.system(size: AppFont.secondary))
+                    .font(AppFont.font(.secondary))
                     .foregroundStyle(accent)
                 Text(hub.t("useCustomModel", ["model": trimmedQuery]))
-                    .font(.system(size: AppFont.secondary, weight: .medium))
+                    .font(AppFont.font(.secondary, weight: .medium))
                     .foregroundStyle(p.text)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 8)
                 if isSelected {
                     Image(systemName: "checkmark")
-                        .font(.system(size: AppFont.secondary, weight: .semibold))
+                        .font(AppFont.font(.secondary, weight: .semibold))
                         .foregroundStyle(accent)
                 }
             }
@@ -509,13 +509,13 @@ struct ModelPickerSheet: View {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(size: AppFont.body, weight: isSelected ? .semibold : .regular))
+                        .font(AppFont.font(.body, weight: isSelected ? .semibold : .regular))
                         .foregroundStyle(p.text)
                         .lineLimit(1)
                         .truncationMode(.tail)
                     if let subtitle, !subtitle.isEmpty {
                         Text(subtitle)
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(p.mute)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -524,7 +524,7 @@ struct ModelPickerSheet: View {
                 Spacer(minLength: 8)
                 if isSelected {
                     Image(systemName: "checkmark")
-                        .font(.system(size: AppFont.secondary, weight: .semibold))
+                        .font(AppFont.font(.secondary, weight: .semibold))
                         .foregroundStyle(accent)
                 }
             }
@@ -665,19 +665,19 @@ struct ModelFieldRow: View {
                 HStack(spacing: 6) {
                     if !trimmedCurrent.isEmpty {
                         Text(display.label)
-                            .font(.system(size: AppFont.secondary, weight: .medium))
+                            .font(AppFont.font(.secondary, weight: .medium))
                             .foregroundStyle(p.text)
                             .lineLimit(1)
                             .truncationMode(.tail)
                         if let lvl = display.thinkingLevel, !lvl.isEmpty {
                             Text(hub.t("thinkingLevel_\(lvl)"))
-                                .font(.system(size: AppFont.caption, weight: .medium))
+                                .font(AppFont.font(.caption, weight: .medium))
                                 .foregroundStyle(p.mute)
                                 .fixedSize()
                         }
                     } else {
                         Text(defaultPlaceholderText)
-                            .font(.system(size: AppFont.secondary))
+                            .font(AppFont.font(.secondary))
                             .foregroundStyle(p.mute)
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -697,7 +697,7 @@ struct ModelFieldRow: View {
                     text = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.mute)
                 }
                 .buttonStyle(.plain)
@@ -708,7 +708,7 @@ struct ModelFieldRow: View {
                 showPicker = true
             } label: {
                 Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: AppFont.caption, weight: .medium))
+                    .font(AppFont.font(.caption, weight: .medium))
                     .foregroundStyle(p.text2)
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
@@ -784,19 +784,19 @@ struct GlobalModelFieldRow: View {
                 HStack(spacing: 6) {
                     if !trimmedCurrent.isEmpty {
                         Text(display.label)
-                            .font(.system(size: AppFont.secondary, weight: .medium))
+                            .font(AppFont.font(.secondary, weight: .medium))
                             .foregroundStyle(p.text)
                             .lineLimit(1)
                             .truncationMode(.tail)
                         if let lvl = display.thinkingLevel, !lvl.isEmpty {
                             Text(hub.t("thinkingLevel_\(lvl)"))
-                                .font(.system(size: AppFont.caption, weight: .medium))
+                                .font(AppFont.font(.caption, weight: .medium))
                                 .foregroundStyle(p.mute)
                                 .fixedSize()
                         }
                     } else {
                         Text(placeholder)
-                            .font(.system(size: AppFont.secondary))
+                            .font(AppFont.font(.secondary))
                             .foregroundStyle(p.mute)
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -816,7 +816,7 @@ struct GlobalModelFieldRow: View {
                     text = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.mute)
                 }
                 .buttonStyle(.plain)
@@ -827,7 +827,7 @@ struct GlobalModelFieldRow: View {
                 showPicker = true
             } label: {
                 Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: AppFont.caption, weight: .medium))
+                    .font(AppFont.font(.caption, weight: .medium))
                     .foregroundStyle(p.text2)
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle())

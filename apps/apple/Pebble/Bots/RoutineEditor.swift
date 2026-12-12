@@ -116,7 +116,7 @@ struct RoutineEditor: View {
                     )
                     VStack(alignment: .leading, spacing: 6) {
                         Text(hub.t("rtPermMode"))
-                            .font(.system(size: AppFont.secondary))
+                            .font(AppFont.font(.secondary))
                             .foregroundStyle(p.text2)
                         HubSegmentedPicker(
                             selection: $draft.permMode,

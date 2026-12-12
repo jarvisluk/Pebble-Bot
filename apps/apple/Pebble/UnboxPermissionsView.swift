@@ -45,11 +45,11 @@ struct UnboxPermissionsView: View {
                             busy: perms.requesting
                         )
                         Text(hub.t("ubPermTitle"))
-                            .font(.system(size: AppFont.hero, weight: .bold))
+                            .font(AppFont.font(.hero, weight: .bold))
                             .foregroundStyle(p.text)
                             .multilineTextAlignment(.center)
                         Text(hub.t(perms.subtitleKey))
-                            .font(.system(size: AppFont.secondary))
+                            .font(AppFont.font(.secondary))
                             .foregroundStyle(p.text2)
                             .multilineTextAlignment(.center)
                     }
@@ -63,14 +63,14 @@ struct UnboxPermissionsView: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack(spacing: 8) {
                                     Text(hub.t("ubPermGroupEssentials"))
-                                        .font(.system(size: AppFont.secondary, weight: .semibold))
+                                        .font(AppFont.font(.secondary, weight: .semibold))
                                         .foregroundStyle(p.text2)
                                     Spacer()
                                     Button {
                                         Task { await perms.refresh() }
                                     } label: {
                                         Image(systemName: "arrow.clockwise")
-                                            .font(.system(size: AppFont.secondary, weight: .medium))
+                                            .font(AppFont.font(.secondary, weight: .medium))
                                             .foregroundStyle(p.text2)
                                     }
                                     .buttonStyle(.plain)
@@ -86,14 +86,14 @@ struct UnboxPermissionsView: View {
                         if !perms.qrItems.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(hub.t("ubPermGroupQR"))
-                                    .font(.system(size: AppFont.secondary, weight: .semibold))
+                                    .font(AppFont.font(.secondary, weight: .semibold))
                                     .foregroundStyle(p.text2)
                                     .padding(.horizontal, 4)
 
                                 itemCard(perms.qrItems, multiButton: false)
 
                                 Text(hub.t("ubPermQRHint"))
-                                    .font(.system(size: AppFont.caption))
+                                    .font(AppFont.font(.caption))
                                     .foregroundStyle(p.mute)
                                     .padding(.horizontal, 4)
                             }
@@ -110,7 +110,7 @@ struct UnboxPermissionsView: View {
 
                     if !perms.feedback.isEmpty {
                         Text(perms.feedback)
-                            .font(.system(size: AppFont.secondary))
+                            .font(AppFont.font(.secondary))
                             .foregroundStyle(p.text2)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 8)
@@ -125,7 +125,7 @@ struct UnboxPermissionsView: View {
                 if let onBack {
                     HStack {
                         Button(hub.t("backBtn"), action: onBack)
-                            .font(.system(size: AppFont.body, weight: .medium))
+                            .font(AppFont.font(.body, weight: .medium))
                             .foregroundStyle(p.text2)
                             .buttonStyle(.plain)
                         Spacer()
@@ -183,7 +183,7 @@ struct UnboxPermissionsView: View {
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Text(hub.t("ubPermRemoteTitle"))
-                    .font(.system(size: AppFont.cardTitle, weight: .semibold))
+                    .font(AppFont.font(.cardTitle, weight: .semibold))
                     .foregroundStyle(p.text)
                 Spacer(minLength: 8)
                 Tag(
@@ -199,7 +199,7 @@ struct UnboxPermissionsView: View {
             }
 
             Text(hub.t("ubPermRemoteDesc"))
-                .font(.system(size: AppFont.secondary))
+                .font(AppFont.font(.secondary))
                 .foregroundStyle(p.text2)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -212,12 +212,12 @@ struct UnboxPermissionsView: View {
                             .fill(granted ? p.sageInk : p.mute)
                             .frame(width: 7, height: 7)
                         Text(locText(item.titleKey, fallback: item.fallbackTitle))
-                            .font(.system(size: AppFont.caption, weight: .semibold))
+                            .font(AppFont.font(.caption, weight: .semibold))
                             .foregroundStyle(granted ? p.sageInk : p.text)
                             .lineLimit(1)
                         if !purpose.isEmpty {
                             Text("· \(purpose)")
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                                 .foregroundStyle(granted ? p.sageInk : p.text2)
                                 .lineLimit(1)
                         }
@@ -275,16 +275,16 @@ struct UnboxPermissionsView: View {
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(hub.t("ubPermAdvTitle"))
-                            .font(.system(size: AppFont.body, weight: .semibold))
+                            .font(AppFont.font(.body, weight: .semibold))
                             .foregroundStyle(p.text)
                         Text(hub.t("ubPermAdvHint"))
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(p.text2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 8)
                     Image(systemName: advancedOpen ? "chevron.up" : "chevron.down")
-                        .font(.system(size: AppFont.caption, weight: .semibold))
+                        .font(AppFont.font(.caption, weight: .semibold))
                         .foregroundStyle(p.mute)
                 }
                 .contentShape(Rectangle())
@@ -314,13 +314,13 @@ struct UnboxPermissionsView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text(locText(item.titleKey, fallback: item.fallbackTitle))
-                    .font(.system(size: AppFont.body, weight: .semibold))
+                    .font(AppFont.font(.body, weight: .semibold))
                     .foregroundStyle(p.text)
                 Spacer(minLength: 8)
                 Tag(text: badge.text, bg: badge.bg, fg: badge.fg)
             }
             Text(locText(item.descKey, fallback: item.fallbackDesc))
-                .font(.system(size: AppFont.secondary))
+                .font(AppFont.font(.secondary))
                 .foregroundStyle(p.text2)
                 .fixedSize(horizontal: false, vertical: true)
             if !resolved && (item.canPrompt || item.canOpenSettings) {
@@ -384,7 +384,7 @@ struct UnboxPermissionsView: View {
                                 .tint(p.card)
                         }
                         Text(perms.hasPromptableUngranted ? hub.t("ubPermGrantAllContinue") : hub.t("ubContinue"))
-                            .font(.system(size: AppFont.body, weight: .semibold))
+                            .font(AppFont.font(.body, weight: .semibold))
                     }
                     .frame(maxWidth: .infinity)
                     .frame(height: 48)
@@ -399,7 +399,7 @@ struct UnboxPermissionsView: View {
                     onDone()
                 } label: {
                     Text(hub.t("ubPermSkipLater"))
-                        .font(.system(size: AppFont.body, weight: .medium))
+                        .font(AppFont.font(.body, weight: .medium))
                         .frame(maxWidth: .infinity)
                         .frame(height: 48)
                         .background(p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -412,7 +412,7 @@ struct UnboxPermissionsView: View {
         } else {
             HStack(spacing: 12) {
                 Text(hub.t("ubPermLaterInSettings"))
-                    .font(.system(size: AppFont.secondary))
+                    .font(AppFont.font(.secondary))
                     .foregroundStyle(p.text2)
                 Spacer()
                 Button {
@@ -420,7 +420,7 @@ struct UnboxPermissionsView: View {
                     onDone()
                 } label: {
                     Text(hub.t("ubContinue"))
-                        .font(.system(size: AppFont.body, weight: .semibold))
+                        .font(AppFont.font(.body, weight: .semibold))
                         .foregroundStyle(p.card)
                         .padding(.horizontal, 18)
                         .frame(height: 36)

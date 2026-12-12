@@ -66,7 +66,7 @@ struct BotDetailView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .center, spacing: 8) {
                     Text(hub.t("ctxCurrentContext"))
-                        .font(.system(size: AppFont.secondary, weight: .semibold))
+                        .font(AppFont.font(.secondary, weight: .semibold))
                         .foregroundStyle(p.text)
                     Spacer(minLength: 8)
                     ContextFillBadgeView(
@@ -189,10 +189,10 @@ struct BotDetailView: View {
                     VStack(spacing: 6) {
                         if let statusMessage {
                             Image(systemName: "display")
-                                .font(.system(size: AppFont.hero))
+                                .font(AppFont.font(.hero))
                                 .foregroundStyle(.secondary)
                             Text(statusMessage)
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                                 .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.center)
                                 .lineLimit(2)
@@ -234,9 +234,10 @@ struct BotDetailView: View {
                             Text(targetBadgeLabel)
                                 .lineLimit(1)
                             Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: AppFont.caption - 2, weight: .semibold))
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .imageScale(.small)
                         }
-                        .font(.system(size: AppFont.caption, weight: .medium))
+                        .font(AppFont.font(.caption, weight: .medium))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
@@ -246,7 +247,7 @@ struct BotDetailView: View {
                     .padding(8)
                 } else if effectiveTarget != "local" {
                     Text(targetBadgeLabel)
-                        .font(.system(size: AppFont.caption, weight: .medium))
+                        .font(AppFont.font(.caption, weight: .medium))
                         .foregroundStyle(.white)
                         .lineLimit(1)
                         .padding(.horizontal, 9)
@@ -257,7 +258,7 @@ struct BotDetailView: View {
             }
             .overlay(alignment: .topTrailing) {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: AppFont.caption, weight: .semibold))
+                    .font(AppFont.font(.caption, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 28, height: 28)
                     .background(.black.opacity(0.55), in: Circle())

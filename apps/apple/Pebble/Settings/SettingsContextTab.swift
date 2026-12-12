@@ -191,7 +191,7 @@ struct SettingsContextTab: View {
                     .numberPadKeyboard()
                 }
                 Text(hub.t("ctxWindowHint"))
-                    .font(.system(size: AppFont.caption))
+                    .font(AppFont.font(.caption))
                     .foregroundStyle(p.mute)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -200,7 +200,7 @@ struct SettingsContextTab: View {
                 Toggle(hub.t("ctxAutoCompactLabel"), isOn: scBinding($scAutoCompact))
                     .tint(p.sageInk)
                 Text(hub.t("ctxAutoCompactHint"))
-                    .font(.system(size: AppFont.caption))
+                    .font(AppFont.font(.caption))
                     .foregroundStyle(p.mute)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -219,14 +219,14 @@ struct SettingsContextTab: View {
                     Text(hub.t("ctxAutoCompactThresholdHint", [
                         "tokens": formatCompactTokens(previewAutoCompactTriggerTokens),
                     ]))
-                    .font(.system(size: AppFont.caption))
+                    .font(AppFont.font(.caption))
                     .foregroundStyle(p.mute)
                     .fixedSize(horizontal: false, vertical: true)
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text(hub.t("ctxAutoCompactHarnesses"))
-                        .font(.system(size: AppFont.caption, weight: .medium))
+                        .font(AppFont.font(.caption, weight: .medium))
                         .foregroundStyle(p.mute)
 
                     FlowLayout(spacing: 8) {
@@ -238,9 +238,9 @@ struct SettingsContextTab: View {
                                 } label: {
                                     HStack(spacing: 4) {
                                         Image(systemName: "checkmark")
-                                            .font(.system(size: AppFont.caption, weight: .semibold))
+                                            .font(AppFont.font(.caption, weight: .semibold))
                                         Text(item.label)
-                                            .font(.system(size: AppFont.secondary, weight: .medium))
+                                            .font(AppFont.font(.secondary, weight: .medium))
                                     }
                                     .foregroundStyle(p.card)
                                 }
@@ -252,7 +252,7 @@ struct SettingsContextTab: View {
                                     toggleAutoCompactHarness(item.id)
                                 } label: {
                                     Text(item.label)
-                                        .font(.system(size: AppFont.secondary))
+                                        .font(AppFont.font(.secondary))
                                         .foregroundStyle(p.text2)
                                 }
                                 .buttonStyle(.bordered)
@@ -262,7 +262,7 @@ struct SettingsContextTab: View {
                     }
 
                     Text(hub.t("ctxAutoCompactHarnessesHint"))
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .foregroundStyle(p.mute)
                         .fixedSize(horizontal: false, vertical: true)
                 }

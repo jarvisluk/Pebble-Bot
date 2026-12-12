@@ -9,7 +9,7 @@ extension SettingsModelsTab {
             HubLoadingLabel(loading: busy == "recheck") { Text(hub.t("enginesRecheck")) }
         }
         .buttonStyle(.borderless)
-        .font(.system(size: AppFont.secondary))
+        .font(AppFont.font(.secondary))
         .textCase(nil)
         .disabled(busy == "recheck")
     }
@@ -73,17 +73,17 @@ extension SettingsModelsTab {
                             .fill(authReady ? p.sageInk : needsLogin ? p.danger : p.mute.opacity(0.45))
                             .frame(width: 7, height: 7)
                         Text(h.title)
-                            .font(.system(size: AppFont.body, weight: .semibold))
+                            .font(AppFont.font(.body, weight: .semibold))
                             .lineLimit(1)
                     }
                     if let sum = h.summary, !sum.isEmpty {
                         Text(sum)
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     } else {
                         Text(authReady ? hub.t("engineReady") : h.id)
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
@@ -127,7 +127,7 @@ extension SettingsModelsTab {
                     }
                     if let detail = loginTask?.authDetail ?? h.authDetail, !detail.isEmpty {
                         Text(detail)
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(loginTask?.state == "error" ? p.danger : .secondary)
                             .lineLimit(2)
                     }
@@ -136,7 +136,7 @@ extension SettingsModelsTab {
 
             if let loginErr = loginTask?.error, !loginErr.isEmpty, loginTask?.state == "error" {
                 Text(loginErr)
-                    .font(.system(size: AppFont.caption))
+                    .font(AppFont.font(.caption))
                     .foregroundStyle(p.danger)
             }
         }
@@ -155,10 +155,10 @@ extension SettingsModelsTab {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(h.title)
-                        .font(.system(size: AppFont.body, weight: .semibold))
+                        .font(AppFont.font(.body, weight: .semibold))
                     if let sum = h.summary, !sum.isEmpty {
                         Text(sum)
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -190,13 +190,13 @@ extension SettingsModelsTab {
             if isExpanded || task?.state == "error" {
                 if let instErr = task?.error, !instErr.isEmpty {
                     Text(instErr)
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .foregroundStyle(p.danger)
                 }
                 let shownCmd = cmd.isEmpty ? hub.t("engineManualHint", ["name": h.title]) : cmd
                 HStack(spacing: 8) {
                     Text(shownCmd)
-                        .font(.system(size: AppFont.caption, design: .monospaced))
+                        .font(AppFont.font(.caption, design: .monospaced))
                         .foregroundStyle(p.text2)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -216,7 +216,7 @@ extension SettingsModelsTab {
                 if !urlStr.isEmpty, let u = validatedExternalWebURL(urlStr) {
                     Button(hub.t("engineViewDocs")) { openExternalURL(u) }
                         .buttonStyle(.borderless)
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                 }
             }
         }

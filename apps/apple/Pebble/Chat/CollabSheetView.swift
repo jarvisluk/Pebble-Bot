@@ -37,7 +37,7 @@ struct CollabSheetView: View {
                     ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
                 } else if items.isEmpty {
                     Text(hub.t("collabEmpty"))
-                        .font(.system(size: AppFont.body))
+                        .font(AppFont.font(.body))
                         .foregroundStyle(p.mute)
                         .frame(maxWidth: .infinity)
                         .padding(.top, 40)
@@ -54,7 +54,7 @@ struct CollabSheetView: View {
                                     BotAvatar(id: senderId, size: 18, index: senderIdx, avatar: senderObj?.avatar, color: senderObj?.color)
                                 }
                                 Text(isOut ? hub.t("delegateTo", ["peer": peerName]) : hub.t("fromPeer", ["peer": peerName]))
-                                    .font(.system(size: AppFont.caption, weight: .semibold))
+                                    .font(AppFont.font(.caption, weight: .semibold))
                                     .foregroundStyle(collab.ink)
                                 if isOut {
                                     BotAvatar(id: senderId, size: 18, index: senderIdx, avatar: senderObj?.avatar, color: senderObj?.color)
@@ -74,7 +74,7 @@ struct CollabSheetView: View {
                 HStack(spacing: 8) {
                     BotAvatar(id: peerId, size: 22, index: peerIdx, avatar: peerObj?.avatar, color: peerObj?.color)
                     Text(hub.t("collabTitle", ["bot": botName, "peer": peerName]))
-                        .font(.system(size: AppFont.title, weight: .bold))
+                        .font(AppFont.font(.title, weight: .bold))
                         .lineLimit(1)
                 }
             }

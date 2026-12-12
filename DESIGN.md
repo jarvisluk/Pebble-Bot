@@ -33,16 +33,18 @@
 ## 3. 字体
 
 - 系统字体栈：`-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", sans-serif`（不引入外部 Web 字体）；等宽：`ui-monospace, "SF Mono", Menlo, Consolas, monospace`。
-- 只用 6 档整数变量，字重统一 `700`（标题/强调）、`600`（列表与导航主名称、按钮）、`400`（正文、输入、标签、说明）：
+- 只用 6 档语义字号，字重统一 `700`（标题/强调）、`600`（列表与导航主名称、按钮）、`400`（正文、输入、标签、说明）。移动端严格以 **Apple iOS HIG（默认 `Large` Dynamic Type）** 为基准并原生跟随系统字号缩放，桌面端保留紧凑高信息密度标尺：
 
-| Token | 大小 | 用途 |
-|---|---|---|
-| `--fs-xl` | `20px` | 空会话与引导页标题 |
-| `--fs-lg` | `17px` | 侧栏标题、对话框标题、详情大名称 |
-| `--fs-md` | `15px` | 顶栏标题、卡片标题、统计数字 |
-| `--fs-base` | `14px` | 正文（行高 1.6）、列表主名称、按钮、输入框、Toast |
-| `--fs-sm` | `13px` | 预览、次要说明、表单标签、等宽代码、状态与错误提示 |
-| `--fs-xs` | `12px` | 时间、徽标、气泡标签、胶囊标签、辅助提示 |
+| Token / 档位 | 移动端基准（iOS HIG / iOS · iPadOS · Android · Web `≤820px`） | iOS TextStyle | 桌面端基准（macOS · Web `>820px`） | 用途 |
+|---|---|---|---|---|
+| `--fs-xl` / `hero` | `22pt` / `22sp` / `1.375rem` | `.title2` | `20pt` / `1.25rem` | 空会话与引导页标题 |
+| `--fs-lg` / `title` | `20pt` / `20sp` / `1.25rem` | `.title3` | `17pt` / `1.0625rem` | 侧栏标题、对话框标题、详情大名称 |
+| `--fs-md` / `cardTitle` | `17pt` / `17sp` / `1.0625rem` | `.headline` | `15pt` / `0.9375rem` | 顶栏标题、卡片标题、统计数字 |
+| `--fs-base` / `body` | `17pt` / `17sp` / `1.0625rem` | `.body` | `14pt` / `0.875rem` | 正文（行高 1.45–1.6）、列表主名称、按钮、输入框、Toast |
+| `--fs-sm` / `secondary` | `15pt` / `15sp` / `0.9375rem` | `.subheadline` | `13pt` / `0.8125rem` | 预览、次要说明、表单标签、等宽代码、状态与错误提示 |
+| `--fs-xs` / `caption` | `12pt` / `12sp` / `0.75rem` | `.caption` | `12pt` / `0.75rem` | 时间、徽标、气泡标签、胶囊标签、辅助提示 |
+
+- **系统字号缩放**：iOS / iPadOS 原生端通过 `AppFont.font(...)` 绑定系统 `Font.TextStyle`（UIKit 输入框走 `UIFontMetrics` + `adjustsFontForContentSizeCategory = true`），原生响应系统「文字大小」与辅助功能缩放（主内容可缩放至 `.accessibility3`，紧凑单行顶栏/工具胶囊可按需收敛上限防截断）；Android 端 `PebbleFont` 全用 `sp` 且行高使用字号倍数；Web 端 `--fs-*` 统一采用 `rem` 并在 `≤820px` 自动切换至移动端 iOS HIG 基准。
 
 ## 4. 尺寸、间距与圆角
 
@@ -108,4 +110,4 @@ Web 样式按 `tokens.css` → `primitives.css` → `layout.css` → `features.c
 - **导航与弹层**：`NavigationSplitView`（窄屏折叠为栈）；设置、新建、配对等使用统一跨端表单与 Sheet 原语（Apple 端遵循 `Theme.swift` 原语白名单，避免裸用跨端渲染分裂的系统默认 `Form` 与宽屏 `List(.sidebar)`，详见 `docs/rules/native-clients.md`）；单 Bot 全屏工作台（Stage）在移动端以全屏模态展示、在 macOS 原生端于主窗口内全窗切换展示（宽屏默认展开左侧当前 Bot 对话栏并可折叠，右侧承载通用多 Tab 栏与 `+` 新建 Tab 启动页；窄屏通过按钮以 Sheet 拉起对话；远程桌面深色画布仅作用于桌面 Tab 内部，鼠标、滚轮与原生键盘事件透传），同时保留菜单栏 `MenuBarExtra`。
 - **控件与颜色**：优先采用各平台原生写法与系统控件（Apple 端系统胶囊按钮、`.popover` / `.sheet`、`Form`（配合 `.hubForm()`）、`LabeledContent`、`Picker`、`Toggle`、`alert` 与 `ContentUnavailableView`；Android 端 Material 3 原生 `AlertDialog` / `ModalBottomSheet` / `TextButton` / `Button`），不手绘假表单或假按钮；页面底 `--page`、卡片 `--card`，全局 `tint` 保持中性，Bot 局部强调取头像色。
 - **保留自绘**：仅 Bot 头像、消息气泡（含附件）、协作提示条、输入附件与 `/` / `@` 联想条、远程桌面舞台。
-- **字号**：全端统一清晰 6 档常量（对应 `caption / secondary / body / cardTitle / title / hero`，禁止在业务视图中散落硬编码字号）：桌面端（Web / macOS 原生）遵循第 3 节 `12 / 13 / 14 / 15 / 17 / 20`；移动端（iOS / iPadOS / Android 原生）采用 `12 / 13 / 15 / 16 / 17 / 20`（正文 `15`、顶栏/卡片标题 `16`，其余档位与桌面一致）。
+- **字号**：全端统一清晰 6 档语义角色（`caption / secondary / body / cardTitle / title / hero`，禁止在业务视图中散落硬编码字号或绕过动态缩放写死点值）：移动端（iOS / iPadOS / Android 原生）严格对齐 Apple iOS HIG 默认 `Large` 标尺 `12 / 15 / 17 / 17 / 20 / 22` 并原生响应系统字号缩放（Apple 端走 `AppFont.font(...)` 动态 `TextStyle` / `UIFontMetrics`，Android 端 `PebbleFont` 走 `sp` 与比例行高）；桌面端（Web 宽屏 / macOS 原生）采用第 3 节紧凑标尺 `12 / 13 / 14 / 15 / 17 / 20`。

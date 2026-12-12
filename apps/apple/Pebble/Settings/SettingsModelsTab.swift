@@ -140,7 +140,7 @@ struct SettingsModelsTab: View {
                 )
                 if installedHarnesses.isEmpty {
                     Text(hub.t("engineNoInstalled"))
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .foregroundStyle(p.mute)
                 }
             }
@@ -197,8 +197,8 @@ struct SettingsModelsTab: View {
                         HStack(spacing: 10) {
                             BotAvatar(id: b.id, size: 28, index: i, avatar: b.avatar, color: b.color)
                             VStack(alignment: .leading, spacing: 0) {
-                                Text(b.displayName).font(.system(size: AppFont.body, weight: .semibold))
-                                Text("@\(b.id)").font(.system(size: AppFont.caption, design: .monospaced)).foregroundStyle(.secondary)
+                                Text(b.displayName).font(AppFont.font(.body, weight: .semibold))
+                                Text("@\(b.id)").font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(.secondary)
                             }
                             Spacer()
                             let botHarnessLbl = harnessLabelForSelection(d.harness, from: hub)
@@ -226,7 +226,7 @@ struct SettingsModelsTab: View {
                                     (Text(botHarnessLbl).foregroundStyle(p.text2)
                                         + Text(" ")
                                         + Text(Image(systemName: "chevron.up.chevron.down"))
-                                            .font(.system(size: AppFont.caption - 1, weight: .medium))
+                                            .font(AppFont.font(.caption, weight: .medium))
                                             .foregroundStyle(p.mute))
                                 }
                                 .buttonStyle(.plain)

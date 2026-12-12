@@ -28,10 +28,10 @@ struct MemoryChipButton: View {
             HStack(spacing: 4) {
                 if let systemImage {
                     Image(systemName: systemImage)
-                        .font(.system(size: AppFont.caption, weight: .medium))
+                        .font(AppFont.font(.caption, weight: .medium))
                 }
                 Text(title)
-                    .font(.system(size: AppFont.caption, weight: .medium))
+                    .font(AppFont.font(.caption, weight: .medium))
                     .lineLimit(1)
             }
             .foregroundStyle(disabled ? p.mute : (fg ?? p.text2))
@@ -66,7 +66,7 @@ struct MemoryStatusFilterBar: View {
                     onSelect(st)
                 } label: {
                     Text(label)
-                        .font(.system(size: AppFont.caption, weight: active ? .semibold : .medium))
+                        .font(AppFont.font(.caption, weight: active ? .semibold : .medium))
                         .foregroundStyle(fg)
                         .lineLimit(1)
                         .padding(.horizontal, 10)
@@ -160,14 +160,14 @@ struct MemoryIndexEditorBlock: View {
 
                     if nearOrOverCap {
                         Text(hub.t("memIndexLimitHint"))
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(p.busy)
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
                     if let path = doc?.path, !path.isEmpty {
                         Text(path)
-                            .font(.system(size: AppFont.caption, design: .monospaced))
+                            .font(AppFont.font(.caption, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -192,7 +192,7 @@ struct MemoryIndexEditorBlock: View {
         } label: {
             HStack(spacing: 8) {
                 Text(title)
-                    .font(.system(size: AppFont.body, weight: .medium))
+                    .font(AppFont.font(.body, weight: .medium))
                     .foregroundStyle(p.text)
                     .lineLimit(1)
                 Spacer(minLength: 6)

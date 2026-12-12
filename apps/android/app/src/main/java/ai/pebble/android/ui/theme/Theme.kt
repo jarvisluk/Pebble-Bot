@@ -241,20 +241,20 @@ object PebbleDimens {
 
 object PebbleFont {
     val caption = 12.sp
-    val secondary = 13.sp
-    val body = 15.sp
-    val cardTitle = 16.sp
-    val title = 17.sp
-    val hero = 20.sp
+    val secondary = 15.sp
+    val body = 17.sp
+    val cardTitle = 17.sp
+    val title = 20.sp
+    val hero = 22.sp
 }
 
 private val PebbleTypography = Typography(
     titleLarge = TextStyle(fontSize = PebbleFont.hero, fontWeight = FontWeight.Bold),
     titleMedium = TextStyle(fontSize = PebbleFont.title, fontWeight = FontWeight.Bold),
     titleSmall = TextStyle(fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold),
-    bodyLarge = TextStyle(fontSize = PebbleFont.body, fontWeight = FontWeight.Normal, lineHeight = 22.sp),
-    bodyMedium = TextStyle(fontSize = PebbleFont.secondary, fontWeight = FontWeight.Normal, lineHeight = 19.sp),
-    bodySmall = TextStyle(fontSize = PebbleFont.caption, fontWeight = FontWeight.Normal, lineHeight = 16.sp),
+    bodyLarge = TextStyle(fontSize = PebbleFont.body, fontWeight = FontWeight.Normal, lineHeight = PebbleFont.body * 1.45f),
+    bodyMedium = TextStyle(fontSize = PebbleFont.secondary, fontWeight = FontWeight.Normal, lineHeight = PebbleFont.secondary * 1.4f),
+    bodySmall = TextStyle(fontSize = PebbleFont.caption, fontWeight = FontWeight.Normal, lineHeight = PebbleFont.caption * 1.35f),
     labelLarge = TextStyle(fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold),
     labelMedium = TextStyle(fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold),
     labelSmall = TextStyle(fontSize = PebbleFont.caption, fontWeight = FontWeight.Normal),

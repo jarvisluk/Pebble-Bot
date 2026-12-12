@@ -9,7 +9,7 @@ extension SettingsContextTab {
             HubLoadingLabel(loading: busy == "ctx:refresh") { Text(hub.t("refresh")) }
         }
         .buttonStyle(.borderless)
-        .font(.system(size: AppFont.secondary))
+        .font(AppFont.font(.secondary))
         .textCase(nil)
         .disabled(busy == "ctx:refresh")
     }
@@ -24,12 +24,12 @@ extension SettingsContextTab {
 
             VStack(alignment: .leading, spacing: 10) {
                 Text(hub.t("ctxStatsRecentTitle"))
-                    .font(.system(size: AppFont.secondary, weight: .semibold))
+                    .font(AppFont.font(.secondary, weight: .semibold))
                     .foregroundStyle(p.text)
 
                 if recent.isEmpty {
                     Text(hub.t("ctxStatsEmpty"))
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.mute)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
@@ -119,21 +119,21 @@ extension SettingsContextTab {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(value)
-                    .font(.system(size: AppFont.cardTitle, weight: .bold))
+                    .font(AppFont.font(.cardTitle, weight: .bold))
                     .monospacedDigit()
                     .foregroundStyle(valueColor)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                 if let sublabel, !sublabel.isEmpty {
                     Text(sublabel)
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .monospacedDigit()
                         .foregroundStyle(p.mute)
                         .lineLimit(1)
                 }
             }
             Text(label)
-                .font(.system(size: AppFont.caption))
+                .font(AppFont.font(.caption))
                 .foregroundStyle(p.mute)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
@@ -153,14 +153,14 @@ extension SettingsContextTab {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .center, spacing: 6) {
                 Text(botName.isEmpty ? rot.id : botName)
-                    .font(.system(size: AppFont.secondary, weight: .semibold))
+                    .font(AppFont.font(.secondary, weight: .semibold))
                     .foregroundStyle(p.text)
                     .lineLimit(1)
                 Tag(text: contextRotationReasonLabel(rot.reason, hub: hub), bg: p.s1, fg: p.text2)
                 Spacer(minLength: 6)
                 if !timeStr.isEmpty {
                     Text(timeStr)
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .foregroundStyle(p.mute)
                         .lineLimit(1)
                 }
@@ -169,7 +169,7 @@ extension SettingsContextTab {
             FlowLayout(spacing: 6) {
                 if rot.prevContextTokens > 0 || rot.effectiveNewTokens > 0 {
                     Text(formatRotationTransition(rot))
-                        .font(.system(size: AppFont.secondary, weight: .medium, design: .monospaced))
+                        .font(AppFont.font(.secondary, weight: .medium, design: .monospaced))
                         .foregroundStyle(p.text)
                 }
                 if saved > 0 {
@@ -188,7 +188,7 @@ extension SettingsContextTab {
                             "idle": formatContextDurationSec(rot.idleSec),
                             "ttl": formatContextDurationSec(rot.effectiveTtlSec),
                         ]))
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .foregroundStyle(p.mute)
                     }
                     if rot.seedMessages > 0 || rot.seedChars > 0 {
@@ -196,14 +196,14 @@ extension SettingsContextTab {
                             "msgs": rot.seedMessages,
                             "chars": formatCompactChars(rot.seedChars),
                         ]))
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .foregroundStyle(p.mute)
                     }
                     if rot.memorySnapshotChars > 0 {
                         Text(hub.t("ctxStatsMemSummary", [
                             "chars": formatCompactChars(rot.memorySnapshotChars),
                         ]))
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .foregroundStyle(p.mute)
                     }
                 }

@@ -80,11 +80,11 @@ struct SettingsGeneralTab: View {
                 if isApplying, let st {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(updateApplyingText(st))
-                            .font(.system(size: AppFont.secondary))
+                            .font(AppFont.font(.secondary))
                             .foregroundStyle(p.text)
                         if (st.state == "draining" || st.state == "waiting_idle"), let drain = st.drain, drain.pendingInputs > 0 {
                             Text(hub.t("updateDrainingPendingInputs", ["count": drain.pendingInputs]))
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                                 .foregroundStyle(p.text2)
                         }
                     }
@@ -93,11 +93,11 @@ struct SettingsGeneralTab: View {
                     Tag(text: hub.t("updateAvailableTag", ["version": verLabel]), bg: p.sage, fg: p.sageInk)
                 } else if st?.state == "error" {
                     Text(updateErrorText(st))
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.danger)
                 } else {
                     Text(checkedStr.isEmpty ? hub.t("updateNeverChecked") : hub.t("updateUpToDate"))
-                        .font(.system(size: AppFont.body))
+                        .font(AppFont.font(.body))
                         .foregroundStyle(p.text2)
                 }
                 Spacer()
@@ -121,7 +121,7 @@ struct SettingsGeneralTab: View {
                         Task { await hub.checkForUpdates() }
                     }
                     .buttonStyle(.borderless)
-                    .font(.system(size: AppFont.secondary, weight: .semibold))
+                    .font(AppFont.font(.secondary, weight: .semibold))
                     .foregroundStyle(p.text)
                 }
             }
@@ -144,7 +144,7 @@ struct SettingsGeneralTab: View {
                             .foregroundStyle(p.text)
                         Spacer()
                         Image(systemName: "arrow.up.right")
-                            .font(.system(size: AppFont.caption, weight: .semibold))
+                            .font(AppFont.font(.caption, weight: .semibold))
                             .foregroundStyle(p.mute)
                     }
                     .contentShape(Rectangle())
@@ -154,7 +154,7 @@ struct SettingsGeneralTab: View {
             if hasUpdate, let notes = latest?.notes, !notes.isEmpty {
                 DisclosureGroup(hub.t("updateReleaseNotes"), isExpanded: $notesExpanded) {
                     Text(notes)
-                        .font(.system(size: AppFont.caption, design: .monospaced))
+                        .font(AppFont.font(.caption, design: .monospaced))
                         .foregroundStyle(p.text2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
@@ -284,7 +284,7 @@ struct SettingsGeneralTab: View {
                         .foregroundStyle(p.text)
                     Spacer()
                     Image(systemName: "arrow.up.right")
-                        .font(.system(size: AppFont.caption, weight: .semibold))
+                        .font(AppFont.font(.caption, weight: .semibold))
                         .foregroundStyle(p.mute)
                 }
                 .contentShape(Rectangle())

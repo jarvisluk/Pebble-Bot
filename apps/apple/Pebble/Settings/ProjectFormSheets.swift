@@ -438,7 +438,7 @@ struct ProjectEditSheet: View {
                 Section {
                     LabeledContent(hub.t("projectIdLabel")) {
                         Text(item.config.id)
-                            .font(.system(size: AppFont.secondary, design: .monospaced))
+                            .font(AppFont.font(.secondary, design: .monospaced))
                             .foregroundStyle(p.mute)
                     }
                     HubFormField(label: hub.t("projectNameLabel")) {
@@ -657,7 +657,7 @@ struct ProjectAttachSheet: View {
 
                 Section {
                     Text(hub.t("projectAttachDesc", ["name": item.config.displayName]))
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.text2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -760,7 +760,7 @@ struct ProjectCheckoutSheet: View {
 
                 Section {
                     Text(hub.t("projectCheckoutDesc", ["name": item.config.displayName]))
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.text2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -853,7 +853,7 @@ struct ProjectRemoveSheet: View {
 
                 Section {
                     Text(hub.t("projectRemoveDesc"))
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.text2)
                         .fixedSize(horizontal: false, vertical: true)
                     Toggle(hub.t("projectRemoveDeleteMirror"), isOn: $deleteMirror)

@@ -21,7 +21,7 @@ struct SettingsSidebarView: View {
                         }
                     } header: {
                         Text(hub.t(group.titleKey))
-                            .font(.system(size: AppFont.secondary, weight: .semibold))
+                            .font(AppFont.font(.secondary, weight: .semibold))
                             .foregroundStyle(p.mute)
                     }
                 }
@@ -46,7 +46,7 @@ struct SettingsSidebarView: View {
                     ForEach(SettingsGroup.allCases) { group in
                         VStack(alignment: .leading, spacing: 4) {
                             Text(hub.t(group.titleKey))
-                                .font(.system(size: AppFont.caption, weight: .semibold))
+                                .font(AppFont.font(.caption, weight: .semibold))
                                 .foregroundStyle(p.mute)
                                 .padding(.horizontal, 12)
                                 .padding(.top, 2)
@@ -56,7 +56,7 @@ struct SettingsSidebarView: View {
                                     router.selectSettingsTab(tab)
                                 } label: {
                                     tabLabel(tab)
-                                        .font(.system(size: AppFont.body, weight: active ? .semibold : .regular))
+                                        .font(AppFont.font(.body, weight: active ? .semibold : .regular))
                                         .foregroundStyle(active ? p.text : p.text2)
                                         .padding(.vertical, 9)
                                         .padding(.horizontal, 12)
@@ -82,7 +82,7 @@ struct SettingsSidebarView: View {
                         router.requestExitSettings()
                     } label: {
                         Image(systemName: "chevron.left")
-                            .font(.system(size: AppFont.cardTitle, weight: .medium))
+                            .font(AppFont.font(.cardTitle, weight: .medium))
                             .foregroundStyle(p.text)
                             .frame(width: 28, height: 28)
                             .contentShape(Rectangle())
@@ -92,7 +92,7 @@ struct SettingsSidebarView: View {
                     .help(hub.t("backToChat"))
                     Spacer()
                     Text(hub.t("settings"))
-                        .font(.system(size: AppFont.cardTitle, weight: .semibold))
+                        .font(AppFont.font(.cardTitle, weight: .semibold))
                         .foregroundStyle(p.text)
                     Spacer()
                     Color.clear.frame(width: 28, height: 28)

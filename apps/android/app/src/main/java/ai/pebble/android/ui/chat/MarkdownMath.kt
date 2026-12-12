@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
+import ai.pebble.android.ui.theme.PebbleFont
 
 private val latexSymbols = mapOf(
     "sum" to "∑", "prod" to "∏", "coprod" to "∐", "int" to "∫", "iint" to "∬", "oint" to "∮",
@@ -115,7 +116,7 @@ internal fun readLatexArg(src: String, pos: Int): Pair<String, Int> {
 internal fun renderMathAnnotated(
     expr: String,
     baseColor: Color,
-    baseSizeSp: Float = 15f,
+    baseSizeSp: Float = PebbleFont.body.value,
     displayMode: Boolean = false,
     bgColor: Color? = null,
     depth: Int = 0,
@@ -335,7 +336,7 @@ internal fun MathBlockView(
                         when (seg) {
                             is MathSeg.TextSeg -> {
                                 Text(
-                                    text = renderMathAnnotated(seg.s, color, 16f, displayMode = true),
+                                    text = renderMathAnnotated(seg.s, color, PebbleFont.body.value, displayMode = true),
                                 )
                             }
                             is MathSeg.FracSeg -> {
@@ -345,7 +346,7 @@ internal fun MathBlockView(
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     Text(
-                                        text = renderMathAnnotated(seg.num, color, 13f),
+                                        text = renderMathAnnotated(seg.num, color, PebbleFont.secondary.value),
                                         modifier = Modifier.padding(horizontal = 4.dp),
                                     )
                                     Box(
@@ -355,7 +356,7 @@ internal fun MathBlockView(
                                             .background(color.copy(alpha = 0.75f)),
                                     )
                                     Text(
-                                        text = renderMathAnnotated(seg.den, color, 13f),
+                                        text = renderMathAnnotated(seg.den, color, PebbleFont.secondary.value),
                                         modifier = Modifier.padding(horizontal = 4.dp),
                                     )
                                 }

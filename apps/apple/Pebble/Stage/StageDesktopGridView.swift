@@ -53,7 +53,7 @@ struct StageDesktopGridView: View {
                 VStack {
                     Spacer()
                     Text(hub.t("stageScreenEmpty"))
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.mute)
                     Spacer()
                 }
@@ -133,7 +133,7 @@ struct StageDesktopGridView: View {
                                 ? hub.t("stageScreenPermDenied")
                                 : (isAsleep ? hub.t("stageScreenFrozen") : hub.t("stageScreenOffline"))
                         )
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(pillMute)
                         .multilineTextAlignment(.center)
 
@@ -141,7 +141,7 @@ struct StageDesktopGridView: View {
                             Button(hub.t("stageScreenWake")) {
                                 Task { await wakeScreen(sc.id) }
                             }
-                            .font(.system(size: AppFont.caption, weight: .semibold))
+                            .font(AppFont.font(.caption, weight: .semibold))
                             .foregroundStyle(pillText)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 5)
@@ -158,7 +158,7 @@ struct StageDesktopGridView: View {
                             .controlSize(.small)
                             .tint(pillText)
                         Text(hub.t("deskStateConnecting"))
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(pillMute)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -180,7 +180,7 @@ struct StageDesktopGridView: View {
                             Circle().fill(p.busy).frame(width: 6, height: 6)
                         }
                         Text(sc.name)
-                            .font(.system(size: AppFont.caption, weight: .semibold))
+                            .font(AppFont.font(.caption, weight: .semibold))
                             .foregroundStyle(pillText)
                             .lineLimit(1)
                     }
@@ -192,7 +192,7 @@ struct StageDesktopGridView: View {
 
                     if takeover != nil {
                         Text(hub.t("stageTakeoverAction"))
-                            .font(.system(size: AppFont.caption, weight: .semibold))
+                            .font(AppFont.font(.caption, weight: .semibold))
                             .foregroundStyle(stageBg)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)

@@ -36,10 +36,10 @@ struct MacSetupView: View {
                     VStack(spacing: 12) {
                         BotAvatar(id: "assistant", size: 96, color: pebbleColor, busy: isStarting)
                         Text("Pebble")
-                            .font(.system(size: AppFont.hero, weight: .bold))
+                            .font(AppFont.font(.hero, weight: .bold))
                             .foregroundStyle(p.text)
                         Text(hub.t("onboardHeroSub"))
-                            .font(.system(size: AppFont.secondary))
+                            .font(AppFont.font(.secondary))
                             .foregroundStyle(p.text2)
                             .multilineTextAlignment(.center)
                     }
@@ -48,7 +48,7 @@ struct MacSetupView: View {
                         VStack(spacing: 10) {
                             ProgressView()
                             Text(hub.t("macModeStarting"))
-                                .font(.system(size: AppFont.secondary))
+                                .font(AppFont.font(.secondary))
                                 .foregroundStyle(p.text2)
                         }
                         .padding(.vertical, 24)
@@ -56,7 +56,7 @@ struct MacSetupView: View {
                         VStack(spacing: 10) {
                             ProgressView()
                             Text(snap.status.isEmpty ? hub.t("macModeStarting") : snap.status)
-                                .font(.system(size: AppFont.secondary))
+                                .font(AppFont.font(.secondary))
                                 .foregroundStyle(p.text2)
                         }
                         .padding(.vertical, 24)
@@ -105,14 +105,14 @@ struct MacSetupView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Image(systemName: "laptopcomputer")
-                    .font(.system(size: AppFont.title, weight: .semibold))
+                    .font(AppFont.font(.title, weight: .semibold))
                     .foregroundStyle(p.text)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(hub.t("macModeLocalTitle"))
-                        .font(.system(size: AppFont.cardTitle, weight: .semibold))
+                        .font(AppFont.font(.cardTitle, weight: .semibold))
                         .foregroundStyle(p.text)
                     Text(hub.t("macModeLocalDesc"))
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.text2)
                 }
                 Spacer()
@@ -122,7 +122,7 @@ struct MacSetupView: View {
                 Task { await host.startLocal() }
             } label: {
                 Text(hub.t("macModeLocalTitle"))
-                    .font(.system(size: AppFont.body, weight: .semibold))
+                    .font(AppFont.font(.body, weight: .semibold))
                     .frame(maxWidth: .infinity)
                     .frame(height: 36)
                     .background(p.accent, in: Capsule())
@@ -144,19 +144,19 @@ struct MacSetupView: View {
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "network")
-                        .font(.system(size: AppFont.title, weight: .semibold))
+                        .font(AppFont.font(.title, weight: .semibold))
                         .foregroundStyle(p.text)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(hub.t("macModeRemoteTitle"))
-                            .font(.system(size: AppFont.cardTitle, weight: .semibold))
+                            .font(AppFont.font(.cardTitle, weight: .semibold))
                             .foregroundStyle(p.text)
                         Text(hub.t("macModeRemoteDesc"))
-                            .font(.system(size: AppFont.secondary))
+                            .font(AppFont.font(.secondary))
                             .foregroundStyle(p.text2)
                     }
                     Spacer()
                     Image(systemName: remoteExpanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: AppFont.caption, weight: .semibold))
+                        .font(AppFont.font(.caption, weight: .semibold))
                         .foregroundStyle(p.mute)
                 }
                 .contentShape(Rectangle())
@@ -181,7 +181,7 @@ struct MacSetupView: View {
 
                     SecureField(hub.t("macRemoteTokenPh"), text: $remoteToken)
                         .textFieldStyle(HubMacTextFieldStyle())
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
 
                     let canConnect = host.ready && !remoteLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     Button {
@@ -194,7 +194,7 @@ struct MacSetupView: View {
                         Task { await host.startRemote(link: trimmed, token: remoteToken) }
                     } label: {
                         Text(hub.t("connect"))
-                            .font(.system(size: AppFont.body, weight: .semibold))
+                            .font(AppFont.font(.body, weight: .semibold))
                             .frame(maxWidth: .infinity)
                             .frame(height: 36)
                             .background(canConnect ? p.accent : p.s2, in: Capsule())
@@ -219,7 +219,7 @@ struct MacSetupView: View {
         if state == "running" {
             HStack {
                 Text(hub.t("tsBoundReady", ["tailnet": ts?.tailnet ?? "Tailscale"]))
-                    .font(.system(size: AppFont.secondary, weight: .semibold))
+                    .font(AppFont.font(.secondary, weight: .semibold))
                     .foregroundStyle(p.sageInk)
                 Spacer()
                 Button(hub.t("tsRefreshPeers")) {
@@ -243,7 +243,7 @@ struct MacSetupView: View {
                         }
                         Spacer()
                         Text(peer.dnsName ?? peer.ip ?? peer.address)
-                            .font(.system(size: AppFont.caption, design: .monospaced))
+                            .font(AppFont.font(.caption, design: .monospaced))
                             .foregroundStyle(p.mute)
                             .lineLimit(1)
                     }
@@ -254,7 +254,7 @@ struct MacSetupView: View {
             }
         } else if state == "needs_login", let auth = ts?.authUrl, let url = validatedExternalWebURL(auth) {
             HStack {
-                Text(hub.t("tsNeedsLogin")).font(.system(size: AppFont.secondary))
+                Text(hub.t("tsNeedsLogin")).font(AppFont.font(.secondary))
                 Spacer()
                 Button(hub.t("tsOpenLogin")) { openExternalURL(url) }
                     .buttonStyle(.borderedProminent).controlSize(.small)
@@ -262,7 +262,7 @@ struct MacSetupView: View {
         } else if state == "starting" || host.tsBinding {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text(hub.t("tsBinding")).font(.system(size: AppFont.secondary)).foregroundStyle(p.text2)
+                Text(hub.t("tsBinding")).font(AppFont.font(.secondary)).foregroundStyle(p.text2)
             }
         } else {
             DisclosureGroup(hub.t("tsBindAccount"), isExpanded: $tsAdvOpen) {
@@ -279,7 +279,7 @@ struct MacSetupView: View {
                 }
                 .padding(.top, 4)
             }
-            .font(.system(size: AppFont.secondary))
+            .font(AppFont.font(.secondary))
         }
     }
 }

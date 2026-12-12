@@ -74,10 +74,10 @@ struct ProjectDetailSection: View {
                 HStack(alignment: .center, spacing: 8) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(item.config.displayName)
-                            .font(.system(size: AppFont.title, weight: .semibold))
+                            .font(AppFont.font(.title, weight: .semibold))
                             .foregroundStyle(p.text)
                         Text(item.config.id)
-                            .font(.system(size: AppFont.caption, design: .monospaced))
+                            .font(AppFont.font(.caption, design: .monospaced))
                             .foregroundStyle(p.mute)
                     }
                     Spacer()
@@ -90,7 +90,7 @@ struct ProjectDetailSection: View {
 
                 if let desc = item.config.description?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
                     Text(desc)
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.text2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -219,13 +219,13 @@ struct ProjectDetailSection: View {
                 LabeledContent(hub.t("projectRootCommitLabel")) {
                     HStack(spacing: 6) {
                         Text(String(rootSha.prefix(12)))
-                            .font(.system(size: AppFont.secondary, design: .monospaced))
+                            .font(AppFont.font(.secondary, design: .monospaced))
                             .foregroundStyle(p.text2)
                         Button {
                             onCopyText(rootSha, "projectShaCopied")
                         } label: {
                             Image(systemName: "doc.on.doc")
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                         }
                         .buttonStyle(.borderless)
                         .accessibilityLabel(hub.t("projectCopySha"))
@@ -236,7 +236,7 @@ struct ProjectDetailSection: View {
             if !canonical.isEmpty {
                 LabeledContent(hub.t("projectCanonicalOriginLabel")) {
                     Text(canonical)
-                        .font(.system(size: AppFont.secondary, design: .monospaced))
+                        .font(AppFont.font(.secondary, design: .monospaced))
                         .foregroundStyle(p.text2)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -246,7 +246,7 @@ struct ProjectDetailSection: View {
             if !defaultBranch.isEmpty {
                 LabeledContent(hub.t("projectDefaultBranchLabel")) {
                     Text(defaultBranch)
-                        .font(.system(size: AppFont.secondary, design: .monospaced))
+                        .font(AppFont.font(.secondary, design: .monospaced))
                         .foregroundStyle(p.text2)
                 }
             }
@@ -259,7 +259,7 @@ struct ProjectDetailSection: View {
             if relay.effectiveMode == "external", let url = relay.url, !url.isEmpty {
                 LabeledContent(hub.t("projectRelayUrlLabel")) {
                     Text(url)
-                        .font(.system(size: AppFont.caption, design: .monospaced))
+                        .font(AppFont.font(.caption, design: .monospaced))
                         .foregroundStyle(p.text2)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -268,14 +268,14 @@ struct ProjectDetailSection: View {
 
             LabeledContent(hub.t("projectRefNamespaceLabel")) {
                 Text(relay.effectiveRefNamespace)
-                    .font(.system(size: AppFont.secondary, design: .monospaced))
+                    .font(AppFont.font(.secondary, design: .monospaced))
                     .foregroundStyle(p.text2)
             }
 
             if !upstreamUrl.isEmpty {
                 LabeledContent(hub.t("projectUpstreamUrlLabel")) {
                     Text(upstreamUrl)
-                        .font(.system(size: AppFont.caption, design: .monospaced))
+                        .font(AppFont.font(.caption, design: .monospaced))
                         .foregroundStyle(p.text2)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -284,11 +284,11 @@ struct ProjectDetailSection: View {
                     if !upstreamUpdated.isEmpty {
                         let ts = formatStamp(upstreamUpdated)
                         Text(hub.t("projectUpstreamLastFetched", ["time": ts.isEmpty ? upstreamUpdated : ts]))
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(p.mute)
                     } else {
                         Text(hub.t("projectUpstreamNeverFetched"))
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(p.mute)
                     }
                 }
@@ -313,7 +313,7 @@ struct ProjectDetailSection: View {
         Section {
             if item.mountList.isEmpty {
                 Text(hub.t("projectMountsEmpty"))
-                    .font(.system(size: AppFont.secondary))
+                    .font(AppFont.font(.secondary))
                     .foregroundStyle(p.mute)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
@@ -324,7 +324,7 @@ struct ProjectDetailSection: View {
                                 .fill(mount.isOnline ? p.sageInk : p.mute)
                                 .frame(width: 8, height: 8)
                             Text(mount.displayNodeName)
-                                .font(.system(size: AppFont.body, weight: .semibold))
+                                .font(AppFont.font(.body, weight: .semibold))
                                 .foregroundStyle(p.text)
                             Spacer()
                             Tag(
@@ -335,7 +335,7 @@ struct ProjectDetailSection: View {
                         }
 
                         Text(mount.path)
-                            .font(.system(size: AppFont.caption, design: .monospaced))
+                            .font(AppFont.font(.caption, design: .monospaced))
                             .foregroundStyle(p.text2)
                             .lineLimit(2)
                             .truncationMode(.middle)
@@ -355,17 +355,17 @@ struct ProjectDetailSection: View {
                         if let syncAt = mount.lastSyncAt, !syncAt.isEmpty {
                             let ts = formatStamp(syncAt)
                             Text(hub.t("projectLastSynced", ["time": ts.isEmpty ? syncAt : ts]))
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                                 .foregroundStyle(p.mute)
                         } else {
                             Text(hub.t("projectNeverSynced"))
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                                 .foregroundStyle(p.mute)
                         }
 
                         if let err = mount.lastError?.trimmingCharacters(in: .whitespacesAndNewlines), !err.isEmpty {
                             Text(err)
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                                 .foregroundStyle(p.danger)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -378,7 +378,7 @@ struct ProjectDetailSection: View {
                 Text(hub.t("projectMountsTitle"))
                 Spacer()
                 Text(hub.t("projectMountsCount", ["n": item.mountList.count]))
-                    .font(.system(size: AppFont.caption))
+                    .font(AppFont.font(.caption))
                     .foregroundStyle(p.mute)
             }
         }
@@ -391,18 +391,18 @@ struct ProjectDetailSection: View {
         return Section {
             LabeledContent(hub.t("projectUpstreamStatusTitle")) {
                 Text(hub.t("projectUpstreamBranchesCount", ["branches": branches.count, "tags": tags.count]))
-                    .font(.system(size: AppFont.secondary))
+                    .font(AppFont.font(.secondary))
                     .foregroundStyle(p.text2)
             }
             ForEach(branches) { ref in
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(ref.name)
-                            .font(.system(size: AppFont.secondary, weight: .semibold, design: .monospaced))
+                            .font(AppFont.font(.secondary, weight: .semibold, design: .monospaced))
                             .foregroundStyle(p.text)
                         if let subject = ref.subject, !subject.isEmpty {
                             Text(subject)
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                                 .foregroundStyle(p.mute)
                                 .lineLimit(1)
                         }
@@ -412,7 +412,7 @@ struct ProjectDetailSection: View {
                         onCopyText(ref.sha, "projectShaCopied")
                     } label: {
                         Text(ref.displayShortSha)
-                            .font(.system(size: AppFont.caption, design: .monospaced))
+                            .font(AppFont.font(.caption, design: .monospaced))
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
@@ -432,7 +432,7 @@ struct ProjectDetailSection: View {
         return Section {
             if hasDiverged {
                 Label(hub.t("projectDivergedWarning"), systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: AppFont.secondary, weight: .medium))
+                    .font(AppFont.font(.secondary, weight: .medium))
                     .foregroundStyle(p.pinkInk)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -449,7 +449,7 @@ struct ProjectDetailSection: View {
                 }
             } else {
                 Text(hub.t("projectBranchesEmpty"))
-                    .font(.system(size: AppFont.secondary))
+                    .font(AppFont.font(.secondary))
                     .foregroundStyle(p.mute)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -462,7 +462,7 @@ struct ProjectDetailSection: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text(comp.branch)
-                    .font(.system(size: AppFont.body, weight: .semibold, design: .monospaced))
+                    .font(AppFont.font(.body, weight: .semibold, design: .monospaced))
                     .foregroundStyle(p.text)
                 Spacer()
                 if comp.diverged {
@@ -470,7 +470,7 @@ struct ProjectDetailSection: View {
                 }
                 if !comp.baselineName.isEmpty {
                     Text(hub.t("projectBaselineLabel", ["name": comp.baselineName]))
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .foregroundStyle(p.mute)
                 }
             }
@@ -483,7 +483,7 @@ struct ProjectDetailSection: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
                             Text(ProjectUI.nodeDisplayName(nodeRow.nodeId, hub: hub))
-                                .font(.system(size: AppFont.secondary, weight: .medium))
+                                .font(AppFont.font(.secondary, weight: .medium))
                                 .foregroundStyle(p.text)
                             Spacer()
                             Tag(text: ProjectUI.statusLabel(nodeRow.status, hub: hub), bg: colors.bg, fg: colors.fg)
@@ -493,13 +493,13 @@ struct ProjectDetailSection: View {
                                 onCopyText(nodeRow.sha, "projectShaCopied")
                             } label: {
                                 Text(nodeRow.displayShortSha)
-                                    .font(.system(size: AppFont.caption, design: .monospaced))
+                                    .font(AppFont.font(.caption, design: .monospaced))
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.mini)
 
                             Text(delta)
-                                .font(.system(size: AppFont.caption, design: .monospaced))
+                                .font(AppFont.font(.caption, design: .monospaced))
                                 .foregroundStyle(p.text2)
 
                             Spacer()
@@ -508,7 +508,7 @@ struct ProjectDetailSection: View {
                                 onCopyText(nodeRow.fullRef, "projectRefCopied")
                             } label: {
                                 Image(systemName: "doc.on.doc")
-                                    .font(.system(size: AppFont.caption))
+                                    .font(AppFont.font(.caption))
                             }
                             .buttonStyle(.borderless)
                             .accessibilityLabel(hub.t("projectCopyRef"))
@@ -519,7 +519,7 @@ struct ProjectDetailSection: View {
                 } else {
                     HStack(spacing: 10) {
                         Text(ProjectUI.nodeDisplayName(nodeRow.nodeId, hub: hub))
-                            .font(.system(size: AppFont.secondary, weight: .medium))
+                            .font(AppFont.font(.secondary, weight: .medium))
                             .foregroundStyle(p.text)
                             .frame(minWidth: 100, alignment: .leading)
                             .lineLimit(1)
@@ -528,14 +528,14 @@ struct ProjectDetailSection: View {
                             onCopyText(nodeRow.sha, "projectShaCopied")
                         } label: {
                             Text(nodeRow.displayShortSha)
-                                .font(.system(size: AppFont.caption, design: .monospaced))
+                                .font(AppFont.font(.caption, design: .monospaced))
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
                         .accessibilityLabel(hub.t("projectCopySha"))
 
                         Text(delta)
-                            .font(.system(size: AppFont.caption, design: .monospaced))
+                            .font(AppFont.font(.caption, design: .monospaced))
                             .foregroundStyle(p.text2)
                             .frame(minWidth: 56, alignment: .leading)
 
@@ -547,7 +547,7 @@ struct ProjectDetailSection: View {
                             onCopyText(nodeRow.fullRef, "projectRefCopied")
                         } label: {
                             Image(systemName: "doc.on.doc")
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                         }
                         .buttonStyle(.borderless)
                         .accessibilityLabel(hub.t("projectCopyRef"))
@@ -563,11 +563,11 @@ struct ProjectDetailSection: View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(ProjectUI.nodeDisplayName(nodeId, hub: hub)) · \(ref.name)")
-                    .font(.system(size: AppFont.secondary, weight: .medium))
+                    .font(AppFont.font(.secondary, weight: .medium))
                     .foregroundStyle(p.text)
                 if let subject = ref.subject, !subject.isEmpty {
                     Text(subject)
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .foregroundStyle(p.mute)
                         .lineLimit(1)
                 }
@@ -577,7 +577,7 @@ struct ProjectDetailSection: View {
                 onCopyText(ref.sha, "projectShaCopied")
             } label: {
                 Text(ref.displayShortSha)
-                    .font(.system(size: AppFont.caption, design: .monospaced))
+                    .font(AppFont.font(.caption, design: .monospaced))
             }
             .buttonStyle(.bordered)
             .controlSize(.mini)
@@ -597,7 +597,7 @@ struct ProjectDetailSection: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
                             Text(ProjectUI.nodeDisplayName(nodeState.nodeId, hub: hub))
-                                .font(.system(size: AppFont.secondary, weight: .semibold))
+                                .font(AppFont.font(.secondary, weight: .semibold))
                                 .foregroundStyle(p.text)
                             Spacer()
                             if !tags.isEmpty {
@@ -608,7 +608,7 @@ struct ProjectDetailSection: View {
                             HStack(spacing: 8) {
                                 Tag(text: hub.t("projectBadgeWip"), bg: p.lilac, fg: p.lilacInk)
                                 Text(wip.name)
-                                    .font(.system(size: AppFont.caption, design: .monospaced))
+                                    .font(AppFont.font(.caption, design: .monospaced))
                                     .foregroundStyle(p.text2)
                                     .lineLimit(1)
                                 Spacer()
@@ -616,7 +616,7 @@ struct ProjectDetailSection: View {
                                     onCopyText(wip.fullRef, "projectRefCopied")
                                 } label: {
                                     Text(wip.displayShortSha)
-                                        .font(.system(size: AppFont.caption, design: .monospaced))
+                                        .font(AppFont.font(.caption, design: .monospaced))
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.mini)

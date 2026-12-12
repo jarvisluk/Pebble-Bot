@@ -10,6 +10,7 @@ struct PebbleApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+                .dynamicTypeSize(...DynamicTypeSize.accessibility3)
                 .hubTrackWindowVisibility()
                 .hubApplyTheme(hub.themePref)
                 .environment(hub)
@@ -196,7 +197,7 @@ private struct MacWindowRootView: View {
         }
         .environment(\.palette, effectivePalette)
         .tint(effectivePalette.accent)
-        .font(.system(size: AppFont.body))
+        .font(AppFont.font(.body))
         .environment(\.colorScheme, effectiveDark ? .dark : .light)
         .hubApplyTheme(hub.themePref)
         .hubTrackWindowVisibility()
@@ -922,7 +923,7 @@ struct RootView: View {
                                     .font(.system(size: 28))
                                     .foregroundStyle(palette.mute)
                                 Text(hub.isConnected ? hub.t("selectBotHint") : hub.t("connectHost"))
-                                    .font(.system(size: AppFont.title, weight: .semibold))
+                                    .font(AppFont.font(.title, weight: .semibold))
                                     .foregroundStyle(palette.text)
                                     .multilineTextAlignment(.center)
                             }
@@ -958,14 +959,14 @@ struct RootView: View {
                     .environment(hub)
                     .tint(palette.accent)
                     .buttonBorderShape(.capsule)
-                    .font(.system(size: AppFont.body))
+                    .font(AppFont.font(.body))
                     .environment(\.colorScheme, resolvedScheme)
                 }
             }
         }
         .tint(palette.accent)
         .buttonBorderShape(.capsule)
-        .font(.system(size: AppFont.body))
+        .font(AppFont.font(.body))
         .environment(\.palette, palette)
         .environment(\.hubCompact, compact)
         .environment(\.colorScheme, resolvedScheme)
@@ -984,7 +985,7 @@ struct RootView: View {
                 .environment(hub)
                 .tint(palette.accent)
                 .buttonBorderShape(.capsule)
-                .font(.system(size: AppFont.body))
+                .font(AppFont.font(.body))
                 .environment(\.colorScheme, resolvedScheme)
         }
         .onChange(of: router.selected) { _, id in

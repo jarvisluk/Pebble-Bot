@@ -220,7 +220,7 @@ private struct InterimShimmerFooter: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: AppFont.caption))
+            .font(AppFont.font(.caption))
             .foregroundStyle(p.mute)
             .opacity(reduceMotion || !windowVisible ? 0.82 : (pulse ? 0.42 : 0.96))
             .lineLimit(1)
@@ -278,21 +278,21 @@ private struct InterimBubbleContentView: View {
             if let plan, plan.total > 0 {
                 HStack(spacing: 5) {
                     Image(systemName: "checklist")
-                        .font(.system(size: AppFont.caption, weight: .medium))
+                        .font(AppFont.font(.caption, weight: .medium))
                         .foregroundStyle(p.mute)
                         .fixedSize()
                     Text(hub.t("planProgress", ["done": "\(plan.done)", "total": "\(plan.total)"]))
-                        .font(.system(size: AppFont.caption, weight: .semibold))
+                        .font(AppFont.font(.caption, weight: .semibold))
                         .monospacedDigit()
                         .foregroundStyle(p.text2)
                         .fixedSize()
                     if let cur = plan.current?.trimmingCharacters(in: .whitespacesAndNewlines), !cur.isEmpty {
                         Text("·")
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(p.mute)
                             .fixedSize()
                         Text(cur)
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(p.mute)
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -301,7 +301,7 @@ private struct InterimBubbleContentView: View {
             }
             if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text(text)
-                    .font(.system(size: AppFont.body))
+                    .font(AppFont.font(.body))
                     .foregroundStyle(kind == "prose" ? p.text : p.text2)
                     .lineSpacing(3)
                     .lineLimit(3)
@@ -430,24 +430,24 @@ struct LiveTurnCardView: View {
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "chevron.right")
-                                .font(.system(size: AppFont.caption, weight: .semibold))
+                                .font(AppFont.font(.caption, weight: .semibold))
                                 .foregroundStyle(p.mute)
                                 .rotationEffect(.degrees(expanded ? 90 : 0))
                                 .fixedSize()
                             LivePulseDot()
                                 .fixedSize()
                             Text(label)
-                                .font(.system(size: AppFont.caption, weight: .medium))
+                                .font(AppFont.font(.caption, weight: .medium))
                                 .foregroundStyle(p.text2)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                             if !elapsed.isEmpty {
                                 Text("·")
-                                    .font(.system(size: AppFont.caption))
+                                    .font(AppFont.font(.caption))
                                     .foregroundStyle(p.mute)
                                     .fixedSize()
                                 Text(elapsed)
-                                    .font(.system(size: AppFont.caption))
+                                    .font(AppFont.font(.caption))
                                     .monospacedDigit()
                                     .foregroundStyle(p.mute)
                                     .fixedSize()
@@ -469,7 +469,7 @@ struct LiveTurnCardView: View {
                                 FlowLayout(spacing: 6) {
                                     ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in
                                         Text(chip)
-                                            .font(.system(size: AppFont.caption, design: .monospaced))
+                                            .font(AppFont.font(.caption, design: .monospaced))
                                             .foregroundStyle(p.text2)
                                             .padding(.horizontal, 8)
                                             .padding(.vertical, 3)
@@ -483,14 +483,14 @@ struct LiveTurnCardView: View {
                                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                                             if let ts = seg.createdDate {
                                                 Text(formatShortTime(ts))
-                                                    .font(.system(size: AppFont.caption, design: .monospaced))
+                                                    .font(AppFont.font(.caption, design: .monospaced))
                                                     .monospacedDigit()
                                                     .foregroundStyle(p.mute)
                                                     .fixedSize()
                                             }
                                             let tag = seg.kind == "thought" ? hub.t("worklogThoughtTag") : hub.t("worklogProseTag")
                                             Text("\(tag) · \(seg.text)")
-                                                .font(.system(size: AppFont.caption))
+                                                .font(AppFont.font(.caption))
                                                 .foregroundStyle(p.text2)
                                                 .frame(maxWidth: .infinity, alignment: .leading)
                                         }
@@ -500,7 +500,7 @@ struct LiveTurnCardView: View {
                                 MarkdownText(text: liveText)
                             } else if chips.isEmpty {
                                 Text(hub.t("thinking"))
-                                    .font(.system(size: AppFont.caption))
+                                    .font(AppFont.font(.caption))
                                     .foregroundStyle(p.mute)
                             }
                         }
@@ -576,7 +576,7 @@ struct LiveTurnCardView: View {
                     LivePulseDot()
                         .fixedSize()
                     Text(activeTool.isEmpty ? hub.t("processing") : hub.t("callingTool", ["tool": activeTool]))
-                        .font(.system(size: AppFont.caption, weight: .medium))
+                        .font(AppFont.font(.caption, weight: .medium))
                         .foregroundStyle(p.text2)
                         .lineLimit(1)
                         .truncationMode(.tail)

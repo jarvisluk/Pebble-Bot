@@ -112,12 +112,12 @@ struct SettingsDesktopTab: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
                             Text(permText("deskPermName_\(item.id)", item.name))
-                                .font(.system(size: AppFont.body, weight: .semibold))
+                                .font(AppFont.font(.body, weight: .semibold))
                             Spacer()
                             Tag(text: stLabel, bg: bg, fg: fg)
                         }
                         Text(permText("deskPermDesc_\(item.id)", item.description))
-                            .font(.system(size: AppFont.secondary))
+                            .font(AppFont.font(.secondary))
                             .foregroundStyle(.secondary)
                         if (item.canPrompt == true && item.status != "granted") || item.canOpenSettings == true {
                             HStack(spacing: 8) {

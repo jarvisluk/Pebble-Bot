@@ -171,7 +171,7 @@ struct MessageBubble: View {
                                     )
                                 } else {
                                     Text(msg.body)
-                                        .font(.system(size: AppFont.body))
+                                        .font(AppFont.font(.body))
                                         .textSelection(.enabled)
                                 }
                             }
@@ -207,14 +207,14 @@ struct MessageBubble: View {
                 VStack(alignment: .leading, spacing: 6) {
                     if let from = msg.from, from.hasPrefix("routine:") {
                         Text(hub.t("routineReceiptFrom", ["name": String(from.dropFirst(8))]))
-                            .font(.system(size: AppFont.caption, weight: .semibold)).foregroundStyle(p.accent)
+                            .font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.accent)
                     }
                     if !msg.body.isEmpty {
                         MarkdownText(text: msg.body)
                     }
                     mediaGrid
                     if !meta.isEmpty {
-                        Text(meta.joined(separator: " · ")).font(.system(size: AppFont.caption)).foregroundStyle(p.mute)
+                        Text(meta.joined(separator: " · ")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
                     }
                 }
             }
@@ -247,7 +247,7 @@ struct MessageBubble: View {
                     if showCollabHeader {
                         let peerDisplay = hub.bots.first { $0.id == peerId }?.displayName ?? peerId
                         Text(isOut ? hub.t("delegateTo", ["peer": peerDisplay]) : hub.t("fromPeer", ["peer": peerDisplay]))
-                            .font(.system(size: AppFont.caption, weight: .semibold)).foregroundStyle(senderCollab.ink)
+                            .font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(senderCollab.ink)
                     }
                     if !msg.body.isEmpty {
                         MarkdownText(text: msg.body)
@@ -282,7 +282,7 @@ struct MessageBubble: View {
                     vPad: vPad
                 ) {
                     Text(msg.body)
-                        .font(.system(size: AppFont.secondary, design: .monospaced))
+                        .font(AppFont.font(.secondary, design: .monospaced))
                         .foregroundStyle(p.text)
                         .textSelection(.enabled)
                 }
@@ -290,7 +290,7 @@ struct MessageBubble: View {
                 ChatErrorCard(text: msg.body, inSidebar: inSidebar)
             } else {
                 Text(msg.body)
-                    .font(.system(size: AppFont.caption))
+                    .font(AppFont.font(.caption))
                     .foregroundStyle(p.mute)
                     .multilineTextAlignment(.center)
                     .textSelection(.enabled)
@@ -372,22 +372,22 @@ struct AgentReplyBubble: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "chevron.right")
-                            .font(.system(size: AppFont.caption, weight: .semibold))
+                            .font(AppFont.font(.caption, weight: .semibold))
                             .foregroundStyle(p.mute)
                             .rotationEffect(.degrees(expanded ? 90 : 0))
                             .fixedSize()
                         Text(label)
-                            .font(.system(size: AppFont.caption, weight: .medium))
+                            .font(AppFont.font(.caption, weight: .medium))
                             .foregroundStyle(p.text2)
                             .lineLimit(1)
                             .truncationMode(.tail)
                         if !meta.isEmpty {
                             Text("·")
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                                 .foregroundStyle(p.mute)
                                 .fixedSize()
                             Text(meta)
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                                 .monospacedDigit()
                                 .foregroundStyle(p.mute)
                                 .fixedSize()
@@ -410,7 +410,7 @@ struct AgentReplyBubble: View {
                             FlowLayout(spacing: 6) {
                                 ForEach(Array(toolList.enumerated()), id: \.offset) { _, tool in
                                     Text(tool)
-                                        .font(.system(size: AppFont.caption, design: .monospaced))
+                                        .font(AppFont.font(.caption, design: .monospaced))
                                         .foregroundStyle(p.text2)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
@@ -424,7 +424,7 @@ struct AgentReplyBubble: View {
                         MessageMediaGrid(media: msg.media, onPreviewMedia: onPreviewMedia)
                         if !footer.isEmpty {
                             Text(footer.joined(separator: " · "))
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                                 .monospacedDigit()
                                 .foregroundStyle(p.mute)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -535,7 +535,7 @@ struct UserImageThumbStrip: View {
                                                 .strokeBorder(p.s2, lineWidth: 1)
                                         )
                                     Text("#\(idx + 1)")
-                                        .font(.system(size: AppFont.caption, weight: .semibold))
+                                        .font(AppFont.font(.caption, weight: .semibold))
                                         .foregroundStyle(Color.white)
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 1)
@@ -585,7 +585,7 @@ struct UserMessageInlineText: View {
             seg.link = URL(string: "pebble-img://\(index)")
             seg.foregroundColor = linkColor
             seg.underlineStyle = .single
-            seg.font = .system(size: AppFont.body, weight: .medium)
+            seg.font = AppFont.font(.body, weight: .medium)
             result += seg
         }
 
@@ -622,7 +622,7 @@ struct UserMessageInlineText: View {
 
     var body: some View {
         Text(attributedContent)
-            .font(.system(size: AppFont.body))
+            .font(AppFont.font(.body))
             .textSelection(.enabled)
             .tint(linkColor)
             .environment(\.openURL, OpenURLAction { url in
@@ -707,16 +707,16 @@ struct FileAttachmentRow: View {
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "doc.fill")
-                        .font(.system(size: AppFont.cardTitle))
+                        .font(AppFont.font(.cardTitle))
                         .foregroundStyle(p.text2)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(displayName)
-                            .font(.system(size: AppFont.secondary, weight: .semibold))
+                            .font(AppFont.font(.secondary, weight: .semibold))
                             .foregroundStyle(p.text)
                             .lineLimit(1)
                         if !sizeLabel.isEmpty {
                             Text(sizeLabel)
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                                 .foregroundStyle(p.mute)
                         }
                     }
@@ -725,7 +725,7 @@ struct FileAttachmentRow: View {
                         ProgressView().controlSize(.small)
                     } else {
                         Image(systemName: "arrow.down.circle")
-                            .font(.system(size: AppFont.cardTitle))
+                            .font(AppFont.font(.cardTitle))
                             .foregroundStyle(p.mute)
                     }
                 }
@@ -737,7 +737,7 @@ struct FileAttachmentRow: View {
             .disabled(loading)
 
             if !errMsg.isEmpty {
-                Text(errMsg).font(.system(size: AppFont.caption)).foregroundStyle(p.danger)
+                Text(errMsg).font(AppFont.font(.caption)).foregroundStyle(p.danger)
             }
         }
         #if os(iOS)

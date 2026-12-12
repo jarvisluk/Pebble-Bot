@@ -243,7 +243,7 @@ struct HubMacTextFieldStyle: TextFieldStyle {
     func _body(configuration: TextField<Self._Label>) -> some View {
         configuration
             .textFieldStyle(.plain)
-            .font(.system(size: AppFont.body))
+            .font(AppFont.font(.body))
             .foregroundStyle(p.text)
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
@@ -290,7 +290,7 @@ private struct IOSComposerModelTriggerButtonStyle: ButtonStyle {
         configuration.label
             .foregroundStyle(isEnabled ? p.text : p.mute)
             .padding(.horizontal, 8)
-            .frame(height: 34)
+            .frame(minHeight: 34)
             .background(
                 Capsule().fill(configuration.isPressed ? p.s1 : .clear)
             )

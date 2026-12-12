@@ -138,10 +138,10 @@ struct ConnectView: View {
                         VStack(spacing: 14) {
                             BotAvatar(id: "assistant", size: 104, color: pebbleColor, busy: true, showBusyDot: false)
                             Text("Pebble")
-                                .font(.system(size: AppFont.hero, weight: .bold))
+                                .font(AppFont.font(.hero, weight: .bold))
                                 .foregroundStyle(p.text)
                             Text(hub.t("onboardHeroSub"))
-                                .font(.system(size: AppFont.body))
+                                .font(AppFont.font(.body))
                                 .foregroundStyle(p.text2)
                                 .multilineTextAlignment(.center)
                         }
@@ -149,7 +149,7 @@ struct ConnectView: View {
                         VStack(spacing: 10) {
                             ProgressView()
                             Text(hub.t("connectingHost"))
-                                .font(.system(size: AppFont.secondary))
+                                .font(AppFont.font(.secondary))
                                 .foregroundStyle(p.text2)
                                 .multilineTextAlignment(.center)
                         }
@@ -180,10 +180,10 @@ struct ConnectView: View {
                         VStack(spacing: 16) {
                             BotAvatar(id: "assistant", size: 104, color: pebbleColor, busy: submitting)
                             Text("Pebble")
-                                .font(.system(size: AppFont.hero, weight: .bold))
+                                .font(AppFont.font(.hero, weight: .bold))
                                 .foregroundStyle(p.text)
                             Text(hub.t("onboardHeroSub"))
-                                .font(.system(size: AppFont.body))
+                                .font(AppFont.font(.body))
                                 .foregroundStyle(p.text2)
                                 .multilineTextAlignment(.center)
                         }
@@ -215,9 +215,9 @@ struct ConnectView: View {
                             } label: {
                                 HStack(spacing: 8) {
                                     Image(systemName: "qrcode.viewfinder")
-                                        .font(.system(size: AppFont.cardTitle, weight: .semibold))
+                                        .font(AppFont.font(.cardTitle, weight: .semibold))
                                     Text(scanning ? hub.t("collapse") : hub.t("scanConnect"))
-                                        .font(.system(size: AppFont.body, weight: .semibold))
+                                        .font(AppFont.font(.body, weight: .semibold))
                                 }
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 48)
@@ -234,7 +234,7 @@ struct ConnectView: View {
                             }
                         } label: {
                             Text(hub.t("manualPairingBtn"))
-                                .font(.system(size: AppFont.body, weight: .medium))
+                                .font(AppFont.font(.body, weight: .medium))
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 48)
                                 .background(p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -245,13 +245,13 @@ struct ConnectView: View {
 
                     if !err.isEmpty {
                         Text(err)
-                            .font(.system(size: AppFont.secondary))
+                            .font(AppFont.font(.secondary))
                             .foregroundStyle(p.danger)
                             .multilineTextAlignment(.center)
                             .padding(.top, 12)
                     } else if !infoHint.isEmpty {
                         Text(infoHint)
-                            .font(.system(size: AppFont.secondary))
+                            .font(AppFont.font(.secondary))
                             .foregroundStyle(p.sageInk)
                             .multilineTextAlignment(.center)
                             .padding(.top, 12)
@@ -259,7 +259,7 @@ struct ConnectView: View {
 
                     VStack(spacing: 6) {
                         Text(hub.t("noDesktopYet"))
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(p.mute)
                         HStack(spacing: 10) {
                             Button(hub.t("downloadDesktop")) { openExternalURL(desktopDownloadURL) }
@@ -268,7 +268,7 @@ struct ConnectView: View {
                                 Text(hub.t("sendToComputer"))
                             }
                         }
-                        .font(.system(size: AppFont.caption, weight: .medium))
+                        .font(AppFont.font(.caption, weight: .medium))
                         .foregroundStyle(p.text2)
                         .buttonStyle(.plain)
                     }
@@ -355,7 +355,7 @@ struct ConnectView: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(s.label).foregroundStyle(.primary)
-                                    Text(s.address).font(.system(size: AppFont.secondary, design: .monospaced)).foregroundStyle(.secondary)
+                                    Text(s.address).font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(.secondary)
                                         .lineLimit(1).truncationMode(.middle)
                                 }
                                 Spacer()
@@ -445,10 +445,10 @@ struct ConnectView: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(hub.t("tsBoundReady", ["tailnet": ts?.tailnet ?? "Tailscale"]))
-                            .font(.system(size: AppFont.body, weight: .semibold))
+                            .font(AppFont.font(.body, weight: .semibold))
                             .foregroundStyle(p.sageInk)
                         if let ip = ts?.ip, !ip.isEmpty {
-                            Text(ip).font(.system(size: AppFont.secondary, design: .monospaced)).foregroundStyle(.secondary)
+                            Text(ip).font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(.secondary)
                         }
                     }
                     Spacer()
@@ -465,7 +465,7 @@ struct ConnectView: View {
                 }
                 let peers = (ts?.peers ?? []).filter { $0.online }
                 if peers.isEmpty {
-                    Text(hub.t("tsNoPeers")).font(.system(size: AppFont.secondary)).foregroundStyle(.secondary)
+                    Text(hub.t("tsNoPeers")).font(AppFont.font(.secondary)).foregroundStyle(.secondary)
                 } else {
                     ForEach(peers) { peer in
                         Button {
@@ -480,7 +480,7 @@ struct ConnectView: View {
                                         }
                                     }
                                     Text(peer.dnsName ?? peer.ip ?? peer.address)
-                                        .font(.system(size: AppFont.caption, design: .monospaced))
+                                        .font(AppFont.font(.caption, design: .monospaced))
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1).truncationMode(.middle)
                                 }

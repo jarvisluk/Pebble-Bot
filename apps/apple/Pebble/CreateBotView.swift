@@ -81,7 +81,7 @@ struct CreateBotView: View {
                     )
                     if harnesses.isEmpty {
                         Text(hub.t("engineNoInstalled"))
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(p.mute)
                     }
                 }
@@ -94,7 +94,7 @@ struct CreateBotView: View {
                             Text(hub.t("permMode_\(onlyMode)")).foregroundStyle(p.text2)
                         }
                         Text(hub.t("permModeUnsupported", ["mode": hub.t("permMode_\(onlyMode)")]))
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(p.mute)
                     }
                 } else {
@@ -108,7 +108,7 @@ struct CreateBotView: View {
                             options: supportedModes.map { ($0, hub.t("permMode_\($0)")) }
                         )
                         Text(hub.t("permDesc_\(activePerm)"))
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(p.mute)
                     }
                 }

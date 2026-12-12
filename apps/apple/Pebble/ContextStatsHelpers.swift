@@ -267,7 +267,7 @@ struct ContextFillBadgeView: View {
                         .frame(width: 6, height: 6)
                 }
                 Text(displayText)
-                    .font(.system(size: AppFont.caption, weight: .semibold))
+                    .font(AppFont.font(.caption, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(palette.fg)
                     .lineLimit(1)
@@ -317,13 +317,13 @@ struct ContextThermalStatusRow: View {
                     .fill(st.isHot ? p.sageInk : p.mute.opacity(0.55))
                     .frame(width: 6, height: 6)
                 Text(thermalLabel)
-                    .font(.system(size: AppFont.caption, weight: .medium))
+                    .font(AppFont.font(.caption, weight: .medium))
                     .foregroundStyle(st.isHot ? p.sageInk : p.mute)
                 Text("·")
-                    .font(.system(size: AppFont.caption))
+                    .font(AppFont.font(.caption))
                     .foregroundStyle(p.mute)
                 Text(ttlLabel)
-                    .font(.system(size: AppFont.caption))
+                    .font(AppFont.font(.caption))
                     .foregroundStyle(p.mute)
             }
             .task(id: "\(session?.lastCacheTouchAt ?? "")|\(st.effectiveTtlSec)|\(st.isHot)|\(windowVisible)") {
@@ -387,16 +387,16 @@ struct ContextRotationDivider: View {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: isAutoCompact ? "arrow.down.right.and.arrow.up.left" : "arrow.2.circlepath")
-                            .font(.system(size: AppFont.caption, weight: .medium))
+                            .font(AppFont.font(.caption, weight: .medium))
                             .fixedSize()
                         Text(pillSummary)
-                            .font(.system(size: AppFont.caption, weight: .medium))
+                            .font(AppFont.font(.caption, weight: .medium))
                             .monospacedDigit()
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
                         if let saved = savedBadgeTokens {
                             Text(hub.t("ctxStatsSavedBadge", ["tokens": formatCompactTokens(saved)]))
-                                .font(.system(size: AppFont.caption, weight: .semibold))
+                                .font(AppFont.font(.caption, weight: .semibold))
                                 .monospacedDigit()
                                 .lineLimit(1)
                                 .foregroundStyle(p.sageInk)
@@ -407,7 +407,7 @@ struct ContextRotationDivider: View {
                         }
                         if msg.rotation != nil {
                             Image(systemName: "chevron.down")
-                                .font(.system(size: AppFont.caption, weight: .semibold))
+                                .font(AppFont.font(.caption, weight: .semibold))
                                 .rotationEffect(.degrees(expanded ? 180 : 0))
                                 .fixedSize()
                         }
@@ -450,7 +450,7 @@ struct ContextRotationDivider: View {
                 detailRow(label: hub.t("ctxRotationDetailContext")) {
                     HStack(spacing: 6) {
                         Text(formatRotationTransition(rot))
-                            .font(.system(size: AppFont.caption, design: .monospaced))
+                            .font(AppFont.font(.caption, design: .monospaced))
                             .foregroundStyle(p.text)
                         if rot.effectiveSavedTokens > 0 {
                             Tag(
@@ -466,7 +466,7 @@ struct ContextRotationDivider: View {
             if !compactEvent, rot.idleSec > 0 || rot.effectiveTtlSec > 0 {
                 detailRow(label: hub.t("ctxRotationDetailIdleTtl")) {
                     Text("\(formatContextDurationSec(rot.idleSec)) / \(formatContextDurationSec(rot.effectiveTtlSec))")
-                        .font(.system(size: AppFont.caption, design: .monospaced))
+                        .font(AppFont.font(.caption, design: .monospaced))
                         .foregroundStyle(p.text2)
                 }
             }
@@ -474,7 +474,7 @@ struct ContextRotationDivider: View {
             if !compactEvent {
                 detailRow(label: hub.t("ctxRotationDetailHitProb")) {
                     Text(formatHitRatePercent(rot.hitProb))
-                        .font(.system(size: AppFont.caption, design: .monospaced))
+                        .font(AppFont.font(.caption, design: .monospaced))
                         .foregroundStyle(p.text2)
                 }
             }
@@ -485,7 +485,7 @@ struct ContextRotationDivider: View {
                         "msgs": rot.seedMessages,
                         "chars": formatCompactChars(rot.seedChars),
                     ]))
-                    .font(.system(size: AppFont.caption))
+                    .font(AppFont.font(.caption))
                     .foregroundStyle(p.text2)
                 }
             }
@@ -493,7 +493,7 @@ struct ContextRotationDivider: View {
             if !compactEvent, rot.memorySnapshotChars > 0 {
                 detailRow(label: hub.t("ctxRotationDetailMemory")) {
                     Text(hub.t("ctxStatsMemSummary", ["chars": formatCompactChars(rot.memorySnapshotChars)]))
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .foregroundStyle(p.text2)
                 }
             }
@@ -505,7 +505,7 @@ struct ContextRotationDivider: View {
             if !modelText.isEmpty {
                 detailRow(label: hub.t("ctxRotationDetailModel")) {
                     Text(modelText)
-                        .font(.system(size: AppFont.caption, design: .monospaced))
+                        .font(AppFont.font(.caption, design: .monospaced))
                         .foregroundStyle(p.text2)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -521,7 +521,7 @@ struct ContextRotationDivider: View {
     private func detailRow<Content: View>(label: String, @ViewBuilder value: () -> Content) -> some View {
         HStack(alignment: .center, spacing: 10) {
             Text(label)
-                .font(.system(size: AppFont.caption))
+                .font(AppFont.font(.caption))
                 .foregroundStyle(p.mute)
             Spacer(minLength: 8)
             value()

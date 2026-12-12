@@ -9,15 +9,15 @@
 - 对 Apple 原生客户端（`apps/apple`）或 Android 原生客户端（`apps/android`）的页面结构、顶栏/按钮样式、导航入口、设置页或字号/间距变更，**严禁单端提交**，必须在同一次任务中对照另一端同步更新。
 - 原生端必须同时覆盖**手机窄屏**（iPhone / Android 手机竖屏）与**平板宽屏**（iPad / Android 平板横屏）两种布局，只按视口尺寸 / `horizontalSizeClass` 分支，不按设备类型硬编码分支。
 
-## 2. 6 档字号规范
+## 2. 6 档字号规范（对齐 Apple iOS HIG 与系统动态字号）
 
-严格遵循 `DESIGN.md` 第 3 节与第 10 节的 6 档整数常量，禁止在业务视图中散落硬编码字号：
+严格遵循 `DESIGN.md` 第 3 节与第 10 节的 6 档语义角色，禁止在业务视图中散落硬编码字号或使用固定点值绕过系统字号缩放：
 
+- **移动端（iOS / iPadOS / Android 原生）**：对齐 Apple iOS HIG 默认 `Large` 标尺 `12 / 15 / 17 / 17 / 20 / 22`（对应 `.caption` / `.subheadline` / `.body` / `.headline` / `.title3` / `.title2`）并原生响应系统字号缩放
 - **桌面端（macOS 原生 `PebbleMac`）**：`12 / 13 / 14 / 15 / 17 / 20`
-- **移动端（iOS / iPadOS / Android 原生）**：`12 / 13 / 15 / 16 / 17 / 20`（正文 `15`、顶栏/卡片标题 `16`，其余档位与桌面一致）
 - **统一入口**：
-  - Apple 端统一使用 `AppFont`（定义于 `apps/apple/Pebble/Platform.swift`）
-  - Android 端统一使用 `PebbleFont`（定义于 `apps/android/app/src/main/java/ai/pebble/android/ui/theme/Theme.kt`）
+  - Apple 端统一使用 `AppFont.font(_:weight:design:)`（UIKit/AppKit 输入控件用 `AppFont.platformFont(_:)`，定义于 `apps/apple/Pebble/Platform.swift`）；业务视图禁止调用 `.font(.system(size: ...))`（包括 `.font(.system(size: AppFont.xxx))`），避免锁死固定点值破坏 iOS Dynamic Type
+  - Android 端统一使用 `PebbleFont`（全 `sp` 单位，行高使用字号比例倍数，定义于 `apps/android/app/src/main/java/ai/pebble/android/ui/theme/Theme.kt`）
 
 ## 3. 原生写法优先、Apple 三端单源与原语白名单
 
@@ -57,4 +57,4 @@ make check-native && make check-i18n
 1. Apple 业务视图（`BotListView.swift`、`BotDetailView.swift`、`CreateBotView.swift`、`DevicesView.swift`、`SettingsView.swift`、`ConnectView.swift` 等）中 UI 级 `#if os(...)` = `0`；
 2. `!compact` 宽屏侧栏无 `.listStyle(.sidebar)`；
 3. 业务视图的 `.sheet` / `.inspector` / `.popover` 外壳无裸写 `SheetToolbar` 或 `.buttonStyle(.plain)` 假胶囊顶栏按钮（统一复用 `HubSheetScaffold`）；
-4. 业务视图内无散落硬编码字号（Apple 统一走 `AppFont`，Android 统一走 `PebbleFont`；确需例外的图标尺寸需标注 `nativecheck:allow`）。
+4. 业务视图内无散落硬编码字号或破坏 Dynamic Type 的固定点值调用（Apple 统一走 `AppFont.font(...)`，禁止 `.font(.system(size: ...))`；Android 统一走 `PebbleFont`；确需例外的纯图标尺寸需标注 `nativecheck:allow`）。

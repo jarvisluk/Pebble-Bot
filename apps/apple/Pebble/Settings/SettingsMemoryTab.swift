@@ -181,7 +181,7 @@ struct SettingsMemoryTab: View {
 
             HStack {
                 Text("_shared/USER.md")
-                    .font(.system(size: AppFont.secondary, design: .monospaced))
+                    .font(AppFont.font(.secondary, design: .monospaced))
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button {
@@ -362,7 +362,7 @@ struct SettingsMemoryTab: View {
     private func inlineEditRow(_ item: MemoryItem) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(hub.t("memEditTitle"))
-                .font(.system(size: AppFont.secondary, weight: .semibold))
+                .font(AppFont.font(.secondary, weight: .semibold))
                 .foregroundStyle(p.text)
             MemoryEditorFormFields(
                 title: $editTitle,

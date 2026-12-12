@@ -24,12 +24,12 @@ struct StageFilePreviewView: View {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text((filePath as NSString).lastPathComponent)
-                        .font(.system(size: AppFont.cardTitle, weight: .semibold))
+                        .font(AppFont.font(.cardTitle, weight: .semibold))
                         .foregroundStyle(p.text)
                         .lineLimit(1)
                     if filePath.contains("/") {
                         Text(filePath)
-                            .font(.system(size: AppFont.caption, design: .monospaced))
+                            .font(AppFont.font(.caption, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -43,11 +43,11 @@ struct StageFilePreviewView: View {
                 } label: {
                     if inWideStage {
                         Label(hub.t("insertToChat"), systemImage: "quote.bubble")
-                            .font(.system(size: AppFont.secondary, weight: .semibold))
+                            .font(AppFont.font(.secondary, weight: .semibold))
                             .lineLimit(1)
                     } else {
                         Image(systemName: "quote.bubble")
-                            .font(.system(size: AppFont.body, weight: .semibold))
+                            .font(AppFont.font(.body, weight: .semibold))
                     }
                 }
                 .buttonStyle(.bordered)
@@ -60,7 +60,7 @@ struct StageFilePreviewView: View {
                 } label: {
                     HubLoadingLabel(loading: downloading) {
                         Image(systemName: "square.and.arrow.up")
-                            .font(.system(size: AppFont.body, weight: .semibold))
+                            .font(AppFont.font(.body, weight: .semibold))
                     }
                 }
                 .buttonStyle(.bordered)
@@ -71,7 +71,7 @@ struct StageFilePreviewView: View {
                     Task { await loadFile() }
                 } label: {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: AppFont.body, weight: .semibold))
+                        .font(AppFont.font(.body, weight: .semibold))
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -85,7 +85,7 @@ struct StageFilePreviewView: View {
 
             if !toastMsg.isEmpty {
                 Text(toastMsg)
-                    .font(.system(size: AppFont.secondary))
+                    .font(AppFont.font(.secondary))
                     .foregroundStyle(.secondary)
                     .padding(.top, 8)
             }
@@ -97,13 +97,13 @@ struct StageFilePreviewView: View {
             } else if !err.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle")
-                        .font(.system(size: AppFont.hero))
+                        .font(AppFont.font(.hero))
                         .foregroundStyle(p.mute)
                     Text(hub.t("workspaceFiles"))
-                        .font(.system(size: AppFont.title, weight: .semibold))
+                        .font(AppFont.font(.title, weight: .semibold))
                         .foregroundStyle(p.text)
                     Text(err)
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.text2)
                         .multilineTextAlignment(.center)
                     Button(hub.t("retry")) {
@@ -118,7 +118,7 @@ struct StageFilePreviewView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         if doc.truncated == true {
                             Text(hub.t("fileTruncatedHint", ["size": formatByteSize(Int64(doc.content?.utf8.count ?? 0))]))
-                                .font(.system(size: AppFont.secondary))
+                                .font(AppFont.font(.secondary))
                                 .padding(10)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -140,21 +140,21 @@ struct StageFilePreviewView: View {
                             MarkdownText(text: doc.content ?? "")
                         } else if doc.kind == "text" {
                             Text(doc.content ?? "")
-                                .font(.system(size: AppFont.secondary, design: .monospaced))
+                                .font(AppFont.font(.secondary, design: .monospaced))
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         } else {
                             VStack(spacing: 12) {
                                 Image(systemName: "doc.zipper")
-                                    .font(.system(size: AppFont.hero))
+                                    .font(AppFont.font(.hero))
                                     .foregroundStyle(.secondary)
                                 Text(doc.name)
-                                    .font(.system(size: AppFont.title, weight: .bold))
+                                    .font(AppFont.font(.title, weight: .bold))
                                 Text("\(doc.mimeType) · \(formatByteSize(doc.size))")
-                                    .font(.system(size: AppFont.caption, design: .monospaced))
+                                    .font(AppFont.font(.caption, design: .monospaced))
                                     .foregroundStyle(.secondary)
                                 Text(hub.t("binaryFileHint"))
-                                    .font(.system(size: AppFont.secondary))
+                                    .font(AppFont.font(.secondary))
                                     .foregroundStyle(.secondary)
                                     .multilineTextAlignment(.center)
                                 Button(hub.t("openQuickLook")) {

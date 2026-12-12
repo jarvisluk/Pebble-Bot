@@ -566,7 +566,7 @@ internal fun WorkspacePreviewPanel(
                                         text = preview.content.orEmpty(),
                                         fontFamily = MonoFont,
                                         fontSize = PebbleFont.secondary,
-                                        lineHeight = 20.sp,
+                                        lineHeight = PebbleFont.secondary * 1.4f,
                                         color = p.text,
                                     )
                                 }

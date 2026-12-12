@@ -213,16 +213,16 @@ struct SettingsProjectsTab: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(hub.t("projectSectionTitle"))
-                        .font(.system(size: AppFont.cardTitle, weight: .semibold))
+                        .font(AppFont.font(.cardTitle, weight: .semibold))
                         .foregroundStyle(p.text)
                     Spacer()
                     Text(hub.t("projectCount", ["n": hub.projects.count]))
-                        .font(.system(size: AppFont.caption, weight: .medium))
+                        .font(AppFont.font(.caption, weight: .medium))
                         .foregroundStyle(p.mute)
                 }
 
                 Text(hub.t("projectSectionSubtitle"))
-                    .font(.system(size: AppFont.secondary))
+                    .font(AppFont.font(.secondary))
                     .foregroundStyle(p.text2)
                     .fixedSize(horizontal: false, vertical: true)
 
@@ -271,7 +271,7 @@ struct SettingsProjectsTab: View {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
                     Text(hub.t("loading"))
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.mute)
                 }
             }
@@ -279,13 +279,13 @@ struct SettingsProjectsTab: View {
             Section {
                 VStack(alignment: .center, spacing: 10) {
                     Image(systemName: "arrow.triangle.branch")
-                        .font(.system(size: AppFont.hero, weight: .medium))
+                        .font(AppFont.font(.hero, weight: .medium))
                         .foregroundStyle(p.mute)
                     Text(hub.t("projectEmptyTitle"))
-                        .font(.system(size: AppFont.cardTitle, weight: .semibold))
+                        .font(AppFont.font(.cardTitle, weight: .semibold))
                         .foregroundStyle(p.text)
                     Text(hub.t("projectEmptyDesc"))
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.mute)
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
@@ -333,19 +333,19 @@ struct SettingsProjectsTab: View {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
                             Text(item.config.displayName)
-                                .font(.system(size: AppFont.body, weight: .semibold))
+                                .font(AppFont.font(.body, weight: .semibold))
                                 .foregroundStyle(p.text)
                                 .lineLimit(1)
                             if item.config.displayName != item.config.id {
                                 Text(item.config.id)
-                                    .font(.system(size: AppFont.caption, design: .monospaced))
+                                    .font(AppFont.font(.caption, design: .monospaced))
                                     .foregroundStyle(p.mute)
                                     .lineLimit(1)
                             }
                         }
                         if let desc = item.config.description?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
                             Text(desc)
-                                .font(.system(size: AppFont.secondary))
+                                .font(AppFont.font(.secondary))
                                 .foregroundStyle(p.text2)
                                 .lineLimit(2)
                         }
@@ -414,16 +414,16 @@ struct SettingsProjectsTab: View {
                         if let ts = item.lastSyncAt, !ts.isEmpty {
                             let formatted = formatStamp(ts)
                             Text(hub.t("projectLastSynced", ["time": formatted.isEmpty ? ts : formatted]))
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                                 .foregroundStyle(p.mute)
                         } else {
                             Text(hub.t("projectNeverSynced"))
-                                .font(.system(size: AppFont.caption))
+                                .font(AppFont.font(.caption))
                                 .foregroundStyle(p.mute)
                         }
                         Spacer()
                         Image(systemName: "chevron.right")
-                            .font(.system(size: AppFont.caption, weight: .semibold))
+                            .font(AppFont.font(.caption, weight: .semibold))
                             .foregroundStyle(p.mute)
                     }
                 }

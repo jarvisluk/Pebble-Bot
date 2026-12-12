@@ -116,7 +116,7 @@ private struct ContextFillPopoverContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title)
-                .font(.system(size: AppFont.secondary, weight: .medium))
+                .font(AppFont.font(.secondary, weight: .medium))
                 .foregroundStyle(p.text)
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)

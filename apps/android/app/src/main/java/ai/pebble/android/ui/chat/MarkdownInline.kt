@@ -184,7 +184,7 @@ internal fun buildInlineMarkdown(
                     flushPlain()
                     val expr = cleaned.substring(i + 2, closeIdx)
                     withStyle(SpanStyle(background = p.s1)) { append(" ") }
-                    append(renderMathAnnotated(expr, baseColor, 15f, bgColor = p.s1))
+                    append(renderMathAnnotated(expr, baseColor, PebbleFont.body.value, bgColor = p.s1))
                     withStyle(SpanStyle(background = p.s1)) { append(" ") }
                     i = closeIdx + 2
                     continue
@@ -208,7 +208,7 @@ internal fun buildInlineMarkdown(
                         content = content.drop(1).dropLast(1)
                     }
                     withStyle(SpanStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary, background = p.s2, color = baseColor)) {
-                        append(" $content ")
+                        append("\u00A0$content\u00A0")
                     }
                     i = end + ticks
                     continue
@@ -258,7 +258,7 @@ internal fun buildInlineMarkdown(
                         when (tag) {
                             "code", "kbd" -> withStyle(
                                 SpanStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary, background = p.s2, color = baseColor)
-                            ) { append(" $inner ") }
+                            ) { append("\u00A0$inner\u00A0") }
                             "sup", "sub" -> appendStyled(
                                 inner,
                                 SpanStyle(
@@ -389,7 +389,7 @@ internal fun buildInlineMarkdown(
                     if (!pureNumberRegex.matches(expr)) {
                         flushPlain()
                         withStyle(SpanStyle(background = p.s1)) { append(" ") }
-                        append(renderMathAnnotated(expr, baseColor, 15f, bgColor = p.s1))
+                        append(renderMathAnnotated(expr, baseColor, PebbleFont.body.value, bgColor = p.s1))
                         withStyle(SpanStyle(background = p.s1)) { append(" ") }
                         i = end + 1
                         continue

@@ -17,13 +17,13 @@ struct QuestionCardView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text((question.title ?? "").isEmpty ? hub.t("questionTitle") : question.title!)
-                    .font(.system(size: AppFont.cardTitle, weight: .bold)).foregroundStyle(p.text)
+                    .font(AppFont.font(.cardTitle, weight: .bold)).foregroundStyle(p.text)
                 Spacer()
                 if let devLabel = taskDeviceLabel(question.deviceId, nodes: hub.nodes) {
                     Tag(text: devLabel, bg: p.lilac, fg: p.lilacInk)
                 }
                 Text(hub.t("questionWaitingBadge"))
-                    .font(.system(size: AppFont.caption, weight: .semibold)).foregroundStyle(p.busy)
+                    .font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.busy)
                     .padding(.horizontal, 8).padding(.vertical, 3)
                     .background(p.s1, in: Capsule())
             }
@@ -55,16 +55,16 @@ struct QuestionCardView: View {
             if !(f.title ?? "").isEmpty || isMulti {
                 HStack {
                     if let title = f.title, !title.isEmpty {
-                        Text(title).font(.system(size: AppFont.body, weight: .semibold)).foregroundStyle(p.text)
+                        Text(title).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text)
                     }
                     Spacer()
                     if isMulti {
-                        Text(hub.t("questionMultiHint")).font(.system(size: AppFont.caption)).foregroundStyle(p.mute)
+                        Text(hub.t("questionMultiHint")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
                     }
                 }
             }
             if let desc = f.description, !desc.isEmpty {
-                Text(desc).font(.system(size: AppFont.secondary)).foregroundStyle(p.text2)
+                Text(desc).font(AppFont.font(.secondary)).foregroundStyle(p.text2)
             }
 
             if f.type == "boolean" {
@@ -91,9 +91,9 @@ struct QuestionCardView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text((opt.label ?? "").isEmpty ? opt.value : opt.label!)
-                                    .font(.system(size: AppFont.body, weight: .semibold)).foregroundStyle(p.text)
+                                    .font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text)
                                 if let d = opt.description, !d.isEmpty {
-                                    Text(d).font(.system(size: AppFont.caption)).foregroundStyle(p.text2)
+                                    Text(d).font(AppFont.font(.caption)).foregroundStyle(p.text2)
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -114,7 +114,7 @@ struct QuestionCardView: View {
                             }
                         ))
                         .textFieldStyle(.plain)
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .padding(.horizontal, 12).padding(.vertical, 9)
                         .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .disabled(submitting)
@@ -126,7 +126,7 @@ struct QuestionCardView: View {
                     set: { singles[f.key] = $0 }
                 ))
                 .textFieldStyle(.plain)
-                .font(.system(size: AppFont.secondary))
+                .font(AppFont.font(.secondary))
                 .padding(.horizontal, 12).padding(.vertical, 9)
                 .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .disabled(submitting)
@@ -140,7 +140,7 @@ struct QuestionCardView: View {
             bools[key] = value
         } label: {
             Text(label)
-                .font(.system(size: AppFont.body, weight: .semibold)).foregroundStyle(p.text)
+                .font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
                 .background(active ? pal.soft : p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -257,14 +257,14 @@ struct ApprovalCardView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
                 Text(kindLabel)
-                    .font(.system(size: AppFont.caption, weight: .semibold))
+                    .font(AppFont.font(.caption, weight: .semibold))
                     .foregroundStyle(kc.fg)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(kc.bg, in: Capsule())
 
                 Text(approval.toolName)
-                    .font(.system(size: AppFont.cardTitle, weight: .semibold, design: .monospaced))
+                    .font(AppFont.font(.cardTitle, weight: .semibold, design: .monospaced))
                     .foregroundStyle(p.text)
                     .lineLimit(2)
 
@@ -275,7 +275,7 @@ struct ApprovalCardView: View {
                 }
 
                 Text(hub.t("approvalWaitingBadge"))
-                    .font(.system(size: AppFont.caption, weight: .semibold))
+                    .font(AppFont.font(.caption, weight: .semibold))
                     .foregroundStyle(p.busy)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
@@ -285,7 +285,7 @@ struct ApprovalCardView: View {
             if let title = approval.title?.trimmingCharacters(in: .whitespacesAndNewlines),
                !title.isEmpty, title != approval.toolName {
                 Text(title)
-                    .font(.system(size: AppFont.body, weight: .medium))
+                    .font(AppFont.font(.body, weight: .medium))
                     .foregroundStyle(p.text)
             }
 
@@ -293,7 +293,7 @@ struct ApprovalCardView: View {
                !summary.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     Text(summary)
-                        .font(.system(size: AppFont.secondary, design: .monospaced))
+                        .font(AppFont.font(.secondary, design: .monospaced))
                         .foregroundStyle(p.text)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -307,7 +307,7 @@ struct ApprovalCardView: View {
                 DisclosureGroup(isExpanded: $showRaw) {
                     ScrollView(.horizontal, showsIndicators: false) {
                         Text(rawPretty)
-                            .font(.system(size: AppFont.caption, design: .monospaced))
+                            .font(AppFont.font(.caption, design: .monospaced))
                             .foregroundStyle(p.text2)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -318,13 +318,13 @@ struct ApprovalCardView: View {
                     .padding(.top, 4)
                 } label: {
                     Text(hub.t("approvalParams"))
-                        .font(.system(size: AppFont.secondary))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(p.text2)
                 }
             }
 
             TextField("", text: $reason, prompt: Text(hub.t("approvalReasonPh")))
-                .font(.system(size: AppFont.body))
+                .font(AppFont.font(.body))
                 .disabled(submitting)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)

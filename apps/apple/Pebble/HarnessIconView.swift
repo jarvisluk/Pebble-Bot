@@ -38,7 +38,7 @@ struct HarnessIconView: View {
             }
         } else if !key.isEmpty {
             Text(String(key.prefix(1)).uppercased())
-                .font(.system(size: AppFont.caption, weight: .semibold))
+                .font(AppFont.font(.caption, weight: .semibold))
                 .foregroundStyle(p.text2)
                 .frame(width: size, height: size)
                 .background(p.s1, in: RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))

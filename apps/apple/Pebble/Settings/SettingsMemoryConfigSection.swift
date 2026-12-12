@@ -22,13 +22,13 @@ extension SettingsMemoryTab {
                 }
                 if !semActive {
                     Text(hub.t("memSemanticHintOff"))
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let latest = memStatus?.recentDreams?.first, let date = latest.date, !date.isEmpty {
                     Text(hub.t("memDreamRecent", ["date": date]))
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .foregroundStyle(.secondary)
                 }
             }
@@ -137,7 +137,7 @@ extension SettingsMemoryTab {
                         )
                         .tint(p.sageInk)
                         Text(hub.t("memDedupExternalHint"))
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -148,11 +148,11 @@ extension SettingsMemoryTab {
                         HStack(alignment: .center, spacing: 8) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(hub.t("memLegacyImportLabel"))
-                                    .font(.system(size: AppFont.secondary))
+                                    .font(AppFont.font(.secondary))
                                     .foregroundStyle(p.text2)
                                 if legacyCount > 0 {
                                     Text(hub.t("memLegacyImportCount", ["n": legacyCount]))
-                                        .font(.system(size: AppFont.caption, design: .monospaced))
+                                        .font(AppFont.font(.caption, design: .monospaced))
                                         .foregroundStyle(.secondary)
                                 }
                             }
@@ -223,7 +223,7 @@ extension SettingsMemoryTab {
     private var localEmbedPanel: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(hub.t("memLocalHint"))
-                .font(.system(size: AppFont.caption))
+                .font(AppFont.font(.caption))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -261,7 +261,7 @@ extension SettingsMemoryTab {
 
                 if localStatus.supported != true {
                     Text(hub.t("memLocalUnsupported"))
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .foregroundStyle(p.busy)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -277,7 +277,7 @@ extension SettingsMemoryTab {
                 if let installErr = localStatus.install?.error?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !installErr.isEmpty {
                     Text(installErr)
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .foregroundStyle(p.danger)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -329,7 +329,7 @@ extension SettingsMemoryTab {
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(model.displayName)
-                    .font(.system(size: AppFont.secondary, weight: .semibold))
+                    .font(AppFont.font(.secondary, weight: .semibold))
                     .foregroundStyle(p.text)
                     .fixedSize(horizontal: false, vertical: true)
 
@@ -349,7 +349,7 @@ extension SettingsMemoryTab {
 
                 if !meta.isEmpty {
                     Text(meta)
-                        .font(.system(size: AppFont.caption, design: .monospaced))
+                        .font(AppFont.font(.caption, design: .monospaced))
                         .foregroundStyle(p.mute)
                 }
             }
@@ -366,12 +366,12 @@ extension SettingsMemoryTab {
                             ProgressView().controlSize(.mini)
                         }
                         Text(localEmbedStageLabel(stage))
-                            .font(.system(size: AppFont.caption))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(p.text2)
                         Spacer(minLength: 4)
                         if total > 0 {
                             Text("\(formatByteSize(done)) / \(formatByteSize(total))")
-                                .font(.system(size: AppFont.caption, design: .monospaced))
+                                .font(AppFont.font(.caption, design: .monospaced))
                                 .foregroundStyle(p.mute)
                         }
                     }

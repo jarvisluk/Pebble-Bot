@@ -77,7 +77,7 @@ extension MarkdownText {
         return "(\(t))"
     }
 
-    static func renderMathAttributed(_ expr: String, baseColor: Color, baseSize: CGFloat = 15, displayMode: Bool = false, depth: Int = 0) -> AttributedString {
+    static func renderMathAttributed(_ expr: String, baseColor: Color, baseSize: CGFloat = AppFont.body, displayMode: Bool = false, depth: Int = 0) -> AttributedString {
         var result = AttributedString()
         if expr.isEmpty { return result }
         if depth > 8 {
@@ -266,11 +266,14 @@ private enum MathSeg {
 
 struct MathBlockView: View {
     @Environment(\.palette) private var p
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     var expr: String
     var color: Color
 
     var body: some View {
         let lines = splitTopLevelLines(expr)
+        let displaySize = AppFont.scaledPointSize(.body, for: dynamicTypeSize)
+        let fracSize = AppFont.scaledPointSize(.secondary, for: dynamicTypeSize)
         ScrollView(.horizontal, showsIndicators: false) {
             VStack(alignment: .center, spacing: 6) {
                 ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
@@ -279,13 +282,13 @@ struct MathBlockView: View {
                         ForEach(Array(segs.enumerated()), id: \.offset) { _, seg in
                             switch seg {
                             case let .text(sub):
-                                Text(MarkdownText.renderMathAttributed(sub, baseColor: color, baseSize: 16, displayMode: true))
+                                Text(MarkdownText.renderMathAttributed(sub, baseColor: color, baseSize: displaySize, displayMode: true))
                             case let .frac(num, den):
                                 VStack(spacing: 2) {
-                                    Text(MarkdownText.renderMathAttributed(num, baseColor: color, baseSize: 13))
+                                    Text(MarkdownText.renderMathAttributed(num, baseColor: color, baseSize: fracSize))
                                         .padding(.horizontal, 4)
                                     Rectangle().fill(color.opacity(0.75)).frame(height: 1)
-                                    Text(MarkdownText.renderMathAttributed(den, baseColor: color, baseSize: 13))
+                                    Text(MarkdownText.renderMathAttributed(den, baseColor: color, baseSize: fracSize))
                                         .padding(.horizontal, 4)
                                 }
                                 .fixedSize(horizontal: true, vertical: false)

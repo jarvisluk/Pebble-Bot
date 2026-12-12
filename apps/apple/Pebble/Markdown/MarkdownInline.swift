@@ -38,7 +38,7 @@ extension MarkdownText {
         return (tag, inner, full.count)
     }
 
-    static func buildInlineAttributed(_ src: String, palette: Palette, baseColor: Color, depth: Int = 0) -> AttributedString {
+    static func buildInlineAttributed(_ src: String, palette: Palette, baseColor: Color, mathBaseSize: CGFloat = AppFont.body, depth: Int = 0) -> AttributedString {
         var result = AttributedString()
         if src.isEmpty { return result }
         if depth > 8 {
@@ -46,7 +46,7 @@ extension MarkdownText {
             plain.foregroundColor = baseColor
             return plain
         }
-        let cacheKey: NSString? = depth == 0 ? ("\(palette.dark ? 1 : 0)|\(baseColor.description)|\(src)" as NSString) : nil
+        let cacheKey: NSString? = depth == 0 ? ("\(palette.dark ? 1 : 0)|\(Int(mathBaseSize.rounded()))|\(baseColor.description)|\(src)" as NSString) : nil
         if let cacheKey, let cached = inlineCache.object(forKey: cacheKey) {
             return cached.attr
         }
@@ -66,7 +66,7 @@ extension MarkdownText {
         }
 
         func appendStyled(_ sub: String, bold: Bool = false, italic: Bool = false, strike: Bool = false, underline: Bool = false) {
-            var inner = buildInlineAttributed(sub, palette: palette, baseColor: baseColor, depth: depth + 1)
+            var inner = buildInlineAttributed(sub, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1)
             for run in inner.runs {
                 if bold {
                     inner[run.range].inlinePresentationIntent = (inner[run.range].inlinePresentationIntent ?? []).union(.stronglyEmphasized)
@@ -105,8 +105,8 @@ extension MarkdownText {
                     if ticks >= 2, content.hasPrefix(" "), content.hasSuffix(" "), !content.trimmingCharacters(in: .whitespaces).isEmpty {
                         content = String(content.dropFirst().dropLast())
                     }
-                    var codeAttr = AttributedString(" \(content) ")
-                    codeAttr.font = .system(size: 15, design: .monospaced)
+                    var codeAttr = AttributedString("\u{00A0}\(content)\u{00A0}")
+                    codeAttr.font = AppFont.font(.secondary, design: .monospaced)
                     codeAttr.backgroundColor = palette.s2
                     codeAttr.foregroundColor = baseColor
                     result.append(codeAttr)
@@ -126,20 +126,20 @@ extension MarkdownText {
                     flushPlain()
                     switch safeTag.tag {
                     case "code", "kbd":
-                        var tagAttr = AttributedString(" \(safeTag.inner) ")
-                        tagAttr.font = .system(size: 14, design: .monospaced)
+                        var tagAttr = AttributedString("\u{00A0}\(safeTag.inner)\u{00A0}")
+                        tagAttr.font = AppFont.font(.secondary, design: .monospaced)
                         tagAttr.backgroundColor = palette.s2
                         tagAttr.foregroundColor = baseColor
                         result.append(tagAttr)
                     case "sup", "sub":
-                        var scriptAttr = buildInlineAttributed(safeTag.inner, palette: palette, baseColor: baseColor, depth: depth + 1)
+                        var scriptAttr = buildInlineAttributed(safeTag.inner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1)
                         for run in scriptAttr.runs {
-                            scriptAttr[run.range].font = .system(size: 11)
+                            scriptAttr[run.range].font = AppFont.font(.caption)
                             scriptAttr[run.range].baselineOffset = safeTag.tag == "sup" ? 5 : -3
                         }
                         result.append(scriptAttr)
                     case "mark":
-                        var markAttr = buildInlineAttributed(safeTag.inner, palette: palette, baseColor: baseColor, depth: depth + 1)
+                        var markAttr = buildInlineAttributed(safeTag.inner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1)
                         for run in markAttr.runs {
                             markAttr[run.range].backgroundColor = palette.s2
                         }
@@ -153,7 +153,7 @@ extension MarkdownText {
                     case "u":
                         appendStyled(safeTag.inner, underline: true)
                     default:
-                        result.append(buildInlineAttributed(safeTag.inner, palette: palette, baseColor: baseColor, depth: depth + 1))
+                        result.append(buildInlineAttributed(safeTag.inner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1))
                     }
                     i += safeTag.length
                     continue
@@ -205,7 +205,7 @@ extension MarkdownText {
                     let id = String(matched.dropFirst(2).dropLast())
                     flushPlain()
                     var fnAttr = AttributedString("[\(id)]")
-                    fnAttr.font = .system(size: 11, weight: .semibold)
+                    fnAttr.font = AppFont.font(.caption, weight: .semibold)
                     fnAttr.foregroundColor = palette.text2
                     fnAttr.baselineOffset = 4
                     result.append(fnAttr)
@@ -225,7 +225,7 @@ extension MarkdownText {
                     if (lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("mailto:")),
                        let url = URL(string: urlStr) {
                         flushPlain()
-                        var linkAttr = buildInlineAttributed(label, palette: palette, baseColor: palette.accent, depth: depth + 1)
+                        var linkAttr = buildInlineAttributed(label, palette: palette, baseColor: palette.accent, mathBaseSize: mathBaseSize, depth: depth + 1)
                         for run in linkAttr.runs {
                             linkAttr[run.range].link = url
                             linkAttr[run.range].foregroundColor = palette.accent
@@ -259,7 +259,7 @@ extension MarkdownText {
                         var padL = AttributedString(" ")
                         padL.backgroundColor = palette.s1
                         result.append(padL)
-                        var mathAttr = renderMathAttributed(expr, baseColor: baseColor, baseSize: 15)
+                        var mathAttr = renderMathAttributed(expr, baseColor: baseColor, baseSize: mathBaseSize)
                         for run in mathAttr.runs {
                             mathAttr[run.range].backgroundColor = palette.s1
                         }

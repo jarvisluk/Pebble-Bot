@@ -2,6 +2,7 @@ import SwiftUI
 
 struct MarkdownText: View {
     @Environment(\.palette) private var p
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     var text: String
     var color: Color?
 
@@ -71,9 +72,9 @@ struct MarkdownText: View {
                 }
             }
         case let .heading(level, t):
-            let sz: CGFloat = level == 1 ? AppFont.hero : level == 2 ? AppFont.title : level == 3 ? AppFont.cardTitle : AppFont.body
+            let role: AppFont.Role = level == 1 ? .hero : level == 2 ? .title : level == 3 ? .cardTitle : .body
             inline(t, baseColor: level >= 5 ? p.text2 : fg)
-                .font(.system(size: sz, weight: .bold))
+                .font(AppFont.font(role, weight: .bold))
                 .foregroundStyle(level >= 5 ? p.text2 : fg)
         case .rule:
             Rectangle().fill(p.s3).frame(height: 1).padding(.vertical, 4)
@@ -83,7 +84,7 @@ struct MarkdownText: View {
                     RoundedRectangle(cornerRadius: 2).fill(p.s3).frame(width: 3)
                 }
                 inline(t, baseColor: p.text2)
-                    .font(.system(size: AppFont.body))
+                    .font(AppFont.font(.body))
                     .foregroundStyle(p.text2)
                     .lineSpacing(4)
             }
@@ -91,7 +92,7 @@ struct MarkdownText: View {
         case let .table(headers, aligns, rows):
             TableBlockView(headers: headers, aligns: aligns, rows: rows, inlineBuilder: { cellText, bold in
                 inline(cellText, baseColor: fg)
-                    .font(.system(size: AppFont.secondary, weight: bold ? .semibold : .regular))
+                    .font(AppFont.font(.secondary, weight: bold ? .semibold : .regular))
                     .foregroundStyle(fg)
             })
         case let .list(items):
@@ -100,7 +101,7 @@ struct MarkdownText: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         if item.task {
                             Image(systemName: item.checked ? "checkmark.square.fill" : "square")
-                                .font(.system(size: AppFont.secondary))
+                                .font(AppFont.font(.secondary))
                                 .foregroundStyle(item.checked ? p.accent : p.mute)
                         } else {
                             Text(item.marker)
@@ -111,24 +112,24 @@ struct MarkdownText: View {
                             .foregroundStyle(item.task && item.checked ? p.text2 : fg)
                             .strikethrough(item.task && item.checked)
                     }
-                    .font(.system(size: AppFont.body))
+                    .font(AppFont.font(.body))
                     .padding(.leading, CGFloat(item.indent) * 16)
                 }
             }
         case let .footnote(id, t):
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("[\(id)]")
-                    .font(.system(size: AppFont.caption, weight: .semibold))
+                    .font(AppFont.font(.caption, weight: .semibold))
                     .foregroundStyle(p.mute)
                 inline(t, baseColor: p.text2)
-                    .font(.system(size: AppFont.caption))
+                    .font(AppFont.font(.caption))
                     .foregroundStyle(p.text2)
             }
         case let .image(alt, urlStr):
             MarkdownImageView(alt: alt, urlString: urlStr)
         case let .para(t):
             inline(t, baseColor: fg)
-                .font(.system(size: AppFont.body))
+                .font(AppFont.font(.body))
                 .foregroundStyle(fg)
                 .lineSpacing(4)
         }
@@ -150,6 +151,7 @@ struct MarkdownText: View {
     }
 
     private func inline(_ s: String, baseColor: Color) -> Text {
-        Text(Self.buildInlineAttributed(s, palette: p, baseColor: baseColor))
+        let mathSize = AppFont.scaledPointSize(.body, for: dynamicTypeSize)
+        return Text(Self.buildInlineAttributed(s, palette: p, baseColor: baseColor, mathBaseSize: mathSize))
     }
 }

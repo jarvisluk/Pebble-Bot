@@ -19,10 +19,10 @@ struct DetailsBlockView<Content: View>: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: AppFont.caption, weight: .semibold))
+                        .font(AppFont.font(.caption, weight: .semibold))
                         .foregroundStyle(p.mute)
                     Text(summary)
-                        .font(.system(size: AppFont.body, weight: .semibold))
+                        .font(AppFont.font(.body, weight: .semibold))
                         .foregroundStyle(p.text)
                     Spacer(minLength: 0)
                 }
@@ -131,14 +131,14 @@ struct MarkdownImageView: View {
         let label = alt.isEmpty ? L.t("mdImageFallback") : L.t("mdImageFallbackAlt", ["alt": alt])
         if let link {
             Link(label, destination: link)
-                .font(.system(size: AppFont.secondary))
+                .font(AppFont.font(.secondary))
                 .foregroundStyle(p.accent)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .background(p.s1, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         } else {
             Text(label)
-                .font(.system(size: AppFont.secondary))
+                .font(AppFont.font(.secondary))
                 .foregroundStyle(p.text2)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
@@ -156,14 +156,14 @@ struct CodeCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(lang.isEmpty ? "code" : lang).font(.system(size: AppFont.caption)).foregroundStyle(p.mute)
+                Text(lang.isEmpty ? "code" : lang).font(AppFont.font(.caption)).foregroundStyle(p.mute)
                 Spacer()
                 Button(copied ? L.t("copied") : L.t("copy")) {
                     copyToClipboard(code)
                     copied = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
                 }
-                .font(.system(size: AppFont.caption, weight: .semibold))
+                .font(AppFont.font(.caption, weight: .semibold))
                 .foregroundStyle(p.text2)
                 .buttonStyle(.plain)
             }
@@ -171,7 +171,7 @@ struct CodeCard: View {
             .padding(.top, 8)
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(code)
-                    .font(.system(size: AppFont.secondary, design: .monospaced))
+                    .font(AppFont.font(.secondary, design: .monospaced))
                     .foregroundStyle(p.text)
                     .padding(12)
             }

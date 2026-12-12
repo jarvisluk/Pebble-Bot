@@ -186,8 +186,8 @@ var (
 	reNavigationStack  = regexp.MustCompile(`\bNavigationStack\b`)
 	rePlainButtonStyle = regexp.MustCompile(`\.buttonStyle\s*\(\s*\.plain\s*\)`)
 	reCapsuleFill      = regexp.MustCompile(`(?:in:\s*Capsule\s*\(|\.clipShape\s*\(\s*Capsule\s*\()`)
-	reSwiftFontSize    = regexp.MustCompile(`(?:\bFont\.|\.)(?:system|custom)\s*\([^)]*\bsize\s*:\s*([0-9]+(?:\.[0-9]+)?)`)
-	reSwiftKitFontSize = regexp.MustCompile(`\b(?:UI|NS)Font\.\w*[Ff]ont\s*\([^)]*\bofSize\s*:\s*([0-9]+(?:\.[0-9]+)?)`)
+	reSwiftFontSize    = regexp.MustCompile(`(?:\bFont\.|\.)(?:system|custom)\s*\([^)]*\bsize\s*:\s*([^,)\s]+)`)
+	reSwiftKitFontSize = regexp.MustCompile(`\b(?:UI|NS)Font\.\w*[Ff]ont\s*\([^)]*\bofSize\s*:\s*([^,)\s]+)`)
 	reAndroidFontSize  = regexp.MustCompile(`(?:\bfontSize\s*=\s*[0-9]+(?:\.[0-9]+)?\.sp\b|\bTextUnit\s*\(\s*[0-9]+(?:\.[0-9]+)?f?\s*,\s*TextUnitType\.Sp\b)`)
 )
 
@@ -352,10 +352,9 @@ func findFakeCapsulePlainButtons(rel string, lines []string, start, end int, fla
 }
 
 var appleFontSizeExemptFiles = map[string]bool{
-	"apps/apple/Pebble/Platform.swift":                true,
-	"apps/apple/Pebble/Theme.swift":                   true,
-	"apps/apple/Pebble/Markdown/MarkdownInline.swift": true,
-	"apps/apple/Pebble/Markdown/MarkdownMath.swift":   true,
+	"apps/apple/Pebble/Platform.swift":              true,
+	"apps/apple/Pebble/Theme.swift":                 true,
+	"apps/apple/Pebble/Markdown/MarkdownMath.swift": true,
 }
 
 func checkAppleHardcodedFontSizes(rel, src string) []string {
@@ -374,7 +373,7 @@ func checkAppleHardcodedFontSizes(rel, src string) []string {
 			if err == nil && sizeVal >= 24 && isPrecededBySFSymbolIcon(lines, i) {
 				continue
 			}
-			violations = append(violations, fmt.Sprintf("%s:%d: hardcoded Apple font size %s (use AppFont constants): %s", rel, i+1, m[1], strings.TrimSpace(line)))
+			violations = append(violations, fmt.Sprintf("%s:%d: fixed Apple font size %s (use AppFont.font(...) for Dynamic Type support): %s", rel, i+1, m[1], strings.TrimSpace(line)))
 		}
 	}
 	return violations
@@ -549,6 +548,12 @@ func TestNativeCheckMatchersCatchRegressions(t *testing.T) {
 
 	if got := checkAppleHardcodedFontSizes("apps/apple/Pebble/BotListView.swift", "Text(\"hi\").font(.system(size: 14))\n"); len(got) != 1 {
 		t.Fatalf("expected Apple hardcoded font size violation, got %v", got)
+	}
+	if got := checkAppleHardcodedFontSizes("apps/apple/Pebble/BotListView.swift", "Text(\"hi\").font(.system(size: AppFont.body))\n"); len(got) != 1 {
+		t.Fatalf("expected Apple fixed-size AppFont.body violation (breaks Dynamic Type), got %v", got)
+	}
+	if got := checkAppleHardcodedFontSizes("apps/apple/Pebble/BotListView.swift", "Text(\"hi\").font(AppFont.font(.body))\n"); len(got) != 0 {
+		t.Fatalf("expected dynamic AppFont.font(.body) allowed, got %v", got)
 	}
 	emptyIcon := "Image(systemName: \"tray\")\n  .font(.system(size: 28))\n"
 	if got := checkAppleHardcodedFontSizes("apps/apple/Pebble/BotListView.swift", emptyIcon); len(got) != 0 {

@@ -132,7 +132,7 @@ private fun RenderMarkdownBlock(
                 Text(
                     text = quoteText,
                     fontSize = PebbleFont.body,
-                    lineHeight = 22.sp,
+                    lineHeight = PebbleFont.body * 1.45f,
                     color = p.text2,
                 )
             }
@@ -159,7 +159,7 @@ private fun RenderMarkdownBlock(
                             Text(
                                 text = item.marker,
                                 fontSize = PebbleFont.body,
-                                lineHeight = 22.sp,
+                                lineHeight = PebbleFont.body * 1.45f,
                                 color = p.mute,
                             )
                         }
@@ -168,7 +168,7 @@ private fun RenderMarkdownBlock(
                         Text(
                             text = itemText,
                             fontSize = PebbleFont.body,
-                            lineHeight = 22.sp,
+                            lineHeight = PebbleFont.body * 1.45f,
                             color = itemColor,
                             textDecoration = if (item.task && item.checked) TextDecoration.LineThrough else null,
                         )
@@ -191,7 +191,7 @@ private fun RenderMarkdownBlock(
                 Text(
                     text = fnText,
                     fontSize = PebbleFont.secondary,
-                    lineHeight = 19.sp,
+                    lineHeight = PebbleFont.secondary * 1.4f,
                     color = p.text2,
                 )
             }
@@ -202,7 +202,7 @@ private fun RenderMarkdownBlock(
             Text(
                 text = paraText,
                 fontSize = PebbleFont.body,
-                lineHeight = 22.sp,
+                lineHeight = PebbleFont.body * 1.45f,
                 color = fg,
             )
         }
@@ -488,7 +488,7 @@ fun CodeCard(
                 text = code,
                 fontFamily = MonoFont,
                 fontSize = PebbleFont.secondary,
-                lineHeight = 20.sp,
+                lineHeight = PebbleFont.secondary * 1.4f,
                 color = p.text,
             )
         }

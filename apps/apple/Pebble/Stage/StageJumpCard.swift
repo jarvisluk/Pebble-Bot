@@ -43,18 +43,18 @@ struct StageJumpCard: View {
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: StageStateOps.symbolName(for: kind, rawKind: ref.kind))
-                    .font(.system(size: AppFont.body, weight: .medium))
+                    .font(AppFont.font(.body, weight: .medium))
                     .foregroundStyle(p.text)
                     .frame(width: 32, height: 32)
                     .background(inSidebar ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(titleText)
-                        .font(.system(size: AppFont.body, weight: .semibold))
+                        .font(AppFont.font(.body, weight: .semibold))
                         .foregroundStyle(p.text)
                         .lineLimit(1)
                     Text(subtitleText)
-                        .font(.system(size: AppFont.caption))
+                        .font(AppFont.font(.caption))
                         .foregroundStyle(p.mute)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -64,9 +64,10 @@ struct StageJumpCard: View {
 
                 HStack(spacing: 3) {
                     Text(hub.t("stageOpenAction"))
-                        .font(.system(size: AppFont.caption, weight: .semibold))
+                        .font(AppFont.font(.caption, weight: .semibold))
                     Image(systemName: "chevron.right")
-                        .font(.system(size: AppFont.caption - 1, weight: .semibold))
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .imageScale(.small)
                 }
                 .foregroundStyle(p.text2)
             }
