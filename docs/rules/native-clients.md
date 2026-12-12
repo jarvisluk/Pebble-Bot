@@ -44,17 +44,32 @@
   - `HubSearchBar`
   - 基于 `ScrollView` + `LazyVStack` 的 `12pt` 统一宽屏侧栏
 
-## 4. 提交前静态门禁
+## 4. 触控尺寸、对比度与禁用原语
 
-涉及原生客户端视图改动时，提交前直接运行自动化静态门禁（无需手写 grep）：
+- **Touch vs Pointer 分级 sizing（Apple 三端 + Android 对等）**：
+  - 触控端（iOS / iPadOS）所有可点击图标按钮、胶囊过滤器和圆形图标最小热区 `>= 44×44 pt`（通过 `platformMinHitTarget`、`.hubTouchTarget()`、`.hubCompactPillHitTarget()` 保障），禁止把 `.frame(width: N, height: M)`（`<44pt`）直接加在 `Button`/`Menu` 上；视觉圆点或色块 `<44pt` 时需用 `.frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)` 扩展热区。
+  - Android 对等遵守 Material 3 `48×48 dp` 最小触控热区，禁止给 `IconButton` / `FilledIconButton` / `FilledTonalIconButton` 外层叠加 `<48.dp` 的 `.size()` / `.width()` / `.height()`（视觉高光放在内层 `Box`）。
+  - Apple 共享视图禁止裸写 `.controlSize(.small)` 或 `.controlSize(.mini)`（`ProgressView` 与纯 macOS 引导文件除外），必须使用 `platformControlSize` / `platformSwitchControlSize` / `platformInlineProgressControlSize`。
+- **禁止手绘主按钮与硬编码色板**：已移除 `HubPrimaryButtonStyle`，统一使用原生 `.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground()`（不可缺失前景色修饰以防浅深色 contrast 失效）；`#1c1c1e`、`#1f1d1b`、`#111110`、`#050505`、`#a6a09a` 须统一引用 `Theme.swift` 语义色板（`p.formCard` / `p.stage` / `p.stagePill` / `p.stageText` / `p.stageMute` / `p.onAccent` / `p.busyInk` / `p.swipePinTint`），中性/状态语义配对满足 WCAG AA `>= 4.5:1`。
+- **自适应弹层与窄屏约束**：禁止无条件 `.presentationDetents([.medium, ...])`（需走 `platformSheetDetents` 或由 `compact` 判定分支包裹），并确保 `375pt` 窄屏与深/浅双色下的对比度和交互完整度。
+
+## 5. 提交前静态门禁
 
 ```bash
 make check-native && make check-i18n
 ```
 
-`make check-native`（由 `internal/nativecheck` 驱动）自动强制核查以下 4 项规范：
+`make check-native`（由 `internal/nativecheck` 驱动）自动强制核查以下 12 项规范：
 
 1. Apple 业务视图（`BotListView.swift`、`BotDetailView.swift`、`CreateBotView.swift`、`DevicesView.swift`、`SettingsView.swift`、`ConnectView.swift` 等）中 UI 级 `#if os(...)` = `0`；
 2. `!compact` 宽屏侧栏无 `.listStyle(.sidebar)`；
 3. 业务视图的 `.sheet` / `.inspector` / `.popover` 外壳无裸写 `SheetToolbar` 或 `.buttonStyle(.plain)` 假胶囊顶栏按钮（统一复用 `HubSheetScaffold`）；
-4. 业务视图内无散落硬编码字号或破坏 Dynamic Type 的固定点值调用（Apple 统一走 `AppFont.font(...)`，禁止 `.font(.system(size: ...))`；Android 统一走 `PebbleFont`；确需例外的纯图标尺寸需标注 `nativecheck:allow`）。
+4. 业务视图内无散落硬编码字号或破坏 Dynamic Type 的固定点值调用（Apple 统一走 `AppFont.font(...)`，禁止 `.font(.system(size: ...))`；Android 统一走 `PebbleFont`；确需例外的纯图标尺寸需标注 `nativecheck:allow`）；
+5. 共享 Apple 视图无裸写 `.controlSize(.small)` / `.controlSize(.mini)`（`ProgressView` 与 macOS 专属文件除外）；
+6. `apps/apple/Pebble/` 无已废弃的 `HubPrimaryButtonStyle`；
+7. 共享 Apple 视图无未按 `compact` 条件守卫的 `.presentationDetents([.medium, ...])`；
+8. `.buttonStyle(.borderedProminent)` 主按钮必须显式声明前景色对比度保护（`.hubProminentForeground` / `.foregroundStyle` / `role: .destructive` / `p.danger`）；
+9. 共享 Apple 视图中 `Button` / `Menu` 无 `<44pt` 无热区保护的固定尺寸 `.frame(...)`；
+10. `Theme.swift` 与 `BotAvatar.swift` 之外禁止硬编码 `Color(hex:)` 调色板字面量（`#1c1c1e` / `#1f1d1b` / `#111110` / `#050505` / `#a6a09a`）；
+11. Android UI 中的 `IconButton` / `FilledIconButton` / `FilledTonalIconButton` 禁止加 `<48.dp` 外层尺寸覆盖；
+12. Apple `Palette` 暗/亮双色对比度分级门禁：中性/状态语义配对（`onAccent/accent`、`text/page|card|formCard`、`text2/page|card`、`busyInk/s1|card`、`stageText/stagePill|stage`、`danger/page`、`#ffffff/swipePinTint`）`>= 4.5:1`，`#ffffff/danger >= 3.0:1`，以及 `DESIGN.md` 7 色 `botColors` 品牌底色配 `contrastText` 守住 `>= 2.9:1` 下限。

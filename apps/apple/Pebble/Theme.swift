@@ -84,7 +84,7 @@ struct Palette {
         sage = Color(hex: dark ? "#14261c" : "#e6f6ec")
         sageInk = Color(hex: dark ? "#30d158" : "#16a34a")
         busy = Color(hex: dark ? "#ff9f0a" : "#f59e0b")
-        busyInk = dark ? Color(hex: "#ff9f0a") : Color(hex: "#b45309")
+        busyInk = dark ? Color(hex: "#ff9f0a") : Color(hex: "#92400e")
         danger = Color(hex: dark ? "#ff453a" : "#dc2626")
         eye = Color(hex: "#1c1917")
         stage = dark ? Color(hex: "#050505") : Color(hex: "#111110")
