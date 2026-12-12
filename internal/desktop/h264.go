@@ -1040,8 +1040,9 @@ func (e *Engine) StartVideoStream(
 		}
 		ctrl := newFFmpegStreamControl(cfg.BitrateKbps, nil)
 		metaSent := false
-		args := buildFFmpegH264Args(enc, e.Env(), srcW, srcH, w, h, cfg)
-		err := runFFmpegH264(ctx, ffmpegPath, e.Env(), args, func(c H264Chunk) error {
+		ffmpegEnv := resolveStreamEnvForOS(e.Env())
+		args := buildFFmpegH264Args(enc, ffmpegEnv, srcW, srcH, w, h, cfg)
+		err := runFFmpegH264(ctx, ffmpegPath, ffmpegEnv, args, func(c H264Chunk) error {
 			if !metaSent {
 				metaSent = true
 				if onMeta != nil {
@@ -1132,13 +1133,19 @@ func buildFFmpegH264Args(encoder string, env []string, srcW, srcH, w, h int, cfg
 }
 
 func buildFFmpegH264ArgsForOS(goos, encoder string, env []string, srcW, srcH, w, h int, cfg VideoPresetConfig) []string {
-	fps := strconv.Itoa(cfg.FPS)
-	gop := strconv.Itoa(cfg.FPS * 2)
+	fpsVal := cfg.FPS
+	if fpsVal <= 0 {
+		fpsVal = 30
+	}
+	fps := strconv.Itoa(fpsVal)
+	// 1-second GOP keeps drop/late-join recovery <=1s on ffmpeg backends where
+	// on-demand ForceKeyframe is not supported.
+	gop := strconv.Itoa(fpsVal)
 	kbps := strconv.Itoa(cfg.BitrateKbps)
 	maxKbps := strconv.Itoa((cfg.BitrateKbps * 15) / 10)
 
 	var args []string
-	args = append(args, "-loglevel", "error", "-nostdin")
+	args = append(args, "-loglevel", "error", "-nostdin", "-fflags", "nobuffer", "-flags", "low_delay")
 	if encoder == "h264_vaapi" {
 		args = append(args, "-vaapi_device", "/dev/dri/renderD128")
 	}
@@ -1219,7 +1226,8 @@ func buildFFmpegH264ArgsForOS(goos, encoder string, env []string, srcW, srcH, w,
 			"-bf", "0",
 			"-pix_fmt", "yuv420p",
 			"-threads", "0",
-			"-x264-params", "repeat-headers=1",
+			"-crf", "23",
+			"-x264-params", "repeat-headers=1:aud=1",
 		)
 	}
 	args = append(args,
@@ -1227,9 +1235,24 @@ func buildFFmpegH264ArgsForOS(goos, encoder string, env []string, srcW, srcH, w,
 		"-color_primaries", "bt709",
 		"-color_trc", "bt709",
 		"-g", gop,
-		"-b:v", kbps+"k",
-		"-maxrate", maxKbps+"k",
-		"-bufsize", kbps+"k",
+	)
+	switch encoder {
+	case "h264_videotoolbox", "h264_nvenc", "h264_vaapi", "h264_qsv", "h264_mf":
+		args = append(args,
+			"-b:v", kbps+"k",
+			"-maxrate", maxKbps+"k",
+			"-bufsize", kbps+"k",
+		)
+	default:
+		// Constrained VBR (CRF + VBV ceiling) keeps static desktops under ~100 kbps
+		// instead of pumping full ABR bitrate every GOP, while capping motion bursts.
+		args = append(args,
+			"-maxrate", kbps+"k",
+			"-bufsize", kbps+"k",
+		)
+	}
+	args = append(args,
+		"-flush_packets", "1",
 		"-f", "h264",
 		"pipe:1",
 	)

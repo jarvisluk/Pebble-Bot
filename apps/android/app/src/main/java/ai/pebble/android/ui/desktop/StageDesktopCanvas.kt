@@ -711,7 +711,7 @@ internal fun StageDesktopCanvas(
 
                 // Non-blocking input / accessibility warning banner (never blocks video streaming!)
                 val effectiveWarnCode = if (accessibilityDenied) DesktopV2Protocol.ERR_ACCESSIBILITY_DENIED else controlWarningCode
-                val showControlWarning = effectiveWarnCode.isNotEmpty() &&
+                val showControlWarning = (effectiveWarnCode.isNotEmpty() || controlWarningMessage.isNotBlank()) &&
                     sessionState != DesktopSessionState.BlockedPermission &&
                     sessionState != DesktopSessionState.Error
                 if (showControlWarning) {

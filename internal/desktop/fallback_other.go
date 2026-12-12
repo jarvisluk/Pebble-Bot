@@ -9,6 +9,10 @@ import (
 	"runtime"
 )
 
+func resolveStreamEnvForOS(extraEnv []string) []string {
+	return extraEnv
+}
+
 func hasAgentDesktop() bool {
 	return false
 }

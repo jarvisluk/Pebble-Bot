@@ -419,7 +419,7 @@ func (e *Engine) Status(ctx context.Context) (*HostStatus, error) {
 	}
 	_, hasFFmpeg := exec.LookPath("ffmpeg")
 	nativeStreamReady := nativeCaptureAvailable() || hasFFmpeg == nil
-	linuxSupported := runtime.GOOS == "linux" && (e.host.Available() || (vst.UsingNative && hasAgentDesktop()) || (vst.Virtual && vst.VirtualReady && hasAgentDesktop()))
+	linuxSupported := runtime.GOOS == "linux" && (e.host.Available() || (vst.UsingNative && (hasAgentDesktop() || hasFFmpeg == nil)) || (vst.Virtual && vst.VirtualReady && (hasAgentDesktop() || hasFFmpeg == nil)))
 	st := &HostStatus{
 		Platform:        runtime.GOOS,
 		Supported:       runtime.GOOS == "darwin" || runtime.GOOS == "windows" || linuxSupported,

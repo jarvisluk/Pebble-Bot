@@ -244,11 +244,23 @@ func TestBuildFFmpegLinuxArgsX11GrabAndVAAPI(t *testing.T) {
 	t.Setenv("DISPLAY", ":42")
 	cfg := VideoPresetConfig{FPS: 30, MaxDim: 1600, BitrateKbps: 3000}
 
-	// 1. Native DISPLAY honored from os.Getenv("DISPLAY") + -video_size passed.
+	// 1. Native DISPLAY honored from os.Getenv("DISPLAY") + -video_size passed + low-latency constrained VBR for libx264.
 	args := buildFFmpegH264ArgsForOS("linux", "libx264", nil, 1920, 1080, 1600, 900, cfg)
 	joined := strings.Join(args, " ")
 	if !strings.Contains(joined, "-f x11grab -framerate 30 -video_size 1920x1080 -i :42") {
 		t.Fatalf("missing x11grab video_size or DISPLAY from env: %s", joined)
+	}
+	if !strings.Contains(joined, "-fflags nobuffer -flags low_delay") || !strings.Contains(joined, "-flush_packets 1") {
+		t.Fatalf("missing low-latency ffmpeg flags: %s", joined)
+	}
+	if !strings.Contains(joined, "-g 30") {
+		t.Fatalf("expected 1s GOP (-g 30) for faster recovery: %s", joined)
+	}
+	if !strings.Contains(joined, "-crf 23") || !strings.Contains(joined, "-maxrate 3000k -bufsize 3000k") || strings.Contains(joined, "-b:v ") {
+		t.Fatalf("expected constrained VBR (-crf + -maxrate, no -b:v) for libx264: %s", joined)
+	}
+	if !strings.Contains(joined, "-x264-params repeat-headers=1:aud=1") {
+		t.Fatalf("expected aud=1 in x264-params: %s", joined)
 	}
 
 	// 2. Explicit extraEnv DISPLAY overrides process DISPLAY, and h264_vaapi uses VAAPI encoder (not libx264).
@@ -262,6 +274,9 @@ func TestBuildFFmpegLinuxArgsX11GrabAndVAAPI(t *testing.T) {
 	}
 	if !strings.Contains(vaapiJoined, "-c:v h264_vaapi") || strings.Contains(vaapiJoined, "libx264") {
 		t.Fatalf("h264_vaapi fell through to libx264: %s", vaapiJoined)
+	}
+	if !strings.Contains(vaapiJoined, "-b:v 3000k") {
+		t.Fatalf("expected hardware encoder h264_vaapi to retain -b:v: %s", vaapiJoined)
 	}
 	if !strings.Contains(vaapiJoined, "-vf scale=1600:900:flags=fast_bilinear,format=nv12,hwupload") {
 		t.Fatalf("expected combined VAAPI -vf filter: %s", vaapiJoined)

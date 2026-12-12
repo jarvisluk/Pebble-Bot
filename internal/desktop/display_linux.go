@@ -8,7 +8,22 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+)
+
+const linuxDisplayMetricsCacheTTL = 3 * time.Second
+
+type cachedLinuxMetrics struct {
+	nativeW int
+	nativeH int
+	bounds  displayBounds
+	at      time.Time
+}
+
+var (
+	linuxDisplayCacheMu sync.Mutex
+	linuxDisplayCache   = make(map[string]cachedLinuxMetrics)
 )
 
 func mainDisplayMetrics(ctx context.Context) (nativeW, nativeH int, bounds displayBounds, ok bool) {
@@ -16,27 +31,44 @@ func mainDisplayMetrics(ctx context.Context) (nativeW, nativeH int, bounds displ
 }
 
 func mainDisplayMetricsWithEnv(ctx context.Context, extraEnv []string) (nativeW, nativeH int, bounds displayBounds, ok bool) {
+	display, xauthPath, effExtra := resolveLinuxX11Env(extraEnv)
+	cacheKey := display + "\x00" + xauthPath
+
+	linuxDisplayCacheMu.Lock()
+	if cached, found := linuxDisplayCache[cacheKey]; found && time.Since(cached.at) < linuxDisplayMetricsCacheTTL {
+		linuxDisplayCacheMu.Unlock()
+		return cached.nativeW, cached.nativeH, cached.bounds, true
+	}
+	linuxDisplayCacheMu.Unlock()
+
+	storeCache := func(w, h int) (int, int, displayBounds, bool) {
+		b := displayBounds{X: 0, Y: 0, Width: float64(w), Height: float64(h)}
+		linuxDisplayCacheMu.Lock()
+		linuxDisplayCache[cacheKey] = cachedLinuxMetrics{
+			nativeW: w,
+			nativeH: h,
+			bounds:  b,
+			at:      time.Now(),
+		}
+		linuxDisplayCacheMu.Unlock()
+		return w, h, b, true
+	}
+
 	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	env := os.Environ()
-	if len(extraEnv) > 0 {
-		env = mergeEnv(env, extraEnv)
-	}
-	if envValue(env, "DISPLAY") == "" {
-		if d := strings.TrimSpace(os.Getenv("DISPLAY")); d != "" {
-			env = append(env, "DISPLAY="+d)
-		} else {
-			env = append(env, "DISPLAY=:0")
-		}
+	// Fast path: direct X11 GetGeometry on root window (<0.1ms, zero subprocesses).
+	if w, h, ok := x11DisplayDimensions(probeCtx, effExtra); ok {
+		return storeCache(w, h)
 	}
 
+	env := mergeEnv(os.Environ(), effExtra)
 	if path, err := exec.LookPath("xdpyinfo"); err == nil {
 		cmd := exec.CommandContext(probeCtx, path)
 		cmd.Env = env
 		if out, err := cmd.Output(); err == nil {
 			if w, h, ok := parseXdpyinfoDimensions(string(out)); ok {
-				return w, h, displayBounds{X: 0, Y: 0, Width: float64(w), Height: float64(h)}, true
+				return storeCache(w, h)
 			}
 		}
 	}
@@ -45,7 +77,7 @@ func mainDisplayMetricsWithEnv(ctx context.Context, extraEnv []string) (nativeW,
 		cmd.Env = env
 		if out, err := cmd.Output(); err == nil {
 			if w, h, ok := parseXrandrCurrent(string(out)); ok {
-				return w, h, displayBounds{X: 0, Y: 0, Width: float64(w), Height: float64(h)}, true
+				return storeCache(w, h)
 			}
 		}
 	}

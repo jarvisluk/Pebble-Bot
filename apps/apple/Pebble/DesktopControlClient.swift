@@ -370,15 +370,17 @@ final class DesktopControlClient {
             } else {
                 let code = (obj["code"] as? String) ?? ""
                 let msg = (obj["error"] as? String) ?? ""
-                if code == "accessibility_denied" {
+                if code == "accessibility_denied" && !accessibilityDenied {
                     accessibilityDenied = true
                 }
-                if code == "input_disabled" {
+                if code == "input_disabled" && inputEnabled {
                     inputEnabled = false
                 }
-                lastInputErrorCode = code
-                lastInputErrorMessage = msg
-                lastInputErrorSeq += 1
+                if lastInputErrorCode != code || lastInputErrorMessage != msg {
+                    lastInputErrorCode = code
+                    lastInputErrorMessage = msg
+                    lastInputErrorSeq += 1
+                }
             }
 
         case "target_state":
@@ -402,9 +404,11 @@ final class DesktopControlClient {
             } else if code == "input_disabled" {
                 inputEnabled = false
             }
-            lastInputErrorCode = code
-            lastInputErrorMessage = msg
-            lastInputErrorSeq += 1
+            if lastInputErrorCode != code || lastInputErrorMessage != msg {
+                lastInputErrorCode = code
+                lastInputErrorMessage = msg
+                lastInputErrorSeq += 1
+            }
 
         case "pong":
             lastAliveAt = Date()

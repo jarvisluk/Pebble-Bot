@@ -4,9 +4,7 @@ enum L {
     /// "zh-CN" 或 "en"，由 HubStore 根据偏好同步。
     static var lang = L.systemLang
 
-    static var systemLang: String {
-        (Bundle.main.preferredLocalizations.first ?? "en").lowercased().hasPrefix("zh") ? "zh-CN" : "en"
-    }
+    static let systemLang: String = (Bundle.main.preferredLocalizations.first ?? "en").lowercased().hasPrefix("zh") ? "zh-CN" : "en"
 
     static func t(_ key: String, _ vars: [String: Any] = [:]) -> String {
         var s = (lang == "en" ? enStrings[key] : zhStrings[key]) ?? zhStrings[key] ?? key

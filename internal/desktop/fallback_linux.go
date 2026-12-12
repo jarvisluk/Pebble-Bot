@@ -30,9 +30,10 @@ func runAgentDesktop(ctx context.Context, extraEnv []string, args ...string) ([]
 	if err != nil {
 		return nil, errors.New("agent-desktop CLI is not installed; install or configure bot-host first")
 	}
+	_, _, effExtra := resolveLinuxX11Env(extraEnv)
 	cmd := exec.CommandContext(ctx, bin, args...)
-	if len(extraEnv) > 0 {
-		cmd.Env = mergeEnv(os.Environ(), extraEnv)
+	if len(effExtra) > 0 {
+		cmd.Env = mergeEnv(os.Environ(), effExtra)
 	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -45,12 +46,22 @@ func runAgentDesktop(ctx context.Context, extraEnv []string, args ...string) ([]
 	return out, nil
 }
 
+func resolveStreamEnvForOS(extraEnv []string) []string {
+	_, _, eff := resolveLinuxX11Env(extraEnv)
+	return eff
+}
+
 func captureLinuxFallbackFrame(ctx context.Context, extraEnv []string, windowID string, maxDim, quality int) (*FrameResult, error) {
 	if maxDim <= 0 {
 		maxDim = 1440
 	}
 	if quality <= 0 || quality > 100 {
 		quality = 75
+	}
+	if wid := strings.TrimSpace(windowID); wid == "" && !hasAgentDesktop() {
+		if fr, err := captureLinuxFFmpegFrame(ctx, extraEnv, maxDim, quality); err == nil {
+			return fr, nil
+		}
 	}
 	tmpDir, err := os.MkdirTemp("", "bothub-linux-frame-*")
 	if err != nil {
@@ -68,6 +79,11 @@ func captureLinuxFallbackFrame(ctx context.Context, extraEnv []string, windowID 
 	args = append(args, "--", pngPath)
 
 	if _, err := runAgentDesktop(ctx, extraEnv, args...); err != nil {
+		if strings.TrimSpace(windowID) == "" {
+			if fr, ferr := captureLinuxFFmpegFrame(ctx, extraEnv, maxDim, quality); ferr == nil {
+				return fr, nil
+			}
+		}
 		return nil, fmt.Errorf("agent-desktop screenshot failed: %w", err)
 	}
 
@@ -99,6 +115,56 @@ func captureLinuxFallbackFrame(ctx context.Context, extraEnv []string, windowID 
 		LogicalWidth:  float64(origW),
 		LogicalHeight: float64(origH),
 		Backend:       "agent-desktop",
+		Timestamp:     time.Now().UnixMilli(),
+	}, nil
+}
+
+func captureLinuxFFmpegFrame(ctx context.Context, extraEnv []string, maxDim, quality int) (*FrameResult, error) {
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		return nil, err
+	}
+	display, _, effExtra := resolveLinuxX11Env(extraEnv)
+	srcW, srcH, _, hasDim := mainDisplayMetricsWithEnv(ctx, effExtra)
+	args := []string{"-loglevel", "error", "-nostdin", "-f", "x11grab"}
+	if hasDim && srcW > 0 && srcH > 0 {
+		args = append(args, "-video_size", fmt.Sprintf("%dx%d", evenDim(srcW), evenDim(srcH)))
+	}
+	args = append(args, "-i", display, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1")
+
+	cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, ffmpegPath, args...)
+	cmd.Env = mergeEnv(os.Environ(), effExtra)
+	raw, err := cmd.Output()
+	if err != nil || len(raw) == 0 {
+		if err == nil {
+			err = errors.New("ffmpeg x11grab returned empty frame")
+		}
+		return nil, err
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	origBounds := img.Bounds()
+	origW, origH := origBounds.Dx(), origBounds.Dy()
+	scaled := scaleImageToMaxDim(img, maxDim)
+	sb := scaled.Bounds()
+
+	var jpegBuf bytes.Buffer
+	if err := jpeg.Encode(&jpegBuf, scaled, &jpeg.Options{Quality: quality}); err != nil {
+		return nil, err
+	}
+	return &FrameResult{
+		JPEGBase64:    base64.StdEncoding.EncodeToString(jpegBuf.Bytes()),
+		ImageWidth:    sb.Dx(),
+		ImageHeight:   sb.Dy(),
+		LogicalX:      0,
+		LogicalY:      0,
+		LogicalWidth:  float64(origW),
+		LogicalHeight: float64(origH),
+		Backend:       "ffmpeg/x11grab",
 		Timestamp:     time.Now().UnixMilli(),
 	}, nil
 }
@@ -162,6 +228,24 @@ func focusLinuxFallbackWindow(ctx context.Context, extraEnv []string, app, windo
 }
 
 func injectLinuxFallbackInput(ctx context.Context, extraEnv []string, ev UnifiedInput) error {
+	// Fast path: persistent pure-Go X11/XTest connection (<1ms, zero subprocesses,
+	// full drag/button/modifier support).
+	x11Err := injectLinuxNativeX11Input(ctx, extraEnv, ev)
+	if x11Err == nil {
+		return nil
+	}
+	// Fallback 1: xdotool if installed on PATH.
+	if err := injectLinuxXdotoolInput(ctx, extraEnv, ev); err == nil {
+		return nil
+	}
+	// Fallback 2: agent-desktop CLI (e.g. non-XTest Wayland environments).
+	if hasAgentDesktop() {
+		return injectLinuxAgentDesktopInput(ctx, extraEnv, ev)
+	}
+	return fmt.Errorf("linux input injection failed (X11/XTest: %v)", x11Err)
+}
+
+func injectLinuxAgentDesktopInput(ctx context.Context, extraEnv []string, ev UnifiedInput) error {
 	kind := strings.ToLower(strings.TrimSpace(ev.Kind))
 	x, y := 0, 0
 	if ev.X != nil {

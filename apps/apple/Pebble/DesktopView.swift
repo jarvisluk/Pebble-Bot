@@ -516,14 +516,7 @@ struct DesktopView: View {
                             Text(hub.t("deskFrameModeLabel", ["fps": "\(frameFps)"]))
                         }
                     } else if sessionState == .streaming {
-                        let codecLabel: String = switch streamCtrl.meta?.codec {
-                        case "hevc": "HEVC"
-                        case "jpeg": "JPEG"
-                        default: "H.264"
-                        }
-                        Section {
-                            Text("\(codecLabel) · \(streamCtrl.fps) fps")
-                        }
+                        DesktopStreamStatusSection(streamCtrl: streamCtrl)
                     } else if let stateKey = DesktopV2ErrorMapper.stateI18nKey(for: sessionState) {
                         Section {
                             Text(hub.t(stateKey))
@@ -598,6 +591,23 @@ struct DesktopView: View {
                         }
                     }
                 }
+        }
+    }
+}
+
+/// Isolates 1Hz FPS & codec metadata observation from DesktopView's toolbar so
+/// stream telemetry updates never invalidate the surrounding workspace tree.
+private struct DesktopStreamStatusSection: View {
+    let streamCtrl: H264StreamController
+
+    var body: some View {
+        let codecLabel: String = switch streamCtrl.meta?.codec {
+        case "hevc": "HEVC"
+        case "jpeg": "JPEG"
+        default: "H.264"
+        }
+        Section {
+            Text("\(codecLabel) · \(streamCtrl.fps) fps")
         }
     }
 }

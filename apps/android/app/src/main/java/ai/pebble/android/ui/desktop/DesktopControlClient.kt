@@ -618,23 +618,24 @@ class DesktopControlClient {
             }
             is DesktopControlMessage.InputAck -> {
                 if (msg.ok) {
-                    if (inputWarningCode == DesktopV2Protocol.ERR_INPUT_OVERLOADED ||
-                        inputWarningCode == DesktopV2Protocol.ERR_ACCESSIBILITY_DENIED ||
-                        inputWarningCode == DesktopV2Protocol.ERR_INPUT_DISABLED
+                    if (accessibilityDenied) accessibilityDenied = false
+                    if (inputWarningCode != DesktopV2Protocol.ERR_PEER_CONTROL_DISABLED &&
+                        (inputWarningCode.isNotEmpty() || inputWarningMessage.isNotEmpty())
                     ) {
-                        accessibilityDenied = false
                         inputWarningCode = ""
                         inputWarningMessage = ""
                     }
                 } else {
                     val code = msg.code.trim().lowercase()
-                    if (code == DesktopV2Protocol.ERR_ACCESSIBILITY_DENIED) {
+                    if (code == DesktopV2Protocol.ERR_ACCESSIBILITY_DENIED && !accessibilityDenied) {
                         accessibilityDenied = true
                     }
-                    if (code == DesktopV2Protocol.ERR_INPUT_DISABLED) {
+                    if (code == DesktopV2Protocol.ERR_INPUT_DISABLED && inputEnabled) {
                         inputEnabled = false
                     }
-                    if (code.isNotEmpty() || msg.error.isNotEmpty()) {
+                    if ((code.isNotEmpty() || msg.error.isNotEmpty()) &&
+                        (inputWarningCode != code || inputWarningMessage != msg.error)
+                    ) {
                         inputWarningCode = code
                         inputWarningMessage = msg.error
                     }

@@ -402,13 +402,14 @@ struct StageDesktopCanvas: View {
 
     private var transientInputToastText: String {
         let code = controlClient.lastInputErrorCode
-        guard code == "input_disabled" || code == "input_overloaded" || code == "peer_control_disabled" else {
+        // Dedicated permission banners/overlays handle these codes.
+        if code == "accessibility_denied" || code == "screen_recording_denied" {
             return ""
         }
-        if let key = DesktopV2ErrorMapper.i18nKey(for: code) {
+        if !code.isEmpty, let key = DesktopV2ErrorMapper.i18nKey(for: code) {
             return hub.t(key)
         }
-        return controlClient.lastInputErrorMessage
+        return controlClient.lastInputErrorMessage.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     var body: some View {
