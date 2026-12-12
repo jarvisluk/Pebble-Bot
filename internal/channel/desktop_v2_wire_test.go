@@ -536,8 +536,8 @@ func TestDesktopV2ControlAndErrorGoldenConformance(t *testing.T) {
 	}
 
 	catalog := V2ErrorDescriptors()
-	if len(doc.ErrorCodes) != 13 || len(catalog) != 13 {
-		t.Fatalf("error code count fixture=%d catalog=%d, want 13", len(doc.ErrorCodes), len(catalog))
+	if len(doc.ErrorCodes) != 14 || len(catalog) != 14 {
+		t.Fatalf("error code count fixture=%d catalog=%d, want 14", len(doc.ErrorCodes), len(catalog))
 	}
 	for _, want := range doc.ErrorCodes {
 		got, ok := LookupV2Error(want.Code)

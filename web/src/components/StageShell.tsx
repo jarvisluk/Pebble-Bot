@@ -94,6 +94,7 @@ interface StageShellProps {
   supportsWS: boolean;
   supportsHEVC: boolean;
   selfHostId?: string;
+  clientSameHost?: boolean;
   onUnsupportedCap: (cap: string) => void;
   setDeskOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setDeskChatOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -177,6 +178,7 @@ export const StageShell: React.FC<StageShellProps> = ({
   supportsWS,
   supportsHEVC,
   selfHostId,
+  clientSameHost,
   onUnsupportedCap,
   setDeskOpen,
   setDeskChatOpen,
@@ -482,6 +484,8 @@ export const StageShell: React.FC<StageShellProps> = ({
                   layout={gridLayout}
                   takeovers={takeovers}
                   lang={lang}
+                  selfHostId={selfHostId}
+                  clientSameHost={clientSameHost}
                   onTakeoversChange={setTakeovers}
                   onToast={showToast}
                   onOpenScreen={(target, label) => {
@@ -512,6 +516,7 @@ export const StageShell: React.FC<StageShellProps> = ({
                   supportsWS={supportsWS}
                   supportsHEVC={supportsHEVC}
                   selfHostId={selfHostId}
+                  clientSameHost={clientSameHost}
                   onUnsupportedCap={onUnsupportedCap}
                   onFullscreenModeChange={setDeskFullscreenMode}
                   onChangeTarget={(next) => {

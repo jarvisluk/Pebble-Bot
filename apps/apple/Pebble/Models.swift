@@ -14,6 +14,7 @@ struct ServerInfo: Codable, Equatable {
     var version: String?
     var commit: String?
     var hostId: String?
+    var clientSameHost: Bool? = nil
     var capabilities: [String]?
 }
 
@@ -936,6 +937,7 @@ struct DesktopTarget: Codable, Identifiable, Hashable {
     var canonicalId: String?
     var name: String?
     var local: Bool?
+    var selfControl: Bool? = nil
     var hostId: String?
     var slot: String?
     var os: String?
@@ -1539,6 +1541,7 @@ struct DesktopMachine: Decodable, Identifiable, Hashable {
     var capabilities: [String]?
     var primaryTargetId: String?
     var canonicalId: String?
+    var selfControl: Bool? = nil
     var boundBotIds: [String]?
     var screen: ScreenState?
     var virtualScreens: [DesktopMachineVirtualScreen]?
@@ -1549,6 +1552,7 @@ struct DesktopMachine: Decodable, Identifiable, Hashable {
 
 struct TargetsResp: Decodable {
     var clusterActiveHostId: String?
+    var clientSameHost: Bool?
     var machines: [DesktopMachine]?
     var targets: [DesktopTarget]?
     var activeTarget: ActiveDesktopTarget?

@@ -8,7 +8,8 @@ export type GridTileState =
   | 'stopped'
   | 'offline'
   | 'reconnecting'
-  | 'permission_denied';
+  | 'permission_denied'
+  | 'self_blocked';
 
 interface UseDesktopGridStreamOpts {
   active: boolean;

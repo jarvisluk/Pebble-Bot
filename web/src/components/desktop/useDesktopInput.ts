@@ -31,6 +31,7 @@ export interface UseDesktopInputOpts {
   wheelTimerRef: React.MutableRefObject<number | null>;
   control: DesktopControlHandle;
   isV2ControlActive: boolean;
+  readOnly?: boolean;
 }
 
 function clamp01(v: number): number {
@@ -61,6 +62,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     wheelTimerRef,
     control,
     isV2ControlActive,
+    readOnly = false,
   } = opts;
 
   const pressedButtonsRef = useRef<Set<'left' | 'right' | 'middle'>>(new Set());
@@ -77,6 +79,8 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
   }>({ at: 0, x: 0, y: 0, button: 'left', count: 0 });
   const controlRef = useRef(control);
   controlRef.current = control;
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
 
   const hasLiveRealtimeChannel = useCallback((): boolean => {
     if (controlRef.current.connectedRef.current) return true;
@@ -89,7 +93,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
 
   const sendInput = useCallback(
     (ev: DesktopV2InputEvent, ephemeral = false) => {
-      if (!openRef.current) return;
+      if (!openRef.current || readOnlyRef.current) return;
 
       if (controlRef.current.connectedRef.current) {
         if (controlRef.current.sendControlInput(ev, { coalesceMove: ev.kind === 'move' })) {
@@ -360,6 +364,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
 
   const mediaHandlers = {
     onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+      if (readOnlyRef.current) return;
       if (!e.isPrimary) return;
       e.currentTarget.focus({ preventScroll: true });
       e.preventDefault();
@@ -391,6 +396,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     },
 
     onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
+      if (readOnlyRef.current) return;
       if (!e.isPrimary) return;
       const isTouch = e.pointerType === 'touch';
       const dragging = pressedButtonsRef.current.size > 0;
@@ -416,6 +422,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     },
 
     onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
+      if (readOnlyRef.current) return;
       if (!e.isPrimary) return;
       e.preventDefault();
       try {
@@ -482,6 +489,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     },
 
     onWheel: (e: React.WheelEvent<HTMLElement>) => {
+      if (readOnlyRef.current) return;
       const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
       wheelAccRef.current.dx += e.deltaX * scale;
       wheelAccRef.current.dy += e.deltaY * scale;
@@ -520,6 +528,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     },
 
     onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => {
+      if (readOnlyRef.current) return;
       if (composingRef.current || e.nativeEvent.isComposing || e.key === 'Process') {
         return;
       }
@@ -587,6 +596,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     },
 
     onKeyUp: (e: React.KeyboardEvent<HTMLElement>) => {
+      if (readOnlyRef.current) return;
       if (composingRef.current || e.nativeEvent.isComposing || e.key === 'Process') {
         return;
       }
@@ -635,6 +645,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     },
 
     onPaste: (e: React.ClipboardEvent<HTMLElement>) => {
+      if (readOnlyRef.current) return;
       const txt = e.clipboardData?.getData('text/plain');
       if (txt) {
         e.preventDefault();

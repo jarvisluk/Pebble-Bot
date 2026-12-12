@@ -1498,6 +1498,7 @@ export default function App() {
         supportsWS={hasServerCap('desktop.ws_h264')}
         supportsHEVC={hasServerCap('desktop.ws_hevc')}
         selfHostId={serverInfo?.hostId || ''}
+        clientSameHost={serverInfo?.clientSameHost}
         onUnsupportedCap={markCapUnsupported}
         setDeskOpen={setDeskOpen}
         setDeskChatOpen={setDeskChatOpen}

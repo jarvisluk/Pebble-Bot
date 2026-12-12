@@ -43,6 +43,7 @@ const (
 	ErrCodeUnsupportedSlot       = "unsupported_slot"
 	ErrCodePeerViewDisabled      = "peer_view_disabled"
 	ErrCodePeerControlDisabled   = "peer_control_disabled"
+	ErrCodeSelfControlBlocked    = "self_control_blocked"
 )
 
 var (
@@ -156,6 +157,13 @@ var v2ErrorCatalog = []V2ErrorDescriptor{
 		I18nKey:        "deskPeerControlDisabled",
 		Retryable:      false,
 		DefaultMessage: "Peer desktop control is disabled on this host.",
+	},
+	{
+		Code:           ErrCodeSelfControlBlocked,
+		Producer:       "server",
+		I18nKey:        "deskSelfControlBlocked",
+		Retryable:      false,
+		DefaultMessage: "This screen controls this device. Direct display is blocked to prevent a mouse lockup loop.",
 	},
 }
 
@@ -699,6 +707,7 @@ type V2ControlHelloMsg struct {
 	TargetState     string             `json:"targetState"`
 	DisplayMetrics  V2DisplayMetrics   `json:"displayMetrics"`
 	InputEnabled    bool               `json:"inputEnabled"`
+	SelfControl     bool               `json:"selfControl,omitempty"`
 	Permissions     V2PermissionsState `json:"permissions"`
 	Screen          V2ScreenState      `json:"screen"`
 }

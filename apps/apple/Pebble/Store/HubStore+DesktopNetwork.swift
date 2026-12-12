@@ -174,14 +174,15 @@ extension HubStore {
                            body: ["target": target, "permission": permission, "openSettings": openSettings])
     }
 
-    func fetchDesktopFrame(_ target: String) async throws -> DesktopFrame {
-        try await callAPI(
-            "/api/desktop/frame?target=\(enc(target))&windowId=&maxDim=1280&quality=72",
+    func fetchDesktopFrame(_ target: String, viewOnly: Bool = false) async throws -> DesktopFrame {
+        let vo = viewOnly ? "&viewOnly=1" : ""
+        return try await callAPI(
+            "/api/desktop/frame?target=\(enc(target))&windowId=&maxDim=1280&quality=72\(vo)",
             timeout: TimeInterval(DesktopSessionTiming.framePollTimeoutMs) / 1000.0
         )
     }
 
-    func makeDesktopWSRequest(target: String, preset: String? = nil, codec: String = "hevc") -> URLRequest? {
+    func makeDesktopWSRequest(target: String, preset: String? = nil, codec: String = "hevc", viewOnly: Bool = false) -> URLRequest? {
         guard !baseURL.isEmpty, var comps = URLComponents(string: baseURL) else { return nil }
         comps.scheme = (comps.scheme?.lowercased() == "https") ? "wss" : "ws"
         comps.path = "/api/desktop/stream/ws"
@@ -191,6 +192,9 @@ extension HubStore {
         ]
         if let preset, !preset.isEmpty {
             q.append(URLQueryItem(name: "preset", value: preset))
+        }
+        if viewOnly {
+            q.append(URLQueryItem(name: "viewOnly", value: "1"))
         }
         comps.queryItems = q
         guard let url = comps.url else { return nil }
@@ -208,7 +212,8 @@ extension HubStore {
         codec: String = "hevc",
         maxWidth: Int = 0,
         maxHeight: Int = 0,
-        cellular: Bool? = nil
+        cellular: Bool? = nil,
+        viewOnly: Bool = false
     ) -> URLRequest? {
         guard !baseURL.isEmpty, var comps = URLComponents(string: baseURL) else { return nil }
         comps.scheme = (comps.scheme?.lowercased() == "https") ? "wss" : "ws"
@@ -232,6 +237,9 @@ extension HubStore {
         }
         if isCell {
             q.append(URLQueryItem(name: "net", value: "cellular"))
+        }
+        if viewOnly {
+            q.append(URLQueryItem(name: "viewOnly", value: "1"))
         }
         comps.queryItems = q
         guard let url = comps.url else { return nil }

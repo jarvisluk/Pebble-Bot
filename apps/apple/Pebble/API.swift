@@ -240,6 +240,16 @@ struct APIClient {
         req.setValue("\(ClientProtocol.current)", forHTTPHeaderField: "X-Pebble-Protocol")
         req.setValue("apple", forHTTPHeaderField: "X-Pebble-Client")
         req.setValue(appVersion, forHTTPHeaderField: "X-Pebble-Version")
+        req.setValue(platformDesktopClientName, forHTTPHeaderField: "X-Pebble-Client-Platform")
+        if platformCanHostLocalDesktop {
+            let ident = PlatformDesktopIdentityStore.shared.snapshot()
+            if !ident.hostId.isEmpty {
+                req.setValue(ident.hostId, forHTTPHeaderField: "X-Pebble-Client-Host-Id")
+            }
+            if !ident.nodeId.isEmpty {
+                req.setValue(ident.nodeId, forHTTPHeaderField: "X-Pebble-Client-Node-Id")
+            }
+        }
     }
 
     func resolveRequestTarget(_ path: String, requireSameOrigin: Bool = false) throws -> ResolvedAPIRequestTarget {

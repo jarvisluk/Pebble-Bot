@@ -159,10 +159,11 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 	watchWSReset(ctx, cancel, resetCh, conn)
 
 	target := s.resolveDesktopTarget(r, "")
+	selfControl := s.isSelfControlTarget(r, target)
 	spec := desktop.ParseTarget(target)
 	selfHostID := s.selfHostID()
 	if !spec.IsLocalFor(selfHostID) {
-		s.serveRemoteDesktopWS(ctx, conn, selfHostID, target, spec)
+		s.serveRemoteDesktopWS(ctx, conn, selfHostID, target, spec, selfControl)
 		return
 	}
 	eng, err := s.localDeskPool().ForSlot(spec.VirtualSlot)
@@ -241,6 +242,16 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 			}
 			switch msg.Type {
 			case "input":
+				if selfControl {
+					_ = writeText(V2InputAckMsg{
+						Type:  "input_ack",
+						ID:    msg.ID,
+						OK:    false,
+						Code:  ErrCodeSelfControlBlocked,
+						Error: V2ErrorMessage(ErrCodeSelfControlBlocked),
+					})
+					continue
+				}
 				if !dispatcher.Enqueue(msg.ID, msg.Event) {
 					_ = writeText(V2InputAckMsg{
 						Type:  "input_ack",
@@ -550,6 +561,7 @@ func (s *HTTPServer) serveRemoteDesktopWS(
 	selfHostID string,
 	target string,
 	spec desktop.TargetSpec,
+	selfControl bool,
 ) {
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
@@ -616,6 +628,16 @@ func (s *HTTPServer) serveRemoteDesktopWS(
 			}
 			switch msg.Type {
 			case "input":
+				if selfControl {
+					_ = writeText(V2InputAckMsg{
+						Type:  "input_ack",
+						ID:    msg.ID,
+						OK:    false,
+						Code:  ErrCodeSelfControlBlocked,
+						Error: V2ErrorMessage(ErrCodeSelfControlBlocked),
+					})
+					continue
+				}
 				if !dispatcher.Enqueue(msg.ID, msg.Event) {
 					_ = writeText(V2InputAckMsg{
 						Type:  "input_ack",

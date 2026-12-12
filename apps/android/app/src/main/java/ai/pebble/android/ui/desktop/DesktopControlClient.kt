@@ -103,6 +103,7 @@ sealed interface DesktopControlMessage {
         val targetState: String,
         val displayMetrics: DesktopDisplayMetrics?,
         val inputEnabled: Boolean,
+        val selfControl: Boolean = false,
         val permissions: DesktopControlPermissions,
         val screenOwner: String,
         val screenOwnerClientName: String = "",
@@ -195,6 +196,7 @@ fun parseControlTextMessage(text: String): DesktopControlMessage? = runCatching 
                 targetState = obj["targetState"]?.asDisplayString().orEmpty(),
                 displayMetrics = metrics,
                 inputEnabled = obj["inputEnabled"]?.jsonPrimitive?.booleanOrNull ?: true,
+                selfControl = obj["selfControl"]?.jsonPrimitive?.booleanOrNull ?: false,
                 permissions = perms,
                 screenOwner = screenObj?.get("owner")?.asDisplayString().orEmpty(),
                 screenOwnerClientName = screenObj?.get("ownerClientName")?.asDisplayString().orEmpty(),
@@ -275,6 +277,8 @@ class DesktopControlClient {
     var permissions by mutableStateOf(DesktopControlPermissions())
         private set
     var inputEnabled by mutableStateOf(true)
+        private set
+    var selfControl by mutableStateOf(false)
         private set
     var targetState by mutableStateOf("")
         private set
@@ -439,6 +443,7 @@ class DesktopControlClient {
         displayMetrics = null
         permissions = DesktopControlPermissions()
         inputEnabled = true
+        selfControl = false
         targetState = ""
         screenOwner = ""
         screenOwnerClientName = ""
@@ -584,6 +589,7 @@ class DesktopControlClient {
                 if (msg.displayMetrics != null) displayMetrics = msg.displayMetrics
                 permissions = msg.permissions
                 inputEnabled = msg.inputEnabled
+                selfControl = msg.selfControl
                 if (msg.targetState.isNotEmpty()) targetState = msg.targetState
                 if (msg.screenOwner.isNotEmpty()) screenOwner = msg.screenOwner
                 if (msg.screenOwnerClientName.isNotEmpty()) screenOwnerClientName = msg.screenOwnerClientName
@@ -598,7 +604,9 @@ class DesktopControlClient {
                         inputWarningMessage = ""
                     }
                 }
-                if (!msg.inputEnabled && inputWarningCode.isEmpty()) {
+                if (msg.selfControl) {
+                    inputWarningCode = DesktopV2Protocol.ERR_SELF_CONTROL_BLOCKED
+                } else if (!msg.inputEnabled && inputWarningCode.isEmpty()) {
                     inputWarningCode = DesktopV2Protocol.ERR_INPUT_DISABLED
                 } else if (msg.inputEnabled && inputWarningCode == DesktopV2Protocol.ERR_INPUT_DISABLED) {
                     inputWarningCode = ""
@@ -637,8 +645,11 @@ class DesktopControlClient {
                     if (code == DesktopV2Protocol.ERR_ACCESSIBILITY_DENIED && !accessibilityDenied) {
                         accessibilityDenied = true
                     }
-                    if (code == DesktopV2Protocol.ERR_INPUT_DISABLED && inputEnabled) {
+                    if ((code == DesktopV2Protocol.ERR_INPUT_DISABLED || code == DesktopV2Protocol.ERR_SELF_CONTROL_BLOCKED) && inputEnabled) {
                         inputEnabled = false
+                    }
+                    if (code == DesktopV2Protocol.ERR_SELF_CONTROL_BLOCKED) {
+                        selfControl = true
                     }
                     val holder = if (code == DesktopV2Protocol.ERR_CONTROL_HELD) {
                         msg.ownerClientName.ifBlank { screenOwnerClientName }

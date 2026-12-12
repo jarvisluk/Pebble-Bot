@@ -31,7 +31,7 @@ func (s *HTTPServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"bots":   sts,
-		"server": s.serverInfo(),
+		"server": s.serverInfoForRequest(r),
 	})
 }
 

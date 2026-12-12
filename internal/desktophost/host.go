@@ -46,6 +46,7 @@ type Snapshot struct {
 	NodeError           string   `json:"nodeError"`
 	NodeID              string   `json:"nodeId"`
 	NodeName            string   `json:"nodeName"`
+	HostID              string   `json:"hostId,omitempty"`
 	NodePerms           []string `json:"nodePerms"`
 	CanFailover         bool     `json:"canFailover"`
 	CanFailback         bool     `json:"canFailback"`
@@ -160,6 +161,7 @@ func (h *Host) Snapshot() Snapshot {
 		NodeError:           nodeError,
 		NodeID:              p.NodeID,
 		NodeName:            p.NodeName,
+		HostID:              readLocalHostID(h.dir),
 		NodePerms:           perms,
 		CanFailover:         p.Mode == "remote" && linkTrimmed != "",
 		CanFailback:         p.Mode == "local" && linkTrimmed != "",
@@ -409,6 +411,24 @@ func (h *Host) setStatusState(state, errMsg string) {
 	h.statusError = errMsg
 	h.mu.Unlock()
 	h.notify()
+}
+
+func readLocalHostID(dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "state", "cluster-identity.json"))
+	if err != nil {
+		return ""
+	}
+	var payload struct {
+		HostID string `json:"hostId"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return ""
+	}
+	return strings.TrimSpace(payload.HostID)
 }
 
 func WriteJSON(w http.ResponseWriter, v any) {
