@@ -777,7 +777,7 @@ struct ChatView: View {
 
     private func emptyState(_ pal: (accent: Color, text: Color, soft: Color)) -> some View {
         VStack(spacing: 10) {
-            BotAvatar(id: botId, size: 72, index: index, avatar: bot?.avatar, color: bot?.color)
+            BotAvatar(id: botId, size: 72, index: index, avatar: bot?.avatar, color: bot?.color, interactive: true)
             Text(name).font(AppFont.font(.hero, weight: .bold))
             Text((bot?.description ?? "").isEmpty ? hub.t("emptyChatHint") : bot!.description!)
                 .font(AppFont.font(.secondary)).foregroundStyle(p.text2).multilineTextAlignment(.center)
