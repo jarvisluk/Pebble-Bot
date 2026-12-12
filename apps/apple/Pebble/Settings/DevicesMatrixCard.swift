@@ -16,6 +16,8 @@ struct DevicesMatrixCard: View {
     @State private var showConflictsSheet = false
     @State private var showJoinSheet = false
     @State private var busy = false
+    @State private var feedbackSeq = 0
+    @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 7
 
     var body: some View {
         Section {
@@ -31,10 +33,11 @@ struct DevicesMatrixCard: View {
                 HStack {
                     Spacer()
                     Button(hub.t("clusterJoinBtn")) {
+                        feedbackSeq += 1
                         showJoinSheet = true
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(platformControlSize)
                     .disabled(busy)
                 }
             }
@@ -76,6 +79,7 @@ struct DevicesMatrixCard: View {
             )
             .hubSheetFrame(width: 540, height: 620)
         }
+        .sensoryFeedback(.selection, trigger: feedbackSeq)
     }
 
     @ViewBuilder
@@ -83,18 +87,20 @@ struct DevicesMatrixCard: View {
         HStack(spacing: 8) {
             Spacer()
             Button(hub.t("clusterJoinBtn")) {
+                feedbackSeq += 1
                 showJoinSheet = true
             }
             .buttonStyle(.bordered)
-            .controlSize(.small)
+            .controlSize(platformControlSize)
             .disabled(busy)
 
             if st.hosts.count > 1 {
                 Button(hub.t("devicesSyncNow")) {
+                    feedbackSeq += 1
                     Task { await syncNow() }
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.small)
+                .controlSize(platformControlSize)
                 .disabled(busy)
             }
         }
@@ -134,7 +140,7 @@ struct DevicesMatrixCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 if st.offline == true {
                     HStack(spacing: 8) {
-                        Circle().fill(p.busy).frame(width: 7, height: 7)
+                        Circle().fill(p.busy).frame(width: dotSize, height: dotSize).accessibilityHidden(true)
                         Text(hub.t("devicesRunningOffline"))
                             .font(AppFont.font(.secondary))
                             .foregroundStyle(p.text)
@@ -142,7 +148,7 @@ struct DevicesMatrixCard: View {
                 }
                 if incompatibleCount > 0 {
                     HStack(spacing: 8) {
-                        Circle().fill(p.danger).frame(width: 7, height: 7)
+                        Circle().fill(p.danger).frame(width: dotSize, height: dotSize).accessibilityHidden(true)
                         Text(hub.t("devicesCompatBanner", ["n": "\(incompatibleCount)"]))
                             .font(AppFont.font(.secondary))
                             .foregroundStyle(p.text)
@@ -150,20 +156,17 @@ struct DevicesMatrixCard: View {
                 }
                 if !unresolved.isEmpty {
                     HStack(spacing: 8) {
-                        Circle().fill(p.busy).frame(width: 7, height: 7)
+                        Circle().fill(p.busy).frame(width: dotSize, height: dotSize).accessibilityHidden(true)
                         Text(hub.t("devicesConflictBanner", ["n": "\(unresolved.count)"]))
                             .font(AppFont.font(.secondary))
                             .foregroundStyle(p.text)
                         Spacer(minLength: 6)
                         Button(hub.t("devicesViewConflict")) {
+                            feedbackSeq += 1
                             showConflictsSheet = true
                         }
-                        .font(AppFont.font(.caption, weight: .semibold))
-                        .foregroundStyle(p.text)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(p.card, in: Capsule())
-                        .buttonStyle(.plain)
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
                     }
                 }
             }
@@ -233,6 +236,7 @@ struct DevicesMatrixCard: View {
                 let isActive = host.hostId == st.activeHostId
                 HStack(spacing: 8) {
                     Button {
+                        feedbackSeq += 1
                         selectedHost = host
                     } label: {
                         HStack(spacing: 10) {
@@ -270,35 +274,40 @@ struct DevicesMatrixCard: View {
                             }
                             Spacer(minLength: 4)
                             if isActive {
-                                Circle().fill(p.sageInk).frame(width: 7, height: 7)
+                                Circle().fill(p.sageInk).frame(width: dotSize, height: dotSize).accessibilityHidden(true)
                             }
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
+                        .frame(minHeight: platformMinHitTarget)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(HubListRowButtonStyle(selected: false, cornerRadius: 12))
 
                     if !compact && st.hosts.count > 1 {
-                        HStack(spacing: 2) {
+                        HStack(spacing: 4) {
                             Button {
+                                feedbackSeq += 1
                                 Task { await moveHost(host.hostId, delta: -1) }
                             } label: {
                                 Image(systemName: "arrow.up")
                                     .font(AppFont.font(.caption))
-                                    .frame(width: 24, height: 24)
+                                    .hubTouchTarget()
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(hub.t("moveUp"))
                             .disabled(busy || idx == 0)
 
                             Button {
+                                feedbackSeq += 1
                                 Task { await moveHost(host.hostId, delta: 1) }
                             } label: {
                                 Image(systemName: "arrow.down")
                                     .font(AppFont.font(.caption))
-                                    .frame(width: 24, height: 24)
+                                    .hubTouchTarget()
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(hub.t("moveDown"))
                             .disabled(busy || idx == st.hosts.count - 1)
                         }
                         .foregroundStyle(p.text2)
@@ -306,10 +315,6 @@ struct DevicesMatrixCard: View {
                     }
                 }
                 .background(host.online ? p.s1 : Color.clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(host.online ? Color.clear : p.s2, lineWidth: 1)
-                )
             }
         }
     }
@@ -333,6 +338,7 @@ struct DevicesMatrixCard: View {
             } else {
                 ForEach(st.nodes) { node in
                     Button {
+                        feedbackSeq += 1
                         selectedNode = node
                     } label: {
                         HStack(spacing: 10) {
@@ -369,13 +375,11 @@ struct DevicesMatrixCard: View {
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
+                        .frame(minHeight: platformMinHitTarget)
                         .background(node.online ? p.s1 : Color.clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(node.online ? Color.clear : p.s2, lineWidth: 1)
-                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(HubListRowButtonStyle(selected: false, cornerRadius: 12))
                 }
             }
         }
@@ -386,37 +390,29 @@ struct DevicesMatrixCard: View {
         if !st.mobileClients.isEmpty {
             let activeName = st.hosts.first(where: { $0.hostId == st.activeHostId })?.name ?? st.activeHostId
             Divider()
-            HStack(spacing: 8) {
-                Text(hub.t("devicesMobileEntries"))
-                    .font(AppFont.font(.caption, weight: .semibold))
-                    .foregroundStyle(p.mute)
-                ForEach(st.mobileClients.prefix(4)) { m in
-                    Text(m.name)
-                        .font(AppFont.font(.caption))
-                        .foregroundStyle(p.text2)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(p.s1, in: Capsule())
+            VStack(alignment: .leading, spacing: 6) {
+                FlowLayout(spacing: 8) {
+                    Text(hub.t("devicesMobileEntries"))
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .foregroundStyle(p.mute)
+                    ForEach(st.mobileClients.prefix(4)) { m in
+                        Tag(text: m.name, bg: p.s1, fg: p.text2)
+                    }
                 }
-                Spacer(minLength: 4)
                 Text(hub.t("devicesConnectedTo", ["host": activeName]))
                     .font(AppFont.font(.caption))
                     .foregroundStyle(p.mute)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
     private func hostDetailSheet(_ host: ClusterHostView) -> some View {
         HubSheetScaffold(title: host.name, onClose: { selectedHost = nil }) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(hub.t("devicesRoleAndPriority"))
-                            .font(AppFont.font(.caption, weight: .semibold))
-                            .foregroundStyle(p.mute)
+            Form {
+                Section {
+                    LabeledContent(hub.t("devicesRoleAndPriority")) {
                         Text(hub.t("devicesPriorityRank", ["rank": "\(host.rank)"]))
-                            .font(AppFont.font(.body))
                             .foregroundStyle(p.text)
                     }
 
@@ -431,31 +427,9 @@ struct DevicesMatrixCard: View {
                                 fallbackMin: status?.minPeerVersion
                             )
                         let verLine = [verTag, extra].filter { !$0.isEmpty }.joined(separator: " · ")
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(hub.t("devicesVersion"))
-                                .font(AppFont.font(.caption, weight: .semibold))
-                                .foregroundStyle(p.mute)
+                        LabeledContent(hub.t("devicesVersion")) {
                             Text(verLine.isEmpty ? "—" : verLine)
-                                .font(AppFont.font(.body))
                                 .foregroundStyle(host.compatStatus == "incompatible" ? p.danger : p.text)
-                        }
-                    }
-
-                    if let st = status, st.hosts.count > 1,
-                       let idx = st.hosts.firstIndex(where: { $0.hostId == host.hostId })
-                    {
-                        HStack(spacing: 8) {
-                            Button(hub.t("devicesMoveUp")) {
-                                Task { await moveHost(host.hostId, delta: -1) }
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(busy || idx == 0)
-
-                            Button(hub.t("devicesMoveDown")) {
-                                Task { await moveHost(host.hostId, delta: 1) }
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(busy || idx == st.hosts.count - 1)
                         }
                     }
 
@@ -469,40 +443,70 @@ struct DevicesMatrixCard: View {
                         && !selfVer.isEmpty
                         && isSemVerNewer(host.version!, than: selfVer)
 
-                    HStack(spacing: 10) {
+                    if let st = status, st.hosts.count > 1,
+                       let idx = st.hosts.firstIndex(where: { $0.hostId == host.hostId })
+                    {
+                        FlowLayout(spacing: 8) {
+                            Button(hub.t("devicesMoveUp")) {
+                                feedbackSeq += 1
+                                Task { await moveHost(host.hostId, delta: -1) }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(platformControlSize)
+                            .disabled(busy || idx == 0)
+
+                            Button(hub.t("devicesMoveDown")) {
+                                feedbackSeq += 1
+                                Task { await moveHost(host.hostId, delta: 1) }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(platformControlSize)
+                            .disabled(busy || idx == st.hosts.count - 1)
+                        }
+                    }
+
+                    FlowLayout(spacing: 8) {
                         Button(hub.t("devicesOpenDesktop")) {
+                            feedbackSeq += 1
                             let target = host.isSelf ? "local" : "host:\(host.hostId)"
                             selectedHost = nil
                             router.openDesktop(target)
                         }
                         .buttonStyle(.borderedProminent)
+                        .hubProminentForeground()
+                        .controlSize(platformControlSize)
 
                         if canPullFromPeer, let peerVer = host.version {
                             Button(hub.t("devicesPullUpdateFromPeer", ["version": peerVer])) {
+                                feedbackSeq += 1
                                 Task { await pullUpdateFromHost(host) }
                             }
                             .buttonStyle(.bordered)
+                            .controlSize(platformControlSize)
                             .disabled(busy)
                         }
 
                         if !host.isSelf {
                             Button(hub.t("devicesRemoveHost"), role: .destructive) {
+                                feedbackSeq += 1
                                 Task { await authenticateAndRemoveHost(host) }
                             }
                             .buttonStyle(.bordered)
+                            .controlSize(platformControlSize)
                             .disabled(busy)
                         }
                     }
                 }
-                .padding(16)
             }
+            .hubForm()
         }
+        .hubSheetFrame(width: 480, height: 520)
     }
 
     private func nodeDetailSheet(_ node: ClusterNodeView) -> some View {
         HubSheetScaffold(title: node.displayName, onClose: { selectedNode = nil }) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+            Form {
+                Section {
                     if (node.version?.isEmpty == false) || node.compatStatus == "incompatible" || isActiveUpdateState(node.updateState) {
                         let verTag = (node.version?.isEmpty == false) ? "v\(node.version!)" : ""
                         let extra: String = {
@@ -519,12 +523,8 @@ struct DevicesMatrixCard: View {
                             return ""
                         }()
                         let verLine = [verTag, extra].filter { !$0.isEmpty }.joined(separator: " · ")
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(hub.t("devicesVersion"))
-                                .font(AppFont.font(.caption, weight: .semibold))
-                                .foregroundStyle(p.mute)
+                        LabeledContent(hub.t("devicesVersion")) {
                             Text(verLine.isEmpty ? "—" : verLine)
-                                .font(AppFont.font(.body))
                                 .foregroundStyle(node.compatStatus == "incompatible" ? p.danger : p.text)
                         }
                     }
@@ -533,92 +533,91 @@ struct DevicesMatrixCard: View {
                             Text(hub.t("devicesPermissions"))
                                 .font(AppFont.font(.caption, weight: .semibold))
                                 .foregroundStyle(p.mute)
-                            HStack(spacing: 6) {
+                            FlowLayout(spacing: 8) {
                                 ForEach(perms, id: \.self) { perm in
-                                    Text(perm)
-                                        .font(AppFont.font(.caption))
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 4)
-                                        .background(p.s1, in: Capsule())
+                                    Tag(text: perm, bg: p.s1, fg: p.text2)
                                 }
                             }
                         }
                     }
                     if node.online && node.compatStatus != "incompatible" && (node.permissions ?? []).contains("desktop") {
                         Button(hub.t("devicesOpenDesktop")) {
+                            feedbackSeq += 1
                             selectedNode = nil
                             router.openDesktop(node.id)
                         }
                         .buttonStyle(.borderedProminent)
+                        .hubProminentForeground()
+                        .controlSize(platformControlSize)
                     }
                 }
-                .padding(16)
             }
+            .hubForm()
         }
+        .hubSheetFrame(width: 480, height: 520)
     }
 
     private var conflictsSheet: some View {
         HubSheetScaffold(title: hub.t("devicesConflictTitle"), onClose: { showConflictsSheet = false }) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    ForEach(conflicts.filter { $0.status != "resolved" }) { c in
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(c.path)
-                                .font(AppFont.font(.secondary, weight: .semibold, design: .monospaced))
+            Form {
+                ForEach(conflicts.filter { $0.status != "resolved" }) { c in
+                    Section {
+                        Text(c.path)
+                            .font(AppFont.font(.secondary, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(p.text)
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(hub.t("devicesConflictLocal"))
+                                    .font(AppFont.font(.caption, weight: .semibold))
+                                    .foregroundStyle(p.text2)
+                                Spacer()
+                                Button(hub.t("devicesKeepLocal")) {
+                                    feedbackSeq += 1
+                                    Task { await resolveConflict(c.conflictId, action: "keep_local") }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(platformControlSize)
+                            }
+                            Text(c.localPreview ?? "—")
+                                .font(AppFont.font(.caption, design: .monospaced))
                                 .foregroundStyle(p.text)
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Text(hub.t("devicesConflictLocal"))
-                                        .font(AppFont.font(.caption, weight: .semibold))
-                                        .foregroundStyle(p.text2)
-                                    Spacer()
-                                    Button(hub.t("devicesKeepLocal")) {
-                                        Task { await resolveConflict(c.conflictId, action: "keep_local") }
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                }
-                                Text(c.localPreview ?? "—")
-                                    .font(AppFont.font(.caption, design: .monospaced))
-                                    .foregroundStyle(p.text)
-                                    .lineLimit(6)
-                            }
-                            .padding(10)
-                            .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Text(hub.t("devicesConflictRemote", ["host": c.remoteHost ?? "peer"]))
-                                        .font(AppFont.font(.caption, weight: .semibold))
-                                        .foregroundStyle(p.text2)
-                                    Spacer()
-                                    Button(hub.t("devicesKeepConflict")) {
-                                        Task { await resolveConflict(c.conflictId, action: "keep_conflict") }
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                }
-                                Text(c.conflictPreview ?? "—")
-                                    .font(AppFont.font(.caption, design: .monospaced))
-                                    .foregroundStyle(p.text)
-                                    .lineLimit(6)
-                            }
-                            .padding(10)
-                            .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-                            Button(hub.t("devicesKeepBoth")) {
-                                Task { await resolveConflict(c.conflictId, action: "keep_both") }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                                .textSelection(.enabled)
+                                .lineLimit(6)
                         }
-                        Divider()
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(hub.t("devicesConflictRemote", ["host": c.remoteHost ?? "peer"]))
+                                    .font(AppFont.font(.caption, weight: .semibold))
+                                    .foregroundStyle(p.text2)
+                                Spacer()
+                                Button(hub.t("devicesKeepConflict")) {
+                                    feedbackSeq += 1
+                                    Task { await resolveConflict(c.conflictId, action: "keep_conflict") }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(platformControlSize)
+                            }
+                            Text(c.conflictPreview ?? "—")
+                                .font(AppFont.font(.caption, design: .monospaced))
+                                .foregroundStyle(p.text)
+                                .textSelection(.enabled)
+                                .lineLimit(6)
+                        }
+
+                        Button(hub.t("devicesKeepBoth")) {
+                            feedbackSeq += 1
+                            Task { await resolveConflict(c.conflictId, action: "keep_both") }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
                     }
                 }
-                .padding(16)
             }
+            .hubForm()
         }
+        .hubSheetFrame(width: 480, height: 520)
     }
 
     private func refresh() async {

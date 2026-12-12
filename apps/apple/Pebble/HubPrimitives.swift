@@ -743,19 +743,3 @@ extension View {
         modifier(HubProminentForegroundModifier(disabled: disabled))
     }
 }
-
-struct HubPrimaryButtonStyle: ButtonStyle {
-    @Environment(\.palette) private var p
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(AppFont.font(.secondary, weight: .semibold))
-            .foregroundStyle(isEnabled ? p.card : p.mute)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 5)
-            .background(Capsule().fill(isEnabled ? p.accent : p.s1))
-            .opacity(configuration.isPressed ? 0.82 : 1)
-            .contentShape(Capsule())
-    }
-}

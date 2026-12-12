@@ -152,15 +152,18 @@ struct ProjectAddSheet: View {
                     HubFormField(label: hub.t("projectUpstreamUrlLabel")) {
                         TextField(hub.t("projectUpstreamUrlPh"), text: $upstreamUrl)
                             .monoInput()
+                            .urlKeyboard()
                     }
                     HubFormField(label: hub.t("projectUpstreamCredEnvLabel")) {
                         TextField(hub.t("projectUpstreamCredEnvPh"), text: $upstreamCredEnv)
                             .monoInput()
                     }
                     Toggle(hub.t("projectUpstreamMirrorToggle"), isOn: $upstreamMirrorFetch)
+                        .tint(p.sageInk)
                     HubInlineField(label: hub.t("projectUpstreamIntervalLabel")) {
                         TextField(hub.t("projectUpstreamIntervalPh"), text: $upstreamIntervalMin)
                             .monoInput()
+                            .numberPadKeyboard()
                     }
                 } header: {
                     Text(hub.t("projectUpstreamSection"))
@@ -180,6 +183,7 @@ struct ProjectAddSheet: View {
                         HubFormField(label: hub.t("projectRelayUrlLabel")) {
                             TextField(hub.t("projectRelayUrlPh"), text: $relayUrl)
                                 .monoInput()
+                                .urlKeyboard()
                         }
                         HubFormField(label: hub.t("projectRelayCredEnvLabel")) {
                             TextField(hub.t("projectRelayCredEnvPh"), text: $relayCredEnv)
@@ -198,10 +202,13 @@ struct ProjectAddSheet: View {
 
                 Section {
                     Toggle(hub.t("projectAutoPushToggle"), isOn: $autoPush)
+                        .tint(p.sageInk)
                     Toggle(hub.t("projectAutoFetchToggle"), isOn: $autoFetch)
+                        .tint(p.sageInk)
                     HubInlineField(label: hub.t("projectSyncIntervalLabel")) {
                         TextField(hub.t("projectSyncIntervalPh"), text: $syncIntervalSec)
                             .monoInput()
+                            .numberPadKeyboard()
                     }
                     HubMenuPicker(
                         title: hub.t("projectAutoFFLabel"),
@@ -213,6 +220,7 @@ struct ProjectAddSheet: View {
                         ]
                     )
                     Toggle(hub.t("projectShadowWipToggle"), isOn: $shadowWip)
+                        .tint(p.sageInk)
                 } header: {
                     Text(hub.t("projectSyncSection"))
                 } footer: {
@@ -457,15 +465,18 @@ struct ProjectEditSheet: View {
                     HubFormField(label: hub.t("projectUpstreamUrlLabel")) {
                         TextField(hub.t("projectUpstreamUrlPh"), text: $upstreamUrl)
                             .monoInput()
+                            .urlKeyboard()
                     }
                     HubFormField(label: hub.t("projectUpstreamCredEnvLabel")) {
                         TextField(hub.t("projectUpstreamCredEnvPh"), text: $upstreamCredEnv)
                             .monoInput()
                     }
                     Toggle(hub.t("projectUpstreamMirrorToggle"), isOn: $upstreamMirrorFetch)
+                        .tint(p.sageInk)
                     HubInlineField(label: hub.t("projectUpstreamIntervalLabel")) {
                         TextField(hub.t("projectUpstreamIntervalPh"), text: $upstreamIntervalMin)
                             .monoInput()
+                            .numberPadKeyboard()
                     }
                 } header: {
                     Text(hub.t("projectUpstreamSection"))
@@ -485,6 +496,7 @@ struct ProjectEditSheet: View {
                         HubFormField(label: hub.t("projectRelayUrlLabel")) {
                             TextField(hub.t("projectRelayUrlPh"), text: $relayUrl)
                                 .monoInput()
+                                .urlKeyboard()
                         }
                         HubFormField(label: hub.t("projectRelayCredEnvLabel")) {
                             TextField(hub.t("projectRelayCredEnvPh"), text: $relayCredEnv)
@@ -503,10 +515,13 @@ struct ProjectEditSheet: View {
 
                 Section {
                     Toggle(hub.t("projectAutoPushToggle"), isOn: $autoPush)
+                        .tint(p.sageInk)
                     Toggle(hub.t("projectAutoFetchToggle"), isOn: $autoFetch)
+                        .tint(p.sageInk)
                     HubInlineField(label: hub.t("projectSyncIntervalLabel")) {
                         TextField(hub.t("projectSyncIntervalPh"), text: $syncIntervalSec)
                             .monoInput()
+                            .numberPadKeyboard()
                     }
                     HubMenuPicker(
                         title: hub.t("projectAutoFFLabel"),
@@ -518,6 +533,7 @@ struct ProjectEditSheet: View {
                         ]
                     )
                     Toggle(hub.t("projectShadowWipToggle"), isOn: $shadowWip)
+                        .tint(p.sageInk)
                 } header: {
                     Text(hub.t("projectSyncSection"))
                 } footer: {
@@ -645,7 +661,7 @@ struct ProjectAttachSheet: View {
             title: hub.t("projectAttachNode"),
             closeTitle: hub.t("cancel"),
             onClose: onClose,
-            actionTitle: hub.t(submitting ? "projectAttaching" : "projectAttachBtn"),
+            actionTitle: hub.t("projectAttachBtn"),
             actionDisabled: submitting,
             loading: submitting,
             onAction: { Task { await submit() } }
@@ -680,6 +696,7 @@ struct ProjectAttachSheet: View {
                             .monoInput()
                     }
                     Toggle(hub.t("projectAttachSyncEnabled"), isOn: $syncEnabled)
+                        .tint(p.sageInk)
                 }
             }
             .hubForm()
@@ -748,7 +765,7 @@ struct ProjectCheckoutSheet: View {
             title: hub.t("projectCheckoutNode"),
             closeTitle: hub.t("cancel"),
             onClose: onClose,
-            actionTitle: hub.t(submitting ? "projectCheckingOut" : "projectCheckoutBtn"),
+            actionTitle: hub.t("projectCheckoutBtn"),
             actionDisabled: submitting,
             loading: submitting,
             onAction: { Task { await submit() } }
@@ -782,7 +799,7 @@ struct ProjectCheckoutSheet: View {
                             options: availableRefs
                         )
                     }
-                    HubFormField(label: hub.t("projectCheckoutRefLabel")) {
+                    HubFormField(label: availableRefs.count > 1 ? hub.t("projectCheckoutRefPh") : hub.t("projectCheckoutRefLabel")) {
                         TextField(hub.t("projectCheckoutRefPh"), text: $fromRef)
                             .monoInput()
                     }
@@ -791,7 +808,9 @@ struct ProjectCheckoutSheet: View {
                             .monoInput()
                     }
                     Toggle(hub.t("projectCheckoutAllowUpstream"), isOn: $allowUpstream)
+                        .tint(p.sageInk)
                     Toggle(hub.t("projectCheckoutRegisterWorkspace"), isOn: $registerWorkspace)
+                        .tint(p.sageInk)
                 }
             }
             .hubForm()
@@ -844,7 +863,12 @@ struct ProjectRemoveSheet: View {
         HubSheetScaffold(
             title: hub.t("projectRemoveTitle", ["name": item.config.displayName]),
             closeTitle: hub.t("cancel"),
-            onClose: onClose
+            onClose: { if !removing { onClose() } },
+            actionTitle: hub.t("projectRemove"),
+            actionRole: .destructive,
+            actionDisabled: removing,
+            loading: removing,
+            onAction: { Task { await confirmRemove() } }
         ) {
             Form {
                 if !formError.isEmpty {
@@ -857,20 +881,7 @@ struct ProjectRemoveSheet: View {
                         .foregroundStyle(p.text2)
                         .fixedSize(horizontal: false, vertical: true)
                     Toggle(hub.t("projectRemoveDeleteMirror"), isOn: $deleteMirror)
-                }
-
-                Section {
-                    Button(role: .destructive) {
-                        Task { await confirmRemove() }
-                    } label: {
-                        HubLoadingLabel(loading: removing) {
-                            Text(hub.t(removing ? "projectRemoving" : "projectRemove"))
-                                .frame(maxWidth: .infinity)
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(p.danger)
-                    .disabled(removing)
+                        .tint(p.sageInk)
                 }
             }
             .hubForm()

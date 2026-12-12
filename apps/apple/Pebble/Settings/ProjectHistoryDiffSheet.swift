@@ -27,6 +27,7 @@ struct ProjectHistoryDiffSheet: View {
     @State private var diffError = ""
 
     @State private var copiedNote = ""
+    @State private var copyFeedbackSeq = 0
 
     private var refOptions: [(String, String)] {
         (status ?? hub.projectStatus(for: item.id))?.inspectableRefs ?? []
@@ -90,6 +91,7 @@ struct ProjectHistoryDiffSheet: View {
                 Task { await loadLog() }
             }
         }
+        .sensoryFeedback(.success, trigger: copyFeedbackSeq)
     }
 
     private var logControlsSection: some View {
@@ -108,7 +110,7 @@ struct ProjectHistoryDiffSheet: View {
             }
 
             HubMenuPicker(
-                title: hub.t("projectHistoryLimitLabel", ["n": commitLimit]),
+                title: hub.t("projectHistoryCountLabel"),
                 selection: $commitLimit,
                 options: [
                     (20, hub.t("projectHistoryLimitLabel", ["n": 20])),
@@ -126,18 +128,19 @@ struct ProjectHistoryDiffSheet: View {
                     }
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.small)
+                .controlSize(platformControlSize)
                 .disabled(logLoading || selectedRef.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                 if !selectedRef.isEmpty {
                     Button {
                         copyToClipboard(selectedRef)
+                        copyFeedbackSeq += 1
                         copiedNote = hub.t("projectRefCopied")
                     } label: {
                         Label(hub.t("projectCopyRef"), systemImage: "doc.on.doc")
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(platformControlSize)
                 }
             }
         }
@@ -149,7 +152,7 @@ struct ProjectHistoryDiffSheet: View {
                 StatusText(text: logError)
             } else if logLoading && commits.isEmpty {
                 HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
+                    ProgressView().controlSize(platformInlineProgressControlSize)
                     Text(hub.t("loading"))
                         .font(AppFont.font(.secondary))
                         .foregroundStyle(p.mute)
@@ -169,13 +172,14 @@ struct ProjectHistoryDiffSheet: View {
                             Spacer(minLength: 8)
                             Button {
                                 copyToClipboard(commit.sha)
+                                copyFeedbackSeq += 1
                                 copiedNote = hub.t("projectShaCopied")
                             } label: {
                                 Text(commit.displayShortSha)
                                     .font(AppFont.font(.caption, design: .monospaced))
                             }
                             .buttonStyle(.bordered)
-                            .controlSize(.mini)
+                            .controlSize(platformControlSize)
                             .accessibilityLabel(hub.t("projectCopySha"))
                         }
 
@@ -222,22 +226,21 @@ struct ProjectHistoryDiffSheet: View {
             }
 
             FlowLayout(spacing: 8) {
+                let diffDisabled = diffLoading
+                    || fromRef.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || toRef.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 Button {
                     Task { await loadDiff() }
                 } label: {
                     HubLoadingLabel(loading: diffLoading) {
                         Label(hub.t("projectDiffTitle"), systemImage: "arrow.left.arrow.right")
-                            .foregroundStyle(diffLoading ? p.mute : p.card)
                     }
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(p.accent)
-                .controlSize(.small)
-                .disabled(
-                    diffLoading
-                        || fromRef.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        || toRef.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                )
+                .hubProminentForeground(disabled: diffDisabled)
+                .controlSize(platformControlSize)
+                .disabled(diffDisabled)
 
                 Button {
                     let oldFrom = fromRef
@@ -248,9 +251,11 @@ struct ProjectHistoryDiffSheet: View {
                     }
                 } label: {
                     Image(systemName: "arrow.up.arrow.down")
+                        .hubTouchTarget()
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.small)
+                .controlSize(platformControlSize)
+                .accessibilityLabel(hub.t("projectSwapRefs"))
                 .disabled(fromRef.isEmpty && toRef.isEmpty)
             }
         }
@@ -262,7 +267,7 @@ struct ProjectHistoryDiffSheet: View {
                 StatusText(text: diffError)
             } else if diffLoading && diffResult == nil {
                 HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
+                    ProgressView().controlSize(platformInlineProgressControlSize)
                     Text(hub.t("loading"))
                         .font(AppFont.font(.secondary))
                         .foregroundStyle(p.mute)
@@ -278,7 +283,7 @@ struct ProjectHistoryDiffSheet: View {
                     if diff.truncated == true {
                         Label(hub.t("projectDiffTruncated"), systemImage: "exclamationmark.triangle.fill")
                             .font(AppFont.font(.caption))
-                            .foregroundStyle(p.busy)
+                            .foregroundStyle(p.busyInk)
                     }
 
                     if !files.isEmpty {
@@ -317,11 +322,12 @@ struct ProjectHistoryDiffSheet: View {
 
                     if !patch.isEmpty {
                         ScrollView(.horizontal) {
-                            VStack(alignment: .leading, spacing: 1) {
+                            LazyVStack(alignment: .leading, spacing: 1) {
                                 ForEach(Array(patch.components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
                                     Text(line.isEmpty ? " " : line)
                                         .font(AppFont.font(.caption, design: .monospaced))
                                         .foregroundStyle(diffLineColor(line))
+                                        .textSelection(.enabled)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
                             }

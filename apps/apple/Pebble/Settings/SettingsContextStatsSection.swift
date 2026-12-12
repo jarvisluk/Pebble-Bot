@@ -6,7 +6,10 @@ extension SettingsContextTab {
         Button {
             refreshContextStats()
         } label: {
-            HubLoadingLabel(loading: busy == "ctx:refresh") { Text(hub.t("refresh")) }
+            HubLoadingLabel(loading: busy == "ctx:refresh") {
+                Text(hub.t("refresh"))
+                    .hubTouchTarget()
+            }
         }
         .buttonStyle(.borderless)
         .font(AppFont.font(.secondary))
@@ -60,10 +63,12 @@ extension SettingsContextTab {
 
     @ViewBuilder
     private func contextStatsKpiGrid(_ stats: ContextStatsSummary?) -> some View {
-        let cols = [
-            GridItem(.flexible(), spacing: 8),
-            GridItem(.flexible(), spacing: 8),
-        ]
+        let cols = dynamicTypeSize.isAccessibilitySize
+            ? [GridItem(.flexible(), spacing: 8)]
+            : [
+                GridItem(.flexible(), spacing: 8),
+                GridItem(.flexible(), spacing: 8),
+            ]
         let hitRateValue: String = {
             guard let stats, stats.cacheEvalCount > 0 else { return "—" }
             return formatHitRatePercent(stats.totalCacheHitRate)
@@ -135,7 +140,7 @@ extension SettingsContextTab {
             Text(label)
                 .font(AppFont.font(.caption))
                 .foregroundStyle(p.mute)
-                .lineLimit(1)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                 .minimumScaleFactor(0.85)
         }
         .padding(.horizontal, 12)

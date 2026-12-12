@@ -16,6 +16,7 @@ struct SettingsView: View {
     @State private var alertTargetTab: SettingsTab? = nil
     @State private var alertLeaveRequested = false
     @State private var saveErrorMessage: String? = nil
+    @State private var saveFeedbackSeq = 0
 
     var body: some View {
         Form {
@@ -54,10 +55,7 @@ struct SettingsView: View {
                     Button {
                         router.requestLeaveSettings = true
                     } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "chevron.left")
-                            Text(hub.t("back"))
-                        }
+                        Label(hub.t("back"), systemImage: "chevron.left")
                     }
                     .disabled(saving)
                 }
@@ -158,16 +156,20 @@ struct SettingsView: View {
                 showUnsavedAlert = true
             }
         }
+        .sensoryFeedback(.success, trigger: saveFeedbackSeq)
     }
 
     private func runSaveAction() async -> Bool {
+        hubDismissKeyboard()
         saving = true
         router.settingsSaving = true
         defer {
             saving = false
             router.settingsSaving = false
         }
-        return await router.settingsSaveAction?() ?? true
+        let ok = await router.settingsSaveAction?() ?? true
+        if ok { saveFeedbackSeq += 1 }
+        return ok
     }
 
     private func presentSaveError(afterAlertDismiss: Bool = false) async {

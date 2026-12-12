@@ -6,7 +6,10 @@ extension SettingsModelsTab {
         Button {
             recheckEnvironment()
         } label: {
-            HubLoadingLabel(loading: busy == "recheck") { Text(hub.t("enginesRecheck")) }
+            HubLoadingLabel(loading: busy == "recheck") {
+                Text(hub.t("enginesRecheck"))
+                    .hubTouchTarget()
+            }
         }
         .buttonStyle(.borderless)
         .font(AppFont.font(.secondary))
@@ -41,7 +44,12 @@ extension SettingsModelsTab {
                 }
                 if !available.isEmpty {
                     DisclosureGroup(hub.t("enginesMoreAvailable", ["n": available.count]), isExpanded: $moreEnginesOpen) {
-                        ForEach(available) { h in
+                        ForEach(Array(available.enumerated()), id: \.element.id) { idx, h in
+                            if idx > 0 {
+                                Rectangle()
+                                    .fill(p.s2)
+                                    .frame(height: 0.5)
+                            }
                             uninstalledEngineRow(h)
                         }
                     }
@@ -71,7 +79,8 @@ extension SettingsModelsTab {
                     HStack(spacing: 6) {
                         Circle()
                             .fill(authReady ? p.sageInk : needsLogin ? p.danger : p.mute.opacity(0.45))
-                            .frame(width: 7, height: 7)
+                            .frame(width: engineDotSize, height: engineDotSize)
+                            .accessibilityHidden(true)
                         Text(h.title)
                             .font(AppFont.font(.body, weight: .semibold))
                             .lineLimit(1)
@@ -93,30 +102,28 @@ extension SettingsModelsTab {
                     Button {
                         startHarnessLogin(h.id)
                     } label: {
-                        if loggingIn {
-                            HStack(spacing: 6) {
-                                ProgressView().controlSize(.small)
-                                Text(hub.t("engineLoggingIn"))
-                            }
-                        } else {
-                            Text(hub.t("engineLoginBtn"))
+                        HubLoadingLabel(loading: loggingIn) {
+                            Text(hub.t(loggingIn ? "engineLoggingIn" : "engineLoginBtn"))
                         }
                     }
-                    .buttonStyle(HubPrimaryButtonStyle())
+                    .buttonStyle(.borderedProminent)
+                    .tint(p.accent)
+                    .hubProminentForeground(disabled: loggingIn)
+                    .controlSize(platformControlSize)
                     .disabled(loggingIn)
                 }
             }
 
             if loggingIn {
-                HStack(spacing: 8) {
+                FlowLayout(spacing: 8) {
                     if let urlStr = loginTask?.loginUrl, let u = validatedExternalWebURL(urlStr) {
                         Button(hub.t("engineOpenLogin")) { openExternalURL(u) }
                             .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .controlSize(platformControlSize)
                     }
                     Button(hub.t("engineCheckLogin")) { pollHarnessLoginNow(h.id) }
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .controlSize(platformControlSize)
                 }
             }
 
@@ -167,23 +174,21 @@ extension SettingsModelsTab {
                     Button {
                         startHarnessInstall(h.id)
                     } label: {
-                        if installing {
-                            HStack(spacing: 6) {
-                                ProgressView().controlSize(.small)
-                                Text(hub.t("engineInstalling"))
-                            }
-                        } else {
-                            Text(hub.t("engineInstallBtn"))
+                        HubLoadingLabel(loading: installing) {
+                            Text(hub.t(installing ? "engineInstalling" : "engineInstallBtn"))
                         }
                     }
-                    .buttonStyle(HubPrimaryButtonStyle())
+                    .buttonStyle(.borderedProminent)
+                    .tint(p.accent)
+                    .hubProminentForeground(disabled: installing)
+                    .controlSize(platformControlSize)
                     .disabled(installing)
                 } else {
                     Button(isExpanded ? hub.t("collapse") : hub.t("engineManualInstall")) {
                         if isExpanded { expandedInstall.remove(h.id) } else { expandedInstall.insert(h.id) }
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(platformControlSize)
                 }
             }
 
@@ -203,6 +208,7 @@ extension SettingsModelsTab {
                     if !cmd.isEmpty {
                         Button(copiedKey == "eng-inst-\(h.id)" ? hub.t("copied") : hub.t("copy")) {
                             copyToClipboard(cmd)
+                            copyFeedbackSeq += 1
                             copiedKey = "eng-inst-\(h.id)"
                             Task {
                                 try? await Task.sleep(for: .milliseconds(1200))
@@ -210,13 +216,19 @@ extension SettingsModelsTab {
                             }
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .controlSize(platformControlSize)
                     }
                 }
                 if !urlStr.isEmpty, let u = validatedExternalWebURL(urlStr) {
-                    Button(hub.t("engineViewDocs")) { openExternalURL(u) }
-                        .buttonStyle(.borderless)
-                        .font(AppFont.font(.secondary))
+                    Button {
+                        openExternalURL(u)
+                    } label: {
+                        Text(hub.t("engineViewDocs"))
+                            .font(AppFont.font(.secondary))
+                            .frame(minHeight: platformMinHitTarget, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
                 }
             }
         }

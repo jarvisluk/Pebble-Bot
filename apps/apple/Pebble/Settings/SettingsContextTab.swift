@@ -4,6 +4,7 @@ struct SettingsContextTab: View {
     @Environment(HubStore.self) var hub
     @Environment(Router.self) private var router
     @Environment(\.palette) var p
+    @Environment(\.dynamicTypeSize) var dynamicTypeSize
 
     @Binding var error: String
     @Binding var saved: String
@@ -25,6 +26,8 @@ struct SettingsContextTab: View {
     @State var probeProvider = ""
     @State var probeModel = ""
     @State var busy = ""
+    @State private var harnessFeedbackSeq = 0
+    @State private var saveFeedbackSeq = 0
 
     var harnesses: [HarnessInfo] { settingsHarnessList(from: hub) }
     var installedHarnesses: [HarnessInfo] { installedHarnessList(from: hub) }
@@ -176,6 +179,8 @@ struct SettingsContextTab: View {
             .onChange(of: hub.settings?.sessionContext) { _, _ in sync() }
             .onChange(of: hub.settings?.defaultHarness) { _, _ in sync() }
             .onChange(of: hub.settings?.harnesses) { _, _ in sync() }
+            .sensoryFeedback(.selection, trigger: harnessFeedbackSeq)
+            .sensoryFeedback(.success, trigger: saveFeedbackSeq)
     }
 
     private var autoCompactSection: some View {
@@ -234,21 +239,25 @@ struct SettingsContextTab: View {
                             let selected = scAutoCompactHarnesses.contains(item.id)
                             if selected {
                                 Button {
+                                    harnessFeedbackSeq += 1
                                     toggleAutoCompactHarness(item.id)
                                 } label: {
                                     HStack(spacing: 4) {
                                         Image(systemName: "checkmark")
                                             .font(AppFont.font(.caption, weight: .semibold))
+                                            .accessibilityHidden(true)
                                         Text(item.label)
                                             .font(AppFont.font(.secondary, weight: .medium))
                                     }
-                                    .foregroundStyle(p.card)
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .tint(p.accent)
-                                .controlSize(.small)
+                                .hubProminentForeground()
+                                .controlSize(platformControlSize)
+                                .accessibilityAddTraits(.isSelected)
                             } else {
                                 Button {
+                                    harnessFeedbackSeq += 1
                                     toggleAutoCompactHarness(item.id)
                                 } label: {
                                     Text(item.label)
@@ -256,7 +265,7 @@ struct SettingsContextTab: View {
                                         .foregroundStyle(p.text2)
                                 }
                                 .buttonStyle(.bordered)
-                                .controlSize(.small)
+                                .controlSize(platformControlSize)
                             }
                         }
                     }
@@ -394,6 +403,7 @@ struct SettingsContextTab: View {
     }
 
     private func saveAll() async -> Bool {
+        hubDismissKeyboard()
         error = ""
         saved = ""
         let rmStr = scRecentMessages.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -449,6 +459,7 @@ struct SettingsContextTab: View {
             sync()
             router.updateSettingsDirty(for: .context, dirty: false)
             saved = hub.t("settingsSaved")
+            saveFeedbackSeq += 1
             return true
         } catch {
             self.error = errText(error, hub.t("saveFailed"))

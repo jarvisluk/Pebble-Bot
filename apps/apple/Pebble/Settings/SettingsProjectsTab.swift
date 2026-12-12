@@ -31,7 +31,7 @@ enum ProjectUI {
         case "diverged", "error":
             return (p.pink, p.pinkInk)
         case "busy", "deferred":
-            return (p.s1, p.busy)
+            return (p.s1, p.busyInk)
         default:
             return (p.s2, p.mute)
         }
@@ -144,50 +144,69 @@ struct SettingsProjectsTab: View {
                     Label(hub.t("projectNotSupported"), systemImage: "info.circle")
                         .foregroundStyle(p.mute)
                 }
-            } else if let item = selectedProject {
-                ProjectDetailSection(
-                    item: item,
-                    status: hub.projectStatus(for: item.id),
-                    isSyncing: hub.projectsSyncingIds.contains(item.id),
-                    isFetchingUpstream: fetchingUpstreamId == item.id,
-                    onBack: {
-                        selectedProjectId = nil
-                        error = ""
-                        saved = ""
-                    },
-                    onRefresh: {
-                        Task { await refreshDetail(item.id) }
-                    },
-                    onSync: { direction in
-                        Task { await runSync(item: item, direction: direction, fetchUpstream: item.config.hasUpstream) }
-                    },
-                    onFetchUpstream: {
-                        Task { await runFetchUpstream(item: item) }
-                    },
-                    onAttach: {
-                        activeSheet = .attach(item)
-                    },
-                    onCheckout: {
-                        activeSheet = .checkout(item)
-                    },
-                    onHistory: {
-                        activeSheet = .history(item)
-                    },
-                    onEdit: {
-                        activeSheet = .edit(item)
-                    },
-                    onRemove: {
-                        activeSheet = .remove(item)
-                    },
-                    onCopyText: { value, toastKey in
-                        copyToClipboard(value)
-                        error = ""
-                        saved = hub.t(toastKey)
-                    }
-                )
             } else {
                 listOverviewSection
                 listContentSection
+            }
+        }
+        .navigationDestination(item: $selectedProjectId) { id in
+            if let item = hub.projectItem(for: id) {
+                Form {
+                    ProjectDetailSection(
+                        item: item,
+                        status: hub.projectStatus(for: item.id),
+                        isSyncing: hub.projectsSyncingIds.contains(item.id),
+                        isFetchingUpstream: fetchingUpstreamId == item.id,
+                        pushedInNav: true,
+                        onBack: {
+                            selectedProjectId = nil
+                            error = ""
+                            saved = ""
+                        },
+                        onRefresh: {
+                            Task { await refreshDetail(item.id) }
+                        },
+                        onSync: { direction in
+                            Task { await runSync(item: item, direction: direction, fetchUpstream: item.config.hasUpstream) }
+                        },
+                        onFetchUpstream: {
+                            Task { await runFetchUpstream(item: item) }
+                        },
+                        onAttach: {
+                            activeSheet = .attach(item)
+                        },
+                        onCheckout: {
+                            activeSheet = .checkout(item)
+                        },
+                        onHistory: {
+                            activeSheet = .history(item)
+                        },
+                        onEdit: {
+                            activeSheet = .edit(item)
+                        },
+                        onRemove: {
+                            activeSheet = .remove(item)
+                        },
+                        onCopyText: { value, toastKey in
+                            copyToClipboard(value)
+                            error = ""
+                            saved = hub.t(toastKey)
+                        }
+                    )
+                }
+                .hubSettingsForm()
+                .navigationTitle(item.config.displayName)
+                .inlineNavTitle()
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            Task { await refreshDetail(item.id) }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .accessibilityLabel(hub.t("refresh"))
+                    }
+                }
             }
         }
         .task(id: "\(hub.isConnected)|\(hub.activeServerId ?? "")|\(hub.authToken)") {
@@ -231,11 +250,11 @@ struct SettingsProjectsTab: View {
                         activeSheet = .add
                     } label: {
                         Label(hub.t("projectAdd"), systemImage: "plus")
-                            .foregroundStyle(p.card)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(p.accent)
-                    .controlSize(.small)
+                    .hubProminentForeground()
+                    .controlSize(platformControlSize)
 
                     Button {
                         Task { await runSyncAll() }
@@ -245,7 +264,7 @@ struct SettingsProjectsTab: View {
                         }
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(platformControlSize)
                     .disabled(hub.projects.isEmpty || hub.projectsSyncingAll)
 
                     Button {
@@ -256,7 +275,7 @@ struct SettingsProjectsTab: View {
                         }
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(platformControlSize)
                     .disabled(hub.projectsLoading)
                 }
             }
@@ -269,7 +288,7 @@ struct SettingsProjectsTab: View {
         if hub.projectsLoading && hub.projects.isEmpty {
             Section {
                 HStack(spacing: 10) {
-                    ProgressView().controlSize(.small)
+                    ProgressView().controlSize(platformInlineProgressControlSize)
                     Text(hub.t("loading"))
                         .font(AppFont.font(.secondary))
                         .foregroundStyle(p.mute)
@@ -277,31 +296,22 @@ struct SettingsProjectsTab: View {
             }
         } else if hub.projects.isEmpty {
             Section {
-                VStack(alignment: .center, spacing: 10) {
-                    Image(systemName: "arrow.triangle.branch")
-                        .font(AppFont.font(.hero, weight: .medium))
-                        .foregroundStyle(p.mute)
-                    Text(hub.t("projectEmptyTitle"))
-                        .font(AppFont.font(.cardTitle, weight: .semibold))
-                        .foregroundStyle(p.text)
+                ContentUnavailableView {
+                    Label(hub.t("projectEmptyTitle"), systemImage: "arrow.triangle.branch")
+                } description: {
                     Text(hub.t("projectEmptyDesc"))
-                        .font(AppFont.font(.secondary))
-                        .foregroundStyle(p.mute)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
+                } actions: {
                     Button {
                         activeSheet = .add
                     } label: {
                         Label(hub.t("projectAdd"), systemImage: "plus")
-                            .foregroundStyle(p.card)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(p.accent)
+                    .hubProminentForeground()
                     .controlSize(.regular)
-                    .padding(.top, 4)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 16)
+                .padding(.vertical, 8)
             }
         } else {
             Section {
@@ -323,13 +333,13 @@ struct SettingsProjectsTab: View {
             ? (statusObj?.comparisons?.count ?? 0)
             : max(statusObj?.upstream?.branches?.count ?? 0, nodeBranchNames.count)
 
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 8) {
-                Button {
-                    error = ""
-                    saved = ""
-                    selectedProjectId = item.id
-                } label: {
+        return HStack(alignment: .top, spacing: 8) {
+            Button {
+                error = ""
+                saved = ""
+                selectedProjectId = item.id
+            } label: {
+                VStack(alignment: .leading, spacing: 8) {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
                             Text(item.config.displayName)
@@ -350,41 +360,13 @@ struct SettingsProjectsTab: View {
                                 .lineLimit(2)
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain)
 
-                HStack(spacing: 6) {
-                    Tag(
-                        text: isSyncing ? hub.t("projectSyncing") : ProjectUI.statusLabel(statusKey, hub: hub),
-                        bg: colors.bg,
-                        fg: colors.fg
-                    )
-                    Button {
-                        Task { await runSync(item: item, direction: "both", fetchUpstream: item.config.hasUpstream) }
-                    } label: {
-                        HubLoadingLabel(loading: isSyncing) {
-                            if compact {
-                                Image(systemName: "arrow.triangle.2.circlepath")
-                            } else {
-                                Text(hub.t("projectSyncNow"))
-                            }
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(isSyncing || hub.projectsSyncingAll)
-                    .accessibilityLabel(hub.t("projectSyncNow"))
-                }
-            }
-
-            Button {
-                error = ""
-                saved = ""
-                selectedProjectId = item.id
-            } label: {
-                VStack(alignment: .leading, spacing: 6) {
                     FlowLayout(spacing: 6) {
+                        Tag(
+                            text: isSyncing ? hub.t("projectSyncing") : ProjectUI.statusLabel(statusKey, hub: hub),
+                            bg: colors.bg,
+                            fg: colors.fg
+                        )
                         Tag(
                             text: hub.t(relayMode == "external" ? "projectBadgeExternal" : "projectBadgeHubMirror"),
                             bg: relayMode == "external" ? p.lilac : p.s1,
@@ -425,12 +407,31 @@ struct SettingsProjectsTab: View {
                         Image(systemName: "chevron.right")
                             .font(AppFont.font(.caption, weight: .semibold))
                             .foregroundStyle(p.mute)
+                            .accessibilityHidden(true)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(HubListRowButtonStyle(selected: false, cornerRadius: 12))
+
+            Button {
+                Task { await runSync(item: item, direction: "both", fetchUpstream: item.config.hasUpstream) }
+            } label: {
+                HubLoadingLabel(loading: isSyncing) {
+                    if compact {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .hubTouchTarget()
+                    } else {
+                        Text(hub.t("projectSyncNow"))
+                    }
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(platformControlSize)
+            .disabled(isSyncing || hub.projectsSyncingAll)
+            .accessibilityLabel(hub.t("projectSyncNow"))
         }
         .padding(.vertical, 2)
     }

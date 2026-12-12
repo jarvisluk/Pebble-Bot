@@ -77,54 +77,85 @@ struct SettingsGeneralTab: View {
         let channel = st?.config.channel ?? "stable"
 
         Section {
-            HStack(spacing: 8) {
+            let statusLabel: AnyView = {
                 if isApplying, let st {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(updateApplyingText(st))
-                            .font(AppFont.font(.secondary))
-                            .foregroundStyle(p.text)
-                        if (st.state == "draining" || st.state == "waiting_idle"), let drain = st.drain, drain.pendingInputs > 0 {
-                            Text(hub.t("updateDrainingPendingInputs", ["count": drain.pendingInputs]))
-                                .font(AppFont.font(.caption))
-                                .foregroundStyle(p.text2)
+                    return AnyView(
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(updateApplyingText(st))
+                                .font(AppFont.font(.secondary))
+                                .foregroundStyle(p.text)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if (st.state == "draining" || st.state == "waiting_idle"), let drain = st.drain, drain.pendingInputs > 0 {
+                                Text(hub.t("updateDrainingPendingInputs", ["count": drain.pendingInputs]))
+                                    .font(AppFont.font(.caption))
+                                    .foregroundStyle(p.text2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
-                    }
+                    )
                 } else if hasUpdate, let latest {
                     let verLabel = latest.tag.isEmpty ? "v\(latest.version)" : latest.tag
-                    Tag(text: hub.t("updateAvailableTag", ["version": verLabel]), bg: p.sage, fg: p.sageInk)
+                    return AnyView(Tag(text: hub.t("updateAvailableTag", ["version": verLabel]), bg: p.sage, fg: p.sageInk))
                 } else if st?.state == "error" {
-                    Text(updateErrorText(st))
-                        .font(AppFont.font(.secondary))
-                        .foregroundStyle(p.danger)
+                    return AnyView(
+                        Text(updateErrorText(st))
+                            .font(AppFont.font(.secondary))
+                            .foregroundStyle(p.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                    )
                 } else {
-                    Text(checkedStr.isEmpty ? hub.t("updateNeverChecked") : hub.t("updateUpToDate"))
-                        .font(AppFont.font(.body))
-                        .foregroundStyle(p.text2)
+                    return AnyView(
+                        Text(checkedStr.isEmpty ? hub.t("updateNeverChecked") : hub.t("updateUpToDate"))
+                            .font(AppFont.font(.body))
+                            .foregroundStyle(p.text2)
+                    )
                 }
-                Spacer()
+            }()
+
+            let statusAction: AnyView = {
                 if isApplying {
                     if st?.state == "restarting" {
-                        ProgressView().controlSize(.small)
-                    } else {
+                        return AnyView(ProgressView().controlSize(platformInlineProgressControlSize))
+                    }
+                    return AnyView(
                         HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
+                            ProgressView().controlSize(platformInlineProgressControlSize)
                             Button(hub.t("updateCancelBtn")) {
                                 Task { await hub.cancelUpdate() }
                             }
                             .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .controlSize(platformControlSize)
                         }
-                    }
+                    )
                 } else if checking {
-                    ProgressView().controlSize(.small)
+                    return AnyView(ProgressView().controlSize(platformInlineProgressControlSize))
                 } else {
-                    Button(hub.t("updateCheckBtn")) {
-                        Task { await hub.checkForUpdates() }
-                    }
-                    .buttonStyle(.borderless)
-                    .font(AppFont.font(.secondary, weight: .semibold))
-                    .foregroundStyle(p.text)
+                    return AnyView(
+                        Button {
+                            Task { await hub.checkForUpdates() }
+                        } label: {
+                            Text(hub.t("updateCheckBtn"))
+                                .font(AppFont.font(.secondary, weight: .semibold))
+                                .foregroundStyle(p.text)
+                                .frame(minHeight: platformMinHitTarget)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                    )
                 }
+            }()
+
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    statusLabel
+                    Spacer()
+                    statusAction
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    statusLabel
+                    statusAction
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             if !isApplying && hasUpdate && canSelfUpdate {
@@ -132,10 +163,11 @@ struct SettingsGeneralTab: View {
                     Task { await hub.applyUpdate() }
                 } label: {
                     Label(hub.t("updateApplyBtn"), systemImage: "arrow.down.circle")
-                        .foregroundStyle(p.card)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(p.accent)
+                .hubProminentForeground()
+                .controlSize(platformControlSize)
             }
 
             if hasUpdate, let latest, let url = validatedExternalWebURL(latest.url) {
@@ -147,7 +179,9 @@ struct SettingsGeneralTab: View {
                         Image(systemName: "arrow.up.right")
                             .font(AppFont.font(.caption, weight: .semibold))
                             .foregroundStyle(p.mute)
+                            .accessibilityHidden(true)
                     }
+                    .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
                     .contentShape(Rectangle())
                 }
             }
@@ -288,11 +322,16 @@ struct SettingsGeneralTab: View {
 
     private var aboutSection: some View {
         Section {
-            LabeledContent(hub.t("appVersionLbl"), value: platformAppVersionString)
-            LabeledContent(
-                hub.t("serverVersionLbl"),
-                value: formatVersionWithCommit(hub.serverInfo?.version, commit: hub.serverInfo?.commit)
-            )
+            LabeledContent(hub.t("appVersionLbl")) {
+                Text(platformAppVersionString)
+                    .foregroundStyle(p.text2)
+                    .textSelection(.enabled)
+            }
+            LabeledContent(hub.t("serverVersionLbl")) {
+                Text(formatVersionWithCommit(hub.serverInfo?.version, commit: hub.serverInfo?.commit))
+                    .foregroundStyle(p.text2)
+                    .textSelection(.enabled)
+            }
             Link(destination: URL(string: "https://github.com/jarvisluk/pebble")!) {
                 HStack {
                     Text(hub.t("openSourceLinkBtn"))
@@ -301,7 +340,9 @@ struct SettingsGeneralTab: View {
                     Image(systemName: "arrow.up.right")
                         .font(AppFont.font(.caption, weight: .semibold))
                         .foregroundStyle(p.mute)
+                        .accessibilityHidden(true)
                 }
+                .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
                 .contentShape(Rectangle())
             }
         } header: {

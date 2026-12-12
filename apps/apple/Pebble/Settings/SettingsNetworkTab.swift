@@ -22,11 +22,14 @@ struct SettingsNetworkTab: View {
     @State private var tsAuthKeyIn = ""
     @State private var tsControlUrlIn = ""
     @State private var busy = ""
+    @State private var copyFeedbackSeq = 0
+    @State private var selectionFeedbackSeq = 0
+    @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 8
 
     private var hostColor: Color {
         switch hub.connState {
-        case .connected: return hub.online ? p.sageInk : p.busy
-        case .connecting: return p.busy
+        case .connected: return hub.online ? p.sageInk : p.busyInk
+        case .connecting: return p.busyInk
         case .unauthorized, .error: return p.danger
         case .idle: return p.mute
         }
@@ -61,7 +64,7 @@ struct SettingsNetworkTab: View {
         guard let t = hub.tailcat else { return (hub.t("tailcatUnknown"), .secondary) }
         switch t.state {
         case "ready": return (hub.t("tailcatReady"), p.sageInk)
-        case "connecting": return (hub.t("tailcatConnecting"), p.busy)
+        case "connecting": return (hub.t("tailcatConnecting"), p.busyInk)
         case "disabled": return (hub.t("tailcatDisabled"), .secondary)
         default: return ((t.error ?? "").isEmpty ? hub.t("tailcatErr") : t.error!, p.danger)
         }
@@ -71,8 +74,8 @@ struct SettingsNetworkTab: View {
         guard let t = hub.hostTailscale else { return (hub.t("tailcatUnknown"), .secondary) }
         switch t.state {
         case "running": return (t.tailnet ?? hub.t("tailcatReady"), p.sageInk)
-        case "starting": return (hub.t("tsBinding"), p.busy)
-        case "needs_login": return (hub.t("tsNeedsLogin"), p.busy)
+        case "starting": return (hub.t("tsBinding"), p.busyInk)
+        case "needs_login": return (hub.t("tsNeedsLogin"), p.busyInk)
         case "disabled": return (hub.t("tailcatDisabled"), .secondary)
         default: return ((t.error ?? "").isEmpty ? hub.t("tailcatErr") : t.error!, p.danger)
         }
@@ -136,6 +139,8 @@ struct SettingsNetworkTab: View {
                     if tsBusy { _ = try? await hub.refreshHostTailscale() }
                 }
             }
+            .sensoryFeedback(.success, trigger: copyFeedbackSeq)
+            .sensoryFeedback(.selection, trigger: selectionFeedbackSeq)
     }
 
     @ViewBuilder
@@ -149,7 +154,7 @@ struct SettingsNetworkTab: View {
                         router.sheet = .connect(scan: false)
                     } label: {
                         HStack(spacing: 8) {
-                            Circle().fill(hostColor).frame(width: 8, height: 8)
+                            Circle().fill(hostColor).frame(width: dotSize, height: dotSize).accessibilityHidden(true)
                             Text(hostText).foregroundStyle(p.text).lineLimit(1)
                             Spacer()
                             Text(hub.t("switchHost")).foregroundStyle(p.mute)
@@ -161,7 +166,7 @@ struct SettingsNetworkTab: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
-                    HStack(spacing: 6) {
+                    FlowLayout(spacing: 6) {
                         Tag(
                             text: hub.isTailscale ? hub.t("tailscaleE2E") : hub.isTailcat ? hub.t("tailcatE2E") : hub.t("httpLan"),
                             bg: p.lilac,
@@ -223,6 +228,8 @@ struct SettingsNetworkTab: View {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .stroke(p.s2, lineWidth: 1)
             )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(hub.t("scanPairTitle"))
             Spacer()
         }
         .padding(.vertical, 4)
@@ -251,6 +258,7 @@ struct SettingsNetworkTab: View {
                 throw HubError(message: hub.t("copyPairLinkNoToken"))
             }
             copyToClipboard(full)
+            copyFeedbackSeq += 1
             return hub.t("pairLinkCopied")
         }
     }
@@ -260,7 +268,7 @@ struct SettingsNetworkTab: View {
         let canIncludeToken = hasToken && envRef.isEmpty
         let revealed = canIncludeToken && tcTokenShow ? buildPairingLink(baseLink, token: tcTokenVal) : nil
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
+            FlowLayout(spacing: 8) {
                 Text(hub.t(canIncludeToken ? "pairingLinkTitle" : "tunnelAddressTitle"))
                     .font(AppFont.font(.body, weight: .semibold))
                     .foregroundStyle(p.text)
@@ -269,7 +277,6 @@ struct SettingsNetworkTab: View {
                     bg: canIncludeToken ? p.sage : p.s2,
                     fg: canIncludeToken ? p.sageInk : p.text2
                 )
-                Spacer()
             }
 
             if canIncludeToken {
@@ -286,19 +293,22 @@ struct SettingsNetworkTab: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
-                HStack(spacing: 8) {
-                    Spacer()
+                FlowLayout(spacing: 8) {
                     Button(tcTokenShow ? hub.t("hide") : hub.t("show")) {
+                        selectionFeedbackSeq += 1
                         toggleTokenReveal()
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(platformControlSize)
                     .disabled(busy == "tc:reveal")
 
                     Button(hub.t("copyPairLink")) {
                         copyFullPairingLink(baseLink, busyKey: busyKey)
                     }
-                    .buttonStyle(HubPrimaryButtonStyle())
+                    .buttonStyle(.borderedProminent)
+                    .tint(p.accent)
+                    .hubProminentForeground(disabled: busy == busyKey)
+                    .controlSize(platformControlSize)
                     .disabled(busy == busyKey)
                 }
             } else {
@@ -319,52 +329,64 @@ struct SettingsNetworkTab: View {
         let tc = tailcatStatusView
         let state = hub.tailcat?.state ?? "disabled"
         let isOn = state == "ready" || state == "connecting"
+        let isErr = state != "ready" && state != "connecting" && state != "disabled" && hub.tailcat != nil
         let hasTok = hub.tailcat?.hasToken == true
         let envRef = hub.tailcat?.tokenEnvRef ?? ""
 
         return Section {
-            HStack(spacing: 8) {
-                Text(hub.t("tunnelState"))
-                Text("·").foregroundStyle(.secondary)
-                Text(tc.text).foregroundStyle(tc.color)
-                Spacer()
-                if busy == "tc:toggle" {
-                    ProgressView().controlSize(.small)
-                }
-                Toggle("", isOn: Binding(
-                    get: { isOn },
-                    set: { next in
-                        if next {
-                            run("tc:toggle", "opFailed") {
-                                var body: [String: Any] = ["enabled": true]
-                                let tok = tcTokenIn.trimmingCharacters(in: .whitespacesAndNewlines)
-                                if !tok.isEmpty { body["apiToken"] = tok }
-                                let res = try await hub.setTailcat(body)
-                                tcTokenIn = ""
-                                if let issued = res.apiToken, !issued.isEmpty {
-                                    tcTokenVal = issued
-                                    tcTokenShow = true
-                                }
-                                tcQRVersion += 1
-                                return nil
-                            }
-                        } else {
-                            confirm = ConfirmItem(title: hub.t("remoteDisableTitle"), message: hub.t("remoteDisableDesc")) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(hub.t("tunnelState"))
+                    if !isErr {
+                        Text("·").foregroundStyle(.secondary)
+                        Text(tc.text).foregroundStyle(tc.color).lineLimit(1)
+                    }
+                    Spacer()
+                    if busy == "tc:toggle" {
+                        ProgressView().controlSize(platformInlineProgressControlSize)
+                    }
+                    Toggle("", isOn: Binding(
+                        get: { isOn },
+                        set: { next in
+                            selectionFeedbackSeq += 1
+                            if next {
                                 run("tc:toggle", "opFailed") {
-                                    _ = try await hub.setTailcat(["enabled": false])
-                                    tcQRData = nil
+                                    var body: [String: Any] = ["enabled": true]
+                                    let tok = tcTokenIn.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if !tok.isEmpty { body["apiToken"] = tok }
+                                    let res = try await hub.setTailcat(body)
+                                    tcTokenIn = ""
+                                    if let issued = res.apiToken, !issued.isEmpty {
+                                        tcTokenVal = issued
+                                        tcTokenShow = true
+                                    }
+                                    tcQRVersion += 1
                                     return nil
+                                }
+                            } else {
+                                confirm = ConfirmItem(title: hub.t("remoteDisableTitle"), message: hub.t("remoteDisableDesc")) {
+                                    run("tc:toggle", "opFailed") {
+                                        _ = try await hub.setTailcat(["enabled": false])
+                                        tcQRData = nil
+                                        return nil
+                                    }
                                 }
                             }
                         }
-                    }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .tint(p.sageInk)
-                .controlSize(platformSwitchControlSize)
-                .disabled(busy == "tc:toggle")
-                .accessibilityLabel(hub.t("hostRemoteAccess"))
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(p.sageInk)
+                    .controlSize(platformSwitchControlSize)
+                    .disabled(busy == "tc:toggle")
+                    .accessibilityLabel(hub.t("hostRemoteAccess"))
+                }
+                if isErr {
+                    Text(tc.text)
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(tc.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             if state == "ready" {
@@ -375,21 +397,38 @@ struct SettingsNetworkTab: View {
             }
 
             if !isOn && !hasTok {
-                TextField(hub.t("accessTokenOptional"), text: $tcTokenIn, prompt: Text(hub.t("accessTokenPh")))
+                SecureField(hub.t("accessTokenOptional"), text: $tcTokenIn, prompt: Text(hub.t("accessTokenPh")))
                     .monoInput()
+                    .frame(minHeight: platformMinHitTarget)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
 
             if hasTok {
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 6) {
-                        Text(envRef.isEmpty ? hub.t("accessTokenReusable") : hub.t("accessTokenEnv"))
-                        Spacer()
-                        if envRef.isEmpty {
+                    Text(envRef.isEmpty ? hub.t("accessTokenReusable") : hub.t("accessTokenEnv"))
+
+                    if !envRef.isEmpty {
+                        Text(hub.t("accessTokenEnvHint", ["ref": envRef]))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text(tcTokenShow && !tcTokenVal.isEmpty ? tcTokenVal : String(repeating: "•", count: 24))
+                            .font(AppFont.font(.caption, design: .monospaced))
+                            .foregroundStyle(p.text2)
+                            .textSelection(.enabled)
+                        Text(hub.t("accessTokenStandaloneHint"))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(.secondary)
+
+                        FlowLayout(spacing: 8) {
                             Button(tcTokenShow ? hub.t("hide") : hub.t("show")) {
+                                selectionFeedbackSeq += 1
                                 toggleTokenReveal()
                             }
                             .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .controlSize(platformControlSize)
                             .disabled(busy == "tc:reveal")
 
                             Button(hub.t("copy")) {
@@ -398,13 +437,14 @@ struct SettingsNetworkTab: View {
                                     tcTokenVal = tok
                                     if !tok.isEmpty {
                                         copyToClipboard(tok)
+                                        copyFeedbackSeq += 1
                                         return hub.t("tokenCopied")
                                     }
                                     return nil
                                 }
                             }
                             .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .controlSize(platformControlSize)
                             .disabled(busy == "tc:copy")
 
                             Button(hub.t("resetToken"), role: .destructive) {
@@ -425,23 +465,9 @@ struct SettingsNetworkTab: View {
                                 }
                             }
                             .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .controlSize(platformControlSize)
                             .disabled(busy == "tc:reset")
                         }
-                    }
-
-                    if !envRef.isEmpty {
-                        Text(hub.t("accessTokenEnvHint", ["ref": envRef]))
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text(tcTokenShow && !tcTokenVal.isEmpty ? tcTokenVal : String(repeating: "•", count: 24))
-                            .font(AppFont.font(.caption, design: .monospaced))
-                            .foregroundStyle(p.text2)
-                            .textSelection(.enabled)
-                        Text(hub.t("accessTokenStandaloneHint"))
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -456,96 +482,136 @@ struct SettingsNetworkTab: View {
         let ts = hostTailscaleStatusView
         let state = hub.hostTailscale?.state ?? "disabled"
         let isOn = state == "running" || state == "starting" || state == "needs_login"
+        let isErr = !isOn && state != "disabled" && hub.hostTailscale != nil
         let authEnv = hub.hostTailscale?.authKeyEnvRef ?? ""
 
         return Section {
-            HStack(spacing: 8) {
-                Text(hub.t("tsNetwork"))
-                Text("·").foregroundStyle(.secondary)
-                Text(ts.text).foregroundStyle(ts.color)
-                Spacer()
-                if busy == "ts:toggle" {
-                    ProgressView().controlSize(.small)
-                }
-                Toggle("", isOn: Binding(
-                    get: { isOn },
-                    set: { next in
-                        if next {
-                            run("ts:toggle", "opFailed") {
-                                var body: [String: Any] = ["enabled": true]
-                                let hn = tsHostnameIn.trimmingCharacters(in: .whitespacesAndNewlines)
-                                let cu = tsControlUrlIn.trimmingCharacters(in: .whitespacesAndNewlines)
-                                let ak = tsAuthKeyIn.trimmingCharacters(in: .whitespacesAndNewlines)
-                                let tok = tcTokenIn.trimmingCharacters(in: .whitespacesAndNewlines)
-                                if !hn.isEmpty { body["hostname"] = hn }
-                                if !cu.isEmpty { body["controlUrl"] = cu }
-                                if !ak.isEmpty { body["authKey"] = ak }
-                                if !tok.isEmpty { body["apiToken"] = tok }
-                                let res = try await hub.setHostTailscale(body)
-                                tsAuthKeyIn = ""
-                                if let issued = res.apiToken, !issued.isEmpty {
-                                    tcTokenVal = issued
-                                    tcTokenShow = true
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(hub.t("tsNetwork"))
+                    if !isErr {
+                        Text("·").foregroundStyle(.secondary)
+                        Text(ts.text).foregroundStyle(ts.color).lineLimit(1)
+                    }
+                    Spacer()
+                    if busy == "ts:toggle" {
+                        ProgressView().controlSize(platformInlineProgressControlSize)
+                    }
+                    Toggle("", isOn: Binding(
+                        get: { isOn },
+                        set: { next in
+                            selectionFeedbackSeq += 1
+                            if next {
+                                run("ts:toggle", "opFailed") {
+                                    var body: [String: Any] = ["enabled": true]
+                                    let hn = tsHostnameIn.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    let cu = tsControlUrlIn.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    let ak = tsAuthKeyIn.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    let tok = tcTokenIn.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if !hn.isEmpty { body["hostname"] = hn }
+                                    if !cu.isEmpty { body["controlUrl"] = cu }
+                                    if !ak.isEmpty { body["authKey"] = ak }
+                                    if !tok.isEmpty { body["apiToken"] = tok }
+                                    let res = try await hub.setHostTailscale(body)
+                                    tsAuthKeyIn = ""
+                                    if let issued = res.apiToken, !issued.isEmpty {
+                                        tcTokenVal = issued
+                                        tcTokenShow = true
+                                    }
+                                    tsQRVersion += 1
+                                    return nil
                                 }
-                                tsQRVersion += 1
-                                return nil
-                            }
-                        } else {
-                            run("ts:toggle", "opFailed") {
-                                _ = try await hub.setHostTailscale(["enabled": false])
-                                tsQRData = nil
-                                return nil
+                            } else {
+                                run("ts:toggle", "opFailed") {
+                                    _ = try await hub.setHostTailscale(["enabled": false])
+                                    tsQRData = nil
+                                    return nil
+                                }
                             }
                         }
-                    }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .tint(p.sageInk)
-                .controlSize(platformSwitchControlSize)
-                .disabled(busy == "ts:toggle")
-                .accessibilityLabel(hub.t("tsHostStatus"))
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(p.sageInk)
+                    .controlSize(platformSwitchControlSize)
+                    .disabled(busy == "ts:toggle")
+                    .accessibilityLabel(hub.t("tsHostStatus"))
+                }
+                if isErr {
+                    Text(ts.text)
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(ts.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             if state == "needs_login", let auth = hub.hostTailscale?.authUrl, !auth.isEmpty {
-                HStack(spacing: 8) {
+                FlowLayout(spacing: 8) {
                     if let url = validatedExternalWebURL(auth) {
                         Button(hub.t("tsOpenLogin")) { openExternalURL(url) }
-                            .buttonStyle(HubPrimaryButtonStyle())
+                            .buttonStyle(.borderedProminent)
+                            .tint(p.accent)
+                            .hubProminentForeground()
+                            .controlSize(platformControlSize)
                     }
                     Button(hub.t("tsCopyLoginUrl")) {
                         copyToClipboard(auth)
+                        copyFeedbackSeq += 1
                         saved = hub.t("tsLoginUrlCopied")
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(platformControlSize)
                 }
             }
 
             if state == "running" {
                 qrCardView(tsQRData)
                 let hostDesc = hub.hostTailscale?.dnsName?.isEmpty == false ? hub.hostTailscale?.dnsName : hub.hostTailscale?.ip
-                HStack(spacing: 8) {
-                    if let hostDesc, !hostDesc.isEmpty {
-                        let suffix = (hub.hostTailscale?.dnsName?.isEmpty == false && !(hub.hostTailscale?.ip ?? "").isEmpty) ? " (\(hub.hostTailscale!.ip!))" : ""
-                        Text(hostDesc + suffix)
-                            .font(AppFont.font(.caption, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                    }
-                    Spacer()
-                    Button(hub.t("tsLogout"), role: .destructive) {
-                        confirm = ConfirmItem(title: hub.t("tsLogoutTitle"), message: hub.t("tsLogoutDesc")) {
-                            run("ts:logout", "opFailed") {
-                                _ = try await hub.setHostTailscale(["logout": true])
-                                tsQRData = nil
-                                return nil
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        if let hostDesc, !hostDesc.isEmpty {
+                            let suffix = (hub.hostTailscale?.dnsName?.isEmpty == false && !(hub.hostTailscale?.ip ?? "").isEmpty) ? " (\(hub.hostTailscale!.ip!))" : ""
+                            Text(hostDesc + suffix)
+                                .font(AppFont.font(.caption, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                        Spacer()
+                        Button(hub.t("tsLogout"), role: .destructive) {
+                            confirm = ConfirmItem(title: hub.t("tsLogoutTitle"), message: hub.t("tsLogoutDesc")) {
+                                run("ts:logout", "opFailed") {
+                                    _ = try await hub.setHostTailscale(["logout": true])
+                                    tsQRData = nil
+                                    return nil
+                                }
                             }
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .disabled(busy == "ts:logout")
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(busy == "ts:logout")
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let hostDesc, !hostDesc.isEmpty {
+                            let suffix = (hub.hostTailscale?.dnsName?.isEmpty == false && !(hub.hostTailscale?.ip ?? "").isEmpty) ? " (\(hub.hostTailscale!.ip!))" : ""
+                            Text(hostDesc + suffix)
+                                .font(AppFont.font(.caption, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                        Button(hub.t("tsLogout"), role: .destructive) {
+                            confirm = ConfirmItem(title: hub.t("tsLogoutTitle"), message: hub.t("tsLogoutDesc")) {
+                                run("ts:logout", "opFailed") {
+                                    _ = try await hub.setHostTailscale(["logout": true])
+                                    tsQRData = nil
+                                    return nil
+                                }
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .disabled(busy == "ts:logout")
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if let link = hub.hostTailscale?.link, !link.isEmpty {
                     pairingLinkBlock(
@@ -560,35 +626,30 @@ struct SettingsNetworkTab: View {
             DisclosureGroup(hub.t("tsAdvanced"), isExpanded: $tsAdvOpen) {
                 VStack(alignment: .leading, spacing: 10) {
                     HubFormField(label: hub.t("tsHostname")) {
-                        TextField("", text: $tsHostnameIn, prompt: Text(hub.t("tsHostnamePh")))
+                        TextField(hub.t("tsHostname"), text: $tsHostnameIn, prompt: Text(hub.t("tsHostnamePh")))
                             .monoInput()
+                            .frame(minHeight: platformMinHitTarget)
                             .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .background(
-                                Color.primary.opacity(p.dark ? 0.07 : 0.045),
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            )
+                            .padding(.vertical, 6)
+                            .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
-                    HubFormField(label: "Auth Key") {
-                        SecureField("", text: $tsAuthKeyIn, prompt: Text(hub.t("tsAuthKeyPh")))
+                    HubFormField(label: hub.t("tsAuthKeyLabel")) {
+                        SecureField(hub.t("tsAuthKeyLabel"), text: $tsAuthKeyIn, prompt: Text(hub.t("tsAuthKeyPh")))
                             .monoInput()
+                            .frame(minHeight: platformMinHitTarget)
                             .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .background(
-                                Color.primary.opacity(p.dark ? 0.07 : 0.045),
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            )
+                            .padding(.vertical, 6)
+                            .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             .disabled(!authEnv.isEmpty)
                     }
-                    HubFormField(label: "Control URL") {
-                        TextField("", text: $tsControlUrlIn, prompt: Text(hub.t("tsControlUrlPh")))
+                    HubFormField(label: hub.t("tsControlUrlLabel")) {
+                        TextField(hub.t("tsControlUrlLabel"), text: $tsControlUrlIn, prompt: Text(hub.t("tsControlUrlPh")))
                             .monoInput()
+                            .urlKeyboard()
+                            .frame(minHeight: platformMinHitTarget)
                             .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .background(
-                                Color.primary.opacity(p.dark ? 0.07 : 0.045),
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            )
+                            .padding(.vertical, 6)
+                            .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                 }
                 .padding(.top, 8)
@@ -619,10 +680,9 @@ struct SettingsNetworkTab: View {
                     let workspaces = node.workspaces ?? []
                     let activeCount = node.activeTaskIds?.count ?? 0
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 8) {
-                            Text(node.name ?? node.id)
-                                .font(AppFont.font(.body, weight: .semibold))
-                            Spacer()
+                        let nameTxt = Text(node.name ?? node.id)
+                            .font(AppFont.font(.body, weight: .semibold))
+                        let nodeTags = FlowLayout(spacing: 6) {
                             if activeCount > 0 {
                                 Tag(text: hub.t("nodeActiveTasks", ["n": activeCount]), bg: p.sage, fg: p.sageInk)
                             }
@@ -630,6 +690,18 @@ struct SettingsNetworkTab: View {
                                 Tag(text: hub.t("nodeOutdatedTag"), bg: p.pink, fg: p.pinkInk)
                             }
                             Tag(text: on ? hub.t("online") : hub.t("offline"), bg: on ? p.sage : p.s2, fg: on ? p.sageInk : .secondary)
+                        }
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                nameTxt
+                                Spacer()
+                                nodeTags
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                nameTxt
+                                nodeTags
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         Text("\(node.os ?? "")/\(node.arch ?? "")\((node.hostname ?? "").isEmpty ? "" : " · \(node.hostname!)")")
                             .font(AppFont.font(.caption, design: .monospaced))
@@ -645,24 +717,21 @@ struct SettingsNetworkTab: View {
                                 .foregroundStyle(.secondary)
                         }
                         if !perms.isEmpty || (on && perms.contains("desktop")) {
-                            HStack(spacing: 6) {
-                                FlowLayout(spacing: 6) {
-                                    ForEach(perms, id: \.self) { perm in
-                                        let isAgent = perm == "agent"
-                                        Tag(
-                                            text: permLabels[perm] ?? perm,
-                                            bg: isAgent ? p.lilac : p.s1,
-                                            fg: isAgent ? p.lilacInk : .secondary
-                                        )
-                                    }
+                            FlowLayout(spacing: 8) {
+                                ForEach(perms, id: \.self) { perm in
+                                    let isAgent = perm == "agent"
+                                    Tag(
+                                        text: permLabels[perm] ?? perm,
+                                        bg: isAgent ? p.lilac : p.s1,
+                                        fg: isAgent ? p.lilacInk : .secondary
+                                    )
                                 }
-                                Spacer(minLength: 4)
                                 if on && perms.contains("desktop") {
                                     Button(hub.t("openDesktop")) {
                                         router.openDesktop(node.id)
                                     }
                                     .buttonStyle(.bordered)
-                                    .controlSize(.small)
+                                    .controlSize(platformControlSize)
                                 }
                             }
                         }
@@ -731,8 +800,10 @@ struct SettingsNetworkTab: View {
                     Task { await loadAll() }
                 } label: {
                     Image(systemName: "arrow.clockwise")
+                        .hubTouchTarget()
                 }
                 .buttonStyle(.borderless)
+                .accessibilityLabel(hub.t("refresh"))
             }
         }
     }

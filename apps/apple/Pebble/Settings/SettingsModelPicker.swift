@@ -65,6 +65,7 @@ struct ModelPickerSheet: View {
     @Environment(\.palette) private var p
     @Environment(\.hubCompact) private var compact
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var title: String
     var harnesses: [HarnessInfo]
@@ -83,6 +84,7 @@ struct ModelPickerSheet: View {
     @State private var loadingHarnesses: Set<String> = []
     @State private var searchQuery = ""
     @State private var err = ""
+    @ScaledMetric(relativeTo: .caption) private var harnessDotSize: CGFloat = 6
 
     private var accent: Color { accentColor ?? p.accent }
 
@@ -253,7 +255,7 @@ struct ModelPickerSheet: View {
                 Spacer(minLength: 6)
                 if isLoading {
                     ProgressView()
-                        .controlSize(.mini)
+                        .controlSize(platformInlineProgressControlSize)
                 } else {
                     Button {
                         Task { await loadModels(for: harness.id, force: true) }
@@ -261,6 +263,7 @@ struct ModelPickerSheet: View {
                         Image(systemName: "arrow.clockwise")
                             .font(AppFont.font(.caption, weight: .medium))
                             .foregroundStyle(p.mute)
+                            .hubTouchTarget()
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(hub.t("refresh"))
@@ -307,7 +310,8 @@ struct ModelPickerSheet: View {
                 if isSelectedHarness {
                     Circle()
                         .fill(accent)
-                        .frame(width: 6, height: 6)
+                        .frame(width: harnessDotSize, height: harnessDotSize)
+                        .accessibilityHidden(true)
                 }
                 if !catalog.isEmpty {
                     Text("\(catalog.count)")
@@ -317,7 +321,7 @@ struct ModelPickerSheet: View {
                 Spacer(minLength: 6)
                 if isLoading {
                     ProgressView()
-                        .controlSize(.mini)
+                        .controlSize(platformInlineProgressControlSize)
                 }
             }
         }
@@ -391,7 +395,7 @@ struct ModelPickerSheet: View {
 
         if hasLoadingRow {
             HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
+                ProgressView().controlSize(platformInlineProgressControlSize)
                 Text(hub.t("loading"))
                     .font(AppFont.font(.secondary))
                     .foregroundStyle(p.mute)
@@ -414,17 +418,22 @@ struct ModelPickerSheet: View {
                     Label(hub.t("refresh"), systemImage: "arrow.clockwise")
                         .font(AppFont.font(.caption, weight: .medium))
                         .foregroundStyle(p.text2)
+                        .frame(minHeight: platformMinHitTarget)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
             .padding(.vertical, insideDisclosure ? 6 : 0)
         } else {
             let preferredLevel = activeThinkingMatch?.variant.level
-            ForEach(filtered) { group in
+            ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, group in
                 let matchesGroup = !draftModel.isEmpty
                     && (draftModel == group.id || group.variants.contains { $0.modelId == draftModel })
                 let isSelected = matchesGroup && (orderedHarnesses.count == 1 || draftHarness == harness.id)
                 let routePrefix = splitModelRoutePrefix(group.id).prefix
+                if insideDisclosure && (idx > 0 || showDefaultRow || savedCustomModel != nil) {
+                    Rectangle().fill(p.s2).frame(height: 0.5)
+                }
                 modelOptionRow(
                     title: resolveGroupDisplayName(group, displayNames: names),
                     subtitle: routePrefix.isEmpty ? nil : routePrefix,
@@ -439,6 +448,9 @@ struct ModelPickerSheet: View {
         }
 
         if showCustomQueryRow {
+            if insideDisclosure {
+                Rectangle().fill(p.s2).frame(height: 0.5)
+            }
             customQueryRow(insideDisclosure: insideDisclosure)
         }
     }
@@ -452,7 +464,7 @@ struct ModelPickerSheet: View {
                 Text(hub.t("defaultModelLabel"))
                     .font(AppFont.font(.body, weight: isSelected ? .semibold : .regular))
                     .foregroundStyle(p.text)
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                 if !displaySubtitle.isEmpty {
                     Text(displaySubtitle)
                         .font(AppFont.font(.caption))
@@ -465,11 +477,14 @@ struct ModelPickerSheet: View {
                     Image(systemName: "checkmark")
                         .font(AppFont.font(.secondary, weight: .semibold))
                         .foregroundStyle(accent)
+                        .accessibilityHidden(true)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
             .padding(.vertical, insideDisclosure ? 6 : 0)
+            .contentShape(Rectangle())
         }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func customQueryRow(insideDisclosure: Bool) -> some View {
@@ -481,21 +496,25 @@ struct ModelPickerSheet: View {
                 Image(systemName: "plus.circle")
                     .font(AppFont.font(.secondary))
                     .foregroundStyle(accent)
+                    .accessibilityHidden(true)
                 Text(hub.t("useCustomModel", ["model": trimmedQuery]))
                     .font(AppFont.font(.secondary, weight: .medium))
                     .foregroundStyle(p.text)
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                     .truncationMode(.middle)
                 Spacer(minLength: 8)
                 if isSelected {
                     Image(systemName: "checkmark")
                         .font(AppFont.font(.secondary, weight: .semibold))
                         .foregroundStyle(accent)
+                        .accessibilityHidden(true)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
             .padding(.vertical, insideDisclosure ? 6 : 0)
+            .contentShape(Rectangle())
         }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func modelOptionRow(
@@ -511,7 +530,7 @@ struct ModelPickerSheet: View {
                     Text(title)
                         .font(AppFont.font(.body, weight: isSelected ? .semibold : .regular))
                         .foregroundStyle(p.text)
-                        .lineLimit(1)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                         .truncationMode(.tail)
                     if let subtitle, !subtitle.isEmpty {
                         Text(subtitle)
@@ -526,11 +545,14 @@ struct ModelPickerSheet: View {
                     Image(systemName: "checkmark")
                         .font(AppFont.font(.secondary, weight: .semibold))
                         .foregroundStyle(accent)
+                        .accessibilityHidden(true)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
             .padding(.vertical, insideDisclosure ? 6 : 0)
+            .contentShape(Rectangle())
         }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func groupedCatalogModels(for harnessId: String) -> [GroupedModel] {
@@ -669,6 +691,7 @@ struct ModelFieldRow: View {
                             .foregroundStyle(p.text)
                             .lineLimit(1)
                             .truncationMode(.tail)
+                            .layoutPriority(1)
                         if let lvl = display.thinkingLevel, !lvl.isEmpty {
                             Text(hub.t("thinkingLevel_\(lvl)"))
                                 .font(AppFont.font(.caption, weight: .medium))
@@ -681,10 +704,15 @@ struct ModelFieldRow: View {
                             .foregroundStyle(p.mute)
                             .lineLimit(1)
                             .truncationMode(.tail)
+                            .layoutPriority(1)
                     }
                     Spacer(minLength: 4)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(AppFont.font(.caption, weight: .medium))
+                        .foregroundStyle(p.text2)
+                        .accessibilityHidden(true)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -699,29 +727,15 @@ struct ModelFieldRow: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(AppFont.font(.secondary))
                         .foregroundStyle(p.mute)
+                        .hubTouchTarget()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(hub.t("clear"))
             }
-
-            Button {
-                showPicker = true
-            } label: {
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(AppFont.font(.caption, weight: .medium))
-                    .foregroundStyle(p.text2)
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityHidden(true)
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(
-            Color.primary.opacity(p.dark ? 0.07 : 0.045),
-            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-        )
+        .padding(.vertical, 4)
+        .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .popover(isPresented: $showPicker) {
             ModelPickerSheet(
                 title: title,
@@ -788,6 +802,7 @@ struct GlobalModelFieldRow: View {
                             .foregroundStyle(p.text)
                             .lineLimit(1)
                             .truncationMode(.tail)
+                            .layoutPriority(1)
                         if let lvl = display.thinkingLevel, !lvl.isEmpty {
                             Text(hub.t("thinkingLevel_\(lvl)"))
                                 .font(AppFont.font(.caption, weight: .medium))
@@ -800,10 +815,15 @@ struct GlobalModelFieldRow: View {
                             .foregroundStyle(p.mute)
                             .lineLimit(1)
                             .truncationMode(.tail)
+                            .layoutPriority(1)
                     }
                     Spacer(minLength: 4)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(AppFont.font(.caption, weight: .medium))
+                        .foregroundStyle(p.text2)
+                        .accessibilityHidden(true)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -818,29 +838,15 @@ struct GlobalModelFieldRow: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(AppFont.font(.secondary))
                         .foregroundStyle(p.mute)
+                        .hubTouchTarget()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(hub.t("clear"))
             }
-
-            Button {
-                showPicker = true
-            } label: {
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(AppFont.font(.caption, weight: .medium))
-                    .foregroundStyle(p.text2)
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityHidden(true)
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(
-            Color.primary.opacity(p.dark ? 0.07 : 0.045),
-            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-        )
+        .padding(.vertical, 4)
+        .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .popover(isPresented: $showPicker) {
             ModelPickerSheet(
                 title: title,
