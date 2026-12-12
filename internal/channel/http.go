@@ -103,8 +103,9 @@ type HTTPServer struct {
 	v2MaxViewers int
 	v2LocalHooks *desktopV2LocalHooks
 
-	meshBridgeMu sync.Mutex
-	meshBridge   *DesktopMeshBridge
+	meshBridgeMu     sync.Mutex
+	meshBridgeClosed bool
+	meshBridge       *DesktopMeshBridge
 
 	startedAt         time.Time
 	healthNowFn       func() time.Time

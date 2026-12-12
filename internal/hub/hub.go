@@ -342,6 +342,7 @@ type Hub struct {
 	durableEngine   *durable.Engine
 	durableLeases   map[string]durable.Lease
 
+	meshStartMu    sync.Mutex
 	meshMu         sync.Mutex
 	meshClosed     bool
 	meshIdentity   *mesh.Identity

@@ -215,8 +215,11 @@ func (h *Hub) StartMesh() error {
 		return nil
 	}
 
+	h.meshStartMu.Lock()
+	defer h.meshStartMu.Unlock()
+
 	h.meshMu.Lock()
-	if h.meshClosed {
+	if h.meshClosed || h.isClosed() {
 		h.meshMu.Unlock()
 		return ErrHubClosed
 	}
@@ -246,6 +249,7 @@ func (h *Hub) StartMesh() error {
 	}
 
 	evLog := h.EventLog()
+	openedEvLog := false
 	if evLog == nil {
 		evPath := ":memory:"
 		if stateDir != "" {
@@ -256,6 +260,7 @@ func (h *Hub) StartMesh() error {
 			h.setMeshStartError(err)
 			return fmt.Errorf("open mesh eventlog: %w", err)
 		}
+		openedEvLog = true
 	}
 
 	var relay mesh.RelayTransport
@@ -309,14 +314,17 @@ func (h *Hub) StartMesh() error {
 
 	var hooks []func(*mesh.Node)
 	h.meshMu.Lock()
-	if h.meshClosed || h.meshNode != nil {
-		wasClosed := h.meshClosed
+	if h.meshClosed || h.isClosed() || h.meshNode != nil {
+		wasClosed := h.meshClosed || h.isClosed()
 		h.meshMu.Unlock()
 		sshSrv.Close()
 		ms.Close()
 		_ = mn.Close()
 		if relay != nil {
 			_ = relay.Close()
+		}
+		if wasClosed && openedEvLog && evLog != nil {
+			_ = evLog.Close()
 		}
 		if wasClosed {
 			return ErrHubClosed
@@ -481,40 +489,46 @@ func resolveExistingDir(raw string) (string, error) {
 	return realPath, nil
 }
 
-func (h *Hub) localMeshNodePermissions() (tier string, perms []string) {
+func (h *Hub) localMeshNodePermissions() (tier string, perms []string, explicitPerms bool) {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()
 	if h.cfg == nil || h.cfg.Node == nil {
-		return protocol.PeerPriorityStandard, nil
+		return protocol.PeerPriorityStandard, nil, false
 	}
-	return h.cfg.Node.EffectivePriorityTier(), append([]string(nil), h.cfg.Node.Permissions...)
+	tier = h.cfg.Node.EffectivePriorityTier()
+	if h.cfg.Node.Permissions == nil {
+		return tier, nil, false
+	}
+	out := make([]string, len(h.cfg.Node.Permissions))
+	copy(out, h.cfg.Node.Permissions)
+	return tier, out, true
 }
 
-func (h *Hub) authorizeMeshWorkspace(peer mesh.PeerID, requested string) (string, []string, error) {
+func (h *Hub) authorizeMeshWorkspace(peer mesh.PeerID, requested string) (string, []string, bool, error) {
 	if peer.IsZero() {
-		return "", nil, errors.New("missing authenticated mesh peer identity")
+		return "", nil, false, errors.New("missing authenticated mesh peer identity")
 	}
 	if h.isMeshPeerRevoked(peer) {
-		return "", nil, fmt.Errorf("peer %s is revoked", peer.ShortString())
+		return "", nil, false, fmt.Errorf("peer %s is revoked", peer.ShortString())
 	}
-	tier, perms := h.localMeshNodePermissions()
+	tier, perms, explicitPerms := h.localMeshNodePermissions()
 	if tier == protocol.PeerPriorityClientOnly {
-		return "", nil, errors.New("client_only peer does not permit workspace execution or access")
+		return "", nil, false, errors.New("client_only peer does not permit workspace execution or access")
 	}
 
 	workspaces := h.snapshotLocalWorkspaces()
 	if len(workspaces) == 0 {
-		return "", nil, errors.New("no authorized workspaces configured")
+		return "", nil, false, errors.New("no authorized workspaces configured")
 	}
 
 	reqWS := strings.TrimSpace(requested)
 	if reqWS == "" {
 		for _, ws := range workspaces {
 			if dir, err := resolveExistingDir(ws.Path); err == nil {
-				return dir, perms, nil
+				return dir, perms, explicitPerms, nil
 			}
 		}
-		return "", nil, errors.New("no accessible authorized workspace available")
+		return "", nil, false, errors.New("no accessible authorized workspace available")
 	}
 
 	reqReal, _ := resolveExistingDir(reqWS)
@@ -530,14 +544,14 @@ func (h *Hub) authorizeMeshWorkspace(peer mesh.PeerID, requested string) (string
 			(wsProj != "" && wsProj == reqWS) ||
 			(wsName != "" && strings.EqualFold(wsName, reqWS)) ||
 			(reqReal != "" && reqReal == wsReal) {
-			return wsReal, perms, nil
+			return wsReal, perms, explicitPerms, nil
 		}
 	}
-	return "", nil, fmt.Errorf("workspace %q is not authorized", reqWS)
+	return "", nil, false, fmt.Errorf("workspace %q is not authorized", reqWS)
 }
 
-func meshPermAllows(perms []string, want string) bool {
-	if len(perms) == 0 {
+func meshPermAllows(perms []string, explicit bool, want string) bool {
+	if !explicit {
 		return true
 	}
 	for _, p := range perms {
@@ -549,12 +563,12 @@ func meshPermAllows(perms []string, want string) bool {
 }
 
 func (h *Hub) authorizeMeshSSH(peer mesh.PeerID, req mesh.SSHAuthReq) (mesh.SSHPolicy, error) {
-	wsDir, perms, err := h.authorizeMeshWorkspace(peer, req.Workspace)
+	wsDir, perms, explicitPerms, err := h.authorizeMeshWorkspace(peer, req.Workspace)
 	if err != nil {
 		return mesh.SSHPolicy{}, err
 	}
-	allowExec := meshPermAllows(perms, node.PermExec)
-	allowSFTP := meshPermAllows(perms, node.PermFiles)
+	allowExec := meshPermAllows(perms, explicitPerms, node.PermExec)
+	allowSFTP := meshPermAllows(perms, explicitPerms, node.PermFiles)
 	if !allowExec && !allowSFTP {
 		return mesh.SSHPolicy{}, errors.New("node permissions do not permit SSH exec or SFTP access")
 	}
@@ -568,11 +582,11 @@ func (h *Hub) authorizeMeshSSH(peer mesh.PeerID, req mesh.SSHAuthReq) (mesh.SSHP
 }
 
 func (h *Hub) authorizeMeshGitPack(peer mesh.PeerID, req eventlog.GitPackAuthReq) (eventlog.GitPackPolicy, error) {
-	wsDir, perms, err := h.authorizeMeshWorkspace(peer, req.Workspace)
+	wsDir, perms, explicitPerms, err := h.authorizeMeshWorkspace(peer, req.Workspace)
 	if err != nil {
 		return eventlog.GitPackPolicy{}, err
 	}
-	if !meshPermAllows(perms, node.PermFiles) {
+	if !meshPermAllows(perms, explicitPerms, node.PermFiles) {
 		return eventlog.GitPackPolicy{}, errors.New("node permissions do not permit workspace file/git access")
 	}
 	return eventlog.GitPackPolicy{

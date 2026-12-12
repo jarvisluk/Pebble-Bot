@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -321,5 +322,92 @@ func TestHubMeshSSHFailClosedAndAuthorizedWorkspace(t *testing.T) {
 	}); err == nil {
 		_ = cli2.Close()
 		t.Fatal("expected embedded SSH to fail closed on client_only peer")
+	}
+}
+
+func TestHubMeshExplicitEmptyPermissionsFailClosedAndConcurrentStartMesh(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	wsAllowed := filepath.Join(tmp, "ws-empty-perms")
+	if err := os.MkdirAll(wsAllowed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Concurrent StartMesh calls when Hub starts without eager mesh must serialize cleanly
+	// and never close the live eventlog out from under MeshSync.
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Node: &config.NodeConfig{
+			ID:           "host-empty-perms",
+			Name:         "Host Empty Perms",
+			PriorityTier: protocol.PeerPriorityStandard,
+			Permissions:  []string{},
+			Workspaces: []config.NodeWorkspaceConfig{
+				{ID: "proj-a", Name: "Project A", Path: wsAllowed},
+			},
+		},
+	}
+	h := New(cfg, store, nil, harness.NewRegistry())
+	defer h.Close()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- h.StartMesh()
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for startErr := range errs {
+		if startErr != nil {
+			t.Fatalf("concurrent StartMesh returned error: %v", startErr)
+		}
+	}
+	if h.MeshNode() == nil || h.EventLog() == nil {
+		t.Fatal("expected live MeshNode and EventLog after concurrent StartMesh")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := h.EventLog().AppendLocal(ctx, "stream:conc", "mesh.started", []byte(`{"ok":true}`)); err != nil {
+		t.Fatalf("EventLog should remain open and usable after concurrent StartMesh: %v", err)
+	}
+
+	// 2. Explicit empty Permissions ([]string{}) must fail closed for both SSH and GitPack.
+	clientID, err := mesh.GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientNode, err := mesh.NewNode(mesh.NodeConfig{Identity: clientID, ListenAddr: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = clientNode.Close() }()
+
+	hubNode := h.MeshNode()
+	_, hubPort, err := net.SplitHostPort(hubNode.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientNode.AddPeer(hubNode.PeerID(), net.JoinHostPort("127.0.0.1", hubPort))
+	hubNode.AddPeer(clientNode.PeerID(), clientNode.LocalAddr().String())
+
+	if cli, err := mesh.DialSSH(ctx, clientNode, hubNode.PeerID(), mesh.SSHDialOptions{
+		User:      "pebble",
+		Workspace: "proj-a",
+	}); err == nil {
+		_ = cli.Close()
+		t.Fatal("expected embedded SSH to fail closed when Node.Permissions is explicit []string{}")
+	}
+	if _, err := h.authorizeMeshGitPack(clientNode.PeerID(), eventlog.GitPackAuthReq{Workspace: "proj-a"}); err == nil {
+		t.Fatal("expected GitPack authorization to fail closed when Node.Permissions is explicit []string{}")
 	}
 }

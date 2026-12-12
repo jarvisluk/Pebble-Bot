@@ -39,11 +39,13 @@ type meshPeerSlotKey struct {
 	displaySlot uint16
 }
 
-type meshInputKey struct {
-	peer        mesh.PeerID
-	displaySlot uint16
-	clientID    string
-}
+const (
+	meshVideoSendTimeout              = 750 * time.Millisecond
+	meshVideoPeerWatchInterval        = 200 * time.Millisecond
+	meshVideoPeerDisconnectTicks      = 2
+	meshVideoInitialConnectGrace      = 5 * time.Second
+	maxConsecutiveMeshVideoSendErrors = 3
+)
 
 type meshVideoStreamSession struct {
 	key        meshPeerSlotKey
@@ -78,8 +80,22 @@ type meshInputSession struct {
 	slotName   string
 	target     string
 	coordKey   string
+	clientMu   sync.RWMutex
 	clientID   string
 	metrics    V2DisplayMetrics
+}
+
+func (s *meshInputSession) setClientID(id string) {
+	s.clientMu.Lock()
+	s.clientID = id
+	s.clientMu.Unlock()
+}
+
+func (s *meshInputSession) currentClientID() string {
+	s.clientMu.RLock()
+	id := s.clientID
+	s.clientMu.RUnlock()
+	return id
 }
 
 // DesktopMeshBridge connects a live QUIC mesh.Node's unreliable datagrams
@@ -99,7 +115,7 @@ type DesktopMeshBridge struct {
 	videoStreams map[meshPeerSlotKey]*meshVideoStreamSession
 	videoReasm   map[mesh.PeerID]*mesh.DatagramReassembler
 	inputReasm   map[mesh.PeerID]*mesh.DatagramReassembler
-	inputSess    map[meshInputKey]*meshInputSession
+	inputSess    map[meshPeerSlotKey]*meshInputSession
 	onVideoFrame func(peer mesh.PeerID, frame mesh.ReassembledFrame)
 
 	framesSent   atomic.Uint64
@@ -124,7 +140,7 @@ func NewDesktopMeshBridge(srv *HTTPServer, node *mesh.Node) *DesktopMeshBridge {
 		videoStreams: make(map[meshPeerSlotKey]*meshVideoStreamSession),
 		videoReasm:   make(map[mesh.PeerID]*mesh.DatagramReassembler),
 		inputReasm:   make(map[mesh.PeerID]*mesh.DatagramReassembler),
-		inputSess:    make(map[meshInputKey]*meshInputSession),
+		inputSess:    make(map[meshPeerSlotKey]*meshInputSession),
 	}
 	node.HandleDatagram(mesh.DatagramVideoNALU, b.handleInboundVideoNALU)
 	node.HandleDatagram(mesh.DatagramInputEvent, b.handleInboundInputEvent)
@@ -158,14 +174,17 @@ func (b *DesktopMeshBridge) RegisterDisplaySlot(displaySlot uint16, slotName str
 	b.mu.Unlock()
 }
 
-func (b *DesktopMeshBridge) resolveSlotName(displaySlot uint16) string {
+func (b *DesktopMeshBridge) resolveSlotName(displaySlot uint16) (string, bool) {
 	if displaySlot == 0 {
-		return ""
+		return "", true
 	}
 	b.mu.Lock()
-	name := b.slotNames[displaySlot]
+	name, ok := b.slotNames[displaySlot]
 	b.mu.Unlock()
-	return name
+	if !ok || strings.TrimSpace(name) == "" {
+		return "", false
+	}
+	return name, true
 }
 
 func (b *DesktopMeshBridge) targetForSlot(slot string) (target, canonical, coordTarget string) {
@@ -196,6 +215,18 @@ func (b *DesktopMeshBridge) Stats() DesktopMeshBridgeStats {
 	}
 }
 
+func (b *DesktopMeshBridge) isPeerConnected(peer mesh.PeerID) bool {
+	if b == nil || b.node == nil || peer.IsZero() {
+		return false
+	}
+	for _, p := range b.node.ConnectedPeers() {
+		if p == peer {
+			return true
+		}
+	}
+	return false
+}
+
 // StartVideoStream subscribes to Desktop v2 video capture for displaySlot and
 // streams encoded H.264/HEVC frames directly to peer over QUIC DatagramVideoNALU.
 func (b *DesktopMeshBridge) StartVideoStream(peer mesh.PeerID, displaySlot uint16, rawCodec, rawPreset string) error {
@@ -209,7 +240,10 @@ func (b *DesktopMeshBridge) StartVideoStream(peer mesh.PeerID, displaySlot uint1
 		return errors.New(ErrCodePeerViewDisabled)
 	}
 
-	slot := b.resolveSlotName(displaySlot)
+	slot, ok := b.resolveSlotName(displaySlot)
+	if !ok {
+		return errors.New(ErrCodeUnsupportedSlot)
+	}
 	_, canonical, _ := b.targetForSlot(slot)
 	key := meshPeerSlotKey{peer: peer, displaySlot: displaySlot}
 
@@ -284,10 +318,50 @@ func (b *DesktopMeshBridge) StartVideoStream(peer mesh.PeerID, displaySlot uint1
 			releaseViewer()
 		}()
 
+		watchDone := make(chan struct{})
+		watchStopped := make(chan struct{})
+		startedAt := time.Now()
+		wasConnected := b.isPeerConnected(peer)
+		go func() {
+			defer close(watchStopped)
+			ticker := time.NewTicker(meshVideoPeerWatchInterval)
+			defer ticker.Stop()
+			missed := 0
+			for {
+				select {
+				case <-watchDone:
+					return
+				case <-sctx.Done():
+					return
+				case <-ticker.C:
+					if b.isPeerConnected(peer) {
+						wasConnected = true
+						missed = 0
+						continue
+					}
+					if wasConnected {
+						missed++
+						if missed >= meshVideoPeerDisconnectTicks {
+							scancel()
+							return
+						}
+					} else if time.Since(startedAt) >= meshVideoInitialConnectGrace {
+						scancel()
+						return
+					}
+				}
+			}
+		}()
+		defer func() {
+			close(watchDone)
+			<-watchStopped
+		}()
+
 		var (
-			metaMu   sync.Mutex
-			lastMeta desktop.H264Meta
-			frameSeq atomic.Uint32
+			metaMu            sync.Mutex
+			lastMeta          desktop.H264Meta
+			frameSeq          atomic.Uint32
+			consecutiveErrors int
 		)
 
 		subscribeV2 := func(
@@ -331,15 +405,24 @@ func (b *DesktopMeshBridge) StartVideoStream(peer mesh.PeerID, displaySlot uint1
 				}
 				fid := frameSeq.Add(1)
 				isKey := pkt.Kind == desktop.PacketCodecConfig || pkt.Flags&desktop.FlagIDR != 0
-				sendCtx, sendCancel := context.WithTimeout(sctx, 2*time.Second)
+				sendCtx, sendCancel := context.WithTimeout(sctx, meshVideoSendTimeout)
 				sendErr := b.node.SendVideoNALU(sendCtx, peer, displaySlot, fid, isKey, wireBytes)
 				sendCancel()
 				if sendErr != nil {
-					if errors.Is(sendErr, mesh.ErrPeerRevoked) || errors.Is(sendErr, mesh.ErrNodeClosed) || errors.Is(sendErr, mesh.ErrUnknownPeer) {
+					if sctx.Err() != nil ||
+						errors.Is(sendErr, mesh.ErrPeerRevoked) ||
+						errors.Is(sendErr, mesh.ErrNodeClosed) ||
+						errors.Is(sendErr, mesh.ErrUnknownPeer) ||
+						!b.isPeerConnected(peer) {
+						return sendErr
+					}
+					consecutiveErrors++
+					if consecutiveErrors >= maxConsecutiveMeshVideoSendErrors {
 						return sendErr
 					}
 					return nil
 				}
+				consecutiveErrors = 0
 				sess.lastActive.Store(time.Now().UnixNano())
 				b.framesSent.Add(1)
 				return nil
@@ -372,6 +455,9 @@ func (b *DesktopMeshBridge) handleInboundVideoPLI(peer mesh.PeerID, hdr mesh.Dat
 		return
 	}
 	b.pliRecv.Add(1)
+	if _, ok := b.resolveSlotName(hdr.DisplaySlot); !ok {
+		return
+	}
 	key := meshPeerSlotKey{peer: peer, displaySlot: hdr.DisplaySlot}
 
 	b.mu.Lock()
@@ -433,11 +519,15 @@ func (b *DesktopMeshBridge) handleInboundVideoNALU(peer mesh.PeerID, hdr mesh.Da
 }
 
 func (b *DesktopMeshBridge) getOrCreateInputSession(peer mesh.PeerID, displaySlot uint16, clientID string) (*meshInputSession, error) {
+	slot, ok := b.resolveSlotName(displaySlot)
+	if !ok {
+		return nil, errors.New(ErrCodeUnsupportedSlot)
+	}
 	effClient := strings.TrimSpace(clientID)
 	if effClient == "" {
 		effClient = "mesh:" + peer.ShortString()
 	}
-	key := meshInputKey{peer: peer, displaySlot: displaySlot, clientID: effClient}
+	key := meshPeerSlotKey{peer: peer, displaySlot: displaySlot}
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
@@ -445,11 +535,11 @@ func (b *DesktopMeshBridge) getOrCreateInputSession(peer mesh.PeerID, displaySlo
 	}
 	if sess, ok := b.inputSess[key]; ok {
 		b.mu.Unlock()
+		sess.setClientID(effClient)
 		return sess, nil
 	}
 	b.mu.Unlock()
 
-	slot := b.resolveSlotName(displaySlot)
 	target, _, coordTarget := b.targetForSlot(slot)
 	eng, err := b.srv.localDeskPool().ForSlot(slot)
 	if err != nil {
@@ -460,29 +550,28 @@ func (b *DesktopMeshBridge) getOrCreateInputSession(peer mesh.PeerID, displaySlo
 	metrics := b.srv.localDisplayMetricsV2(mctx, eng, slot)
 	mcancel()
 
+	sess := &meshInputSession{
+		eng:      eng,
+		slotName: slot,
+		target:   target,
+		coordKey: coordTarget,
+		clientID: effClient,
+		metrics:  metrics,
+	}
 	disp := newInputDispatcher(
 		b.ctx,
 		func(ictx context.Context, ev desktop.UnifiedInput) error {
 			if !b.srv.peerDesktopControlAllowed() {
 				return errors.New(ErrCodePeerControlDisabled)
 			}
-			if err := b.srv.desktopCoord().AllowManualInput(coordTarget, effClient); err != nil {
+			if err := b.srv.desktopCoord().AllowManualInput(coordTarget, sess.currentClientID()); err != nil {
 				return err
 			}
 			return b.srv.localSendInputV2(ictx, eng, slot, ev)
 		},
 		nil,
 	)
-
-	sess := &meshInputSession{
-		dispatcher: disp,
-		eng:        eng,
-		slotName:   slot,
-		target:     target,
-		coordKey:   coordTarget,
-		clientID:   effClient,
-		metrics:    metrics,
-	}
+	sess.dispatcher = disp
 
 	b.mu.Lock()
 	if b.closed {
@@ -493,6 +582,7 @@ func (b *DesktopMeshBridge) getOrCreateInputSession(peer mesh.PeerID, displaySlo
 	if existing, exists := b.inputSess[key]; exists {
 		b.mu.Unlock()
 		disp.Close()
+		existing.setClientID(effClient)
 		return existing, nil
 	}
 	b.inputSess[key] = sess
@@ -545,7 +635,11 @@ func (b *DesktopMeshBridge) handleInboundInputEvent(peer mesh.PeerID, hdr mesh.D
 		clientID = "mesh:" + peer.ShortString()
 	}
 
-	slot := b.resolveSlotName(hdr.DisplaySlot)
+	slot, ok := b.resolveSlotName(hdr.DisplaySlot)
+	if !ok {
+		b.inputDenied.Add(1)
+		return
+	}
 	_, _, coordTarget := b.targetForSlot(slot)
 	if err := b.srv.desktopCoord().AllowManualInput(coordTarget, clientID); err != nil {
 		b.inputDenied.Add(1)
@@ -592,7 +686,7 @@ func (b *DesktopMeshBridge) Close() {
 	for _, in := range b.inputSess {
 		inputs = append(inputs, in)
 	}
-	b.inputSess = make(map[meshInputKey]*meshInputSession)
+	b.inputSess = make(map[meshPeerSlotKey]*meshInputSession)
 	b.videoReasm = make(map[mesh.PeerID]*mesh.DatagramReassembler)
 	b.inputReasm = make(map[mesh.PeerID]*mesh.DatagramReassembler)
 	b.mu.Unlock()
@@ -617,6 +711,10 @@ func (s *HTTPServer) attachDesktopMeshBridge(mn *mesh.Node) {
 		return
 	}
 	s.meshBridgeMu.Lock()
+	if s.meshBridgeClosed {
+		s.meshBridgeMu.Unlock()
+		return
+	}
 	if s.meshBridge != nil && s.meshBridge.node == mn {
 		s.meshBridgeMu.Unlock()
 		return
@@ -630,7 +728,6 @@ func (s *HTTPServer) attachDesktopMeshBridge(mn *mesh.Node) {
 	}
 }
 
-// DesktopMeshBridge returns the active QUIC Datagram desktop bridge, if mesh is running.
 func (s *HTTPServer) DesktopMeshBridge() *DesktopMeshBridge {
 	if s == nil {
 		return nil
@@ -645,6 +742,7 @@ func (s *HTTPServer) closeDesktopMeshBridge() {
 		return
 	}
 	s.meshBridgeMu.Lock()
+	s.meshBridgeClosed = true
 	b := s.meshBridge
 	s.meshBridge = nil
 	s.meshBridgeMu.Unlock()
