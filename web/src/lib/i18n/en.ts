@@ -185,6 +185,8 @@ export const en: Record<string, string> = {
   codeTag: '[code]',
   collabCount: '{count} messages',
   collabEmpty: 'No collaboration messages',
+  collabShowLess: 'Show less',
+  collabShowMore: 'Show more',
   collabTitle: '{bot} ↔ {peer} Collaboration',
   collabWith: 'Collaborated with {peer}',
   collapse: 'Collapse',

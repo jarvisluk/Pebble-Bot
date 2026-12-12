@@ -185,6 +185,8 @@ export const zhCN: Record<string, string> = {
   codeTag: '[代码]',
   collabCount: '{count} 条消息',
   collabEmpty: '暂无协作记录',
+  collabShowLess: '收起',
+  collabShowMore: '展开全文',
   collabTitle: '{bot} ↔ {peer} 协作记录',
   collabWith: '与 {peer} 协作',
   collapse: '收起',

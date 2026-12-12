@@ -195,6 +195,7 @@ struct HubSheetScaffold<Content: View>: View {
     var searchText: Binding<String>? = nil
     var searchPrompt: String = ""
     var searchIdentifier: String? = nil
+    var surface: Color? = nil
     @ViewBuilder var content: () -> Content
 
     #if !os(iOS)
@@ -261,11 +262,12 @@ struct HubSheetScaffold<Content: View>: View {
     #endif
 
     var body: some View {
+        let bg = surface ?? p.page
         #if os(iOS)
         NavigationStack {
             let root = content()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(p.page.ignoresSafeArea())
+                .background(bg.ignoresSafeArea())
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -298,10 +300,10 @@ struct HubSheetScaffold<Content: View>: View {
         #else
         content()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .hubSafeAreaBar(edge: .top, fadeColor: p.page) {
+            .hubSafeAreaBar(edge: .top, fadeColor: bg) {
                 macHeaderBar
             }
-            .background(p.page.ignoresSafeArea())
+            .background(bg.ignoresSafeArea())
         #endif
     }
 }
