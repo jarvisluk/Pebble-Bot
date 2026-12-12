@@ -1489,6 +1489,7 @@ export default function App() {
         liveScreen={liveScreen}
         supportsV2={hasServerCap('desktop.v2')}
         supportsV2HEVC={hasServerCap('desktop.v2_hevc')}
+        supportsV2RemoteVideo={hasServerCap('desktop.v2_remote_video')}
         supportsWS={hasServerCap('desktop.ws_h264')}
         supportsHEVC={hasServerCap('desktop.ws_hevc')}
         selfHostId={serverInfo?.hostId || ''}

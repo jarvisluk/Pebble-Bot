@@ -185,7 +185,9 @@ final class DesktopControlClient {
         task = ws
         ws.resume()
 
-        let connectTimeoutNs = UInt64(DesktopSessionTiming.wsConnectTimeoutMs) * 1_000_000
+        let isCellular = request.url?.query?.lowercased().contains("net=cellular") == true
+        let connectTimeoutMs = isCellular ? max(DesktopSessionTiming.wsConnectTimeoutMs, 10_000) : DesktopSessionTiming.wsConnectTimeoutMs
+        let connectTimeoutNs = UInt64(connectTimeoutMs) * 1_000_000
         connectTimer = Task { [weak self] in
             try? await Task.sleep(nanoseconds: connectTimeoutNs)
             guard let self, !Task.isCancelled, self.generation == gen, !self.connected else { return }

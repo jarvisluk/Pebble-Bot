@@ -538,6 +538,10 @@ export function isLocalDesktopTarget(
   return false;
 }
 
+export function isNodeDesktopTarget(target: string): boolean {
+  return (target || '').trim().toLowerCase().startsWith('node:');
+}
+
 export interface TransportLadderOptions {
   supportsV2: boolean;
   supportsV2Hevc: boolean;
@@ -546,12 +550,13 @@ export interface TransportLadderOptions {
   isLocalTarget: boolean;
   hasWebCodecs: boolean;
   clientHwHevc: boolean;
+  supportsV2RemoteVideo?: boolean;
 }
 
 export function buildTransportLadder(opts: TransportLadderOptions): DesktopTransportTier[] {
   const tiers: DesktopTransportTier[] = [];
   if (opts.supportsV2) {
-    if (opts.isLocalTarget) {
+    if (opts.isLocalTarget || opts.supportsV2RemoteVideo) {
       if (opts.supportsV2Hevc && opts.hasWebCodecs && opts.clientHwHevc) {
         tiers.push('v2-hevc');
       }

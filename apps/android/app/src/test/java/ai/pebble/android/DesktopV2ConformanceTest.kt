@@ -523,6 +523,39 @@ class DesktopV2ConformanceTest {
         assertTrue(PebbleStore.isLocalDesktopTarget("host:mac-studio-1", selfHostId = "mac-studio-1"))
         assertTrue(PebbleStore.isLocalDesktopTarget("host:mac-studio-1:virtual:bot1", selfHostId = "mac-studio-1"))
         assertFalse(PebbleStore.isLocalDesktopTarget("host:other-mac", selfHostId = "mac-studio-1"))
+        assertTrue(DesktopV2Protocol.isNodeDesktopTarget("node:linux-box"))
+        assertFalse(DesktopV2Protocol.isNodeDesktopTarget("host:other-mac"))
+        val peerVideoLadder = DesktopV2Protocol.buildFallbackLadder(
+            supportsV2 = true,
+            supportsV2Hevc = true,
+            supportsV1H264 = false,
+            supportsV1Hevc = false,
+            isLocalTarget = false,
+            clientHwHevc = true,
+            supportsV2RemoteVideo = true,
+        )
+        assertEquals(
+            listOf(
+                DesktopTransportTier.V2_HEVC,
+                DesktopTransportTier.V2_H264,
+                DesktopTransportTier.V2_JPEG,
+                DesktopTransportTier.DEGRADED_POLLING,
+            ),
+            peerVideoLadder,
+        )
+        val nodeStillLadder = DesktopV2Protocol.buildFallbackLadder(
+            supportsV2 = true,
+            supportsV2Hevc = true,
+            supportsV1H264 = false,
+            supportsV1Hevc = false,
+            isLocalTarget = false,
+            clientHwHevc = true,
+            supportsV2RemoteVideo = false,
+        )
+        assertEquals(
+            listOf(DesktopTransportTier.V2_JPEG, DesktopTransportTier.DEGRADED_POLLING),
+            nodeStillLadder,
+        )
         assertTrue(
             PebbleStore.isLocalDesktopTarget(
                 "custom-target",

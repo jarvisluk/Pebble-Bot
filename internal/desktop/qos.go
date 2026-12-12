@@ -13,7 +13,55 @@ const (
 	TransportTailscale TransportClass = "tailscale"
 	TransportTailcat   TransportClass = "tailcat"
 	TransportWAN       TransportClass = "wan"
+	TransportCellular  TransportClass = "cellular"
 )
+
+func TransportRank(t TransportClass) int {
+	switch t {
+	case TransportCellular:
+		return 0
+	case TransportTailcat:
+		return 1
+	case TransportWAN:
+		return 2
+	case TransportTailscale:
+		return 3
+	case TransportLAN:
+		return 4
+	default:
+		return 2
+	}
+}
+
+func ParseTransportClass(raw string) (TransportClass, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(TransportLAN):
+		return TransportLAN, true
+	case string(TransportTailscale):
+		return TransportTailscale, true
+	case string(TransportTailcat):
+		return TransportTailcat, true
+	case string(TransportWAN):
+		return TransportWAN, true
+	case string(TransportCellular):
+		return TransportCellular, true
+	default:
+		return "", false
+	}
+}
+
+func MinTransportClass(a, b TransportClass) TransportClass {
+	if a == "" {
+		return b
+	}
+	if b == "" {
+		return a
+	}
+	if TransportRank(a) <= TransportRank(b) {
+		return a
+	}
+	return b
+}
 
 func PresetBitrateBounds(preset string) (floorKbps, initialKbps, ceilingKbps int) {
 	switch strings.ToLower(strings.TrimSpace(preset)) {
@@ -34,7 +82,15 @@ func PresetBitrateBounds(preset string) (floorKbps, initialKbps, ceilingKbps int
 
 func InitialAutoProfile(transport TransportClass, maxViewportDim int) (preset string, initialKbps int, maxPreset string, maxCeilingKbps int) {
 	switch transport {
+	case TransportCellular:
+		if maxViewportDim > 0 && maxViewportDim <= 1080 {
+			return "low", 1000, "medium", 3000
+		}
+		return "low", 1200, "medium", 4000
 	case TransportTailcat:
+		if maxViewportDim > 0 && maxViewportDim <= 1080 {
+			return "low", 1500, "medium", 3500
+		}
 		return "medium", 2500, "medium", 4000
 	case TransportLAN:
 		if maxViewportDim > 1920 {
@@ -42,6 +98,9 @@ func InitialAutoProfile(transport TransportClass, maxViewportDim int) (preset st
 		}
 		return "medium", 4000, "high", 12000
 	case TransportTailscale, TransportWAN:
+		if maxViewportDim > 0 && maxViewportDim <= 1080 {
+			return "medium", 2200, "medium", 5000
+		}
 		return "medium", 3000, "high", 10000
 	default:
 		return "medium", 3000, "high", 10000
@@ -72,8 +131,10 @@ type QoSAction struct {
 
 const (
 	qosBackoffMinGap       = 1500 * time.Millisecond
+	qosSevereBackoffMinGap = 800 * time.Millisecond
 	qosEWMAHoldDuration    = 1500 * time.Millisecond
 	qosFloorStepDownHold   = 4 * time.Second
+	qosSevereStepDownHold  = 2 * time.Second
 	qosRampInterval        = 3 * time.Second
 	qosPresetUpHoldLAN     = 3 * time.Second
 	qosPresetUpHoldWAN     = 6 * time.Second
@@ -84,6 +145,7 @@ const (
 	qosEWMACongestedMs     = 80.0
 	qosEWMAHealthyMs       = 35.0
 	qosSlowWritesForAction = 3
+	qosSevereRTTMs         = 500.0
 )
 
 type QoSController struct {
@@ -164,6 +226,9 @@ func (c *QoSController) applyProfileLocked(requestedPreset string, maxViewportDi
 
 func (c *QoSController) tierBoundsLocked() (floorKbps, initKbps, ceilKbps int) {
 	floorKbps, initKbps, ceilKbps = PresetBitrateBounds(c.curPreset)
+	if c.transport == TransportCellular && c.curPreset == "low" {
+		floorKbps = 300
+	}
 	if c.maxCeilingKbps > 0 && ceilKbps > c.maxCeilingKbps {
 		ceilKbps = c.maxCeilingKbps
 	}
@@ -259,7 +324,7 @@ func (c *QoSController) OnFrameWrite(writeDur time.Duration, isKey bool, frameBy
 	catastrophic := writeDur >= qosCatastrophicWrite
 
 	if ewmaSustained || burstSlow || catastrophic {
-		return c.applyBackoffLocked(now)
+		return c.applyBackoffLocked(now, catastrophic)
 	}
 
 	if writeDur <= qosHealthyWriteMax && c.ewmaWriteMs < qosEWMAHealthyMs {
@@ -292,9 +357,10 @@ func (c *QoSController) OnClientFeedback(fb QoSFeedback) QoSAction {
 	}
 	congested := dropRatio > 0.05 || fb.QueueDepth >= 4 || fb.RTTMs > 250
 	if congested {
+		severe := fb.RTTMs >= qosSevereRTTMs || dropRatio >= 0.35 || fb.QueueDepth >= 6
 		c.lastClientBadAt = now
 		c.healthySince = now
-		return c.applyBackoffLocked(now)
+		return c.applyBackoffLocked(now, severe)
 	}
 
 	healthy := fb.DroppedFrames == 0 && fb.QueueDepth <= 1 && (fb.RTTMs <= 0 || fb.RTTMs < 80)
@@ -314,11 +380,15 @@ func (c *QoSController) OnCongestionSignal() QoSAction {
 	now := c.now()
 	c.lastClientBadAt = now
 	c.healthySince = now
-	return c.applyBackoffLocked(now)
+	return c.applyBackoffLocked(now, false)
 }
 
-func (c *QoSController) applyBackoffLocked(now time.Time) QoSAction {
-	if !c.lastBackoffAt.IsZero() && now.Sub(c.lastBackoffAt) < qosBackoffMinGap {
+func (c *QoSController) applyBackoffLocked(now time.Time, severe bool) QoSAction {
+	minGap := qosBackoffMinGap
+	if severe {
+		minGap = qosSevereBackoffMinGap
+	}
+	if !c.lastBackoffAt.IsZero() && now.Sub(c.lastBackoffAt) < minGap {
 		return QoSAction{}
 	}
 	c.lastBackoffAt = now
@@ -327,7 +397,12 @@ func (c *QoSController) applyBackoffLocked(now time.Time) QoSAction {
 
 	floorKbps, _, _ := c.tierBoundsLocked()
 	if c.curBitrateKbps > floorKbps {
-		next := (c.curBitrateKbps * 3) / 4
+		var next int
+		if severe {
+			next = c.curBitrateKbps / 2
+		} else {
+			next = (c.curBitrateKbps * 3) / 4
+		}
 		if next < floorKbps {
 			next = floorKbps
 		}
@@ -346,7 +421,11 @@ func (c *QoSController) applyBackoffLocked(now time.Time) QoSAction {
 		c.atFloorSince = now
 		return QoSAction{}
 	}
-	if c.autoMode && now.Sub(c.atFloorSince) >= qosFloorStepDownHold {
+	stepHold := qosFloorStepDownHold
+	if severe || c.transport == TransportCellular {
+		stepHold = qosSevereStepDownHold
+	}
+	if c.autoMode && now.Sub(c.atFloorSince) >= stepHold {
 		if nextPreset, ok := StepDownPreset(c.curPreset); ok {
 			c.curPreset = nextPreset
 			_, initKbps, ceilKbps := c.tierBoundsLocked()

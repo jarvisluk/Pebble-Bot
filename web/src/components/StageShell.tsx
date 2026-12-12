@@ -90,6 +90,7 @@ interface StageShellProps {
   liveScreen: ScreenState | null;
   supportsV2: boolean;
   supportsV2HEVC: boolean;
+  supportsV2RemoteVideo?: boolean;
   supportsWS: boolean;
   supportsHEVC: boolean;
   selfHostId?: string;
@@ -172,6 +173,7 @@ export const StageShell: React.FC<StageShellProps> = ({
   liveScreen,
   supportsV2,
   supportsV2HEVC,
+  supportsV2RemoteVideo = false,
   supportsWS,
   supportsHEVC,
   selfHostId,
@@ -506,6 +508,7 @@ export const StageShell: React.FC<StageShellProps> = ({
                   lang={lang}
                   supportsV2={supportsV2}
                   supportsV2HEVC={supportsV2HEVC}
+                  supportsV2RemoteVideo={supportsV2RemoteVideo}
                   supportsWS={supportsWS}
                   supportsHEVC={supportsHEVC}
                   selfHostId={selfHostId}

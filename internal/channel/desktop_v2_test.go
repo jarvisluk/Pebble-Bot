@@ -1499,3 +1499,96 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 		}
 	})
 }
+
+func TestDesktopV2CellularTransportAndPriorityPong(t *testing.T) {
+	t.Parallel()
+	srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-cell-tok"},"bots":[{"id":"a","name":"A"}]}`)
+
+	ctrl := &testFakeStreamCtrl{}
+	fakeHub := desktop.NewStreamHub(func(
+		ctx context.Context,
+		preset, codec string,
+		onMeta func(desktop.H264Meta) error,
+		onReady func(desktop.StreamControl),
+		onChunk func(desktop.H264Chunk) error,
+	) error {
+		if err := onMeta(desktop.H264Meta{
+			Width: 1080, Height: 608,
+			LogicalX: 0, LogicalY: 0, LogicalWidth: 1920, LogicalHeight: 1080,
+			FPS: 15, BitrateKbps: 1200, Preset: preset, Codec: codec, Backend: "fake/nvenc",
+		}); err != nil {
+			return err
+		}
+		if onReady != nil {
+			onReady(ctrl)
+		}
+		if err := onChunk(makeTestH264IDRChunk(0xC1, 64)); err != nil {
+			return err
+		}
+		ticker := time.NewTicker(15 * time.Millisecond)
+		defer ticker.Stop()
+		var seq byte
+		for {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-ticker.C:
+				seq++
+				if err := onChunk(makeTestH264DeltaChunk(seq, 48)); err != nil {
+					return err
+				}
+			}
+		}
+	})
+	defer fakeHub.Close()
+	srv.v2LocalHooks = &desktopV2LocalHooks{streamHub: fakeHub}
+
+	ts := httptest.NewServer(srv.srv.Handler)
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/desktop/v2/video/ws?target=local&codec=h264&preset=auto&net=cellular&maxW=1280&maxH=1080"
+	dialOpts := &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer v2-cell-tok"}},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	conn, _, err := websocket.Dial(ctx, wsURL, dialOpts)
+	if err != nil {
+		t.Fatalf("dial cellular video ws: %v", err)
+	}
+	defer conn.CloseNow()
+
+	ready, _, _, _ := readUntilConfigAndIDR(t, ctx, conn)
+	if ready.TransportClass != string(desktop.TransportCellular) {
+		t.Fatalf("TransportClass = %q, want %q", ready.TransportClass, desktop.TransportCellular)
+	}
+	if ready.Preset != "low" {
+		t.Fatalf("cellular initial preset = %q, want low", ready.Preset)
+	}
+	if ready.BitrateKbps != 1200 {
+		t.Fatalf("cellular initial bitrate = %d, want 1200", ready.BitrateKbps)
+	}
+
+	// Send ping during continuous video streaming and verify timely pong delivery.
+	tPing := time.Now()
+	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"ping","ts":12345678}`)); err != nil {
+		t.Fatalf("write ping: %v", err)
+	}
+	var gotPong bool
+	for !gotPong {
+		typ, data, rerr := conn.Read(ctx)
+		if rerr != nil {
+			t.Fatalf("read while awaiting pong: %v", rerr)
+		}
+		if typ == websocket.MessageText {
+			var pong V2PongMsg
+			if json.Unmarshal(data, &pong) == nil && pong.Type == "pong" && pong.TS == 12345678 {
+				gotPong = true
+			}
+		}
+	}
+	if dur := time.Since(tPing); dur > 500*time.Millisecond {
+		t.Fatalf("priority pong latency = %v, want <500ms", dur)
+	}
+}

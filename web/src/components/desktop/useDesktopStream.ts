@@ -15,6 +15,7 @@ import {
   FRAME_POLL_TIMEOUT_MS,
   buildTransportLadder,
   isLocalDesktopTarget,
+  isNodeDesktopTarget,
   type DesktopActiveCodec,
   type DesktopFSMTransition,
   type DesktopSessionSnapshot,
@@ -49,6 +50,7 @@ export interface UseDesktopStreamOpts {
   target: string;
   supportsV2: boolean;
   supportsV2HEVC: boolean;
+  supportsV2RemoteVideo?: boolean;
   supportsWS: boolean;
   supportsHEVC: boolean;
   selfHostId?: string;
@@ -113,6 +115,7 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
     target,
     supportsV2,
     supportsV2HEVC,
+    supportsV2RemoteVideo = false,
     supportsWS,
     supportsHEVC,
     selfHostId = '',
@@ -167,11 +170,12 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
   const capsRef = useRef({
     supportsV2,
     supportsV2HEVC,
+    supportsV2RemoteVideo,
     supportsWS,
     supportsHEVC,
     selfHostId,
   });
-  capsRef.current = { supportsV2, supportsV2HEVC, supportsWS, supportsHEVC, selfHostId };
+  capsRef.current = { supportsV2, supportsV2HEVC, supportsV2RemoteVideo, supportsWS, supportsHEVC, selfHostId };
 
   const onUnsupportedCapRef = useRef(onUnsupportedCap);
   const onChangeTargetRef = useRef(onChangeTarget);
@@ -285,8 +289,11 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
       selfHostId: caps.selfHostId,
       targets: targetsRef.current,
     });
+    const allowRemoteVideo = Boolean(caps.supportsV2RemoteVideo) && !isNodeDesktopTarget(targetRef.current);
     const wantHevcProbe =
-      isLocal && hasWebCodecs && (useV2 ? caps.supportsV2HEVC : caps.supportsWS && caps.supportsHEVC);
+      (isLocal || (useV2 && allowRemoteVideo)) &&
+      hasWebCodecs &&
+      (useV2 ? caps.supportsV2HEVC : caps.supportsWS && caps.supportsHEVC);
     const clientHwHevc = wantHevcProbe ? await detectClientHwHevc() : false;
     return buildTransportLadder({
       supportsV2: useV2,
@@ -296,6 +303,7 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
       isLocalTarget: isLocal,
       hasWebCodecs,
       clientHwHevc,
+      supportsV2RemoteVideo: allowRemoteVideo,
     });
   }, []);
 

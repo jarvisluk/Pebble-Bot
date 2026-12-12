@@ -79,6 +79,44 @@ func hasCallerAuth(r *http.Request, expectedToken string) bool {
 	return false
 }
 
+type proxyBufPool struct {
+	pool sync.Pool
+}
+
+func (p *proxyBufPool) Get() []byte {
+	if v := p.pool.Get(); v != nil {
+		if b, ok := v.(*[]byte); ok && len(*b) > 0 {
+			return *b
+		}
+	}
+	return make([]byte, 64*1024)
+}
+
+func (p *proxyBufPool) Put(b []byte) {
+	if cap(b) < 64*1024 {
+		return
+	}
+	buf := b[:64*1024]
+	p.pool.Put(&buf)
+}
+
+type lowLatencyLoopbackListener struct {
+	net.Listener
+}
+
+func (l lowLatencyLoopbackListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	if tc, ok := c.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+		_ = tc.SetReadBuffer(256 * 1024)
+		_ = tc.SetWriteBuffer(256 * 1024)
+	}
+	return c, nil
+}
+
 func newTunnelProxyHandler(dial func(context.Context) (net.Conn, error), expectedToken string) (http.Handler, *http.Transport) {
 	var tokenMu sync.RWMutex
 	activeToken := strings.TrimSpace(expectedToken)
@@ -87,10 +125,17 @@ func newTunnelProxyHandler(dial func(context.Context) (net.Conn, error), expecte
 		DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) {
 			return dial(dctx)
 		},
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       90 * time.Second,
+		ReadBufferSize:        64 * 1024,
+		WriteBufferSize:       64 * 1024,
+		ResponseHeaderTimeout: 0,
 	}
 	rp := &httputil.ReverseProxy{
 		Transport:     tr,
 		FlushInterval: -1,
+		BufferPool:    &proxyBufPool{},
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme = "http"
 			pr.Out.URL.Host = "127.0.0.1:3789"
@@ -355,7 +400,7 @@ func startTunnelServerForGenLocked(
 	}()
 
 	go func() {
-		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(lowLatencyLoopbackListener{Listener: ln}); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("[libbothub] proxy serve: %v", err)
 		}
 	}()

@@ -1,5 +1,8 @@
 package ai.pebble.android.data
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import ai.pebble.android.i18n.L
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -169,16 +172,50 @@ internal fun PebbleStore.makeDesktopWsUrlImpl(target: String, preset: String? = 
     return "$wsBase/api/desktop/stream/ws?target=${encodeURIComponent(target)}&codec=${encodeURIComponent(resolvedCodec)}$presetPart"
 }
 
-internal fun PebbleStore.makeDesktopV2VideoWsUrlImpl(target: String, codec: String = "auto", preset: String? = null): String? {
+internal fun PebbleStore.isCellularNetworkImpl(): Boolean = runCatching {
+    val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        ?: return@runCatching false
+    val net = cm.activeNetwork ?: return@runCatching false
+    val caps = cm.getNetworkCapabilities(net) ?: return@runCatching false
+    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return@runCatching true
+    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
+        return@runCatching false
+    }
+    cm.isActiveNetworkMetered
+}.getOrDefault(false)
+
+internal fun PebbleStore.makeDesktopV2VideoWsUrlImpl(
+    target: String,
+    codec: String = "auto",
+    preset: String? = null,
+    maxWidth: Int = 0,
+    maxHeight: Int = 0,
+    cellular: Boolean = false,
+): String? {
     val wsBase = wsBaseUrl() ?: return null
     val resolvedCodec = codec.ifBlank { "auto" }
     val resolvedPreset = preset?.takeIf { it.isNotBlank() } ?: "auto"
-    return "$wsBase/api/desktop/v2/video/ws?target=${encodeURIComponent(target)}&codec=${encodeURIComponent(resolvedCodec)}&preset=${encodeURIComponent(resolvedPreset)}"
+    val sb = StringBuilder()
+    sb.append(wsBase)
+    sb.append("/api/desktop/v2/video/ws?target=").append(encodeURIComponent(target))
+    sb.append("&codec=").append(encodeURIComponent(resolvedCodec))
+    sb.append("&preset=").append(encodeURIComponent(resolvedPreset))
+    if (maxWidth > 0) {
+        sb.append("&maxW=").append(maxWidth)
+    }
+    if (maxHeight > 0) {
+        sb.append("&maxH=").append(maxHeight)
+    }
+    if (cellular) {
+        sb.append("&net=cellular")
+    }
+    return sb.toString()
 }
 
 internal fun PebbleStore.makeDesktopV2ControlWsUrlImpl(target: String): String? {
     val wsBase = wsBaseUrl() ?: return null
-    return "$wsBase/api/desktop/v2/control/ws?target=${encodeURIComponent(target)}"
+    val suffix = if (isCellularNetworkImpl()) "&net=cellular" else ""
+    return "$wsBase/api/desktop/v2/control/ws?target=${encodeURIComponent(target)}$suffix"
 }
 
 internal fun PebbleStore.makeDesktopGridWsUrlImpl(): String? {

@@ -32,7 +32,8 @@ final class DesktopStageCoordinator {
             supportsV1H264: hub.supports("desktop.ws_h264"),
             supportsV1HEVC: hub.supports("desktop.ws_hevc"),
             isLocalTarget: hub.isLocalDesktopTarget(target),
-            clientHWHEVC: platformSupportsHardwareHEVC
+            clientHWHEVC: platformSupportsHardwareHEVC,
+            supportsV2RemoteVideo: hub.supports("desktop.v2_remote_video") && !isNodeDesktopTarget(target)
         )
     }
 
@@ -168,9 +169,10 @@ final class DesktopStageCoordinator {
         wsReconnectSeq += 1
         let preserveLast = (fsm.state == .reconnecting || fsm.hasRenderedFrameInSession)
 
+        let effectiveConnectTimeoutMs = hub.isCellularNetwork ? max(connectTimeoutMs, 10_000) : connectTimeoutMs
         connectTimerTask?.cancel()
         connectTimerTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(connectTimeoutMs) * 1_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(effectiveConnectTimeoutMs) * 1_000_000)
             guard let self, !Task.isCancelled else { return }
             self.dispatch(.wsConnectTimeout(attemptId: attemptId))
         }
@@ -231,8 +233,9 @@ final class DesktopStageCoordinator {
 
     private func startFirstFrameWatchdog(attemptId: Int, timeoutMs: Int) {
         firstFrameWatchdogTask?.cancel()
+        let effectiveTimeoutMs = (hub?.isCellularNetwork ?? false) ? max(timeoutMs, 8_000) : timeoutMs
         firstFrameWatchdogTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(timeoutMs) * 1_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(effectiveTimeoutMs) * 1_000_000)
             guard let self, !Task.isCancelled else { return }
             self.dispatch(.firstFrameTimeout(attemptId: attemptId))
         }
