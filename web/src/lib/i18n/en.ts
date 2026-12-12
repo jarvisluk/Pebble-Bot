@@ -1081,6 +1081,7 @@ export const en: Record<string, string> = {
   rtAddForBot: 'New Routine',
   rtAllSubtitle: 'Manage scheduled routines across all bots.',
   rtAllowWebhook: 'Also allow Webhook trigger',
+  rtBannerErrors: '{n} routine error(s)',
   rtBotField: 'Bot',
   rtBotRequired: 'Please select a bot',
   rtCopyWebhook: 'Copy Webhook',

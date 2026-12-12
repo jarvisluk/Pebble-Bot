@@ -130,6 +130,7 @@ data class BotStatus(
     val instructions: String? = null,
     val latestStage: StageRef? = null,
     val liveTurn: LiveTurn? = null,
+    val routineErrorCount: Int = 0,
 ) {
     val displayName: String get() = if (name.isNullOrEmpty()) id else name
     val isBusy: Boolean get() = busy == true

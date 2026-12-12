@@ -712,6 +712,7 @@
     "rtBotField": "Bot",
     "rtBotRequired": "Please select a bot",
     "rtCount": "{n} routines",
+    "rtBannerErrors": "{n} routine error(s)",
     "rtCopyWebhook": "Copy URL",
     "rtCronPh": "Cron (5/6 fields with seconds, or @every 30s)",
     "rtCronRequired": "Please enter a Cron expression",

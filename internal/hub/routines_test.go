@@ -354,4 +354,88 @@ func TestRoutineNewFieldsPatchAndWatchStateReset(t *testing.T) {
 	}
 }
 
+func TestBotStatusRoutineErrorCountAndCacheInvalidation(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(&fakeHarness{})
+
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots:        []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "fake"}},
+	}
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+
+	if _, err := h.CreateRoutine("ops", config.ScheduleConfig{
+		ID:           "job-run",
+		Name:         "Job Run",
+		EveryMinutes: 10,
+		Prompt:       "check",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.CreateRoutine("ops", config.ScheduleConfig{
+		ID:           "job-watch",
+		Name:         "Job Watch",
+		EveryMinutes: 5,
+		WatchCommand: "echo ok",
+		Prompt:       "inspect",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	assertErrCount := func(want int, label string) {
+		t.Helper()
+		sts, err := h.Status("ops")
+		if err != nil || len(sts) != 1 {
+			t.Fatalf("%s: Status failed: %+v err=%v", label, sts, err)
+		}
+		if sts[0].RoutineErrorCount != want {
+			t.Fatalf("%s: RoutineErrorCount = %d, want %d", label, sts[0].RoutineErrorCount, want)
+		}
+	}
+
+	assertErrCount(0, "initial")
+
+	if _, err := h.RecordRoutineRun(state.RoutineRun{
+		BotID: "ops", RoutineID: "job-run", RoutineName: "Job Run",
+		Trigger: "schedule", Status: "error", Error: "timeout",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertErrCount(1, "after run error")
+
+	if err := h.UpsertRoutineWatchState(state.RoutineWatchState{
+		BotID: "ops", RoutineID: "job-watch", LastExitCode: 2, LastHash: "errhash",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertErrCount(2, "after watch non-zero exit")
+
+	disabled := false
+	if _, err := h.UpdateRoutine("ops", "job-run", RoutinePatch{Enabled: &disabled}); err != nil {
+		t.Fatal(err)
+	}
+	assertErrCount(1, "after disabling job-run")
+
+	if err := h.UpsertRoutineWatchState(state.RoutineWatchState{
+		BotID: "ops", RoutineID: "job-watch", LastExitCode: 0, LastHash: "okhash",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertErrCount(0, "after watch exit 0 recovery")
+
+	msg := h.AppendRoutineError("ops", "Job Run", "context deadline exceeded")
+	if msg.Role != "system" || msg.From != "error" || !strings.Contains(msg.Text, `Routine "Job Run" failed: context deadline exceeded`) {
+		t.Fatalf("unexpected routine error chat message: %+v", msg)
+	}
+}
+
 func ptrString(s string) *string { return &s }

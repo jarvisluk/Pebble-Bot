@@ -217,6 +217,15 @@ struct BotListView: View {
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
         }
+        if hub.totalRoutineErrors > 0 {
+            routineErrorBanner
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(p.pink, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 6, trailing: 12))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+        }
         if let to = hub.takeovers.first {
             takeoverCard(to)
                 .padding(12)
@@ -380,6 +389,13 @@ struct BotListView: View {
                 .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .padding(.bottom, 4)
         }
+        if hub.totalRoutineErrors > 0 {
+            routineErrorBanner
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(p.pink, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.bottom, 4)
+        }
         if let to = hub.takeovers.first {
             takeoverCard(to)
                 .padding(12)
@@ -511,6 +527,23 @@ struct BotListView: View {
             .controlSize(.small)
         }
         .padding(.vertical, 2)
+    }
+
+    private var routineErrorBanner: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Text(hub.t("rtBannerErrors", ["n": hub.totalRoutineErrors]))
+                .font(AppFont.font(.secondary, weight: .medium))
+                .foregroundStyle(p.pinkInk)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(hub.t("updateBannerView")) {
+                router.openSettingsTab(.routines, compact: compact)
+            }
+            .font(AppFont.font(.caption, weight: .semibold))
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.vertical, 2)
+        .accessibilityIdentifier("botlist.routine_errors_banner")
     }
 
     @ViewBuilder
@@ -673,6 +706,9 @@ struct BotRow: View {
                     return (hub.t("callingTool", ["tool": activeTool]), p.busy)
                 }
                 return (hub.t("processing"), p.busy)
+            }
+            if bot.failingRoutineCount > 0 {
+                return (hub.t("rtBannerErrors", ["n": bot.failingRoutineCount]), p.danger)
             }
             if let m = lastMsg {
                 if m.role == "stage", let st = m.stage {

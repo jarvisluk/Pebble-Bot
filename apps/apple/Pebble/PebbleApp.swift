@@ -565,6 +565,20 @@ final class Router {
         }
     }
 
+    func openSettingsTab(_ tab: SettingsTab, compact: Bool) {
+        let wasInSettings = inSettings
+        openSettings(compact: compact)
+        if compact && !wasInSettings {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                guard let self, self.inSettings else { return }
+                self.settingsTab = tab
+            }
+        } else {
+            settingsTab = tab
+        }
+    }
+
     func selectSettingsTab(_ tab: SettingsTab) {
         if settingsTab == tab || settingsSaving { return }
         if settingsDirty {

@@ -15,6 +15,7 @@ import type {
   PendingQuestion,
   Ripple,
   RipplePost,
+  RoutineRun,
   ScreenState,
   SettingsData,
   StageOpenEvent,
@@ -77,6 +78,7 @@ export interface UseHubEventsOpts {
   removeBotLocally: (id: string) => void;
   applyActiveDesktopTarget: (next: ActiveDesktopTarget, notifyFallback?: boolean) => void;
   onStageOpenEvent: (botId: string, payload: StageOpenEvent) => void;
+  onRoutineRunError?: (run: RoutineRun) => void;
   setMsgsMap: React.Dispatch<React.SetStateAction<Record<string, ChatMessage[]>>>;
   setLastMap: React.Dispatch<React.SetStateAction<Record<string, ChatMessage>>>;
   setUnreadMap: React.Dispatch<React.SetStateAction<Record<string, number>>>;
@@ -507,11 +509,18 @@ export function useHubEvents(opts: UseHubEventsOpts) {
     });
 
     on('routine_updated', () => {
-      optsRef.current.setRoutineRefreshSeq((n) => n + 1);
+      const cur = optsRef.current;
+      cur.setRoutineRefreshSeq((n) => n + 1);
+      void cur.loadBots().catch(() => {});
     });
 
-    on('routine_run', () => {
-      optsRef.current.setRoutineRefreshSeq((n) => n + 1);
+    on('routine_run', ({ payload }: { payload?: RoutineRun }) => {
+      const cur = optsRef.current;
+      cur.setRoutineRefreshSeq((n) => n + 1);
+      void cur.loadBots().catch(() => {});
+      if (payload?.status === 'error') {
+        cur.onRoutineRunError?.(payload);
+      }
     });
 
     on('settings_changed', () => {

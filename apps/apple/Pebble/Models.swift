@@ -448,10 +448,12 @@ struct BotStatus: Codable, Identifiable, Hashable {
     var liveTurn: LiveTurn?
     var instructions: String?
     var latestStage: StageRef?
+    var routineErrorCount: Int?
 
     var displayName: String { (name ?? "").isEmpty ? id : name! }
     var isBusy: Bool { busy ?? false }
     var isCompacting: Bool { compacting == true }
+    var failingRoutineCount: Int { routineErrorCount ?? 0 }
 }
 
 struct MessageMedia: Codable, Identifiable, Hashable {

@@ -78,6 +78,7 @@ import ai.pebble.android.data.BotSortMode
 import ai.pebble.android.data.BotStatus
 import ai.pebble.android.data.BotTask
 import ai.pebble.android.data.PebbleStore
+import ai.pebble.android.data.totalRoutineErrors
 import ai.pebble.android.data.Ripple
 import ai.pebble.android.data.formatLastMessagePreview
 import ai.pebble.android.data.formatShortTime
@@ -113,6 +114,7 @@ fun BotListScreen(
     onSelectRipple: (String, Ripple) -> Unit = { _, _ -> },
     onDeletedBot: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenRoutines: () -> Unit = onOpenSettings,
     onOpenDesktop: (String) -> Unit,
     onCreateBot: (() -> Unit)? = null,
 ) {
@@ -358,6 +360,42 @@ fun BotListScreen(
                             contentPadding = PaddingValues(horizontal = 8.dp),
                         ) {
                             Text(store.t("dismiss"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
+        }
+
+        val totalRoutineErrs = store.totalRoutineErrors
+        if (totalRoutineErrs > 0) {
+            item(key = "routine_errors_notice") {
+                Surface(
+                    color = p.pink,
+                    shape = PebbleDimens.rowShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp)
+                        .testTag("botlist.routine_errors_banner"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = store.t("rtBannerErrors", mapOf("n" to totalRoutineErrs)),
+                            color = p.pinkInk,
+                            fontSize = PebbleFont.secondary,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = onOpenRoutines,
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                        ) {
+                            Text(store.t("updateBannerView"), color = p.pinkInk, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -876,6 +914,7 @@ private fun BotListRow(
     val previewColor = when {
         hasTakeover -> p.danger
         hasApproval || hasQuestion || bot.isBusy -> p.busy
+        bot.routineErrorCount > 0 -> p.danger
         lastMsg != null -> p.text2
         else -> p.mute
     }
@@ -889,6 +928,7 @@ private fun BotListRow(
             tool.isNotEmpty() -> store.t("callingTool", mapOf("tool" to tool))
             else -> store.t("processing")
         }
+        bot.routineErrorCount > 0 -> store.t("rtBannerErrors", mapOf("n" to bot.routineErrorCount))
         lastMsg != null -> formatLastMessagePreview(lastMsg) { store.t(it) }
         else -> bot.description.orEmpty()
     }
