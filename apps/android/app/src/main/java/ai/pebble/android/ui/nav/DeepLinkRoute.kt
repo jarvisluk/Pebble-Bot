@@ -260,6 +260,7 @@ data class DeepLinkRoute(
             "models" -> SettingsTab.MODELS
             "context" -> SettingsTab.CONTEXT
             "memory" -> SettingsTab.MEMORY
+            "routines" -> SettingsTab.ROUTINES
             "desktop" -> SettingsTab.DESKTOP
             "projects" -> SettingsTab.PROJECTS
             "remote" -> SettingsTab.REMOTE

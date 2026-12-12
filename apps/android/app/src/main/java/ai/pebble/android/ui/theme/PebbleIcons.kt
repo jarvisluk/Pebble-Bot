@@ -60,6 +60,7 @@ object PebbleIcons {
     @DrawableRes val QrCodeScanner: Int = R.drawable.ms_qr_code_scanner
     @DrawableRes val Refresh: Int = R.drawable.ms_refresh
     @DrawableRes val Reply: Int = R.drawable.ms_reply
+    @DrawableRes val Schedule: Int = R.drawable.ms_schedule
     @DrawableRes val Search: Int = R.drawable.ms_search
     @DrawableRes val Settings: Int = R.drawable.ms_settings
     @DrawableRes val Star: Int = R.drawable.ms_star

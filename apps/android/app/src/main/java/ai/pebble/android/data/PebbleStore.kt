@@ -731,6 +731,7 @@ class PebbleStore(context: Context) {
     ): LocalEmbedStatus = uninstallLocalEmbedImpl(modelId, removeRuntime)
     suspend fun stopLocalEmbedServer(): LocalEmbedActionResp = stopLocalEmbedServerImpl()
     suspend fun fetchRoutines(botId: String) : List<RoutineItem> = fetchRoutinesImpl(botId)
+    suspend fun fetchAllRoutines() : List<RoutineItem> = fetchAllRoutinesImpl()
     suspend fun createRoutine(botId: String, body: Map<String, Any?>) = createRoutineImpl(botId, body)
     suspend fun updateRoutine(botId: String, rid: String, body: Map<String, Any?>) = updateRoutineImpl(botId, rid, body)
     suspend fun deleteRoutine(botId: String, rid: String) = deleteRoutineImpl(botId, rid)

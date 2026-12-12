@@ -1017,6 +1017,8 @@ struct RoutineWatchState: Codable, Hashable {
 
 struct RoutineItem: Codable, Identifiable, Hashable {
     var id: String
+    var botId: String?
+    var botName: String?
     var name: String?
     var everyMinutes: Int?
     var dailyAt: String?

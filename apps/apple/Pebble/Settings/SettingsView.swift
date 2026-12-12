@@ -34,6 +34,8 @@ struct SettingsView: View {
                 SettingsContextTab(error: $error, saved: $saved, confirm: $confirm)
             case .memory:
                 SettingsMemoryTab(error: $error, saved: $saved, confirm: $confirm)
+            case .routines:
+                SettingsRoutinesTab(error: $error, saved: $saved, confirm: $confirm)
             case .desktop:
                 SettingsDesktopTab(error: $error, saved: $saved)
             case .remote:

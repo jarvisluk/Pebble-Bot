@@ -130,12 +130,13 @@ struct BotDetailView: View {
                 }
             }
         }
-        .task(id: botId) {
+        .onChange(of: botId) { _, _ in
             selectedPreviewTarget = nil
-            if hub.isConnected {
-                _ = try? await hub.refreshDesktopTargets()
-            }
-            try? await hub.fetchRoutines(botId)
+        }
+        .task(id: "\(botId)-\(hub.isConnected)") {
+            guard hub.isConnected else { return }
+            _ = try? await hub.refreshDesktopTargets()
+            _ = try? await hub.fetchRoutines(botId)
         }
         .task(id: "\(botId)-\(hub.isConnected)-\(windowVisible)-\(effectiveTarget)-viewer") {
             guard windowVisible, hub.isConnected else { return }

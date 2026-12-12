@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -232,8 +233,7 @@ func (h *ACPHarness) startProc(ctx context.Context, opts RunOptions) (*acpProc, 
 }
 
 func (p *acpProc) openGenericSession(ctx context.Context, workspace string, opts RunOptions, onMsg func(rpcMessage)) error {
-	sessCtx, cancel := context.WithTimeout(ctx, acpControlRPCTimeout)
-	defer cancel()
+	timeout := p.effectiveSessionOpenTimeout()
 	cwd := workspace
 	if cwd == "" {
 		cwd, _ = os.Getwd()
@@ -247,12 +247,17 @@ func (p *acpProc) openGenericSession(ctx context.Context, workspace string, opts
 		resumed bool
 	)
 	if !opts.Ephemeral && opts.SessionID != "" {
-		res, err = p.call(sessCtx, "session/resume", map[string]any{
+		resumeCtx, resumeCancel := context.WithTimeout(ctx, timeout)
+		res, err = p.call(resumeCtx, "session/resume", map[string]any{
 			"sessionId":  opts.SessionID,
 			"cwd":        cwd,
 			"mcpServers": mcpServers,
 		}, onMsg)
+		resumeCancel()
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				err = formatACPTimeoutError(p.logPrefix, "session/resume", timeout, p.stderrDetail(), err)
+			}
 			fallback, retErr := classifyACPResumeError(opts.SessionID, err)
 			if !fallback {
 				return retErr
@@ -265,11 +270,16 @@ func (p *acpProc) openGenericSession(ctx context.Context, workspace string, opts
 		}
 	}
 	if res == nil {
-		res, err = p.call(sessCtx, "session/new", map[string]any{
+		newCtx, newCancel := context.WithTimeout(ctx, timeout)
+		res, err = p.call(newCtx, "session/new", map[string]any{
 			"cwd":        cwd,
 			"mcpServers": mcpServers,
 		}, onMsg)
+		newCancel()
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				return formatACPTimeoutError(p.logPrefix, "session/new", timeout, p.stderrDetail(), err)
+			}
 			return err
 		}
 	}

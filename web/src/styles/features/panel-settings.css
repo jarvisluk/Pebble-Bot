@@ -471,3 +471,50 @@
 @media (max-width: 640px) {
   .cjoin-resolve { grid-template-columns: minmax(0, 1fr); }
 }
+
+.rt-set-summary { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.rt-set-filters { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.rt-set-filter-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.rt-set-filter-bar select, .rt-set-search {
+  height: 36px;
+  background-color: var(--s1);
+  border: 1px solid transparent;
+  border-radius: var(--r-row);
+  padding: 0 12px;
+  font-size: var(--fs-sm);
+  color: var(--text);
+  outline: none;
+  transition: border-color var(--dur-fast);
+}
+.rt-set-filter-bar select:hover, .rt-set-search:hover { border-color: var(--s2); }
+.rt-set-filter-bar select:focus, .rt-set-search:focus { border-color: var(--accent); }
+.rt-set-filter-bar select {
+  width: auto;
+  min-width: 148px;
+  max-width: 220px;
+  padding-right: 32px;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+  text-overflow: ellipsis;
+  background-image: linear-gradient(45deg, transparent 50%, var(--mute) 50%), linear-gradient(135deg, var(--mute) 50%, transparent 50%);
+  background-position: calc(100% - 17px) 50%, calc(100% - 12px) 50%;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+}
+.rt-set-search { flex: 1 1 200px; min-width: 160px; }
+.rt-set-search::placeholder { color: var(--mute); }
+.rt-set-bot-hd { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.rt-set-bot-av { width: 28px; height: 28px; flex: none; }
+.rt-set-bot-name { font-size: var(--fs-sm); font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-set-bot-count { font-size: var(--fs-xs); color: var(--mute); font-variant-numeric: tabular-nums; flex: none; }
+.rt-set-runs { padding: 8px 10px; border-radius: var(--r-row); background: var(--s1); display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+.rt-set-runs .mem-row { padding: 2px 0; }
+.rt-set-err { font-size: var(--fs-sm); color: var(--danger); line-height: 1.45; word-break: break-word; }
+.rt-set-form-dlg { max-height: 86vh; overflow-y: auto; }
+@media (max-width: 640px) {
+  .rt-set-filter-bar select { width: 100%; max-width: none; }
+  .rt-set-search { flex: 1 1 100%; }
+  .rt-set-row-top { flex-direction: column; align-items: stretch; gap: 8px; }
+  .rt-set-row-top .prov-acts { justify-content: flex-start; }
+}

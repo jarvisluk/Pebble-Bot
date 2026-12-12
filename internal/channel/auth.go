@@ -426,7 +426,7 @@ func isMCPRoute(method, reqPath string) bool {
 		return false
 	}
 
-	if p == "/api/ripples" {
+	if p == "/api/ripples" || p == "/api/routines" {
 		return method == http.MethodGet
 	}
 	if strings.HasPrefix(p, "/api/ripples/") {

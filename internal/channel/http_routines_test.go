@@ -8,6 +8,7 @@ import (
 	"bot-hub/internal/state"
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -447,5 +448,133 @@ func TestRoutineDTOFieldsAndAsyncConcurrent409(t *testing.T) {
 	case <-bh.done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for async webhook execution to finish")
+	}
+}
+
+func TestHTTPListAllRoutinesAndPrivacy(t *testing.T) {
+	dir := t.TempDir()
+	wsA := filepath.Join(dir, "ws-a")
+	wsB := filepath.Join(dir, "ws-b")
+	enabledTrue := true
+	enabledFalse := false
+	cfg := &config.HubConfig{
+		ProjectRoot: dir,
+		HTTP:        config.HTTPConfig{Host: "127.0.0.1", Port: 3789, APIToken: "master-tok"},
+		Bots: []config.BotConfig{
+			{
+				ID:        "ops",
+				Name:      "Ops Bot",
+				Harness:   "opencode",
+				Workspace: wsA,
+				Schedules: []config.ScheduleConfig{
+					{ID: "health-check", Name: "Health Check", EveryMinutes: 15, Prompt: "check", Enabled: &enabledTrue},
+					{ID: "paused-job", Name: "Paused Job", DailyAt: "09:00", Prompt: "pause", Enabled: &enabledFalse},
+				},
+			},
+			{
+				ID:              "secret",
+				Name:            "Private Bot",
+				Harness:         "opencode",
+				Workspace:       wsB,
+				PrivateSessions: true,
+				Schedules: []config.ScheduleConfig{
+					{ID: "priv-job", Name: "Private Job", EveryMinutes: 60, Prompt: "secret", Enabled: &enabledTrue},
+				},
+			},
+		},
+	}
+	reg := harness.NewRegistry()
+	reg.Register(routineEchoHarness{})
+	st, err := state.NewStore(filepath.Join(dir, "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	h := hub.New(cfg, st, nil, reg)
+	defer h.Close()
+
+	_, _ = h.RecordRoutineRun(state.RoutineRun{
+		BotID:       "ops",
+		RoutineID:   "health-check",
+		RoutineName: "Health Check",
+		Trigger:     "schedule",
+		Status:      "error",
+		Error:       "agy acp session/new timed out after 1m0s: context deadline exceeded",
+		StartedAt:   time.Now().UTC().Format(state.FixedWidthUTCFormat),
+		FinishedAt:  time.Now().UTC().Format(state.FixedWidthUTCFormat),
+	})
+
+	sched := scheduler.New(h)
+	srv := NewHTTPServer(h, cfg.HTTP)
+	srv.SetScheduler(sched)
+	defer srv.Shutdown(t.Context())
+	mux := srv.srv.Handler
+
+	doGet := func(path, token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Host = "127.0.0.1:3789"
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	recAll := doGet("/api/routines", "master-tok")
+	if recAll.Code != http.StatusOK {
+		t.Fatalf("GET /api/routines = %d %s", recAll.Code, recAll.Body.String())
+	}
+	var allResp struct {
+		Routines []routineDTO `json:"routines"`
+	}
+	if err := json.Unmarshal(recAll.Body.Bytes(), &allResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(allResp.Routines) != 3 {
+		t.Fatalf("expected 3 routines for master token, got %d (%+v)", len(allResp.Routines), allResp.Routines)
+	}
+	if allResp.Routines[0].BotID != "ops" || allResp.Routines[0].BotName != "Ops Bot" {
+		t.Fatalf("expected botId/botName populated, got %+v", allResp.Routines[0])
+	}
+
+	recErr := doGet("/api/routines?status=error", "master-tok")
+	if recErr.Code != http.StatusOK {
+		t.Fatalf("GET /api/routines?status=error = %d %s", recErr.Code, recErr.Body.String())
+	}
+	var errResp struct {
+		Routines []routineDTO `json:"routines"`
+	}
+	if err := json.Unmarshal(recErr.Body.Bytes(), &errResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(errResp.Routines) != 1 || errResp.Routines[0].ID != "health-check" {
+		t.Fatalf("expected 1 failing routine, got %+v", errResp.Routines)
+	}
+
+	scopedTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops", Role: "bot"})
+	defer h.RevokeScopedToken(scopedTok)
+	recScoped := doGet("/api/routines", scopedTok)
+	if recScoped.Code != http.StatusOK {
+		t.Fatalf("GET /api/routines (scoped) = %d %s", recScoped.Code, recScoped.Body.String())
+	}
+	var scopedResp struct {
+		Routines []routineDTO `json:"routines"`
+	}
+	if err := json.Unmarshal(recScoped.Body.Bytes(), &scopedResp); err != nil {
+		t.Fatal(err)
+	}
+	for _, rt := range scopedResp.Routines {
+		if rt.BotID == "secret" {
+			t.Fatalf("scoped token for ops leaked private bot routine: %+v", rt)
+		}
+	}
+	if len(scopedResp.Routines) != 2 {
+		t.Fatalf("expected 2 routines for scoped ops token, got %d", len(scopedResp.Routines))
+	}
+
+	recPriv := doGet("/api/routines?botId=secret", scopedTok)
+	if recPriv.Code != http.StatusForbidden {
+		t.Fatalf("GET /api/routines?botId=secret (scoped ops) = %d, want 403", recPriv.Code)
 	}
 }

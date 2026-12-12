@@ -364,7 +364,7 @@ internal fun RoutinesBlock(
 }
 
 @Composable
-private fun RoutineRunsHistorySheet(
+internal fun RoutineRunsHistorySheet(
     store: PebbleStore,
     botId: String,
     routine: RoutineItem,

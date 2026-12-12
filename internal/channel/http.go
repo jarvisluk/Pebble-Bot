@@ -305,6 +305,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/questions/{id}/reply", s.handleQuestionReply)
 	mux.HandleFunc("GET /api/approvals", s.handleApprovals)
 	mux.HandleFunc("POST /api/approvals/{id}/reply", s.handleApprovalReply)
+	mux.HandleFunc("GET /api/routines", s.handleListAllRoutines)
 	mux.HandleFunc("GET /api/bots/{id}/routines", s.handleListRoutines)
 	mux.HandleFunc("POST /api/bots/{id}/routines", s.handleCreateRoutineWithMeta)
 	mux.HandleFunc("PATCH /api/bots/{id}/routines/{routineId}", s.handleUpdateRoutineWithMeta)

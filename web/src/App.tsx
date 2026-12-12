@@ -1398,6 +1398,7 @@ export default function App() {
             nodesFromEvents={nodesFromEvents}
             clusterRefreshSeq={clusterRefreshSeq}
             projectRefreshSeq={projectRefreshSeq}
+            routineRefreshSeq={routineRefreshSeq}
             cacheProbeEvent={cacheProbeEvent}
             localEmbedEvent={localEmbedEvent}
             lang={lang}
@@ -1428,6 +1429,11 @@ export default function App() {
                 setDeskTarget(resolved);
                 openStageShell();
               }
+            }}
+            onInspectTask={(botId, taskId) => {
+              setView('chat');
+              if (botId && botId !== activeBotId) void selectBot(botId);
+              openTaskInStage(botId, taskId);
             }}
             onClusterJoined={async () => {
               setClusterRefreshSeq((n) => n + 1);

@@ -22,6 +22,7 @@ enum DeepLinkSettingsTab: String, CaseIterable, Equatable, Hashable, Sendable {
     case models
     case context
     case memory
+    case routines
     case desktop
     case remote
     case projects

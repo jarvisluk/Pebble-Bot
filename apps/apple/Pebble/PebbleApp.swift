@@ -389,7 +389,7 @@ enum SettingsGroup: String, CaseIterable, Identifiable {
     var tabs: [SettingsTab] {
         switch self {
         case .app: return [.general]
-        case .host: return [.models, .context, .memory, .desktop, .remote, .projects]
+        case .host: return [.models, .context, .memory, .routines, .desktop, .remote, .projects]
         }
     }
 }
@@ -399,6 +399,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case models
     case context
     case memory
+    case routines
     case desktop
     case remote
     case projects
@@ -408,7 +409,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     var group: SettingsGroup {
         switch self {
         case .general: return .app
-        case .models, .context, .memory, .desktop, .remote, .projects: return .host
+        case .models, .context, .memory, .routines, .desktop, .remote, .projects: return .host
         }
     }
 
@@ -418,6 +419,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .models: return "tabModels"
         case .context: return "tabContext"
         case .memory: return "tabMemory"
+        case .routines: return "tabRoutines"
         case .desktop: return "tabDesktop"
         case .remote: return "tabRemote"
         case .projects: return "tabProjects"
@@ -430,6 +432,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .models: return "cpu"
         case .context: return "square.stack.3d.up"
         case .memory: return "brain"
+        case .routines: return "clock.arrow.2.circlepath"
         case .desktop: return "display"
         case .remote: return "network"
         case .projects: return "arrow.triangle.branch"

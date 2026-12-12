@@ -332,8 +332,40 @@ extension HubStore {
     @discardableResult
     func fetchRoutines(_ botId: String) async throws -> [RoutineItem] {
         let r: RoutinesResp = try await callAPI("/api/bots/\(enc(botId))/routines")
-        routines[botId] = r.routines ?? []
-        return routines[botId]!
+        let items = (r.routines ?? []).map { item -> RoutineItem in
+            var copy = item
+            if (copy.botId ?? "").isEmpty { copy.botId = botId }
+            return copy
+        }
+        routines[botId] = items
+        return items
+    }
+
+    @discardableResult
+    func fetchAllRoutines() async throws -> [RoutineItem] {
+        do {
+            let r: RoutinesResp = try await callAPI("/api/routines")
+            let list = r.routines ?? []
+            var grouped: [String: [RoutineItem]] = [:]
+            for b in bots { grouped[b.id] = [] }
+            for item in list {
+                let bid = (item.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !bid.isEmpty else { continue }
+                grouped[bid, default: []].append(item)
+            }
+            for (bid, items) in grouped {
+                routines[bid] = items
+            }
+            return list
+        } catch let err as HubError where err.isUnsupportedCapability {
+            var all: [RoutineItem] = []
+            for b in bots {
+                if let items = try? await fetchRoutines(b.id) {
+                    all.append(contentsOf: items)
+                }
+            }
+            return all
+        }
     }
 
     func createRoutine(_ botId: String, _ body: [String: Any]) async throws {

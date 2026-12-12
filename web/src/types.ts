@@ -1,7 +1,7 @@
 export type LangPref = 'system' | 'zh-CN' | 'en';
 export type ResolvedLang = 'zh-CN' | 'en';
 export type ThemePref = 'system' | 'light' | 'dark';
-export type SettingsTab = 'general' | 'models' | 'context' | 'memory' | 'desktop' | 'remote' | 'projects';
+export type SettingsTab = 'general' | 'models' | 'context' | 'memory' | 'routines' | 'desktop' | 'remote' | 'projects';
 export type PermissionMode = 'auto' | 'ask' | 'plan';
 
 export interface PermissionCapabilities {
@@ -734,6 +734,8 @@ export interface RoutineWatchState {
 
 export interface RoutineItem {
   id: string;
+  botId?: string;
+  botName?: string;
   name: string;
   everyMinutes?: number;
   dailyAt?: string;

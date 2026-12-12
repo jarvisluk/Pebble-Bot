@@ -134,6 +134,11 @@ test('parseHashRoute parses settings root and all valid tabs', () => {
     tab: 'projects',
     lang: 'en',
   });
+  assert.deepEqual(parseHashRoute('#/settings/routines?theme=dark'), {
+    kind: 'settings',
+    tab: 'routines',
+    theme: 'dark',
+  });
 });
 
 test('parseHashRoute parses desktop and appearance routes with query params', () => {
