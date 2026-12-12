@@ -86,7 +86,9 @@ import ai.pebble.android.data.Ripple
 import ai.pebble.android.data.RipplePost
 import ai.pebble.android.data.errText
 import ai.pebble.android.data.formatShortTime
+import ai.pebble.android.ui.chat.CompactRoutingBadge
 import ai.pebble.android.ui.chat.MarkdownText
+import ai.pebble.android.ui.chat.formatTaskRouting
 import ai.pebble.android.ui.chat.isSubBotRunning
 import ai.pebble.android.ui.chat.parentBotColorHex
 import ai.pebble.android.ui.chat.rippleStatusColors
@@ -743,6 +745,7 @@ internal fun StageRippleView(
 
                             list.forEach { member ->
                                 val (mFg, mBg) = taskStatusColors(member.status, p)
+                                val routing = formatTaskRouting(member.placement, member.deviceId, store.nodes, store::t)
                                 val alias = member.alias?.takeIf { it.isNotEmpty() }?.let { "@$it" } ?: member.displayTitle
                                 val activeTool = if (member.status == "running") store.taskTools[member.id].orEmpty() else ""
                                 val memberMeta = listOfNotNull(
@@ -783,6 +786,26 @@ internal fun StageRippleView(
                                             modifier = Modifier.weight(1f),
                                         )
                                         TagPill(taskStatusText(member.status, store), mBg, mFg)
+                                    }
+
+                                    if (routing != null) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            CompactRoutingBadge(routing)
+                                            if (routing.summary != routing.badgeText) {
+                                                Text(
+                                                    text = routing.summary,
+                                                    color = p.text2,
+                                                    fontSize = PebbleFont.caption,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                            }
+                                        }
                                     }
 
                                     if (memberMeta.isNotEmpty()) {

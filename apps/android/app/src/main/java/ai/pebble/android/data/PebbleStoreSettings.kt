@@ -7,6 +7,7 @@ import kotlinx.coroutines.launch
 internal suspend fun PebbleStore.loadSettingsImpl(fresh: Boolean = false): SettingsData {
     val s = api.call<SettingsData>(if (fresh) "/api/settings?fresh=1" else "/api/settings")
     settings = s
+    s.mesh?.let { meshStatus = it }
     return s
 }
 
@@ -240,9 +241,39 @@ internal suspend fun PebbleStore.setDesktopWorkerImpl(harness: String, model: St
     )
 }
 
+internal suspend fun PebbleStore.updateLocalNodePriorityImpl(
+    priorityTier: String,
+    priorityWeight: Int? = null,
+): SettingsData {
+    val updated = api.updateLocalNodePriority(priorityTier, priorityWeight)
+    settings = updated
+    updated.mesh?.let { meshStatus = it }
+    runCatching { fetchClusterStatus() }
+    return updated
+}
+
 internal suspend fun PebbleStore.refreshNodesImpl() {
     if (baseURL.isEmpty()) return
     nodes = api.call<NodesResp>("/api/nodes").nodes.orEmpty()
+}
+
+internal suspend fun PebbleStore.updateNodePriorityImpl(
+    nodeId: String,
+    priorityTier: String,
+    priorityWeight: Int? = null,
+): NodeInfo? {
+    if (baseURL.isEmpty()) return null
+    val updated = api.patchNodePriority(nodeId, priorityTier, priorityWeight)
+    val list = nodes.toMutableList()
+    val idx = list.indexOfFirst { it.id == nodeId || it.id == updated.id }
+    if (idx >= 0) {
+        list[idx] = updated
+        nodes = list
+    } else if (nodeId.equals("local", ignoreCase = true) || nodeId == effectiveSelfHostId) {
+        runCatching { loadSettings() }
+    }
+    runCatching { fetchClusterStatus() }
+    return if (idx >= 0) updated else null
 }
 
 internal fun isSemVerNewerImpl(candidate: String, current: String): Boolean {

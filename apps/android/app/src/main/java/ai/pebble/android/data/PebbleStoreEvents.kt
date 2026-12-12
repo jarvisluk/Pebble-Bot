@@ -201,6 +201,13 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             val arr = p["nodes"] as? JsonArray ?: return
             nodes = runCatching { HubJson.decodeFromJsonElement<List<NodeInfo>>(arr) }.getOrDefault(nodes)
         }
+        "settings_changed" -> {
+            scope.launch {
+                if (seq == connSeq) {
+                    runCatching { loadSettings() }
+                }
+            }
+        }
         "projects_changed", "project_updated" -> {
             val projectId = p["projectId"]?.asDisplayString().orEmpty()
             val action = p["action"]?.asDisplayString().orEmpty()

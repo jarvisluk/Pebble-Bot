@@ -120,6 +120,7 @@ data class BotStatus(
     val projectTarget: String? = null,
     val browserMode: String? = null,
     val permissionMode: String? = null,
+    val workspaceSandbox: Boolean = false,
     val archivedSessions: Int? = null,
     val busy: Boolean? = null,
     val compacting: Boolean = false,
@@ -146,6 +147,7 @@ data class CreateBotRequest(
     val model: String? = null,
     val instructions: String? = null,
     val permissionMode: String? = null,
+    val workspaceSandbox: Boolean? = null,
     val privateSessions: Boolean? = null,
     val desktopTarget: String? = null,
     val browserMode: String? = null,
@@ -161,6 +163,7 @@ data class CreateBotRequest(
         model?.trim()?.takeIf { it.isNotEmpty() }?.let { put("model", it) }
         instructions?.trim()?.takeIf { it.isNotEmpty() }?.let { put("instructions", it) }
         permissionMode?.trim()?.takeIf { it.isNotEmpty() }?.let { put("permissionMode", it) }
+        workspaceSandbox?.let { put("workspaceSandbox", it) }
         privateSessions?.let { put("privateSessions", it) }
         desktopTarget?.trim()?.takeIf { it.isNotEmpty() }?.let { put("desktopTarget", it) }
         browserMode?.trim()?.takeIf { it.isNotEmpty() }?.let { put("browserMode", it) }
@@ -183,6 +186,7 @@ data class BotUpdate(
     val desktopTarget: String? = null,
     val browserMode: String? = null,
     val permissionMode: String? = null,
+    val workspaceSandbox: Boolean? = null,
     val allowedProjects: List<String>? = null,
     val clearSessionContext: Boolean? = null,
 ) {
@@ -205,6 +209,7 @@ data class BotUpdate(
         desktopTarget?.let { put("desktopTarget", it) }
         browserMode?.let { put("browserMode", it) }
         permissionMode?.let { put("permissionMode", it) }
+        workspaceSandbox?.let { put("workspaceSandbox", it) }
         if (allowedProjects != null) {
             put("allowedProjects", allowedProjects.map { it.trim() }.filter { it.isNotEmpty() }.distinct())
         }
@@ -511,6 +516,7 @@ data class PermissionCapabilities(
     val modes: List<String>? = null,
     val interactiveApproval: Boolean? = null,
     val supportsAllowAlways: Boolean? = null,
+    val supportsNativeSandbox: Boolean = false,
 )
 
 @Serializable
@@ -535,10 +541,13 @@ data class HarnessInfo(
     val supportsCompact: Boolean? = null,
     val install: HarnessInstallInfo? = null,
     val permissions: PermissionCapabilities? = null,
+    val permissionCapabilities: PermissionCapabilities? = null,
 ) {
     val title: String get() = if (label.isNullOrEmpty()) id else label
     val supportedModes: List<String>
-        get() = normalizeSupportedPermissionModes(permissions?.modes)
+        get() = normalizeSupportedPermissionModes(permissions?.modes ?: permissionCapabilities?.modes)
+    val supportsNativeSandbox: Boolean
+        get() = permissions?.supportsNativeSandbox == true || permissionCapabilities?.supportsNativeSandbox == true
 }
 
 @Serializable
@@ -554,6 +563,25 @@ data class SetupTaskStatus(
 )
 
 @Serializable
+data class NodeSettings(
+    val id: String = "",
+    val name: String = "",
+    val priorityTier: String = "standard",
+    val priorityWeight: Int = 50,
+)
+
+@Serializable
+data class MeshStatus(
+    val enabled: Boolean = false,
+    val peerId: String = "",
+    val listenAddrs: List<String> = emptyList(),
+    val relayAddr: String = "",
+    val connectedPeers: List<String> = emptyList(),
+    val eventLogCount: Long = 0L,
+    val error: String = "",
+)
+
+@Serializable
 data class SettingsData(
     val desktopHarness: String? = null,
     val desktopModel: String? = null,
@@ -565,6 +593,8 @@ data class SettingsData(
     val harnesses: List<HarnessInfo>? = null,
     val memory: MemoryConfig? = null,
     val sessionContext: SessionContextConfig? = null,
+    val node: NodeSettings? = null,
+    val mesh: MeshStatus? = null,
 )
 
 @Serializable
@@ -724,8 +754,15 @@ data class NodeInfo(
     val workspaces: List<NodeWorkspace>? = null,
     val maxPermissionMode: String? = null,
     val activeTaskIds: List<String>? = null,
+    val priorityTier: String? = null,
+    val priorityWeight: Int? = null,
+    val activeTaskCount: Int? = null,
+    val onBattery: Boolean? = null,
+    val rttMs: Int? = null,
 ) {
     val isOutdated: Boolean get() = (protocolVersion ?: 1) < CLIENT_PROTOCOL
+    val effectiveActiveTaskCount: Int
+        get() = maxOf(activeTaskCount ?: 0, activeTaskIds?.size ?: 0)
 }
 
 @Serializable
@@ -1012,6 +1049,16 @@ data class PendingApproval(
 )
 
 @Serializable
+data class TaskPlacementView(
+    val mode: String = "",
+    val agentHostId: String? = null,
+    val agentHostName: String? = null,
+    val targetDeviceId: String? = null,
+    val targetDeviceName: String? = null,
+    val reason: String? = null,
+)
+
+@Serializable
 data class BotTask(
     val id: String,
     val botId: String,
@@ -1020,6 +1067,7 @@ data class BotTask(
     val prompt: String = "",
     val status: String = "queued",
     val deviceId: String? = null,
+    val placement: TaskPlacementView? = null,
     val harness: String? = null,
     val model: String? = null,
     val permissionMode: String? = null,
@@ -1314,6 +1362,8 @@ data class ClusterHostView(
     val lastSyncAt: String? = null,
     val allowPeerView: Boolean = true,
     val allowPeerControl: Boolean = true,
+    val priorityTier: String? = null,
+    val priorityWeight: Int? = null,
     val activeBots: List<ClusterBotBadge>? = null,
 )
 
@@ -1331,6 +1381,11 @@ data class ClusterNodeView(
     val compatReason: String? = null,
     val requiredVersion: String? = null,
     val online: Boolean = false,
+    val priorityTier: String? = null,
+    val priorityWeight: Int? = null,
+    val activeTaskCount: Int? = null,
+    val onBattery: Boolean? = null,
+    val rttMs: Int? = null,
     val permissions: List<String>? = null,
     val workspaces: List<NodeWorkspace>? = null,
     val maxPermissionMode: String? = null,
@@ -1381,6 +1436,7 @@ data class ClusterStatus(
     val conflicts: List<SyncConflictDetail>? = null,
     val lastMergeSummary: String? = null,
     val lastMergedAt: String? = null,
+    val mesh: MeshStatus? = null,
 )
 
 @Serializable
