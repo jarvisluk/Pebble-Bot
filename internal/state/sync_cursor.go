@@ -410,7 +410,7 @@ func (s *Store) ImportRoutineRuns(runs []RoutineRun) (int, error) {
 
 	insStmt, err := tx.Prepare(`
 		INSERT OR IGNORE INTO routine_runs(` + routineRunSelectCols + `)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
 		return 0, err
@@ -431,7 +431,7 @@ func (s *Store) ImportRoutineRuns(runs []RoutineRun) (int, error) {
 			}
 		}
 		res, err := insStmt.Exec(
-			r.ID, r.BotID, r.RoutineID, r.RoutineName, r.Trigger, r.Status, r.Delivery, r.Model,
+			r.ID, r.BotID, r.RoutineID, r.RoutineName, r.Trigger, r.Status, r.Delivery, r.Harness, r.Model,
 			r.Output, r.Error, r.DurationMs, r.CostUSD, r.InputTokens, r.OutputTokens,
 			NormalizeTimestampUTC(r.StartedAt), NormalizeTimestampUTC(r.FinishedAt), r.InjectedAt, r.SlotKey,
 		)

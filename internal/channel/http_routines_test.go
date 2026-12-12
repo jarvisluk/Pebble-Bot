@@ -578,3 +578,94 @@ func TestHTTPListAllRoutinesAndPrivacy(t *testing.T) {
 		t.Fatalf("GET /api/routines?botId=secret (scoped ops) = %d, want 403", recPriv.Code)
 	}
 }
+
+type routineAltEchoHarness struct{}
+
+func (routineAltEchoHarness) Kind() string                             { return "codex" }
+func (routineAltEchoHarness) Label() string                            { return "Codex" }
+func (routineAltEchoHarness) Models(context.Context) ([]string, error) { return nil, nil }
+func (routineAltEchoHarness) Close()                                   {}
+func (routineAltEchoHarness) RunTurn(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "codex_ses", Text: "ok from codex"}, nil
+}
+
+func TestRoutineHTTPHarnessAndModel(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(routineEchoHarness{})
+	reg.Register(routineAltEchoHarness{})
+
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots: []config.BotConfig{
+			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode", Model: "anthropic/claude-sonnet-4"},
+		},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+
+	sched := scheduler.New(h)
+	sctx, scancel := context.WithCancel(context.Background())
+	defer func() {
+		scancel()
+		sched.Wait()
+	}()
+	sched.Start(sctx)
+
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	srv.SetScheduler(sched)
+	defer srv.Shutdown(t.Context())
+	mux := srv.srv.Handler
+
+	badReq := httptest.NewRequest(http.MethodPost, "/api/bots/ops/routines", bytes.NewBufferString(`{"name":"Bad","everyMinutes":10,"harness":"unknown","prompt":"hi"}`))
+	badReq.Host = "127.0.0.1:3789"
+	badRec := httptest.NewRecorder()
+	mux.ServeHTTP(badRec, badReq)
+	if badRec.Code < 400 || badRec.Code >= 500 {
+		t.Fatalf("expected 4xx for unknown routine harness, got %d %s", badRec.Code, badRec.Body.String())
+	}
+
+	createReq := httptest.NewRequest(http.MethodPost, "/api/bots/ops/routines", bytes.NewBufferString(`{"id":"alt-check","name":"Alt Check","everyMinutes":15,"harness":"codex","model":"o3","prompt":"check"}`))
+	createReq.Host = "127.0.0.1:3789"
+	createRec := httptest.NewRecorder()
+	mux.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("POST routines failed: %d %s", createRec.Code, createRec.Body.String())
+	}
+	if !strings.Contains(createRec.Body.String(), `"harness":"codex"`) || !strings.Contains(createRec.Body.String(), `"model":"o3"`) {
+		t.Fatalf("expected harness/model in create DTO, got %s", createRec.Body.String())
+	}
+
+	runReq := httptest.NewRequest(http.MethodPost, "/api/bots/ops/routines/alt-check/run", nil)
+	runReq.Host = "127.0.0.1:3789"
+	runRec := httptest.NewRecorder()
+	mux.ServeHTTP(runRec, runReq)
+	if runRec.Code != http.StatusOK || !strings.Contains(runRec.Body.String(), `"harness":"codex"`) || !strings.Contains(runRec.Body.String(), `"model":"o3"`) {
+		t.Fatalf("POST run missing harness/model: %d %s", runRec.Code, runRec.Body.String())
+	}
+
+	patchReq := httptest.NewRequest(http.MethodPatch, "/api/bots/ops/routines/alt-check", bytes.NewBufferString(`{"harness":"","model":""}`))
+	patchReq.Host = "127.0.0.1:3789"
+	patchRec := httptest.NewRecorder()
+	mux.ServeHTTP(patchRec, patchReq)
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("PATCH routine clear harness/model failed: %d %s", patchRec.Code, patchRec.Body.String())
+	}
+	var cleared routineDTO
+	if err := json.Unmarshal(patchRec.Body.Bytes(), &cleared); err != nil {
+		t.Fatal(err)
+	}
+	if cleared.Harness != "" || cleared.Model != "" {
+		t.Fatalf("expected top-level harness/model cleared in PATCH response, got %+v", cleared)
+	}
+	if cleared.LastRun == nil || cleared.LastRun.Harness != "codex" || cleared.LastRun.Model != "o3" {
+		t.Fatalf("expected historical lastRun to preserve harness/model, got %+v", cleared.LastRun)
+	}
+}

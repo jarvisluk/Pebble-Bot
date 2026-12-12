@@ -69,6 +69,7 @@ type ScheduleConfig struct {
 	WatchCommand    string `json:"watchCommand,omitempty"`
 	WatchTimeoutSec int    `json:"watchTimeoutSec,omitempty"`
 	Prompt          string `json:"prompt"`
+	Harness         string `json:"harness,omitempty"`
 	Model           string `json:"model,omitempty"`
 	MainDelivery    string `json:"mainDelivery,omitempty"`
 	FailoverPolicy  string `json:"failoverPolicy,omitempty"`

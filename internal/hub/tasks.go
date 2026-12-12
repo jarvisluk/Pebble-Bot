@@ -418,7 +418,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	if targetModel == "" {
 		if targetHarness == bot.Harness {
 			targetModel = bot.Model
-		} else if bot.ModelInherited {
+		} else {
 			h.lanesMu.RLock()
 			targetModel = h.cfg.DefaultModelFor(targetHarness)
 			h.lanesMu.RUnlock()
@@ -3018,10 +3018,11 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 
 	if hk := strings.TrimSpace(task.Harness); hk != "" && hk != bot.Harness {
 		bot.Harness = hk
-		if strings.TrimSpace(task.Model) == "" && bot.ModelInherited {
+		if strings.TrimSpace(task.Model) == "" {
 			h.lanesMu.RLock()
 			bot.Model = h.cfg.DefaultModelFor(bot.Harness)
 			h.lanesMu.RUnlock()
+			bot.ModelInherited = true
 		}
 	}
 	if m := strings.TrimSpace(task.Model); m != "" {
