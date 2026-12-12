@@ -124,7 +124,7 @@ final class PushManager {
     }
 
     func reportActivityToken(activityKey: String, token: String) async {
-        guard !apiBase.isEmpty, !activityKey.isEmpty, !token.isEmpty else { return }
+        guard !apiBase.isEmpty, !activityKey.isEmpty else { return }
         let body: [String: Any] = [
             "deviceId": deviceId,
             "activityKey": activityKey,

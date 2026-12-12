@@ -24,3 +24,5 @@
 "la.status.completed" = "已完成";
 "la.status.taskDone" = "任务已完成";
 "la.recentTools" = "最近";
+"la.multi.working" = "%d 个 Bot 工作中";
+"la.multi.more" = "另有 %d 个工作中";

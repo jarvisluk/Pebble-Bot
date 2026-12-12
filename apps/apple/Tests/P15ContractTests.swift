@@ -55,6 +55,7 @@ enum P15ContractTests {
         testDesktopControlHeldMapping()
         testLiveTurnInsertIndexWithQueuedMessages()
         testLiveActivityCloneTracker()
+        testLiveActivityStatePlannerMultiBotAndReuse()
 
         print("P15ContractTests: \(passed) passed, \(failed) failed")
         if failed > 0 {
@@ -371,5 +372,85 @@ enum P15ContractTests {
         expectTrue(LiveActivityCloneTracker.shouldKeepBotActivityAlive(mainBusy: false, activeCloneCount: 1), "idle main + active clone stays alive")
         expectTrue(LiveActivityCloneTracker.shouldKeepBotActivityAlive(mainBusy: true, activeCloneCount: 0), "busy main + 0 clones stays alive")
         expectEqual(LiveActivityCloneTracker.shouldKeepBotActivityAlive(mainBusy: false, activeCloneCount: 0), false, "idle main + 0 clones ends activity")
+    }
+
+    private static func makeBotSnap(
+        id: String,
+        name: String,
+        phase: String = "running",
+        status: String = "Thinking…",
+        startedAt: Double = 1000,
+        steps: Int = 1,
+        summary: String? = nil,
+        tools: [String] = []
+    ) -> LiveActivityBotSnapshot {
+        LiveActivityBotSnapshot(
+            botId: id,
+            botName: name,
+            botAvatar: "pebble-1",
+            botColor: "#7aaa98",
+            phase: phase,
+            statusText: status,
+            startedAt: startedAt,
+            stepCount: steps,
+            activeTaskCount: 0,
+            queuedCount: 0,
+            summary: summary,
+            recentTools: tools
+        )
+    }
+
+    private static func testLiveActivityStatePlannerMultiBotAndReuse() {
+        let single = LiveActivityStatePlanner.aggregateActive([
+            makeBotSnap(id: "alpha", name: "Alpha", status: "Running bash", startedAt: 100, steps: 3, tools: ["read_file", "bash"]),
+        ], now: 200)
+        expectEqual(single?.totalActiveBots, 1, "single bot totalActiveBots=1")
+        expectEqual(single?.botId, "alpha", "single bot primary id")
+        expectEqual(single?.recentTools, ["read_file", "bash"], "single bot preserves recentTools")
+
+        let multi = LiveActivityStatePlanner.aggregateActive([
+            makeBotSnap(id: "gamma", name: "Gamma", startedAt: 130, steps: 2, tools: ["grep"]),
+            makeBotSnap(id: "beta", name: "Beta", phase: "approval", status: "Approval required", startedAt: 120, steps: 4, summary: "bash: deploy"),
+            makeBotSnap(id: "alpha", name: "Alpha", startedAt: 100, steps: 1, tools: ["read_file"]),
+            makeBotSnap(id: "delta", name: "Delta", startedAt: 140, steps: 1),
+            makeBotSnap(id: "epsilon", name: "Epsilon", startedAt: 150, steps: 1),
+        ], now: 200)
+        expectEqual(multi?.totalActiveBots, 5, "multi bot preserves full totalActiveBots=5")
+        expectEqual(multi?.bots.count, 4, "multi bot caps rendered items to 4")
+        expectEqual(multi?.phase, "approval", "multi bot elevates approval phase")
+        expectEqual(multi?.bots.map(\.botId), ["beta", "alpha", "gamma", "delta"], "approval bot first, then earliest startedAt")
+        expectEqual(multi?.startedAt, 100, "multi bot uses earliest startedAt")
+        expectEqual(multi?.stepCount, 9, "multi bot sums stepCount")
+        expectEqual(multi?.recentTools, nil, "multi bot omits recentTools to keep payload compact")
+
+        if let single {
+            expectEqual(
+                LiveActivityStatePlanner.planActiveUpdate(hasReusableActivity: false, next: single, lastApplied: nil),
+                .startNew,
+                "no existing activity -> startNew"
+            )
+            expectEqual(
+                LiveActivityStatePlanner.planActiveUpdate(hasReusableActivity: true, next: single, lastApplied: single),
+                .noop,
+                "identical active state -> noop"
+            )
+            let completed = LiveActivityStatePlanner.completedSnapshot(
+                lastBot: makeBotSnap(id: "alpha", name: "Alpha", startedAt: 100, steps: 3),
+                completedStatusText: "Completed",
+                latestSummary: String(repeating: "a", count: 120)
+            )
+            expectEqual(completed.phase, "completed", "completed phase")
+            expectEqual(completed.totalActiveBots, 0, "completed clears totalActiveBots")
+            expectEqual(completed.summary?.count, 90, "completed summary capped at 90 chars")
+            if let nextBeta = LiveActivityStatePlanner.aggregateActive([
+                makeBotSnap(id: "beta", name: "Beta", startedAt: 300, steps: 0),
+            ], now: 300) {
+                expectEqual(
+                    LiveActivityStatePlanner.planActiveUpdate(hasReusableActivity: true, next: nextBeta, lastApplied: completed),
+                    .reuseExisting,
+                    "new turn during completed cooldown reuses existing activity"
+                )
+            }
+        }
     }
 }

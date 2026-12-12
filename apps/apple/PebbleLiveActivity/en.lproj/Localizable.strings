@@ -24,3 +24,5 @@
 "la.status.completed" = "Completed";
 "la.status.taskDone" = "Task completed";
 "la.recentTools" = "Recent";
+"la.multi.working" = "%d bots working";
+"la.multi.more" = "+%d more working";
