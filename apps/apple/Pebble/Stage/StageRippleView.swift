@@ -769,7 +769,6 @@ struct StageRippleView: View {
                                     graphStep = max(1, (clampedStep > 0 ? clampedStep : allPosts.count) - 1)
                                 } label: {
                                     Image(systemName: "backward.frame.fill")
-                                        .hubTouchTarget()
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(platformControlSize)
@@ -783,7 +782,6 @@ struct StageRippleView: View {
                                     graphPlaying.toggle()
                                 } label: {
                                     Image(systemName: graphPlaying ? "pause.fill" : "play.fill")
-                                        .hubTouchTarget()
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .tint(pal.accent)
@@ -797,7 +795,6 @@ struct StageRippleView: View {
                                     graphStep = min(allPosts.count, clampedStep + 1)
                                 } label: {
                                     Image(systemName: "forward.frame.fill")
-                                        .hubTouchTarget()
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(platformControlSize)

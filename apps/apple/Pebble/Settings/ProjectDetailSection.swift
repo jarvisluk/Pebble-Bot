@@ -74,7 +74,6 @@ struct ProjectDetailSection: View {
                             onRefresh()
                         } label: {
                             Image(systemName: "arrow.clockwise")
-                                .hubTouchTarget()
                         }
                         .buttonStyle(.bordered)
                         .controlSize(platformControlSize)

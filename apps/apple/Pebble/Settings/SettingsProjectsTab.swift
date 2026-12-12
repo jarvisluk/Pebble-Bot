@@ -422,7 +422,6 @@ struct SettingsProjectsTab: View {
                 HubLoadingLabel(loading: isSyncing) {
                     if compact {
                         Image(systemName: "arrow.triangle.2.circlepath")
-                            .hubTouchTarget()
                     } else {
                         Text(hub.t("projectSyncNow"))
                     }

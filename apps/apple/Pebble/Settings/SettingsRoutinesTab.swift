@@ -541,8 +541,8 @@ struct SettingsRoutinesTab: View {
                         }
                     }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .hubTouchTarget()
+                    Label(hub.t("moreActions"), systemImage: "ellipsis.circle")
+                        .labelStyle(.iconOnly)
                 }
                 .menuIndicator(.hidden)
                 .accessibilityLabel(hub.t("moreActions"))

@@ -357,7 +357,6 @@ struct StageTaskView: View {
                 inspectorOpen = true
             } label: {
                 Image(systemName: "info.circle")
-                    .hubTouchTarget()
             }
             .buttonStyle(.bordered)
             .controlSize(platformControlSize)

@@ -251,7 +251,6 @@ struct ProjectHistoryDiffSheet: View {
                     }
                 } label: {
                     Image(systemName: "arrow.up.arrow.down")
-                        .hubTouchTarget()
                 }
                 .buttonStyle(.bordered)
                 .controlSize(platformControlSize)

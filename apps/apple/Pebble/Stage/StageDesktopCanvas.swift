@@ -706,7 +706,6 @@ struct StageDesktopCanvas: View {
         } label: {
             Image(systemName: "xmark")
                 .font(AppFont.font(.caption, weight: .semibold))
-                .hubTouchTarget()
         }
         .buttonStyle(.bordered)
         .controlSize(platformControlSize)

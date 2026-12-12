@@ -47,7 +47,7 @@
 ## 4. 触控尺寸、对比度与禁用原语
 
 - **Touch vs Pointer 分级 sizing（Apple 三端 + Android 对等）**：
-  - 触控端（iOS / iPadOS）所有可点击图标按钮、胶囊过滤器和圆形图标最小热区 `>= 44×44 pt`（通过 `platformMinHitTarget`、`.hubTouchTarget()`、`.hubCompactPillHitTarget()` 保障），禁止把 `.frame(width: N, height: M)`（`<44pt`）直接加在 `Button`/`Menu` 上；视觉圆点或色块 `<44pt` 时需用 `.frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)` 扩展热区。
+  - 触控端（iOS / iPadOS）所有可点击图标按钮、胶囊过滤器和圆形图标最小热区 `>= 44×44 pt`（通过 `platformMinHitTarget`、`.hubTouchTarget()`、`.hubCompactPillHitTarget()` 保障），禁止把 `.frame(width: N, height: M)`（`<44pt`）直接加在 `Button`/`Menu` 上；视觉圆点或色块 `<44pt` 时需用 `.frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)` 扩展热区；仅对 `.plain` / `.borderless` 裸图标按钮加 `.hubTouchTarget()`，禁止将其放在 `.buttonStyle(.bordered)` / `.borderedProminent` 的 `label:` 内部（避免 iOS 26 液态玻璃内边距被撑大成巨大圆钮）。
   - Android 对等遵守 Material 3 `48×48 dp` 最小触控热区，禁止给 `IconButton` / `FilledIconButton` / `FilledTonalIconButton` 外层叠加 `<48.dp` 的 `.size()` / `.width()` / `.height()`（视觉高光放在内层 `Box`）。
   - Apple 共享视图禁止裸写 `.controlSize(.small)` 或 `.controlSize(.mini)`（`ProgressView` 与纯 macOS 引导文件除外），必须使用 `platformControlSize` / `platformSwitchControlSize` / `platformInlineProgressControlSize`。
 - **禁止手绘主按钮与硬编码色板**：已移除 `HubPrimaryButtonStyle`，统一使用原生 `.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground()`（不可缺失前景色修饰以防浅深色 contrast 失效）；`#1c1c1e`、`#1f1d1b`、`#111110`、`#050505`、`#a6a09a` 须统一引用 `Theme.swift` 语义色板（`p.formCard` / `p.stage` / `p.stagePill` / `p.stageText` / `p.stageMute` / `p.onAccent` / `p.busyInk` / `p.swipePinTint`），中性/状态语义配对满足 WCAG AA `>= 4.5:1`。
@@ -59,7 +59,7 @@
 make check-native && make check-i18n
 ```
 
-`make check-native`（由 `internal/nativecheck` 驱动）自动强制核查以下 12 项规范：
+`make check-native`（由 `internal/nativecheck` 驱动）自动强制核查以下 13 项规范：
 
 1. Apple 业务视图（`BotListView.swift`、`BotDetailView.swift`、`CreateBotView.swift`、`DevicesView.swift`、`SettingsView.swift`、`ConnectView.swift` 等）中 UI 级 `#if os(...)` = `0`；
 2. `!compact` 宽屏侧栏无 `.listStyle(.sidebar)`；
@@ -72,4 +72,5 @@ make check-native && make check-i18n
 9. 共享 Apple 视图中 `Button` / `Menu` 无 `<44pt` 无热区保护的固定尺寸 `.frame(...)`；
 10. `Theme.swift` 与 `BotAvatar.swift` 之外禁止硬编码 `Color(hex:)` 调色板字面量（`#1c1c1e` / `#1f1d1b` / `#111110` / `#050505` / `#a6a09a`）；
 11. Android UI 中的 `IconButton` / `FilledIconButton` / `FilledTonalIconButton` 禁止加 `<48.dp` 外层尺寸覆盖；
-12. Apple `Palette` 暗/亮双色对比度分级门禁：中性/状态语义配对（`onAccent/accent`、`text/page|card|formCard`、`text2/page|card`、`busyInk/s1|card`、`stageText/stagePill|stage`、`danger/page`、`#ffffff/swipePinTint`）`>= 4.5:1`，`#ffffff/danger >= 3.0:1`，以及 `DESIGN.md` 7 色 `botColors` 品牌底色配 `contrastText` 守住 `>= 2.9:1` 下限。
+12. Apple `Palette` 暗/亮双色对比度分级门禁：中性/状态语义配对（`onAccent/accent`、`text/page|card|formCard`、`text2/page|card`、`busyInk/s1|card`、`stageText/stagePill|stage`、`danger/page`、`#ffffff/swipePinTint`）`>= 4.5:1`，`#ffffff/danger >= 3.0:1`，以及 `DESIGN.md` 7 色 `botColors` 品牌底色配 `contrastText` 守住 `>= 2.9:1` 下限；
+13. Apple `.buttonStyle(.bordered)` / `.borderedProminent` 按钮/菜单的 `label:` 内禁止包含 `.hubTouchTarget()`，防止 iOS 26 原生胶囊外圈被二次扩撑。

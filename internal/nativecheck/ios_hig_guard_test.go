@@ -19,6 +19,8 @@ var (
 	reMediumDetent            = regexp.MustCompile(`\.medium\b`)
 	reCompactGuard            = regexp.MustCompile(`(?i)compact|platformSheetDetents`)
 	reBorderedProminent       = regexp.MustCompile(`\.buttonStyle\s*\(\s*\.borderedProminent\b`)
+	reBorderedButtonStyle     = regexp.MustCompile(`\.buttonStyle\s*\(\s*\.bordered(?:Prominent)?\b`)
+	reHubTouchTargetCall      = regexp.MustCompile(`\.hubTouchTarget\s*\(`)
 	reSafeProminentContrast   = regexp.MustCompile(`\.hubProminentForeground\s*\(|\.foregroundStyle\s*\(|p\.danger|role:\s*\.destructive`)
 	reInteractiveStarter      = regexp.MustCompile(`(?:^|(?:=|return)\s+)(?:Button|Menu)(?:\s*\(|\s*\{)`)
 	reFixedFrameDims          = regexp.MustCompile(`\.frame\s*\(([^)]*)\)`)
@@ -154,6 +156,59 @@ func checkAppleNoTinyFixedInteractiveFrames(rel, src string) []string {
 					break
 				}
 			}
+		}
+	}
+	return violations
+}
+
+func checkAppleNoBorderedLabelHubTouchTarget(rel, src string) []string {
+	if isApplePlatformOrShellFile(rel) || rel == "apps/apple/Pebble/Platform.swift" || rel == "apps/apple/Pebble/HubPrimitives.swift" {
+		return nil
+	}
+	lines := stripCommentsLineByLine(src)
+	var violations []string
+	for i, line := range lines {
+		if !reInteractiveStarter.MatchString(strings.TrimSpace(line)) {
+			continue
+		}
+		end := braceBlockEnd(lines, i)
+		if end == -1 {
+			continue
+		}
+		end = advanceTrailingClosures(lines, end)
+		hitLine := -1
+		for j := i; j <= end; j++ {
+			if reHubTouchTargetCall.MatchString(lines[j]) {
+				hitLine = j
+				break
+			}
+		}
+		if hitLine == -1 {
+			continue
+		}
+		chainEnd := modifierChainEnd(lines, end)
+		bordered := false
+		for k := end + 1; k <= chainEnd; k++ {
+			if reBorderedButtonStyle.MatchString(lines[k]) {
+				bordered = true
+				break
+			}
+		}
+		if !bordered {
+			for k := chainEnd + 1; k < len(lines) && k <= chainEnd+6; k++ {
+				tr := strings.TrimSpace(lines[k])
+				if tr == "" || tr == "}" || tr == ")" || strings.HasPrefix(tr, ".") {
+					if reBorderedButtonStyle.MatchString(lines[k]) {
+						bordered = true
+						break
+					}
+					continue
+				}
+				break
+			}
+		}
+		if bordered {
+			violations = append(violations, fmt.Sprintf("%s:%d: .hubTouchTarget() inside .bordered/.borderedProminent button label inflates iOS 26 bordered capsule (remove from label)", rel, hitLine+1))
 		}
 	}
 	return violations
@@ -531,6 +586,23 @@ func TestAppleNoTinyFixedInteractiveFrames(t *testing.T) {
 	}
 }
 
+func TestAppleNoBorderedLabelHubTouchTarget(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var all []string
+	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatalf("read %s: %v", abs, err)
+		}
+		rel, _ := filepath.Rel(root, abs)
+		all = append(all, checkAppleNoBorderedLabelHubTouchTarget(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(all) > 0 {
+		t.Fatalf("bordered button label .hubTouchTarget() violations:\n%s", strings.Join(all, "\n"))
+	}
+}
+
 func TestAppleNoHardcodedPaletteHex(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -608,6 +680,15 @@ func TestIOSHIGMatchersCatchRegressions(t *testing.T) {
 	}
 	if got := checkAppleNoTinyFixedInteractiveFrames("apps/apple/Pebble/BotAvatar.swift", "Button {\n} label: {\n  Circle().frame(width: 28, height: 28)\n    .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)\n}"); len(got) != 0 {
 		t.Fatalf("expected hit-guarded swatch pass, got %v", got)
+	}
+	if got := checkAppleNoBorderedLabelHubTouchTarget("apps/apple/Pebble/Stage/StageTaskView.swift", "Button {\n} label: {\n  Image(systemName: \"info.circle\").hubTouchTarget()\n}\n.buttonStyle(.bordered)"); len(got) != 1 {
+		t.Fatalf("expected bordered label hubTouchTarget catch, got %v", got)
+	}
+	if got := checkAppleNoBorderedLabelHubTouchTarget("apps/apple/Pebble/Settings/SettingsRoutinesTab.swift", "FlowLayout {\n  Menu {\n  } label: {\n    Image(systemName: \"ellipsis.circle\").hubTouchTarget()\n  }\n  .fixedSize()\n}\n.buttonStyle(.bordered)"); len(got) != 1 {
+		t.Fatalf("expected container-bordered label hubTouchTarget catch, got %v", got)
+	}
+	if got := checkAppleNoBorderedLabelHubTouchTarget("apps/apple/Pebble/ChatView.swift", "Button {\n} label: {\n  Image(systemName: \"xmark\").hubTouchTarget()\n}\n.buttonStyle(.plain)"); len(got) != 0 {
+		t.Fatalf("expected plain icon button hubTouchTarget pass, got %v", got)
 	}
 	if got := checkAppleNoHardcodedPaletteHex("apps/apple/Pebble/Settings/Foo.swift", "Color(hex: \"#1c1c1e\")"); len(got) != 1 {
 		t.Fatalf("expected hardcoded palette hex catch, got %v", got)
