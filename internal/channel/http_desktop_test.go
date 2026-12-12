@@ -238,3 +238,53 @@ func TestDesktopPermissionsRoutes(t *testing.T) {
 		t.Fatalf("expected 400 when permission missing, got %d", badRec.Code)
 	}
 }
+
+func TestDesktopWebRTCRoutesRetired(t *testing.T) {
+	t.Parallel()
+	srv := NewHTTPServer(nil, config.HTTPConfig{Host: "127.0.0.1", Port: 3789, APIToken: "secret-token"})
+	defer srv.Shutdown(t.Context())
+	mux := srv.srv.Handler
+
+	for _, tc := range []struct {
+		path string
+		body string
+	}{
+		{"/api/desktop/stream/offer", `{"target":"local","sdp":"v=0"}`},
+		{"/api/desktop/stream/close", `{"target":"local","session":"rtc_1"}`},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+		req.Host = "127.0.0.1:3789"
+		req.Header.Set("Origin", "http://127.0.0.1:3789")
+		req.Header.Set("Authorization", "Bearer secret-token")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusMethodNotAllowed && rec.Code != http.StatusNotFound && rec.Code != http.StatusGone {
+			t.Fatalf("POST %s = %d (%s), want retired non-2xx (404/405/410)", tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	targetsReq := httptest.NewRequest(http.MethodGet, "/api/desktop/targets", nil)
+	targetsReq.Host = "127.0.0.1:3789"
+	targetsReq.Header.Set("Authorization", "Bearer secret-token")
+	targetsRec := httptest.NewRecorder()
+	mux.ServeHTTP(targetsRec, targetsReq)
+	if targetsRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/desktop/targets = %d (%s)", targetsRec.Code, targetsRec.Body.String())
+	}
+	if strings.Contains(targetsRec.Body.String(), "webrtc") {
+		t.Fatalf("GET /api/desktop/targets still advertises webrtc: %s", targetsRec.Body.String())
+	}
+
+	stateReq := httptest.NewRequest(http.MethodGet, "/api/desktop/state?target=local", nil)
+	stateReq.Host = "127.0.0.1:3789"
+	stateReq.Header.Set("Authorization", "Bearer secret-token")
+	stateRec := httptest.NewRecorder()
+	mux.ServeHTTP(stateRec, stateReq)
+	if stateRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/desktop/state = %d (%s)", stateRec.Code, stateRec.Body.String())
+	}
+	if strings.Contains(stateRec.Body.String(), "webrtc") {
+		t.Fatalf("GET /api/desktop/state still advertises webrtc: %s", stateRec.Body.String())
+	}
+}

@@ -1042,8 +1042,7 @@ func (a *Agent) execute(ctx context.Context, cmd Command) Result {
 		return a.openTarget(ctx, cmd.Args)
 	case "desktop_status", "desktop_permissions", "desktop_permission_request",
 		"desktop_windows", "desktop_focus",
-		"desktop_frame", "desktop_thumb", "desktop_input", "desktop_stream_offer",
-		"desktop_stream_close", "desktop_stream_set_input",
+		"desktop_frame", "desktop_thumb", "desktop_input", "desktop_stream_set_input",
 		"desktop_setup", "desktop_power":
 		return a.execDesktop(ctx, cmd.Action, cmd.Args)
 	default:

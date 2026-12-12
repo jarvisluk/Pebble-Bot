@@ -376,8 +376,6 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/desktop/focus", s.handleDesktopFocus)
 	mux.HandleFunc("GET /api/desktop/frame", s.handleDesktopFrame)
 	mux.HandleFunc("POST /api/desktop/input", s.handleDesktopInput)
-	mux.HandleFunc("POST /api/desktop/stream/offer", s.handleDesktopStreamOffer)
-	mux.HandleFunc("POST /api/desktop/stream/close", s.handleDesktopStreamClose)
 	mux.HandleFunc("GET /api/desktop/stream/ws", s.handleDesktopStreamWS)
 	mux.HandleFunc("GET /api/desktop/grid/ws", s.handleDesktopGridWS)
 	mux.HandleFunc("GET /api/desktop/v2/video/ws", s.handleDesktopV2VideoWS)
