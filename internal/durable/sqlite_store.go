@@ -1,0 +1,573 @@
+package durable
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+const durableSchemaSQL = `
+CREATE TABLE IF NOT EXISTS durable_leases (
+  task_id     TEXT PRIMARY KEY,
+  owner_peer  TEXT NOT NULL,
+  epoch       INTEGER NOT NULL,
+  active      INTEGER NOT NULL DEFAULT 1,
+  acquired_at TEXT NOT NULL,
+  expires_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS durable_steps (
+  log_seq         INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id         TEXT NOT NULL,
+  step_seq        INTEGER NOT NULL DEFAULT 0,
+  event_kind      TEXT NOT NULL,
+  step_kind       TEXT NOT NULL DEFAULT '',
+  state           TEXT NOT NULL DEFAULT '',
+  status          TEXT NOT NULL DEFAULT '',
+  lease_epoch     INTEGER NOT NULL DEFAULT 0,
+  owner_peer      TEXT NOT NULL DEFAULT '',
+  idempotency_key TEXT NOT NULL DEFAULT '',
+  payload_json    TEXT NOT NULL DEFAULT '',
+  error_text      TEXT NOT NULL DEFAULT '',
+  created_at      TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_durable_steps_task_seq
+  ON durable_steps(task_id, log_seq ASC);
+
+CREATE INDEX IF NOT EXISTS idx_durable_steps_task_step
+  ON durable_steps(task_id, step_seq, event_kind);
+`
+
+// SQLiteOption configures a SQLiteStepStore.
+type SQLiteOption func(*SQLiteStepStore)
+
+// WithSQLiteClock overrides the time source used for lease expiration checks and timestamps.
+func WithSQLiteClock(clock func() time.Time) SQLiteOption {
+	return func(s *SQLiteStepStore) {
+		if clock != nil {
+			s.clock = clock
+		}
+	}
+}
+
+// SQLiteStepStore is a production SQLite-backed implementation of StepLog and LeaseFencer.
+// Every lease mutation and epoch-fenced step append executes inside an atomic
+// BEGIN IMMEDIATE transaction so concurrent workers and restarted processes are
+// strictly fenced by monotonic LeaseEpoch.
+type SQLiteStepStore struct {
+	db    *sql.DB
+	mu    sync.Mutex
+	clock func() time.Time
+}
+
+var (
+	_ StepLog     = (*SQLiteStepStore)(nil)
+	_ LeaseFencer = (*SQLiteStepStore)(nil)
+)
+
+// OpenSQLiteStepStore opens (or initializes) a SQLite-backed durable step log at dbPath.
+// Pass ":memory:" for an ephemeral in-memory database.
+func OpenSQLiteStepStore(dbPath string, opts ...SQLiteOption) (*SQLiteStepStore, error) {
+	if strings.TrimSpace(dbPath) == "" {
+		return nil, fmt.Errorf("sqlite db path is required")
+	}
+	if dbPath != ":memory:" {
+		if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+			return nil, fmt.Errorf("create durable sqlite dir for %s: %w", dbPath, err)
+		}
+	}
+	dsn, err := buildSQLiteDSN(dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("build durable sqlite dsn for %s: %w", dbPath, err)
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open durable sqlite %s: %w", dbPath, err)
+	}
+	db.SetMaxOpenConns(1)
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("ping durable sqlite %s: %w", dbPath, err)
+	}
+	if _, err := db.Exec(durableSchemaSQL); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("init durable sqlite schema: %w", err)
+	}
+	s := &SQLiteStepStore{
+		db:    db,
+		clock: func() time.Time { return time.Now().UTC() },
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s, nil
+}
+
+// Close closes the underlying SQLite database connection.
+func (s *SQLiteStepStore) Close() error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
+
+func (s *SQLiteStepStore) now() time.Time {
+	if s.clock != nil {
+		return s.clock().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func buildSQLiteDSN(dbPath string) (string, error) {
+	if dbPath == ":memory:" {
+		return "file::memory:?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)", nil
+	}
+	absPath, err := filepath.Abs(dbPath)
+	if err != nil {
+		return "", err
+	}
+	slash := filepath.ToSlash(absPath)
+	if !strings.HasPrefix(slash, "/") {
+		slash = "/" + slash
+	}
+	u := url.URL{
+		Scheme:   "file",
+		Path:     slash,
+		RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)",
+	}
+	return u.String(), nil
+}
+
+func isSQLiteBusyErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "sqlite_busy") || strings.Contains(msg, "database is locked") || strings.Contains(msg, "database table is locked")
+}
+
+func (s *SQLiteStepStore) withImmediateTx(ctx context.Context, fn func(conn *sql.Conn) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	var beginErr error
+	for attempt := 0; attempt < 25; attempt++ {
+		if _, beginErr = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); beginErr == nil {
+			break
+		}
+		if !isSQLiteBusyErr(beginErr) || ctx.Err() != nil {
+			return beginErr
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(attempt+1) * 5 * time.Millisecond):
+		}
+	}
+	if beginErr != nil {
+		return beginErr
+	}
+
+	if err := fn(conn); err != nil {
+		_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+		return err
+	}
+	return nil
+}
+
+func queryLeaseConn(ctx context.Context, conn *sql.Conn, taskID string) (Lease, bool, error) {
+	var (
+		l          Lease
+		activeInt  int
+		acqStr     string
+		expStr     string
+		epochInt64 int64
+	)
+	err := conn.QueryRowContext(
+		ctx,
+		`SELECT task_id, owner_peer, epoch, active, acquired_at, expires_at FROM durable_leases WHERE task_id = ?`,
+		taskID,
+	).Scan(&l.TaskID, &l.OwnerPeer, &epochInt64, &activeInt, &acqStr, &expStr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Lease{}, false, nil
+	}
+	if err != nil {
+		return Lease{}, false, err
+	}
+	l.Epoch = uint64(epochInt64)
+	l.Active = activeInt != 0
+	l.AcquiredAt = parseTimeUTC(acqStr)
+	l.ExpiresAt = parseTimeUTC(expStr)
+	return l, true, nil
+}
+
+// CurrentLease returns the latest persisted lease state for taskID.
+func (s *SQLiteStepStore) CurrentLease(ctx context.Context, taskID string) (Lease, bool, error) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return Lease{}, false, fmt.Errorf("task id is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var (
+		l          Lease
+		activeInt  int
+		acqStr     string
+		expStr     string
+		epochInt64 int64
+	)
+	err := s.db.QueryRowContext(
+		ctx,
+		`SELECT task_id, owner_peer, epoch, active, acquired_at, expires_at FROM durable_leases WHERE task_id = ?`,
+		taskID,
+	).Scan(&l.TaskID, &l.OwnerPeer, &epochInt64, &activeInt, &acqStr, &expStr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Lease{}, false, nil
+	}
+	if err != nil {
+		return Lease{}, false, err
+	}
+	l.Epoch = uint64(epochInt64)
+	l.Active = activeInt != 0
+	l.AcquiredAt = parseTimeUTC(acqStr)
+	l.ExpiresAt = parseTimeUTC(expStr)
+	return l, true, nil
+}
+
+// AcquireLease acquires an exclusive epoch-fenced lease for taskID if no active
+// unexpired lease is held. On success, the monotonic epoch is incremented.
+func (s *SQLiteStepStore) AcquireLease(ctx context.Context, taskID, ownerPeer string, ttl time.Duration) (Lease, error) {
+	return s.acquireLease(ctx, taskID, ownerPeer, ttl, false)
+}
+
+// ForceAcquireLease unconditionally increments the lease epoch and assigns the
+// lease to ownerPeer, immediately fencing out any prior active lease holder.
+func (s *SQLiteStepStore) ForceAcquireLease(ctx context.Context, taskID, ownerPeer string, ttl time.Duration) (Lease, error) {
+	return s.acquireLease(ctx, taskID, ownerPeer, ttl, true)
+}
+
+func (s *SQLiteStepStore) acquireLease(ctx context.Context, taskID, ownerPeer string, ttl time.Duration, force bool) (Lease, error) {
+	taskID = strings.TrimSpace(taskID)
+	ownerPeer = strings.TrimSpace(ownerPeer)
+	if taskID == "" {
+		return Lease{}, fmt.Errorf("task id is required")
+	}
+	if ownerPeer == "" {
+		return Lease{}, fmt.Errorf("owner peer is required")
+	}
+	if ttl <= 0 {
+		ttl = DefaultLeaseTTL
+	}
+
+	var acquired Lease
+	err := s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		now := s.now()
+		cur, exists, err := queryLeaseConn(ctx, conn, taskID)
+		if err != nil {
+			return err
+		}
+		if exists && !force && cur.Active && now.Before(cur.ExpiresAt) {
+			return fmt.Errorf("%w: task %q held by %q (epoch %d)", ErrLeaseHeld, taskID, cur.OwnerPeer, cur.Epoch)
+		}
+
+		nextEpoch := uint64(1)
+		if exists {
+			nextEpoch = cur.Epoch + 1
+		}
+		expiresAt := now.Add(ttl)
+		nowStr := formatTimeUTC(now)
+		expStr := formatTimeUTC(expiresAt)
+
+		if !exists {
+			_, err = conn.ExecContext(
+				ctx,
+				`INSERT INTO durable_leases (task_id, owner_peer, epoch, active, acquired_at, expires_at, updated_at)
+				 VALUES (?, ?, ?, 1, ?, ?, ?)`,
+				taskID, ownerPeer, int64(nextEpoch), nowStr, expStr, nowStr,
+			)
+		} else {
+			_, err = conn.ExecContext(
+				ctx,
+				`UPDATE durable_leases
+				 SET owner_peer = ?, epoch = ?, active = 1, acquired_at = ?, expires_at = ?, updated_at = ?
+				 WHERE task_id = ?`,
+				ownerPeer, int64(nextEpoch), nowStr, expStr, nowStr, taskID,
+			)
+		}
+		if err != nil {
+			return err
+		}
+		acquired = Lease{
+			TaskID:     taskID,
+			OwnerPeer:  ownerPeer,
+			Epoch:      nextEpoch,
+			AcquiredAt: now,
+			ExpiresAt:  expiresAt,
+			Active:     true,
+		}
+		return nil
+	})
+	if err != nil {
+		return Lease{}, err
+	}
+	return acquired, nil
+}
+
+// RenewLease extends the lease expiration only if the caller still owns the
+// active, unexpired, current epoch. Otherwise returns ErrStaleLease.
+func (s *SQLiteStepStore) RenewLease(ctx context.Context, lease Lease, ttl time.Duration) (Lease, error) {
+	taskID := strings.TrimSpace(lease.TaskID)
+	if taskID == "" || lease.Epoch == 0 {
+		return Lease{}, fmt.Errorf("%w: invalid lease", ErrStaleLease)
+	}
+	if ttl <= 0 {
+		ttl = DefaultLeaseTTL
+	}
+
+	var renewed Lease
+	err := s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		now := s.now()
+		cur, exists, err := queryLeaseConn(ctx, conn, taskID)
+		if err != nil {
+			return err
+		}
+		if !exists || cur.Epoch != lease.Epoch || !cur.Active || !now.Before(cur.ExpiresAt) ||
+			(lease.OwnerPeer != "" && cur.OwnerPeer != lease.OwnerPeer) {
+			return fmt.Errorf("%w: cannot renew task %q epoch %d (current epoch %d, active=%v)", ErrStaleLease, taskID, lease.Epoch, cur.Epoch, cur.Active)
+		}
+		newExp := now.Add(ttl)
+		nowStr := formatTimeUTC(now)
+		expStr := formatTimeUTC(newExp)
+		if _, err := conn.ExecContext(
+			ctx,
+			`UPDATE durable_leases SET expires_at = ?, updated_at = ? WHERE task_id = ? AND epoch = ? AND active = 1`,
+			expStr, nowStr, taskID, int64(lease.Epoch),
+		); err != nil {
+			return err
+		}
+		renewed = cur
+		renewed.ExpiresAt = newExp
+		renewed.Active = true
+		return nil
+	})
+	if err != nil {
+		return Lease{}, err
+	}
+	return renewed, nil
+}
+
+// ReleaseLease deactivates an active lease while preserving its monotonic epoch counter.
+// Returns ErrStaleLease if a newer epoch has already taken over.
+func (s *SQLiteStepStore) ReleaseLease(ctx context.Context, lease Lease) error {
+	taskID := strings.TrimSpace(lease.TaskID)
+	if taskID == "" || lease.Epoch == 0 {
+		return fmt.Errorf("%w: invalid lease", ErrStaleLease)
+	}
+
+	return s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		now := s.now()
+		cur, exists, err := queryLeaseConn(ctx, conn, taskID)
+		if err != nil {
+			return err
+		}
+		if !exists || cur.Epoch != lease.Epoch || (lease.OwnerPeer != "" && cur.OwnerPeer != lease.OwnerPeer) {
+			return fmt.Errorf("%w: cannot release task %q epoch %d (current epoch %d)", ErrStaleLease, taskID, lease.Epoch, cur.Epoch)
+		}
+		if !cur.Active {
+			return nil
+		}
+		_, err = conn.ExecContext(
+			ctx,
+			`UPDATE durable_leases SET active = 0, updated_at = ? WHERE task_id = ? AND epoch = ?`,
+			formatTimeUTC(now), taskID, int64(lease.Epoch),
+		)
+		return err
+	})
+}
+
+// AppendStep appends record to the task's durable log after atomically verifying
+// lease epoch fencing against durable_leases.
+func (s *SQLiteStepStore) AppendStep(ctx context.Context, record StepRecord) error {
+	record.TaskID = strings.TrimSpace(record.TaskID)
+	if record.TaskID == "" {
+		return fmt.Errorf("task id is required")
+	}
+	if record.EventKind == "" {
+		return fmt.Errorf("event kind is required")
+	}
+
+	return s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		now := s.now()
+		cur, exists, err := queryLeaseConn(ctx, conn, record.TaskID)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			if record.LeaseEpoch != 0 {
+				return fmt.Errorf("%w: task %q has no lease for epoch %d", ErrStaleLease, record.TaskID, record.LeaseEpoch)
+			}
+		} else {
+			if record.LeaseEpoch != cur.Epoch {
+				return fmt.Errorf("%w: task %q write epoch %d != current epoch %d", ErrStaleLease, record.TaskID, record.LeaseEpoch, cur.Epoch)
+			}
+			if !cur.Active {
+				return fmt.Errorf("%w: task %q lease epoch %d is no longer active", ErrStaleLease, record.TaskID, record.LeaseEpoch)
+			}
+			if !now.Before(cur.ExpiresAt) {
+				return fmt.Errorf("%w: task %q lease epoch %d has expired", ErrStaleLease, record.TaskID, record.LeaseEpoch)
+			}
+			if record.OwnerPeer != "" && cur.OwnerPeer != "" && record.OwnerPeer != cur.OwnerPeer {
+				return fmt.Errorf("%w: task %q write owner %q != lease owner %q", ErrStaleLease, record.TaskID, record.OwnerPeer, cur.OwnerPeer)
+			}
+		}
+
+		createdAt := record.CreatedAt
+		if createdAt.IsZero() {
+			createdAt = now
+		}
+		_, err = conn.ExecContext(
+			ctx,
+			`INSERT INTO durable_steps (
+				task_id, step_seq, event_kind, step_kind, state, status,
+				lease_epoch, owner_peer, idempotency_key, payload_json, error_text, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			record.TaskID,
+			int64(record.StepSeq),
+			string(record.EventKind),
+			record.StepKind,
+			string(record.State),
+			string(record.Status),
+			int64(record.LeaseEpoch),
+			record.OwnerPeer,
+			record.IdempotencyKey,
+			string(record.Payload),
+			record.Error,
+			formatTimeUTC(createdAt),
+		)
+		return err
+	})
+}
+
+// LoadSteps returns all persisted StepRecords for taskID in append order.
+func (s *SQLiteStepStore) LoadSteps(ctx context.Context, taskID string) ([]StepRecord, error) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return nil, fmt.Errorf("task id is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rows, err := s.db.QueryContext(
+		ctx,
+		`SELECT log_seq, task_id, step_seq, event_kind, step_kind, state, status,
+		        lease_epoch, owner_peer, idempotency_key, payload_json, error_text, created_at
+		 FROM durable_steps
+		 WHERE task_id = ?
+		 ORDER BY log_seq ASC`,
+		taskID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []StepRecord
+	for rows.Next() {
+		var (
+			rec        StepRecord
+			logSeq     int64
+			stepSeq    int64
+			eventKind  string
+			stateStr   string
+			statusStr  string
+			leaseEpoch int64
+			payloadStr string
+			createdStr string
+		)
+		if err := rows.Scan(
+			&logSeq,
+			&rec.TaskID,
+			&stepSeq,
+			&eventKind,
+			&rec.StepKind,
+			&stateStr,
+			&statusStr,
+			&leaseEpoch,
+			&rec.OwnerPeer,
+			&rec.IdempotencyKey,
+			&payloadStr,
+			&rec.Error,
+			&createdStr,
+		); err != nil {
+			return nil, err
+		}
+		rec.LogSeq = uint64(logSeq)
+		rec.StepSeq = uint64(stepSeq)
+		rec.EventKind = EventKind(eventKind)
+		rec.State = TaskState(stateStr)
+		rec.Status = StepStatus(statusStr)
+		rec.LeaseEpoch = uint64(leaseEpoch)
+		if payloadStr != "" {
+			rec.Payload = json.RawMessage(payloadStr)
+		}
+		rec.CreatedAt = parseTimeUTC(createdStr)
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ListTaskIDs returns all distinct task IDs stored in durable_steps, ordered by first appearance.
+func (s *SQLiteStepStore) ListTaskIDs(ctx context.Context) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rows, err := s.db.QueryContext(
+		ctx,
+		`SELECT task_id FROM durable_steps GROUP BY task_id ORDER BY MIN(log_seq) ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
