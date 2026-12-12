@@ -22,6 +22,9 @@ export interface PendingApproval {
   botId: string;
   botName?: string;
   taskId?: string;
+  taskAlias?: string;
+  taskTitle?: string;
+  rippleId?: string;
   deviceId?: string;
   toolName: string;
   kind: 'shell' | 'write' | 'read' | 'mcp' | 'network' | 'other' | string;
@@ -180,14 +183,52 @@ export interface BotStatus {
   workspace?: string;
   busy?: boolean;
   compacting?: boolean;
+  queued?: number;
   privateSessions?: boolean;
   desktopTarget?: string;
   browserMode?: 'auto' | 'isolated' | 'attach' | string;
   permissionMode?: PermissionMode;
+  coordinatorCanApprove?: boolean;
+  allowedProjects?: string[];
   sessionContext?: SessionContextConfig;
   session?: BotSessionInfo;
   latestStage?: StageRef;
   liveTurn?: BotLiveTurn;
+}
+
+export interface CreateBotRequest {
+  id: string;
+  name: string;
+  description?: string;
+  avatar?: string;
+  color?: string;
+  harness?: string;
+  model?: string;
+  instructions?: string;
+  privateSessions?: boolean;
+  desktopTarget?: string;
+  browserMode?: 'auto' | 'isolated' | 'attach' | string;
+  permissionMode?: PermissionMode;
+  coordinatorCanApprove?: boolean;
+  allowedProjects?: string[];
+}
+
+export interface BotUpdate {
+  name?: string;
+  description?: string;
+  avatar?: string;
+  color?: string;
+  harness?: string;
+  model?: string;
+  instructions?: string;
+  privateSessions?: boolean;
+  desktopTarget?: string;
+  browserMode?: 'auto' | 'isolated' | 'attach' | string;
+  permissionMode?: PermissionMode;
+  coordinatorCanApprove?: boolean;
+  allowedProjects?: string[];
+  sessionContext?: SessionContextConfig;
+  clearSessionContext?: boolean;
 }
 
 export interface BotDetail extends BotStatus {
@@ -705,8 +746,13 @@ export interface RoutineItem {
 export interface ScreenState {
   target: string;
   owner: 'idle' | 'human' | string;
+  ownerClientId?: string;
+  ownerClientName?: string;
   botId?: string;
   botName?: string;
+  taskId?: string;
+  originHostId?: string;
+  since?: string;
 }
 
 export interface TakeoverRequest {
@@ -846,6 +892,9 @@ export interface PendingQuestion {
   botId: string;
   botName?: string;
   taskId?: string;
+  taskAlias?: string;
+  taskTitle?: string;
+  rippleId?: string;
   deviceId?: string;
   title?: string;
   fields: QuestionField[];
@@ -1183,6 +1232,180 @@ export interface ClusterStatus {
   conflicts: SyncConflictDetail[];
   lastMergeSummary?: string;
   lastMergedAt?: string;
+}
+
+export interface ClusterManifestHost {
+  hostId: string;
+  name: string;
+  os?: string;
+  arch?: string;
+  priority: number;
+  url?: string;
+  addresses?: string[];
+  pubKey?: string;
+}
+
+export interface ClusterManifest {
+  clusterId: string;
+  epoch: number;
+  prevHash?: string;
+  rootPubKey?: string;
+  updatedAt: string;
+  hosts: ClusterManifestHost[];
+  revokedHostIds?: string[];
+  signature?: string;
+}
+
+export type BotMergeClassification =
+  | 'add_from_remote'
+  | 'keep_local_only'
+  | 'identical'
+  | 'collision';
+
+export type BotMergeStrategy =
+  | 'keep_remote'
+  | 'rename_local'
+  | 'merge'
+  | 'keep_local';
+
+export interface BotMergeItem {
+  botId: string;
+  classification: BotMergeClassification | string;
+  localName?: string;
+  remoteName?: string;
+  localDescription?: string;
+  remoteDescription?: string;
+  localScheduleCount?: number;
+  remoteScheduleCount?: number;
+  remoteUpdatedAt?: string;
+  suggestedRenameId?: string;
+  defaultStrategy?: BotMergeStrategy | string;
+  strategyOptions?: Array<BotMergeStrategy | string>;
+  diffFields?: string[];
+}
+
+export type ProjectMergeClassification =
+  | 'add_from_remote'
+  | 'keep_local_only'
+  | 'identical'
+  | 'update_from_remote'
+  | 'id_collision_different_repo'
+  | 'same_repo_different_id';
+
+export type ProjectMergeStrategy =
+  | 'keep_local'
+  | 'rename_local'
+  | 'rename_remote'
+  | 'unify_remote_id'
+  | 'unify_local_id'
+  | 'skip';
+
+export interface ProjectMergeItem {
+  projectId: string;
+  localProjectId?: string;
+  remoteProjectId?: string;
+  classification: ProjectMergeClassification | string;
+  localName?: string;
+  remoteName?: string;
+  localRootCommit?: string;
+  remoteRootCommit?: string;
+  suggestion?: string;
+  suggestedRenameId?: string;
+  defaultStrategy?: ProjectMergeStrategy | string;
+  strategyOptions?: Array<ProjectMergeStrategy | string>;
+}
+
+export interface JoinMergeSummary {
+  botsAddFromRemote: number;
+  botsKeepLocalOnly: number;
+  botsIdentical: number;
+  botsCollision: number;
+  projectsAddFromRemote: number;
+  projectsKeepLocalOnly: number;
+  projectsIdentical: number;
+  projectsUpdateFromRemote: number;
+  projectsIdCollisionDifferentRepo: number;
+  projectsSameRepoDifferentId: number;
+  requiresResolution: boolean;
+}
+
+export interface JoinMergePlan {
+  localHostId: string;
+  remoteHostId?: string;
+  generatedAt: string;
+  bots: BotMergeItem[];
+  projects: ProjectMergeItem[];
+  summary: JoinMergeSummary;
+}
+
+export interface JoinResolutionChoice {
+  strategy: string;
+  newId?: string;
+}
+
+export interface ClusterJoinPreviewRequest {
+  peerUrl: string;
+  peerToken?: string;
+  peerId?: string;
+  peerLabel?: string;
+}
+
+export interface ClusterJoinPreviewResponse {
+  ok: boolean;
+  dryRun: boolean;
+  remoteHostId: string;
+  plan: JoinMergePlan;
+  remoteManifest: ClusterManifest | null;
+}
+
+export interface ClusterJoinRequest {
+  peerUrl: string;
+  peerToken?: string;
+  peerId?: string;
+  peerLabel?: string;
+  priority?: number;
+  botResolutions?: Record<string, JoinResolutionChoice | string>;
+  projectResolutions?: Record<string, JoinResolutionChoice | string>;
+}
+
+export interface SyncSummary {
+  direction: string;
+  peerUrl?: string;
+  portableBots: number;
+  configChanged: boolean;
+  filesChecked: number;
+  filesSynced: number;
+  messagesSynced: number;
+  sessionsSynced?: number;
+  routineRunsSynced: number;
+  conflicts?: string[];
+  completedAt: string;
+}
+
+export interface ClusterJoinAppliedSummary {
+  changed: boolean;
+  added?: string[];
+  updated?: string[];
+  deleted?: string[];
+  skippedBots?: string[];
+  projectCollisions?: string[];
+}
+
+export interface ClusterJoinPeerInfo {
+  id?: string;
+  label?: string;
+  url: string;
+  priority?: number;
+}
+
+export interface ClusterJoinResponse {
+  ok: boolean;
+  peer: ClusterJoinPeerInfo;
+  plan: JoinMergePlan;
+  applied: ClusterJoinAppliedSummary;
+  pull: SyncSummary;
+  push: SyncSummary;
+  manifest: ClusterManifest;
 }
 
 export interface StageRef {

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { PendingQuestion, QuestionField, ResolvedLang } from '../types';
 import { translate } from '../lib/i18n';
+import { formatCloneAttributionLabel } from '../lib/tasks';
 
 interface QuestionCardProps {
   question: PendingQuestion;
@@ -110,12 +111,20 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ question, lang, onRe
   };
 
   const title = question.title || t('questionTitle');
+  const cloneBadge = formatCloneAttributionLabel(question, t);
 
   return (
     <form className="q-card fresh" onSubmit={(e) => void handleSubmit(e)}>
       <div className="q-hd">
         <span className="q-title">{title}</span>
-        <span className="q-badge">{t('questionWaitingBadge')}</span>
+        <div className="q-hd-badges">
+          {cloneBadge && (
+            <span className="clone-origin-badge" title={cloneBadge}>
+              {cloneBadge}
+            </span>
+          )}
+          <span className="q-badge">{t('questionWaitingBadge')}</span>
+        </div>
       </div>
 
       <div className="q-fields">

@@ -40,3 +40,58 @@ test('findLiveTurnInsertIndex places active live turn before same-turn outbound 
   assert.equal(findLiveTurnInsertIndex(entries, 's1', 3), 1);
   assert.equal(findLiveTurnInsertIndex(entries, 's1', 4), 3);
 });
+
+test('findLiveTurnInsertIndex anchors active live turn above trailing queued user messages', () => {
+  const singleQueued = [
+    { kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'first', createdAt: '' } },
+    { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued', createdAt: '' } },
+  ];
+  assert.equal(findLiveTurnInsertIndex(singleQueued, 's1', 3, 1), 1);
+  assert.equal(findLiveTurnInsertIndex(singleQueued, 's1', 3, 0), 2);
+
+  const outboundThenTwoQueued = [
+    { kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'first', createdAt: '' } },
+    { kind: 'msg', msg: { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: 'interim', createdAt: '' } },
+    { kind: 'msg', msg: { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 3, text: '', createdAt: '' } },
+    { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued 1', createdAt: '' } },
+    { kind: 'msg', msg: { id: 'u3', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued 2', createdAt: '' } },
+  ];
+  assert.equal(findLiveTurnInsertIndex(outboundThenTwoQueued, 's1', 3, 2), 1);
+
+  const interleavedOutbound = [
+    { kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'first', createdAt: '' } },
+    { kind: 'msg', msg: { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: 'msg 1', createdAt: '' } },
+    { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued', createdAt: '' } },
+    { kind: 'msg', msg: { id: 'a2', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: 'msg 2', createdAt: '' } },
+  ];
+  assert.equal(findLiveTurnInsertIndex(interleavedOutbound, 's1', 3, 1), 1);
+
+  const higherTurnQueued = [
+    { kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'first', createdAt: '' } },
+    { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 4, text: 'next turn', createdAt: '' } },
+  ];
+  assert.equal(findLiveTurnInsertIndex(higherTurnQueued, 's1', 3, 1), 1);
+  assert.equal(findLiveTurnInsertIndex(higherTurnQueued, 's1', 3, 0), 1);
+});
+
+test('findLiveTurnInsertIndex never jumps above Turn N prompt when queued job is non-user or crosses error/session', () => {
+  const nonUserQueued = [
+    { kind: 'msg', msg: { id: 'u0', botId: 'b1', role: 'user', sessionId: 's1', turn: 2, text: 'prev', createdAt: '' } },
+    { kind: 'msg', msg: { id: 'a0', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 2, text: 'done', createdAt: '' } },
+    { kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'active', createdAt: '' } },
+  ];
+  assert.equal(findLiveTurnInsertIndex(nonUserQueued, 's1', 3, 1), 3);
+
+  const afterFailedAttempt = [
+    { kind: 'msg', msg: { id: 'u_fail', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'failed', createdAt: '' } },
+    { kind: 'msg', msg: { id: 'err1', botId: 'b1', role: 'system', from: 'error', sessionId: 's1', turn: 3, text: 'err', createdAt: '' } },
+    { kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'retry', createdAt: '' } },
+  ];
+  assert.equal(findLiveTurnInsertIndex(afterFailedAttempt, 's1', 3, 1), 3);
+
+  const differentSessionTail = [
+    { kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 's1', createdAt: '' } },
+    { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's2', turn: 1, text: 's2', createdAt: '' } },
+  ];
+  assert.equal(findLiveTurnInsertIndex(differentSessionTail, 's1', 3, 1), 2);
+});

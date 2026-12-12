@@ -507,7 +507,7 @@ test('Unified 9-state FSM enforces exact timers, backoff jitter, fallback ladder
   assert.equal(tr.snapshot.errorCode, 'screen_recording_denied');
 });
 
-test('All 13 structured error codes and 22 Table 4.4 i18n keys exist in EN and ZH dictionaries', () => {
+test('All structured desktop error codes and i18n keys exist in EN and ZH dictionaries', () => {
   const expectedErrorCodes = [
     'screen_recording_denied',
     'accessibility_denied',
@@ -522,6 +522,7 @@ test('All 13 structured error codes and 22 Table 4.4 i18n keys exist in EN and Z
     'unsupported_slot',
     'peer_view_disabled',
     'peer_control_disabled',
+    'control_held',
   ];
   assert.equal(Object.keys(DESKTOP_ERROR_I18N_KEYS).length, expectedErrorCodes.length);
   for (const code of expectedErrorCodes) {
@@ -530,6 +531,9 @@ test('All 13 structured error codes and 22 Table 4.4 i18n keys exist in EN and Z
     assert.ok(I18N.en[key]?.length > 0, `missing en translation for ${key}`);
     assert.ok(I18N['zh-CN'][key]?.length > 0, `missing zh-CN translation for ${key}`);
   }
+  assert.equal(desktopErrorCodeToI18nKey('control_held'), 'deskControlHeld');
+  assert.ok(I18N.en.deskControlHeldBy?.includes('{name}'));
+  assert.ok(I18N['zh-CN'].deskControlHeldBy?.includes('{name}'));
 
   const newKeys22 = [
     'deskAccessibilityDenied',

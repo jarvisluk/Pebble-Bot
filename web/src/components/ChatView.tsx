@@ -695,6 +695,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 />
               ) : null
             }
+            queuedCount={activeBot?.queued ?? 0}
             composerWrapRef={composerWrapRef}
             fileInputRef={fileInputRef}
             inputRef={inputRef}

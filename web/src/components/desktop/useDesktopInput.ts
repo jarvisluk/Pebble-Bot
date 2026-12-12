@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type React from 'react';
 import type { DesktopFrame, DesktopHostStatus, DesktopWindow } from '../../types';
-import { api } from '../../lib/api';
+import { api, APIError } from '../../lib/api';
 import type { DesktopDisplayMetrics, DesktopV2InputEvent } from './desktopV2Protocol';
 import type { DesktopControlHandle } from './useDesktopControl';
 import type { DesktopMode } from './wsH264Client';
@@ -153,7 +153,22 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
           app: winApp,
           ...ev,
         },
-      }).catch(() => {});
+      }).catch((err) => {
+        if (err instanceof APIError && err.code === 'control_held') {
+          const payload =
+            err.payload && typeof err.payload === 'object' && !Array.isArray(err.payload)
+              ? (err.payload as Record<string, unknown>)
+              : null;
+          controlRef.current.reportInputError({
+            code: err.code,
+            message: err.message,
+            ownerClientId:
+              typeof payload?.ownerClientId === 'string' ? payload.ownerClientId : undefined,
+            ownerClientName:
+              typeof payload?.ownerClientName === 'string' ? payload.ownerClientName : undefined,
+          });
+        }
+      });
     },
     [dcRef, modeRef, openRef, selectedWindowIdRef, targetRef, windowsRef, wsRef]
   );

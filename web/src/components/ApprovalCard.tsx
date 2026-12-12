@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { PendingApproval, ResolvedLang } from '../types';
 import { translate } from '../lib/i18n';
+import { formatCloneAttributionLabel } from '../lib/tasks';
 
 interface ApprovalCardProps {
   approval: PendingApproval;
@@ -35,6 +36,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({ approval, lang, onRe
 
   const hasRawInput = Boolean(approval.rawInput && Object.keys(approval.rawInput).length > 0);
   const showTitle = Boolean(approval.title && approval.title !== approval.toolName);
+  const cloneBadge = formatCloneAttributionLabel(approval, t);
 
   const submit = async (
     decision: 'allow_once' | 'allow_always' | 'reject',
@@ -60,7 +62,14 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({ approval, lang, onRe
           <span className={`apr-kind kind-${approval.kind || 'other'}`}>{kindLabel}</span>
           <span className="apr-tool mono">{approval.toolName}</span>
         </div>
-        <span className="q-badge">{t('approvalWaitingBadge')}</span>
+        <div className="q-hd-badges">
+          {cloneBadge && (
+            <span className="clone-origin-badge" title={cloneBadge}>
+              {cloneBadge}
+            </span>
+          )}
+          <span className="q-badge">{t('approvalWaitingBadge')}</span>
+        </div>
       </div>
 
       {showTitle && <div className="apr-title">{approval.title}</div>}

@@ -195,7 +195,12 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   const hasVisibleMessages = messages.some(isMessageVisible);
   const liveInsertIdx =
     liveTurn && !activeBot?.compacting
-      ? findLiveTurnInsertIndex(timelineItems, liveTurn.sessionId, liveTurn.turn)
+      ? findLiveTurnInsertIndex(
+          timelineItems,
+          liveTurn.sessionId,
+          liveTurn.turn,
+          activeBot?.queued ?? 0
+        )
       : timelineItems.length;
 
   const liveTurnEl =

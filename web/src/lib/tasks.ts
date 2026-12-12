@@ -149,3 +149,22 @@ export function upsertRippleList(list: Ripple[], ripple: Ripple): Ripple[] {
     return tb - ta;
   });
 }
+
+export function formatCloneAttributionLabel(
+  item: { taskAlias?: string; taskTitle?: string; taskId?: string },
+  t: (k: string, vars?: Record<string, string | number>) => string
+): string | null {
+  const alias = item.taskAlias?.trim();
+  if (alias) {
+    return t('cloneFromBadge', { name: alias });
+  }
+  const title = item.taskTitle?.trim();
+  if (title) {
+    return t('cloneSourceBadge', { name: title });
+  }
+  const taskId = item.taskId?.trim();
+  if (taskId) {
+    return t('cloneSourceBadge', { name: taskId });
+  }
+  return null;
+}

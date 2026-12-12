@@ -10,6 +10,7 @@ import type {
 } from '../../types';
 import { api } from '../../lib/api';
 import { translate } from '../../lib/i18n';
+import { ClusterJoinModal } from './ClusterJoinModal';
 
 interface DevicesMatrixCardProps {
   active: boolean;
@@ -18,6 +19,7 @@ interface DevicesMatrixCardProps {
   onToast: (msg: string) => void;
   onConfirm: (opts: ConfirmOptions) => void;
   onOpenDesktopTarget: (target: string) => void;
+  onClusterJoined?: () => Promise<void> | void;
 }
 
 interface CurveSpec {
@@ -43,6 +45,7 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
   onToast,
   onConfirm,
   onOpenDesktopTarget,
+  onClusterJoined,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
 
@@ -50,6 +53,7 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
   const [conflicts, setConflicts] = useState<SyncConflictDetail[]>([]);
   const [selectedKey, setSelectedKey] = useState<SelectedDeviceKey | null>(null);
   const [conflictOpen, setConflictOpen] = useState(false);
+  const [joinOpen, setJoinOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [curves, setCurves] = useState<CurveSpec[]>([]);
   const [svgSize, setSvgSize] = useState({ w: 0, h: 0 });
@@ -295,16 +299,27 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
       <section className="set-card dev-matrix-card" id="devicesMatrixCard">
         <div className="set-card-hd">
           <h2>{t('devicesCardTitle')}</h2>
-          {hasPeers && (
+          <div className="row-inline-sm">
             <button
               type="button"
+              id="clusterJoinBtn"
               className="mp"
               disabled={busy}
-              onClick={() => void syncNow()}
+              onClick={() => setJoinOpen(true)}
             >
-              {t('devicesSyncNow')}
+              {t('clusterJoinBtn')}
             </button>
-          )}
+            {hasPeers && (
+              <button
+                type="button"
+                className="mp"
+                disabled={busy}
+                onClick={() => void syncNow()}
+              >
+                {t('devicesSyncNow')}
+              </button>
+            )}
+          </div>
         </div>
 
         {showStateBanner && (
@@ -647,6 +662,16 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
           </>,
           document.body
         )}
+      <ClusterJoinModal
+        open={joinOpen}
+        lang={lang}
+        onClose={() => setJoinOpen(false)}
+        onToast={onToast}
+        onJoined={async () => {
+          await refresh();
+          await onClusterJoined?.();
+        }}
+      />
     </>
   );
 };
