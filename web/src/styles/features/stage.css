@@ -255,9 +255,29 @@
 .d-center-msg.passthrough { pointer-events: none; }
 .d-center-msg.interactive { pointer-events: auto; }
 .d-center-msg[hidden] { display: none; }
+.desk-media.readonly { cursor: default; }
 .d-center-head { display: flex; align-items: center; justify-content: center; gap: 8px; }
 .d-center-actions { justify-content: center; }
 .d-center-actions .btn { height: 32px; padding: 0 14px; font-size: var(--fs-xs); }
+.desk-stage .d-center-actions .btn {
+  background: rgba(255, 255, 255, .12);
+  color: var(--stage-text);
+  border: 1px solid rgba(255, 255, 255, .16);
+}
+.desk-stage .d-center-actions .btn:hover {
+  background: rgba(255, 255, 255, .18);
+}
+.desk-stage .d-center-actions .btn.go,
+.desk-stage .d-center-actions .btn.p {
+  background: var(--stage-text);
+  color: #171717;
+  border-color: transparent;
+}
+.desk-stage .d-center-actions .btn.go:hover,
+.desk-stage .d-center-actions .btn.p:hover {
+  opacity: .9;
+  background: var(--stage-text);
+}
 .d-hint { font-size: var(--fs-xs); color: var(--stage-mute); line-height: 1.45; }
 .d-spinner {
   width: 14px;

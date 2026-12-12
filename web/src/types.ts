@@ -332,6 +332,7 @@ export interface ServerInfo {
   version?: string;
   commit?: string;
   hostId?: string;
+  clientSameHost?: boolean;
   capabilities?: string[];
 }
 
@@ -788,6 +789,7 @@ export interface DesktopTarget {
   canonicalId?: string;
   name: string;
   local?: boolean;
+  selfControl?: boolean;
   hostId?: string;
   slot?: string;
   supported?: boolean;
@@ -1168,6 +1170,7 @@ export interface DesktopMachine {
   capabilities?: string[];
   primaryTargetId: string;
   canonicalId?: string;
+  selfControl?: boolean;
   boundBotIds?: string[];
   screen?: ScreenState;
   virtualScreens?: DesktopMachineVirtualScreen[];

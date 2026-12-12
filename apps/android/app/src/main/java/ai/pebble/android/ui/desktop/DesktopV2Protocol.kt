@@ -46,6 +46,7 @@ object DesktopV2Protocol {
     const val ERR_UNSUPPORTED_SLOT = "unsupported_slot"
     const val ERR_PEER_VIEW_DISABLED = "peer_view_disabled"
     const val ERR_PEER_CONTROL_DISABLED = "peer_control_disabled"
+    const val ERR_SELF_CONTROL_BLOCKED = "self_control_blocked"
     const val ERR_CONTROL_HELD = "control_held"
 
     private val ERROR_I18N_MAP: Map<String, String> = mapOf(
@@ -62,6 +63,7 @@ object DesktopV2Protocol {
         ERR_UNSUPPORTED_SLOT to "deskUnsupportedSlot",
         ERR_PEER_VIEW_DISABLED to "deskPeerViewDisabled",
         ERR_PEER_CONTROL_DISABLED to "deskPeerControlDisabled",
+        ERR_SELF_CONTROL_BLOCKED to "deskSelfControlBlocked",
         ERR_CONTROL_HELD to "deskControlHeld",
     )
 
@@ -70,6 +72,7 @@ object DesktopV2Protocol {
         ERR_TOO_MANY_VIEWERS,
         ERR_UNSUPPORTED_SLOT,
         ERR_PEER_VIEW_DISABLED,
+        ERR_SELF_CONTROL_BLOCKED,
     )
 
     fun errorI18nKey(code: String): String? = ERROR_I18N_MAP[code.trim().lowercase()]

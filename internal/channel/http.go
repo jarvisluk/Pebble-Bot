@@ -1043,11 +1043,19 @@ func (s *HTTPServer) serverInfo() protocol.ServerInfo {
 	return info
 }
 
+func (s *HTTPServer) serverInfoForRequest(r *http.Request) protocol.ServerInfo {
+	info := s.serverInfo()
+	if isSameMachineInteractiveClient(r) {
+		info.ClientSameHost = true
+	}
+	return info
+}
+
 func (s *HTTPServer) handleMeta(w http.ResponseWriter, r *http.Request) {
 	if !viaTailcat(r) && !viaTailscale(r) {
 		w.Header().Set("X-Pebble-PID", strconv.Itoa(os.Getpid()))
 	}
-	writeJSON(w, http.StatusOK, s.serverInfo())
+	writeJSON(w, http.StatusOK, s.serverInfoForRequest(r))
 }
 
 func queryBool(r *http.Request, name string) bool {

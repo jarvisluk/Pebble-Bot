@@ -18,11 +18,13 @@ final class DesktopStageCoordinator {
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private weak var hub: HubStore?
     @ObservationIgnored private var activeTarget: String = "local"
+    @ObservationIgnored private var activeViewOnly: Bool = false
     @ObservationIgnored private var wsReconnectSeq: Int = 0
 
-    func bind(hub: HubStore, target: String) {
+    func bind(hub: HubStore, target: String, viewOnly: Bool = false) {
         self.hub = hub
         self.activeTarget = target.isEmpty ? "local" : target
+        self.activeViewOnly = viewOnly
     }
 
     func capabilities(for hub: HubStore, target: String) -> DesktopSessionCapabilities {
@@ -37,8 +39,8 @@ final class DesktopStageCoordinator {
         )
     }
 
-    func open(hub: HubStore, target: String) {
-        bind(hub: hub, target: target)
+    func open(hub: HubStore, target: String, viewOnly: Bool = false) {
+        bind(hub: hub, target: target, viewOnly: viewOnly)
         lastTargetState = ""
         if let cached = hub.desktopStream.cachedFallback(for: activeTarget) {
             fallbackImage = cached.image
@@ -223,6 +225,7 @@ final class DesktopStageCoordinator {
             codec: tier.codecQuery,
             preset: "auto",
             isV2: tier.isV2,
+            viewOnly: activeViewOnly,
             trackFPS: true,
             reconnectGen: wsReconnectSeq,
             attemptId: attemptId,
@@ -280,7 +283,7 @@ final class DesktopStageCoordinator {
             let t0 = Date()
             var sleepNs: UInt64 = 350_000_000
             do {
-                let fr = try await hub.fetchDesktopFrame(target)
+                let fr = try await hub.fetchDesktopFrame(target, viewOnly: activeViewOnly)
                 guard !Task.isCancelled, fsm.attemptId == attemptId, fsm.state == .degradedPolling else { break }
                 let decoded: PlatformImage? = await Task.detached(priority: .userInitiated) {
                     guard !fr.jpegBase64.isEmpty,
@@ -341,6 +344,9 @@ struct StageDesktopCanvas: View {
     var resolvedBotId: String?
     var inWideStage: Bool
     var captureShortcuts: Bool = false
+    var isSelfControl: Bool = false
+    var otherTargets: [DesktopTarget] = []
+    var onSelectTarget: ((String) -> Void)? = nil
     @Binding var target: String
     @Binding var streaming: Bool
     @Binding var showText: Bool
@@ -365,6 +371,21 @@ struct StageDesktopCanvas: View {
 
     @State private var coordinator = DesktopStageCoordinator()
     @State private var accessibilityBannerDismissed = false
+    @State private var serverFlaggedSelfControl = false
+    @State private var showViewOnlyAlert = false
+
+    private var effectiveSelfControl: Bool {
+        isSelfControl || serverFlaggedSelfControl || controlClient.selfControl
+            || coordinator.fsm.lastErrorCode == "self_control_blocked"
+    }
+
+    private var inputReadOnly: Bool {
+        effectiveSelfControl || !controlClient.inputEnabled
+    }
+
+    private var firstOtherTarget: DesktopTarget? {
+        otherTargets.first
+    }
 
     private let stageBg = Color.black
     private let pillBg = Color(hex: "#1f1d1b")
@@ -398,7 +419,8 @@ struct StageDesktopCanvas: View {
     }
 
     private var showAccessibilityBanner: Bool {
-        controlClient.accessibilityDenied
+        !effectiveSelfControl
+            && controlClient.accessibilityDenied
             && !accessibilityBannerDismissed
             && coordinator.fsm.state != .blockedPermission
     }
@@ -415,6 +437,9 @@ struct StageDesktopCanvas: View {
     }
 
     private var transientInputToastText: String {
+        if effectiveSelfControl {
+            return ""
+        }
         let code = controlClient.lastInputErrorCode
         if code == "accessibility_denied" || code == "screen_recording_denied" {
             return ""
@@ -469,7 +494,7 @@ struct StageDesktopCanvas: View {
             stageView
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if showText {
+            if showText && !inputReadOnly {
                 desktopTextBar
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
@@ -485,6 +510,14 @@ struct StageDesktopCanvas: View {
         }
         .onChange(of: target) { _, _ in
             accessibilityBannerDismissed = false
+            serverFlaggedSelfControl = false
+            showViewOnlyAlert = false
+        }
+        .onChange(of: coordinator.fsm.lastErrorCode) { _, nextCode in
+            if nextCode == "self_control_blocked" {
+                serverFlaggedSelfControl = true
+            }
+            syncBoundState()
         }
         .onChange(of: coordinator.fsm.state) { _, next in
             syncBoundState()
@@ -501,11 +534,13 @@ struct StageDesktopCanvas: View {
         .onChange(of: coordinator.frameFps) { _, nextFps in
             frameFps = nextFps
         }
-        .onChange(of: coordinator.fsm.lastErrorCode) { _, _ in
-            syncBoundState()
-        }
         .onChange(of: coordinator.fsm.lastErrorMessage) { _, _ in
             syncBoundState()
+        }
+        .onChange(of: controlClient.selfControl) { _, sc in
+            if sc {
+                serverFlaggedSelfControl = true
+            }
         }
         .onChange(of: controlClient.screenRecordingDenied) { _, denied in
             if denied {
@@ -554,9 +589,9 @@ struct StageDesktopCanvas: View {
                 return
             }
             if streaming {
-                coordinator.open(hub: hub, target: target)
+                coordinator.open(hub: hub, target: target, viewOnly: effectiveSelfControl)
             } else {
-                coordinator.bind(hub: hub, target: target)
+                coordinator.bind(hub: hub, target: target, viewOnly: effectiveSelfControl)
                 coordinator.pause()
             }
             syncBoundState()
@@ -568,11 +603,23 @@ struct StageDesktopCanvas: View {
             await pollV1State()
         }
         .onDisappear {
+            showViewOnlyAlert = false
             coordinator.disconnect(clearImage: false)
             controlClient.disconnect()
         }
 
         canvas
+            .alert(hub.t("deskSelfControlTitle"), isPresented: $showViewOnlyAlert) {
+                if let other = firstOtherTarget {
+                    let otherName = (other.name?.isEmpty == false ? other.name! : other.id)
+                    Button(hub.t("deskSelfControlSwitchBtn", ["name": otherName])) {
+                        onSelectTarget?(other.id)
+                    }
+                }
+                Button(hub.t("deskSelfControlGotIt"), role: .cancel) {}
+            } message: {
+                Text(hub.t("deskSelfControlDesc"))
+            }
     }
 
     private var accessibilityBanner: some View {
@@ -635,13 +682,20 @@ struct StageDesktopCanvas: View {
                 HubDesktopStageSurface(
                     controller: streamCtrl,
                     isActive: isActive,
-                    captureShortcuts: captureShortcuts,
+                    readOnly: inputReadOnly,
+                    captureShortcuts: captureShortcuts && !inputReadOnly,
                     isFramePolling: isPolling,
                     fallbackImage: coordinator.fallbackImage,
                     boxSize: geo.size,
                     mapPoint: { pt, size, clamp in map(pt, in: size, clamp: clamp) },
                     onInput: { send($0) },
-                    onBlur: { controlClient.sendBlur() }
+                    onBlur: { controlClient.sendBlur() },
+                    onReadOnlyTap: {
+                        if effectiveSelfControl {
+                            showViewOnlyAlert = true
+                        }
+                    },
+                    readOnlyLabel: effectiveSelfControl ? hub.t("deskSelfControlTitle") : nil
                 )
 
                 if state == .paused {
@@ -651,6 +705,7 @@ struct StageDesktopCanvas: View {
 
                 if showCenterOverlay {
                     centerStateOverlay(for: state)
+                        .environment(\.colorScheme, .dark)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .allowsHitTesting(overlayHasCTA)
                 }
@@ -678,6 +733,7 @@ struct StageDesktopCanvas: View {
                         .background(pillBg.opacity(0.92), in: Capsule())
                         .padding(14)
                     }
+                    .environment(\.colorScheme, .dark)
                 } else if !transientInputToastText.isEmpty && (state == .streaming || state == .degradedPolling) {
                     VStack {
                         Spacer()
@@ -695,6 +751,7 @@ struct StageDesktopCanvas: View {
             .overlay(alignment: .bottomTrailing) {
                 if fullscreenMode != .none {
                     fullscreenFloatingBar
+                        .environment(\.colorScheme, .dark)
                         .padding(12)
                 }
             }
@@ -888,13 +945,15 @@ struct StageDesktopCanvas: View {
                 streaming.toggle()
             }
 
-            stagePillButton(
-                systemImage: "keyboard",
-                label: hub.t("aaInput"),
-                active: showText
-            ) {
-                showText.toggle()
-                if showText { draftFocused.wrappedValue = true }
+            if !inputReadOnly {
+                stagePillButton(
+                    systemImage: "keyboard",
+                    label: hub.t("aaInput"),
+                    active: showText
+                ) {
+                    showText.toggle()
+                    if showText { draftFocused.wrappedValue = true }
+                }
             }
 
             if platformSupportsDisplayFullscreen {
@@ -1048,7 +1107,7 @@ struct StageDesktopCanvas: View {
     }
 
     func send(_ body: [String: Any]) {
-        guard isActive else { return }
+        guard isActive, !inputReadOnly else { return }
         if controlClient.sendInput(body) {
             return
         }

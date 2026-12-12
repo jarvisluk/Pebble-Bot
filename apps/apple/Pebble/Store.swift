@@ -237,13 +237,44 @@ final class HubStore {
 
     func isLocalDesktopTarget(_ target: String) -> Bool {
         let descriptors = desktopTargets.map {
-            DesktopTargetDescriptor(id: $0.id, canonicalId: $0.canonicalId, local: $0.local)
+            DesktopTargetDescriptor(
+                id: $0.id,
+                canonicalId: $0.canonicalId,
+                local: $0.local,
+                virtual: $0.virtual,
+                selfControl: $0.selfControl
+            )
         }
         return DesktopTargetResolver.isLocal(
             target: target,
             targets: descriptors,
             selfHostId: serverInfo?.hostId ?? "",
             clusterActiveHostId: clusterActiveHostId
+        )
+    }
+
+    func isSelfControlDesktopTarget(_ target: String) -> Bool {
+        let descriptors = desktopTargets.map {
+            DesktopTargetDescriptor(
+                id: $0.id,
+                canonicalId: $0.canonicalId,
+                local: $0.local,
+                virtual: $0.virtual,
+                selfControl: $0.selfControl
+            )
+        }
+        let ident = PlatformDesktopIdentityStore.shared.snapshot()
+        return DesktopTargetResolver.isSelfControl(
+            target: target,
+            targets: descriptors,
+            selfHostId: serverInfo?.hostId ?? "",
+            clusterActiveHostId: clusterActiveHostId,
+            canHostLocalDesktop: platformCanHostLocalDesktop,
+            clientSameHost: serverInfo?.clientSameHost,
+            managedLocal: managedMode && !managedIsRemote,
+            baseURL: baseURL,
+            localClientHostId: ident.hostId,
+            localClientNodeId: ident.nodeId
         )
     }
 

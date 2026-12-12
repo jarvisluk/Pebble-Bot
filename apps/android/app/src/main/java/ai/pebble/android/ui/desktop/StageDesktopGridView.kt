@@ -363,6 +363,14 @@ private fun DesktopGridTile(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (target.selfControl == true) {
+                Text(
+                    text = store.t("deskSelfControlTag"),
+                    color = p.stageMute,
+                    fontSize = PebbleFont.caption,
+                    maxLines = 1,
+                )
+            }
         }
 
         if (takeover != null) {

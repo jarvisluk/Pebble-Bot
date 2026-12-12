@@ -106,6 +106,18 @@ struct DesktopView: View {
         return list
     }
 
+    private var isSelfControlTarget: Bool {
+        hub.isSelfControlDesktopTarget(target) || hub.desktopStream.controlClient.selfControl
+    }
+
+    private var isInputDisabled: Bool {
+        isSelfControlTarget || !hub.desktopStream.controlClient.inputEnabled
+    }
+
+    private var otherNonSelfTargets: [DesktopTarget] {
+        targets.filter { $0.id != target && !hub.isSelfControlDesktopTarget($0.id) }
+    }
+
     private func setChatSidebar(_ open: Bool) {
         withAnimation(Self.chatSidebarAnimation) {
             showChatSidebar = open
@@ -274,6 +286,11 @@ struct DesktopView: View {
                     resolvedBotId: resolvedBotId,
                     inWideStage: isWide,
                     captureShortcuts: captureShortcuts,
+                    isSelfControl: isSelfControlTarget,
+                    otherTargets: otherNonSelfTargets,
+                    onSelectTarget: { nextTarget in
+                        target = nextTarget
+                    },
                     target: $target,
                     streaming: $streaming,
                     showText: $showText,
@@ -447,34 +464,36 @@ struct DesktopView: View {
                     }
                 }
 
-                Menu {
-                    Toggle(isOn: Binding(
-                        get: { showText },
-                        set: { v in
-                            showText = v
-                            if v { draftFocused = true }
+                if !isInputDisabled {
+                    Menu {
+                        Toggle(isOn: Binding(
+                            get: { showText },
+                            set: { v in
+                                showText = v
+                                if v { draftFocused = true }
+                            }
+                        )) {
+                            Label(hub.t("aaInput"), systemImage: "keyboard")
                         }
-                    )) {
-                        Label(hub.t("aaInput"), systemImage: "keyboard")
-                    }
-                    if platformSupportsCaptureShortcuts {
-                        Toggle(isOn: $captureShortcuts) {
-                            Label(hub.t("deskCaptureShortcuts"), systemImage: "command")
+                        if platformSupportsCaptureShortcuts {
+                            Toggle(isOn: $captureShortcuts) {
+                                Label(hub.t("deskCaptureShortcuts"), systemImage: "command")
+                            }
                         }
+                        Divider()
+                        Button(hub.t("keyEnter")) { sendDesktop(["kind": "key", "key": "Return", "code": "Enter"]) }
+                        Button(hub.t("keyBackspace")) { sendDesktop(["kind": "key", "key": "Backspace", "code": "Backspace"]) }
+                        Button("Delete") { sendDesktop(["kind": "key", "key": "Delete", "code": "Delete"]) }
+                        Button("Esc") { sendDesktop(["kind": "key", "key": "Escape", "code": "Escape"]) }
+                        Button("Tab") { sendDesktop(["kind": "key", "key": "Tab", "code": "Tab"]) }
+                        Divider()
+                        Button(hub.t("keyScrollUp")) { sendDesktop(["kind": "wheel", "dx": 0, "dy": 8]) }
+                        Button(hub.t("keyScrollDown")) { sendDesktop(["kind": "wheel", "dx": 0, "dy": -8]) }
+                    } label: {
+                        Label(hub.t("aaInput"), systemImage: "keyboard").labelStyle(.iconOnly)
                     }
-                    Divider()
-                    Button(hub.t("keyEnter")) { sendDesktop(["kind": "key", "key": "Return", "code": "Enter"]) }
-                    Button(hub.t("keyBackspace")) { sendDesktop(["kind": "key", "key": "Backspace", "code": "Backspace"]) }
-                    Button("Delete") { sendDesktop(["kind": "key", "key": "Delete", "code": "Delete"]) }
-                    Button("Esc") { sendDesktop(["kind": "key", "key": "Escape", "code": "Escape"]) }
-                    Button("Tab") { sendDesktop(["kind": "key", "key": "Tab", "code": "Tab"]) }
-                    Divider()
-                    Button(hub.t("keyScrollUp")) { sendDesktop(["kind": "wheel", "dx": 0, "dy": 8]) }
-                    Button(hub.t("keyScrollDown")) { sendDesktop(["kind": "wheel", "dx": 0, "dy": -8]) }
-                } label: {
-                    Label(hub.t("aaInput"), systemImage: "keyboard").labelStyle(.iconOnly)
+                    .menuIndicator(.hidden)
                 }
-                .menuIndicator(.hidden)
 
                 Button {
                     applyFullscreen(.togglePage)
@@ -511,6 +530,11 @@ struct DesktopView: View {
                         }
                         Divider()
                     }
+                    if isSelfControlTarget {
+                        Section {
+                            Text(hub.t("deskSelfControlTag"))
+                        }
+                    }
                     if sessionState == .degradedPolling && fallbackImage != nil {
                         Section {
                             Text(hub.t("deskFrameModeLabel", ["fps": "\(frameFps)"]))
@@ -525,7 +549,11 @@ struct DesktopView: View {
                     if targets.count > 1 {
                         Picker("", selection: $target) {
                             ForEach(targets) { tr in
-                                Text(tr.name ?? tr.id).tag(tr.id)
+                                let base = tr.id == "local" ? hub.t("localDesktopName") : (tr.name ?? tr.id)
+                                let lbl = hub.isSelfControlDesktopTarget(tr.id)
+                                    ? "\(base) (\(hub.t("deskSelfControlTag")))"
+                                    : base
+                                Text(lbl).tag(tr.id)
                             }
                         }
                     }
@@ -538,6 +566,7 @@ struct DesktopView: View {
     }
 
     private func sendDesktop(_ body: [String: Any]) {
+        guard !isInputDisabled else { return }
         if hub.desktopStream.controlClient.sendInput(body) {
             return
         }

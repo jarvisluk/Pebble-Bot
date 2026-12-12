@@ -33,6 +33,7 @@ data class ServerInfo(
     val version: String? = null,
     val commit: String? = null,
     val hostId: String? = null,
+    val clientSameHost: Boolean? = null,
     val capabilities: List<String>? = null,
 )
 
@@ -758,6 +759,7 @@ data class DesktopTarget(
     val id: String,
     val name: String? = null,
     val local: Boolean? = null,
+    val selfControl: Boolean? = null,
     val hostId: String? = null,
     val slot: String? = null,
     val os: String? = null,

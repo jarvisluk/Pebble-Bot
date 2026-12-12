@@ -268,8 +268,9 @@ class DesktopV2ConformanceTest {
             "unsupported_slot" to "deskUnsupportedSlot",
             "peer_view_disabled" to "deskPeerViewDisabled",
             "peer_control_disabled" to "deskPeerControlDisabled",
+            "self_control_blocked" to "deskSelfControlBlocked",
         )
-        assertEquals(13, expectedErrorMap.size)
+        assertEquals(14, expectedErrorMap.size)
         for ((code, key) in expectedErrorMap) {
             assertEquals("error code $code mapping", key, DesktopV2Protocol.errorI18nKey(code))
             assertTrue("enStrings missing $key", !enStrings[key].isNullOrBlank())

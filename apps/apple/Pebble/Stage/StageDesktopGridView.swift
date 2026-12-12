@@ -12,6 +12,7 @@ struct StageDesktopGridView: View {
 
     @State private var screens: [GridScreenItem] = []
     @State private var splitMode = false
+    @AppStorage("pebble.grid.hideSelf") private var hideSelfScreens = true
     @State private var waking: Set<String> = []
     @State private var client = DesktopGridClient()
 
@@ -25,15 +26,29 @@ struct StageDesktopGridView: View {
         var canonicalId: String
         var name: String
         var online: Bool
+        var selfControl: Bool
         var powerState: String?
         var owner: String?
     }
 
+    private var hasSelfScreens: Bool {
+        screens.contains(where: \.selfControl)
+    }
+
+    private var hasNonSelfScreens: Bool {
+        screens.contains(where: { !$0.selfControl })
+    }
+
+    private var filteringSelf: Bool {
+        hideSelfScreens && hasSelfScreens && hasNonSelfScreens
+    }
+
     private var visibleScreens: [GridScreenItem] {
+        let base = filteringSelf ? screens.filter { !$0.selfControl } : screens
         if !compact && splitMode {
-            return Array(screens.prefix(2))
+            return Array(base.prefix(2))
         }
-        return screens
+        return base
     }
 
     private var columns: [GridItem] {
@@ -70,17 +85,33 @@ struct StageDesktopGridView: View {
             }
         }
         .hubSafeAreaBar(edge: .top, fadeColor: pageBg) {
-            if !compact && screens.count > 2 {
-                HStack {
+            let showSelfToggle = hasSelfScreens && hasNonSelfScreens
+            let showLayoutPicker = !compact && (filteringSelf ? screens.filter { !$0.selfControl }.count : screens.count) > 2
+            if showSelfToggle || showLayoutPicker {
+                HStack(spacing: 8) {
                     Spacer()
-                    HubSegmentedPicker(
-                        selection: $splitMode,
-                        options: [
-                            (value: false, label: hub.t("stageGridLayout")),
-                            (value: true, label: hub.t("stageSplitLayout")),
-                        ]
-                    )
-                    .frame(width: 190)
+                    if showSelfToggle {
+                        if filteringSelf {
+                            Text(hub.t("stageGridSelfHiddenPill"))
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.mute)
+                        }
+                        Button(filteringSelf ? hub.t("stageGridShowSelf") : hub.t("stageGridHideSelf")) {
+                            hideSelfScreens.toggle()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    if showLayoutPicker {
+                        HubSegmentedPicker(
+                            selection: $splitMode,
+                            options: [
+                                (value: false, label: hub.t("stageGridLayout")),
+                                (value: true, label: hub.t("stageSplitLayout")),
+                            ]
+                        )
+                        .frame(width: 190)
+                    }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
@@ -96,6 +127,10 @@ struct StageDesktopGridView: View {
             reconnectStream()
         }
         .onChange(of: splitMode) { _, _ in
+            guard isActive, windowVisible else { return }
+            reconnectStream()
+        }
+        .onChange(of: hideSelfScreens) { _, _ in
             guard isActive, windowVisible else { return }
             reconnectStream()
         }
@@ -183,6 +218,12 @@ struct StageDesktopGridView: View {
                             .font(AppFont.font(.caption, weight: .semibold))
                             .foregroundStyle(pillText)
                             .lineLimit(1)
+                        if sc.selfControl {
+                            Text(hub.t("deskSelfControlTag"))
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(pillMute)
+                                .lineLimit(1)
+                        }
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
@@ -221,6 +262,7 @@ struct StageDesktopGridView: View {
                     canonicalId: m.canonicalId ?? m.machineId,
                     name: m.displayName,
                     online: m.online ?? true,
+                    selfControl: m.selfControl ?? hub.isSelfControlDesktopTarget(tid),
                     powerState: m.powerState,
                     owner: m.screen?.owner
                 ))
@@ -231,6 +273,7 @@ struct StageDesktopGridView: View {
                         canonicalId: vs.canonicalId ?? vs.id,
                         name: (vs.name ?? "").isEmpty ? vs.id : vs.name!,
                         online: m.online ?? true,
+                        selfControl: false,
                         powerState: vs.powerState,
                         owner: vs.screen?.owner
                     ))
@@ -244,6 +287,7 @@ struct StageDesktopGridView: View {
                     canonicalId: t.id,
                     name: t.name ?? t.id,
                     online: true,
+                    selfControl: t.selfControl ?? hub.isSelfControlDesktopTarget(t.id),
                     powerState: t.powerState,
                     owner: t.screen?.owner
                 ))

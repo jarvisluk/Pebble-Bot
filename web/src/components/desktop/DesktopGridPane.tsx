@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DesktopMachine, DesktopTarget, ResolvedLang, TakeoverRequest } from '../../types';
 import { api } from '../../lib/api';
 import { translate } from '../../lib/i18n';
+import { isSelfControlDesktopTarget } from './desktopV2Protocol';
 import { useDesktopGridStream } from './useDesktopGridStream';
 
 export type GridLayoutMode = 'grid' | 'split';
@@ -11,6 +12,8 @@ interface DesktopGridPaneProps {
   layout: GridLayoutMode;
   takeovers: TakeoverRequest[];
   lang: ResolvedLang;
+  selfHostId?: string;
+  clientSameHost?: boolean;
   onOpenScreen: (target: string, label: string) => void;
   onTakeoversChange?: (items: TakeoverRequest[]) => void;
   onToast?: (msg: string) => void;
@@ -21,8 +24,19 @@ interface GridScreenItem {
   canonicalId: string;
   name: string;
   online: boolean;
+  selfControl: boolean;
   powerState?: string;
   owner?: string;
+}
+
+const GRID_HIDE_SELF_KEY = 'pebble.grid.hideSelf';
+
+function readHideSelfPref(): boolean {
+  try {
+    const raw = window.localStorage.getItem(GRID_HIDE_SELF_KEY);
+    if (raw === '0') return false;
+  } catch {}
+  return true;
 }
 
 export const DesktopGridPane: React.FC<DesktopGridPaneProps> = ({
@@ -30,6 +44,8 @@ export const DesktopGridPane: React.FC<DesktopGridPaneProps> = ({
   layout,
   takeovers,
   lang,
+  selfHostId = '',
+  clientSameHost,
   onOpenScreen,
   onTakeoversChange,
   onToast,
@@ -37,7 +53,18 @@ export const DesktopGridPane: React.FC<DesktopGridPaneProps> = ({
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const [screens, setScreens] = useState<GridScreenItem[]>([]);
   const [waking, setWaking] = useState<Record<string, boolean>>({});
+  const [hideSelf, setHideSelf] = useState<boolean>(() => readHideSelfPref());
   const canvasMapRef = useRef<Record<string, HTMLCanvasElement | null>>({});
+
+  const toggleHideSelf = useCallback(() => {
+    setHideSelf((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(GRID_HIDE_SELF_KEY, next ? '1' : '0');
+      } catch {}
+      return next;
+    });
+  }, []);
 
   const loadDirectory = useCallback(async () => {
     try {
@@ -45,10 +72,14 @@ export const DesktopGridPane: React.FC<DesktopGridPaneProps> = ({
         machines?: DesktopMachine[];
         targets?: DesktopTarget[];
         takeovers?: TakeoverRequest[];
+        clientSameHost?: boolean;
       }>('/api/desktop/targets');
       if (data.takeovers && onTakeoversChange) {
         onTakeoversChange(data.takeovers);
       }
+      const effectiveSameHost =
+        typeof data.clientSameHost === 'boolean' ? data.clientSameHost : clientSameHost;
+      const targetList = data.targets || [];
       const next: GridScreenItem[] = [];
       const seen = new Set<string>();
       if (Array.isArray(data.machines) && data.machines.length > 0) {
@@ -56,11 +87,20 @@ export const DesktopGridPane: React.FC<DesktopGridPaneProps> = ({
           const id = m.primaryTargetId || m.machineId;
           if (!id || seen.has(id)) continue;
           seen.add(id);
+          const selfControl =
+            typeof m.selfControl === 'boolean'
+              ? m.selfControl
+              : isSelfControlDesktopTarget(id, {
+                  selfHostId,
+                  clientSameHost: effectiveSameHost,
+                  targets: targetList,
+                });
           next.push({
             id,
             canonicalId: m.canonicalId || m.machineId || id,
             name: m.name || id,
             online: m.online !== false,
+            selfControl,
             powerState: m.powerState,
             owner: m.screen?.owner,
           });
@@ -72,20 +112,30 @@ export const DesktopGridPane: React.FC<DesktopGridPaneProps> = ({
               canonicalId: vs.canonicalId || vs.id,
               name: vs.name || vs.id,
               online: m.online !== false,
+              selfControl: false,
               powerState: vs.powerState,
               owner: vs.screen?.owner,
             });
           }
         }
       } else {
-        for (const item of data.targets || []) {
+        for (const item of targetList) {
           if (!item.id || seen.has(item.id)) continue;
           seen.add(item.id);
+          const selfControl =
+            typeof item.selfControl === 'boolean'
+              ? item.selfControl
+              : isSelfControlDesktopTarget(item.id, {
+                  selfHostId,
+                  clientSameHost: effectiveSameHost,
+                  targets: targetList,
+                });
           next.push({
             id: item.id,
             canonicalId: item.id,
             name: item.name || item.id,
             online: true,
+            selfControl,
             powerState: item.powerState,
             owner: item.screen?.owner,
           });
@@ -93,7 +143,7 @@ export const DesktopGridPane: React.FC<DesktopGridPaneProps> = ({
       }
       setScreens(next);
     } catch {}
-  }, [onTakeoversChange]);
+  }, [clientSameHost, onTakeoversChange, selfHostId]);
 
   useEffect(() => {
     if (!active) return;
@@ -111,10 +161,15 @@ export const DesktopGridPane: React.FC<DesktopGridPaneProps> = ({
     };
   }, [active, loadDirectory]);
 
+  const hasSelfScreens = useMemo(() => screens.some((s) => s.selfControl), [screens]);
+  const hasNonSelfScreens = useMemo(() => screens.some((s) => !s.selfControl), [screens]);
+  const filteringSelf = hideSelf && hasSelfScreens && hasNonSelfScreens;
+
   const visibleScreens = useMemo(() => {
-    if (layout === 'split') return screens.slice(0, 2);
-    return screens;
-  }, [layout, screens]);
+    const base = filteringSelf ? screens.filter((s) => !s.selfControl) : screens;
+    if (layout === 'split') return base.slice(0, 2);
+    return base;
+  }, [filteringSelf, layout, screens]);
 
   const targetIds = useMemo(() => visibleScreens.map((s) => s.id), [visibleScreens]);
   const { tileStates } = useDesktopGridStream({
@@ -153,6 +208,20 @@ export const DesktopGridPane: React.FC<DesktopGridPaneProps> = ({
 
   return (
     <div className="stage-grid-wrap">
+      {hasSelfScreens && hasNonSelfScreens && (
+        <div className="stage-grid-bar">
+          {filteringSelf && (
+            <span className="stage-grid-self-note">{t('stageGridSelfHiddenPill')}</span>
+          )}
+          <button
+            type="button"
+            className="stage-grid-self-toggle"
+            onClick={toggleHideSelf}
+          >
+            {filteringSelf ? t('stageGridShowSelf') : t('stageGridHideSelf')}
+          </button>
+        </div>
+      )}
       <div className={`stage-screen-grid${layout === 'split' ? ' split' : ''}`}>
         {visibleScreens.map((sc) => {
           const takeover = takeovers.find(
@@ -219,6 +288,9 @@ export const DesktopGridPane: React.FC<DesktopGridPaneProps> = ({
                     <span className="stage-tile-dot busy" />
                   ) : null}
                   <span>{sc.name}</span>
+                  {sc.selfControl && (
+                    <span className="stage-tile-self-badge">{t('deskSelfControlTag')}</span>
+                  )}
                 </span>
                 {takeover && (
                   <button

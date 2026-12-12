@@ -124,6 +124,8 @@ func mapDesktopErrorCode(err error) string {
 		return ErrCodePeerViewDisabled
 	case strings.Contains(msg, ErrCodePeerControlDisabled):
 		return ErrCodePeerControlDisabled
+	case strings.Contains(msg, ErrCodeSelfControlBlocked):
+		return ErrCodeSelfControlBlocked
 	case strings.Contains(msg, ErrCodeTooManyViewers):
 		return ErrCodeTooManyViewers
 	case strings.Contains(msg, ErrCodeUnsupportedSlot),
@@ -631,6 +633,11 @@ func (s *HTTPServer) handleDesktopV2ControlWS(w http.ResponseWriter, r *http.Req
 	canonicalTarget := desktop.CanonicalTarget(target, selfHostID)
 	clientID := desktopClientIDFromRequest(r, "")
 
+	if s.isSelfControlTarget(r, target) {
+		s.serveSelfControlReadOnlyV2ControlWS(ctx, conn, target, canonicalTarget)
+		return
+	}
+
 	if spec.IsLocalFor(selfHostID) {
 		s.serveLocalDesktopV2ControlWS(ctx, conn, target, canonicalTarget, spec.VirtualSlot, false, clientID)
 		return
@@ -700,6 +707,83 @@ func (s *HTTPServer) handlePeerDesktopV2ControlWS(w http.ResponseWriter, r *http
 type v2ControlClientEnvelope struct {
 	V2ControlClientMsg
 	ClientID string `json:"clientId,omitempty"`
+}
+
+func (s *HTTPServer) serveSelfControlReadOnlyV2ControlWS(
+	ctx context.Context,
+	conn *websocket.Conn,
+	target string,
+	canonicalTarget string,
+) {
+	var writeMu sync.Mutex
+	writeJSONMsg := func(v any) error {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		wctx, wcancel := context.WithTimeout(ctx, v2ControlWriteTimeout)
+		defer wcancel()
+		return conn.Write(wctx, websocket.MessageText, b)
+	}
+	coordTarget := s.normalizeCoordTarget(target)
+	perms := V2PermissionsState{ScreenRecording: "unsupported", Accessibility: "unsupported"}
+	var metrics V2DisplayMetrics
+	spec := desktop.ParseTarget(target)
+	if spec.IsLocalFor(s.selfHostID()) {
+		if eng, err := s.localDeskPool().ForSlot(spec.VirtualSlot); err == nil {
+			sctx, scancel := context.WithTimeout(ctx, 2*time.Second)
+			metrics = s.localDisplayMetricsV2(sctx, eng, spec.VirtualSlot)
+			perms = s.localPermissionsV2(sctx, eng, spec.VirtualSlot)
+			scancel()
+		}
+	}
+	hello := V2ControlHelloMsg{
+		Type:            "hello",
+		Target:          target,
+		CanonicalTarget: canonicalTarget,
+		Platform:        runtime.GOOS,
+		TargetState:     "live",
+		InputEnabled:    false,
+		SelfControl:     true,
+		DisplayMetrics:  metrics,
+		Permissions:     perms,
+		Screen:          v2ScreenStateFromCoord(s.desktopCoord().ScreenState(coordTarget), target),
+	}
+	if err := writeJSONMsg(hello); err != nil {
+		return
+	}
+	for {
+		_, data, rerr := conn.Read(ctx)
+		if rerr != nil {
+			return
+		}
+		var msg v2ControlClientEnvelope
+		if json.Unmarshal(data, &msg) != nil {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(msg.Type)) {
+		case "ping":
+			_ = writeJSONMsg(V2PongMsg{Type: "pong", TS: msg.TS})
+		case "input":
+			_ = writeJSONMsg(V2InputAckMsg{
+				Type:  "input_ack",
+				ID:    msg.ID,
+				OK:    false,
+				Code:  ErrCodeSelfControlBlocked,
+				Error: V2ErrorMessage(ErrCodeSelfControlBlocked),
+			})
+		case "clipboard_set":
+			_ = writeJSONMsg(V2ClipboardDataMsg{
+				Type:  "clipboard_data",
+				ID:    msg.ID,
+				OK:    false,
+				Code:  ErrCodeSelfControlBlocked,
+				Error: V2ErrorMessage(ErrCodeSelfControlBlocked),
+			})
+		}
+	}
 }
 
 func (s *HTTPServer) serveLocalDesktopV2ControlWS(
