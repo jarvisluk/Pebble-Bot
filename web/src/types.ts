@@ -1382,13 +1382,20 @@ export interface SyncSummary {
   completedAt: string;
 }
 
+export interface ClusterProjectCollision {
+  projectId: string;
+  localRootCommit?: string;
+  remoteRootCommit?: string;
+  reason?: string;
+}
+
 export interface ClusterJoinAppliedSummary {
   changed: boolean;
   added?: string[];
   updated?: string[];
   deleted?: string[];
   skippedBots?: string[];
-  projectCollisions?: string[];
+  projectCollisions?: ClusterProjectCollision[];
 }
 
 export interface ClusterJoinPeerInfo {
