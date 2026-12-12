@@ -46,7 +46,7 @@ extension MarkdownText {
             plain.foregroundColor = baseColor
             return plain
         }
-        let cacheKey: NSString? = depth == 0 ? ("\(palette.dark ? 1 : 0)|\(Int(mathBaseSize.rounded()))|\(baseColor.description)|\(src)" as NSString) : nil
+        let cacheKey: NSString? = depth == 0 ? ("\(L.lang)|\(palette.dark ? 1 : 0)|\(Int(mathBaseSize.rounded()))|\(baseColor.description)|\(src)" as NSString) : nil
         if let cacheKey, let cached = inlineCache.object(forKey: cacheKey) {
             return cached.attr
         }
@@ -133,9 +133,10 @@ extension MarkdownText {
                         result.append(tagAttr)
                     case "sup", "sub":
                         var scriptAttr = buildInlineAttributed(safeTag.inner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1)
+                        let scale = max(1.0, mathBaseSize / AppFont.body)
                         for run in scriptAttr.runs {
                             scriptAttr[run.range].font = AppFont.font(.caption)
-                            scriptAttr[run.range].baselineOffset = safeTag.tag == "sup" ? 5 : -3
+                            scriptAttr[run.range].baselineOffset = (safeTag.tag == "sup" ? 5 : -3) * scale
                         }
                         result.append(scriptAttr)
                     case "mark":
@@ -205,9 +206,10 @@ extension MarkdownText {
                     let id = String(matched.dropFirst(2).dropLast())
                     flushPlain()
                     var fnAttr = AttributedString("[\(id)]")
+                    let fnScale = max(1.0, mathBaseSize / AppFont.body)
                     fnAttr.font = AppFont.font(.caption, weight: .semibold)
                     fnAttr.foregroundColor = palette.text2
-                    fnAttr.baselineOffset = 4
+                    fnAttr.baselineOffset = 4 * fnScale
                     result.append(fnAttr)
                     i += matched.count
                     continue

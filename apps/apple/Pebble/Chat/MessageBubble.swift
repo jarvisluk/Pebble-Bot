@@ -189,6 +189,7 @@ struct MessageBubble: View {
                         UserImageThumbStrip(
                             images: userImages,
                             alignment: .trailing,
+                            inSidebar: inSidebar,
                             onPreviewMedia: onPreviewMedia
                         )
                     }
@@ -439,9 +440,9 @@ struct AgentReplyBubble: View {
                     .padding(.vertical, 6)
                     .frame(minHeight: 34)
                     .background(surface, in: Capsule())
-                    .contentShape(Capsule())
+                    .hubCompactPillHitTarget()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressStyle())
                 .sensoryFeedback(.selection, trigger: expanded)
                 .accessibilityLabel(accessibilityTitle)
                 .accessibilityHint(hub.t(expanded ? "agentReplyCollapseHint" : "agentReplyExpandHint"))
@@ -557,6 +558,7 @@ struct UserImageThumbStrip: View {
 
     var images: [MessageMedia]
     var alignment: HorizontalAlignment = .trailing
+    var inSidebar: Bool = false
     var onPreviewMedia: ((MessageMedia) -> Void)? = nil
 
     var body: some View {
@@ -583,6 +585,7 @@ struct UserImageThumbStrip: View {
                                         )
                                     Text("#\(idx + 1)")
                                         .font(AppFont.font(.caption, weight: .semibold))
+                                        .dynamicTypeSize(...DynamicTypeSize.large)
                                         .foregroundStyle(Color.white)
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 1)
@@ -595,7 +598,7 @@ struct UserImageThumbStrip: View {
                         }
                     }
                 }
-                .fixedSize(horizontal: images.count <= 3, vertical: true)
+                .fixedSize(horizontal: images.count <= (inSidebar ? 2 : 3), vertical: true)
                 if alignment == .leading {
                     Spacer(minLength: 0)
                 }
@@ -687,6 +690,7 @@ struct UserMessageInlineText: View {
 }
 
 struct MessageMediaGrid: View {
+    @Environment(HubStore.self) private var hub
     var media: [MessageMedia]?
     var hideImages: Bool = false
     var onPreviewMedia: ((MessageMedia) -> Void)? = nil
@@ -709,6 +713,7 @@ struct MessageMediaGrid: View {
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                     .buttonStyle(PressStyle())
+                    .accessibilityLabel(img.name ?? hub.t("imageAltFallback"))
                 }
             }
         }
@@ -742,9 +747,7 @@ struct FileAttachmentRow: View {
 
     private var sizeLabel: String {
         guard let bytes = file.size, bytes > 0 else { return "" }
-        if bytes < 1024 { return "\(bytes) B" }
-        if bytes < 1024 * 1024 { return String(format: "%.1f KB", Double(bytes) / 1024.0) }
-        return String(format: "%.1f MB", Double(bytes) / (1024.0 * 1024.0))
+        return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
 
     var body: some View {
@@ -756,11 +759,13 @@ struct FileAttachmentRow: View {
                     Image(systemName: "doc.fill")
                         .font(AppFont.font(.cardTitle))
                         .foregroundStyle(p.text2)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(displayName)
                             .font(AppFont.font(.secondary, weight: .semibold))
                             .foregroundStyle(p.text)
                             .lineLimit(1)
+                            .truncationMode(.middle)
                         if !sizeLabel.isEmpty {
                             Text(sizeLabel)
                                 .font(AppFont.font(.caption))
@@ -769,18 +774,23 @@ struct FileAttachmentRow: View {
                     }
                     Spacer(minLength: 8)
                     if loading {
-                        ProgressView().controlSize(.small)
+                        ProgressView().controlSize(platformProgressControlSize)
                     } else {
                         Image(systemName: "arrow.down.circle")
                             .font(AppFont.font(.cardTitle))
                             .foregroundStyle(p.mute)
+                            .accessibilityHidden(true)
                     }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
+                .frame(minHeight: platformMinHitTarget)
                 .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(PressStyle())
+            .accessibilityLabel(sizeLabel.isEmpty ? displayName : "\(displayName), \(sizeLabel)")
+            .accessibilityHint(hub.t("openQuickLook"))
             .disabled(loading)
 
             if !errMsg.isEmpty {
@@ -826,27 +836,6 @@ struct FileAttachmentRow: View {
     }
 }
 
-#if os(iOS)
-struct ShareSheet: UIViewControllerRepresentable {
-    var items: [Any]
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        let vc = UIActivityViewController(activityItems: items, applicationActivities: nil)
-        if let pop = vc.popoverPresentationController {
-            if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-               let win = scene.windows.first(where: { $0.isKeyWindow }) ?? scene.windows.first {
-                pop.sourceView = win
-                pop.sourceRect = CGRect(x: win.bounds.midX, y: win.bounds.midY, width: 1, height: 1)
-                pop.permittedArrowDirections = []
-            }
-        }
-        return vc
-    }
-
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
-}
-#endif
-
 struct AuthMediaImage: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
@@ -882,9 +871,14 @@ struct MediaPreviewSheet: View {
     @Environment(HubStore.self) private var hub
     var media: MessageMedia
     @State private var image: PlatformImage?
+    @State private var loadError = false
+    @State private var retrySeq = 0
 
     var body: some View {
-        NavigationStack {
+        HubSheetScaffold(
+            title: media.name ?? "",
+            onClose: { dismiss() }
+        ) {
             ZStack {
                 Color.black.ignoresSafeArea()
                 if let image {
@@ -892,22 +886,40 @@ struct MediaPreviewSheet: View {
                         .resizable()
                         .scaledToFit()
                         .padding()
+                        .accessibilityLabel(media.name ?? hub.t("imageAltFallback"))
+                } else if loadError {
+                    ContentUnavailableView {
+                        Label(media.name ?? hub.t("imageAltFallback"), systemImage: "photo")
+                    } description: {
+                        Text(hub.t("opFailed"))
+                    } actions: {
+                        Button(hub.t("retry")) {
+                            retrySeq += 1
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.white)
+                        .foregroundStyle(.black)
+                        .controlSize(platformControlSize)
+                    }
                 } else {
                     ProgressView().tint(.white)
                 }
             }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(hub.t("close")) { dismiss() }
-                        .foregroundStyle(.white)
-                }
-            }
-            .task(id: media.url) {
-                image = nil
-                guard let data = try? await hub.fetchMediaData(media.url), !Task.isCancelled else { return }
-                let decoded = await decodePlatformImage(from: data, maxPixelSize: 2048)
+        }
+        .preferredColorScheme(.dark)
+        .task(id: "\(media.url)|\(retrySeq)") {
+            image = nil
+            loadError = false
+            do {
+                let data = try await hub.fetchMediaData(media.url)
                 guard !Task.isCancelled else { return }
-                image = decoded
+                if let decoded = await decodePlatformImage(from: data, maxPixelSize: 2048), !Task.isCancelled {
+                    image = decoded
+                } else if !Task.isCancelled {
+                    loadError = true
+                }
+            } catch {
+                if !Task.isCancelled { loadError = true }
             }
         }
     }

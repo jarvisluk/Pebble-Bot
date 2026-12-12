@@ -83,6 +83,8 @@ struct QRScannerBox: View {
                     },
                     onMessage: { onMessage($0) }
                 )
+                .accessibilityLabel(hub.t("cameraPreviewLabel"))
+                .accessibilityHint(hub.t("cameraPreviewHint"))
 
                 viewfinderOverlay
 
@@ -126,8 +128,8 @@ struct QRScannerBox: View {
             let availHeight = max(size.height - effectiveBottomBar - topPad - gapAboveBar, 64)
             let availWidth = max(size.width - 32, 64)
             let frameSide = min(max(min(availWidth * 0.80, availHeight * 0.88), 120), 280)
-            let left = (size.width - frameSide) / 2
-            let top = topPad + (availHeight - frameSide) / 2
+            let left = max(16, (size.width - frameSide) / 2)
+            let top = max(topPad, topPad + (availHeight - frameSide) / 2)
             let rect = CGRect(x: left, y: top, width: frameSide, height: frameSide)
             let cutout = Path(roundedRect: rect, cornerRadius: 16, style: .continuous)
 
@@ -154,22 +156,12 @@ struct QRScannerBox: View {
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
 
-                HStack(spacing: 10) {
-                    if hasTorch {
-                        ScannerPillButton(
-                            systemImage: torchOn ? "flashlight.on.fill" : "flashlight.off.fill",
-                            label: hub.t("scanTorch")
-                        ) {
-                            torchOn.toggle()
-                        }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        scannerActionButtons
                     }
-                    ScannerPillButton(
-                        systemImage: "photo.on.rectangle.angled",
-                        label: hub.t("scanPickPhoto"),
-                        loading: decodingPhoto
-                    ) {
-                        torchOn = false
-                        showPhotoPicker = true
+                    VStack(spacing: 10) {
+                        scannerActionButtons
                     }
                 }
             }
@@ -177,6 +169,27 @@ struct QRScannerBox: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomBarHeight = $0 }
+        }
+    }
+
+    @ViewBuilder
+    private var scannerActionButtons: some View {
+        if hasTorch {
+            ScannerPillButton(
+                systemImage: torchOn ? "flashlight.on.fill" : "flashlight.off.fill",
+                label: hub.t("scanTorch"),
+                active: torchOn
+            ) {
+                torchOn.toggle()
+            }
+        }
+        ScannerPillButton(
+            systemImage: "photo.on.rectangle.angled",
+            label: hub.t("scanPickPhoto"),
+            loading: decodingPhoto
+        ) {
+            torchOn = false
+            showPhotoPicker = true
         }
     }
 
@@ -211,37 +224,30 @@ struct QRScannerBox: View {
                 }
             } label: {
                 Text(hub.t("scanGrantCamera"))
-                    .font(AppFont.font(.body, weight: .semibold))
-                    .foregroundStyle(p.dark ? p.card : p.text)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: fixedWidth, vertical: false)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(p.dark ? p.accent : p.card, in: Capsule())
+                    .lineLimit(fixedWidth ? 1 : 2)
+                    .frame(maxWidth: fixedWidth ? nil : .infinity)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .controlSize(.large)
+            .tint(.white)
+            .foregroundStyle(.black)
         }
 
         Button {
             showPhotoPicker = true
         } label: {
-            HStack(spacing: 6) {
-                if decodingPhoto {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(.white)
-                }
+            HubLoadingLabel(loading: decodingPhoto) {
                 Text(hub.t("scanPickPhoto"))
-                    .font(AppFont.font(.body, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: fixedWidth, vertical: false)
+                    .lineLimit(fixedWidth ? 1 : 2)
+                    .frame(maxWidth: fixedWidth ? nil : .infinity)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(Color.white.opacity(0.20), in: Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .controlSize(.large)
+        .tint(.white)
+        .foregroundStyle(.white)
         .disabled(decodingPhoto)
     }
 
@@ -297,33 +303,52 @@ struct QRScannerBox: View {
 private struct ScannerPillButton: View {
     var systemImage: String
     var label: String
+    var active = false
     var loading = false
     var action: () -> Void
+    @State private var feedbackCount = 0
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                if loading {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(.white)
-                } else {
+        Button {
+            feedbackCount += 1
+            action()
+        } label: {
+            HubLoadingLabel(loading: loading) {
+                HStack(spacing: 6) {
                     Image(systemName: systemImage)
                         .font(AppFont.font(.secondary, weight: .medium))
                         .foregroundStyle(.white)
+                    Text(label)
+                        .font(AppFont.font(.secondary, weight: .medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
                 }
-                Text(label)
-                    .font(AppFont.font(.secondary, weight: .medium))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(Color.black.opacity(0.65), in: Capsule())
-            .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 1))
+            .padding(.horizontal, 14)
+            .frame(minHeight: platformMinHitTarget)
+            .modifier(ScannerPillGlassModifier(active: active))
+            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressStyle())
         .disabled(loading)
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .sensoryFeedback(.selection, trigger: feedbackCount)
+    }
+}
+
+private struct ScannerPillGlassModifier: ViewModifier {
+    var active: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content
+                .environment(\.colorScheme, .dark)
+                .glassEffect(active ? .regular.tint(.white.opacity(0.24)).interactive() : .regular.interactive(), in: Capsule())
+        } else {
+            content
+                .background(active ? Color.white.opacity(0.24) : Color.black.opacity(0.65), in: Capsule())
+                .overlay(Capsule().stroke(Color.white.opacity(active ? 0.55 : 0.22), lineWidth: 1))
+        }
     }
 }
 

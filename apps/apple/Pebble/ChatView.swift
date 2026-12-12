@@ -157,8 +157,9 @@ struct ChatView: View {
 
     var body: some View {
         let pal = p.bot(botId, index, custom: bot?.color)
+        let compactSheetSidebar = inDesktopSidebar && compact && onCloseSidebar != nil
         let base = VStack(spacing: 0) {
-            if inDesktopSidebar {
+            if inDesktopSidebar && !compactSheetSidebar {
                 HStack(spacing: 8) {
                     if compact, onSelectBot != nil, !hub.bots.isEmpty {
                         Menu {
@@ -172,9 +173,12 @@ struct ChatView: View {
                                     .font(AppFont.font(.caption, weight: .semibold))
                                     .foregroundStyle(.secondary)
                             }
+                            .hubTouchTarget()
                         }
                         .menuIndicator(.hidden)
                         .buttonStyle(.plain)
+                        .accessibilityLabel(hub.t("deskSwitchBot"))
+                        .accessibilityValue(name)
                     } else {
                         sidebarTitleView
                     }
@@ -183,13 +187,14 @@ struct ChatView: View {
                         Button { onCloseSidebar() } label: {
                             Image(systemName: "xmark")
                                 .font(AppFont.font(.caption, weight: .semibold))
+                                .hubTouchTarget()
                         }
                         .buttonStyle(.borderless)
                         .accessibilityLabel(hub.t("close"))
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.vertical, 8)
                 .overlay(alignment: .bottom) {
                     Rectangle().fill(p.s2).frame(height: 0.5)
                 }
@@ -276,9 +281,7 @@ struct ChatView: View {
                 }
             }
             .sheet(item: $collabPeer) { target in
-                NavigationStack {
-                    CollabSheetView(botId: botId, peerId: target.id)
-                }
+                CollabSheetView(botId: botId, peerId: target.id)
             }
             .sheet(item: $previewMedia) { media in
                 MediaPreviewSheet(media: media)
@@ -296,7 +299,36 @@ struct ChatView: View {
                 }
             }
 
-        if inDesktopSidebar {
+        if compactSheetSidebar {
+            HubSheetScaffold(title: name, onClose: onCloseSidebar) {
+                base
+            }
+            .toolbar {
+                if onSelectBot != nil, !hub.bots.isEmpty {
+                    ToolbarItem(placement: .principal) {
+                        Menu {
+                            StageBotSwitcherMenuContent(selectedBotId: botId) { nextId in
+                                onSelectBot?(nextId)
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                sidebarTitleView
+                                Image(systemName: "chevron.down")
+                                    .font(AppFont.font(.caption, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                            .hubNavPrincipalPill()
+                        }
+                        .menuIndicator(.hidden)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(hub.t("deskSwitchBot"))
+                        .accessibilityValue(name)
+                    }
+                    .hubSharedBackgroundHidden()
+                }
+            }
+        } else if inDesktopSidebar {
             base
         } else {
             base
@@ -312,42 +344,14 @@ struct ChatView: View {
                         .buttonStyle(.plain)
                         .contentShape(Capsule())
                         .help(hub.t("botDetails"))
-                        .accessibilityLabel(hub.t("botDetails"))
+                        .accessibilityLabel(name)
+                        .accessibilityHint(hub.t("botDetails"))
                     }
+                    .hubSharedBackgroundHidden()
                     ToolbarItemGroup(placement: .hubTrailing) {
-                        if !compact {
-                            Button {
-                                toggleSearch()
-                            } label: {
-                                Label(hub.t("chatSearch"), systemImage: "magnifyingglass")
-                            }
-                            .help(hub.t("chatSearch"))
-                            .accessibilityLabel(hub.t("chatSearch"))
-                            .accessibilityIdentifier("chat.toolbar.search")
-                        }
-                        Button {
-                            router.openLatestStage(botId: botId, latestStage: bot?.latestStage)
-                        } label: {
-                            let hasUnread = router.hasUnreadLatestStage(botId)
-                            let latestTitle = (bot?.latestStage?.title ?? bot?.latestStage?.path ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                            ZStack(alignment: .topTrailing) {
-                                Label(
-                                    latestTitle.isEmpty ? hub.t("stageOpenWorkspace") : hub.t("stageLatestTab", ["title": latestTitle]),
-                                    systemImage: "macwindow"
-                                )
-                                .labelStyle(.iconOnly)
-                                if hasUnread {
-                                    Circle()
-                                        .fill(p.busy)
-                                        .frame(width: 7, height: 7)
-                                        .offset(x: 2, y: -2)
-                                }
-                            }
-                        }
-                        .help({
-                            let latestTitle = (bot?.latestStage?.title ?? bot?.latestStage?.path ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                            return latestTitle.isEmpty ? hub.t("stageOpenWorkspace") : hub.t("stageLatestTab", ["title": latestTitle])
-                        }())
+                        let hasUnread = router.hasUnreadLatestStage(botId)
+                        let latestTitle = (bot?.latestStage?.title ?? bot?.latestStage?.path ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        let stageLabel = latestTitle.isEmpty ? hub.t("stageOpenWorkspace") : hub.t("stageLatestTab", ["title": latestTitle])
                         if compact {
                             if !hub.takeovers.isEmpty {
                                 Button {
@@ -355,6 +359,25 @@ struct ChatView: View {
                                 } label: {
                                     Label(hub.t("remoteDesktop"), systemImage: "exclamationmark.triangle")
                                 }
+                                .help(hub.t("remoteDesktop"))
+                            } else {
+                                Button {
+                                    router.openLatestStage(botId: botId, latestStage: bot?.latestStage)
+                                } label: {
+                                    ZStack(alignment: .topTrailing) {
+                                        Label(stageLabel, systemImage: "macwindow")
+                                            .labelStyle(.iconOnly)
+                                        if hasUnread {
+                                            Circle()
+                                                .fill(p.busy)
+                                                .frame(width: 7, height: 7)
+                                                .offset(x: 2, y: -2)
+                                        }
+                                    }
+                                }
+                                .help(stageLabel)
+                                .accessibilityLabel(stageLabel)
+                                .accessibilityValue(hasUnread ? hub.t("markUnread") : "")
                             }
                             Menu {
                                 Button {
@@ -362,10 +385,18 @@ struct ChatView: View {
                                 } label: {
                                     Label(hub.t("chatSearch"), systemImage: "magnifyingglass")
                                 }
-                                Button {
-                                    openBotDesktop()
-                                } label: {
-                                    Label(hub.t("remoteDesktop"), systemImage: hub.takeovers.isEmpty ? "display" : "exclamationmark.triangle")
+                                if !hub.takeovers.isEmpty {
+                                    Button {
+                                        router.openLatestStage(botId: botId, latestStage: bot?.latestStage)
+                                    } label: {
+                                        Label(stageLabel, systemImage: "macwindow")
+                                    }
+                                } else {
+                                    Button {
+                                        openBotDesktop()
+                                    } label: {
+                                        Label(hub.t("remoteDesktop"), systemImage: "display")
+                                    }
                                 }
                                 Button {
                                     toggleDetailPanel()
@@ -382,10 +413,36 @@ struct ChatView: View {
                             }
                         } else {
                             Button {
+                                toggleSearch()
+                            } label: {
+                                Label(hub.t("chatSearch"), systemImage: "magnifyingglass")
+                            }
+                            .help(hub.t("chatSearch"))
+                            .accessibilityLabel(hub.t("chatSearch"))
+                            .accessibilityIdentifier("chat.toolbar.search")
+                            Button {
+                                router.openLatestStage(botId: botId, latestStage: bot?.latestStage)
+                            } label: {
+                                ZStack(alignment: .topTrailing) {
+                                    Label(stageLabel, systemImage: "macwindow")
+                                        .labelStyle(.iconOnly)
+                                    if hasUnread {
+                                        Circle()
+                                            .fill(p.busy)
+                                            .frame(width: 7, height: 7)
+                                            .offset(x: 2, y: -2)
+                                    }
+                                }
+                            }
+                            .help(stageLabel)
+                            .accessibilityLabel(stageLabel)
+                            .accessibilityValue(hasUnread ? hub.t("markUnread") : "")
+                            Button {
                                 openBotDesktop()
                             } label: {
                                 Label(hub.t("remoteDesktop"), systemImage: hub.takeovers.isEmpty ? "display" : "exclamationmark.triangle")
                             }
+                            .help(hub.t("remoteDesktop"))
                             Button {
                                 toggleDetailPanel()
                             } label: {
@@ -407,27 +464,24 @@ struct ChatView: View {
         if showStandby || showTemp || takeover != nil {
             VStack(spacing: 0) {
                 if showStandby {
-                    HStack(spacing: 8) {
-                        Label(hub.t("standbyActiveBanner"), systemImage: "arrow.triangle.2.circlepath")
-                            .font(AppFont.font(.body, weight: .medium)).foregroundStyle(p.text).lineLimit(1)
-                        Spacer(minLength: 4)
+                    bannerRow(
+                        label: Label(hub.t("standbyActiveBanner"), systemImage: "arrow.triangle.2.circlepath")
+                            .font(AppFont.font(.body, weight: .medium)).foregroundStyle(p.text)
+                    ) {
                         Button(hub.t("retryPrimary")) {
                             Task { await hub.reconnect() }
                         }
                         .buttonStyle(.bordered)
                     }
-                    .controlSize(.small)
-                    .padding(.horizontal, 16).padding(.vertical, 8)
-                    .background(p.card)
                 }
                 if showTemp {
-                    HStack(spacing: 8) {
-                        Label(
+                    bannerRow(
+                        label: Label(
                             hub.t("tempDesktopBanner", ["name": hub.activeDesktopTarget.name ?? hub.activeDesktopTarget.target]),
                             systemImage: "desktopcomputer"
                         )
-                        .font(AppFont.font(.body, weight: .medium)).foregroundStyle(p.text).lineLimit(1)
-                        Spacer(minLength: 4)
+                        .font(AppFont.font(.body, weight: .medium)).foregroundStyle(p.text)
+                    ) {
                         Button(hub.t("desktopShort")) {
                             router.openDesktop(hub.activeDesktopTarget.target)
                         }
@@ -437,27 +491,40 @@ struct ChatView: View {
                         }
                         .buttonStyle(.bordered)
                     }
-                    .controlSize(.small)
-                    .padding(.horizontal, 16).padding(.vertical, 8)
-                    .background(p.card)
                 }
                 if let to = takeover {
-                    HStack(spacing: 8) {
-                        Label(hub.t("takeoverInline", ["reason": to.reason ?? ""]), systemImage: "hand.raised.fill")
-                            .font(AppFont.font(.body)).foregroundStyle(p.pinkInk).lineLimit(2)
-                        Spacer(minLength: 4)
+                    bannerRow(
+                        label: Label(hub.t("takeoverInline", ["reason": to.reason ?? ""]), systemImage: "hand.raised.fill")
+                            .font(AppFont.font(.body)).foregroundStyle(p.pinkInk)
+                    ) {
                         Button(hub.t("handleAction")) { router.openDesktop(to.target ?? "local") }
                             .buttonStyle(.bordered)
                         Button(hub.t("resumeShort")) { Task { try? await hub.resolveTakeover(to.id) } }
-                            .buttonStyle(.borderedProminent).tint(pal.accent)
+                            .buttonStyle(.borderedProminent).tint(pal.accent).foregroundStyle(pal.text)
                     }
-                    .controlSize(.small)
-                    .padding(.horizontal, 16).padding(.vertical, 8)
-                    .background(p.card)
                 }
-                Rectangle().fill(p.s2).frame(height: 1)
+                Rectangle().fill(p.s2).frame(height: 0.5)
             }
         }
+    }
+
+    private func bannerRow<L: View, A: View>(label: L, @ViewBuilder actions: () -> A) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                label.lineLimit(2)
+                Spacer(minLength: 4)
+                actions()
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                label.fixedSize(horizontal: false, vertical: true)
+                FlowLayout(spacing: 8) {
+                    actions()
+                }
+            }
+        }
+        .controlSize(platformControlSize)
+        .padding(.horizontal, 16).padding(.vertical, 8)
+        .background(p.card)
     }
 
     private func openBotDesktop() {
@@ -486,7 +553,6 @@ struct ChatView: View {
                 .foregroundStyle(p.text)
                 .lineLimit(1)
         }
-        .fixedSize(horizontal: false, vertical: false)
     }
 
     @ViewBuilder
@@ -549,12 +615,17 @@ struct ChatView: View {
         let allEntries = timelineEntries
         let composerFade = inDesktopSidebar ? p.card : p.page
         if allEntries.isEmpty && bot?.isBusy != true && bot?.isCompacting != true && botQuestions.isEmpty && sendErr.isEmpty {
-            emptyState(pal)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.horizontal, 24)
-                .hubFloatingComposerBar(fadeColor: composerFade) {
-                    bottomComposerDock(pal)
+            GeometryReader { geo in
+                ScrollView {
+                    emptyState(pal)
+                        .frame(maxWidth: .infinity, minHeight: max(0, geo.size.height - 96))
+                        .padding(.horizontal, 24)
                 }
+                .scrollDismissesKeyboard(.interactively)
+            }
+            .hubFloatingComposerBar(fadeColor: composerFade) {
+                bottomComposerDock(pal)
+            }
         } else {
             let entries = allEntries.filter { entry in
                 if case let .message(m) = entry,
@@ -779,6 +850,7 @@ struct ChatView: View {
                         }
                         .padding(.horizontal, 12).padding(.vertical, 7)
                         .background(peerCollab.bg, in: Capsule())
+                        .hubCompactPillHitTarget()
                     }
                     .buttonStyle(PressStyle())
                 case let .message(m):

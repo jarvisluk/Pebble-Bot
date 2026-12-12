@@ -25,7 +25,7 @@ func taskStatusVisual(_ status: String, palette p: Palette) -> (fg: Color, bg: C
     case "queued", "waiting":
         return (p.text2, p.s1)
     case "waiting_approval", "waiting_question", "paused_quota":
-        return (p.busy, p.busy.opacity(0.16))
+        return (p.busyInk, p.busy.opacity(0.16))
     case "waiting_takeover":
         return (p.pinkInk, p.pink)
     case "completed":
@@ -164,6 +164,7 @@ struct BotChatTaskStrip: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
     @Environment(\.hubCompact) private var compact
+    @ScaledMetric(relativeTo: .caption) private var capsuleMaxWidth: CGFloat = 160
 
     var botId: String
     var pal: (accent: Color, text: Color, soft: Color)
@@ -220,7 +221,7 @@ struct BotChatTaskStrip: View {
                     .font(AppFont.font(.caption, weight: .semibold))
                     .foregroundStyle(p.text)
                     .lineLimit(1)
-                    .frame(maxWidth: 160, alignment: .leading)
+                    .frame(maxWidth: min(capsuleMaxWidth, 240), alignment: .leading)
 
                 if total > 0 {
                     Text(running > 0 ? "\(running)/\(total)" : "\(total)")
@@ -241,8 +242,10 @@ struct BotChatTaskStrip: View {
             .padding(.vertical, 6)
             .background(p.card, in: Capsule())
             .overlay(Capsule().stroke(pal.accent.opacity(0.45), lineWidth: 0.75))
+            .hubCompactPillHitTarget()
         }
         .buttonStyle(PressStyle())
+        .accessibilityLabel("\(r.displayTitle), \(total > 0 ? (running > 0 ? "\(running)/\(total), " : "\(total), ") : "")\(rippleStatusText(r.status, hub: hub))")
     }
 
     private func taskCapsule(_ task: BotTask) -> some View {
@@ -257,7 +260,7 @@ struct BotChatTaskStrip: View {
             HStack(spacing: 6) {
                 BotAvatar(
                     id: subBotAvatarSeed(task),
-                    size: 18,
+                    size: 16,
                     color: parentBotColorHex(task.botId.isEmpty ? botId : task.botId, bots: hub.bots),
                     busy: isSubBotRunning(task.status),
                     subBot: true
@@ -267,7 +270,7 @@ struct BotChatTaskStrip: View {
                     .font(AppFont.font(.caption, weight: .semibold))
                     .foregroundStyle(p.text)
                     .lineLimit(1)
-                    .frame(maxWidth: 160, alignment: .leading)
+                    .frame(maxWidth: min(capsuleMaxWidth, 240), alignment: .leading)
 
                 if let deviceLabel {
                     Text(deviceLabel)
@@ -305,8 +308,10 @@ struct BotChatTaskStrip: View {
             .padding(.vertical, 6)
             .background(p.card, in: Capsule())
             .overlay(Capsule().stroke(task.isWaiting ? vis.fg.opacity(0.45) : p.s2, lineWidth: 0.75))
+            .hubCompactPillHitTarget()
         }
         .buttonStyle(PressStyle())
+        .accessibilityLabel("\(subBotLabel(task)), \(taskStatusText(task.status, hub: hub))")
     }
 }
 
@@ -339,7 +344,6 @@ struct BotTasksSection: View {
     }
 
     var body: some View {
-        let cardFill = p.dark ? Color(hex: "#1c1c1e") : p.card
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text(hub.t("tasksTitle"))
@@ -347,10 +351,14 @@ struct BotTasksSection: View {
                 Button {
                     Task { await reload() }
                 } label: {
-                    Image(systemName: "arrow.clockwise")
+                    HubLoadingLabel(loading: loading) {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .hubTouchTarget()
                 }
                 .buttonStyle(.borderless)
                 .disabled(loading)
+                .accessibilityLabel(hub.t("refresh"))
             }
             .font(AppFont.font(.secondary))
             .foregroundStyle(p.mute)
@@ -396,19 +404,21 @@ struct BotTasksSection: View {
                             .fill(Color.primary.opacity(p.dark ? 0.10 : 0.08))
                             .frame(height: 0.5)
                             .padding(.leading, 16)
-                        Button(showAll ? hub.t("tasksShowLess") : hub.t("tasksShowAll", ["count": matchingTasks.count])) {
+                        Button {
                             showAll.toggle()
+                        } label: {
+                            Text(showAll ? hub.t("tasksShowLess") : hub.t("tasksShowAll", ["count": matchingTasks.count]))
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .foregroundStyle(p.text2)
+                                .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .center)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.borderless)
-                        .font(AppFont.font(.caption, weight: .semibold))
-                        .foregroundStyle(p.text2)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.vertical, 10)
                     }
                 }
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .background(cardFill, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .background(p.formCard, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
         .onChange(of: botId) { _, _ in
             showAll = false
@@ -444,23 +454,25 @@ struct BotTasksSection: View {
                     Text(task.displayTitle)
                         .font(AppFont.font(.body, weight: .semibold))
                         .foregroundStyle(p.text)
-                        .lineLimit(1)
+                        .lineLimit(2)
                     Spacer(minLength: 4)
-                    if let deviceLabel {
-                        Tag(text: deviceLabel, bg: p.lilac, fg: p.lilacInk)
+                    FlowLayout(spacing: 4) {
+                        if let deviceLabel {
+                            Tag(text: deviceLabel, bg: p.lilac, fg: p.lilacInk)
+                        }
+                        Tag(text: taskStatusText(task.status, hub: hub), bg: vis.bg, fg: vis.fg)
                     }
-                    Tag(text: taskStatusText(task.status, hub: hub), bg: vis.bg, fg: vis.fg)
                 }
                 if !meta.isEmpty {
                     Text(meta)
                         .font(AppFont.font(.caption))
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(2)
                 }
                 if !activeTool.isEmpty {
                     Text(hub.t("callingTool", ["tool": activeTool]))
                         .font(AppFont.font(.caption, design: .monospaced))
-                        .foregroundStyle(p.busy)
+                        .foregroundStyle(p.busyInk)
                         .lineLimit(1)
                 } else if let e = task.error, !e.isEmpty {
                     Text(e)
@@ -479,10 +491,10 @@ struct BotTasksSection: View {
                         .lineLimit(2)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HubListRowButtonStyle(cornerRadius: 12))
     }
 
     private func reload() async {

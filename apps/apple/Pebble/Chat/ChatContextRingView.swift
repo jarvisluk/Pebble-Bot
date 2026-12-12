@@ -4,6 +4,8 @@ struct ContextRingButton: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
     @Environment(\.hubWindowVisible) private var windowVisible
+    @Environment(\.hubCompact) private var compact
+    @ScaledMetric(relativeTo: .subheadline) private var ringDiameter: CGFloat = 18
     var fill: ContextFillState
     var session: SessionRecord?
     var botId: String
@@ -15,7 +17,7 @@ struct ContextRingButton: View {
     private var ringColor: Color {
         switch fill.level {
         case .normal: return p.text2
-        case .warn: return p.busy
+        case .warn: return p.busyInk
         case .high: return p.danger
         }
     }
@@ -60,6 +62,7 @@ struct ContextRingButton: View {
     var body: some View {
         let ratio = fill.fillRatio > 0 ? max(fill.fillRatio, 0.04) : 0
         let title = summaryTitle
+        let ringSide = min(ringDiameter, 26)
         Button {
             now = Date()
             showPopover = true
@@ -72,15 +75,15 @@ struct ContextRingButton: View {
                     .stroke(ringColor, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                     .rotationEffect(.degrees(-90))
             }
-            .frame(width: 18, height: 18)
-            .frame(width: composerInlineActionSize, height: composerInlineActionSize)
-            .contentShape(Circle())
+            .frame(width: ringSide, height: ringSide)
+            .hubTouchTarget()
         }
         .composerInlineIconButton(onCard: inSidebar)
         .fixedSize()
         .help(title)
         .accessibilityLabel(hub.t("ctxUsageLabel"))
         .accessibilityValue(title)
+        .accessibilityHint(hub.t("ctxCurrentContext"))
         .accessibilityIdentifier("chat.composer.contextRing")
         .popover(isPresented: $showPopover, arrowEdge: .bottom) {
             ContextFillPopoverContent(
@@ -92,7 +95,6 @@ struct ContextRingButton: View {
             )
             .environment(\.palette, p)
             .environment(\.colorScheme, p.dark ? .dark : .light)
-            .presentationCompactAdaptation(.popover)
         }
         .task(id: thermalRefreshKey) {
             guard windowVisible, let thermal, thermal.isHot else { return }
@@ -126,6 +128,6 @@ private struct ContextFillPopoverContent: View {
             }
         }
         .padding(14)
-        .frame(width: 280, alignment: .leading)
+        .frame(minWidth: 240, idealWidth: 280, maxWidth: 320, alignment: .leading)
     }
 }

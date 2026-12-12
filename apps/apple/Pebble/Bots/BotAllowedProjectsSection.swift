@@ -3,6 +3,7 @@ import SwiftUI
 struct BotAllowedProjectsSection: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @Binding var restrictProjects: Bool
     @Binding var selectedProjectIds: Set<String>
@@ -41,38 +42,40 @@ struct BotAllowedProjectsSection: View {
             DisclosureGroup(isExpanded: $expanded) {
                 VStack(alignment: .leading, spacing: 10) {
                     Toggle(hub.t("botAllowedProjectsSelected"), isOn: $restrictProjects)
-                        .tint(accent)
+                        .tint(p.sageInk)
+                        .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
 
                     if restrictProjects {
                         if hub.projectsLoading && choices.isEmpty {
                             ProgressView()
-                                .controlSize(.small)
+                                .controlSize(platformProgressControlSize)
                         } else if choices.isEmpty {
                             Text(hub.t("botAllowedProjectsEmpty"))
                                 .font(AppFont.font(.secondary))
                                 .foregroundStyle(p.mute)
                                 .fixedSize(horizontal: false, vertical: true)
                         } else {
-                            Divider()
+                            Rectangle().fill(p.s2).frame(height: 0.5)
                             ForEach(Array(choices.enumerated()), id: \.element.id) { idx, proj in
                                 if idx > 0 {
-                                    Divider()
+                                    Rectangle().fill(p.s2).frame(height: 0.5)
                                 }
                                 Toggle(isOn: binding(for: proj.id)) {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(proj.displayName)
                                             .font(AppFont.font(.body))
                                             .foregroundStyle(p.text)
-                                            .lineLimit(1)
+                                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                                         if proj.displayName != proj.id {
                                             Text(proj.id)
                                                 .font(AppFont.font(.caption, design: .monospaced))
                                                 .foregroundStyle(p.mute)
-                                                .lineLimit(1)
+                                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                                         }
                                     }
                                 }
-                                .tint(accent)
+                                .tint(p.sageInk)
+                                .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
                             }
                         }
                     }
@@ -84,6 +87,7 @@ struct BotAllowedProjectsSection: View {
                         .foregroundStyle(p.text2)
                         .lineLimit(1)
                 }
+                .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
             }
         } footer: {
             Text(hub.t("botAllowedProjectsHint"))

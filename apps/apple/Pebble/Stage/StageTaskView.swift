@@ -5,6 +5,7 @@ struct StageTaskView: View {
     @Environment(Router.self) private var router
     @Environment(\.palette) private var p
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var botId: String
     var taskId: String
@@ -46,6 +47,9 @@ struct StageTaskView: View {
     @State private var jumpToBottomSeq = 0
     @State private var isJumpingToLatest = false
     @State private var jumpSettleTask: Task<Void, Never>?
+    @State private var feedbackCount = 0
+    @State private var copyFeedbackCount = 0
+    @ScaledMetric(relativeTo: .caption) private var gitStatusColWidth: CGFloat = 24
 
     private var botIndex: Int { hub.bots.firstIndex { $0.id == botId } ?? -1 }
     private var bot: BotStatus? { botIndex >= 0 ? hub.bots[botIndex] : nil }
@@ -299,32 +303,36 @@ struct StageTaskView: View {
                 if let t {
                     if let rid = t.rippleId, !rid.isEmpty {
                         Button(hub.t("subBotOpenRipple")) {
+                            feedbackCount += 1
                             router.openRipple(botId: botId, rippleId: rid)
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .controlSize(platformControlSize)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                     }
 
                     if hasWorktreeInfo {
                         Button(diffCount > 0 ? hub.t("subBotChangesCount", ["n": diffCount]) : hub.t("subBotChangesBtn")) {
+                            feedbackCount += 1
                             inspectorOpen = true
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .controlSize(platformControlSize)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                     }
 
                     if canLand {
                         Button(hub.t("taskLandBtn")) {
+                            feedbackCount += 1
                             landRemoveWorktree = true
                             mainWorktreeConfirm = .land
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(subPal.accent)
-                        .controlSize(.small)
+                        .foregroundStyle(subPal.text)
+                        .controlSize(platformControlSize)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .disabled(landing)
@@ -332,10 +340,11 @@ struct StageTaskView: View {
 
                     if t.isActive && t.status != "waiting" {
                         Button(hub.t("taskCancelBtn"), role: .destructive) {
+                            feedbackCount += 1
                             cancelCurrentTask()
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .controlSize(platformControlSize)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .disabled(cancelling)
@@ -344,12 +353,14 @@ struct StageTaskView: View {
             }
 
             let detailsBtn = Button {
+                feedbackCount += 1
                 inspectorOpen = true
             } label: {
                 Image(systemName: "info.circle")
+                    .hubTouchTarget()
             }
             .buttonStyle(.bordered)
-            .controlSize(.small)
+            .controlSize(platformControlSize)
             .fixedSize()
             .accessibilityLabel(hub.t("subBotDetailsBtn"))
 
@@ -387,7 +398,7 @@ struct StageTaskView: View {
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
+                    LazyVStack(alignment: .leading, spacing: 16) {
                         if !err.isEmpty {
                             StatusText(text: err)
                         }
@@ -511,9 +522,12 @@ struct StageTaskView: View {
                                     Text(summary)
                                         .font(AppFont.font(.caption, weight: .medium))
                                         .foregroundStyle(p.mute)
-                                        .lineLimit(1)
+                                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                                        .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
+                                        .contentShape(Rectangle())
                                 }
                                 .tint(p.mute)
+                                .sensoryFeedback(.selection, trigger: expandedSteps)
 
                             case let .assistant(aid, text, media, createdAt):
                                 VStack(alignment: .leading, spacing: 8) {
@@ -535,17 +549,21 @@ struct StageTaskView: View {
                                                     .foregroundStyle(p.mute)
                                             }
                                             if !text.isEmpty {
-                                                Button(copiedId == aid ? hub.t("copied") : hub.t("copy")) {
+                                                Button {
                                                     copyToClipboard(text)
                                                     copiedId = aid
+                                                    copyFeedbackCount += 1
                                                     Task {
                                                         try? await Task.sleep(nanoseconds: 1_200_000_000)
                                                         if copiedId == aid { copiedId = nil }
                                                     }
+                                                } label: {
+                                                    Text(copiedId == aid ? hub.t("copied") : hub.t("copy"))
+                                                        .font(AppFont.font(.caption))
+                                                        .foregroundStyle(p.mute)
+                                                        .hubTouchTarget()
                                                 }
                                                 .buttonStyle(.borderless)
-                                                .font(AppFont.font(.caption))
-                                                .foregroundStyle(p.mute)
                                             }
                                         }
                                     }
@@ -560,13 +578,13 @@ struct StageTaskView: View {
                         if running {
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack(spacing: 8) {
-                                    BotAvatar(id: avatarSeed, size: 20, color: parentColorHex, busy: true, subBot: true)
+                                    BotAvatar(id: avatarSeed, size: 24, color: parentColorHex, busy: true, subBot: true)
                                     ProgressView()
-                                        .controlSize(.mini)
+                                        .controlSize(platformInlineProgressControlSize)
                                         .fixedSize()
                                     Text(!liveTool.isEmpty ? hub.t("callingTool", ["tool": liveTool]) : hub.t("subBotWorking"))
                                         .font(AppFont.font(.secondary, weight: .semibold))
-                                        .foregroundStyle(p.busy)
+                                        .foregroundStyle(p.busyInk)
                                         .lineLimit(1)
                                 }
                                 if !liveStream.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -595,11 +613,13 @@ struct StageTaskView: View {
                                     .font(AppFont.font(.secondary, weight: .medium))
                                     .foregroundStyle(p.pinkInk)
                                 Button(hub.t("subBotSwitchModelBtn")) {
+                                    feedbackCount += 1
                                     openSettingsTrigger += 1
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .tint(subPal.accent)
-                                .controlSize(.small)
+                                .foregroundStyle(subPal.text)
+                                .controlSize(platformControlSize)
                             }
                             .padding(12)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -684,13 +704,13 @@ struct StageTaskView: View {
                 }
                 .onChange(of: items.count) { _, _ in
                     guard isPinnedToBottom && !isJumpingToLatest else { return }
-                    withAnimation(.easeOut(duration: 0.18)) {
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18)) {
                         proxy.scrollTo("__subchat_bottom__", anchor: .bottom)
                     }
                 }
                 .onChange(of: hub.taskEvents[taskId]?.count) { _, _ in
                     guard isPinnedToBottom && !isJumpingToLatest else { return }
-                    withAnimation(.easeOut(duration: 0.16)) {
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.10) : .easeOut(duration: 0.16)) {
                         proxy.scrollTo("__subchat_bottom__", anchor: .bottom)
                     }
                 }
@@ -809,6 +829,8 @@ struct StageTaskView: View {
         .onChange(of: hub.taskUnsequencedToolTick[taskId]) { _, _ in
             Task { await refreshEventsIncremental() }
         }
+        .sensoryFeedback(.selection, trigger: feedbackCount)
+        .sensoryFeedback(.success, trigger: copyFeedbackCount)
     }
 
     private func takeoverActionCard(_ to: TakeoverRequest) -> some View {
@@ -816,16 +838,18 @@ struct StageTaskView: View {
             Label(to.reason ?? hub.t("taskWaitingTakeoverTitle"), systemImage: "hand.raised.fill")
                 .font(AppFont.font(.body, weight: .medium))
                 .foregroundStyle(p.pinkInk)
-            HStack(spacing: 8) {
+            FlowLayout(spacing: 8) {
                 Button(hub.t("taskOpenTakeover")) {
+                    feedbackCount += 1
                     let target = to.target ?? task?.deviceId ?? "local"
                     router.openStage(botId: botId, tab: StageStateOps.desktopTab(target: target, title: hub.t("stageDesktopTab")))
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.small)
+                .controlSize(platformControlSize)
 
                 Button(hub.t("resumeAI")) {
                     guard !resolvingTakeover else { return }
+                    feedbackCount += 1
                     resolvingTakeover = true
                     Task {
                         defer { resolvingTakeover = false }
@@ -833,13 +857,14 @@ struct StageTaskView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+                .hubProminentForeground(disabled: resolvingTakeover)
+                .controlSize(platformControlSize)
                 .disabled(resolvingTakeover)
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(p.pink.opacity(0.65), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(p.pink, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     @ViewBuilder
@@ -931,9 +956,11 @@ struct StageTaskView: View {
                 if !isBusy { onDismiss() }
             },
             actionTitle: actionLabel,
+            actionRole: isLand ? nil : .destructive,
             actionDisabled: isBusy,
             loading: isBusy,
             onAction: {
+                feedbackCount += 1
                 Task {
                     if isLand {
                         await performLand(removeWorktree: landRemoveWorktree)
@@ -955,6 +982,7 @@ struct StageTaskView: View {
                             hub.t(isLand ? "taskLandRemoveWorktree" : "taskRollbackRemoveWorktree"),
                             isOn: isLand ? $landRemoveWorktree : $rollbackRemoveWorktree
                         )
+                        .tint(p.sageInk)
                     }
                 }
             }
@@ -1012,7 +1040,7 @@ struct StageTaskView: View {
                                         Text(st.isEmpty ? "M" : st)
                                             .font(AppFont.font(.caption, weight: .bold, design: .monospaced))
                                             .foregroundStyle(p.text2)
-                                            .frame(width: 20)
+                                            .frame(minWidth: gitStatusColWidth)
                                         Text(f.path)
                                             .font(AppFont.font(.caption, design: .monospaced))
                                             .foregroundStyle(p.text)
@@ -1024,7 +1052,7 @@ struct StageTaskView: View {
                                                 .font(AppFont.font(.caption, design: .monospaced))
                                                 .foregroundStyle(p.mute)
                                         } else if f.binary == true {
-                                            Text("BIN")
+                                            Text(hub.t("taskBinaryBadge"))
                                                 .font(AppFont.font(.caption, design: .monospaced))
                                                 .foregroundStyle(p.mute)
                                         }
@@ -1043,32 +1071,36 @@ struct StageTaskView: View {
                                 }
                             }
 
-                            HStack(spacing: 8) {
+                            FlowLayout(spacing: 8) {
                                 Button(hub.t("taskDiffRefresh")) {
+                                    feedbackCount += 1
                                     Task { await loadDiff(clearFeedback: true) }
                                 }
                                 .buttonStyle(.bordered)
-                                .controlSize(.small)
+                                .controlSize(platformControlSize)
                                 .disabled(diffLoading)
 
                                 if canLand {
                                     Button(hub.t("taskLandBtn")) {
+                                        feedbackCount += 1
                                         landRemoveWorktree = true
                                         inspectorWorktreeConfirm = .land
                                     }
                                     .buttonStyle(.borderedProminent)
                                     .tint(subPal.accent)
-                                    .controlSize(.small)
+                                    .foregroundStyle(subPal.text)
+                                    .controlSize(platformControlSize)
                                     .disabled(landing)
                                 }
 
                                 if canRollback {
                                     Button(hub.t("taskRollbackBtn"), role: .destructive) {
+                                        feedbackCount += 1
                                         rollbackRemoveWorktree = false
                                         inspectorWorktreeConfirm = .rollback
                                     }
                                     .buttonStyle(.bordered)
-                                    .controlSize(.small)
+                                    .controlSize(platformControlSize)
                                     .disabled(rollingBack)
                                 }
                             }
@@ -1143,7 +1175,7 @@ struct StageTaskView: View {
                         LabeledContent(hub.t("statCost"), value: String(format: "$%.4f", cost))
                     }
                     if (t.inputTokens ?? 0) > 0 || (t.outputTokens ?? 0) > 0 {
-                        LabeledContent("Tokens", value: "\(t.inputTokens ?? 0) / \(t.outputTokens ?? 0)")
+                        LabeledContent(hub.t("taskTokensLabel"), value: "\(t.inputTokens ?? 0) / \(t.outputTokens ?? 0)")
                     }
                 }
             }

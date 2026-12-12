@@ -155,7 +155,6 @@ private struct VaporizingInterimBubble<Content: View>: View {
         let front = min(1.18, (progress / 0.44) * 1.18)
         let stopClear = max(0.0, min(1.0, front - 0.20))
         let stopSolid = max(stopClear, min(1.0, front))
-        let isDark = colorScheme == .dark
         let collapseT = collapseOnExit ? max(0.0, min(1.0, (progress - 0.50) / 0.50)) : 0.0
         let collapseEase = collapseT * collapseT * (3.0 - 2.0 * collapseT)
         let targetHeight: CGFloat? = (collapseOnExit && measuredHeight > 0 && collapseT > 0)
@@ -199,8 +198,8 @@ private struct VaporizingInterimBubble<Content: View>: View {
                 let w = size.width
                 let h = size.height
                 guard w > 4, h > 4 else { return }
-                let textColor = isDark ? Color(red: 0.88, green: 0.86, blue: 0.83) : Color(red: 0.14, green: 0.14, blue: 0.16)
-                let surfaceColor = isDark ? Color(red: 0.42, green: 0.41, blue: 0.40) : Color(red: 0.72, green: 0.72, blue: 0.76)
+                let textColor = p.text2
+                let surfaceColor = p.s3
 
                 for pt in particles {
                     let local = (progress - pt.delay) / pt.life
@@ -291,12 +290,15 @@ private struct LivePulseDot: View {
     @Environment(\.palette) private var p
     @Environment(\.hubWindowVisible) private var windowVisible
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 7
     @State private var dim = false
 
     var body: some View {
+        let d = min(dotSize, 12)
         Circle()
             .fill(p.busy)
-            .frame(width: 7, height: 7)
+            .frame(width: d, height: d)
+            .accessibilityHidden(true)
             .opacity(reduceMotion || !windowVisible ? 1 : (dim ? 0.35 : 1))
             .scaleEffect(reduceMotion || !windowVisible ? 1 : (dim ? 0.85 : 1))
             .task(id: "\(windowVisible)|\(reduceMotion)") {
@@ -507,11 +509,12 @@ struct LiveTurnCardView: View {
                         .padding(.vertical, 6)
                         .frame(minHeight: 34)
                         .background(surface, in: Capsule())
-                        .contentShape(Capsule())
+                        .hubCompactPillHitTarget()
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressStyle())
                     .sensoryFeedback(.selection, trigger: expanded)
                     .accessibilityLabel("\(label)\(elapsed.isEmpty ? "" : ", \(elapsed)")")
+                    .accessibilityValue(expanded ? hub.t("agentReplyCollapseHint") : hub.t("agentReplyExpandHint"))
                     .accessibilityHint(hub.t(expanded ? "agentReplyCollapseHint" : "agentReplyExpandHint"))
                     .accessibilityIdentifier("chat.liveTurn.card")
 
@@ -639,6 +642,7 @@ struct LiveTurnCardView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
+                .frame(minHeight: 34)
                 .background(surface, in: Capsule())
                 .accessibilityIdentifier("chat.liveTurn.card")
             }

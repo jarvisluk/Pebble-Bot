@@ -279,6 +279,62 @@ var platformSwitchControlSize: ControlSize {
     #endif
 }
 
+var platformIsTouch: Bool {
+    #if os(iOS)
+    return true
+    #else
+    return false
+    #endif
+}
+
+var platformControlSize: ControlSize {
+    #if os(macOS)
+    return .small
+    #else
+    return .regular
+    #endif
+}
+
+var platformMinHitTarget: CGFloat {
+    #if os(macOS)
+    return 28
+    #else
+    return 44
+    #endif
+}
+
+var platformSearchBarHeight: CGFloat {
+    #if os(macOS)
+    return 32
+    #else
+    return 44
+    #endif
+}
+
+var platformProgressControlSize: ControlSize {
+    #if os(macOS)
+    return .small
+    #else
+    return .regular
+    #endif
+}
+
+var platformInlineProgressControlSize: ControlSize {
+    #if os(macOS)
+    return .mini
+    #else
+    return .small
+    #endif
+}
+
+var platformSupportsPhotoPicker: Bool {
+    #if os(iOS)
+    return true
+    #else
+    return false
+    #endif
+}
+
 var platformNotificationSectionTitleKey: String {
     #if os(iOS)
     return "pushSection"
@@ -743,6 +799,21 @@ struct HubSplitLeadingToolbar<First: View, Second: View, Third: View>: ToolbarCo
     }
 }
 
+extension ToolbarContent {
+    @ToolbarContentBuilder
+    func hubSharedBackgroundHidden() -> some ToolbarContent {
+        #if os(iOS) || os(macOS)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            self.sharedBackgroundVisibility(.hidden)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+}
+
 struct HubToolbarImageMenu<MenuContent: View>: View {
     let title: String
     let image: PlatformImage?
@@ -784,13 +855,17 @@ struct HubToolbarImageMenu<MenuContent: View>: View {
                 }
                 Text(title)
                     .font(AppFont.font(.secondary, weight: .semibold))
+                    .dynamicTypeSize(...DynamicTypeSize.large)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Image(systemName: "chevron.down")
                     .font(AppFont.font(.caption, weight: .semibold))
+                    .dynamicTypeSize(...DynamicTypeSize.large)
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 4)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .accessibilityLabel(helpText)
         .accessibilityValue(title)
@@ -831,15 +906,26 @@ extension View {
     }
 
     @ViewBuilder
-    func hubNavPrincipalPill() -> some View {
+    func hubNavPrincipalPill(interactive: Bool = true) -> some View {
         #if os(iOS)
         if #available(iOS 26.0, *) {
-            self
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .glassEffect(.regular.interactive(), in: Capsule())
+            if interactive {
+                self
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: 44)
+                    .glassEffect(.regular.interactive(), in: Capsule())
+            } else {
+                self
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: 44)
+                    .glassEffect(.regular, in: Capsule())
+            }
         } else {
-            self.padding(.horizontal, 6)
+            self
+                .padding(.horizontal, 6)
+                .frame(minHeight: 44)
         }
         #else
         self.padding(.horizontal, 6)
@@ -865,6 +951,52 @@ extension View {
     }
 
     @ViewBuilder
+    func urlKeyboard() -> some View {
+        #if os(iOS)
+        self.keyboardType(.URL).textContentType(.URL)
+        #else
+        self
+        #endif
+    }
+
+    func hubTouchTarget(minWidth: CGFloat? = nil, minHeight: CGFloat? = nil) -> some View {
+        self
+            .frame(minWidth: minWidth ?? platformMinHitTarget, minHeight: minHeight ?? platformMinHitTarget)
+            .contentShape(Rectangle())
+    }
+
+    func hubCompactPillHitTarget() -> some View {
+        self
+            .frame(minHeight: platformMinHitTarget)
+            .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    func hubKeyboardDoneToolbar() -> some View {
+        #if os(iOS)
+        self.toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button(L.t("done")) {
+                    hubDismissKeyboard()
+                }
+            }
+        }
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder
+    func hubCompactMediumDetents(_ compact: Bool) -> some View {
+        if compact {
+            self.presentationDetents([.medium, .large])
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
     func hubListSectionSpacing(_ spacing: CGFloat) -> some View {
         #if os(iOS)
         self.listSectionSpacing(spacing)
@@ -885,6 +1017,19 @@ extension View {
         }
         #else
         self
+        #endif
+    }
+
+    @ViewBuilder
+    func hubStageFloatingBarBackground(fallbackFill: Color) -> some View {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            self.glassEffect(.regular.interactive(), in: Capsule())
+        } else {
+            self.background(fallbackFill, in: Capsule())
+        }
+        #else
+        self.background(fallbackFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         #endif
     }
 
@@ -1677,9 +1822,13 @@ struct HubComposerTextView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var textHeight: CGFloat?
 
+    private var resolvedMinHeight: CGFloat {
+        max(minHeight, ceil(AppFont.scaledPointSize(.body, for: dynamicTypeSize) + 20))
+    }
+
     var body: some View {
         representable
-            .frame(height: min(max(textHeight ?? minHeight, minHeight), maxHeight))
+            .frame(height: min(max(textHeight ?? resolvedMinHeight, resolvedMinHeight), maxHeight))
             .overlay(alignment: .topLeading) {
                 if text.isEmpty {
                     Text(placeholder)
@@ -2462,4 +2611,29 @@ func hubExtractPasteboardAttachments() -> ([URL], [Data])? {
     return ([], images)
 }
 
+#endif
+
+#if os(iOS)
+struct ShareSheet: UIViewControllerRepresentable {
+    var items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let vc = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        if let pop = vc.popoverPresentationController {
+            let scene = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .first { $0.activationState == .foregroundActive }
+                ?? (UIApplication.shared.connectedScenes.first as? UIWindowScene)
+            if let win = scene?.windows.first(where: { $0.isKeyWindow }) ?? scene?.windows.first {
+                pop.sourceView = win
+                let y = win.safeAreaInsets.top + 88
+                pop.sourceRect = CGRect(x: max(20, win.bounds.maxX - 88), y: y, width: 1, height: 1)
+                pop.permittedArrowDirections = .any
+            }
+        }
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
 #endif

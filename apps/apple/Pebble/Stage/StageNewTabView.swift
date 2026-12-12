@@ -3,6 +3,8 @@ import SwiftUI
 struct StageNewTabView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
+    @Environment(\.hubCompact) private var compact
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .body) private var iconBoxSize: CGFloat = 34
 
     var botId: String
@@ -94,9 +96,11 @@ struct StageNewTabView: View {
                             HStack(spacing: 12) {
                                 Image(systemName: item.symbol)
                                     .font(AppFont.font(.cardTitle, weight: .medium))
+                                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
                                     .foregroundStyle(p.text)
                                     .frame(width: iconBox, height: iconBox)
                                     .background(inWideStage ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .accessibilityHidden(true)
 
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(item.title)
@@ -113,14 +117,11 @@ struct StageNewTabView: View {
                                 Image(systemName: "chevron.right")
                                     .font(AppFont.font(.caption, weight: .semibold))
                                     .foregroundStyle(p.mute)
+                                    .accessibilityHidden(true)
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 12)
                             .background(inWideStage ? p.s1 : p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .strokeBorder(p.s2, lineWidth: 0.5)
-                            )
                             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
                         .buttonStyle(PressStyle())
@@ -152,14 +153,16 @@ struct StageNewTabView: View {
                                     HStack(spacing: 12) {
                                         Image(systemName: "display")
                                             .font(AppFont.font(.cardTitle, weight: .medium))
+                                            .dynamicTypeSize(...DynamicTypeSize.xLarge)
                                             .foregroundStyle(p.text)
                                             .frame(width: iconBox, height: iconBox)
                                             .background(inWideStage ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                            .accessibilityHidden(true)
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(label)
                                                 .font(AppFont.font(.body, weight: .semibold))
                                                 .foregroundStyle(p.text)
-                                                .lineLimit(1)
+                                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                                             Text([n.os, n.arch].compactMap { $0 }.joined(separator: " · "))
                                                 .font(AppFont.font(.caption))
                                                 .foregroundStyle(p.mute)
@@ -169,14 +172,12 @@ struct StageNewTabView: View {
                                         Image(systemName: "chevron.right")
                                             .font(AppFont.font(.caption, weight: .semibold))
                                             .foregroundStyle(p.mute)
+                                            .accessibilityHidden(true)
                                     }
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 12)
                                     .background(inWideStage ? p.s1 : p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                            .strokeBorder(p.s2, lineWidth: 0.5)
-                                    )
+                                    .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                                 }
                                 .buttonStyle(PressStyle())
                             }
@@ -215,15 +216,17 @@ struct StageNewTabView: View {
                                     HStack(spacing: 12) {
                                         Image(systemName: StageStateOps.symbolName(for: .ripple))
                                             .font(AppFont.font(.cardTitle, weight: .medium))
+                                            .dynamicTypeSize(...DynamicTypeSize.xLarge)
                                             .foregroundStyle(p.text)
                                             .frame(width: iconBox, height: iconBox)
                                             .background(inWideStage ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                            .accessibilityHidden(true)
 
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(r.displayTitle)
                                                 .font(AppFont.font(.body, weight: .semibold))
                                                 .foregroundStyle(p.text)
-                                                .lineLimit(1)
+                                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                                             if !meta.isEmpty {
                                                 Text(meta)
                                                     .font(AppFont.font(.caption))
@@ -239,10 +242,6 @@ struct StageNewTabView: View {
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 12)
                                     .background(inWideStage ? p.s1 : p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                            .strokeBorder(p.s2, lineWidth: 0.5)
-                                    )
                                     .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                                 }
                                 .buttonStyle(PressStyle())
@@ -279,15 +278,17 @@ struct StageNewTabView: View {
                                     HStack(spacing: 12) {
                                         Image(systemName: "terminal")
                                             .font(AppFont.font(.cardTitle, weight: .medium))
+                                            .dynamicTypeSize(...DynamicTypeSize.xLarge)
                                             .foregroundStyle(p.text)
                                             .frame(width: iconBox, height: iconBox)
                                             .background(inWideStage ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                            .accessibilityHidden(true)
 
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(task.displayTitle)
                                                 .font(AppFont.font(.body, weight: .semibold))
                                                 .foregroundStyle(p.text)
-                                                .lineLimit(1)
+                                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                                             if !meta.isEmpty {
                                                 Text(meta)
                                                     .font(AppFont.font(.caption))
@@ -303,10 +304,6 @@ struct StageNewTabView: View {
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 12)
                                     .background(inWideStage ? p.s1 : p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                            .strokeBorder(p.s2, lineWidth: 0.5)
-                                    )
                                     .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                                 }
                                 .buttonStyle(PressStyle())
@@ -316,9 +313,10 @@ struct StageNewTabView: View {
                 }
             }
             .frame(maxWidth: 520, alignment: .leading)
-            .padding(24)
-            .frame(maxWidth: .infinity, minHeight: 360, alignment: .center)
+            .padding(compact ? 16 : 24)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(inWideStage ? p.card : p.page)
     }
 }

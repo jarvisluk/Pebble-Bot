@@ -11,8 +11,11 @@ struct UnboxPermissionsView: View {
     var onDone: () -> Void
 
     private let perms = PermissionsManager.shared
+    @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 7
     @State private var remoteDetailsOpen = false
     @State private var advancedOpen = false
+    @State private var selectionFeedback = 0
+    @State private var successFeedback = 0
 
     private func locText(_ key: String, fallback: String) -> String {
         let v = hub.t(key)
@@ -35,7 +38,7 @@ struct UnboxPermissionsView: View {
     var body: some View {
         let maxW: CGFloat = compact ? 420 : 620
         VStack(spacing: 0) {
-            ScrollView {
+            let mainScroll = ScrollView {
                 VStack(spacing: 20) {
                     VStack(spacing: 10) {
                         BotAvatar(
@@ -68,11 +71,13 @@ struct UnboxPermissionsView: View {
                                         .foregroundStyle(p.text2)
                                     Spacer()
                                     Button {
+                                        selectionFeedback += 1
                                         Task { await perms.refresh() }
                                     } label: {
                                         Image(systemName: "arrow.clockwise")
                                             .font(AppFont.font(.secondary, weight: .medium))
                                             .foregroundStyle(p.text2)
+                                            .hubTouchTarget()
                                     }
                                     .buttonStyle(.plain)
                                     .disabled(perms.loading || perms.requesting)
@@ -122,24 +127,31 @@ struct UnboxPermissionsView: View {
                 .padding(.vertical, 12)
                 .frame(maxWidth: .infinity)
             }
-            .hubSafeAreaBar(edge: .top, fadeColor: p.page) {
-                if let onBack {
+
+            if let onBack {
+                mainScroll.hubSafeAreaBar(edge: .top, fadeColor: p.page) {
                     HStack {
-                        Button(hub.t("backBtn"), action: onBack)
-                            .font(AppFont.font(.body, weight: .medium))
-                            .foregroundStyle(p.text2)
-                            .buttonStyle(.plain)
+                        Button(action: onBack) {
+                            Label(hub.t("backBtn"), systemImage: "chevron.left")
+                                .font(AppFont.font(.body, weight: .medium))
+                                .foregroundStyle(p.text2)
+                                .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                         Spacer()
                     }
                     .padding(.horizontal, 20)
-                    .padding(.top, 14)
-                    .padding(.bottom, 6)
+                    .padding(.top, 10)
+                    .padding(.bottom, 4)
                 }
+            } else {
+                mainScroll
             }
 
             Rectangle()
                 .fill(p.s2)
-                .frame(height: 1)
+                .frame(height: 0.5)
 
             footerBar(maxW: maxW)
                 .padding(.horizontal, 20)
@@ -148,6 +160,8 @@ struct UnboxPermissionsView: View {
                 .background(p.page)
         }
         .background(p.page.ignoresSafeArea())
+        .sensoryFeedback(.selection, trigger: selectionFeedback)
+        .sensoryFeedback(.success, trigger: successFeedback)
         .task {
             await perms.refresh()
         }
@@ -169,13 +183,13 @@ struct UnboxPermissionsView: View {
                 if idx > 0 {
                     Rectangle()
                         .fill(p.s2)
-                        .frame(height: 1)
+                        .frame(height: 0.5)
                         .padding(.horizontal, 16)
                 }
                 permissionRow(item, multiButton: multiButton)
             }
         }
-        .background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(p.formCard, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     private var remoteDesktopScenarioCard: some View {
@@ -211,7 +225,8 @@ struct UnboxPermissionsView: View {
                     HStack(spacing: 6) {
                         Circle()
                             .fill(granted ? p.sageInk : p.mute)
-                            .frame(width: 7, height: 7)
+                            .frame(width: min(dotSize, 12), height: min(dotSize, 12))
+                            .accessibilityHidden(true)
                         Text(locText(item.titleKey, fallback: item.fallbackTitle))
                             .font(AppFont.font(.caption, weight: .semibold))
                             .foregroundStyle(granted ? p.sageInk : p.text)
@@ -230,23 +245,27 @@ struct UnboxPermissionsView: View {
                 }
             }
 
-            HStack(spacing: 10) {
+            FlowLayout(spacing: 8) {
                 if perms.hasPromptableRemoteDesktop {
                     Button(hub.t("ubPermRemoteEnableBtn")) {
+                        selectionFeedback += 1
                         remoteDetailsOpen = true
                         Task { await perms.requestRemoteDesktopBundle() }
                     }
-                    .buttonStyle(HubPrimaryButtonStyle())
+                    .buttonStyle(.borderedProminent)
+                    .tint(p.accent)
+                    .hubProminentForeground(disabled: perms.requesting)
+                    .controlSize(platformControlSize)
                     .disabled(perms.requesting)
                 }
                 Button(remoteDetailsOpen ? hub.t("ubPermHideDetails") : hub.t("ubPermShowDetails")) {
+                    selectionFeedback += 1
                     withAnimation(.easeOut(duration: 0.18)) {
                         remoteDetailsOpen.toggle()
                     }
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.small)
-                Spacer()
+                .controlSize(platformControlSize)
             }
 
             if remoteDetailsOpen {
@@ -254,7 +273,7 @@ struct UnboxPermissionsView: View {
                     ForEach(perms.remoteDesktopItems) { item in
                         Rectangle()
                             .fill(p.s2)
-                            .frame(height: 1)
+                            .frame(height: 0.5)
                         permissionRow(item, multiButton: true, horizontalPad: 0)
                     }
                 }
@@ -263,12 +282,13 @@ struct UnboxPermissionsView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(p.formCard, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     private var advancedDisclosureCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             Button {
+                selectionFeedback += 1
                 withAnimation(.easeOut(duration: 0.18)) {
                     advancedOpen.toggle()
                 }
@@ -287,23 +307,26 @@ struct UnboxPermissionsView: View {
                     Image(systemName: advancedOpen ? "chevron.up" : "chevron.down")
                         .font(AppFont.font(.caption, weight: .semibold))
                         .foregroundStyle(p.mute)
+                        .accessibilityHidden(true)
                 }
+                .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityHint(advancedOpen ? hub.t("agentReplyCollapseHint") : hub.t("agentReplyExpandHint"))
 
             if advancedOpen {
                 ForEach(perms.advancedItems) { item in
                     Rectangle()
                         .fill(p.s2)
-                        .frame(height: 1)
+                        .frame(height: 0.5)
                     permissionRow(item, multiButton: false, horizontalPad: 0)
                 }
             }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(p.formCard, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     @ViewBuilder
@@ -325,35 +348,45 @@ struct UnboxPermissionsView: View {
                 .foregroundStyle(p.text2)
                 .fixedSize(horizontal: false, vertical: true)
             if !resolved && (item.canPrompt || item.canOpenSettings) {
-                HStack(spacing: 8) {
+                FlowLayout(spacing: 8) {
                     if multiButton {
                         if item.canPrompt {
                             Button(hub.t("deskPermRequest")) {
+                                selectionFeedback += 1
                                 Task { await perms.requestItem(item, openSettings: false) }
                             }
-                            .buttonStyle(HubPrimaryButtonStyle())
+                            .buttonStyle(.borderedProminent)
+                            .tint(p.accent)
+                            .hubProminentForeground(disabled: rowBusy)
+                            .controlSize(platformControlSize)
                             .disabled(rowBusy)
                         }
                         if item.canOpenSettings {
                             Button(hub.t("deskPermOpenSettings")) {
+                                selectionFeedback += 1
                                 Task { await perms.requestItem(item, openSettings: true) }
                             }
                             .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .controlSize(platformControlSize)
                             .disabled(rowBusy)
                         }
                     } else if showPromptSingle {
                         Button(hub.t("ubPermEnableBtn")) {
+                            selectionFeedback += 1
                             Task { await perms.requestItem(item, openSettings: false) }
                         }
-                        .buttonStyle(HubPrimaryButtonStyle())
+                        .buttonStyle(.borderedProminent)
+                        .tint(p.accent)
+                        .hubProminentForeground(disabled: rowBusy)
+                        .controlSize(platformControlSize)
                         .disabled(rowBusy)
                     } else if item.canOpenSettings {
                         Button(hub.t("deskPermOpenSettings")) {
+                            selectionFeedback += 1
                             Task { await perms.requestItem(item, openSettings: true) }
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .controlSize(platformControlSize)
                         .disabled(rowBusy)
                     }
                 }
@@ -370,6 +403,7 @@ struct UnboxPermissionsView: View {
         if perms.autoAdvanceOnGrantAll {
             VStack(spacing: 10) {
                 Button {
+                    successFeedback += 1
                     Task {
                         if perms.hasPromptableUngranted {
                             await perms.requestAll()
@@ -378,35 +412,29 @@ struct UnboxPermissionsView: View {
                         onDone()
                     }
                 } label: {
-                    HStack(spacing: 8) {
-                        if perms.requesting {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(p.card)
-                        }
+                    HubLoadingLabel(loading: perms.requesting) {
                         Text(perms.hasPromptableUngranted ? hub.t("ubPermGrantAllContinue") : hub.t("ubContinue"))
                             .font(AppFont.font(.body, weight: .semibold))
+                            .frame(maxWidth: .infinity)
                     }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 48)
-                    .background(p.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .foregroundStyle(p.card)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderedProminent)
+                .tint(p.accent)
+                .hubProminentForeground(disabled: perms.requesting)
+                .controlSize(.large)
                 .disabled(perms.requesting)
 
                 Button {
+                    selectionFeedback += 1
                     perms.markUnboxDone()
                     onDone()
                 } label: {
                     Text(hub.t("ubPermSkipLater"))
                         .font(AppFont.font(.body, weight: .medium))
                         .frame(maxWidth: .infinity)
-                        .frame(height: 48)
-                        .background(p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .foregroundStyle(p.text)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.bordered)
+                .controlSize(.large)
                 .disabled(perms.requesting)
             }
             .frame(maxWidth: 420)
@@ -417,17 +445,17 @@ struct UnboxPermissionsView: View {
                     .foregroundStyle(p.text2)
                 Spacer()
                 Button {
+                    successFeedback += 1
                     perms.markUnboxDone()
                     onDone()
                 } label: {
                     Text(hub.t("ubContinue"))
                         .font(AppFont.font(.body, weight: .semibold))
-                        .foregroundStyle(p.card)
-                        .padding(.horizontal, 18)
-                        .frame(height: 36)
-                        .background(p.accent, in: Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderedProminent)
+                .tint(p.accent)
+                .hubProminentForeground(disabled: perms.requesting)
+                .controlSize(platformIsTouch ? .large : .regular)
                 .disabled(perms.requesting)
             }
             .frame(maxWidth: maxW)

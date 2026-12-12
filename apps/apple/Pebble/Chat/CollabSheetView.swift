@@ -31,63 +31,61 @@ struct CollabSheetView: View {
     var body: some View {
         let botCollab = p.botCollab(botId, botIdx, custom: botObj?.color)
         let peerCollab = p.botCollab(peerId, peerIdx, custom: peerObj?.color)
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
-                if loading && items.isEmpty {
-                    ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
-                } else if items.isEmpty {
-                    Text(hub.t("collabEmpty"))
-                        .font(AppFont.font(.body))
-                        .foregroundStyle(p.mute)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 40)
-                } else {
-                    ForEach(items) { m in
-                        let isOut = m.role == "bot_out"
-                        let collab = isOut ? botCollab : peerCollab
-                        let senderId = isOut ? botId : peerId
-                        let senderIdx = isOut ? botIdx : peerIdx
-                        let senderObj = isOut ? botObj : peerObj
-                        VStack(alignment: isOut ? .trailing : .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                if !isOut {
-                                    BotAvatar(id: senderId, size: 18, index: senderIdx, avatar: senderObj?.avatar, color: senderObj?.color)
+        HubSheetScaffold(
+            title: hub.t("collabTitle", ["bot": botName, "peer": peerName]),
+            onClose: { dismiss() }
+        ) {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if loading && items.isEmpty {
+                        ProgressView()
+                            .controlSize(platformProgressControlSize)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 40)
+                    } else if items.isEmpty {
+                        ContentUnavailableView(hub.t("collabEmpty"), systemImage: "bubble.left.and.bubble.right")
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 40)
+                    } else {
+                        ForEach(items) { m in
+                            let isOut = m.role == "bot_out"
+                            let collab = isOut ? botCollab : peerCollab
+                            let senderId = isOut ? botId : peerId
+                            let senderIdx = isOut ? botIdx : peerIdx
+                            let senderObj = isOut ? botObj : peerObj
+                            VStack(alignment: isOut ? .trailing : .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    if !isOut {
+                                        BotAvatar(id: senderId, size: 16, index: senderIdx, avatar: senderObj?.avatar, color: senderObj?.color)
+                                    }
+                                    Text(isOut ? hub.t("delegateTo", ["peer": peerName]) : hub.t("fromPeer", ["peer": peerName]))
+                                        .font(AppFont.font(.caption, weight: .semibold))
+                                        .foregroundStyle(collab.ink)
+                                    if isOut {
+                                        BotAvatar(id: senderId, size: 16, index: senderIdx, avatar: senderObj?.avatar, color: senderObj?.color)
+                                    }
                                 }
-                                Text(isOut ? hub.t("delegateTo", ["peer": peerName]) : hub.t("fromPeer", ["peer": peerName]))
-                                    .font(AppFont.font(.caption, weight: .semibold))
-                                    .foregroundStyle(collab.ink)
-                                if isOut {
-                                    BotAvatar(id: senderId, size: 18, index: senderIdx, avatar: senderObj?.avatar, color: senderObj?.color)
-                                }
+                                MessageBubble(
+                                    msg: m,
+                                    soft: p.s1,
+                                    showCollabHeader: false,
+                                    bubbleColor: collab.bg,
+                                    botId: botId,
+                                    onPreviewMedia: { previewMedia = $0 }
+                                )
                             }
-                            MessageBubble(msg: m, soft: p.s1, showCollabHeader: false, bubbleColor: collab.bg, onPreviewMedia: { previewMedia = $0 })
+                            .frame(maxWidth: .infinity, alignment: isOut ? .trailing : .leading)
                         }
-                        .frame(maxWidth: .infinity, alignment: isOut ? .trailing : .leading)
                     }
                 }
+                .padding(16)
             }
-            .padding(16)
-        }
-        .background(p.page.ignoresSafeArea())
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                HStack(spacing: 8) {
-                    BotAvatar(id: peerId, size: 22, index: peerIdx, avatar: peerObj?.avatar, color: peerObj?.color)
-                    Text(hub.t("collabTitle", ["bot": botName, "peer": peerName]))
-                        .font(AppFont.font(.title, weight: .bold))
-                        .lineLimit(1)
-                }
-                .hubNavPrincipalPill()
-            }
-        }
-        .inlineNavTitle()
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button(hub.t("close")) { dismiss() }
-            }
+            .background(p.page.ignoresSafeArea())
         }
         .sheet(item: $previewMedia) { media in
             MediaPreviewSheet(media: media)
+                .environment(\.palette, p)
+                .environment(\.colorScheme, p.dark ? .dark : .light)
         }
         .task(id: "\(botId)-\(peerId)") {
             loading = true

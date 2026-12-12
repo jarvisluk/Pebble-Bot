@@ -826,9 +826,14 @@ final class Router {
     }
 
     func closeStage() {
-        withAnimation(.easeInOut(duration: 0.22)) {
+        #if os(macOS)
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        withAnimation(reduce ? nil : .easeInOut(duration: 0.22)) {
             desktop = nil
         }
+        #else
+        desktop = nil
+        #endif
     }
 }
 
@@ -868,6 +873,7 @@ struct RootView: View {
     @Environment(\.horizontalSizeClass) private var hsc
     @Environment(\.scenePhase) private var phase
     @Environment(\.hubWindowVisible) private var windowVisible
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var resumingFromBackground = false
 
     private var showGate: Bool {
@@ -902,6 +908,8 @@ struct RootView: View {
                             Task { await hub.reconnect() }
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(palette.accent)
+                        .hubProminentForeground()
                         Button(hub.t("macSwitchMode")) {
                             Task { await DesktopHostManager.shared.resetMode() }
                         }
@@ -950,7 +958,7 @@ struct RootView: View {
                             .inlineNavTitle()
                         }
                     }
-                    .animation(.easeInOut(duration: 0.2), value: router.selected)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: router.selected)
                 }
                 .hubSplitInspector(isPresented: $r.detailOpen) {
                     Group {
@@ -963,10 +971,12 @@ struct RootView: View {
                     }
                     .inspectorColumnWidth(min: 320, ideal: 360, max: 440)
                     .overlay(alignment: .leading) {
-                        Rectangle()
-                            .fill(platformSeparatorColor)
-                            .frame(width: 0.5)
-                            .ignoresSafeArea()
+                        if !compact {
+                            Rectangle()
+                                .fill(platformSeparatorColor)
+                                .frame(width: 0.5)
+                                .ignoresSafeArea()
+                        }
                     }
                     .environment(\.palette, palette)
                     .environment(\.hubCompact, compact)
@@ -976,6 +986,7 @@ struct RootView: View {
                     .tint(palette.accent)
                     .buttonBorderShape(.capsule)
                     .font(AppFont.font(.body))
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility3)
                     .environment(\.colorScheme, resolvedScheme)
                 }
             }
@@ -983,6 +994,7 @@ struct RootView: View {
         .tint(palette.accent)
         .buttonBorderShape(.capsule)
         .font(AppFont.font(.body))
+        .dynamicTypeSize(...DynamicTypeSize.accessibility3)
         .environment(\.palette, palette)
         .environment(\.hubCompact, compact)
         .environment(\.colorScheme, resolvedScheme)
@@ -1002,6 +1014,7 @@ struct RootView: View {
                 .tint(palette.accent)
                 .buttonBorderShape(.capsule)
                 .font(AppFont.font(.body))
+                .dynamicTypeSize(...DynamicTypeSize.accessibility3)
                 .environment(\.colorScheme, resolvedScheme)
         }
         .onChange(of: router.selected) { _, id in
@@ -1022,6 +1035,8 @@ struct RootView: View {
             .environment(hub)
             .tint(palette.accent)
             .buttonBorderShape(.capsule)
+            .font(AppFont.font(.body))
+            .dynamicTypeSize(...DynamicTypeSize.accessibility3)
             .environment(\.colorScheme, resolvedScheme)
         }
         #endif
@@ -1502,6 +1517,6 @@ struct SheetHost: View {
             }
         }
         .hubSheetFrame(width: frameSize.0, height: frameSize.1)
-        .background(p.page)
+        .background(p.page.ignoresSafeArea())
     }
 }

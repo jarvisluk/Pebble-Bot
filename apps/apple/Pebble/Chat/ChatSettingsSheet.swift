@@ -33,6 +33,9 @@ struct ChatSettingsSheet: View {
     @State private var searchQuery = ""
     @State private var saving = false
     @State private var err = ""
+    @State private var selectionFeedback = 0
+    @State private var successFeedback = 0
+    @ScaledMetric(relativeTo: .caption) private var harnessDotSize: CGFloat = 6
 
     private var botIndex: Int {
         hub.bots.firstIndex { $0.id == botId } ?? -1
@@ -121,6 +124,8 @@ struct ChatSettingsSheet: View {
         .task(id: runtimeOverride?.id ?? botId) {
             await initializeAsync()
         }
+        .sensoryFeedback(.selection, trigger: selectionFeedback)
+        .sensoryFeedback(.success, trigger: successFeedback)
     }
 
     private var formBody: some View {
@@ -193,7 +198,7 @@ struct ChatSettingsSheet: View {
                 Spacer(minLength: 6)
                 if isLoading {
                     ProgressView()
-                        .controlSize(.mini)
+                        .controlSize(platformInlineProgressControlSize)
                 } else {
                     Button {
                         Task { await loadModels(for: harness.id, force: true) }
@@ -201,6 +206,7 @@ struct ChatSettingsSheet: View {
                         Image(systemName: "arrow.clockwise")
                             .font(AppFont.font(.caption, weight: .medium))
                             .foregroundStyle(p.mute)
+                            .hubTouchTarget()
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(hub.t("refresh"))
@@ -245,9 +251,11 @@ struct ChatSettingsSheet: View {
                     .foregroundStyle(p.text)
                     .lineLimit(1)
                 if isSelectedHarness {
+                    let dot = min(harnessDotSize, 10)
                     Circle()
                         .fill(pal.accent)
-                        .frame(width: 6, height: 6)
+                        .frame(width: dot, height: dot)
+                        .accessibilityHidden(true)
                 }
                 if !catalog.isEmpty {
                     Text("\(catalog.count)")
@@ -257,10 +265,17 @@ struct ChatSettingsSheet: View {
                 Spacer(minLength: 6)
                 if isLoading {
                     ProgressView()
-                        .controlSize(.mini)
+                        .controlSize(platformInlineProgressControlSize)
                 }
             }
+            .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
         }
+    }
+
+    private func rowSeparator(_ insideDisclosure: Bool) -> some View {
+        Rectangle()
+            .fill(Color.primary.opacity(p.dark ? 0.11 : 0.08))
+            .frame(height: 0.5)
     }
 
     @ViewBuilder
@@ -315,6 +330,7 @@ struct ChatSettingsSheet: View {
                         .font(AppFont.font(.body, weight: isSelected ? .semibold : .regular))
                         .foregroundStyle(p.text)
                         .lineLimit(1)
+                        .layoutPriority(1)
                     if !resolvedDefaultDisplay.isEmpty {
                         Text(resolvedDefaultDisplay)
                             .font(AppFont.font(.caption))
@@ -329,12 +345,15 @@ struct ChatSettingsSheet: View {
                             .foregroundStyle(pal.accent)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, insideDisclosure ? 6 : 0)
+                .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
+                .padding(.vertical, insideDisclosure ? 4 : 0)
+                .contentShape(Rectangle())
             }
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
         }
 
         if let customModel = savedCustomModel {
+            if insideDisclosure { rowSeparator(insideDisclosure) }
             let routePrefix = splitModelRoutePrefix(customModel).prefix
             modelOptionRow(
                 title: formatModelDisplayName(customModel, displayNames: names),
@@ -347,19 +366,24 @@ struct ChatSettingsSheet: View {
         }
 
         if hasLoadingRow {
+            if insideDisclosure { rowSeparator(insideDisclosure) }
             HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
+                ProgressView().controlSize(platformProgressControlSize)
                 Text(hub.t("loading"))
                     .font(AppFont.font(.secondary))
                     .foregroundStyle(p.mute)
             }
-            .padding(.vertical, insideDisclosure ? 6 : 0)
+            .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
+            .padding(.vertical, insideDisclosure ? 4 : 0)
         } else if hasNoMatchRow {
+            if insideDisclosure { rowSeparator(insideDisclosure) }
             Text(hub.t("noMatchingModels"))
                 .font(AppFont.font(.secondary))
                 .foregroundStyle(p.mute)
-                .padding(.vertical, insideDisclosure ? 6 : 0)
+                .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
+                .padding(.vertical, insideDisclosure ? 4 : 0)
         } else if hasEmptyCatalogRow {
+            if insideDisclosure { rowSeparator(insideDisclosure) }
             HStack(spacing: 8) {
                 Text(hub.t("noModels"))
                     .font(AppFont.font(.secondary))
@@ -371,13 +395,15 @@ struct ChatSettingsSheet: View {
                     Label(hub.t("refresh"), systemImage: "arrow.clockwise")
                         .font(AppFont.font(.caption, weight: .medium))
                         .foregroundStyle(p.text2)
+                        .hubCompactPillHitTarget()
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.vertical, insideDisclosure ? 6 : 0)
+            .padding(.vertical, insideDisclosure ? 4 : 0)
         } else {
             let preferredLevel = activeThinkingMatch?.variant.level
             ForEach(filtered) { group in
+                if insideDisclosure { rowSeparator(insideDisclosure) }
                 let isSelected = draftHarness == harness.id
                     && !draftModel.isEmpty
                     && (draftModel == group.id || group.variants.contains { $0.modelId == draftModel })
@@ -395,6 +421,7 @@ struct ChatSettingsSheet: View {
         }
 
         if showCustomQueryRow {
+            if insideDisclosure { rowSeparator(insideDisclosure) }
             let isSelected = draftHarness == harness.id && draftModel == trimmedQuery
             Button {
                 selectModel(harnessId: harness.id, model: trimmedQuery)
@@ -415,9 +442,11 @@ struct ChatSettingsSheet: View {
                             .foregroundStyle(pal.accent)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, insideDisclosure ? 6 : 0)
+                .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
+                .padding(.vertical, insideDisclosure ? 4 : 0)
+                .contentShape(Rectangle())
             }
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
         }
     }
 
@@ -451,9 +480,11 @@ struct ChatSettingsSheet: View {
                         .foregroundStyle(pal.accent)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, insideDisclosure ? 6 : 0)
+            .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
+            .padding(.vertical, insideDisclosure ? 4 : 0)
+            .contentShape(Rectangle())
         }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func groupedCatalogModels(for harnessId: String) -> [GroupedModel] {
@@ -481,6 +512,7 @@ struct ChatSettingsSheet: View {
     }
 
     private func selectModel(harnessId: String, model: String) {
+        selectionFeedback += 1
         draftHarness = harnessId
         draftModel = model
         draftPermMode = hub.clampPermissionMode(draftPermMode, harnessId: harnessId)
@@ -588,6 +620,7 @@ struct ChatSettingsSheet: View {
             }
             sendErr = ""
             saving = false
+            successFeedback += 1
             dismiss()
         } catch {
             err = errText(error, hub.t("updateFailed"))

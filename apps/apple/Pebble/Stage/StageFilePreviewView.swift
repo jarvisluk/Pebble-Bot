@@ -4,6 +4,7 @@ import SwiftUI
 struct StageFilePreviewView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
+    @Environment(\.hubCompact) private var compact
 
     var botId: String
     var filePath: String
@@ -18,6 +19,7 @@ struct StageFilePreviewView: View {
     @State private var quickLookURL: URL?
     @State private var downloading = false
     @State private var toastMsg = ""
+    @State private var actionFeedback = 0
 
     var body: some View {
         let cardContent = VStack(spacing: 0) {
@@ -38,44 +40,85 @@ struct StageFilePreviewView: View {
 
                 Spacer(minLength: 8)
 
-                Button {
-                    onQuotePath(filePath)
-                } label: {
-                    if inWideStage {
-                        Label(hub.t("insertToChat"), systemImage: "quote.bubble")
-                            .font(AppFont.font(.secondary, weight: .semibold))
-                            .lineLimit(1)
-                    } else {
-                        Image(systemName: "quote.bubble")
+                if compact {
+                    HStack(spacing: 8) {
+                        Button {
+                            actionFeedback += 1
+                            onQuotePath(filePath)
+                        } label: {
+                            Image(systemName: "quote.bubble")
+                                .font(AppFont.font(.body, weight: .semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .accessibilityLabel(hub.t("insertToChat"))
+
+                        Menu {
+                            Button {
+                                Task { await downloadAndPreview() }
+                            } label: {
+                                Label(hub.t("openQuickLook"), systemImage: "square.and.arrow.up")
+                            }
+                            .disabled(downloading)
+                            Button {
+                                actionFeedback += 1
+                                Task { await loadFile() }
+                            } label: {
+                                Label(hub.t("refreshFiles"), systemImage: "arrow.clockwise")
+                            }
+                        } label: {
+                            HubLoadingLabel(loading: downloading) {
+                                Image(systemName: "ellipsis.circle")
+                                    .font(AppFont.font(.body, weight: .semibold))
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .accessibilityLabel(hub.t("moreActions"))
+                    }
+                } else {
+                    Button {
+                        actionFeedback += 1
+                        onQuotePath(filePath)
+                    } label: {
+                        if inWideStage {
+                            Label(hub.t("insertToChat"), systemImage: "quote.bubble")
+                                .font(AppFont.font(.secondary, weight: .semibold))
+                                .lineLimit(1)
+                        } else {
+                            Image(systemName: "quote.bubble")
+                                .font(AppFont.font(.body, weight: .semibold))
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                    .fixedSize()
+                    .accessibilityLabel(hub.t("insertToChat"))
+
+                    Button {
+                        Task { await downloadAndPreview() }
+                    } label: {
+                        HubLoadingLabel(loading: downloading) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(AppFont.font(.body, weight: .semibold))
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                    .disabled(downloading)
+                    .accessibilityLabel(hub.t("openQuickLook"))
+
+                    Button {
+                        actionFeedback += 1
+                        Task { await loadFile() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
                             .font(AppFont.font(.body, weight: .semibold))
                     }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                    .accessibilityLabel(hub.t("refreshFiles"))
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .fixedSize()
-                .accessibilityLabel(hub.t("insertToChat"))
-
-                Button {
-                    Task { await downloadAndPreview() }
-                } label: {
-                    HubLoadingLabel(loading: downloading) {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(AppFont.font(.body, weight: .semibold))
-                    }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(downloading)
-
-                Button {
-                    Task { await loadFile() }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(AppFont.font(.body, weight: .semibold))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .accessibilityLabel(hub.t("refreshFiles"))
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -84,10 +127,9 @@ struct StageFilePreviewView: View {
             }
 
             if !toastMsg.isEmpty {
-                Text(toastMsg)
-                    .font(AppFont.font(.secondary))
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 8)
+                StatusText(text: toastMsg, error: false)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
             }
 
             if loading {
@@ -95,23 +137,19 @@ struct StageFilePreviewView: View {
                 ProgressView()
                 Spacer()
             } else if !err.isEmpty {
-                VStack(spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle")
-                        .font(AppFont.font(.hero))
-                        .foregroundStyle(p.mute)
-                    Text(hub.t("workspaceFiles"))
-                        .font(AppFont.font(.title, weight: .semibold))
-                        .foregroundStyle(p.text)
+                ContentUnavailableView {
+                    Label(hub.t("workspaceFiles"), systemImage: "exclamationmark.triangle")
+                } description: {
                     Text(err)
-                        .font(AppFont.font(.secondary))
-                        .foregroundStyle(p.text2)
-                        .multilineTextAlignment(.center)
+                } actions: {
                     Button(hub.t("retry")) {
                         Task { await loadFile() }
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(p.accent)
+                    .hubProminentForeground()
+                    .controlSize(platformControlSize)
                 }
-                .padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let doc = preview {
                 ScrollView {
@@ -161,6 +199,9 @@ struct StageFilePreviewView: View {
                                     Task { await downloadAndPreview() }
                                 }
                                 .buttonStyle(.borderedProminent)
+                                .tint(p.accent)
+                                .hubProminentForeground()
+                                .controlSize(platformControlSize)
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 32)
@@ -168,12 +209,17 @@ struct StageFilePreviewView: View {
                     }
                     .padding(16)
                 }
+                .scrollDismissesKeyboard(.interactively)
+                .refreshable {
+                    await loadFile()
+                }
             }
         }
 
         cardContent
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(inWideStage ? p.card : p.page)
+            .sensoryFeedback(.selection, trigger: actionFeedback)
             .task(id: "\(botId)|\(filePath)") {
                 preview = nil
                 imageURL = nil
@@ -229,9 +275,6 @@ struct StageFilePreviewView: View {
     }
 
     private func formatByteSize(_ bytes: Int64) -> String {
-        if bytes < 1024 { return "\(bytes) B" }
-        let kb = Double(bytes) / 1024
-        if kb < 1024 { return String(format: "%.1f KB", kb) }
-        return String(format: "%.1f MB", kb / 1024)
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 }

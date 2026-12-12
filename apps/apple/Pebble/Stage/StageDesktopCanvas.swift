@@ -373,6 +373,8 @@ struct StageDesktopCanvas: View {
     @State private var accessibilityBannerDismissed = false
     @State private var serverFlaggedSelfControl = false
     @State private var showViewOnlyAlert = false
+    @State private var resolvingTakeover = false
+    @State private var feedbackCount = 0
 
     private var effectiveSelfControl: Bool {
         isSelfControl || serverFlaggedSelfControl || controlClient.selfControl
@@ -386,11 +388,6 @@ struct StageDesktopCanvas: View {
     private var firstOtherTarget: DesktopTarget? {
         otherTargets.first
     }
-
-    private let stageBg = Color.black
-    private let pillBg = Color(hex: "#1f1d1b")
-    private let pillText = Color(hex: "#f3f1ee")
-    private let pillMute = Color(hex: "#a6a09a")
 
     private var controlClient: DesktopControlClient {
         hub.desktopStream.controlClient
@@ -456,29 +453,73 @@ struct StageDesktopCanvas: View {
     var body: some View {
         let canvas = VStack(spacing: 0) {
             if hub.activeDesktopTarget.temporary {
-                HStack(spacing: 10) {
-                    Text(hub.t("tempDesktopBanner", ["name": hub.activeDesktopTarget.name ?? hub.activeDesktopTarget.target]))
-                        .font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(pillText)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Button(hub.t("switchBackLocal")) {
-                        target = "local"
-                        Task { try? await hub.setActiveDesktopTarget("local") }
+                let tempLabel = Text(hub.t("tempDesktopBanner", ["name": hub.activeDesktopTarget.name ?? hub.activeDesktopTarget.target]))
+                    .font(AppFont.font(.secondary, weight: .semibold))
+                    .foregroundStyle(p.stageText)
+                let switchBtn = Button(hub.t("switchBackLocal")) {
+                    feedbackCount += 1
+                    target = "local"
+                    Task { try? await hub.setActiveDesktopTarget("local") }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
+                .tint(p.stageText)
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        tempLabel.lineLimit(1)
+                        Spacer(minLength: 4)
+                        switchBtn
                     }
-                    .buttonStyle(.bordered).controlSize(.small).tint(pillText)
+                    VStack(alignment: .leading, spacing: 8) {
+                        tempLabel.fixedSize(horizontal: false, vertical: true)
+                        switchBtn
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(pillBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(p.stagePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .environment(\.colorScheme, .dark)
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
             }
             if let to = activeTakeover {
-                HStack(spacing: 10) {
-                    Label(hub.t("takeoverBanner", ["bot": to.botName ?? to.botId ?? "Bot", "reason": to.reason ?? ""]), systemImage: "hand.raised.fill")
-                        .font(AppFont.font(.body)).foregroundStyle(p.pinkInk)
-                    Spacer(minLength: 4)
-                    Button(hub.t("doneResumeAI")) { Task { try? await hub.resolveTakeover(to.id) } }
-                        .buttonStyle(.borderedProminent).controlSize(.small)
+                let takeoverLabel = Label(
+                    hub.t("takeoverBanner", ["bot": to.botName ?? to.botId ?? "Bot", "reason": to.reason ?? ""]),
+                    systemImage: "hand.raised.fill"
+                )
+                .font(AppFont.font(.body))
+                .foregroundStyle(p.pinkInk)
+                let resumeBtn = Button {
+                    guard !resolvingTakeover else { return }
+                    resolvingTakeover = true
+                    feedbackCount += 1
+                    Task {
+                        defer { resolvingTakeover = false }
+                        try? await hub.resolveTakeover(to.id)
+                    }
+                } label: {
+                    HubLoadingLabel(loading: resolvingTakeover) {
+                        Text(hub.t("doneResumeAI"))
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(platformControlSize)
+                .tint(p.accent)
+                .hubProminentForeground(disabled: resolvingTakeover)
+                .disabled(resolvingTakeover)
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        takeoverLabel
+                        Spacer(minLength: 4)
+                        resumeBtn
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        takeoverLabel.fixedSize(horizontal: false, vertical: true)
+                        resumeBtn
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(10)
                 .background(p.pink, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -496,11 +537,14 @@ struct StageDesktopCanvas: View {
 
             if showText && !inputReadOnly {
                 desktopTextBar
+                    .environment(\.colorScheme, .dark)
+                    .environment(\.palette, Palette(dark: true))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
             }
         }
-        .background(stageBg)
+        .background(p.stage)
+        .sensoryFeedback(.selection, trigger: feedbackCount)
         .onChange(of: hub.activeDesktopTarget.target) { _, newTarget in
             guard !hasBoundTarget else { return }
             let next = newTarget.isEmpty ? "local" : newTarget
@@ -623,50 +667,83 @@ struct StageDesktopCanvas: View {
     }
 
     private var accessibilityBanner: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "hand.raised.slash")
-                .font(AppFont.font(.body, weight: .semibold))
-                .foregroundStyle(pillText)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(hub.t("deskAccessibilityDenied"))
-                    .font(AppFont.font(.secondary, weight: .semibold))
-                    .foregroundStyle(pillText)
+        let icon = Image(systemName: "hand.raised.slash")
+            .font(AppFont.font(.body, weight: .semibold))
+            .foregroundStyle(p.stageText)
+            .accessibilityHidden(true)
+        let copy = VStack(alignment: .leading, spacing: 2) {
+            Text(hub.t("deskAccessibilityDenied"))
+                .font(AppFont.font(.secondary, weight: .semibold))
+                .foregroundStyle(p.stageText)
+                .lineLimit(2)
+            if !platformSupportsAppRelaunch {
+                Text(hub.t("deskRestartToApplyPerm"))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.stageMute)
                     .lineLimit(2)
-                if !platformSupportsAppRelaunch {
-                    Text(hub.t("deskRestartToApplyPerm"))
-                        .font(AppFont.font(.caption))
-                        .foregroundStyle(pillMute)
-                        .lineLimit(1)
+            }
+        }
+        let openSettingsBtn = Button(hub.t("deskPermOpenSettings")) {
+            feedbackCount += 1
+            platformOpenDesktopPrivacySettings(permission: "accessibility", hub: hub, target: target)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(platformControlSize)
+        .tint(p.stageText)
+        .foregroundStyle(p.stage)
+
+        let relaunchBtn = Button(hub.t("deskRestartToApplyPerm")) {
+            feedbackCount += 1
+            platformRelaunchPebbleApp()
+        }
+        .buttonStyle(.bordered)
+        .controlSize(platformControlSize)
+        .tint(p.stageText)
+
+        let dismissBtn = Button {
+            feedbackCount += 1
+            accessibilityBannerDismissed = true
+        } label: {
+            Image(systemName: "xmark")
+                .font(AppFont.font(.caption, weight: .semibold))
+                .hubTouchTarget()
+        }
+        .buttonStyle(.bordered)
+        .controlSize(platformControlSize)
+        .tint(p.stageMute)
+        .accessibilityLabel(hub.t("close"))
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                icon
+                copy
+                Spacer(minLength: 4)
+                openSettingsBtn
+                if platformSupportsAppRelaunch {
+                    relaunchBtn
+                }
+                dismissBtn
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    icon
+                    copy
+                    Spacer(minLength: 4)
+                    dismissBtn
+                }
+                FlowLayout(spacing: 8) {
+                    openSettingsBtn
+                    if platformSupportsAppRelaunch {
+                        relaunchBtn
+                    }
                 }
             }
-            Spacer(minLength: 4)
-            Button(hub.t("deskPermOpenSettings")) {
-                platformOpenDesktopPrivacySettings(permission: "accessibility", hub: hub, target: target)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            if platformSupportsAppRelaunch {
-                Button(hub.t("deskRestartToApplyPerm")) {
-                    platformRelaunchPebbleApp()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .tint(pillText)
-            }
-            Button {
-                accessibilityBannerDismissed = true
-            } label: {
-                Image(systemName: "xmark")
-                    .font(AppFont.font(.caption, weight: .semibold))
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .tint(pillMute)
-            .accessibilityLabel(hub.t("close"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(pillBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(p.stagePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .environment(\.colorScheme, .dark)
     }
 
     private var stageView: some View {
@@ -677,7 +754,7 @@ struct StageDesktopCanvas: View {
             let overlayHasCTA = state.hasActiveOverlayCTA
 
             ZStack {
-                stageBg
+                p.stage
 
                 HubDesktopStageSurface(
                     controller: streamCtrl,
@@ -704,10 +781,14 @@ struct StageDesktopCanvas: View {
                 }
 
                 if showCenterOverlay {
-                    centerStateOverlay(for: state)
-                        .environment(\.colorScheme, .dark)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .allowsHitTesting(overlayHasCTA)
+                    ScrollView(.vertical, showsIndicators: false) {
+                        centerStateOverlay(for: state)
+                            .frame(maxWidth: .infinity, minHeight: geo.size.height)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .environment(\.colorScheme, .dark)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .allowsHitTesting(overlayHasCTA)
                 }
 
                 if state == .reconnecting {
@@ -715,22 +796,23 @@ struct StageDesktopCanvas: View {
                         Spacer()
                         HStack(spacing: 10) {
                             ProgressView()
-                                .controlSize(.small)
-                                .tint(pillText)
+                                .controlSize(platformInlineProgressControlSize)
+                                .tint(p.stageText)
                             Text(hub.t("deskStateReconnecting"))
                                 .font(AppFont.font(.secondary, weight: .medium))
-                                .foregroundStyle(pillText)
+                                .foregroundStyle(p.stageText)
                             Button(hub.t("retry")) {
+                                feedbackCount += 1
                                 streaming = true
                                 coordinator.manualRetry()
                             }
                             .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .tint(pillText)
+                            .controlSize(platformControlSize)
+                            .tint(p.stageText)
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .background(pillBg.opacity(0.92), in: Capsule())
+                        .background(p.stagePill.opacity(0.92), in: Capsule())
                         .padding(14)
                     }
                     .environment(\.colorScheme, .dark)
@@ -739,10 +821,10 @@ struct StageDesktopCanvas: View {
                         Spacer()
                         Text(transientInputToastText)
                             .font(AppFont.font(.secondary))
-                            .foregroundStyle(pillText)
+                            .foregroundStyle(p.stageText)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
-                            .background(pillBg.opacity(0.92), in: Capsule())
+                            .background(p.stagePill.opacity(0.92), in: Capsule())
                             .padding(10)
                     }
                     .allowsHitTesting(false)
@@ -751,8 +833,8 @@ struct StageDesktopCanvas: View {
             .overlay(alignment: .bottomTrailing) {
                 if fullscreenMode != .none {
                     fullscreenFloatingBar
-                        .environment(\.colorScheme, .dark)
-                        .padding(12)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, state == .reconnecting ? 72 : 16)
                 }
             }
         }
@@ -774,20 +856,24 @@ struct StageDesktopCanvas: View {
         switch state {
         case .connecting, .degradedPolling:
             VStack(spacing: 10) {
-                ProgressView().tint(pillText)
+                ProgressView()
+                    .controlSize(platformProgressControlSize)
+                    .tint(p.stageText)
                 Text(hub.t("deskStateConnecting"))
                     .font(AppFont.font(.body))
-                    .foregroundStyle(pillMute)
+                    .foregroundStyle(p.stageMute)
                     .multilineTextAlignment(.center)
             }
             .padding(20)
 
         case .waitingFirstFrame:
             VStack(spacing: 10) {
-                ProgressView().tint(pillText)
+                ProgressView()
+                    .controlSize(platformProgressControlSize)
+                    .tint(p.stageText)
                 Text(hub.t("deskStateWaitingFrame"))
                     .font(AppFont.font(.body))
-                    .foregroundStyle(pillMute)
+                    .foregroundStyle(p.stageMute)
                     .multilineTextAlignment(.center)
             }
             .padding(20)
@@ -796,60 +882,69 @@ struct StageDesktopCanvas: View {
             VStack(spacing: 12) {
                 Text(hub.t("deskStatePaused"))
                     .font(AppFont.font(.cardTitle, weight: .semibold))
-                    .foregroundStyle(pillText)
+                    .foregroundStyle(p.stageText)
                 Button(hub.t("connect")) {
+                    feedbackCount += 1
                     streaming = true
                     coordinator.resume()
                 }
                 .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+                .controlSize(platformControlSize)
+                .tint(p.stageText)
+                .foregroundStyle(p.stage)
             }
             .padding(20)
-            .background(pillBg.opacity(0.88), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(p.stagePill.opacity(0.88), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
         case .blockedPermission:
             VStack(spacing: 12) {
                 Image(systemName: "lock.shield")
                     .font(AppFont.font(.hero))
-                    .foregroundStyle(pillText)
+                    .foregroundStyle(p.stageText)
+                    .accessibilityHidden(true)
                 Text(hub.t("deskScreenRecordingDenied"))
                     .font(AppFont.font(.body))
-                    .foregroundStyle(pillText)
+                    .foregroundStyle(p.stageText)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 420)
                 if !platformSupportsAppRelaunch {
                     Text(hub.t("deskRestartToApplyPerm"))
                         .font(AppFont.font(.secondary))
-                        .foregroundStyle(pillMute)
+                        .foregroundStyle(p.stageMute)
                         .multilineTextAlignment(.center)
                 }
-                HStack(spacing: 8) {
+                FlowLayout(spacing: 8) {
                     Button(hub.t("deskPermOpenSettings")) {
+                        feedbackCount += 1
                         platformOpenDesktopPrivacySettings(permission: "screen_recording", hub: hub, target: target)
                     }
                     .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                    .controlSize(platformControlSize)
+                    .tint(p.stageText)
+                    .foregroundStyle(p.stage)
 
                     if platformSupportsAppRelaunch {
                         Button(hub.t("deskRestartToApplyPerm")) {
+                            feedbackCount += 1
                             platformRelaunchPebbleApp()
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .tint(pillText)
+                        .controlSize(platformControlSize)
+                        .tint(p.stageText)
                     }
 
                     Button(hub.t("retry")) {
+                        feedbackCount += 1
                         streaming = true
                         coordinator.manualRetry()
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .tint(pillText)
+                    .controlSize(platformControlSize)
+                    .tint(p.stageText)
                 }
             }
             .padding(24)
-            .background(pillBg.opacity(0.92), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(p.stagePill.opacity(0.92), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .padding(20)
 
         case .error:
@@ -860,46 +955,52 @@ struct StageDesktopCanvas: View {
             VStack(spacing: 12) {
                 Image(systemName: "exclamationmark.triangle")
                     .font(AppFont.font(.hero))
-                    .foregroundStyle(pillMute)
+                    .foregroundStyle(p.stageMute)
+                    .accessibilityHidden(true)
                 Text(errMessage)
                     .font(AppFont.font(.body))
-                    .foregroundStyle(pillText)
+                    .foregroundStyle(p.stageText)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 420)
-                HStack(spacing: 8) {
+                FlowLayout(spacing: 8) {
                     Button(hub.t("retry")) {
+                        feedbackCount += 1
                         streaming = true
                         coordinator.manualRetry()
                     }
                     .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                    .controlSize(platformControlSize)
+                    .tint(p.stageText)
+                    .foregroundStyle(p.stage)
 
                     if isAsleep {
                         Button(hub.t("stageScreenWake")) {
+                            feedbackCount += 1
                             Task {
                                 streaming = true
                                 await coordinator.wakeAndRetry()
                             }
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .tint(pillText)
+                        .controlSize(platformControlSize)
+                        .tint(p.stageText)
                         .disabled(coordinator.wakingTarget)
                     }
 
                     if canSwitchCompat {
                         Button(hub.t("deskSwitchCompat")) {
+                            feedbackCount += 1
                             streaming = true
                             coordinator.switchCompat()
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .tint(pillText)
+                        .controlSize(platformControlSize)
+                        .tint(p.stageText)
                     }
                 }
             }
             .padding(24)
-            .background(pillBg.opacity(0.92), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(p.stagePill.opacity(0.92), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .padding(20)
 
         case .disconnected, .streaming, .reconnecting:
@@ -936,12 +1037,13 @@ struct StageDesktopCanvas: View {
 
     @ViewBuilder
     private var fullscreenFloatingBar: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 6) {
             stagePillButton(
                 systemImage: streaming ? "pause.fill" : "play.fill",
-                label: streaming ? hub.t("collapse") : hub.t("connect"),
+                label: streaming ? hub.t("pause") : hub.t("resume"),
                 active: false
             ) {
+                feedbackCount += 1
                 streaming.toggle()
             }
 
@@ -951,6 +1053,7 @@ struct StageDesktopCanvas: View {
                     label: hub.t("aaInput"),
                     active: showText
                 ) {
+                    feedbackCount += 1
                     showText.toggle()
                     if showText { draftFocused.wrappedValue = true }
                 }
@@ -965,6 +1068,7 @@ struct StageDesktopCanvas: View {
                     label: pageActive ? hub.t("deskExitPageFullscreen") : hub.t("deskPageFullscreen"),
                     active: pageActive
                 ) {
+                    feedbackCount += 1
                     onTogglePageFullscreen?()
                 }
 
@@ -976,6 +1080,7 @@ struct StageDesktopCanvas: View {
                     label: displayActive ? hub.t("deskExitDisplayFullscreen") : hub.t("deskDisplayFullscreen"),
                     active: displayActive
                 ) {
+                    feedbackCount += 1
                     onToggleDisplayFullscreen?()
                 }
             } else {
@@ -984,13 +1089,17 @@ struct StageDesktopCanvas: View {
                     label: hub.t("deskExitFullscreen"),
                     active: true
                 ) {
+                    feedbackCount += 1
                     onTogglePageFullscreen?()
                 }
             }
         }
         .padding(4)
-        .background(pillBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .hubStageFloatingBarBackground(fallbackFill: p.stagePill)
+        .glassRowContainer(spacing: 6)
         .shadow(color: Color.black.opacity(0.35), radius: 12, x: 0, y: 4)
+        .environment(\.colorScheme, .dark)
+        .environment(\.palette, Palette(dark: true))
     }
 
     private func stagePillButton(
@@ -1002,13 +1111,16 @@ struct StageDesktopCanvas: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(AppFont.font(.secondary, weight: .semibold))
-                .foregroundStyle(active ? stageBg : pillMute)
-                .frame(width: 30, height: 30)
+                .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                .foregroundStyle(active ? p.stage : p.stageMute)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
                 .background(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(active ? pillText : Color.clear)
+                        .fill(active ? p.stageText : Color.clear)
                 )
-                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
         .help(label)
@@ -1019,13 +1131,13 @@ struct StageDesktopCanvas: View {
     private var desktopTextBar: some View {
         let row = HStack(alignment: .bottom, spacing: 10) {
             Button {
+                feedbackCount += 1
                 showText = false
                 draftFocused.wrappedValue = false
             } label: {
                 Image(systemName: "xmark")
                     .font(AppFont.font(.cardTitle, weight: .semibold))
-                    .frame(width: composerControlHeight, height: composerControlHeight)
-                    .contentShape(Circle())
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
             }
             .composerGlassButton()
             .accessibilityLabel(hub.t("close"))
@@ -1033,19 +1145,23 @@ struct StageDesktopCanvas: View {
             TextField(hub.t("typeDesktopPh"), text: $draft)
                 .textFieldStyle(.plain)
                 .font(AppFont.font(.body))
+                .foregroundStyle(p.stageText)
                 .focused(draftFocused)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .composerGlassField()
                 .onSubmit { sendText() }
 
-            Button { sendText() } label: {
+            Button {
+                feedbackCount += 1
+                sendText()
+            } label: {
                 Image(systemName: "arrow.up")
                     .font(AppFont.font(.cardTitle, weight: .bold))
-                    .frame(width: composerControlHeight, height: composerControlHeight)
-                    .contentShape(Circle())
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
             }
-            .composerSendButton(accent: pillText)
+            .composerSendButton(accent: p.stageText)
+            .accessibilityLabel(hub.t("send"))
             .disabled(draft.isEmpty)
         }
 

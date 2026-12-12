@@ -8,6 +8,7 @@ struct ChatComposerView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
     @Environment(\.hubCompact) private var compact
+    @ScaledMetric(relativeTo: .subheadline) private var fileChipMaxWidth: CGFloat = 180
 
     var botId: String
     var name: String
@@ -155,12 +156,15 @@ struct ChatComposerView: View {
                                         Text(sourceLabel(cmd.source))
                                             .font(AppFont.font(.caption, weight: .semibold))
                                             .foregroundStyle(p.text2)
+                                            .fixedSize()
                                             .padding(.horizontal, 8).padding(.vertical, 3)
                                             .background(p.s1, in: Capsule())
                                     }
-                                    .padding(.horizontal, 12).padding(.vertical, 8)
+                                    .padding(.horizontal, 12).padding(.vertical, 6)
+                                    .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
+                                    .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(HubListRowButtonStyle(cornerRadius: 10))
                             }
                         } else if let mRange = activeMentionRange {
                             ForEach(mentions.prefix(12)) { item in
@@ -183,12 +187,15 @@ struct ChatComposerView: View {
                                         Text(mentionLabel(item.kind))
                                             .font(AppFont.font(.caption, weight: .semibold))
                                             .foregroundStyle(p.text2)
+                                            .fixedSize()
                                             .padding(.horizontal, 8).padding(.vertical, 3)
                                             .background(p.s1, in: Capsule())
                                     }
-                                    .padding(.horizontal, 12).padding(.vertical, 8)
+                                    .padding(.horizontal, 12).padding(.vertical, 6)
+                                    .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
+                                    .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(HubListRowButtonStyle(cornerRadius: 10))
                             }
                         }
                     }
@@ -218,7 +225,7 @@ struct ChatComposerView: View {
                                                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                                 .overlay {
                                                     if att.uploading {
-                                                        ProgressView().controlSize(.mini)
+                                                        ProgressView().controlSize(platformInlineProgressControlSize)
                                                     }
                                                 }
                                             if imgIdx > 0 {
@@ -233,20 +240,23 @@ struct ChatComposerView: View {
                                         }
                                     } else {
                                         HStack(spacing: 6) {
-                                            Image(systemName: "doc")
+                                            Image(systemName: att.error != nil ? "exclamationmark.triangle.fill" : "doc")
                                                 .font(AppFont.font(.secondary))
-                                                .foregroundStyle(p.text2)
+                                                .foregroundStyle(att.error != nil ? p.danger : p.text2)
+                                                .accessibilityHidden(true)
                                             Text(att.name)
                                                 .font(AppFont.font(.secondary))
                                                 .foregroundStyle(p.text)
                                                 .lineLimit(1)
                                             if att.uploading {
-                                                ProgressView().controlSize(.mini)
+                                                ProgressView().controlSize(platformInlineProgressControlSize)
                                             }
                                         }
                                         .padding(.horizontal, 10).padding(.vertical, 8)
-                                        .frame(maxWidth: 180)
+                                        .frame(maxWidth: min(fileChipMaxWidth, 260))
                                         .background(p.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        .accessibilityLabel(att.name)
+                                        .accessibilityValue(att.error ?? "")
                                     }
                                 }
                                 .overlay(
@@ -262,11 +272,16 @@ struct ChatComposerView: View {
                                     Image(systemName: "xmark.circle.fill")
                                         .font(AppFont.font(.cardTitle))
                                         .foregroundStyle(p.text, p.card)
+                                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                                        .contentShape(Circle())
                                 }
-                                .offset(x: 5, y: -5)
+                                .buttonStyle(.plain)
+                                .padding(platformIsTouch ? -10 : -4)
+                                .offset(x: 6, y: -6)
+                                .accessibilityLabel(hub.t("removeBtn"))
                             }
-                            .padding(.top, 5)
-                            .padding(.trailing, 5)
+                            .padding(.top, 10)
+                            .padding(.trailing, 10)
                         }
                     }
                 }
@@ -404,11 +419,12 @@ struct ChatComposerView: View {
                 }
 
             HStack(alignment: .center, spacing: 6) {
-                #if os(iOS)
                 Menu {
-                    Button {
-                        schedulePickerPresentation { showPhotoPicker = true }
-                    } label: { Label(hub.t("photoLibrary"), systemImage: "photo") }
+                    if platformSupportsPhotoPicker {
+                        Button {
+                            schedulePickerPresentation { showPhotoPicker = true }
+                        } label: { Label(hub.t("photoLibrary"), systemImage: "photo") }
+                    }
                     Button {
                         schedulePickerPresentation { showFileImporter = true }
                     } label: { Label(hub.t("chooseFile"), systemImage: "doc") }
@@ -418,29 +434,14 @@ struct ChatComposerView: View {
                 } label: {
                     Image(systemName: "plus")
                         .font(AppFont.font(.cardTitle, weight: .semibold))
-                        .frame(width: composerInlineActionSize, height: composerInlineActionSize)
-                        .contentShape(Circle())
-                }
-                .composerInlineIconButton(onCard: inDesktopSidebar)
-                .accessibilityLabel(hub.t("attachFile"))
-                #else
-                Menu {
-                    Button { showFileImporter = true } label: { Label(hub.t("chooseFile"), systemImage: "doc") }
-                    if clipboardHasAttachments {
-                        Button { pasteFromClipboard() } label: { Label(hub.t("pasteClipboard"), systemImage: "doc.on.clipboard") }
-                    }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(AppFont.font(.cardTitle, weight: .semibold))
-                        .frame(width: composerInlineActionSize, height: composerInlineActionSize)
+                        .frame(width: platformMinHitTarget, height: platformMinHitTarget)
                         .contentShape(Circle())
                 }
                 .hubBorderlessMenu()
                 .menuIndicator(.hidden)
                 .composerInlineIconButton(onCard: inDesktopSidebar)
-                .help(hub.t("macChooseFileOrImage"))
+                .help(hub.t(platformSupportsPhotoPicker ? "attachFile" : "macChooseFileOrImage"))
                 .accessibilityLabel(hub.t("attachFile"))
-                #endif
 
                 Spacer(minLength: 6)
 
@@ -461,6 +462,7 @@ struct ChatComposerView: View {
                             .foregroundStyle(p.text)
                             .lineLimit(1)
                             .truncationMode(.tail)
+                            .layoutPriority(1)
                         if let lvl = display.thinkingLevel {
                             Text(hub.t("thinkingLevel_\(lvl)"))
                                 .font(AppFont.font(.caption, weight: .medium))
@@ -510,8 +512,6 @@ struct ChatComposerView: View {
                 } label: {
                     Image(systemName: showStop ? "stop.fill" : "arrow.up")
                         .font(AppFont.font(showStop ? .secondary : .cardTitle, weight: .bold))
-                        .frame(width: composerInlineActionSize, height: composerInlineActionSize)
-                        .contentShape(Circle())
                 }
                 .composerInlineSendButton(accent: showStop ? p.danger : pal.accent)
                 .disabled(!showStop && (!hasContent || hasUploading || sending))

@@ -57,15 +57,18 @@ func botColorHex(_ id: String, _ index: Int = -1, custom: String? = nil) -> Stri
 
 struct Palette {
     var dark: Bool
-    var page, card, s1, s2, s3, text, text2, mute: Color
-    var accent, accentSoft, sel: Color
-    var pink, pinkInk, lilac, lilacInk, sage, sageInk, busy, danger, eye: Color
+    var page, card, formCard, s1, s2, s3, text, text2, mute: Color
+    var accent, onAccent, accentSoft, sel: Color
+    var pink, pinkInk, lilac, lilacInk, sage, sageInk, busy, busyInk, danger, eye: Color
+    var stage, stagePill, stageText, stageMute, swipePinTint: Color
 
     init(dark: Bool) {
         self.dark = dark
         self.accent = Color(hex: dark ? "#f3f1ee" : "#171717")
+        onAccent = dark ? Color(hex: "#171717") : Color(hex: "#ffffff")
         page = Color(hex: dark ? "#000000" : "#ffffff")
         card = Color(hex: dark ? "#171717" : "#f6f6f7")
+        formCard = dark ? Color(hex: "#1c1c1e") : card
         s1 = Color(hex: dark ? "#232323" : "#ededef")
         s2 = Color(hex: dark ? "#303030" : "#e2e2e7")
         s3 = Color(hex: dark ? "#404040" : "#d1d1d8")
@@ -81,8 +84,14 @@ struct Palette {
         sage = Color(hex: dark ? "#14261c" : "#e6f6ec")
         sageInk = Color(hex: dark ? "#30d158" : "#16a34a")
         busy = Color(hex: dark ? "#ff9f0a" : "#f59e0b")
+        busyInk = dark ? Color(hex: "#ff9f0a") : Color(hex: "#b45309")
         danger = Color(hex: dark ? "#ff453a" : "#dc2626")
         eye = Color(hex: "#1c1917")
+        stage = dark ? Color(hex: "#050505") : Color(hex: "#111110")
+        stagePill = dark ? Color(hex: "#232323") : Color(hex: "#1f1d1b")
+        stageText = Color(hex: "#f3f1ee")
+        stageMute = dark ? Color(hex: "#9b958f") : Color(hex: "#a6a09a")
+        swipePinTint = dark ? Color(hex: "#3a3a3c") : Color(hex: "#171717")
     }
 
     func bot(_ id: String, _ index: Int, custom: String? = nil) -> (accent: Color, text: Color, soft: Color) {

@@ -275,11 +275,12 @@ struct ChatErrorCard: View {
             .padding(.vertical, 6)
             .frame(minHeight: 34)
             .background(inSidebar ? p.s1 : p.card, in: Capsule())
-            .contentShape(Capsule())
+            .hubCompactPillHitTarget()
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressStyle())
         .sensoryFeedback(.success, trigger: copyFeedbackSeq)
-        .accessibilityLabel(hub.t("chatErrorShowDetails"))
+        .accessibilityLabel(pillText)
+        .accessibilityHint(hub.t("chatErrorShowDetails"))
         .popover(isPresented: $showDetail) {
             HubSheetScaffold(
                 title: hub.t("chatErrorTitle"),
@@ -329,9 +330,10 @@ struct ChatErrorCard: View {
                 }
                 .hubForm()
             }
-            .frame(width: compact ? nil : 440, height: compact ? nil : 420)
+            .frame(minWidth: compact ? nil : 320, idealWidth: compact ? nil : 440, maxWidth: compact ? nil : 480, minHeight: compact ? nil : 280, idealHeight: compact ? nil : 420, maxHeight: compact ? nil : 520)
             .environment(\.palette, p)
             .environment(\.colorScheme, p.dark ? .dark : .light)
+            .environment(\.hubCompact, compact)
         }
         .frame(maxWidth: 440, alignment: .center)
         .frame(maxWidth: .infinity, alignment: .center)
