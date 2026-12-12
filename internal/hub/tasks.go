@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/execplane"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/project"
 	"bot-hub/internal/state"
@@ -26,9 +27,12 @@ type TaskSpawnRequest struct {
 	Kind            string                `json:"kind,omitempty"`
 	Title           string                `json:"title,omitempty"`
 	Prompt          string                `json:"prompt"`
-	DeviceID        string                `json:"deviceId,omitempty"`
-	WorkspaceID     string                `json:"workspaceId,omitempty"`
-	ProjectID       string                `json:"projectId,omitempty"`
+	DeviceID             string                `json:"deviceId,omitempty"`
+	WorkspaceID          string                `json:"workspaceId,omitempty"`
+	ProjectID            string                `json:"projectId,omitempty"`
+	PlacementTaskKind    string                `json:"placementTaskKind,omitempty"`
+	RequireTargetEnv     bool                  `json:"requireTargetEnv,omitempty"`
+	AllowHarnessFallback bool                  `json:"allowHarnessFallback,omitempty"`
 	FromRef         string                `json:"fromRef,omitempty"`
 	Branch          string                `json:"branch,omitempty"`
 	Isolation       string                `json:"isolation,omitempty"`
@@ -111,6 +115,7 @@ type activeTaskRun struct {
 	taskID     string
 	botID      string
 	kind       string
+	deviceID   string
 	hop        int
 	cancel     context.CancelFunc
 	done       chan struct{}
@@ -393,25 +398,9 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		}
 	}
 
-	deviceID := rawDeviceID
-	if deviceID == "" || strings.EqualFold(deviceID, "local") {
-		deviceID = "local"
-	}
-	remote := isRemoteAgentTask(kind, deviceID)
-	if remote {
-		if _, err := h.validateRemoteAgentNode(deviceID); err != nil {
-			return nil, err
-		}
-	}
-
 	targetHarness := strings.TrimSpace(req.Harness)
 	if targetHarness == "" {
 		targetHarness = bot.Harness
-	}
-	if !remote {
-		if _, err := h.registry.Get(targetHarness); err != nil {
-			return nil, err
-		}
 	}
 	targetModel := strings.TrimSpace(req.Model)
 	if targetModel == "" {
@@ -424,6 +413,105 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		}
 	}
 
+	placementTarget := h.resolvePlacementTargetDevice(kind, rawDeviceID)
+	placementTaskKind := h.inferPlacementTaskKind(req, kind)
+	projectGitSynced := h.isProjectGitSyncedForTask(rawProjectID, placementTarget, rawWorkspaceID)
+	decision, placeErr := h.DecideTaskPlacement(ctx, execplane.PlacementRequest{
+		RequestedHarness:     targetHarness,
+		RequestedModel:       targetModel,
+		ExplicitDeviceID:     placementTarget,
+		TargetWorkspaceID:    rawWorkspaceID,
+		ProjectID:            rawProjectID,
+		ProjectGitSynced:     projectGitSynced,
+		TaskKind:             placementTaskKind,
+		RequireTargetEnv:     req.RequireTargetEnv,
+		AllowHarnessFallback: req.AllowHarnessFallback,
+	})
+	if placeErr != nil {
+		// Desktop tasks may pass a logical/unregistered target label (e.g. direct SpawnTask
+		// tests or pre-validated desktop targets); place the Brain peer while preserving the
+		// logical Hands target.
+		var pe *execplane.PlacementError
+		if kind == state.TaskKindDesktop && errors.As(placeErr, &pe) && pe.Code == execplane.ErrCodeTargetPeerNotFound {
+			brainDecision, brainErr := h.DecideTaskPlacement(ctx, execplane.PlacementRequest{
+				RequestedHarness:     targetHarness,
+				RequestedModel:       targetModel,
+				ExplicitDeviceID:     "local",
+				TaskKind:             execplane.TaskKindGeneral,
+				AllowHarnessFallback: req.AllowHarnessFallback,
+			})
+			if brainErr != nil {
+				return nil, brainErr
+			}
+			decision = brainDecision
+			decision.Mode = execplane.ModeSplitRemoteTools
+			decision.HandsPeerID = placementTarget
+			decision.HandsPeerName = placementTarget
+			decision.HandsIsLocal = false
+			decision.Reason = fmt.Sprintf("brain-hands split (%s): desktop target %q delegated to brain %s", execplane.ModeSplitRemoteTools, placementTarget, brainDecision.BrainPeerID)
+			placeErr = nil
+		}
+	}
+	if placeErr != nil {
+		return nil, placeErr
+	}
+	if decision.HarnessFallback && decision.SelectedHarness != "" {
+		targetHarness = decision.SelectedHarness
+	}
+
+	// If ModeSplitGitSync selected a Brain peer that does not have the synced project
+	// mounted yet, fall back cleanly to ModeSplitRemoteShell when Hands supports shell.
+	if decision.Mode == execplane.ModeSplitGitSync && rawProjectID != "" && !h.peerHasProjectMount(decision.BrainPeerID, rawProjectID) {
+		handsHasShell := false
+		if decision.HandsIsLocal {
+			handsHasShell = true
+		} else if h.nodes != nil {
+			if hi, ok := h.nodes.Get(decision.HandsPeerID); ok && hi.ToPeerCapability().HasShell {
+				handsHasShell = true
+			}
+		}
+		if handsHasShell {
+			decision.Mode = execplane.ModeSplitRemoteShell
+			decision.Reason += " (project not mounted on brain peer; downgraded split to pinned remote shell)"
+		}
+	}
+
+	placementRec := taskPlacementRecord{
+		Decision:          decision,
+		TargetDeviceID:    rawDeviceID,
+		TargetWorkspaceID: rawWorkspaceID,
+		TargetWorkdir:     rawWorkdir,
+	}
+	if placementRec.TargetDeviceID == "" {
+		placementRec.TargetDeviceID = decision.HandsPeerID
+	}
+
+	var deviceID string
+	var remote bool
+	if kind == state.TaskKindDesktop && decision.BrainIsLocal {
+		deviceID = rawDeviceID
+		if deviceID == "" || strings.EqualFold(deviceID, "local") {
+			deviceID = "local"
+		}
+		remote = false
+	} else if decision.BrainIsLocal {
+		deviceID = "local"
+		remote = false
+	} else {
+		deviceID = decision.BrainPeerID
+		remote = true
+	}
+
+	if remote {
+		if _, err := h.validateRemoteAgentNode(deviceID); err != nil {
+			return nil, err
+		}
+	} else {
+		if _, err := h.registry.Get(targetHarness); err != nil {
+			return nil, err
+		}
+	}
+
 	callerBotID := strings.TrimSpace(req.CallerBotID)
 	if callerBotID == "" {
 		callerBotID = callerBotIDFromContext(ctx)
@@ -431,17 +519,48 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 
 	explicitWorkdir := strings.TrimSpace(req.Workdir) != ""
 	workdir := strings.TrimSpace(req.Workdir)
-	if strings.TrimSpace(req.ProjectID) != "" {
-		resolvedWSID, resolvedWorkdir, projErr := h.prepareTaskProjectContext(ctx, req.ProjectID, req.FromRef, deviceID, req.WorkspaceID, workdir)
-		if projErr != nil {
-			return nil, projErr
+	switch decision.Mode {
+	case execplane.ModeSplitRemoteShell:
+		// Files and runtime environment live on HandsPeerID; keep Brain workspace isolated
+		// so Brain cannot accidentally mutate files on its own local disk.
+		req.WorkspaceID = ""
+		workdir = ""
+		explicitWorkdir = false
+		if !remote && isolation == "" {
+			isolation = state.TaskIsolationTempDir
 		}
-		req.WorkspaceID = resolvedWSID
-		workdir = resolvedWorkdir
+	case execplane.ModeSplitRemoteTools:
+		if remote {
+			req.WorkspaceID = ""
+			workdir = ""
+			explicitWorkdir = false
+		}
+	case execplane.ModeSplitGitSync:
+		// Resolve the synced project mount on the selected Brain peer rather than Hands.
+		req.WorkspaceID = ""
+		workdir = ""
+		explicitWorkdir = false
+		if strings.TrimSpace(req.ProjectID) != "" {
+			resolvedWSID, resolvedWorkdir, projErr := h.prepareTaskProjectContext(ctx, req.ProjectID, req.FromRef, deviceID, "", "")
+			if projErr != nil {
+				return nil, projErr
+			}
+			req.WorkspaceID = resolvedWSID
+			workdir = resolvedWorkdir
+		}
+	default:
+		if strings.TrimSpace(req.ProjectID) != "" {
+			resolvedWSID, resolvedWorkdir, projErr := h.prepareTaskProjectContext(ctx, req.ProjectID, req.FromRef, deviceID, req.WorkspaceID, workdir)
+			if projErr != nil {
+				return nil, projErr
+			}
+			req.WorkspaceID = resolvedWSID
+			workdir = resolvedWorkdir
+		}
 	}
 	isComputerUseReq := strings.EqualFold(strings.TrimSpace(req.MCPRole), "computer_use") || kind == state.TaskKindDesktop
 	hasTargetRepoRef := rawProjectID != "" || rawWorkspaceID != "" || explicitWorkdir
-	autoWorktree := kind == state.TaskKindWorker && !isComputerUseReq && isolation == "" && replyToBotID == "" && hasTargetRepoRef
+	autoWorktree := kind == state.TaskKindWorker && !isComputerUseReq && decision.Mode != execplane.ModeSplitRemoteShell && isolation == "" && replyToBotID == "" && hasTargetRepoRef
 	if !remote {
 		if workdir == "" {
 			workdir = bot.Workspace
@@ -632,6 +751,8 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	}
 	h.tasksMu.Unlock()
 
+	h.recordTaskPlacement(task.ID, task.BotID, placementRec)
+
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
 		"status": state.TaskStatusQueued,
 	})
@@ -734,10 +855,11 @@ func (h *Hub) registerTaskRunLocked(task state.BotTask, hop int, req TaskSpawnRe
 	}
 	_, cancel := context.WithCancel(baseCtx)
 	run := &activeTaskRun{
-		taskID: task.ID,
-		botID:  task.BotID,
-		kind:   task.Kind,
-		hop:    hop,
+		taskID:   task.ID,
+		botID:    task.BotID,
+		kind:     task.Kind,
+		deviceID: task.DeviceID,
+		hop:      hop,
 		cancel: cancel,
 		done:   make(chan struct{}),
 		req:    req,
@@ -1544,11 +1666,21 @@ func (h *Hub) CancelTask(taskID string) (*state.BotTask, error) {
 	if cancelFn != nil {
 		cancelFn()
 	}
-	if isRemoteAgentTask(task.Kind, task.DeviceID) && h.nodes != nil {
+	placementRec, hasPlacement := h.getTaskPlacementRecord(taskID)
+	isRemoteCancel := isRemoteAgentTask(task.Kind, task.DeviceID) || (hasPlacement && !placementRec.Decision.BrainIsLocal && placementRec.Decision.BrainPeerID != "" && !strings.EqualFold(placementRec.Decision.BrainPeerID, "local"))
+	if isRemoteCancel {
+		brainID := task.DeviceID
+		if hasPlacement && !placementRec.Decision.BrainIsLocal && placementRec.Decision.BrainPeerID != "" {
+			brainID = placementRec.Decision.BrainPeerID
+		}
 		cctx, ccancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = h.nodes.CancelAgentTask(cctx, task.DeviceID, taskID, "task cancelled")
+		_ = h.remoteExecutorFor(brainID).CancelTurn(cctx, taskID, 0, "task cancelled")
 		ccancel()
 		h.removeRemoteBridge(taskID)
+	} else if localExec, ok := h.ExecPlane().Get("local"); ok {
+		cctx, ccancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = localExec.CancelTurn(cctx, taskID, 0, "task cancelled")
+		ccancel()
 	}
 	h.CancelApprovalsByTask(taskID)
 	h.CancelQuestionsByTask(taskID)
@@ -2887,22 +3019,33 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	h.recordTaskHop(bot.ID, task.ID, hop)
 	defer h.clearTaskHop(bot.ID, task.ID)
 
+	placementRec, hasPlacement := h.getTaskPlacementRecord(task.ID)
+	isRemoteBrain := isRemoteAgentTask(task.Kind, task.DeviceID) || (hasPlacement && !placementRec.Decision.BrainIsLocal && strings.TrimSpace(placementRec.Decision.BrainPeerID) != "" && !strings.EqualFold(placementRec.Decision.BrainPeerID, "local"))
+
 	role := strings.TrimSpace(req.MCPRole)
 	isComputerUse := strings.EqualFold(role, "computer_use") || task.Kind == state.TaskKindDesktop
 	canApprove := false
+	scopedDeviceID := strings.TrimSpace(task.DeviceID)
+	if hasPlacement && placementRec.Decision.IsSplit() {
+		if tid := strings.TrimSpace(placementRec.TargetDeviceID); tid != "" {
+			scopedDeviceID = tid
+		} else if hid := strings.TrimSpace(placementRec.Decision.HandsPeerID); hid != "" {
+			scopedDeviceID = hid
+		}
+	}
 	scopedTok := h.IssueScopedToken(ScopedTokenClaims{
 		BotID:      bot.ID,
 		TaskID:     task.ID,
-		DeviceID:   strings.TrimSpace(task.DeviceID),
+		DeviceID:   scopedDeviceID,
 		Role:       role,
 		CanApprove: canApprove,
 	})
 	defer h.RevokeScopedToken(scopedTok)
 
-	if isRemoteAgentTask(task.Kind, task.DeviceID) {
+	if isRemoteBrain {
 		remoteSessionID, _, remotePrompt := h.prepareTaskHarnessTurn(ctx, task, bot, prompt, "", excludeEventSeqs)
 		task.RuntimeSessionID = remoteSessionID
-		remoteEnv := make(map[string]string, len(req.ExtraEnv)+13)
+		remoteEnv := make(map[string]string, len(req.ExtraEnv)+19)
 		if session, _, _, _ := h.GetBotBrowserInfo(bot.ID); session != "" {
 			remoteEnv["AGENT_BROWSER_SESSION"] = session
 		}
@@ -2918,8 +3061,13 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		if task.Kind != "" {
 			remoteEnv["PEBBLE_TASK_KIND"] = task.Kind
 		}
-		if task.DeviceID != "" {
+		if scopedDeviceID != "" {
+			remoteEnv["PEBBLE_DEVICE_ID"] = scopedDeviceID
+		} else if task.DeviceID != "" {
 			remoteEnv["PEBBLE_DEVICE_ID"] = task.DeviceID
+		}
+		if hasPlacement {
+			applySplitPlacementEnv(remoteEnv, placementRec)
 		}
 		if pid := strings.TrimSpace(req.ProjectID); pid != "" {
 			remoteEnv["PEBBLE_PROJECT_ID"] = pid
@@ -2969,8 +3117,11 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		}
 	}
 
-	runner, err := h.registry.Get(bot.Harness)
-	if err != nil {
+	localExec, hasLocalExec := h.ExecPlane().Get("local")
+	if !hasLocalExec {
+		return nil, errors.New("local executor unavailable")
+	}
+	if _, err := h.registry.Get(bot.Harness); err != nil {
 		return nil, err
 	}
 
@@ -2991,6 +3142,11 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		var appendParts []string
 		if plat := strings.TrimSpace(subtaskPlatformInstructions(*task)); plat != "" {
 			appendParts = append(appendParts, plat)
+		}
+		if hasPlacement && placementRec.Decision.IsSplit() {
+			if splitInstr := strings.TrimSpace(buildSplitPlacementInstructions(placementRec)); splitInstr != "" {
+				appendParts = append(appendParts, splitInstr)
+			}
 		}
 		if !inBotWorkspace {
 			origBot := bot
@@ -3013,7 +3169,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	}
 
 	skipBotProfile := isComputerUse && strings.TrimSpace(req.ExtraEnv["AGENT_BROWSER_SESSION"]) != ""
-	extraEnv := make(map[string]string, len(req.ExtraEnv)+16)
+	extraEnv := make(map[string]string, len(req.ExtraEnv)+22)
 	for k, v := range h.botBrowserEnv(bot) {
 		if skipBotProfile && k == "AGENT_BROWSER_PROFILE" {
 			continue
@@ -3038,7 +3194,10 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	extraEnv["PEBBLE_HOP"] = strconv.Itoa(hop)
 	extraEnv["PEBBLE_TASK_ID"] = task.ID
 	extraEnv["PEBBLE_TASK_KIND"] = task.Kind
-	extraEnv["PEBBLE_DEVICE_ID"] = task.DeviceID
+	extraEnv["PEBBLE_DEVICE_ID"] = scopedDeviceID
+	if hasPlacement {
+		applySplitPlacementEnv(extraEnv, placementRec)
+	}
 	if pid := strings.TrimSpace(req.ProjectID); pid != "" {
 		extraEnv["PEBBLE_PROJECT_ID"] = pid
 	}
@@ -3116,6 +3275,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 
 	var (
 		res                 *harness.TurnResult
+		err                 error
 		fatalSessionRetried bool
 		transientRetries    int
 	)
@@ -3128,7 +3288,9 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 
 		streamer := h.newTaskLiveStreamer(task, "")
 
-		res, err = runner.RunTurn(turnCtx, harness.RunOptions{
+		res, err = localExec.RunTurn(turnCtx, execplane.TurnRequest{
+			TaskID:              task.ID,
+			DispatchSeq:         dispatchSeq,
 			Bot:                 bot,
 			Prompt:              effectivePrompt,
 			Attachments:         turnAttachments,

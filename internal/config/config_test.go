@@ -884,6 +884,71 @@ func TestDeviceTokensAndNodeConfigLoad(t *testing.T) {
 	}
 }
 
+func TestNodePriorityTierAndWeightConfigLoad(t *testing.T) {
+	root := t.TempDir()
+	cfgDir := filepath.Join(root, "config")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var nilNode *NodeConfig
+	if nilNode.EffectivePriorityTier() != PeerPriorityStandard || nilNode.EffectivePriorityWeight() != 60 {
+		t.Fatalf("unexpected nil NodeConfig priority defaults: tier=%q weight=%d", nilNode.EffectivePriorityTier(), nilNode.EffectivePriorityWeight())
+	}
+
+	raw := `{
+		"node": {
+			"enabled": true,
+			"id": "workstation-1",
+			"priorityTier": "PRIMARY",
+			"priorityWeight": 120
+		},
+		"bots": [{"id": "a"}]
+	}`
+	if err := os.WriteFile(filepath.Join(cfgDir, "bots.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := Load(root, "")
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if cfg.Node.PriorityTier != PeerPriorityPrimary || cfg.Node.EffectivePriorityTier() != PeerPriorityPrimary || cfg.Node.EffectivePriorityWeight() != 120 {
+		t.Fatalf("unexpected node priority config: %+v", cfg.Node)
+	}
+
+	clientOnlyRaw := `{
+		"node": {
+			"id": "phone-1",
+			"priorityTier": "client_only",
+			"priorityWeight": 50
+		},
+		"bots": [{"id": "a"}]
+	}`
+	if err := os.WriteFile(filepath.Join(cfgDir, "bots.json"), []byte(clientOnlyRaw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err = Load(root, "")
+	if err != nil {
+		t.Fatalf("Load client_only failed: %v", err)
+	}
+	if cfg.Node.EffectivePriorityTier() != PeerPriorityClientOnly || cfg.Node.EffectivePriorityWeight() != 0 {
+		t.Fatalf("client_only must always yield weight 0, got tier=%q weight=%d", cfg.Node.EffectivePriorityTier(), cfg.Node.EffectivePriorityWeight())
+	}
+
+	for _, bad := range []string{
+		`{"node": {"priorityTier": "supercomputer"}, "bots": [{"id": "a"}]}`,
+		`{"node": {"priorityWeight": -5}, "bots": [{"id": "a"}]}`,
+		`{"node": {"priorityWeight": 5000}, "bots": [{"id": "a"}]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(cfgDir, "bots.json"), []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := Load(root, ""); err == nil {
+			t.Fatalf("expected invalid node priority config %s to fail Load", bad)
+		}
+	}
+}
+
 func TestWorkspaceAntiSelfLimitationAndBalancedCoordinatorGuide(t *testing.T) {
 	root := t.TempDir()
 	ws := filepath.Join(root, "workspaces", "designer")
