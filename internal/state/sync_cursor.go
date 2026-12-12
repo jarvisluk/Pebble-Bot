@@ -124,7 +124,7 @@ func (s *Store) ExportMessagesSince(afterRowID int64, limit int) ([]SyncMessageR
 		       input_tokens, output_tokens, client_msg_id, origin_host, created_at
 		FROM messages
 		WHERE id > ?
-		ORDER BY id ASC
+		ORDER BY id ASC -- archcheck:allow
 		LIMIT ?
 	`, afterRowID, limit)
 	if err != nil {
@@ -144,6 +144,7 @@ func (s *Store) ExportMessagesSince(afterRowID int64, limit int) ([]SyncMessageR
 		); err != nil {
 			return nil, afterRowID, err
 		}
+		r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt)
 		if r.RowID > next {
 			next = r.RowID
 		}
@@ -191,7 +192,7 @@ func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 		res, err := stmt.Exec(
 			uid, r.SessionID, r.BotID, r.Turn, r.Role, r.Sender, r.Recipient,
 			r.Text, mediaJSON, r.StageJSON, toolsJSON, r.DurationMs, r.CostUSD,
-			r.InputTokens, r.OutputTokens, r.ClientMsgID, r.OriginHost, r.CreatedAt,
+			r.InputTokens, r.OutputTokens, r.ClientMsgID, r.OriginHost, NormalizeTimestampUTC(r.CreatedAt),
 		)
 		if err != nil {
 			return 0, err
@@ -401,9 +402,15 @@ func (s *Store) RecentMessagesForHandoff(botID string, limit int) ([]SyncMessage
 		SELECT id, msg_uid, session_id, bot_id, turn, role, sender, recipient,
 		       text, media_json, tools_json, duration_ms, cost_usd,
 		       input_tokens, output_tokens, client_msg_id, origin_host, created_at
-		FROM messages
-		WHERE bot_id = ? AND role IN ('user', 'assistant', 'agent_reply') AND text != ''
-		ORDER BY id DESC
+		FROM (
+			SELECT id, msg_uid, session_id, bot_id, turn, role, sender, recipient,
+			       text, media_json, tools_json, duration_ms, cost_usd,
+			       input_tokens, output_tokens, client_msg_id, origin_host,
+			       `+messageNormCreatedAtSQL+` AS created_at
+			FROM messages
+			WHERE bot_id = ? AND role IN ('user', 'assistant', 'agent_reply') AND text != ''
+		) norm
+		ORDER BY created_at DESC, id DESC
 		LIMIT ?
 	`, botID, limit)
 	if err != nil {

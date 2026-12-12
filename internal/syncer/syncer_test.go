@@ -22,7 +22,7 @@ func TestShouldSyncPathFilters(t *testing.T) {
 		"workspaces/_shared/USER.md",
 		"workspaces/assistant/AGENTS.md",
 		"workspaces/assistant/memory/notes.md",
-		"media/img_123.png",
+		"state/media/med_123_abcd.png",
 	}
 	for _, p := range allowed {
 		if !ShouldSyncPath(p) {
@@ -52,7 +52,21 @@ func TestShouldSyncPathFilters(t *testing.T) {
 		"workspaces/assistant/node_modules/pkg/index.js",
 		"workspaces/assistant/notes.conflict-macbook.md",
 		"workspaces/assistant/data.db",
+		"media/img_123.png",
+		"state/media",
+		"state/media/",
+		"state/media/../hub.db",
+		"state/media/../tailcat-identity.json",
+		"state/media/.env",
+		"state/media/.pebble/context.json",
+		"state/media/leak.db",
+		"state/media/med_1.conflict-host.png",
 		"state/hub.db",
+		"state/hub.db-wal",
+		"state/hub.db-shm",
+		"state/tailcat-identity.json",
+		"state/mirrors/repo/HEAD",
+		"state/worktrees/task1/file.go",
 		"config/bots.json",
 	}
 	for _, p := range blocked {

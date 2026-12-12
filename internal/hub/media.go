@@ -74,6 +74,10 @@ func imageExtForMIME(mimeType string) (string, bool) {
 	}
 }
 
+func (h *Hub) MediaDir() string {
+	return h.mediaDir
+}
+
 func (h *Hub) SaveOutboundImage(botWorkspace string, img OutboundImage) (state.MessageMedia, error) {
 	return h.SaveOutboundAttachment(botWorkspace, OutboundAttachment{
 		Path:       img.Path,
