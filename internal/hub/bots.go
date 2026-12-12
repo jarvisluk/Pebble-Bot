@@ -29,6 +29,7 @@ type BotStatus struct {
 	ProjectTarget         string                       `json:"projectTarget,omitempty"`
 	BrowserMode           string                       `json:"browserMode,omitempty"`
 	PermissionMode        string                       `json:"permissionMode,omitempty"`
+	WorkspaceSandbox      bool                         `json:"workspaceSandbox,omitempty"`
 	CoordinatorCanApprove *bool                        `json:"coordinatorCanApprove,omitempty"`
 	AllowedProjects       []string                     `json:"allowedProjects,omitempty"`
 	SessionContext        *config.SessionContextConfig `json:"sessionContext,omitempty"`
@@ -59,6 +60,7 @@ type CreateBotRequest struct {
 	ProjectTarget         string `json:"projectTarget,omitempty"`
 	BrowserMode           string `json:"browserMode,omitempty"`
 	PermissionMode        string   `json:"permissionMode,omitempty"`
+	WorkspaceSandbox      bool     `json:"workspaceSandbox,omitempty"`
 	CoordinatorCanApprove *bool    `json:"coordinatorCanApprove,omitempty"`
 	AllowedProjects       []string `json:"allowedProjects,omitempty"`
 }
@@ -76,6 +78,7 @@ type BotUpdate struct {
 	ProjectTarget         *string                      `json:"projectTarget,omitempty"`
 	BrowserMode           *string                      `json:"browserMode,omitempty"`
 	PermissionMode        *string                      `json:"permissionMode,omitempty"`
+	WorkspaceSandbox      *bool                        `json:"workspaceSandbox,omitempty"`
 	CoordinatorCanApprove *bool                        `json:"coordinatorCanApprove,omitempty"`
 	AllowedProjects       []string                     `json:"allowedProjects,omitzero"`
 	SessionContext        *config.SessionContextConfig `json:"sessionContext,omitempty"`
@@ -354,6 +357,7 @@ func (h *Hub) buildBotStatus(snap botLaneSnapshot) BotStatus {
 		ProjectTarget:         snap.bot.ProjectTarget,
 		BrowserMode:           snap.bot.BrowserMode,
 		PermissionMode:        snap.bot.EffectivePermissionMode(),
+		WorkspaceSandbox:      snap.bot.WorkspaceSandbox,
 		CoordinatorCanApprove: snap.bot.CoordinatorCanApprove,
 		AllowedProjects:       config.CloneAllowedProjects(snap.bot.AllowedProjects),
 		SessionContext:        snap.bot.SessionContext,
@@ -461,6 +465,9 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 	if pm != "" && !harness.CapabilitiesOf(runner).SupportsMode(pm) {
 		return nil, fmt.Errorf("harness %q does not support permission mode %q", req.Harness, pm)
 	}
+	if req.WorkspaceSandbox && !harness.CapabilitiesOf(runner).SupportsNativeSandbox {
+		return nil, fmt.Errorf("harness %q does not support native workspace sandbox", req.Harness)
+	}
 	req.PermissionMode = pm
 	allowedProjects, err := config.NormalizeAllowedProjects(req.AllowedProjects)
 	if err != nil {
@@ -497,6 +504,7 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 		ProjectTarget:         req.ProjectTarget,
 		BrowserMode:           req.BrowserMode,
 		PermissionMode:        req.PermissionMode,
+		WorkspaceSandbox:      req.WorkspaceSandbox,
 		CoordinatorCanApprove: req.CoordinatorCanApprove,
 		AllowedProjects:       config.CloneAllowedProjects(req.AllowedProjects),
 	}
@@ -543,6 +551,7 @@ type BotUpdatePreview struct {
 	Harness            string `json:"harness"`
 	Model              string `json:"model"`
 	ModelInherited     bool   `json:"modelInherited"`
+	WorkspaceSandbox   bool   `json:"workspaceSandbox,omitempty"`
 	HarnessChanged     bool   `json:"harnessChanged"`
 	SessionWillArchive bool   `json:"sessionWillArchive"`
 }
@@ -650,8 +659,12 @@ func (h *Hub) ValidateCreateBot(ctx context.Context, req CreateBotRequest, stric
 	if targetHarness == "" {
 		targetHarness = h.DefaultHarness()
 	}
-	if _, err := h.registry.Get(targetHarness); err != nil {
+	runner, err := h.registry.Get(targetHarness)
+	if err != nil {
 		return err
+	}
+	if req.WorkspaceSandbox && !harness.CapabilitiesOf(runner).SupportsNativeSandbox {
+		return fmt.Errorf("harness %q does not support native workspace sandbox", targetHarness)
 	}
 	if strict {
 		if err := h.ValidateHarnessReady(ctx, targetHarness); err != nil {
@@ -698,6 +711,20 @@ func (h *Hub) ValidateBotUpdate(ctx context.Context, botID string, upd BotUpdate
 		nextModel = tmpCfg.DefaultModelFor(nextHarness)
 	}
 
+	nextWorkspaceSandbox := bot.WorkspaceSandbox
+	if upd.WorkspaceSandbox != nil {
+		nextWorkspaceSandbox = *upd.WorkspaceSandbox
+	}
+	if runner, err := h.registry.Get(nextHarness); err == nil {
+		caps := harness.CapabilitiesOf(runner)
+		if nextWorkspaceSandbox && !caps.SupportsNativeSandbox {
+			if upd.WorkspaceSandbox != nil && *upd.WorkspaceSandbox {
+				return nil, fmt.Errorf("harness %q does not support native workspace sandbox", nextHarness)
+			}
+			nextWorkspaceSandbox = false
+		}
+	}
+
 	if strict {
 		if upd.Harness != nil {
 			if err := h.ValidateHarnessReady(ctx, nextHarness); err != nil {
@@ -718,6 +745,7 @@ func (h *Hub) ValidateBotUpdate(ctx context.Context, botID string, upd BotUpdate
 		Harness:            nextHarness,
 		Model:              nextModel,
 		ModelInherited:     nextInherited,
+		WorkspaceSandbox:   nextWorkspaceSandbox,
 		HarnessChanged:     harnessChanged,
 		SessionWillArchive: false,
 	}, nil
@@ -792,6 +820,9 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		bot.PermissionMode = pm
 		bot.AutoApprove = nil
 	}
+	if upd.WorkspaceSandbox != nil {
+		bot.WorkspaceSandbox = *upd.WorkspaceSandbox
+	}
 	if runner, err := h.registry.Get(bot.Harness); err == nil {
 		caps := harness.CapabilitiesOf(runner)
 		effPM := bot.EffectivePermissionMode()
@@ -802,6 +833,13 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 			}
 			bot.PermissionMode = config.PermissionModeAuto
 			bot.AutoApprove = nil
+		}
+		if bot.WorkspaceSandbox && !caps.SupportsNativeSandbox {
+			if upd.WorkspaceSandbox != nil && *upd.WorkspaceSandbox {
+				h.lanesMu.Unlock()
+				return nil, fmt.Errorf("harness %q does not support native workspace sandbox", bot.Harness)
+			}
+			bot.WorkspaceSandbox = false
 		}
 	}
 	if bot.ModelInherited {
@@ -822,6 +860,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 				rb.DesktopTarget = bot.DesktopTarget
 				rb.ProjectTarget = bot.ProjectTarget
 				rb.BrowserMode = bot.BrowserMode
+				rb.WorkspaceSandbox = bot.WorkspaceSandbox
 				if upd.CoordinatorCanApprove != nil {
 					rb.CoordinatorCanApprove = bot.CoordinatorCanApprove
 				}

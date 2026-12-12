@@ -4,6 +4,8 @@ import (
 	"bot-hub/internal/cachewindow"
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
+	"bot-hub/internal/durable"
+	"bot-hub/internal/eventlog"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/memory"
 	"bot-hub/internal/node"
@@ -325,6 +327,18 @@ type Hub struct {
 	probeOptsOverride func() cachewindow.ProbeOptions
 	nowFunc           func() time.Time
 	turnRetryBackoff  atomic.Pointer[func(retryIdx int) time.Duration]
+
+	execPlaneMu sync.Mutex
+	execPlane   *hubExecPlaneState
+
+	durableMu       sync.Mutex
+	durableClosed   bool
+	durableStepDB   *durable.SQLiteStepStore
+	durableEventLog *eventlog.Log
+	durableOwnsLog  bool
+	durableStepLog  durable.StepLog
+	durableEngine   *durable.Engine
+	durableLeases   map[string]durable.Lease
 }
 
 func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore, reg *harness.Registry) *Hub {
@@ -411,6 +425,8 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		probeRuns:                make(map[string]*activeHubProbe),
 		push:                     push.NewManager(cfg, store),
 		drainNotify:              make(chan struct{}, 1),
+		execPlane:                newHubExecPlaneState(),
+		durableLeases:            make(map[string]durable.Lease),
 	}
 	h.mirrors = project.NewMirrorManagerFromStateDir(h.stateDir())
 	if h.push != nil {
@@ -485,6 +501,7 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		h.startLaneLocked(cfg.Bots[i])
 		h.syncBotWorkspaceTokenLocked(&cfg.Bots[i])
 	}
+	h.initDurableRuntime()
 	h.startRippleWatchdog()
 	h.startPendingDeliveryRecovery()
 	h.startWorktreeGC()
@@ -668,6 +685,8 @@ func (h *Hub) Close() {
 	if h.memory != nil {
 		h.memory.Close()
 	}
+	h.closeExecPlane()
+	h.closeDurable()
 	if h.store != nil {
 		_ = h.store.Close()
 	}

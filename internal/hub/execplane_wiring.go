@@ -42,25 +42,37 @@ type hubExecPlaneState struct {
 	localBatteryHook   func() bool
 }
 
-var hubExecPlaneStore = struct {
-	mu    sync.Mutex
-	byHub map[*Hub]*hubExecPlaneState
-}{
-	byHub: make(map[*Hub]*hubExecPlaneState),
+func newHubExecPlaneState() *hubExecPlaneState {
+	return &hubExecPlaneState{
+		remoteExecs:    make(map[string]*execplane.RemoteNodeExecutor),
+		taskPlacements: make(map[string]taskPlacementRecord),
+	}
 }
 
 func (h *Hub) execPlaneState() *hubExecPlaneState {
-	hubExecPlaneStore.mu.Lock()
-	defer hubExecPlaneStore.mu.Unlock()
-	st := hubExecPlaneStore.byHub[h]
-	if st == nil {
-		st = &hubExecPlaneState{
-			remoteExecs:    make(map[string]*execplane.RemoteNodeExecutor),
-			taskPlacements: make(map[string]taskPlacementRecord),
-		}
-		hubExecPlaneStore.byHub[h] = st
+	h.execPlaneMu.Lock()
+	defer h.execPlaneMu.Unlock()
+	if h.execPlane == nil {
+		h.execPlane = newHubExecPlaneState()
 	}
-	return st
+	return h.execPlane
+}
+
+func (h *Hub) closeExecPlane() {
+	h.execPlaneMu.Lock()
+	st := h.execPlane
+	h.execPlane = nil
+	h.execPlaneMu.Unlock()
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	st.registry = nil
+	st.remoteBridge = nil
+	clear(st.remoteExecs)
+	clear(st.taskPlacements)
+	st.taskPlacementOrder = nil
+	st.mu.Unlock()
 }
 
 func (h *Hub) SetLocalHarnessProber(fn func(context.Context) []execplane.HarnessCap) {

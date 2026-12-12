@@ -29,6 +29,7 @@ type TurnRequest struct {
 	Ephemeral           bool
 	NoPool              bool
 	SkipWorkspaceWrites bool
+	WorkspaceSandbox    bool
 	PermissionMode      string
 	ConfigWorkspace     string
 	Workdir             string
@@ -154,6 +155,7 @@ func (e *LocalExecutor) RunTurn(ctx context.Context, req TurnRequest) (*harness.
 		Ephemeral:           req.Ephemeral,
 		NoPool:              req.NoPool,
 		SkipWorkspaceWrites: req.SkipWorkspaceWrites,
+		WorkspaceSandbox:    req.WorkspaceSandbox || req.Bot.WorkspaceSandbox,
 		PermissionMode:      req.PermissionMode,
 		ConfigWorkspace:     req.ConfigWorkspace,
 		SystemPromptAppend:  req.SystemPromptAppend,

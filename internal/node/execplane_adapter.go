@@ -137,6 +137,7 @@ func (b *RegistryBridge) StartTurn(ctx context.Context, peerID string, req execp
 		Model:              req.Bot.Model,
 		Agent:              req.Bot.Agent,
 		PermissionMode:     req.PermissionMode,
+		WorkspaceSandbox:   req.WorkspaceSandbox || req.Bot.WorkspaceSandbox,
 		SessionID:          req.SessionID,
 		Workdir:            req.Workdir,
 		WorkspaceID:        req.WorkspaceID,

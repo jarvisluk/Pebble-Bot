@@ -64,7 +64,7 @@ flowchart TB
 Pebble **will not** build or ship a custom 3-OS kernel sandbox wrapper (`crates/pebble-sandbox` using private macOS Seatbelt SPI, Linux Landlock+Seccomp+userns, and Windows AppContainer):
 
 - **Nested sandbox conflict**: Modern coding CLIs (Codex, Claude Code) ship their own OS-level sandboxes; wrapping them inside a second kernel sandbox causes Seatbelt/Landlock/seccomp nesting failures and toolchain breakage.
-- **Native CLI sandbox opt-in instead**: Pebble exposes `RunOptions.WorkspaceSandbox bool` (`internal/harness/harness.go`) and `PermissionCapabilities.SupportsNativeSandbox bool`:
+- **Native CLI sandbox opt-in instead**: Pebble exposes `BotConfig.WorkspaceSandbox` (`internal/config/config.go`, validated in `Hub.ValidateBotUpdate` / `UpdateBot` / `CreateBot` and threaded through `execplane.TurnRequest.WorkspaceSandbox` and `node.AgentStartRequest.WorkspaceSandbox` into `harness.RunOptions.WorkspaceSandbox` across both local and remote execution paths) alongside `PermissionCapabilities.SupportsNativeSandbox bool`:
   - **Codex** (`internal/harness/codex.go`, `codex_appserver.go`, `codex_turn.go`): When `PermissionMode == PermissionModeAuto && WorkspaceSandbox == true`, switch from `sandbox="danger-full-access"` to `approvalPolicy="never"`, `sandbox="workspace-write"`, `sandboxPolicyType="workspaceWrite"`, reusing Codex's built-in Seatbelt/Landlock/Windows sandbox. Default `WorkspaceSandbox == false` remains 100% backward-compatible.
   - **Claude Code** (`internal/harness/claude.go`): When `WorkspaceSandbox == true`, merge/inject `--settings '{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true}}'` alongside existing flags without breaking `--permission-mode` or `textOnly` mode.
   - **Process pool invalidation**: Per [docs/rules/orchestration-and-context.md](rules/orchestration-and-context.md) §1, `opts.WorkspaceSandbox` MUST be included in `poolEnvDigest(opts)` (`internal/harness/permission.go`) and pool match predicates so toggling immediately evicts and respawns pooled harness processes.
@@ -238,7 +238,7 @@ flowchart LR
 
 ### 3.2 `internal/eventlog` — Local-First Signed Causal Event Log, Negentropy & CAS Blobs
 
-**Files**: `internal/eventlog/{hlc,store,reconcile,blobs,projector,git_snapshot}.go`, plus `internal/state/eventlog_bridge.go`.
+**Files**: `internal/eventlog/{hlc,store,reconcile,blobs,projector,git_snapshot,mesh_sync}.go`, plus `internal/state/eventlog_bridge.go`.
 **Dependencies**: Strictly existing `go.mod` + stdlib (`modernc.org/sqlite`, `github.com/fxamacker/cbor/v2`, `crypto/ed25519`, `golang.org/x/crypto/blake2b`).
 
 #### Hybrid Logical Clock (`hlc.go`)
@@ -343,7 +343,7 @@ type Executor interface {
 
 ### 3.4 `internal/durable` — Event-Sourced Durable Task Actor & Native Sandbox Opt-In
 
-**Files**: `internal/durable/{actor,store_sqlite,types}.go`, plus native CLI sandbox opt-in in `internal/harness/{harness,permission,codex,codex_appserver,codex_turn,claude}.go`.
+**Files**: `internal/durable/{types,engine,sqlite_store,eventlog_adapter,eventlog_bridge}.go`, `internal/hub/durable_wiring.go`, plus native CLI sandbox opt-in in `internal/harness/{harness,permission,codex,codex_appserver,codex_turn,claude}.go`.
 
 #### Actor State Machine
 ```mermaid

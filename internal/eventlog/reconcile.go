@@ -519,15 +519,16 @@ func (s *reconcileSession) processIncoming(ctx context.Context, in reconcileMsg)
 	out.Events = eventsBatch
 	out.MoreToSend = len(s.pendingSendQueue) > 0
 
-	localHasWork := len(out.Ranges) > 0 || len(out.IDLists) > 0 || len(out.WantIDs) > 0 || out.MoreToSend
+	localHasWork := len(out.Ranges) > 0 || len(out.IDLists) > 0 || len(out.WantIDs) > 0 || len(out.Events) > 0 || out.MoreToSend
 
 	// Termination protocol:
 	// - If peer sent Done and we have no work left, exit without sending another frame.
 	if in.Done && !localHasWork {
 		return reconcileMsg{}, true, nil
 	}
-	// - If we have no remaining work and peer has no queued batches left, mark Done
-	//   (carrying any final Events batch) and exit after sending.
+	// - Only send Done once we have no remaining work or unacknowledged outgoing events
+	//   and the peer has no queued batches left, guaranteeing both peers have committed
+	//   all exchanged events before Reconcile returns.
 	if !localHasWork && !in.MoreToSend {
 		out.Done = true
 		return out, true, nil

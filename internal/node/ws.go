@@ -138,6 +138,7 @@ type AgentStartRequest struct {
 	Model              string             `json:"model,omitempty"`
 	Agent              string             `json:"agent,omitempty"`
 	PermissionMode     string             `json:"permissionMode,omitempty"`
+	WorkspaceSandbox   bool               `json:"workspaceSandbox,omitempty"`
 	SessionID          string             `json:"sessionId,omitempty"`
 	Workdir            string             `json:"workdir,omitempty"`
 	WorkspaceID        string             `json:"workspaceId,omitempty"`

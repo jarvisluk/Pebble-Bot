@@ -873,9 +873,10 @@ func (a *Agent) handleAgentStart(req AgentStartRequest) {
 		Workspace:      workdir,
 		Harness:        runner.Kind(),
 		Model:          strings.TrimSpace(req.Model),
-		Agent:          strings.TrimSpace(req.Agent),
-		PermissionMode: effectiveMode,
-		TimeoutSec:     req.TimeoutSec,
+		Agent:            strings.TrimSpace(req.Agent),
+		PermissionMode:   effectiveMode,
+		WorkspaceSandbox: req.WorkspaceSandbox,
+		TimeoutSec:       req.TimeoutSec,
 	}
 	if bot.ID == "" {
 		bot.ID = "remote-task"
@@ -1257,6 +1258,7 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 		PermissionMode:      effectiveMode,
 		NoPool:              true,
 		SkipWorkspaceWrites: true,
+		WorkspaceSandbox:    botCopy.WorkspaceSandbox,
 		SystemPromptAppend:  task.systemPromptAppend,
 		MCPCommand:          mcpCmd,
 		MCPEnv:              mcpEnv,

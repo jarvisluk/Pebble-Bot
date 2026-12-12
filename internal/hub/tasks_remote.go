@@ -360,6 +360,7 @@ func (h *Hub) executeRemoteBotTaskTurn(
 		Bot:                bot,
 		Prompt:             prompt,
 		SessionID:          task.RuntimeSessionID,
+		WorkspaceSandbox:   bot.WorkspaceSandbox,
 		PermissionMode:     permMode,
 		Workdir:            task.Workdir,
 		WorkspaceID:        task.WorkspaceID,

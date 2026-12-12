@@ -212,6 +212,7 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 		NoPool:                   true,
 		TextOnly:                 isTextOnly,
 		SkipWorkspaceWrites:      isTextOnly || isComputerUse,
+		WorkspaceSandbox:         bot.WorkspaceSandbox,
 		PermissionMode:           permMode,
 		PlatformInstructionsPath: platPath,
 		MCPCommand:               mcpCmd,

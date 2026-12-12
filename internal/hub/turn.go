@@ -1404,6 +1404,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			Prompt:                   effectivePrompt,
 			Attachments:              attachments,
 			SessionID:                effectiveRuntimeSessionID,
+			WorkspaceSandbox:         bot.WorkspaceSandbox,
 			PermissionMode:           bot.EffectivePermissionMode(),
 			PlatformInstructionsPath: platPath,
 			MCPCommand:               mcpCmd,

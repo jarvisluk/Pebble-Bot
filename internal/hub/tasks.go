@@ -752,6 +752,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	h.tasksMu.Unlock()
 
 	h.cacheTaskPlacement(task.ID, placementRec)
+	h.recordDurableTaskCreatedAndPlaced(task, placementRec)
 
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
 		"status": state.TaskStatusQueued,
@@ -1684,6 +1685,7 @@ func (h *Hub) CancelTask(taskID string) (*state.BotTask, error) {
 	}
 	h.CancelApprovalsByTask(taskID)
 	h.CancelQuestionsByTask(taskID)
+	h.cancelDurableTask(taskID, "task cancelled")
 	h.clearTaskSessionAllow(task.BotID, taskID)
 	if h.desktop != nil {
 		h.desktop.CancelTakeoversByTask(taskID)
@@ -2311,6 +2313,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 	}
 	defer cancel()
 
+	durableRun := h.beginDurableTaskRun(taskCtx, task, isFollowUp)
+	defer durableRun.close()
+
 	if !isFollowUp && len(task.DependsOn) > 0 {
 		if err := h.waitForTaskDependencies(taskCtx, task); err != nil {
 			dropped := run.markFinishing()
@@ -2344,7 +2349,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			if preserved > 0 {
 				errMsg = fmt.Sprintf("%s (%d queued follow-up message(s) preserved)", errMsg, preserved)
 			}
-			h.finalizeTaskFailed(&task, errMsg, run, req, run.hop, dispatchSeq, preserved)
+			if h.finalizeTaskFailed(&task, errMsg, run, req, run.hop, dispatchSeq, preserved) {
+				durableRun.finishFailed(errMsg)
+			}
 			return
 		}
 	}
@@ -2499,8 +2506,15 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		}
 		turnStartedAt := time.Now().UTC()
 		started := time.Now()
+		durableStepSeq := durableRun.beginTurnStep("harness_turn", durableTurnStepInput{
+			Harness:  executedHarness,
+			Model:    executedModel,
+			DeviceID: task.DeviceID,
+			FollowUp: turnFollowUp,
+		})
 		res, err := h.executeBotTaskTurn(taskCtx, &task, prompt, turnAttachments, req, run.hop, turnFollowUp, dispatchSeq, excludeEventSeqs)
 		elapsedMs := time.Since(started).Milliseconds()
+		durableRun.completeTurnStep(durableStepSeq, res, err)
 
 		var turnCost float64
 		if res != nil {
@@ -2609,11 +2623,14 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 				}
 				return
 			}
-			if h.finalizeTaskFailed(&task, errMsg, run, req, run.hop, dispatchSeq, preserved) && task.RippleID != "" {
-				failedTask := task
-				postCleanup = append(postCleanup, func() {
-					h.notifyRippleWorkerFailed(failedTask, errMsg)
-				})
+			if h.finalizeTaskFailed(&task, errMsg, run, req, run.hop, dispatchSeq, preserved) {
+				durableRun.finishFailed(errMsg)
+				if task.RippleID != "" {
+					failedTask := task
+					postCleanup = append(postCleanup, func() {
+						h.notifyRippleWorkerFailed(failedTask, errMsg)
+					})
+				}
 			}
 			return
 		}
@@ -2796,6 +2813,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		log.Printf("[tasks] fenced out persisting completed task=%s dispatchSeq=%d err=%v", task.ID, dispatchSeq, uErr)
 		return
 	}
+	durableRun.finishCompleted(task.Output)
 
 	if isRemoteAgentTask(task.Kind, task.DeviceID) {
 		if task.Kind != state.TaskKindWorker {
@@ -2843,6 +2861,7 @@ func (h *Hub) finalizeTaskCancelled(task *state.BotTask, run *activeTaskRun, req
 		_, _ = h.store.MarkDeliveriesDead(state.DeliveryTargetTask, task.ID)
 	}
 	h.removeRemoteBridge(task.ID)
+	h.cancelDurableTask(task.ID, "task cancelled")
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
 		"status": state.TaskStatusCancelled,
 	})
@@ -3301,6 +3320,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			Ephemeral:           ephemeral,
 			NoPool:              true,
 			SkipWorkspaceWrites: skipWorkspaceWrites,
+			WorkspaceSandbox:    bot.WorkspaceSandbox,
 			PermissionMode:      permMode,
 			ConfigWorkspace:     origWorkspace,
 			SystemPromptAppend:  sysPromptAppend,

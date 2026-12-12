@@ -156,6 +156,7 @@ type BotConfig struct {
 	Agent                 string                `json:"agent,omitempty"`
 	AutoApprove           *bool                 `json:"autoApprove,omitempty"`
 	PermissionMode        string                `json:"permissionMode,omitempty"`
+	WorkspaceSandbox      bool                  `json:"workspaceSandbox,omitempty"`
 	TimeoutSec            int                   `json:"timeoutSec,omitempty"`
 	PrivateSessions       bool                  `json:"privateSessions,omitempty"`
 	DesktopTarget         string                `json:"desktopTarget,omitempty"`

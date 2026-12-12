@@ -138,12 +138,12 @@ pebble/
   <tr>
     <td><code>claude</code></td>
     <td>Claude Code</td>
-    <td>每个 Bot 维持常驻 <code>claude -p --input-format stream-json</code> 进程，自动桥接 <code>CLAUDE.md</code> → <code>@AGENTS.md</code> 并按进程注入 MCP 与系统提示词。</td>
+    <td>每个 Bot 维持常驻 <code>claude -p --input-format stream-json</code> 进程，自动桥接 <code>CLAUDE.md</code> → <code>@AGENTS.md</code>，按进程注入 MCP 与系统提示词，并支持可选原生 CLI 工作区沙箱（<code>workspaceSandbox</code>）。</td>
   </tr>
   <tr>
     <td><code>codex</code></td>
     <td>Codex</td>
-    <td>每个 Bot 池化复用 <code>codex app-server --stdio</code> JSON-RPC 2.0 进程（支持 <code>codex exec --json</code> 回退），支持交互式审批、提问与上下文压缩。</td>
+    <td>每个 Bot 池化复用 <code>codex app-server --stdio</code> JSON-RPC 2.0 进程（支持 <code>codex exec --json</code> 回退），支持交互式审批、提问、上下文压缩与可选原生工作区沙箱（<code>workspaceSandbox</code> → <code>workspace-write</code>）。</td>
   </tr>
   <tr>
     <td><code>pi</code></td>
@@ -308,7 +308,7 @@ macOS 桌面端采用「系统 `PATH` 优先、App 内置 `Contents/Resources/bi
 - `GET  /api/bots`（或 `/api/status`）：查看所有 Bot 状态与会话统计
 - `POST /api/bots`：热创建新 Bot
 - `GET  /api/bots/{id}`：查看 Bot 详情与 `AGENTS.md` 全文
-- `PATCH /api/bots/{id}`：在线修改 Bot 名称、简介、Harness、模型、绑定屏幕或焦点项目（`projectTarget`）
+- `PATCH /api/bots/{id}`：在线修改 Bot 名称、简介、Harness、模型、权限模式、可选原生工作区沙箱（`workspaceSandbox`，支持 `codex` / `claude`）、绑定屏幕或焦点项目（`projectTarget`）
 - `GET  /api/projects/{id}/context`、`GET /api/project-context`：从本地挂载、远端节点或 Hub 裸仓库镜像读取项目的 `AGENTS.md`/`CLAUDE.md`、规则、技能、子代理与关键文档索引
 - `GET  /api/bots/{id}/messages`：获取持久化聊天记录（支持 `?limit=`）
 - `POST /api/bots/{id}/message`：发送消息（支持 `fromBotId` / `hop` 跨 Bot 调用）
@@ -338,6 +338,10 @@ macOS 桌面端采用「系统 `PATH` 优先、App 内置 `Contents/Resources/bi
   <tr>
     <td><a href="DESIGN.md"><code>DESIGN.md</code></a></td>
     <td>Web UI 与桌面端共用的视觉系统、颜色 Token、圆角间距与动效规范。</td>
+  </tr>
+  <tr>
+    <td><a href="docs/peer-capability-mesh.md"><code>docs/peer-capability-mesh.md</code></a></td>
+    <td>对称 Peer Capability Mesh 架构规范（QUIC P2P 网格、签名 HLC 事件日志、零代理路由、持久化任务状态机与原生 CLI 工作区沙箱）。</td>
   </tr>
   <tr>
     <td><a href="config/bots.example.json"><code>config/bots.example.json</code></a></td>

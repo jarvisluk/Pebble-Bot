@@ -86,6 +86,7 @@ pebble bot update --harness <harness> --inherit-model
 - **Model ID Format**: Always copy model IDs verbatim from `pebble settings models --harness <h>`.
 - **Empty Inherited Fallback**: On `opencode` and `pi`, using `--inherit-model` when the hub default resolves to `""` preserves the existing session's current model until the session rotates or restarts.
 - **Harness Switch Preserves Logical Session**: Changing `harness` via `pebble bot update --harness <h>` keeps the active logical session open and binds the new harness runtime on the next turn with incremental handoff of recent messages (use `recall_session` only if older earlier-session context is needed).
+- **Native CLI Workspace Sandbox (`--workspace-sandbox`)**: Opt-in per-bot flag (`config.BotConfig.WorkspaceSandbox`) validated by `Hub.ValidateBotUpdate` against `PermissionCapabilities.SupportsNativeSandbox`. Supported on `codex` (`workspace-write` Seatbelt/Landlock) and `claude` (Claude Code native sandbox); explicitly enabling it on unsupported harnesses is rejected, and switching to a non-supporting harness without passing `--workspace-sandbox` clears it cleanly.
 
 ## Global Settings (Admin-Only)
 
@@ -174,8 +175,8 @@ By default (`PEBBLE_MCP_TOOLSET=core`, when unset), `tools/list` exposes **10 co
 - **Bots**:
   - `pebble bot list`
   - `pebble bot get [--id <id>]`
-  - `pebble bot create --id <id> --name <name> [--description ...] [--avatar blob|pebble-1..pebble-7] [--color #rrggbb] [--instructions "..." | --instructions-file <path>] [--harness <h>] [--model <m>] [--private-sessions] [--desktop-target <t>] [--project-target <p[@node]>] [--browser-mode auto|isolated|attach] [--force]`
-  - `pebble bot update [--id <id>] [--name ...] [--description ...] [--avatar ...] [--color ...] [--instructions "..." | --instructions-file <path>] [--harness <h>] [--model <m> | --inherit-model] [--private-sessions] [--desktop-target <t>] [--project-target <p[@node]> | --clear-project-target] [--browser-mode auto|isolated|attach] [--dry-run] [--force]`
+  - `pebble bot create --id <id> --name <name> [--description ...] [--avatar blob|pebble-1..pebble-7] [--color #rrggbb] [--instructions "..." | --instructions-file <path>] [--harness <h>] [--model <m>] [--private-sessions] [--desktop-target <t>] [--project-target <p[@node]>] [--browser-mode auto|isolated|attach] [--permission-mode auto|ask|plan] [--workspace-sandbox] [--force]`
+  - `pebble bot update [--id <id>] [--name ...] [--description ...] [--avatar ...] [--color ...] [--instructions "..." | --instructions-file <path>] [--harness <h>] [--model <m> | --inherit-model] [--private-sessions] [--desktop-target <t>] [--project-target <p[@node]> | --clear-project-target] [--browser-mode auto|isolated|attach] [--permission-mode auto|ask|plan] [--workspace-sandbox=true|false] [--dry-run] [--force]`
   - `pebble bot delete --id <id> [--confirm-self]`
   - `pebble bot message --id <target-bot> --message "..." [--async]`
   - `pebble bot send [--id <id>] [--text "..."] [--image <path>] [--file <path>]`
