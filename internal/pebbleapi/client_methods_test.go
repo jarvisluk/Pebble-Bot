@@ -485,8 +485,11 @@ func TestClientBotsMemoryOpsSessionsTasksMethods(t *testing.T) {
 	if _, err := c.SpawnTask(ctx, TaskSpawnRequest{}); err == nil {
 		t.Fatal("expected SpawnTask empty prompt error")
 	}
-	if readOut, err := c.ReadTask(ctx, TaskReadRequest{TaskID: "tsk_1", AfterSeq: 2, Limit: 50}); err != nil || !strings.Contains(string(readOut), `"events"`) {
-		t.Fatalf("ReadTask failed: out=%s err=%v", readOut, err)
+	if readOut, err := c.ReadTask(ctx, TaskReadRequest{TaskID: "tsk_1", AfterSeq: 2, Limit: 50}); err != nil || !strings.Contains(string(readOut), `"events"`) || !strings.Contains(lastPath, "excludeChunks=1") {
+		t.Fatalf("ReadTask failed: path=%q out=%s err=%v", lastPath, readOut, err)
+	}
+	if readOut, err := c.ReadTask(ctx, TaskReadRequest{TaskID: "tsk_1", IncludeChunks: true}); err != nil || !strings.Contains(string(readOut), `"events"`) || strings.Contains(lastPath, "excludeChunks") {
+		t.Fatalf("ReadTask IncludeChunks=true failed: path=%q out=%s err=%v", lastPath, readOut, err)
 	}
 	if _, err := c.ReadTask(ctx, TaskReadRequest{}); err == nil {
 		t.Fatal("expected ReadTask empty taskID error")

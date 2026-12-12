@@ -291,14 +291,15 @@ func (h *Hub) buildTurnPromptForSession(bot config.BotConfig, prompt string, isF
 				if prev.LastError != "" {
 					details = append(details, fmt.Sprintf("lastError=%q", firstLineSummary(prev.LastError, 120)))
 				}
-				if prev.HandoffNote != "" {
-					details = append(details, fmt.Sprintf("handoff=%q", firstLineSummary(prev.HandoffNote, 120)))
-				}
+				handoffBlock := formatHandoffNoteBlock(prev.HandoffNote)
 				if len(recentMsgs) > 0 {
 					prefixParts = append(prefixParts, fmt.Sprintf(
 						"[System Note: New session started. Previous session %s (%s) is archived. Recent messages are seeded below; use search_history to search older history. Use recall_session if you need prior context.]",
 						prev.ID, strings.Join(details, ", "),
 					))
+					if handoffBlock != "" {
+						prefixParts = append(prefixParts, handoffBlock)
+					}
 					if block := formatRecentSeedMessages(recentMsgs, sc.EffectiveSeedMaxChars()); block != "" {
 						prefixParts = append(prefixParts, block)
 					}
@@ -307,6 +308,9 @@ func (h *Hub) buildTurnPromptForSession(bot config.BotConfig, prompt string, isF
 						"[System Note: New session started. Previous session %s (%s) is archived. Use search_history to search older history. Use recall_session if you need prior context.]",
 						prev.ID, strings.Join(details, ", "),
 					))
+					if handoffBlock != "" {
+						prefixParts = append(prefixParts, handoffBlock)
+					}
 				}
 			} else if len(recentMsgs) > 0 {
 				prefixParts = append(prefixParts, "[System Note: Cross-host session handoff — fresh runtime session seeded with recent conversation. Search older history with search_history and expand sessions with recall_session.]")
@@ -333,7 +337,23 @@ func (h *Hub) buildTurnPromptForSession(bot config.BotConfig, prompt string, isF
 	return strings.Join(prefixParts, "\n\n") + "\n\n" + prompt
 }
 
-const seedMessageMaxRunes = 2500
+const (
+	seedMessageMaxRunes     = 2500
+	maxHandoffNoteSeedRunes = 4000
+)
+
+func formatHandoffNoteBlock(note string) string {
+	note = strings.TrimSpace(note)
+	if note == "" {
+		return ""
+	}
+	truncated := utf8.RuneCountInString(note) > maxHandoffNoteSeedRunes
+	body := truncateRunes(note, maxHandoffNoteSeedRunes)
+	if truncated {
+		body += "\n[Handoff note truncated; use recall_session if you need full prior context.]"
+	}
+	return "[Previous session handoff note]\n" + body
+}
 
 func (h *Hub) loadRecentSeedMessages(botID string, limit int, excludeMsgID string) []state.ChatMessage {
 	if h.store == nil || limit <= 0 {

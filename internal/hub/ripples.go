@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
 	"context"
 	"crypto/rand"
@@ -156,23 +157,11 @@ func isRippleQuotaError(err error) bool {
 	if err == nil {
 		return false
 	}
-	msg := strings.ToLower(err.Error())
-	for _, needle := range []string{
-		"quota",
-		"rate limit",
-		"rate_limit",
-		"too many requests",
-		"429",
-		"insufficient_quota",
-		"resource_exhausted",
-		"credit balance",
-		"usage limit",
-	} {
-		if strings.Contains(msg, needle) {
-			return true
-		}
+	var ce harness.ClassifiedError
+	if errors.As(err, &ce) && ce.Kind != harness.ErrorKindNone {
+		return ce.Kind == harness.ErrorKindUsageLimit
 	}
-	return false
+	return harness.ClassifyError(err, "").Kind == harness.ErrorKindUsageLimit
 }
 
 func (h *Hub) hydrateRipple(r state.Ripple, includeMembers bool) state.Ripple {
@@ -1280,16 +1269,20 @@ func (h *Hub) PostRippleBoard(ctx context.Context, rippleID string, req RipplePo
 			if pend, pErr := h.store.ListPendingDeliveries(state.DeliveryTargetTask, authorID, 1); pErr == nil && len(pend) > 0 {
 				hasUnreadOther = true
 			}
-			if !hasUnreadOther {
-				if between, bErr := h.store.ListRipplePosts(r.ID, state.RipplePostFilter{AfterSeq: t.LastReadSeq, Limit: 50}); bErr == nil {
+			if !hasUnreadOther && post.Seq-1 > t.LastReadSeq {
+				const scanLimit = 50
+				between, bErr := h.store.ListRipplePosts(r.ID, state.RipplePostFilter{AfterSeq: t.LastReadSeq, UpToSeq: post.Seq - 1, Limit: scanLimit})
+				if bErr != nil {
+					hasUnreadOther = true
+				} else {
 					for _, bp := range between {
-						if bp.Seq >= post.Seq {
-							break
-						}
 						if bp.AuthorID != authorID {
 							hasUnreadOther = true
 							break
 						}
+					}
+					if !hasUnreadOther && len(between) == scanLimit && between[len(between)-1].Seq < post.Seq-1 {
+						hasUnreadOther = true
 					}
 				}
 			}
@@ -1299,14 +1292,20 @@ func (h *Hub) PostRippleBoard(ctx context.Context, rippleID string, req RipplePo
 		}
 	} else if authorKind == state.RippleAuthorCoordinator && post.Seq > r.CoordinatorReadSeq {
 		hasUnreadOther := false
-		if between, bErr := h.store.ListRipplePosts(r.ID, state.RipplePostFilter{AfterSeq: r.CoordinatorReadSeq, Limit: 50}); bErr == nil {
-			for _, bp := range between {
-				if bp.Seq >= post.Seq {
-					break
+		if post.Seq-1 > r.CoordinatorReadSeq {
+			const scanLimit = 50
+			between, bErr := h.store.ListRipplePosts(r.ID, state.RipplePostFilter{AfterSeq: r.CoordinatorReadSeq, UpToSeq: post.Seq - 1, Limit: scanLimit})
+			if bErr != nil {
+				hasUnreadOther = true
+			} else {
+				for _, bp := range between {
+					if bp.AuthorKind != state.RippleAuthorCoordinator {
+						hasUnreadOther = true
+						break
+					}
 				}
-				if bp.AuthorKind != state.RippleAuthorCoordinator {
+				if !hasUnreadOther && len(between) == scanLimit && between[len(between)-1].Seq < post.Seq-1 {
 					hasUnreadOther = true
-					break
 				}
 			}
 		}
@@ -1417,20 +1416,45 @@ func (h *Hub) routeRipplePostWakeups(ctx context.Context, r state.Ripple, post s
 	}
 }
 
+const maxRippleUnreadDigestPosts = 50
+
 func (h *Hub) buildRippleUnreadDigest(r state.Ripple, afterSeq, upToSeq int64) string {
-	return h.buildRippleUnreadDigestForMember(r, afterSeq, upToSeq, "")
+	digest, _ := h.buildRippleUnreadDigestForMember(r, afterSeq, upToSeq, "")
+	return digest
 }
 
-func (h *Hub) buildRippleUnreadDigestForMember(r state.Ripple, afterSeq, upToSeq int64, selfTaskID string) string {
-	posts, err := h.store.ListRipplePosts(r.ID, state.RipplePostFilter{AfterSeq: afterSeq, Limit: 50})
+func (h *Hub) buildRippleUnreadDigestForMember(r state.Ripple, afterSeq, upToSeq int64, selfTaskID string) (string, int64) {
+	fallback := fmt.Sprintf("[Ripple %s board update #%d] Check the board (`pebble ripple read --id %s`) and respond via `pebble ripple post --id %s --body \"...\"`.", r.ID, upToSeq, r.ID, r.ID)
+	if h.store == nil {
+		return fallback, 0
+	}
+	posts, err := h.store.ListRipplePosts(r.ID, state.RipplePostFilter{
+		AfterSeq: afterSeq,
+		UpToSeq:  upToSeq,
+		Latest:   true,
+		Limit:    maxRippleUnreadDigestPosts + 1,
+	})
 	if err != nil || len(posts) == 0 {
-		return fmt.Sprintf("[Ripple %s board update #%d] Check the board (`pebble ripple read --id %s`) and respond via `pebble ripple post --id %s --body \"...\"`.", r.ID, upToSeq, r.ID, r.ID)
+		return fallback, 0
+	}
+	omitted := 0
+	if len(posts) > maxRippleUnreadDigestPosts {
+		posts = posts[len(posts)-maxRippleUnreadDigestPosts:]
+		if n, cerr := h.store.CountRipplePostsInRange(r.ID, afterSeq, posts[0].Seq-1); cerr == nil && n > 0 {
+			omitted = n
+		} else {
+			omitted = 1
+		}
 	}
 	var lines []string
 	lines = append(lines, fmt.Sprintf("[Ripple Board Updates: %s (id=%s)]", r.Title, r.ID))
+	if omitted > 0 {
+		lines = append(lines, fmt.Sprintf("[... %d earlier unread post(s) omitted; run `pebble ripple read --id %s --after-seq %d` to inspect earlier messages]", omitted, r.ID, afterSeq))
+	}
 	included := 0
+	var deliveredSeq int64
 	for _, p := range posts {
-		if p.Seq > upToSeq {
+		if upToSeq > 0 && p.Seq > upToSeq {
 			break
 		}
 		if selfTaskID != "" && p.AuthorID == selfTaskID {
@@ -1446,12 +1470,15 @@ func (h *Hub) buildRippleUnreadDigestForMember(r state.Ripple, afterSeq, upToSeq
 		}
 		lines = append(lines, fmt.Sprintf("#%d [@%s%s | %s]:\n%s", p.Seq, p.AuthorAlias, mStr, p.Kind, truncateRunes(strings.TrimSpace(p.Body), 2000)))
 		included++
+		if p.Seq > deliveredSeq {
+			deliveredSeq = p.Seq
+		}
 	}
 	if included == 0 {
-		return fmt.Sprintf("[Ripple %s board update #%d] Check the board (`pebble ripple read --id %s`) and respond via `pebble ripple post --id %s --body \"...\"`.", r.ID, upToSeq, r.ID, r.ID)
+		return fallback, 0
 	}
 	lines = append(lines, fmt.Sprintf("Respond on the board via `pebble ripple post --id %s --body \"...\"` mentioning `@coordinator` or the relevant teammate.", r.ID))
-	return strings.Join(lines, "\n\n")
+	return strings.Join(lines, "\n\n"), deliveredSeq
 }
 
 func (h *Hub) wakeRippleCoordinator(r state.Ripple, latest state.RipplePost) {
@@ -1461,7 +1488,7 @@ func (h *Hub) wakeRippleCoordinator(r state.Ripple, latest state.RipplePost) {
 	if fresh, found, ferr := h.store.GetRipple(r.ID); ferr == nil && found && fresh.CoordinatorReadSeq > r.CoordinatorReadSeq {
 		r.CoordinatorReadSeq = fresh.CoordinatorReadSeq
 	}
-	digest := h.buildRippleUnreadDigest(r, r.CoordinatorReadSeq, latest.Seq)
+	digest, deliveredSeq := h.buildRippleUnreadDigestForMember(r, r.CoordinatorReadSeq, latest.Seq, "")
 	coordinatorPrompt := fmt.Sprintf(
 		"%s\n\n[Coordinator Reminder: You are coordinating Ripple %s (%s). Review board updates, inspect diffs (`pebble ripple diff --id %s --alias <worker>`), delegate follow-ups or verification on the board (`pebble ripple post --id %s --body \"...\"`), land verified worktrees (`pebble ripple land --id %s --alias <worker> --remove-worktree`), and close the Ripple (`pebble ripple close --id %s --cleanup-worktrees`) before reporting to the user via `send_message`.]",
 		digest, r.ID, r.Title, r.ID, r.ID, r.ID, r.ID,
@@ -1470,14 +1497,16 @@ func (h *Hub) wakeRippleCoordinator(r state.Ripple, latest state.RipplePost) {
 		log.Printf("[ripple] wake coordinator bot=%s for ripple=%s failed: %v", r.BotID, r.ID, err)
 		return
 	}
-	if cur, ok, err := h.store.GetRipple(r.ID); err == nil && ok {
-		if latest.Seq > cur.CoordinatorReadSeq {
-			cur.CoordinatorReadSeq = latest.Seq
-			_ = h.store.UpdateRipple(cur)
+	if deliveredSeq > 0 {
+		if cur, ok, err := h.store.GetRipple(r.ID); err == nil && ok {
+			if deliveredSeq > cur.CoordinatorReadSeq {
+				cur.CoordinatorReadSeq = deliveredSeq
+				_ = h.store.UpdateRipple(cur)
+			}
+		} else if deliveredSeq > r.CoordinatorReadSeq {
+			r.CoordinatorReadSeq = deliveredSeq
+			_ = h.store.UpdateRipple(r)
 		}
-	} else if latest.Seq > r.CoordinatorReadSeq {
-		r.CoordinatorReadSeq = latest.Seq
-		_ = h.store.UpdateRipple(r)
 	}
 }
 
