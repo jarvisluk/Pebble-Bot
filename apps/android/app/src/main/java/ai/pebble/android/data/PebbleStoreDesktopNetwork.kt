@@ -267,7 +267,23 @@ internal suspend fun PebbleStore.reportViewerFocusImpl(
 internal suspend fun PebbleStore.fetchClusterStatusImpl(): ClusterStatus {
     val st = api.call<ClusterStatus>("/api/cluster/status")
     clusterStatus = st
+    st.mesh?.let { meshStatus = it }
     return st
+}
+
+internal suspend fun PebbleStore.refreshMeshStatusImpl(): MeshStatus? {
+    if (baseURL.isEmpty()) return null
+    return try {
+        val st = api.getMeshStatus()
+        meshStatus = st
+        st
+    } catch (err: HubException) {
+        if (err.isUnsupportedCapability) {
+            null
+        } else {
+            throw err
+        }
+    }
 }
 
 internal suspend fun PebbleStore.previewClusterJoinImpl(
@@ -345,6 +361,15 @@ internal fun PebbleStore.harnessInfoImpl(id: String?): HarnessInfo? {
     if (id.isNullOrEmpty()) return null
     return settings?.harnesses?.firstOrNull { it.id == id }
 }
+
+internal fun supportsNativeSandboxFor(settings: SettingsData?, harnessId: String?): Boolean {
+    val clean = harnessId?.trim().orEmpty()
+    if (clean.isEmpty()) return false
+    return settings?.harnesses?.firstOrNull { it.id == clean }?.supportsNativeSandbox == true
+}
+
+internal fun PebbleStore.supportsNativeSandboxImpl(harnessId: String?): Boolean =
+    supportsNativeSandboxFor(settings, harnessId)
 
 internal val CANONICAL_PERMISSION_MODES: List<String> = listOf("auto", "ask", "plan")
 

@@ -66,6 +66,7 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile) {
     dismissedCompatProto = 0
     updateStatus = null
     updateChecking = false
+    meshStatus = null
     cacheWindowProfiles = emptyList()
     activeCacheProbes = emptyList()
     lastCacheProbeEvent = null
@@ -253,7 +254,14 @@ private suspend fun PebbleStore.connectEndpoint(
                     }
             }
         }
-        scope.launch { runCatching { client.call<SettingsData>("/api/settings") }.getOrNull()?.let { if (seq == connSeq) settings = it } }
+        scope.launch {
+            runCatching { client.call<SettingsData>("/api/settings") }.getOrNull()?.let {
+                if (seq == connSeq) {
+                    settings = it
+                    it.mesh?.let { m -> meshStatus = m }
+                }
+            }
+        }
         scope.launch { runCatching { client.call<NodesResp>("/api/nodes") }.getOrNull()?.nodes?.let { if (seq == connSeq) nodes = it } }
         scope.launch { runCatching { client.call<TailcatStatus>("/api/tailcat") }.getOrNull()?.let { if (seq == connSeq) tailcat = it } }
         scope.launch { runCatching { client.call<HostTailscaleStatus>("/api/tailscale") }.getOrNull()?.let { if (seq == connSeq) hostTailscale = it } }
@@ -385,7 +393,14 @@ internal suspend fun PebbleStore.resyncSnapshotImpl(url: String, tok: String, se
             }
         }
     }
-    scope.launch { runCatching { client.call<SettingsData>("/api/settings") }.getOrNull()?.let { if (seq == connSeq) settings = it } }
+    scope.launch {
+        runCatching { client.call<SettingsData>("/api/settings") }.getOrNull()?.let {
+            if (seq == connSeq) {
+                settings = it
+                it.mesh?.let { m -> meshStatus = m }
+            }
+        }
+    }
     scope.launch { runCatching { client.call<ApprovalsResp>("/api/approvals") }.getOrNull()?.items?.let { if (seq == connSeq) approvals = it } }
     scope.launch { runCatching { client.call<QuestionsResp>("/api/questions") }.getOrNull()?.items?.let { if (seq == connSeq) questions = it } }
     scope.launch { runCatching { client.call<TakeoversResp>("/api/desktop/takeovers") }.getOrNull()?.items?.let { if (seq == connSeq) takeovers = it } }

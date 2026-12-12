@@ -69,6 +69,8 @@ internal fun BotTechDetailsCard(
     onEditModelChange: (String) -> Unit,
     editPermMode: String,
     onEditPermModeChange: (String) -> Unit,
+    editWorkspaceSandbox: Boolean,
+    onEditWorkspaceSandboxChange: (Boolean) -> Unit,
     editDesktopTarget: String,
     onEditDesktopTargetChange: (String) -> Unit,
     editProjectTarget: String,
@@ -146,6 +148,9 @@ internal fun BotTechDetailsCard(
                                             onEditHarnessChange(h.id)
                                             onEditModelChange("")
                                             onEditPermModeChange(store.clampPermissionMode(editPermMode, h.id))
+                                            if (!store.supportsNativeSandbox(h.id)) {
+                                                onEditWorkspaceSandboxChange(false)
+                                            }
                                             scope.launch { runCatching { store.loadModels(h.id) } }
                                         }
                                     },
@@ -247,6 +252,31 @@ internal fun BotTechDetailsCard(
                             }
                             Text(store.t("permDesc_$activePermMode"), color = p.mute, fontSize = PebbleFont.caption)
                         }
+                    }
+                    val sandboxSupported = store.supportsNativeSandbox(editHarness)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = store.t("botWorkspaceSandbox"),
+                                color = if (sandboxSupported) p.text else p.mute,
+                                fontSize = PebbleFont.body,
+                                modifier = Modifier.weight(1f),
+                            )
+                            PebbleSwitch(
+                                checked = sandboxSupported && editWorkspaceSandbox,
+                                enabled = sandboxSupported,
+                                onCheckedChange = { onEditWorkspaceSandboxChange(it) },
+                            )
+                        }
+                        Text(
+                            text = store.t(if (sandboxSupported) "botWorkspaceSandboxHint" else "botWorkspaceSandboxUnsupported"),
+                            color = p.mute,
+                            fontSize = PebbleFont.caption,
+                        )
                     }
                     val archivedText = store.t("archivedCount", mapOf("n" to (active?.archivedSessions ?: 0))) +
                         if (active?.privateSessions == true) store.t("privateTag") else ""

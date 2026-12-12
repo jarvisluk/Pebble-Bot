@@ -29,6 +29,8 @@ import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.BotTask
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.Ripple
+import ai.pebble.android.ui.chat.CompactRoutingBadge
+import ai.pebble.android.ui.chat.formatTaskRouting
 import ai.pebble.android.ui.chat.rippleStatusColors
 import ai.pebble.android.ui.chat.rippleStatusText
 import ai.pebble.android.ui.chat.taskDeviceLabel
@@ -285,8 +287,12 @@ internal fun StageNewTabView(
 
                     launcherTasks.forEach { task ->
                         val (fg, bg) = taskStatusColors(task.status, p)
+                        val routing = formatTaskRouting(task.placement, task.deviceId, store.nodes, store::t)
                         val dev = taskDeviceLabel(task.deviceId, store.nodes) ?: store.t("taskDeviceLocal")
-                        val meta = listOfNotNull(dev, task.harness?.takeIf { it.isNotEmpty() }).joinToString(" · ")
+                        val meta = listOfNotNull(
+                            routing?.summary?.takeIf { it != routing.badgeText } ?: if (routing == null) dev else null,
+                            task.harness?.takeIf { it.isNotEmpty() },
+                        ).joinToString(" · ")
                         val shape = RoundedCornerShape(16.dp)
                         Row(
                             modifier = Modifier
@@ -315,7 +321,7 @@ internal fun StageNewTabView(
                             }
                             Column(
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
                                 Text(
                                     text = task.displayTitle,
@@ -325,14 +331,25 @@ internal fun StageNewTabView(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (meta.isNotEmpty()) {
-                                    Text(
-                                        text = meta,
-                                        color = p.text2,
-                                        fontSize = PebbleFont.caption,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                if (routing != null || meta.isNotEmpty()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        if (routing != null) {
+                                            CompactRoutingBadge(routing)
+                                        }
+                                        if (meta.isNotEmpty()) {
+                                            Text(
+                                                text = meta,
+                                                color = p.text2,
+                                                fontSize = PebbleFont.caption,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                             TagPill(taskStatusText(task.status, store), bg, fg)

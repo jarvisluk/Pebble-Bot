@@ -488,14 +488,19 @@ internal fun PebbleStore.hydrateTaskLiveState(task: BotTask) {
 internal fun PebbleStore.upsertBotTaskImpl(task: BotTask) {
     val list = tasks[task.botId].orEmpty().toMutableList()
     val idx = list.indexOfFirst { it.id == task.id }
-    if (idx >= 0) {
-        list[idx] = task
+    val merged = if (idx >= 0 && task.placement == null && list[idx].placement != null) {
+        task.copy(placement = list[idx].placement)
     } else {
-        list.add(0, task)
+        task
+    }
+    if (idx >= 0) {
+        list[idx] = merged
+    } else {
+        list.add(0, merged)
     }
     tasks[task.botId] = list
-    hydrateTaskLiveState(task)
-    cloneActivity.onTaskUpserted(task)
+    hydrateTaskLiveState(merged)
+    cloneActivity.onTaskUpserted(merged)
 }
 
 internal suspend fun PebbleStore.fetchBotTasksImpl(

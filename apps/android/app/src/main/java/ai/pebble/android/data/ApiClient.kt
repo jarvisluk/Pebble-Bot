@@ -739,6 +739,25 @@ class ApiClient(
     suspend fun joinCluster(req: ClusterJoinRequest): ClusterJoinResponse =
         call("/api/cluster/join", method = "POST", body = req.toBodyMap(), longTimeout = true)
 
+    suspend fun getMeshStatus(): MeshStatus =
+        call("/api/mesh/status")
+
+    suspend fun updateLocalNodePriority(priorityTier: String, priorityWeight: Int? = null): SettingsData {
+        val nodeBody = buildMap<String, Any?> {
+            put("priorityTier", priorityTier.trim())
+            priorityWeight?.let { put("priorityWeight", it) }
+        }
+        return call("/api/settings", method = "PUT", body = mapOf("node" to nodeBody))
+    }
+
+    suspend fun patchNodePriority(nodeId: String, priorityTier: String, priorityWeight: Int? = null): NodeInfo {
+        val body = buildMap<String, Any?> {
+            put("priorityTier", priorityTier.trim())
+            priorityWeight?.let { put("priorityWeight", it) }
+        }
+        return call("/api/nodes/${encodeURIComponent(nodeId)}", method = "PATCH", body = body)
+    }
+
 }
 
 class EventStream {
