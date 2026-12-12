@@ -221,15 +221,15 @@ func chooseSplitMode(req PlacementRequest, taskKind string, target PeerCapabilit
 		}
 		return ModeSplitRemoteTools, nil
 	}
-	if req.ProjectGitSynced && !req.RequireTargetEnv && taskKind != TaskKindShell {
-		return ModeSplitGitSync, nil
-	}
 	if target.IsClientOnly() {
 		return "", &PlacementError{
 			Code:         ErrCodeTargetHandsDenied,
 			TargetPeerID: target.PeerID,
 			Message:      fmt.Sprintf("device %q has priorityTier %q and cannot execute agent or shell tasks", target.PeerID, PriorityClientOnly),
 		}
+	}
+	if req.ProjectGitSynced && !req.RequireTargetEnv && taskKind != TaskKindShell {
+		return ModeSplitGitSync, nil
 	}
 	if !target.HasShell {
 		return "", &PlacementError{
@@ -297,6 +297,24 @@ func (r *Router) decidePass(
 				TargetPeerID:     target.PeerID,
 				RequestedHarness: wantHarness,
 				Message:          fmt.Sprintf("device %q does not have desktop permission enabled", target.PeerID),
+			}
+		}
+		if taskKind == TaskKindShell {
+			if target.IsClientOnly() {
+				return PlacementDecision{}, nil, &PlacementError{
+					Code:             ErrCodeTargetHandsDenied,
+					TargetPeerID:     target.PeerID,
+					RequestedHarness: wantHarness,
+					Message:          fmt.Sprintf("device %q has priorityTier %q and cannot execute agent or shell tasks", target.PeerID, PriorityClientOnly),
+				}
+			}
+			if !target.HasShell {
+				return PlacementDecision{}, nil, &PlacementError{
+					Code:             ErrCodeTargetHandsDenied,
+					TargetPeerID:     target.PeerID,
+					RequestedHarness: wantHarness,
+					Message:          fmt.Sprintf("device %q does not have shell execution permission enabled", target.PeerID),
+				}
 			}
 		}
 		eligible, selected, isFB, targetDiag := evaluateBrainEligibility(*target, wantHarness, allowFallback)
@@ -402,6 +420,10 @@ func (r *Router) decidePass(
 			if d != "" {
 				diags = append(diags, d)
 			}
+			continue
+		}
+		if taskKind == TaskKindDesktop && !p.HasDesktop {
+			diags = append(diags, fmt.Sprintf("%s (%s): desktop permission disabled", p.PeerID, p.EffectiveTier()))
 			continue
 		}
 		if taskKind == TaskKindShell && !p.HasShell {

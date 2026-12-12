@@ -13,7 +13,7 @@ import (
 
 const (
 	batteryCacheTTL       = 30 * time.Second
-	batteryFirstWaitLimit = 80 * time.Millisecond
+	batteryFirstWaitLimit = 20 * time.Millisecond
 )
 
 var batteryCache = struct {

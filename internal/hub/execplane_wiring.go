@@ -429,7 +429,7 @@ func (h *Hub) peerHasProjectMount(peerID, projectID string) bool {
 	return false
 }
 
-func (h *Hub) recordTaskPlacement(taskID, botID string, rec taskPlacementRecord) {
+func (h *Hub) cacheTaskPlacement(taskID string, rec taskPlacementRecord) {
 	if strings.TrimSpace(taskID) == "" {
 		return
 	}
@@ -449,32 +449,44 @@ func (h *Hub) recordTaskPlacement(taskID, botID string, rec taskPlacementRecord)
 	d := rec.Decision
 	log.Printf("[execplane] task=%s mode=%s brain=%s hands=%s harness=%s reason=%s",
 		taskID, d.Mode, d.BrainPeerID, d.HandsPeerID, d.SelectedHarness, d.Reason)
+}
 
-	if h.store != nil {
-		payload := map[string]any{
-			"mode":            string(d.Mode),
-			"brainPeerId":     d.BrainPeerID,
-			"brainPeerName":   d.BrainPeerName,
-			"brainIsLocal":    d.BrainIsLocal,
-			"handsPeerId":     d.HandsPeerID,
-			"handsPeerName":   d.HandsPeerName,
-			"handsIsLocal":    d.HandsIsLocal,
-			"selectedHarness": d.SelectedHarness,
-			"harnessFallback": d.HarnessFallback,
-			"effectiveScore":  d.EffectiveScore,
-			"reason":          d.Reason,
-		}
-		if rec.TargetDeviceID != "" {
-			payload["targetDeviceId"] = rec.TargetDeviceID
-		}
-		if rec.TargetWorkspaceID != "" {
-			payload["targetWorkspaceId"] = rec.TargetWorkspaceID
-		}
-		if rec.TargetWorkdir != "" {
-			payload["targetWorkdir"] = rec.TargetWorkdir
-		}
-		_, _ = h.store.AppendBotTaskEvent(taskID, botID, TaskEventPlacement, payload)
+func (h *Hub) persistCachedTaskPlacement(taskID, botID string) {
+	tid := strings.TrimSpace(taskID)
+	if tid == "" || h.store == nil {
+		return
 	}
+	st := h.execPlaneState()
+	st.mu.Lock()
+	rec, ok := st.taskPlacements[tid]
+	st.mu.Unlock()
+	if !ok {
+		return
+	}
+	d := rec.Decision
+	payload := map[string]any{
+		"mode":            string(d.Mode),
+		"brainPeerId":     d.BrainPeerID,
+		"brainPeerName":   d.BrainPeerName,
+		"brainIsLocal":    d.BrainIsLocal,
+		"handsPeerId":     d.HandsPeerID,
+		"handsPeerName":   d.HandsPeerName,
+		"handsIsLocal":    d.HandsIsLocal,
+		"selectedHarness": d.SelectedHarness,
+		"harnessFallback": d.HarnessFallback,
+		"effectiveScore":  d.EffectiveScore,
+		"reason":          d.Reason,
+	}
+	if rec.TargetDeviceID != "" {
+		payload["targetDeviceId"] = rec.TargetDeviceID
+	}
+	if rec.TargetWorkspaceID != "" {
+		payload["targetWorkspaceId"] = rec.TargetWorkspaceID
+	}
+	if rec.TargetWorkdir != "" {
+		payload["targetWorkdir"] = rec.TargetWorkdir
+	}
+	_, _ = h.store.AppendBotTaskEvent(tid, botID, TaskEventPlacement, payload)
 }
 
 func (h *Hub) getTaskPlacementRecord(taskID string) (taskPlacementRecord, bool) {

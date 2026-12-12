@@ -751,7 +751,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	}
 	h.tasksMu.Unlock()
 
-	h.recordTaskPlacement(task.ID, task.BotID, placementRec)
+	h.cacheTaskPlacement(task.ID, placementRec)
 
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
 		"status": state.TaskStatusQueued,
@@ -2272,6 +2272,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 	baseCtx := h.taskBaseCtx
 	if baseCtx == nil {
 		baseCtx = context.Background()
+	}
+	if !isFollowUp {
+		h.persistCachedTaskPlacement(task.ID, task.BotID)
 	}
 	dispatchSeq := task.DispatchSeq
 	taskCtx, cancel := context.WithCancel(baseCtx)
