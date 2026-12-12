@@ -76,8 +76,7 @@ func RequiredPerm(action string) (string, error) {
 	case "screenshot", "open",
 		"desktop_status", "desktop_permissions", "desktop_permission_request",
 		"desktop_windows", "desktop_focus",
-		"desktop_frame", "desktop_thumb", "desktop_input", "desktop_stream_offer",
-		"desktop_stream_close", "desktop_stream_set_input",
+		"desktop_frame", "desktop_thumb", "desktop_input", "desktop_stream_set_input",
 		"desktop_setup", "desktop_power":
 		return PermDesktop, nil
 	case "agent_start", "agent_send", "agent_cancel",

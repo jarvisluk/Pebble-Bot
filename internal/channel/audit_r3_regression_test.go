@@ -263,7 +263,6 @@ func TestDesktopHandlersCanonicalLocalHostAndPeerRejection(t *testing.T) {
 		return rr
 	}
 
-	_ = doReq(http.MethodPost, "/api/desktop/stream/close", `{"target":"host:`+selfHostID+`","session":"none"}`)
 	_ = doReq(http.MethodGet, "/api/desktop/permissions?target=host:"+selfHostID, "")
 
 	for _, tc := range []struct {
@@ -273,8 +272,6 @@ func TestDesktopHandlersCanonicalLocalHostAndPeerRejection(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/desktop/permissions?target=host:other-mac", ""},
 		{http.MethodPost, "/api/desktop/permissions/request", `{"target":"host:other-mac","permission":"screen_recording"}`},
-		{http.MethodPost, "/api/desktop/stream/offer", `{"target":"host:other-mac","sdp":"v=0"}`},
-		{http.MethodPost, "/api/desktop/stream/close", `{"target":"host:other-mac","session":"s1"}`},
 		{http.MethodPost, "/api/desktop/setup", `{"target":"host:other-mac"}`},
 		{http.MethodPost, "/api/desktop/power", `{"target":"host:other-mac","action":"wake"}`},
 	} {
