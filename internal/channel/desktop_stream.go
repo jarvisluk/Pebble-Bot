@@ -391,7 +391,8 @@ func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http
 		s.hub.NotifyTaskTakeoverStarted(body.TaskID, body.Target)
 		defer s.hub.NotifyTaskTakeoverEnded(body.TaskID)
 	}
-	note, err := s.desktopCoord().RequestTakeoverWithTask(ctx, body.Target, body.BotID, botName, body.Reason, body.App, body.TaskID, body.DeviceID)
+	coordTarget := s.normalizeCoordTarget(desktop.NormalizeTarget(body.Target))
+	note, err := s.desktopCoord().RequestTakeoverWithTask(ctx, coordTarget, body.BotID, botName, body.Reason, body.App, body.TaskID, body.DeviceID)
 	if err != nil {
 		writeJSON(w, http.StatusRequestTimeout, map[string]any{"error": err.Error()})
 		return

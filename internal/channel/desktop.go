@@ -458,7 +458,7 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 						"virtual":     true,
 						"supported":   true,
 						"boundBotIds": boundByCanonical[canonSlot],
-						"screen":      coord.ScreenState(spec.Raw),
+						"screen":      coord.ScreenState(s.normalizeCoordTarget(spec.Raw)),
 					}
 					targets = append(targets, vEntry)
 					machines[0]["virtualScreens"] = append(machines[0]["virtualScreens"].([]map[string]any), vEntry)
@@ -478,7 +478,7 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 						"virtual":     true,
 						"supported":   true,
 						"boundBotIds": boundByCanonical[canonSlot],
-						"screen":      coord.ScreenState(spec.Raw),
+						"screen":      coord.ScreenState(s.normalizeCoordTarget(spec.Raw)),
 					}
 					targets = append(targets, vEntry)
 					if idx, exists := nodeMachineIdx[n.ID]; exists {
@@ -618,6 +618,7 @@ func (s *HTTPServer) handleDesktopTargetSet(w http.ResponseWriter, r *http.Reque
 
 func (s *HTTPServer) handleDesktopState(w http.ResponseWriter, r *http.Request) {
 	target := s.resolveDesktopTarget(r, "")
+	coordTarget := s.normalizeCoordTarget(target)
 	spec := desktop.ParseTarget(target)
 	coord := s.desktopCoord()
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
@@ -659,7 +660,7 @@ func (s *HTTPServer) handleDesktopState(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]any{
 			"error":     err.Error(),
 			"target":    target,
-			"screen":    coord.ScreenState(target),
+			"screen":    coord.ScreenState(coordTarget),
 			"takeovers": coord.ListTakeovers(),
 		})
 		return
@@ -667,7 +668,7 @@ func (s *HTTPServer) handleDesktopState(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"target":    target,
 		"status":    st,
-		"screen":    coord.ScreenState(target),
+		"screen":    coord.ScreenState(coordTarget),
 		"takeovers": coord.ListTakeovers(),
 	})
 }

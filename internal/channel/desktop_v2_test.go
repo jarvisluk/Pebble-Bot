@@ -1556,6 +1556,24 @@ func TestDesktopControlLeaseEnforcedInHTTPAndV2ControlWS(t *testing.T) {
 		t.Fatalf("claim client-a = %d: %s", claimRec.Code, claimRec.Body.String())
 	}
 
+	// Polling GET /api/desktop/state via the local host:<selfHostID> alias must
+	// reflect the active manual control lease stored under "local".
+	aliasTarget := "host:" + srv.selfHostID()
+	stateRec := doJSON(http.MethodGet, "/api/desktop/state?target="+aliasTarget, "", "")
+	if stateRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/desktop/state?target=%s = %d: %s", aliasTarget, stateRec.Code, stateRec.Body.String())
+	}
+	var stateResp struct {
+		Target string              `json:"target"`
+		Screen desktop.ScreenState `json:"screen"`
+	}
+	if err := json.Unmarshal(stateRec.Body.Bytes(), &stateResp); err != nil {
+		t.Fatalf("unmarshal desktop state response: %v", err)
+	}
+	if stateResp.Screen.Owner != desktop.OwnerHumanManual || stateResp.Screen.OwnerClientID != "client-a" {
+		t.Fatalf("GET /api/desktop/state?target=%s screen = %+v, want owner=%s client-a", aliasTarget, stateResp.Screen, desktop.OwnerHumanManual)
+	}
+
 	// HTTP input from client-b (via header), client-b (via payload), or unidentified must return 409 control_held.
 	for name, tc := range map[string]struct {
 		body   string

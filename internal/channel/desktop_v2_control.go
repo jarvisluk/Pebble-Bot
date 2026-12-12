@@ -1091,7 +1091,7 @@ func (s *HTTPServer) servePeerDesktopV2ControlWS(
 		TargetState:     "offline",
 		InputEnabled:    false,
 		Permissions:     V2PermissionsState{ScreenRecording: "unsupported", Accessibility: "unsupported"},
-		Screen:          v2ScreenStateFromCoord(s.desktopCoord().ScreenState(target), target),
+		Screen:          v2ScreenStateFromCoord(s.desktopCoord().ScreenState(s.normalizeCoordTarget(target)), target),
 	})
 	_ = writeJSONMsg(V2TargetStateMsg{
 		Type:   "target_state",
@@ -1175,7 +1175,7 @@ func (s *HTTPServer) serveLegacyPeerDesktopV2ControlWS(
 		DisplayMetrics:  metrics,
 		InputEnabled:    peerState.AllowPeerControl,
 		Permissions:     permissionsFromHostStatus(peerState.Status),
-		Screen:          v2ScreenStateFromCoord(s.desktopCoord().ScreenState(target), target),
+		Screen:          v2ScreenStateFromCoord(s.desktopCoord().ScreenState(s.normalizeCoordTarget(target)), target),
 	}); err != nil {
 		return
 	}
@@ -1348,7 +1348,7 @@ func (s *HTTPServer) serveNodeDesktopV2ControlWS(
 		DisplayMetrics:  metrics,
 		InputEnabled:    online,
 		Permissions:     perms,
-		Screen:          v2ScreenStateFromCoord(s.desktopCoord().ScreenState(target), target),
+		Screen:          v2ScreenStateFromCoord(s.desktopCoord().ScreenState(s.normalizeCoordTarget(target)), target),
 	}); err != nil {
 		return
 	}
