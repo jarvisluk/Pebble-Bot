@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -208,5 +209,221 @@ func TestTunnelLookupEnv(t *testing.T) {
 	t.Setenv("PEBBLE_TEST_PRIMARY", " primary-val ")
 	if got := tunnelLookupEnv("PEBBLE_TEST_PRIMARY", "PEBBLE_TEST_FALLBACK"); got != "primary-val" {
 		t.Fatalf("got %q, want primary-val", got)
+	}
+}
+
+type fakeTailcatClient struct {
+	id         int
+	pingFn     func(ctx context.Context) error
+	dialFn     func(ctx context.Context, port uint16) (net.Conn, error)
+	closed     atomic.Bool
+	closeCalls atomic.Int32
+}
+
+func (f *fakeTailcatClient) Ping(ctx context.Context) error {
+	if f.pingFn != nil {
+		return f.pingFn(ctx)
+	}
+	return nil
+}
+
+func (f *fakeTailcatClient) DialTCPPort(ctx context.Context, port uint16) (net.Conn, error) {
+	if f.dialFn != nil {
+		return f.dialFn(ctx, port)
+	}
+	a, b := net.Pipe()
+	_ = b.Close()
+	return a, nil
+}
+
+func (f *fakeTailcatClient) Close() error {
+	f.closed.Store(true)
+	f.closeCalls.Add(1)
+	return nil
+}
+
+func TestManagedTailcatClientAutoReconnectOnStalePeer(t *testing.T) {
+	t.Parallel()
+
+	var created atomic.Int32
+	var staleMode atomic.Bool
+	var clientsMu sync.Mutex
+	var clients []*fakeTailcatClient
+
+	factory := func() tailcatClientIface {
+		id := int(created.Add(1))
+		fc := &fakeTailcatClient{
+			id: id,
+			pingFn: func(ctx context.Context) error {
+				select {
+				case <-time.After(25 * time.Millisecond):
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			},
+			dialFn: func(ctx context.Context, port uint16) (net.Conn, error) {
+				if id == 1 && staleMode.Load() {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				a, b := net.Pipe()
+				_ = b.Close()
+				return a, nil
+			},
+		}
+		clientsMu.Lock()
+		clients = append(clients, fc)
+		clientsMu.Unlock()
+		return fc
+	}
+
+	m, err := newManagedTailcatClient(context.Background(), Port, factory)
+	if err != nil {
+		t.Fatalf("newManagedTailcatClient: %v", err)
+	}
+	defer m.Close()
+	m.dialAttemptTimeout = 60 * time.Millisecond
+	m.reconnectTimeout = 2 * time.Second
+	m.minReconnectGap = 20 * time.Millisecond
+
+	c1, err := m.Dial(context.Background())
+	if err != nil {
+		t.Fatalf("initial dial failed: %v", err)
+	}
+	_ = c1.Close()
+	if created.Load() != 1 {
+		t.Fatalf("expected 1 client initially, got %d", created.Load())
+	}
+
+	staleMode.Store(true)
+
+	shortCtx, shortCancel := context.WithTimeout(context.Background(), 15*time.Millisecond)
+	defer shortCancel()
+	if _, err := m.Dial(shortCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected caller DeadlineExceeded, got %v", err)
+	}
+	if created.Load() != 1 {
+		t.Fatalf("caller cancel must not trigger reconnect; created=%d", created.Load())
+	}
+
+	const workers = 6
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			conn, derr := m.Dial(context.Background())
+			if derr != nil {
+				errs <- derr
+				return
+			}
+			_ = conn.Close()
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for derr := range errs {
+		t.Fatalf("concurrent dial after server restart failed: %v", derr)
+	}
+	if got := created.Load(); got != 2 {
+		t.Fatalf("expected singleflight reconnect to create exactly 2 total clients, got %d", got)
+	}
+
+	clientsMu.Lock()
+	oldClosed := len(clients) >= 1 && clients[0].closed.Load()
+	clientsMu.Unlock()
+	if !oldClosed {
+		t.Fatalf("expected stale client #1 to be closed after replacement")
+	}
+
+	if err := m.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := m.Dial(context.Background()); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("expected net.ErrClosed after Close, got %v", err)
+	}
+}
+
+func TestManagedTailcatClientDetachedReconnectCompletesAfterCallerCancel(t *testing.T) {
+	t.Parallel()
+
+	var created atomic.Int32
+	pingStarted := make(chan struct{}, 1)
+	releasePing := make(chan struct{})
+
+	factory := func() tailcatClientIface {
+		id := int(created.Add(1))
+		return &fakeTailcatClient{
+			id: id,
+			pingFn: func(ctx context.Context) error {
+				if id == 1 {
+					return nil
+				}
+				select {
+				case pingStarted <- struct{}{}:
+				default:
+				}
+				select {
+				case <-releasePing:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			},
+			dialFn: func(ctx context.Context, port uint16) (net.Conn, error) {
+				if id == 1 {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				a, b := net.Pipe()
+				_ = b.Close()
+				return a, nil
+			},
+		}
+	}
+
+	m, err := newManagedTailcatClient(context.Background(), Port, factory)
+	if err != nil {
+		t.Fatalf("newManagedTailcatClient: %v", err)
+	}
+	defer m.Close()
+	m.dialAttemptTimeout = 30 * time.Millisecond
+	m.reconnectTimeout = 2 * time.Second
+	m.minReconnectGap = 20 * time.Millisecond
+
+	callerCtx, callerCancel := context.WithCancel(context.Background())
+	dialDone := make(chan error, 1)
+	go func() {
+		_, derr := m.Dial(callerCtx)
+		dialDone <- derr
+	}()
+
+	select {
+	case <-pingStarted:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for background reconnect ping to start")
+	}
+	callerCancel()
+
+	select {
+	case derr := <-dialDone:
+		if !errors.Is(derr, context.Canceled) {
+			t.Fatalf("expected caller context.Canceled, got %v", derr)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("caller Dial did not return after cancel")
+	}
+
+	close(releasePing)
+
+	conn, err := m.Dial(context.Background())
+	if err != nil {
+		t.Fatalf("subsequent Dial after detached reconnect failed: %v", err)
+	}
+	_ = conn.Close()
+	if got := created.Load(); got != 2 {
+		t.Fatalf("expected exactly 2 clients, got %d", got)
 	}
 }

@@ -12,12 +12,263 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tailscale/tailcat"
 )
 
-const Port = 3789
+const (
+	Port = 3789
+
+	tailcatDialAttemptTimeout = 3 * time.Second
+	tailcatReconnectTimeout   = 15 * time.Second
+	tailcatMinReconnectGap    = 3 * time.Second
+)
+
+type tailcatClientIface interface {
+	Ping(ctx context.Context) error
+	DialTCPPort(ctx context.Context, port uint16) (net.Conn, error)
+	Close() error
+}
+
+type realTailcatClient struct {
+	c *tailcat.Client
+}
+
+func (r *realTailcatClient) Ping(ctx context.Context) error {
+	_, err := r.c.Ping(ctx)
+	return err
+}
+
+func (r *realTailcatClient) DialTCPPort(ctx context.Context, port uint16) (net.Conn, error) {
+	return r.c.DialTCPPort(ctx, port)
+}
+
+func (r *realTailcatClient) Close() error {
+	return r.c.Close()
+}
+
+type managedTailcatClient struct {
+	newClient          func() tailcatClientIface
+	port               uint16
+	dialAttemptTimeout time.Duration
+	reconnectTimeout   time.Duration
+	minReconnectGap    time.Duration
+
+	lifeCtx    context.Context
+	lifeCancel context.CancelFunc
+
+	mu               sync.Mutex
+	client           tailcatClientIface
+	gen              uint64
+	reconnecting     chan struct{}
+	lastReconnectAt  time.Time
+	lastReconnectErr error
+	closed           bool
+}
+
+func newManagedTailcatClient(
+	ctx context.Context,
+	port uint16,
+	newClient func() tailcatClientIface,
+) (*managedTailcatClient, error) {
+	initial := newClient()
+	err := waitForPing(ctx, 60*time.Second, 250*time.Millisecond, func(pctx context.Context) error {
+		return initial.Ping(pctx)
+	})
+	if err != nil {
+		_ = initial.Close()
+		return nil, fmt.Errorf("tailcat: server unreachable: %w", err)
+	}
+	lifeCtx, lifeCancel := context.WithCancel(context.Background())
+	return &managedTailcatClient{
+		newClient:          newClient,
+		port:               port,
+		dialAttemptTimeout: tailcatDialAttemptTimeout,
+		reconnectTimeout:   tailcatReconnectTimeout,
+		minReconnectGap:    tailcatMinReconnectGap,
+		lifeCtx:            lifeCtx,
+		lifeCancel:         lifeCancel,
+		client:             initial,
+		gen:                1,
+	}, nil
+}
+
+func (m *managedTailcatClient) currentClient(dctx context.Context) (tailcatClientIface, uint64, error) {
+	for {
+		m.mu.Lock()
+		if m.closed {
+			m.mu.Unlock()
+			return nil, 0, net.ErrClosed
+		}
+		if ch := m.reconnecting; ch != nil {
+			m.mu.Unlock()
+			select {
+			case <-ch:
+				continue
+			case <-dctx.Done():
+				return nil, 0, dctx.Err()
+			}
+		}
+		cli := m.client
+		gen := m.gen
+		m.mu.Unlock()
+		if cli == nil {
+			return nil, 0, net.ErrClosed
+		}
+		return cli, gen, nil
+	}
+}
+
+func (m *managedTailcatClient) Dial(dctx context.Context) (net.Conn, error) {
+	cli, gen, err := m.currentClient(dctx)
+	if err != nil {
+		return nil, err
+	}
+
+	attemptCtx, cancel := context.WithTimeout(dctx, m.dialAttemptTimeout)
+	conn, err := cli.DialTCPPort(attemptCtx, m.port)
+	cancel()
+	if err == nil {
+		return conn, nil
+	}
+	if dctx.Err() != nil {
+		return nil, dctx.Err()
+	}
+
+	if rerr := m.reconnect(dctx, gen); rerr != nil {
+		if dctx.Err() != nil {
+			return nil, dctx.Err()
+		}
+		return nil, err
+	}
+
+	cli2, _, err := m.currentClient(dctx)
+	if err != nil {
+		return nil, err
+	}
+	return cli2.DialTCPPort(dctx, m.port)
+}
+
+func (m *managedTailcatClient) reconnect(dctx context.Context, failedGen uint64) error {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return net.ErrClosed
+	}
+	if m.gen != failedGen {
+		m.mu.Unlock()
+		return nil
+	}
+	if ch := m.reconnecting; ch != nil {
+		m.mu.Unlock()
+		select {
+		case <-ch:
+		case <-dctx.Done():
+			return dctx.Err()
+		}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.closed {
+			return net.ErrClosed
+		}
+		if m.gen != failedGen {
+			return nil
+		}
+		if m.lastReconnectErr != nil {
+			return m.lastReconnectErr
+		}
+		return errors.New("tailcat reconnect failed")
+	}
+	if !m.lastReconnectAt.IsZero() && time.Since(m.lastReconnectAt) < m.minReconnectGap {
+		m.mu.Unlock()
+		return errors.New("tailcat reconnect cooling down")
+	}
+
+	ch := make(chan struct{})
+	m.reconnecting = ch
+	m.mu.Unlock()
+
+	go func() {
+		rctx, rcancel := context.WithTimeout(m.lifeCtx, m.reconnectTimeout)
+		defer rcancel()
+
+		nextCli := m.newClient()
+		perr := waitForPing(rctx, m.reconnectTimeout, 250*time.Millisecond, func(pctx context.Context) error {
+			return nextCli.Ping(pctx)
+		})
+
+		var oldCli tailcatClientIface
+		var newGen uint64
+		m.mu.Lock()
+		now := time.Now()
+		if perr == nil && !m.closed {
+			oldCli = m.client
+			m.client = nextCli
+			m.gen++
+			newGen = m.gen
+			m.lastReconnectAt = now
+			m.lastReconnectErr = nil
+		} else {
+			if perr == nil {
+				perr = net.ErrClosed
+			}
+			m.lastReconnectAt = now
+			m.lastReconnectErr = perr
+		}
+		m.mu.Unlock()
+
+		if oldCli != nil {
+			log.Printf("[tailcat] reconnected tunnel after dial failure (gen=%d)", newGen)
+			_ = oldCli.Close()
+		} else {
+			_ = nextCli.Close()
+		}
+
+		m.mu.Lock()
+		m.reconnecting = nil
+		close(ch)
+		m.mu.Unlock()
+	}()
+
+	select {
+	case <-ch:
+	case <-dctx.Done():
+		return dctx.Err()
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return net.ErrClosed
+	}
+	if m.gen != failedGen {
+		return nil
+	}
+	if m.lastReconnectErr != nil {
+		return m.lastReconnectErr
+	}
+	return errors.New("tailcat reconnect failed")
+}
+
+func (m *managedTailcatClient) Close() error {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil
+	}
+	m.closed = true
+	cli := m.client
+	m.client = nil
+	m.mu.Unlock()
+
+	m.lifeCancel()
+	if cli != nil {
+		return cli.Close()
+	}
+	return nil
+}
 
 func Listen(ctx context.Context, identityFile, derpMapURL string) (net.Listener, string, func(), error) {
 	id, err := loadIdentity(identityFile)
@@ -57,19 +308,13 @@ func Connect(ctx context.Context, link string) (dial func(context.Context) (net.
 	if err != nil {
 		return nil, nil, err
 	}
-	client := &tailcat.Client{Server: addr, Logf: logf}
-
-	err = waitForPing(ctx, 60*time.Second, 250*time.Millisecond, func(pctx context.Context) error {
-		_, perr := client.Ping(pctx)
-		return perr
+	managed, err := newManagedTailcatClient(ctx, port, func() tailcatClientIface {
+		return &realTailcatClient{c: &tailcat.Client{Server: addr, Logf: logf}}
 	})
 	if err != nil {
-		_ = client.Close()
-		return nil, nil, fmt.Errorf("tailcat: server unreachable: %w", err)
+		return nil, nil, err
 	}
-	return func(dctx context.Context) (net.Conn, error) {
-		return client.DialTCPPort(dctx, port)
-	}, client.Close, nil
+	return managed.Dial, managed.Close, nil
 }
 
 func waitForPing(ctx context.Context, timeout, retryDelay time.Duration, pingFn func(context.Context) error) error {
