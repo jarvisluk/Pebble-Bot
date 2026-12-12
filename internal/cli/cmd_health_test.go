@@ -49,8 +49,6 @@ func TestHealthCLIDefaultAndOnlyIssuesModes(t *testing.T) {
 			_, _ = fmt.Fprintf(w, `{"healthy":true,"checkedAt":"2026-12-12T12:%02d:00Z","stuckSec":900,"summary":{"bots":2,"issues":0},"issues":[]}`, n%60)
 			return
 		}
-		// Return intentionally unsorted issues with changing checkedAt timestamps to verify
-		// CLI deterministic sorting and timestamp-free output for watchCommand SHA-256 dedup.
 		_, _ = fmt.Fprintf(w, `{
 			"healthy": false,
 			"checkedAt": "2026-12-12T12:%02d:00Z",
@@ -77,7 +75,6 @@ func TestHealthCLIDefaultAndOnlyIssuesModes(t *testing.T) {
 		return out.String(), errBuf.String(), code
 	}
 
-	// 1. Default JSON output when healthy + query parameter forwarding.
 	out, errOut, code := run("health", "--stuck-sec", "120", "--no-harnesses")
 	if code != 0 || errOut != "" {
 		t.Fatalf("pebble health default failed: code=%d err=%q out=%q", code, errOut, out)
@@ -90,13 +87,11 @@ func TestHealthCLIDefaultAndOnlyIssuesModes(t *testing.T) {
 		t.Fatalf("expected valid JSON health report, err=%v out=%s", err, out)
 	}
 
-	// 2. --only-issues when healthy MUST print completely empty stdout and exit 0.
 	out, errOut, code = run("health", "--only-issues")
 	if code != 0 || errOut != "" || out != "" {
 		t.Fatalf("expected empty stdout & exit 0 when healthy with --only-issues, got code=%d out=%q err=%q", code, out, errOut)
 	}
 
-	// 3. --only-issues when unhealthy prints deterministic, sorted, timestamp-free lines & exits 0.
 	healthy.Store(false)
 	out1, errOut1, code1 := run("health", "--only-issues")
 	if code1 != 0 || errOut1 != "" {
@@ -121,13 +116,11 @@ func TestHealthCLIDefaultAndOnlyIssuesModes(t *testing.T) {
 		t.Fatalf("--only-issues output must not contain timestamps: %q", out1)
 	}
 
-	// 4. --json explicitly prints full structured report even when unhealthy.
 	outJSON, errJSON, codeJSON := run("health", "--json")
 	if codeJSON != 0 || errJSON != "" || !strings.Contains(outJSON, `"checkedAt"`) || !strings.Contains(outJSON, `"issues"`) {
 		t.Fatalf("pebble health --json failed: code=%d err=%q out=%q", codeJSON, errJSON, outJSON)
 	}
 
-	// 5. Validation errors: negative --stuck-sec and unexpected positional args.
 	if _, errBad, codeBad := run("health", "--stuck-sec", "-1"); codeBad == 0 || !strings.Contains(errBad, "--stuck-sec") {
 		t.Fatalf("expected error on negative --stuck-sec, got code=%d err=%q", codeBad, errBad)
 	}
@@ -135,7 +128,6 @@ func TestHealthCLIDefaultAndOnlyIssuesModes(t *testing.T) {
 		t.Fatalf("expected error on positional args, got code=%d err=%q", codeBad, errBad)
 	}
 
-	// 6. computer_use role is blocked.
 	t.Setenv("PEBBLE_MCP_ROLE", "computer_use")
 	if _, errCU, codeCU := run("health", "--only-issues"); codeCU == 0 || !strings.Contains(errCU, "computer-use") {
 		t.Fatalf("expected computer_use rejection, got code=%d err=%q", codeCU, errCU)
@@ -208,8 +200,6 @@ func TestHealthCLIWorkspaceScopedTokenEndToEnd(t *testing.T) {
 		t.Fatalf("timed out waiting for HTTPServer on %s", baseURL)
 	}
 
-	// Provision bot workspace using EnsureWorkspaceWithToken (writes .pebble/context.json
-	// without master token + opencode.json with ONLY a hub-issued bot-scoped pbl_s_ token).
 	cfg.HTTP = config.HTTPConfig{Host: "127.0.0.1", Port: port, APIToken: "master-only-secret"}
 	opsTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops"})
 	defer h.RevokeScopedToken(opsTok)
@@ -217,7 +207,6 @@ func TestHealthCLIWorkspaceScopedTokenEndToEnd(t *testing.T) {
 	if err := config.EnsureWorkspaceWithToken(&opsBot, cfg, "", opsTok); err != nil {
 		t.Fatal(err)
 	}
-	// Verify master token is never written to workspace files.
 	ctxRaw, err := os.ReadFile(filepath.Join(wsOps, config.WorkspaceContextDir, config.WorkspaceContextFile))
 	if err != nil {
 		t.Fatal(err)
@@ -230,7 +219,6 @@ func TestHealthCLIWorkspaceScopedTokenEndToEnd(t *testing.T) {
 		t.Fatalf("master token leaked into workspace files")
 	}
 
-	// Scrub env vars just like watchCommand does.
 	t.Setenv("PEBBLE_URL", "")
 	t.Setenv("BOT_HUB_URL", "")
 	t.Setenv("PEBBLE_BOT_ID", "")
@@ -240,14 +228,12 @@ func TestHealthCLIWorkspaceScopedTokenEndToEnd(t *testing.T) {
 	t.Setenv("PEBBLE_MCP_ROLE", "")
 	t.Setenv("PEBBLE_TASK_ID", "")
 
-	// Healthy fleet -> empty stdout, exit 0.
 	var out, errBuf bytes.Buffer
 	code := runCommand(context.Background(), []string{"health", "--only-issues", "--no-harnesses"}, wsOps, &out, &errBuf)
 	if code != 0 || errBuf.Len() != 0 || out.Len() != 0 {
 		t.Fatalf("expected healthy empty stdout via workspace scoped token, got code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 
-	// Inject private bot routine error -> flagged cleanly without leaking private error string.
 	if _, err := store.RecordRoutineRun(state.RoutineRun{
 		BotID:     "priv",
 		RoutineID: "sync",

@@ -94,7 +94,6 @@ func terminateProcessGroup(cmd *exec.Cmd, exited <-chan struct{}, grace time.Dur
 	}
 	pid := cmd.Process.Pid
 	if grace > 0 && exited != nil {
-		// Best-effort graceful tree close before forceful termination.
 		if runTaskkill(pid, false) == nil {
 			timer := time.NewTimer(grace)
 			defer timer.Stop()

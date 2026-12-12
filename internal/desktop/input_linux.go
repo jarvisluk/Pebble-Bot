@@ -136,7 +136,6 @@ func dialLinuxX11(ctx context.Context, target x11DisplayTarget) (net.Conn, error
 		return conn, nil
 	}
 	if target.Network == "unix" && strings.HasPrefix(target.Address, "/") {
-		// Linux Xorg also binds the abstract namespace socket @/tmp/.X11-unix/X<n>.
 		if absConn, absErr := dialer.DialContext(ctx, "unix", "\x00"+target.Address); absErr == nil {
 			return absConn, nil
 		}
@@ -165,8 +164,6 @@ func (p *linuxX11Pool) get(ctx context.Context, display, xauthPath string) (*x11
 	authProto, authData := readXAuthorityFileCookie(xauthPath, host, target.DisplayNum)
 	sess, err := newX11Session(ctx, conn, authProto, authData, target.ScreenNum)
 	if err != nil {
-		// Retry once without auth cookie in case server allows local peer credentials
-		// while a stale Xauthority file exists.
 		if authProto != "" {
 			if conn2, derr := dialLinuxX11(ctx, target); derr == nil {
 				if sess2, serr := newX11Session(ctx, conn2, "", nil, target.ScreenNum); serr == nil {
@@ -250,11 +247,9 @@ func injectLinuxNativeX11Input(ctx context.Context, extraEnv []string, ev Unifie
 	if sess == nil {
 		return err
 	}
-	// Do not reconnect for deterministic validation errors.
 	if strings.Contains(err.Error(), "unsupported ") {
 		return err
 	}
-	// Reconnect once if the persistent X11 socket went stale (e.g. Xorg restart).
 	globalLinuxX11Pool.evict(display, xauthPath, sess)
 	sess2, err2 := tryOnce()
 	if err2 != nil && sess2 != nil {

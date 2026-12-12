@@ -102,7 +102,6 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
     [models, onLoadModels]
   );
 
-  // Initialize draft state each time the popover opens or bot changes.
   useEffect(() => {
     if (!open) return;
     const installed = getInstalledHarnesses(settings);
@@ -123,11 +122,9 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
     if (origHarness && (!models[origHarness] || models[origHarness].length === 0)) {
       void triggerLoadModels(origHarness, false);
     }
-    // Intentionally initialize only when opened or switching bot.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, activeBot.id]);
 
-  // Outside click and Escape key handling.
   useEffect(() => {
     if (!open) return;
 

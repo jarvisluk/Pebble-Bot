@@ -128,7 +128,6 @@ func TestFourNodeChainFastForwardZeroConflicts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Only A updates plan.md -> B -> C -> D must fast-forward with ZERO .conflict files.
 	a.writeFile(rel, "v2-from-a")
 	for _, pair := range [][2]*testSyncNode{{b, a}, {c, b}, {d, c}} {
 		sum, err := pair[0].svc.PullFromPeer(ctx, pair[0].srv.Client(), pair[1].srv.URL, "")
@@ -159,7 +158,6 @@ func TestThreeNodeDeleteTombstoneNoResurrection(t *testing.T) {
 	_, _ = b.svc.PullFromPeer(ctx, b.srv.Client(), a.srv.URL, "")
 	_, _ = c.svc.PullFromPeer(ctx, c.srv.Client(), b.srv.URL, "")
 
-	// A deletes temp.md; B syncs from A; C was offline and still has temp.md.
 	_ = os.Remove(filepath.Join(a.dir, filepath.FromSlash(rel)))
 	if _, err := b.svc.PullFromPeer(ctx, b.srv.Client(), a.srv.URL, ""); err != nil {
 		t.Fatal(err)
@@ -168,14 +166,12 @@ func TestThreeNodeDeleteTombstoneNoResurrection(t *testing.T) {
 		t.Fatalf("expected B to delete %s via tombstone", rel)
 	}
 
-	// C comes online and syncs from B -> C must delete temp.md and NOT resurrect it.
 	if _, err := c.svc.PullFromPeer(ctx, c.srv.Client(), b.srv.URL, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := c.readFile(rel); ok {
 		t.Fatalf("expected C to delete %s via tombstone", rel)
 	}
-	// B pulls from C -> still deleted!
 	if _, err := b.svc.PullFromPeer(ctx, b.srv.Client(), c.srv.URL, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -198,14 +194,11 @@ func TestFourNodeConcurrentConflictConvergesWithoutSecondaryConflicts(t *testing
 	_, _ = c.svc.PullFromPeer(ctx, c.srv.Client(), b.srv.URL, "")
 	_, _ = d.svc.PullFromPeer(ctx, d.srv.Client(), c.srv.URL, "")
 
-	// A and C concurrently edit shared.md while disconnected.
 	a.writeFile(rel, "edit-by-a")
 	c.writeFile(rel, "edit-by-c")
-	// Refresh their manifests so both advance their local vector clocks.
 	_, _ = BuildManifestWithStore(a.dir, a.id, a.st, true)
 	_, _ = BuildManifestWithStore(c.dir, c.id, c.st, true)
 
-	// B pulls from A (fast-forward), then pulls from C (true concurrent conflict!).
 	if _, err := b.svc.PullFromPeer(ctx, b.srv.Client(), a.srv.URL, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +210,6 @@ func TestFourNodeConcurrentConflictConvergesWithoutSecondaryConflicts(t *testing
 		t.Fatalf("expected exactly 1 conflict on B, got %v", sumC.Conflicts)
 	}
 
-	// Now D pulls from B -> D must fast-forward the resolved winner with ZERO new conflicts.
 	sumD, err := d.svc.PullFromPeer(ctx, d.srv.Client(), b.srv.URL, "")
 	if err != nil {
 		t.Fatal(err)
@@ -237,13 +229,11 @@ func TestDeleteVsEditConflictPreservesEdit(t *testing.T) {
 	a.writeFile(rel, "base")
 	_, _ = b.svc.PullFromPeer(ctx, b.srv.Client(), a.srv.URL, "")
 
-	// A deletes keep.md, B concurrently edits keep.md.
 	_ = os.Remove(filepath.Join(a.dir, filepath.FromSlash(rel)))
 	b.writeFile(rel, "important-new-edit")
 	_, _ = BuildManifestWithStore(a.dir, a.id, a.st, true)
 	_, _ = BuildManifestWithStore(b.dir, b.id, b.st, true)
 
-	// A pulls from B -> edit wins over delete.
 	if _, err := a.svc.PullFromPeer(ctx, a.srv.Client(), b.srv.URL, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +306,6 @@ func TestGitCheckpointPullAutoResolvesRebaseConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Host 1 modifies USER.md and pushes; Host 2 concurrently modifies USER.md and pulls.
 	_ = os.WriteFile(filepath.Join(dir1, "workspaces", "_shared", "USER.md"), []byte("from-host1"), 0o644)
 	if _, err := CheckpointPush(ctx, cfg1, "host1"); err != nil {
 		t.Fatal(err)

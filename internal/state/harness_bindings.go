@@ -9,14 +9,10 @@ import (
 )
 
 const (
-	// HarnessBindingOwnerSession identifies a logical bot session in harness_bindings.
 	HarnessBindingOwnerSession = "session"
-	// HarnessBindingOwnerTask identifies a worker/ripple task in harness_bindings.
-	HarnessBindingOwnerTask = "task"
+	HarnessBindingOwnerTask    = "task"
 )
 
-// HarnessBinding tracks a harness-specific native runtime session ID and sync
-// cursor attached to a logical session or task owner.
 type HarnessBinding struct {
 	OwnerKind        string `json:"ownerKind"`
 	OwnerID          string `json:"ownerId"`
@@ -51,7 +47,6 @@ func scanHarnessBinding(scanner interface{ Scan(...any) error }) (HarnessBinding
 	return b, nil
 }
 
-// GetHarnessBinding retrieves the binding for (ownerKind, ownerID, harness).
 func (s *Store) GetHarnessBinding(ownerKind, ownerID, harness string) (HarnessBinding, bool, error) {
 	if s == nil || s.reader() == nil {
 		return HarnessBinding{}, false, nil
@@ -101,7 +96,6 @@ func getHarnessBindingTx(tx *sql.Tx, ownerKind, ownerID, harness string) (Harnes
 	return b, true, nil
 }
 
-// UpsertHarnessBinding inserts or updates a harness binding row.
 func (s *Store) UpsertHarnessBinding(b HarnessBinding) error {
 	if s == nil || s.db == nil {
 		return nil
@@ -171,7 +165,6 @@ func normalizeHarnessBinding(b HarnessBinding) (HarnessBinding, error) {
 	return b, nil
 }
 
-// ListHarnessBindings returns all harness bindings for a given owner ordered by harness name.
 func (s *Store) ListHarnessBindings(ownerKind, ownerID string) ([]HarnessBinding, error) {
 	if s == nil || s.reader() == nil {
 		return []HarnessBinding{}, nil
@@ -203,7 +196,6 @@ func (s *Store) ListHarnessBindings(ownerKind, ownerID string) ([]HarnessBinding
 	return out, rows.Err()
 }
 
-// DeleteHarnessBinding deletes a single binding for (ownerKind, ownerID, harness).
 func (s *Store) DeleteHarnessBinding(ownerKind, ownerID, harness string) error {
 	if s == nil || s.db == nil {
 		return nil
@@ -221,7 +213,6 @@ func (s *Store) DeleteHarnessBinding(ownerKind, ownerID, harness string) error {
 	return err
 }
 
-// DeleteHarnessBindingsByOwner removes all harness bindings for (ownerKind, ownerID).
 func (s *Store) DeleteHarnessBindingsByOwner(ownerKind, ownerID string) error {
 	if s == nil || s.db == nil {
 		return nil
@@ -238,8 +229,6 @@ func (s *Store) DeleteHarnessBindingsByOwner(ownerKind, ownerID string) error {
 	return err
 }
 
-// LatestSessionMessageSeq returns the highest messages.id recorded for sessionID,
-// or 0 if the session has no messages yet.
 func (s *Store) LatestSessionMessageSeq(sessionID string) (int64, error) {
 	if s == nil || s.reader() == nil {
 		return 0, nil
@@ -267,9 +256,6 @@ func latestSessionMessageSeqTx(tx *sql.Tx, sessionID string) (int64, error) {
 	return seq, nil
 }
 
-// SessionContextMessagesAfterSeq returns chronological conversational messages in
-// sessionID with id > afterSeq, excluding beforeMsgUID and any future queued
-// user/bot_in messages inserted after beforeMsgUID.
 func (s *Store) SessionContextMessagesAfterSeq(sessionID string, afterSeq int64, beforeMsgUID string) ([]ChatMessage, error) {
 	if s == nil || s.reader() == nil {
 		return []ChatMessage{}, nil
@@ -330,8 +316,6 @@ func (s *Store) SessionContextMessagesAfterSeq(sessionID string, afterSeq int64,
 	return out, rows.Err()
 }
 
-// RecentSessionContextMessagesBefore returns up to limit recent conversational
-// messages strictly within sessionID preceding beforeMsgUID in chronological order.
 func (s *Store) RecentSessionContextMessagesBefore(sessionID string, limit int, beforeMsgUID string) ([]ChatMessage, error) {
 	if s == nil || s.reader() == nil || limit <= 0 {
 		return []ChatMessage{}, nil

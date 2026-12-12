@@ -179,8 +179,6 @@ final class DesktopHostManager {
 
     private static let maxDaemonLogBytes: UInt64 = 5 * 1024 * 1024
 
-    /// Opens ~/Library/Logs/Pebble/host-daemon.log in append mode (rotating to .1 above 5 MiB)
-    /// so daemon diagnostics are preserved when Pebble.app is launched from Finder or Login Items.
     private static func openDaemonLogHandle() -> FileHandle? {
         let fm = FileManager.default
         guard let libraryDir = fm.urls(for: .libraryDirectory, in: .userDomainMask).first else {

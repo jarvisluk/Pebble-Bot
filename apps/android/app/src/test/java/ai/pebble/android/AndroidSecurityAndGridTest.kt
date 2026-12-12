@@ -85,15 +85,14 @@ class AndroidSecurityAndGridTest {
         val targets = listOf("local", "virtual:1", "node-b")
         val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0x11, 0x22)
 
-        // Frame 1: seq = 1 (high 16 bits are 0x0000, which old parser dropped as targetLen == 0)
         val pkt1 = ByteArray(7 + jpeg.size)
         pkt1[0] = WS_GRID_FRAME_JPEG
-        pkt1[1] = 1 // idx -> "virtual:1"
+        pkt1[1] = 1
         pkt1[2] = 0x00
         pkt1[3] = 0x00
         pkt1[4] = 0x00
         pkt1[5] = 0x01
-        pkt1[6] = 0x02 // flags
+        pkt1[6] = 0x02
         System.arraycopy(jpeg, 0, pkt1, 7, jpeg.size)
 
         val parsed1 = parseGridBinaryFrame(pkt1, targets)
@@ -106,10 +105,9 @@ class AndroidSecurityAndGridTest {
         assertEquals(jpeg.size, parsed1.jpegLength)
         assertArrayEquals(jpeg, pkt1.copyOfRange(parsed1.jpegOffset, parsed1.jpegOffset + parsed1.jpegLength))
 
-        // Frame 2: unsigned 32-bit big-endian seq with MSB set (> Int.MAX_VALUE)
         val pkt2 = ByteArray(7 + jpeg.size)
         pkt2[0] = WS_GRID_FRAME_JPEG
-        pkt2[1] = 2 // idx -> "node-b"
+        pkt2[1] = 2
         pkt2[2] = 0x80.toByte()
         pkt2[3] = 0x00
         pkt2[4] = 0x01
@@ -122,7 +120,6 @@ class AndroidSecurityAndGridTest {
         assertEquals("node-b", parsed2!!.target)
         assertEquals(0x80000105L, parsed2.seq)
 
-        // Invalid frames rejected cleanly
         val badMagic = pkt1.copyOf().apply { this[0] = 0x11 }
         assertNull(parseGridBinaryFrame(badMagic, targets))
 
@@ -151,22 +148,18 @@ class AndroidSecurityAndGridTest {
     fun apiClientAttachesBearerOnlyForSameOriginAndRejectsCrossOriginWhenRequired() {
         val client = ApiClient(base = "https://hub.example:8443", token = "super-secret-token")
 
-        // Relative path -> same origin -> Bearer attached
         val relReq = client.buildRequest("/api/media/m1", requireSameOrigin = true)
         assertEquals("https://hub.example:8443/api/media/m1", relReq.url.toString())
         assertEquals("Bearer super-secret-token", relReq.header("Authorization"))
 
-        // Same-origin absolute URL -> Bearer attached
         val sameAbsReq = client.buildRequest("https://hub.example:8443/api/media/m2", requireSameOrigin = true)
         assertEquals("https://hub.example:8443/api/media/m2", sameAbsReq.url.toString())
         assertEquals("Bearer super-secret-token", sameAbsReq.header("Authorization"))
 
-        // Default port equivalence (https://hub.example vs https://hub.example:443)
         val defaultPortClient = ApiClient(base = "https://hub.example", token = "tok")
         val sameDefaultPort = defaultPortClient.buildRequest("https://hub.example:443/api/bots", requireSameOrigin = true)
         assertEquals("Bearer tok", sameDefaultPort.header("Authorization"))
 
-        // Cross-origin URLs must NEVER receive Authorization header and must fail when requireSameOrigin=true
         val crossOriginUrls = listOf(
             "https://evil.example:8443/api/media/x",
             "https://hub.example.evil.com:8443/api/media/x",
@@ -187,14 +180,12 @@ class AndroidSecurityAndGridTest {
             }
         }
 
-        // Protocol-relative and non-HTTP schemes rejected
         val invalidPaths = listOf("//evil.example/a", "file:///etc/passwd", "ftp://hub.example/a")
         for (bad in invalidPaths) {
             try {
                 client.buildRequest(bad, requireSameOrigin = false)
                 fail("Expected invalid path rejection for: $bad")
             } catch (_: HubException) {
-                // expected
             }
         }
     }
@@ -252,7 +243,6 @@ class AndroidSecurityAndGridTest {
     @Test
     fun cleartextHostPolicyAllowsLanTailscaleLoopbackAndRejectsPublicInternet() {
         val allowedHosts = listOf(
-            // Loopback
             "localhost",
             "dev.localhost",
             "127.0.0.1",
@@ -260,30 +250,24 @@ class AndroidSecurityAndGridTest {
             "::1",
             "[::1]",
             "10.0.2.2",
-            // RFC1918 private LAN
             "10.0.0.1",
             "10.255.255.254",
             "172.16.0.1",
             "172.31.255.254",
             "192.168.0.1",
             "192.168.1.42",
-            // Link-local
             "169.254.0.1",
             "169.254.169.254",
             "fe80::1",
             "febf::1234",
             "fe80::1%wlan0",
-            // IPv6 ULA (including Tailscale IPv6)
             "fc00::1",
             "fd7a:115c:a1e0::1",
-            // Tailscale CGNAT 100.64.0.0/10
             "100.64.0.1",
             "100.100.100.100",
             "100.127.255.254",
-            // IPv4-mapped private IPv6
             "::ffff:192.168.1.5",
             "::ffff:100.64.0.2",
-            // mDNS .local and Tailscale MagicDNS .ts.net
             "macbook.local",
             "dev.office.local.",
             "my-mac.tail12345.ts.net",
@@ -296,7 +280,6 @@ class AndroidSecurityAndGridTest {
         val rejectedHosts = listOf(
             "",
             "   ",
-            // Public IPv4 & CIDR boundaries
             "8.8.8.8",
             "1.1.1.1",
             "93.184.216.34",
@@ -309,7 +292,6 @@ class AndroidSecurityAndGridTest {
             "100.128.0.1",
             "169.253.0.1",
             "169.255.0.1",
-            // Public IPv6 & boundaries
             "2001:4860:4860::8888",
             "2606:4700::1111",
             "::",
@@ -317,7 +299,6 @@ class AndroidSecurityAndGridTest {
             "fec0::1",
             "fbff::1",
             "::ffff:8.8.8.8",
-            // Public domains & suffix spoofs
             "example.com",
             "hub.example.com",
             "localhost.evil.com",
@@ -335,18 +316,14 @@ class AndroidSecurityAndGridTest {
             assertFalse("Expected cleartext HTTP rejected for public/invalid host: $host", isCleartextHostAllowed(host))
         }
 
-        // HTTPS is always permitted for public internet hosts
         assertTrue(isCleartextUrlAllowed("https://hub.example.com/api/bots".toHttpUrl()))
         assertTrue(isCleartextUrlAllowed("https://8.8.8.8:8443/api/bots".toHttpUrl()))
-        // Direct LAN & Tailscale HTTP URLs are permitted
         assertTrue(isCleartextUrlAllowed("http://192.168.1.50:3789/api/bots".toHttpUrl()))
         assertTrue(isCleartextUrlAllowed("http://100.88.1.2:3789/api/bots".toHttpUrl()))
         assertTrue(isCleartextUrlAllowed("http://studio.tail1234.ts.net:3789/api/bots".toHttpUrl()))
-        // Public cleartext HTTP URLs are rejected
         assertFalse(isCleartextUrlAllowed("http://hub.example.com:3789/api/bots".toHttpUrl()))
         assertFalse(isCleartextUrlAllowed("http://8.8.8.8:3789/api/bots".toHttpUrl()))
 
-        // Every SharedHttp client (REST, long REST, SSE, WS) must enforce the interceptor on both chains
         for (client in listOf(SharedHttp.apiClient, SharedHttp.longApiClient, SharedHttp.sseClient, SharedHttp.wsClient)) {
             assertTrue(client.interceptors.contains(CleartextHostPolicyInterceptor))
             assertTrue(client.networkInterceptors.contains(CleartextHostPolicyInterceptor))
@@ -355,7 +332,6 @@ class AndroidSecurityAndGridTest {
                 client.newCall(req).execute().close()
                 fail("Expected UnknownServiceException for public cleartext HTTP")
             } catch (_: UnknownServiceException) {
-                // expected immediately from CleartextHostPolicyInterceptor
             }
         }
     }
@@ -365,14 +341,12 @@ class AndroidSecurityAndGridTest {
         assertEquals(1024 * 1024, computeH264MaxInputSize(1280, 720, 64 * 1024))
         assertEquals(1920 * 1080, computeH264MaxInputSize(1920, 1080, 200 * 1024))
         assertEquals(3840 * 2160, computeH264MaxInputSize(3840, 2160, 500 * 1024))
-        // Large keyframe exceeding w*h scales to 2x packetSize (capped at 16 MiB)
         assertEquals(4 * 1024 * 1024, computeH264MaxInputSize(1280, 720, 2 * 1024 * 1024))
         assertEquals(16 * 1024 * 1024, computeH264MaxInputSize(7680, 4320, 12 * 1024 * 1024))
     }
 
     @Test
     fun mapDesktopCanvasPointHandlesLetterboxRejectionAndDragClamp() {
-        // 16:9 stream inside a 1000x1000 square canvas -> video occupies y in [218.75, 781.25].
         val meta = DesktopStreamMeta(
             imageWidth = 1920.0,
             imageHeight = 1080.0,
@@ -382,17 +356,14 @@ class AndroidSecurityAndGridTest {
             logicalHeight = 900.0,
         )
 
-        // Center maps cleanly to center of logical screen.
         val center = mapDesktopCanvasPoint(500f, 500f, 1000f, 1000f, meta, clamp = false)
         assertNotNull(center)
         assertEquals(100.0 + 720.0, center!!.first, 0.5)
         assertEquals(50.0 + 450.0, center.second, 0.5)
 
-        // Tap inside top/bottom letterbox returns null when clamp=false.
         assertNull(mapDesktopCanvasPoint(500f, 10f, 1000f, 1000f, meta, clamp = false))
         assertNull(mapDesktopCanvasPoint(500f, 990f, 1000f, 1000f, meta, clamp = false))
 
-        // Drag/release inside top/bottom letterbox clamps to edge when clamp=true so mouse-up is never dropped.
         val topClamped = mapDesktopCanvasPoint(500f, 10f, 1000f, 1000f, meta, clamp = true)
         assertNotNull(topClamped)
         assertEquals(100.0 + 720.0, topClamped!!.first, 0.5)
@@ -403,7 +374,6 @@ class AndroidSecurityAndGridTest {
         assertEquals(100.0 + 1440.0, bottomClamped!!.first, 0.5)
         assertEquals(50.0 + 900.0, bottomClamped.second, 0.5)
 
-        // Updated canvas dimensions immediately remap without stale box coordinates.
         val rotated = mapDesktopCanvasPoint(960f, 540f, 1920f, 1080f, meta, clamp = false)
         assertNotNull(rotated)
         assertEquals(100.0 + 720.0, rotated!!.first, 0.5)

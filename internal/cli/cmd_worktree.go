@@ -11,8 +11,6 @@ import (
 	"bot-hub/internal/pebbleapi"
 )
 
-// --- worktree ---
-
 func runWorktreeMain(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) int {
 	if err := runWorktreeCmd(ctx, args, cwd, stdout, stderr); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {

@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	v2ControlReadLimit       = 300 << 10 // 256 KiB clipboard payload + JSON framing headroom
+	v2ControlReadLimit       = 300 << 10
 	v2MaxClipboardBytes      = 256 << 10
 	v2ControlWriteTimeout    = 5 * time.Second
 	v2ControlMonitorInterval = 3 * time.Second
@@ -32,8 +32,6 @@ const (
 	v2InputSendTimeout       = 4 * time.Second
 )
 
-// desktopV2LocalHooks provides optional test-only seams for fault-injection integration tests
-// without modifying production capture/input paths. Nil in production.
 type desktopV2LocalHooks struct {
 	streamHub      *desktop.StreamHub
 	sendInput      func(ctx context.Context, slot string, ev desktop.UnifiedInput) error
@@ -46,7 +44,6 @@ type desktopV2LocalHooks struct {
 	writeTimeout   time.Duration
 }
 
-// classifyTransportClass infers the network transport tier for conservative QoS initialization.
 func classifyTransportClass(r *http.Request) desktop.TransportClass {
 	if r == nil {
 		return desktop.TransportWAN
@@ -74,7 +71,6 @@ func classifyTransportClass(r *http.Request) desktop.TransportClass {
 	return desktop.TransportWAN
 }
 
-// mapDesktopErrorCode maps backend desktop/peer errors into canonical structured v2 error codes.
 func mapDesktopErrorCode(err error) string {
 	if err == nil {
 		return ""
@@ -165,7 +161,6 @@ func readPeerErrorResponse(resp *http.Response) (code, msg string) {
 	return "", ""
 }
 
-// queuedInput represents a single discrete or move input waiting in inputDispatcher.
 type queuedInput struct {
 	id       uint64
 	event    desktop.UnifiedInput
@@ -173,14 +168,6 @@ type queuedInput struct {
 	hasCoord bool
 }
 
-// inputDispatcher executes pointer/keyboard events on a single ordered worker without
-// ever blocking the WebSocket reader goroutine:
-//   - High-frequency "move" events overwrite a single atomic slot (pendingMove).
-//   - Discrete events enqueue non-blockingly into a cap-64 channel (discreteCh).
-//   - The worker always prioritizes discrete events over moves and clears stale
-//     pendingMove before executing any discrete event carrying coordinates.
-//   - Blur and Close deterministically inject synthetic release events for all held
-//     modifiers and mouse buttons via desktop.InputSession.
 type inputDispatcher struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -217,8 +204,6 @@ func newInputDispatcher(
 	return d
 }
 
-// Enqueue schedules ev without blocking the caller. Returns false only if a discrete
-// event arrives while discreteCh is full (caller should return input_overloaded).
 func (d *inputDispatcher) Enqueue(id uint64, ev desktop.UnifiedInput) bool {
 	if d == nil {
 		return false
@@ -242,8 +227,6 @@ func (d *inputDispatcher) Enqueue(id uint64, ev desktop.UnifiedInput) bool {
 	}
 }
 
-// EnqueueBlur clears any stale pending move and schedules a deterministic release of
-// all currently held buttons and modifier keys without blocking the caller.
 func (d *inputDispatcher) EnqueueBlur() {
 	if d == nil {
 		return
@@ -301,8 +284,6 @@ func (d *inputDispatcher) processDiscrete(item queuedInput) {
 		d.releaseHeld(d.ctx)
 		return
 	}
-	// Drop any stale queued pointer move before executing a coordinate-bearing discrete
-	// action (click/down/up/wheel) so the cursor never jumps backward.
 	if item.hasCoord {
 		d.clearPendingMove()
 	}
@@ -323,7 +304,6 @@ func (d *inputDispatcher) processMove(item queuedInput) {
 func (d *inputDispatcher) run() {
 	defer close(d.done)
 	for {
-		// Always prioritize discrete events and blur releases over coalesced moves.
 		select {
 		case <-d.ctx.Done():
 			return
@@ -351,7 +331,6 @@ func (d *inputDispatcher) run() {
 	}
 }
 
-// Close stops the dispatcher worker and deterministically releases any held buttons/modifiers.
 func (d *inputDispatcher) Close() {
 	if d == nil {
 		return
@@ -574,9 +553,6 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// watchWSReset closes conn with StatusPolicyViolation ("token rotated") and cancels ctx
-// as soon as resetCh closes (API token rotation or server shutdown), bounding close-handshake
-// wait time so unresponsive half-open peers cannot stall graceful shutdown.
 func watchWSReset(ctx context.Context, cancel context.CancelFunc, resetCh <-chan struct{}, conn *websocket.Conn) {
 	go func() {
 		select {
@@ -596,8 +572,6 @@ func watchWSReset(ctx context.Context, cancel context.CancelFunc, resetCh <-chan
 	}()
 }
 
-// handleDesktopV2ControlWS serves the independent Control & Input WebSocket:
-// GET /api/desktop/v2/control/ws?target=<id>
 func (s *HTTPServer) handleDesktopV2ControlWS(w http.ResponseWriter, r *http.Request) {
 	if !s.enforceClientProtocol(w, r) {
 		return
@@ -615,7 +589,7 @@ func (s *HTTPServer) handleDesktopV2ControlWS(w http.ResponseWriter, r *http.Req
 	}
 
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true, // Origin is verified by s.guard.
+		InsecureSkipVerify: true,
 	})
 	if err != nil {
 		return
@@ -646,9 +620,6 @@ func (s *HTTPServer) handleDesktopV2ControlWS(w http.ResponseWriter, r *http.Req
 	s.serveNodeDesktopV2ControlWS(ctx, conn, target, canonicalTarget, spec)
 }
 
-// handlePeerDesktopV2ControlWS serves the peer-only Control & Input WebSocket:
-// GET /api/peer/desktop/v2/control/ws?slot=<slot>
-// Enforces local peerView ceiling on connect and peerControl ceiling on input/clipboard writes.
 func (s *HTTPServer) handlePeerDesktopV2ControlWS(w http.ResponseWriter, r *http.Request) {
 	if !s.enforceClientProtocol(w, r) {
 		return
@@ -673,7 +644,7 @@ func (s *HTTPServer) handlePeerDesktopV2ControlWS(w http.ResponseWriter, r *http
 	}
 
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true, // Origin is verified by s.guard.
+		InsecureSkipVerify: true,
 	})
 	if err != nil {
 		return
@@ -735,7 +706,6 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(
 		return
 	}
 
-	// Build and send hello immediately without waiting for any video frame.
 	initCtx, initCancel := context.WithTimeout(ctx, 2*time.Second)
 	metrics := s.localDisplayMetricsV2(initCtx, eng, slot)
 	perms := s.localPermissionsV2(initCtx, eng, slot)
@@ -776,7 +746,6 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(
 		return
 	}
 
-	// Lightweight background state watcher pushes display/permission/screen diffs.
 	go func() {
 		ticker := time.NewTicker(v2ControlMonitorInterval)
 		defer ticker.Stop()
@@ -1040,13 +1009,11 @@ func (s *HTTPServer) servePeerDesktopV2ControlWS(
 		return
 	}
 
-	// Legacy peer without /api/peer/desktop/v2/control/ws (404 / 501): bridge over pooled peer HTTP APIs.
 	if resp != nil && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusNotImplemented) {
 		s.serveLegacyPeerDesktopV2ControlWS(ctx, conn, target, canonicalTarget, spec, writeJSONMsg)
 		return
 	}
 
-	// Peer unreachable / offline.
 	_ = writeJSONMsg(V2ControlHelloMsg{
 		Type:            "hello",
 		Target:          target,

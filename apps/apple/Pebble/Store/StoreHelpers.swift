@@ -1,7 +1,6 @@
 import Foundation
 
 enum L {
-    /// "zh-CN" 或 "en"，由 HubStore 根据偏好同步。
     static var lang = L.systemLang
 
     static let systemLang: String = (Bundle.main.preferredLocalizations.first ?? "en").lowercased().hasPrefix("zh") ? "zh-CN" : "en"

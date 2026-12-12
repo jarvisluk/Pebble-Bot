@@ -107,7 +107,6 @@ func NewAPNsSender(opts APNsSenderOptions) (*APNsSender, error) {
 
 func (s *APNsSender) Mode() string { return "direct" }
 
-// SupportsPlatform reports whether APNsSender can deliver to platform (Apple platforms only).
 func (s *APNsSender) SupportsPlatform(platform string) bool {
 	return isApplePlatform(platform)
 }
@@ -143,7 +142,7 @@ func normalizeAPNsCollapseID(raw string) string {
 		return cid
 	}
 	sum := sha256.Sum256([]byte(cid))
-	return hex.EncodeToString(sum[:]) // 64 ASCII hex bytes
+	return hex.EncodeToString(sum[:])
 }
 
 func (s *APNsSender) now() time.Time {
@@ -208,7 +207,6 @@ func (s *APNsSender) Send(ctx context.Context, req SendRequest) error {
 	}
 	collapseID := normalizeAPNsCollapseID(req.CollapseID)
 
-	// Retry once on 403 ExpiredProviderToken / InvalidProviderToken after invalidating the cached JWT.
 	for attempt := 0; attempt < 2; attempt++ {
 		jwtStr, err := s.bearerJWT()
 		if err != nil {

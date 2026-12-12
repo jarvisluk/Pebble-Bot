@@ -1,8 +1,6 @@
 import Foundation
 
 extension HubStore {
-    // MARK: 连接
-
     func connectProfile(_ profile: ServerProfile) async {
         connSeq += 1
         let seq = connSeq
@@ -262,7 +260,6 @@ extension HubStore {
         }
     }
 
-    /// 回到前台：刷新列表与待处理状态并重启 SSE，失败则整体重连。
     func resume() async {
         guard !baseURL.isEmpty, (managedMode || activeServer != nil) else { return }
         let seq = connSeq
@@ -288,7 +285,6 @@ extension HubStore {
         }
     }
 
-    /// Refreshes hub snapshot state after an SSE resync_required signal without restarting the active stream.
     func resyncSnapshot() async {
         guard !baseURL.isEmpty, connState == .connected else { return }
         let seq = connSeq
@@ -307,8 +303,6 @@ extension HubStore {
         refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat)
     }
 
-    /// Connects to a temporary Hub endpoint strictly in memory without writing
-    /// servers, credentials, or preferences to Keychain/SecureStore or UserDefaults.
     func connectEphemeralServer(address: String, token: String) async throws {
         let norm = normalizeAddress(address)
         if norm.cleanAddress.isEmpty { throw HubError(message: L.t("enterValidAddr")) }
@@ -428,7 +422,6 @@ extension HubStore {
         }
     }
 
-    /// 由 macOS Sidecar 宿主管理连接时调用，直接接入本地或代理后的 HTTP/SSE 端点。
     func connectManagedEndpoint(url rawURL: String, token: String, isRemote: Bool) async {
         let cleanURL = normalizeEndpointURL(rawURL)
         guard !cleanURL.isEmpty else {

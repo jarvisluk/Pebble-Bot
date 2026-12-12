@@ -595,8 +595,6 @@ struct DesktopView: View {
     }
 }
 
-/// Isolates 1Hz FPS & codec metadata observation from DesktopView's toolbar so
-/// stream telemetry updates never invalidate the surrounding workspace tree.
 private struct DesktopStreamStatusSection: View {
     let streamCtrl: H264StreamController
 

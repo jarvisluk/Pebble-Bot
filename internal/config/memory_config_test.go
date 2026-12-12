@@ -82,7 +82,6 @@ func TestMemoryConfigDefaultsValidationAndEnvRefs(t *testing.T) {
 		t.Fatalf("RawMemoryEmbedAPIKeyEnvRef = %q, want ${TEST_EMBED_KEY}", ref)
 	}
 
-	// SaveLocal preserves ${TEST_EMBED_KEY} and never writes plaintext secret.
 	target, err := SaveLocal(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -92,7 +91,6 @@ func TestMemoryConfigDefaultsValidationAndEnvRefs(t *testing.T) {
 		t.Fatalf("expected env ref preserved on SaveLocal:\n%s", string(disk))
 	}
 
-	// Portable export strips APIKey; ApplyPortable applies non-secret fields while preserving local APIKey env ref.
 	remoteCfg := &HubConfig{
 		Memory: &MemoryConfig{
 			Coexistence:      MemoryCoexistenceAuto,

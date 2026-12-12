@@ -22,8 +22,6 @@ import (
 
 func boolPtrR3(v bool) *bool { return &v }
 
-// M2-P1-1: Coordinator cannot grant allow_always; sessionAllow is scoped by (botID, deviceID, taskScope);
-// AskQuestionForTask enforces bounded timeout and clean cancellation.
 func TestM2P1_1_CoordinatorAllowAlwaysRejectedScopedSessionAllowAndQuestionTimeout(t *testing.T) {
 	tmp := t.TempDir()
 	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
@@ -68,7 +66,6 @@ func TestM2P1_1_CoordinatorAllowAlwaysRejectedScopedSessionAllowAndQuestionTimeo
 		},
 	}
 
-	// 1. Coordinator MUST NOT be able to reply with allow_always.
 	resCh := make(chan harness.PermissionResponse, 1)
 	go func() {
 		r, _ := h.RequestApprovalForTask(context.Background(), bot, "tsk-coord", "local", config.PermissionModeAsk, req)
@@ -87,7 +84,6 @@ func TestM2P1_1_CoordinatorAllowAlwaysRejectedScopedSessionAllowAndQuestionTimeo
 	if _, err := h.ReplyApprovalAsCoordinator("ops", aprID, "allow_always", "session_allow", ""); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("expected ErrForbidden for coordinator allow_always, got %v", err)
 	}
-	// Approval must still be pending after rejected allow_always; allow_once succeeds.
 	if _, err := h.ReplyApprovalAsCoordinator("ops", aprID, "allow_once", "session_allow", ""); err != nil {
 		t.Fatalf("coordinator allow_once failed: %v", err)
 	}
@@ -96,7 +92,6 @@ func TestM2P1_1_CoordinatorAllowAlwaysRejectedScopedSessionAllowAndQuestionTimeo
 		t.Fatalf("unexpected coordinator approval response: %+v", gotCoord)
 	}
 
-	// 2. Human allow_always on (bot=ops, device=local, task=tsk-1) auto-approves ONLY (ops, local, tsk-1).
 	humanDone := make(chan harness.PermissionResponse, 1)
 	go func() {
 		r, _ := h.RequestApprovalForTask(context.Background(), bot, "tsk-1", "local", config.PermissionModeAsk, req)
@@ -116,7 +111,6 @@ func TestM2P1_1_CoordinatorAllowAlwaysRejectedScopedSessionAllowAndQuestionTimeo
 	}
 	<-humanDone
 
-	// Same (bot, local, tsk-1) must hit sessionAllow immediately.
 	ctxFast, cancelFast := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancelFast()
 	autoResp, err := h.RequestApprovalForTask(ctxFast, bot, "tsk-1", "local", config.PermissionModeAsk, req)
@@ -124,28 +118,24 @@ func TestM2P1_1_CoordinatorAllowAlwaysRejectedScopedSessionAllowAndQuestionTimeo
 		t.Fatalf("expected sessionAllow hit on same (bot, local, tsk-1), got %+v err=%v", autoResp, err)
 	}
 
-	// Main lane (taskID="") MUST NOT inherit task-scoped allow_always.
 	ctxMain, cancelMain := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancelMain()
 	if _, err := h.RequestApproval(ctxMain, bot, config.PermissionModeAsk, req); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected main lane to prompt (not inherit task sessionAllow), got err=%v", err)
 	}
 
-	// Different task (tsk-2) MUST NOT inherit tsk-1 allow_always.
 	ctxT2, cancelT2 := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancelT2()
 	if _, err := h.RequestApprovalForTask(ctxT2, bot, "tsk-2", "local", config.PermissionModeAsk, req); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected tsk-2 to prompt (not inherit tsk-1 sessionAllow), got err=%v", err)
 	}
 
-	// Different device (remote-mac) on same task MUST NOT inherit local allow_always.
 	ctxRem, cancelRem := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancelRem()
 	if _, err := h.RequestApprovalForTask(ctxRem, bot, "tsk-1", "remote-mac", config.PermissionModeAsk, req); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected remote device to prompt (not inherit local sessionAllow), got err=%v", err)
 	}
 
-	// 3. AskQuestionForTask must time out cleanly rather than hanging indefinitely.
 	origTimeout := questionWaitTimeout
 	questionWaitTimeout = 40 * time.Millisecond
 	t.Cleanup(func() { questionWaitTimeout = origTimeout })
@@ -162,8 +152,6 @@ func TestM2P1_1_CoordinatorAllowAlwaysRejectedScopedSessionAllowAndQuestionTimeo
 	}
 }
 
-// M2-P1-2: SendToTask rejects desktop/routine tasks, resets InjectedAt, sets run.finishing before finalizeTaskFailed,
-// and surfaces queued follow-ups on turn failure.
 func TestM2P1_2_SendToTaskWorkerOnlyResetInjectedAtAndFinishingOnError(t *testing.T) {
 	t.Parallel()
 	turn1Started := make(chan struct{})
@@ -188,7 +176,6 @@ func TestM2P1_2_SendToTaskWorkerOnlyResetInjectedAtAndFinishingOnError(t *testin
 	}
 	h, store := newTaskTestHub(t, th, nil)
 
-	// 1. Desktop task MUST reject SendToTask so computer_use sandbox cannot be stripped.
 	deskTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:          "ops",
 		Kind:           state.TaskKindDesktop,
@@ -207,7 +194,6 @@ func TestM2P1_2_SendToTaskWorkerOnlyResetInjectedAtAndFinishingOnError(t *testin
 		t.Fatal("expected SendToTask on desktop task to be rejected")
 	}
 
-	// 2. Routine task MUST reject SendToTask.
 	routineTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:    "ops",
 		Kind:     state.TaskKindRoutine,
@@ -224,7 +210,6 @@ func TestM2P1_2_SendToTaskWorkerOnlyResetInjectedAtAndFinishingOnError(t *testin
 		t.Fatal("expected SendToTask on routine task to be rejected")
 	}
 
-	// 3. Worker task reactivated by SendToTask resets InjectedAt.
 	workerTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:    "ops",
 		Kind:     state.TaskKindWorker,
@@ -255,7 +240,6 @@ func TestM2P1_2_SendToTaskWorkerOnlyResetInjectedAtAndFinishingOnError(t *testin
 		t.Fatalf("WaitTask worker turn 2: %v", err)
 	}
 
-	// 4. Queued follow-ups when a turn fails must be surfaced (never silently dropped) and subsequent SendToTask must reactivate cleanly.
 	failTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:    "ops",
 		Kind:     state.TaskKindWorker,
@@ -277,7 +261,6 @@ func TestM2P1_2_SendToTaskWorkerOnlyResetInjectedAtAndFinishingOnError(t *testin
 	if !strings.Contains(failed.Error, "1 queued follow-up") {
 		t.Fatalf("expected dropped queued follow-up surfaced in error, got %q", failed.Error)
 	}
-	// Follow-up sent after failure must reactivate cleanly and complete.
 	if _, err := h.SendToTask(context.Background(), failTask.ID, "recover-turn"); err != nil {
 		t.Fatalf("SendToTask after failure: %v", err)
 	}
@@ -303,8 +286,6 @@ func runGitCmdR3(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// M2-P1-3: Baseline commit diff for committed worktree edits, binary/CRLF/dirty preservation on current isolation,
-// diff size truncation & error propagation, and RollbackTask/SendToTask serialization + isolation guard.
 func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git binary not available")
@@ -331,7 +312,6 @@ func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *tes
 		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 			switch opts.Prompt {
 			case "commit-in-worktree":
-				// Agent modifies files AND makes a git commit inside the worktree.
 				if err := os.WriteFile(filepath.Join(opts.Bot.Workspace, "committed.txt"), []byte("agent commit\n"), 0o644); err != nil {
 					return nil, err
 				}
@@ -350,7 +330,6 @@ func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *tes
 				return &harness.TurnResult{BotID: opts.Bot.ID, Text: "committed"}, nil
 
 			case "current-binary-and-crlf":
-				// Modify CRLF file with trailing blank lines and add a binary file.
 				if err := os.WriteFile(filepath.Join(opts.Bot.Workspace, "base.txt"), []byte("line1\r\nchanged\r\n\r\n\r\n"), 0o644); err != nil {
 					return nil, err
 				}
@@ -369,7 +348,6 @@ func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *tes
 	}
 	h, store := newTaskTestHub(t, th, nil)
 
-	// 1. Worktree task that runs `git commit`: GetTaskDiff must show committed edits, RollbackTask must reset to baseline.
 	wtTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:     "ops",
 		Prompt:    "commit-in-worktree",
@@ -401,7 +379,6 @@ func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *tes
 		t.Fatalf("expected committed.txt removed after rollback")
 	}
 
-	// Removing worktree MUST block subsequent SendToTask rather than silently executing in main repo.
 	if _, err := h.RollbackTask(context.Background(), wtTask.ID, true); err != nil {
 		t.Fatalf("RollbackTask(removeWorktree=true): %v", err)
 	}
@@ -409,7 +386,6 @@ func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *tes
 		t.Fatal("expected SendToTask rejected after worktree removal")
 	}
 
-	// 2. Current isolation on dirty repo: preserve pre-existing uncommitted user.txt while reverting binary + CRLF edits.
 	dirtyContent := []byte("pre-existing user draft\n")
 	if err := os.WriteFile(filepath.Join(repo, "user.txt"), dirtyContent, 0o644); err != nil {
 		t.Fatal(err)
@@ -441,8 +417,6 @@ func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *tes
 		t.Fatalf("expected --binary patch in GetTaskDiff, got:\n%s", diffCur.Patch)
 	}
 
-	// GetTaskDiff respects maxTaskDiffBytes truncation for UI previews, while RollbackTask
-	// streams `git diff --binary | git apply -R` directly with NO 4 MiB cap!
 	origCap := maxTaskDiffBytes
 	maxTaskDiffBytes = 16
 	truncDiff, err := h.GetTaskDiff(context.Background(), curTask.ID)
@@ -455,8 +429,6 @@ func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *tes
 		t.Fatal("expected GetTaskDiff to report Truncated=true under small maxTaskDiffBytes")
 	}
 
-	// Streaming rollback MUST still succeed even when patch exceeds maxTaskDiffBytes,
-	// reverting blob.bin + base.txt (CRLF intact) and keeping user.txt dirty draft untouched!
 	if _, err := h.RollbackTask(context.Background(), curTask.ID, false); err != nil {
 		maxTaskDiffBytes = origCap
 		t.Fatalf("RollbackTask current binary/CRLF failed under small maxTaskDiffBytes: %v", err)
@@ -474,7 +446,6 @@ func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *tes
 		t.Fatalf("pre-existing dirty user.txt was clobbered: got %q", string(userAfter))
 	}
 
-	// 3. GetTaskDiff error propagation: broken CheckpointRef/repo must return error and NOT clear CheckpointRef.
 	badDir := filepath.Join(t.TempDir(), "missing-repo")
 	badTask, err := store.CreateBotTask(state.BotTask{
 		BotID:         "ops",
@@ -498,7 +469,6 @@ func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *tes
 		t.Fatal("expected CheckpointRef preserved on rollback error")
 	}
 
-	// 4. RollbackTask MUST reject while task is running.
 	activeTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:    "ops",
 		Prompt:   "hold-active",
@@ -517,7 +487,6 @@ func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *tes
 	_, _ = h.WaitTask(context.Background(), activeTask.ID)
 }
 
-// M2-P1-4: StartCacheWindowProbe identity-checked unregisterRun must not wipe a freshly restarted probe's meta/workspaces.
 func TestM2P1_4_CacheWindowProbeRestartIdentityCheck(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
@@ -554,7 +523,6 @@ func TestM2P1_4_CacheWindowProbeRestartIdentityCheck(t *testing.T) {
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
 
-	// Directly verify identity-checked unregisterRun semantics on hubProbeRunner.
 	dir1 := t.TempDir()
 	dir2 := t.TempDir()
 	meta1 := &probeRunMeta{
@@ -569,9 +537,7 @@ func TestM2P1_4_CacheWindowProbeRestartIdentityCheck(t *testing.T) {
 	}
 	key := cachewindow.NormalizeTarget("claude", "anthropic", "", "claude-sonnet-4-5").Key()
 	h.probeRunner.registerRun(key, meta1)
-	// Probe #2 registers for the same profileKey.
 	h.probeRunner.registerRun(key, meta2)
-	// Probe #1's late cleanup calls unregisterRun(key, meta1): MUST return false and leave meta2 intact!
 	if h.probeRunner.unregisterRun(key, meta1) {
 		t.Fatal("unregisterRun(key, meta1) must not remove meta2")
 	}
@@ -591,7 +557,6 @@ func TestM2P1_4_CacheWindowProbeRestartIdentityCheck(t *testing.T) {
 	}
 	meta2.cleanup(runner)
 
-	// End-to-end rapid back-to-back StartCacheWindowProbe restarts on the same target.
 	h.cacheProber.SleepFunc = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 	h.probeOptsOverride = func() cachewindow.ProbeOptions {
 		return cachewindow.ProbeOptions{
@@ -615,7 +580,6 @@ func TestM2P1_4_CacheWindowProbeRestartIdentityCheck(t *testing.T) {
 	}
 }
 
-// Desktop lock canonicalization: "local" and "host:<selfHostID>" share the same mutex entry.
 func TestDesktopLockCanonicalTargetExclusivity(t *testing.T) {
 	t.Parallel()
 	started := make(chan struct{})
@@ -647,12 +611,10 @@ func TestDesktopLockCanonicalTargetExclusivity(t *testing.T) {
 	}()
 	<-started
 
-	// ActiveDesktopTaskBot must see the lock under BOTH "local" and "host:<selfHostID>".
 	if holder := h.ActiveDesktopTaskBot("host:" + selfHostID); holder != "ops" {
 		close(release)
 		t.Fatalf("ActiveDesktopTaskBot(host:%s) = %q, want ops", selfHostID, holder)
 	}
-	// Concurrent RunDesktopTask targeting "host:<selfHostID>" MUST fail with ErrDesktopTaskBusy!
 	if _, err := h.RunDesktopTask(context.Background(), DesktopTaskRequest{
 		BotID:  "ops",
 		Goal:   "conflicting task",
@@ -671,7 +633,6 @@ func TestDesktopLockCanonicalTargetExclusivity(t *testing.T) {
 	}
 }
 
-// CreateBot checks isClosed(), and DeleteBot/Hub.Close cleanly waits on laneWG without racing store.Close().
 func TestCreateBotAfterCloseAndDeleteBotLaneWG(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
@@ -690,7 +651,6 @@ func TestCreateBotAfterCloseAndDeleteBotLaneWG(t *testing.T) {
 				select {
 				case <-releaseTurn:
 				case <-ctx.Done():
-					// Briefly touch workspace/return after cancel to verify Hub.Close waits on laneWG.
 					time.Sleep(25 * time.Millisecond)
 				}
 			}
@@ -707,7 +667,6 @@ func TestCreateBotAfterCloseAndDeleteBotLaneWG(t *testing.T) {
 	}
 	h := New(cfg, store, nil, reg)
 
-	// Start blocking turn on beta, then DeleteBot(beta) concurrently with Hub.Close().
 	go func() {
 		_, _ = h.Send(context.Background(), "beta", "block", SendOptions{Source: "web"})
 	}()
@@ -727,13 +686,11 @@ func TestCreateBotAfterCloseAndDeleteBotLaneWG(t *testing.T) {
 	close(releaseTurn)
 	wg.Wait()
 
-	// CreateBot after Close must fail with ErrHubClosed.
 	if _, err := h.CreateBot(CreateBotRequest{ID: "gamma", Name: "Gamma", Harness: "lanefake"}); !errors.Is(err, ErrHubClosed) {
 		t.Fatalf("expected ErrHubClosed from CreateBot after Close, got %v", err)
 	}
 }
 
-// Remote task bridge cleanup on node offline/reconnect lets subsequent SendToTask restart cleanly with SessionID.
 func TestRemoteTaskBridgeCleanupOnReconnect(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
@@ -772,7 +729,6 @@ func TestRemoteTaskBridgeCleanupOnReconnect(t *testing.T) {
 				return
 			}
 			if kind == "send" && sendReq != nil {
-				// Simulate restarted node that lost in-memory task state.
 				emit(node.AgentEvent{TaskID: sendReq.TaskID, Type: node.AgentEventError, Error: "unknown remote task"})
 			}
 		})
@@ -795,13 +751,11 @@ func TestRemoteTaskBridgeCleanupOnReconnect(t *testing.T) {
 		t.Fatalf("WaitTask turn 1: %+v err=%v", done1, err)
 	}
 
-	// Disconnect node and reconnect fresh instance (empty ActiveTaskIDs).
 	h.Nodes().Disconnect("restart-mac")
 	stop1()
 	stop2 := makeNode()
 	defer stop2()
 
-	// Wait for reconnect hook to purge stale h.remoteTasks bridge.
 	waitForHubCondition(t, 2*time.Second, func() bool {
 		h.tasksMu.Lock()
 		_, stillCached := h.remoteTasks[tk.ID]
@@ -809,7 +763,6 @@ func TestRemoteTaskBridgeCleanupOnReconnect(t *testing.T) {
 		return !stillCached
 	}, "stale remoteTasks bridge evicted after reconnect")
 
-	// SendToTask must dispatch a fresh StartAgentTask carrying RuntimeSessionID instead of failing with unknown remote task.
 	if _, err := h.SendToTask(context.Background(), tk.ID, "after-restart"); err != nil {
 		t.Fatalf("SendToTask after node restart: %v", err)
 	}
@@ -825,7 +778,6 @@ func TestRemoteTaskBridgeCleanupOnReconnect(t *testing.T) {
 	}
 }
 
-// Recursive child task spawn tracks hop depth and enforces MaxBotHopDepth.
 func TestSpawnTaskCallerHopAndMaxDepth(t *testing.T) {
 	t.Parallel()
 	block := make(chan struct{})
@@ -858,7 +810,6 @@ func TestSpawnTaskCallerHopAndMaxDepth(t *testing.T) {
 		parentID = tk.ID
 	}
 
-	// Next recursive spawn exceeds MaxBotHopDepth and must be rejected.
 	if _, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:        "ops",
 		CallerBotID:  "ops",

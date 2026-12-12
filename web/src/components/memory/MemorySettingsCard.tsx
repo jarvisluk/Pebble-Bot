@@ -171,7 +171,6 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
         const targetInstalled =
           !prev.modelId || next.models.some((m) => m.id === prev.modelId && m.installed);
         if (!hasErr && !cancelRequestedRef.current && !targetInstalled) {
-          // Ignore a stale pre-install /api/memory/status snapshot while an install is active.
           return;
         }
       }
@@ -226,7 +225,6 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
         }
       })
       .catch(() => {
-        // Endpoint may be unavailable on older servers.
       })
       .finally(() => {
         if (!cancelled && mountedRef.current) {

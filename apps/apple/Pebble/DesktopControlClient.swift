@@ -103,8 +103,6 @@ final class DesktopControlClient {
         if !lastInputErrorMessage.isEmpty { lastInputErrorMessage = "" }
     }
 
-    /// Sends an input event over the decoupled Control WS.
-    /// Returns `true` if queued/dispatched on the live Control WS; `false` if Control WS is not open.
     @discardableResult
     func sendInput(_ rawEvent: [String: Any]) -> Bool {
         guard connected, task != nil else { return false }
@@ -123,7 +121,6 @@ final class DesktopControlClient {
             return true
         }
 
-        // Clear any stale pending move before a positioned discrete event to prevent click jump-back.
         if event["nx"] != nil || event["ny"] != nil || event["x"] != nil || event["y"] != nil {
             pendingMoveEvent = nil
             moveFlushTask?.cancel()
@@ -143,8 +140,6 @@ final class DesktopControlClient {
         guard connected, task != nil else { return }
         sendControlJSON(["type": "blur"])
     }
-
-    // MARK: - Socket Lifecycle
 
     private func cancelActiveSocketAndTimers() {
         connectTimer?.cancel()
@@ -190,7 +185,6 @@ final class DesktopControlClient {
         task = ws
         ws.resume()
 
-        // 5s WS connect handshake watchdog (per §6.1).
         let connectTimeoutNs = UInt64(DesktopSessionTiming.wsConnectTimeoutMs) * 1_000_000
         connectTimer = Task { [weak self] in
             try? await Task.sleep(nanoseconds: connectTimeoutNs)
@@ -198,7 +192,6 @@ final class DesktopControlClient {
             self.handleSocketDrop(gen: gen)
         }
 
-        // 5s / 15s application-level ping/pong liveness watchdog.
         let pingIntervalNs = UInt64(DesktopSessionTiming.pingIntervalMs) * 1_000_000
         let pongTimeoutSec = Double(DesktopSessionTiming.pongTimeoutMs) / 1000.0
         let stabilityResetSec = Double(DesktopSessionTiming.streamingResetMs) / 1000.0
@@ -312,8 +305,6 @@ final class DesktopControlClient {
               let text = String(data: data, encoding: .utf8) else { return }
         ws.send(.string(text)) { _ in }
     }
-
-    // MARK: - Incoming JSON Handling (§4.3B)
 
     private func handleText(_ text: String, gen: Int) {
         guard gen == generation,

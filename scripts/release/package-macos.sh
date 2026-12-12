@@ -64,7 +64,6 @@ ln -s /Applications "$STAGE/Applications"
 ditto -c -k --sequesterRsrc --keepParent "$ROOT/bin/Pebble.app" "$ZIP_PATH"
 hdiutil create -volname "Pebble" -srcfolder "$STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null
 
-# Optional Apple Notarization when Developer ID signed + credentials provided
 SIGN_AUTH="$(codesign -dvv "$ROOT/bin/Pebble.app" 2>&1 | grep '^Authority=' | head -n 1 || true)"
 IS_DEV_ID=0
 if printf '%s' "$SIGN_AUTH" | grep -q "Developer ID Application"; then
@@ -82,8 +81,6 @@ fi
 
 if [ "$IS_DEV_ID" = "1" ]; then
   if [ "$has_notary_key_creds" = "1" ] || [ "$has_notary_apple_id_creds" = "1" ]; then
-    # Run xcrun notarytool directly under `set -e` (not inside `if`) so any notarization
-    # failure aborts the release build instead of being masked or conflated with missing creds.
     if [ "$has_notary_key_creds" = "1" ]; then
       xcrun notarytool submit "$DMG_PATH" \
         --key "$APPLE_NOTARY_KEY_PATH" \

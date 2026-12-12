@@ -30,7 +30,7 @@ type NodeFileRequest struct {
 
 type DesktopTaskRequest struct {
 	Goal       string
-	Mode       string // "" | "desktop" | "browser"
+	Mode       string
 	NodeID     string
 	App        string
 	TimeoutSec int
@@ -45,10 +45,9 @@ type DesktopTakeoverRequest struct {
 	TimeoutSec int
 }
 
-// HealthOptions configures a GET /api/health query.
 type HealthOptions struct {
 	StuckSec       int
-	CheckHarnesses *bool // nil defaults to true on the server
+	CheckHarnesses *bool
 }
 
 func (c *Client) Health(ctx context.Context, opts HealthOptions) ([]byte, error) {

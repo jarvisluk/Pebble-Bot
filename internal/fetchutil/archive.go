@@ -14,22 +14,18 @@ import (
 )
 
 const (
-	defaultMaxExtractTotalBytes = 1 << 30 // 1 GiB aggregate extracted file cap
-	defaultMaxDecompressedBytes = 2 << 30 // 2 GiB gzip stream decompression cap
-	defaultMaxExtractFiles      = 4096    // max extracted entries
-	minMaxScannedEntries        = 65536   // max scanned headers (including skipped entries)
+	defaultMaxExtractTotalBytes = 1 << 30
+	defaultMaxDecompressedBytes = 2 << 30
+	defaultMaxExtractFiles      = 4096
+	minMaxScannedEntries        = 65536
 )
 
 var (
-	// ErrUnsafePath reports a path traversal, absolute path, or unsafe symlink target inside an archive.
-	ErrUnsafePath = errors.New("unsafe archive path")
-	// ErrArchiveEntryNotFound reports that no entry matched during targeted extraction.
+	ErrUnsafePath           = errors.New("unsafe archive path")
 	ErrArchiveEntryNotFound = errors.New("archive entry not found")
-	// ErrTooManyFiles reports that an archive exceeded its maximum entry count.
-	ErrTooManyFiles = errors.New("archive entry limit exceeded")
+	ErrTooManyFiles         = errors.New("archive entry limit exceeded")
 )
 
-// ExtractOptions configures safe tar.gz and zip extraction.
 type ExtractOptions struct {
 	MaxFileBytes         int64
 	MaxTotalBytes        int64
@@ -113,8 +109,6 @@ func (l *limitedStreamReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// CleanArchivePath validates and normalizes an archive entry path using forward slashes.
-// It rejects empty paths, NUL bytes, absolute paths, Windows drive prefixes, and any ".." segment.
 func CleanArchivePath(rawName string) (string, bool) {
 	trimmed := strings.TrimSpace(rawName)
 	if trimmed == "" || strings.ContainsRune(trimmed, '\x00') {
@@ -136,7 +130,6 @@ func CleanArchivePath(rawName string) (string, bool) {
 	return cleaned, true
 }
 
-// SafeFlatDest validates rawName and resolves its basename safely inside destDir.
 func SafeFlatDest(destDir, rawName string) (targetPath, baseName string, ok bool) {
 	cleaned, valid := CleanArchivePath(rawName)
 	if !valid {
@@ -154,8 +147,6 @@ func SafeFlatDest(destDir, rawName string) (targetPath, baseName string, ok bool
 	return target, base, true
 }
 
-// SafeFlatSymlinkTarget validates a symlink target for flat directory extraction,
-// allowing only relative non-traversing targets and returning the safe basename.
 func SafeFlatSymlinkTarget(rawLink string) (string, bool) {
 	cleaned, ok := CleanArchivePath(rawLink)
 	if !ok {
@@ -241,8 +232,6 @@ func walkTarGz(archivePath string, opts ExtractOptions, fn func(hdr *tar.Header,
 	}
 }
 
-// ExtractSingleFromTarGz extracts the first matching regular file from archivePath into destPath.
-// It returns ErrArchiveEntryNotFound if no matching entry exists.
 func ExtractSingleFromTarGz(archivePath, destPath string, opts ExtractOptions) error {
 	found := false
 	err := walkTarGz(archivePath, opts, func(hdr *tar.Header, r io.Reader, cleaned string) (bool, error) {
@@ -284,8 +273,6 @@ func ExtractSingleFromTarGz(archivePath, destPath string, opts ExtractOptions) e
 	return nil
 }
 
-// ExtractFlatTarGz extracts matching entries from a tar.gz archive flatly into destDir,
-// enforcing path-traversal, symlink, file-count, per-file, and aggregate byte limits.
 func ExtractFlatTarGz(archivePath, destDir string, opts ExtractOptions) error {
 	maxTotal := opts.effectiveMaxTotalBytes()
 	maxFiles := opts.effectiveMaxFiles()
@@ -315,7 +302,6 @@ func ExtractFlatTarGz(archivePath, destDir string, opts ExtractOptions) error {
 			}
 			limit := minPositiveLimit(opts.MaxFileBytes, remaining)
 			if remaining == 0 {
-				// Allow zero-byte file only if actual content is 0 bytes.
 				limit = 0
 				var probe [1]byte
 				pn, perr := r.Read(probe[:])
@@ -350,8 +336,6 @@ func ExtractFlatTarGz(archivePath, destDir string, opts ExtractOptions) error {
 	})
 }
 
-// ExtractFlatZip extracts matching entries from a zip archive flatly into destDir,
-// enforcing path-traversal, symlink, non-regular mode filtering, file-count, per-file, and aggregate byte limits.
 func ExtractFlatZip(archivePath, destDir string, opts ExtractOptions) error {
 	zr, err := zip.OpenReader(archivePath)
 	if err != nil {
@@ -413,7 +397,6 @@ func ExtractFlatZip(archivePath, destDir string, opts ExtractOptions) error {
 			continue
 		}
 
-		// Filter out non-regular file modes (FIFOs, sockets, device nodes, etc.).
 		if zf.Mode()&os.ModeType != 0 {
 			continue
 		}

@@ -6,10 +6,8 @@ test('resolvePebbleSeed maps pebble variants and legacy aliases and falls back t
   assert.equal(resolvePebbleSeed('assistant', 'pebble-1'), 'pebble-v6');
   assert.equal(resolvePebbleSeed('assistant', 'pebble-2'), 'pebble-v1');
   assert.equal(resolvePebbleSeed('assistant', 'pebble-7'), 'pebble-v15');
-  // Legacy avatar names normalize through theme.normalizeBotAvatar
   assert.equal(resolvePebbleSeed('assistant', 'cat'), 'pebble-v1');
   assert.equal(resolvePebbleSeed('assistant', 'sprout'), 'pebble-v15');
-  // Blob, unknown, or omitted avatar falls back to bot id (or '?' when empty)
   assert.equal(resolvePebbleSeed('assistant', 'blob'), 'assistant');
   assert.equal(resolvePebbleSeed('assistant', undefined), 'assistant');
   assert.equal(resolvePebbleSeed('assistant', 'nonexistent'), 'assistant');
@@ -62,17 +60,14 @@ test('pebbleFrame produces valid closed SVG path and consistent eye geometry', (
 test('pebbleFrame handles busy scan, blink clamp, and pointer gaze override', () => {
   const params = pebbleParams('pebble-v6');
 
-  // Busy mode scans eyes horizontally with sin(t * 4.5) * 7
   const busyA = pebbleFrame(params, 0.35, true);
   const busyB = pebbleFrame(params, 1.05, true);
   assert.notEqual(busyA.eyes[0].cx, busyB.eyes[0].cx);
 
-  // Midpoint of blink window (bp = 0.9825 => cos(pi/2) = 0 => clamped to 0.12)
   const tBlink = params.blinkEvery * 10 + 0.9825 * params.blinkEvery - params.blinkOff;
   const blinked = pebbleFrame(params, tBlink, false);
   assert.ok(Math.abs(blinked.eyes[0].height - 9.5 * 0.12 * 2) < 1e-6);
 
-  // Outside blink window (bp = 0.5 => blink = 1) with full gaze override (k = 1)
   const tOpen = params.blinkEvery * 10 + 0.5 * params.blinkEvery - params.blinkOff;
   const gazed = pebbleFrame(params, tOpen, false, { k: 1, gx: 8, gy: -4, eye: 0.5 });
   const expectedCenterX = 50 + 8;

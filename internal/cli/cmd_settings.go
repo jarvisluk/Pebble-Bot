@@ -11,8 +11,6 @@ import (
 	"bot-hub/internal/pebbleapi"
 )
 
-// --- settings ---
-
 func runSettingsCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: pebble settings <get|models|set> [flags]")

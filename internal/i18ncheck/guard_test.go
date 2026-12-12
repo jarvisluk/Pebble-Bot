@@ -45,8 +45,6 @@ func hasCJK(s string) bool {
 	return false
 }
 
-// stripCommentsLineByLine removes // and /* ... */ comments while preserving string literals.
-// Lines containing "i18n:allow-cjk" are cleared so intentional exceptions are explicitly opt-in.
 func stripCommentsLineByLine(src, ext string) []string {
 	lines := strings.Split(src, "\n")
 	out := make([]string, len(lines))
@@ -61,7 +59,6 @@ func stripCommentsLineByLine(src, ext string) []string {
 
 	for idx, rawLine := range lines {
 		if strings.Contains(rawLine, "i18n:allow-cjk") {
-			// Still track multi-line states? Usually single-line opt-in; keep block state accurate only if needed.
 			out[idx] = ""
 			continue
 		}
@@ -314,7 +311,6 @@ func TestEnglishResourcesNoCJK(t *testing.T) {
 		}
 	}
 
-	// Check Android enStrings block.
 	ktPath := filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/i18n/StringsEn.kt")
 	ktRaw, err := os.ReadFile(ktPath)
 	if err != nil {
@@ -330,7 +326,6 @@ func TestEnglishResourcesNoCJK(t *testing.T) {
 		}
 	}
 
-	// Check Web en block.
 	tsPath := filepath.Join(root, "web/src/lib/i18n/en.ts")
 	tsRaw, err := os.ReadFile(tsPath)
 	if err != nil {
@@ -355,12 +350,10 @@ func TestI18nKeyParity(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
 
-	// 1. Apple JSON dictionaries.
 	zhApple := readJSONKeys(t, filepath.Join(root, "apps/apple/Pebble/strings-zh.json"))
 	enApple := readJSONKeys(t, filepath.Join(root, "apps/apple/Pebble/strings-en.json"))
 	assertSameKeys(t, "Apple strings-zh.json", zhApple, "Apple strings-en.json", enApple)
 
-	// 2. Android StringsZh.kt / StringsEn.kt.
 	zhKtRawBytes, err := os.ReadFile(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/i18n/StringsZh.kt"))
 	if err != nil {
 		t.Fatalf("read StringsZh.kt: %v", err)
@@ -379,7 +372,6 @@ func TestI18nKeyParity(t *testing.T) {
 	enKt := extractRegexKeys(ktKeyRe, enKtBlock)
 	assertSameKeys(t, "Android zhStrings", zhKt, "Android enStrings", enKt)
 
-	// 3. Web i18n/zh-CN.ts & i18n/en.ts.
 	zhTsRawBytes, err := os.ReadFile(filepath.Join(root, "web/src/lib/i18n/zh-CN.ts"))
 	if err != nil {
 		t.Fatalf("read web/src/lib/i18n/zh-CN.ts: %v", err)
@@ -464,15 +456,12 @@ func assertSameKeys(t *testing.T, nameA string, a map[string]bool, nameB string,
 func TestCanonicalI18nSync(t *testing.T) {
 	root := repoRoot(t)
 
-	// Verify canonical scope key parity in pure Go as a fast baseline.
 	enScopes := readCanonicalScopes(t, filepath.Join(root, "i18n/en.json"))
 	zhScopes := readCanonicalScopes(t, filepath.Join(root, "i18n/zh-CN.json"))
 	for _, scope := range []string{"shared", "native", "web_apple", "web_android", "web", "apple", "android"} {
 		assertSameKeys(t, "i18n/en.json:"+scope, enScopes[scope], "i18n/zh-CN.json:"+scope, zhScopes[scope])
 	}
 
-	// Delegate full schema, duplicate-key, override, and byte-for-byte sync checks
-	// to the single-source generator script so renderer logic is never duplicated.
 	pyBin, err := exec.LookPath("python3")
 	if err != nil {
 		pyBin, err = exec.LookPath("python")

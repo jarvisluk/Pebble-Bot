@@ -424,7 +424,6 @@ internal fun BoxScope.ChatComposer(
                 }
             }
 
-            // Unified 2-Row Floating Composer Card
             val floatBg = if (inDesktopSidebar) p.s1 else if (p.dark) p.card else Color.White
             val cardTapInteraction = remember { MutableInteractionSource() }
             Surface(
@@ -444,7 +443,6 @@ internal fun BoxScope.ChatComposer(
                             onClick = focusComposer,
                         ),
                 ) {
-                    // Row 1: Full-width multi-line input with generous >=48dp touch area + ReceiveContent
                     BasicTextField(
                         state = textFieldState,
                         textStyle = TextStyle(
@@ -483,7 +481,6 @@ internal fun BoxScope.ChatComposer(
                             .testTag("chat.composer.input"),
                     )
 
-                    // Row 2: Bottom toolbar ([ + ]  <spacer>  [ ○ Ring ]  [ Model ⌄ ]  [ ↑ / ■ ])
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

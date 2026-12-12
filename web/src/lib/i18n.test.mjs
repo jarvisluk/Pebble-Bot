@@ -37,14 +37,11 @@ test('translate resolves locale entries, interpolates variables, and falls back 
   assert.ok(I18N.en.settings.length > 0 && I18N['zh-CN'].settings.length > 0);
   assert.notEqual(I18N.en.settings, I18N['zh-CN'].settings);
 
-  // Multi-variable interpolation and falsy zero handling
   assert.equal(translate('en', 'dateFmt', { m: 6, d: 15, t: '09:05' }), '6/15 09:05');
   assert.equal(translate('en', 'collabTitle', { bot: 'Alpha', peer: 'Beta' }), 'Alpha \u2194 Beta Collaboration');
   assert.equal(translate('en', 'enginesMoreAvailable', { n: 0 }), 'More available (0)');
 
-  // Unknown key falls back to the key name itself
   assert.equal(translate('en', '__missing_key_for_test__'), '__missing_key_for_test__');
-  // Unknown locale falls back to zh-CN dictionary before raw key
   assert.equal(translate('fr', 'settings'), I18N['zh-CN'].settings);
 });
 

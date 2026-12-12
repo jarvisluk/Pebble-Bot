@@ -14,7 +14,6 @@ import (
 	"time"
 )
 
-// MirrorManager manages Hub-hosted bare Git mirrors under <stateDir>/mirrors/<projectId>.git.
 type MirrorManager struct {
 	mirrorsDir string
 
@@ -22,7 +21,6 @@ type MirrorManager struct {
 	locks map[string]*sync.Mutex
 }
 
-// NewMirrorManager creates a MirrorManager rooted directly at mirrorsDir.
 func NewMirrorManager(mirrorsDir string) *MirrorManager {
 	return &MirrorManager{
 		mirrorsDir: filepath.Clean(strings.TrimSpace(mirrorsDir)),
@@ -30,12 +28,10 @@ func NewMirrorManager(mirrorsDir string) *MirrorManager {
 	}
 }
 
-// NewMirrorManagerFromStateDir creates a MirrorManager rooted at <stateDir>/mirrors.
 func NewMirrorManagerFromStateDir(stateDir string) *MirrorManager {
 	return NewMirrorManager(filepath.Join(strings.TrimSpace(stateDir), "mirrors"))
 }
 
-// MirrorsDir returns the root directory containing bare project mirrors.
 func (m *MirrorManager) MirrorsDir() string {
 	return m.mirrorsDir
 }
@@ -52,7 +48,6 @@ func (m *MirrorManager) lockProject(projectID string) func() {
 	return pm.Unlock
 }
 
-// MirrorPath validates projectID and returns the bare repository directory <mirrorsDir>/<projectID>.git.
 func (m *MirrorManager) MirrorPath(projectID string) (string, error) {
 	if err := ValidateProjectID(projectID); err != nil {
 		return "", err
@@ -72,7 +67,6 @@ func (m *MirrorManager) MirrorPath(projectID string) (string, error) {
 	return target, nil
 }
 
-// MirrorExists reports whether the bare mirror for projectID has been initialized on disk.
 func (m *MirrorManager) MirrorExists(projectID string) bool {
 	p, err := m.MirrorPath(projectID)
 	if err != nil {
@@ -82,7 +76,6 @@ func (m *MirrorManager) MirrorExists(projectID string) bool {
 	return err == nil && !info.IsDir()
 }
 
-// EnsureMirror idempotently creates and configures the bare Git mirror for projectID.
 func (m *MirrorManager) EnsureMirror(ctx context.Context, projectID string) (string, error) {
 	mirrorPath, err := m.MirrorPath(projectID)
 	if err != nil {
@@ -99,7 +92,6 @@ func (m *MirrorManager) ensureMirrorLocked(ctx context.Context, mirrorPath strin
 	}
 	if _, err := os.Stat(filepath.Join(mirrorPath, "HEAD")); os.IsNotExist(err) {
 		if _, err := runGit(ctx, "", nil, nil, "init", "--bare", "-b", "main", mirrorPath); err != nil {
-			// Fallback for older Git versions without -b on git init.
 			if _, err2 := runGit(ctx, "", nil, nil, "init", "--bare", mirrorPath); err2 != nil {
 				return "", err2
 			}
@@ -123,7 +115,6 @@ func (m *MirrorManager) ensureMirrorLocked(ctx context.Context, mirrorPath strin
 	return mirrorPath, nil
 }
 
-// DeleteMirror removes the bare Git mirror for projectID from disk.
 func (m *MirrorManager) DeleteMirror(projectID string) error {
 	mirrorPath, err := m.MirrorPath(projectID)
 	if err != nil {
@@ -137,7 +128,6 @@ func (m *MirrorManager) DeleteMirror(projectID string) error {
 	return nil
 }
 
-// UpstreamFetchResult summarizes an upstream read-only mirror fetch into refs/upstream/*.
 type UpstreamFetchResult struct {
 	ProjectID     string `json:"projectId"`
 	UpstreamURL   string `json:"upstreamUrl"`
@@ -149,9 +139,6 @@ type UpstreamFetchResult struct {
 	UpdatedAt     string `json:"updatedAt"`
 }
 
-// CloneBareFromUpstream initializes a bare mirror for projectID, configures the
-// read-only upstream remote (without persisting credentials), and mirrors all
-// upstream branches and tags into refs/upstream/heads/* and refs/upstream/tags/*.
 func (m *MirrorManager) CloneBareFromUpstream(ctx context.Context, projectID, upstreamURL, credEnvVar string) (*UpstreamFetchResult, error) {
 	if strings.TrimSpace(upstreamURL) == "" {
 		return nil, newError(ErrCodeInvalidRemoteURL, "upstream URL is required", nil)
@@ -159,9 +146,6 @@ func (m *MirrorManager) CloneBareFromUpstream(ctx context.Context, projectID, up
 	return m.fetchUpstreamInternal(ctx, projectID, upstreamURL, credEnvVar, true)
 }
 
-// FetchUpstream fetches read-only updates from upstream into refs/upstream/heads/*
-// and refs/upstream/tags/* with --prune. If upstreamURL is non-empty, remote.upstream
-// is updated cleanly (never embedding credentials in .git/config).
 func (m *MirrorManager) FetchUpstream(ctx context.Context, projectID, upstreamURL, credEnvVar string) (*UpstreamFetchResult, error) {
 	return m.fetchUpstreamInternal(ctx, projectID, upstreamURL, credEnvVar, false)
 }
@@ -214,7 +198,6 @@ func (m *MirrorManager) fetchUpstreamInternal(ctx context.Context, projectID, up
 	}
 	defer authEnv.cleanup()
 
-	// Fetch strictly into refs/upstream/* (read-only mirror; never touches refs/nodes/* or refs/heads/*).
 	_, err = runGit(ctx, mirrorPath, authEnv.extraEnv, authEnv.secrets,
 		"fetch", "--prune", "--no-tags", UpstreamRemoteName,
 		"+refs/heads/*:refs/upstream/heads/*",
@@ -224,11 +207,9 @@ func (m *MirrorManager) fetchUpstreamInternal(ctx context.Context, projectID, up
 		return nil, newError(ErrCodeUpstreamSyncFailed, fmt.Sprintf("fetch upstream for project %q failed: %s", projectID, err.Error()), err)
 	}
 
-	// Best-effort detect upstream's default branch via ls-remote --symref.
 	defaultBranch := detectUpstreamDefaultBranch(ctx, mirrorPath, authEnv, effectiveURL)
 	if defaultBranch != "" {
 		if _, err := runGit(ctx, mirrorPath, nil, nil, "symbolic-ref", "refs/upstream/HEAD", "refs/upstream/heads/"+defaultBranch); err != nil {
-			// Ignore if symbolic-ref cannot be written for any non-fatal reason.
 		}
 	}
 
@@ -262,7 +243,6 @@ func configureUpstreamRemoteLocked(ctx context.Context, mirrorPath, upstreamURL 
 			return err2
 		}
 	}
-	// Configure explicit upstream refspecs and disable implicit tag mirroring into refs/tags/*.
 	_, _ = runGit(ctx, mirrorPath, nil, nil, "config", "--unset-all", "remote."+UpstreamRemoteName+".fetch")
 	if _, err := runGit(ctx, mirrorPath, nil, nil, "config", "--add", "remote."+UpstreamRemoteName+".fetch", "+refs/heads/*:refs/upstream/heads/*"); err != nil {
 		return err
@@ -273,7 +253,6 @@ func configureUpstreamRemoteLocked(ctx context.Context, mirrorPath, upstreamURL 
 	if _, err := runGit(ctx, mirrorPath, nil, nil, "config", "remote."+UpstreamRemoteName+".tagOpt", "--no-tags"); err != nil {
 		return err
 	}
-	// Explicitly block accidental pushes to upstream from the Hub bare mirror.
 	if _, err := runGit(ctx, mirrorPath, nil, nil, "remote", "set-url", "--push", UpstreamRemoteName, "no_push"); err != nil {
 		return err
 	}
@@ -406,7 +385,6 @@ func lastNonEmptyLine(s string) string {
 	return last
 }
 
-// RefInfo describes a single branch, tag, or WIP ref inside a mirror.
 type RefInfo struct {
 	Name        string `json:"name"`
 	FullRef     string `json:"fullRef"`
@@ -417,7 +395,6 @@ type RefInfo struct {
 	CommittedAt string `json:"committedAt,omitempty"`
 }
 
-// NodeMirrorState summarizes all synced refs pushed by a single Pebble node.
 type NodeMirrorState struct {
 	NodeID    string    `json:"nodeId"`
 	Branches  []RefInfo `json:"branches"`
@@ -426,7 +403,6 @@ type NodeMirrorState struct {
 	UpdatedAt string    `json:"updatedAt,omitempty"`
 }
 
-// UpstreamMirrorState summarizes read-only mirrored upstream refs.
 type UpstreamMirrorState struct {
 	URL           string    `json:"url,omitempty"`
 	DefaultBranch string    `json:"defaultBranch,omitempty"`
@@ -435,7 +411,6 @@ type UpstreamMirrorState struct {
 	UpdatedAt     string    `json:"updatedAt,omitempty"`
 }
 
-// BranchNodeComparison captures a node's ahead/behind/diverged status for one branch.
 type BranchNodeComparison struct {
 	NodeID      string `json:"nodeId"`
 	FullRef     string `json:"fullRef"`
@@ -443,21 +418,19 @@ type BranchNodeComparison struct {
 	ShortSHA    string `json:"shortSha"`
 	Ahead       int    `json:"ahead"`
 	Behind      int    `json:"behind"`
-	Status      string `json:"status"` // "synced" | "ahead" | "behind" | "diverged"
+	Status      string `json:"status"`
 	CommittedAt string `json:"committedAt,omitempty"`
 }
 
-// BranchComparison summarizes cross-node (and upstream) divergence for a single branch name.
 type BranchComparison struct {
 	Branch       string                 `json:"branch"`
 	BaselineRef  string                 `json:"baselineRef"`
-	BaselineName string                 `json:"baselineName"` // "upstream" or nodeID
+	BaselineName string                 `json:"baselineName"`
 	BaselineSHA  string                 `json:"baselineSha"`
 	Diverged     bool                   `json:"diverged"`
 	Nodes        []BranchNodeComparison `json:"nodes"`
 }
 
-// MirrorStatus is the complete offline-capable inspection snapshot of a project's bare mirror.
 type MirrorStatus struct {
 	ProjectID     string               `json:"projectId"`
 	Exists        bool                 `json:"exists"`
@@ -469,13 +442,10 @@ type MirrorStatus struct {
 	Comparisons   []BranchComparison   `json:"comparisons,omitempty"`
 }
 
-// InspectMirror inspects the bare mirror for projectID using DefaultRefNamespace ("refs/nodes").
-// Works even when all remote nodes are offline.
 func (m *MirrorManager) InspectMirror(ctx context.Context, projectID string) (*MirrorStatus, error) {
 	return m.InspectMirrorWithNamespace(ctx, projectID, DefaultRefNamespace)
 }
 
-// InspectMirrorWithNamespace inspects the bare mirror for projectID using a custom ref namespace.
 func (m *MirrorManager) InspectMirrorWithNamespace(ctx context.Context, projectID, refNamespace string) (*MirrorStatus, error) {
 	mirrorPath, err := m.MirrorPath(projectID)
 	if err != nil {
@@ -495,7 +465,6 @@ func (m *MirrorManager) InspectMirrorWithNamespace(ctx context.Context, projectI
 	}
 	status.Exists = true
 
-	// Query all refs in a single git invocation using unit separator (\x1f).
 	out, err := runGitReadOnly(ctx, mirrorPath, "for-each-ref",
 		"--format=%(refname)%1f%(if)%(*objectname)%(then)%(*objectname)%(else)%(objectname)%(end)%1f%(creatordate:iso-strict)%1f%(authorname)%1f%(subject)")
 	if err != nil {
@@ -610,7 +579,6 @@ func (m *MirrorManager) InspectMirrorWithNamespace(ctx context.Context, projectI
 		}
 	}
 
-	// Upstream state.
 	upURL, _ := runGitReadOnly(ctx, mirrorPath, "config", "--get", "remote."+UpstreamRemoteName+".url")
 	upURL = SanitizeURL(strings.TrimSpace(upURL))
 	if upURL != "" || len(upBranches) > 0 || len(upTags) > 0 {
@@ -651,7 +619,6 @@ func (m *MirrorManager) InspectMirrorWithNamespace(ctx context.Context, projectI
 		}
 	}
 
-	// Sort nodes deterministically.
 	nodeIDs := make([]string, 0, len(nodeMap))
 	for id := range nodeMap {
 		nodeIDs = append(nodeIDs, id)
@@ -715,7 +682,6 @@ func computeBranchComparisons(ctx context.Context, mirrorPath string, upstream *
 			baseName = UpstreamRemoteName
 			baseSHA = upRef.SHA
 		} else if len(tips) > 0 {
-			// Choose the dominating descendant tip (or newest CommittedAt, tie-break by NodeID) as baseline.
 			best := tips[0]
 			for _, cand := range tips[1:] {
 				if cand.ref.SHA != best.ref.SHA && isAncestor(ctx, mirrorPath, best.ref.SHA, cand.ref.SHA) {
@@ -772,8 +738,6 @@ func computeBranchComparisons(ctx context.Context, mirrorPath string, upstream *
 			})
 		}
 
-		// Also flag pairwise divergence between nodes (e.g., two nodes both ahead of upstream
-		// on independent commit histories).
 		if !comp.Diverged && len(tips) > 1 {
 		pairLoop:
 			for i := 0; i < len(tips); i++ {
@@ -809,7 +773,6 @@ func revListLeftRightCount(ctx context.Context, dir, leftRef, rightRef string) (
 	return leftOnly, rightOnly
 }
 
-// CommitInfo describes a single commit returned by LogRef.
 type CommitInfo struct {
 	SHA      string `json:"sha"`
 	ShortSHA string `json:"shortSha"`
@@ -819,7 +782,6 @@ type CommitInfo struct {
 	Subject  string `json:"subject"`
 }
 
-// LogRef returns up to limit commits reachable from ref inside the bare mirror for projectID.
 func (m *MirrorManager) LogRef(ctx context.Context, projectID, ref string, limit int) ([]CommitInfo, error) {
 	mirrorPath, err := m.MirrorPath(projectID)
 	if err != nil {
@@ -869,7 +831,6 @@ func (m *MirrorManager) LogRef(ctx context.Context, projectID, ref string, limit
 	return commits, nil
 }
 
-// DiffFile summarizes a single file change between two refs.
 type DiffFile struct {
 	Path      string `json:"path"`
 	Status    string `json:"status,omitempty"`
@@ -877,7 +838,6 @@ type DiffFile struct {
 	Deletions int    `json:"deletions,omitempty"`
 }
 
-// DiffResult holds the file list and bounded unified patch between two refs in a mirror.
 type DiffResult struct {
 	ProjectID string     `json:"projectId"`
 	FromRef   string     `json:"fromRef"`
@@ -887,7 +847,6 @@ type DiffResult struct {
 	Truncated bool       `json:"truncated,omitempty"`
 }
 
-// DiffRefs computes the changed file summary and bounded unified diff between fromRef and toRef.
 func (m *MirrorManager) DiffRefs(ctx context.Context, projectID, fromRef, toRef string, maxBytes int) (*DiffResult, error) {
 	mirrorPath, err := m.MirrorPath(projectID)
 	if err != nil {
@@ -971,9 +930,6 @@ func (m *MirrorManager) DiffRefs(ctx context.Context, projectID, fromRef, toRef 
 	}, nil
 }
 
-// VerifyRootCommit verifies that expectedRootCommit is among the mirror's root commits
-// to reject unrelated histories. Returns nil if expectedRootCommit is empty or the mirror
-// has no commits yet.
 func (m *MirrorManager) VerifyRootCommit(ctx context.Context, projectID, expectedRootCommit string) error {
 	mirrorPath, err := m.MirrorPath(projectID)
 	if err != nil {

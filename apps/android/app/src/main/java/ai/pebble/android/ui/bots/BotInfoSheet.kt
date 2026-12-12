@@ -356,7 +356,6 @@ fun BotInfoSheet(
                 }
             }
 
-            // Profile + Stats Card
             SectionCard {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -454,7 +453,6 @@ fun BotInfoSheet(
                 }
             }
 
-            // Bot Memory
             BotMemorySection(
                 store = store,
                 botId = botId,
@@ -497,7 +495,6 @@ fun BotInfoSheet(
                 onOpenFiles = onOpenFiles,
             )
 
-            // Danger actions
             SectionCard {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Text(

@@ -1,4 +1,3 @@
-/* Reset, reusable UI primitives, overlays, and view transitions */
 * { box-sizing: border-box; margin: 0; padding: 0; }
 [hidden] { display: none !important; }
 html, body, #root { height: 100%; overflow: hidden; overscroll-behavior: none; }
@@ -9,7 +8,6 @@ button:disabled { cursor: default; opacity: .4; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 svg { display: block; }
 
-/* ---------- icon buttons ---------- */
 .ghost { position: relative; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; flex: none; color: var(--text-2); transition: background var(--dur-fast), color var(--dur-fast), transform var(--dur-fast); }
 @media (hover: hover) { .ghost:hover { background: var(--s1); color: var(--text); } }
 .main .ghost:hover { background: var(--card); }
@@ -21,7 +19,6 @@ svg { display: block; }
 .circle { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; flex: none; color: var(--text-2); transition: background var(--dur-fast), color var(--dur-fast); }
 @media (hover: hover) { .circle:hover { background: var(--s1); color: var(--text); } }
 
-/* ---------- flex & spacing utilities ---------- */
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .row-inline { display: flex; align-items: center; gap: 8px; }
 .row-inline-sm { display: flex; align-items: center; gap: 6px; }
@@ -39,7 +36,6 @@ svg { display: block; }
 .mb-6 { margin-bottom: 6px; }
 .mb-8 { margin-bottom: 8px; }
 
-/* ---------- fields, pills, buttons ---------- */
 .fld label { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--text-2); margin: 0 2px 6px; }
 .fld label em { font-style: normal; color: var(--mute); }
 .fld input, .fld textarea, .fld select, .brow input, .brow select, .mp-hrow input, .note-in {
@@ -109,7 +105,6 @@ button.mp:hover { background: var(--s2); color: var(--text); }
 .sw:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .sw-lbl { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-xs); font-weight: 600; color: var(--text-2); white-space: nowrap; cursor: pointer; user-select: none; }
 
-/* ---------- overlays: shade, panel, dialog, toast ---------- */
 .shade { position: fixed; inset: 0; background: var(--shade); opacity: 0; pointer-events: none; transition: opacity .2s; z-index: var(--z-shade); }
 .shade.open { opacity: 1; pointer-events: auto; }
 .panel { position: fixed; top: var(--edge-t); right: var(--edge-r); bottom: var(--edge-b); width: min(380px, calc(100vw - var(--edge-l) - var(--edge-r))); background: var(--float); border-radius: var(--r-card); padding: 4px var(--pad) var(--pad); z-index: var(--z-panel); display: flex; flex-direction: column; box-shadow: 0 24px 60px rgba(0, 0, 0, 0); transform: translateX(calc(100% + var(--edge-r) + 16px)); visibility: hidden; transition: transform var(--dur-panel) var(--ease-out), box-shadow var(--dur-panel) var(--ease-out), visibility 0s linear var(--dur-panel); will-change: transform; }
@@ -132,7 +127,6 @@ button.mp:hover { background: var(--s2); color: var(--text); }
 
 .toast { position: fixed; left: 50%; bottom: calc(76px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: var(--text); color: var(--float); font-size: var(--fs-base); padding: 8px 16px; border-radius: 999px; z-index: var(--z-toast); animation: rise .18s ease-out; }
 
-/* ---------- reusable view & tab transitions ---------- */
 .view-deck { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .view-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .view-pane[data-view-state="hidden"] { display: none !important; }
@@ -197,7 +191,6 @@ button.mp:hover { background: var(--s2); color: var(--text); }
   }
 }
 
-/* ---------- native CSS scroll-driven soft edge fades ---------- */
 @property --scroll-fade-t {
   syntax: '<length>';
   inherits: false;
@@ -236,7 +229,6 @@ button.mp:hover { background: var(--s2); color: var(--text); }
       0px 24px,
       calc(100% - 24px) 100%;
   }
-  /* Chat threads already have .composer-wrap bottom fade, so only soften the top edge */
   .chat-col > .scroll {
     mask-image: linear-gradient(
       to bottom,
@@ -248,7 +240,6 @@ button.mp:hover { background: var(--s2); color: var(--text); }
     animation-timeline: scroll(self y);
     animation-range: 0px 24px;
   }
-  /* Stage sidebar chat already has a hairline border under .chat-hd */
   .desk-chat-pane .scroll {
     mask-image: none;
     animation: none;

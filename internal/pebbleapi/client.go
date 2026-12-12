@@ -1,5 +1,3 @@
-// Package pebbleapi provides the shared typed HTTP client, context discovery,
-// and unified policy guard used by both Pebble's MCP server and CLI commands.
 package pebbleapi
 
 import (
@@ -28,7 +26,6 @@ const (
 	defaultCRUDHeaderTimeout   = 60 * time.Second
 )
 
-// Client talks to a running Pebble HTTP server on behalf of a bot or operator.
 type Client struct {
 	hubURL               string
 	selfBotID            string
@@ -48,14 +45,10 @@ type Client struct {
 	cachedToken string
 }
 
-// NewClient constructs a Pebble Hub API client, resolving unset fields from
-// environment variables and defaults (without scanning workspace files).
 func NewClient(opts Options) *Client {
 	return newClientResolved(ResolveOptions(opts, ""), opts.CoordinatorCanApprove != nil)
 }
 
-// NewClientFromWorkspace constructs a Pebble Hub API client using full
-// precedence: flags > PEBBLE_* env > .pebble/context.json > legacy MCP configs.
 func NewClientFromWorkspace(explicit Options, cwd string) *Client {
 	return newClientResolved(ResolveOptions(explicit, cwd), explicit.CoordinatorCanApprove != nil)
 }
@@ -125,9 +118,6 @@ func (c *Client) DeviceID() string    { return c.deviceID }
 func (c *Client) RippleID() string    { return c.rippleID }
 func (c *Client) RippleAlias() string { return c.rippleAlias }
 
-// IsSubBotSession reports whether this client is executing inside an interactive
-// sub-bot session (worker, Ripple member, or desktop task) rather than a parent
-// main bot or scheduled routine.
 func (c *Client) IsSubBotSession() bool {
 	if c.taskID == "" {
 		return false
@@ -135,16 +125,10 @@ func (c *Client) IsSubBotSession() bool {
 	return !strings.EqualFold(c.taskKind, "routine")
 }
 
-// Check enforces the client's unified Policy for cap.
 func (c *Client) Check(cap Capability, actionLabel string) error {
 	return c.Policy().Check(cap, actionLabel)
 }
 
-// LiveCoordinatorCanApprove returns the current coordinator approval setting
-// for this client. When connected to a Hub as a bot (and not pinned by an
-// explicit Options.CoordinatorCanApprove), it queries GET /api/bots/{id} so
-// runtime toggles take effect without restarting long-lived MCP servers,
-// falling back to Policy().CoordinatorCanApprove when unreachable or unset.
 func (c *Client) LiveCoordinatorCanApprove(ctx context.Context) bool {
 	p := c.Policy()
 	if p.IsComputerUse() {
@@ -172,9 +156,6 @@ func (c *Client) LiveCoordinatorCanApprove(ctx context.Context) bool {
 	return fallback
 }
 
-// CheckLive enforces the client's unified Policy for cap, consulting the Hub's
-// live coordinator approval flag for CapTaskApprove so runtime toggles work
-// without restarting long-lived processes.
 func (c *Client) CheckLive(ctx context.Context, cap Capability, actionLabel string) error {
 	p := c.Policy()
 	if cap == CapTaskApprove && !p.IsComputerUse() && (p.ScopedToken || strings.TrimSpace(p.SelfBotID) != "") {
@@ -183,7 +164,6 @@ func (c *Client) CheckLive(ctx context.Context, cap Capability, actionLabel stri
 	return p.Check(cap, actionLabel)
 }
 
-// ResolveBotID returns explicit when non-empty, otherwise the client's SelfBotID.
 func (c *Client) ResolveBotID(explicit string) string {
 	if id := strings.TrimSpace(explicit); id != "" {
 		return id
@@ -191,10 +171,8 @@ func (c *Client) ResolveBotID(explicit string) string {
 	return c.selfBotID
 }
 
-// APIError is an alias for HTTPStatusError carrying structured Hub error details.
 type APIError = HTTPStatusError
 
-// HTTPStatusError represents a non-2xx HTTP status returned by a reachable Hub.
 type HTTPStatusError struct {
 	StatusCode int
 	Message    string
@@ -232,8 +210,6 @@ func (e *HTTPStatusError) Error() string {
 func (c *Client) token() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// Only operator/admin CLI invocations (no bot/task/role scope) may fall back
-	// to reading the master http.apiToken from configPath when no token was supplied.
 	if c.cachedToken == "" && c.configPath != "" &&
 		c.selfBotID == "" && !c.policy.ScopedToken && !c.policy.IsComputerUse() {
 		c.cachedToken = config.ReadAPIToken(c.configPath)
@@ -284,8 +260,6 @@ func (c *Client) clientForRequest(method, path string) *http.Client {
 	return c.httpClient
 }
 
-// DoJSON sends a JSON HTTP request to path on the configured Hub, retrying
-// once with a refreshed config apiToken on HTTP 401.
 func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -375,7 +349,6 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 	return b, nil
 }
 
-// AppendValidateDryRunQuery appends validate=1 and/or dryRun=1 query parameters.
 func AppendValidateDryRunQuery(path string, validate, dryRun bool) string {
 	q := url.Values{}
 	if validate {
@@ -390,7 +363,6 @@ func AppendValidateDryRunQuery(path string, validate, dryRun bool) string {
 	return path
 }
 
-// PrettyJSON indents raw JSON bytes, returning raw as a string if invalid JSON.
 func PrettyJSON(raw []byte) string {
 	var buf bytes.Buffer
 	if err := json.Indent(&buf, raw, "", "  "); err != nil {

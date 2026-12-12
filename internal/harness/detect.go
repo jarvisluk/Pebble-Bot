@@ -12,7 +12,6 @@ import (
 	"time"
 )
 
-// HarnessInstallInfo describes how to obtain and install a supported agent runtime.
 type HarnessInstallInfo struct {
 	Binary         string   `json:"binary"`
 	Binaries       []string `json:"binaries,omitempty"`
@@ -20,7 +19,7 @@ type HarnessInstallInfo struct {
 	URL            string   `json:"url"`
 	CanAutoInstall bool     `json:"canAutoInstall,omitempty"`
 	RequiresLogin  bool     `json:"requiresLogin,omitempty"`
-	Category       string   `json:"category,omitempty"` // "recommended" | "advanced"
+	Category       string   `json:"category,omitempty"`
 	Summary        string   `json:"summary,omitempty"`
 }
 
@@ -141,7 +140,6 @@ var harnessInstallMeta = map[string]HarnessInstallInfo{
 	},
 }
 
-// HarnessInstallMeta returns install guidance metadata for a harness kind.
 func HarnessInstallMeta(kind string) HarnessInstallInfo {
 	if info, ok := harnessInstallMeta[kind]; ok {
 		return info
@@ -183,9 +181,6 @@ func findBinary(bin string) (string, bool) {
 	return "", false
 }
 
-// resolveBinaryFor resolves a harness binary honoring an optional env override
-// (which rejects fallback to host PATH if explicitly set to a missing path),
-// an explicit configured/test path, and finally findBinary(defaultName).
 func resolveBinaryFor(envKey, defaultName, configured string) (string, bool) {
 	if envKey != "" {
 		if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
@@ -238,7 +233,6 @@ func harnessBinEnvKey(kind string) string {
 	}
 }
 
-// DetectHarness checks whether the CLI binary for kind is installed on this machine.
 func DetectHarness(kind string) (installed bool, binPath string) {
 	if envKey := harnessBinEnvKey(kind); envKey != "" && strings.TrimSpace(os.Getenv(envKey)) != "" {
 		if p, ok := resolveBinaryFor(envKey, "", ""); ok {
@@ -259,8 +253,6 @@ func DetectHarness(kind string) (installed bool, binPath string) {
 	return false, ""
 }
 
-// PreferredInstalledHarness returns the first installed harness in default priority order,
-// or empty string when none is installed.
 func PreferredInstalledHarness() string {
 	for _, kind := range []string{"opencode", "codebuddy", "qoder", "codex", "claude", "grok", "trae", "pi", "dsh", "agy"} {
 		if ok, _ := DetectHarness(kind); ok {
@@ -283,7 +275,6 @@ var (
 
 const authCacheTTL = 30 * time.Second
 
-// InvalidateAuthCache clears cached DetectHarnessAuth results.
 func InvalidateAuthCache() {
 	authCacheMu.Lock()
 	clear(authCache)
@@ -297,9 +288,6 @@ func isTransientAuthCheckErr(ctx context.Context, err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
 
-// DetectHarnessAuthCached returns a briefly cached auth status for kind so
-// repeated /api/settings loads stay fast without spawning CLI subprocesses.
-// Transient timeouts/cancellations and "unknown" results are never cached.
 func DetectHarnessAuthCached(ctx context.Context, kind string) (string, string) {
 	authCacheMu.Lock()
 	if ent, ok := authCache[kind]; ok && time.Since(ent.fetched) < authCacheTTL {
@@ -319,8 +307,6 @@ func DetectHarnessAuthCached(ctx context.Context, kind string) (string, string) 
 	return status, detail
 }
 
-// DetectHarnessAuth verifies whether an installed harness is authenticated and ready to run.
-// Returns "ready", "needs_login", or "unknown".
 func DetectHarnessAuth(ctx context.Context, kind string) (status string, detail string) {
 	meta := HarnessInstallMeta(kind)
 	if !meta.RequiresLogin {

@@ -64,8 +64,6 @@ func writeAndCommit(t *testing.T, dir, relPath, content, msg string) string {
 	return testRunGit(t, dir, "rev-parse", "HEAD")
 }
 
-// startAuthenticatedUpstreamHTTPServer simulates a private GitHub-like HTTP Git server
-// requiring HTTP Basic auth (username + PAT) and serving a bare repository.
 func startAuthenticatedUpstreamHTTPServer(t *testing.T, bareRepoPath, wantUser, wantPass string) *httptest.Server {
 	t.Helper()
 	mirrorsParent := filepath.Dir(bareRepoPath)
@@ -83,7 +81,6 @@ func startAuthenticatedUpstreamHTTPServer(t *testing.T, bareRepoPath, wantUser, 
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		// Route /<repoBase>.git/... directly to inner SmartHTTPHandler.
 		if !strings.HasPrefix(r.URL.Path, "/"+repoBase+".git/") {
 			http.NotFound(w, r)
 			return
@@ -131,7 +128,6 @@ func TestMirrorManagerEnsureDeleteAndPathTraversal(t *testing.T) {
 func TestMirrorUpstreamCloneFetchAndCredentialNonLeakage(t *testing.T) {
 	ctx := context.Background()
 
-	// Prepare an upstream bare repo simulating GitHub.
 	upRoot := t.TempDir()
 	upBare := filepath.Join(upRoot, "github-repo.git")
 	testRunGit(t, "", "init", "--bare", "-b", "main", upBare)
@@ -167,7 +163,6 @@ func TestMirrorUpstreamCloneFetchAndCredentialNonLeakage(t *testing.T) {
 		t.Errorf("RootCommit = %q, want %q", res.RootCommit, rootSHA)
 	}
 
-	// Verify mirror config NEVER contains the plaintext token and blocks pushing to upstream.
 	mirrorPath, _ := mgr.MirrorPath("myproj")
 	cfgRaw, err := os.ReadFile(filepath.Join(mirrorPath, "config"))
 	if err != nil {
@@ -180,13 +175,11 @@ func TestMirrorUpstreamCloneFetchAndCredentialNonLeakage(t *testing.T) {
 		t.Errorf("upstream pushurl = %q, want no_push", pushURL)
 	}
 
-	// Verify refs landed exclusively under refs/upstream/* (not refs/heads/* or refs/tags/*).
 	heads := testRunGit(t, mirrorPath, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/tags")
 	if heads != "" {
 		t.Errorf("expected empty refs/heads and refs/tags in bare mirror, got:\n%s", heads)
 	}
 
-	// Second fetch with no changes should report Changed=false.
 	res2, err := mgr.FetchUpstream(ctx, "myproj", "", "TEST_UPSTREAM_PAT")
 	if err != nil {
 		t.Fatalf("second FetchUpstream: %v", err)
@@ -195,7 +188,6 @@ func TestMirrorUpstreamCloneFetchAndCredentialNonLeakage(t *testing.T) {
 		t.Errorf("expected Changed=false on unchanged upstream")
 	}
 
-	// Add a new commit on main and delete release branch upstream -> FetchUpstream should prune.
 	testRunGit(t, seed, "checkout", "main")
 	writeAndCommit(t, seed, "README.md", "updated upstream\n", "upstream update")
 	testRunGit(t, seed, "push", "origin", "main")
@@ -209,7 +201,6 @@ func TestMirrorUpstreamCloneFetchAndCredentialNonLeakage(t *testing.T) {
 		t.Fatalf("expected Changed=true and BranchCount=1 after prune, got %+v", res3)
 	}
 
-	// Verify failed auth does not leak the secret in error messages.
 	t.Setenv("TEST_UPSTREAM_PAT", "ghp_WrongSecretValueShouldBeRedacted")
 	_, failErr := mgr.FetchUpstream(ctx, "myproj", "", "TEST_UPSTREAM_PAT")
 	if failErr == nil {
@@ -228,12 +219,10 @@ func TestMirrorInspectLogDiffAndVerifyRootCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Seed base commit into upstream and two nodes with diverged history on main.
 	baseRepo := initTestRepo(t, map[string]string{"app.go": "package app\nfunc V() int { return 1 }\n"})
 	rootSHA := testRunGit(t, baseRepo, "rev-parse", "HEAD")
 	testRunGit(t, baseRepo, "push", mirrorPath, "+refs/heads/main:refs/upstream/heads/main")
 
-	// Node A: 2 commits ahead of upstream on main + feat branch.
 	nodeA := filepath.Join(t.TempDir(), "nodeA")
 	testRunGit(t, "", "clone", baseRepo, nodeA)
 	writeAndCommit(t, nodeA, "app.go", "package app\nfunc V() int { return 2 }\n", "node-a commit 1")
@@ -242,13 +231,11 @@ func TestMirrorInspectLogDiffAndVerifyRootCommit(t *testing.T) {
 	writeAndCommit(t, nodeA, "feat.txt", "feature A\n", "feat commit")
 	testRunGit(t, nodeA, "push", mirrorPath, "+refs/heads/*:refs/nodes/node-a/heads/*")
 
-	// Node B: 1 independent commit ahead of upstream on main (diverges from Node A!).
 	nodeB := filepath.Join(t.TempDir(), "nodeB")
 	testRunGit(t, "", "clone", baseRepo, nodeB)
 	writeAndCommit(t, nodeB, "b.txt", "from B\n", "node-b commit 1")
 	testRunGit(t, nodeB, "push", mirrorPath, "+refs/heads/*:refs/nodes/node-b/heads/*")
 
-	// Inspect works completely offline from node working copies.
 	st, err := mgr.InspectMirror(ctx, "proj1")
 	if err != nil {
 		t.Fatalf("InspectMirror: %v", err)
@@ -280,7 +267,6 @@ func TestMirrorInspectLogDiffAndVerifyRootCommit(t *testing.T) {
 		t.Errorf("expected main comparison to detect pairwise divergence between node-a and node-b")
 	}
 
-	// LogRef on node-a main.
 	commits, err := mgr.LogRef(ctx, "proj1", "refs/nodes/node-a/heads/main", 10)
 	if err != nil {
 		t.Fatalf("LogRef: %v", err)
@@ -292,7 +278,6 @@ func TestMirrorInspectLogDiffAndVerifyRootCommit(t *testing.T) {
 		t.Fatal("LogRef must reject option-like ref \"--all\"")
 	}
 
-	// DiffRefs between upstream/main and node-a/main (full + truncated).
 	diff, err := mgr.DiffRefs(ctx, "proj1", "refs/upstream/heads/main", "refs/nodes/node-a/heads/main", 0)
 	if err != nil {
 		t.Fatalf("DiffRefs: %v", err)
@@ -312,7 +297,6 @@ func TestMirrorInspectLogDiffAndVerifyRootCommit(t *testing.T) {
 		t.Errorf("expected truncated diff <=32 bytes, got truncated=%v len=%d", truncDiff.Truncated, len(truncDiff.Patch))
 	}
 
-	// VerifyRootCommit accepts matching root and rejects unrelated repo root.
 	if err := mgr.VerifyRootCommit(ctx, "proj1", rootSHA); err != nil {
 		t.Fatalf("VerifyRootCommit matching failed: %v", err)
 	}
@@ -331,7 +315,6 @@ func TestMirrorDiffNoExtDiffAndTimezoneSafeTimestamps(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Plant malicious diff.external in mirror config AND GIT_EXTERNAL_DIFF in env.
 	marker := filepath.Join(t.TempDir(), "ext-diff-ran")
 	testRunGit(t, mirrorPath, "config", "diff.external", "sh -c 'touch "+marker+"'")
 	t.Setenv("GIT_EXTERNAL_DIFF", "sh -c 'touch "+marker+"'")
@@ -339,10 +322,6 @@ func TestMirrorDiffNoExtDiffAndTimezoneSafeTimestamps(t *testing.T) {
 
 	baseRepo := initTestRepo(t, map[string]string{"a.txt": "v1\n"})
 
-	// Create two diverged node commits with different timezones where string comparison
-	// would pick the wrong winner:
-	// - node-cst: 2026-12-03T10:00:00+08:00 (= 02:00:00Z, EARLIER!)
-	// - node-utc: 2026-12-03T05:00:00+00:00 (= 05:00:00Z, NEWER by 3h!)
 	nodeCST := filepath.Join(t.TempDir(), "nodeCST")
 	testRunGit(t, "", "clone", baseRepo, nodeCST)
 	_ = os.WriteFile(filepath.Join(nodeCST, "a.txt"), []byte("cst\n"), 0o644)
@@ -375,7 +354,6 @@ func TestMirrorDiffNoExtDiffAndTimezoneSafeTimestamps(t *testing.T) {
 	}
 	testRunGit(t, nodeUTC, "push", mirrorPath, "+refs/heads/main:refs/nodes/node-utc/heads/main")
 
-	// DiffRefs must NOT trigger diff.external or GIT_EXTERNAL_DIFF.
 	diff, err := mgr.DiffRefs(ctx, "tzproj", "refs/nodes/node-cst/heads/main", "refs/nodes/node-utc/heads/main", 0)
 	if err != nil {
 		t.Fatalf("DiffRefs: %v", err)
@@ -387,7 +365,6 @@ func TestMirrorDiffNoExtDiffAndTimezoneSafeTimestamps(t *testing.T) {
 		t.Errorf("unexpected diff patch:\n%s", diff.Patch)
 	}
 
-	// InspectMirror must pick node-utc (05:00Z) over node-cst (10:00+08:00 = 02:00Z) as newest baseline.
 	st, err := mgr.InspectMirror(ctx, "tzproj")
 	if err != nil {
 		t.Fatalf("InspectMirror: %v", err)

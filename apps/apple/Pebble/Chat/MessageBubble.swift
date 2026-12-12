@@ -340,7 +340,6 @@ func removeImageTokenFromDraft(_ draft: String, removedIndex: Int) -> String {
         let numStr = ns.substring(with: m.range(at: 1))
         if let num = Int(numStr) {
             if num == removedIndex {
-                // remove token
             } else if num > removedIndex {
                 out += "[Image #\(num - 1)]"
             } else {

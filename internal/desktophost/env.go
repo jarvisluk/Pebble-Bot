@@ -14,7 +14,6 @@ import (
 	"bot-hub/internal/harness"
 )
 
-// DataDir returns the root directory where the desktop host keeps config/, state/, and workspaces/.
 func DataDir() (string, error) {
 	if custom := config.LookupEnv("PEBBLE_DATA_DIR", "BOT_HUB_DATA_DIR"); custom != "" {
 		return custom, os.MkdirAll(custom, 0o700)
@@ -39,14 +38,11 @@ func resolveDefaultDataDir(base string) string {
 	return pebbleDir
 }
 
-// EnsureConfig writes a starter config/bots.json on first local run.
 func EnsureConfig(dir string) error {
 	_, _, err := config.EnsureStarterConfig(dir, harness.PreferredInstalledHarness())
 	return err
 }
 
-// ShellEnv inherits PATH and proxy settings from the login shell because a GUI app
-// started from Finder or Dock gets a bare environment without user-local bins or proxies.
 func ShellEnv() {
 	if runtime.GOOS == "windows" {
 		return
@@ -103,7 +99,6 @@ func ShellEnv() {
 	}
 }
 
-// AppendPathIfMissing appends dir to pathEnv if not already present.
 func AppendPathIfMissing(pathEnv, dir string) string {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
@@ -144,7 +139,6 @@ var macChromiumFallbackBundles = []string{
 	"com.brave.browser",
 }
 
-// DetectDefaultChromiumExecutable resolves the user's default Chromium-based browser executable on macOS.
 func DetectDefaultChromiumExecutable() string {
 	home, _ := os.UserHomeDir()
 	var plistJSON []byte
@@ -164,7 +158,6 @@ func DetectDefaultChromiumExecutable() string {
 	})
 }
 
-// ChromiumExecutableFromHandlers selects a Chromium browser binary from LaunchServices JSON data.
 func ChromiumExecutableFromHandlers(plistJSON []byte, home string, exists func(string) bool) string {
 	resolveBundle := func(bundleID string) string {
 		rel, ok := macChromiumApps[strings.ToLower(strings.TrimSpace(bundleID))]

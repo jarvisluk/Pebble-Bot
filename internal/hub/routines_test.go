@@ -86,7 +86,6 @@ func TestRunIsolatedConcurrentAndReceiptInjection(t *testing.T) {
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
 
-	// Start a blocking main turn.
 	mainDone := make(chan error, 1)
 	go func() {
 		_, err := h.Send(context.Background(), "ops", "main turn", SendOptions{})
@@ -94,7 +93,6 @@ func TestRunIsolatedConcurrentAndReceiptInjection(t *testing.T) {
 	}()
 	<-ih.mainStarted
 
-	// RunIsolated must NOT block on main turn and must pass Ephemeral=true, SessionID="", and override model.
 	isoRes, err := h.RunIsolated(context.Background(), "ops", "check disk", IsolatedOptions{
 		Source: "schedule:disk",
 		Model:  "cheap-model",
@@ -113,13 +111,11 @@ func TestRunIsolatedConcurrentAndReceiptInjection(t *testing.T) {
 	ih.mainStarted = nil
 	ih.mainRelease = nil
 
-	// Active main session must still point to main_ses with 1 turn.
 	rec, ok := store.Get("ops")
 	if !ok || rec.RuntimeSessionID != "main_ses" || rec.TurnCount != 1 {
 		t.Fatalf("main active session corrupted by RunIsolated: %+v ok=%v", rec, ok)
 	}
 
-	// Record a pending routine receipt and append to timeline.
 	run1, err := h.RecordRoutineRun(state.RoutineRun{
 		BotID: "ops", RoutineID: "disk", RoutineName: "磁盘巡检",
 		Trigger: "schedule", Status: "ok", Delivery: "receipt",
@@ -130,7 +126,6 @@ func TestRunIsolatedConcurrentAndReceiptInjection(t *testing.T) {
 	}
 	h.AppendRoutineReceipt("ops", "磁盘巡检", run1.Output, 120, 0.001, 50, 20)
 
-	// Next main turn fails: receipt MUST stay pending.
 	ih.failNext.Store(true)
 	if _, err := h.Send(context.Background(), "ops", "user ask 1", SendOptions{}); err == nil {
 		t.Fatal("expected transient failure on turn")
@@ -140,7 +135,6 @@ func TestRunIsolatedConcurrentAndReceiptInjection(t *testing.T) {
 		t.Fatalf("receipt should stay pending after failed turn, got %+v", pending)
 	}
 
-	// Next main turn succeeds: receipt is injected and marked injected.
 	if _, err := h.Send(context.Background(), "ops", "user ask 2", SendOptions{}); err != nil {
 		t.Fatalf("second user turn failed: %v", err)
 	}
@@ -168,7 +162,6 @@ func TestRunIsolatedConcurrentAndReceiptInjection(t *testing.T) {
 		t.Fatalf("expected receipt injected into main prompt, got:\n%s", lastPrompt)
 	}
 
-	// Pending receipt created before /reset is dismissed and NOT carried into new session.
 	if _, err := h.RecordRoutineRun(state.RoutineRun{
 		BotID: "ops", RoutineID: "stale", RoutineName: "旧巡检",
 		Trigger: "schedule", Status: "ok", Delivery: "receipt", Output: "旧警报",
@@ -219,7 +212,6 @@ func TestRoutineCRUDPreservesEnvRefsOnDisk(t *testing.T) {
 	var changes atomic.Int32
 	h.SetOnSchedulesChanged(func() { changes.Add(1) })
 
-	// Update prompt while keeping expanded model -> must preserve ${TEST_R_MODEL} on disk.
 	updated, err := h.UpdateRoutine("ops", "morning", RoutinePatch{
 		Prompt: ptrString("updated check"),
 		Model:  ptrString("openai/gpt-4o-mini"),
@@ -236,7 +228,6 @@ func TestRoutineCRUDPreservesEnvRefsOnDisk(t *testing.T) {
 		t.Fatalf("env refs were flattened on disk:\n%s", diskStr)
 	}
 
-	// Create second routine and delete it
 	created, err := h.CreateRoutine("ops", config.ScheduleConfig{
 		Name:         "Disk Watch",
 		EveryMinutes: 15,
@@ -298,7 +289,6 @@ func TestRoutineNewFieldsPatchAndWatchStateReset(t *testing.T) {
 		t.Fatalf("unexpected created routine: %+v", created)
 	}
 
-	// Seed watch state, then update WatchCommand -> watch state must be cleared.
 	if err := h.UpsertRoutineWatchState(state.RoutineWatchState{
 		BotID:        "ops",
 		RoutineID:    "disk-watch",
@@ -323,7 +313,6 @@ func TestRoutineNewFieldsPatchAndWatchStateReset(t *testing.T) {
 		t.Fatal("expected watch state cleared when WatchCommand changed")
 	}
 
-	// Invalid timezone/watchTimeoutSec/runAt rejected.
 	if _, err := h.UpdateRoutine("ops", "disk-watch", RoutinePatch{Timezone: ptrString("Invalid/Zone")}); err == nil {
 		t.Fatal("expected invalid timezone patch to fail")
 	}
@@ -332,7 +321,6 @@ func TestRoutineNewFieldsPatchAndWatchStateReset(t *testing.T) {
 		t.Fatal("expected watchTimeoutSec=301 to fail")
 	}
 
-	// One-shot routine creation and disk persistence.
 	once, err := h.CreateRoutine("ops", config.ScheduleConfig{
 		ID:       "once-alert",
 		Name:     "Once Alert",
@@ -355,7 +343,6 @@ func TestRoutineNewFieldsPatchAndWatchStateReset(t *testing.T) {
 		t.Fatalf("expected new routine fields persisted to bots.json:\n%s", diskStr)
 	}
 
-	// Deleting routine clears watch state too.
 	if err := h.UpsertRoutineWatchState(state.RoutineWatchState{BotID: "ops", RoutineID: "disk-watch", LastHash: "h2"}); err != nil {
 		t.Fatal(err)
 	}

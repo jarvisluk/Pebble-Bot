@@ -9,16 +9,12 @@ import (
 	"sync"
 )
 
-// DefaultMaxVirtualSlots caps concurrent managed virtual screen slots in an EnginePool
-// to prevent unbounded virtual display process and idleLoop goroutine creation.
 const DefaultMaxVirtualSlots = 16
 
-// ErrMaxVirtualSlots indicates the EnginePool virtual slot cap has been reached.
 var ErrMaxVirtualSlots = errors.New("maximum virtual screen slots reached")
 
 var validVirtualSlotRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
-// VirtualSlotSnapshot describes an active virtual screen slot in an EnginePool.
 type VirtualSlotSnapshot struct {
 	Slot       string     `json:"slot"`
 	Target     string     `json:"target"`
@@ -27,7 +23,6 @@ type VirtualSlotSnapshot struct {
 	KeepAwake  bool       `json:"keepAwake"`
 }
 
-// EnginePool manages the default desktop Engine alongside optional per-slot virtual Engines (Linux).
 type EnginePool struct {
 	cfg        VirtualConfig
 	newBackend func() virtualBackend
@@ -40,12 +35,10 @@ type EnginePool struct {
 	hasTakeover func(target string) bool
 }
 
-// NewEnginePool creates an EnginePool using the platform virtual display backend.
 func NewEnginePool(cfg VirtualConfig) *EnginePool {
 	return NewEnginePoolWithFactory(cfg, nil)
 }
 
-// NewEnginePoolWithFactory creates an EnginePool with a custom virtualBackend factory (used in tests).
 func NewEnginePoolWithFactory(cfg VirtualConfig, factory func() virtualBackend) *EnginePool {
 	var defBackend virtualBackend
 	if factory != nil {
@@ -59,7 +52,6 @@ func NewEnginePoolWithFactory(cfg VirtualConfig, factory func() virtualBackend) 
 	}
 }
 
-// Default returns the default host desktop Engine ("local").
 func (p *EnginePool) Default() *Engine {
 	if p == nil {
 		return nil
@@ -67,7 +59,6 @@ func (p *EnginePool) Default() *Engine {
 	return p.defaultEng
 }
 
-// VirtualSupported reports whether the host supports managed virtual screens.
 func (p *EnginePool) VirtualSupported() bool {
 	if p == nil || p.defaultEng == nil {
 		return false
@@ -75,7 +66,6 @@ func (p *EnginePool) VirtualSupported() bool {
 	return p.defaultEng.VirtualSupported()
 }
 
-// SetHasTakeover registers a predicate reporting whether target currently has an active human takeover.
 func (p *EnginePool) SetHasTakeover(fn func(target string) bool) {
 	if p == nil {
 		return
@@ -105,7 +95,6 @@ func (p *EnginePool) SetHasTakeover(fn func(target string) bool) {
 	}
 }
 
-// ForSlot returns the Engine for a virtual slot (creating it on demand) or Default() when slot is empty.
 func (p *EnginePool) ForSlot(slot string) (*Engine, error) {
 	if p == nil {
 		return nil, errors.New("desktop engine unavailable")
@@ -154,7 +143,6 @@ func (p *EnginePool) ForSlot(slot string) (*Engine, error) {
 	return eng, nil
 }
 
-// PeekSlot returns an existing slot Engine without creating a new one.
 func (p *EnginePool) PeekSlot(slot string) *Engine {
 	if p == nil {
 		return nil
@@ -168,7 +156,6 @@ func (p *EnginePool) PeekSlot(slot string) *Engine {
 	return p.slots[s]
 }
 
-// SlotEnv returns active environment variables (e.g. DISPLAY) for a slot without waking a stopped desktop.
 func (p *EnginePool) SlotEnv(slot string) []string {
 	if p == nil {
 		return nil
@@ -187,7 +174,6 @@ func (p *EnginePool) SlotEnv(slot string) []string {
 	return eng.Env()
 }
 
-// ListSlots returns sorted snapshots of all initialized virtual screen slots.
 func (p *EnginePool) ListSlots() []VirtualSlotSnapshot {
 	if p == nil {
 		return nil
@@ -218,7 +204,6 @@ func (p *EnginePool) ListSlots() []VirtualSlotSnapshot {
 	return out
 }
 
-// RemoveSlot closes and removes a virtual slot engine if present.
 func (p *EnginePool) RemoveSlot(slot string) {
 	if p == nil {
 		return
@@ -236,7 +221,6 @@ func (p *EnginePool) RemoveSlot(slot string) {
 	}
 }
 
-// Close closes the default engine and all virtual slot engines.
 func (p *EnginePool) Close() {
 	if p == nil {
 		return

@@ -17,7 +17,6 @@ func TestSCKNullSafetyAndAvailability(t *testing.T) {
 	if !nativeCaptureAvailable() {
 		t.Fatal("expected nativeCaptureAvailable() == true on darwin/cgo")
 	}
-	// Verify CGo bridge handles NULL pointers cleanly without crashing.
 	cgoSCKSetBitrate(nil, 4000)
 	cgoSCKForceKeyframe(nil)
 	cgoSCKStop(nil)
@@ -39,8 +38,6 @@ func TestSCKSessionConcurrentControlAndStopSerialization(t *testing.T) {
 	}()
 
 	type fakeNativeCtx struct {
-		// Plain non-atomic field mutated on stop and read on bitrate/keyframe so
-		// `go test -race` immediately flags any lock ordering bug / UAF race.
 		freed     bool
 		bitrate   int
 		keyframes int
@@ -122,7 +119,6 @@ func TestSCKSessionConcurrentControlAndStopSerialization(t *testing.T) {
 		t.Fatal("startNativeVideoStream did not exit after cancel")
 	}
 
-	// Calls after stop must be safe no-ops and never touch freed native state.
 	ctrl.SetBitrate(8000)
 	ctrl.ForceKeyframe()
 
@@ -159,8 +155,6 @@ func TestSCKSessionReentrantForceKeyframeNoDeadlock(t *testing.T) {
 	sckSetBitrateFn = func(unsafe.Pointer, int) {}
 	sckForceKeyframeFn = func(unsafe.Pointer) {}
 	sckStopFn = func(unsafe.Pointer) {
-		// Simulate bh_sck_stop draining sampleQueue/VTCompressionSession until the
-		// in-flight callback goroutine finishes.
 		<-callbackDone
 		close(stopDone)
 	}
@@ -179,7 +173,6 @@ func TestSCKSessionReentrantForceKeyframeNoDeadlock(t *testing.T) {
 			func(chunk H264Chunk) error {
 				close(frameEntered)
 				<-releaseFrame
-				// Re-entrantly invoke control methods while teardown is waiting.
 				if c, ok := ctrlRef.Load().(StreamControl); ok && c != nil {
 					c.ForceKeyframe()
 					c.SetBitrate(5000)
@@ -195,7 +188,6 @@ func TestSCKSessionReentrantForceKeyframeNoDeadlock(t *testing.T) {
 		t.Fatal("timed out waiting for onReady")
 	}
 
-	// Simulate VT output callback running on a separate OS/dispatch thread.
 	go func() {
 		defer close(callbackDone)
 		sess := capturedHandle.Value().(*sckSession)
@@ -203,7 +195,6 @@ func TestSCKSessionReentrantForceKeyframeNoDeadlock(t *testing.T) {
 	}()
 
 	<-frameEntered
-	// Cancel stream while onChunk is active, then let onChunk call ForceKeyframe + SetBitrate.
 	cancel()
 	time.Sleep(15 * time.Millisecond)
 	close(releaseFrame)
@@ -232,7 +223,6 @@ func TestSCKSessionFrameErrorAndStartFailure(t *testing.T) {
 		sckStopFn = origStop
 	}()
 
-	// 1. Start failure must propagate error and not call stopFn.
 	var stopCount atomic.Int32
 	sckStartFn = func(cgo.Handle, int, int, int, int, int) (unsafe.Pointer, error) {
 		return nil, errors.New("no capturable display found")
@@ -247,7 +237,6 @@ func TestSCKSessionFrameErrorAndStartFailure(t *testing.T) {
 		t.Fatalf("expected 0 stop calls on start failure, got %d", stopCount.Load())
 	}
 
-	// 2. onChunk error stops stream cleanly and ignores subsequent deliverFrame calls.
 	var (
 		capturedHandle cgo.Handle
 		dummy          int
@@ -281,7 +270,6 @@ func TestSCKSessionFrameErrorAndStartFailure(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for stream exit on onChunk error")
 	}
-	// Late deliverFrame after stop must be ignored.
 	sess.deliverFrame([]byte{4, 5, 6}, false)
 	if chunksSeen.Load() != 1 || stopCount.Load() != 1 {
 		t.Fatalf("unexpected counts: chunks=%d stops=%d", chunksSeen.Load(), stopCount.Load())
@@ -337,7 +325,6 @@ func TestSCKSessionErrorEvictionAndConfigAVCCDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildAVCCConfig: %v", err)
 	}
-	// Pack parameter sets blob: [count=2][u16 len][sps][u16 len][pps]
 	psBlob := []byte{0x02, 0x00, byte(len(sps))}
 	psBlob = append(psBlob, sps...)
 	psBlob = append(psBlob, 0x00, byte(len(pps)))
@@ -348,13 +335,11 @@ func TestSCKSessionErrorEvictionAndConfigAVCCDelivery(t *testing.T) {
 	}
 	sess.setConfig(avcC, parsedPS)
 
-	// Deliver raw 4-byte length-prefixed IDR NALU with idleHeartbeat=true.
 	idrNAL := []byte{0x65, 0x88, 0x84, 0x21}
 	avccFrame := []byte{0x00, 0x00, 0x00, byte(len(idrNAL))}
 	avccFrame = append(avccFrame, idrNAL...)
 	sess.deliverAVCCFrame(avccFrame, true, 1234567, true)
 
-	// Inject SCStream interruption error via deliverError (mirrors goSCKOnError from didStopWithError:).
 	t0 := time.Now()
 	sess.deliverError("display stream stopped", -3808)
 
@@ -386,7 +371,6 @@ func TestSCKSessionErrorEvictionAndConfigAVCCDelivery(t *testing.T) {
 		t.Fatal("expected Annex-B Data populated alongside AVCCData")
 	}
 
-	// Verify SCStreamErrorUserDeclined (-3801) maps to ErrScreenRecordingDenied.
 	if err := classifySCKError("user declined", -3801); !errors.Is(err, ErrScreenRecordingDenied) {
 		t.Fatalf("expected ErrScreenRecordingDenied for -3801, got %v", err)
 	}

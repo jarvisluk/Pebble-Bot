@@ -64,7 +64,6 @@ done
 	}
 	defer h.Close()
 
-	// 1. auto mode uses bypassPermissions and omits --permission-prompt-tool stdio.
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:    config.BotConfig{ID: "c1", Workspace: ws, PermissionMode: config.PermissionModeAuto},
 		Prompt: "plain",
@@ -72,7 +71,6 @@ done
 		t.Fatalf("auto RunTurn failed: %v", err)
 	}
 
-	// 2. ask mode: allow_once + redaction check.
 	var gotReq PermissionRequest
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:    config.BotConfig{ID: "c1", Workspace: ws, PermissionMode: config.PermissionModeAsk},
@@ -88,7 +86,6 @@ done
 		t.Fatalf("expected secret redacted, got %+v", gotReq.RawInput)
 	}
 
-	// modelUsage contextWindow capture for auto-compact math.
 	resAuto, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:    config.BotConfig{ID: "c1", Workspace: ws, PermissionMode: config.PermissionModeAuto},
 		Prompt: "plain",
@@ -100,7 +97,6 @@ done
 		t.Fatalf("expected context window 200000 from modelUsage, got %d", resAuto.Usage.ContextWindowTokens)
 	}
 
-	// 3. ask mode: allow_always passes updatedPermissions.
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:    config.BotConfig{ID: "c1", Workspace: ws, PermissionMode: config.PermissionModeAsk},
 		Prompt: "case_allow_always",
@@ -111,7 +107,6 @@ done
 		t.Fatalf("allow_always RunTurn failed: %v", err)
 	}
 
-	// 4. ask mode: unattended (OnPermission == nil) auto-denies.
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:    config.BotConfig{ID: "c1", Workspace: ws, PermissionMode: config.PermissionModeAsk},
 		Prompt: "case_deny",
@@ -119,7 +114,6 @@ done
 		t.Fatalf("unattended deny RunTurn failed: %v", err)
 	}
 
-	// 5. plan mode: Edit rejected without prompting.
 	called := false
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:    config.BotConfig{ID: "c1", Workspace: ws, PermissionMode: config.PermissionModePlan},
@@ -135,7 +129,6 @@ done
 		t.Fatal("expected plan mode to auto-deny Edit without invoking OnPermission")
 	}
 
-	// 6. legacy "edit" mode normalizes to "ask": prompts OnPermission and uses default CLI mode.
 	var promptedLegacyEdit bool
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:    config.BotConfig{ID: "c1", Workspace: ws, PermissionMode: "edit"},
@@ -278,7 +271,6 @@ done
 	h := &ClaudeHarness{binary: fakeClaude, cmdCache: make(map[string][]SlashCommand)}
 	defer h.Close()
 
-	// 1. Subagent assistant content (text & tool_use) must NOT leak to OnText, result.Text, or OnToolUse.
 	var streamed strings.Builder
 	var tools []string
 	res1, err := h.RunTurn(context.Background(), RunOptions{
@@ -297,7 +289,6 @@ done
 		t.Fatalf("unexpected result=%q tools=%+v", res1.Text, tools)
 	}
 
-	// 2. Turn ending with a pending control_request must suppress stale control_response writes into the pooled proc.
 	permCancelled := make(chan struct{})
 	res2, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:       config.BotConfig{ID: "c-hyg", Workspace: ws1, PermissionMode: config.PermissionModeAsk},
@@ -323,7 +314,6 @@ done
 		t.Fatalf("stale control_response was written into live pooled claude proc:\n%s", stdinRaw)
 	}
 
-	// 3. Result with is_error=true must drop the pooled proc so the next turn starts fresh.
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:       config.BotConfig{ID: "c-hyg", Workspace: ws1, PermissionMode: config.PermissionModeAsk},
 		SessionID: res1.SessionID,
@@ -332,7 +322,6 @@ done
 		t.Fatalf("expected err_turn to fail with rate limited, got %v", err)
 	}
 
-	// 4. Next turn after err_turn spawns PID #2; changing workspace spawns PID #3; empty SessionID spawns PID #4.
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:       config.BotConfig{ID: "c-hyg", Workspace: ws1, PermissionMode: config.PermissionModeAsk},
 		SessionID: res1.SessionID,
@@ -359,7 +348,6 @@ done
 		t.Fatal(err)
 	}
 	pidLines := strings.Split(strings.TrimSpace(string(rawPids)), "\n")
-	// Turn 1 & 2 share PID #1; Turn 3 fails and drops PID #1; Turn 4 = PID #2; Turn 5 (ws2) = PID #3; Turn 6 (empty sid) = PID #4.
 	if len(pidLines) != 4 {
 		t.Fatalf("expected 4 distinct claude launches (1+2 shared, drop on IsError, workspace change, empty SessionID), got %d:\n%s", len(pidLines), rawPids)
 	}
@@ -461,7 +449,6 @@ done
 		}
 	}
 
-	// Normal main-lane turn (same workspace, pooled) still writes CLAUDE.md bridge.
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:                      config.BotConfig{ID: "c-main", Workspace: cfgWS, PermissionMode: config.PermissionModeAuto},
 		Prompt:                   "main",
@@ -520,7 +507,6 @@ done
 		}
 	}
 
-	// 1. SkipWorkspaceWrites + SystemPromptAppend -> clean worktree, passes --append-system-prompt + MCP.
 	wsWT := filepath.Join(tmp, "wt")
 	_ = os.MkdirAll(wsWT, 0o755)
 	if _, err := h.RunTurn(context.Background(), RunOptions{
@@ -536,7 +522,6 @@ done
 	}
 	assertCleanDir(t, wsWT)
 
-	// 2. SkipWorkspaceWrites + PlatformInstructionsPath fallback -> clean dir, reads file into --append-system-prompt.
 	wsFallback := filepath.Join(tmp, "fallback")
 	_ = os.MkdirAll(wsFallback, 0o755)
 	if _, err := h.RunTurn(context.Background(), RunOptions{
@@ -550,7 +535,6 @@ done
 	}
 	assertCleanDir(t, wsFallback)
 
-	// 3. computer_use role (even without SkipWorkspaceWrites) -> clean dir, no --append-system-prompt from PEBBLE.md.
 	wsCU := filepath.Join(tmp, "cu")
 	_ = os.MkdirAll(wsCU, 0o755)
 	if _, err := h.RunTurn(context.Background(), RunOptions{
@@ -565,7 +549,6 @@ done
 	}
 	assertCleanDir(t, wsCU)
 
-	// 4. TextOnly + Ephemeral (memory_dream / memory_flush) -> clean dir, no tools, strict empty MCP, no prompt tool, no probeSessions entry.
 	wsText := filepath.Join(tmp, "textonly")
 	_ = os.MkdirAll(wsText, 0o755)
 	if _, err := h.RunTurn(context.Background(), RunOptions{
@@ -742,7 +725,6 @@ done
 	h := &ClaudeHarness{binary: fakeClaude, cmdCache: make(map[string][]SlashCommand)}
 	defer h.Close()
 
-	// Turn 1: initial pooled proc.
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:       config.BotConfig{ID: "cl-env", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"ANTHROPIC_BASE_URL": "https://a.example"}},
 		SessionID: "cl-env-1",
@@ -752,7 +734,6 @@ done
 	}); err != nil {
 		t.Fatalf("t1 failed: %v", err)
 	}
-	// Turn 2: PEBBLE_HOP changed only -> reuses PID #1.
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:       config.BotConfig{ID: "cl-env", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"ANTHROPIC_BASE_URL": "https://a.example"}},
 		SessionID: "cl-env-1",
@@ -762,7 +743,6 @@ done
 	}); err != nil {
 		t.Fatalf("t2 failed: %v", err)
 	}
-	// Turn 3: token rotated -> spawns PID #2.
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:       config.BotConfig{ID: "cl-env", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"ANTHROPIC_BASE_URL": "https://a.example"}},
 		SessionID: "cl-env-1",
@@ -772,7 +752,6 @@ done
 	}); err != nil {
 		t.Fatalf("t3 failed: %v", err)
 	}
-	// Turn 4: Bot.Env updated -> spawns PID #3.
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:       config.BotConfig{ID: "cl-env", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"ANTHROPIC_BASE_URL": "https://b.example"}},
 		SessionID: "cl-env-1",

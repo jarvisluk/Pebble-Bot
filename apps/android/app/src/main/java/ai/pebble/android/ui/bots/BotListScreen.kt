@@ -330,7 +330,6 @@ fun BotListScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (compact) {
-                    // Search bar
                     item(key = "search") {
                         Surface(
                             color = p.card,
@@ -375,7 +374,6 @@ fun BotListScreen(
                     }
                 }
 
-                // Compatibility notice banner
                 if (store.showCompatBanner) {
                     item(key = "compat_notice") {
                         val req = store.isClientUpgradeRequired
@@ -410,7 +408,6 @@ fun BotListScreen(
                     }
                 }
 
-                // Update available notice banner
                 if (store.showUpdateBanner) {
                     val latest = store.updateStatus?.latest
                     val ver = latest?.tag?.takeIf { it.isNotBlank() } ?: "v${latest?.version.orEmpty()}"
@@ -453,7 +450,6 @@ fun BotListScreen(
                     }
                 }
 
-                // Active takeover alert banner
                 val to = store.takeovers.firstOrNull()
                 if (to != null) {
                     item(key = "takeover_${to.id}") {
@@ -494,7 +490,6 @@ fun BotListScreen(
                     }
                 }
 
-                // Bots card
                 if (orderedBots.isEmpty()) {
                     item(key = "empty") {
                         Text(

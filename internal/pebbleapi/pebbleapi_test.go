@@ -18,7 +18,6 @@ import (
 
 func TestResolveOptionsPrecedence(t *testing.T) {
 	ws := t.TempDir()
-	// Write legacy opencode.json with lower-priority values.
 	ocDoc := `{
 		"mcp": {
 			"servers": {
@@ -34,7 +33,6 @@ func TestResolveOptionsPrecedence(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Write .pebble/context.json which must take precedence over legacy MCP configs.
 	if err := os.MkdirAll(filepath.Join(ws, config.WorkspaceContextDir), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +41,6 @@ func TestResolveOptionsPrecedence(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. .pebble/context.json beats legacy opencode.json.
 	t.Setenv("PEBBLE_URL", "")
 	t.Setenv("BOT_HUB_URL", "")
 	t.Setenv("PEBBLE_BOT_ID", "")
@@ -58,7 +55,6 @@ func TestResolveOptionsPrecedence(t *testing.T) {
 		t.Fatalf("expected .pebble/context.json to win over legacy MCP config, got %+v", opts)
 	}
 
-	// 2. PEBBLE_* env beats .pebble/context.json.
 	t.Setenv("PEBBLE_URL", "http://env:3333/")
 	t.Setenv("PEBBLE_BOT_ID", "env-bot")
 	t.Setenv("PEBBLE_API_TOKEN", "tok-env")
@@ -67,13 +63,11 @@ func TestResolveOptionsPrecedence(t *testing.T) {
 		t.Fatalf("expected env to override .pebble/context.json selectively, got %+v", opts)
 	}
 
-	// 3. Explicit flags beat env.
 	opts = ResolveOptions(Options{HubURL: "http://flag:4444/", BotID: "flag-bot", Token: "tok-flag"}, ws)
 	if opts.HubURL != "http://flag:4444" || opts.BotID != "flag-bot" || opts.Token != "tok-flag" {
 		t.Fatalf("expected explicit flags to win over env, got %+v", opts)
 	}
 
-	// 4. Ancestor discovery from subdirectory inside workspace.
 	sub := filepath.Join(ws, "projects", "app")
 	if err := os.MkdirAll(sub, 0o755); err != nil {
 		t.Fatal(err)
@@ -86,7 +80,6 @@ func TestResolveOptionsPrecedence(t *testing.T) {
 		t.Fatalf("expected ancestor .pebble/context.json discovery from subdir, got %+v", opts)
 	}
 
-	// 5. Fallback to legacy MCP config when .pebble/context.json is absent.
 	legacyOnly := t.TempDir()
 	if err := os.WriteFile(filepath.Join(legacyOnly, "opencode.json"), []byte(ocDoc), 0o600); err != nil {
 		t.Fatal(err)
@@ -130,7 +123,6 @@ func TestUnifiedPolicyAllowlistAndCoordinatorApprove(t *testing.T) {
 		}
 	}
 
-	// Coordinator approval guard for bot vs admin.
 	botNoApprove := Policy{SelfBotID: "assistant", CoordinatorCanApprove: false}
 	if err := botNoApprove.Check(CapTaskApprove, "task_approve"); err == nil {
 		t.Fatalf("expected bot without PEBBLE_COORDINATOR_CAN_APPROVE=1 to be blocked from CapTaskApprove")
@@ -263,12 +255,10 @@ func TestTypedClientRequestsAndDefenseInDepth(t *testing.T) {
 		t.Fatalf("unexpected DesktopFocus URL: %q", gotFocusURL)
 	}
 
-	// Defense-in-depth: ApproveTask rejected when CoordinatorCanApprove=false for a bot.
 	if _, err := client.ApproveTask(context.Background(), TaskApproveRequest{ApprovalID: "apr_1", Decision: "allow_once"}); err == nil {
 		t.Fatalf("expected ApproveTask to be rejected without CoordinatorCanApprove")
 	}
 
-	// Defense-in-depth: computer_use client rejects non-allowlisted methods before HTTP call.
 	cuClient := NewClient(Options{
 		HubURL: api.URL,
 		BotID:  "assistant",
@@ -327,7 +317,6 @@ func TestLongRunningEndpointsBypassCRUDTimeoutCeiling(t *testing.T) {
 		t.Fatalf("unexpected longHTTPClient transport timeouts: tls=%v expect=%v header=%v", lt.TLSHandshakeTimeout, lt.ExpectContinueTimeout, lt.ResponseHeaderTimeout)
 	}
 
-	// Verify endpoint routing.
 	longCases := []struct{ method, path string }{
 		{http.MethodPost, "/api/bots/worker/message"},
 		{http.MethodPost, "/api/desktop/task"},
@@ -354,8 +343,6 @@ func TestLongRunningEndpointsBypassCRUDTimeoutCeiling(t *testing.T) {
 		}
 	}
 
-	// Lower the CRUD timeout below the 120ms server delay to prove CRUD calls are bounded
-	// while long-running blocking calls are NOT killed by the CRUD ceiling.
 	client.httpClient.Timeout = 40 * time.Millisecond
 
 	if _, err := client.ListBots(context.Background()); err == nil {
@@ -377,7 +364,6 @@ func TestLongRunningEndpointsBypassCRUDTimeoutCeiling(t *testing.T) {
 		t.Fatalf("expected wait endpoint to bypass CRUD ceiling, got %v", err)
 	}
 
-	// Long-running calls must still abort promptly when the caller's context expires.
 	cancelCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 	if _, err := client.DesktopTask(cancelCtx, DesktopTaskRequest{Goal: "cancel me"}); !errors.Is(err, context.DeadlineExceeded) {

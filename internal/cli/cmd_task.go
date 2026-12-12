@@ -11,8 +11,6 @@ import (
 	"bot-hub/internal/pebbleapi"
 )
 
-// --- task ---
-
 func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: pebble task <list|get|spawn|read|send|cancel|approve|diff|rollback|land|update> [flags]")

@@ -63,7 +63,6 @@ func (h *CodexHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResul
 		return nil, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 	}
 	if IsCompactCommand(opts.Prompt) {
-		// `codex exec` has no compact RPC; /compact only works over app-server.
 		return nil, fmt.Errorf("codex compact for bot %q: requires codex app-server mode", bot.ID)
 	}
 	return h.runExecTurn(ctx, bin, opts, started)
@@ -183,8 +182,6 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		turnFailed        string
 		interrupted       bool
 	)
-	// Real /compact passthrough: instead of sending "/compact" to the model as
-	// plain input, call the app-server compaction RPC (thread/compact/start).
 	isCompact := IsCompactCommand(opts.Prompt)
 
 	onNotify := func(msg rpcMessage) {
@@ -285,8 +282,6 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 						tot.InputTokens == latestTotalIn &&
 						tot.OutputTokens == latestTotalOut &&
 						tot.CachedInputTokens == latestTotalCached {
-						// Duplicate tokenUsage notification with unchanged Total: skip to prevent
-						// double-counting Last into stepSum* and Steps.
 						break
 					}
 					if !hasLatestTotal && hasTotalBaseline &&
@@ -294,7 +289,6 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 						tot.InputTokens == baseTotalIn &&
 						tot.OutputTokens == baseTotalOut &&
 						tot.CachedInputTokens == baseTotalCached {
-						// Re-emitted baseline Total from previous turn before any new tokens accrued.
 						break
 					}
 				}
@@ -328,8 +322,6 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 						usage.OutputTokens = max(0, latestTotalOut-baseTotalOut)
 						usage.CacheReadTokens = max(0, latestTotalCached-baseTotalCached)
 					} else if usage.Steps > 0 {
-						// Resumed thread on a fresh process: Total is thread-lifetime cumulative,
-						// so use per-step Last sums instead of assigning lifetime totals.
 						usage.InputTokens = stepSumIn
 						usage.OutputTokens = stepSumOut
 						usage.CacheReadTokens = stepSumCached
@@ -361,7 +353,6 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 					turnDone = true
 					switch tc.Turn.Status {
 					case "completed":
-						// Turn succeeded (including after any earlier transient retry errors).
 						turnFailed = ""
 					case "interrupted":
 						interrupted = true
@@ -401,9 +392,6 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 
 	var rawStart json.RawMessage
 	if isCompact {
-		// Codex app-server runs compaction as its own turn: the RPC response is
-		// empty and only means "started"; completion arrives as notifications
-		// (item contextCompaction + turn/completed).
 		rawStart, err = p.call(ctx, "thread/compact/start", map[string]any{"threadId": p.threadID}, onNotify)
 		if err != nil {
 			partial.Text = strings.TrimSpace(textBuf.String())
@@ -533,7 +521,6 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 			args = append(args, "--image", att.Path)
 		}
 	}
-	// Read prompt from stdin via "-".
 	args = append(args, "-")
 
 	cmd := exec.Command(bin, args...)
@@ -657,7 +644,6 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 						}
 					}
 				case "turn.completed":
-					// A completed turn recovered from any earlier transient error notifications.
 					errMsg = ""
 					if evt.Usage != nil {
 						usage.InputTokens = evt.Usage.InputTokens

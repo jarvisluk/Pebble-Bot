@@ -14,8 +14,6 @@ import (
 	"time"
 )
 
-// TestProcessGroupHelperProcess is a cross-platform helper subprocess invoked via
-// os.Args[0] so process-tree kill tests work identically on Unix and Windows without /bin/sh.
 func TestProcessGroupHelperProcess(t *testing.T) {
 	mode := os.Getenv("PEBBLE_TEST_PROCTREE_MODE")
 	if mode == "" {
@@ -118,7 +116,6 @@ func TestKillProcessGroupKillsDescendantsCrossPlatform(t *testing.T) {
 		t.Fatalf("grandchild pid %d survived killProcessGroup", childPID)
 	}
 
-	// Re-killing an already-exited command must return nil or os.ErrProcessDone without panicking.
 	if err := killProcessGroup(cmd); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		t.Fatalf("killProcessGroup on exited cmd returned unexpected error: %v", err)
 	}
@@ -150,7 +147,6 @@ func TestTerminateProcessGroupCrossPlatform(t *testing.T) {
 		t.Fatal("expected helper process to exit after terminateProcessGroup")
 	}
 
-	// Calling again after exited closed must return immediately.
 	start = time.Now()
 	terminateProcessGroup(cmd, exited, time.Second)
 	if time.Since(start) > 200*time.Millisecond {

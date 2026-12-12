@@ -24,12 +24,9 @@ const (
 	healthSeverityWarn  = "warn"
 )
 
-// HealthIssue describes one detected fleet health problem.
-// Message is kept deterministic and timestamp-free so CLI watch probes can hash
-// issue output without false churn across polling ticks.
 type HealthIssue struct {
-	Severity string `json:"severity"` // "error" | "warn"
-	Kind     string `json:"kind"`     // "harness" | "bot" | "task" | "routine" | "watch"
+	Severity string `json:"severity"`
+	Kind     string `json:"kind"`
 	Code     string `json:"code"`
 	BotID    string `json:"botId,omitempty"`
 	TargetID string `json:"targetId,omitempty"`
@@ -37,7 +34,6 @@ type HealthIssue struct {
 	Detail   string `json:"detail,omitempty"`
 }
 
-// HealthSummary reports high-level fleet counts evaluated by GET /api/health.
 type HealthSummary struct {
 	Bots             int `json:"bots"`
 	HarnessesChecked int `json:"harnessesChecked"`
@@ -49,7 +45,6 @@ type HealthSummary struct {
 	Warnings         int `json:"warnings"`
 }
 
-// HealthReport is the structured JSON response returned by GET /api/health.
 type HealthReport struct {
 	Healthy   bool          `json:"healthy"`
 	CheckedAt string        `json:"checkedAt"`
@@ -130,7 +125,6 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 		Issues: []HealthIssue{},
 	}
 
-	// 1. Harnesses used by configured bots.
 	usedSet := make(map[string]struct{}, len(statuses))
 	for _, st := range statuses {
 		hk := strings.TrimSpace(st.Harness)
@@ -182,7 +176,6 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 2. Stuck busy bot lanes and severe queue backlog.
 	for _, st := range statuses {
 		isPrivate := s.isBotPrivateForPrincipal(st.ID, principal)
 		if st.Busy && st.LiveTurn != nil && st.LiveTurn.StartedAt > 0 {
@@ -218,7 +211,6 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 3. Stalled or quota-paused background tasks.
 	pendingApprovalSince := make(map[string]time.Time)
 	for _, ap := range s.hub.ListApprovals("") {
 		if ap.TaskID == "" {
@@ -336,7 +328,6 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 4. Enabled routine errors and 5. watch probe failures / stalls.
 	for _, bot := range s.hub.Bots() {
 		if len(bot.Schedules) == 0 {
 			continue
@@ -391,8 +382,6 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 				})
 			}
 
-			// Skip staleness check while this routine's probe/turn is actively running
-			// (e.g., self-monitoring via `pebble health --only-issues`).
 			if hasRT && rtState.Running {
 				continue
 			}
@@ -432,8 +421,6 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 					})
 				}
 			} else if s.healthUptime(now) >= staleThreshold {
-				// Avoid false alarms on newly added routines on a long-running hub whose
-				// scheduler timer is actively armed for a future tick.
 				armedForFuture := false
 				if hasRT {
 					if nextAt, ok := parseHealthTimestamp(rtState.NextRunAt); ok && nextAt.After(now) {

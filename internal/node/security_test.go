@@ -222,42 +222,36 @@ func TestWSNodeIdentityBindingAndCrossNodeSpoofingBlocked(t *testing.T) {
 		return c, ack
 	}
 
-	// Token A claims node-a -> succeeds.
 	connA, ackA := dialHello("tok-a", "tok-b", "node-a")
 	defer connA.CloseNow()
 	if !ackA.OK || ackA.NodeID != "node-a" {
 		t.Fatalf("expected tok-a to register node-a, got %+v", ackA)
 	}
 
-	// Token B tries to evict/impersonate node-a -> must be rejected.
 	connEvict, ackEvict := dialHello("tok-b", "tok-a", "node-a")
 	connEvict.CloseNow()
 	if ackEvict.OK {
 		t.Fatalf("expected tok-b eviction of node-a to fail, got %+v", ackEvict)
 	}
 
-	// Token B tries to claim tok-a's reserved ID -> must be rejected.
 	connReserved, ackReserved := dialHello("tok-b", "tok-a", "tok-a")
 	connReserved.CloseNow()
 	if ackReserved.OK {
 		t.Fatalf("expected tok-b claiming forbidden node ID to fail, got %+v", ackReserved)
 	}
 
-	// Token A tries to switch identity to node-other -> must be rejected.
 	connSwitch, ackSwitch := dialHello("tok-a", "tok-b", "node-other")
 	connSwitch.CloseNow()
 	if ackSwitch.OK {
 		t.Fatalf("expected tok-a switching node ID to fail, got %+v", ackSwitch)
 	}
 
-	// Token B registers its own node-b -> succeeds.
 	connB, ackB := dialHello("tok-b", "tok-a", "node-b")
 	defer connB.CloseNow()
 	if !ackB.OK || ackB.NodeID != "node-b" {
 		t.Fatalf("expected tok-b to register node-b, got %+v", ackB)
 	}
 
-	// DeliverFromNode must reject mismatched sender without consuming the pending call.
 	callDone := make(chan *Result, 1)
 	go func() {
 		res, _, err := reg.Call(context.Background(), "node-a", "exec", map[string]string{"command": "echo ok"}, 3*time.Second)
@@ -269,7 +263,6 @@ func TestWSNodeIdentityBindingAndCrossNodeSpoofingBlocked(t *testing.T) {
 		callDone <- res
 	}()
 
-	// Read RPC call on connA to obtain its callId.
 	rctx, rcancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer rcancel()
 	_, rawCmd, err := connA.Read(rctx)
@@ -281,11 +274,9 @@ func TestWSNodeIdentityBindingAndCrossNodeSpoofingBlocked(t *testing.T) {
 	var cmd Command
 	_ = json.Unmarshal(cmdFrame.Payload, &cmd)
 
-	// Spoofed result from node-b must be rejected and NOT consume the call.
 	if reg.DeliverFromNode("node-b", Result{CallID: cmd.CallID, NodeID: "node-a", OK: true, Output: "spoofed"}) {
 		t.Fatal("DeliverFromNode accepted spoofed result from node-b")
 	}
-	// Legitimate result from node-a must still succeed.
 	if !reg.DeliverFromNode("node-a", Result{CallID: cmd.CallID, NodeID: "node-a", OK: true, Output: "real"}) {
 		t.Fatal("DeliverFromNode failed for legitimate node-a result")
 	}
@@ -294,7 +285,6 @@ func TestWSNodeIdentityBindingAndCrossNodeSpoofingBlocked(t *testing.T) {
 		t.Fatalf("unexpected call result: %+v", gotRes)
 	}
 
-	// Task ownership check: task on node-a rejects spoofed events/approvals/questions from node-b.
 	var gotEvents atomic.Int32
 	var gotApprovals atomic.Int32
 	var gotQuestions atomic.Int32

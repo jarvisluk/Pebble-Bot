@@ -21,7 +21,6 @@ func TestSmartHTTPv2PushFetchAndNamespaceIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Plant a malicious hook inside the bare mirror to verify core.hooksPath=/dev/null neutralizes it.
 	hookMarker := filepath.Join(t.TempDir(), "hook-ran")
 	hooksDir := filepath.Join(mirrorPath, "hooks")
 	_ = os.MkdirAll(hooksDir, 0o755)
@@ -67,7 +66,6 @@ func TestSmartHTTPv2PushFetchAndNamespaceIsolation(t *testing.T) {
 	t.Cleanup(srv.Close)
 	repoURL := srv.URL + "/api/git/alpha.git"
 
-	// 1. Seed a repo on node-a and push via PushNodeRefs (Smart HTTP v2).
 	repoA := initTestRepo(t, map[string]string{"main.go": "package main\n"})
 	pushRes, err := PushNodeRefs(ctx, PushOptions{
 		Dir:         repoA,
@@ -82,25 +80,21 @@ func TestSmartHTTPv2PushFetchAndNamespaceIsolation(t *testing.T) {
 		t.Fatalf("expected Pushed=true, got %+v", pushRes)
 	}
 
-	// Verify malicious hook NEVER ran.
 	if _, statErr := os.Stat(hookMarker); !os.IsNotExist(statErr) {
 		t.Fatal("CRITICAL: mirror hook executed despite core.hooksPath=/dev/null")
 	}
 
-	// Verify OnPush callback fired with node-a and refs/nodes/node-a/heads/main.
 	mu.Lock()
 	if len(events) != 1 || events[0].projectID != "alpha" || events[0].nodeID != "node-a" || len(events[0].updates) != 1 || events[0].updates[0].Ref != "refs/nodes/node-a/heads/main" {
 		t.Fatalf("unexpected OnPush events: %+v", events)
 	}
 	mu.Unlock()
 
-	// Verify Bearer token was NEVER written into repoA/.git/config.
 	cfgA, _ := os.ReadFile(filepath.Join(repoA, ".git", "config"))
 	if strings.Contains(string(cfgA), "tok-node-a") {
 		t.Fatalf("CRITICAL: bearer token leaked into local .git/config:\n%s", string(cfgA))
 	}
 
-	// 2. Attack tests: node-a tries pushing to node-b, refs/heads/main, refs/tags/v1, refs/upstream/heads/main, refs/UPSTREAM/heads/main.
 	attackTargets := []string{
 		"+refs/heads/main:refs/nodes/node-b/heads/main",
 		"+refs/heads/main:refs/heads/main",
@@ -117,7 +111,6 @@ func TestSmartHTTPv2PushFetchAndNamespaceIsolation(t *testing.T) {
 		}
 	}
 
-	// 3. Admin also MUST NOT be allowed to overwrite refs/upstream/*.
 	authAdmin, _ := prepareGitAuth(gitAuthConfig{BearerToken: "tok-admin"})
 	_, adminUpErr := runGit(ctx, repoA, authAdmin.extraEnv, authAdmin.secrets, "push", DefaultRemoteName, "+refs/heads/main:refs/upstream/heads/main")
 	authAdmin.cleanup()
@@ -125,7 +118,6 @@ func TestSmartHTTPv2PushFetchAndNamespaceIsolation(t *testing.T) {
 		t.Fatal("SECURITY FAILURE: admin push to refs/upstream/heads/main unexpectedly succeeded")
 	}
 
-	// 4. Node-b pushes its own ref, then node-a tries to delete node-b's ref -> MUST FAIL!
 	repoB := filepath.Join(t.TempDir(), "repoB")
 	testRunGit(t, "", "clone", repoA, repoB)
 	writeAndCommit(t, repoB, "b.txt", "b\n", "b commit")
@@ -144,12 +136,10 @@ func TestSmartHTTPv2PushFetchAndNamespaceIsolation(t *testing.T) {
 	if delErr == nil {
 		t.Fatal("SECURITY FAILURE: node-a deleted node-b ref!")
 	}
-	// Confirm node-b ref is still intact in mirror.
 	if _, err := runGitReadOnly(ctx, mirrorPath, "show-ref", "--verify", "refs/nodes/node-b/heads/main"); err != nil {
 		t.Fatal("node-b ref disappeared after rejected delete attempt")
 	}
 
-	// 5. Read-only token can fetch (upload-pack) but CANNOT receive-pack.
 	if _, err := FetchNodeRefs(ctx, FetchOptions{
 		Dir:         repoA,
 		SelfNodeID:  "node-a",
@@ -167,7 +157,6 @@ func TestSmartHTTPv2PushFetchAndNamespaceIsolation(t *testing.T) {
 		t.Fatal("read-only token push must be rejected")
 	}
 
-	// 6. Dumb HTTP & traversal routes rejected.
 	for _, badPath := range []string{
 		"/api/git/alpha.git/config",
 		"/api/git/alpha.git/HEAD",
@@ -202,7 +191,6 @@ func TestSmartHTTPOversizedBodyAndGzipBombGuard(t *testing.T) {
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 
-	// Raw body > 128 bytes -> 413.
 	resp, err := http.Post(srv.URL+"/api/git/tiny.git/git-receive-pack", "application/x-git-receive-pack-request", bytes.NewReader(bytes.Repeat([]byte("A"), 256)))
 	if err != nil {
 		t.Fatal(err)
@@ -212,7 +200,6 @@ func TestSmartHTTPOversizedBodyAndGzipBombGuard(t *testing.T) {
 		t.Errorf("raw oversize status = %d, want 413", resp.StatusCode)
 	}
 
-	// Tiny gzipped payload expanding past 128 bytes -> 413.
 	var gzBuf bytes.Buffer
 	gzw := gzip.NewWriter(&gzBuf)
 	_, _ = gzw.Write(bytes.Repeat([]byte("0"), 4096))
@@ -283,7 +270,6 @@ func TestSmartHTTPAtomicMixedPushRejectionAndConcurrentPushes(t *testing.T) {
 	repoB := filepath.Join(t.TempDir(), "repoB")
 	testRunGit(t, "", "clone", repoA, repoB)
 
-	// Mixed multi-ref push: one allowed ref + one forbidden ref must fail atomically (neither applied).
 	if err := EnsureSyncRemote(ctx, repoA, DefaultRemoteName, relayURL); err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +286,6 @@ func TestSmartHTTPAtomicMixedPushRejectionAndConcurrentPushes(t *testing.T) {
 		t.Fatalf("atomic rejection violated; mirror contains refs:\n%s", refs)
 	}
 
-	// Concurrent pushes from node-a and node-b + concurrent InspectMirror under -race.
 	writeAndCommit(t, repoA, "a.txt", "a1\n", "a1")
 	writeAndCommit(t, repoB, "b.txt", "b1\n", "b1")
 
@@ -352,7 +337,6 @@ func TestSmartHTTPOnPushCallbackNoDeadlockAndStrictPktLine(t *testing.T) {
 		Mirrors:    mgr,
 		PathPrefix: "/api/git/",
 		OnPush: func(projectID, nodeID string, updatedRefs []RefUpdate) {
-			// Must NOT deadlock even when acquiring MirrorManager's per-project lock synchronously!
 			if _, err := mgr.EnsureMirror(ctx, projectID); err != nil {
 				t.Errorf("EnsureMirror inside OnPush failed: %v", err)
 			}
@@ -377,7 +361,6 @@ func TestSmartHTTPOnPushCallbackNoDeadlockAndStrictPktLine(t *testing.T) {
 		t.Fatal("OnPush callback did not run")
 	}
 
-	// Empty 0-byte POST to git-receive-pack must return 400 (not 500).
 	resp, err := http.Post(srv.URL+"/api/git/dl.git/git-receive-pack", "application/x-git-receive-pack-request", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -387,7 +370,6 @@ func TestSmartHTTPOnPushCallbackNoDeadlockAndStrictPktLine(t *testing.T) {
 		t.Errorf("empty receive-pack status = %d, want 400", resp.StatusCode)
 	}
 
-	// Non-strict hex pkt-line length ("+040") must return 400.
 	resp2, err := http.Post(srv.URL+"/api/git/dl.git/git-receive-pack", "application/x-git-receive-pack-request", strings.NewReader("+040"+strings.Repeat("a", 60)))
 	if err != nil {
 		t.Fatal(err)
@@ -397,7 +379,6 @@ func TestSmartHTTPOnPushCallbackNoDeadlockAndStrictPktLine(t *testing.T) {
 		t.Errorf("+040 pkt-line status = %d, want 400", resp2.StatusCode)
 	}
 
-	// Upload-pack payload > 16 MiB must return 413 even when MaxBodyBytes is 256 MiB.
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/git/dl.git/git-upload-pack", bytes.NewReader(nil))
 	req.ContentLength = maxUploadPackBodyBytes + 1
 	rec := httptest.NewRecorder()

@@ -25,7 +25,6 @@ func TestWebDistFSDefaultAndOverride(t *testing.T) {
 		return rec
 	}
 
-	// 1. Default embedded dist serves web.DistFS() index.html with no-cache.
 	t.Setenv("PEBBLE_WEB_DIST_DIR", "")
 	embeddedIndex, err := fs.ReadFile(web.DistFS(), "index.html")
 	if err != nil {
@@ -45,7 +44,6 @@ func TestWebDistFSDefaultAndOverride(t *testing.T) {
 		t.Fatalf("default GET / did not match embedded index.html")
 	}
 
-	// 2. PEBBLE_WEB_DIST_DIR overrides index.html and assets/ with expected headers.
 	parentDir := t.TempDir()
 	distDir := filepath.Join(parentDir, "dist")
 	if err := os.MkdirAll(filepath.Join(distDir, "assets"), 0o755); err != nil {
@@ -92,7 +90,6 @@ func TestWebDistFSDefaultAndOverride(t *testing.T) {
 		t.Fatalf("override handleIndex /../secret.txt = (%d, %q), want 404 without secret", travRec.Code, travRec.Body.String())
 	}
 
-	// 3. Invalid or non-directory PEBBLE_WEB_DIST_DIR cleanly falls back to embedded dist.
 	t.Setenv("PEBBLE_WEB_DIST_DIR", filepath.Join(distDir, "does-not-exist"))
 	fbMissing := doGet("/")
 	if fbMissing.Code != http.StatusOK || fbMissing.Body.String() != string(embeddedIndex) {

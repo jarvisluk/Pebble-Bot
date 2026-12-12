@@ -9,7 +9,6 @@ import (
 	"strings"
 )
 
-// DefaultHarness returns the hub-wide default harness for new bots.
 func (h *Hub) DefaultHarness() string {
 	h.lanesMu.RLock()
 	explicit := strings.TrimSpace(h.cfg.DefaultHarness)
@@ -28,7 +27,6 @@ func (h *Hub) DefaultHarness() string {
 	return "opencode"
 }
 
-// SetDefaultHarness updates and persists the hub-wide default harness.
 func (h *Hub) SetDefaultHarness(harness string) error {
 	harness = strings.TrimSpace(harness)
 	if harness != "" {
@@ -50,14 +48,12 @@ func (h *Hub) SetDefaultHarness(harness string) error {
 	return nil
 }
 
-// DefaultPermissionMode returns the hub-wide default permission mode for new bots.
 func (h *Hub) DefaultPermissionMode() string {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()
 	return h.cfg.EffectiveDefaultPermissionMode()
 }
 
-// SetDefaultPermissionMode updates and persists the hub-wide default permission mode.
 func (h *Hub) SetDefaultPermissionMode(mode string) error {
 	norm, err := config.NormalizePermissionMode(mode)
 	if err != nil {
@@ -77,8 +73,6 @@ func (h *Hub) SetDefaultPermissionMode(mode string) error {
 	return nil
 }
 
-// DefaultModelsSnapshot returns the hub-wide default model and a copy of the
-// per-harness overrides safely under the hub lock.
 func (h *Hub) DefaultModelsSnapshot() (string, map[string]string) {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()
@@ -89,8 +83,6 @@ func (h *Hub) DefaultModelsSnapshot() (string, map[string]string) {
 	return h.cfg.DefaultModel, m
 }
 
-// SetDefaultModels sets the hub-wide default model and per-harness overrides
-// (an empty override is removed), then re-resolves every inheriting bot.
 func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string) error {
 	defaultModel = strings.TrimSpace(defaultModel)
 	if err := config.ValidateModelID(defaultModel); err != nil {
@@ -161,14 +153,12 @@ func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string
 	return nil
 }
 
-// OnboardingCompleted reports whether the first-run unbox wizard has been completed or skipped.
 func (h *Hub) OnboardingCompleted() bool {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()
 	return h.cfg.OnboardingCompleted
 }
 
-// SetOnboardingCompleted persists whether the first-run unbox wizard has been completed.
 func (h *Hub) SetOnboardingCompleted(done bool) error {
 	h.lanesMu.Lock()
 	defer h.lanesMu.Unlock()
@@ -184,7 +174,6 @@ func (h *Hub) SetOnboardingCompleted(done bool) error {
 	return nil
 }
 
-// HasAnyConversation reports whether any configured bot has persisted turns or messages.
 func (h *Hub) HasAnyConversation() bool {
 	h.lanesMu.RLock()
 	ids := append([]string(nil), h.order...)
@@ -209,7 +198,6 @@ func (h *Hub) HasAnyConversation() bool {
 	return false
 }
 
-// SharedUserMD reads the shared _shared/USER.md memory file across all bots.
 func (h *Hub) SharedUserMD() string {
 	h.lanesMu.RLock()
 	sharedDir := h.cfg.SharedDir
@@ -224,7 +212,6 @@ func (h *Hub) SharedUserMD() string {
 	return string(raw)
 }
 
-// SetSharedUserMD writes the shared _shared/USER.md file atomically.
 func (h *Hub) SetSharedUserMD(content string) error {
 	h.lanesMu.RLock()
 	sharedDir := h.cfg.SharedDir
@@ -242,14 +229,12 @@ func (h *Hub) SetSharedUserMD(content string) error {
 	return writeFileAtomic(filepath.Join(sharedDir, "USER.md"), []byte(trimmed), 0o644)
 }
 
-// DesktopWorkerSnapshot returns the configured global desktop worker harness and model.
 func (h *Hub) DesktopWorkerSnapshot() (string, string) {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()
 	return h.cfg.DesktopHarness, h.cfg.DesktopModel
 }
 
-// SetDesktopWorker persists and updates the global computer-use worker harness and model.
 func (h *Hub) SetDesktopWorker(harnessKind, model string) error {
 	harnessKind = strings.TrimSpace(harnessKind)
 	model = strings.TrimSpace(model)
@@ -282,8 +267,6 @@ func (h *Hub) SetDesktopWorker(harnessKind, model string) error {
 	return nil
 }
 
-// SessionContextConfig returns the resolved hub-wide session context rotation
-// and seeding configuration with effective defaults filled in.
 func (h *Hub) SessionContextConfig() *config.SessionContextConfig {
 	h.lanesMu.RLock()
 	sc := h.cfg.SessionContext
@@ -311,7 +294,6 @@ func (h *Hub) SessionContextConfig() *config.SessionContextConfig {
 	}
 }
 
-// SetSessionContextConfig validates, merges, and persists hub-wide session context settings.
 func (h *Hub) SetSessionContextConfig(patch *config.SessionContextConfig) error {
 	if patch == nil {
 		return nil

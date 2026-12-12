@@ -92,7 +92,6 @@ test('taskElapsedMs handles recorded durations, terminal timestamps, running clo
     ),
     12000
   );
-  // Clock skew in the past clamps to 0
   assert.equal(
     taskElapsedMs(
       { ...base, status: 'running', createdAt: '2026-11-26T10:05:00Z' },

@@ -29,10 +29,10 @@ const (
 	macBtnRight  = int(C.BH_BTN_RIGHT)
 	macBtnMiddle = int(C.BH_BTN_MIDDLE)
 
-	macFlagShift   uint64 = 1 << 17 // kCGEventFlagMaskShift
-	macFlagControl uint64 = 1 << 18 // kCGEventFlagMaskControl
-	macFlagOption  uint64 = 1 << 19 // kCGEventFlagMaskAlternate
-	macFlagCommand uint64 = 1 << 20 // kCGEventFlagMaskCommand
+	macFlagShift   uint64 = 1 << 17
+	macFlagControl uint64 = 1 << 18
+	macFlagOption  uint64 = 1 << 19
+	macFlagCommand uint64 = 1 << 20
 
 	macUnicodeChunkMax = 20
 	axTrustedCacheTTL  = time.Second
@@ -132,7 +132,7 @@ func isAccessibilityTrusted() bool {
 
 type macInputState struct {
 	mu          sync.Mutex
-	heldButtons uint8 // bit 0=left, bit 1=right, bit 2=middle
+	heldButtons uint8
 	heldMods    keyModifiers
 	lastX       float64
 	lastY       float64
@@ -227,7 +227,6 @@ func splitUTF16Chunks(text string, maxUnits int) [][]uint16 {
 		if end >= len(units) {
 			end = len(units)
 		} else if end > off+1 {
-			// Never split a UTF-16 surrogate pair across chunk boundaries.
 			last := units[end-1]
 			if last >= 0xD800 && last <= 0xDBFF {
 				end--
@@ -379,7 +378,6 @@ func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 }
 
 func injectMacOSNativeKey(ops macNativeInputOps, kind string, ev UnifiedInput) error {
-	// Standalone modifier press/release (e.g., Key="Meta" / Code="MetaLeft")
 	if modName := canonicalModifierKey(ev.Key, ev.Code); modName != "" && !strings.Contains(ev.Key, "+") {
 		kc, ok := macOSKeyCode(ev.Key, ev.Code)
 		if !ok {
@@ -400,7 +398,7 @@ func injectMacOSNativeKey(ops macNativeInputOps, kind string, ev UnifiedInput) e
 			flags := macModifierFlags(globalMacInputState.heldMods)
 			globalMacInputState.mu.Unlock()
 			return ops.postKey(uint16(kc), false, flags)
-		default: // "key" tap of a modifier
+		default:
 			flags := macModifierFlags(globalMacInputState.heldMods)
 			globalMacInputState.mu.Unlock()
 			if err := ops.postKey(uint16(kc), true, flags); err != nil {
@@ -415,7 +413,6 @@ func injectMacOSNativeKey(ops macNativeInputOps, kind string, ev UnifiedInput) e
 		combo = ev.Code
 	}
 	_, keyName, comboMods := parseKeyCombo(combo)
-	// Handle literal "+" key (e.g. ev.Key == "+" where Split("+") yields empty keyName).
 	if keyName == "" && strings.TrimSpace(combo) == "+" {
 		keyName = "+"
 	}
@@ -456,7 +453,7 @@ func injectMacOSNativeKey(ops macNativeInputOps, kind string, ev UnifiedInput) e
 		return ops.postKey(uint16(code), true, flags)
 	case "keyup":
 		return ops.postKey(uint16(code), false, flags)
-	default: // "key"
+	default:
 		if err := ops.postKey(uint16(code), true, flags); err != nil {
 			return err
 		}

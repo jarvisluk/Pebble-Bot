@@ -78,8 +78,6 @@ func (s *HTTPServer) handleSpawnTask(w http.ResponseWriter, r *http.Request) {
 			if strings.TrimSpace(req.ParentTaskID) == "" {
 				req.ParentTaskID = p.TaskID
 			}
-			// Clamp requested permissionMode downward against the calling task's ceiling
-			// so a worker in plan or ask can never escalate a child task into auto.
 			parentCeiling := config.PermissionModePlan
 			if pt, ptErr := s.hub.GetTask(p.TaskID); ptErr == nil && pt != nil {
 				if strings.TrimSpace(pt.PermissionMode) != "" {

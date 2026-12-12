@@ -15,7 +15,6 @@ func TestBotHostClientRaceAndCleanClose(t *testing.T) {
 		t.Skip("shell script helper requires POSIX sh")
 	}
 
-	// Fake bot-host that exits immediately on every invocation (stressing readLoop cmd.Wait vs ensureStarted/Close).
 	dir := t.TempDir()
 	exitBin := filepath.Join(dir, "bot-host-exit")
 	if err := os.WriteFile(exitBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
@@ -41,7 +40,6 @@ func TestBotHostClientRaceAndCleanClose(t *testing.T) {
 	client.Close()
 	wg.Wait()
 
-	// Fake bot-host that stays alive and responds to JSON-RPC lines, then verify concurrent Request + Close.
 	echoBin := filepath.Join(dir, "bot-host-echo")
 	script := `#!/bin/sh
 while IFS= read -r line; do
@@ -70,6 +68,5 @@ done
 		t.Fatal("expected ok=true response")
 	}
 	client2.Close()
-	// Calling Close twice must be safe and non-blocking.
 	client2.Close()
 }

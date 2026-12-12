@@ -27,7 +27,6 @@ const (
 
 var errRPCFrameTooLarge = errors.New("JSON-RPC frame exceeds maximum size")
 
-// ServerOptions configures the stdio MCP server.
 type ServerOptions struct {
 	HubURL     string
 	SelfBotID  string
@@ -60,7 +59,6 @@ func NewServerWithConfig(hubURL, selfBotID, configPath string) *Server {
 	})
 }
 
-// NewServerWithOptions constructs a stdio MCP server backed by internal/pebbleapi.
 func NewServerWithOptions(opts ServerOptions) *Server {
 	client := pebbleapi.NewClientFromWorkspace(pebbleapi.Options{
 		HubURL:     opts.HubURL,
@@ -85,8 +83,6 @@ func resolveToolset(explicit string) string {
 	return ToolsetCore
 }
 
-// CoreToolNames returns the 10 default runtime MCP primitives exposed when
-// PEBBLE_MCP_TOOLSET=core (the default).
 func CoreToolNames() []string {
 	return []string{
 		"send_message",
@@ -102,9 +98,6 @@ func CoreToolNames() []string {
 	}
 }
 
-// FullToolNames returns all 31 unconditional MCP tools exposed when
-// PEBBLE_MCP_TOOLSET=full (excluding conditional task_approve, which requires
-// PEBBLE_COORDINATOR_CAN_APPROVE=1 for 32 total).
 func FullToolNames() []string {
 	return []string{
 		"send_message",
@@ -141,8 +134,6 @@ func FullToolNames() []string {
 	}
 }
 
-// ComputerUseToolNames returns the strict allowlist of MCP tools permitted
-// under PEBBLE_MCP_ROLE=computer_use.
 func ComputerUseToolNames() []string {
 	return []string{
 		"node_exec",
@@ -397,7 +388,6 @@ readLoop:
 			continue
 		}
 
-		// Notifications have no ID (or id: null) and expect no response.
 		idKey, hasID := canonicalRPCID(req.ID)
 		if !hasID {
 			if req.Method == "notifications/cancelled" {

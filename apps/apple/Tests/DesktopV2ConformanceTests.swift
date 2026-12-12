@@ -101,25 +101,21 @@ enum DesktopV2ConformanceTests {
         }
     }
 
-    // MARK: - 1. Golden 86-byte CodecConfig (docs/remote-desktop-v2.md §4.2)
-
     private static func runGoldenCodecConfigTests() {
         let goldenHex =
-            // Header (36 bytes):
-            "02010102" +                 // ver=2, msgType=CodecConfig(1), codec=H264(1), flags=ConfigChanged(2)
-            "00010000" +                 // streamEpoch=1, reserved=0
-            "00000000000f4240" +         // ptsUs=1_000_000
-            "00000001" +                 // seq=1
-            "00000032" +                 // payloadLen=50
-            "07800438" +                 // width=1920, height=1080
-            "07800438" +                 // logicalW=1920, logicalH=1080
-            "00000000" +                 // logicalX=0, logicalY=0
-            // Payload (50 bytes):
-            "0b" + "617663312e363430303238" +                             // "avc1.640028" (12B)
-            "0014" + "01640028ffe1000567640028ac01000468ce3880" +          // descLen=20 + avcC (22B)
-            "02" +                                                        // psCount=2 (1B)
-            "07000567640028ac" +                                          // SPS nalType=7 len=5 (8B)
-            "08000468ce3880"                                              // PPS nalType=8 len=4 (7B)
+            "02010102" +
+            "00010000" +
+            "00000000000f4240" +
+            "00000001" +
+            "00000032" +
+            "07800438" +
+            "07800438" +
+            "00000000" +
+            "0b" + "617663312e363430303238" +
+            "0014" + "01640028ffe1000567640028ac01000468ce3880" +
+            "02" +
+            "07000567640028ac" +
+            "08000468ce3880"
 
         let raw = hexToData(goldenHex)
         expectEqual(raw.count, 86, "golden CodecConfig total length == 86")
@@ -152,7 +148,6 @@ enum DesktopV2ConformanceTests {
             expectEqual(cfg.paramSets[1].nalType, 8, "golden PPS nalType")
             expectEqual(dataToHex(cfg.paramSets[1].data), "68ce3880", "golden PPS bytes")
 
-            // Exact byte-for-byte re-encode round-trip.
             let reencodedPayload = cfg.encode()
             expectEqual(reencodedPayload, pkt.payload, "golden CodecConfig payload round-trip")
             let reencodedPacket = DesktopV2Packet(header: pkt.header, payload: reencodedPayload).encode()
@@ -163,10 +158,7 @@ enum DesktopV2ConformanceTests {
         }
     }
 
-    // MARK: - 2. Header Geometry, Signed Coords, Flags, HEVC & StillJPEG
-
     private static func runHeaderAndFramingTests() {
-        // Multi-monitor negative logicalX / logicalY + HEVC VideoFrame + flags + non-zero reserved.
         let avccPayload = hexToData("0000000565888421a0" + "00000003060501")
         expectTrue(DesktopV2CodecConfig.validateAVCCAccessUnit(avccPayload), "valid 2-NALU AVCC payload")
 
@@ -199,7 +191,6 @@ enum DesktopV2ConformanceTests {
             fputs("FAIL [HEVC signed header parse] unexpected error: \(error)\n", stderr)
         }
 
-        // Non-zero reserved bytes are ignored on decode, and encoder always writes 0x0000.
         var reservedNonZero = encoded
         reservedNonZero[6] = 0xAB
         reservedNonZero[7] = 0xCD
@@ -212,7 +203,6 @@ enum DesktopV2ConformanceTests {
             fputs("FAIL [reserved forward-compat] unexpected error: \(error)\n", stderr)
         }
 
-        // StillJPEG packet (msgType=0x03, codec=0x03, RemoteFallback flag).
         let jpegBytes = hexToData("ffd8ffe000104a464946ffd9")
         let jpegHdr = DesktopV2FrameHeader(
             msgType: .stillJPEG,
@@ -243,7 +233,6 @@ enum DesktopV2ConformanceTests {
             fputs("FAIL [StillJPEG parse] unexpected error: \(error)\n", stderr)
         }
 
-        // Non-zero startIndex Data slice safety.
         let prefixed = Data([0xAA, 0xBB, 0xCC]) + jpegEncoded
         let slice = prefixed.dropFirst(3)
         expectTrue(slice.startIndex == 3, "slice has non-zero startIndex")
@@ -255,8 +244,6 @@ enum DesktopV2ConformanceTests {
             fputs("FAIL [slice parse] unexpected error: \(error)\n", stderr)
         }
     }
-
-    // MARK: - 3. Negative / Truncated / Malformed Rejection
 
     private static func runNegativeRejectionTests() {
         expectThrows(.truncatedHeader(actual: 0), "reject empty packet") {
@@ -290,7 +277,6 @@ enum DesktopV2ConformanceTests {
             _ = try DesktopV2Packet.parse(badCodec)
         }
 
-        // Codec/msgType mismatch rejections.
         let videoJPEG = hexToData("020203010001000000000000000f424000000001000000050780043807800438000000000000000165")
         expectThrows(.codecMismatch(msgType: .videoFrame, codec: .jpeg), "reject VideoFrame with JPEG codec") {
             _ = try DesktopV2Packet.parse(videoJPEG)
@@ -300,13 +286,11 @@ enum DesktopV2ConformanceTests {
             _ = try DesktopV2Packet.parse(stillH264)
         }
 
-        // Zero width/height rejection.
         let zeroDim = hexToData("020201010001000000000000000f424000000001000000050000043807800438000000000000000165")
         expectThrows(.invalidDimensions, "reject zero width dimension") {
             _ = try DesktopV2Packet.parse(zeroDim)
         }
 
-        // Declared payloadLen=10, actual payload=4 (truncated).
         var shortHdr = DesktopV2FrameHeader(
             msgType: .videoFrame,
             codec: .h264,
@@ -327,7 +311,6 @@ enum DesktopV2ConformanceTests {
             _ = try DesktopV2Packet.parse(shortHdr)
         }
 
-        // Declared payloadLen=2, actual payload=5 (overlong).
         var longHdr = DesktopV2FrameHeader(
             msgType: .videoFrame,
             codec: .h264,
@@ -348,7 +331,6 @@ enum DesktopV2ConformanceTests {
             _ = try DesktopV2Packet.parse(longHdr)
         }
 
-        // Truncated CodecConfig & trailing bytes.
         expectThrows(.truncatedCodecConfig, "reject truncated CodecConfig") {
             _ = try DesktopV2CodecConfig.parse(hexToData("0b617663"))
         }
@@ -361,13 +343,10 @@ enum DesktopV2ConformanceTests {
             _ = try DesktopV2CodecConfig.parse(validCfgPayload + Data([0xDE, 0xAD]))
         }
 
-        // Malformed AVCC access units.
         expectEqual(DesktopV2CodecConfig.validateAVCCAccessUnit(Data()), false, "reject empty AVCC")
         expectEqual(DesktopV2CodecConfig.validateAVCCAccessUnit(hexToData("00000000")), false, "reject zero-length NALU")
         expectEqual(DesktopV2CodecConfig.validateAVCCAccessUnit(hexToData("00000005aabb")), false, "reject truncated NALU")
     }
-
-    // MARK: - 4. Error Mapper (13 codes) & Canonical Target Resolver
 
     private static func runErrorMapperAndTargetResolverTests() {
         let expected13: [(String, String)] = [
@@ -390,7 +369,6 @@ enum DesktopV2ConformanceTests {
             expectEqual(DesktopV2ErrorMapper.i18nKey(for: code), key, "error code mapping: \(code)")
         }
 
-        // Canonical local target resolution.
         expectTrue(DesktopTargetResolver.isLocal(target: "", selfHostId: "mac-1"), "empty target is local")
         expectTrue(DesktopTargetResolver.isLocal(target: "local", selfHostId: "mac-1"), "local is local")
         expectTrue(DesktopTargetResolver.isLocal(target: "virtual:1", selfHostId: "mac-1"), "virtual:1 is local")
@@ -407,10 +385,7 @@ enum DesktopV2ConformanceTests {
         )
     }
 
-    // MARK: - 5. Unified 9-State FSM Conformance (§6.1)
-
     private static func runStateMachineTests() {
-        // Constants parity check.
         expectEqual(DesktopSessionTiming.wsConnectTimeoutMs, 5_000, "WS_CONNECT_TIMEOUT = 5000ms")
         expectEqual(DesktopSessionTiming.firstFrameWatchdogMs, 4_000, "FIRST_FRAME_WATCHDOG = 4000ms")
         expectEqual(DesktopSessionTiming.pingIntervalMs, 5_000, "PING_INTERVAL = 5000ms")
@@ -421,14 +396,12 @@ enum DesktopV2ConformanceTests {
         expectEqual(DesktopSessionTiming.framePollErrorThreshold, 2, "FRAME_POLL_ERROR_THRESHOLD = 2")
         expectEqual(DesktopSessionState.allCases.count, 9, "exactly 9 FSM states")
 
-        // Backoff ±20% jitter bounds.
         expectEqual(DesktopSessionTiming.backoffDelayMs(attempt: 0, jitterUnit: 0.0), 500, "backoff[0] center")
         expectEqual(DesktopSessionTiming.backoffDelayMs(attempt: 0, jitterUnit: -1.0), 400, "backoff[0] -20%")
         expectEqual(DesktopSessionTiming.backoffDelayMs(attempt: 0, jitterUnit: 1.0), 600, "backoff[0] +20%")
         expectEqual(DesktopSessionTiming.backoffDelayMs(attempt: 4, jitterUnit: 0.0), 8_000, "backoff[4] center")
         expectEqual(DesktopSessionTiming.backoffDelayMs(attempt: 99, jitterUnit: 0.0), 8_000, "backoff clamps at 8000ms")
 
-        // Full v2 fallback ladder: v2-hevc -> v2-h264 -> v2-jpeg -> degradedPolling -> error (zero infinite spinner).
         let v2LocalCaps = DesktopSessionCapabilities(
             supportsV2: true,
             supportsV2HEVC: true,
@@ -452,54 +425,45 @@ enum DesktopV2ConformanceTests {
         expectEqual(fsm.currentTier, .v2HEVC, "starts on v2-hevc")
         expectTrue(effects.contains(.startVideoWS(attemptId: a1, tier: .v2HEVC, connectTimeoutMs: 5_000)), "starts WS with 5s timeout")
 
-        // Stale attemptId must be ignored.
         let staleEffects = fsm.handle(.wsConnectTimeout(attemptId: a1 - 1))
         expectEqual(staleEffects, [], "stale attemptId ignored")
         expectEqual(fsm.state, .connecting, "state unchanged on stale attemptId")
 
-        // wsOpened -> waitingFirstFrame with 4s watchdog.
         effects = fsm.handle(.wsOpened(attemptId: a1))
         expectEqual(fsm.state, .waitingFirstFrame, "wsOpened -> waitingFirstFrame")
         expectEqual(effects, [.startFirstFrameWatchdog(attemptId: a1, timeoutMs: 4_000)], "4s first-frame watchdog started")
 
-        // 4s first-frame watchdog -> step down to v2-h264.
         _ = fsm.handle(.firstFrameTimeout(attemptId: a1))
         let a2 = fsm.attemptId
         expectEqual(fsm.state, .connecting, "firstFrameTimeout -> connecting next tier")
         expectEqual(fsm.currentTier, .v2H264, "stepped down to v2-h264")
         expectTrue(a2 > a1, "attemptId incremented on tier step-down")
 
-        // Pre-first-frame decode failure -> step down to v2-jpeg.
         _ = fsm.handle(.wsOpened(attemptId: a2))
         _ = fsm.handle(.decoderFailed(attemptId: a2, message: "VT failed"))
         let a3 = fsm.attemptId
         expectEqual(fsm.state, .connecting, "decoderFailed -> connecting next tier")
         expectEqual(fsm.currentTier, .v2JPEG, "stepped down to v2-jpeg")
 
-        // 5s connect timeout on v2-jpeg -> degradedPolling.
         effects = fsm.handle(.wsConnectTimeout(attemptId: a3))
         let a4 = fsm.attemptId
         expectEqual(fsm.state, .degradedPolling, "v2-jpeg timeout -> degradedPolling")
         expectTrue(effects.contains(.startPolling(attemptId: a4)), "starts polling")
 
-        // 2 consecutive HTTP poll errors -> error (never spins forever).
         _ = fsm.handle(.pollError(attemptId: a4, code: "", message: "timeout 1"))
         expectEqual(fsm.state, .degradedPolling, "1 poll error stays polling")
         _ = fsm.handle(.pollError(attemptId: a4, code: "", message: "timeout 2"))
         expectEqual(fsm.state, .error, "2 consecutive poll errors -> error")
 
-        // Error -> switchCompat -> degradedPolling.
         _ = fsm.handle(.switchCompat)
         expectEqual(fsm.state, .degradedPolling, "error switchCompat -> degradedPolling")
 
-        // BlockedPermission from any active state + recovery via permissionGranted.
         _ = fsm.handle(.pollError(attemptId: fsm.attemptId, code: "screen_recording_denied", message: "denied"))
         expectEqual(fsm.state, .blockedPermission, "screen_recording_denied -> blockedPermission")
         expectEqual(fsm.lastErrorCode, "screen_recording_denied", "records screen_recording_denied")
         _ = fsm.handle(.permissionGranted(capabilities: v2LocalCaps))
         expectEqual(fsm.state, .connecting, "permissionGranted -> connecting")
 
-        // Streaming -> Pause -> Resume -> Streaming -> Reconnecting -> Stability reset & 5x error.
         let s1 = fsm.attemptId
         _ = fsm.handle(.wsOpened(attemptId: s1))
         _ = fsm.handle(.firstFrameRendered(attemptId: s1, nowMs: 1_000))
@@ -514,7 +478,6 @@ enum DesktopV2ConformanceTests {
         _ = fsm.handle(.firstFrameRendered(attemptId: s2, nowMs: 2_000))
         expectEqual(fsm.state, .streaming, "resumed -> streaming")
 
-        // 3 consecutive decode failures while streaming -> reconnecting.
         let d1 = fsm.handle(.decoderFailed(attemptId: s2, message: "e1"))
         expectEqual(fsm.state, .streaming, "1st decode failure stays streaming")
         expectEqual(d1, [.requestKeyframe], "1st decode failure requests keyframe")
@@ -524,17 +487,15 @@ enum DesktopV2ConformanceTests {
         expectEqual(fsm.state, .reconnecting, "3rd decode failure -> reconnecting")
         expectTrue(d3.contains(.scheduleReconnect(attemptId: fsm.attemptId, delayMs: 500)), "1st reconnect delay 500ms")
 
-        // Recover to streaming, stream 10s+, verify backoff resets.
         let r1 = fsm.attemptId
         _ = fsm.handle(.reconnectTimerFired(attemptId: r1))
         _ = fsm.handle(.wsOpened(attemptId: r1))
         _ = fsm.handle(.firstFrameRendered(attemptId: r1, nowMs: 5_000))
         expectEqual(fsm.state, .streaming, "reconnected -> streaming")
-        _ = fsm.handle(.pongTimeout(attemptId: r1, nowMs: 16_000), jitterUnit: 0.0) // 11s elapsed >= 10s
+        _ = fsm.handle(.pongTimeout(attemptId: r1, nowMs: 16_000), jitterUnit: 0.0)
         expectEqual(fsm.state, .reconnecting, "pongTimeout -> reconnecting")
         expectEqual(fsm.totalReconnectAttempts, 0, "10s streaming reset backoff counter")
 
-        // 3x reconnect fail -> steps down tier; 5x total reconnect fail -> error.
         for _ in 0..<2 {
             let rid = fsm.attemptId
             _ = fsm.handle(.reconnectTimerFired(attemptId: rid))
@@ -548,7 +509,6 @@ enum DesktopV2ConformanceTests {
         expectEqual(fsm.currentTier, .v2H264, "stepped down to v2-h264 after 3 reconnect failures")
         expectEqual(fsm.totalReconnectAttempts, 3, "totalReconnectAttempts == 3")
 
-        // v1 compatibility ladder & remote target ladder.
         let v1Caps = DesktopSessionCapabilities(
             supportsV2: false,
             supportsV2HEVC: false,
@@ -569,8 +529,6 @@ enum DesktopV2ConformanceTests {
         )
         expectEqual(v2RemoteCaps.buildTierLadder(), [.v2JPEG, .degradedPolling], "v2 remote starts directly on v2-jpeg")
     }
-
-    // MARK: - 6. Optional Shared Fixtures (testdata/desktop_v2/*.json)
 
     private static func runExternalFixtureTestsIfPresent() {
         guard let root = locateRepoRoot() else { return }

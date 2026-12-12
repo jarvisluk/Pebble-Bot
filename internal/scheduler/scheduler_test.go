@@ -105,7 +105,6 @@ func TestSchedulerSilentReceiptNotifyNoneAndOverlap(t *testing.T) {
 	}()
 	s.Start(ctx)
 
-	// 1. Add routine via Hub (hot-reload arms it)
 	enabled := true
 	r1, err := h.CreateRoutine("ops", config.ScheduleConfig{
 		ID:           "disk",
@@ -123,7 +122,6 @@ func TestSchedulerSilentReceiptNotifyNoneAndOverlap(t *testing.T) {
 		t.Fatalf("expected armed job with NextRunAt after CreateRoutine, got %+v", stMap)
 	}
 
-	// 2. NO_REPLY -> status=silent, no timeline message, no main turn
 	res, err := s.RunNow(ctx, "ops", "disk")
 	if err != nil || res.Status != "silent" {
 		t.Fatalf("expected silent run, got %+v err=%v", res, err)
@@ -132,7 +130,6 @@ func TestSchedulerSilentReceiptNotifyNoneAndOverlap(t *testing.T) {
 		t.Fatalf("expected 0 timeline messages for NO_REPLY, got %+v", msgs)
 	}
 
-	// 3. Real output with receipt delivery -> timeline message, NO main session wakeup yet
 	fh.mu.Lock()
 	fh.reply = "告警：根分区 92%"
 	fh.mu.Unlock()
@@ -152,7 +149,6 @@ func TestSchedulerSilentReceiptNotifyNoneAndOverlap(t *testing.T) {
 		t.Fatalf("expected 1 pending receipt, got %d", len(pending))
 	}
 
-	// 4. Notify delivery -> triggers main session turn directly
 	if _, err := h.UpdateRoutine("ops", "disk", hub.RoutinePatch{
 		MainDelivery: strPtr("notify"),
 	}); err != nil {
@@ -166,7 +162,6 @@ func TestSchedulerSilentReceiptNotifyNoneAndOverlap(t *testing.T) {
 		t.Fatalf("expected main session to receive 1 turn for notify delivery, got %+v ok=%v", rec, ok)
 	}
 
-	// 5. None delivery -> does not write timeline or main session
 	if _, err := h.UpdateRoutine("ops", "disk", hub.RoutinePatch{
 		MainDelivery: strPtr("none"),
 	}); err != nil {
@@ -181,7 +176,6 @@ func TestSchedulerSilentReceiptNotifyNoneAndOverlap(t *testing.T) {
 		t.Fatalf("none delivery should not write main timeline: before=%d after=%d", len(msgsBefore), len(msgsAfter))
 	}
 
-	// 6. Single-flight overlap prevention
 	fh.mu.Lock()
 	fh.blockCh = make(chan struct{})
 	fh.started = make(chan struct{})
@@ -205,7 +199,6 @@ func TestSchedulerSilentReceiptNotifyNoneAndOverlap(t *testing.T) {
 		t.Fatalf("blocked run failed: %v", err)
 	}
 
-	// 7. Disable & delete hot-unarms job
 	dis := false
 	if _, err := h.UpdateRoutine("ops", "disk", hub.RoutinePatch{Enabled: &dis}); err != nil {
 		t.Fatal(err)
@@ -225,16 +218,13 @@ func TestNextDailyTimeAndDuplicateProtection(t *testing.T) {
 	t.Parallel()
 	loc := time.Local
 	now := time.Date(2026, 11, 21, 9, 0, 15, 0, loc)
-	// Within the 09:00 minute and hasn't run today -> fire immediately.
 	if got := nextDailyTime(now, "09:00", false); !got.Equal(now) {
 		t.Fatalf("expected immediate fire in 09:00 minute when ranToday=false, got %v", got)
 	}
-	// Already ran today -> schedule tomorrow 09:00.
 	wantTomorrow := time.Date(2026, 11, 22, 9, 0, 0, 0, loc)
 	if got := nextDailyTime(now, "09:00", true); !got.Equal(wantTomorrow) {
 		t.Fatalf("expected tomorrow 09:00 when ranToday=true, got %v", got)
 	}
-	// Earlier in the day -> today 09:00.
 	morning := time.Date(2026, 11, 21, 8, 30, 0, 0, loc)
 	wantToday := time.Date(2026, 11, 21, 9, 0, 0, 0, loc)
 	if got := nextDailyTime(morning, "09:00", false); !got.Equal(wantToday) {
@@ -272,7 +262,6 @@ func TestSchedulerCronSecondsAndWebhooks(t *testing.T) {
 	}()
 	s.Start(ctx)
 
-	// Webhook-only routine with outbound webhookUrl: NO_REPLY must NOT push outbound webhook.
 	if _, err := h.CreateRoutine("ops", config.ScheduleConfig{
 		ID:             "hook-job",
 		Name:           "Hook Job",
@@ -292,7 +281,6 @@ func TestSchedulerCronSecondsAndWebhooks(t *testing.T) {
 	}
 	recMu.Unlock()
 
-	// Real output -> pushes outbound webhook and injects payload in prompt.
 	fh.mu.Lock()
 	fh.reply = "alert handled"
 	fh.mu.Unlock()
@@ -312,7 +300,6 @@ func TestSchedulerCronSecondsAndWebhooks(t *testing.T) {
 	}
 	recMu.Unlock()
 
-	// Second-level cron (@every 1s) arms and computes NextRunAt.
 	if _, err := h.CreateRoutine("ops", config.ScheduleConfig{
 		ID:     "sec-cron",
 		Name:   "Sec Cron",
@@ -326,7 +313,6 @@ func TestSchedulerCronSecondsAndWebhooks(t *testing.T) {
 		t.Fatalf("expected NextRunAt for second-level cron, got %+v", st)
 	}
 }
-
 
 func TestRoutinePermissionModeForwarding(t *testing.T) {
 	t.Parallel()
@@ -368,7 +354,6 @@ func TestRoutinePermissionModeForwarding(t *testing.T) {
 		t.Fatal("expected unattended routine to have OnPermission == nil")
 	}
 
-	// Verify routine execution is unified into bot_tasks with kind="routine".
 	tasks, err := h.ListTasks("ops", state.TaskListFilter{Kind: state.TaskKindRoutine})
 	if err != nil || len(tasks) != 1 {
 		t.Fatalf("expected 1 routine BotTask, got %+v err=%v", tasks, err)

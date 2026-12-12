@@ -39,7 +39,6 @@ func (s *Store) indexPathAndLimit(scope, botID string) (absPath, relPath string,
 	return absPath, relPath, BotIndexMaxLines, BotIndexMaxBytes, nil
 }
 
-// ReadIndex reads global or bot MEMORY.md along with line-count metadata.
 func (s *Store) ReadIndex(ctx context.Context, scope, botID string) (*IndexDoc, error) {
 	_ = ctx
 	_, relPath, maxLines, _, err := s.indexPathAndLimit(scope, botID)
@@ -66,7 +65,6 @@ func (s *Store) ReadIndex(ctx context.Context, scope, botID string) (*IndexDoc, 
 	}, nil
 }
 
-// WriteIndex validates secrets and line limits, atomically writes MEMORY.md, and syncs SQLite.
 func (s *Store) WriteIndex(ctx context.Context, scope, botID, content string) (*IndexDoc, error) {
 	if err := CheckSecret("content", content); err != nil {
 		return nil, err
@@ -89,7 +87,6 @@ func (s *Store) WriteIndex(ctx context.Context, scope, botID, content string) (*
 	return &IndexDoc{Path: relPath, Content: norm, Lines: lines, MaxLines: maxLines}, nil
 }
 
-// Get retrieves an L2 memory item by ID or reads a safely jailed memory file with optional line slicing.
 func (s *Store) Get(ctx context.Context, opts GetOpts) (*GetResult, error) {
 	if id := strings.TrimSpace(opts.ID); id != "" {
 		absPath, relPath, fm, body, err := s.loadItemByID(ctx, id)
@@ -159,7 +156,6 @@ func (s *Store) Get(ctx context.Context, opts GetOpts) (*GetResult, error) {
 	}, nil
 }
 
-// Status returns overall memory engine metrics, semantic/magpie status, and recent dream records.
 func (s *Store) Status(ctx context.Context) (*StatusSummary, error) {
 	if err := s.ensureSynced(ctx); err != nil {
 		return nil, err
@@ -195,7 +191,6 @@ func (s *Store) Status(ctx context.Context) (*StatusSummary, error) {
 	}, nil
 }
 
-// IsDismissed reports whether a memory matching (scope, botID, title, text) was previously dismissed.
 func (s *Store) IsDismissed(ctx context.Context, scope, botID, title, text string) bool {
 	if s == nil || s.readerDB() == nil {
 		return false
@@ -232,7 +227,6 @@ func (s *Store) loadItemByID(ctx context.Context, id string) (absPath, relPath s
 		return "", "", Frontmatter{}, "", readErr
 	}
 	fm, body, _ = ParseMarkdownItem(string(raw))
-	// Filesystem path is strictly authoritative over untrusted frontmatter scope/bot_id/id.
 	fm.ID = id
 	fm.Scope, fm.BotID = ownerFromRelPath(relPath)
 	return absPath, relPath, fm, body, nil

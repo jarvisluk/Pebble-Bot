@@ -10,8 +10,6 @@ import (
 	"bot-hub/internal/pebbleapi"
 )
 
-// --- session ---
-
 func runSessionCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: pebble session <list|recall|rotate|search> [flags]")

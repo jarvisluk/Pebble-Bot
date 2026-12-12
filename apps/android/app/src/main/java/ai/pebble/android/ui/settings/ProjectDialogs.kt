@@ -328,12 +328,10 @@ internal fun ProjectFormSheet(
     var description by remember(initial?.id) { mutableStateOf(initial?.description.orEmpty()) }
     var defaultBranch by remember(initial?.id) { mutableStateOf(initial?.defaultBranch.orEmpty()) }
 
-    // Initial mount (Local Attach mode)
     var targetNodeId by remember { mutableStateOf("local") }
     var workspaceId by remember { mutableStateOf("") }
     var localPath by remember { mutableStateOf("") }
 
-    // Upstream config
     var upstreamUrl by remember(initial?.id) { mutableStateOf(initial?.upstream?.url.orEmpty()) }
     var upstreamCredEnv by remember(initial?.id) { mutableStateOf(initial?.upstream?.credEnvVar.orEmpty()) }
     var upstreamMirrorFetch by remember(initial?.id) {
@@ -344,13 +342,11 @@ internal fun ProjectFormSheet(
         mutableStateOf(((sec + 59) / 60).coerceAtLeast(1).toString())
     }
 
-    // Relay config
     var relayMode by remember(initial?.id) { mutableStateOf(initial?.relay?.effectiveMode ?: "hub_mirror") }
     var relayUrl by remember(initial?.id) { mutableStateOf(initial?.relay?.url.orEmpty()) }
     var relayCredEnv by remember(initial?.id) { mutableStateOf(initial?.relay?.credEnvVar.orEmpty()) }
     var refNamespace by remember(initial?.id) { mutableStateOf(initial?.relay?.effectiveRefNamespace ?: "refs/nodes") }
 
-    // Sync policy
     var autoPush by remember(initial?.id) { mutableStateOf(initial?.sync?.isAutoPush ?: true) }
     var autoFetch by remember(initial?.id) { mutableStateOf(initial?.sync?.isAutoFetch ?: true) }
     var syncIntervalSec by remember(initial?.id) {
@@ -476,7 +472,6 @@ internal fun ProjectFormSheet(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp),
             ) {
-                // Header Row
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -520,7 +515,6 @@ internal fun ProjectFormSheet(
                         StatusTextBanner(err, error = true)
                     }
 
-                    // Creation Mode Selector
                     if (!isEdit) {
                         val modes = listOf(
                             ProjectCreateMode.LOCAL to store.t("projectModeLocal"),
@@ -555,7 +549,6 @@ internal fun ProjectFormSheet(
                         Text(modeHint, color = p.mute, fontSize = PebbleFont.caption)
                     }
 
-                    // Local Mount Section (Create + Local mode)
                     if (!isEdit && mode == ProjectCreateMode.LOCAL) {
                         SectionCard {
                             Column(
@@ -609,7 +602,6 @@ internal fun ProjectFormSheet(
                         }
                     }
 
-                    // Core Identity Fields
                     SectionCard {
                         Column(
                             modifier = Modifier.padding(14.dp),
@@ -675,7 +667,6 @@ internal fun ProjectFormSheet(
                         }
                     }
 
-                    // Upstream Repository Section
                     SectionHeader(store.t("projectUpstreamSection"))
                     SectionCard {
                         Column(
@@ -749,7 +740,6 @@ internal fun ProjectFormSheet(
                         }
                     }
 
-                    // Sync Relay Section
                     SectionHeader(store.t("projectRelaySection"))
                     SectionCard {
                         Column(
@@ -827,7 +817,6 @@ internal fun ProjectFormSheet(
                         }
                     }
 
-                    // Sync Policy Section
                     SectionHeader(store.t("projectSyncSection"))
                     SectionCard {
                         Column(
@@ -1476,7 +1465,6 @@ internal fun ProjectHistoryDiffSheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     if (activeTab == 0) {
-                        // History Tab
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1580,7 +1568,6 @@ internal fun ProjectHistoryDiffSheet(
                             }
                         }
                     } else {
-                        // Diff Tab
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,

@@ -6,8 +6,6 @@ private enum ProjectAddMode: String, Hashable {
     case empty
 }
 
-// MARK: - Add / Mount Project Sheet
-
 struct ProjectAddSheet: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
@@ -22,24 +20,20 @@ struct ProjectAddSheet: View {
     @State private var desc = ""
     @State private var defaultBranch = ""
 
-    // Local attach fields
     @State private var targetNodeId = "local"
     @State private var selectedWorkspaceId = ""
     @State private var localPath = ""
 
-    // Upstream fields
     @State private var upstreamUrl = ""
     @State private var upstreamCredEnv = ""
     @State private var upstreamMirrorFetch = true
     @State private var upstreamIntervalMin = "5"
 
-    // Relay fields
     @State private var relayMode = "hub_mirror"
     @State private var relayUrl = ""
     @State private var relayCredEnv = ""
     @State private var refNamespace = ""
 
-    // Sync policy fields
     @State private var autoPush = true
     @State private var autoFetch = true
     @State private var syncIntervalSec = "60"
@@ -369,8 +363,6 @@ struct ProjectAddSheet: View {
     }
 }
 
-// MARK: - Edit Project Settings Sheet
-
 struct ProjectEditSheet: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
@@ -616,8 +608,6 @@ struct ProjectEditSheet: View {
     }
 }
 
-// MARK: - Attach Node Sheet
-
 struct ProjectAttachSheet: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
@@ -730,8 +720,6 @@ struct ProjectAttachSheet: View {
     }
 }
 
-// MARK: - Checkout on Node Sheet
-
 struct ProjectCheckoutSheet: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
@@ -839,8 +827,6 @@ struct ProjectCheckoutSheet: View {
         }
     }
 }
-
-// MARK: - Remove Project Confirmation Sheet
 
 struct ProjectRemoveSheet: View {
     @Environment(HubStore.self) private var hub

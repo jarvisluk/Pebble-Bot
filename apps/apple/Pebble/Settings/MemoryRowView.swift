@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// Memory entry row with metadata badges, inline actions, context menu, and swipe actions.
 struct MemoryRow: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p

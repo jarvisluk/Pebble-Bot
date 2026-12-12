@@ -198,7 +198,6 @@ func (s *sckSession) deliverError(msg string, errCode int) {
 
 func classifySCKError(msg string, errCode int) error {
 	lower := strings.ToLower(strings.TrimSpace(msg))
-	// SCStreamErrorUserDeclined == -3801
 	if errCode == -3801 ||
 		strings.Contains(lower, "declined") ||
 		strings.Contains(lower, "permission") ||
@@ -211,7 +210,6 @@ func classifySCKError(msg string, errCode int) error {
 	return fmt.Errorf("%w: %s", ErrCaptureInterrupted, msg)
 }
 
-// deliverFrame remains available for Annex-B unit tests and legacy callers.
 func (s *sckSession) deliverFrame(buf []byte, isKey bool) {
 	s.cbMu.RLock()
 	defer s.cbMu.RUnlock()
@@ -292,9 +290,6 @@ func (s *sckSession) ForceKeyframe() {
 
 func (s *sckSession) stop() {
 	s.closed.Store(true)
-	// Drain any in-flight goSCKOnFrame/goSCKOnError callbacks before acquiring s.mu
-	// so re-entrant ForceKeyframe/SetBitrate calls from onChunk cannot deadlock
-	// against bh_sck_stop draining sampleQueue and VideoToolbox.
 	s.cbMu.Lock()
 	s.cbMu.Unlock()
 

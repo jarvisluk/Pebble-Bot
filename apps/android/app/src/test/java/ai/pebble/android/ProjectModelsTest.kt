@@ -274,7 +274,6 @@ class ProjectModelsTest {
         assertEquals("projectUpstreamFetchedToast" to false, formatSyncFeedback(upRes, true) { k, _ -> k })
         assertEquals("projectSyncedToast" to false, formatSyncFeedback(upRes, false) { k, _ -> k })
 
-        // Verify empty mirror status decodes cleanly.
         val emptyStatus = HubJson.decodeFromString<ProjectStatus>("""{"projectId":"p1","exists":false}""")
         assertFalse(emptyStatus.exists)
         assertTrue(emptyStatus.nodes.isEmpty())

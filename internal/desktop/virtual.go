@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// PowerState represents the lifecycle state of a managed virtual desktop session.
 type PowerState string
 
 const (
@@ -17,7 +16,6 @@ const (
 	PowerStopped PowerState = "stopped"
 )
 
-// VirtualConfig configures virtual desktop mode, resolution, and idle sleep timers.
 type VirtualConfig struct {
 	Mode                  string
 	AutoInstall           bool
@@ -50,18 +48,16 @@ func normalizeVirtualConfig(cfg VirtualConfig) VirtualConfig {
 	return cfg
 }
 
-// ProbeInfo describes host display capabilities and missing virtual desktop dependencies.
 type ProbeInfo struct {
 	HasNativeDisplay bool
-	DisplayServer    string // "x11" | "wayland" | "none"
-	VirtualSupported bool   // true on platforms that support managed virtual displays (Linux)
+	DisplayServer    string
+	VirtualSupported bool
 	VirtualReady     bool
 	Installable      bool
 	MissingDeps      []string
 	InstallCommand   string
 }
 
-// SetupResult reports the outcome of installing virtual desktop dependencies.
 type SetupResult struct {
 	OK             bool     `json:"ok"`
 	Installed      bool     `json:"installed"`
@@ -72,7 +68,6 @@ type SetupResult struct {
 	Error          string   `json:"error,omitempty"`
 }
 
-// VirtualStatus is a read-only snapshot merged into HostStatus.
 type VirtualStatus struct {
 	Virtual        bool
 	PowerState     PowerState
@@ -96,7 +91,6 @@ type virtualBackend interface {
 	Install(ctx context.Context) (*SetupResult, error)
 }
 
-// virtualManager manages on-demand virtual desktop startup, idle freeze/stop, and transparent wakeup.
 type virtualManager struct {
 	cfg         VirtualConfig
 	backend     virtualBackend
@@ -156,12 +150,11 @@ func (m *virtualManager) isVirtualModeLocked(probe ProbeInfo) bool {
 		return false
 	case "virtual":
 		return true
-	default: // "auto"
+	default:
 		return !probe.HasNativeDisplay
 	}
 }
 
-// Status returns a read-only snapshot without waking a sleeping virtual desktop.
 func (m *virtualManager) Status() VirtualStatus {
 	probe := m.backend.Probe()
 	m.mu.Lock()
@@ -186,7 +179,6 @@ func (m *virtualManager) Status() VirtualStatus {
 	return st
 }
 
-// Env returns extra environment variables (DISPLAY, DBUS_SESSION_BUS_ADDRESS) for the active virtual session.
 func (m *virtualManager) Env() []string {
 	probe := m.backend.Probe()
 	m.mu.Lock()
@@ -199,14 +191,12 @@ func (m *virtualManager) Env() []string {
 	return m.backend.Env()
 }
 
-// Touch refreshes the idle timer without forcing a stopped desktop to start.
 func (m *virtualManager) Touch() {
 	m.mu.Lock()
 	m.lastActive = m.now()
 	m.mu.Unlock()
 }
 
-// AcquireLease prevents the virtual desktop from sleeping until the returned release func is called.
 func (m *virtualManager) AcquireLease() func() {
 	m.mu.Lock()
 	m.leases++
@@ -226,8 +216,6 @@ func (m *virtualManager) AcquireLease() func() {
 	}
 }
 
-// EnsureAwake wakes a frozen or stopped virtual desktop if virtual mode is active.
-// Returns (usedVirtual, error).
 func (m *virtualManager) EnsureAwake(ctx context.Context) (bool, error) {
 	probe := m.backend.Probe()
 	m.mu.Lock()
@@ -255,7 +243,7 @@ func (m *virtualManager) EnsureAwake(ctx context.Context) (bool, error) {
 		m.lastActive = m.now()
 		m.frozenAt = time.Time{}
 		return true, nil
-	default: // PowerStopped
+	default:
 		if err := m.backend.Start(ctx, m.cfg.Resolution); err != nil {
 			return true, err
 		}
@@ -266,7 +254,6 @@ func (m *virtualManager) EnsureAwake(ctx context.Context) (bool, error) {
 	}
 }
 
-// Power manually changes virtual desktop power state or keep-awake policy.
 func (m *virtualManager) Power(ctx context.Context, action string) error {
 	act := strings.ToLower(strings.TrimSpace(action))
 	probe := m.backend.Probe()
@@ -348,7 +335,6 @@ func (m *virtualManager) Power(ctx context.Context, action string) error {
 	}
 }
 
-// CheckIdle evaluates idle thresholds and transitions running -> frozen -> stopped when eligible.
 func (m *virtualManager) CheckIdle(ctx context.Context) {
 	probe := m.backend.Probe()
 
@@ -391,7 +377,6 @@ func (m *virtualManager) CheckIdle(ctx context.Context) {
 			m.mu.Unlock()
 			return
 		}
-		// If auto-freeze is disabled but auto-stop is enabled, stop directly after idleStop.
 		if idleFreeze == 0 && idleStop > 0 && !lastActive.IsZero() && now.Sub(lastActive) >= idleStop {
 			m.mu.Unlock()
 			m.tryStopIfNoWindows(ctx, stopOnlyNoWin)
@@ -433,7 +418,6 @@ func (m *virtualManager) tryStopIfNoWindows(ctx context.Context, stopOnlyNoWin b
 			return
 		}
 		if err != nil || hasWin {
-			// Windows still open (or unable to verify); keep frozen instead of killing user windows.
 			if wasFrozen {
 				_ = m.backend.Freeze()
 			}
@@ -458,7 +442,6 @@ func (m *virtualManager) tryStopIfNoWindows(ctx context.Context, stopOnlyNoWin b
 	m.frozenAt = time.Time{}
 }
 
-// Setup installs missing virtual desktop dependencies on supported headless platforms.
 func (m *virtualManager) Setup(ctx context.Context) (*SetupResult, error) {
 	probe := m.backend.Probe()
 	if !probe.VirtualSupported {
@@ -477,7 +460,6 @@ func (m *virtualManager) Setup(ctx context.Context) (*SetupResult, error) {
 	return m.backend.Install(ctx)
 }
 
-// Close stops the idle loop and terminates any active virtual desktop process group.
 func (m *virtualManager) Close() {
 	m.closeOnce.Do(func() {
 		close(m.stopCh)

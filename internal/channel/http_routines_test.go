@@ -67,7 +67,6 @@ func TestRoutineHTTPRoutes(t *testing.T) {
 	defer s.Shutdown(t.Context())
 	mux := s.srv.Handler
 
-	// Create routine
 	createReq := httptest.NewRequest(http.MethodPost, "/api/bots/ops/routines", bytes.NewBufferString(`{"name":"Disk Check","everyMinutes":15,"prompt":"check df","mainDelivery":"receipt"}`))
 	createReq.Host = "127.0.0.1:3789"
 	createRec := httptest.NewRecorder()
@@ -76,7 +75,6 @@ func TestRoutineHTTPRoutes(t *testing.T) {
 		t.Fatalf("POST routines failed: %d %s", createRec.Code, createRec.Body.String())
 	}
 
-	// Update routine
 	patchReq := httptest.NewRequest(http.MethodPatch, "/api/bots/ops/routines/disk-check", bytes.NewBufferString(`{"everyMinutes":30,"mainDelivery":"receipt"}`))
 	patchReq.Host = "127.0.0.1:3789"
 	patchRec := httptest.NewRecorder()
@@ -85,7 +83,6 @@ func TestRoutineHTTPRoutes(t *testing.T) {
 		t.Fatalf("PATCH routine failed: %d %s", patchRec.Code, patchRec.Body.String())
 	}
 
-	// Run routine synchronously
 	runReq := httptest.NewRequest(http.MethodPost, "/api/bots/ops/routines/disk-check/run", nil)
 	runReq.Host = "127.0.0.1:3789"
 	runRec := httptest.NewRecorder()
@@ -94,7 +91,6 @@ func TestRoutineHTTPRoutes(t *testing.T) {
 		t.Fatalf("POST run failed: %d %s", runRec.Code, runRec.Body.String())
 	}
 
-	// List routines and runs
 	listReq := httptest.NewRequest(http.MethodGet, "/api/bots/ops/routines", nil)
 	listReq.Host = "127.0.0.1:3789"
 	listRec := httptest.NewRecorder()
@@ -111,7 +107,6 @@ func TestRoutineHTTPRoutes(t *testing.T) {
 		t.Fatalf("GET routine-runs failed: %d %s", runsRec.Code, runsRec.Body.String())
 	}
 
-	// Delete routine
 	delReq := httptest.NewRequest(http.MethodDelete, "/api/bots/ops/routines/disk-check", nil)
 	delReq.Host = "127.0.0.1:3789"
 	delRec := httptest.NewRecorder()
@@ -156,7 +151,6 @@ func TestRoutineWebhookEndpointAndSecretRedaction(t *testing.T) {
 	defer s.Shutdown(t.Context())
 	mux := s.srv.Handler
 
-	// Create cron-only routine -> webhook trigger must return 403.
 	if _, err := h.CreateRoutine("ops", config.ScheduleConfig{
 		ID:     "cron-only",
 		Name:   "Cron Only",
@@ -173,7 +167,6 @@ func TestRoutineWebhookEndpointAndSecretRedaction(t *testing.T) {
 		t.Fatalf("expected 403 for routine without webhookTrigger, got %d %s", rec403.Code, rec403.Body.String())
 	}
 
-	// Create webhook routine with secret -> GET list must NOT leak secret.
 	if _, err := h.CreateRoutine("ops", config.ScheduleConfig{
 		ID:             "deploy-hook",
 		Name:           "Deploy Hook",
@@ -191,7 +184,6 @@ func TestRoutineWebhookEndpointAndSecretRedaction(t *testing.T) {
 		t.Fatalf("unexpected routine list response (secret leak or missing flag): %d %s", listRec.Code, listRec.Body.String())
 	}
 
-	// Wrong secret -> 401.
 	req401 := httptest.NewRequest(http.MethodPost, "/hooks/ops/routines/deploy-hook", bytes.NewBufferString(`{"ref":"main"}`))
 	req401.Host = "127.0.0.1:3789"
 	req401.Header.Set("X-Webhook-Secret", "wrong")
@@ -201,7 +193,6 @@ func TestRoutineWebhookEndpointAndSecretRedaction(t *testing.T) {
 		t.Fatalf("expected 401 for wrong secret, got %d %s", rec401.Code, rec401.Body.String())
 	}
 
-	// Valid secret -> 200.
 	req200 := httptest.NewRequest(http.MethodPost, "/hooks/ops/routines/deploy-hook", bytes.NewBufferString(`{"ref":"main"}`))
 	req200.Host = "127.0.0.1:3789"
 	req200.Header.Set("X-Webhook-Secret", "super-secret-123")
@@ -335,7 +326,6 @@ func TestRoutineDTOFieldsAndAsyncConcurrent409(t *testing.T) {
 	defer srv.Shutdown(t.Context())
 	mux := srv.srv.Handler
 
-	// 1. Create + PATCH + GET DTO exposes runAt, timezone, watchCommand, watchTimeoutSec.
 	createBody := `{"id":"watch-hook","name":"Watch Hook","runAt":"2026-12-20 08:30","timezone":"Asia/Shanghai","watchCommand":"echo hi","watchTimeoutSec":45,"webhookTrigger":true,"webhookSecret":"sec-async","prompt":"check"}`
 	createReq := httptest.NewRequest(http.MethodPost, "/api/bots/ops/routines", bytes.NewBufferString(createBody))
 	createReq.Host = "127.0.0.1:3789"
@@ -359,7 +349,6 @@ func TestRoutineDTOFieldsAndAsyncConcurrent409(t *testing.T) {
 		t.Fatalf("PATCH routine failed: %d %s", patchRec.Code, patchRec.Body.String())
 	}
 
-	// 2. Concurrent /run?async=1 must atomically accept strictly 1 request (202) and reject the rest with 409.
 	const workers = 16
 	var run202, run409, runOther atomic.Int32
 	startGate := make(chan struct{})
@@ -399,13 +388,11 @@ func TestRoutineDTOFieldsAndAsyncConcurrent409(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for async /run execution to finish")
 	}
-	// Wait briefly for scheduler finishRun defer to clear active bit.
 	deadline := time.Now().Add(2 * time.Second)
 	for sched.Status("ops")["watch-hook"].Running && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	// 3. Concurrent /hooks/.../routines/...?async=1 must atomically accept strictly 1 (202) and reject the rest with 409.
 	var hook202, hook409, hookOther atomic.Int32
 	hookGate := make(chan struct{})
 	for i := 0; i < workers; i++ {

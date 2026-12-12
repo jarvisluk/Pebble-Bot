@@ -113,11 +113,9 @@ func TestHTTPSSEFanoutSlowReaderAndReconnectStorm(t *testing.T) {
 		APIToken: apiToken,
 	})
 
-	// Dedicated HTTP transports so idle sockets are completely closed before leak check.
 	sseClient, sseTr := newIsolatedHTTPClient(0, fastSubs+slowSubs+churnSubs+32)
 	restClient, restTr := newIsolatedHTTPClient(10*time.Second, restWorkers*2)
 
-	// Verify auth boundary first: unauthenticated /api/events and /api/bots must be 401.
 	for _, path := range []string{"/api/bots", "/api/events"} {
 		resp, err := restClient.Get(iso.BaseURL + path)
 		if err != nil {
@@ -133,18 +131,17 @@ func TestHTTPSSEFanoutSlowReaderAndReconnectStorm(t *testing.T) {
 	defer cancelStorm()
 
 	var (
-		sseReadyWG      sync.WaitGroup
-		sseWorkersWG    sync.WaitGroup
-		fastFrames      atomic.Int64
-		churnConnects   atomic.Int64
-		churnFrames     atomic.Int64
-		slowOpened      atomic.Int64
-		sseDialErrs     atomic.Int64
-		slowBodiesMu    sync.Mutex
-		slowBodies      []io.Closer
+		sseReadyWG    sync.WaitGroup
+		sseWorkersWG  sync.WaitGroup
+		fastFrames    atomic.Int64
+		churnConnects atomic.Int64
+		churnFrames   atomic.Int64
+		slowOpened    atomic.Int64
+		sseDialErrs   atomic.Int64
+		slowBodiesMu  sync.Mutex
+		slowBodies    []io.Closer
 	)
 
-	// 1. Fast SSE readers: read all frames continuously until server shutdown or storm cancel.
 	for range fastSubs {
 		sseReadyWG.Add(1)
 		sseWorkersWG.Add(1)
@@ -188,8 +185,6 @@ func TestHTTPSSEFanoutSlowReaderAndReconnectStorm(t *testing.T) {
 		}()
 	}
 
-	// 2. Deliberately slow / stalled SSE readers: open stream, read initial ready line,
-	// then stall (read almost nothing) so the hub's non-blocking drop and server shutdown are exercised.
 	for i := range slowSubs {
 		sseReadyWG.Add(1)
 		sseWorkersWG.Add(1)
@@ -217,18 +212,11 @@ func TestHTTPSSEFanoutSlowReaderAndReconnectStorm(t *testing.T) {
 				sseDialErrs.Add(1)
 				return
 			}
-			// Read just the initial "event: ready" header bytes then trickle-read slowly so
-			// the hub's 128-slot subscriber channel saturates and drops lagging events.
-			// (Purely stalled TCP-buffer-full clients are tested separately in TestHTTPShutdownWithStalledSSEBuffer.)
 			buf := make([]byte, 32)
 			_, _ = resp.Body.Read(buf)
 			slowOpened.Add(1)
 			sseReadyWG.Done()
 
-			// Trickle reader: pace reads (~500 chunked SSE frames/s vs 50k+ frames/s burst)
-			// so the client lags far behind live fanout and exercises hub non-blocking drops,
-			// while still draining residual loopback buffers well under 1s on shutdown
-			// (full TCP-buffer-stalled shutdown is isolated in TestHTTPShutdownWithStalledSSEBuffer).
 			ticker := time.NewTicker(2 * time.Millisecond)
 			defer ticker.Stop()
 			chunk := make([]byte, 4096)
@@ -245,7 +233,6 @@ func TestHTTPSSEFanoutSlowReaderAndReconnectStorm(t *testing.T) {
 		}(i)
 	}
 
-	// Wait for fast and slow subscribers to connect before blasting events.
 	readyDone := make(chan struct{})
 	go func() {
 		sseReadyWG.Wait()
@@ -257,8 +244,6 @@ func TestHTTPSSEFanoutSlowReaderAndReconnectStorm(t *testing.T) {
 		t.Fatal("timed out waiting for SSE subscribers to connect")
 	}
 
-	// 3. Reconnect churn readers: connect, read a handful of lines, disconnect mid-stream,
-	// reconnect with Last-Event-ID / ?since= replay.
 	churnStop := make(chan struct{})
 	var churnWG sync.WaitGroup
 	for i := range churnSubs {
@@ -320,21 +305,19 @@ func TestHTTPSSEFanoutSlowReaderAndReconnectStorm(t *testing.T) {
 		}(i)
 	}
 
-	// 4. Blast hub events concurrently with REST API load.
 	var (
-		restBotsLat = newLatencyRecorder(restWorkers * restIters)
-		restMsgsLat = newLatencyRecorder(restWorkers * restIters)
-		restPostLat = newLatencyRecorder(restWorkers * restIters)
-		restTotal   atomic.Int64
-		restErrors  atomic.Int64
+		restBotsLat  = newLatencyRecorder(restWorkers * restIters)
+		restMsgsLat  = newLatencyRecorder(restWorkers * restIters)
+		restPostLat  = newLatencyRecorder(restWorkers * restIters)
+		restTotal    atomic.Int64
+		restErrors   atomic.Int64
 		restQueue400 atomic.Int64
-		broadcasts  atomic.Int64
+		broadcasts   atomic.Int64
 	)
 
 	blastStart := time.Now()
 
 	var loadWG sync.WaitGroup
-	// Event broadcasters (4 goroutines blasting totalEvents).
 	broadcasters := 4
 	perBroadcaster := totalEvents / broadcasters
 	for b := range broadcasters {
@@ -357,7 +340,6 @@ func TestHTTPSSEFanoutSlowReaderAndReconnectStorm(t *testing.T) {
 		}(b)
 	}
 
-	// Concurrent REST workers hitting GET /api/bots, GET /api/bots/{id}/messages, POST /api/bots/{id}/message.
 	for w := range restWorkers {
 		loadWG.Add(1)
 		go func(worker int) {
@@ -365,7 +347,6 @@ func TestHTTPSSEFanoutSlowReaderAndReconnectStorm(t *testing.T) {
 			for i := range restIters {
 				botID := botIDs[(worker+i)%len(botIDs)]
 
-				// GET /api/bots
 				t0 := time.Now()
 				req, _ := http.NewRequestWithContext(stormCtx, http.MethodGet, iso.BaseURL+"/api/bots", nil)
 				req.Header.Set("Authorization", "Bearer "+apiToken)
@@ -383,7 +364,6 @@ func TestHTTPSSEFanoutSlowReaderAndReconnectStorm(t *testing.T) {
 					}
 				}
 
-				// GET /api/bots/{id}/messages
 				t1 := time.Now()
 				req2, _ := http.NewRequestWithContext(stormCtx, http.MethodGet, iso.BaseURL+"/api/bots/"+botID+"/messages?limit=50", nil)
 				req2.Header.Set("Authorization", "Bearer "+apiToken)
@@ -401,7 +381,6 @@ func TestHTTPSSEFanoutSlowReaderAndReconnectStorm(t *testing.T) {
 					}
 				}
 
-				// POST /api/bots/{id}/message (alternate async:true and sync turns)
 				if i%3 == 0 {
 					t2 := time.Now()
 					body, _ := json.Marshal(map[string]any{
@@ -436,15 +415,10 @@ func TestHTTPSSEFanoutSlowReaderAndReconnectStorm(t *testing.T) {
 	close(churnStop)
 	churnWG.Wait()
 
-	// Brief settle so fast SSE subscribers drain in-flight buffered events.
 	time.Sleep(100 * time.Millisecond)
 
-	// Measure server Shutdown() WHILE fast & slow/stalled SSE clients are STILL connected!
-	// This explicitly tests whether HTTPServer.Shutdown() terminates cleanly within 5s
-	// without deadlocking on stalled SSE writers.
 	shutdownDur, shutdownErr := iso.Shutdown(5 * time.Second)
 
-	// Now cancel client contexts and close any stalled client sockets & idle pools.
 	cancelStorm()
 	slowBodiesMu.Lock()
 	for _, c := range slowBodies {
@@ -506,18 +480,6 @@ func TestHTTPSSEFanoutSlowReaderAndReconnectStorm(t *testing.T) {
 	}
 }
 
-// TestHTTPShutdownWithStalledSSEBuffer deterministically reproduces a production
-// graceful-shutdown defect in internal/channel/http.go:427-454,630-739.
-//
-// When a connected SSE client stops reading completely and the server pushes
-// enough event bytes to saturate the loopback/TCP send buffer, handleEvents
-// blocks inside writeSSEFormatted()/flusher.Flush() with sseWriteTimeout=10s.
-// Calling HTTPServer.Shutdown(ctx) closes s.sseReset and cancels s.baseCtx,
-// neither of which interrupts the in-progress blocking net.Conn.Write(). As a
-// result, s.srv.Shutdown(ctx) hangs until ctx expires (returning
-// context.DeadlineExceeded) before falling back to s.srv.Close().
-//
-// Set PEBBLE_STRESS_STRICT=1 to fail the test while the defect is unfixed.
 func TestHTTPShutdownWithStalledSSEBuffer(t *testing.T) {
 	const apiToken = "stress-stalled-sse-token"
 	baseGoroutines := goroutineBaseline()
@@ -571,12 +533,9 @@ func TestHTTPShutdownWithStalledSSEBuffer(t *testing.T) {
 		t.Fatalf("SSE status=%d, want 200", resp.StatusCode)
 	}
 
-	// Read initial ready frame, then stop reading completely so kernel TCP send buffer fills.
 	buf := make([]byte, 32)
 	_, _ = resp.Body.Read(buf)
 
-	// Push ~2 MB of events (larger than loopback TCP send+recv buffers) so handleEvents
-	// blocks inside writeSSEFormatted / flusher.Flush with sseWriteTimeout=10s.
 	bigPad := strings.Repeat("Z", 16*1024)
 	for i := range 128 {
 		h.BroadcastEvent("stall_fill", "stall-bot", map[string]any{"seq": i, "pad": bigPad})
@@ -586,7 +545,6 @@ func TestHTTPShutdownWithStalledSSEBuffer(t *testing.T) {
 	}
 	time.Sleep(40 * time.Millisecond)
 
-	// Attempt graceful shutdown with a 1.5s budget.
 	shutdownDur, shutdownErr := iso.Shutdown(1500 * time.Millisecond)
 
 	cancelReq()

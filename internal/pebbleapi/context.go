@@ -10,8 +10,6 @@ import (
 	"bot-hub/internal/config"
 )
 
-// Options configures a pebbleapi.Client. Unset fields are populated by
-// ResolveOptions using flags > PEBBLE_* env > .pebble/context.json > legacy MCP configs.
 type Options struct {
 	HubURL                string
 	BotID                 string
@@ -27,9 +25,6 @@ type Options struct {
 	RippleAlias           string
 }
 
-// ResolveOptions resolves connection, context, and policy fields according to:
-// explicit flags > PEBBLE_* / BOT_HUB_* env > <cwd>/.pebble/context.json >
-// legacy MCP configs in <cwd> > ancestor .pebble/context.json > defaults.
 func ResolveOptions(explicit Options, cwd string) Options {
 	out := Options{
 		HubURL:                strings.TrimRight(strings.TrimSpace(explicit.HubURL), "/"),
@@ -87,8 +82,6 @@ func ResolveOptions(explicit Options, cwd string) Options {
 
 	if (out.HubURL == "" || out.BotID == "" || out.ConfigPath == "" || out.Token == "") && strings.TrimSpace(cwd) != "" {
 		ws := DiscoverWorkspaceContext(cwd)
-		// Isolated computer_use and task workers must never inherit main-bot
-		// workspace tokens (or master configPath for computer_use) from disk.
 		if strings.EqualFold(out.Role, RoleComputerUse) {
 			ws.Token = ""
 			ws.ConfigPath = ""
@@ -104,10 +97,6 @@ func ResolveOptions(explicit Options, cwd string) Options {
 	return out
 }
 
-// DiscoverWorkspaceContext inspects cwd for Pebble connection settings:
-// 1. <cwd>/.pebble/context.json
-// 2. Legacy MCP configs in <cwd> (opencode.json, .agents/mcp_config.json, .pi/mcp.json)
-// 3. Ancestor directories containing .pebble/context.json (when running in a workspace subdir)
 func DiscoverWorkspaceContext(cwd string) Options {
 	var out Options
 	cleanCWD := strings.TrimSpace(cwd)
@@ -115,14 +104,12 @@ func DiscoverWorkspaceContext(cwd string) Options {
 		return out
 	}
 
-	// 1. Harness-agnostic .pebble/context.json in cwd.
 	foundDirect := false
 	if wc, ok := config.ReadWorkspaceContext(cleanCWD); ok {
 		mergeMissingConn(&out, workspaceCtxToOptions(wc))
 		foundDirect = true
 	}
 
-	// 2. Legacy MCP configs in cwd (fill any still-missing fields).
 	if out.HubURL == "" || out.BotID == "" || out.ConfigPath == "" || out.Token == "" {
 		if legacy, ok := readLegacyMCPConfigs(cleanCWD); ok {
 			mergeMissingConn(&out, legacy)
@@ -130,7 +117,6 @@ func DiscoverWorkspaceContext(cwd string) Options {
 		}
 	}
 
-	// 3. If nothing was found directly in cwd, walk ancestors for .pebble/context.json.
 	if !foundDirect {
 		homeDir, _ := os.UserHomeDir()
 		if homeDir != "" {
@@ -189,7 +175,6 @@ func lookupTokenEnvMap(m map[string]string) string {
 func readLegacyMCPConfigs(cwd string) (Options, bool) {
 	var out Options
 
-	// 1. opencode.json -> mcp.servers.pebble (or legacy bot-hub)
 	if raw, err := os.ReadFile(filepath.Join(cwd, "opencode.json")); err == nil {
 		var doc struct {
 			MCP struct {
@@ -212,7 +197,6 @@ func readLegacyMCPConfigs(cwd string) (Options, bool) {
 		}
 	}
 
-	// 2. .agents/mcp_config.json (agy) or .pi/mcp.json (pi) -> mcpServers.pebble (or legacy bot-hub)
 	for _, rel := range []string{filepath.Join(".agents", "mcp_config.json"), filepath.Join(".pi", "mcp.json")} {
 		raw, err := os.ReadFile(filepath.Join(cwd, rel))
 		if err != nil {

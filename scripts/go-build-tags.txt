@@ -1,7 +1,3 @@
-# Curated Tailscale ts_omit_* build tags for Pebble (tsnet + tailcat only).
-# Intentionally KEPT: useproxy, dns, dnsresolvecache, netstack, ipnbus, nattraversal,
-# portmapper, listenrawdisco, serve, acme, cachenetmap, bakedroots, oauthkey,
-# tailnetlock, udptransport, gro, health, androidbin, androiddns.
 ts_omit_ace
 ts_omit_advertiseexitnode
 ts_omit_advertiseroutes

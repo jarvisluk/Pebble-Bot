@@ -28,7 +28,6 @@ enum DesktopFullscreenTests {
     }
 
     static func main() {
-        // 1. Toggle page fullscreen on and off
         let s0 = DesktopFullscreenState()
         let t1 = DesktopFullscreenReducer.reduce(
             state: s0,
@@ -48,7 +47,6 @@ enum DesktopFullscreenTests {
         expectEqual(t2.next.mode, .none, "exit page fullscreen")
         expectEqual(t2.effect, .none, "exit page fullscreen has no OS effect")
 
-        // 2. Enter display fullscreen from page fullscreen, then switch directly back to page fullscreen
         let t3 = DesktopFullscreenReducer.reduce(
             state: t1.next,
             action: .toggleDisplay,
@@ -78,7 +76,6 @@ enum DesktopFullscreenTests {
         expectEqual(t5.next.mode, .page, "stays in page fullscreen after OS exit completes")
         expectEqual(t5.next.pendingModeAfterSystemExit, nil, "clears pending mode")
 
-        // 3. External OS exit from display fullscreen restores normal mode
         let t6 = DesktopFullscreenReducer.reduce(
             state: t3.next,
             action: .systemFullscreenChanged(false),
@@ -88,7 +85,6 @@ enum DesktopFullscreenTests {
         expectEqual(t6.next.mode, .none, "external OS fullscreen exit returns to normal")
         expectEqual(t6.next.enteredSystemByStage, false, "clears stage-owned flag")
 
-        // 4. Pre-existing macOS fullscreen window is not force-exited when leaving display fullscreen
         let t7 = DesktopFullscreenReducer.reduce(
             state: s0,
             action: .toggleDisplay,
@@ -108,7 +104,6 @@ enum DesktopFullscreenTests {
         expectEqual(t8.next.mode, .none, "exits display mode cleanly")
         expectEqual(t8.effect, .none, "preserves user's pre-existing macOS fullscreen window")
 
-        // 5. Reset exits stage-owned system fullscreen
         let t9 = DesktopFullscreenReducer.reduce(
             state: t3.next,
             action: .reset,
@@ -118,7 +113,6 @@ enum DesktopFullscreenTests {
         expectEqual(t9.next.mode, .none, "reset clears mode")
         expectEqual(t9.effect, .exitSystemFullscreen, "reset exits stage-owned OS fullscreen")
 
-        // 6. Platforms without display fullscreen fall back cleanly to page fullscreen
         let t10 = DesktopFullscreenReducer.reduce(
             state: s0,
             action: .toggleDisplay,

@@ -303,7 +303,6 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   notifyTargetStateRef.current = notifyTargetState;
   notifyScreenRecordingDeniedRef.current = notifyScreenRecordingDenied;
 
-  // Auto-expire transient input errors (like input_overloaded) after 4s.
   useEffect(() => {
     const err = control.inputError;
     if (!err || err.code === 'accessibility_denied' || err.code === 'screen_recording_denied') {

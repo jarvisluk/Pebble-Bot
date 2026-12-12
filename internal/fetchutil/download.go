@@ -18,35 +18,28 @@ import (
 )
 
 var (
-	// ErrSizeExceeded reports that a download or extracted entry exceeded its byte limit.
-	ErrSizeExceeded = errors.New("size limit exceeded")
-	// ErrChecksumMismatch reports that a computed SHA-256 digest did not match the expected digest.
+	ErrSizeExceeded     = errors.New("size limit exceeded")
 	ErrChecksumMismatch = errors.New("sha256 mismatch")
-	// ErrFileOp reports a local filesystem create/open/write/sync/close/chmod/rename/symlink error.
-	ErrFileOp = errors.New("file operation failed")
-	// ErrBlockedAddress reports a download or redirect targeting a private, loopback, link-local, or otherwise disallowed IP/host.
-	ErrBlockedAddress = errors.New("blocked private or disallowed address")
-	// ErrInsecureRedirect reports a disallowed redirect (such as https -> http downgrade or non-http(s) scheme).
+	ErrFileOp           = errors.New("file operation failed")
+	ErrBlockedAddress   = errors.New("blocked private or disallowed address")
 	ErrInsecureRedirect = errors.New("disallowed redirect")
 )
 
 var disallowedPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),       // "this network"
-	netip.MustParsePrefix("100.64.0.0/10"),   // RFC 6598 CGNAT / Tailscale
-	netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments
-	netip.MustParsePrefix("192.0.2.0/24"),    // TEST-NET-1
-	netip.MustParsePrefix("198.18.0.0/15"),   // benchmarking
-	netip.MustParsePrefix("198.51.100.0/24"), // TEST-NET-2
-	netip.MustParsePrefix("203.0.113.0/24"),  // TEST-NET-3
-	netip.MustParsePrefix("240.0.0.0/4"),     // reserved + broadcast
-	netip.MustParsePrefix("64:ff9b::/96"),    // NAT64 well-known prefix
-	netip.MustParsePrefix("64:ff9b:1::/48"),  // NAT64 local-use prefix
-	netip.MustParsePrefix("100::/64"),        // discard-only
-	netip.MustParsePrefix("2001:db8::/32"),   // documentation
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001:db8::/32"),
 }
 
-// ValidatePublicIP rejects loopback, private, link-local (including cloud IMDS 169.254.169.254),
-// multicast, unspecified, CGNAT, NAT64, and reserved IPv4/IPv6 addresses.
 func ValidatePublicIP(ip net.IP) error {
 	addr, ok := netip.AddrFromSlice(ip)
 	if !ok {
@@ -72,9 +65,6 @@ func ValidatePublicIP(ip net.IP) error {
 	return nil
 }
 
-// ValidateRemoteURL validates scheme (http/https) and host safety for remote HTTP requests.
-// When allowPrivate is false, it also rejects localhost/local/internal names, IPv6 zone IDs,
-// and literal non-public IP addresses before any network dial occurs.
 func ValidateRemoteURL(rawURL string, allowPrivate bool) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
@@ -111,8 +101,6 @@ func ValidateRemoteURL(rawURL string, allowPrivate bool) (*url.URL, error) {
 
 type allowedProxyAddrKey struct{}
 
-// SafeDialContext wraps a TCP dialer with dial-time DNS resolution and public-IP validation
-// to defeat SSRF and DNS rebinding (TOCTOU) by dialing only validated IP literals.
 func SafeDialContext(baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	if baseDial == nil {
 		d := &net.Dialer{
@@ -122,8 +110,6 @@ func SafeDialContext(baseDial func(ctx context.Context, network, addr string) (n
 		baseDial = d.DialContext
 	}
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		// If this request is routed through an explicitly configured HTTP/SOCKS proxy,
-		// permit dialing the proxy endpoint itself while ValidateRemoteURL still guards the target URL.
 		if allowedProxy, ok := ctx.Value(allowedProxyAddrKey{}).(string); ok && allowedProxy != "" && strings.EqualFold(addr, allowedProxy) {
 			return baseDial(ctx, network, addr)
 		}
@@ -149,7 +135,6 @@ func SafeDialContext(baseDial func(ctx context.Context, network, addr string) (n
 		if len(ips) == 0 {
 			return nil, fmt.Errorf("%w: no IP addresses resolved for %q", ErrBlockedAddress, host)
 		}
-		// Reject if any resolved address is non-public to prevent dual-homed/rebinding bypasses.
 		for _, ipAddr := range ips {
 			if err := ValidatePublicIP(ipAddr.IP); err != nil {
 				return nil, fmt.Errorf("resolved %q to %w", host, err)
@@ -196,8 +181,6 @@ func (s *safeRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 	return s.rt.RoundTrip(req)
 }
 
-// WrapSafeTransport clones baseRT (if *http.Transport) and enforces dial-time public IP validation
-// when allowPrivate is false, without mutating the caller's transport.
 func WrapSafeTransport(baseRT http.RoundTripper, allowPrivate bool) http.RoundTripper {
 	if baseRT == nil {
 		baseRT = http.DefaultTransport
@@ -220,12 +203,6 @@ func WrapSafeTransport(baseRT http.RoundTripper, allowPrivate bool) http.RoundTr
 	}
 }
 
-// SafeCheckRedirect enforces redirect safety:
-//   - Allows only http/https schemes.
-//   - Rejects https -> http scheme downgrades across any hop.
-//   - Enforces ValidateRemoteURL (blocking private/loopback hosts when !allowPrivate).
-//   - Strips Authorization, Cookie, and Proxy-Authorization on any host or scheme change.
-//   - Caps redirect chains at 10 hops (and delegates to orig if non-nil).
 func SafeCheckRedirect(allowPrivate bool, orig func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
 	return func(r *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
@@ -259,7 +236,6 @@ func SafeCheckRedirect(allowPrivate bool, orig func(*http.Request, []*http.Reque
 	}
 }
 
-// HTTPStatusError reports a non-2xx HTTP response status.
 type HTTPStatusError struct {
 	StatusCode int
 	URL        string
@@ -269,7 +245,6 @@ func (e *HTTPStatusError) Error() string {
 	return fmt.Sprintf("HTTP %d from %s", e.StatusCode, e.URL)
 }
 
-// FileOpError wraps a local filesystem operation error with its operation name.
 type FileOpError struct {
 	Op  string
 	Err error
@@ -286,32 +261,27 @@ func (e *FileOpError) Unwrap() error { return e.Err }
 
 func (e *FileOpError) Is(target error) bool { return target == ErrFileOp }
 
-// DownloadOptions configures DownloadToFile.
 type DownloadOptions struct {
-	Client         *http.Client
-	URL            string
-	DestPath       string
-	UserAgent      string
-	Accept         string
-	Authorization  string
-	ExpectedSize   int64
-	ExpectedSHA256 string
-	MaxBytes       int64
-	FileMode       os.FileMode
-	OnProgress     func(written, total int64)
-	// AllowPrivateHosts opts out of dial-time private/loopback/link-local/IMDS IP blocking.
-	// Use ONLY for explicit local unit tests (e.g. httptest.NewServer).
+	Client            *http.Client
+	URL               string
+	DestPath          string
+	UserAgent         string
+	Accept            string
+	Authorization     string
+	ExpectedSize      int64
+	ExpectedSHA256    string
+	MaxBytes          int64
+	FileMode          os.FileMode
+	OnProgress        func(written, total int64)
 	AllowPrivateHosts bool
 }
 
-// DownloadResult holds metadata from a completed download.
 type DownloadResult struct {
 	SHA256       string
 	BytesWritten int64
 	StatusCode   int
 }
 
-// VerifySHA256 compares actual and expected hex digests case-insensitively.
 func VerifySHA256(actual, expected string) error {
 	a := strings.TrimSpace(actual)
 	e := strings.TrimSpace(expected)
@@ -321,9 +291,6 @@ func VerifySHA256(actual, expected string) error {
 	return nil
 }
 
-// PercentProgress adapts byte-level download progress into throttled integer
-// percentage callbacks (0..100) firing whenever progress advances by at least
-// minStep percentage points or reaches 100%.
 func PercentProgress(minStep int, onPct func(pct int)) func(written, total int64) {
 	if onPct == nil {
 		return nil
@@ -350,10 +317,6 @@ func PercentProgress(minStep int, onPct func(pct int)) func(written, total int64
 	}
 }
 
-// DownloadToFile streams opts.URL to a temporary sibling file, computes SHA-256
-// while enforcing opts.MaxBytes and context cancellation, optionally verifies
-// opts.ExpectedSHA256, syncs to disk, and atomically renames into opts.DestPath.
-// On any error, the temporary file is removed and opts.DestPath is not replaced.
 func DownloadToFile(ctx context.Context, opts DownloadOptions) (DownloadResult, error) {
 	if strings.TrimSpace(opts.DestPath) == "" {
 		return DownloadResult{}, &FileOpError{Op: "create", Err: errors.New("destination path is required")}
@@ -380,7 +343,6 @@ func DownloadToFile(ctx context.Context, opts DownloadOptions) (DownloadResult, 
 		baseClient = http.DefaultClient
 	}
 	dlClient := *baseClient
-	// Never carry ambient cookies across download hops or redirects.
 	dlClient.Jar = nil
 	dlClient.Transport = WrapSafeTransport(baseClient.Transport, opts.AllowPrivateHosts)
 	dlClient.CheckRedirect = SafeCheckRedirect(opts.AllowPrivateHosts, baseClient.CheckRedirect)
@@ -488,10 +450,6 @@ func DownloadToFile(ctx context.Context, opts DownloadOptions) (DownloadResult, 
 	return res, nil
 }
 
-// WriteFileLimited copies up to maxBytes from r into destPath with mode.
-// When exclusive is true, O_EXCL is used so existing files/symlinks fail without overwrite.
-// When exclusive is false, existing symlinks at destPath are rejected and writes occur
-// atomically via a sibling temporary file + os.Rename so failures never truncate destPath.
 func WriteFileLimited(destPath string, r io.Reader, maxBytes int64, mode os.FileMode, exclusive, syncFile bool) (int64, error) {
 	if mode == 0 {
 		mode = 0o644
@@ -537,7 +495,6 @@ func WriteFileLimited(destPath string, r io.Reader, maxBytes int64, mode os.File
 		return n, nil
 	}
 
-	// Non-exclusive mode: never follow or overwrite a symlink at destPath.
 	if fi, err := os.Lstat(destPath); err == nil {
 		if fi.Mode()&os.ModeSymlink != 0 {
 			return 0, &FileOpError{Op: "create", Err: fmt.Errorf("%w: refusing to overwrite symlink %q", ErrUnsafePath, destPath)}
@@ -584,7 +541,6 @@ func WriteFileLimited(destPath string, r io.Reader, maxBytes int64, mode os.File
 	if err := os.Chmod(tmpPath, mode); err != nil {
 		return n, &FileOpError{Op: "chmod", Err: err}
 	}
-	// Re-check destination immediately prior to rename so a concurrent symlink swap is rejected.
 	if fi, err := os.Lstat(destPath); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 		return n, &FileOpError{Op: "rename", Err: fmt.Errorf("%w: refusing to overwrite symlink %q", ErrUnsafePath, destPath)}
 	}

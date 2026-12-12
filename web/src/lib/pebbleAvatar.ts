@@ -161,7 +161,7 @@ export function pebbleFrame(
 ): PebbleFrameData {
   const breathe = 1 + 0.018 * Math.sin(t * P.breath * Math.PI * (busy ? 2.6 : 1));
   const bobY = Math.sin(t * 1.2 + P.bob) * (busy ? 1.2 : 0.6);
-  const asym = 0.35; // amp=0.5, preset.asym=0.35 -> 0.5 * 2 * 0.35
+  const asym = 0.35;
   const scale = subBot ? 0.84 : 1;
 
   let V: Array<[number, number]> = P.verts.map((v, i) => {
@@ -175,7 +175,7 @@ export function pebbleFrame(
   const oy = 50 + bobY - (Math.min(...ys) + Math.max(...ys)) / 2;
   V = V.map((v) => [v[0] + ox, v[1] + oy]);
 
-  const c = Math.min(0.5, subBot ? Math.max(0.4, P.corner) : P.corner); // round=0.5 -> *(0.5 + 0.5) = 1
+  const c = Math.min(0.5, subBot ? Math.max(0.4, P.corner) : P.corner);
 
   const bp = ((t + P.blinkOff) % P.blinkEvery) / P.blinkEvery;
   const blink = bp > 0.965 ? Math.max(0.12, Math.abs(Math.cos(((bp - 0.965) / 0.035) * Math.PI))) : 1;

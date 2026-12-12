@@ -76,7 +76,6 @@ func TestBotTaskParallelFanOutAndMainLaneResponsiveness(t *testing.T) {
 		kind: "taskfake",
 		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 			if opts.ExtraEnv["PEBBLE_TASK_ID"] == "" {
-				// Main botLane turn
 				select {
 				case <-mainStarted:
 				default:
@@ -89,7 +88,6 @@ func TestBotTaskParallelFanOutAndMainLaneResponsiveness(t *testing.T) {
 				}
 				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "main_s1", Text: "main done"}, nil
 			}
-			// Concurrent worker turn
 			cur := workerActive.Add(1)
 			for {
 				prev := workerMaxConc.Load()
@@ -129,7 +127,6 @@ func TestBotTaskParallelFanOutAndMainLaneResponsiveness(t *testing.T) {
 
 	h, _ := newTaskTestHub(t, th, nil)
 
-	// Block main botLane.
 	mainErrCh := make(chan error, 1)
 	go func() {
 		_, err := h.Send(context.Background(), "ops", "main work", SendOptions{})
@@ -137,7 +134,6 @@ func TestBotTaskParallelFanOutAndMainLaneResponsiveness(t *testing.T) {
 	}()
 	<-mainStarted
 
-	// Fan-out 3 concurrent workers on the same bot while botLane is blocked!
 	var tasks []*state.BotTask
 	for i := 1; i <= 3; i++ {
 		tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
@@ -161,7 +157,6 @@ func TestBotTaskParallelFanOutAndMainLaneResponsiveness(t *testing.T) {
 		t.Fatalf("expected workerMaxConc=3, got %d", workerMaxConc.Load())
 	}
 
-	// Complete workers before releasing main botLane to prove workers do not block on botLane.
 	close(releaseWorkers)
 	for _, tk := range tasks {
 		doneTk, err := h.WaitTask(context.Background(), tk.ID)
@@ -227,7 +222,6 @@ func TestBotTaskDependsOnDAGOrderingAndFailurePropagation(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// Downstream of failed task fails with clear error.
 	f, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "step-fail", Delivery: state.TaskDeliverySilent})
 	if err != nil {
 		t.Fatal(err)
@@ -265,7 +259,6 @@ func TestBotTaskDeliveriesWakeReceiptSilentAndHopGuard(t *testing.T) {
 	}
 	h, store := newTaskTestHub(t, th, nil)
 
-	// 1. Silent: persisted in bot_tasks only; no timeline messages, no main turn.
 	sTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "silent-job", Delivery: state.TaskDeliverySilent})
 	if err != nil {
 		t.Fatal(err)
@@ -277,7 +270,6 @@ func TestBotTaskDeliveriesWakeReceiptSilentAndHopGuard(t *testing.T) {
 		t.Fatalf("silent delivery should not append timeline messages, got %+v", msgs)
 	}
 
-	// 2. Receipt: writes receipt card to timeline without waking main LLM, then injected on next main turn.
 	rTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Title: "Disk Audit", Prompt: "receipt-job", Delivery: state.TaskDeliveryReceipt})
 	if err != nil {
 		t.Fatal(err)
@@ -306,7 +298,6 @@ func TestBotTaskDeliveriesWakeReceiptSilentAndHopGuard(t *testing.T) {
 		t.Fatalf("expected receipt task injected_at marked after main turn")
 	}
 
-	// 3. Wake: triggers turn on botLane asynchronously.
 	wTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Title: "Wake Job", Prompt: "wake-job", Delivery: state.TaskDeliveryWake})
 	if err != nil {
 		t.Fatal(err)
@@ -333,7 +324,6 @@ func TestBotTaskDeliveriesWakeReceiptSilentAndHopGuard(t *testing.T) {
 		t.Fatalf("expected wake delivery to trigger main botLane turn, mainPrompts=%+v", mainPrompts)
 	}
 
-	// 4. Hop limit safety: task spawned at MaxBotHopDepth must NOT wake main botLane.
 	beforeCount := len(mainPrompts)
 	hTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Title: "Deep Wake", Prompt: "deep-job", Delivery: state.TaskDeliveryWake, Hop: MaxBotHopDepth})
 	if err != nil {
@@ -394,7 +384,6 @@ func TestBotTaskSendFollowUpCancelAndStartupSettlement(t *testing.T) {
 
 	h, store := newTaskTestHub(t, th, nil)
 
-	// SendToTask on completed task preserves runtimeSessionId.
 	t1, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "turn-1", Delivery: state.TaskDeliverySilent})
 	if err != nil {
 		t.Fatal(err)
@@ -426,7 +415,6 @@ func TestBotTaskSendFollowUpCancelAndStartupSettlement(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// CancelTask interrupts running task and rejects subsequent SendToTask.
 	blockCancel = make(chan struct{})
 	cancelStarted = make(chan struct{})
 	tCancel, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "hang-for-cancel", Delivery: state.TaskDeliverySilent})
@@ -442,7 +430,6 @@ func TestBotTaskSendFollowUpCancelAndStartupSettlement(t *testing.T) {
 		t.Fatal("expected SendToTask on cancelled task to fail")
 	}
 
-	// Startup terminal settlement settles leftover non-terminal tasks on Hub.New.
 	tmp := t.TempDir()
 	s2, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
 	if err != nil {
@@ -561,7 +548,6 @@ func TestBotTaskApprovalsQuestionsAndCoordinatorRace(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Wait for PendingQuestion bound to taskId & deviceId and task status=waiting_question.
 	var q PendingQuestion
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -583,7 +569,6 @@ func TestBotTaskApprovalsQuestionsAndCoordinatorRace(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 2. Wait for PendingApproval bound to taskId & deviceId and task status=waiting_approval.
 	var apr PendingApproval
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -602,7 +587,6 @@ func TestBotTaskApprovalsQuestionsAndCoordinatorRace(t *testing.T) {
 		t.Fatalf("expected waiting_approval status, got %q", cur.Status)
 	}
 
-	// Coordinator approves; second (human) answer loses race with ErrApprovalNotFound.
 	if _, err := h.ReplyApprovalAsCoordinator("ops", apr.ID, "allow_once", "", ""); err != nil {
 		t.Fatalf("ReplyApprovalAsCoordinator failed: %v", err)
 	}
@@ -631,7 +615,6 @@ func TestBotTaskDesktopUnificationAndTakeover(t *testing.T) {
 			if opts.OnToolUse != nil {
 				opts.OnToolUse("node_desktop")
 			}
-			// Simulate takeover bound to taskId.
 			hRef.NotifyTaskTakeoverStarted(seenTaskID, "local")
 			tk, _ := hRef.GetTask(seenTaskID)
 			if tk == nil || tk.Status != state.TaskStatusWaitingTakeover {
@@ -799,7 +782,6 @@ func TestExecuteBotTaskTurnTransientRetryAndSafetyGuards(t *testing.T) {
 			t.Fatal(err)
 		}
 		<-firstFailed
-		// Give executeBotTaskTurn a brief moment to enter backoff sleep, then cancel.
 		time.Sleep(20 * time.Millisecond)
 		start := time.Now()
 		if _, err := h.CancelTask(tk.ID); err != nil {

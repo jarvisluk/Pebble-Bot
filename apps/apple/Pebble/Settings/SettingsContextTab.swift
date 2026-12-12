@@ -178,8 +178,6 @@ struct SettingsContextTab: View {
             .onChange(of: hub.settings?.harnesses) { _, _ in sync() }
     }
 
-    // MARK: Section - Context Window & Auto-Compact
-
     private var autoCompactSection: some View {
         Section {
             VStack(alignment: .leading, spacing: 5) {
@@ -299,8 +297,6 @@ struct SettingsContextTab: View {
         saved = ""
     }
 
-    // MARK: Card - Session Context Rotation
-
     private var sessionContextSection: some View {
         Section {
             Toggle(hub.t("sessionContextAutoRotate"), isOn: scBinding($scAutoRotate))
@@ -365,8 +361,6 @@ struct SettingsContextTab: View {
             }
         )
     }
-
-    // MARK: Actions & Sync
 
     private func sync() {
         guard hub.settings != nil else { return }

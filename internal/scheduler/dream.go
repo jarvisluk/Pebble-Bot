@@ -67,7 +67,6 @@ func (s *Scheduler) syncDreamJobLocked(memCfgEnabled bool, dailyAt string) {
 	log.Printf("[scheduler] armed memory dream (daily at %s)", dailyAt)
 }
 
-// DreamNextRunAt returns the next scheduled memory Dream execution time, or zero if unarmed.
 func (s *Scheduler) DreamNextRunAt() time.Time {
 	s.mu.Lock()
 	dj := s.dreamJob

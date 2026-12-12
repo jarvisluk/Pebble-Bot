@@ -92,8 +92,6 @@ struct ProjectHistoryDiffSheet: View {
         }
     }
 
-    // MARK: - History Sections
-
     private var logControlsSection: some View {
         Section {
             if !refOptions.isEmpty {
@@ -198,8 +196,6 @@ struct ProjectHistoryDiffSheet: View {
             }
         }
     }
-
-    // MARK: - Diff Sections
 
     private var diffControlsSection: some View {
         Section {
@@ -354,8 +350,6 @@ struct ProjectHistoryDiffSheet: View {
         }
         return p.text
     }
-
-    // MARK: - Data Loading
 
     private func seedDefaultRefs() {
         let refs = refOptions

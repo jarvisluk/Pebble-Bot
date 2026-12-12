@@ -75,7 +75,6 @@ func TestWorkspaceFilesAndStageRoutes(t *testing.T) {
 		return rec
 	}
 
-	// List files
 	listRec := doReq(http.MethodGet, "/api/bots/assistant/files", "", "Bearer secret-token")
 	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), "notes.md") {
 		t.Fatalf("GET files status = %d, body = %s", listRec.Code, listRec.Body.String())
@@ -84,19 +83,16 @@ func TestWorkspaceFilesAndStageRoutes(t *testing.T) {
 		t.Fatalf("expected .env to be excluded from listing: %s", listRec.Body.String())
 	}
 
-	// Blocked path returns 403
 	envRec := doReq(http.MethodGet, "/api/bots/assistant/files/content?path=.env", "", "Bearer secret-token")
 	if envRec.Code != http.StatusForbidden {
 		t.Fatalf("GET .env content status = %d, want 403", envRec.Code)
 	}
 
-	// Read markdown preview
 	mdRec := doReq(http.MethodGet, "/api/bots/assistant/files/content?path=notes.md", "", "Bearer secret-token")
 	if mdRec.Code != http.StatusOK || !strings.Contains(mdRec.Body.String(), `"kind":"markdown"`) {
 		t.Fatalf("GET notes.md content status = %d, body = %s", mdRec.Code, mdRec.Body.String())
 	}
 
-	// Issue ticket & fetch raw without Bearer token
 	tkRec := doReq(http.MethodPost, "/api/bots/assistant/files/ticket", `{"path":"notes.md"}`, "Bearer secret-token")
 	if tkRec.Code != http.StatusOK {
 		t.Fatalf("POST ticket status = %d, body = %s", tkRec.Code, tkRec.Body.String())
@@ -119,13 +115,11 @@ func TestWorkspaceFilesAndStageRoutes(t *testing.T) {
 		t.Fatalf("expected attachment Content-Disposition for markdown raw, got %q", rawRec.Header().Get("Content-Disposition"))
 	}
 
-	// Ticket mismatch rejected
 	badRaw := doReq(http.MethodGet, "/api/bots/assistant/files/raw?path=.env&ticket="+tk.Ticket, "", "")
 	if badRaw.Code != http.StatusUnauthorized {
 		t.Fatalf("GET raw mismatched path status = %d, want 401", badRaw.Code)
 	}
 
-	// Open stage endpoint (kind=files backward compatibility + kind=file jump card & latestStage)
 	stageRec := doReq(http.MethodPost, "/api/bots/assistant/stage", `{"kind":"files","path":"notes.md"}`, "Bearer secret-token")
 	if stageRec.Code != http.StatusOK || !strings.Contains(stageRec.Body.String(), `"kind":"files"`) {
 		t.Fatalf("POST stage status = %d, body = %s", stageRec.Code, stageRec.Body.String())

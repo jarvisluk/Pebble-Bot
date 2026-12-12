@@ -129,12 +129,10 @@ func TestWebRTCSessionCapSharedEncoderAndCleanClose(t *testing.T) {
 	if !strings.HasPrefix(res1.Session, "rtc_") || res1.SDP == "" || res1.Codec != "h264" {
 		t.Fatalf("unexpected StreamOffer #1 result: %+v", res1)
 	}
-	// Verify High Profile H.264 SDP alignment when offered.
 	if !strings.Contains(res1.SDP, "profile-level-id=6400") {
 		t.Fatalf("expected High Profile H.264 fmtp in answer SDP, got:\n%s", res1.SDP)
 	}
 
-	// Stream must be deferred until PeerConnectionStateConnected!
 	time.Sleep(40 * time.Millisecond)
 	if got := startCalls.Load(); got != 0 {
 		t.Fatalf("expected SubscribeVideoStream deferred before ICE/DTLS connect, got %d starts", got)
@@ -148,7 +146,6 @@ func TestWebRTCSessionCapSharedEncoderAndCleanClose(t *testing.T) {
 		t.Fatalf("active sessions = %d, want 2", eng.activeWebRTCSessionCount())
 	}
 
-	// Complete SDP handshake on both loopback peers -> both transition to Connected and share 1 encoder!
 	if err := pc1.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: res1.SDP}); err != nil {
 		t.Fatalf("pc1 SetRemoteDescription: %v", err)
 	}
@@ -164,7 +161,6 @@ func TestWebRTCSessionCapSharedEncoderAndCleanClose(t *testing.T) {
 		t.Fatalf("expected 1 shared StreamHub encoder for 2 connected WebRTC sessions, got %d", got)
 	}
 
-	// 3rd offer must be rejected cleanly with ErrMaxWebRTCSessions.
 	if _, err := eng.StreamOffer(ctx, offer3, "", 30, 1280, 6_000_000); !errors.Is(err, ErrMaxWebRTCSessions) {
 		t.Fatalf("StreamOffer #3 err = %v, want ErrMaxWebRTCSessions", err)
 	}
@@ -172,7 +168,6 @@ func TestWebRTCSessionCapSharedEncoderAndCleanClose(t *testing.T) {
 		t.Fatalf("active sessions after cap reject = %d, want 2", eng.activeWebRTCSessionCount())
 	}
 
-	// Closing session 1 frees capacity for offer 3.
 	if err := eng.StreamClose(ctx, res1.Session); err != nil {
 		t.Fatalf("StreamClose(%s): %v", res1.Session, err)
 	}
@@ -187,7 +182,6 @@ func TestWebRTCSessionCapSharedEncoderAndCleanClose(t *testing.T) {
 		t.Fatal("expected non-empty session ids")
 	}
 
-	// Closing engine must cleanly shut down all sessions and reject new offers.
 	eng.Close()
 	if eng.activeWebRTCSessionCount() != 0 {
 		t.Fatalf("active sessions after Engine.Close = %d, want 0", eng.activeWebRTCSessionCount())
@@ -301,7 +295,6 @@ func TestWebRTCDisconnectGraceTimerCancellationOnReconnect(t *testing.T) {
 	sess.setDisconnectTimer(time.AfterFunc(80*time.Millisecond, func() {
 		tornDown.Store(true)
 	}))
-	// Reconnecting before grace timeout cancels disconnect timer.
 	reconnected = sess.markConnected()
 	if !reconnected {
 		t.Fatal("second markConnected should report reconnected=true")

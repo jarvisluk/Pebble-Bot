@@ -124,13 +124,11 @@ func TestRecomputeProfilePassiveRaisesAndLowersEstimate(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 
-	// 1. Empty profile -> unknown.
 	empty := RecomputeProfile(nil, now)
 	if empty.Status != StatusUnknown || empty.EstimatedTTLSec != 0 || empty.Confidence != 0 {
 		t.Fatalf("empty profile = %+v, want unknown/0/0", empty)
 	}
 
-	// 2. Passive hits at 600s raise effective TTL above 300s fallback.
 	obsHigh := []Observation{
 		{Source: SourcePassive, IdleSec: 300, Hit: true, ObservedAt: now.Add(-2 * time.Hour)},
 		{Source: SourcePassive, IdleSec: 600, Hit: true, ObservedAt: now.Add(-1 * time.Hour)},
@@ -155,8 +153,6 @@ func TestRecomputeProfilePassiveRaisesAndLowersEstimate(t *testing.T) {
 		t.Fatalf("expected keep inside passive-raised hot window, got %+v", dKeep)
 	}
 
-	// 3. Passive observations tightening downwards (provider shrinks TTL from 600s to ~180s):
-	// Old hit at 600s decays (45 days old), fresh misses at 200s-240s dominate.
 	obsShrunk := []Observation{
 		{Source: SourcePassive, IdleSec: 600, Hit: true, ObservedAt: now.Add(-45 * 24 * time.Hour)},
 		{Source: SourcePassive, IdleSec: 120, Hit: true, ObservedAt: now.Add(-2 * time.Hour)},
@@ -194,7 +190,6 @@ func TestRecomputeProfileResistsSingleLRUMissOutlier(t *testing.T) {
 
 	obs := []Observation{
 		{Source: SourcePassive, IdleSec: 120, Hit: true, ObservedAt: now.Add(-3 * time.Hour)},
-		// Single LRU eviction outlier at 180s even though cache hits at 270s!
 		{Source: SourcePassive, IdleSec: 180, Hit: false, ObservedAt: now.Add(-2 * time.Hour)},
 		{Source: SourcePassive, IdleSec: 270, Hit: true, ObservedAt: now.Add(-1 * time.Hour)},
 		{Source: SourcePassive, IdleSec: 330, Hit: false, ObservedAt: now.Add(-30 * time.Minute)},
@@ -324,9 +319,6 @@ func TestDecideRotationRules(t *testing.T) {
 	})
 
 	t.Run("cost-aware uncertain zone rotates when savings exceed expected keep cost", func(t *testing.T) {
-		// At idle=296 with [240, 360] and Est=300: hitProb is ~0.533 (< 0.55).
-		// Heavy context C_cur=100,000 vs C_seed=5,000:
-		// E[keep] = 0.533*(10,000) + 0.467*(125,000) = 63,705 >> E[rotate] = 6,250 -> ROTATE!
 		dHeavy := DecideRotation(RotationInput{
 			Profile:              bracketed,
 			IdleSec:              296,
@@ -340,8 +332,6 @@ func TestDecideRotationRules(t *testing.T) {
 			t.Fatalf("heavy uncertain zone: got %+v, want rotate (cost_optimal_uncertain_zone)", dHeavy)
 		}
 
-		// Same idle=296, but C_seed is close to C_cur (C_cur=40,000, C_seed=24,000 -> ratio 1.67x >= 1.5x):
-		// E[keep] = 0.533*(4,000) + 0.467*(50,000) = 25,482 < E[rotate] = 1.25*24,000 = 30,000 -> KEEP!
 		dClose := DecideRotation(RotationInput{
 			Profile:              bracketed,
 			IdleSec:              296,
@@ -386,7 +376,6 @@ func TestDecideRotationRules(t *testing.T) {
 
 	t.Run("unlearned profile skips rotation on moderate context to break 1h-TTL deadlock", func(t *testing.T) {
 		unknown := Profile{Status: StatusUnknown}
-		// 30k context vs 18k seed = 1.67x (< 2.5x unlearned guard): keep once to observe real HIT/MISS!
 		d := DecideRotation(RotationInput{
 			Profile:              unknown,
 			IdleSec:              360,
@@ -406,7 +395,6 @@ func TestZeroHitMissesNeverCollapseTTLOrOverwriteUnsupported(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 
-	// 1. Short-idle passive MISSes with zero HITs must classify as unsupported, NEVER 5s TTL.
 	passiveMisses := []Observation{
 		{Source: SourcePassive, IdleSec: 10, Hit: false, ObservedAt: now.Add(-3 * time.Minute)},
 		{Source: SourcePassive, IdleSec: 12, Hit: false, ObservedAt: now.Add(-2 * time.Minute)},
@@ -420,7 +408,6 @@ func TestZeroHitMissesNeverCollapseTTLOrOverwriteUnsupported(t *testing.T) {
 		t.Fatalf("EffectiveTTL(unsupported) = %d, want 300", eff)
 	}
 
-	// 2. Manual probe smoke miss followed by passive miss must STAY StatusUnsupported (never StatusProbed 7s).
 	probeThenPassive := []Observation{
 		{Source: SourceProbe, IdleSec: 15, Hit: false, ObservedAt: now.Add(-10 * time.Minute)},
 		{Source: SourcePassive, IdleSec: 120, Hit: false, ObservedAt: now.Add(-1 * time.Minute)},
@@ -430,7 +417,6 @@ func TestZeroHitMissesNeverCollapseTTLOrOverwriteUnsupported(t *testing.T) {
 		t.Fatalf("probe smoke miss + passive miss overwrote unsupported: %+v", p2)
 	}
 
-	// 3. Single passive miss at 10s with 0 HITs must not collapse EffectiveTTL below fallback.
 	singleMiss := RecomputeProfile([]Observation{
 		{Source: SourcePassive, IdleSec: 10, Hit: false, ObservedAt: now},
 	}, now)
@@ -441,12 +427,10 @@ func TestZeroHitMissesNeverCollapseTTLOrOverwriteUnsupported(t *testing.T) {
 		t.Fatalf("single 0-hit miss EffectiveTTL = %d, want 300", eff)
 	}
 
-	// 4. ClassifyHit rejects zero-cacheRead below 4096 when cacheWrite == 0 (protects 4096-min models).
 	usable, _, _ := ClassifyHit(3000, 3200, 0, 0, true)
 	if usable {
 		t.Fatalf("expected zero cacheRead/cacheWrite below 4096 to be unusable")
 	}
-	// Explicit cacheWrite > 0 below 4096 proves caching is active and missed.
 	usableWithWrite, hitWithWrite, _ := ClassifyHit(3000, 3200, 0, 3200, true)
 	if !usableWithWrite || hitWithWrite {
 		t.Fatalf("expected cacheWrite>0 with cacheRead=0 to be usable MISS, got usable=%v hit=%v", usableWithWrite, hitWithWrite)

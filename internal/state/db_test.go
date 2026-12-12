@@ -121,7 +121,6 @@ func TestPushDeviceStore(t *testing.T) {
 		t.Fatalf("unexpected device: %+v", got)
 	}
 
-	// Upsert again without tokens preserves existing tokens while updating enabled flag.
 	if err := store.UpsertPushDevice(PushDevice{
 		DeviceID: "dev-1",
 		Platform: "ios",
@@ -162,7 +161,6 @@ func TestPushDeviceStore(t *testing.T) {
 func TestOpenSQLiteCreatesMemoryTablesIdempotently(t *testing.T) {
 	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "hub.db")
-	// Simulate an older hub.db without memory tables.
 	legacy, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		t.Fatal(err)
@@ -199,7 +197,6 @@ func TestOpenSQLiteCreatesMemoryTablesIdempotently(t *testing.T) {
 		}
 	}
 
-	// Reopening must remain idempotent.
 	_ = store.Close()
 	store2, err := NewStore(dbPath)
 	if err != nil {

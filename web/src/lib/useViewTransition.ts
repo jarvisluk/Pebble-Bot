@@ -10,9 +10,6 @@ export interface ViewTransitionResult<T extends string> {
   stateOf: (key: T) => ViewState;
 }
 
-/**
- * Coordinates simultaneous enter/leave view transitions while keeping panes mounted.
- */
 export function useViewTransition<T extends string>(
   active: T,
   order: readonly T[],

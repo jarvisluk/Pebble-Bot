@@ -84,13 +84,11 @@ func TestHTTPMemoryEndpointsAndSettingsRedaction(t *testing.T) {
 		return rec
 	}
 
-	// 1. SecretGuard blocks plaintext secret on POST /api/memory.
 	secRec := do(http.MethodPost, "/api/memory", `{"scope":"bot","botId":"a","text":"my key is ghp_1234567890abcdefghijklmnopqrstuvwxyz"}`)
 	if secRec.Code != http.StatusBadRequest || !strings.Contains(secRec.Body.String(), `"secret_detected"`) {
 		t.Fatalf("expected 400 secret_detected, got %d %s", secRec.Code, secRec.Body.String())
 	}
 
-	// 2. POST /api/memory creates bot item; second save with supersedes marks first superseded.
 	save1 := do(http.MethodPost, "/api/memory", `{"scope":"bot","botId":"a","kind":"rule","title":"Deploy rule","text":"Run tests before deploy","tags":["ops","ci"],"pin":true}`)
 	if save1.Code != http.StatusOK {
 		t.Fatalf("POST /api/memory failed: %d %s", save1.Code, save1.Body.String())
@@ -114,7 +112,6 @@ func TestHTTPMemoryEndpointsAndSettingsRedaction(t *testing.T) {
 	}
 	_ = json.Unmarshal(save2.Body.Bytes(), &saved2)
 
-	// 3. GET /api/memory/{id} verifies old item is superseded; private bot 403 for caller b.
 	getOld := do(http.MethodGet, "/api/memory/"+saved1.ID, "")
 	if getOld.Code != http.StatusOK || !strings.Contains(getOld.Body.String(), `"status":"superseded"`) {
 		t.Fatalf("expected superseded status on old item: %d %s", getOld.Code, getOld.Body.String())
@@ -128,7 +125,6 @@ func TestHTTPMemoryEndpointsAndSettingsRedaction(t *testing.T) {
 		t.Fatalf("expected 403 for caller b searching private bot a, got %d %s", forbSearch.Code, forbSearch.Body.String())
 	}
 
-	// 4. PATCH /api/memory/{id} & GET /api/memory?query=...
 	patchRec := do(http.MethodPatch, "/api/memory/"+saved2.ID, `{"title":"Deploy rule final","pin":true}`)
 	if patchRec.Code != http.StatusOK || !strings.Contains(patchRec.Body.String(), "Deploy rule final") {
 		t.Fatalf("PATCH /api/memory/{id} failed: %d %s", patchRec.Code, patchRec.Body.String())
@@ -138,7 +134,6 @@ func TestHTTPMemoryEndpointsAndSettingsRedaction(t *testing.T) {
 		t.Fatalf("GET /api/memory search failed: %d %s", searchRec.Code, searchRec.Body.String())
 	}
 
-	// 5. PUT & GET /api/memory/index + line-sliced GET /api/memory/_?path=...
 	putIdx := do(http.MethodPut, "/api/memory/index", `{"scope":"global","content":"# Global\n- Line 2\n- Line 3\n"}`)
 	if putIdx.Code != http.StatusOK || !strings.Contains(putIdx.Body.String(), `"lines":3`) || !strings.Contains(putIdx.Body.String(), `"content":`) {
 		t.Fatalf("PUT /api/memory/index failed: %d %s", putIdx.Code, putIdx.Body.String())
@@ -152,7 +147,6 @@ func TestHTTPMemoryEndpointsAndSettingsRedaction(t *testing.T) {
 		t.Fatalf("GET /api/memory/_ line slice failed: %d %s", sliceRec.Code, sliceRec.Body.String())
 	}
 
-	// 6. GET /api/memory/status & GET /api/settings never expose plaintext apiKey!
 	stRec := do(http.MethodGet, "/api/memory/status", "")
 	if stRec.Code != http.StatusOK || strings.Contains(stRec.Body.String(), "sk-http-real-secret-999") ||
 		!strings.Contains(stRec.Body.String(), `"backend":"pebble"`) || !strings.Contains(stRec.Body.String(), `"hasApiKey":true`) {
@@ -164,7 +158,6 @@ func TestHTTPMemoryEndpointsAndSettingsRedaction(t *testing.T) {
 		t.Fatalf("GET /api/settings failed or leaked secret: %d %s", setRec.Code, setRec.Body.String())
 	}
 
-	// 7. PUT /api/settings updates memory coexistence & dream without clobbering ${HTTP_TEST_EMBED_KEY}.
 	putSet := do(http.MethodPut, "/api/settings", `{"memory":{"coexistence":"isolated","dream":{"dailyAt":"04:30"},"embedding":{"enabled":true,"apiKey":"***"}}}`)
 	if putSet.Code != http.StatusOK || !strings.Contains(putSet.Body.String(), `"coexistence":"isolated"`) || !strings.Contains(putSet.Body.String(), `"dailyAt":"04:30"`) {
 		t.Fatalf("PUT /api/settings memory failed: %d %s", putSet.Code, putSet.Body.String())
@@ -174,7 +167,6 @@ func TestHTTPMemoryEndpointsAndSettingsRedaction(t *testing.T) {
 		t.Fatalf("expected ${HTTP_TEST_EMBED_KEY} preserved on disk:\n%s", string(diskCfg))
 	}
 
-	// 8. POST /api/memory/dream, privacy on GET /api/memory/status, POST /api/memory/reindex, POST /api/memory/import/magpie, DELETE /api/memory/{id}.
 	dreamRec := do(http.MethodPost, "/api/memory/dream", `{"botId":"a"}`)
 	if dreamRec.Code != http.StatusOK || !strings.Contains(dreamRec.Body.String(), `"http dream ok"`) {
 		t.Fatalf("POST /api/memory/dream failed: %d %s", dreamRec.Code, dreamRec.Body.String())
@@ -200,7 +192,6 @@ func TestHTTPMemoryEndpointsAndSettingsRedaction(t *testing.T) {
 		t.Fatalf("DELETE /api/memory/{id} failed: %d %s", delRec.Code, delRec.Body.String())
 	}
 
-	// 9. Local embedding status, validation, cancel, and stop routes.
 	leRec := do(http.MethodGet, "/api/memory/local-embed", "")
 	if leRec.Code != http.StatusOK || !strings.Contains(leRec.Body.String(), "embeddinggemma-300m") || !strings.Contains(leRec.Body.String(), "qwen3-embedding-0.6b") {
 		t.Fatalf("GET /api/memory/local-embed unexpected: %d %s", leRec.Code, leRec.Body.String())

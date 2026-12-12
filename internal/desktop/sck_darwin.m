@@ -231,8 +231,6 @@ static void bh_vt_output_callback(
         return;
     }
 
-    // Ensure contiguous 4-byte length-prefixed AVCC/HVCC buffer; fall back to copy
-    // when VideoToolbox emits multi-segment block buffers (common on large keyframes).
     const uint8_t *avccBytes = NULL;
     NSMutableData *copiedData = nil;
     if (CMBlockBufferIsRangeContiguous(dataBuffer, 0, totalLength)) {
@@ -413,7 +411,7 @@ static void bh_apply_vt_bitrate(VTCompressionSessionRef session, int bitrateKbps
         VTSessionSetProperty(session, kVTCompressionPropertyKey_AverageBitRate, avgNum);
         CFRelease(avgNum);
     }
-    int64_t peakBytesPerSec = (avgBps * 3) / 16; // 1.5x average bitrate in bytes/sec (VBV cap)
+    int64_t peakBytesPerSec = (avgBps * 3) / 16;
     if (peakBytesPerSec < 32768) {
         peakBytesPerSec = 32768;
     }
@@ -461,7 +459,6 @@ static void bh_sck_teardown(BHScreenCapturer *cap) {
         CFRelease(cap.vtSession);
         cap.vtSession = NULL;
     }
-    // Wait for any in-flight C->Go callback (e.g., delegate didStopWithError) before releasing goHandle.
     for (int i = 0; i < 2000 && atomic_load(&cap->_activeCallbacks) > 0; i++) {
         usleep(1000);
     }
@@ -603,9 +600,6 @@ void *bh_sck_start(uintptr_t handle, int width, int height, int fps, int bitrate
             return NULL;
         }
 
-        // Static startup seed (300ms): if SCStream has not delivered a dirty frame yet on a
-        // completely idle desktop, seed Frame #1 IDR via SCScreenshotManager (macOS 14+) or
-        // SCStream.updateConfiguration (macOS 12.3-13). Never call obsolete CGDisplayCreateImage.
         __weak BHScreenCapturer *weakCap = cap;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), cap.sampleQueue, ^{
             BHScreenCapturer *strongCap = weakCap;
@@ -633,7 +627,7 @@ void *bh_sck_start(uintptr_t handle, int width, int height, int fps, int bitrate
                                 if (strongCap->_lastPixelBuffer) {
                                     CVPixelBufferRelease(strongCap->_lastPixelBuffer);
                                 }
-                                strongCap->_lastPixelBuffer = pb; // already retained (+1) by CVPixelBufferCreate
+                                strongCap->_lastPixelBuffer = pb;
                                 strongCap->_receivedAnyFrame = YES;
                                 [strongCap encodePixelBuffer:pb pts:kCMTimeInvalid forceKey:YES idleHeartbeat:YES];
                             }

@@ -12,7 +12,6 @@ import (
 	"time"
 )
 
-// MemoryStatusResponse is the secret-safe status payload returned by GET /api/memory/status.
 type MemoryStatusResponse struct {
 	Backend      string                   `json:"backend"`
 	Config       RedactedMemoryConfig     `json:"config"`
@@ -25,7 +24,6 @@ type MemoryStatusResponse struct {
 	RecentDreams []memory.DreamRecord     `json:"recentDreams,omitempty"`
 }
 
-// MemorySaveRequest extends memory.SaveReq with optional supersedes support.
 type MemorySaveRequest struct {
 	memory.SaveReq
 	Supersedes string `json:"supersedes,omitempty"`
@@ -161,7 +159,6 @@ func ownerBotFromMemoryPath(rawPath string) string {
 	}
 }
 
-// MemorySearch searches Pebble native memory while enforcing privateSessions isolation.
 func (h *Hub) MemorySearch(ctx context.Context, callerBotID string, opts memory.SearchOpts) (*memory.ListResponse, error) {
 	if h.memory == nil {
 		return &memory.ListResponse{
@@ -199,7 +196,6 @@ func (h *Hub) memoryItemOwnerBot(ctx context.Context, id string) string {
 	return strings.TrimSpace(botID)
 }
 
-// MemoryGet retrieves an L2 memory item or line-sliced memory file with privacy enforcement.
 func (h *Hub) MemoryGet(ctx context.Context, callerBotID string, opts memory.GetOpts) (*memory.GetResult, error) {
 	if h.memory == nil {
 		return nil, errors.New("memory store unavailable")
@@ -235,7 +231,6 @@ func (h *Hub) MemoryGet(ctx context.Context, callerBotID string, opts memory.Get
 	return res, nil
 }
 
-// MemorySave creates or updates a memory item (or daily log) and optionally marks a superseded item.
 func (h *Hub) MemorySave(ctx context.Context, callerBotID string, req MemorySaveRequest) (*memory.SaveResult, error) {
 	if h.memory == nil {
 		return nil, errors.New("memory store unavailable")
@@ -279,7 +274,6 @@ func (h *Hub) MemorySave(ctx context.Context, callerBotID string, req MemorySave
 	return saved, nil
 }
 
-// MemoryPatch selectively updates an existing memory item while enforcing privacy isolation.
 func (h *Hub) MemoryPatch(ctx context.Context, callerBotID, id string, req memory.PatchReq) (*memory.Item, error) {
 	if h.memory == nil {
 		return nil, errors.New("memory store unavailable")
@@ -290,7 +284,6 @@ func (h *Hub) MemoryPatch(ctx context.Context, callerBotID, id string, req memor
 	return h.memory.Patch(ctx, id, req)
 }
 
-// MemoryForget soft-archives or hard-deletes a memory item while enforcing privacy isolation.
 func (h *Hub) MemoryForget(ctx context.Context, callerBotID, id string, opts memory.ForgetOpts) (*memory.ForgetResult, error) {
 	if h.memory == nil {
 		return nil, errors.New("memory store unavailable")
@@ -301,7 +294,6 @@ func (h *Hub) MemoryForget(ctx context.Context, callerBotID, id string, opts mem
 	return h.memory.Forget(ctx, id, opts)
 }
 
-// MemoryReadIndex reads global or bot MEMORY.md with privacy enforcement.
 func (h *Hub) MemoryReadIndex(ctx context.Context, callerBotID, scope, botID string) (*memory.IndexDoc, error) {
 	if h.memory == nil {
 		return nil, errors.New("memory store unavailable")
@@ -318,7 +310,6 @@ func (h *Hub) MemoryReadIndex(ctx context.Context, callerBotID, scope, botID str
 	return h.memory.ReadIndex(ctx, scope, botID)
 }
 
-// MemoryWriteIndex updates global or bot MEMORY.md with privacy enforcement.
 func (h *Hub) MemoryWriteIndex(ctx context.Context, callerBotID, scope, botID, content string) (*memory.IndexDoc, error) {
 	if h.memory == nil {
 		return nil, errors.New("memory store unavailable")
@@ -335,8 +326,6 @@ func (h *Hub) MemoryWriteIndex(ctx context.Context, callerBotID, scope, botID, c
 	return h.memory.WriteIndex(ctx, scope, botID, content)
 }
 
-// MemoryStatus returns memory index metrics, redacted config, coexistence state, and recent dreams
-// while enforcing privateSessions isolation for cross-bot callers.
 func (h *Hub) MemoryStatus(ctx context.Context, callerBotID, botID string) (*MemoryStatusResponse, error) {
 	if h.memory == nil {
 		return nil, errors.New("memory store unavailable")
@@ -413,7 +402,6 @@ func (h *Hub) MemoryStatus(ctx context.Context, callerBotID, botID string) (*Mem
 	}, nil
 }
 
-// LocalEmbedStatus returns managed on-demand local llama-server embedding status.
 func (h *Hub) LocalEmbedStatus() memory.LocalEmbedStatus {
 	if h == nil || h.memory == nil || h.memory.LocalLlama() == nil {
 		return memory.LocalEmbedStatus{
@@ -431,8 +419,6 @@ func (h *Hub) LocalEmbedStatus() memory.LocalEmbedStatus {
 	return h.memory.LocalLlama().Status(activeModel)
 }
 
-// StartLocalEmbedInstall starts an asynchronous download/install of llama-server and a GGUF preset.
-// When activate is true, finishing the install enables local embeddings and backfills vectors.
 func (h *Hub) StartLocalEmbedInstall(modelID, mirrorURL string, activate bool) (memory.LocalEmbedStatus, error) {
 	if h == nil || h.memory == nil || h.memory.LocalLlama() == nil {
 		return memory.LocalEmbedStatus{}, memory.ErrLocalEmbedUnsupported
@@ -471,7 +457,6 @@ func (h *Hub) StartLocalEmbedInstall(modelID, mirrorURL string, activate bool) (
 	})
 }
 
-// CancelLocalEmbedInstall cancels an in-flight local embedding download.
 func (h *Hub) CancelLocalEmbedInstall() bool {
 	if h == nil || h.memory == nil || h.memory.LocalLlama() == nil {
 		return false
@@ -479,8 +464,6 @@ func (h *Hub) CancelLocalEmbedInstall() bool {
 	return h.memory.LocalLlama().CancelInstall()
 }
 
-// UninstallLocalEmbed removes an installed local GGUF model (and optionally the runtime).
-// If the active local model is removed, embedding is cleanly switched off.
 func (h *Hub) UninstallLocalEmbed(modelID string, removeRuntime bool) (memory.LocalEmbedStatus, error) {
 	if h == nil || h.memory == nil || h.memory.LocalLlama() == nil {
 		return memory.LocalEmbedStatus{}, memory.ErrLocalEmbedUnsupported
@@ -504,7 +487,6 @@ func (h *Hub) UninstallLocalEmbed(modelID string, removeRuntime bool) (memory.Lo
 	return h.LocalEmbedStatus(), nil
 }
 
-// StopLocalEmbedServer immediately stops the running local llama-server to free RAM.
 func (h *Hub) StopLocalEmbedServer() bool {
 	if h == nil || h.memory == nil || h.memory.LocalLlama() == nil {
 		return false
@@ -512,7 +494,6 @@ func (h *Hub) StopLocalEmbedServer() bool {
 	return h.memory.LocalLlama().StopServer()
 }
 
-// MemoryReindex rebuilds the SQLite derived index from Markdown files on disk.
 func (h *Hub) MemoryReindex(ctx context.Context) (memory.SyncStats, error) {
 	if h.memory == nil {
 		return memory.SyncStats{}, errors.New("memory store unavailable")
@@ -520,7 +501,6 @@ func (h *Hub) MemoryReindex(ctx context.Context) (memory.SyncStats, error) {
 	return h.memory.Reindex(ctx)
 }
 
-// MemoryImportMagpie imports legacy Magpie memory files directly into Pebble's Markdown SoT.
 func (h *Hub) MemoryImportMagpie(ctx context.Context, opts memory.ImportOpts) (*memory.ImportResult, error) {
 	if h.memory == nil {
 		return nil, errors.New("memory store unavailable")

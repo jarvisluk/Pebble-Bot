@@ -5,10 +5,6 @@ export const MAX_TASK_CHUNK_ENTRIES = 32;
 export const SSE_RECONNECT_BASE_MS = 3000;
 export const SSE_RECONNECT_MAX_MS = 30_000;
 
-/**
- * Computes capped exponential backoff for EventSource.CLOSED reconnects
- * (3s -> 6s -> 12s -> 24s -> 30s).
- */
 export function nextSseReconnectDelayMs(
   attempt: number,
   baseMs = SSE_RECONNECT_BASE_MS,
@@ -18,11 +14,6 @@ export function nextSseReconnectDelayMs(
   return Math.min(maxMs, baseMs * 2 ** clamped);
 }
 
-/**
- * Identifies client-only synthetic system messages (e.g. instant `/reset`,
- * `/mode`, `/status`, `/bots` replies and local error notices) that are never
- * persisted to the hub DB and must survive history reloads.
- */
 export function isSyntheticLocalMessage(m: ChatMessage | undefined | null): boolean {
   if (!m) return false;
   if (m.role === 'system' && (m.from === 'command' || m.from === 'error')) {
@@ -37,10 +28,6 @@ export function isSyntheticLocalMessage(m: ChatMessage | undefined | null): bool
   );
 }
 
-/**
- * Merges a `message_updated` SSE payload into an existing message without
- * clobbering newer non-empty text if the update payload omits/empties text.
- */
 export function mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): ChatMessage {
   if (!incoming.text && existing.text) {
     return { ...existing, ...incoming, text: existing.text };
@@ -48,14 +35,6 @@ export function mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage)
   return { ...existing, ...incoming };
 }
 
-/**
- * Merges fetched bot message history with any SSE/local messages that arrived
- * concurrently while the fetch was in flight. Messages that existed prior to the
- * fetch (`preFetchIds`) and are absent from `fetched` (e.g. after `/reset` or
- * history trimming) are not resurrected, except client-only synthetic command/error
- * replies (`isSyntheticLocalMessage`). Messages updated via SSE `message_updated`
- * while the fetch was in flight (`updatedIds`) keep their newer in-memory payload.
- */
 export function mergeFetchedMessages(
   fetched: ChatMessage[],
   current: ChatMessage[],
@@ -101,11 +80,6 @@ export function mergeFetchedMessages(
   return preserved.length === 0 ? mergedFetched : [...mergedFetched, ...preserved];
 }
 
-/**
- * Appends a live SSE task chunk while bounding both per-task buffer length and
- * the total number of tracked task entries so missed `task_completed` events
- * cannot grow memory unboundedly.
- */
 export function appendBoundedTaskChunk(
   prev: Record<string, string>,
   taskId: string,
@@ -126,9 +100,6 @@ export function appendBoundedTaskChunk(
   return next;
 }
 
-/**
- * Deduplicates and merges task events by `seq`, preserving ascending sequence order.
- */
 export function mergeTaskEventsBySeq(prev: BotTaskEvent[], more: BotTaskEvent[]): BotTaskEvent[] {
   if (more.length === 0) return prev;
   const existing = new Set(prev.map((x) => x.seq));
@@ -152,9 +123,6 @@ export function mergeTaskEventsBySeq(prev: BotTaskEvent[], more: BotTaskEvent[])
   return merged;
 }
 
-/**
- * Returns the maximum length k such that `a` ends with `b.slice(0, k)`.
- */
 export function findLongestSuffixPrefixOverlap(a: string, b: string): number {
   const maxLen = Math.min(a.length, b.length);
   if (maxLen === 0) return 0;
@@ -180,7 +148,6 @@ export function findLongestSuffixPrefixOverlap(a: string, b: string): number {
       tries += 1;
     }
     if (tries >= 64) {
-      // KMP fallback for pathological repetitive strings (guaranteed O(n)).
       const pat = b.slice(0, maxLen);
       const lps = new Int32Array(pat.length);
       for (let i = 1, len = 0; i < pat.length; ) {
@@ -218,10 +185,6 @@ export function findLongestSuffixPrefixOverlap(a: string, b: string): number {
   return 0;
 }
 
-/**
- * Extracts only the newly appended chunk delta from a bounded sliding-window buffer
- * (`appendBoundedTaskChunk`), avoiding 128 KiB duplication once the buffer trims.
- */
 export function extractBoundedChunkDelta(
   prevChunk: string,
   nextChunk: string
@@ -239,10 +202,6 @@ export function extractBoundedChunkDelta(
   return { delta: nextChunk, reset: true };
 }
 
-/**
- * Extracts concatenated chunk text from persisted task events belonging to the
- * current in-progress turn (i.e. after the last assistant `message` event).
- */
 export function extractPersistedTurnChunks(events: BotTaskEvent[]): string {
   let lastAssistantIdx = -1;
   for (let i = events.length - 1; i >= 0; i--) {
@@ -268,11 +227,6 @@ export function extractPersistedTurnChunks(events: BotTaskEvent[]): string {
   return text;
 }
 
-/**
- * Reconciles `liveTail` against newly persisted `chunk` events so text already
- * reflected in `persistedTurnChunks` is not duplicated while preserving any
- * concurrent SSE suffix that arrived after the fetch snapshot.
- */
 export function reconcileLiveTailWithPersisted(
   liveTail: string,
   persistedChunks: string,
@@ -289,11 +243,6 @@ export function reconcileLiveTailWithPersisted(
   return clearIfDisjoint ? '' : liveTail;
 }
 
-/**
- * Extracts the numeric sequence component from an SSE event id formatted as
- * `"<epoch>:<seq>"`, legacy `"<seq>"`, or a finite non-negative number.
- * Returns `NaN` when the input does not carry a valid non-negative integer seq.
- */
 export function parseSseEventSeq(rawId: unknown): number {
   if (typeof rawId === 'number') {
     return Number.isSafeInteger(rawId) && rawId >= 0 ? rawId : Number.NaN;
@@ -309,10 +258,6 @@ export function parseSseEventSeq(rawId: unknown): number {
   return Number.isSafeInteger(parsed) ? parsed : Number.NaN;
 }
 
-/**
- * Advances the SSE event sequence cursor and detects hub restarts where the
- * server's monotonic sequence counter resets below the previously seen cursor.
- */
 export function advanceEventSeqCursor(
   prevSeq: number,
   rawId: unknown

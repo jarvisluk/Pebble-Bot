@@ -13,30 +13,30 @@ import (
 )
 
 type SessionRecord struct {
-	ID                   string  `json:"id,omitempty"`
-	BotID                string  `json:"botId,omitempty"`
-	SessionID            string  `json:"sessionId"`
-	RuntimeSessionID     string  `json:"runtimeSessionId,omitempty"`
-	Harness              string  `json:"harness,omitempty"`
-	Provider             string  `json:"provider,omitempty"`
-	Model                string  `json:"model,omitempty"`
-	Status               string  `json:"status,omitempty"`
-	Title                string  `json:"title,omitempty"`
-	LastError            string  `json:"lastError,omitempty"`
-	HandoffNote          string  `json:"handoffNote,omitempty"`
-	CreatedAt            string  `json:"createdAt"`
-	LastActiveAt         string  `json:"lastActiveAt"`
-	EndedAt              string  `json:"endedAt,omitempty"`
-	TurnCount            int     `json:"turnCount"`
-	TotalCostUSD         float64 `json:"totalCostUsd"`
-	LastInputTokens      int     `json:"lastInputTokens,omitempty"`
-	LastCacheReadTokens  int     `json:"lastCacheReadTokens,omitempty"`
-	LastCacheWriteTokens int     `json:"lastCacheWriteTokens,omitempty"`
+	ID                      string  `json:"id,omitempty"`
+	BotID                   string  `json:"botId,omitempty"`
+	SessionID               string  `json:"sessionId"`
+	RuntimeSessionID        string  `json:"runtimeSessionId,omitempty"`
+	Harness                 string  `json:"harness,omitempty"`
+	Provider                string  `json:"provider,omitempty"`
+	Model                   string  `json:"model,omitempty"`
+	Status                  string  `json:"status,omitempty"`
+	Title                   string  `json:"title,omitempty"`
+	LastError               string  `json:"lastError,omitempty"`
+	HandoffNote             string  `json:"handoffNote,omitempty"`
+	CreatedAt               string  `json:"createdAt"`
+	LastActiveAt            string  `json:"lastActiveAt"`
+	EndedAt                 string  `json:"endedAt,omitempty"`
+	TurnCount               int     `json:"turnCount"`
+	TotalCostUSD            float64 `json:"totalCostUsd"`
+	LastInputTokens         int     `json:"lastInputTokens,omitempty"`
+	LastCacheReadTokens     int     `json:"lastCacheReadTokens,omitempty"`
+	LastCacheWriteTokens    int     `json:"lastCacheWriteTokens,omitempty"`
 	LastContextTokens       int     `json:"lastContextTokens,omitempty"`
 	LastContextWindowTokens int     `json:"lastContextWindowTokens,omitempty"`
 	ContextWindowTokens     int     `json:"contextWindowTokens,omitempty"`
 	LastCacheTouchAt        string  `json:"lastCacheTouchAt,omitempty"`
-	EffectiveTTLSec      int     `json:"effectiveTtlSec,omitempty"`
+	EffectiveTTLSec         int     `json:"effectiveTtlSec,omitempty"`
 }
 
 type SearchSnippet struct {
@@ -48,28 +48,28 @@ type SearchSnippet struct {
 }
 
 type SessionSummary struct {
-	SessionID            string          `json:"sessionId"`
-	RuntimeSessionID     string          `json:"runtimeSessionId,omitempty"`
-	BotID                string          `json:"botId"`
-	Harness              string          `json:"harness,omitempty"`
-	Provider             string          `json:"provider,omitempty"`
-	Model                string          `json:"model,omitempty"`
-	Status               string          `json:"status"`
-	Title                string          `json:"title,omitempty"`
-	LastError            string          `json:"lastError,omitempty"`
-	HandoffNote          string          `json:"handoffNote,omitempty"`
-	TurnCount            int             `json:"turnCount"`
-	TotalCostUSD         float64         `json:"totalCostUsd"`
-	LastInputTokens      int             `json:"lastInputTokens,omitempty"`
-	LastCacheReadTokens  int             `json:"lastCacheReadTokens,omitempty"`
-	LastCacheWriteTokens int             `json:"lastCacheWriteTokens,omitempty"`
+	SessionID               string          `json:"sessionId"`
+	RuntimeSessionID        string          `json:"runtimeSessionId,omitempty"`
+	BotID                   string          `json:"botId"`
+	Harness                 string          `json:"harness,omitempty"`
+	Provider                string          `json:"provider,omitempty"`
+	Model                   string          `json:"model,omitempty"`
+	Status                  string          `json:"status"`
+	Title                   string          `json:"title,omitempty"`
+	LastError               string          `json:"lastError,omitempty"`
+	HandoffNote             string          `json:"handoffNote,omitempty"`
+	TurnCount               int             `json:"turnCount"`
+	TotalCostUSD            float64         `json:"totalCostUsd"`
+	LastInputTokens         int             `json:"lastInputTokens,omitempty"`
+	LastCacheReadTokens     int             `json:"lastCacheReadTokens,omitempty"`
+	LastCacheWriteTokens    int             `json:"lastCacheWriteTokens,omitempty"`
 	LastContextTokens       int             `json:"lastContextTokens,omitempty"`
 	LastContextWindowTokens int             `json:"lastContextWindowTokens,omitempty"`
 	LastCacheTouchAt        string          `json:"lastCacheTouchAt,omitempty"`
-	CreatedAt            string          `json:"createdAt"`
-	LastActiveAt         string          `json:"lastActiveAt"`
-	EndedAt              string          `json:"endedAt,omitempty"`
-	Snippets             []SearchSnippet `json:"snippets,omitempty"`
+	CreatedAt               string          `json:"createdAt"`
+	LastActiveAt            string          `json:"lastActiveAt"`
+	EndedAt                 string          `json:"endedAt,omitempty"`
+	Snippets                []SearchSnippet `json:"snippets,omitempty"`
 }
 
 type SessionListOptions struct {
@@ -101,15 +101,15 @@ type RecallResult struct {
 }
 
 type TurnRecordUpdate struct {
-	RuntimeSessionID string
-	Harness          string
-	Provider         string
-	Model            string
-	PromptTitle      string
-	CostUSD          float64
-	InputTokens      int
-	CacheReadTokens  int
-	CacheWriteTokens int
+	RuntimeSessionID    string
+	Harness             string
+	Provider            string
+	Model               string
+	PromptTitle         string
+	CostUSD             float64
+	InputTokens         int
+	CacheReadTokens     int
+	CacheWriteTokens    int
 	ContextTokens       int
 	ContextWindowTokens int
 	ContextUnknown      bool
@@ -124,9 +124,9 @@ type RoutineRun struct {
 	BotID        string  `json:"botId"`
 	RoutineID    string  `json:"routineId"`
 	RoutineName  string  `json:"routineName,omitempty"`
-	Trigger      string  `json:"trigger"`  // "schedule" | "manual"
-	Status       string  `json:"status"`   // "ok" | "silent" | "error"
-	Delivery     string  `json:"delivery"` // "receipt" | "notify" | "none"
+	Trigger      string  `json:"trigger"`
+	Status       string  `json:"status"`
+	Delivery     string  `json:"delivery"`
 	Model        string  `json:"model,omitempty"`
 	Output       string  `json:"output,omitempty"`
 	Error        string  `json:"error,omitempty"`
@@ -155,8 +155,6 @@ type Store struct {
 	hostID   string
 }
 
-// NewStore opens the SQLite state store (hub.db next to filePath when a legacy
-// .json path is passed) and imports legacy sessions.json/messages/*.jsonl once.
 func NewStore(filePath string) (*Store, error) {
 	dbPath := filePath
 	var legacySessions, legacyMsgs string
@@ -195,8 +193,6 @@ func NewStore(filePath string) (*Store, error) {
 	return s, nil
 }
 
-// reader returns the dedicated read-only WAL connection pool for file-backed
-// databases, falling back to the single writer connection for :memory: stores.
 func (s *Store) reader() *sql.DB {
 	if s == nil {
 		return nil
@@ -207,18 +203,14 @@ func (s *Store) reader() *sql.DB {
 	return s.db
 }
 
-// ReadDB exposes the read-only SQLite connection pool (or writer handle for :memory:)
-// for derived read-heavy packages such as internal/memory.
 func (s *Store) ReadDB() *sql.DB {
 	return s.reader()
 }
 
-// DBPath returns the path to the underlying SQLite database file.
 func (s *Store) DBPath() string {
 	return s.dbPath
 }
 
-// Close closes the underlying SQLite database handles.
 func (s *Store) Close() error {
 	if s == nil {
 		return nil
@@ -239,7 +231,6 @@ func (s *Store) Close() error {
 	return errors.Join(readErr, writeErr)
 }
 
-// Keep unused os/json imports clean if not referenced directly in store.go.
 var (
 	_ = os.ErrNotExist
 	_ = json.Marshal

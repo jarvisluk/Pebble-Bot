@@ -13,7 +13,7 @@ import (
 
 type MessageMedia struct {
 	ID       string `json:"id"`
-	Kind     string `json:"kind,omitempty"` // "image" | "file"
+	Kind     string `json:"kind,omitempty"`
 	URL      string `json:"url"`
 	MimeType string `json:"mimeType,omitempty"`
 	Name     string `json:"name,omitempty"`
@@ -23,7 +23,7 @@ type MessageMedia struct {
 
 type StageRef struct {
 	ID          string         `json:"id,omitempty"`
-	Kind        string         `json:"kind"` // file | files | desktop | task | ripple | browser | artifact | mcp-app
+	Kind        string         `json:"kind"`
 	Title       string         `json:"title,omitempty"`
 	Subtitle    string         `json:"subtitle,omitempty"`
 	Path        string         `json:"path,omitempty"`
@@ -40,7 +40,7 @@ type StageRef struct {
 type ChatMessage struct {
 	ID               string                 `json:"id"`
 	BotID            string                 `json:"botId"`
-	Role             string                 `json:"role"` // "user" | "assistant" | "agent_reply" | "bot_in" | "bot_out" | "stage" | "system" | "internal" | "context_rotation"
+	Role             string                 `json:"role"`
 	From             string                 `json:"from,omitempty"`
 	To               string                 `json:"to,omitempty"`
 	Text             string                 `json:"text"`
@@ -63,8 +63,6 @@ type ChatMessage struct {
 	CreatedAt        string                 `json:"createdAt"`
 }
 
-// MessageStore provides a standalone JSONL fallback when Hub is constructed
-// without a SQLite-backed Store.
 type MessageStore struct {
 	mu  sync.Mutex
 	dir string

@@ -18,7 +18,6 @@ func TestAgyHarnessRunTurnAndWorkspaceFiles(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(ws, ".agents"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Existing third-party server should be preserved while legacy bot-hub server/rule migrate.
 	if err := os.MkdirAll(filepath.Join(ws, ".agents", "rules"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +98,6 @@ done
 		t.Fatalf("unexpected turn 1 usage: %+v", res1.Usage)
 	}
 
-	// Second turn reuses the same process and computes delta usage from cumulative counters.
 	res2, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:        config.BotConfig{ID: "dev", Workspace: ws, Model: "gemini-4-neon-medium"},
 		SessionID:  res1.SessionID,
@@ -114,7 +112,6 @@ done
 		t.Fatalf("unexpected turn 2 result: %+v", res2)
 	}
 
-	// Verify .agents/mcp_config.json and .agents/rules/pebble.md (and legacy bot-hub removal)
 	mcpRaw, err := os.ReadFile(filepath.Join(ws, ".agents", "mcp_config.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -233,7 +230,6 @@ done
 	}
 }
 
-
 func TestAgyACPPermissionModesAndApproval(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
@@ -316,13 +312,11 @@ done
 		t.Fatalf("unexpected PermissionCapabilities: %+v", caps)
 	}
 
-	// Create tiny 1x1 PNG attachment to verify ACP image block generation.
 	imgPath := filepath.Join(tmp, "tiny.png")
 	if err := os.WriteFile(imgPath, []byte("\x89PNG\r\n\x1a\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	// Turn 1: legacy "edit" mode normalizes to "ask" (stays on initial "default" ACP mode, never sends "accept-edits").
 	res1, err := h.RunTurn(context.Background(), RunOptions{
 		Bot: config.BotConfig{
 			ID:             "dev",
@@ -340,7 +334,6 @@ done
 		t.Fatalf("unexpected turn 1 result: %+v", res1)
 	}
 
-	// Turn 2: switch to plan mode (hot set_mode without restarting process).
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot: config.BotConfig{
 			ID:             "dev",
@@ -354,7 +347,6 @@ done
 		t.Fatalf("turn 2 error: %v", err)
 	}
 
-	// Turn 3: switch back to ask mode ("default") on the same pooled process and trigger permission.
 	var gotReq PermissionRequest
 	res3, err := h.RunTurn(context.Background(), RunOptions{
 		Bot: config.BotConfig{
@@ -377,7 +369,6 @@ done
 		t.Fatalf("unexpected turn 3 result/perm: res=%+v req=%+v", res3, gotReq)
 	}
 
-	// Verify available_commands_update cached into ListCommands.
 	cmds, err := h.ListCommands(context.Background(), config.BotConfig{ID: "dev", Workspace: ws})
 	if err != nil {
 		t.Fatal(err)
@@ -413,7 +404,6 @@ done
 		t.Fatalf("unexpected legacy accept-edits modeId in ACP log:\n%s", evtStr)
 	}
 
-	// Turn 4: Interrupt during pending permission sends session/cancel and returns interrupted.
 	turnCtx, cancelTurn := context.WithCancel(context.Background())
 	permStarted := make(chan struct{})
 	go func() {
@@ -506,7 +496,6 @@ done
 		t.Fatalf("unexpected text: %q", res.Text)
 	}
 
-	// Ephemeral turn launches separately without session/resume.
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot: config.BotConfig{
 			ID:             "dev",
@@ -544,7 +533,6 @@ func TestAgyStreamJSONFallback(t *testing.T) {
 	}
 	argsLog := filepath.Join(tmp, "args.log")
 	fakeAgy := filepath.Join(tmp, "agy")
-	// Binary pretends to support ACP on --help, then emits stream-json init line so harness falls back.
 	script := `#!/bin/sh
 if [ "$1" = "acp" ] && [ "$2" = "--help" ]; then
   echo "agy acp"
@@ -564,7 +552,6 @@ done
 	h.binary = fakeAgy
 	defer h.Close()
 
-	// 1. Legacy stream-json fallback must fail closed for ask/edit mode (never silently map to --mode auto).
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot: config.BotConfig{
 			ID:             "dev",
@@ -579,7 +566,6 @@ done
 		t.Fatalf("legacy stream-json must never map ask/edit to --mode auto, got:\n%s", raw)
 	}
 
-	// 2. Plan mode succeeds via stream-json fallback with --mode plan.
 	res, err := h.RunTurn(context.Background(), RunOptions{
 		Bot: config.BotConfig{
 			ID:             "dev",
@@ -731,7 +717,6 @@ func TestAgyEphemeralAndNoPoolDoNotOverwriteSharedMCPConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. ACP mode: ephemeral & NoPool must pass per-run mcpServers via ACP without overwriting .agents/mcp_config.json.
 	acpLog := filepath.Join(tmp, "acp-mcp.log")
 	fakeACP := filepath.Join(tmp, "agy-acp")
 	acpScript := `#!/bin/sh
@@ -781,7 +766,6 @@ done
 		}
 	}
 
-	// 2. Legacy stream-json mode: ephemeral & NoPool must pass MCPEnv via env without overwriting .agents/mcp_config.json.
 	streamLog := filepath.Join(tmp, "stream-env.log")
 	fakeStream := filepath.Join(tmp, "agy-stream")
 	streamScript := `#!/bin/sh
@@ -838,7 +822,6 @@ func TestAgyStreamPermissionModeMappingAndPoolKeys(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 
-	// 1. Unit-check agyStreamModeArgs mapping for every permission mode.
 	for _, tc := range []struct {
 		mode    string
 		want    string
@@ -865,7 +848,6 @@ func TestAgyStreamPermissionModeMappingAndPoolKeys(t *testing.T) {
 		}
 	}
 
-	// 2. Pool key must separate processes by workspace and must not reuse across empty SessionID.
 	tmp := t.TempDir()
 	ws1 := filepath.Join(tmp, "ws1")
 	ws2 := filepath.Join(tmp, "ws2")
@@ -888,7 +870,6 @@ done
 	h := &AgyHarness{binary: fakeStream, acpSupported: map[string]bool{fakeStream: false}}
 	defer h.Close()
 
-	// Turn 1 in ws1 with sessionID "conv-shared".
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:       config.BotConfig{ID: "b1", Workspace: ws1, PermissionMode: config.PermissionModeAuto},
 		SessionID: "conv-shared",
@@ -896,7 +877,6 @@ done
 	}); err != nil {
 		t.Fatalf("ws1 turn failed: %v", err)
 	}
-	// Turn 2 with same bot ID + same sessionID but different workspace must spawn a fresh proc in ws2.
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:       config.BotConfig{ID: "b1", Workspace: ws2, PermissionMode: config.PermissionModeAuto},
 		SessionID: "conv-shared",
@@ -904,7 +884,6 @@ done
 	}); err != nil {
 		t.Fatalf("ws2 turn failed: %v", err)
 	}
-	// Turn 3 with empty SessionID must spawn a fresh proc (never reuse pooled proc with non-empty sessionID).
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:    config.BotConfig{ID: "b1", Workspace: ws2, PermissionMode: config.PermissionModeAuto},
 		Prompt: "fresh",
@@ -1044,8 +1023,6 @@ func TestAgyExternalAndIsolatedZeroPollutionAndWiring(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. ACP mode: NoPool, Ephemeral, and ConfigWorkspace!=Bot.Workspace never create .agents/,
-	// while still sending mcpServers in session/new and injecting platform instructions on fresh sessions.
 	acpLog := filepath.Join(tmp, "acp-ext.log")
 	fakeACP := filepath.Join(tmp, "agy-acp-ext")
 	acpScript := `#!/bin/sh
@@ -1086,7 +1063,6 @@ done
 		t.Fatal(err)
 	}
 
-	// Turn 1: NoPool fresh session in external project worktree.
 	res1, err := hACP.RunTurn(context.Background(), RunOptions{
 		Bot:                      config.BotConfig{ID: "agy-ext", Workspace: extACP, PermissionMode: config.PermissionModeAuto},
 		ConfigWorkspace:          cfgWS,
@@ -1103,7 +1079,6 @@ done
 		t.Fatalf("ACP NoPool polluted external workspace with .agents/ (err=%v)", err)
 	}
 
-	// Turn 2: NoPool follow-up with SessionID should NOT duplicate platform instructions or create .agents/.
 	if _, err := hACP.RunTurn(context.Background(), RunOptions{
 		Bot:                      config.BotConfig{ID: "agy-ext", Workspace: extACP, PermissionMode: config.PermissionModeAuto},
 		ConfigWorkspace:          cfgWS,
@@ -1151,7 +1126,6 @@ done
 		t.Fatalf("Turn 2 follow-up prompt should not duplicate platform instructions:\n%s", promptLines[1])
 	}
 
-	// 2. Legacy stream-json mode: zero workspace mutation + prompt instructions + MCPEnv.
 	streamLog := filepath.Join(tmp, "stream-ext.log")
 	fakeStream := filepath.Join(tmp, "agy-stream-ext")
 	streamScript := `#!/bin/sh
@@ -1363,7 +1337,6 @@ done
 	hACP := &AgyHarness{binary: fakeACP, acpSupported: map[string]bool{fakeACP: true}}
 	defer hACP.Close()
 
-	// 1. Subtask in isolated worktree (SkipWorkspaceWrites + NoPool + SystemPromptAppend) receives SystemPromptAppend on turn 1 only and leaves worktree clean.
 	wtDir := filepath.Join(tmp, "wt")
 	_ = os.MkdirAll(wtDir, 0o755)
 	if _, err := hACP.RunTurn(context.Background(), RunOptions{
@@ -1380,7 +1353,6 @@ done
 	if _, err := os.Stat(filepath.Join(wtDir, ".agents")); !os.IsNotExist(err) {
 		t.Fatalf("SkipWorkspaceWrites polluted worktree with .agents/ (err=%v)", err)
 	}
-	// Follow-up turn on same SessionID must not duplicate SystemPromptAppend.
 	if _, err := hACP.RunTurn(context.Background(), RunOptions{
 		Bot:                 config.BotConfig{ID: "worker", Workspace: wtDir, PermissionMode: config.PermissionModeAuto},
 		SessionID:           "wt-sess-1",
@@ -1392,7 +1364,6 @@ done
 		t.Fatalf("worktree turn 2 failed: %v", err)
 	}
 
-	// 2. computer_use role must not inject PlatformInstructionsPath or pollute workspace.
 	cuDir := filepath.Join(tmp, "cu")
 	_ = os.MkdirAll(cuDir, 0o755)
 	if _, err := hACP.RunTurn(context.Background(), RunOptions{
@@ -1409,8 +1380,6 @@ done
 		t.Fatalf("computer_use polluted workspace with .agents/ (err=%v)", err)
 	}
 
-	// 3. TextOnly and ProbeMode (even without explicit NoPool/Ephemeral) must avoid workspace pollution,
-	// pass empty mcpServers, drop MCPEnv tokens, and ignore SystemPromptAppend/PlatformInstructionsPath.
 	for _, tc := range []struct {
 		name      string
 		probeMode bool
@@ -1473,7 +1442,6 @@ done
 	if strings.Contains(string(rawACP), "tok-must-not-leak-") {
 		t.Fatalf("text-only/probe leaked MCPEnv token into ACP process or session/new:\n%s", rawACP)
 	}
-	// Last two session/new calls are for textonly and probemode; both must pass empty mcpServers.
 	if len(newCalls) < 2 {
 		t.Fatalf("expected session/new calls, got:\n%s", rawACP)
 	}
@@ -1483,7 +1451,6 @@ done
 		}
 	}
 
-	// 4. Legacy stream-json mode also honors SystemPromptAppend and isolates TextOnly.
 	streamLog := filepath.Join(tmp, "stream-sys.log")
 	fakeStream := filepath.Join(tmp, "agy-stream-sys")
 	streamScript := `#!/bin/sh
@@ -1582,7 +1549,6 @@ func TestAgyModelsHydrogenNeonAndProviderInference(t *testing.T) {
 		}
 	}
 
-	// Verify hot ACP model switching across hydrogen -> neon -> claude on one pooled proc.
 	tmp := t.TempDir()
 	ws := filepath.Join(tmp, "ws")
 	_ = os.MkdirAll(ws, 0o755)
@@ -1691,7 +1657,6 @@ done
 		h := &AgyHarness{binary: fakeACP, acpSupported: map[string]bool{fakeACP: true}}
 		defer h.Close()
 
-		// Turn 1: initial pooled proc.
 		if _, err := h.RunTurn(context.Background(), RunOptions{
 			Bot:       config.BotConfig{ID: "env-acp", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"FOO": "1"}},
 			SessionID: "env-s1",
@@ -1701,7 +1666,6 @@ done
 		}); err != nil {
 			t.Fatalf("t1 failed: %v", err)
 		}
-		// Turn 2: PEBBLE_HOP changes only -> MUST reuse PID #1.
 		if _, err := h.RunTurn(context.Background(), RunOptions{
 			Bot:       config.BotConfig{ID: "env-acp", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"FOO": "1"}},
 			SessionID: "env-s1",
@@ -1711,7 +1675,6 @@ done
 		}); err != nil {
 			t.Fatalf("t2 failed: %v", err)
 		}
-		// Turn 3: token rotated -> MUST spawn PID #2.
 		if _, err := h.RunTurn(context.Background(), RunOptions{
 			Bot:       config.BotConfig{ID: "env-acp", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"FOO": "1"}},
 			SessionID: "env-s1",
@@ -1721,7 +1684,6 @@ done
 		}); err != nil {
 			t.Fatalf("t3 failed: %v", err)
 		}
-		// Turn 4: Bot.Env changed -> MUST spawn PID #3.
 		if _, err := h.RunTurn(context.Background(), RunOptions{
 			Bot:       config.BotConfig{ID: "env-acp", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"FOO": "2"}},
 			SessionID: "env-s1",

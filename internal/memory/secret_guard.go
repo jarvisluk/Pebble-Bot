@@ -80,8 +80,6 @@ var secretPlaceholders = []string{
 	"00000000",
 }
 
-// ContainsSecret inspects text for plaintext credentials or private keys.
-// It returns the matched secret kind and true if a secret pattern is detected.
 func ContainsSecret(text string) (string, bool) {
 	if strings.TrimSpace(text) == "" {
 		return "", false
@@ -105,7 +103,6 @@ func ContainsSecret(text string) (string, bool) {
 	return "", false
 }
 
-// CheckSecret validates a single text field and returns a structured *SecretError on violation.
 func CheckSecret(field, text string) error {
 	kind, ok := ContainsSecret(text)
 	if !ok {
@@ -123,7 +120,6 @@ func CheckSecret(field, text string) error {
 	}
 }
 
-// CheckFields validates a map of named fields with SecretGuard.
 func CheckFields(fields map[string]string) error {
 	for name, val := range fields {
 		if err := CheckSecret(name, val); err != nil {
@@ -146,7 +142,6 @@ func isPlaceholderValue(val string) bool {
 			return true
 		}
 	}
-	// Reject repeated single-character strings like "****************" or "aaaaaaaaaaaaaaaa".
 	if len(low) >= 8 {
 		first := low[0]
 		allSame := true
@@ -167,7 +162,6 @@ func looksLikeSecretToken(val string) bool {
 	if len(val) < 16 {
 		return false
 	}
-	// Paths or env variable names with only uppercase + underscores are usually references, not raw secrets.
 	if strings.HasPrefix(val, "/") || strings.HasPrefix(val, "./") || strings.HasPrefix(val, "~/") {
 		return false
 	}
@@ -182,6 +176,5 @@ func looksLikeSecretToken(val string) bool {
 			hasDigit = 1
 		}
 	}
-	// Require at least two character classes or length >= 24 to minimize false positives on prose/identifiers.
 	return (hasLower+hasUpper+hasDigit) >= 2 || len(val) >= 24
 }

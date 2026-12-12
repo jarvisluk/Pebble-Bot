@@ -63,7 +63,6 @@ test('resolveEffectiveBotModel follows explicit -> populated -> per-harness -> g
     ],
   };
 
-  // Explicit bot model wins
   assert.equal(
     resolveEffectiveBotModel(
       { harness: 'claude', model: 'claude-opus-4-1-20250805', modelInherited: false },
@@ -72,7 +71,6 @@ test('resolveEffectiveBotModel follows explicit -> populated -> per-harness -> g
     'claude-opus-4-1-20250805'
   );
 
-  // Server-populated resolved model on inherited bot wins over settings fallbacks
   assert.equal(
     resolveEffectiveBotModel(
       { harness: 'claude', model: 'claude-haiku-4-5-20251001', modelInherited: true },
@@ -81,7 +79,6 @@ test('resolveEffectiveBotModel follows explicit -> populated -> per-harness -> g
     'claude-haiku-4-5-20251001'
   );
 
-  // Per-harness defaultModels entry when bot.model is empty
   assert.equal(
     resolveEffectiveBotModel(
       { harness: 'codex', model: '', modelInherited: true },
@@ -90,7 +87,6 @@ test('resolveEffectiveBotModel follows explicit -> populated -> per-harness -> g
     'gpt-5.3-codex'
   );
 
-  // Global provider-prefixed model applies to opencode & pi
   assert.equal(
     resolveEffectiveBotModel(
       { harness: 'opencode', model: '', modelInherited: true },
@@ -99,7 +95,6 @@ test('resolveEffectiveBotModel follows explicit -> populated -> per-harness -> g
     'anthropic/claude-sonnet-4-5-20250929'
   );
 
-  // Provider-prefixed global model does not apply to claude -> falls back to harnessInfo.defaultModel
   assert.equal(
     resolveEffectiveBotModel(
       { harness: 'claude', model: '', modelInherited: true },
@@ -108,7 +103,6 @@ test('resolveEffectiveBotModel follows explicit -> populated -> per-harness -> g
     'claude-sonnet-4-20250514'
   );
 
-  // Non-prefixed global default model applies to claude when no per-harness override
   assert.equal(
     resolveEffectiveBotModel(
       { harness: 'claude', model: '', modelInherited: true },
@@ -117,7 +111,6 @@ test('resolveEffectiveBotModel follows explicit -> populated -> per-harness -> g
     'claude-sonnet-4-5'
   );
 
-  // Falls back to empty string when nothing is configured
   assert.equal(
     resolveEffectiveBotModel(
       { harness: 'pi', model: '', modelInherited: true },
@@ -260,11 +253,9 @@ test('groupModelVariants merges multi-level thinking suffixes and preserves sing
   );
   assert.equal(opus.defaultModelId, 'claude-opus-5-5-high');
 
-  // Singleton -medium / -max are NOT merged
   assert.equal(grouped[3].hasVariants, false);
   assert.equal(grouped[5].hasVariants, false);
 
-  // Matching & variant picking preserve preferred level when supported, else fall back to default
   const hit = findGroupedModel(grouped, 'gemini-4-neon-xhigh');
   assert.equal(hit?.group.id, 'gemini-4-neon');
   assert.equal(hit?.variant.level, 'xhigh');
@@ -272,7 +263,6 @@ test('groupModelVariants merges multi-level thinking suffixes and preserves sing
   assert.equal(pickModelVariant(opus, 'xhigh'), 'claude-opus-5-5-high');
   assert.equal(pickModelVariant(neon, 'low', 'xhigh'), 'gemini-4-neon-xhigh');
 
-  // Compact composer display splits merged models cleanly with readable names
   const agyNames = {
     'gemini-4-neon-high': 'Gemini 4 Neon (High)',
     'gemini-4-neon-xhigh': 'Gemini 4 Neon (XHigh)',
@@ -292,7 +282,6 @@ test('groupModelVariants merges multi-level thinking suffixes and preserves sing
     thinkingLevel: null,
   });
 
-  // Fallback slug humanizer (when upstream modelNames is absent)
   assert.equal(humanizeModelSlug('gemini-4-neon'), 'Gemini 4 Neon');
   assert.equal(humanizeModelSlug('claude-opus-5-5'), 'Claude Opus 5.5');
   assert.equal(humanizeModelSlug('gpt-5.3-codex'), 'GPT-5.3 Codex');

@@ -96,10 +96,6 @@ internal fun parseGridTextMessage(text: String): GridServerEvent? = runCatching 
     }
 }.getOrNull()
 
-/**
- * Parses a `/api/desktop/grid/ws` binary frame:
- * `[0x10][targetIdx:u8][seq:u32be][flags:u8][jpegBytes@7]`
- */
 internal fun parseGridBinaryFrame(raw: ByteArray, subscribedTargets: List<String>): GridBinaryFrame? {
     if (raw.size <= 7 || raw[0] != WS_GRID_FRAME_JPEG) return null
     val idx = raw[1].toInt() and 0xFF
@@ -119,11 +115,6 @@ internal fun parseGridBinaryFrame(raw: ByteArray, subscribedTargets: List<String
     )
 }
 
-/**
- * Lightweight multiplexed thumbnail stream client for `/api/desktop/grid/ws`.
- * Uses zero MediaCodec instances — decodes JPEG tiles off the main thread,
- * and enforces a 5s connect timeout plus 15s liveness/pong watchdog.
- */
 class DesktopGridClient {
     var connected by mutableStateOf(false)
         private set

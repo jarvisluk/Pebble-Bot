@@ -47,7 +47,6 @@ func TestDocsAndToolSurfaceConsistency(t *testing.T) {
 		"README.zh-CN": string(readmeZHBytes),
 	}
 
-	// 1. Every default core MCP tool must be documented in all 4 docs.
 	coreTools := mcp.CoreToolNames()
 	if len(coreTools) == 0 {
 		t.Fatal("mcp.CoreToolNames() must not be empty")
@@ -60,7 +59,6 @@ func TestDocsAndToolSurfaceConsistency(t *testing.T) {
 		}
 	}
 
-	// 2. Every top-level API CLI command group must appear in usageText(), PEBBLE.md, and SKILL.md.
 	usage := usageText()
 	for _, group := range APICommandGroups() {
 		needle := "pebble " + group
@@ -75,7 +73,6 @@ func TestDocsAndToolSurfaceConsistency(t *testing.T) {
 		}
 	}
 
-	// 3. MCP computer_use allowlist must match pebbleapi.ComputerUseCapabilities() 1-to-1.
 	toolToCap := map[string]pebbleapi.Capability{
 		"node_exec":        pebbleapi.CapNodeExec,
 		"node_file":        pebbleapi.CapNodeFile,
@@ -97,7 +94,6 @@ func TestDocsAndToolSurfaceConsistency(t *testing.T) {
 		}
 	}
 
-	// 4. Stale tool references must not appear in any of the 4 docs.
 	for docName, body := range docs {
 		if strings.Contains(body, "node_desktop") {
 			t.Errorf("%s still contains stale reference to node_desktop", docName)

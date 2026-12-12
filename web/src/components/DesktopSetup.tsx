@@ -59,7 +59,6 @@ export default function DesktopSetup() {
   const [legacyStatus, setLegacyStatus] = useState('');
   const [busy, setBusy] = useState(false);
 
-  // Embedded Tailscale state
   const [ts, setTs] = useState<TailscaleStatus>({ state: 'disabled' });
   const [tsBusy, setTsBusy] = useState(false);
   const [tsAdvOpen, setTsAdvOpen] = useState(false);
@@ -235,8 +234,6 @@ export default function DesktopSetup() {
     const fullLink = tok ? `${peer.address}#token=${encodeURIComponent(tok)}` : peer.address;
     void start({ mode: 'remote', link: fullLink });
   };
-
-  // Native macOS titlebar drag handled by <DragBar />
 
   const trimmedLink = link.trim();
   const hasToken = trimmedLink.includes('#token=') || trimmedLink.includes('token=');

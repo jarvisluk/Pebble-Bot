@@ -178,7 +178,6 @@ func doProjectReq(t *testing.T, ts *httptest.Server, method, path, token string,
 func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
 	h, _, ts, tmp := newProjectTestHTTPServer(t)
 
-	// 0. /api/meta advertises protocol.CapProjects.
 	metaResp, metaBody := doProjectReq(t, ts, http.MethodGet, "/api/meta", "master-secret", nil)
 	if metaResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /api/meta = %d: %s", metaResp.StatusCode, string(metaBody))
@@ -191,7 +190,6 @@ func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
 		t.Fatalf("expected server capability %q in %v", protocol.CapProjects, meta.Capabilities)
 	}
 
-	// Prepare local repo + upstream bare repo.
 	upstreamBare := filepath.Join(tmp, "upstream.git")
 	_ = os.MkdirAll(upstreamBare, 0o755)
 	mustChannelGit(t, upstreamBare, nil, "init", "--bare", "-b", "main")
@@ -200,7 +198,6 @@ func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
 	mustChannelGit(t, localRepo, nil, "remote", "add", "origin", upstreamBare)
 	mustChannelGit(t, localRepo, nil, "push", "-u", "origin", "main")
 
-	// 1. Admin creates project with initial mount.
 	resp, raw := doProjectReq(t, ts, http.MethodPost, "/api/projects", "master-secret", map[string]any{
 		"id":   "alpha",
 		"name": "Alpha",
@@ -213,7 +210,6 @@ func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
 		t.Fatalf("POST /api/projects = %d: %s", resp.StatusCode, string(raw))
 	}
 
-	// Verify GET /api/projects, GET /api/projects/alpha, status, log, diff.
 	resp, raw = doProjectReq(t, ts, http.MethodGet, "/api/projects", "master-secret", nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"alpha"`) {
 		t.Fatalf("GET /api/projects = %d: %s", resp.StatusCode, string(raw))
@@ -227,22 +223,18 @@ func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
 		t.Fatalf("GET /api/projects/alpha/log = %d: %s", resp.StatusCode, string(raw))
 	}
 
-	// 2. Smart HTTP namespace isolation & auth matrix through HTTPServer.
 	gitURL := ts.URL + "/api/git/alpha.git"
 
-	// 2a. Unbound device token MUST get 403 on Smart HTTP.
 	repoA := filepath.Join(tmp, "repo-a")
 	mustChannelGit(t, tmp, nil, "clone", localRepo, repoA)
 	if _, err := runChannelGit(t, repoA, gitBearerEnv("dev-token-unbound"), "ls-remote", gitURL); err == nil {
 		t.Fatal("expected unbound device token to be rejected on /api/git/")
 	}
-	// Verify raw HTTP status is 403 (not 401/200) for unbound device token.
 	ubResp, _ := doProjectReq(t, ts, http.MethodGet, "/api/git/alpha.git/info/refs?service=git-upload-pack", "dev-token-unbound", nil)
 	if ubResp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for unbound device token on Smart HTTP, got %d", ubResp.StatusCode)
 	}
 
-	// 2b. Bound device token "dev-token-a" (node-a) CAN push to refs/nodes/node-a/* and fetch.
 	if err := os.WriteFile(filepath.Join(repoA, "node-a.txt"), []byte("from a\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -250,11 +242,9 @@ func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
 	mustChannelGit(t, repoA, nil, "commit", "-m", "node-a commit")
 	nodeASHA := mustChannelGit(t, repoA, nil, "rev-parse", "HEAD")
 
-	// Subscribe SSE events to verify OnPush emits project_synced.
 	subID, subCh := h.Subscribe()
 	defer h.Unsubscribe(subID)
 
-	// Connect peer node-b over WS with bound workspace so OnPush broadcasts project_sync_notify -> auto-fetch!
 	repoB := filepath.Join(tmp, "repo-b")
 	mustChannelGit(t, tmp, nil, "clone", localRepo, repoB)
 	agentB := node.NewAgent(node.AgentOptions{
@@ -280,7 +270,6 @@ func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
 
 	mustChannelGit(t, repoA, gitBearerEnv("dev-token-a"), "push", gitURL, "+refs/heads/main:refs/nodes/node-a/heads/main")
 
-	// Verify SSE project_synced event fired.
 	sawSynced := false
 	sseDeadline := time.After(3 * time.Second)
 	for !sawSynced {
@@ -294,7 +283,6 @@ func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
 		}
 	}
 
-	// Verify peer node-b automatically fetched node-a's commit over Smart HTTP after WS notify!
 	fetchDeadline := time.Now().Add(5 * time.Second)
 	for {
 		out, err := runChannelGit(t, repoB, nil, "rev-parse", "--verify", "refs/remotes/pebble/node-a/heads/main")
@@ -307,7 +295,6 @@ func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 
-	// 2c. Bound device token "dev-token-a" MUST be rejected pushing to node-b's namespace OR refs/upstream/*.
 	if out, err := runChannelGit(t, repoA, gitBearerEnv("dev-token-a"), "push", gitURL, "+refs/heads/main:refs/nodes/node-b/heads/main"); err == nil {
 		t.Fatalf("expected cross-namespace push rejected for node-a, got success: %s", out)
 	}
@@ -315,12 +302,10 @@ func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
 		t.Fatalf("expected refs/upstream push rejected for node-a, got success: %s", out)
 	}
 
-	// 2d. Even principalAdmin MUST be rejected pushing to refs/upstream/*.
 	if out, err := runChannelGit(t, repoA, gitBearerEnv("master-secret"), "push", gitURL, "+refs/heads/main:refs/upstream/heads/main"); err == nil {
 		t.Fatalf("expected refs/upstream push rejected even for admin, got success: %s", out)
 	}
 
-	// 2e. Device token with node scope is denied /api/projects*; wildcard device token is denied admin mutations.
 	resp, _ = doProjectReq(t, ts, http.MethodGet, "/api/projects", "dev-token-a", nil)
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for node-scoped device token on GET /api/projects, got %d", resp.StatusCode)
@@ -330,7 +315,6 @@ func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
 		t.Fatalf("expected 403 for wildcard device token on POST /api/projects, got %d", resp.StatusCode)
 	}
 
-	// 3. principalScoped (normal bot token): allow read + status + log + diff + sync; deny create/update/delete/attach/checkout/git.
 	botTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "coder"})
 	for _, tc := range []struct {
 		method string
@@ -360,7 +344,6 @@ func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
 		}
 	}
 
-	// 4. computer_use scoped token: DENY all /api/projects*, /api/git/*, and project_* node calls.
 	cuTok := h.IssueScopedToken(hub.ScopedTokenClaims{
 		BotID:    "coder",
 		TaskID:   "task-cu-1",
@@ -386,7 +369,6 @@ func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
 		}
 	}
 
-	// 5. Admin checkout endpoint creates a dual-remote checkout and registers workspace.
 	coDir := filepath.Join(tmp, "checked-out")
 	resp, raw = doProjectReq(t, ts, http.MethodPost, "/api/projects/alpha/checkout", "master-secret", map[string]any{
 		"nodeId":    "local",
@@ -408,7 +390,6 @@ func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
 func TestHTTPProjectsReviewRegressions(t *testing.T) {
 	h, _, ts, tmp := newProjectTestHTTPServer(t)
 
-	// Prepare local repo + peer node-b bound to project "secproj".
 	localRepo := filepath.Join(tmp, "sec-local")
 	initChannelRepo(t, localRepo, "a.txt", "v1\n")
 	repoB := filepath.Join(tmp, "sec-node-b")
@@ -448,7 +429,6 @@ func TestHTTPProjectsReviewRegressions(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 
-	// Regression 1a: wildcard principalDevice token MUST be denied all project_* RPC calls via /api/nodes/{id}/call.
 	for _, action := range []string{"project_probe", "project_sync", "project_attach", "project_checkout"} {
 		r, b := doProjectReq(t, ts, http.MethodPost, "/api/nodes/node-b/call", "dev-token-wild", map[string]any{
 			"action": action,
@@ -459,7 +439,6 @@ func TestHTTPProjectsReviewRegressions(t *testing.T) {
 		}
 	}
 
-	// Regression 1b: scoped bot calling project_sync CANNOT inject attacker relayUrl, credEnvVar, arbitrary path, or escalated autoFastForward.
 	t.Setenv("SUPER_SECRET_EXFIL", "top-secret-value")
 	trapHits := 0
 	trapSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -496,7 +475,6 @@ func TestHTTPProjectsReviewRegressions(t *testing.T) {
 		t.Fatalf("expected repoB pebble remote to use authoritative hub_mirror URL, got %q", pebbleURL)
 	}
 
-	// Regression 2: PATCH /api/projects/{id} partial updates preserve sibling fields across relay/upstream/sync.
 	resp, raw = doProjectReq(t, ts, http.MethodPost, "/api/projects", "master-secret", map[string]any{
 		"id":   "patchproj",
 		"name": "PatchProj",
@@ -524,21 +502,18 @@ func TestHTTPProjectsReviewRegressions(t *testing.T) {
 		t.Fatalf("create patchproj = %d: %s", resp.StatusCode, string(raw))
 	}
 
-	// Partial sync patch: only shadowWip=true; autoPush, autoFetch, intervalSec, autoFastForward must survive.
 	resp, raw = doProjectReq(t, ts, http.MethodPatch, "/api/projects/patchproj", "master-secret", map[string]any{
 		"sync": map[string]any{"shadowWip": true},
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("partial sync patch = %d: %s", resp.StatusCode, string(raw))
 	}
-	// Partial relay patch: only credEnvVar; mode/url/refNamespace must survive.
 	resp, raw = doProjectReq(t, ts, http.MethodPatch, "/api/projects/patchproj", "master-secret", map[string]any{
 		"relay": map[string]any{"credEnvVar": "NEW_RELAY_CRED"},
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("partial relay patch = %d: %s", resp.StatusCode, string(raw))
 	}
-	// Partial upstream patch: only credEnvVar; url/mirrorFetch/intervalSec must survive.
 	resp, raw = doProjectReq(t, ts, http.MethodPatch, "/api/projects/patchproj", "master-secret", map[string]any{
 		"upstream": map[string]any{"credEnvVar": "NEW_UP_CRED"},
 	})
@@ -563,7 +538,6 @@ func TestHTTPProjectsReviewRegressions(t *testing.T) {
 		t.Fatalf("partial sync patch clobbered sibling fields: %+v", pv.Config.Sync)
 	}
 
-	// Regression 3a: API rejects ${VAR} in relay.url and upstream.url with 400.
 	resp, raw = doProjectReq(t, ts, http.MethodPost, "/api/projects", "master-secret", map[string]any{
 		"id":       "envref-api",
 		"upstream": map[string]any{"url": "${SECRET_UPSTREAM}"},
@@ -578,7 +552,6 @@ func TestHTTPProjectsReviewRegressions(t *testing.T) {
 		t.Fatalf("expected 400 for API-submitted ${VAR} relay.url, got %d: %s", resp.StatusCode, string(raw))
 	}
 
-	// Regression 3b: Clearing pre-existing on-disk ${VAR} upstream via {"upstream":{"url":""}} clears BOTH memory and disk.
 	cfgPath := h.Config().ConfigPath
 	if err := config.UpdateRaw(h.Config(), func(rawCfg *config.HubConfig) error {
 		for i := range rawCfg.Projects {

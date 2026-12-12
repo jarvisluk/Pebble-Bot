@@ -78,7 +78,6 @@ internal fun ProjectDetailView(
     val effectiveDefaultBranch = cfg.defaultBranch.ifBlank { mirror?.defaultBranch.orEmpty() }
     val upstreamUpdatedAt = mirror?.upstream?.updatedAt.orEmpty()
 
-    // Back & Refresh Bar
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -116,7 +115,6 @@ internal fun ProjectDetailView(
         }
     }
 
-    // Header & Actions Card
     SectionCard {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -245,7 +243,6 @@ internal fun ProjectDetailView(
         }
     }
 
-    // Metadata Card
     SectionHeader(store.t("projectDetailTitle"))
     SectionCard {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -329,7 +326,6 @@ internal fun ProjectDetailView(
         }
     }
 
-    // Upstream Status Card
     mirror?.upstream?.let { up ->
         SectionHeader(store.t("projectUpstreamStatusTitle"))
         SectionCard {
@@ -409,7 +405,6 @@ internal fun ProjectDetailView(
         }
     }
 
-    // Mounted Nodes Card
     SectionHeader(
         title = store.t("projectMountsTitle"),
         trailing = {
@@ -523,7 +518,6 @@ internal fun ProjectDetailView(
         }
     }
 
-    // Branches & Nodes Sync Matrix Card
     val comparisons = mirror?.comparisons.orEmpty()
     val totalTags = (mirror?.upstream?.tags?.size ?: 0) + (mirror?.nodes?.sumOf { it.tags.size } ?: 0)
     val allWipRefs = mirror?.nodes.orEmpty().flatMap { node ->

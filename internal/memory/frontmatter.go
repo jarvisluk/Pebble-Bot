@@ -8,7 +8,6 @@ import (
 	"strings"
 )
 
-// Frontmatter stores the structured YAML metadata of a Pebble memory item file.
 type Frontmatter struct {
 	ID            string
 	Scope         string
@@ -29,8 +28,6 @@ type Frontmatter struct {
 	Why           string
 }
 
-// ParseMarkdownItem parses YAML frontmatter (delimited by ---) and Markdown body.
-// If no frontmatter is present, it returns an empty Frontmatter and the full text as body.
 func ParseMarkdownItem(raw string) (Frontmatter, string, bool) {
 	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
 	if !strings.HasPrefix(normalized, "---\n") {
@@ -66,7 +63,6 @@ func parseFrontmatterBlock(block string) Frontmatter {
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		// Indented list items (e.g. tags:\n  - foo) or nested Magpie sources blocks.
 		if strings.HasPrefix(rawLine, " ") || strings.HasPrefix(rawLine, "\t") {
 			if activeListKey == "tags" && strings.HasPrefix(trimmed, "-") {
 				val := parseYAMLScalar(strings.TrimSpace(strings.TrimPrefix(trimmed, "-")))
@@ -136,7 +132,6 @@ func parseFrontmatterBlock(block string) Frontmatter {
 	return fm
 }
 
-// RenderMarkdownItem renders a Pebble memory item to deterministic YAML frontmatter + Markdown body.
 func RenderMarkdownItem(fm Frontmatter, body string) string {
 	var b strings.Builder
 	b.WriteString("---\n")
@@ -217,7 +212,6 @@ func formatYAMLScalar(s string) string {
 		strings.EqualFold(s, "true") || strings.EqualFold(s, "false") ||
 		strings.EqualFold(s, "null") || strings.EqualFold(s, "~")
 	if !needsQuote {
-		// Quote strings that look like numbers or ISO timestamps so parsers keep them strings.
 		if _, err := strconv.ParseFloat(s, 64); err == nil {
 			needsQuote = true
 		}
@@ -304,7 +298,6 @@ func parseYAMLList(raw string) []string {
 	return out
 }
 
-// AtomicWriteFile writes data to path atomically via a same-directory temporary file and rename.
 func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {

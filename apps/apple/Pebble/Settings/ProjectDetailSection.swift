@@ -41,8 +41,6 @@ struct ProjectDetailSection: View {
         }
     }
 
-    // MARK: - Header & Navigation
-
     private var headerSection: some View {
         let colors = ProjectUI.statusColors(effectiveStatusKey, palette: p)
         let relayMode = item.config.effectiveRelay.effectiveMode
@@ -119,8 +117,6 @@ struct ProjectDetailSection: View {
             .padding(.vertical, 2)
         }
     }
-
-    // MARK: - Actions
 
     private var actionsSection: some View {
         Section {
@@ -208,8 +204,6 @@ struct ProjectDetailSection: View {
             .padding(.vertical, 2)
         }
     }
-
-    // MARK: - Metadata
 
     private var metadataSection: some View {
         let rootSha = (status?.rootCommit ?? item.config.rootCommit ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -315,8 +309,6 @@ struct ProjectDetailSection: View {
         }
     }
 
-    // MARK: - Mounted Nodes
-
     private var mountsSection: some View {
         Section {
             if item.mountList.isEmpty {
@@ -392,8 +384,6 @@ struct ProjectDetailSection: View {
         }
     }
 
-    // MARK: - Upstream Mirror Summary
-
     private func upstreamStatusSection(_ upstream: ProjectUpstreamMirrorState) -> some View {
         let branches = upstream.branches ?? []
         let tags = upstream.tags ?? []
@@ -433,8 +423,6 @@ struct ProjectDetailSection: View {
             Text(hub.t("projectUpstreamStatusTitle"))
         }
     }
-
-    // MARK: - Branches & Nodes Matrix
 
     private var branchesSection: some View {
         let comparisons = status?.comparisons ?? []
@@ -595,8 +583,6 @@ struct ProjectDetailSection: View {
             .controlSize(.mini)
         }
     }
-
-    // MARK: - WIP Refs & Tags
 
     private var hasAnyWipOrTags: Bool {
         (status?.nodes ?? []).contains(where: { !($0.wipRefs ?? []).isEmpty || !($0.tags ?? []).isEmpty })

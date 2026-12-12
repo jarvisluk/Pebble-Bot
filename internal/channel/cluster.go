@@ -54,11 +54,11 @@ type clusterNodeView struct {
 }
 
 type clusterMobileView struct {
-	DeviceID       string `json:"deviceId"`
-	Name           string `json:"name"`
-	Platform       string `json:"platform"`
-	ConnectedHost  string `json:"connectedHost,omitempty"`
-	LastSeenAt     string `json:"lastSeenAt,omitempty"`
+	DeviceID      string `json:"deviceId"`
+	Name          string `json:"name"`
+	Platform      string `json:"platform"`
+	ConnectedHost string `json:"connectedHost,omitempty"`
+	LastSeenAt    string `json:"lastSeenAt,omitempty"`
 }
 
 const (
@@ -150,8 +150,6 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 	return true, role, activeID, activeOnline
 }
 
-// evaluateFleetOwnership probes configured Host Group peers, records real peer
-// reachability, and applies cluster.FleetRuntime.Evaluate.
 func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 	selfHostID := s.selfHostID()
 	rt := s.fleetRuntime()
@@ -236,7 +234,6 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 		selfPriority, _, _, _ = s.hub.ClusterSyncSnapshot()
 	}
 
-	// Build active bot badges per target device.
 	botsByDevice := make(map[string][]clusterBotBadge)
 	if s.hub != nil {
 		if bots, err := s.hub.Status(""); err == nil {
@@ -499,7 +496,7 @@ func (s *HTTPServer) handleSyncConflictResolve(w http.ResponseWriter, r *http.Re
 	}
 	conflictID := strings.TrimSpace(r.PathValue("id"))
 	var body struct {
-		Action string `json:"action"` // keep_local | keep_conflict | keep_both
+		Action string `json:"action"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})

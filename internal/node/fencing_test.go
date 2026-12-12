@@ -97,7 +97,6 @@ func TestRemoteNodeStampsDispatchSeqAndIgnoresStaleCancel(t *testing.T) {
 		},
 	}
 
-	// Turn 1 (DispatchSeq=1): verify status, chunk, tool_use, done all carry DispatchSeq=1.
 	if err := reg.StartAgentTask(context.Background(), "fence-node", AgentStartRequest{
 		TaskID:      "tsk-fence-1",
 		DispatchSeq: 1,
@@ -140,7 +139,6 @@ func TestRemoteNodeStampsDispatchSeqAndIgnoresStaleCancel(t *testing.T) {
 		t.Fatalf("missing expected stamped event types: status=%v chunk=%v tool=%v done=%v", sawStatus, sawChunk, sawTool, sawDone)
 	}
 
-	// Turn 2 (DispatchSeq=2): stale cancel with DispatchSeq=1 MUST be ignored by the node.
 	if err := reg.SendAgentTask(context.Background(), "fence-node", AgentSendRequest{
 		TaskID:      "tsk-fence-1",
 		DispatchSeq: 2,
@@ -157,7 +155,6 @@ func TestRemoteNodeStampsDispatchSeqAndIgnoresStaleCancel(t *testing.T) {
 	if err := reg.CancelAgentTaskWithDispatch(context.Background(), "fence-node", "tsk-fence-1", 1, "stale cancel from turn 1"); err != nil {
 		t.Fatalf("CancelAgentTaskWithDispatch stale: %v", err)
 	}
-	// Give the node time to process the stale cancel frame; turn 2 must NOT abort.
 	select {
 	case ev := <-errCh:
 		t.Fatalf("stale cancel with DispatchSeq=1 cancelled turn 2: %+v", ev)
@@ -176,7 +173,6 @@ func TestRemoteNodeStampsDispatchSeqAndIgnoresStaleCancel(t *testing.T) {
 		t.Fatal("timed out waiting for turn 2 done")
 	}
 
-	// Turn 3 (DispatchSeq=3): matching cancel with DispatchSeq=3 cancels cleanly and stamps error with DispatchSeq=3.
 	if err := reg.SendAgentTask(context.Background(), "fence-node", AgentSendRequest{
 		TaskID:      "tsk-fence-1",
 		DispatchSeq: 3,
@@ -227,7 +223,6 @@ func TestRemoteNodeSupersededTurnCannotCorruptNewerTurn(t *testing.T) {
 				cbMu.Unlock()
 				close(turn1Entered)
 				<-ctx.Done()
-				// Even if a misbehaving harness ignores ctx.Done and tries returning a session/result:
 				return &harness.TurnResult{
 					BotID:     opts.Bot.ID,
 					SessionID: "stale-turn1-session",
@@ -294,7 +289,6 @@ func TestRemoteNodeSupersededTurnCannotCorruptNewerTurn(t *testing.T) {
 	}
 	<-turn1Entered
 
-	// Dispatch newer turn (DispatchSeq=2) while turn 1 is still active on the node.
 	if err := reg.SendAgentTask(context.Background(), "supersede-node", AgentSendRequest{
 		TaskID:      "tsk-sup",
 		DispatchSeq: 2,
@@ -308,7 +302,6 @@ func TestRemoteNodeSupersededTurnCannotCorruptNewerTurn(t *testing.T) {
 		t.Fatal("timed out waiting for turn 2 to start after superseding turn 1")
 	}
 
-	// Fire a trailing rogue callback captured from turn 1 while turn 2 is running.
 	cbMu.Lock()
 	rogue := staleOnText
 	gotT2Sess := turn2SessionID
@@ -377,7 +370,6 @@ func TestRegistryDropsStaleDispatchSeqEventsAndAllowsLegacyZero(t *testing.T) {
 		t.Fatalf("StartAgentTask: %v", err)
 	}
 
-	// Verify start frame carries dispatchSeq=2.
 	startFrame, err := wsc.readFrame(ctx)
 	if err != nil || startFrame.Type != FrameAgentStart {
 		t.Fatalf("expected agent_start frame, got %+v err=%v", startFrame, err)
@@ -387,7 +379,6 @@ func TestRegistryDropsStaleDispatchSeqEventsAndAllowsLegacyZero(t *testing.T) {
 		t.Fatalf("expected AgentStartRequest.DispatchSeq=2, got %+v err=%v", startReq, err)
 	}
 
-	// Inject stale chunk and stale terminal error from DispatchSeq=1.
 	for _, staleEvt := range []AgentEvent{
 		{TaskID: "tsk-raw", DispatchSeq: 1, Type: AgentEventChunk, Chunk: "stale-chunk"},
 		{TaskID: "tsk-raw", DispatchSeq: 1, Type: AgentEventError, Error: "stale-error"},
@@ -398,7 +389,6 @@ func TestRegistryDropsStaleDispatchSeqEventsAndAllowsLegacyZero(t *testing.T) {
 		}
 	}
 
-	// Inject legacy event with DispatchSeq=0 (must be allowed for backward compatibility).
 	if err := wsc.writeFrame(ctx, FrameAgentEvent, AgentEvent{
 		TaskID: "tsk-raw",
 		Type:   AgentEventChunk,
@@ -407,7 +397,6 @@ func TestRegistryDropsStaleDispatchSeqEventsAndAllowsLegacyZero(t *testing.T) {
 		t.Fatalf("write legacy zero event: %v", err)
 	}
 
-	// Inject matching terminal done with DispatchSeq=2 (proves stale error did not delete task entry).
 	if err := wsc.writeFrame(ctx, FrameAgentEvent, AgentEvent{
 		TaskID:      "tsk-raw",
 		DispatchSeq: 2,
@@ -468,14 +457,12 @@ func TestRegistryOfflineCancelWithStaleDispatchSeqPreservesActiveTask(t *testing
 	}
 	_, _ = wsc.readFrame(ctx)
 
-	// Drop WS so node enters grace (wsc == nil) with active task at DispatchSeq=2.
 	wsc.closeNormal("temp drop")
 	waitForNodeCondition(t, 3*time.Second, func() bool {
 		info, ok := reg.Get("grace-fence-node")
 		return ok && info.Reconnecting
 	}, "grace-fence-node in grace")
 
-	// Stale cancel with DispatchSeq=1 MUST NOT tear down task at DispatchSeq=2.
 	if err := reg.CancelAgentTaskWithDispatch(ctx, "grace-fence-node", "tsk-grace-fence", 1, "stale cancel"); err != nil {
 		t.Fatalf("CancelAgentTaskWithDispatch stale: %v", err)
 	}
@@ -490,7 +477,6 @@ func TestRegistryOfflineCancelWithStaleDispatchSeqPreservesActiveTask(t *testing
 		t.Fatal("expected active task at DispatchSeq=2 to remain intact after stale offline cancel")
 	}
 
-	// Matching cancel with DispatchSeq=2 tears down locally and notifies error.
 	if err := reg.CancelAgentTaskWithDispatch(ctx, "grace-fence-node", "tsk-grace-fence", 2, "real cancel"); err != nil {
 		t.Fatalf("CancelAgentTaskWithDispatch matching: %v", err)
 	}

@@ -6,7 +6,6 @@ import (
 	"time"
 )
 
-// TransportClass describes the network path characteristics for adaptive QoS initial bounds.
 type TransportClass string
 
 const (
@@ -16,7 +15,6 @@ const (
 	TransportWAN       TransportClass = "wan"
 )
 
-// PresetBitrateBounds returns the (floor, initial, ceiling) bitrates in kbps for a video preset tier.
 func PresetBitrateBounds(preset string) (floorKbps, initialKbps, ceilingKbps int) {
 	switch strings.ToLower(strings.TrimSpace(preset)) {
 	case "ultra":
@@ -34,8 +32,6 @@ func PresetBitrateBounds(preset string) (floorKbps, initialKbps, ceilingKbps int
 	}
 }
 
-// InitialAutoProfile computes conservative auto-mode starting tier, initial bitrate,
-// maximum allowed preset, and maximum bitrate ceiling for a given transport class.
 func InitialAutoProfile(transport TransportClass, maxViewportDim int) (preset string, initialKbps int, maxPreset string, maxCeilingKbps int) {
 	switch transport {
 	case TransportTailcat:
@@ -52,7 +48,6 @@ func InitialAutoProfile(transport TransportClass, maxViewportDim int) (preset st
 	}
 }
 
-// QoSOptions configures a per-viewer QoSController.
 type QoSOptions struct {
 	RequestedPreset string
 	Transport       TransportClass
@@ -60,7 +55,6 @@ type QoSOptions struct {
 	Now             func() time.Time
 }
 
-// QoSFeedback carries client-reported telemetry from qos_feedback JSON messages.
 type QoSFeedback struct {
 	RTTMs         float64 `json:"rttMs"`
 	DecodeMs      float64 `json:"decodeMs"`
@@ -69,7 +63,6 @@ type QoSFeedback struct {
 	QueueDepth    int     `json:"queueDepth"`
 }
 
-// QoSAction reports a bitrate and/or preset tier transition recommended by QoSController.
 type QoSAction struct {
 	BitrateChanged bool
 	NewBitrateKbps int
@@ -93,10 +86,6 @@ const (
 	qosSlowWritesForAction = 3
 )
 
-// QoSController implements RustDesk-inspired bitrate-first adaptive QoS for a single viewer.
-// It starts conservatively (auto: 3 Mbps @ 30fps on WAN/Tailscale, 2.5 Mbps on Tailcat, 4 Mbps on LAN),
-// ignores Frame #1 IDR and isolated write jitter (<800ms), backs off bitrate in 25% steps before
-// stepping down preset tier, and smoothly ramps bitrate/preset up during healthy streaming.
 type QoSController struct {
 	mu                 sync.Mutex
 	nowFn              func() time.Time
@@ -120,7 +109,6 @@ type QoSController struct {
 	lastClientBadAt    time.Time
 }
 
-// NewQoSController constructs a QoSController initialized according to opts.
 func NewQoSController(opts QoSOptions) *QoSController {
 	nowFn := opts.Now
 	if nowFn == nil {
@@ -179,7 +167,6 @@ func (c *QoSController) tierBoundsLocked() (floorKbps, initKbps, ceilKbps int) {
 	if c.maxCeilingKbps > 0 && ceilKbps > c.maxCeilingKbps {
 		ceilKbps = c.maxCeilingKbps
 	}
-	// On LAN auto-mode, allow medium to step up to high after 3s smooth streaming at 4 Mbps.
 	if c.autoMode && c.transport == TransportLAN && c.curPreset == "medium" && ceilKbps > 4000 {
 		ceilKbps = 4000
 	}
@@ -192,35 +179,30 @@ func (c *QoSController) tierBoundsLocked() (floorKbps, initKbps, ceilKbps int) {
 	return floorKbps, initKbps, ceilKbps
 }
 
-// CurrentPreset returns the active preset tier name.
 func (c *QoSController) CurrentPreset() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.curPreset
 }
 
-// CurrentBitrateKbps returns the active target bitrate in kbps.
 func (c *QoSController) CurrentBitrateKbps() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.curBitrateKbps
 }
 
-// Transport returns the configured TransportClass.
 func (c *QoSController) Transport() TransportClass {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.transport
 }
 
-// IsAuto reports whether the controller is running in adaptive auto preset mode.
 func (c *QoSController) IsAuto() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.autoMode
 }
 
-// SetProfile updates the requested preset ("auto" or explicit tier) and optional viewport max dimension.
 func (c *QoSController) SetProfile(requestedPreset string, maxViewportDim int) QoSAction {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -235,8 +217,6 @@ func (c *QoSController) SetProfile(requestedPreset string, maxViewportDim int) Q
 	}
 }
 
-// OnFrameWrite records the duration of writing one video frame to the viewer's WebSocket
-// and returns any recommended bitrate or preset tier adjustment.
 func (c *QoSController) OnFrameWrite(writeDur time.Duration, isKey bool, frameBytes int) QoSAction {
 	_ = isKey
 	_ = frameBytes
@@ -245,7 +225,6 @@ func (c *QoSController) OnFrameWrite(writeDur time.Duration, isKey bool, frameBy
 
 	now := c.now()
 	c.framesWritten++
-	// Always ignore Frame #1 (initial IDR cold-start write) for congestion scoring.
 	if c.framesWritten == 1 {
 		if c.healthySince.IsZero() {
 			c.healthySince = now
@@ -297,7 +276,6 @@ func (c *QoSController) OnFrameWrite(writeDur time.Duration, isKey bool, frameBy
 	return QoSAction{}
 }
 
-// OnClientFeedback incorporates periodic client qos_feedback telemetry.
 func (c *QoSController) OnClientFeedback(fb QoSFeedback) QoSAction {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -330,7 +308,6 @@ func (c *QoSController) OnClientFeedback(fb QoSFeedback) QoSAction {
 	return QoSAction{}
 }
 
-// OnCongestionSignal handles an explicit congestion notification (e.g., subscriber queue drop).
 func (c *QoSController) OnCongestionSignal() QoSAction {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -365,7 +342,6 @@ func (c *QoSController) applyBackoffLocked(now time.Time) QoSAction {
 		}
 	}
 
-	// Already pinned at the current tier's floor: wait qosFloorStepDownHold before switching preset tier.
 	if c.atFloorSince.IsZero() {
 		c.atFloorSince = now
 		return QoSAction{}

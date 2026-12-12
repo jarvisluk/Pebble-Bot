@@ -60,7 +60,6 @@ func TestRemoteAgentFollowUpRefreshesExtraEnvAndEnforcesP1Security(t *testing.T)
 	})
 	defer agent.Close()
 
-	// Turn 1: pass allowlisted + dangerous env vars + context file.
 	agent.handleAgentStart(AgentStartRequest{
 		TaskID:       "task-followup",
 		BotID:        "bot-a",
@@ -70,19 +69,18 @@ func TestRemoteAgentFollowUpRefreshesExtraEnvAndEnforcesP1Security(t *testing.T)
 		MCPHubURL:    "http://127.0.0.1:9999",
 		ContextFiles: []AgentContextFile{{Path: "info.txt", Content: "secret context"}},
 		ExtraEnv: map[string]string{
-			"PEBBLE_API_TOKEN":            "pbl_s_turn1_tok",
-			"PEBBLE_HOP":                  "1",
-			"LD_PRELOAD":                  "/tmp/evil.so",
-			"DYLD_INSERT_LIBRARIES":       "/tmp/evil.dylib",
-			"NODE_OPTIONS":                "--require=/tmp/evil.js",
-			"PATH":                        "/tmp/evil-bin",
-			"CLAUDE_CONFIG_DIR":           "/tmp/evil-claude",
+			"PEBBLE_API_TOKEN":              "pbl_s_turn1_tok",
+			"PEBBLE_HOP":                    "1",
+			"LD_PRELOAD":                    "/tmp/evil.so",
+			"DYLD_INSERT_LIBRARIES":         "/tmp/evil.dylib",
+			"NODE_OPTIONS":                  "--require=/tmp/evil.js",
+			"PATH":                          "/tmp/evil-bin",
+			"CLAUDE_CONFIG_DIR":             "/tmp/evil-claude",
 			"AGENT_BROWSER_EXECUTABLE_PATH": "/tmp/evil-browser",
-			"AGENT_BROWSER_PROFILE":       "/tmp/evil-profile",
+			"AGENT_BROWSER_PROFILE":         "/tmp/evil-profile",
 		},
 	})
 
-	// Turn 2 (R-5): send fresh scoped token in AgentSendRequest.ExtraEnv.
 	agent.handleAgentSend(AgentSendRequest{
 		TaskID: "task-followup",
 		Prompt: "turn 2",
@@ -93,7 +91,6 @@ func TestRemoteAgentFollowUpRefreshesExtraEnvAndEnforcesP1Security(t *testing.T)
 		},
 	})
 
-	// Turn 3 (P1-1): omit PEBBLE_API_TOKEN completely -> must NOT fall back to agent.Token!
 	agent.handleAgentStart(AgentStartRequest{
 		TaskID:    "task-notok",
 		BotID:     "bot-a",
@@ -110,7 +107,6 @@ func TestRemoteAgentFollowUpRefreshesExtraEnvAndEnforcesP1Security(t *testing.T)
 		t.Fatalf("expected 3 harness turns, got %d", len(calls))
 	}
 
-	// Verify Turn 1 allowlist + context cleanup.
 	turn1 := calls[0]
 	if turn1.ExtraEnv["PEBBLE_API_TOKEN"] != "pbl_s_turn1_tok" || turn1.MCPEnv["PEBBLE_API_TOKEN"] != "pbl_s_turn1_tok" {
 		t.Fatalf("Turn 1 token mismatch: extra=%v mcp=%v", turn1.ExtraEnv, turn1.MCPEnv)
@@ -123,7 +119,6 @@ func TestRemoteAgentFollowUpRefreshesExtraEnvAndEnforcesP1Security(t *testing.T)
 			t.Fatalf("dangerous env var %q bypassed ExtraEnv allowlist: %v", blocked, turn1.ExtraEnv)
 		}
 	}
-	// Context file path in Turn 1 prompt must have been cleaned up on exit and never live in predictable /tmp/pebble-node-context/<taskID>.
 	for _, line := range strings.Split(turn1.Prompt, "\n") {
 		if strings.HasSuffix(strings.TrimSpace(line), "info.txt") {
 			p := strings.TrimSpace(line)
@@ -136,7 +131,6 @@ func TestRemoteAgentFollowUpRefreshesExtraEnvAndEnforcesP1Security(t *testing.T)
 		}
 	}
 
-	// Verify Turn 2 refreshed PEBBLE_API_TOKEN and stripped NODE_OPTIONS.
 	turn2 := calls[1]
 	if turn2.ExtraEnv["PEBBLE_API_TOKEN"] != "pbl_s_turn2_fresh_tok" || turn2.MCPEnv["PEBBLE_API_TOKEN"] != "pbl_s_turn2_fresh_tok" {
 		t.Fatalf("Turn 2 did not refresh scoped token: extra=%v mcp=%v", turn2.ExtraEnv, turn2.MCPEnv)
@@ -145,7 +139,6 @@ func TestRemoteAgentFollowUpRefreshesExtraEnvAndEnforcesP1Security(t *testing.T)
 		t.Fatalf("Turn 2 leaked blocked NODE_OPTIONS: %v", turn2.ExtraEnv)
 	}
 
-	// Verify Turn 3 never fell back to agent's own node token.
 	turn3 := calls[2]
 	if turn3.ExtraEnv["PEBBLE_API_TOKEN"] != "" || turn3.MCPEnv["PEBBLE_API_TOKEN"] != "" {
 		t.Fatalf("node agent leaked a.token fallback into harness: extra=%v mcp=%v", turn3.ExtraEnv, turn3.MCPEnv)
@@ -155,7 +148,6 @@ func TestRemoteAgentFollowUpRefreshesExtraEnvAndEnforcesP1Security(t *testing.T)
 func TestOpenPermHardeningCrossOSAndDesktopThumbRegistration(t *testing.T) {
 	t.Parallel()
 
-	// R-7: PermDesktop allows ONLY url.Parse-validated http/https/mailto with app == "".
 	for _, allowed := range []string{
 		`{"target":"https://example.com/path?a=1"}`,
 		`{"target":"http://localhost:8080"}`,
@@ -185,14 +177,12 @@ func TestOpenPermHardeningCrossOSAndDesktopThumbRegistration(t *testing.T) {
 			}
 		}
 	}
-	// OpenTarget must also reject single-colon dangerous schemes directly.
 	for _, bad := range []string{"file:/etc/passwd", "ms-msdt:/id", "search-ms:query=foo", "applescript://com.apple.scripteditor"} {
 		if err := OpenTarget(context.Background(), bad, "", ""); err == nil {
 			t.Fatalf("expected OpenTarget(%q) to fail", bad)
 		}
 	}
 
-	// P1-2: desktop_thumb must be registered under PermDesktop in RequiredPerm and Agent.execute.
 	if perm, err := RequiredPerm("desktop_thumb"); err != nil || perm != PermDesktop {
 		t.Fatalf("RequiredPerm(desktop_thumb) = (%q, %v), want PermDesktop", perm, err)
 	}
@@ -257,7 +247,6 @@ func TestNodeAuthBlocksOfflineAdminTakeoverDotIDsAndEnforcesAllowedNodeID(t *tes
 		return c, ack
 	}
 
-	// 1. Reject "." and ".." node IDs everywhere.
 	for _, badID := range []string{".", ".."} {
 		if IsValidNodeID(badID) {
 			t.Fatalf("IsValidNodeID(%q) = true, want false", badID)
@@ -272,7 +261,6 @@ func TestNodeAuthBlocksOfflineAdminTakeoverDotIDsAndEnforcesAllowedNodeID(t *tes
 		}
 	}
 
-	// 2. Register an APIToken (admin) node, then disconnect it -> device token MUST NOT hijack it while offline!
 	cAdmin, ackAdmin := dial("", "", "admin-mac")
 	if !ackAdmin.OK {
 		t.Fatalf("admin node registration failed: %+v", ackAdmin)
@@ -286,7 +274,6 @@ func TestNodeAuthBlocksOfflineAdminTakeoverDotIDsAndEnforcesAllowedNodeID(t *tes
 		t.Fatalf("device token hijacked offline APIToken node admin-mac: %+v", ackHijack)
 	}
 
-	// 3. AllowedNodeID restricts a device token to its bound node ID.
 	cWrong, ackWrong := dial("dev-tok-bound", "studio-only", "other-host")
 	cWrong.CloseNow()
 	if ackWrong.OK {
@@ -298,7 +285,6 @@ func TestNodeAuthBlocksOfflineAdminTakeoverDotIDsAndEnforcesAllowedNodeID(t *tes
 		t.Fatalf("device token with AllowedNodeID=studio-only failed to register studio-only: %+v", ackRight)
 	}
 
-	// 4. Registry.Call on PermDesktop-only node rejects open with local path or app.
 	if _, _, err := reg.Call(context.Background(), "studio-only", "open", map[string]string{"target": "/etc/passwd"}, time.Second); err == nil {
 		t.Fatal("expected Registry.Call open local path to fail on PermDesktop-only node")
 	}

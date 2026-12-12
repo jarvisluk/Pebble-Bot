@@ -32,7 +32,6 @@ struct StageRippleView: View {
     @State private var landingMember: BotTask?
     @State private var landRemoveWorktree = true
 
-    // Add Member sheet state
     @State private var showAddMember = false
     @State private var addAlias = ""
     @State private var addRole = "worker"
@@ -44,7 +43,6 @@ struct StageRippleView: View {
     @State private var addingMember = false
     @State private var addErr = ""
 
-    // Switch Model sheet state
     @State private var switchingMember: BotTask?
     @State private var switchHarness = ""
     @State private var switchModel = ""
@@ -52,7 +50,6 @@ struct StageRippleView: View {
     @State private var switchingBusy = false
     @State private var switchErr = ""
 
-    // Graph replay state
     @State private var graphStep: Int = 0
     @State private var graphPlaying = false
 
@@ -229,8 +226,6 @@ struct StageRippleView: View {
         }
     }
 
-    // MARK: Header
-
     private func headerSection(fill: Color) -> some View {
         let r = ripple
         let status = r?.status ?? "active"
@@ -341,8 +336,6 @@ struct StageRippleView: View {
         .padding(.top, 12)
         .padding(.bottom, 10)
     }
-
-    // MARK: Board Tab
 
     private func boardSection(fill: Color) -> some View {
         let filterAliases: [String] = ["coordinator"] + members.compactMap { m in
@@ -497,8 +490,6 @@ struct StageRippleView: View {
                 .strokeBorder(isSystem ? p.s2 : Color.clear, lineWidth: 0.5)
         )
     }
-
-    // MARK: Members Tab
 
     private func membersSection(fill: Color) -> some View {
         ScrollView {
@@ -670,8 +661,6 @@ struct StageRippleView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(fill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
-
-    // MARK: Graph Tab
 
     private struct GraphNode: Identifiable {
         let id: String
@@ -872,8 +861,6 @@ struct StageRippleView: View {
             .frame(maxWidth: .infinity)
         }
     }
-
-    // MARK: Sheets
 
     private var addMemberSheet: some View {
         let forkChoices: [(String, String)] = [("", hub.t("rippleMemberForkNone"))] + members.compactMap { m in
@@ -1112,8 +1099,6 @@ struct StageRippleView: View {
         }
         .hubSheetFrame(width: 440, height: 280)
     }
-
-    // MARK: Actions & Data
 
     private func authorLabel(_ post: RipplePost) -> String {
         switch post.authorKind {

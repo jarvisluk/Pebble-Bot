@@ -48,7 +48,6 @@ func TestExtractTokenFromLink(t *testing.T) {
 }
 
 func TestWaitForPingBackoffAndCancel(t *testing.T) {
-	// 1. Fast errors must back off (not busy-spin) and return the last ping error on deadline.
 	var calls atomic.Int32
 	wantErr := errors.New("derp unreachable")
 	err := waitForPing(context.Background(), 120*time.Millisecond, 40*time.Millisecond, func(context.Context) error {
@@ -62,7 +61,6 @@ func TestWaitForPingBackoffAndCancel(t *testing.T) {
 		t.Fatalf("expected bounded retry count (2..6) with timer backoff, got %d", got)
 	}
 
-	// 2. Context cancellation during backoff sleep returns immediately.
 	ctx, cancel := context.WithCancel(context.Background())
 	pinged := make(chan struct{}, 1)
 	start := time.Now()
@@ -84,7 +82,6 @@ func TestWaitForPingBackoffAndCancel(t *testing.T) {
 		t.Fatalf("waitForPing took %v to cancel during backoff", elapsed)
 	}
 
-	// 3. Succeeds immediately once pingFn returns nil.
 	var attempts atomic.Int32
 	err = waitForPing(context.Background(), 2*time.Second, 10*time.Millisecond, func(context.Context) error {
 		if attempts.Add(1) < 2 {
@@ -109,7 +106,6 @@ func TestConnectInvalidAndCancelled(t *testing.T) {
 }
 
 func TestServeForwardAndIdentityPersistence(t *testing.T) {
-	// Echo backend server.
 	backendLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen backend: %v", err)
@@ -176,7 +172,6 @@ func TestServeForwardAndIdentityPersistence(t *testing.T) {
 		t.Fatal("ServeForward did not stop after cancel")
 	}
 
-	// Identity load/save round-trip and permission check.
 	dir := t.TempDir()
 	idPath := filepath.Join(dir, "sub", "identity.json")
 	id1, err := loadIdentity(idPath)

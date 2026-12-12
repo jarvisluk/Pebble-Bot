@@ -101,7 +101,6 @@ func TestMagpieDetectImportAndCoexistenceSnapshot(t *testing.T) {
 	})
 	ctx := context.Background()
 
-	// 1. DetectMagpieMemory
 	det := ms.DetectMagpieMemory(ctx)
 	if !det.Installed || !det.HasLegacyItems || det.LegacyCount != 4 {
 		t.Fatalf("unexpected Magpie detection: %+v", det)
@@ -110,7 +109,6 @@ func TestMagpieDetectImportAndCoexistenceSnapshot(t *testing.T) {
 		t.Fatalf("unexpected HarnessHasMagpieMemory results for %+v", det.InjectedHarnesses)
 	}
 
-	// 2. Import bots_only mode migrates #bot:ops, skips global & unrelated, blocks secret.
 	impBots, err := ms.ImportFromMagpie(ctx, ImportOpts{Mode: "bots_only"})
 	if err != nil {
 		t.Fatalf("ImportFromMagpie bots_only failed: %v", err)
@@ -119,7 +117,6 @@ func TestMagpieDetectImportAndCoexistenceSnapshot(t *testing.T) {
 		t.Fatalf("unexpected bots_only import result: %+v", impBots)
 	}
 
-	// 3. Re-running with Mode="all" skips already-imported bot item (idempotent) and imports global active item.
 	impAll, err := ms.ImportFromMagpie(ctx, ImportOpts{Mode: "all"})
 	if err != nil {
 		t.Fatalf("ImportFromMagpie all failed: %v", err)
@@ -131,7 +128,6 @@ func TestMagpieDetectImportAndCoexistenceSnapshot(t *testing.T) {
 		t.Fatalf("expected source_author=magpie_import, got %q", impAll.Items[0].SourceAuthor)
 	}
 
-	// 4. Seed a native Pebble global item, USER.md, global/bot MEMORY.md, and recent + stale daily logs.
 	nativeGlobal, err := ms.Save(ctx, SaveReq{
 		Scope: ScopeGlobal, Kind: KindRule,
 		Title: "Native Pebble Team Rule", Text: "Always keep tests green before merging.",
@@ -158,7 +154,6 @@ func TestMagpieDetectImportAndCoexistenceSnapshot(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// Stale daily log (> 48h old) must not appear in 48h daily headings.
 	if _, err := ms.Save(ctx, SaveReq{
 		Scope: ScopeBot, BotID: "ops", Daily: true, Date: "2026-11-20",
 		Title: "Ancient Task", Text: "Very old task.",
@@ -166,10 +161,6 @@ func TestMagpieDetectImportAndCoexistenceSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 5. Snapshot with Coexistence="auto" + Magpie-injected harness ("claude"):
-	//    - MUST include USER.md, Native Pebble global item, bot MEMORY.md, recent 48h heading
-	//    - MUST OMIT global magpie_import item ("Prefer short direct replies...")
-	//    - MUST append 2-line single-source boundary directive & privateSessions notice
 	snapAuto, err := ms.BuildSnapshot(ctx, SnapshotOpts{
 		BotID:           "ops",
 		Harness:         "claude",
@@ -200,7 +191,6 @@ func TestMagpieDetectImportAndCoexistenceSnapshot(t *testing.T) {
 		t.Fatalf("expected vendor-neutral boundary directive without magpie mention:\n%s", snapAuto)
 	}
 
-	// Deterministic check: calling twice with same inputs yields byte-for-byte identical snapshot.
 	snapAuto2, _ := ms.BuildSnapshot(ctx, SnapshotOpts{
 		BotID: "ops", Harness: "claude", PrivateSessions: true, Coexistence: CoexistenceAuto, MaxChars: 4000, Now: now,
 	})
@@ -208,7 +198,6 @@ func TestMagpieDetectImportAndCoexistenceSnapshot(t *testing.T) {
 		t.Fatal("expected BuildSnapshot output to be deterministic")
 	}
 
-	// Search hot path omits Magpie detection metadata.
 	listResp, err := ms.Search(ctx, SearchOpts{Scope: ScopeGlobal, Limit: 10})
 	if err != nil {
 		t.Fatal(err)
@@ -217,9 +206,6 @@ func TestMagpieDetectImportAndCoexistenceSnapshot(t *testing.T) {
 		t.Fatalf("expected Search() hot path to omit Magpie metadata, got %+v", listResp.Magpie)
 	}
 
-	// Under isolated coexistence (canonical mode shared with Web/Apple/Android/Hub),
-	// imported global items are NOT omitted even on a Magpie-injected harness like "claude",
-	// and StatusSummary reports coexistence="isolated".
 	if got := NormalizeCoexistence("isolated"); got != CoexistenceIsolated {
 		t.Fatalf("NormalizeCoexistence(\"isolated\") = %q, want %q", got, CoexistenceIsolated)
 	}
@@ -241,7 +227,6 @@ func TestMagpieDetectImportAndCoexistenceSnapshot(t *testing.T) {
 		t.Fatalf("unexpected auto coexistence directive under isolated mode:\n%s", snapIsolated)
 	}
 
-	// Legacy pebble_only alias remains compatible.
 	snapPebbleOnly, err := ms.BuildSnapshot(ctx, SnapshotOpts{
 		BotID: "ops", Harness: "pi", Coexistence: CoexistencePebbleOnly, MaxChars: 4000, Now: now,
 	})
@@ -260,7 +245,6 @@ func TestDreamConsolidationGuardsCursorAndFlush(t *testing.T) {
 	now := time.Date(2026, 11, 27, 23, 0, 0, 0, time.UTC)
 	ms.clock = func() time.Time { return now }
 
-	// Seed a pinned item (must not be mutated by Dream), a replaceable item, and a dismissed item.
 	pinTrue := true
 	pinned, err := ms.Save(ctx, SaveReq{
 		Scope: ScopeBot, BotID: "dev", Kind: KindRule, Pin: &pinTrue,
@@ -287,7 +271,6 @@ func TestDreamConsolidationGuardsCursorAndFlush(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// BuildDreamPrompt & ParseDreamPlan (with markdown JSON fence).
 	prompt := BuildDreamPrompt(DreamPromptInput{
 		Scope:          ScopeBot,
 		BotID:          "dev",
@@ -324,25 +307,21 @@ func TestDreamConsolidationGuardsCursorAndFlush(t *testing.T) {
 		t.Fatalf("unexpected DreamApplyResult: %+v", applied)
 	}
 
-	// Verify pinned item stayed active.
 	pinnedAfter, err := ms.Get(ctx, GetOpts{ID: pinned.Item.ID})
 	if err != nil || pinnedAfter.Item.Status != StatusActive {
 		t.Fatalf("expected pinned item to remain active, got %+v err=%v", pinnedAfter, err)
 	}
 
-	// Verify old fact was marked superseded with superseded_by pointing to replacement.
 	oldAfter, err := ms.Get(ctx, GetOpts{ID: oldFact.Item.ID})
 	if err != nil || oldAfter.Item.Status != StatusSuperseded || oldAfter.Item.SupersededBy == "" {
 		t.Fatalf("expected old fact to be superseded, got %+v err=%v", oldAfter, err)
 	}
 
-	// Verify global inferred item was saved as status=candidate and source_author=dream.
 	candList, err := ms.Search(ctx, SearchOpts{Scope: ScopeGlobal, Status: StatusCandidate})
 	if err != nil || len(candList.Items) != 1 || candList.Items[0].SourceAuthor != AuthorDream {
 		t.Fatalf("expected 1 global candidate item from dream, got %+v err=%v", candList, err)
 	}
 
-	// Verify MEMORY.md rebuilt and dreams/2026-11-27.md written.
 	idx, err := ms.ReadIndex(ctx, ScopeBot, "dev")
 	if err != nil || idx.Lines == 0 || idx.Lines > BotIndexMaxLines || !strings.Contains(idx.Content, "API Port") {
 		t.Fatalf("unexpected rebuilt bot MEMORY.md: %+v err=%v", idx, err)
@@ -352,7 +331,6 @@ func TestDreamConsolidationGuardsCursorAndFlush(t *testing.T) {
 		t.Fatalf("unexpected dream audit diary: %+v err=%v", diary, err)
 	}
 
-	// DreamCursor round-trip via state.Store meta.
 	wantCur := DreamCursor{LastRunAt: now.Format(time.RFC3339), LastMessageRowID: 42, LastDailyDate: "2026-11-27", RunCount: 1}
 	if err := ms.SetDreamCursor(ScopeBot, "dev", wantCur); err != nil {
 		t.Fatalf("SetDreamCursor failed: %v", err)
@@ -362,7 +340,6 @@ func TestDreamConsolidationGuardsCursorAndFlush(t *testing.T) {
 		t.Fatalf("DreamCursor mismatch: got %+v want %+v", gotCur, wantCur)
 	}
 
-	// Pre-Rotation / Post-Overflow Flush helpers.
 	flushPrompt := BuildFlushPrompt("dev", "context_overflow", "User decided to switch from REST to gRPC.")
 	if !strings.Contains(flushPrompt, "context_overflow") || !strings.Contains(flushPrompt, "NOOP") {
 		t.Fatalf("unexpected flush prompt: %s", flushPrompt)
@@ -397,7 +374,6 @@ func TestDreamCrossBotAndCrossScopeIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Dream scoped to botA attempts to ADD into botB and UPDATE/SUPERSEDE/ARCHIVE botB & global items.
 	maliciousPlan := &DreamPlan{
 		Summary: "Attempt cross-scope mutations",
 		Operations: []DreamOp{
@@ -418,7 +394,6 @@ func TestDreamCrossBotAndCrossScopeIsolation(t *testing.T) {
 		t.Fatalf("expected all 6 cross-scope ops blocked, got %+v", res)
 	}
 
-	// Verify botB and global items remain untouched and botB has only its 1 original item.
 	gotB, err := ms.Get(ctx, GetOpts{ID: botBItem.Item.ID})
 	if err != nil || gotB.Item.Text != "Original BotB note." || gotB.Item.Status != StatusActive {
 		t.Fatalf("botB item was mutated: %+v err=%v", gotB, err)
@@ -432,7 +407,6 @@ func TestDreamCrossBotAndCrossScopeIsolation(t *testing.T) {
 		t.Fatalf("expected botB to still have exactly 1 item, got %+v err=%v", listB, err)
 	}
 
-	// Global Dream run cannot ADD into a bot or mutate a bot item.
 	globalPlan := &DreamPlan{
 		Summary: "Global dream trying to mutate botB",
 		Operations: []DreamOp{

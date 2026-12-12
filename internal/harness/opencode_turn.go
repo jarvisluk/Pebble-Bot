@@ -131,7 +131,6 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 						sid = ""
 						reusedKnown = false
 					} else if code == http.StatusNotFound && !reusedKnown {
-						// Server may not support /agent or custom agent name; do not cache unapplied agent.
 					} else {
 						return nil, fmt.Errorf("switch agent: %w", err)
 					}
@@ -467,7 +466,6 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 				}
 				permMu.Unlock()
 				if pCtx.Err() != nil && ctx.Err() == nil {
-					// External permission.replied cancelled our pending prompt.
 					return
 				}
 				decision := "reject"
@@ -585,7 +583,6 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			return partial, fmt.Errorf("opencode failed for bot %q: %s", bot.ID, msg), true
 		case "session.execution.interrupted":
 			if ctx.Err() == nil && !sawTurnActivity && h.consumePendingInterrupt(sid) {
-				// Late interrupted event left over from the previously cancelled turn on this session.
 				return nil, nil, false
 			}
 			partial.Text = strings.Join(texts, "\n")
@@ -665,10 +662,6 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 				return nil, nil, false
 			}
 			if !sawTurnActivity {
-				// Before any turn activity has been observed, only treat "idle" as completed
-				// if the server explicitly has an assistant message verified for THIS turn
-				// (matching turnExecID or created after turn start). Otherwise keep waiting
-				// on the reconnected SSE stream instead of returning an empty turn.
 				if !fetchedOK || !fetched.verifiedForTurn || fetched.text == "" {
 					return nil, nil, false
 				}
@@ -703,15 +696,12 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			return partial, fmt.Errorf("opencode server stopped for bot %q", bot.ID)
 
 		case <-ctx.Done():
-			// Stop the running execution so the session is free for the next turn.
 			cancelAllForms()
 			cancelAllPerms()
 			partial.Text = strings.Join(texts, "\n")
 			ictx, icancel := context.WithTimeout(context.Background(), 5*time.Second)
 			_, _ = api.do(ictx, http.MethodPost, "/api/session/"+sid+"/interrupt", nil, nil)
 			icancel()
-			// Wait briefly for the server's interrupted ack so it does not leak into the next turn;
-			// if it arrives later, pendingInterrupt guards the next turn from aborting.
 			sawTerminal := false
 			ackTimer := time.NewTimer(h.effectiveInterruptWait())
 		waitAck:
@@ -1012,7 +1002,6 @@ func parseOpenCodeTimestamp(v any) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// CleanupSession deletes an isolated OpenCode session (e.g. after a multi-turn probe).
 func (h *OpenCodeHarness) CleanupSession(ctx context.Context, sessionID string) error {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
@@ -1029,7 +1018,6 @@ func (h *OpenCodeHarness) CleanupSession(ctx context.Context, sessionID string) 
 	return err
 }
 
-// modelRef splits "provider/model/id" into opencode's {providerID, id}.
 func modelRef(model string) map[string]string {
 	provider, id, ok := strings.Cut(model, "/")
 	if !ok || provider == "" || id == "" {

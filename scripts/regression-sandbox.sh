@@ -276,7 +276,6 @@ cmd_start() {
   fi
   sandbox_dir="$(resolve_abs_path "$sandbox_dir")"
 
-  # Refuse to touch repository roots or real runtime directories.
   if [ "$sandbox_dir" = "$REPO_ROOT" ] || [ -e "$sandbox_dir/.git" ] || [ -e "$sandbox_dir/go.mod" ]; then
     echo "ERROR: refusing to run regression sandbox inside repository directory: $sandbox_dir" >&2
     exit 1
@@ -289,7 +288,6 @@ cmd_start() {
   local db_file="$sandbox_dir/state/hub.db"
   local url="http://127.0.0.1:${port}"
 
-  # Phase 1: Prepare isolated config/bots.json and workspace files (no SQLite DB yet).
   local -a prep_args=(
     "$SEED_PY" prepare
     --dir "$sandbox_dir"
@@ -307,8 +305,6 @@ cmd_start() {
     exit 1
   fi
 
-  # Phase 2: Bootstrap pebble serve once so Go state.NewStore() creates and migrates
-  # state/hub.db with the exact live schema (zero duplicated SQLite DDL in Python).
   start_pebble_isolated "$sandbox_dir" "$bin_path" "$web_dir" "$bootstrap_log"
   local boot_pid="$LAUNCHED_PID"
   echo "$boot_pid" > "$pid_file"
@@ -336,7 +332,6 @@ cmd_start() {
     exit 1
   fi
 
-  # Phase 3: Populate Go-migrated state/hub.db, media PNGs, memory docs, and JSONL mirror.
   local -a pop_args=(
     "$SEED_PY" populate
     --dir "$sandbox_dir"
@@ -354,7 +349,6 @@ cmd_start() {
     exit 1
   fi
 
-  # Phase 4: Start the real isolated pebble serve instance against the populated DB.
   start_pebble_isolated "$sandbox_dir" "$bin_path" "$web_dir" "$log_file"
   local pid="$LAUNCHED_PID"
   echo "$pid" > "$pid_file"
@@ -413,7 +407,6 @@ except Exception:
     raise
 PY
 
-  # Phase 5: Invoke optional --seed-script hook once the sandbox is healthy.
   if [ -n "$seed_script" ]; then
     local seed_rc=0
     (
@@ -476,7 +469,6 @@ cmd_stop() {
   local sandbox_dir
   sandbox_dir="$(resolve_abs_path "$raw_dir")"
 
-  # Safety check: refuse to delete any directory that does not look like a sandbox.
   if [ "$sandbox_dir" = "$REPO_ROOT" ] || [ -e "$sandbox_dir/.git" ] || [ -e "$sandbox_dir/go.mod" ]; then
     echo "ERROR: refusing to stop/remove repository directory: $sandbox_dir" >&2
     exit 1

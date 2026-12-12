@@ -87,7 +87,6 @@ func TestFatalErrorAutoArchiveRetryAndRecall(t *testing.T) {
 	if _, err := h.Send(context.Background(), "a", "setup context", SendOptions{}); err != nil {
 		t.Fatalf("turn 1 failed: %v", err)
 	}
-	// Turn 2 hits fatal error on rt_ses_1, auto-archives, and transparently retries once on a fresh session!
 	res, err := h.Send(context.Background(), "a", "continue task", SendOptions{})
 	if err != nil {
 		t.Fatalf("expected transparent retry to succeed, got err=%v", err)
@@ -104,7 +103,6 @@ func TestFatalErrorAutoArchiveRetryAndRecall(t *testing.T) {
 	}
 	fh.mu.Unlock()
 
-	// UI messages should have only 2 user bubbles (no duplicate from retry).
 	msgs, err := h.Messages("a", 50)
 	if err != nil {
 		t.Fatal(err)
@@ -119,14 +117,12 @@ func TestFatalErrorAutoArchiveRetryAndRecall(t *testing.T) {
 		t.Fatalf("expected 2 user messages in timeline, got %d", userCount)
 	}
 
-	// Cross-bot caller "b" must be blocked by PrivateSessions=true on "a".
 	if _, err := h.ListSessions("b", state.SessionListOptions{BotID: "a"}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("expected ErrForbidden listing private bot a from b, got %v", err)
 	}
 	if _, err := h.RecallSession("b", state.RecallOptions{BotID: "a", SessionID: "previous"}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("expected ErrForbidden recalling private bot a from b, got %v", err)
 	}
-	// Global search from "b" omits "a" silently.
 	globalForB, err := h.ListSessions("b", state.SessionListOptions{BotID: "*"})
 	if err != nil {
 		t.Fatal(err)
@@ -136,7 +132,6 @@ func TestFatalErrorAutoArchiveRetryAndRecall(t *testing.T) {
 			t.Fatalf("private bot a leaked into global search for b: %+v", s)
 		}
 	}
-	// Human caller ("") and self ("a") can recall previous archived error session.
 	prevRecall, err := h.RecallSession("a", state.RecallOptions{SessionID: "previous"})
 	if err != nil {
 		t.Fatalf("self recall previous failed: %v", err)
@@ -226,7 +221,6 @@ func TestDeferredRotateAndMidFlightResetIsolation(t *testing.T) {
 		t.Fatal("expected active session to be archived right after deferred rotate turn finished")
 	}
 
-	// Next turn starts fresh session and receives handoffNote in breadcrumb.
 	if _, err := h.Send(context.Background(), "a", "turn two", SendOptions{}); err != nil {
 		t.Fatalf("turn 2 failed: %v", err)
 	}

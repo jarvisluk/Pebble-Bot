@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// 输入栏上下文占用圆环：18pt 圆环 + 桌面悬停提示 + 原生锚定 popover 展示占用与缓存详情。
 struct ContextRingButton: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p

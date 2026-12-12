@@ -397,8 +397,6 @@ func (s *HTTPServer) handleSyncPeer(w http.ResponseWriter, r *http.Request, pull
 		peerURL = "http://tailcat.local"
 	}
 	if peerToken == "" {
-		// Prevent downstream syncer.resolvePeer from re-injecting the stored
-		// Sync.PeerToken when targeting an untrusted or mismatched origin.
 		cli.Transport = stripAuthTransport{base: cli.Transport}
 	}
 

@@ -135,7 +135,6 @@ func TestLoadExpandsMemoryMirrorURLAndPortableProtectsWebhookURLAndEnvRefs(t *te
 		t.Fatalf("expected Load to expand memory.embedding.mirrorUrl, got %+v", cfg.Memory)
 	}
 
-	// P1-19: ExportPortable must NOT leak expanded WebhookURL or WebhookSecret.
 	bundle := ExportPortable(cfg, "host-a")
 	if got := bundle.Bots[0].Schedules[0].WebhookURL; got != "" {
 		t.Fatalf("ExportPortable leaked WebhookURL: %q", got)
@@ -144,7 +143,6 @@ func TestLoadExpandsMemoryMirrorURLAndPortableProtectsWebhookURLAndEnvRefs(t *te
 		t.Fatalf("ExportPortable leaked WebhookSecret: %q", got)
 	}
 
-	// P1-19: ApplyPortable must preserve local WebhookURL and all ${VAR} refs on disk.
 	remote := PortableBundle{
 		Version: 1,
 		Memory: &PortableMemoryConfig{

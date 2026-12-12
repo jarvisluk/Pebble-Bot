@@ -15,9 +15,6 @@ const (
 	snapshotCloseTag = `</pebble_memory_snapshot>`
 )
 
-// BuildSnapshot renders a deterministic, prompt-cache-friendly memory snapshot for session startup.
-// It combines _shared/USER.md, global MEMORY.md, bot MEMORY.md, recent 48h daily headings, and
-// external-memory deduplication / boundary guidance when applicable.
 func (s *Store) BuildSnapshot(ctx context.Context, opts SnapshotOpts) (string, error) {
 	if s == nil {
 		return "", nil
@@ -45,7 +42,6 @@ func (s *Store) BuildSnapshot(ctx context.Context, opts SnapshotOpts) (string, e
 	extMem := s.detectExternalMemoryForHarness(ctx, opts.Harness)
 	dedupExternal := coexistMode == CoexistenceAuto && extMem.Detected
 
-	// Allocate deterministic per-section character budgets.
 	userBudget := max(400, maxChars/5)
 	globalBudget := max(600, maxChars*3/10)
 	botBudget := max(800, maxChars*3/10)
@@ -53,18 +49,15 @@ func (s *Store) BuildSnapshot(ctx context.Context, opts SnapshotOpts) (string, e
 
 	var sections []string
 
-	// 1. User Profile (_shared/USER.md) - read-only.
 	if userMD := s.readSharedUserMD(); userMD != "" {
 		sections = append(sections, "## User Profile\n"+truncateSnapshotSection(userMD, userBudget))
 	}
 
-	// 2. Global Memory (_shared/memory/MEMORY.md, or fallback summary of active global items).
 	globalSummary := s.renderGlobalSnapshotSection(ctx, dedupExternal)
 	if globalSummary != "" {
 		sections = append(sections, "## Global Memory\n"+truncateSnapshotSection(globalSummary, globalBudget))
 	}
 
-	// 3. Bot Memory (<bot>/memory/MEMORY.md, or fallback summary of active bot items).
 	if botID != "" && validateBotID(botID) == nil {
 		botSummary := s.renderBotSnapshotSection(ctx, botID)
 		if botSummary != "" {
@@ -72,13 +65,11 @@ func (s *Store) BuildSnapshot(ctx context.Context, opts SnapshotOpts) (string, e
 		}
 	}
 
-	// 4. Recent 48h Daily Log Headings.
 	dailyHeadings := s.collectRecentDailyHeadings(botID, now)
 	if dailyHeadings != "" {
 		sections = append(sections, "## Recent Daily Logs (48h)\n"+truncateSnapshotSection(dailyHeadings, dailyBudget))
 	}
 
-	// 5. External-memory single-source boundary directive (concise vendor-neutral directive).
 	var boundarySection string
 	if dedupExternal {
 		boundarySection = buildExternalMemoryBoundaryDirective(opts.PrivateSessions)
@@ -90,7 +81,6 @@ func (s *Store) BuildSnapshot(ctx context.Context, opts SnapshotOpts) (string, e
 		return "", nil
 	}
 
-	// Enforce total MaxChars budget while always preserving the boundary directive and closing tags.
 	wrapperOverhead := len([]rune(snapshotOpenTag)) + len([]rune(snapshotCloseTag)) + 4
 	boundaryReserve := 0
 	if boundarySection != "" {
@@ -142,7 +132,6 @@ func (s *Store) renderGlobalSnapshotSection(ctx context.Context, omitImportedGlo
 			return strings.TrimSpace(content)
 		}
 	}
-	// Fallback: summarize active global items when MEMORY.md is absent or empty.
 	return s.summarizeActiveItemsForSnapshot(ctx, ScopeGlobal, "", omitImportedGlobal)
 }
 
@@ -258,7 +247,6 @@ func pruneEmptyMarkdownSections(lines []string) string {
 	for i := 0; i < len(lines); i++ {
 		trimmed := strings.TrimSpace(lines[i])
 		if strings.HasPrefix(trimmed, "#") {
-			// Check if any non-empty, non-heading content follows before next heading.
 			hasContent := false
 			for j := i + 1; j < len(lines); j++ {
 				t := strings.TrimSpace(lines[j])
@@ -281,7 +269,6 @@ func pruneEmptyMarkdownSections(lines []string) string {
 }
 
 func (s *Store) collectRecentDailyHeadings(botID string, now time.Time) string {
-	// Include today, yesterday, and 2 days ago to reliably span a rolling 48h window across timezones.
 	dateSet := []string{
 		now.Format("2006-01-02"),
 		now.Add(-24 * time.Hour).Format("2006-01-02"),
@@ -325,7 +312,6 @@ func (s *Store) collectRecentDailyHeadings(botID string, now time.Time) string {
 			if err != nil || info.IsDir() {
 				continue
 			}
-			// Keep file if its date is today/yesterday OR its mtime is within 48h.
 			if d == dateSet[2] && info.ModTime().UTC().Before(cutoff) {
 				continue
 			}

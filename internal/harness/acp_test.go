@@ -34,10 +34,8 @@ func TestACPHelperProcess(t *testing.T) {
 		case "session/new":
 			fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"acp-sess-1"}}`+"\n", string(msg.ID))
 		case "session/prompt":
-			// Send a tool_call update, request permission, then send message chunks.
 			fmt.Println(`{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","title":"read_file"}}}`)
 			fmt.Println(`{"jsonrpc":"2.0","id":999,"method":"session/request_permission","params":{"options":[{"optionId":"opt-allow","kind":"allow_once"}]}}`)
-			// Wait for permission response from client.
 			if sc.Scan() {
 				fmt.Println(`{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello "}}}}`)
 				fmt.Println(`{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"acp"}}}}`)
@@ -209,7 +207,6 @@ func TestACPHarnessListCommandsAndAgents(t *testing.T) {
 	assertHasAgent(t, agents, "helper")
 }
 
-
 func TestACPPermissionModesAndCancellation(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
@@ -264,7 +261,6 @@ done
 	h := NewACPHarness(ACPOptions{Kind: "codebuddy", Label: "CodeBuddy", Binaries: []string{script}, EnvPrefix: "CB_TEST"})
 	defer h.Close()
 
-	// Legacy "edit" normalizes to "ask" ("default" ACP mode). Synthetic session_allow option chosen by user -> must map back to real protocol optionId "opt-once".
 	var sawSynthetic bool
 	res1, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:    config.BotConfig{ID: "b1", Workspace: dir, PermissionMode: "edit"},
@@ -287,7 +283,6 @@ done
 		t.Fatal("did not see synthetic session_allow")
 	}
 
-	// Switch to plan mode via session/set_mode without restarting process.
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:       config.BotConfig{ID: "b1", Workspace: dir, PermissionMode: config.PermissionModePlan},
 		SessionID: res1.SessionID,
@@ -296,7 +291,6 @@ done
 		t.Fatalf("plan RunTurn error: %v", err)
 	}
 
-	// Cancel turn in ask mode -> switches back to "default", sends session/cancel and cancels OnPermission.
 	ctx, cancel := context.WithCancel(context.Background())
 	entered := make(chan struct{})
 	go func() {
@@ -536,7 +530,6 @@ done
 
 	bot := config.BotConfig{ID: "b1", Workspace: dir}
 
-	// Turn 1: empty SessionID creates acp-s-1.
 	res1, err := h.RunTurn(context.Background(), RunOptions{Bot: bot, Prompt: "one"})
 	if err != nil {
 		t.Fatalf("turn 1: %v", err)
@@ -545,7 +538,6 @@ done
 		t.Fatalf("turn 1 SessionID = %q, want acp-s-1", res1.SessionID)
 	}
 
-	// Turn 2: matching SessionID reuses warm pooled proc.
 	res2, err := h.RunTurn(context.Background(), RunOptions{Bot: bot, SessionID: res1.SessionID, Prompt: "two"})
 	if err != nil {
 		t.Fatalf("turn 2: %v", err)
@@ -554,7 +546,6 @@ done
 		t.Fatalf("turn 2 SessionID = %q, want acp-s-1", res2.SessionID)
 	}
 
-	// Turn 3: empty SessionID (e.g. /reset or overflow recovery) MUST start a fresh session, not reuse acp-s-1.
 	res3, err := h.RunTurn(context.Background(), RunOptions{Bot: bot, SessionID: "", Prompt: "reset"})
 	if err != nil {
 		t.Fatalf("turn 3: %v", err)
@@ -563,7 +554,6 @@ done
 		t.Fatalf("turn 3 empty SessionID reused old session %q, want fresh acp-s-2", res3.SessionID)
 	}
 
-	// Reload clears pool; Turn 4 with non-empty SessionID must call session/resume.
 	h.Reload()
 	res4, err := h.RunTurn(context.Background(), RunOptions{Bot: bot, SessionID: res3.SessionID, Prompt: "after-restart"})
 	if err != nil {
@@ -593,12 +583,10 @@ func TestACPTurnStateFailClosedBeforeSetAndAfterClear(t *testing.T) {
 	t.Parallel()
 	var st acpTurnState
 
-	// Before setTurn: must fail closed (reject), never auto-approve.
 	if resp := st.resolvePermission("req-before", PermissionRequest{ToolName: "Bash"}); resp.Decision != "reject" {
 		t.Fatalf("before setTurn: got decision %q, want reject", resp.Decision)
 	}
 
-	// During an auto turn: allow_once.
 	st.setTurn(context.Background(), RunOptions{
 		Bot: config.BotConfig{ID: "b1", PermissionMode: config.PermissionModeAuto},
 	})
@@ -606,7 +594,6 @@ func TestACPTurnStateFailClosedBeforeSetAndAfterClear(t *testing.T) {
 		t.Fatalf("during active auto turn: got decision %q, want allow_once", resp.Decision)
 	}
 
-	// After clearTurn: must fail closed again, never defaulting back to auto.
 	st.clearTurn()
 	if resp := st.resolvePermission("req-after", PermissionRequest{ToolName: "Bash"}); resp.Decision != "reject" {
 		t.Fatalf("after clearTurn: got decision %q, want reject", resp.Decision)
@@ -708,7 +695,6 @@ done
 			t.Fatalf("auto turn failed: %v", err)
 		}
 
-		// Subsequent plan turn on same session MUST NOT reuse bypass proc and MUST fail closed without sending prompt.
 		if _, err := h.RunTurn(context.Background(), RunOptions{
 			Bot:       config.BotConfig{ID: "b1", Workspace: dir, PermissionMode: config.PermissionModePlan},
 			SessionID: res1.SessionID,
@@ -788,7 +774,6 @@ done
 			t.Fatalf("prompt executed after set_mode failure:\n%s", promptsRaw)
 		}
 
-		// Next ask turn must spawn a fresh process because failed set_mode dropped the pooled proc.
 		if _, err := h.RunTurn(context.Background(), RunOptions{
 			Bot:       config.BotConfig{ID: "b1", Workspace: dir, PermissionMode: config.PermissionModeAsk},
 			SessionID: res1.SessionID,
@@ -952,7 +937,6 @@ done
 func TestWithTurnTimeoutAndPoolEnvDigest(t *testing.T) {
 	t.Parallel()
 
-	// OnQuestion extends timeout to at least approvalTurnMinTimeoutSec (900s) even in auto mode.
 	ctxQ, cancelQ := withTurnTimeout(context.Background(), 300, RunOptions{
 		Bot:        config.BotConfig{PermissionMode: config.PermissionModeAuto},
 		OnQuestion: func(context.Context, QuestionRequest) (QuestionResponse, error) { return QuestionResponse{}, nil },
@@ -962,7 +946,6 @@ func TestWithTurnTimeoutAndPoolEnvDigest(t *testing.T) {
 		t.Fatalf("OnQuestion deadline too short: ok=%v remaining=%v", ok, time.Until(dl))
 	}
 
-	// OnPermission in ask mode extends timeout to at least 900s.
 	ctxP, cancelP := withTurnTimeout(context.Background(), 300, RunOptions{
 		Bot:          config.BotConfig{PermissionMode: config.PermissionModeAsk},
 		OnPermission: func(context.Context, PermissionRequest) (PermissionResponse, error) { return PermissionResponse{}, nil },
@@ -972,7 +955,6 @@ func TestWithTurnTimeoutAndPoolEnvDigest(t *testing.T) {
 		t.Fatalf("OnPermission ask deadline too short: ok=%v remaining=%v", ok, time.Until(dl))
 	}
 
-	// Auto mode without OnQuestion keeps caller's 300s timeout.
 	ctxAuto, cancelAuto := withTurnTimeout(context.Background(), 300, RunOptions{
 		Bot:          config.BotConfig{PermissionMode: config.PermissionModeAuto},
 		OnPermission: func(context.Context, PermissionRequest) (PermissionResponse, error) { return PermissionResponse{}, nil },
@@ -982,7 +964,6 @@ func TestWithTurnTimeoutAndPoolEnvDigest(t *testing.T) {
 		t.Fatalf("auto mode without OnQuestion should not extend 300s timeout: ok=%v remaining=%v", ok, time.Until(dl))
 	}
 
-	// Larger configured timeout is preserved.
 	ctxBig, cancelBig := withTurnTimeout(context.Background(), 1200, RunOptions{
 		OnQuestion: func(context.Context, QuestionRequest) (QuestionResponse, error) { return QuestionResponse{}, nil },
 	})
@@ -991,7 +972,6 @@ func TestWithTurnTimeoutAndPoolEnvDigest(t *testing.T) {
 		t.Fatalf("larger timeout 1200s must not be shrunk: ok=%v remaining=%v", ok, time.Until(dl))
 	}
 
-	// poolEnvDigest ignores per-turn PEBBLE_HOP but reacts to Bot.Env, ExtraEnv, and MCPEnv changes.
 	base := RunOptions{
 		Bot: config.BotConfig{Env: map[string]string{"FOO": "1", "BAR": "2"}},
 		ExtraEnv: map[string]string{

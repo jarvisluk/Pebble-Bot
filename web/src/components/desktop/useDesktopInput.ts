@@ -91,14 +91,12 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     (ev: DesktopV2InputEvent, ephemeral = false) => {
       if (!openRef.current) return;
 
-      // Primary path: independent v2 Control WS (decoupled from video congestion).
       if (controlRef.current.connectedRef.current) {
         if (controlRef.current.sendControlInput(ev, { coalesceMove: ev.kind === 'move' })) {
           return;
         }
       }
 
-      // Optional WebRTC DataChannel path (?transport=webrtc).
       const dc = dcRef.current;
       if (modeRef.current === 'webrtc' && dc && dc.readyState === 'open') {
         if (ephemeral && dc.bufferedAmount > 65536) return;
@@ -129,7 +127,6 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
         return;
       }
 
-      // Legacy v1 Video WS input fallback (only on v1 hubs).
       const ws = wsRef.current;
       const winApp =
         windowsRef.current.find((w) => w.id === selectedWindowIdRef.current)?.app || '';
@@ -146,10 +143,8 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
         return;
       }
 
-      // Never spam HTTP POST with ephemeral move events.
       if (ephemeral) return;
 
-      // Legacy HTTP POST fallback (only for v1 hubs or when Control WS is unavailable).
       api('/api/desktop/input', {
         method: 'POST',
         body: {
@@ -392,7 +387,6 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
       lastCoordsRef.current = p;
 
       if (controlRef.current.connectedRef.current) {
-        // rAF-coalesced inside useDesktopControl
         controlRef.current.sendControlInput(
           { kind: 'move', nx: p.nx, ny: p.ny, x: p.x, y: p.y },
           { coalesceMove: true }
@@ -438,7 +432,6 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
         return;
       }
 
-      // Legacy HTTP polling fallback on v1 hubs (no Control WS / Video WS)
       if (!wasHeld) return;
       const count = lastDownMetaRef.current.count;
       if (button === 'right') {
@@ -516,7 +509,6 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
         return;
       }
 
-      // v2 Control WS: full keydown/keyup with code & modifiers; non-ASCII text directly
       if (controlRef.current.connectedRef.current) {
         e.preventDefault();
         e.stopPropagation();
@@ -563,7 +555,6 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
         return;
       }
 
-      // Legacy v1 fallback
       if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
         sendInput({ kind: 'type', text: e.key });
       } else {

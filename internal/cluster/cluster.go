@@ -17,7 +17,6 @@ import (
 	"time"
 )
 
-// RoleState represents a Host Group member's Option 1 ownership state.
 type RoleState string
 
 const (
@@ -29,7 +28,6 @@ const (
 	RoleHandingBack  RoleState = "handing_back"
 )
 
-// HostIdentity holds a machine's persistent Ed25519 keypair stored in state/host-identity.key.
 type HostIdentity struct {
 	HostID     string             `json:"hostId"`
 	PublicKey  ed25519.PublicKey  `json:"publicKey"`
@@ -42,7 +40,6 @@ type persistedKeyFile struct {
 	PrivateKeyB64 string `json:"privateKey"`
 }
 
-// LoadOrCreateIdentity loads or creates a persistent Ed25519 identity at keyPath (mode 0600).
 func LoadOrCreateIdentity(keyPath, hostID string) (*HostIdentity, error) {
 	if strings.TrimSpace(keyPath) == "" {
 		return nil, errors.New("keyPath is required")
@@ -92,7 +89,6 @@ func LoadOrCreateIdentity(keyPath, hostID string) (*HostIdentity, error) {
 	}, nil
 }
 
-// PublicKeyBase64 returns the base64-encoded Ed25519 public key.
 func (h *HostIdentity) PublicKeyBase64() string {
 	if h == nil || len(h.PublicKey) == 0 {
 		return ""
@@ -100,7 +96,6 @@ func (h *HostIdentity) PublicKeyBase64() string {
 	return base64.StdEncoding.EncodeToString(h.PublicKey)
 }
 
-// Sign signs payload with this identity's Ed25519 private key.
 func (h *HostIdentity) Sign(payload []byte) string {
 	if h == nil || len(h.PrivateKey) != ed25519.PrivateKeySize {
 		return ""
@@ -108,19 +103,17 @@ func (h *HostIdentity) Sign(payload []byte) string {
 	return base64.StdEncoding.EncodeToString(ed25519.Sign(h.PrivateKey, payload))
 }
 
-// ManifestHost describes one computer enrolled in the Host Group priority fleet.
 type ManifestHost struct {
 	HostID    string   `json:"hostId"`
 	Name      string   `json:"name"`
 	OS        string   `json:"os,omitempty"`
 	Arch      string   `json:"arch,omitempty"`
-	Priority  int      `json:"priority"` // smaller = higher priority (#1 = 10, #2 = 20, ...)
+	Priority  int      `json:"priority"`
 	URL       string   `json:"url,omitempty"`
 	Addresses []string `json:"addresses,omitempty"`
 	PubKey    string   `json:"pubKey,omitempty"`
 }
 
-// ClusterManifest is the hash-chained, Root-signed source of truth for Host Group membership and priority order.
 type ClusterManifest struct {
 	ClusterID      string         `json:"clusterId"`
 	Epoch          int64          `json:"epoch"`
@@ -132,7 +125,6 @@ type ClusterManifest struct {
 	Signature      string         `json:"signature,omitempty"`
 }
 
-// CanonicalBytes produces deterministic JSON bytes (excluding Signature) for hashing and Ed25519 verification.
 func (m ClusterManifest) CanonicalBytes() ([]byte, error) {
 	clone := m
 	clone.Signature = ""
@@ -148,7 +140,6 @@ func (m ClusterManifest) CanonicalBytes() ([]byte, error) {
 	return json.Marshal(clone)
 }
 
-// Hash returns the SHA-256 hex digest of CanonicalBytes.
 func (m ClusterManifest) Hash() (string, error) {
 	b, err := m.CanonicalBytes()
 	if err != nil {
@@ -158,7 +149,6 @@ func (m ClusterManifest) Hash() (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// SignWithRoot signs the manifest with rootPriv (requiring Root Admin Key / local biometric custody).
 func (m *ClusterManifest) SignWithRoot(rootPriv ed25519.PrivateKey) error {
 	if len(rootPriv) != ed25519.PrivateKeySize {
 		return errors.New("invalid root private key")
@@ -173,7 +163,6 @@ func (m *ClusterManifest) SignWithRoot(rootPriv ed25519.PrivateKey) error {
 	return nil
 }
 
-// VerifyRootSignature checks that the manifest is validly signed by its pinned RootPubKey.
 func (m ClusterManifest) VerifyRootSignature(expectedRootPubKey string) error {
 	pubB64 := strings.TrimSpace(expectedRootPubKey)
 	if pubB64 == "" {
@@ -200,8 +189,6 @@ func (m ClusterManifest) VerifyRootSignature(expectedRootPubKey string) error {
 	return nil
 }
 
-// VerifyManifestUpdate ensures next strictly advances cur's hash-chain and is signed by the same Root Admin Key,
-// preventing a stolen host key from forging an epoch bump or revoking another host.
 func VerifyManifestUpdate(cur, next ClusterManifest) error {
 	if cur.ClusterID != "" && next.ClusterID != cur.ClusterID {
 		return errors.New("cluster id mismatch")
@@ -222,7 +209,6 @@ func VerifyManifestUpdate(cur, next ClusterManifest) error {
 	return next.VerifyRootSignature(cur.RootPubKey)
 }
 
-// IsHostRevoked reports whether hostID appears in RevokedHostIDs.
 func (m ClusterManifest) IsHostRevoked(hostID string) bool {
 	want := strings.TrimSpace(hostID)
 	for _, id := range m.RevokedHostIDs {
@@ -233,7 +219,6 @@ func (m ClusterManifest) IsHostRevoked(hostID string) bool {
 	return false
 }
 
-// PeerObservation captures the latest health/ownership observation of another host in the priority fleet.
 type PeerObservation struct {
 	HostID           string    `json:"hostId"`
 	Priority         int       `json:"priority"`
@@ -244,15 +229,12 @@ type PeerObservation struct {
 	LastSeenAt       time.Time `json:"lastSeenAt"`
 }
 
-// OwnershipDecision describes the deterministic Option 1 state transition for a host.
 type OwnershipDecision struct {
 	State        RoleState
 	ActiveHostID string
 	Reason       string
 }
 
-// higherPriorityThan defines the strict total order over cluster hosts:
-// smaller Priority wins, and equal priorities are deterministically broken by smaller HostID.
 func higherPriorityThan(prioA int, idA string, prioB int, idB string) bool {
 	if prioA != prioB {
 		return prioA < prioB
@@ -260,13 +242,6 @@ func higherPriorityThan(prioA int, idA string, prioB int, idB string) bool {
 	return idA < idB
 }
 
-// EvaluateOwnership computes this host's Option 1 role state from peer observations with partial-partition safety:
-//   - If no peers are configured -> STANDALONE.
-//   - If all peers are unreachable -> OFFLINE_LOCAL (keep running locally while offline; merge on reconnect).
-//   - If a strictly higher-priority peer (under (Priority, HostID)) is online -> STANDBY.
-//   - If any reachable peer reports RoleActive (or directly observes ActiveHostID online) for a higher-priority host -> STANDBY
-//     (prevents 3-host partial-partition split-brain while breaking cyclic standby deadlocks).
-//   - Otherwise (all higher-priority peers are offline beyond grace, and no reachable peer confirms them active) -> ACTIVE.
 func EvaluateOwnership(selfHostID string, selfPriority int, peers []PeerObservation, now time.Time, failoverGrace time.Duration) OwnershipDecision {
 	if len(peers) == 0 {
 		return OwnershipDecision{State: RoleStandalone, ActiveHostID: selfHostID, Reason: "single_host"}
@@ -297,9 +272,6 @@ func EvaluateOwnership(selfHostID string, selfPriority int, peers []PeerObservat
 		return OwnershipDecision{State: RoleOfflineLocal, ActiveHostID: selfHostID, Reason: "all_peers_unreachable"}
 	}
 
-	// Partial-partition guard: honor a reachable peer's ActiveHostID ONLY when that peer
-	// is directly observed online AND either reports RoleActive itself or directly observes
-	// ActiveHostID online (never honor standby-echoed rumors, which deadlock 3-host failovers).
 	for _, p := range peers {
 		if !p.Online || p.ActiveHostID == "" || p.ActiveHostID == selfHostID {
 			continue
@@ -319,7 +291,6 @@ func EvaluateOwnership(selfHostID string, selfPriority int, peers []PeerObservat
 		return OwnershipDecision{State: RoleStandby, ActiveHostID: bestHigherOnline, Reason: "higher_priority_online"}
 	}
 
-	// Check hysteresis grace for recently-seen higher-priority peers before promoting.
 	bestGraceHost := ""
 	bestGracePrio := 0
 	for _, p := range peers {
@@ -337,7 +308,6 @@ func EvaluateOwnership(selfHostID string, selfPriority int, peers []PeerObservat
 	return OwnershipDecision{State: RoleActive, ActiveHostID: selfHostID, Reason: "highest_online_priority"}
 }
 
-// FleetRuntime holds runtime cluster state (yield/handback/merge summary) inside the HTTP/Hub process.
 type FleetRuntime struct {
 	mu               sync.RWMutex
 	roleState        RoleState
@@ -376,7 +346,6 @@ func (f *FleetRuntime) SetState(st RoleState, activeHostID string) {
 	f.mu.Unlock()
 }
 
-// Yield temporarily transitions this host into RoleHandingBack for duration so a peer can take over.
 func (f *FleetRuntime) Yield(duration time.Duration, now time.Time) {
 	if duration <= 0 {
 		duration = 30 * time.Second
@@ -390,7 +359,6 @@ func (f *FleetRuntime) Yield(duration time.Duration, now time.Time) {
 	f.mu.Unlock()
 }
 
-// Evaluate recomputes ownership using EvaluateOwnership while respecting active Yield windows.
 func (f *FleetRuntime) Evaluate(selfHostID string, selfPriority int, peers []PeerObservation, now time.Time, failoverGrace time.Duration) OwnershipDecision {
 	if now.IsZero() {
 		now = time.Now()
@@ -400,7 +368,6 @@ func (f *FleetRuntime) Evaluate(selfHostID string, selfPriority int, peers []Pee
 	defer f.mu.Unlock()
 	if f.roleState == RoleHandingBack && !f.yieldedUntil.IsZero() && now.Before(f.yieldedUntil) {
 		if decision.State == RoleActive {
-			// Still within yield window; remain handing_back until a peer claims active or window expires.
 			return OwnershipDecision{State: RoleHandingBack, ActiveHostID: f.activeHostID, Reason: "yield_window"}
 		}
 		f.yieldedUntil = time.Time{}

@@ -1,8 +1,6 @@
 import Foundation
 
 extension HubStore {
-    // MARK: Pebble Native Memory
-
     func fetchMemories(
         scope: String,
         botId: String? = nil,

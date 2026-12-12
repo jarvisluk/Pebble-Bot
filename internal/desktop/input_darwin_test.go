@@ -97,7 +97,6 @@ func TestMacOSNativeInputAccessibilityPreflightAndCacheInvalidation(t *testing.T
 		t.Fatalf("expected 0 posted events when accessibility denied, got %d", len(*mice))
 	}
 
-	// Flip trusted=true and invalidate cache (as Permissions()/RequestPermission() do).
 	trusted = true
 	invalidateAccessibilityCache()
 	if err := injectMacOSNativeInput(context.Background(), UnifiedInput{Kind: "click", X: &x, Y: &y, ClickCount: 2}); err != nil {
@@ -112,15 +111,14 @@ func TestMacOSNativeInputDragScrollSplitKeyAndUnicodeChunks(t *testing.T) {
 	trusted := true
 	mice, scrolls, keys, uni := withMockMacNativeOps(t, &trusted)
 
-	// 1. Held-button drag tracking via Engine.SendInput with NX/NY.
 	eng := NewEngine()
 	eng.host = nil
 	eng.displayMetricsFn = func(context.Context) DisplayMetrics {
 		return DisplayMetrics{LogicalX: 0, LogicalY: 0, LogicalWidth: 1000, LogicalHeight: 500}
 	}
-	nx1, ny1 := 0.1, 0.2 // (100, 100)
-	nx2, ny2 := 0.5, 0.6 // (500, 300)
-	nx3, ny3 := 0.8, 0.8 // (800, 400)
+	nx1, ny1 := 0.1, 0.2
+	nx2, ny2 := 0.5, 0.6
+	nx3, ny3 := 0.8, 0.8
 	if err := eng.SendInput(context.Background(), UnifiedInput{Kind: "down", NX: &nx1, NY: &ny1, Button: "left"}); err != nil {
 		t.Fatalf("down: %v", err)
 	}
@@ -146,7 +144,6 @@ func TestMacOSNativeInputDragScrollSplitKeyAndUnicodeChunks(t *testing.T) {
 		t.Fatalf("expected up then plain move, got %+v %+v", (*mice)[2], (*mice)[3])
 	}
 
-	// 2. Smooth 2D scroll with DX/DY and DeltaX/DeltaY.
 	if err := eng.SendInput(context.Background(), UnifiedInput{Kind: "wheel", DX: 15, DY: -40}); err != nil {
 		t.Fatalf("wheel dx/dy: %v", err)
 	}
@@ -157,7 +154,6 @@ func TestMacOSNativeInputDragScrollSplitKeyAndUnicodeChunks(t *testing.T) {
 		t.Fatalf("unexpected scroll events: %+v", *scrolls)
 	}
 
-	// 3. Split keydown/keyup with standalone Meta modifier + KeyC + ForwardDelete.
 	if err := eng.SendInput(context.Background(), UnifiedInput{Kind: "keydown", Key: "Meta", Code: "MetaLeft"}); err != nil {
 		t.Fatalf("meta down: %v", err)
 	}
@@ -192,8 +188,6 @@ func TestMacOSNativeInputDragScrollSplitKeyAndUnicodeChunks(t *testing.T) {
 		t.Fatalf("expected ForwardDelete (0x75) down+up: %+v %+v", (*keys)[4], (*keys)[5])
 	}
 
-	// 4. Unicode/IME chunking <=20 UTF-16 code units without splitting surrogate pairs.
-	// 19 ASCII chars + 2 emoji (each is a UTF-16 surrogate pair = 2 units) + 10 ASCII chars = 33 UTF-16 units.
 	payload := strings.Repeat("a", 19) + "\U0001F680\U0001F389" + strings.Repeat("b", 10)
 	if err := eng.SendInput(context.Background(), UnifiedInput{Kind: "text", Text: payload}); err != nil {
 		t.Fatalf("text unicode: %v", err)

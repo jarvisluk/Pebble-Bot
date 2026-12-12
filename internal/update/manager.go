@@ -23,7 +23,6 @@ const (
 	defaultInitWait = 15 * time.Second
 )
 
-// Config holds persisted update-check preferences.
 type Config struct {
 	AutoCheck bool   `json:"autoCheck"`
 	Interval  string `json:"interval"`
@@ -31,7 +30,6 @@ type Config struct {
 	Proxy     string `json:"proxy,omitempty"`
 }
 
-// ConfigPatch represents a partial update to Config.
 type ConfigPatch struct {
 	AutoCheck *bool   `json:"autoCheck,omitempty"`
 	Interval  *string `json:"interval,omitempty"`
@@ -39,7 +37,6 @@ type ConfigPatch struct {
 	Proxy     *string `json:"proxy,omitempty"`
 }
 
-// Status describes the current update check & self-update state returned by HTTP API and SSE events.
 type Status struct {
 	CurrentVersion      string       `json:"currentVersion"`
 	State               string       `json:"state"`
@@ -58,7 +55,6 @@ type Status struct {
 	Drain               *DrainStatus `json:"drain,omitempty"`
 }
 
-// Options configures a Manager instance.
 type Options struct {
 	StateDir            string
 	CurrentVersion      string
@@ -88,7 +84,6 @@ type persistedState struct {
 	CheckedAt     string       `json:"checkedAt,omitempty"`
 }
 
-// DefaultConfig returns the default update-check configuration.
 func DefaultConfig() Config {
 	return Config{
 		AutoCheck: true,
@@ -97,7 +92,6 @@ func DefaultConfig() Config {
 	}
 }
 
-// IntervalDuration maps supported interval identifiers to time.Duration.
 func IntervalDuration(interval string) (time.Duration, bool) {
 	switch strings.ToLower(strings.TrimSpace(interval)) {
 	case "30m":
@@ -113,7 +107,6 @@ func IntervalDuration(interval string) (time.Duration, bool) {
 	}
 }
 
-// ValidateConfig normalizes and validates cfg.
 func ValidateConfig(cfg Config) (Config, error) {
 	iv := strings.ToLower(strings.TrimSpace(cfg.Interval))
 	if iv == "" {
@@ -148,8 +141,6 @@ type inflightCheck struct {
 	err    error
 }
 
-// Manager coordinates manual & periodic GitHub Releases update checks,
-// L1 graceful-drain self-updates, and persisted update state.
 type Manager struct {
 	statePath          string
 	currentVersion     string
@@ -188,7 +179,6 @@ type Manager struct {
 	wg     sync.WaitGroup
 }
 
-// NewManager creates an update Manager and loads persisted state from opts.StateDir if present.
 func NewManager(opts Options) *Manager {
 	initDelay := opts.InitialDelay
 	if initDelay <= 0 {
@@ -391,14 +381,12 @@ func (m *Manager) signalWake() {
 	}
 }
 
-// Status returns a thread-safe snapshot of the current update check state.
 func (m *Manager) Status() Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.snapshotLocked()
 }
 
-// UpdateConfig validates and applies partial configuration updates, persisting to disk.
 func (m *Manager) UpdateConfig(patch ConfigPatch) (Status, error) {
 	m.mu.Lock()
 	next := m.cfg
@@ -447,10 +435,6 @@ func (m *Manager) UpdateConfig(patch ConfigPatch) (Status, error) {
 	return snap, nil
 }
 
-// CheckNow immediately queries release sources, updating cached state and notifying listeners.
-// Concurrent calls targeting the same (channel, proxy) coalesce onto a single in-flight check.
-// When overrideChannel differs from the configured channel, the check returns a one-off Status
-// without mutating or persisting the host's cached latest release or ETag.
 func (m *Manager) CheckNow(ctx context.Context, overrideChannel, overrideProxy string) Status {
 	var ch, proxy, key string
 	var cachedETag string
@@ -530,12 +514,10 @@ func (m *Manager) CheckNow(ctx context.Context, overrideChannel, overrideProxy s
 	m.mu.Lock()
 	now := time.Now().UTC().Format(time.RFC3339)
 	applying := IsApplyingState(m.state)
-	// Re-check whether the configured channel changed while the HTTP check was in flight.
 	channelOverride := ch != m.cfg.Channel
 
 	var snap Status
 	if channelOverride {
-		// One-off channel override: never poison m.latest / m.etag / update.json for the configured channel.
 		snap = m.snapshotLocked()
 		snap.CheckedAt = now
 		if err != nil {
@@ -610,7 +592,6 @@ func (m *Manager) CheckNow(ctx context.Context, overrideChannel, overrideProxy s
 	return snap
 }
 
-// Start launches the periodic background update-check loop until ctx is canceled.
 func (m *Manager) Start(ctx context.Context) {
 	if os.Getenv("PEBBLE_UPDATE_DISABLE_AUTO") == "1" {
 		return
@@ -622,7 +603,6 @@ func (m *Manager) Start(ctx context.Context) {
 	}()
 }
 
-// Wait blocks until the background loop started by Start exits.
 func (m *Manager) Wait() {
 	m.wg.Wait()
 }

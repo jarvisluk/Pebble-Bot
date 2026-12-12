@@ -4,7 +4,6 @@ import PhotosUI
 #endif
 import UniformTypeIdentifiers
 
-/// 独立输入框与联想状态容器，避免打字时触发聊天记录区重建。
 struct ChatComposerView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p

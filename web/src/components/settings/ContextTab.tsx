@@ -445,10 +445,8 @@ export const ContextTab: React.FC<ContextTabProps> = ({
 
   return (
     <div id="sTabContext" className="tab-pane tab-anim">
-      {/* Section 1: Context Statistics */}
       <ContextStatsCard active={active} lang={lang} />
 
-      {/* Section 2: Context Window & Auto-Compact */}
       <section id="sAutoCompactCard" className="set-card">
         <div className="set-card-hd">
           <h2>{t('ctxWindowAutoCompactTitle')}</h2>
@@ -537,7 +535,6 @@ export const ContextTab: React.FC<ContextTabProps> = ({
         )}
       </section>
 
-      {/* Section 3: Session Context Rotation */}
       <section id="sSessionContextCard" className="set-card">
         <div className="set-card-hd">
           <h2>{t('sessionContextTitle')}</h2>
@@ -641,7 +638,6 @@ export const ContextTab: React.FC<ContextTabProps> = ({
         <div className="hint">{t('sessionContextHint')}</div>
       </section>
 
-      {/* Section 4: Prompt Cache Windows */}
       <CacheWindowsCard
         active={active}
         settings={settings}

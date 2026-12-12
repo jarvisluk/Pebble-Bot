@@ -20,7 +20,6 @@ object DesktopV2Protocol {
     const val FLAG_REMOTE_FALLBACK: Int = 0x08
     const val FLAG_IDLE_HEARTBEAT: Int = 0x10
 
-    // Unified cross-platform timers & retry constants (docs/remote-desktop-v2.md §6.1)
     const val WS_CONNECT_TIMEOUT_MS: Long = 5_000L
     const val FIRST_FRAME_WATCHDOG_MS: Long = 4_000L
     const val PING_INTERVAL_MS: Long = 5_000L
@@ -34,7 +33,6 @@ object DesktopV2Protocol {
     const val MAX_TOTAL_RECONNECTS: Int = 5
     const val MAX_CONSEC_DECODE_FAILS_STREAMING: Int = 3
 
-    // Canonical error codes (Table 4.4)
     const val ERR_SCREEN_RECORDING_DENIED = "screen_recording_denied"
     const val ERR_ACCESSIBILITY_DENIED = "accessibility_denied"
     const val ERR_CAPTURE_STALLED = "capture_stalled"
@@ -97,10 +95,6 @@ object DesktopV2Protocol {
         return (base * factor).toLong().coerceAtLeast(100L)
     }
 
-    /**
-     * Parses the fixed 36-byte big-endian Remote Desktop v2 binary header and validates
-     * `ver == 0x02`, valid `msgType`/`codec`, and exact `raw.size == 36 + payloadLen`.
-     */
     fun parseHeader(raw: ByteArray, offset: Int = 0, totalLen: Int = raw.size - offset): DesktopV2FrameHeader? {
         if (offset < 0 || totalLen < HEADER_SIZE || offset + totalLen > raw.size) return null
 
@@ -153,9 +147,6 @@ object DesktopV2Protocol {
         )
     }
 
-    /**
-     * Parses a `msgType == 0x01` (`CodecConfig`) binary payload (`codecStr` + `avcC`/`hvcC` + raw `paramSets`).
-     */
     fun parseCodecConfig(raw: ByteArray, offset: Int = HEADER_SIZE, length: Int = raw.size - offset): DesktopV2CodecConfig? {
         if (offset < 0 || length < 4 || offset + length > raw.size) return null
         val end = offset + length
@@ -198,10 +189,6 @@ object DesktopV2Protocol {
         )
     }
 
-    /**
-     * Validates a 4-byte big-endian length-prefixed AVCC/HVCC access unit in O(N_nalus).
-     * Returns NALU count (> 0) if valid, or -1 if malformed/empty.
-     */
     fun validateLengthPrefixedNalus(buf: ByteArray, offset: Int = 0, length: Int = buf.size - offset): Int {
         if (offset < 0 || length <= 4 || offset + length > buf.size) return -1
         val end = offset + length
@@ -217,12 +204,6 @@ object DesktopV2Protocol {
         return if (count > 0 && pos == end) count else -1
     }
 
-    /**
-     * Converts a 4-byte big-endian length-prefixed AVCC/HVCC buffer to Annex-B (`0x00 0x00 0x00 0x01`)
-     * **in-place** in O(N_nalus) with zero extra payload allocation.
-     * Validates framing first so malformed buffers are never partially mutated.
-     * Returns the number of NALUs converted, or -1 if malformed.
-     */
     fun convertLengthPrefixedToAnnexBInPlace(
         buf: ByteArray,
         offset: Int = 0,
@@ -243,12 +224,6 @@ object DesktopV2Protocol {
         return count
     }
 
-    /**
-     * Copies a 4-byte big-endian length-prefixed AVCC/HVCC access unit directly into a
-     * `MediaCodec` input `ByteBuffer`, replacing each 4-byte length prefix with `0x00 0x00 0x00 0x01`
-     * with zero intermediate payload allocation.
-     * Returns total bytes written (`length`), or -1 if malformed or buffer capacity is insufficient.
-     */
     fun writeLengthPrefixedAsAnnexB(
         src: ByteArray,
         offset: Int,
@@ -272,10 +247,6 @@ object DesktopV2Protocol {
         return length
     }
 
-    /**
-     * Builds Android `MediaCodec` `csd-0` (and optional `csd-1` for H.264) byte arrays with
-     * Annex-B 4-byte start codes from a parsed `CodecConfig`.
-     */
     fun buildMediaCodecCsd(config: DesktopV2CodecConfig, isHevc: Boolean): Pair<ByteArray, ByteArray?>? {
         val startCode = byteArrayOf(0x00, 0x00, 0x00, 0x01)
         if (isHevc) {
@@ -318,9 +289,6 @@ object DesktopV2Protocol {
         }
     }
 
-    /**
-     * Builds the ordered transport fallback ladder matching docs/remote-desktop-v2.md §6.1.
-     */
     fun buildFallbackLadder(
         supportsV2: Boolean,
         supportsV2Hevc: Boolean,
@@ -343,7 +311,6 @@ object DesktopV2Protocol {
             return list
         }
 
-        // Legacy v1 compatibility ladder
         if (!isLocalTarget || !supportsV1H264) {
             return listOf(DesktopTransportTier.DEGRADED_POLLING)
         }
@@ -499,11 +466,6 @@ data class DesktopSessionSnapshot(
     val hasRenderedFrame: Boolean,
 )
 
-/**
- * Deterministic 9-state Remote Desktop session FSM matching docs/remote-desktop-v2.md §6.1.
- * Uses a monotonic `attemptId` and single-fire failure latch per attempt so stale or duplicate
- * callbacks can never skip fallback tiers or cause infinite spinners.
- */
 class DesktopSessionFsm(
     initialTiers: List<DesktopTransportTier> = listOf(
         DesktopTransportTier.V2_HEVC,

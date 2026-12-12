@@ -11,16 +11,12 @@ func TestAnnexBSplitter(t *testing.T) {
 	t.Parallel()
 	sps := []byte{0x67, 0x64, 0x00, 0x33, 0xAA}
 	pps := []byte{0x68, 0xCE, 0x38, 0x80}
-	// first_mb_in_slice == 0 (MSB 1 => 0x88)
 	idr := []byte{0x65, 0x88, 0x84, 0x21}
-	// multi-slice frame: slice 1 has first_mb_in_slice == 0 (0x9A), slice 2 has first_mb_in_slice > 0 (0x0A)
 	deltaSlice1 := []byte{0x41, 0x9A, 0x22, 0x11}
 	deltaSlice2 := []byte{0x41, 0x0A, 0x33, 0x44}
-	// next frame starts with first_mb_in_slice == 0 (0x9B)
 	deltaNext := []byte{0x41, 0x9B, 0x55, 0x66}
 
 	var stream bytes.Buffer
-	// 4-byte and 3-byte start codes mixed
 	stream.Write([]byte{0x00, 0x00, 0x00, 0x01})
 	stream.Write(sps)
 	stream.Write([]byte{0x00, 0x00, 0x01})
@@ -37,7 +33,6 @@ func TestAnnexBSplitter(t *testing.T) {
 	raw := stream.Bytes()
 	var got []H264Chunk
 	sp := &AnnexBSplitter{}
-	// Feed in small arbitrary chunks (5 bytes at a time)
 	for i := 0; i < len(raw); i += 5 {
 		end := i + 5
 		if end > len(raw) {
@@ -134,7 +129,6 @@ func TestHighBitratePresetsAndCodec(t *testing.T) {
 
 func TestAnnexBToAVCCAndGoldenAVCCConfig(t *testing.T) {
 	t.Parallel()
-	// Exact SPS/PPS from docs/remote-desktop-v2.md §4.2 Golden Example.
 	sps := []byte{0x67, 0x64, 0x00, 0x28, 0xAC}
 	pps := []byte{0x68, 0xCE, 0x38, 0x80}
 	idr := []byte{0x65, 0x88, 0x84, 0x21}
@@ -171,7 +165,6 @@ func TestAnnexBToAVCCAndGoldenAVCCConfig(t *testing.T) {
 		t.Fatalf("avcC = %x, want %x", avcC, wantAVCCBox)
 	}
 
-	// Verify CodecConfigV2.EncodePayload matches the 50-byte Golden Payload in §4.2 byte-for-byte.
 	cfg := CodecConfigV2{
 		Codec:       "h264",
 		CodecString: codecStr,
@@ -192,24 +185,17 @@ func TestAnnexBToAVCCAndGoldenAVCCConfig(t *testing.T) {
 
 func TestBuildHVCCConfigAndHEVCAnnexBToAVCC(t *testing.T) {
 	t.Parallel()
-	// Synthetic HEVC VPS (type 32 -> 0x40, 0x01), SPS (type 33 -> 0x42, 0x01), PPS (type 34 -> 0x44, 0x01).
-	// SPS RBSP:
-	//   byte 0: vps_id=0 (4b), max_sub_layers_minus1=0 (3b), temporal_id_nesting=1 (1b) -> 0x01
-	//   byte 1: profile_space=0 (2b), tier_flag=0 (1b), profile_idc=1 (5b) -> 0x01
-	//   bytes 2..5: profile_compatibility_flags = 0x60000000 (Main + Main10 -> reversed = 0x6)
-	//   bytes 6..11: constraint_indicator_flags = 90 00 00 00 00 00 (includes 00 00 03 emulation prevention test!)
-	//   byte 12: general_level_idc = 120 (0x78 -> L120)
 	vps := []byte{0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x01, 0x60}
 	sps := []byte{
-		0x42, 0x01, // HEVC NAL header (type 33)
-		0x01,                   // vps=0, maxSubLayersMinus1=0, temporalNesting=1
-		0x01,                   // space=0, tier=0, profile=1 (Main)
-		0x60, 0x00, 0x00, 0x03, 0x00, // 0x60 0x00 0x00 [EPB 0x03] 0x00 -> 0x60000000
-		0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, // 90 00 00 00 00 00 with EPBs
-		0x78, // general_level_idc = 120
+		0x42, 0x01,
+		0x01,
+		0x01,
+		0x60, 0x00, 0x00, 0x03, 0x00,
+		0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00,
+		0x78,
 	}
 	pps := []byte{0x44, 0x01, 0xC1, 0x72, 0xB4, 0x62, 0x40}
-	idr := []byte{0x26, 0x01, 0xAF, 0x09, 0x40} // IDR_W_RADL (type 19 -> (19<<1)=0x26)
+	idr := []byte{0x26, 0x01, 0xAF, 0x09, 0x40}
 
 	var annexB bytes.Buffer
 	for _, nal := range [][]byte{vps, sps, pps, idr} {
@@ -244,7 +230,6 @@ func TestBuildFFmpegLinuxArgsX11GrabAndVAAPI(t *testing.T) {
 	t.Setenv("DISPLAY", ":42")
 	cfg := VideoPresetConfig{FPS: 30, MaxDim: 1600, BitrateKbps: 3000}
 
-	// 1. Native DISPLAY honored from os.Getenv("DISPLAY") + -video_size passed + low-latency constrained VBR for libx264.
 	args := buildFFmpegH264ArgsForOS("linux", "libx264", nil, 1920, 1080, 1600, 900, cfg)
 	joined := strings.Join(args, " ")
 	if !strings.Contains(joined, "-f x11grab -framerate 30 -video_size 1920x1080 -i :42") {
@@ -263,7 +248,6 @@ func TestBuildFFmpegLinuxArgsX11GrabAndVAAPI(t *testing.T) {
 		t.Fatalf("expected aud=1 in x264-params: %s", joined)
 	}
 
-	// 2. Explicit extraEnv DISPLAY overrides process DISPLAY, and h264_vaapi uses VAAPI encoder (not libx264).
 	vaapiArgs := buildFFmpegH264ArgsForOS("linux", "h264_vaapi", []string{"DISPLAY=:99"}, 1920, 1080, 1600, 900, cfg)
 	vaapiJoined := strings.Join(vaapiArgs, " ")
 	if !strings.Contains(vaapiJoined, "-vaapi_device /dev/dri/renderD128") {
@@ -282,7 +266,6 @@ func TestBuildFFmpegLinuxArgsX11GrabAndVAAPI(t *testing.T) {
 		t.Fatalf("expected combined VAAPI -vf filter: %s", vaapiJoined)
 	}
 
-	// 3. h264_nvenc uses constrained VBR (-rc vbr -cq 24 -b:v 0 -maxrate -aud 1) for low-latency static-friendly encoding.
 	nvencArgs := buildFFmpegH264ArgsForOS("linux", "h264_nvenc", []string{"DISPLAY=:0"}, 1920, 1080, 1920, 1080, cfg)
 	nvencJoined := strings.Join(nvencArgs, " ")
 	if !strings.Contains(nvencJoined, "-c:v h264_nvenc") || !strings.Contains(nvencJoined, "-rc vbr -cq 24 -b:v 0 -aud 1") || !strings.Contains(nvencJoined, "-maxrate 3000k -bufsize 3000k") {

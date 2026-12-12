@@ -402,7 +402,6 @@ struct StageDesktopCanvas: View {
 
     private var transientInputToastText: String {
         let code = controlClient.lastInputErrorCode
-        // Dedicated permission banners/overlays handle these codes.
         if code == "accessibility_denied" || code == "screen_recording_denied" {
             return ""
         }
@@ -524,7 +523,6 @@ struct StageDesktopCanvas: View {
                 }
             }
         }
-        // Independent Control WS lifecycle (parallel with Video WS on v2 hubs).
         .task(id: "ctrl-\(target)-\(isActive)-\(windowVisible)-\(hub.supports("desktop.v2"))-\(hub.baseURL)-\(hub.authToken)") {
             guard isActive, windowVisible, hub.supports("desktop.v2"),
                   let req = hub.makeDesktopV2ControlWSRequest(target: target) else {
@@ -533,7 +531,6 @@ struct StageDesktopCanvas: View {
             }
             controlClient.connect(request: req, target: target)
         }
-        // Video session lifecycle driven by unified 9-state FSM.
         .task(id: "video-\(target)-\(isActive)-\(windowVisible)-\(hub.supports("desktop.v2"))-\(hub.supports("desktop.v2_hevc"))-\(hub.serverInfo?.hostId ?? "")-\(hub.baseURL)") {
             guard isActive, windowVisible else {
                 coordinator.disconnect(clearImage: false)
@@ -547,7 +544,6 @@ struct StageDesktopCanvas: View {
             }
             syncBoundState()
         }
-        // Fallback state polling for v1 hubs that do not provide Control WS permissions push.
         .task(id: "state-\(target)-\(streaming)-\(isActive)-\(windowVisible)-\(hub.supports("desktop.v2"))") {
             guard isActive, windowVisible, !hub.supports("desktop.v2") else { return }
             try? await Task.sleep(nanoseconds: 80_000_000)
@@ -1040,7 +1036,6 @@ struct StageDesktopCanvas: View {
             streamCtrl.sendInput(body)
             return
         }
-        // Never fall back to HTTP POST for ephemeral mouseMoved or while video is connecting/unconnected.
         let kind = (body["kind"] as? String) ?? ""
         guard kind != "move",
               coordinator.fsm.state == .degradedPolling,

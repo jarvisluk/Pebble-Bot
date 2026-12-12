@@ -169,7 +169,6 @@ class DeepLinkRouteTest {
         )
         assertFalse((ephFalseWord?.action as DeepLinkAction.Connect).ephemeral)
 
-        // Ephemeral server profile stays isolated from saved server profiles.
         val saved = listOf(
             ServerProfile(
                 id = "1700000001",
@@ -189,12 +188,9 @@ class DeepLinkRouteTest {
         assertEquals("http://127.0.0.1:18999", ephemeral.address)
         assertEquals("reg_tok", ephemeral.token)
 
-        // While ephemeral session is active, activeServer resolves to ephemeral without modifying saved list.
         assertEquals(ephemeral, resolveActiveServer(ephemeral, saved, "1700000001"))
-        // On app restart (ephemeralServer == null), the user's real paired Hub is restored untouched.
         assertEquals(saved.first(), resolveActiveServer(null, saved, "1700000001"))
 
-        // Appearance persistence is suppressed during ephemeral connects and sessions, and restored otherwise.
         assertFalse(shouldPersistDeepLinkAppearance(DeepLinkAction.Connect("http://127.0.0.1:18999", ephemeral = true), false))
         assertFalse(shouldPersistDeepLinkAppearance(DeepLinkAction.Bot("assistant"), isEphemeralSession = true))
         assertFalse(shouldPersistDeepLinkAppearance(DeepLinkAction.Appearance, isEphemeralSession = true))
@@ -216,7 +212,6 @@ class DeepLinkRouteTest {
             DeepLinkRoute.parse("pebble://bot/assistant?panel=stage&kind=task&taskId=tsk_regress_parser"),
         )
 
-        // Infer task from taskId when kind is omitted (with and without explicit panel=stage).
         assertEquals(
             DeepLinkRoute(
                 action = DeepLinkAction.Bot(
@@ -240,7 +235,6 @@ class DeepLinkRouteTest {
             DeepLinkRoute.parse("pebble://bot/assistant?taskId=tsk_regress_parser"),
         )
 
-        // Ripple explicit kind and inferred from rippleId.
         assertEquals(
             DeepLinkRoute(
                 action = DeepLinkAction.Bot(
@@ -264,7 +258,6 @@ class DeepLinkRouteTest {
             DeepLinkRoute.parse("pebble://bot/assistant?panel=stage&rippleId=rpl_regress_1"),
         )
 
-        // File explicit kind and inferred from path (percent-decoded).
         assertEquals(
             DeepLinkRoute(
                 action = DeepLinkAction.Bot(
@@ -288,7 +281,6 @@ class DeepLinkRouteTest {
             DeepLinkRoute.parse("pebble://bot/assistant?panel=stage&path=README.md"),
         )
 
-        // Explicit panel=files with path keeps FILES panel and passes path.
         assertEquals(
             DeepLinkRoute(
                 action = DeepLinkAction.Bot(
@@ -301,7 +293,6 @@ class DeepLinkRouteTest {
             DeepLinkRoute.parse("pebble://bot/assistant?panel=files&path=README.md"),
         )
 
-        // files, desktop, new kinds (case-insensitive) and explicit kind precedence.
         assertEquals(
             DeepLinkRoute(
                 action = DeepLinkAction.Bot(
@@ -344,7 +335,6 @@ class DeepLinkRouteTest {
             ),
             DeepLinkRoute.parse("pebble://bot/assistant?panel=stage&kind=ripple&taskId=tsk_1&rippleId=rpl_1"),
         )
-        // Unknown kind without inferable ID leaves stageKind null.
         assertEquals(
             DeepLinkRoute(
                 action = DeepLinkAction.Bot(
@@ -356,7 +346,6 @@ class DeepLinkRouteTest {
             DeepLinkRoute.parse("pebble://bot/assistant?panel=stage&kind=bogus"),
         )
 
-        // Scroll param (top | bottom, case-insensitive; invalid ignored).
         assertEquals(
             DeepLinkRoute(
                 action = DeepLinkAction.Bot(
@@ -410,12 +399,10 @@ class DeepLinkRouteTest {
             DeepLinkRoute(DeepLinkAction.Bot(botId = "coder", panel = DeepLinkBotPanel.STAGE)),
             DeepLinkRoute.parse("pebble://bot/coder?panel=STAGE"),
         )
-        // Unknown optional panel gracefully defaults to CHAT.
         assertEquals(
             DeepLinkRoute(DeepLinkAction.Bot(botId = "coder", panel = DeepLinkBotPanel.CHAT)),
             DeepLinkRoute.parse("pebble://bot/coder?panel=unknown"),
         )
-        // URL-encoded botId with spaces, slash, UTF-8 bytes, and fragment.
         assertEquals(
             DeepLinkRoute(DeepLinkAction.Bot(botId = "my bot/1 \u4E2D", panel = DeepLinkBotPanel.DETAIL)),
             DeepLinkRoute.parse("pebble://bot/my%20bot%2F1%20%E4%B8%AD?panel=detail#ignored"),
@@ -537,7 +524,6 @@ class DeepLinkRouteTest {
             assertNull("Expected null for: $raw", DeepLinkRoute.parse(raw))
         }
 
-        // Malformed percent sequences should not throw.
         val malformed = DeepLinkRoute.parse("pebble://bot/bad%ZZ%2?theme=dark")
         assertNotNull(malformed)
         assertEquals(DeepLinkAction.Bot(botId = "bad%ZZ%2", panel = DeepLinkBotPanel.CHAT), malformed?.action)
@@ -549,14 +535,12 @@ class DeepLinkRouteTest {
         val router = PebbleRouter()
         router.translate = { it }
 
-        // Start in dirty settings + sheet + desktop to verify deterministic cleanup.
         router.inSettings = true
         router.settingsTab = SettingsTab.CONTEXT
         router.settingsDirty = true
         router.sheet = SheetRoute.CreateBot
         router.openDesktop(target = "node-1", botId = "other")
 
-        // 1. bot chat clears settings, desktop, sheet, detailOpen.
         assertTrue(router.applyDeepLink(DeepLinkAction.Bot("assistant", DeepLinkBotPanel.CHAT)))
         assertEquals("assistant", router.selectedBotId)
         assertFalse(router.inSettings)
@@ -565,28 +549,24 @@ class DeepLinkRouteTest {
         assertNull(router.sheet)
         assertNull(router.desktop)
 
-        // 2. bot detail opens detail panel cleanly.
         assertTrue(router.applyDeepLink(DeepLinkAction.Bot("coder", DeepLinkBotPanel.DETAIL)))
         assertEquals("coder", router.selectedBotId)
         assertTrue(router.detailOpen)
         assertNull(router.sheet)
         assertNull(router.desktop)
 
-        // 3. bot info opens BotInfo sheet and closes detailOpen.
         assertTrue(router.applyDeepLink(DeepLinkAction.Bot("assistant", DeepLinkBotPanel.INFO)))
         assertEquals("assistant", router.selectedBotId)
         assertFalse(router.detailOpen)
         assertEquals(SheetRoute.BotInfo("assistant"), router.sheet)
         assertNull(router.desktop)
 
-        // 4. bot files opens Stage with FILES tab.
         assertTrue(router.applyDeepLink(DeepLinkAction.Bot("assistant", DeepLinkBotPanel.FILES)))
         assertEquals("assistant", router.selectedBotId)
         assertNull(router.sheet)
         assertEquals("assistant", router.desktop?.botId)
         assertEquals(StageKind.FILES, router.botStages["assistant"]?.activeTab?.kind)
 
-        // 5. bot stage with latestStage opens that StageRef.
         val ref = StageRef(id = "file:README.md", kind = "file", path = "README.md", title = "README.md")
         assertTrue(
             router.applyDeepLink(
@@ -599,7 +579,6 @@ class DeepLinkRouteTest {
         assertEquals(StageKind.FILE, router.botStages["coder"]?.activeTab?.kind)
         assertEquals("README.md", router.botStages["coder"]?.activeTab?.path)
 
-        // 6. bot stage without latestStage switches to existing stage tabs and updates selectedBotId.
         assertTrue(
             router.applyDeepLink(
                 action = DeepLinkAction.Bot("assistant", DeepLinkBotPanel.STAGE),
@@ -609,7 +588,6 @@ class DeepLinkRouteTest {
         assertEquals("assistant", router.selectedBotId)
         assertEquals("assistant", router.desktop?.botId)
 
-        // 7. settings with explicit tab clears overlays and dirty state.
         router.settingsDirty = true
         assertTrue(router.applyDeepLink(DeepLinkAction.Settings(SettingsTab.MODELS), compact = true))
         assertTrue(router.inSettings)
@@ -619,7 +597,6 @@ class DeepLinkRouteTest {
         assertNull(router.sheet)
         assertFalse(router.detailOpen)
 
-        // 8. settings without tab respects compact vs wide.
         assertTrue(router.applyDeepLink(DeepLinkAction.Settings(tab = null), compact = true))
         assertTrue(router.inSettings)
         assertNull(router.settingsTab)
@@ -628,13 +605,11 @@ class DeepLinkRouteTest {
         assertTrue(router.inSettings)
         assertEquals(SettingsTab.GENERAL, router.settingsTab)
 
-        // 9. close-settings leaves settings cleanly even when dirty.
         router.settingsDirty = true
         assertTrue(router.applyDeepLink(DeepLinkAction.CloseSettings))
         assertFalse(router.inSettings)
         assertFalse(router.settingsDirty)
 
-        // 10. create-bot leaves settings/desktop and sets CreateBot sheet.
         router.inSettings = true
         router.openDesktop(target = "local", botId = "assistant")
         assertTrue(router.applyDeepLink(DeepLinkAction.CreateBot))
@@ -643,7 +618,6 @@ class DeepLinkRouteTest {
         assertFalse(router.detailOpen)
         assertEquals(SheetRoute.CreateBot, router.sheet)
 
-        // 11. desktop with target & bot switches target and selects bot.
         assertTrue(router.applyDeepLink(DeepLinkAction.Desktop(target = "mac-mini", botId = "coder")))
         assertEquals("coder", router.selectedBotId)
         assertEquals("mac-mini", router.desktop?.target)
@@ -651,14 +625,12 @@ class DeepLinkRouteTest {
         assertNull(router.sheet)
         assertFalse(router.inSettings)
 
-        // 12. Non-navigation actions return false and leave router unchanged.
         assertFalse(router.applyDeepLink(DeepLinkAction.Appearance))
         assertFalse(router.applyDeepLink(DeepLinkAction.Connect(link = "http://127.0.0.1:3789")))
         assertFalse(router.applyDeepLink(DeepLinkAction.Interrupt(botId = "coder")))
         assertEquals("mac-mini", router.desktop?.target)
         assertEquals("coder", router.selectedBotId)
 
-        // 13. Queued pendingBotId waits until target bot appears in bots list.
         router.queueOpenBot("e2e-reg-01")
         assertEquals("e2e-reg-01", router.pendingBotId)
         router.consumePendingBotIfAvailable(listOf(BotStatus(id = "assistant")))
@@ -690,7 +662,6 @@ class DeepLinkRouteTest {
                 status = "active",
             )
 
-            // 1. kind=task with matched BotTask opens TASK tab with task metadata.
             assertTrue(
                 router.applyDeepLink(
                     action = DeepLinkAction.Bot(
@@ -709,7 +680,6 @@ class DeepLinkRouteTest {
             assertEquals("tsk_regress_parser", router.botStages["assistant"]?.activeTab?.taskId)
             assertEquals("Parser Worker", router.botStages["assistant"]?.activeTab?.title)
 
-            // 2. kind=task with ID-only fallback opens TASK tab by ID before tasks list loads.
             assertTrue(
                 router.applyDeepLink(
                     action = DeepLinkAction.Bot(
@@ -725,7 +695,6 @@ class DeepLinkRouteTest {
             assertEquals("tsk_unloaded", router.botStages["assistant"]?.activeTab?.taskId)
             assertEquals("stageTaskTab", router.botStages["assistant"]?.activeTab?.title)
 
-            // 3. kind=ripple with matched Ripple and ID-only fallback.
             assertTrue(
                 router.applyDeepLink(
                     action = DeepLinkAction.Bot(
@@ -757,7 +726,6 @@ class DeepLinkRouteTest {
             assertEquals("rpl_unloaded", router.botStages["assistant"]?.activeTab?.rippleId)
             assertEquals("stageRippleTab", router.botStages["assistant"]?.activeTab?.title)
 
-            // 4. kind=file&path=... opens FILE preview tab directly.
             assertTrue(
                 router.applyDeepLink(
                     action = DeepLinkAction.Bot(
@@ -773,7 +741,6 @@ class DeepLinkRouteTest {
             assertEquals("docs/README.md", router.botStages["assistant"]?.activeTab?.path)
             assertEquals("README.md", router.botStages["assistant"]?.activeTab?.title)
 
-            // 5. kind=files opens FILES browser tab.
             assertTrue(
                 router.applyDeepLink(
                     action = DeepLinkAction.Bot(
@@ -786,7 +753,6 @@ class DeepLinkRouteTest {
             )
             assertEquals(StageKind.FILES, router.botStages["assistant"]?.activeTab?.kind)
 
-            // 6. kind=desktop opens DESKTOP tab with bot's desktopTarget or local default.
             assertTrue(
                 router.applyDeepLink(
                     action = DeepLinkAction.Bot(
@@ -802,7 +768,6 @@ class DeepLinkRouteTest {
             assertEquals("virtual:assistant", router.botStages["assistant"]?.activeTab?.target)
             assertEquals("virtual:assistant", router.desktop?.target)
 
-            // 7. kind=new opens NEW tab and reuses it on repeat calls instead of duplicating.
             assertTrue(
                 router.applyDeepLink(
                     action = DeepLinkAction.Bot(
@@ -830,7 +795,6 @@ class DeepLinkRouteTest {
             val newTabCount2 = router.botStages["assistant"]?.tabs?.count { it.kind == StageKind.NEW }
             assertEquals(1, newTabCount2)
 
-            // 8. Chat scroll request is set on scroll=top/bottom and cleared when omitted.
             assertTrue(
                 router.applyDeepLink(
                     action = DeepLinkAction.Bot(
@@ -869,27 +833,23 @@ class DeepLinkRouteTest {
             "pebble://connect?link=https%3A%2F%2Fattacker.example%23token%3Devil&token=secret&bot=target-bot",
         )?.action as DeepLinkAction.Connect
 
-        // Requesting connect confirmation must NOT auto-queue bot or alter active selection.
         router.requestConnectConfirmation(connect)
         assertEquals(connect, router.pendingConnect)
         assertNull(router.pendingDeepLink)
         assertNull(router.pendingBotId)
         assertEquals("existing-bot", router.selectedBotId)
 
-        // Dismissing cancels without queueing bot.
         router.dismissPendingConnect()
         assertNull(router.pendingConnect)
         assertNull(router.pendingBotId)
         assertNull(router.confirmPendingConnect())
 
-        // Re-requesting and explicitly confirming clears pendingConnect and queues botId.
         router.requestConnectConfirmation(connect)
         val confirmedConnect = router.confirmPendingConnect()
         assertEquals(connect, confirmedConnect)
         assertNull(router.pendingConnect)
         assertEquals("target-bot", router.pendingBotId)
 
-        // External interrupt deep link must also require explicit confirmation.
         val interrupt = DeepLinkRoute.parse("pebble://interrupt/assistant")?.action as DeepLinkAction.Interrupt
         router.requestInterruptConfirmation(interrupt)
         assertEquals(interrupt, router.pendingInterrupt)
@@ -911,7 +871,6 @@ class DeepLinkRouteTest {
         val appliedAppearances = mutableListOf<Pair<String?, String?>>()
         val dispatched = mutableListOf<DeepLinkAction>()
 
-        // 1. Unconfirmed pebble://connect MUST NOT mutate theme/lang before confirmation.
         val connectRoute = DeepLinkRoute.parse(
             "pebble://connect?link=https%3A%2F%2Fhub.example%3A3789&token=tok&theme=dark&lang=en",
         )!!
@@ -927,11 +886,9 @@ class DeepLinkRouteTest {
         assertNotNull(router.pendingConnect)
         assertEquals(DeepLinkAppearance("dark", "en"), router.pendingConnectAppearance)
 
-        // Dismissing clears pending appearance without applying it.
         router.dismissPendingConnect()
         assertNull(router.pendingConnectAppearance)
 
-        // Confirming returns preserved appearance to apply post-confirmation.
         routeIncomingDeepLink(
             route = connectRoute,
             isConnected = false,
@@ -944,8 +901,6 @@ class DeepLinkRouteTest {
         assertEquals(DeepLinkAppearance("dark", "en"), confirmedConnect?.second)
         assertTrue(appliedAppearances.isEmpty())
 
-        // 2. Cold-launch pebble://interrupt when disconnected MUST buffer instead of dropping,
-        //    and MUST NOT mutate theme/lang before confirmation.
         val interruptRoute = DeepLinkRoute.parse("pebble://interrupt/assistant?theme=light&lang=zh-CN")!!
         routeIncomingDeepLink(
             route = interruptRoute,
@@ -959,7 +914,6 @@ class DeepLinkRouteTest {
         assertEquals(DeepLinkAppearance("light", "zh-CN"), router.pendingDeepLinkAppearance)
         assertNull(router.pendingInterrupt)
 
-        // Connected pebble://interrupt requests confirmation with preserved appearance, still no pre-confirm mutation.
         routeIncomingDeepLink(
             route = interruptRoute,
             isConnected = true,
@@ -975,7 +929,6 @@ class DeepLinkRouteTest {
         assertEquals(DeepLinkAction.Interrupt("assistant"), confirmedInterrupt?.first)
         assertEquals(DeepLinkAppearance("light", "zh-CN"), confirmedInterrupt?.second)
 
-        // 3. Non-destructive route applies appearance immediately.
         val botRoute = DeepLinkRoute.parse("pebble://bot/coder?theme=dark&lang=en")!!
         routeIncomingDeepLink(
             route = botRoute,

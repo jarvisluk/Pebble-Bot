@@ -43,13 +43,11 @@ func TestNodeWSAuthAndDeviceTokens(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// 1. Unauthenticated /api/nodes/ws upgrade must fail with 401.
 	_, resp, err := websocket.Dial(ctx, wsURL, nil)
 	if err == nil || (resp != nil && resp.StatusCode != http.StatusUnauthorized) {
 		t.Fatalf("expected 401 for unauthenticated WS dial, err=%v resp=%v", err, resp)
 	}
 
-	// 2. Revoked device token must fail with 401.
 	_, resp, err = websocket.Dial(ctx, wsURL, &websocket.DialOptions{
 		HTTPHeader: http.Header{"Authorization": []string{"Bearer revoked-secret"}},
 	})
@@ -57,7 +55,6 @@ func TestNodeWSAuthAndDeviceTokens(t *testing.T) {
 		t.Fatalf("expected 401 for revoked device token, err=%v resp=%v", err, resp)
 	}
 
-	// 3. Scoped "node" plaintext device token works on /api/nodes/ws, rejected on /api/bots.
 	botsReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/bots", nil)
 	botsReq.Header.Set("Authorization", "Bearer "+devSecret)
 	botsResp, err := http.DefaultClient.Do(botsReq)
@@ -69,7 +66,6 @@ func TestNodeWSAuthAndDeviceTokens(t *testing.T) {
 		t.Fatalf("expected 401 for node-scoped token on /api/bots, got %d", botsResp.StatusCode)
 	}
 
-	// 4. Hashed "node:agent" device token works for full node.Agent over /api/nodes/ws.
 	fake := &stubHTTPTestHarness{}
 	hreg := harness.NewRegistry()
 	hreg.Register(fake)
@@ -100,7 +96,6 @@ func TestNodeWSAuthAndDeviceTokens(t *testing.T) {
 		t.Fatalf("expected laptop-1 connected via ws, got %+v (ok=%v)", info, ok)
 	}
 
-	// "node:agent" token also has access to /api/bots/{id}/outbound (for MCP) but not /api/settings.
 	setReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/settings", nil)
 	setReq.Header.Set("Authorization", "Bearer device-hashed-secret")
 	setResp, err := http.DefaultClient.Do(setReq)
@@ -111,6 +106,5 @@ func TestNodeWSAuthAndDeviceTokens(t *testing.T) {
 	if setResp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for node:agent token on /api/settings, got %d", setResp.StatusCode)
 	}
-	// Verify empty DeviceTokens backward compatibility with APIToken-only server.
 	_ = config.DeviceTokenConfig{}
 }

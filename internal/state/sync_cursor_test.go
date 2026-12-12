@@ -22,7 +22,6 @@ func TestSyncCursorMessagesAndRoutineRuns(t *testing.T) {
 	}
 	defer s2.Close()
 
-	// Seed s1 with messages and routine runs.
 	if _, err := s1.AppendMessage(ChatMessage{
 		ID:        "msg_1",
 		BotID:     "assistant",
@@ -68,7 +67,6 @@ func TestSyncCursorMessagesAndRoutineRuns(t *testing.T) {
 		t.Fatalf("expected 1 exported routine run, got %d", len(runs))
 	}
 
-	// Import into s2 and verify idempotency.
 	insM, err := s2.ImportMessages(msgs)
 	if err != nil || insM != 2 {
 		t.Fatalf("expected 2 imported messages, got %d (%v)", insM, err)
@@ -82,7 +80,6 @@ func TestSyncCursorMessagesAndRoutineRuns(t *testing.T) {
 	if err != nil || insR != 1 {
 		t.Fatalf("expected 1 imported routine run, got %d (%v)", insR, err)
 	}
-	// Different ID but same slot_key must be deduplicated.
 	dupSlotRun := runs[0]
 	dupSlotRun.ID = "run_from_standby"
 	insR2, err := s2.ImportRoutineRuns([]RoutineRun{dupSlotRun})
@@ -90,7 +87,6 @@ func TestSyncCursorMessagesAndRoutineRuns(t *testing.T) {
 		t.Fatalf("expected slot_key duplicate skipped, got %d (%v)", insR2, err)
 	}
 
-	// RecentMessagesForHandoff returns chronological order.
 	handoff, err := s2.RecentMessagesForHandoff("assistant", 8)
 	if err != nil || len(handoff) != 2 {
 		t.Fatalf("expected 2 handoff messages, got %d (%v)", len(handoff), err)
@@ -99,7 +95,6 @@ func TestSyncCursorMessagesAndRoutineRuns(t *testing.T) {
 		t.Fatalf("unexpected handoff order: %+v", handoff)
 	}
 
-	// Meta persistence check.
 	if err := s2.SetMeta("sync_cursor:test", "42"); err != nil {
 		t.Fatal(err)
 	}
@@ -117,8 +112,6 @@ func TestExportRoutineRunsSinceFixedWidthAndCompositeCursor(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Directly insert legacy variable-width RFC3339Nano rows (where ".121Z" < ".12Z" in raw ASCII!)
-	// plus two runs sharing the exact same timestamp to exercise composite (started_at, id) pagination.
 	legacyRows := []struct {
 		id        string
 		startedAt string
@@ -137,7 +130,6 @@ func TestExportRoutineRunsSinceFixedWidthAndCompositeCursor(t *testing.T) {
 		}
 	}
 
-	// 1. Legacy variable-width cursor ".12Z" MUST still return ".121Z" (not drop it!).
 	after12, _, err := st.ExportRoutineRunsSince("2026-11-24T10:00:00.12Z", 10)
 	if err != nil {
 		t.Fatal(err)
@@ -146,7 +138,6 @@ func TestExportRoutineRunsSinceFixedWidthAndCompositeCursor(t *testing.T) {
 		t.Fatalf("expected only run_d (.121Z) after legacy .12Z cursor, got %+v", after12)
 	}
 
-	// 2. Paginate ALL 4 runs with limit=1 using composite cursor -> zero drops, exact chronological order.
 	var gotIDs []string
 	cursor := ""
 	for i := 0; i < 10; i++ {
@@ -171,7 +162,6 @@ func TestExportRoutineRunsSinceFixedWidthAndCompositeCursor(t *testing.T) {
 		t.Fatalf("paginated order = %v, want %s", gotIDs, wantOrder)
 	}
 
-	// 3. Reopening the DB migrates legacy variable-width rows in-place so SQL fast path works identically.
 	_ = st.Close()
 	st2, err := NewStore(dbPath)
 	if err != nil {
@@ -241,7 +231,6 @@ func TestSyncMessageClientMsgIDOriginHostAndRandomIDs(t *testing.T) {
 		t.Fatalf("ListMessages lost client_msg_id/origin_host: %+v err=%v", listed, err)
 	}
 
-	// Verify routine runs also include random suffix.
 	rr, err := s1.RecordRoutineRun(RoutineRun{BotID: "dev", RoutineID: "r1"})
 	if err != nil {
 		t.Fatal(err)
@@ -259,7 +248,6 @@ func TestSQLitePragmasSessionsRecallAndPushTransactions(t *testing.T) {
 	}
 	defer st.Close()
 
-	// 1. Verify DSN pragmas are active on opened connection.
 	var busyTimeout, fk int
 	var journalMode string
 	if err := st.DB().QueryRow(`PRAGMA busy_timeout`).Scan(&busyTimeout); err != nil || busyTimeout != 5000 {
@@ -272,8 +260,6 @@ func TestSQLitePragmasSessionsRecallAndPushTransactions(t *testing.T) {
 		t.Fatalf("PRAGMA journal_mode = %q (err=%v), want wal", journalMode, err)
 	}
 
-	// 2. RecordTurnDetail populates LastContextWindowTokens on returned struct;
-	// ArchiveSessionByID refuses to overwrite an already-archived session.
 	s1, err := st.EnsureActiveSession("dev", "codex", "o3")
 	if err != nil {
 		t.Fatal(err)
@@ -301,7 +287,6 @@ func TestSQLitePragmasSessionsRecallAndPushTransactions(t *testing.T) {
 		t.Fatalf("archived session was overwritten: %+v", recheck)
 	}
 
-	// 3. ListSessions honors IncludeActive=false and excludes internal messages in search.
 	s2, err := st.EnsureActiveSession("dev", "codex", "o3")
 	if err != nil {
 		t.Fatal(err)
@@ -339,7 +324,6 @@ func TestSQLitePragmasSessionsRecallAndPushTransactions(t *testing.T) {
 		t.Fatalf("ListSessions leaked internal message in query search: %+v err=%v", internalHits, err)
 	}
 
-	// 4. RecallSession supports BotID="*" for MessageID lookup and paginated Offset/Limit & Tail.
 	var msgIDs []string
 	for i := 0; i < 6; i++ {
 		m, err := st.AppendMessage(ChatMessage{
@@ -366,7 +350,6 @@ func TestSQLitePragmasSessionsRecallAndPushTransactions(t *testing.T) {
 		t.Fatalf("RecallSession tail unexpected: %+v err=%v", tailed, err)
 	}
 
-	// 5. Concurrent SetPushActivityToken updates do not clobber sibling activity tokens.
 	if err := st.UpsertPushDevice(PushDevice{DeviceID: "iphone-1", Platform: "ios", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}

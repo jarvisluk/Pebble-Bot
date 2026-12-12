@@ -17,13 +17,12 @@ import (
 )
 
 const (
-	defaultMaxWebRTCSessions      = 4
-	defaultWebRTCConnectTimeout   = 30 * time.Second
-	defaultWebRTCDisconnectGrace  = 5 * time.Second
-	maxWebRTCDataChannelMsg       = 64 * 1024
+	defaultMaxWebRTCSessions     = 4
+	defaultWebRTCConnectTimeout  = 30 * time.Second
+	defaultWebRTCDisconnectGrace = 5 * time.Second
+	maxWebRTCDataChannelMsg      = 64 * 1024
 )
 
-// ErrMaxWebRTCSessions indicates the concurrent Pion WebRTC session cap has been reached.
 var ErrMaxWebRTCSessions = errors.New("maximum concurrent WebRTC sessions reached")
 
 type nativeWebRTCSession struct {
@@ -188,8 +187,6 @@ func newDesktopWebRTCAPI() (*webrtc.API, error) {
 		{Type: "nack", Parameter: ""},
 		{Type: "nack", Parameter: "pli"},
 	}
-	// Register High Profile H.264 first (matching VideoToolbox/libx264 output), followed by
-	// Constrained Baseline / Baseline so peers that only advertise Baseline still negotiate cleanly.
 	h264Fmtps := []struct {
 		payloadType webrtc.PayloadType
 		fmtp        string
@@ -326,7 +323,6 @@ func (e *Engine) startPionWebRTC(
 		}
 	}))
 
-	// Adaptive bitrate state for WebRTC (2 Mbps ~ 35 Mbps, starting conservatively at 3 Mbps unless specified).
 	var abrMu sync.Mutex
 	curKbps := 3000
 	if bitrate > 0 {
@@ -378,7 +374,6 @@ func (e *Engine) startPionWebRTC(
 		}
 	}
 
-	// Read RTCP feedback (PLI/FIR/ReceiverReport) for immediate IDR and loss-based ABR.
 	go func() {
 		buf := make([]byte, 1500)
 		for {
@@ -411,7 +406,7 @@ func (e *Engine) startPionWebRTC(
 					}
 				case *rtcp.ReceiverReport:
 					for _, r := range p.Reports {
-						if r.FractionLost > 5 { // > ~2% packet loss
+						if r.FractionLost > 5 {
 							stepDown()
 							break
 						}
@@ -421,7 +416,6 @@ func (e *Engine) startPionWebRTC(
 		}
 	}()
 
-	// Handle DataChannel input, client RTT/loss telemetry, blur, and keyframe requests.
 	inputCh := make(chan UnifiedInput, 128)
 	go func() {
 		defer releaseHeldInput()
@@ -541,8 +535,6 @@ func (e *Engine) startPionWebRTC(
 				}
 			}
 		case webrtc.PeerConnectionStateDisconnected:
-			// Release held modifiers/buttons immediately, but tolerate transient disconnects
-			// for a grace window before tearing down the PeerConnection.
 			go releaseHeldInput()
 			sess.setDisconnectTimer(time.AfterFunc(e.webrtcDisconnectGraceDuration(), func() {
 				if pc.ConnectionState() == webrtc.PeerConnectionStateDisconnected {
@@ -606,8 +598,6 @@ func (e *Engine) startPionWebRTC(
 		backendName = "pion/sck"
 	}
 
-	// Defer SubscribeVideoStream until PeerConnectionStateConnected so the initial static-screen
-	// IDR is never dropped into a pre-DTLS RTP sender.
 	go func() {
 		defer cleanup()
 		select {

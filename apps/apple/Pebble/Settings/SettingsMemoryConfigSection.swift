@@ -1,8 +1,6 @@
 import SwiftUI
 
 extension SettingsMemoryTab {
-    // MARK: - Section 3: Pebble Memory Settings & Maintenance
-
     var settingsMaintenanceSection: some View {
         let semActive = effectiveSemantic?.active == true
         return Section {

@@ -1618,7 +1618,6 @@ export default function App() {
           try {
             await loadBots();
           } catch {
-            // Keep remaining post-login refreshes running even if initial loadBots fails.
           } finally {
             setLoginPendingBots(false);
           }

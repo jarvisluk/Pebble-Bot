@@ -37,8 +37,6 @@ func resolvePebbleSeed(id: String, avatar: String?) -> String {
     return id.isEmpty ? "?" : id
 }
 
-// MARK: 头像：Pebble C 参数化动态头像（默认）+ 7 种自定义矢量造型，无底色圆。
-
 private struct Mulberry32 {
     private var a: UInt32
     init(seed: UInt32) { self.a = seed }
@@ -105,10 +103,10 @@ private func pebbleParams(for id: String) -> PebbleParams {
             p: r.next() * 6.28
         ))
     }
-    _ = r.next() // rr0
+    _ = r.next()
     let sign: Double = r.next() < 0.5 ? -1 : 1
     let tilt = sign * pebbleLerp(6, 12, r.next()) / 57.3
-    _ = r.next() // sideR
+    _ = r.next()
     let built = PebbleParams(
         n: n,
         verts: verts,

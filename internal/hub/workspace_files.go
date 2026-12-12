@@ -33,7 +33,6 @@ const (
 	maxWorkspaceListEntries      = 1000
 )
 
-// WorkspaceFileEntry describes one file or directory inside a bot's workspace.
 type WorkspaceFileEntry struct {
 	Name      string `json:"name"`
 	Path      string `json:"path"`
@@ -45,7 +44,6 @@ type WorkspaceFileEntry struct {
 	MimeType  string `json:"mimeType,omitempty"`
 }
 
-// WorkspaceListResult is returned by ListWorkspaceFiles.
 type WorkspaceListResult struct {
 	BotID     string               `json:"botId"`
 	Path      string               `json:"path"`
@@ -54,7 +52,6 @@ type WorkspaceListResult struct {
 	Truncated bool                 `json:"truncated,omitempty"`
 }
 
-// WorkspaceFileContent is returned by ReadWorkspaceFile.
 type WorkspaceFileContent struct {
 	BotID     string `json:"botId"`
 	Path      string `json:"path"`
@@ -62,15 +59,14 @@ type WorkspaceFileContent struct {
 	Size      int64  `json:"size"`
 	ModTime   string `json:"modTime"`
 	MimeType  string `json:"mimeType"`
-	Kind      string `json:"kind"` // text | markdown | image | binary
+	Kind      string `json:"kind"`
 	Content   string `json:"content,omitempty"`
 	Truncated bool   `json:"truncated,omitempty"`
 }
 
-// StageOpenPayload describes a stage panel/tab open request pushed to clients.
 type StageOpenPayload struct {
 	ID          string         `json:"id,omitempty"`
-	Kind        string         `json:"kind"` // file | files | desktop | task | browser | artifact | mcp-app
+	Kind        string         `json:"kind"`
 	Title       string         `json:"title,omitempty"`
 	Subtitle    string         `json:"subtitle,omitempty"`
 	BotID       string         `json:"botId,omitempty"`
@@ -221,8 +217,6 @@ func resolveWorkspacePathForDir(ws, relPath string) (absPath, cleanRel string, i
 	return resolved, cleanRel, false, nil
 }
 
-// ResolveWorkspacePath resolves a workspace-relative slash path safely inside the
-// bot's workspace (or its top-level _shared symlink target).
 func (h *Hub) ResolveWorkspacePath(botID, relPath string) (absPath, cleanRel string, isShared bool, err error) {
 	bot, ok := h.GetBot(botID)
 	if !ok {
@@ -231,7 +225,6 @@ func (h *Hub) ResolveWorkspacePath(botID, relPath string) (absPath, cleanRel str
 	return resolveWorkspacePathForDir(bot.Workspace, relPath)
 }
 
-// ListWorkspaceFiles lists one directory level inside a bot's workspace.
 func (h *Hub) ListWorkspaceFiles(botID, relPath string, showHidden bool) (*WorkspaceListResult, error) {
 	absDir, cleanRel, dirShared, err := h.ResolveWorkspacePath(botID, relPath)
 	if err != nil {
@@ -421,7 +414,6 @@ func trimIncompleteUTF8Tail(b []byte) []byte {
 	return b
 }
 
-// ReadWorkspaceFile reads a bounded preview of a workspace file.
 func (h *Hub) ReadWorkspaceFile(botID, relPath string, maxBytes int) (*WorkspaceFileContent, error) {
 	if strings.TrimSpace(relPath) == "" {
 		return nil, ErrWorkspaceIsDir
@@ -480,7 +472,6 @@ func (h *Hub) ReadWorkspaceFile(botID, relPath string, maxBytes int) (*Workspace
 		return res, nil
 	}
 
-	// Treat UTF-8 text without NUL bytes as previewable text/markdown.
 	if bytes.IndexByte(buf, 0) < 0 && utf8.Valid(buf) {
 		if isMarkdownExt(name) {
 			res.Kind = "markdown"
@@ -552,8 +543,6 @@ func (h *Hub) setBotLatestStage(botID string, ref state.StageRef) {
 	}
 }
 
-// OpenBotStage validates and broadcasts a stage_open event to connected clients,
-// persists the bot's latest submitted stage tab, and posts a jump card in chat.
 func (h *Hub) OpenBotStage(botID string, req StageOpenPayload) (*StageOpenPayload, error) {
 	if _, ok := h.GetBot(botID); !ok {
 		return nil, ErrBotNotFound

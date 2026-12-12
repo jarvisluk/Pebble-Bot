@@ -71,7 +71,6 @@ func TestCreateBotAndSetAPITokenWriteScopedTokenOnly(t *testing.T) {
 		t.Fatalf("opencode.json must contain scoped bot token %q and never master token: err=%v\n%s", tok1, err, string(ocRaw1))
 	}
 
-	// Rotating master apiToken must rotate the bot's scoped token, revoke tok1, and update opencode.json.
 	h.SetAPIToken("master-tok-2")
 	tok2 := h.GetOrIssueBotToken("alpha")
 	if tok2 == "" || tok2 == tok1 || tok2 == "master-tok-2" || !strings.HasPrefix(tok2, ScopedTokenPrefix) {
@@ -166,7 +165,6 @@ func TestMemorySettingsNoEnvExfilAndDefaultModelsPreservesEnvRefs(t *testing.T) 
 	h := New(loaded, store, nil, reg)
 	defer h.Close()
 
-	// R-13: SetMemoryConfig must NOT expand ${VAR} into readable fields, and must reject ${VAR} in Embedding.APIKey.
 	exfilRef := "${HOST_SECRET_EXFIL}"
 	if err := h.SetMemoryConfig(MemoryConfigPatch{
 		Dream: &MemoryDreamConfigPatch{Model: &exfilRef},
@@ -186,7 +184,6 @@ func TestMemorySettingsNoEnvExfilAndDefaultModelsPreservesEnvRefs(t *testing.T) 
 		t.Fatal("expected SetMemoryConfig to reject ${VAR} env ref in Embedding.APIKey")
 	}
 
-	// R-13: SetDefaultModels must preserve existing on-disk ${VAR} refs when unchanged.
 	if err := h.SetDefaultModels("model-default", map[string]string{"fake": "model-fake"}); err != nil {
 		t.Fatalf("SetDefaultModels failed: %v", err)
 	}
@@ -237,7 +234,6 @@ func TestCaptureCheckpointAndRemoteStatusDoNotResurrectCancelledTask(t *testing.
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
 
-	// Create task, then mark it cancelled in SQLite (simulating CancelTask racing with checkpoint).
 	task, err := store.CreateBotTask(state.BotTask{
 		BotID:     "alpha",
 		Kind:      state.TaskKindWorker,
@@ -261,7 +257,6 @@ func TestCaptureCheckpointAndRemoteStatusDoNotResurrectCancelledTask(t *testing.
 	if err := os.WriteFile(filepath.Join(repoDir, "a.txt"), []byte("v2\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// R-15: captureTaskCheckpoint with stale Status="running" must NOT overwrite DB back to running.
 	if err := h.captureTaskCheckpoint(context.Background(), &staleCopy); err != nil {
 		t.Fatalf("captureTaskCheckpoint failed: %v", err)
 	}
@@ -273,14 +268,12 @@ func TestCaptureCheckpointAndRemoteStatusDoNotResurrectCancelledTask(t *testing.
 		t.Fatalf("captureTaskCheckpoint resurrected cancelled task to %q", after.Status)
 	}
 
-	// R-15: settleOrphanedRemoteTask must NOT overwrite a cancelled/terminal task or an active run.
 	h.settleOrphanedRemoteTask(task.ID, "remote device offline")
 	afterOrphan, _, _ := store.GetBotTask(task.ID)
 	if afterOrphan.Status != state.TaskStatusCancelled {
 		t.Fatalf("settleOrphanedRemoteTask overwrote cancelled task to %q", afterOrphan.Status)
 	}
 
-	// Also verify settleOrphanedRemoteTask skips tasks with an active taskRuns entry.
 	activeTask, err := store.CreateBotTask(state.BotTask{
 		BotID:    "alpha",
 		Kind:     state.TaskKindWorker,
@@ -324,17 +317,14 @@ func TestRemoteTaskFollowUpPassesFreshScopedToken(t *testing.T) {
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
 
-	// Connect a fake remote node with PermAgent over HTTP poll/WS using a local Agent.
 	capH := &envCaptureHarness{}
 	nodeReg := harness.NewRegistry()
 	nodeReg.Register(capH)
 
-	// Capture StartAgentTask and SendAgentTask calls by inspecting the node's WS frames.
 	var mu sync.Mutex
 	var startTok, sendTok string
 	var sawValidSendTok bool
 
-	// Wire a minimal in-memory remote node directly via httptest WS to h.Nodes().
 	done1 := make(chan struct{})
 	done2 := make(chan struct{})
 	wsSrv := newTestRemoteNodeWS(t, h.Nodes(), "remote-mac", func(kind string, startReq *node.AgentStartRequest, sendReq *node.AgentSendRequest, emit func(node.AgentEvent)) {
@@ -380,7 +370,6 @@ func TestRemoteTaskFollowUpPassesFreshScopedToken(t *testing.T) {
 	}
 	<-done1
 
-	// Turn 1 token must now be revoked.
 	mu.Lock()
 	tok1 := startTok
 	mu.Unlock()
@@ -388,7 +377,6 @@ func TestRemoteTaskFollowUpPassesFreshScopedToken(t *testing.T) {
 		t.Fatal("expected Turn 1 scoped token to be revoked after Turn 1")
 	}
 
-	// Turn 2 follow-up must send a brand-new valid scoped token in AgentSendRequest.ExtraEnv.
 	if _, err := h.SendToTask(context.Background(), task.ID, "second turn"); err != nil {
 		t.Fatalf("SendToTask failed: %v", err)
 	}

@@ -39,7 +39,6 @@ func TestScopedBotDetailPrivacyAndTaskOwnership(t *testing.T) {
 	}`)
 	mux := srv.srv.Handler
 
-	// Write distinct AGENTS.md & latest stage for secret bot.
 	if bot, ok := h.GetBot("secret"); ok {
 		_ = os.MkdirAll(bot.Workspace, 0o755)
 		_ = os.WriteFile(filepath.Join(bot.Workspace, "AGENTS.md"), []byte("TOP SECRET PROMPT"), 0o644)
@@ -61,7 +60,6 @@ func TestScopedBotDetailPrivacyAndTaskOwnership(t *testing.T) {
 		return rr
 	}
 
-	// 1. handleBotDetail MUST enforce IsPrivateFor for principalScoped.
 	if rec := doReq(http.MethodGet, "/api/bots/secret", alphaTok, ""); rec.Code != http.StatusForbidden {
 		t.Fatalf("scoped GET /api/bots/secret = %d (%s), want 403", rec.Code, rec.Body.String())
 	}
@@ -72,7 +70,6 @@ func TestScopedBotDetailPrivacyAndTaskOwnership(t *testing.T) {
 		t.Fatalf("admin GET /api/bots/secret = %d (%s), want 200", rec.Code, rec.Body.String())
 	}
 
-	// handleStatus must redact LatestStage for private bots when queried by another scoped bot.
 	stRec := doReq(http.MethodGet, "/api/status", alphaTok, "")
 	if stRec.Code != http.StatusOK {
 		t.Fatalf("scoped GET /api/status = %d", stRec.Code)
@@ -81,7 +78,6 @@ func TestScopedBotDetailPrivacyAndTaskOwnership(t *testing.T) {
 		t.Fatalf("scoped GET /api/status leaked private bot LatestStage: %s", stRec.Body.String())
 	}
 
-	// 2. Scoped Bot A MUST NOT spawn or control tasks on non-private Bot B.
 	if rec := doReq(http.MethodPost, "/api/bots/beta/tasks", alphaTok, `{"prompt":"hijack"}`); rec.Code != http.StatusForbidden {
 		t.Fatalf("scoped POST /api/bots/beta/tasks = %d (%s), want 403", rec.Code, rec.Body.String())
 	}
@@ -126,7 +122,6 @@ func TestNotifyTokenChangedClosesActiveWebSockets(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// 1. Grid WS authenticated with APIToken.
 	gridConn, _, err := websocket.Dial(ctx, wsBase+"/api/desktop/grid/ws", &websocket.DialOptions{
 		HTTPHeader: http.Header{"Authorization": []string{"Bearer tok-old"}},
 	})
@@ -135,7 +130,6 @@ func TestNotifyTokenChangedClosesActiveWebSockets(t *testing.T) {
 	}
 	defer gridConn.CloseNow()
 
-	// 2. Desktop WS authenticated with APIToken (use remote target so it doesn't depend on macOS Screen Recording).
 	deskConn, _, err := websocket.Dial(ctx, wsBase+"/api/desktop/stream/ws?target=node:offline-box", &websocket.DialOptions{
 		HTTPHeader: http.Header{"Authorization": []string{"Bearer tok-old"}},
 	})
@@ -144,7 +138,6 @@ func TestNotifyTokenChangedClosesActiveWebSockets(t *testing.T) {
 	}
 	defer deskConn.CloseNow()
 
-	// 3. Node WS authenticated with APIToken (admin).
 	adminNodeConn, _, err := websocket.Dial(ctx, wsBase+"/api/nodes/ws", &websocket.DialOptions{
 		HTTPHeader: http.Header{"Authorization": []string{"Bearer tok-old"}},
 	})
@@ -163,7 +156,6 @@ func TestNotifyTokenChangedClosesActiveWebSockets(t *testing.T) {
 		t.Fatalf("read admin hello_ack: %v", err)
 	}
 
-	// 4. Node WS authenticated with separate DeviceToken MUST remain open on APIToken rotation.
 	devNodeConn, _, err := websocket.Dial(ctx, wsBase+"/api/nodes/ws", &websocket.DialOptions{
 		HTTPHeader: http.Header{"Authorization": []string{"Bearer dev-secret"}},
 	})
@@ -182,7 +174,6 @@ func TestNotifyTokenChangedClosesActiveWebSockets(t *testing.T) {
 		t.Fatalf("read dev hello_ack: %v", err)
 	}
 
-	// Trigger API token rotation.
 	srv.notifyTokenChanged("tok-new")
 
 	expectClosed := func(name string, c *websocket.Conn) {
@@ -203,7 +194,6 @@ func TestNotifyTokenChangedClosesActiveWebSockets(t *testing.T) {
 	expectClosed("desktop ws", deskConn)
 	expectClosed("admin node ws", adminNodeConn)
 
-	// Device-token node WS should still respond to ping!
 	pingFrame, _ := json.Marshal(node.WSFrame{
 		Type:    node.FramePing,
 		Payload: mustMarshalJSON(t, node.WSPingPayload{Timestamp: 123}),
@@ -237,8 +227,6 @@ func TestDesktopHandlersCanonicalLocalHostAndPeerRejection(t *testing.T) {
 	mux := srv.srv.Handler
 	selfHostID := h.HostID()
 
-	// Register a connected remote execution node; if host:<selfHostID> or host:other-mac
-	// accidentally fell through with empty NodeID, it would misroute to this remote node!
 	pollCtx, pollCancel := context.WithCancel(context.Background())
 	defer pollCancel()
 	remoteDispatched := make(chan string, 4)
@@ -275,11 +263,9 @@ func TestDesktopHandlersCanonicalLocalHostAndPeerRejection(t *testing.T) {
 		return rr
 	}
 
-	// Canonical local target host:<selfHostID> must route locally (never to remote-exec-1).
 	_ = doReq(http.MethodPost, "/api/desktop/stream/close", `{"target":"host:`+selfHostID+`","session":"none"}`)
 	_ = doReq(http.MethodGet, "/api/desktop/permissions?target=host:"+selfHostID, "")
 
-	// Remote peer host target host:other-mac must be rejected cleanly with 400 (never misrouted to remote-exec-1).
 	for _, tc := range []struct {
 		method string
 		path   string
@@ -313,7 +299,6 @@ func TestSyncFileSizeAndSHA256Enforcement(t *testing.T) {
 	}`)
 	mux := srv.srv.Handler
 
-	// 1. PUT /api/sync/file rejects sha256 mismatch with 400.
 	payload := []byte("hello sync world")
 	reqBadSHA := httptest.NewRequest(http.MethodPut, "/api/sync/file?path=workspaces/ops/note.md&host=peer-1&sha256=deadbeef", bytes.NewReader(payload))
 	reqBadSHA.Host = "127.0.0.1:3789"
@@ -325,7 +310,6 @@ func TestSyncFileSizeAndSHA256Enforcement(t *testing.T) {
 		t.Fatalf("PUT with bad sha256 = %d (%s), want 400 sha256 mismatch", recBadSHA.Code, recBadSHA.Body.String())
 	}
 
-	// 2. PUT /api/sync/file accepts valid sha256.
 	sum := sha256.Sum256(payload)
 	goodSHA := hex.EncodeToString(sum[:])
 	reqOK := httptest.NewRequest(http.MethodPut, "/api/sync/file?path=workspaces/ops/note.md&host=peer-1&sha256="+goodSHA, bytes.NewReader(payload))
@@ -338,7 +322,6 @@ func TestSyncFileSizeAndSHA256Enforcement(t *testing.T) {
 		t.Fatalf("PUT with valid sha256 = %d (%s), want 200", recOK.Code, recOK.Body.String())
 	}
 
-	// 3. GET /api/sync/file returns 413 for files exceeding syncer.MaxSyncFileSize (sparse file).
 	bigPath := filepath.Join(h.Config().ProjectRoot, "workspaces", "ops", "huge.bin")
 	f, err := os.Create(bigPath)
 	if err != nil {
@@ -362,7 +345,6 @@ func TestSyncFileSizeAndSHA256Enforcement(t *testing.T) {
 
 func TestFleetOwnershipHeartbeatAndYieldRecovery(t *testing.T) {
 	t.Parallel()
-	// Stand up a mock higher-priority peer host returning activeHostId="primary-mac".
 	peerOnline := true
 	peerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !peerOnline {
@@ -383,14 +365,12 @@ func TestFleetOwnershipHeartbeatAndYieldRecovery(t *testing.T) {
 		"bots":[{"id":"ops","name":"Ops"}]
 	}`)
 
-	// 1. Online higher-priority peer -> self transitions to RoleStandby with ActiveHostID="primary-mac".
 	srv.evaluateFleetOwnership(context.Background())
 	role, active, _, _ := srv.fleetRuntime().Snapshot()
 	if role != cluster.RoleStandby || active != "primary-mac" {
 		t.Fatalf("with higher-priority online peer: role=%q active=%q, want standby/primary-mac", role, active)
 	}
 
-	// 2. Peer goes offline -> handleClusterStatus reports Online=false (not hardcoded true).
 	peerOnline = false
 	srv.evaluateFleetOwnership(context.Background())
 
@@ -414,7 +394,6 @@ func TestFleetOwnershipHeartbeatAndYieldRecovery(t *testing.T) {
 		}
 	}
 
-	// 3. Yield sets RoleHandingBack temporarily, and once expired evaluateFleetOwnership recovers cleanly.
 	yReq := httptest.NewRequest(http.MethodPost, "/api/cluster/yield", nil)
 	yReq.Host = "127.0.0.1:3789"
 	yReq.Header.Set("Origin", "http://127.0.0.1:3789")
@@ -428,7 +407,6 @@ func TestFleetOwnershipHeartbeatAndYieldRecovery(t *testing.T) {
 	if roleY != cluster.RoleHandingBack {
 		t.Fatalf("expected RoleHandingBack after yield, got %q", roleY)
 	}
-	// Expire yield window and re-evaluate -> no longer stuck in RoleHandingBack.
 	srv.fleetRuntime().Yield(time.Second, time.Now().Add(-2*time.Second))
 	srv.evaluateFleetOwnership(context.Background())
 	roleAfter, _, _, _ := srv.fleetRuntime().Snapshot()
@@ -439,9 +417,6 @@ func TestFleetOwnershipHeartbeatAndYieldRecovery(t *testing.T) {
 }
 
 func TestFleetOwnershipThreeHostPartialPartitionWitness(t *testing.T) {
-	// Self is host-3 (priority 30). host-1 (priority 10) is unreachable from self,
-	// while reachable peer host-2 (priority 40, lower than self) directly observes
-	// host-1 online as activeHostId. Self must stay RoleStandby(host-1).
 	deadPeer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "down", http.StatusServiceUnavailable)
 	}))
@@ -496,9 +471,9 @@ func newStalledSSEWriter() *stalledSSEWriter {
 	}
 }
 
-func (w *stalledSSEWriter) Header() http.Header  { return w.header }
-func (w *stalledSSEWriter) WriteHeader(int)      {}
-func (w *stalledSSEWriter) Flush()               {}
+func (w *stalledSSEWriter) Header() http.Header { return w.header }
+func (w *stalledSSEWriter) WriteHeader(int)     {}
+func (w *stalledSSEWriter) Flush()              {}
 func (w *stalledSSEWriter) FlushError() error {
 	w.mu.Lock()
 	aborted := w.aborted
@@ -529,7 +504,6 @@ func (w *stalledSSEWriter) Write(p []byte) (int, error) {
 	if aborted {
 		return 0, os.ErrDeadlineExceeded
 	}
-	// Let the initial "event: ready" succeed; stall on the first real event write.
 	if n >= 2 {
 		w.inStallOnce.Do(func() { close(w.inStallCh) })
 		<-w.abortCh
@@ -553,7 +527,6 @@ func TestSSEShutdownAbortsStalledWriter(t *testing.T) {
 			srv.handleEvents(sw, req)
 		}()
 
-		// Wait until handleEvents has registered and written event: ready, then emit an event to enter stalled Write.
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {
 			sw.mu.Lock()
@@ -572,7 +545,6 @@ func TestSSEShutdownAbortsStalledWriter(t *testing.T) {
 			t.Fatal("timed out waiting for SSE writer to stall on event write")
 		}
 
-		// closeAllSSE(true) (called by Shutdown) must expire the write deadline immediately.
 		start := time.Now()
 		srv.closeAllSSE(true)
 
@@ -610,7 +582,6 @@ func TestSSEShutdownAbortsStalledWriter(t *testing.T) {
 		if _, err := rawConn.Write([]byte(reqStr)); err != nil {
 			t.Fatal(err)
 		}
-		// Read until the initial "event: ready" frame so we know the subscriber is active, then stop reading.
 		br := bufio.NewReader(rawConn)
 		_ = rawConn.SetReadDeadline(time.Now().Add(2 * time.Second))
 		for {
@@ -623,7 +594,6 @@ func TestSSEShutdownAbortsStalledWriter(t *testing.T) {
 			}
 		}
 
-		// Flood large SSE events while the TCP reader is completely stalled so the server write blocks on socket buffer.
 		bigName := strings.Repeat("A", 64*1024)
 		stopFlood := make(chan struct{})
 		floodDone := make(chan struct{})
@@ -708,7 +678,6 @@ func TestLocalEmbedInstallMirrorURLValidation(t *testing.T) {
 		}
 	}
 
-	// A valid public https:// mirror URL must pass mirrorUrl validation and proceed to model lookup (which rejects unknown model).
 	validPayload, _ := json.Marshal(map[string]any{
 		"modelId":   "no-such-model",
 		"mirrorUrl": "https://hf-mirror.com",

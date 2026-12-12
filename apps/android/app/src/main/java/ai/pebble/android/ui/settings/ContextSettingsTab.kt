@@ -282,13 +282,11 @@ fun ContextSettingsTab(
         }
     }
 
-    // Context Statistics (always-on in Settings)
     ContextStatsCard(
         store = store,
         onError = onError,
     )
 
-    // Context Window & Auto-Compact
     SectionHeader(store.t("ctxAutoCompactSectionTitle"))
     SectionCard {
         Column(
@@ -474,7 +472,6 @@ fun ContextSettingsTab(
         }
     }
 
-    // Session Context Rotation
     SectionHeader(store.t("sessionCtxTitle"))
     SectionCard {
         Column(
@@ -672,7 +669,6 @@ fun ContextSettingsTab(
         }
     }
 
-    // Prompt Cache Windows
     CacheWindowsCard(
         store = store,
         harnesses = harnesses,

@@ -39,7 +39,6 @@ func TestExportAndApplyPortablePreservesLocalRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Build a portable bundle from a remote host with different name, schedule, and a new bot.
 	remoteCfg := &HubConfig{
 		Bots: []BotConfig{
 			{
@@ -92,7 +91,6 @@ func TestExportAndApplyPortablePreservesLocalRuntime(t *testing.T) {
 		t.Fatalf("unexpected apply result: changed=%v added=%v updated=%v", changed, added, updated)
 	}
 
-	// Verify existing bot kept its local harness, model, and env.
 	if localCfg.Bots[0].Harness != "claude" || localCfg.Bots[0].Model != "opus" {
 		t.Fatalf("local harness/model overwritten: %+v", localCfg.Bots[0])
 	}
@@ -106,12 +104,10 @@ func TestExportAndApplyPortablePreservesLocalRuntime(t *testing.T) {
 		t.Fatalf("portable schedule runAt fields lost: %+v", s1)
 	}
 
-	// Verify new bot inherited local defaults instead of remote harness/model.
 	if localCfg.Bots[1].Harness != "claude" || localCfg.Bots[1].Model != "sonnet" {
 		t.Fatalf("new bot should inherit local defaults, got harness=%q model=%q", localCfg.Bots[1].Harness, localCfg.Bots[1].Model)
 	}
 
-	// Verify ${VAR} references on disk remained unexpanded.
 	diskBytes, err := os.ReadFile(cfgPath)
 	if err != nil {
 		t.Fatal(err)
@@ -158,7 +154,6 @@ func TestExportAndApplyPortableStripsAndPreservesWebhookSecret(t *testing.T) {
 		t.Fatalf("expected Load to expand local webhookSecret, got %q", localCfg.Bots[0].Schedules[0].WebhookSecret)
 	}
 
-	// 1. ExportPortable must strip WebhookSecret completely.
 	exported := ExportPortable(localCfg, "host-a")
 	if len(exported.Bots) != 1 || len(exported.Bots[0].Schedules) != 1 {
 		t.Fatalf("unexpected exported bots: %+v", exported.Bots)
@@ -167,8 +162,6 @@ func TestExportAndApplyPortableStripsAndPreservesWebhookSecret(t *testing.T) {
 		t.Fatalf("ExportPortable leaked WebhookSecret: %q", got)
 	}
 
-	// 2. ApplyPortable must preserve local WebhookSecret and ${VAR} ref on disk,
-	//    and never import a remote WebhookSecret onto a new schedule.
 	remoteBundle := PortableBundle{
 		Version: 1,
 		Bots: []PortableBotConfig{

@@ -257,11 +257,6 @@ fun buildControlBlurJson(): String = """{"type":"blur"}"""
 fun buildControlPingJson(tsMs: Long): String =
     mapToJsonObject(mapOf("type" to "ping", "ts" to tsMs)).toString()
 
-/**
- * Independent `/api/desktop/v2/control/ws` OkHttp WebSocket client.
- * Completely decoupled from the Video WS so video stalls, codec fallback, or TCP backpressure
- * never block pointer/keyboard input or permission/display-metrics notifications.
- */
 class DesktopControlClient {
     var connected by mutableStateOf(false)
         private set
@@ -353,10 +348,6 @@ class DesktopControlClient {
         inputWarningMessage = ""
     }
 
-    /**
-     * Coalesces high-frequency pointer moves on the client (~60Hz) so move bursts never saturate
-     * the WebSocket write buffer. Never blocks the caller.
-     */
     fun sendMove(event: DesktopControlInputEvent): Boolean {
         var immediateSocket: WebSocket? = null
         var scheduleDelay = -1L
@@ -385,10 +376,6 @@ class DesktopControlClient {
         return true
     }
 
-    /**
-     * Sends a discrete pointer/wheel/key/text input event immediately (non-blocking).
-     * Drops any stale queued move before coordinate-bearing discrete events to prevent cursor snap-back.
-     */
     fun sendDiscreteInput(event: DesktopControlInputEvent): Long {
         val socket = synchronized(stateLock) {
             if (event.x != null || event.nx != null) {

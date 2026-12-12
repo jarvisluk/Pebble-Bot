@@ -16,21 +16,19 @@ import (
 	"time"
 )
 
-// Prefs mirrors desktop.json persisted in the data directory.
 type Prefs struct {
-	Mode                string   `json:"mode,omitempty"` // "" (ask) | local | remote
-	Link                string   `json:"link,omitempty"`
-	RemoteToken         string   `json:"remoteToken,omitempty"`
-	NodeID              string   `json:"nodeId,omitempty"`
-	NodeName            string   `json:"nodeName,omitempty"`
-	AllowNode           bool     `json:"allowNode,omitempty"`
+	Mode                string               `json:"mode,omitempty"`
+	Link                string               `json:"link,omitempty"`
+	RemoteToken         string               `json:"remoteToken,omitempty"`
+	NodeID              string               `json:"nodeId,omitempty"`
+	NodeName            string               `json:"nodeName,omitempty"`
+	AllowNode           bool                 `json:"allowNode,omitempty"`
 	NodePerms           []string             `json:"nodePerms"`
 	NodeWorkspaces      []node.NodeWorkspace `json:"nodeWorkspaces,omitempty"`
 	TailscaleBound      bool                 `json:"tailscaleBound,omitempty"`
-	TailscaleControlURL string   `json:"tailscaleControlUrl,omitempty"`
+	TailscaleControlURL string               `json:"tailscaleControlUrl,omitempty"`
 }
 
-// Snapshot represents the live state of the desktop host exported to UI shells.
 type Snapshot struct {
 	Mode                string   `json:"mode"`
 	Link                string   `json:"link"`
@@ -54,16 +52,14 @@ type Snapshot struct {
 	DaemonProtocol      int      `json:"daemonProtocol,omitempty"`
 }
 
-// RemoteTarget describes a parsed remote connection link.
 type RemoteTarget struct {
-	Kind    string // "tailcat" | "tailscale" | "http"
-	Link    string // cleaned link without #token=
+	Kind    string
+	Link    string
 	Token   string
-	Addr    string // host:port for tailscale dialing
-	BaseURL string // for Kind == "http" or "tailscale"
+	Addr    string
+	BaseURL string
 }
 
-// Hooks connects the desktop host engine to a UI shell (Wails or Swift daemon).
 type Hooks struct {
 	ServeLocal func(ctx context.Context, dir string) error
 	OnChange   func(Snapshot)
@@ -72,20 +68,15 @@ type Hooks struct {
 	OnOpenURL  func(url string)
 }
 
-// Host manages local/remote mode lifecycle, local node agent, failover/failback, and Tailscale.
 type Host struct {
 	dir   string
 	hooks Hooks
 
-	// opMu serializes mode lifecycle transitions (Start, Halt, Reset, FailoverToLocal, FailbackToRemote).
-	opMu sync.Mutex
-	// startCancelMu guards activeStartCancel so Halt/Reset/Start can preempt an in-flight startup promptly.
+	opMu              sync.Mutex
 	startCancelMu     sync.Mutex
 	activeStartCancel context.CancelFunc
-	// tsMu serializes TailscaleStart, CloseTailscale, and TailscaleLogout.
-	tsMu sync.Mutex
-	// saveMu serializes atomic desktop.json writes so concurrent saves cannot clobber newer prefs.
-	saveMu sync.Mutex
+	tsMu              sync.Mutex
+	saveMu            sync.Mutex
 
 	mu          sync.Mutex
 	prefs       Prefs
@@ -98,21 +89,17 @@ type Host struct {
 	nodeAgent   *node.Agent
 	tsNode      tailscaleNodeHandle
 
-	// Testability hook (nil in production).
 	newTailscaleNodeFn func(tunnel.TailscaleOptions) tailscaleNodeHandle
 }
 
-// New creates a Host rooted at dir with optional lifecycle hooks.
 func New(dir string, hooks Hooks) *Host {
 	return &Host{dir: dir, hooks: hooks}
 }
 
-// Dir returns the host data directory.
 func (h *Host) Dir() string {
 	return h.dir
 }
 
-// Prefs returns a copy of the current preferences.
 func (h *Host) Prefs() Prefs {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -121,7 +108,6 @@ func (h *Host) Prefs() Prefs {
 	return cp
 }
 
-// Snapshot returns a thread-safe snapshot of the current desktop host state.
 func (h *Host) Snapshot() Snapshot {
 	h.mu.Lock()
 	p := h.prefs
@@ -186,7 +172,6 @@ func (h *Host) notify() {
 	}
 }
 
-// Load reads desktop.json and fills default node identity/permissions.
 func (h *Host) Load() {
 	h.mu.Lock()
 	if raw, err := os.ReadFile(filepath.Join(h.dir, "desktop.json")); err == nil {
@@ -207,7 +192,6 @@ func (h *Host) Load() {
 	h.mu.Unlock()
 }
 
-// Save atomically writes desktop.json with 0600 permissions (CreateTemp + Sync + Rename).
 func (h *Host) Save() {
 	h.saveMu.Lock()
 	defer h.saveMu.Unlock()
@@ -252,7 +236,6 @@ func (h *Host) Save() {
 	committed = true
 }
 
-// WarmupCaches pre-warms harness auth caches while on the setup screen.
 func (h *Host) WarmupCaches() {
 	wctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -270,7 +253,6 @@ func (h *Host) WarmupCaches() {
 	wg.Wait()
 }
 
-// SetLocalToken updates the active token when running in local mode and notifies UI shells.
 func (h *Host) SetLocalToken(tok string) {
 	tok = strings.TrimSpace(tok)
 	h.mu.Lock()
@@ -284,7 +266,6 @@ func (h *Host) SetLocalToken(tok string) {
 	}
 }
 
-// SetLocalNode updates local node settings and reconfigures the live node agent if running.
 func (h *Host) SetLocalNode(enabled *bool, name *string, perms []string) map[string]any {
 	h.mu.Lock()
 	if enabled != nil {
@@ -330,7 +311,6 @@ func (h *Host) SetLocalNode(enabled *bool, name *string, perms []string) map[str
 	}
 }
 
-// isLoopbackHost reports whether a Host header value targets loopback only.
 func isLoopbackHost(hostport string) bool {
 	host := strings.TrimSpace(hostport)
 	if host == "" {
@@ -343,8 +323,6 @@ func isLoopbackHost(hostport string) bool {
 	return host == "127.0.0.1" || host == "localhost" || host == "::1"
 }
 
-// requireLoopbackHost wraps next so requests with a non-loopback Host header
-// (such as DNS-rebinding attempts) are rejected with 403 Forbidden.
 func requireLoopbackHost(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !isLoopbackHost(r.Host) {
@@ -384,7 +362,6 @@ func (h *Host) haltLocked() {
 	}
 }
 
-// Halt stops the active local server or remote proxy (preempting any in-flight Start).
 func (h *Host) Halt() {
 	h.preemptActiveStart()
 	h.opMu.Lock()
@@ -393,7 +370,6 @@ func (h *Host) Halt() {
 	h.notify()
 }
 
-// Reset stops any active mode and returns the host to mode selection.
 func (h *Host) Reset() {
 	h.preemptActiveStart()
 	h.opMu.Lock()
@@ -432,7 +408,6 @@ func (h *Host) setStatusState(state, errMsg string) {
 	h.notify()
 }
 
-// WriteJSON writes v as JSON with HTTP 200.
 func WriteJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)

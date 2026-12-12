@@ -12,17 +12,14 @@ import (
 	"time"
 )
 
-// CodexHarness runs OpenAI Codex CLI. It prefers `codex app-server --stdio` for
-// interactive tool approvals and per-turn permission/sandbox policies, and falls
-// back cleanly to `codex exec --json` on older binaries.
 type CodexHarness struct {
 	binary string
 
 	pool               procPool[*codexAppProc]
 	probeMu            sync.Mutex
 	appServerSupported map[string]bool
-	probeTimeout       time.Duration // 0 = 3s default
-	initTimeout        time.Duration // 0 = 15s default
+	probeTimeout       time.Duration
+	initTimeout        time.Duration
 }
 
 func NewCodexHarness() *CodexHarness {
@@ -81,8 +78,6 @@ func (h *CodexHarness) Close() {
 	h.pool.close()
 }
 
-// Reload terminates cached codex app-server processes and clears capability
-// probes so updated configuration applies on the next turn.
 func (h *CodexHarness) Reload() {
 	h.pool.clear()
 	h.probeMu.Lock()
@@ -163,11 +158,9 @@ func (h *CodexHarness) supportsAppServer(ctx context.Context, bin string) (bool,
 	probeCmd.Env = augmentedEnv(nil)
 	out, err := probeCmd.CombinedOutput()
 	if ctx.Err() != nil {
-		// Caller cancelled/timed out: never cache false or fall back to codex exec.
 		return false, ctx.Err()
 	}
 	if pctx.Err() != nil {
-		// Transient probe timeout: do not poison cache or downgrade to non-interactive exec.
 		return true, nil
 	}
 	text := string(out)
@@ -177,7 +170,6 @@ func (h *CodexHarness) supportsAppServer(ctx context.Context, bin string) (bool,
 			h.setAppServerSupported(bin, false)
 			return false, nil
 		}
-		// Non-exit exec failure (e.g. transient spawn error): do not poison cache.
 		return false, err
 	}
 	supported := strings.Contains(text, "--stdio") || strings.Contains(text, "Usage: codex app-server")

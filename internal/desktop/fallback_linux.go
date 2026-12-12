@@ -228,17 +228,13 @@ func focusLinuxFallbackWindow(ctx context.Context, extraEnv []string, app, windo
 }
 
 func injectLinuxFallbackInput(ctx context.Context, extraEnv []string, ev UnifiedInput) error {
-	// Fast path: persistent pure-Go X11/XTest connection (<1ms, zero subprocesses,
-	// full drag/button/modifier support).
 	x11Err := injectLinuxNativeX11Input(ctx, extraEnv, ev)
 	if x11Err == nil {
 		return nil
 	}
-	// Fallback 1: xdotool if installed on PATH.
 	if err := injectLinuxXdotoolInput(ctx, extraEnv, ev); err == nil {
 		return nil
 	}
-	// Fallback 2: agent-desktop CLI (e.g. non-XTest Wayland environments).
 	if hasAgentDesktop() {
 		return injectLinuxAgentDesktopInput(ctx, extraEnv, ev)
 	}

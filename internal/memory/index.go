@@ -69,11 +69,8 @@ func (d *diskSyncSnapshot) isClean() bool {
 
 func racyMtimeWindow() time.Duration {
 	if runtime.GOOS == "darwin" {
-		// APFS provides nanosecond-resolution mtimes.
 		return 0
 	}
-	// Guard against coarse kernel jiffy clocks (e.g. Linux HZ=250) where back-to-back
-	// writes within a few ms can share an identical directory/file mtime.
 	return 10 * time.Millisecond
 }
 
@@ -146,9 +143,6 @@ type savedEmbedding struct {
 	chunkSHA  string
 }
 
-// ensureSynced performs a lock-free stat validation of tracked memory directories
-// and files, running a full incremental SyncFromDisk only when disk state changed
-// or no validated snapshot exists yet.
 func (s *Store) ensureSynced(ctx context.Context) error {
 	if s == nil || s.db == nil {
 		return nil
@@ -165,9 +159,6 @@ func (s *Store) ensureSynced(ctx context.Context) error {
 	return err
 }
 
-// SyncFromDisk performs an incremental scan of workspaces/_shared/memory and workspaces/<bot>/memory,
-// checking mtime+size first and sha256 second, and updating SQLite derived tables only for changed files.
-// It never writes back to Markdown files.
 func (s *Store) SyncFromDisk(ctx context.Context) (SyncStats, error) {
 	if s == nil || s.db == nil {
 		return SyncStats{}, nil
@@ -194,8 +185,6 @@ func (s *Store) syncFromDiskLocked(ctx context.Context) (SyncStats, error) {
 	for _, f := range files {
 		presentPaths[f.relPath] = true
 	}
-	// Pre-populate doc_id owners for still-present files so a newly written file in
-	// another bot workspace (even one sorting alphabetically earlier) cannot hijack an existing doc_id.
 	claimedOwners := make(map[string]docOwner, len(existing))
 	for relPath, prev := range existing {
 		if presentPaths[relPath] {
@@ -239,7 +228,6 @@ func (s *Store) syncFromDiskLocked(ctx context.Context) (SyncStats, error) {
 		doc := parseDiskDoc(f, string(rawBytes), sum)
 		owner := docOwner{scope: doc.scope, botID: doc.botID}
 		if existingOwner, ok := claimedOwners[doc.docID]; ok && existingOwner != owner {
-			// Cross-owner doc_id collision: reject hijack without touching the legitimate owner.
 			delete(seen, f.relPath)
 			continue
 		}
@@ -272,9 +260,6 @@ func (s *Store) syncFromDiskLocked(ctx context.Context) (SyncStats, error) {
 	return stats, nil
 }
 
-// Reindex rebuilds memory_docs, memory_chunks, and both FTS5 tables from disk atomically
-// in a single SQLite transaction while preserving unchanged chunk embeddings, memory_stats,
-// and memory_dismissed.
 func (s *Store) Reindex(ctx context.Context) (SyncStats, error) {
 	if s == nil || s.db == nil {
 		return SyncStats{}, nil
@@ -330,10 +315,6 @@ func (s *Store) reindexAtomicLocked(ctx context.Context) (SyncStats, error) {
 		}
 		candidates = append(candidates, parseDiskDoc(f, string(rawBytes), sha256Hex(rawBytes)))
 	}
-	// Resolve doc_id precedence deterministically:
-	// 1. Global (_shared) always beats bot workspaces.
-	// 2. Existing authoritative owner in SQLite beats newcomers attempting a doc_id hijack.
-	// 3. Earlier mtime, then relPath.
 	sort.SliceStable(candidates, func(i, j int) bool {
 		a, b := candidates[i], candidates[j]
 		if (a.scope == ScopeGlobal) != (b.scope == ScopeGlobal) {
@@ -687,10 +668,6 @@ func (s *Store) discoverMemoryFilesWithDirs() ([]diskFileMeta, *diskSyncSnapshot
 	return out, snap, nil
 }
 
-// workspaceRelPath returns absPath relative to the workspaces root as a slash path.
-// The safe-path resolver returns symlink-resolved absolute paths for files that exist
-// (e.g. /private/var/... for /var/... on macOS), while s.workspacesDir keeps its
-// configured form, so both forms are tried before giving up.
 func (s *Store) workspaceRelPath(absPath string) (string, bool) {
 	root := filepath.Clean(s.workspacesDir)
 	abs := filepath.Clean(absPath)
@@ -787,8 +764,6 @@ func (s *Store) loadExistingDocStates(ctx context.Context) (map[string]existingD
 	return out, rows.Err()
 }
 
-// recordAccess updates SQLite-only memory_stats in a single batched UPSERT;
-// never touches Markdown files and never acquires Store.mu.
 func (s *Store) recordAccess(ctx context.Context, docIDs []string) {
 	if s == nil || s.db == nil || len(docIDs) == 0 {
 		return

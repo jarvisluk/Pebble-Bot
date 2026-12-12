@@ -17,11 +17,10 @@ import (
 )
 
 const (
-	maxSumsBytes     = 1 << 20   // 1 MiB
-	maxDownloadBytes = 512 << 20 // 512 MiB
+	maxSumsBytes     = 1 << 20
+	maxDownloadBytes = 512 << 20
 )
 
-// ParseSHA256Sums parses standard sha256sum / shasum -a 256 text into filename -> lowercase hex digest.
 func ParseSHA256Sums(raw string) map[string]string {
 	out := make(map[string]string)
 	sc := bufio.NewScanner(strings.NewReader(raw))
@@ -59,7 +58,6 @@ func isHexString(s string) bool {
 	return len(s) > 0
 }
 
-// SelectAssetForTarget selects the matching release archive and expected SHA-256 from SHA256SUMS.txt.
 func SelectAssetForTarget(sums map[string]string, version, installKind, goos, goarch string) (string, string, bool) {
 	ver := strings.TrimPrefix(strings.TrimSpace(version), "v")
 	ver = strings.TrimPrefix(ver, "V")
@@ -183,7 +181,6 @@ func (c *Checker) downloadReleaseAssetToFile(
 		return "", ctx.Err()
 	}
 
-	// Private repo fallback: look up release asset via GitHub REST API when direct web download returns 401/403/404.
 	apiBase := c.explicitAPIBase()
 	if apiBase == "" {
 		apiBase = DefaultAPIBase
@@ -212,9 +209,6 @@ func (c *Checker) downloadReleaseAssetToFile(
 	return "", err
 }
 
-// isSafeAssetAPIURL ensures an asset download URL returned by the GitHub Releases API
-// matches apiBase's scheme and host (and uses https unless AllowPrivateHosts is explicitly set)
-// before any Authorization bearer token is attached.
 func isSafeAssetAPIURL(rawAssetURL, apiBase string, allowPrivate bool) bool {
 	assetU, err := url.Parse(strings.TrimSpace(rawAssetURL))
 	if err != nil || assetU.Host == "" || assetU.User != nil {

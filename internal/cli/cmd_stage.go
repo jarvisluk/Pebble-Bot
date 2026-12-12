@@ -10,8 +10,6 @@ import (
 	"bot-hub/internal/pebbleapi"
 )
 
-// --- stage ---
-
 func runStageCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: pebble stage <open> [flags]")

@@ -193,12 +193,12 @@ private fun parseIpv4Octets(host: String): IntArray? {
 }
 
 private fun isAllowedCleartextIpv4(b0: Int, b1: Int): Boolean =
-    b0 == 127 || // loopback 127.0.0.0/8 (includes 127.0.0.1)
-        b0 == 10 || // RFC1918 10.0.0.0/8 (includes emulator host 10.0.2.2)
-        (b0 == 172 && b1 in 16..31) || // RFC1918 172.16.0.0/12
-        (b0 == 192 && b1 == 168) || // RFC1918 192.168.0.0/16
-        (b0 == 169 && b1 == 254) || // link-local 169.254.0.0/16
-        (b0 == 100 && b1 in 64..127) // Tailscale CGNAT 100.64.0.0/10
+    b0 == 127 ||
+        b0 == 10 ||
+        (b0 == 172 && b1 in 16..31) ||
+        (b0 == 192 && b1 == 168) ||
+        (b0 == 169 && b1 == 254) ||
+        (b0 == 100 && b1 in 64..127)
 
 private fun parseIpv6Bytes(raw: String): ByteArray? {
     if (!raw.contains(':')) return null
@@ -277,14 +277,10 @@ internal fun isCleartextHostAllowed(rawHost: String): Boolean {
         val v6 = parseIpv6Bytes(host) ?: return false
         val b0 = v6[0].toInt() and 0xFF
         val b1 = v6[1].toInt() and 0xFF
-        // Loopback ::1
         val isLoopback = (0..14).all { v6[it] == 0.toByte() } && v6[15] == 1.toByte()
         if (isLoopback) return true
-        // Link-local fe80::/10
         if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true
-        // ULA fc00::/7 (includes Tailscale IPv6 fd7a:115c:a1e0::/48)
         if ((b0 and 0xFE) == 0xFC) return true
-        // IPv4-mapped IPv6 ::ffff:0:0/96
         val isV4Mapped = (0..9).all { v6[it] == 0.toByte() } &&
             v6[10] == 0xFF.toByte() &&
             v6[11] == 0xFF.toByte()
@@ -638,8 +634,6 @@ class ApiClient(
         dest
     }
 
-    // MARK: Project Git History Sync
-
     suspend fun listProjects(): ProjectsResp = call("/api/projects")
 
     suspend fun getProject(id: String): ProjectView =
@@ -809,7 +803,6 @@ class EventStream {
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (_: Throwable) {
-                    // fall through to reconnect
                 } finally {
                     if (call != null) {
                         synchronized(lock) {

@@ -35,7 +35,6 @@ test('mergeFetchedMessages preserves concurrently arrived SSE messages without r
     ['m2', 'm3', 'm4']
   );
 
-  // If no concurrent unseen messages arrived, return fetched directly.
   const noConcurrent = mergeFetchedMessages(fetched, [msg('m1'), msg('m2')], preFetchIds);
   assert.equal(noConcurrent, fetched);
 });
@@ -134,7 +133,6 @@ test('mergeTaskEventsBySeq deduplicates overlapping sequences and preserves orde
     [1, 2, 3]
   );
 
-  // Re-merging only duplicates returns original reference.
   assert.equal(mergeTaskEventsBySeq(merged, more), merged);
 });
 
@@ -184,10 +182,8 @@ test('extractBoundedChunkDelta extracts only newly appended delta across sliding
   assert.deepEqual(extractBoundedChunkDelta('hello', 'hello'), { delta: '', reset: false });
   assert.deepEqual(extractBoundedChunkDelta('hello', ''), { delta: '', reset: true });
 
-  // Sliding window trim at maxChars=8: "abcdef" + "ghij" -> "cdefghij"
   assert.deepEqual(extractBoundedChunkDelta('abcdef', 'cdefghij'), { delta: 'ghij', reset: false });
 
-  // Large buffer trim (>32 chars anchor path)
   const base = Array.from({ length: 120 }, (_, i) => String.fromCharCode(65 + (i % 26))).join('');
   const trimmedNext = (base + 'NEW_DELTA_123').slice(-base.length);
   assert.deepEqual(extractBoundedChunkDelta(base, trimmedNext), {
@@ -207,14 +203,9 @@ test('extractPersistedTurnChunks and reconcileLiveTailWithPersisted eliminate du
   const turnChunks = extractPersistedTurnChunks(events);
   assert.equal(turnChunks, 'Hello world');
 
-  // Exact match after tool_use fetch clears liveTail so output is not duplicated
   assert.equal(reconcileLiveTailWithPersisted('Hello world', turnChunks, true), '');
-  // Concurrent SSE chunk arriving while fetch was in flight is preserved without duplication
   assert.equal(reconcileLiveTailWithPersisted('Hello world!', turnChunks, true), '!');
-  // Partial overlap where fetched batch includes pre-mount prefix
   assert.equal(reconcileLiveTailWithPersisted('world!', turnChunks, true), '!');
-  // Disjoint incremental chunk fetch clears stale liveTail
   assert.equal(reconcileLiveTailWithPersisted('stale', turnChunks, true), '');
-  // Disjoint initial load preserves brand-new live chunk broadcast after DB snapshot
   assert.equal(reconcileLiveTailWithPersisted('brand-new', turnChunks, false), 'brand-new');
 });

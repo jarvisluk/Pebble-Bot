@@ -14,8 +14,6 @@ const messageSelectCols = `
   context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host, created_at
 `
 
-// MessageTurnMeta holds the complete turn-level execution metadata persisted on
-// an assistant or outbound message after a turn completes.
 type MessageTurnMeta struct {
 	Tools            []string
 	DurationMs       int64
@@ -95,8 +93,6 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 	return msg, nil
 }
 
-// ReassignMessageSession updates a queued user/bot_in message's session_id and turn
-// when its actual execution moves to a different session (e.g. mid-queue reset or error retry).
 func (s *Store) ReassignMessageSession(msgID, sessionID string, turn int) error {
 	if msgID == "" || sessionID == "" {
 		return nil
@@ -129,9 +125,6 @@ func (s *Store) ReassignMessageSession(msgID, sessionID string, turn int) error 
 	return tx.Commit()
 }
 
-// UpdateMessageMeta updates the turn-level execution metadata (tools, duration,
-// cost, and token counts, plus optional cacheReadTokens, cacheWriteTokens) on an
-// already-persisted message (e.g. sent via send_message).
 func (s *Store) UpdateMessageMeta(msgID string, tools []string, durationMs int64, costUSD float64, inTok, outTok int, cacheToks ...int) (ChatMessage, bool, error) {
 	if msgID == "" {
 		return ChatMessage{}, false, nil
@@ -186,8 +179,6 @@ func (s *Store) UpdateMessageMeta(msgID string, tools []string, durationMs int64
 	return msg, true, nil
 }
 
-// UpdateMessageTurnMeta updates turn-level execution metadata including single-step
-// context tokens and Step-1 cache hit rate on an already-persisted message.
 func (s *Store) UpdateMessageTurnMeta(msgID string, meta MessageTurnMeta) (ChatMessage, bool, error) {
 	if msgID == "" {
 		return ChatMessage{}, false, nil
@@ -230,8 +221,6 @@ func (s *Store) UpdateMessageTurnMeta(msgID string, meta MessageTurnMeta) (ChatM
 	return msg, true, nil
 }
 
-// UpdateMessageRotation updates the rotation_json payload on a context_rotation
-// divider message after Turn 1 completes and actual token savings are known.
 func (s *Store) UpdateMessageRotation(msgUID string, rec ContextRotationRecord) (ChatMessage, bool, error) {
 	if msgUID == "" {
 		return ChatMessage{}, false, nil
@@ -262,17 +251,10 @@ func (s *Store) UpdateMessageRotation(msgUID string, rec ContextRotationRecord) 
 	return msg, true, nil
 }
 
-// RecentContextMessages returns up to limit recent conversational messages
-// across sessions for botID in chronological order, filtering to non-empty
-// user/assistant/bot_in/bot_out entries (excluding routine receipts) for
-// new-session context seeding.
 func (s *Store) RecentContextMessages(botID string, limit int) ([]ChatMessage, error) {
 	return s.RecentContextMessagesBefore(botID, limit, "")
 }
 
-// RecentContextMessagesBefore returns up to limit recent conversational messages
-// strictly preceding beforeMsgUID (preventing queued future user messages from
-// leaking into an earlier turn's seed) and excluding background routine receipts.
 func (s *Store) RecentContextMessagesBefore(botID string, limit int, beforeMsgUID string) ([]ChatMessage, error) {
 	if limit <= 0 {
 		return []ChatMessage{}, nil
@@ -368,9 +350,6 @@ func (s *Store) ListMessages(botID string, limit int) ([]ChatMessage, error) {
 	return reorderRotationDividers(out), nil
 }
 
-// reorderRotationDividers places each context_rotation divider (turn=0 for newSessionID)
-// immediately before the first message belonging to newSessionID, since user messages
-// are inserted when enqueued before executeTurn performs cache-aware rotation.
 func reorderRotationDividers(msgs []ChatMessage) []ChatMessage {
 	for i := 0; i < len(msgs); i++ {
 		m := msgs[i]

@@ -37,7 +37,6 @@ func TestIsProcessAliveAndDetachedConfig(t *testing.T) {
 		t.Fatalf("expected reaped pid %d to be reported not alive", deadPID)
 	}
 
-	// configureDetachedProcess should populate SysProcAttr and ignore nil safely.
 	configureDetachedProcess(nil)
 	detached := exec.Command(os.Args[0])
 	configureDetachedProcess(detached)

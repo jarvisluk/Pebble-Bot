@@ -15,17 +15,15 @@ import (
 const (
 	OwnerIdle        = "idle"
 	OwnerAI          = "ai"
-	OwnerHuman       = "human"        // human takeover (kept "human" for backward compatibility)
-	OwnerHumanManual = "human_manual" // explicit manual control preempting/locking screen
+	OwnerHuman       = "human"
+	OwnerHumanManual = "human_manual"
 
 	defaultControlLeaseTTL = 15 * time.Second
 	defaultViewerFocusTTL  = 2 * time.Minute
 )
 
-// ViewerFocus tracks which screen (or multi-screen grid) a user is currently looking at.
-// Purely observational in-memory state — never mutates global activeDesktopTarget or bot bindings.
 type ViewerFocus struct {
-	Mode      string   `json:"mode"` // "single" | "grid"
+	Mode      string   `json:"mode"`
 	Target    string   `json:"target,omitempty"`
 	Targets   []string `json:"targets,omitempty"`
 	Name      string   `json:"name,omitempty"`
@@ -39,7 +37,6 @@ type viewerFocusEntry struct {
 	updatedAt time.Time
 }
 
-// ErrControlHeld is returned when another client already holds manual control and force=false.
 type ErrControlHeld struct {
 	Target          string
 	OwnerClientID   string
@@ -53,10 +50,9 @@ func (e *ErrControlHeld) Error() string {
 	return fmt.Sprintf("screen %q is currently controlled by another client", e.Target)
 }
 
-// ScreenState tracks who currently owns a desktop target (idle, ai, human takeover, or human manual).
 type ScreenState struct {
 	Target          string `json:"target"`
-	Owner           string `json:"owner"` // idle | ai | human | human_manual
+	Owner           string `json:"owner"`
 	OwnerClientID   string `json:"ownerClientId,omitempty"`
 	OwnerClientName string `json:"ownerClientName,omitempty"`
 	BotID           string `json:"botId,omitempty"`
@@ -66,7 +62,6 @@ type ScreenState struct {
 	Since           string `json:"since,omitempty"`
 }
 
-// TakeoverRequest represents a paused bot waiting for human action on the remote screen.
 type TakeoverRequest struct {
 	ID           string `json:"id"`
 	Target       string `json:"target"`
@@ -102,7 +97,6 @@ type manualLease struct {
 	releasedCh chan struct{}
 }
 
-// Coordinator manages per-target ownership, AI yield locks, manual control leases, and human takeover handoffs.
 type Coordinator struct {
 	mu               sync.Mutex
 	takeovers        map[string]*takeoverWaiter
@@ -132,15 +126,12 @@ func NewCoordinator(
 	}
 }
 
-// SetControlReleaseHook registers a callback invoked whenever a manual control lease is released or expires,
-// e.g. to inject synthetic releaseAllModifiers() on the target screen.
 func (c *Coordinator) SetControlReleaseHook(fn func(target string)) {
 	c.mu.Lock()
 	c.onControlRelease = fn
 	c.mu.Unlock()
 }
 
-// SetControlLeaseTTL overrides the disconnect grace TTL for manual control leases (useful in tests).
 func (c *Coordinator) SetControlLeaseTTL(d time.Duration) {
 	if d <= 0 {
 		return
@@ -150,7 +141,6 @@ func (c *Coordinator) SetControlLeaseTTL(d time.Duration) {
 	c.mu.Unlock()
 }
 
-// SetViewerFocusTTL overrides the expiry TTL for viewer focus entries (useful in tests).
 func (c *Coordinator) SetViewerFocusTTL(d time.Duration) {
 	if d <= 0 {
 		return
@@ -160,7 +150,6 @@ func (c *Coordinator) SetViewerFocusTTL(d time.Duration) {
 	c.mu.Unlock()
 }
 
-// SetViewerFocus records which screen (or grid) a client is currently viewing.
 func (c *Coordinator) SetViewerFocus(f ViewerFocus) ViewerFocus {
 	now := time.Now().UTC()
 	mode := strings.ToLower(strings.TrimSpace(f.Mode))
@@ -204,7 +193,6 @@ func (c *Coordinator) SetViewerFocus(f ViewerFocus) ViewerFocus {
 	return clean
 }
 
-// ClearViewerFocus removes a client's reported viewer focus.
 func (c *Coordinator) ClearViewerFocus(clientID string) {
 	key := strings.TrimSpace(clientID)
 	if key == "" {
@@ -215,7 +203,6 @@ func (c *Coordinator) ClearViewerFocus(clientID string) {
 	c.mu.Unlock()
 }
 
-// ViewerFocus returns the freshest active viewer focus, preferring entries bound to botID when specified.
 func (c *Coordinator) ViewerFocus(botID string) *ViewerFocus {
 	now := time.Now().UTC()
 	wantBot := strings.TrimSpace(botID)
@@ -270,7 +257,6 @@ func (c *Coordinator) ScreenState(target string) ScreenState {
 }
 
 func (c *Coordinator) screenStateLocked(t string) ScreenState {
-	// Highest priority: explicit human takeover waiting for user action.
 	var best *TakeoverRequest
 	for _, w := range c.takeovers {
 		if w.req.Target != t {
@@ -292,7 +278,6 @@ func (c *Coordinator) screenStateLocked(t string) ScreenState {
 			Since:        best.CreatedAt,
 		}
 	}
-	// Next priority: explicit manual human control lease.
 	if ml := c.manualLeases[t]; ml != nil {
 		st := ScreenState{
 			Target:          t,
@@ -309,7 +294,6 @@ func (c *Coordinator) screenStateLocked(t string) ScreenState {
 		}
 		return st
 	}
-	// Next priority: active AI computer-use task.
 	if ai := c.aiLeases[t]; ai != nil {
 		return ScreenState{
 			Target:       t,
@@ -324,7 +308,6 @@ func (c *Coordinator) screenStateLocked(t string) ScreenState {
 	return ScreenState{Target: t, Owner: OwnerIdle}
 }
 
-// BeginAITask marks target as owned by an active AI computer-use task.
 func (c *Coordinator) BeginAITask(target, botID, botName, taskID, originHostID string) ScreenState {
 	t := NormalizeTarget(target)
 	c.mu.Lock()
@@ -344,7 +327,6 @@ func (c *Coordinator) BeginAITask(target, botID, botName, taskID, originHostID s
 	return st
 }
 
-// EndAITask releases the AI ownership lease for target (if taskID matches or is empty).
 func (c *Coordinator) EndAITask(target, taskID string) ScreenState {
 	t := NormalizeTarget(target)
 	taskID = strings.TrimSpace(taskID)
@@ -364,8 +346,6 @@ func (c *Coordinator) EndAITask(target, taskID string) ScreenState {
 	return st
 }
 
-// ClaimControl acquires a manual human control lease on target (pausing any active AI task).
-// Returns *ErrControlHeld if another client holds control and force is false.
 func (c *Coordinator) ClaimControl(target, clientID, clientName string, force bool) (ScreenState, error) {
 	t := NormalizeTarget(target)
 	clientID = strings.TrimSpace(clientID)
@@ -428,7 +408,6 @@ func (c *Coordinator) ClaimControl(target, clientID, clientName string, force bo
 	return st, nil
 }
 
-// HeartbeatControl refreshes the disconnect grace TTL for an existing manual control lease.
 func (c *Coordinator) HeartbeatControl(target, clientID string) bool {
 	t := NormalizeTarget(target)
 	clientID = strings.TrimSpace(clientID)
@@ -449,7 +428,6 @@ func (c *Coordinator) HeartbeatControl(target, clientID string) bool {
 	return true
 }
 
-// ReleaseControl releases manual human control on target if held by clientID (or unconditionally if clientID is empty).
 func (c *Coordinator) ReleaseControl(target, clientID string) ScreenState {
 	t := NormalizeTarget(target)
 	clientID = strings.TrimSpace(clientID)
@@ -505,8 +483,6 @@ func (c *Coordinator) expireManualLease(t string, expected *manualLease) {
 	}
 }
 
-// WaitHumanYield blocks an AI worker while a human holds manual control on target,
-// returning immediately if no manual lease is active.
 func (c *Coordinator) WaitHumanYield(ctx context.Context, target string) error {
 	t := NormalizeTarget(target)
 	for {
@@ -522,32 +498,26 @@ func (c *Coordinator) WaitHumanYield(ctx context.Context, target string) error {
 		}
 		select {
 		case <-waitCh:
-			// Loop to re-check in case another lease was immediately acquired.
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}
 }
 
-// ListTakeovers returns all pending human takeover requests sorted oldest-first.
 func (c *Coordinator) ListTakeovers() []TakeoverRequest {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.snapshotTakeoversLocked()
 }
 
-// RequestTakeover pauses until a human clicks "Done & Resume AI" or ctx is cancelled.
 func (c *Coordinator) RequestTakeover(ctx context.Context, target, botID, botName, reason, app string) (string, error) {
 	return c.RequestTakeoverWithTask(ctx, target, botID, botName, reason, app, "", "")
 }
 
-// RequestTakeoverWithTask pauses until a human clicks "Done & Resume AI" or ctx is cancelled,
-// optionally binding the takeover request to a specific BotTask and device ID.
 func (c *Coordinator) RequestTakeoverWithTask(ctx context.Context, target, botID, botName, reason, app, taskID, deviceID string) (string, error) {
 	return c.RequestTakeoverWithOrigin(ctx, target, botID, botName, reason, app, taskID, deviceID, "")
 }
 
-// RequestTakeoverWithOrigin pauses until resolved and tags the request with originHostID.
 func (c *Coordinator) RequestTakeoverWithOrigin(ctx context.Context, target, botID, botName, reason, app, taskID, deviceID, originHostID string) (string, error) {
 	t := NormalizeTarget(target)
 	reason = strings.TrimSpace(reason)
@@ -575,7 +545,6 @@ func (c *Coordinator) RequestTakeoverWithOrigin(ctx context.Context, target, bot
 	}
 
 	c.mu.Lock()
-	// Cancel any stale pending request from the same task (or same bot when untagged).
 	for oldID, oldW := range c.takeovers {
 		sameTask := taskID != "" && oldW.req.TaskID == taskID
 		sameUntaggedBot := taskID == "" && oldW.req.TaskID == "" && botID != "" && oldW.req.BotID == botID
@@ -611,8 +580,6 @@ func (c *Coordinator) RequestTakeoverWithOrigin(ctx context.Context, target, bot
 	}
 }
 
-// ResolveTakeover wakes a pending takeover by explicit request ID or botID.
-// Empty keys are rejected so a caller can never accidentally resolve all takeovers globally.
 func (c *Coordinator) ResolveTakeover(idOrBotID, note string) bool {
 	key := strings.TrimSpace(idOrBotID)
 	if key == "" {
@@ -625,7 +592,6 @@ func (c *Coordinator) ResolveTakeover(idOrBotID, note string) bool {
 	c.mu.Lock()
 	var resolved []*takeoverWaiter
 	targets := make(map[string]struct{})
-	// Prefer exact takeover ID match first so resolving one ID never touches unrelated bots.
 	if w, ok := c.takeovers[key]; ok {
 		resolved = append(resolved, w)
 		targets[w.req.Target] = struct{}{}
@@ -668,7 +634,6 @@ func (c *Coordinator) ResolveTakeover(idOrBotID, note string) bool {
 	return true
 }
 
-// CancelTakeoversByTask aborts any pending takeover associated with taskID.
 func (c *Coordinator) CancelTakeoversByTask(taskID string) {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
@@ -707,7 +672,6 @@ func (c *Coordinator) CancelTakeoversByTask(taskID string) {
 	}
 }
 
-// CancelTakeoversByBot aborts any pending takeover associated with botID.
 func (c *Coordinator) CancelTakeoversByBot(botID string) {
 	if strings.TrimSpace(botID) == "" {
 		return

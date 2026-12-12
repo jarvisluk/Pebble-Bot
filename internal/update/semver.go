@@ -1,5 +1,3 @@
-// Package update checks GitHub Releases for newer Pebble versions and manages
-// update check preferences and background polling state.
 package update
 
 import (
@@ -7,7 +5,6 @@ import (
 	"strings"
 )
 
-// Version represents a parsed SemVer 2.0.0 version (major.minor.patch[-prerelease]).
 type Version struct {
 	Major      int
 	Minor      int
@@ -16,8 +13,6 @@ type Version struct {
 	Normalized string
 }
 
-// ParseVersion parses a SemVer string, tolerating an optional leading "v" or "V"
-// and stripping any "+build" metadata.
 func ParseVersion(raw string) (Version, bool) {
 	s := strings.TrimSpace(raw)
 	if len(s) > 0 && (s[0] == 'v' || s[0] == 'V') {
@@ -127,7 +122,6 @@ func isNumericID(id string) (int, bool) {
 	return n, err == nil
 }
 
-// Compare compares two SemVer 2.0.0 versions, returning -1, 0, or 1.
 func Compare(a, b Version) int {
 	if a.Major != b.Major {
 		return cmpInt(a.Major, b.Major)
@@ -186,8 +180,6 @@ func cmpInt(a, b int) int {
 	return 0
 }
 
-// IsNewer reports whether candidate parses as a strictly higher SemVer than current.
-// Unparseable versions (such as "dev" or empty strings) return false safely.
 func IsNewer(candidate, current string) bool {
 	cand, ok1 := ParseVersion(candidate)
 	cur, ok2 := ParseVersion(current)

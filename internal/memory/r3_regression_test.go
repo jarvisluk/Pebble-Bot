@@ -60,7 +60,6 @@ func TestSyncEmbeddingsStopsImmediatelyWhenUpdateConfigDisables(t *testing.T) {
 	})
 	ctx := context.Background()
 
-	// Seed 40 distinct items (> embeddingBatchSize=32, so SyncEmbeddings requires 2 batches).
 	for i := 0; i < 40; i++ {
 		if _, err := ms.Save(ctx, SaveReq{
 			Scope: ScopeBot,
@@ -80,7 +79,6 @@ func TestSyncEmbeddingsStopsImmediatelyWhenUpdateConfigDisables(t *testing.T) {
 	}()
 
 	<-firstBatchStarted
-	// Disable semantic embeddings while batch 1 is in flight.
 	ms.UpdateConfig(Config{
 		Semantic: EmbeddingConfig{
 			Enabled: false,
@@ -94,7 +92,6 @@ func TestSyncEmbeddingsStopsImmediatelyWhenUpdateConfigDisables(t *testing.T) {
 	if got := batchCalls.Load(); got != 1 {
 		t.Fatalf("expected SyncEmbeddings to stop after UpdateConfig disable (1 batch call), got %d calls", got)
 	}
-	// Verify zero vectors were committed after disable.
 	var embCount int
 	if err := ms.db.QueryRow(`SELECT COUNT(*) FROM memory_embeddings`).Scan(&embCount); err != nil {
 		t.Fatal(err)
@@ -144,7 +141,6 @@ func TestSearchScopeAllSessionIsolationInternalExclusionAndPreLimitTags(t *testi
 	ms, st, _ := newTestStore(t, Config{})
 	ctx := context.Background()
 
-	// Seed session messages for botA (normal + internal) and botB (normal) containing the same keyword.
 	for _, m := range []state.ChatMessage{
 		{BotID: "botA", SessionID: "ses_a", Role: "user", Text: "zebra-needle belongs to botA"},
 		{BotID: "botA", SessionID: "ses_a", Role: "internal", Text: "zebra-needle internal system secret"},
@@ -156,7 +152,6 @@ func TestSearchScopeAllSessionIsolationInternalExclusionAndPreLimitTags(t *testi
 		}
 	}
 
-	// 1. ScopeAll + BotID="botA" + IncludeSessions=true MUST NOT leak botB or internal/rotation rows.
 	res, err := ms.Search(ctx, SearchOpts{
 		Scope:           ScopeAll,
 		BotID:           "botA",
@@ -174,7 +169,6 @@ func TestSearchScopeAllSessionIsolationInternalExclusionAndPreLimitTags(t *testi
 		t.Fatalf("unexpected session hit: %+v", res.Items[0])
 	}
 
-	// 2. ScopeGlobal + IncludeSessions=true MUST NOT return bot sessions.
 	resGlobal, err := ms.Search(ctx, SearchOpts{
 		Scope:           ScopeGlobal,
 		BotID:           "botA",
@@ -189,7 +183,6 @@ func TestSearchScopeAllSessionIsolationInternalExclusionAndPreLimitTags(t *testi
 		t.Fatalf("expected 0 session hits for ScopeGlobal, got %+v", resGlobal.Items)
 	}
 
-	// 3. browseDocs (empty query) MUST apply Tags BEFORE SQL LIMIT so older tagged items are returned.
 	baseTime := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	for i := 0; i < 2; i++ {
 		ts := baseTime.Add(time.Duration(i) * time.Minute)
@@ -239,7 +232,6 @@ func TestLocalLlamaManagerMaxBytesAndPromptCloseDuringStartup(t *testing.T) {
 	mgr := NewLocalLlamaManager(dir)
 	defer mgr.Close()
 
-	// 1. Download exceeding MaxBytes is rejected promptly with fetchutil.ErrSizeExceeded.
 	bigSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(make([]byte, 4096))
@@ -254,7 +246,6 @@ func TestLocalLlamaManagerMaxBytesAndPromptCloseDuringStartup(t *testing.T) {
 		t.Fatalf("expected fetchutil.ErrSizeExceeded, got %v", err)
 	}
 
-	// 2. Close() cancels an in-flight waitForHealth boot promptly instead of stalling 45s.
 	if runtime.GOOS == "windows" {
 		return
 	}
@@ -265,8 +256,6 @@ func TestLocalLlamaManagerMaxBytesAndPromptCloseDuringStartup(t *testing.T) {
 	if err := os.MkdirAll(mgr.modelsDir(), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Fake llama-server that sleeps without serving /health so AcquireEndpoint blocks in waitForHealth.
-	// Use exec so the child directly receives SIGTERM like a native llama-server binary.
 	fakeBin := mgr.runtimeBinaryPath()
 	script := "#!/bin/sh\nexec sleep 30\n"
 	if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
@@ -302,7 +291,6 @@ func TestLocalLlamaManagerMaxBytesAndPromptCloseDuringStartup(t *testing.T) {
 
 func TestMagpieCJKFilenameCollisionAndDreamCodeFenceAndGlobalSupersede(t *testing.T) {
 	t.Parallel()
-	// 1. Two Magpie CJK items with identical 12-char ID prefix must not overwrite each other.
 	magpieDir := filepath.Join(t.TempDir(), "magpie")
 	memDir := filepath.Join(magpieDir, "memory")
 	if err := os.MkdirAll(memDir, 0o755); err != nil {
@@ -328,14 +316,12 @@ func TestMagpieCJKFilenameCollisionAndDreamCodeFenceAndGlobalSupersede(t *testin
 		t.Fatalf("expected both CJK imported items preserved (no filename collision), got %d: %+v", len(list.Items), list.Items)
 	}
 
-	// 2. ParseDreamPlan handles embedded code fences inside JSON strings without truncating.
 	fenced := "```json\n" + `{"summary":"keep snippet","operations":[{"action":"ADD","kind":"procedure","title":"Build","text":"Run:\n` + "```sh\\nmake test\\n```" + `\nDone"}]}` + "\n```"
 	plan, err := ParseDreamPlan(fenced)
 	if err != nil || len(plan.Operations) != 1 || !strings.Contains(plan.Operations[0].Text, "make test") {
 		t.Fatalf("ParseDreamPlan failed on embedded code fence: plan=%+v err=%v", plan, err)
 	}
 
-	// 3. Global Dream SUPERSEDE creates a candidate without deactivating the active original prematurely.
 	orig, err := ms.Save(ctx, SaveReq{
 		Scope: ScopeGlobal,
 		Kind:  KindRule,
@@ -365,7 +351,6 @@ func TestMagpieCJKFilenameCollisionAndDreamCodeFenceAndGlobalSupersede(t *testin
 		t.Fatalf("expected active global item to remain active while replacement is still candidate, got %+v err=%v", origAfter, err)
 	}
 
-	// 4. Dream ADD retry deduplicates by fingerprint.
 	dupPlan := &DreamPlan{
 		Summary: "Add unique bot fact",
 		Operations: []DreamOp{

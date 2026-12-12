@@ -19,7 +19,6 @@ func TestPolicyDynamicEnvAndLiveCoordinatorApprove(t *testing.T) {
 	t.Setenv("PEBBLE_API_TOKEN", "")
 	t.Setenv("PEBBLE_TASK_ID", "")
 
-	// 1. PolicyFromEnv and AllowsCapability.
 	t.Setenv("PEBBLE_API_TOKEN", "pbl_s_tok123")
 	t.Setenv("PEBBLE_COORDINATOR_CAN_APPROVE", "1")
 	pEnv := PolicyFromEnv("ops")
@@ -29,7 +28,6 @@ func TestPolicyDynamicEnvAndLiveCoordinatorApprove(t *testing.T) {
 	t.Setenv("PEBBLE_COORDINATOR_CAN_APPROVE", "")
 	t.Setenv("PEBBLE_API_TOKEN", "")
 
-	// 2. Client.Policy() reflects runtime env updates when Options.CoordinatorCanApprove is nil.
 	cEnv := NewClient(Options{HubURL: "http://127.0.0.1:1", BotID: "ops"})
 	if cEnv.Policy().CoordinatorCanApprove {
 		t.Fatal("expected initial CoordinatorCanApprove=false")
@@ -40,14 +38,12 @@ func TestPolicyDynamicEnvAndLiveCoordinatorApprove(t *testing.T) {
 	}
 	t.Setenv("PEBBLE_COORDINATOR_CAN_APPROVE", "")
 
-	// 3. Explicit Options.CoordinatorCanApprove pins value regardless of env.
 	explicitTrue := true
 	cPinned := NewClient(Options{HubURL: "http://127.0.0.1:1", BotID: "ops", CoordinatorCanApprove: &explicitTrue})
 	if !cPinned.Policy().CoordinatorCanApprove || !cPinned.LiveCoordinatorCanApprove(context.Background()) {
 		t.Fatal("expected explicit CoordinatorCanApprove=true to stay pinned")
 	}
 
-	// 4. LiveCoordinatorCanApprove & CheckLive query Hub GET /api/bots/{id}.
 	var hubAllow atomic.Bool
 	var omitField atomic.Bool
 	var botHits atomic.Int32
@@ -85,7 +81,6 @@ func TestPolicyDynamicEnvAndLiveCoordinatorApprove(t *testing.T) {
 		t.Fatal("rejected ApproveTask must not hit /api/approvals/apr_1/reply")
 	}
 
-	// Flip live Hub toggle to true -> ApproveTask succeeds on same Client without changing env.
 	hubAllow.Store(true)
 	if !cLive.LiveCoordinatorCanApprove(context.Background()) {
 		t.Fatal("expected live approve=true after Hub toggle")
@@ -102,7 +97,6 @@ func TestPolicyDynamicEnvAndLiveCoordinatorApprove(t *testing.T) {
 		t.Fatalf("expected 1 approval reply call, got %d", replyHits.Load())
 	}
 
-	// When Hub omits coordinatorCanApprove (inherited default), falls back to live env.
 	omitField.Store(true)
 	t.Setenv("PEBBLE_COORDINATOR_CAN_APPROVE", "1")
 	if !cLive.LiveCoordinatorCanApprove(context.Background()) {
@@ -110,7 +104,6 @@ func TestPolicyDynamicEnvAndLiveCoordinatorApprove(t *testing.T) {
 	}
 	t.Setenv("PEBBLE_COORDINATOR_CAN_APPROVE", "")
 
-	// computer_use role always returns false without making HTTP calls.
 	hitsBefore := botHits.Load()
 	cCU := NewClient(Options{HubURL: srv.URL, BotID: "coord", Role: RoleComputerUse})
 	if cCU.LiveCoordinatorCanApprove(context.Background()) {
@@ -123,7 +116,6 @@ func TestPolicyDynamicEnvAndLiveCoordinatorApprove(t *testing.T) {
 		t.Fatal("computer_use LiveCoordinatorCanApprove must not make HTTP calls")
 	}
 
-	// Admin CLI (no SelfBotID, non-scoped token) is permitted CapTaskApprove without querying bot detail.
 	cAdmin := NewClient(Options{HubURL: srv.URL, Token: "master-tok"})
 	if err := cAdmin.CheckLive(context.Background(), CapTaskApprove, "task_approve"); err != nil {
 		t.Fatalf("admin CheckLive(CapTaskApprove) failed: %v", err)
@@ -158,7 +150,6 @@ func TestClientDoJSON401RefreshAndHelpers(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// Admin client with stale token refreshes from configPath on 401.
 	c := NewClient(Options{HubURL: srv.URL, ConfigPath: cfgPath, Token: "old-secret"})
 	body, err := c.DoJSON(context.Background(), http.MethodGet, "/retry", nil)
 	if err != nil || !strings.Contains(string(body), `"ok":true`) {
@@ -168,7 +159,6 @@ func TestClientDoJSON401RefreshAndHelpers(t *testing.T) {
 		t.Fatalf("unexpected auth sequence: %v", authSeen)
 	}
 
-	// Plain-text and JSON HTTPStatusError formatting.
 	_, err = c.DoJSON(context.Background(), http.MethodGet, "/plain-err", nil)
 	var httpErr *HTTPStatusError
 	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusBadGateway || !strings.Contains(httpErr.Error(), "upstream down") {
@@ -182,7 +172,6 @@ func TestClientDoJSON401RefreshAndHelpers(t *testing.T) {
 		t.Fatalf("empty message HTTPStatusError = %q", got)
 	}
 
-	// PrettyJSON and AppendValidateDryRunQuery.
 	if got := PrettyJSON([]byte(`{"a":1}`)); !strings.Contains(got, "\n  \"a\": 1\n") {
 		t.Fatalf("unexpected PrettyJSON valid output: %q", got)
 	}
@@ -254,7 +243,6 @@ func TestClientBotsMemoryOpsSessionsTasksMethods(t *testing.T) {
 		DeviceID: "dev-1",
 	})
 
-	// --- bots.go ---
 	if _, err := c.ListBots(ctx); err != nil || lastPath != "/api/bots" {
 		t.Fatalf("ListBots failed: path=%q err=%v", lastPath, err)
 	}
@@ -296,7 +284,6 @@ func TestClientBotsMemoryOpsSessionsTasksMethods(t *testing.T) {
 		t.Fatal("expected OpenStage missing kind error")
 	}
 
-	// --- memory.go ---
 	if _, err := c.SearchMemory(ctx, MemorySearchRequest{
 		Query:           "deploy",
 		Scope:           "bot",
@@ -361,7 +348,6 @@ func TestClientBotsMemoryOpsSessionsTasksMethods(t *testing.T) {
 		t.Fatalf("MemoryLocalEmbedStop failed: path=%q err=%v", lastPath, err)
 	}
 
-	// --- ops.go ---
 	if _, err := c.GetSettings(ctx, true); err != nil || lastPath != "/api/settings?fresh=1" {
 		t.Fatalf("GetSettings failed: path=%q err=%v", lastPath, err)
 	}
@@ -448,7 +434,6 @@ func TestClientBotsMemoryOpsSessionsTasksMethods(t *testing.T) {
 		t.Fatalf("CancelUpdate failed: path=%q err=%v", lastPath, err)
 	}
 
-	// --- sessions.go ---
 	if _, err := c.ListSessions(ctx, SessionListRequest{Query: "audit", Limit: 10}); err != nil || !strings.Contains(lastPath, "/api/sessions?") {
 		t.Fatalf("ListSessions failed: path=%q err=%v", lastPath, err)
 	}
@@ -480,7 +465,6 @@ func TestClientBotsMemoryOpsSessionsTasksMethods(t *testing.T) {
 		t.Fatal("expected DeleteCacheProfile empty key error")
 	}
 
-	// --- tasks.go ---
 	if _, err := c.ListTasks(ctx, TaskListRequest{Kind: "worker", Status: "running", Limit: 5}); err != nil || !strings.HasPrefix(lastPath, "/api/bots/ops/tasks?") {
 		t.Fatalf("ListTasks failed: path=%q err=%v", lastPath, err)
 	}
@@ -566,7 +550,6 @@ func TestClientWave2StructuredErrorsRipplesTasksAndWorktrees(t *testing.T) {
 	ctx := context.Background()
 	c := NewClient(Options{HubURL: srv.URL, BotID: "ops", Token: "master-tok"})
 
-	// 1. Structured 409 APIError / HTTPStatusError parsing & formatting.
 	_, err := c.TaskLand(ctx, "tsk_conflict", false)
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusConflict || apiErr.Code != "land_conflict" ||
@@ -584,7 +567,6 @@ func TestClientWave2StructuredErrorsRipplesTasksAndWorktrees(t *testing.T) {
 		t.Fatalf("unexpected retire 409 APIError: %#v err=%v", apiErr, err)
 	}
 
-	// 2. TaskUpdate, ListTasks(RippleID), SpawnTask(IncludeDirty, SetupCmd).
 	if _, err := c.ListTasks(ctx, TaskListRequest{RippleID: "rip_1"}); err != nil || lastPath != "/api/bots/ops/tasks?rippleId=rip_1" {
 		t.Fatalf("ListTasks(RippleID) path=%q err=%v", lastPath, err)
 	}
@@ -608,7 +590,6 @@ func TestClientWave2StructuredErrorsRipplesTasksAndWorktrees(t *testing.T) {
 		t.Fatalf("TaskUpdate method=%s path=%s body=%#v err=%v", lastMethod, lastPath, lastBody, err)
 	}
 
-	// 3. RippleCreateRequest(Workdir, TargetBranch, SetupCmd), ListRipples(All), AddRippleMembers(SetupCmd), RippleMemberDiff.
 	if _, err := c.CreateRipple(ctx, RippleCreateRequest{
 		Title:        "Proj",
 		Workdir:      "/repo",
@@ -632,7 +613,6 @@ func TestClientWave2StructuredErrorsRipplesTasksAndWorktrees(t *testing.T) {
 		t.Fatalf("RippleMemberDiff method=%s path=%q err=%v", lastMethod, lastPath, err)
 	}
 
-	// 4. Worktrees methods including slash-containing orphan branch ID and computer_use policy block.
 	if _, err := c.ListWorktrees(ctx, WorktreeListRequest{BotID: "ops", RepoRoot: "/repo", Status: "orphan"}); err != nil ||
 		!strings.HasPrefix(lastPath, "/api/worktrees?") || !strings.Contains(lastPath, "status=orphan") {
 		t.Fatalf("ListWorktrees path=%q err=%v", lastPath, err)

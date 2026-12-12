@@ -8,19 +8,12 @@ import (
 	"strings"
 )
 
-// http429Regex matches explicit HTTP/status/code/error 429 indicators without
-// false-matching arbitrary numbers such as "429000 tokens" or "1429 bytes".
 var http429Regex = regexp.MustCompile(`(?:\b(?:http(?:/[0-9.]+)?|status(?:[_ ]?code)?|code|error)\s*[:=]?\s*429\b|"(?:status(?:_?code)?|code)"\s*:\s*429\b|\b429\s+(?:too many|rate|quota|resource_exhausted|overloaded)\b|[([]429[)\]])`)
 
-// http529Regex matches explicit HTTP/status/code/error 529 (overloaded) indicators
-// without false-matching arbitrary occurrences of 529.
 var http529Regex = regexp.MustCompile(`(?:\b(?:http(?:/[0-9.]+)?|status(?:[_ ]?code)?|code|error)\s*[:=]?\s*529\b|"(?:status(?:_?code)?|code)"\s*:\s*529\b|\b529\s+(?:overloaded|service|too many)\b|[([]529[)\]])`)
 
-// httpTransient5xxRegex matches explicit HTTP/status/code/error 502/503/504 indicators
-// without false-matching arbitrary numbers such as "line 502" or "503 items".
 var httpTransient5xxRegex = regexp.MustCompile(`(?:\b(?:http(?:/[0-9.]+)?|status(?:[_ ]?code)?|code|error)\s*[:=]?\s*(?:502|503|504)\b|"(?:status(?:_?code)?|code)"\s*:\s*(?:502|503|504)\b|\b(?:502\s+bad\s+gateway|503\s+service\s+unavailable|504\s+gateway\s+time[- ]?out)\b|[([]50[234][)\]])`)
 
-// ErrorKind categorizes runtime errors returned by harnesses.
 type ErrorKind string
 
 const (
@@ -33,7 +26,6 @@ const (
 	ErrorKindRuntime      ErrorKind = "runtime_error"
 )
 
-// ClassifiedError wraps an error with a normalized ErrorKind and retryability hint.
 type ClassifiedError struct {
 	Kind      ErrorKind `json:"kind"`
 	Message   string    `json:"message,omitempty"`
@@ -55,16 +47,10 @@ func (e ClassifiedError) Unwrap() error {
 	return e.Err
 }
 
-// IsTransientRetryable reports whether this classified error represents a
-// transient upstream API, rate-limit, overload, or network failure that is
-// eligible for bounded backoff retry. Timeouts are intentionally excluded so
-// Hub retries never duplicate non-idempotent side effects from a timed-out turn.
 func (e ClassifiedError) IsTransientRetryable() bool {
 	return e.Retryable && (e.Kind == ErrorKindUsageLimit || e.Kind == ErrorKindTransient)
 }
 
-// InterruptedAfterError carries an upstream runtime error observed before the
-// turn was cancelled (for example while waiting in an auto-retry backoff).
 type InterruptedAfterError struct {
 	Cause string
 }
@@ -73,9 +59,6 @@ func (e *InterruptedAfterError) Error() string {
 	return e.Cause
 }
 
-// ClassifyError inspects err and stderr output to categorize rate-limit/usage-limit,
-// transient upstream/network errors, authentication, timeout, cancellation, or
-// general runtime failures.
 func ClassifyError(err error, stderr string) ClassifiedError {
 	errMsg := ""
 	if err != nil {
@@ -242,7 +225,6 @@ func containsAny(haystack string, needles ...string) bool {
 	return false
 }
 
-// HarnessCapabilities describes high-level runtime capabilities supported by a Harness.
 type HarnessCapabilities struct {
 	Streaming       bool     `json:"streaming"`
 	Interrupt       bool     `json:"interrupt"`
@@ -251,14 +233,10 @@ type HarnessCapabilities struct {
 	UsageLimitAware bool     `json:"usageLimitAware"`
 }
 
-// HarnessCapabilityProvider is optionally implemented by harnesses that expose
-// explicit HarnessCapabilities metadata without changing the core Harness interface.
 type HarnessCapabilityProvider interface {
 	HarnessCapabilities() HarnessCapabilities
 }
 
-// HarnessCapabilitiesOf returns the runtime capabilities of h without requiring
-// changes to existing Harness implementations.
 func HarnessCapabilitiesOf(h Harness) HarnessCapabilities {
 	if h == nil {
 		return HarnessCapabilities{}

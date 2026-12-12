@@ -242,7 +242,6 @@ fun DesktopScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
-    // Reset FSM & caches cleanly when target or server baseURL changes.
     LaunchedEffect(target, store.baseURL) {
         val next = target.ifEmpty { "local" }
         val ladder = buildDesktopLadder(store, next)
@@ -265,7 +264,6 @@ fun DesktopScreen(
         }
     }
 
-    // React when serverInfo / capabilities / desktopTargets arrive after initial mount.
     LaunchedEffect(store.serverInfo, store.unsupportedCaps, store.desktopTargets, store.clusterStatus, target) {
         val nextLadder = buildDesktopLadder(store, target)
         if (nextLadder != currentLadder) {
@@ -281,7 +279,6 @@ fun DesktopScreen(
         }
     }
 
-    // Synchronize active tab visibility, foreground lifecycle, and user pause/resume with the 9-state FSM.
     LaunchedEffect(activeKind, isStarted, streaming) {
         when {
             activeKind != StageKind.DESKTOP -> {
@@ -318,7 +315,6 @@ fun DesktopScreen(
         }
     }
 
-    // Reconnect backoff delay & 10s stable streaming backoff reset timers.
     LaunchedEffect(fsmSnap.state, fsmSnap.attemptId) {
         when (fsmSnap.state) {
             DesktopSessionState.Reconnecting -> {
@@ -334,7 +330,6 @@ fun DesktopScreen(
         }
     }
 
-    // Independent decoupled `/api/desktop/v2/control/ws` lifecycle.
     val useV2Control = store.supports("desktop.v2") && activeKind == StageKind.DESKTOP && isStarted
     LaunchedEffect(useV2Control, target, store.baseURL, store.authToken) {
         controlClient.sync(
@@ -392,7 +387,6 @@ fun DesktopScreen(
         }
     }
 
-    // Background permission & takeover state refresh (helps v1 hubs and takeover banner freshness).
     LaunchedEffect(target, streaming, activeKind, isStarted, retrySeq) {
         if (activeKind != StageKind.DESKTOP || !isStarted) return@LaunchedEffect
         delay(80L)
@@ -408,7 +402,6 @@ fun DesktopScreen(
         }
     }
 
-    // HTTP DegradedPolling loop (10s frame-poll timeout, surfaces Error after 2 consecutive failures).
     LaunchedEffect(target, activeKind, isStarted, streaming, fsmSnap.state, fsmSnap.attemptId, retrySeq) {
         if (activeKind != StageKind.DESKTOP || !streaming || !isStarted || fsmSnap.state != DesktopSessionState.DegradedPolling) {
             return@LaunchedEffect
@@ -545,8 +538,6 @@ fun DesktopScreen(
             else -> false
         }
 
-    // Pass initial preset directly in WS URL (eliminating double encoder restart on connect),
-    // while keeping wsStreamKey preset-independent so live preset changes send `profile` over the open socket.
     val wsUrl = when {
         fsmSnap.tier == DesktopTransportTier.DEGRADED_POLLING -> ""
         fsmSnap.tier.isV2 -> store.makeDesktopV2VideoWsUrl(target, codec = fsmSnap.tier.codecParam, preset = preset).orEmpty()

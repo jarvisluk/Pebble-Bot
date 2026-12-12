@@ -9,12 +9,10 @@ struct SettingsMemoryTab: View {
     @Binding var saved: String
     @Binding var confirm: ConfirmItem?
 
-    // _shared/USER.md
     @State private var userMd = ""
     @State private var userMdTouched = false
     @State private var userMdSaving = false
 
-    // Global MEMORY.md index
     @State private var indexDoc: MemoryIndexDoc?
     @State private var indexDraft = ""
     @State private var indexTouched = false
@@ -22,7 +20,6 @@ struct SettingsMemoryTab: View {
     @State private var indexLoading = false
     @State private var indexSaving = false
 
-    // Memory settings & status (shared with SettingsMemoryConfigSection.swift)
     @State var memStatus: MemoryStatusResp?
     @State var cfgCoexistence = "auto"
     @State var cfgDisableClaudeAuto = false
@@ -43,7 +40,6 @@ struct SettingsMemoryTab: View {
     @State var embedExpanded = false
     @State var advExpanded = false
 
-    // Memory items browser
     @State var mem: MemoryList?
     @State private var memLoading = false
     @State private var memStatusFilter = "active"
@@ -52,7 +48,6 @@ struct SettingsMemoryTab: View {
     @State private var memQuery = ""
     @State private var initialLoaded = false
 
-    // Add memory form
     @State private var memAdd = false
     @State private var addTitle = ""
     @State private var addKind = "fact"
@@ -61,7 +56,6 @@ struct SettingsMemoryTab: View {
     @State private var addTags = ""
     @State private var addPin = false
 
-    // Inline edit form
     @State private var editingId: String? = nil
     @State private var editTitle = ""
     @State private var editKind = "fact"
@@ -166,8 +160,6 @@ struct SettingsMemoryTab: View {
             }
     }
 
-    // MARK: - Section 1: _shared/USER.md
-
     private var sharedUserSection: some View {
         Section {
             TextField(
@@ -205,8 +197,6 @@ struct SettingsMemoryTab: View {
         }
     }
 
-    // MARK: - Section 2: Global MEMORY.md
-
     private var globalIndexSection: some View {
         Section {
             MemoryIndexEditorBlock(
@@ -223,8 +213,6 @@ struct SettingsMemoryTab: View {
             )
         }
     }
-
-    // MARK: - Section 4: Memory Items
 
     private var memoryItemsSection: some View {
         let kindFilterOptions: [(String, String)] = [("", hub.t("memKindAll"))] + MemoryKindConstants.all.map { ($0, localizedMemoryKind($0, hub: hub)) }
@@ -396,8 +384,6 @@ struct SettingsMemoryTab: View {
             }
         }
     }
-
-    // MARK: - Actions & Sync
 
     private func syncUserMd() {
         guard !userMdTouched, let s = hub.settings else { return }

@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// SyncFileRecord tracks the last known vector clock and tombstone state of a synced file.
 type SyncFileRecord struct {
 	Path      string `json:"path"`
 	SHA256    string `json:"sha256,omitempty"`
@@ -20,7 +19,6 @@ type SyncFileRecord struct {
 	UpdatedAt string `json:"updatedAt,omitempty"`
 }
 
-// GetOrCreateHostID returns a stable persistent host ID stored in meta ("sync_host_id").
 func (s *Store) GetOrCreateHostID(fallback string) string {
 	if s == nil || s.db == nil {
 		return sanitizeSyncHost(fallback)
@@ -66,7 +64,6 @@ func sanitizeSyncHost(v string) string {
 	return res
 }
 
-// ListSyncFiles returns all tracked sync_files rows ordered by path.
 func (s *Store) ListSyncFiles() ([]SyncFileRecord, error) {
 	if s == nil || s.reader() == nil {
 		return nil, nil
@@ -94,7 +91,6 @@ func (s *Store) ListSyncFiles() ([]SyncFileRecord, error) {
 	return out, rows.Err()
 }
 
-// GetSyncFile returns the sync_files row for relPath if present.
 func (s *Store) GetSyncFile(relPath string) (SyncFileRecord, bool, error) {
 	if s == nil || s.reader() == nil {
 		return SyncFileRecord{}, false, nil
@@ -115,7 +111,6 @@ func (s *Store) GetSyncFile(relPath string) (SyncFileRecord, bool, error) {
 	return r, true, nil
 }
 
-// UpsertSyncFile inserts or updates a sync_files row.
 func (s *Store) UpsertSyncFile(r SyncFileRecord) error {
 	if s == nil || s.db == nil {
 		return nil
@@ -143,7 +138,6 @@ func (s *Store) UpsertSyncFile(r SyncFileRecord) error {
 	return err
 }
 
-// PruneDeletedSyncFiles removes tombstones older than olderThan.
 func (s *Store) PruneDeletedSyncFiles(olderThan time.Time) (int, error) {
 	if s == nil || s.db == nil {
 		return 0, nil

@@ -366,7 +366,6 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
         return { rows, hasDiverged };
       }
 
-      // Fallback when server omits comparisons: display raw node branches.
       const fallbackRows: MatrixRow[] = [];
       for (const n of mirror.nodes || []) {
         for (const b of n.branches || []) {
@@ -468,7 +467,6 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
           </button>
         </div>
 
-        {/* Detail Header & Actions */}
         <section className="set-card">
           <div className="set-card-hd">
             <div>
@@ -538,7 +536,6 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
           </div>
         </section>
 
-        {/* Metadata Card */}
         <div className="set-group">
           <div className="set-group-hd">
             <h2>{t('projectDetailTitle')}</h2>
@@ -607,7 +604,6 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
           </section>
         </div>
 
-        {/* Mounted Nodes */}
         <div className="set-group">
           <div className="set-group-hd">
             <h2>{t('projectMountsTitle')}</h2>
@@ -657,7 +653,6 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
           </section>
         </div>
 
-        {/* Branches & Nodes Sync Matrix */}
         <div className="set-group">
           <div className="set-group-hd">
             <h2>{t('projectBranchesTitle')}</h2>

@@ -120,8 +120,6 @@ if [ "$BUNDLE" = "1" ]; then
   fi
 
   TMP_APP="$TMP_DIR/Pebble-wails.app"
-  # Default to ad-hoc signing (-) for throwaway verification bundles to avoid Keychain
-  # prompts or disturbing signed host apps; honor an explicit CODESIGN_IDENTITY override.
   SIGN_ID="${CODESIGN_IDENTITY:--}"
   make app-wails APP="$TMP_APP" CODESIGN_IDENTITY="$SIGN_ID"
 

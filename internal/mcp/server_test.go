@@ -124,14 +124,12 @@ func TestMCPStdioCoreToolsetAndHiddenCallCompat(t *testing.T) {
 		t.Fatalf("expected serverInfo.name=pebble in initialize response:\n%s", byID["1"])
 	}
 
-	// Default core toolset exposes exactly the 10 core primitives.
 	got := parseListedToolNames(t, byID["2"])
 	assertToolSetEquals(t, got, CoreToolNames())
 
 	if !strings.Contains(byID["3"], "Reply from bot:researcher") {
 		t.Fatalf("expected message_bot reply, got %s", byID["3"])
 	}
-	// Hidden tools remain callable in core mode for backward compatibility.
 	if !strings.Contains(byID["4"], "compat-exec") || strings.Contains(byID["4"], `"isError":true`) {
 		t.Fatalf("expected hidden node_exec callable in core mode, got %s", byID["4"])
 	}
@@ -143,7 +141,6 @@ func TestMCPStdioCoreToolsetAndHiddenCallCompat(t *testing.T) {
 func TestMCPFullToolsetEnvAndOption(t *testing.T) {
 	listReq := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}` + "\n"
 
-	// 1. PEBBLE_MCP_TOOLSET=full without coordinator approval -> 18 tools.
 	t.Setenv("PEBBLE_MCP_TOOLSET", "full")
 	var outEnv bytes.Buffer
 	if err := NewServer("http://127.0.0.1:1", "assistant").ServeStdio(context.Background(), strings.NewReader(listReq), &outEnv); err != nil {
@@ -151,7 +148,6 @@ func TestMCPFullToolsetEnvAndOption(t *testing.T) {
 	}
 	assertToolSetEquals(t, parseListedToolNames(t, strings.TrimSpace(outEnv.String())), FullToolNames())
 
-	// 2. Explicit ServerOptions.Toolset="core" overrides PEBBLE_MCP_TOOLSET=full -> 10 tools.
 	var outOverride bytes.Buffer
 	srvCore := NewServerWithOptions(ServerOptions{HubURL: "http://127.0.0.1:1", SelfBotID: "assistant", Toolset: ToolsetCore})
 	if err := srvCore.ServeStdio(context.Background(), strings.NewReader(listReq), &outOverride); err != nil {
@@ -159,7 +155,6 @@ func TestMCPFullToolsetEnvAndOption(t *testing.T) {
 	}
 	assertToolSetEquals(t, parseListedToolNames(t, strings.TrimSpace(outOverride.String())), CoreToolNames())
 
-	// 3. Explicit ServerOptions.Toolset="full" + PEBBLE_COORDINATOR_CAN_APPROVE=1 -> 19 tools.
 	t.Setenv("PEBBLE_MCP_TOOLSET", "")
 	t.Setenv("PEBBLE_COORDINATOR_CAN_APPROVE", "1")
 	var outFullApprove bytes.Buffer
@@ -170,7 +165,6 @@ func TestMCPFullToolsetEnvAndOption(t *testing.T) {
 	want19 := append(FullToolNames(), "task_approve")
 	assertToolSetEquals(t, parseListedToolNames(t, strings.TrimSpace(outFullApprove.String())), want19)
 
-	// 4. Full toolset with empty SelfBotID and unset PEBBLE_COORDINATOR_CAN_APPROVE -> 18 tools (no task_approve leak).
 	t.Setenv("PEBBLE_COORDINATOR_CAN_APPROVE", "")
 	t.Setenv("PEBBLE_BOT_ID", "")
 	t.Setenv("BOT_HUB_BOT_ID", "")
@@ -181,7 +175,6 @@ func TestMCPFullToolsetEnvAndOption(t *testing.T) {
 	}
 	assertToolSetEquals(t, parseListedToolNames(t, strings.TrimSpace(outEmptyBot.String())), FullToolNames())
 
-	// 5. computer_use overrides ToolsetFull -> strictly 3 tools.
 	t.Setenv("PEBBLE_MCP_ROLE", "computer_use")
 	t.Setenv("PEBBLE_COORDINATOR_CAN_APPROVE", "1")
 	var outCU bytes.Buffer
@@ -374,8 +367,6 @@ func TestMCPNodeToolsAndTokenRotation(t *testing.T) {
 	t.Setenv("PEBBLE_TASK_ID", "tsk_desk")
 	t.Setenv("PEBBLE_DEVICE_ID", "mac-mini")
 
-	// Send first request and wait for its response so the 401 refresh caches tok-v2
-	// before subsequent requests run concurrently on the same server.
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	srv := NewServerWithConfig(api.URL, "assistant", cfgPath)
@@ -459,7 +450,6 @@ func TestMCPDesktopTaskAndStrictComputerUseAllowlist(t *testing.T) {
 	}))
 	defer api.Close()
 
-	// 1. Main role exposes desktop_task (including mode=browser).
 	mainInput := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_task","arguments":{"goal":"open Safari","mode":"browser"}}}`,
@@ -478,7 +468,6 @@ func TestMCPDesktopTaskAndStrictComputerUseAllowlist(t *testing.T) {
 		t.Fatalf("expected desktop_task output and mode=browser, got mode=%q line=%s", gotDesktopMode, mainByID["2"])
 	}
 
-	// 2. computer_use role exposes ONLY 3 tools and strictly blocks EVERY other tool in tools/call.
 	t.Setenv("PEBBLE_MCP_ROLE", "computer_use")
 	t.Setenv("PEBBLE_COORDINATOR_CAN_APPROVE", "1")
 	blockedCalls := []string{
@@ -534,7 +523,6 @@ func TestMCPDesktopTaskAndStrictComputerUseAllowlist(t *testing.T) {
 		}
 	}
 
-	// 3. Legacy BOT_HUB_MCP_ROLE fallback still activates computer_use.
 	t.Setenv("PEBBLE_MCP_ROLE", "")
 	t.Setenv("BOT_HUB_MCP_ROLE", "computer_use")
 	legacySrv := NewServerWithConfig(api.URL, "assistant", cfgPath)
@@ -655,7 +643,6 @@ func TestMCPMemoryToolsAndComputerUseBlock(t *testing.T) {
 		t.Fatalf("unexpected forget_memory request: path=%q query=%q", gotDeletePath, gotDeleteQuery)
 	}
 
-	// computer_use role hides and rejects all 4 memory tools.
 	t.Setenv("PEBBLE_MCP_ROLE", "computer_use")
 	cuSrv := NewServer(api.URL, "assistant")
 	cuInput := strings.Join([]string{
@@ -725,7 +712,6 @@ func TestMCPTaskToolsAndCoordinatorApproval(t *testing.T) {
 	}))
 	defer api.Close()
 
-	// 1. Without PEBBLE_COORDINATOR_CAN_APPROVE=1, task_approve is rejected in tools/call.
 	denyInput := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task_approve","arguments":{"approvalId":"apr_1","decision":"allow_once"}}}` + "\n"
 	var denyOut bytes.Buffer
 	if err := NewServer(api.URL, "assistant").ServeStdio(context.Background(), strings.NewReader(denyInput), &denyOut); err != nil {
@@ -738,8 +724,6 @@ func TestMCPTaskToolsAndCoordinatorApproval(t *testing.T) {
 		t.Fatalf("rejected task_approve must not reach HTTP endpoint")
 	}
 
-	// 2. With PEBBLE_COORDINATOR_CAN_APPROVE=1 and ToolsetFull in coordinator scope (PEBBLE_TASK_ID=""),
-	// task_approve and task_cancel are listed and succeed.
 	t.Setenv("PEBBLE_COORDINATOR_CAN_APPROVE", "1")
 	t.Setenv("PEBBLE_TASK_ID", "")
 	input := strings.Join([]string{
@@ -795,7 +779,6 @@ func TestMCPTaskToolsAndCoordinatorApproval(t *testing.T) {
 		t.Fatalf("unexpected async message_bot payload: %#v", gotAsyncMsg)
 	}
 
-	// 3. When PEBBLE_TASK_ID is set, task_spawn still propagates parentTaskId automatically.
 	t.Setenv("PEBBLE_TASK_ID", "tsk_parent")
 	gotSpawn = nil
 	var subOut bytes.Buffer
@@ -818,10 +801,6 @@ func TestMCPPanicRecoveryAndOversizedFrameHandling(t *testing.T) {
 		return "ok:" + name, false
 	}
 
-	// 1. Panic during tool dispatch returns clean JSON-RPC -32603 and keeps ServeStdio alive.
-	// 2. Oversized (>8 MiB) JSON-RPC frame returns clean JSON-RPC -32600 with "id":null and keeps ServeStdio alive.
-	// 3. Invalid JSON parse error returns -32700 with "id":null.
-	// 4. Subsequent initialize & normal tool call succeed cleanly.
 	oversized := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ok_tool","arguments":{"pad":"` +
 		strings.Repeat("x", defaultMaxRPCFrameBytes+128) + `"}}}`
 
@@ -905,7 +884,6 @@ func TestMCPLiveCoordinatorApproveToggleWithoutRestart(t *testing.T) {
 	}))
 	defer api.Close()
 
-	// Single long-lived Server created while PEBBLE_COORDINATOR_CAN_APPROVE is empty.
 	srv := NewServerWithOptions(ServerOptions{
 		HubURL:    api.URL,
 		SelfBotID: "coord-bot",
@@ -920,7 +898,6 @@ func TestMCPLiveCoordinatorApproveToggleWithoutRestart(t *testing.T) {
 		return strings.TrimSpace(out.String())
 	}
 
-	// 1. Initially disabled on Hub -> task_approve absent from tools/list and rejected in tools/call.
 	listOff := runRPC(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`)
 	if strings.Contains(listOff, `"task_approve"`) {
 		t.Fatalf("expected task_approve hidden when Hub coordinatorCanApprove=false:\n%s", listOff)
@@ -930,7 +907,6 @@ func TestMCPLiveCoordinatorApproveToggleWithoutRestart(t *testing.T) {
 		t.Fatalf("expected task_approve blocked when Hub coordinatorCanApprove=false, got %s (calls=%d)", callOff, approveCalls.Load())
 	}
 
-	// 2. Enable dynamically on Hub -> SAME Server immediately exposes & permits task_approve.
 	canApprove.Store(true)
 	listOn := runRPC(`{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}`)
 	if !strings.Contains(listOn, `"task_approve"`) {
@@ -941,7 +917,6 @@ func TestMCPLiveCoordinatorApproveToggleWithoutRestart(t *testing.T) {
 		t.Fatalf("expected task_approve to succeed after Hub enables coordinatorCanApprove, got %s (calls=%d)", callOn, approveCalls.Load())
 	}
 
-	// 3. Disable again on Hub -> SAME Server immediately hides & blocks task_approve again.
 	canApprove.Store(false)
 	listOffAgain := runRPC(`{"jsonrpc":"2.0","id":5,"method":"tools/list","params":{}}`)
 	if strings.Contains(listOffAgain, `"task_approve"`) {
@@ -1079,7 +1054,6 @@ func TestMCPSubBotHidesAndRejectsSendMessage(t *testing.T) {
 		"",
 	}, "\n")
 
-	// 1. Interactive sub-bot (worker) hides send_message in list and rejects calls, while keeping other tools.
 	byID := run(t, "tsk_sub_1", "worker", ToolsetCore, req)
 	listed := parseListedToolNames(t, byID["1"])
 	for _, name := range listed {
@@ -1097,7 +1071,6 @@ func TestMCPSubBotHidesAndRejectsSendMessage(t *testing.T) {
 		t.Fatalf("expected non-send_message tool to remain callable for sub-bot, got: %s", byID["3"])
 	}
 
-	// 2. Full toolset in interactive sub-bot also hides send_message.
 	fullByID := run(t, "tsk_sub_2", "worker", ToolsetFull, `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`+"\n")
 	for _, name := range parseListedToolNames(t, fullByID["1"]) {
 		if name == "send_message" {
@@ -1105,7 +1078,6 @@ func TestMCPSubBotHidesAndRejectsSendMessage(t *testing.T) {
 		}
 	}
 
-	// 3. Routine task still exposes and allows send_message.
 	rtByID := run(t, "tsk_rt_1", "routine", ToolsetCore, req)
 	foundSend := false
 	for _, name := range parseListedToolNames(t, rtByID["1"]) {
@@ -1172,7 +1144,6 @@ func TestMCPWave2TaskToolsSubBotGuardAndStructured409(t *testing.T) {
 	}))
 	defer api.Close()
 
-	// 1. Coordinator invokes new task tools & relaxed ripple_start (title-only) / ripple_add (tasks-only) schemas + structured 409 + ripple_close defaults.
 	t.Setenv("PEBBLE_TASK_ID", "")
 	t.Setenv("PEBBLE_MCP_ROLE", "")
 	coordInput := strings.Join([]string{
@@ -1229,7 +1200,6 @@ func TestMCPWave2TaskToolsSubBotGuardAndStructured409(t *testing.T) {
 		t.Fatalf("unexpected ripple_close payloads: %#v", gotRippleCloses)
 	}
 
-	// 2. Sub-bot (PEBBLE_TASK_ID != "") hides and rejects all 10 coordinator-only tools without hitting the Hub.
 	t.Setenv("PEBBLE_TASK_ID", "tsk_worker_1")
 	hitsBefore := hitCount.Load()
 	coordOnlyTools := []string{
@@ -1349,7 +1319,6 @@ func TestServeStdioConcurrentDispatchPingAndNotificationsCancelled(t *testing.T)
 		}
 	}
 
-	// Launch three slow tool calls simultaneously (numeric ID and string IDs).
 	writeLine(`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"slow_a","arguments":{}}}`)
 	writeLine(`{"jsonrpc":"2.0","id":"req-b","method":"tools/call","params":{"name":"slow_b","arguments":{}}}`)
 	writeLine(`{"jsonrpc":"2.0","id":"req-c","method":"tools/call","params":{"name":"slow_c","arguments":{}}}`)
@@ -1365,14 +1334,12 @@ func TestServeStdioConcurrentDispatchPingAndNotificationsCancelled(t *testing.T)
 		t.Fatalf("expected >=3 concurrent tool executions, got %d", maxInFlight.Load())
 	}
 
-	// While slow tools are blocked, ping must respond immediately.
 	writeLine(`{"jsonrpc":"2.0","id":"ping-1","method":"ping"}`)
 	pingLine := readLine()
 	if !strings.Contains(pingLine, `"id":"ping-1"`) || !strings.Contains(pingLine, `"result":{}`) {
 		t.Fatalf("expected immediate ping response while slow tools run, got: %s", pingLine)
 	}
 
-	// Cancel numeric id=10 and string id="req-c" via notifications/cancelled; req-b must remain active.
 	writeLine(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":10,"reason":"user abort"}}`)
 	writeLine(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"req-c","reason":"user abort"}}`)
 	gotCanceled := map[string]bool{}
@@ -1388,7 +1355,6 @@ func TestServeStdioConcurrentDispatchPingAndNotificationsCancelled(t *testing.T)
 		t.Fatalf("expected slow_a and slow_c cancelled, got %v", gotCanceled)
 	}
 
-	// Unblock slow_b and close stdin (EOF must wait for slow_b to write its response).
 	close(release)
 	_ = inW.Close()
 
@@ -1433,7 +1399,6 @@ func TestServeStdioBoundedConcurrencyAndSerializedWriter(t *testing.T) {
 		case <-ctx.Done():
 			return "canceled", true
 		}
-		// Return a sizable payload to stress-test stdout framing under concurrency.
 		return fmt.Sprintf("%s:%s", name, strings.Repeat("Z", 2048)), false
 	}
 
@@ -1457,11 +1422,9 @@ func TestServeStdioBoundedConcurrencyAndSerializedWriter(t *testing.T) {
 		t.Fatal("timed out waiting for concurrency semaphore to fill")
 	}
 
-	// Send a ping while all worker slots are occupied; it must bypass the tool semaphore.
 	if _, err := io.WriteString(inW, `{"jsonrpc":"2.0","id":"ping-busy","method":"ping"}`+"\n"); err != nil {
 		t.Fatalf("write ping: %v", err)
 	}
-	// Close stdin before releasing gate to verify clean EOF waits for all in-flight requests.
 	_ = inW.Close()
 	close(gate)
 

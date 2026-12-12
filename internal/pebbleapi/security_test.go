@@ -14,13 +14,11 @@ import (
 func TestScopedTokenPolicyAndNoMasterFallback(t *testing.T) {
 	t.Parallel()
 
-	// Scoped token with empty SelfBotID must fail closed on task approval.
 	p := Policy{ScopedToken: true, SelfBotID: "", CoordinatorCanApprove: false}
 	if p.CanApproveTasks() {
 		t.Fatal("expected ScopedToken policy without CoordinatorCanApprove to forbid task approval")
 	}
 
-	// Client with scoped token must NOT fall back to config master token on HTTP 401.
 	cfgPath := filepath.Join(t.TempDir(), "bots.json")
 	if err := os.WriteFile(cfgPath, []byte(`{"http":{"apiToken":"master-secret"}}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -67,7 +65,6 @@ func TestScopedTokenPolicyAndNoMasterFallback(t *testing.T) {
 		t.Fatalf("scoped token client retried or fell back to master token: attempts=%d sawMaster=%v", attempts.Load(), sawMaster.Load())
 	}
 
-	// MessageBot must propagate TaskID as fromTaskId for server-side hop tracking.
 	if _, err := cli.MessageBot(context.Background(), BotMessageRequest{BotID: "target", Message: "hi"}); err != nil {
 		t.Fatalf("MessageBot failed: %v", err)
 	}
@@ -89,7 +86,6 @@ func TestBotAndWorkerClientsNeverFallbackToMasterConfigToken(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(ws, ".pebble"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Workspace has opencode.json with bot-scoped token and .pebble/context.json without apiToken.
 	if err := os.WriteFile(filepath.Join(ws, ".pebble", "context.json"), []byte(`{"version":1,"hubUrl":"http://127.0.0.1:9999","botId":"alpha","configPath":"`+filepath.ToSlash(cfgPath)+`"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -108,19 +104,16 @@ func TestBotAndWorkerClientsNeverFallbackToMasterConfigToken(t *testing.T) {
 	t.Setenv("PEBBLE_MCP_ROLE", "")
 	t.Setenv("PEBBLE_TASK_ID", "")
 
-	// 1. computer_use worker must NOT inherit opencode.json token or configPath from workspace.
 	cuOpts := ResolveOptions(Options{Role: RoleComputerUse}, ws)
 	if cuOpts.Token != "" || cuOpts.ConfigPath != "" {
 		t.Fatalf("computer_use inherited workspace credentials: %+v", cuOpts)
 	}
 
-	// 2. Task worker must NOT inherit opencode.json token from workspace.
 	taskOpts := ResolveOptions(Options{TaskID: "tsk_1"}, ws)
 	if taskOpts.Token != "" {
 		t.Fatalf("task worker inherited workspace token: %+v", taskOpts)
 	}
 
-	// 3. Bot client with empty Token and ConfigPath must NOT read master apiToken from bots.json.
 	var sawAuth atomic.Value
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sawAuth.Store(r.Header.Get("Authorization"))

@@ -273,7 +273,6 @@ done
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
 			if _, err := os.Stat(readyFile); err == nil {
-				// Give PiHarness loop a brief moment to read the retry lines before abort.
 				time.Sleep(50 * time.Millisecond)
 				cancel()
 				return
@@ -342,7 +341,6 @@ func TestPiCallSkipsWriteWhenCtxCancelledAndDropsProcOnCancelOrError(t *testing.
 	t.Parallel()
 	acquireShellSlot(t)
 
-	// 1. call() checks ctx.Err() BEFORE writing to stdin.
 	var buf nopWriteCloser
 	p := &piProc{
 		lineProc: &lineProc{
@@ -361,7 +359,6 @@ func TestPiCallSkipsWriteWhenCtxCancelledAndDropsProcOnCancelOrError(t *testing.
 		t.Fatalf("call() wrote to stdin despite cancelled ctx: %q", buf.String())
 	}
 
-	// 2. Cancelling while waiting for prompt response drops pooled proc instead of returning desynced proc to pool.
 	dir := t.TempDir()
 	pidLog := filepath.Join(dir, "pids.log")
 	hangStarted := filepath.Join(dir, "hang-started")
@@ -401,7 +398,6 @@ done
 	defer h.Close()
 	bot := config.BotConfig{ID: "pi-drop", Workspace: dir}
 
-	// Turn 1: cancel inside h.call(prompt).
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	go func() {
 		deadline := time.Now().Add(5 * time.Second)
@@ -419,13 +415,11 @@ done
 		t.Fatal("expected cancelled prompt to fail")
 	}
 
-	// Turn 2 with same sessionID must spawn a fresh process (Turn 1 proc was dropped).
 	res2, err := h.RunTurn(context.Background(), RunOptions{Bot: bot, SessionID: "s-pi-1", Prompt: "ok"})
 	if err != nil || res2.Text != "fresh ok" {
 		t.Fatalf("Turn 2 after dropped proc failed: res=%+v err=%v", res2, err)
 	}
 
-	// Turn 3: compact error must also drop the pooled proc so Turn 4 starts fresh.
 	if _, err := h.RunTurn(context.Background(), RunOptions{Bot: bot, SessionID: "s-pi-1", Prompt: "/compact"}); err == nil {
 		t.Fatal("expected compact error")
 	}
@@ -476,7 +470,6 @@ done
 	h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
 	defer h.Close()
 
-	// Seed shared .pi/mcp.json with the main bot's persistent token.
 	bot := config.BotConfig{ID: "pi-r4", Workspace: dir}
 	if err := h.writePiMCPConfig(dir, RunOptions{
 		Bot:        bot,
@@ -576,7 +569,6 @@ done
 	h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
 	defer h.Close()
 
-	// 1. Stale UI reply must be suppressed when agent_settled cancels qCtx before handler returns.
 	res, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:       config.BotConfig{ID: "pi-p2", Workspace: ws1},
 		SessionID: "sess-p2",
@@ -590,7 +582,6 @@ done
 		t.Fatalf("RunTurn ws1 failed: res=%+v err=%v", res, err)
 	}
 
-	// 2. Switching workspace with same bot ID + sessionID must spawn a new process in ws2.
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:       config.BotConfig{ID: "pi-p2", Workspace: ws2},
 		SessionID: "sess-p2",
@@ -617,7 +608,6 @@ func TestPiIsolatedExternalWorktreeZeroPollutionAndMCP(t *testing.T) {
 	acquireShellSlot(t)
 	tmp := t.TempDir()
 
-	// Seed a synthetic user global ~/.pi/agent directory.
 	baseAgentDir := filepath.Join(tmp, "pi-agent")
 	if err := os.MkdirAll(filepath.Join(baseAgentDir, "sessions"), 0o755); err != nil {
 		t.Fatal(err)
@@ -633,7 +623,6 @@ func TestPiIsolatedExternalWorktreeZeroPollutionAndMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Seed bot home ConfigWorkspace with .pi/mcp.json containing main token + bot-home server.
 	cfgWS := filepath.Join(tmp, "bot-home")
 	if err := os.MkdirAll(filepath.Join(cfgWS, ".pi"), 0o755); err != nil {
 		t.Fatal(err)
@@ -687,7 +676,6 @@ done
 	h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
 	defer h.Close()
 
-	// 1. External project worktree with NoPool: zero .pi/ creation, isolated PI_CODING_AGENT_DIR with scoped pebble + inherited servers.
 	res, err := h.RunTurn(context.Background(), RunOptions{
 		Bot: config.BotConfig{
 			ID:        "pi-ext",
@@ -763,8 +751,6 @@ done
 		t.Fatalf("isolated mcp.json missing scoped MCPEnv:\n%s", mcpDump)
 	}
 
-	// 2. When Bot.Workspace already defines pebble in .pi/mcp.json (e.g. main bot workspace),
-	// NoPool passes --no-approve so project .pi/mcp.json cannot override the scoped pebble server.
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot: config.BotConfig{
 			ID:        "pi-same",
@@ -823,7 +809,6 @@ done
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// Turn 1: fresh proc with default model learns contextWindow=200000 via get_state before any /compact.
 	res1, err := h.RunTurn(ctx, RunOptions{
 		Bot:       config.BotConfig{ID: "pi-win", Workspace: dir},
 		SessionID: "sess-win",
@@ -836,7 +821,6 @@ done
 		t.Fatalf("expected Turn 1 ContextWindowTokens=200000 from get_state, got %d", res1.Usage.ContextWindowTokens)
 	}
 
-	// Turn 2: switching model captures updated contextWindow=1000000 from set_model response.
 	res2, err := h.RunTurn(ctx, RunOptions{
 		Bot:       config.BotConfig{ID: "pi-win", Workspace: dir, Model: "google/gemini-3-pro"},
 		SessionID: "sess-win",
@@ -890,7 +874,6 @@ done
 	h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
 	defer h.Close()
 
-	// 1. OnQuestion extends Bot.TimeoutSec=30 to at least approvalTurnMinTimeoutSec (900s) via withTurnTimeout.
 	var remaining time.Duration
 	resQ, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:       config.BotConfig{ID: "pi-env", Workspace: dir, TimeoutSec: 30, Env: map[string]string{"FOO": "1"}},
@@ -912,7 +895,6 @@ done
 		t.Fatalf("expected PiHarness OnQuestion turn timeout extended to >= 900s, got remaining=%v", remaining)
 	}
 
-	// 2. PEBBLE_HOP change only -> reuses PID #1.
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:       config.BotConfig{ID: "pi-env", Workspace: dir, Env: map[string]string{"FOO": "1"}},
 		SessionID: "pi-s1",
@@ -923,7 +905,6 @@ done
 		t.Fatalf("t2 failed: %v", err)
 	}
 
-	// 3. Token rotated -> spawns PID #2.
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:       config.BotConfig{ID: "pi-env", Workspace: dir, Env: map[string]string{"FOO": "1"}},
 		SessionID: "pi-s1",
@@ -934,7 +915,6 @@ done
 		t.Fatalf("t3 failed: %v", err)
 	}
 
-	// 4. Bot.Env updated -> spawns PID #3.
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:       config.BotConfig{ID: "pi-env", Workspace: dir, Env: map[string]string{"FOO": "2"}},
 		SessionID: "pi-s1",

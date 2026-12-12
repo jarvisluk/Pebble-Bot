@@ -146,7 +146,6 @@ func readUntilConfigAndIDR(t *testing.T, ctx context.Context, conn *websocket.Co
 	return ready, cfgHdr, cfg, idrHdr
 }
 
-// Test 1 (§7.3): Static-screen late-join & reconnect (<100ms cached CodecConfig + IDR).
 func TestDesktopV2StaticScreenLateJoinAndReconnectUnder100ms(t *testing.T) {
 	t.Parallel()
 	srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-static-tok"},"bots":[{"id":"a","name":"A"}]}`)
@@ -173,7 +172,6 @@ func TestDesktopV2StaticScreenLateJoinAndReconnectUnder100ms(t *testing.T) {
 		if onReady != nil {
 			onReady(ctrl)
 		}
-		// Emit exactly ONE IDR and then remain completely static until triggered.
 		if err := onChunk(makeTestH264IDRChunk(0xA1, 32)); err != nil {
 			return err
 		}
@@ -201,7 +199,6 @@ func TestDesktopV2StaticScreenLateJoinAndReconnectUnder100ms(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// Viewer #1: initial cold join.
 	c1, _, err := websocket.Dial(ctx, wsURL, dialOpts)
 	if err != nil {
 		t.Fatalf("dial viewer 1: %v", err)
@@ -215,7 +212,6 @@ func TestDesktopV2StaticScreenLateJoinAndReconnectUnder100ms(t *testing.T) {
 		t.Fatalf("unexpected viewer 1 config/idr: cfgHdr=%+v cfg=%+v idrHdr=%+v", cfgHdr1, cfg1, idrHdr1)
 	}
 
-	// Viewer #2: late join on completely static screen -> must receive cached (CodecConfig, IDR) in <100ms.
 	t2 := time.Now()
 	c2, _, err := websocket.Dial(ctx, wsURL, dialOpts)
 	if err != nil {
@@ -230,7 +226,6 @@ func TestDesktopV2StaticScreenLateJoinAndReconnectUnder100ms(t *testing.T) {
 		t.Fatalf("unexpected viewer 2 cached replay: cfgHdr=%+v idrHdr=%+v", cfgHdr2, idrHdr2)
 	}
 
-	// Viewer #1 disconnects and reconnects as Viewer #3 -> must also get cached (CodecConfig, IDR) in <100ms.
 	_ = c1.Close(websocket.StatusNormalClosure, "reconnect")
 	t3 := time.Now()
 	c3, _, err := websocket.Dial(ctx, wsURL, dialOpts)
@@ -249,7 +244,6 @@ func TestDesktopV2StaticScreenLateJoinAndReconnectUnder100ms(t *testing.T) {
 		t.Fatalf("encoder starts = %d, want 1 (shared across all 3 viewers)", got)
 	}
 
-	// Emit one live delta frame -> both c2 and c3 must receive it with strictly higher Seq (valid P-frame chain).
 	deltaTrigger <- 0x55
 	for name, conn := range map[string]*websocket.Conn{"viewer2": c2, "viewer3": c3} {
 		typ, data, rerr := conn.Read(ctx)
@@ -265,7 +259,6 @@ func TestDesktopV2StaticScreenLateJoinAndReconnectUnder100ms(t *testing.T) {
 		}
 	}
 
-	// Verify ping -> pong and pause -> resume (monotonic wire streamEpoch increment).
 	if err := c2.Write(ctx, websocket.MessageText, []byte(`{"type":"ping","ts":1733180000123}`)); err != nil {
 		t.Fatalf("write ping: %v", err)
 	}
@@ -291,7 +284,6 @@ func TestDesktopV2StaticScreenLateJoinAndReconnectUnder100ms(t *testing.T) {
 			ready1.StreamEpoch, readyResume.StreamEpoch, cfgResume.StreamEpoch, idrResume.StreamEpoch)
 	}
 
-	// Verify client qos_feedback with high drop rate drives QoSController bitrate step-down and emits video_qos.
 	if err := c2.Write(ctx, websocket.MessageText, []byte(`{"type":"qos_feedback","rttMs":320,"decodeMs":18,"decodedFps":20,"droppedFrames":10,"queueDepth":5}`)); err != nil {
 		t.Fatalf("write qos_feedback: %v", err)
 	}
@@ -315,7 +307,6 @@ func TestDesktopV2StaticScreenLateJoinAndReconnectUnder100ms(t *testing.T) {
 	}
 }
 
-// Test 2 (§7.3): Slow-viewer isolation + drop-to-IDR strict monotonic Seq + FlagDiscontinuity.
 func TestDesktopV2SlowViewerIsolationAndDropToIDRMonotonicity(t *testing.T) {
 	t.Parallel()
 	srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-slow-tok"},"bots":[{"id":"a","name":"A"}]}`)
@@ -381,11 +372,9 @@ func TestDesktopV2SlowViewerIsolationAndDropToIDRMonotonicity(t *testing.T) {
 	defer slowConn.CloseNow()
 	slowConn.SetReadLimit(4 << 20)
 
-	// Both receive initial CodecConfig + IDR #1.
 	_, _, _, fastIDR1 := readUntilConfigAndIDR(t, ctx, fastConn)
 	_, _, _, slowIDR1 := readUntilConfigAndIDR(t, ctx, slowConn)
 
-	// Keep fast viewer actively draining all incoming frames in background.
 	var (
 		fastMu      sync.Mutex
 		fastHeaders []V2FrameHeader
@@ -416,21 +405,18 @@ func TestDesktopV2SlowViewerIsolationAndDropToIDRMonotonicity(t *testing.T) {
 			fastHeaders = append(fastHeaders, h)
 			n := len(fastHeaders)
 			fastMu.Unlock()
-			if n >= 22 { // 20 deltas + IDR #2 + trailing delta
+			if n >= 22 {
 				return
 			}
 		}
 	}()
 
-	// Slow viewer intentionally stops reading while we push 20 large (256 KiB) deltas to fill
-	// slowConn's loopback TCP buffer and overflow slowConn's per-subscriber subQueue (cap 4).
 	const deltaBurst = 20
 	for i := 0; i < deltaBurst; i++ {
 		frameSendCh <- makeTestH264DeltaChunk(byte(i+2), 256*1024)
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	// Wait until fast viewer has received all 20 deltas without being blocked by slowConn!
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		fastMu.Lock()
@@ -448,7 +434,6 @@ func TestDesktopV2SlowViewerIsolationAndDropToIDRMonotonicity(t *testing.T) {
 		t.Fatalf("fast viewer was stalled by slow viewer: got %d/%d deltas", fastCountBeforeIDR2, deltaBurst)
 	}
 
-	// Emit IDR #2 and one clean post-IDR delta, then let slowConn resume reading.
 	frameSendCh <- makeTestH264IDRChunk(0x99, 512)
 	frameSendCh <- makeTestH264DeltaChunk(0xAA, 256)
 
@@ -461,7 +446,6 @@ func TestDesktopV2SlowViewerIsolationAndDropToIDRMonotonicity(t *testing.T) {
 	if fastErr != nil {
 		t.Fatalf("fast viewer read error: %v", fastErr)
 	}
-	// Verify fast viewer received 100% of frames with contiguous strictly monotonic Seq.
 	prevSeq := fastIDR1.Seq
 	for idx, h := range fastHeaders {
 		if h.Seq != prevSeq+1 {
@@ -472,7 +456,6 @@ func TestDesktopV2SlowViewerIsolationAndDropToIDRMonotonicity(t *testing.T) {
 	lastFastSeq := prevSeq
 	fastMu.Unlock()
 
-	// Drain slowConn until it reaches lastFastSeq (the trailing delta after IDR #2).
 	var slowHeaders []V2FrameHeader
 	prevSlowSeq := slowIDR1.Seq
 	sawDiscontinuityIDR := false
@@ -491,11 +474,9 @@ func TestDesktopV2SlowViewerIsolationAndDropToIDRMonotonicity(t *testing.T) {
 		if derr != nil {
 			t.Fatalf("slow viewer decode frame: %v", derr)
 		}
-		// INVARIANT: Seq MUST be strictly monotonically increasing (never reordered).
 		if h.Seq <= prevSlowSeq {
 			t.Fatalf("slow viewer non-monotonic seq: got %d after %d (hdr=%+v)", h.Seq, prevSlowSeq, h)
 		}
-		// INVARIANT: Whenever Seq jumps (dropped stale deltas), the very first frame after the gap MUST be an IDR with V2FlagDiscontinuity!
 		if h.Seq > prevSlowSeq+1 {
 			if h.Flags&V2FlagKey == 0 {
 				t.Fatalf("slow viewer received delta after seq gap (%d -> %d) without intervening IDR: %+v", prevSlowSeq, h.Seq, h)
@@ -520,8 +501,6 @@ func TestDesktopV2SlowViewerIsolationAndDropToIDRMonotonicity(t *testing.T) {
 	}
 }
 
-// Test 3 (§7.3): SCStream error eviction -> capture_interrupted + clean rebuild on next subscriber,
-// plus capture_stalled, screen_recording_denied, too_many_viewers, and unsupported_slot.
 func TestDesktopV2CaptureInterruptedEvictionAndErrorMapping(t *testing.T) {
 	t.Parallel()
 
@@ -568,7 +547,6 @@ func TestDesktopV2CaptureInterruptedEvictionAndErrorMapping(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
-		// Subscriber 1 connects and receives initial IDR.
 		c1, _, err := websocket.Dial(ctx, wsURL, dialOpts)
 		if err != nil {
 			t.Fatalf("dial sub 1: %v", err)
@@ -576,11 +554,9 @@ func TestDesktopV2CaptureInterruptedEvictionAndErrorMapping(t *testing.T) {
 		defer c1.CloseNow()
 		readUntilConfigAndIDR(t, ctx, c1)
 
-		// Inject simulated SCStream didStopWithError: -> ErrCaptureInterrupted.
 		tErr := time.Now()
 		injectErrCh <- desktop.ErrCaptureInterrupted
 
-		// Subscriber 1 must receive capture_interrupted JSON error promptly (<200ms).
 		typ, data, rerr := c1.Read(ctx)
 		if rerr != nil || typ != websocket.MessageText {
 			t.Fatalf("expected error text message on capture_interrupted, got typ=%v err=%v", typ, rerr)
@@ -596,7 +572,6 @@ func TestDesktopV2CaptureInterruptedEvictionAndErrorMapping(t *testing.T) {
 			t.Fatalf("eviction notification took %v, expected prompt eviction", dur)
 		}
 
-		// Wait for evicted stream entry to clear from StreamHub.
 		evictDeadline := time.Now().Add(time.Second)
 		for time.Now().Before(evictDeadline) && fakeHub.ActiveStreamCount() != 0 {
 			time.Sleep(5 * time.Millisecond)
@@ -605,7 +580,6 @@ func TestDesktopV2CaptureInterruptedEvictionAndErrorMapping(t *testing.T) {
 			t.Fatalf("StreamHub.ActiveStreamCount() = %d after eviction, want 0", got)
 		}
 
-		// Next subscriber cleanly rebuilds capture session.
 		c2, _, err := websocket.Dial(ctx, wsURL, dialOpts)
 		if err != nil {
 			t.Fatalf("dial sub 2: %v", err)
@@ -713,7 +687,6 @@ func TestDesktopV2CaptureInterruptedEvictionAndErrorMapping(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
 
-		// Fill both viewer slots.
 		c1, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/desktop/v2/video/ws?target=local&codec=h264", dialOpts)
 		if err != nil {
 			t.Fatalf("dial 1: %v", err)
@@ -728,7 +701,6 @@ func TestDesktopV2CaptureInterruptedEvictionAndErrorMapping(t *testing.T) {
 		defer c2.CloseNow()
 		readUntilConfigAndIDR(t, ctx, c2)
 
-		// 3rd viewer must receive too_many_viewers.
 		c3, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/desktop/v2/video/ws?target=local&codec=h264", dialOpts)
 		if err != nil {
 			t.Fatalf("dial 3: %v", err)
@@ -743,7 +715,6 @@ func TestDesktopV2CaptureInterruptedEvictionAndErrorMapping(t *testing.T) {
 			t.Fatalf("expected too_many_viewers, got %s", string(data))
 		}
 
-		// Invalid virtual slot name (rejected on all OSes including Linux) -> unsupported_slot on both video & control WS.
 		for _, ep := range []string{"/api/desktop/v2/video/ws?target=virtual:bad!slot", "/api/desktop/v2/control/ws?target=virtual:bad!slot"} {
 			cs, _, derr := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+ep, dialOpts)
 			if derr != nil {
@@ -762,9 +733,6 @@ func TestDesktopV2CaptureInterruptedEvictionAndErrorMapping(t *testing.T) {
 	})
 }
 
-// Test 4 (§7.3): 500-move input flood + discrete clicks/keys -> zero WS reader block, move coalescing,
-// stale-move discard before click, input_ack for accessibility_denied / input_disabled / input_overloaded,
-// blur & disconnect synthetic modifier/button release, and clipboard size cap.
 func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 	t.Parallel()
 	srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-ctrl-tok"},"bots":[{"id":"a","name":"A"}]}`)
@@ -773,7 +741,7 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 		inMu       sync.Mutex
 		recorded   []desktop.UnifiedInput
 		blockGate  chan struct{}
-		injectMode atomic.Int32 // 0=ok, 1=accessibility_denied, 2=input_disabled
+		injectMode atomic.Int32
 		clipMu     sync.Mutex
 		clipText   = "initial-clip"
 	)
@@ -835,7 +803,6 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 
-	// 1. Control WS connects independently (no Video WS) and immediately emits hello (<100ms).
 	tHello := time.Now()
 	conn, _, err := websocket.Dial(ctx, ctrlURL, dialOpts)
 	if err != nil {
@@ -861,13 +828,11 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 		t.Fatalf("unexpected hello: %+v", hello)
 	}
 
-	// 2. Flood 500 mouse moves while worker is gated, followed by a discrete click with nx/ny + keydown.
 	gate1 := make(chan struct{})
 	inMu.Lock()
 	blockGate = gate1
 	inMu.Unlock()
 
-	// Kick off 1 move to occupy the worker on gate1 so all 500 subsequent moves coalesce.
 	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"input","id":0,"event":{"kind":"move","nx":0.01,"ny":0.01}}`)); err != nil {
 		t.Fatalf("write seed move: %v", err)
 	}
@@ -881,7 +846,6 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 			t.Fatalf("write move %d: %v", i, err)
 		}
 	}
-	// Send discrete click with coordinates (nx=0.25 -> x=-100+250=150, ny=0.4 -> y=50+200=250) + keydown Meta + down left.
 	for _, raw := range []string{
 		`{"type":"input","id":101,"event":{"kind":"click","nx":0.25,"ny":0.4,"button":"left"}}`,
 		`{"type":"input","id":102,"event":{"kind":"keydown","key":"Meta","code":"MetaLeft"}}`,
@@ -891,7 +855,6 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 			t.Fatalf("write discrete: %v", err)
 		}
 	}
-	// Verify ping still works immediately while worker is blocked (proof WS reader NEVER blocks!).
 	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"ping","ts":998877}`)); err != nil {
 		t.Fatalf("write ping during flood: %v", err)
 	}
@@ -907,7 +870,6 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 		t.Fatalf("expected immediate pong while input worker blocked, got %s", string(rawPong))
 	}
 
-	// Release gate and collect the 3 discrete acks (101, 102, 103).
 	inMu.Lock()
 	blockGate = nil
 	inMu.Unlock()
@@ -930,7 +892,6 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 		}
 	}
 
-	// Verify moves were dramatically coalesced (<10 instead of 501) and click resolved nx/ny -> (150, 250).
 	inMu.Lock()
 	snap := append([]desktop.UnifiedInput(nil), recorded...)
 	inMu.Unlock()
@@ -952,7 +913,6 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 		t.Fatalf("click nx/ny resolution failed: got %+v", clickEv)
 	}
 
-	// 3. Blur must release held Meta + left button deterministically.
 	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"blur"}`)); err != nil {
 		t.Fatalf("write blur: %v", err)
 	}
@@ -978,7 +938,6 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 		t.Fatalf("blur did not release held button/modifier: upLeft=%v keyupMeta=%v", sawUpLeft, sawKeyupMeta)
 	}
 
-	// 4. Error acks: accessibility_denied, input_disabled, and input_overloaded.
 	injectMode.Store(1)
 	_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"input","id":201,"event":{"kind":"key","key":"a"}}`))
 	_, rawAck, err := conn.Read(ctx)
@@ -1001,7 +960,6 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 		t.Fatalf("expected input_disabled ack, got %s", string(rawAck))
 	}
 
-	// input_overloaded: block worker and send 80 discrete events -> overflow immediately gets input_overloaded.
 	injectMode.Store(0)
 	gate2 := make(chan struct{})
 	inMu.Lock()
@@ -1033,7 +991,6 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 		t.Fatal("expected input_overloaded ack when discrete queue overflows")
 	}
 
-	// 5. Clipboard get/set and 256 KiB cap (drain any trailing acks from the 80 keys first).
 	_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"clipboard_set","id":501,"text":"hello-v2"}`))
 	_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"clipboard_get","id":502}`))
 	readClip := func(wantID uint64) V2ClipboardDataMsg {
@@ -1066,7 +1023,6 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 		t.Fatalf("expected clipboard_too_large for >256 KiB payload, got %+v", overResp)
 	}
 
-	// 6. Disconnect must release held Shift modifier.
 	_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"input","id":601,"event":{"kind":"keydown","key":"Shift","code":"ShiftLeft"}}`))
 	for {
 		_, data, rerr := conn.Read(ctx)
@@ -1099,9 +1055,6 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 	}
 }
 
-// Test 5 (§7.3): Security & rollback invariants (token rotation closes Video + Control WS,
-// principalScoped gets 403, streamInputDisabled blocks v2 control input, PEBBLE_DESKTOP_V2=0
-// disables caps & endpoints, ServerInfo.HostID populated, peer splice/ceiling/fallback & node StillJPEG).
 func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 	t.Run("token_rotation_scoped_403_and_streamInputDisabled", func(t *testing.T) {
 		t.Parallel()
@@ -1130,7 +1083,6 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 			},
 		}
 
-		// 1. ServerInfo.HostID & v2 capabilities advertised in /api/meta and /api/bots.
 		for _, path := range []string{"/api/meta", "/api/bots"} {
 			req := httptest.NewRequest(http.MethodGet, path, nil)
 			req.Host = "127.0.0.1:3789"
@@ -1163,7 +1115,6 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 			}
 		}
 
-		// 2. principalScoped gets 403 Forbidden on both v2 WS endpoints; cross-origin gets 403; unauth gets 401.
 		scopedTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "a"})
 		defer h.RevokeScopedToken(scopedTok)
 		for _, ep := range []string{"/api/desktop/v2/video/ws", "/api/desktop/v2/control/ws"} {
@@ -1203,7 +1154,6 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
-		// 3. streamInputDisabled on real Engine blocks v2 control input with input_disabled.
 		if err := srv.localDesk().SetStreamInput(ctx, false); err != nil {
 			t.Fatalf("SetStreamInput(false): %v", err)
 		}
@@ -1230,7 +1180,6 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 			t.Fatalf("expected input_disabled ack, got %s", string(rawAck))
 		}
 
-		// 4. Open Video WS alongside Control WS, rotate token -> BOTH must close with StatusPolicyViolation.
 		cVid, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/desktop/v2/video/ws?target=local&codec=h264", dialOpts)
 		if err != nil {
 			t.Fatalf("dial video ws: %v", err)
@@ -1257,7 +1206,6 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 		t.Setenv("PEBBLE_DESKTOP_V2", "0")
 		srv, _ := newTestServer(t, `{"http":{"apiToken":"rb-tok"},"bots":[{"id":"a","name":"A"}]}`)
 
-		// /api/meta must omit desktop.v2, desktop.v2_hevc, desktop.v2_remote_video.
 		req := httptest.NewRequest(http.MethodGet, "/api/meta", nil)
 		req.Host = "127.0.0.1:3789"
 		req.Header.Set("Authorization", "Bearer rb-tok")
@@ -1276,7 +1224,6 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 			}
 		}
 
-		// All 4 v2 WS endpoints must return 501 with capability_unsupported.
 		for _, ep := range []string{
 			"/api/desktop/v2/video/ws",
 			"/api/desktop/v2/control/ws",
@@ -1296,7 +1243,6 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 
 	t.Run("peer_v2_splice_view_only_ceiling_and_legacy_still_fallback", func(t *testing.T) {
 		t.Parallel()
-		// Peer A: full v2 peer with allowPeerView=true, allowPeerControl=false (view-only!).
 		peerSrv, _ := newTestServer(t, `{
 			"http": {"host": "127.0.0.1", "port": 0, "apiToken": "peer-secret"},
 			"desktop": {"allowPeerView": true, "allowPeerControl": false},
@@ -1327,7 +1273,6 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 		peerTS := httptest.NewServer(peerSrv.srv.Handler)
 		defer peerTS.Close()
 
-		// Peer B: legacy peer lacking v2 endpoints (404 on /api/peer/desktop/v2/*), returning a real 64x48 JPEG on /api/peer/desktop/thumb.
 		legacyJPEG := makeTestJPEGBytes(t, 64, 48)
 		legacyB64 := base64.StdEncoding.EncodeToString(legacyJPEG)
 		legacyPeerTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1338,7 +1283,6 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 					"powerState":    "running",
 					"logicalWidth":  1280,
 					"logicalHeight": 960,
-					// Deliberately omit imageWidth/imageHeight to verify jpeg.DecodeConfig fills real 64x48!
 				})
 				return
 			}
@@ -1365,7 +1309,6 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 			HTTPHeader: http.Header{"Authorization": []string{"Bearer active-secret"}},
 		}
 
-		// 1. Spliced v2 Video WS to peer standby-v2 streams real CodecConfig + IDR!
 		pVid, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(activeTS.URL, "http")+"/api/desktop/v2/video/ws?target=host:standby-v2&codec=h264", dialOpts)
 		if err != nil {
 			t.Fatalf("dial peer v2 video ws: %v", err)
@@ -1376,7 +1319,6 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 			t.Fatalf("unexpected spliced peer video frame: cfg=%+v idr=%+v", cfgHdr, idrHdr)
 		}
 
-		// 2. Spliced v2 Control WS to view-only peer standby-v2 reports inputEnabled=false and returns peer_control_disabled!
 		pCtrl, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(activeTS.URL, "http")+"/api/desktop/v2/control/ws?target=host:standby-v2", dialOpts)
 		if err != nil {
 			t.Fatalf("dial peer v2 control ws: %v", err)
@@ -1400,7 +1342,6 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 			t.Fatalf("expected peer_control_disabled ack, got %s", string(rawAck))
 		}
 
-		// 3. Legacy peer fallback emits unified StillJPEG with decoded 64x48 pixel size + 1280x960 logical size!
 		lVid, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(activeTS.URL, "http")+"/api/desktop/v2/video/ws?target=host:standby-legacy", dialOpts)
 		if err != nil {
 			t.Fatalf("dial legacy peer video ws: %v", err)
@@ -1426,7 +1367,6 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 			gotLegacyStill = true
 		}
 
-		// 4. Execution node (node:exec-1) streams unified StillJPEG with real decoded 80x60 JPEG dimensions.
 		nodeJPEG := makeTestJPEGBytes(t, 80, 60)
 		nodeB64 := base64.StdEncoding.EncodeToString(nodeJPEG)
 		nodeCtx, nodeCancel := context.WithCancel(ctx)
@@ -1462,7 +1402,6 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 			}
 		}()
 		<-nodeReady
-		// Wait briefly for node registration in registry.
 		regDeadline := time.Now().Add(time.Second)
 		for time.Now().Before(regDeadline) {
 			if n, ok := activeHub.Nodes().Get("exec-1"); ok && n.Connected {
@@ -1499,7 +1438,6 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 			t.Fatal("expected StillJPEG frame from execution node")
 		}
 
-		// 5. Local codec=jpeg StillJPEG stream + peer_view_disabled 403 enforcement.
 		localJPEG := makeTestJPEGBytes(t, 96, 72)
 		localB64 := base64.StdEncoding.EncodeToString(localJPEG)
 		activeSrv.v2LocalHooks = &desktopV2LocalHooks{

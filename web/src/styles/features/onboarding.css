@@ -1,4 +1,3 @@
-/* Full-screen first-run onboarding page (single-layer flat cards, bottom progress bar) */
 .unbox-full-page {
   position: fixed;
   inset: 0;
@@ -112,7 +111,6 @@
   flex-direction: column;
   gap: 14px;
 }
-/* Single-layer cards directly on --page (no outer wrapper box) */
 .unbox-full-page .unbox-item {
   background: var(--card);
   padding: 12px 14px;
@@ -210,7 +208,6 @@
   color: var(--sage-ink);
 }
 
-/* Desktop setup Tailscale sign-in & peer list */
 .dsetup-ts-box {
   display: flex;
   flex-direction: column;

@@ -23,7 +23,6 @@ import (
 func syntheticDeterministicVec(text string, dims int) []float32 {
 	vec := make([]float32, dims)
 	lower := strings.ToLower(text)
-	// Hash overlapping 3-rune shingles so semantically similar English/CJK docs get higher cosine similarity.
 	runes := []rune(lower)
 	if len(runes) < 3 {
 		h := fnv.New32a()
@@ -190,7 +189,6 @@ func seedMemoryCorpus(t testing.TB, wsDir string, totalDocs, conflictDecoys int,
 		}
 	}
 
-	// Plant .conflict-*.md decoys across global and bot memory directories.
 	for i := range conflictDecoys {
 		targetDir := filepath.Join(wsDir, "_shared", "memory", "items")
 		if i%2 == 1 {
@@ -262,7 +260,6 @@ func TestMemoryHybridSearchAndSlowEmbeddingStress(t *testing.T) {
 	}
 	initSyncDur := time.Since(syncStart)
 
-	// Verify decoys were ignored during initial sync.
 	decoyResp, err := memStore.Search(ctx, memory.SearchOpts{
 		Scope: memory.ScopeAll,
 		Query: "CONFLICT_DECOY_SENTINEL",
@@ -326,7 +323,6 @@ func TestMemoryHybridSearchAndSlowEmbeddingStress(t *testing.T) {
 
 	var wg sync.WaitGroup
 
-	// 1. Background slow embedding backfill loop running continuously while readers/writers hammer store.
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -347,7 +343,6 @@ func TestMemoryHybridSearchAndSlowEmbeddingStress(t *testing.T) {
 		}
 	}()
 
-	// 2. Concurrent Search & BuildSnapshot readers.
 	for r := range readerWorkers {
 		wg.Add(1)
 		go func(worker int) {
@@ -409,7 +404,6 @@ func TestMemoryHybridSearchAndSlowEmbeddingStress(t *testing.T) {
 		}(r)
 	}
 
-	// 3. Concurrent SaveItem + SyncFromDisk writers.
 	for w := range writerWorkers {
 		wg.Add(1)
 		go func(worker int) {

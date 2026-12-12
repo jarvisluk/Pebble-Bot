@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// 顶栏中间 Bot 名称点开的信息与编辑表单 Sheet。
 struct BotInfoSheet: View {
     @Environment(HubStore.self) private var hub
     @Environment(Router.self) private var router

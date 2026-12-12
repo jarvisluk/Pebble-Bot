@@ -48,7 +48,6 @@ func TestBuildManifestWithStoreNoTombstoneForOversizedOrSymlinkFiles(t *testing.
 		t.Fatalf("expected 2 initial files, got %+v", m1.Files)
 	}
 
-	// Grow big.bin beyond MaxSyncFileSize (sparse file via Truncate) and remove removed.md.
 	if err := os.Truncate(bigPath, MaxSyncFileSize+1024); err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +90,6 @@ func TestCheckpointPullPropagatesNonConflictFailureAndHandlesEmptyRebaseCommit(t
 	t.Parallel()
 	ctx := context.Background()
 
-	// 1. Non-conflict pull failure (unreachable/missing remote repo) must return error and Pulled=false.
 	brokenDir := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(brokenDir, "workspaces", "_shared"), 0o755)
 	_ = os.WriteFile(filepath.Join(brokenDir, "workspaces", "_shared", "USER.md"), []byte("hello"), 0o644)
@@ -116,7 +114,6 @@ func TestCheckpointPullPropagatesNonConflictFailureAndHandlesEmptyRebaseCommit(t
 		t.Fatalf("expected Pulled=false on non-conflict pull failure, got %+v", pullRes)
 	}
 
-	// 2. Real rebase conflict where choosing ours yields an empty commit must succeed via git rebase --skip.
 	bareDir := t.TempDir()
 	if _, err := runGit(ctx, bareDir, "init", "--bare", "-b", "main"); err != nil {
 		t.Skipf("git bare init failed: %v", err)
@@ -141,7 +138,6 @@ func TestCheckpointPullPropagatesNonConflictFailureAndHandlesEmptyRebaseCommit(t
 		t.Fatal(err)
 	}
 
-	// Both hosts commit conflicting edits to USER.md (clean working tree so git rebase --continue would see an empty commit).
 	_ = os.WriteFile(filepath.Join(dir1, "workspaces", "_shared", "USER.md"), []byte("upstream-change\n"), 0o644)
 	if _, err := CheckpointPush(ctx, cfg1, "host1"); err != nil {
 		t.Fatal(err)
@@ -182,7 +178,6 @@ func TestApplyRemoteFileEntryProtectsUnsavedEditsAndVerifiesSHAAndSize(t *testin
 		t.Fatal(err)
 	}
 
-	// Seed synced v1 from peer-b.
 	v1 := []byte("v1-shared")
 	v1Sum := sha256.Sum256(v1)
 	v1Hex := hex.EncodeToString(v1Sum[:])
@@ -199,7 +194,6 @@ func TestApplyRemoteFileEntryProtectsUnsavedEditsAndVerifiesSHAAndSize(t *testin
 		t.Fatalf("initial apply failed: applied=%v conflict=%q err=%v", applied, conflict, err)
 	}
 
-	// 1. SHA-256 mismatch MUST be rejected before touching disk or sync_files.
 	badData := []byte("corrupted-payload")
 	_, _, err = ApplyRemoteFileEntry(root, "host-a", st, FileEntry{
 		Path:        rel,
@@ -216,7 +210,6 @@ func TestApplyRemoteFileEntryProtectsUnsavedEditsAndVerifiesSHAAndSize(t *testin
 		t.Fatalf("sha256 mismatch modified file on disk: %q", string(cur))
 	}
 
-	// 2. Unsaved local disk edit (not yet rescanned into sync_files) MUST trigger conflict instead of silent overwrite.
 	if err := os.WriteFile(abs, []byte("unsaved-local-work"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +238,6 @@ func TestApplyRemoteFileEntryProtectsUnsavedEditsAndVerifiesSHAAndSize(t *testin
 		t.Fatalf("expected both unsaved local work and remote v2 preserved, main=%q conflict=%q", string(mainContent), string(conflictContent))
 	}
 
-	// 3. Oversized (>MaxSyncFileSize) fetchPeerFile response MUST be rejected (never truncated/persisted).
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		chunk := make([]byte, 1024*1024)
 		for i := 0; i < 51; i++ {
@@ -268,8 +260,7 @@ func TestReadConflictDetailCJKPreviewAndSyncerConcurrency(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// 4096 bytes is not divisible by 3 (each CJK char is 3 UTF-8 bytes), so naive raw[:4096] splits a rune!
-	cjk := strings.Repeat("中文测试内容", 500) // 9000 bytes
+	cjk := strings.Repeat("中文测试内容", 500)
 	if err := os.WriteFile(abs, []byte(cjk), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +272,6 @@ func TestReadConflictDetailCJKPreviewAndSyncerConcurrency(t *testing.T) {
 		t.Fatalf("preview exceeded max bytes: %d", len(detail.LocalPreview))
 	}
 
-	// Verify Syncer.SetStore / HostID / Status are race-free under concurrent calls.
 	st, err := state.NewStore(filepath.Join(root, "state", "sessions.json"))
 	if err != nil {
 		t.Fatal(err)

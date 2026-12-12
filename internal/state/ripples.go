@@ -31,10 +31,8 @@ const (
 	DefaultRippleStallTimeoutSec = 60
 )
 
-// ErrRippleNotFound indicates that the requested Ripple does not exist.
 var ErrRippleNotFound = errors.New("ripple not found")
 
-// IsRippleTerminalStatus reports whether a Ripple has concluded.
 func IsRippleTerminalStatus(status string) bool {
 	switch status {
 	case RippleStatusCompleted, RippleStatusCancelled:
@@ -44,7 +42,6 @@ func IsRippleTerminalStatus(status string) bool {
 	}
 }
 
-// Ripple represents a multi-subsession collaborative orchestration group owned by one Bot.
 type Ripple struct {
 	ID                 string      `json:"id"`
 	BotID              string      `json:"botId"`
@@ -73,7 +70,6 @@ type Ripple struct {
 	Members            []BotTask   `json:"members,omitempty"`
 }
 
-// RipplePost represents one append-only public message on a Ripple's shared board.
 type RipplePost struct {
 	Seq         int64          `json:"seq"`
 	RippleID    string         `json:"rippleId"`
@@ -89,13 +85,11 @@ type RipplePost struct {
 	CreatedAt   string         `json:"createdAt"`
 }
 
-// RippleListFilter narrows Ripple queries.
 type RippleListFilter struct {
 	Status string
 	Limit  int
 }
 
-// RipplePostFilter narrows Ripple board post queries.
 type RipplePostFilter struct {
 	AfterSeq int64
 	Limit    int
@@ -166,7 +160,6 @@ func scanRipplePostRow(scanner interface{ Scan(...any) error }) (RipplePost, err
 	return p, nil
 }
 
-// CreateRipple inserts a new Ripple record into SQLite.
 func (s *Store) CreateRipple(r Ripple) (Ripple, error) {
 	if s == nil || s.db == nil {
 		return r, errors.New("state store unavailable")
@@ -203,7 +196,6 @@ func (s *Store) CreateRipple(r Ripple) (Ripple, error) {
 	return r, err
 }
 
-// GetRipple loads a Ripple by ID.
 func (s *Store) GetRipple(rippleID string) (Ripple, bool, error) {
 	if s == nil || s.reader() == nil {
 		return Ripple{}, false, errors.New("state store unavailable")
@@ -219,7 +211,6 @@ func (s *Store) GetRipple(rippleID string) (Ripple, bool, error) {
 	return r, true, nil
 }
 
-// UpdateRipple persists mutable fields of r.
 func (s *Store) UpdateRipple(r Ripple) error {
 	if s == nil || s.db == nil {
 		return errors.New("state store unavailable")
@@ -248,7 +239,6 @@ func (s *Store) UpdateRipple(r Ripple) error {
 	return nil
 }
 
-// IncrementRippleStats atomically adds turn count and USD cost to a Ripple.
 func (s *Store) IncrementRippleStats(rippleID string, deltaTurns int, deltaCost float64) error {
 	if s == nil || s.db == nil || strings.TrimSpace(rippleID) == "" {
 		return nil
@@ -264,7 +254,6 @@ func (s *Store) IncrementRippleStats(rippleID string, deltaTurns int, deltaCost 
 	return err
 }
 
-// ListRipples returns Ripples optionally filtered by botID and status.
 func (s *Store) ListRipples(botID string, filter RippleListFilter) ([]Ripple, error) {
 	if s == nil || s.reader() == nil {
 		return []Ripple{}, nil
@@ -314,7 +303,6 @@ func (s *Store) ListRipples(botID string, filter RippleListFilter) ([]Ripple, er
 	return out, rows.Err()
 }
 
-// ListRipplesWithTargetWorktree returns all Ripples that reference a target branch or target worktree.
 func (s *Store) ListRipplesWithTargetWorktree() ([]Ripple, error) {
 	if s == nil || s.reader() == nil {
 		return []Ripple{}, nil
@@ -341,7 +329,6 @@ func (s *Store) ListRipplesWithTargetWorktree() ([]Ripple, error) {
 	return out, rows.Err()
 }
 
-// ListRippleMembers returns all BotTasks belonging to rippleID in creation order.
 func (s *Store) ListRippleMembers(rippleID string) ([]BotTask, error) {
 	if s == nil || s.reader() == nil {
 		return []BotTask{}, nil
@@ -368,7 +355,6 @@ func (s *Store) ListRippleMembers(rippleID string) ([]BotTask, error) {
 	return out, rows.Err()
 }
 
-// GetRippleMemberByAlias returns the most recent BotTask in rippleID matching alias (case-insensitive).
 func (s *Store) GetRippleMemberByAlias(rippleID, alias string) (BotTask, bool, error) {
 	if s == nil || s.reader() == nil {
 		return BotTask{}, false, errors.New("state store unavailable")
@@ -390,7 +376,6 @@ func (s *Store) GetRippleMemberByAlias(rippleID, alias string) (BotTask, bool, e
 	return t, true, nil
 }
 
-// AppendRipplePost inserts a sequenced public post on a Ripple's shared board.
 func (s *Store) AppendRipplePost(p RipplePost) (RipplePost, error) {
 	if s == nil || s.db == nil {
 		return p, errors.New("state store unavailable")
@@ -437,7 +422,6 @@ func (s *Store) AppendRipplePost(p RipplePost) (RipplePost, error) {
 	return p, nil
 }
 
-// ListRipplePosts returns board posts for rippleID with seq > afterSeq in ascending order.
 func (s *Store) ListRipplePosts(rippleID string, filter RipplePostFilter) ([]RipplePost, error) {
 	if s == nil || s.reader() == nil {
 		return []RipplePost{}, nil
@@ -488,7 +472,6 @@ func (s *Store) ListRipplePosts(rippleID string, filter RipplePostFilter) ([]Rip
 	return out, rows.Err()
 }
 
-// CountRipplePosts returns the total number of board posts in rippleID.
 func (s *Store) CountRipplePosts(rippleID string) (int, error) {
 	if s == nil || s.reader() == nil {
 		return 0, nil
@@ -498,7 +481,6 @@ func (s *Store) CountRipplePosts(rippleID string) (int, error) {
 	return n, err
 }
 
-// LatestRipplePost returns the newest board post in rippleID, if any.
 func (s *Store) LatestRipplePost(rippleID string) (*RipplePost, error) {
 	if s == nil || s.reader() == nil {
 		return nil, nil

@@ -33,8 +33,6 @@ import androidx.compose.ui.unit.sp
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
 
-// MARK: - LaTeX Math Renderer
-
 private val latexSymbols = mapOf(
     "sum" to "∑", "prod" to "∏", "coprod" to "∐", "int" to "∫", "iint" to "∬", "oint" to "∮",
     "alpha" to "α", "beta" to "β", "gamma" to "γ", "delta" to "δ", "epsilon" to "ε", "varepsilon" to "ε",

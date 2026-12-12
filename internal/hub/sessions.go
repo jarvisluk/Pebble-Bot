@@ -56,7 +56,6 @@ func (h *Hub) ResetSession(botID string) (state.SessionRecord, bool, error) {
 	return prev, existed, err
 }
 
-// RotateSession archives the bot's active session immediately or after the in-flight turn completes.
 func (h *Hub) RotateSession(botID, handoffNote string, deferUntilTurnEnd bool) (*RotateResult, error) {
 	h.lanesMu.RLock()
 	lane, ok := h.lanes[botID]
@@ -129,13 +128,10 @@ func (h *Hub) isPrivateFor(targetBotID, callerBotID string) bool {
 	return ok && b.PrivateSessions
 }
 
-// IsPrivateFor reports whether targetBotID has PrivateSessions enabled and
-// should be hidden from callerBotID.
 func (h *Hub) IsPrivateFor(targetBotID, callerBotID string) bool {
 	return h.isPrivateFor(strings.TrimSpace(targetBotID), strings.TrimSpace(callerBotID))
 }
 
-// ListSessions lists archived and active sessions visible to callerBotID.
 func (h *Hub) ListSessions(callerBotID string, opts state.SessionListOptions) ([]state.SessionSummary, error) {
 	if h.store == nil {
 		return []state.SessionSummary{}, nil
@@ -153,7 +149,6 @@ func (h *Hub) ListSessions(callerBotID string, opts state.SessionListOptions) ([
 	return h.store.ListSessions(opts)
 }
 
-// RecallSession fetches a sliced transcript for a historical or active session.
 func (h *Hub) RecallSession(callerBotID string, opts state.RecallOptions) (*state.RecallResult, error) {
 	if h.store == nil {
 		return nil, state.ErrSessionNotFound
@@ -175,7 +170,6 @@ func (h *Hub) RecallSession(callerBotID string, opts state.RecallOptions) (*stat
 	return res, nil
 }
 
-// SearchHistory searches cross-session message history while enforcing PrivateSessions isolation.
 func (h *Hub) SearchHistory(callerBotID string, opts state.HistorySearchOptions) (*state.HistorySearchResult, error) {
 	if h.store == nil {
 		return &state.HistorySearchResult{

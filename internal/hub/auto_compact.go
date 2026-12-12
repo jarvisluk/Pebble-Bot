@@ -21,10 +21,6 @@ func isAutoCompactSource(opts SendOptions) bool {
 	return opts.autoCompact
 }
 
-// effectiveContextWindowTokens resolves the working context window ceiling for
-// fill-level display and auto-compact threshold calculation.
-// Explicit user config always wins; otherwise defaults to 300K, capped downward
-// if the harness/ACP reports a smaller hard model limit (e.g. 200K).
 func effectiveContextWindowTokens(sc *config.SessionContextConfig, reportedWindow int) int {
 	if sc != nil && sc.HasExplicitContextWindow() {
 		return sc.ContextWindowTokens
@@ -217,7 +213,6 @@ func (h *Hub) maybeEnqueueAutoCompact(
 	if thresholdTokens <= 0 || actualContextTokens < thresholdTokens {
 		return false
 	}
-	// Never cut in front of user-queued messages or double-queue.
 	if lane.queued.Load() > 0 || lane.compacting.Load() {
 		return false
 	}

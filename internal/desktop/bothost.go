@@ -31,7 +31,6 @@ type rpcResponse struct {
 	} `json:"error,omitempty"`
 }
 
-// ResolveBotHost locates a compiled opencode-remote-desktop `bot-host` binary if installed.
 func ResolveBotHost() string {
 	if p := strings.TrimSpace(os.Getenv("BOT_HOST_BIN")); p != "" {
 		if info, err := os.Stat(p); err == nil && !info.IsDir() {
@@ -94,7 +93,6 @@ func botHostAssetName() string {
 	return fmt.Sprintf("bot-host-%s-%s%s", plat, arch, ext)
 }
 
-// botHostClient manages a lazy stdio JSON-RPC connection to `bot-host --stdio`.
 type botHostClient struct {
 	mu      sync.Mutex
 	cmd     *exec.Cmd

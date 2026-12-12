@@ -22,7 +22,6 @@ import (
 
 const viaTailscaleKey ctxKey = 1
 
-// viaTailscale reports whether r arrived through the built-in tsnet listener.
 func viaTailscale(r *http.Request) bool { v, _ := r.Context().Value(viaTailscaleKey).(bool); return v }
 
 type tailscaleServe struct {
@@ -371,7 +370,6 @@ func (s *HTTPServer) handleSetTailscale(w http.ResponseWriter, r *http.Request) 
 		defer cancel()
 		s.tailscale.shutdown(ctx)
 	} else if s.srv != nil {
-		// Restart if hostname/controlURL/authKey changed while running.
 		if req.Hostname != nil || req.ControlURL != nil || (req.AuthKey != nil && strings.TrimSpace(*req.AuthKey) != "") {
 			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 			s.tailscale.shutdown(ctx)

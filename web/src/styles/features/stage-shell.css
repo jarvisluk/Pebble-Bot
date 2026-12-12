@@ -1,4 +1,3 @@
-/* ---------- stage shell, generic tabs, launcher, file browser & preview ---------- */
 .stage-topbar {
   height: 44px;
   flex: none;
@@ -261,7 +260,6 @@
 .stage-pane-slot[hidden] { display: none; }
 .stage-desktop-slot { padding: 0; }
 
-/* ---------- new tab launcher ---------- */
 .stage-new-pane {
   flex: 1;
   min-height: 0;
@@ -342,7 +340,6 @@
 }
 .stage-launcher-chev svg { width: 16px; height: 16px; }
 
-/* ---------- extension placeholder pane ---------- */
 .stage-ext-pane {
   flex: 1;
   min-height: 0;
@@ -384,7 +381,6 @@
 .stage-ext-sub { font-size: var(--fs-xs); color: var(--mute); font-family: var(--mono); word-break: break-all; }
 .stage-ext-desc { font-size: var(--fs-sm); color: var(--text-2); margin: 4px 0; }
 
-/* ---------- workspace file browser & single-file preview tab ---------- */
 .ws-link-btn {
   text-align: left;
   font-family: var(--mono);
@@ -605,7 +601,6 @@
   line-height: 1.4;
 }
 
-/* ---------- multi-device Stage grid (default 16:9 edge-to-edge --stage tiles) ---------- */
 .stage-topbar-right {
   display: flex;
   align-items: center;
@@ -788,7 +783,6 @@
   }
 }
 
-/* ---------- settings devices matrix topology card ---------- */
 .dev-state-note {
   display: flex;
   flex-direction: column;

@@ -16,8 +16,6 @@ import (
 )
 
 func TestDesktopStreamWSAuthAndUpgrade(t *testing.T) {
-	// Prevent the desktop engine from discovering and spawning a real host
-	// bot-host binary during unit tests.
 	t.Setenv("BOT_HOST_BIN", "")
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
@@ -31,7 +29,6 @@ func TestDesktopStreamWSAuthAndUpgrade(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// Unauthenticated upgrade must be rejected with 401.
 	_, resp, err := websocket.Dial(ctx, wsURL, nil)
 	if err == nil {
 		t.Fatal("expected unauthenticated WS dial to fail")
@@ -40,7 +37,6 @@ func TestDesktopStreamWSAuthAndUpgrade(t *testing.T) {
 		t.Fatalf("expected 401, got %d", resp.StatusCode)
 	}
 
-	// Authenticated upgrade with explicit preview preset must also succeed.
 	previewURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/desktop/stream/ws?target=local&preset=preview"
 	conn2, resp2, err := websocket.Dial(ctx, previewURL, &websocket.DialOptions{
 		HTTPHeader: http.Header{"Authorization": []string{"Bearer ws-secret"}},
@@ -50,7 +46,6 @@ func TestDesktopStreamWSAuthAndUpgrade(t *testing.T) {
 	}
 	_ = conn2.Close(websocket.StatusNormalClosure, "test done")
 
-	// Authenticated upgrade must succeed.
 	conn, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
 		HTTPHeader: http.Header{"Authorization": []string{"Bearer ws-secret"}},
 	})
@@ -62,19 +57,16 @@ func TestDesktopStreamWSAuthAndUpgrade(t *testing.T) {
 
 func TestResolveWSProfileUpdate(t *testing.T) {
 	t.Parallel()
-	// Promoting a preview stream to auto should start conservatively at medium (not 16 Mbps high).
 	cur, maxP, reconf := resolveWSProfileUpdate("preview", "preview", "auto")
 	if cur != "medium" || maxP != "high" || !reconf {
 		t.Fatalf("preview->auto got (%q, %q, %v), want (medium, high, true)", cur, maxP, reconf)
 	}
 
-	// Already on high -> auto keeps current preset without forcing an encoder restart.
 	cur, maxP, reconf = resolveWSProfileUpdate("high", "high", "auto")
 	if cur != "high" || maxP != "high" || reconf {
 		t.Fatalf("high->auto got (%q, %q, %v), want (high, high, false)", cur, maxP, reconf)
 	}
 
-	// Demoting from high back to preview should reconfigure to preview.
 	cur, maxP, reconf = resolveWSProfileUpdate("high", "ultra", "preview")
 	if cur != "preview" || maxP != "preview" || !reconf {
 		t.Fatalf("high->preview got (%q, %q, %v), want (preview, preview, true)", cur, maxP, reconf)
@@ -86,7 +78,6 @@ func TestV1FrameQueueZeroReorderingAndDropToIDR(t *testing.T) {
 	q := newV1FrameQueue()
 	defer q.Close()
 
-	// Push an IDR followed by 4 deltas (fills delta queue to capacity).
 	if dropped, needKey := q.Push(desktop.H264Chunk{Data: []byte{1}, Key: true}); dropped || needKey {
 		t.Fatalf("initial IDR got dropped=%v needKey=%v", dropped, needKey)
 	}
@@ -96,7 +87,6 @@ func TestV1FrameQueueZeroReorderingAndDropToIDR(t *testing.T) {
 		}
 	}
 
-	// 5th delta overflows -> stale deltas dropped, needKeyframe=true, subsequent deltas dropped until next IDR.
 	dropped, needKey := q.Push(desktop.H264Chunk{Data: []byte{6}, Key: false})
 	if !dropped || !needKey {
 		t.Fatalf("overflow delta got dropped=%v needKey=%v, want (true, true)", dropped, needKey)
@@ -106,7 +96,6 @@ func TestV1FrameQueueZeroReorderingAndDropToIDR(t *testing.T) {
 		t.Fatalf("post-overflow delta got dropped=%v needKey=%v, want (true, false)", dropped, needKey)
 	}
 
-	// First pop still delivers the unconsumed IDR (never reordered behind deltas), then nothing until next IDR.
 	c, ok := q.Pop()
 	if !ok || !c.Key || c.Data[0] != 1 {
 		t.Fatalf("first pop = (%+v, %v), want key=1", c, ok)
@@ -115,7 +104,6 @@ func TestV1FrameQueueZeroReorderingAndDropToIDR(t *testing.T) {
 		t.Fatalf("expected stale deltas cleared before next IDR, got %+v", c2)
 	}
 
-	// New IDR followed by fresh delta must pop in strict [IDR, delta] order.
 	q.Push(desktop.H264Chunk{Data: []byte{10}, Key: true})
 	q.Push(desktop.H264Chunk{Data: []byte{11}, Key: false})
 	first, ok1 := q.Pop()
@@ -140,7 +128,6 @@ func TestDesktopStreamWSV1HardeningConservativeAutoAndInputErrors(t *testing.T) 
 	) error {
 		starts.Add(1)
 		startPreset.Store(preset)
-		// Deliberately leave streamCtrl == nil (like ffmpeg path) to verify single jitter never kills encoder.
 		if err := onMeta(desktop.H264Meta{
 			Width: 1600, Height: 900, LogicalWidth: 1600, LogicalHeight: 900,
 			FPS: 30, BitrateKbps: 3000, Preset: preset, Codec: codec, Backend: "fake-v1",
@@ -183,7 +170,6 @@ func TestDesktopStreamWSV1HardeningConservativeAutoAndInputErrors(t *testing.T) 
 	}
 	defer conn.CloseNow()
 
-	// 1. First text frame is meta with conservative preset "medium" (NOT "high" 16 Mbps).
 	var gotMeta map[string]any
 	var gotBinary bool
 	for !gotBinary || gotMeta == nil {
@@ -207,12 +193,10 @@ func TestDesktopStreamWSV1HardeningConservativeAutoAndInputErrors(t *testing.T) 
 		t.Fatalf("v1 auto initial bitrateKbps = %v, want <= 4000 (conservative start)", kbps)
 	}
 
-	// 2. Single congestion notification with streamCtrl == nil must NOT kill/restart the encoder.
 	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"congestion"}`)); err != nil {
 		t.Fatalf("write congestion: %v", err)
 	}
 
-	// 3. Input error (ErrAccessibilityDenied) must be surfaced back as input_ack without tearing down the WS.
 	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"input","id":7,"event":{"kind":"click","x":100,"y":100}}`)); err != nil {
 		t.Fatalf("write click input: %v", err)
 	}

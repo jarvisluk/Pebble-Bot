@@ -6,7 +6,6 @@ import (
 	"strings"
 )
 
-// RedactedMemoryDreamConfig exposes safe dream settings to API clients.
 type RedactedMemoryDreamConfig struct {
 	Enabled        bool   `json:"enabled"`
 	DailyAt        string `json:"dailyAt"`
@@ -14,7 +13,6 @@ type RedactedMemoryDreamConfig struct {
 	MinNewMessages int    `json:"minNewMessages"`
 }
 
-// RedactedMemoryEmbedConfig exposes safe embedding settings without leaking API keys.
 type RedactedMemoryEmbedConfig struct {
 	Enabled        bool   `json:"enabled"`
 	Provider       string `json:"provider"`
@@ -27,7 +25,6 @@ type RedactedMemoryEmbedConfig struct {
 	APIKeyEnvRef   string `json:"apiKeyEnvRef,omitempty"`
 }
 
-// RedactedMemoryConfig is the secret-safe memory configuration returned by settings & status APIs.
 type RedactedMemoryConfig struct {
 	Enabled                 bool                      `json:"enabled"`
 	Coexistence             string                    `json:"coexistence"`
@@ -37,7 +34,6 @@ type RedactedMemoryConfig struct {
 	Embedding               RedactedMemoryEmbedConfig `json:"embedding"`
 }
 
-// MemoryDreamConfigPatch applies partial updates to memory.dream.
 type MemoryDreamConfigPatch struct {
 	Enabled        *bool   `json:"enabled,omitempty"`
 	DailyAt        *string `json:"dailyAt,omitempty"`
@@ -45,7 +41,6 @@ type MemoryDreamConfigPatch struct {
 	MinNewMessages *int    `json:"minNewMessages,omitempty"`
 }
 
-// MemoryEmbedConfigPatch applies partial updates to memory.embedding.
 type MemoryEmbedConfigPatch struct {
 	Enabled        *bool   `json:"enabled,omitempty"`
 	Provider       *string `json:"provider,omitempty"`
@@ -58,7 +53,6 @@ type MemoryEmbedConfigPatch struct {
 	Model          *string `json:"model,omitempty"`
 }
 
-// MemoryConfigPatch applies partial updates to HubConfig.Memory.
 type MemoryConfigPatch struct {
 	Enabled                 *bool                   `json:"enabled,omitempty"`
 	Coexistence             *string                 `json:"coexistence,omitempty"`
@@ -68,7 +62,6 @@ type MemoryConfigPatch struct {
 	Embedding               *MemoryEmbedConfigPatch `json:"embedding,omitempty"`
 }
 
-// MemoryConfig returns the current secret-safe memory configuration.
 func (h *Hub) MemoryConfig() RedactedMemoryConfig {
 	h.lanesMu.RLock()
 	m := h.cfg.Memory
@@ -121,7 +114,6 @@ func isRedactedPlaceholder(s string) bool {
 	return true
 }
 
-// ValidateMemoryConfigPatch validates a partial memory config update without mutating state.
 func (h *Hub) ValidateMemoryConfigPatch(patch MemoryConfigPatch) error {
 	if err := rejectMemoryPatchEnvRefs(patch); err != nil {
 		return err
@@ -142,8 +134,6 @@ func rejectMemoryPatchEnvRefs(patch MemoryConfigPatch) error {
 	return nil
 }
 
-// SetMemoryConfig updates, persists (preserving ${ENV_VAR} references on disk),
-// reloads the runtime memory engine config, and re-arms the Dream scheduler.
 func (h *Hub) SetMemoryConfig(patch MemoryConfigPatch) error {
 	if err := rejectMemoryPatchEnvRefs(patch); err != nil {
 		return err

@@ -98,7 +98,6 @@ func TestWebhooksFailClosedWhenSecretUnset(t *testing.T) {
 	defer scancel()
 	sched.Start(sctx)
 
-	// 1. Server with APIToken and NO global WebhookSecret.
 	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1", APIToken: "master-tok"})
 	srv.SetScheduler(sched)
 	defer srv.Shutdown(context.Background())
@@ -117,21 +116,16 @@ func TestWebhooksFailClosedWhenSecretUnset(t *testing.T) {
 		return rec
 	}
 
-	// /hooks/ops with unset secret:
-	// - non-loopback Host blocked by DNS-rebinding guard (403)
 	if rec := doReq(srv, "/hooks/ops", "evil.example", "", ""); rec.Code != http.StatusForbidden {
 		t.Fatalf("/hooks/ops unset secret non-loopback = %d, want 403", rec.Code)
 	}
-	// - loopback without auth blocked by API token guard (401)
 	if rec := doReq(srv, "/hooks/ops", "127.0.0.1:3789", "", ""); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("/hooks/ops unset secret no-auth = %d, want 401", rec.Code)
 	}
-	// - even with master API token, handler fails closed (403 webhook_secret_required)
 	if rec := doReq(srv, "/hooks/ops", "127.0.0.1:3789", "Bearer master-tok", ""); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "webhook_secret_required") {
 		t.Fatalf("/hooks/ops unset secret authed = %d %s, want 403 webhook_secret_required", rec.Code, rec.Body.String())
 	}
 
-	// Routine webhook with unset secret:
 	if rec := doReq(srv, "/hooks/ops/routines/hook-unset", "evil.example", "", ""); rec.Code != http.StatusForbidden {
 		t.Fatalf("routine hook unset secret non-loopback = %d, want 403", rec.Code)
 	}
@@ -142,7 +136,6 @@ func TestWebhooksFailClosedWhenSecretUnset(t *testing.T) {
 		t.Fatalf("routine hook unset secret authed = %d %s, want 403 webhook_secret_required", rec.Code, rec.Body.String())
 	}
 
-	// Routine webhook with per-routine WebhookSecret works through any Host with valid secret and rejects wrong secret.
 	if rec := doReq(srv, "/hooks/ops/routines/hook-sec", "tunnel.example", "", "wrong"); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("routine hook wrong secret = %d, want 401", rec.Code)
 	}
@@ -150,7 +143,6 @@ func TestWebhooksFailClosedWhenSecretUnset(t *testing.T) {
 		t.Fatalf("routine hook valid secret = %d %s, want 200", rec.Code, rec.Body.String())
 	}
 
-	// 2. Server with global WebhookSecret configured accepts valid secret from any Host and rejects wrong secret.
 	srvWithSec := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1", APIToken: "master-tok", WebhookSecret: "global-hook-sec"})
 	srvWithSec.SetScheduler(sched)
 	defer srvWithSec.Shutdown(context.Background())
@@ -233,7 +225,6 @@ func TestDeviceTokenScopesAndResultOwnership(t *testing.T) {
 		return rec
 	}
 
-	// "node" token must be denied on /api/nodes/{id}/call, /api/nodes/disconnect, GET /api/nodes, /api/bots.
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodPost, "/api/nodes/other/call"},
 		{http.MethodPost, "/api/nodes/disconnect"},
@@ -245,7 +236,6 @@ func TestDeviceTokenScopesAndResultOwnership(t *testing.T) {
 		}
 	}
 
-	// "mcp" and "node:agent" tokens must be denied on bot admin mutations & settings & approvals.
 	for _, tok := range []string{"tok-mcp", "tok-agent"} {
 		for _, tc := range []struct{ method, path string }{
 			{http.MethodPost, "/api/bots"},
@@ -267,7 +257,6 @@ func TestDeviceTokenScopesAndResultOwnership(t *testing.T) {
 		}
 	}
 
-	// Device token posting /api/nodes/result before registering its node is rejected with 403.
 	if rec := req(http.MethodPost, "/api/nodes/result", "tok-node", `{"callId":"c1","nodeId":"other","ok":true}`); rec.Code != http.StatusForbidden {
 		t.Fatalf("unbound device token /api/nodes/result = %d %s, want 403", rec.Code, rec.Body.String())
 	}
@@ -298,7 +287,6 @@ func TestScopedTokensServerSideEnforcement(t *testing.T) {
 	h := hub.New(cfg, store, nil, reg)
 	defer h.Close()
 
-	// Seed a private session & workspace file on bot "secret".
 	if err := os.MkdirAll(h.BotWorkspace("secret"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +317,6 @@ func TestScopedTokensServerSideEnforcement(t *testing.T) {
 		return rec
 	}
 
-	// 1. computer_use scoped token: strict server-side allowlist + DeviceID binding.
 	cuTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha", TaskID: "t-cu", DeviceID: "n1", Role: "computer_use", CanApprove: true})
 	for _, tc := range []struct{ method, path, body string }{
 		{http.MethodGet, "/api/bots", ""},
@@ -344,22 +331,18 @@ func TestScopedTokensServerSideEnforcement(t *testing.T) {
 			t.Fatalf("computer_use token %s %s = %d %s, want 403", tc.method, tc.path, rec.Code, rec.Body.String())
 		}
 	}
-	// computer_use token bound to local or empty DeviceID must NOT reach any remote node.
 	cuLocalTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha", TaskID: "t-cu-local", DeviceID: "local", Role: "computer_use"})
 	for _, p := range []string{"/api/nodes/n1/call", "/api/nodes/_default/call"} {
 		if rec := doReq(http.MethodPost, p, cuLocalTok, `{"action":"exec","args":{"command":"ls"}}`); rec.Code != http.StatusForbidden {
 			t.Fatalf("local computer_use token POST %s = %d %s, want 403", p, rec.Code, rec.Body.String())
 		}
 	}
-	// computer_use token IS allowed to call node exec on its bound DeviceID (reaches handler, returns 400 "not connected", not 403).
 	if rec := doReq(http.MethodPost, "/api/nodes/n1/call", cuTok, `{"action":"exec","args":{"command":"ls"}}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("computer_use token node exec got %d %s, want 400 (passed authz)", rec.Code, rec.Body.String())
 	}
 
-	// 2. Bot scoped token: cannot escalate privileges, cannot bypass privateSessions, cannot bypass CoordinatorCanApprove.
 	alphaTok := h.GetOrIssueBotToken("alpha")
 
-	// Cannot PATCH itself to enable CoordinatorCanApprove or access settings.
 	if rec := doReq(http.MethodPatch, "/api/bots/alpha", alphaTok, `{"coordinatorCanApprove":true}`); rec.Code != http.StatusForbidden {
 		t.Fatalf("bot scoped token PATCH /api/bots/alpha = %d, want 403", rec.Code)
 	}
@@ -367,7 +350,6 @@ func TestScopedTokensServerSideEnforcement(t *testing.T) {
 		t.Fatalf("bot scoped token GET /api/settings = %d, want 403", rec.Code)
 	}
 
-	// Cannot read privateSessions bot "secret" even when omitting or forging callerBotId="secret".
 	for _, p := range []string{
 		"/api/bots/secret/sessions",
 		"/api/bots/secret/sessions?callerBotId=secret",
@@ -388,8 +370,6 @@ func TestScopedTokensServerSideEnforcement(t *testing.T) {
 		}
 	}
 
-	// Seed a pending approval and a pending question on private bot "secret" to verify
-	// unfiltered GET /api/approvals and GET /api/questions filter out private peer items.
 	secretTask, err := h.SpawnTask(context.Background(), hub.TaskSpawnRequest{
 		BotID:          "secret",
 		Prompt:         "need-approval",
@@ -411,7 +391,6 @@ func TestScopedTokensServerSideEnforcement(t *testing.T) {
 		})
 	}()
 
-	// Spawn a task waiting on approval for alpha.
 	task, err := h.SpawnTask(context.Background(), hub.TaskSpawnRequest{
 		BotID:    "alpha",
 		Prompt:   "need-approval",
@@ -436,7 +415,6 @@ func TestScopedTokensServerSideEnforcement(t *testing.T) {
 		t.Fatal("expected pending approvals and question for alpha and secret")
 	}
 
-	// Unfiltered GET /api/approvals and GET /api/questions with alphaTok must hide secret's items.
 	if rec := doReq(http.MethodGet, "/api/approvals", alphaTok, ""); rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/approvals with alphaTok = %d %s, want 200", rec.Code, rec.Body.String())
 	} else if strings.Contains(rec.Body.String(), `"botId":"secret"`) || !strings.Contains(rec.Body.String(), `"botId":"alpha"`) {
@@ -447,7 +425,6 @@ func TestScopedTokensServerSideEnforcement(t *testing.T) {
 	} else if strings.Contains(rec.Body.String(), `"botId":"secret"`) {
 		t.Fatalf("GET /api/questions leaked secret question: %s", rec.Body.String())
 	}
-	// secret's own scoped token and master token can still read secret's own endpoints.
 	secretTok := h.GetOrIssueBotToken("secret")
 	for _, p := range []string{"/api/bots/secret/mentions", "/api/bots/secret/routines", "/api/bots/secret/routine-runs", "/api/approvals?botId=secret", "/api/questions?botId=secret"} {
 		if rec := doReq(http.MethodGet, p, secretTok, ""); rec.Code != http.StatusOK {
@@ -455,12 +432,9 @@ func TestScopedTokensServerSideEnforcement(t *testing.T) {
 		}
 	}
 
-	// With CoordinatorCanApprove=false, bot scoped token MUST be rejected (403) even omitting callerBotId!
 	if rec := doReq(http.MethodPost, "/api/approvals/"+aprID+"/reply", alphaTok, `{"decision":"allow_once"}`); rec.Code != http.StatusForbidden {
 		t.Fatalf("bot scoped token approval bypass (omitting callerBotId) = %d %s, want 403", rec.Code, rec.Body.String())
 	}
-	// Enable CoordinatorCanApprove dynamically -> same bot token can now approve its child task,
-	// and the returned items list must also exclude secret's pending approval.
 	allowTrue := true
 	if _, err := h.UpdateBot("alpha", hub.BotUpdate{CoordinatorCanApprove: &allowTrue}); err != nil {
 		t.Fatal(err)
@@ -474,7 +448,6 @@ func TestScopedTokensServerSideEnforcement(t *testing.T) {
 	qCancel()
 	_, _ = h.CancelTask(secretTask.ID)
 
-	// Master token retains full admin/UI access to privateSessions bot.
 	if rec := doReq(http.MethodGet, "/api/bots/secret/sessions", "master-tok", ""); rec.Code != http.StatusOK {
 		t.Fatalf("master token GET /api/bots/secret/sessions = %d, want 200", rec.Code)
 	}
@@ -482,7 +455,6 @@ func TestScopedTokensServerSideEnforcement(t *testing.T) {
 		t.Fatalf("master token GET /api/bots/secret/mentions = %d, want 200", rec.Code)
 	}
 
-	// Revoked scoped token must be rejected with 401 even on a no-auth loopback server.
 	h.RevokeScopedToken(cuTok)
 	noAuthSrv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
 	defer noAuthSrv.Shutdown(context.Background())
@@ -518,7 +490,6 @@ func TestSyncPeerTokenNotLeakedToMismatchedOrigin(t *testing.T) {
   "bots": [{"id": "a", "name": "A"}]
 }`)
 
-	// 1. Mismatched peerUrl must NOT receive stored PeerToken.
 	body1, _ := json.Marshal(map[string]string{"peerUrl": attackerSrv.URL})
 	req1 := httptest.NewRequest(http.MethodPost, "/api/sync/peer/pull", bytes.NewReader(body1))
 	req1.Host = "127.0.0.1:3789"
@@ -529,7 +500,6 @@ func TestSyncPeerTokenNotLeakedToMismatchedOrigin(t *testing.T) {
 		t.Fatalf("leaked stored PeerToken to mismatched origin: Authorization=%q", got)
 	}
 
-	// 2. Empty peerUrl uses configured peerUrl and sends stored PeerToken.
 	req2 := httptest.NewRequest(http.MethodPost, "/api/sync/peer/pull", strings.NewReader(`{}`))
 	req2.Host = "127.0.0.1:3789"
 	req2.Header.Set("Authorization", "Bearer tok")
@@ -570,7 +540,6 @@ func TestHTTPServerShutdownUnblocksSSEPollAndWS(t *testing.T) {
 	}()
 	baseURL := "http://" + ln.Addr().String()
 
-	// 1. Open active SSE stream.
 	sseReq, _ := http.NewRequest(http.MethodGet, baseURL+"/api/events", nil)
 	sseReq.Header.Set("Authorization", "Bearer tok")
 	sseResp, err := http.DefaultClient.Do(sseReq)
@@ -579,7 +548,6 @@ func TestHTTPServerShutdownUnblocksSSEPollAndWS(t *testing.T) {
 	}
 	defer sseResp.Body.Close()
 
-	// 2. Open active long-poll request on /api/nodes/poll.
 	pollDone := make(chan struct{})
 	go func() {
 		defer close(pollDone)
@@ -590,7 +558,6 @@ func TestHTTPServerShutdownUnblocksSSEPollAndWS(t *testing.T) {
 		}
 	}()
 
-	// 3. Open active WS on /api/nodes/ws.
 	wsCtx, wsCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer wsCancel()
 	wsURL := "ws://" + ln.Addr().String() + "/api/nodes/ws"
@@ -604,7 +571,6 @@ func TestHTTPServerShutdownUnblocksSSEPollAndWS(t *testing.T) {
 
 	time.Sleep(60 * time.Millisecond)
 
-	// Shutdown must complete promptly without hanging on SSE, long-poll, or WS.
 	shutCtx, shutCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer shutCancel()
 	start := time.Now()
@@ -621,7 +587,6 @@ func TestHTTPServerShutdownUnblocksSSEPollAndWS(t *testing.T) {
 		t.Fatal("long-poll request did not terminate after Shutdown")
 	}
 
-	// Late SSE reconnect after Shutdown must exit immediately (sseReset stays closed).
 	lateDone := make(chan struct{})
 	go func() {
 		defer close(lateDone)
@@ -635,7 +600,6 @@ func TestHTTPServerShutdownUnblocksSSEPollAndWS(t *testing.T) {
 		t.Fatal("late handleEvents blocked after Shutdown")
 	}
 
-	// Write error in handleEvents must cause immediate return.
 	srv2, _ := newTestServer(t, `{"bots":[{"id":"a","name":"A"}]}`)
 	errDone := make(chan struct{})
 	go func() {
@@ -671,7 +635,6 @@ func TestDesktopGridWSConcurrentResumeRace(t *testing.T) {
 	}
 	defer conn.CloseNow()
 
-	// Drain server frames so writes never block.
 	go func() {
 		for {
 			if _, _, rerr := conn.Read(ctx); rerr != nil {
@@ -717,7 +680,6 @@ func TestSecurityHeadersAndDesktopResetLoopbackRemoteAddr(t *testing.T) {
 
 	srv, _ := newTestServer(t, `{"http":{"apiToken":"tok"},"bots":[{"id":"a","name":"A"}]}`)
 
-	// Web UI index must emit baseline browser security headers + CSP.
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.Host = "127.0.0.1:3789"
 	rec := httptest.NewRecorder()
@@ -746,7 +708,6 @@ func TestSecurityHeadersAndDesktopResetLoopbackRemoteAddr(t *testing.T) {
 		t.Fatalf("GET /assets/app.js = %d nosniff=%q", assetRec.Code, assetRec.Header().Get("X-Content-Type-Options"))
 	}
 
-	// POST /api/desktop/reset must check RemoteAddr (isLoopbackDirectRequest), not spoofable Host.
 	prevReset := DesktopResetFunc
 	var called atomic.Int32
 	DesktopResetFunc = func() { called.Add(1) }

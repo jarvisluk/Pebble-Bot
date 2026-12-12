@@ -151,7 +151,6 @@ internal fun ContextStatsCard(
                     else -> "0"
                 }
 
-                // 2x2 KPI Grid
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -192,7 +191,6 @@ internal fun ContextStatsCard(
 
                 CardDivider()
 
-                // Recent clean starts
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = store.t("ctxStatsRecentTitle"),

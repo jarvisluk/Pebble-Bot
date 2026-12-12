@@ -13,9 +13,6 @@ import (
 	"time"
 )
 
-// x11Session is a persistent pure-Go X11 + XTest client over a single net.Conn.
-// It injects pointer/keyboard events in <1ms without spawning subprocesses and
-// queries root-window dimensions directly via GetGeometry.
 type x11Session struct {
 	mu sync.Mutex
 
@@ -96,8 +93,6 @@ func (s *x11Session) sendReqLocked(req []byte) (uint16, error) {
 	return s.seq, nil
 }
 
-// readReplyLocked drains X11 packets until the reply matching wantSeq arrives
-// (or an error packet is returned). Any unsolicited events are safely skipped.
 func (s *x11Session) readReplyLocked(wantSeq uint16) ([32]byte, []byte, error) {
 	var hdr [32]byte
 	for {
@@ -106,16 +101,16 @@ func (s *x11Session) readReplyLocked(wantSeq uint16) ([32]byte, []byte, error) {
 		}
 		pktType := hdr[0]
 		switch pktType {
-		case 0: // X11 Error (always 32 bytes)
+		case 0:
 			errCode := hdr[1]
 			errSeq := binary.LittleEndian.Uint16(hdr[2:4])
 			minor := binary.LittleEndian.Uint16(hdr[8:10])
 			major := hdr[10]
 			return hdr, nil, fmt.Errorf("X11 error code=%d major=%d minor=%d seq=%d", errCode, major, minor, errSeq)
 
-		case 1: // X11 Reply (32 bytes + extraLen*4)
+		case 1:
 			extraWords := binary.LittleEndian.Uint32(hdr[4:8])
-			if extraWords > 1<<20 { // sanity guard: >4 MiB reply
+			if extraWords > 1<<20 {
 				return hdr, nil, fmt.Errorf("X11 reply too large (%d words)", extraWords)
 			}
 			var extra []byte
@@ -129,9 +124,8 @@ func (s *x11Session) readReplyLocked(wantSeq uint16) ([32]byte, []byte, error) {
 			if gotSeq == wantSeq {
 				return hdr, extra, nil
 			}
-			// Stale reply for an earlier sequence number: keep reading.
 
-		case 35: // GenericEvent (XGE): 32 bytes + extraLen*4
+		case 35:
 			extraWords := binary.LittleEndian.Uint32(hdr[4:8])
 			if extraWords > 1<<20 {
 				return hdr, nil, fmt.Errorf("X11 generic event too large (%d words)", extraWords)
@@ -142,7 +136,7 @@ func (s *x11Session) readReplyLocked(wantSeq uint16) ([32]byte, []byte, error) {
 				}
 			}
 
-		default: // Standard 32-byte X11 event (e.g. MappingNotify)
+		default:
 			continue
 		}
 	}
@@ -177,7 +171,6 @@ func (s *x11Session) handshakeLocked(ctx context.Context, authProto string, auth
 	s.width = info.Width
 	s.height = info.Height
 
-	// Query XTEST extension opcode.
 	qSeq, err := s.sendReqLocked(encodeX11QueryExtension("XTEST"))
 	if err != nil {
 		return fmt.Errorf("X11 QueryExtension(XTEST) write failed: %w", err)
@@ -191,7 +184,6 @@ func (s *x11Session) handshakeLocked(ctx context.Context, authProto string, auth
 	}
 	s.xtestOpcode = qHdr[9]
 
-	// Load keyboard mapping so keysyms resolve cleanly to hardware keycodes.
 	if info.MaxKeycode >= info.MinKeycode && info.MinKeycode >= 8 {
 		count := info.MaxKeycode - info.MinKeycode + 1
 		kSeq, err := s.sendReqLocked(encodeX11GetKeyboardMapping(info.MinKeycode, count))
@@ -209,7 +201,6 @@ func (s *x11Session) handshakeLocked(ctx context.Context, authProto string, auth
 	return nil
 }
 
-// Dimensions returns the current root window width & height via GetGeometry.
 func (s *x11Session) Dimensions(ctx context.Context) (int, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -282,7 +273,7 @@ func (s *x11Session) moveIfPresentLocked(ev UnifiedInput) error {
 	}
 	return s.fakeInputLocked(
 		x11EventMotionNotify,
-		0, // detail=0 -> absolute root coordinates
+		0,
 		s.rootWindow,
 		clampInt16Coord(*ev.X),
 		clampInt16Coord(*ev.Y),
@@ -314,7 +305,6 @@ func (s *x11Session) neededModifierKeycodesLocked(mods keyModifiers, needsShift 
 		add(xkSuperL)
 	}
 	if mods.Shift || needsShift {
-		// Respect either Shift_L or Shift_R already being held explicitly.
 		shiftHeld := false
 		if kcL, ok := s.lookupModKeycodeLocked(xkShiftL); ok && s.explicitHeldMods[kcL] {
 			shiftHeld = true
@@ -349,13 +339,8 @@ func (s *x11Session) tapKeyLocked(kc uint8, tempMods []uint8) error {
 	return nil
 }
 
-// errX11NeedsClipboard signals that a text event contains characters not
-// directly typable through the current X11 keyboard layout (e.g. CJK/emoji)
-// and should be pasted via clipboard + Ctrl+V.
 var errX11NeedsClipboard = errors.New("text requires clipboard paste on X11")
 
-// InjectInput sends a single UnifiedInput event over the persistent X11 XTest
-// connection. Returns errX11NeedsClipboard for non-ASCII / unmapped text.
 func (s *x11Session) InjectInput(ctx context.Context, ev UnifiedInput) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -489,20 +474,20 @@ func (s *x11Session) InjectInput(ctx context.Context, ev UnifiedInput) error {
 			return nil
 		}
 		if dy > 0 {
-			if err := clickWheel(5, dy); err != nil { // X11 button 5 = scroll down
+			if err := clickWheel(5, dy); err != nil {
 				return err
 			}
 		} else if dy < 0 {
-			if err := clickWheel(4, dy); err != nil { // X11 button 4 = scroll up
+			if err := clickWheel(4, dy); err != nil {
 				return err
 			}
 		}
 		if dx > 0 {
-			if err := clickWheel(7, dx); err != nil { // X11 button 7 = scroll right
+			if err := clickWheel(7, dx); err != nil {
 				return err
 			}
 		} else if dx < 0 {
-			if err := clickWheel(6, dx); err != nil { // X11 button 6 = scroll left
+			if err := clickWheel(6, dx); err != nil {
 				return err
 			}
 		}
@@ -588,8 +573,6 @@ func (s *x11Session) InjectInput(ctx context.Context, ev UnifiedInput) error {
 		if ev.Text == "" {
 			return nil
 		}
-		// Pre-check that every rune maps directly to an X11 keycode before
-		// typing partial characters; non-ASCII text falls back to clipboard paste.
 		type step struct {
 			kc         uint8
 			needsShift bool
@@ -626,7 +609,6 @@ func (s *x11Session) InjectInput(ctx context.Context, ev UnifiedInput) error {
 	}
 }
 
-// PasteCtrlV injects Ctrl+V via XTest after the caller populates the clipboard.
 func (s *x11Session) PasteCtrlV(ctx context.Context) error {
 	return s.InjectInput(ctx, UnifiedInput{Kind: "key", Key: "v", Ctrl: true})
 }

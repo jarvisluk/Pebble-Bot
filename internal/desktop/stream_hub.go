@@ -16,10 +16,8 @@ import (
 	"time"
 )
 
-// ErrVirtualScreenAsleep indicates a virtual screen is frozen or stopped and must not be auto-woken by grid polling.
 var ErrVirtualScreenAsleep = errors.New("virtual screen is asleep")
 
-// PacketKind identifies the v2 binary packet type carried by VideoPacketV2.
 type PacketKind uint8
 
 const (
@@ -28,14 +26,12 @@ const (
 	PacketStillJPEG   PacketKind = 0x03
 )
 
-// Wire codec identifiers matching docs/remote-desktop-v2.md §4.1.
 const (
 	CodecWireH264 uint8 = 0x01
 	CodecWireHEVC uint8 = 0x02
 	CodecWireJPEG uint8 = 0x03
 )
 
-// VideoPacketV2 flag bitmask constants matching docs/remote-desktop-v2.md §4.1.
 const (
 	FlagIDR            uint8 = 0x01
 	FlagConfigIncluded uint8 = 0x02
@@ -44,12 +40,11 @@ const (
 	FlagIdleHeartbeat  uint8 = 0x10
 )
 
-// CodecConfigV2 holds codec configuration sent before the first IDR of each stream epoch.
 type CodecConfigV2 struct {
-	Codec       string   // "h264" | "hevc"
-	CodecString string   // RFC 6381 codec string, e.g. "avc1.640028" or "hvc1.1.6.L120.90"
-	Description []byte   // ISO BMFF avcC / hvcC box bytes (WebCodecs description)
-	ParamSets   [][]byte // Raw parameter set NALUs (H.264: SPS, PPS; HEVC: VPS, SPS, PPS)
+	Codec       string
+	CodecString string
+	Description []byte
+	ParamSets   [][]byte
 	Width       int
 	Height      int
 	LogicalW    int
@@ -58,7 +53,6 @@ type CodecConfigV2 struct {
 	LogicalY    int
 }
 
-// EncodePayload serializes CodecConfigV2 into the v2 binary CodecConfig payload format (§4.2).
 func (c CodecConfigV2) EncodePayload() []byte {
 	codecStr := c.CodecString
 	if len(codecStr) > 255 {
@@ -112,11 +106,10 @@ func (c CodecConfigV2) EncodePayload() []byte {
 	return buf
 }
 
-// VideoPacketV2 represents a single immutable v2 video/config packet fanned out by StreamHub.
 type VideoPacketV2 struct {
 	Kind     PacketKind
-	MsgType  uint8 // Always equals uint8(Kind)
-	Codec    uint8 // CodecWireH264 | CodecWireHEVC | CodecWireJPEG
+	MsgType  uint8
+	Codec    uint8
 	Flags    uint8
 	Epoch    uint16
 	Seq      uint32
@@ -131,8 +124,6 @@ type VideoPacketV2 struct {
 	Payload  []byte
 }
 
-// FrameIfAwake captures a frame only if the screen is already awake (never wakes frozen/stopped virtual slots).
-// Returns (frame, hash, powerState, err). When asleep, err is ErrVirtualScreenAsleep and powerState is "frozen"|"stopped".
 func (e *Engine) FrameIfAwake(ctx context.Context, maxDim, quality int) (*FrameResult, string, PowerState, error) {
 	if e == nil {
 		return nil, "", PowerStopped, errors.New("desktop engine unavailable")
@@ -150,7 +141,6 @@ func (e *Engine) FrameIfAwake(ctx context.Context, maxDim, quality int) (*FrameR
 	return fr, FrameHash(fr.JPEGBase64), PowerRunning, nil
 }
 
-// FrameHash computes a fast 64-bit content hash over encoded frame bytes so unchanged screens emit 0 bytes.
 func FrameHash(b64 string) string {
 	if b64 == "" {
 		return ""
@@ -160,7 +150,6 @@ func FrameHash(b64 string) string {
 	return strconv.FormatUint(h.Sum64(), 16)
 }
 
-// FrameBytesHash computes a fast 64-bit content hash over raw JPEG/WebP frame bytes.
 func FrameBytesHash(data []byte) string {
 	if len(data) == 0 {
 		return ""
@@ -170,7 +159,6 @@ func FrameBytesHash(data []byte) string {
 	return strconv.FormatUint(h.Sum64(), 16)
 }
 
-// DecodeFrameBytes decodes a FrameResult's base64 JPEG into raw bytes.
 func DecodeFrameBytes(fr *FrameResult) ([]byte, error) {
 	if fr == nil || fr.JPEGBase64 == "" {
 		return nil, errors.New("empty frame")
@@ -185,8 +173,6 @@ type streamHubKey struct {
 
 const subQueueDeltaCap = 4
 
-// subQueue is a single per-subscriber lock-protected drop-to-next-IDR queue for v2 packets.
-// It guarantees strict Epoch/Seq monotonicity and never places an IDR behind stale deltas.
 type subQueue struct {
 	mu                sync.Mutex
 	pendingConfig     *VideoPacketV2
@@ -235,8 +221,6 @@ func (q *subQueue) PushConfig(cfg VideoPacketV2) {
 	if q.closed {
 		return
 	}
-	// If a new stream epoch begins, discard any unconsumed packets from older epochs
-	// so the consumer never observes old-epoch frames after a newer CodecConfig.
 	if q.pendingKey != nil && q.pendingKey.Epoch != cfg.Epoch {
 		q.pendingKey = nil
 		q.needIDR = true
@@ -257,7 +241,6 @@ func (q *subQueue) PushFrame(pkt VideoPacketV2) (needKeyframe bool) {
 		return false
 	}
 	if pkt.Flags&FlagIDR != 0 {
-		// Atomically discard stale deltas and place the IDR ahead of any future deltas.
 		q.deltas = q.deltas[:0]
 		if q.markDiscontinuity {
 			pkt.Flags |= FlagDiscontinuity
@@ -279,7 +262,6 @@ func (q *subQueue) PushFrame(pkt VideoPacketV2) (needKeyframe bool) {
 		return false
 	}
 
-	// Slow subscriber: discard queued deltas, switch to wait-for-IDR mode, and mark the next IDR discontinuous.
 	q.deltas = q.deltas[:0]
 	q.needIDR = true
 	q.markDiscontinuity = true
@@ -318,7 +300,6 @@ func (q *subQueue) Close() {
 	q.mu.Unlock()
 }
 
-// v1SubQueue is a drop-to-IDR queue for legacy H264Chunk subscribers (prevents IDR/delta reordering).
 type v1SubQueue struct {
 	mu         sync.Mutex
 	pendingKey *H264Chunk
@@ -444,32 +425,29 @@ func (c *subscriberStreamControl) ForceKeyframe() {
 }
 
 type sharedVideoStream struct {
-	key             streamHubKey
-	mu              sync.Mutex
-	subs            map[uint64]*streamSubscriber
-	subsV2          map[uint64]*streamSubscriberV2
-	subBitrates     map[uint64]int
-	appliedBitrate  int
-	meta            *H264Meta
-	ctrl            StreamControl
-	cancel          context.CancelFunc
-	done            chan struct{}
-	err             error
-	lastKeyReqAt    time.Time
-	graceTimer      *time.Timer
-	streamEpoch     uint16
-	lastSeq         uint32
-	lastConfigKey   string
-	lastConfig      *VideoPacketV2
-	lastIDR         *VideoPacketV2
-	lastIDRSeq      uint32
-	lastV1IDR       *H264Chunk
-	lastV1IDRSeq    uint32
+	key            streamHubKey
+	mu             sync.Mutex
+	subs           map[uint64]*streamSubscriber
+	subsV2         map[uint64]*streamSubscriberV2
+	subBitrates    map[uint64]int
+	appliedBitrate int
+	meta           *H264Meta
+	ctrl           StreamControl
+	cancel         context.CancelFunc
+	done           chan struct{}
+	err            error
+	lastKeyReqAt   time.Time
+	graceTimer     *time.Timer
+	streamEpoch    uint16
+	lastSeq        uint32
+	lastConfigKey  string
+	lastConfig     *VideoPacketV2
+	lastIDR        *VideoPacketV2
+	lastIDRSeq     uint32
+	lastV1IDR      *H264Chunk
+	lastV1IDRSeq   uint32
 }
 
-// StreamHub multiplexes one shared hardware/ffmpeg encoder per (codec, preset) across multiple viewers,
-// preventing duplicate SCStream/VTCompressionSession/ffmpeg processes, caching the latest CodecConfig + IDR
-// for sub-100ms late-join replay, and isolating slow subscribers via drop-to-next-IDR queues.
 type StreamHub struct {
 	mu                sync.Mutex
 	nextID            uint64
@@ -479,7 +457,6 @@ type StreamHub struct {
 	firstFrameTimeout time.Duration
 }
 
-// NewStreamHub creates a StreamHub backed by startFn (typically Engine.StartVideoStream).
 func NewStreamHub(startFn func(ctx context.Context, preset, codec string, onMeta func(H264Meta) error, onReady func(StreamControl), onChunk func(H264Chunk) error) error) *StreamHub {
 	return &StreamHub{
 		streams:           make(map[streamHubKey]*sharedVideoStream),
@@ -489,7 +466,6 @@ func NewStreamHub(startFn func(ctx context.Context, preset, codec string, onMeta
 	}
 }
 
-// SetFirstFrameTimeout overrides the server-side first-frame watchdog (0 disables the watchdog).
 func (h *StreamHub) SetFirstFrameTimeout(d time.Duration) {
 	if h == nil {
 		return
@@ -499,7 +475,6 @@ func (h *StreamHub) SetFirstFrameTimeout(d time.Duration) {
 	h.mu.Unlock()
 }
 
-// SetGracePeriod configures how long a shared encoder remains warm after its last viewer leaves.
 func (h *StreamHub) SetGracePeriod(d time.Duration) {
 	if h == nil {
 		return
@@ -509,7 +484,6 @@ func (h *StreamHub) SetGracePeriod(d time.Duration) {
 	h.mu.Unlock()
 }
 
-// ActiveStreamCount reports how many shared encoders are currently running (useful in tests & metrics).
 func (h *StreamHub) ActiveStreamCount() int {
 	if h == nil {
 		return 0
@@ -519,7 +493,6 @@ func (h *StreamHub) ActiveStreamCount() int {
 	return len(h.streams)
 }
 
-// Close cancels all active shared encoders.
 func (h *StreamHub) Close() {
 	if h == nil {
 		return
@@ -563,8 +536,6 @@ func (h *StreamHub) getOrCreateStreamLocked(key streamHubKey) (*sharedVideoStrea
 	return st, sctx, true
 }
 
-// Subscribe attaches a v1 viewer to the shared (codec, preset) encoder, starting it if needed,
-// and streams metadata and Annex-B access units until ctx is cancelled or the encoder exits.
 func (h *StreamHub) Subscribe(
 	ctx context.Context,
 	preset string,
@@ -594,7 +565,6 @@ func (h *StreamHub) Subscribe(
 		st.graceTimer.Stop()
 		st.graceTimer = nil
 	}
-	// Register subscriber BEFORE launching runShared so early meta/IDR frames are never missed.
 	st.subs[sub.id] = sub
 	cachedMeta := st.meta
 	cachedCtrl := st.ctrl
@@ -659,7 +629,6 @@ func (h *StreamHub) Subscribe(
 		}
 	}
 
-	// Immediately drain seeded replay IDR if present.
 	if err := deliverPending(); err != nil {
 		return err
 	}
@@ -694,9 +663,6 @@ func (h *StreamHub) Subscribe(
 	}
 }
 
-// SubscribeV2 attaches a v2 viewer to the shared (codec, preset) encoder, immediately replaying
-// cached (meta, CodecConfig, lastIDR) on late join / reconnect and fanning out strictly monotonic
-// VideoPacketV2 packets through a per-subscriber drop-to-next-IDR queue.
 func (h *StreamHub) SubscribeV2(
 	ctx context.Context,
 	preset string,
@@ -728,7 +694,6 @@ func (h *StreamHub) SubscribeV2(
 		st.graceTimer.Stop()
 		st.graceTimer = nil
 	}
-	// Register subscriber BEFORE launching runShared to eliminate startup race.
 	st.subsV2[sub.id] = sub
 	cachedMeta := st.meta
 	hasBackendCtrl := st.ctrl != nil
@@ -798,7 +763,6 @@ func (h *StreamHub) SubscribeV2(
 		}
 	}
 
-	// Immediately drain seeded replay [CodecConfig, lastIDR] before entering the event loop.
 	if err := deliverPending(); err != nil {
 		return err
 	}
@@ -857,9 +821,6 @@ func (st *sharedVideoStream) setSubscriberBitrate(subID uint64, kbps int) {
 	}
 }
 
-// computeTargetBitrateLocked selects the highest desired bitrate across active v2 subscribers
-// on this tier so a single viewer gets full bitrate backoff while a slow viewer sharing a tier
-// never degrades bitrate for faster viewers (the slow viewer instead migrates to a lower tier).
 func (st *sharedVideoStream) computeTargetBitrateLocked() (StreamControl, int, bool) {
 	if st.ctrl == nil || len(st.subBitrates) == 0 {
 		return nil, 0, false
@@ -1137,7 +1098,6 @@ func (h *StreamHub) runShared(ctx context.Context, st *sharedVideoStream) {
 					isKey = true
 				}
 				if len(avcc) == 0 {
-					// Synthetic/opaque test chunk without Annex-B start codes: wrap as single length-prefixed NALU.
 					avcc = make([]byte, 4+len(chunk.Data))
 					binary.BigEndian.PutUint32(avcc[:4], uint32(len(chunk.Data)))
 					copy(avcc[4:], chunk.Data)
@@ -1161,7 +1121,6 @@ func (h *StreamHub) runShared(ctx context.Context, st *sharedVideoStream) {
 			}
 			wireCodec := codecWireID(codecName)
 
-			// Detect initial config or any parameter-set / geometry change -> bump streamEpoch & reset seq=1.
 			needNewEpoch := false
 			if isKey {
 				fp := configFingerprint(codecName, metaCopy, paramSets, codecDesc)
@@ -1210,7 +1169,6 @@ func (h *StreamHub) runShared(ctx context.Context, st *sharedVideoStream) {
 
 			needKeyframe := false
 			if st.streamEpoch == 0 {
-				// Delta arrived before any IDR/CodecConfig: drop and request IDR.
 				needKeyframe = true
 			} else {
 				st.lastSeq++
@@ -1327,7 +1285,6 @@ func (h *StreamHub) unsubscribe(key streamHubKey, st *sharedVideoStream, subID u
 	}
 }
 
-// SubscribeVideoStream attaches a v1 viewer to the Engine's shared StreamHub encoder.
 func (e *Engine) SubscribeVideoStream(
 	ctx context.Context,
 	preset string,
@@ -1342,7 +1299,6 @@ func (e *Engine) SubscribeVideoStream(
 	return e.ensureStreamHub().Subscribe(ctx, preset, codec, onMeta, onReady, onChunk)
 }
 
-// SubscribeVideoStreamV2 attaches a v2 viewer to the Engine's shared StreamHub encoder.
 func (e *Engine) SubscribeVideoStreamV2(
 	ctx context.Context,
 	preset string,
@@ -1366,8 +1322,6 @@ func (e *Engine) ensureStreamHub() *StreamHub {
 	return e.streamHub
 }
 
-// InputSession tracks held modifier keys and mouse buttons for one client stream so
-// focus loss, tab switch, or disconnect always injects synthetic release events.
 type InputSession struct {
 	mu          sync.Mutex
 	heldMods    map[string]bool
@@ -1381,7 +1335,6 @@ func NewInputSession() *InputSession {
 	}
 }
 
-// Track records held modifiers/buttons from an outgoing UnifiedInput event.
 func (s *InputSession) Track(ev UnifiedInput) {
 	if s == nil {
 		return
@@ -1413,8 +1366,6 @@ func (s *InputSession) Track(ev UnifiedInput) {
 	}
 }
 
-// ReleaseEvents returns synthetic keyup and mouseup events for all currently held keys/buttons
-// and clears the session's tracked state.
 func (s *InputSession) ReleaseEvents() []UnifiedInput {
 	if s == nil {
 		return nil

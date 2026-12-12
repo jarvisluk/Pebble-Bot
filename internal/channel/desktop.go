@@ -209,7 +209,6 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 	seenTargets := map[string]bool{"local": true, localCanonical: true}
 	remoteNodes := make(map[string]node.NodeInfo)
 
-	// Build bot-to-target binding index so machines[] and virtualScreens[] report bound bots.
 	boundByCanonical := make(map[string][]string)
 	if s.hub != nil {
 		if bots, err := s.hub.Status(""); err == nil {
@@ -287,7 +286,6 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 		},
 	}
 
-	// Include configured standby peer hosts so multi-host fleets appear in the unified Screen Directory.
 	peerHostIDs := make(map[string]bool)
 	for _, peer := range s.configuredPeerHosts() {
 		if peer.ID == "" || peer.ID == selfHostID {
@@ -337,7 +335,6 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 		if !n.Connected {
 			continue
 		}
-		// Deduplicate standby cluster hosts if they also connected as a node.Agent.
 		if peerHostIDs[n.ID] {
 			continue
 		}

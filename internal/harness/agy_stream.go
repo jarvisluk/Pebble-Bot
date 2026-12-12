@@ -145,10 +145,6 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 	var textBuf strings.Builder
 	seenToolSteps := make(map[int]bool)
 	sawTool := false
-	// If we resumed an existing session on a brand-new process (e.g. hub restart
-	// or NoPool probe), p.prev* counters start at 0 while agy may emit cumulative
-	// conversation usage. Mark AggregatedOnly so stale cumulative cacheRead cannot
-	// be mistaken for a single-step cache HIT.
 	resumedWithoutBaseline := strings.TrimSpace(opts.SessionID) != "" &&
 		p.prevInput == 0 && p.prevOutput == 0 && p.prevCacheRead == 0 && p.prevCacheWrite == 0
 

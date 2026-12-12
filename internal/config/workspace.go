@@ -16,7 +16,6 @@ const (
 	ScopedTokenPrefix                  = "pbl_s_"
 )
 
-// LookupEnv returns the trimmed value of primary when set, falling back to fallback.
 func LookupEnv(primary, fallback string) string {
 	if v := strings.TrimSpace(os.Getenv(primary)); v != "" {
 		return v
@@ -27,8 +26,6 @@ func LookupEnv(primary, fallback string) string {
 	return ""
 }
 
-// PlatformInstructionsText returns the concise hub-wide usage guide written to
-// _shared/PEBBLE.md on startup and workspace sync.
 func PlatformInstructionsText() string {
 	return strings.Join([]string{
 		"<!-- Managed by Pebble; overwritten on startup. Put personal global preferences in _shared/USER.md. -->",
@@ -69,8 +66,6 @@ func PlatformInstructionsText() string {
 	}, "\n")
 }
 
-// EnsurePlatformInstructions writes the managed _shared/PEBBLE.md file atomically
-// and cleans up a previously managed legacy _shared/BOT_HUB.md if present.
 func EnsurePlatformInstructions(sharedDir string) (string, error) {
 	if strings.TrimSpace(sharedDir) == "" {
 		return "", errors.New("sharedDir is empty")
@@ -108,9 +103,6 @@ func EnsureWorkspace(bot *BotConfig, cfg *HubConfig, customInstructions string) 
 	return EnsureWorkspaceWithToken(bot, cfg, customInstructions, "")
 }
 
-// EnsureWorkspaceWithToken initializes a bot workspace and writes opencode.json
-// using scopedToken (which must be a hub-issued pbl_s_ token; non-scoped/master
-// tokens are never written to bot workspaces).
 func EnsureWorkspaceWithToken(bot *BotConfig, cfg *HubConfig, customInstructions, scopedToken string) error {
 	if _, err := EnsurePlatformInstructions(cfg.SharedDir); err != nil {
 		return err
@@ -154,12 +146,9 @@ func EnsureWorkspaceWithToken(bot *BotConfig, cfg *HubConfig, customInstructions
 		}
 	}
 
-	// Write harness-agnostic workspace context (.pebble/context.json, 0600) for CLI discovery.
 	if err := EnsureWorkspaceContext(bot, cfg); err != nil {
 		return err
 	}
-	// Write workspace-local opencode.json so the bot automatically gets pebble MCP tools
-	// and _shared/PEBBLE.md instructions without touching global configs or writing the master API token.
 	if err := EnsureOpenCodeMCPConfig(bot, cfg, scopedToken); err != nil {
 		return err
 	}
@@ -169,7 +158,6 @@ func EnsureWorkspaceWithToken(bot *BotConfig, cfg *HubConfig, customInstructions
 	return nil
 }
 
-// MCPCommand is the stdio command that exposes Pebble's tools to a bot's agent.
 func MCPCommand(cfg *HubConfig, botID string) []string {
 	cmd := []string{ResolvePebbleBinary(cfg.ProjectRoot), "mcp", "--hub-url", cfg.HTTP.BaseURL(), "--bot-id", botID}
 	if cfg.ConfigPath != "" {
@@ -178,7 +166,6 @@ func MCPCommand(cfg *HubConfig, botID string) []string {
 	return cmd
 }
 
-// HasDesktopModel reports whether configPath configures a non-empty desktopModel.
 func HasDesktopModel(configPath string) bool {
 	if configPath == "" {
 		return false
@@ -199,10 +186,6 @@ func HasDesktopModel(configPath string) bool {
 	return strings.TrimSpace(expandEnv(doc.DesktopModel)) != ""
 }
 
-// EnsureOpenCodeMCPConfig writes <bot.Workspace>/opencode.json atomically with
-// 0600 permissions. Only a hub-issued bot-scoped pbl_s_ token is ever written
-// into mcp.servers.pebble.environment.PEBBLE_API_TOKEN; the master apiToken is
-// never persisted into bot workspaces.
 func EnsureOpenCodeMCPConfig(bot *BotConfig, cfg *HubConfig, scopedToken string) error {
 	if bot == nil || cfg == nil || strings.TrimSpace(bot.Workspace) == "" {
 		return nil
@@ -216,7 +199,6 @@ func EnsureOpenCodeMCPConfig(bot *BotConfig, cfg *HubConfig, scopedToken string)
 		_ = json.Unmarshal(raw, &doc)
 	}
 
-	// opencode v2 schema: mcp.servers.<name>. Drop pre-v2 top-level and legacy server keys.
 	mcpMap, _ := doc["mcp"].(map[string]any)
 	if mcpMap == nil {
 		mcpMap = map[string]any{}
@@ -232,9 +214,6 @@ func EnsureOpenCodeMCPConfig(bot *BotConfig, cfg *HubConfig, scopedToken string)
 		"type":    "local",
 		"command": MCPCommand(cfg, bot.ID),
 	}
-	// opencode spawns MCP servers from its shared service process, so per-turn env
-	// vars never reach them; write ONLY a hub-issued bot-scoped pbl_s_ token (never
-	// the master cfg.HTTP.APIToken) into the workspace config.
 	if tok := strings.TrimSpace(scopedToken); strings.HasPrefix(tok, ScopedTokenPrefix) {
 		server["environment"] = map[string]string{"PEBBLE_API_TOKEN": tok}
 	}
@@ -308,9 +287,7 @@ func EnsureOpenCodeMCPConfig(bot *BotConfig, cfg *HubConfig, scopedToken string)
 	return nil
 }
 
-// ResolvePebbleBinary returns the preferred path to the pebble CLI binary.
 func ResolvePebbleBinary(projectRoot string) string {
-	// Prefer compiled bin/pebble (or legacy bin/bot-hub) when running via `go run`.
 	for _, name := range []string{"pebble", "bot-hub"} {
 		candidate := filepath.Join(projectRoot, "bin", name)
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
@@ -323,7 +300,6 @@ func ResolvePebbleBinary(projectRoot string) string {
 	return filepath.Join(projectRoot, "bin", "pebble")
 }
 
-// ResolveBotHubBinary is kept as a compatibility alias for ResolvePebbleBinary.
 func ResolveBotHubBinary(projectRoot string) string {
 	return ResolvePebbleBinary(projectRoot)
 }

@@ -1273,7 +1273,6 @@ private func handleAppDeepLink(
         case .appearance, .interrupt:
             return true
         case let .connect(link, token, botId, ephemeral):
-            // Only reachable when regressionConfig is active and link passed strict loopback validation.
             router.pendingDeepLink = nil
             if let botId, !botId.isEmpty {
                 router.queueOpenBot(botId)

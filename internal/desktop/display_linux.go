@@ -57,7 +57,6 @@ func mainDisplayMetricsWithEnv(ctx context.Context, extraEnv []string) (nativeW,
 	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	// Fast path: direct X11 GetGeometry on root window (<0.1ms, zero subprocesses).
 	if w, h, ok := x11DisplayDimensions(probeCtx, effExtra); ok {
 		return storeCache(w, h)
 	}

@@ -592,11 +592,9 @@ internal fun routeIncomingDeepLink(
 ) {
     when (val action = route.action) {
         is DeepLinkAction.Connect -> {
-            // Do not apply theme/lang before the user explicitly confirms the connect AlertDialog.
             router.requestConnectConfirmation(action, theme = route.theme, lang = route.lang)
         }
         is DeepLinkAction.Interrupt -> {
-            // Do not apply theme/lang before explicit confirmation; buffer cold-launch interrupts until connected.
             if (isConnected) {
                 router.clearPendingDeepLink()
                 router.requestInterruptConfirmation(action, theme = route.theme, lang = route.lang)
@@ -773,7 +771,6 @@ fun RootScaffold(
                 startScan = false,
             )
         } else if (compact) {
-            // Compact (<600dp): single-column stack
             when {
                 router.inSettings -> {
                     val tab = router.settingsTab
@@ -854,7 +851,6 @@ fun RootScaffold(
                 }
             }
         } else {
-            // Wide (>=600dp): Sidebar + Main (+ Inspector when >=840dp)
             if (router.inSettings) {
                 Row(modifier = Modifier.fillMaxSize()) {
                     Box(modifier = Modifier.width(sidebarWidth).fillMaxHeight()) {
@@ -969,7 +965,6 @@ fun RootScaffold(
                     }
                 }
 
-                // Medium tablet (600..839dp): workspace panel opens in a ModalBottomSheet so chat stays legible
                 val selId = router.selectedBotId
                 if (!hasInspectorSpace && router.detailOpen && selId != null && store.bots.any { it.id == selId }) {
                     ModalBottomSheet(
@@ -998,7 +993,6 @@ fun RootScaffold(
             }
         }
 
-        // Modal Sheets (Connect / CreateBot / Devices)
         when (val sheet = router.sheet) {
             is SheetRoute.Connect -> {
                 ModalBottomSheet(
@@ -1056,7 +1050,6 @@ fun RootScaffold(
             null -> Unit
         }
 
-        // Fullscreen Stage Cover (Side Tabs + Collapsible Bot Chat)
         router.desktop?.let { pres ->
             DesktopScreen(
                 store = store,
@@ -1067,7 +1060,6 @@ fun RootScaffold(
             )
         }
 
-        // Confirmation dialog for external pebble://connect deep links
         router.pendingConnect?.let { pending ->
             val displayTarget = DeepLinkRoute.sanitizedConnectDisplayTarget(pending.link).ifEmpty {
                 stripLinkFragment(pending.link).ifEmpty {
@@ -1126,7 +1118,6 @@ fun RootScaffold(
             )
         }
 
-        // Confirmation dialog for external pebble://interrupt deep links
         router.pendingInterrupt?.let { pending ->
             val botLabel = store.bots.firstOrNull { it.id == pending.botId }?.displayName
                 ?.takeIf { it.isNotBlank() } ?: pending.botId

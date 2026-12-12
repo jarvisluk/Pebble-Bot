@@ -13,7 +13,6 @@ import (
 	"time"
 )
 
-// HostStatus describes the desktop capture/input capabilities and primary bounds of a machine.
 type HostStatus struct {
 	Platform        string   `json:"platform"`
 	Supported       bool     `json:"supported"`
@@ -34,7 +33,6 @@ type HostStatus struct {
 	DisplayServer   string   `json:"displayServer,omitempty"`
 }
 
-// WindowInfo describes an open desktop window.
 type WindowInfo struct {
 	ID      string  `json:"id"`
 	App     string  `json:"app"`
@@ -46,7 +44,6 @@ type WindowInfo struct {
 	Focused bool    `json:"focused"`
 }
 
-// FrameResult is a single compressed screen frame with logical mapping metadata.
 type FrameResult struct {
 	JPEGBase64    string  `json:"jpegBase64"`
 	ImageWidth    int     `json:"imageWidth"`
@@ -59,7 +56,6 @@ type FrameResult struct {
 	Timestamp     int64   `json:"timestamp"`
 }
 
-// StreamOfferResult returns the WebRTC SDP answer and session ID from bot-host.
 type StreamOfferResult struct {
 	SDP     string `json:"sdp"`
 	Session string `json:"session"`
@@ -67,7 +63,6 @@ type StreamOfferResult struct {
 	Backend string `json:"backend,omitempty"`
 }
 
-// DisplayMetrics describes live primary display logical and physical geometry.
 type DisplayMetrics struct {
 	LogicalX      float64 `json:"logicalX"`
 	LogicalY      float64 `json:"logicalY"`
@@ -77,9 +72,8 @@ type DisplayMetrics struct {
 	PixelHeight   int     `json:"pixelHeight"`
 }
 
-// UnifiedInput represents a mouse, scroll, keyboard, or text event.
 type UnifiedInput struct {
-	Kind       string   `json:"kind"` // move, down, up, click, double_click, right_click, wheel, scroll, key, keydown, keyup, type, text
+	Kind       string   `json:"kind"`
 	X          *float64 `json:"x,omitempty"`
 	Y          *float64 `json:"y,omitempty"`
 	NX         *float64 `json:"nx,omitempty"`
@@ -101,24 +95,18 @@ type UnifiedInput struct {
 	App        string   `json:"app,omitempty"`
 }
 
-// ErrScreenRecordingDenied indicates macOS Screen Recording permission is not granted.
 var ErrScreenRecordingDenied = errors.New("macOS Screen Recording permission is denied; allow Pebble in System Settings -> Privacy & Security -> Screen & System Audio Recording and retry")
 
-// ErrAccessibilityDenied indicates macOS Accessibility permission is required to inject input.
 var ErrAccessibilityDenied = errors.New("macOS Accessibility permission is required to inject input")
 
-// ErrInputDisabled indicates remote input is currently disabled on the host engine.
 var ErrInputDisabled = errors.New("remote input is temporarily disabled on this host")
 
-// ErrCaptureStalled indicates host screen capture produced no frames before the watchdog deadline.
 var ErrCaptureStalled = errors.New("host screen capture stopped responding")
 
-// ErrCaptureInterrupted indicates host screen capture was interrupted (e.g. screen lock or topology change).
 var ErrCaptureInterrupted = errors.New("host screen capture was interrupted")
 
 var screenRecordingGrantedFn = nativeScreenRecordingGranted
 
-// IsAccessibilityDeniedError reports whether err indicates macOS Accessibility permission denial.
 func IsAccessibilityDeniedError(err error) bool {
 	if err == nil {
 		return false
@@ -131,22 +119,18 @@ func IsAccessibilityDeniedError(err error) bool {
 		(strings.Contains(msg, "accessibility") && (strings.Contains(msg, "denied") || strings.Contains(msg, "required")))
 }
 
-// IsInputDisabledError reports whether err indicates remote input is disabled on the host.
 func IsInputDisabledError(err error) bool {
 	return err != nil && errors.Is(err, ErrInputDisabled)
 }
 
-// IsCaptureStalledError reports whether err indicates capture failed to emit frames before the watchdog timeout.
 func IsCaptureStalledError(err error) bool {
 	return err != nil && errors.Is(err, ErrCaptureStalled)
 }
 
-// IsCaptureInterruptedError reports whether err indicates capture stopped unexpectedly.
 func IsCaptureInterruptedError(err error) bool {
 	return err != nil && errors.Is(err, ErrCaptureInterrupted)
 }
 
-// IsScreenRecordingDeniedError reports whether err indicates macOS Screen Recording permission denial.
 func IsScreenRecordingDeniedError(err error) bool {
 	if err == nil {
 		return false
@@ -166,24 +150,22 @@ func IsScreenRecordingDeniedError(err error) bool {
 		(strings.Contains(msg, "denied") || strings.Contains(msg, "declined"))
 }
 
-// Engine drives local desktop capture, WebRTC streaming, window inspection, and input injection,
-// preferring opencode-remote-desktop's native `bot-host` sidecar with OS fallback when absent.
 type Engine struct {
-	host         *botHostClient
-	vm           *virtualManager
-	wakeMu       sync.Mutex
-	lastWake     time.Time
-	permMu       sync.Mutex
-	srDenied     bool
-	srChecked    time.Time
-	streamMu         sync.Mutex
-	streamLease      func()
-	streamLeaseCount int
-	hubMu                sync.Mutex
-	streamHub            *StreamHub
-	webrtcMu             sync.Mutex
-	webrtcSessions       map[string]*nativeWebRTCSession
-	webrtcClosed         bool
+	host                  *botHostClient
+	vm                    *virtualManager
+	wakeMu                sync.Mutex
+	lastWake              time.Time
+	permMu                sync.Mutex
+	srDenied              bool
+	srChecked             time.Time
+	streamMu              sync.Mutex
+	streamLease           func()
+	streamLeaseCount      int
+	hubMu                 sync.Mutex
+	streamHub             *StreamHub
+	webrtcMu              sync.Mutex
+	webrtcSessions        map[string]*nativeWebRTCSession
+	webrtcClosed          bool
 	maxWebRTCSessions     int
 	webrtcConnectTimeout  time.Duration
 	webrtcDisconnectGrace time.Duration
@@ -266,8 +248,6 @@ func (e *Engine) isScreenRecordingDenied(ctx context.Context) bool {
 	return false
 }
 
-// wakeMacDisplay wakes the macOS display via caffeinate so ScreenCaptureKit has an active display
-// and VideoToolbox/screen captures do not see an empty display list or black frames while sleeping.
 func (e *Engine) wakeMacDisplay(wait bool) bool {
 	if runtime.GOOS != "darwin" {
 		return false
@@ -589,7 +569,6 @@ func (e *Engine) Frame(ctx context.Context, windowID string, maxDim, quality int
 	return captureFallbackFrame(ctx, e.Env(), windowID, maxDim, quality)
 }
 
-// DisplayMetrics returns live logical and pixel geometry for the primary display.
 func (e *Engine) DisplayMetrics(ctx context.Context) DisplayMetrics {
 	if e != nil && e.displayMetricsFn != nil {
 		return e.displayMetricsFn(ctx)
@@ -634,7 +613,6 @@ func (e *Engine) DisplayMetrics(ctx context.Context) DisplayMetrics {
 	}
 }
 
-// StreamInputEnabled reports whether remote input injection is currently enabled on this Engine.
 func (e *Engine) StreamInputEnabled() bool {
 	if e == nil {
 		return false
@@ -714,7 +692,6 @@ func (e *Engine) StreamOffer(ctx context.Context, sdp, target string, fps, maxDi
 	if bitrate <= 0 {
 		bitrate = 35_000_000
 	}
-	// Prefer embedded Pion WebRTC + native ScreenCaptureKit/ffmpeg for full-screen streams.
 	if strings.TrimSpace(target) == "" || !e.host.Available() {
 		return e.startPionWebRTC(ctx, sdp, fps, maxDim, bitrate)
 	}
@@ -849,7 +826,6 @@ func normalizeWebKey(k string) (key, code string) {
 	return k, k
 }
 
-// toBotHostEvents translates high-level UI/MCP inputs into `bot-host`'s RemoteInputEvent payloads.
 func toBotHostEvents(ev UnifiedInput) ([]map[string]any, bool) {
 	kind := strings.ToLower(strings.TrimSpace(ev.Kind))
 	makeMouse := func(t, btn string) map[string]any {

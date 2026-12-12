@@ -4,8 +4,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
 
-// MARK: Bots & Messages
-
 internal suspend fun PebbleStore.refreshBotsImpl() {
     if (baseURL.isEmpty()) return
     val d = api.call<BotsResp>("/api/bots")
@@ -293,7 +291,6 @@ internal suspend fun PebbleStore.uploadAttachmentImpl(
 internal suspend fun PebbleStore.sendMessageImpl(botId: String, text: String, mediaIds: List<String> = emptyList()) {
     val body = mutableMapOf<String, Any?>("message" to text, "source" to "mobile", "async" to true)
     if (mediaIds.isNotEmpty()) body["mediaIds"] = mediaIds
-    // Use no read timeout as fallback against older hubs that block synchronously on POST /message.
     val d = api.call<TextResp>(
         "/api/bots/${encodeURIComponent(botId)}/message",
         method = "POST",
@@ -395,8 +392,6 @@ internal suspend fun PebbleStore.deleteBotImpl(botId: String) {
     removeBotState(botId)
 }
 
-// MARK: Routines
-
 internal suspend fun PebbleStore.fetchRoutinesImpl(botId: String): List<RoutineItem> {
     val list = api.call<RoutinesResp>("/api/bots/${encodeURIComponent(botId)}/routines").routines.orEmpty()
     routines[botId] = list
@@ -427,8 +422,6 @@ internal suspend fun PebbleStore.fetchRoutineRunsImpl(botId: String, rid: String
     api.call<RunsResp>(
         "/api/bots/${encodeURIComponent(botId)}/routine-runs?routineId=${encodeURIComponent(rid)}&limit=$limit"
     ).runs.orEmpty()
-
-// MARK: BotTasks
 
 internal fun PebbleStore.hydrateTaskLiveState(task: BotTask) {
     if (task.status == "running") {
@@ -611,8 +604,6 @@ internal suspend fun PebbleStore.landTaskImpl(
         body = mapOf("removeWorktree" to removeWorktree),
     )
 }
-
-// MARK: Ripples
 
 internal fun PebbleStore.upsertRippleImpl(ripple: Ripple) {
     val list = ripples[ripple.botId].orEmpty().toMutableList()

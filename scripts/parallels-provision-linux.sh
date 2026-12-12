@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Unattended creation of a lightweight ARM64 Linux desktop VM (Debian 13 Trixie)
-# in Parallels Desktop for on-demand Pebble Linux CLI/Server/Wails/Desktop regression.
-
 VM_NAME="${PEBBLE_LINUX_VM_NAME:-Pebble Linux}"
 VM_USER="${PEBBLE_LINUX_VM_USER:-pebble}"
 CPUS="${PEBBLE_LINUX_VM_CPUS:-4}"
@@ -197,7 +194,6 @@ write_files:
       set -euxo pipefail
       exec >/var/log/pebble-vm-provision.log 2>&1
 
-      # Configure Openbox clean dark background for visual clarity
       mkdir -p /home/${VM_USER}/.config/openbox
       cat > /home/${VM_USER}/.config/openbox/autostart <<'AUTOSTART'
       xsetroot -solid "#1e222a" &
@@ -205,7 +201,6 @@ write_files:
       AUTOSTART
       chown -R ${VM_USER}:${VM_USER} /home/${VM_USER}/.config
 
-      # Install verified agent-desktop linux-arm64 binary + clipboard owner helper
       AD_TMP=\$(mktemp -d)
       curl -fsSL "https://registry.npmjs.org/agent-desktop/-/agent-desktop-${AGENT_DESKTOP_VERSION}.tgz" | tar -xz -C "\$AD_TMP"
       for name in agent-desktop-linux-arm64 agent-desktop-linux-clipboard-owner-linux-arm64; do
@@ -221,7 +216,6 @@ write_files:
       install -m 0755 "\$AD_TMP/package/bin/agent-desktop-linux-clipboard-owner-linux-arm64" /usr/local/bin/agent-desktop-linux-clipboard-owner-linux-arm64
       rm -rf "\$AD_TMP"
 
-      # Install Parallels Tools from attached ISO if present
       mkdir -p /mnt/prltools
       for dev in /dev/sr0 /dev/sr1 /dev/cdrom /dev/cdrom1; do
         [ -b "\$dev" ] || continue
@@ -258,7 +252,6 @@ prlctl set "$VM_NAME" \
   --shf-host-defined home
 
 prlctl set "$VM_NAME" --device-add hdd --image "$HDD_PATH" --iface sata
-# Disconnect default cdrom0 if present, then attach cloud-init seed ISO and Parallels Tools ISO.
 if prlctl list --info "$VM_NAME" | grep -q "cdrom0"; then
   prlctl set "$VM_NAME" --device-set cdrom0 --image "$SEED_ISO" --connect
 else
@@ -271,7 +264,6 @@ prlctl set "$VM_NAME" --device-bootorder "hdd0 cdrom0"
 echo "==> Starting VM '$VM_NAME' for first-boot cloud-init provisioning..."
 prlctl start "$VM_NAME"
 
-# Wait for either SSH (via Parallels shared network IP) or prlctl exec
 VM_IP=""
 SSH_OPTS=(-i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=3 -o BatchMode=yes)
 
@@ -281,7 +273,6 @@ for i in $(seq 1 120); do
   if [ -z "$VM_IP" ]; then
     VM_IP="$(prlctl list --full "$VM_NAME" 2>/dev/null | awk 'NR==2 && $3 != "-" {print $3}' || true)"
     if [ -z "$VM_IP" ]; then
-      # Fallback: check Parallels DHCP leases
       VM_MAC="$(prlctl list --info "$VM_NAME" | awk '/net0/{for(j=1;j<=NF;j++) if($j ~ /^mac=/){gsub("mac=","",$j); print tolower($j)}}')"
       if [ -n "$VM_MAC" ] && [ -f /Library/Preferences/Parallels/parallels_dhcp_leases ]; then
         VM_IP="$(awk -F'[="]+' -v m="$VM_MAC" 'tolower($0) ~ m {print $1; exit}' /Library/Preferences/Parallels/parallels_dhcp_leases || true)"
@@ -319,7 +310,6 @@ if [ "$READY" != "1" ]; then
   exit 1
 fi
 
-# Reboot once cleanly so Parallels Tools kernel modules & LightDM desktop session initialize cleanly
 echo "==> Rebooting VM cleanly to activate Parallels Tools and LightDM desktop session..."
 prlctl restart "$VM_NAME"
 for i in $(seq 1 60); do
@@ -330,7 +320,6 @@ for i in $(seq 1 60); do
   sleep 2
 done
 
-# Detach temporary provisioning ISOs
 prlctl set "$VM_NAME" --device-set cdrom0 --disconnect >/dev/null 2>&1 || true
 prlctl set "$VM_NAME" --device-del cdrom1 >/dev/null 2>&1 || true
 rm -f "$SEED_ISO"

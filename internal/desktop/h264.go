@@ -19,13 +19,10 @@ import (
 )
 
 const (
-	// DefaultFirstFrameWatchdog is the default server-side deadline waiting for the first encoded frame.
 	DefaultFirstFrameWatchdog = 3 * time.Second
-	// DefaultCaptureInitTimeout is the default capture initialization deadline.
 	DefaultCaptureInitTimeout = 5 * time.Second
 )
 
-// VideoPresetConfig defines target FPS, max dimension, and bitrate for a stream tier.
 type VideoPresetConfig struct {
 	FPS         int
 	MaxDim      int
@@ -40,7 +37,6 @@ var videoPresets = map[string]VideoPresetConfig{
 	"preview": {FPS: 4, MaxDim: 640, BitrateKbps: 600},
 }
 
-// StreamControl allows live bitrate adaptation and on-demand IDR keyframe insertion.
 type StreamControl interface {
 	SetBitrate(kbps int)
 	ForceKeyframe()
@@ -75,8 +71,6 @@ func (c *ffmpegStreamControl) ForceKeyframe() {
 	}
 }
 
-// WaitFirstFrame waits until firstFrame closes, ctx terminates, or timeout elapses.
-// On timeout while ctx is still alive, it returns ErrCaptureStalled.
 func WaitFirstFrame(ctx context.Context, timeout time.Duration, firstFrame <-chan struct{}) error {
 	if timeout <= 0 {
 		select {
@@ -98,7 +92,6 @@ func WaitFirstFrame(ctx context.Context, timeout time.Duration, firstFrame <-cha
 	}
 }
 
-// ResolveVideoPreset normalizes a preset name ("ultra", "high", "medium", "low", "preview") and returns its config.
 func ResolveVideoPreset(name string) (string, VideoPresetConfig) {
 	key := strings.ToLower(strings.TrimSpace(name))
 	if cfg, ok := videoPresets[key]; ok {
@@ -107,7 +100,6 @@ func ResolveVideoPreset(name string) (string, VideoPresetConfig) {
 	return "high", videoPresets["high"]
 }
 
-// PresetRank returns an ordering rank for presets so WS adaptive stepping can enforce a ceiling.
 func PresetRank(name string) int {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "preview":
@@ -125,7 +117,6 @@ func PresetRank(name string) int {
 	}
 }
 
-// StepDownPreset returns the next lower quality tier if available.
 func StepDownPreset(cur string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(cur)) {
 	case "preview":
@@ -141,7 +132,6 @@ func StepDownPreset(cur string) (string, bool) {
 	}
 }
 
-// StepUpPreset returns the next higher quality tier if available.
 func StepUpPreset(cur string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(cur)) {
 	case "preview":
@@ -157,9 +147,6 @@ func StepUpPreset(cur string) (string, bool) {
 	}
 }
 
-// H264Chunk represents a single encoded access unit (keyframe or delta slice).
-// Data holds the Annex-B representation (with parameter sets prepended on keyframes) for v1/WebRTC,
-// while AVCCData/ParamSets/CodecDesc carry the v2 length-prefixed access unit and configuration metadata.
 type H264Chunk struct {
 	Data          []byte
 	Key           bool
@@ -170,7 +157,6 @@ type H264Chunk struct {
 	IdleHeartbeat bool
 }
 
-// H264Meta describes stream geometry and encoding parameters sent before video frames.
 type H264Meta struct {
 	Width         int     `json:"imageWidth"`
 	Height        int     `json:"imageHeight"`
@@ -185,8 +171,6 @@ type H264Meta struct {
 	Backend       string  `json:"backend"`
 }
 
-// AnnexBSplitter parses a raw H.264 Annex-B byte stream into access-unit chunks,
-// prepending cached SPS/PPS to IDR keyframes and also emitting 4-byte length-prefixed AVCC data.
 type AnnexBSplitter struct {
 	buf        []byte
 	sps        []byte
@@ -197,7 +181,6 @@ type AnnexBSplitter struct {
 	auHasSlice bool
 }
 
-// Push appends raw Annex-B bytes and invokes emit for each completed access unit.
 func (s *AnnexBSplitter) Push(p []byte, emit func(H264Chunk) error) error {
 	if len(p) == 0 {
 		return nil
@@ -207,7 +190,6 @@ func (s *AnnexBSplitter) Push(p []byte, emit func(H264Chunk) error) error {
 	for {
 		sc1, sc1Len := findStartCode(s.buf, offset)
 		if sc1 < 0 {
-			// Preserve up to 4 trailing bytes in case a start code spans chunks.
 			if len(s.buf)-offset > 4 {
 				offset = len(s.buf) - 4
 			}
@@ -240,7 +222,6 @@ func (s *AnnexBSplitter) compactBuf(offset int) {
 	s.buf = s.buf[:rem]
 }
 
-// Flush emits any trailing NAL / access unit buffered at EOF.
 func (s *AnnexBSplitter) Flush(emit func(H264Chunk) error) error {
 	if sc1, sc1Len := findStartCode(s.buf, 0); sc1 >= 0 && sc1+sc1Len < len(s.buf) {
 		nal := s.buf[sc1+sc1Len:]
@@ -253,8 +234,6 @@ func (s *AnnexBSplitter) Flush(emit func(H264Chunk) error) error {
 }
 
 func isFirstSliceOfFrame(nal []byte) bool {
-	// In H.264 slice_header(), first_mb_in_slice is unsigned Exp-Golomb coded.
-	// first_mb_in_slice == 0 encodes as a leading '1' bit (MSB 0x80) in byte 1.
 	return len(nal) <= 1 || (nal[1]&0x80) != 0
 }
 
@@ -264,25 +243,25 @@ func (s *AnnexBSplitter) handleNAL(nal []byte, emit func(H264Chunk) error) error
 	}
 	nalType := nal[0] & 0x1F
 	switch nalType {
-	case 7: // SPS
+	case 7:
 		if s.auHasSlice {
 			if err := s.flushAU(emit); err != nil {
 				return err
 			}
 		}
 		s.sps = append([]byte(nil), nal...)
-	case 8: // PPS
+	case 8:
 		if s.auHasSlice {
 			if err := s.flushAU(emit); err != nil {
 				return err
 			}
 		}
 		s.pps = append([]byte(nil), nal...)
-	case 9: // AUD: boundary between access units
+	case 9:
 		if s.auHasSlice {
 			return s.flushAU(emit)
 		}
-	case 5: // IDR slice
+	case 5:
 		if s.auHasSlice && isFirstSliceOfFrame(nal) {
 			if err := s.flushAU(emit); err != nil {
 				return err
@@ -300,7 +279,7 @@ func (s *AnnexBSplitter) handleNAL(nal []byte, emit func(H264Chunk) error) error
 		s.appendAnnexBNAL(nal)
 		s.appendAVCCNAL(nal)
 		s.auHasSlice = true
-	case 1: // Non-IDR slice
+	case 1:
 		if s.auHasSlice && isFirstSliceOfFrame(nal) {
 			if err := s.flushAU(emit); err != nil {
 				return err
@@ -313,7 +292,6 @@ func (s *AnnexBSplitter) handleNAL(nal []byte, emit func(H264Chunk) error) error
 		s.appendAVCCNAL(nal)
 		s.auHasSlice = true
 	default:
-		// SEI or other supplemental NALs attached to current AU if any.
 		if s.auHasSlice {
 			s.appendAnnexBNAL(nal)
 			s.appendAVCCNAL(nal)
@@ -386,9 +364,6 @@ func findStartCode(b []byte, from int) (idx int, length int) {
 	return -1, 0
 }
 
-// AnnexBToAVCC converts an Annex-B H.264 or HEVC access unit into 4-byte big-endian
-// length-prefixed AVCC/HVCC NALUs (slice/SEI NALUs only), extracting parameter sets
-// (H.264: SPS/PPS; HEVC: VPS/SPS/PPS) and reporting whether an IDR/IRAP slice is present.
 func AnnexBToAVCC(annexB []byte, isHEVC bool) (avcc []byte, paramSets [][]byte, hasIDR bool) {
 	if len(annexB) == 0 {
 		return nil, nil, false
@@ -413,7 +388,7 @@ func AnnexBToAVCC(annexB []byte, isHEVC bool) (avcc []byte, paramSets [][]byte, 
 					switch {
 					case nalType == 32 || nalType == 33 || nalType == 34:
 						paramSets = append(paramSets, append([]byte(nil), nal...))
-					case nalType == 35: // AUD
+					case nalType == 35:
 					default:
 						if nalType >= 16 && nalType <= 21 {
 							hasIDR = true
@@ -429,7 +404,7 @@ func AnnexBToAVCC(annexB []byte, isHEVC bool) (avcc []byte, paramSets [][]byte, 
 				switch nalType {
 				case 7, 8:
 					paramSets = append(paramSets, append([]byte(nil), nal...))
-				case 9: // AUD
+				case 9:
 				default:
 					if nalType == 5 {
 						hasIDR = true
@@ -449,8 +424,6 @@ func AnnexBToAVCC(annexB []byte, isHEVC bool) (avcc []byte, paramSets [][]byte, 
 	return avcc, paramSets, hasIDR
 }
 
-// avccToAnnexB converts 4-byte BE length-prefixed AVCC/HVCC access unit bytes into Annex-B,
-// prepending paramSets (each with a 4-byte start code) when provided.
 func avccToAnnexB(avcc []byte, paramSets [][]byte) []byte {
 	capHint := len(avcc)
 	for _, ps := range paramSets {
@@ -488,8 +461,6 @@ func stripLeadingStartCode(nal []byte) []byte {
 	return nal
 }
 
-// BuildAVCCConfig builds an ISO/IEC 14496-15 §5.3.3.1 AVCDecoderConfigurationRecord (avcC box)
-// and RFC 6381 codec string (e.g., "avc1.640028") from raw H.264 SPS and PPS NALUs.
 func BuildAVCCConfig(sps, pps []byte) ([]byte, string, error) {
 	sps = stripLeadingStartCode(sps)
 	pps = stripLeadingStartCode(pps)
@@ -510,24 +481,23 @@ func BuildAVCCConfig(sps, pps []byte) ([]byte, string, error) {
 
 	avcC := make([]byte, 0, 11+len(sps)+len(pps))
 	avcC = append(avcC,
-		0x01,          // configurationVersion
-		profileIDC,    // AVCProfileIndication
-		profileCompat, // profile_compatibility
-		levelIDC,      // AVCLevelIndication
-		0xFF,          // 6 reserved '1' bits + lengthSizeMinusOne (3 => 4-byte NAL length)
-		0xE1,          // 3 reserved '1' bits + numOfSequenceParameterSets (1)
+		0x01,
+		profileIDC,
+		profileCompat,
+		levelIDC,
+		0xFF,
+		0xE1,
 		byte(len(sps)>>8), byte(len(sps)),
 	)
 	avcC = append(avcC, sps...)
 	avcC = append(avcC,
-		0x01, // numOfPictureParameterSets (1)
+		0x01,
 		byte(len(pps)>>8), byte(len(pps)),
 	)
 	avcC = append(avcC, pps...)
 	return avcC, codecStr, nil
 }
 
-// ParseCodecStringFromAVCC derives an RFC 6381 "avc1.PPCCLL" codec string from an ISO BMFF avcC record.
 func ParseCodecStringFromAVCC(avcC []byte) (string, error) {
 	if len(avcC) < 4 || avcC[0] != 0x01 {
 		return "", errors.New("invalid avcC configuration record")
@@ -535,7 +505,6 @@ func ParseCodecStringFromAVCC(avcC []byte) (string, error) {
 	return fmt.Sprintf("avc1.%02X%02X%02X", avcC[1], avcC[2], avcC[3]), nil
 }
 
-// ParseCodecStringFromHVCC derives an RFC 6381 "hvc1.*" codec string from an ISO BMFF hvcC record.
 func ParseCodecStringFromHVCC(hvcC []byte) (string, error) {
 	if len(hvcC) < 13 || hvcC[0] != 0x01 {
 		return "", errors.New("invalid hvcC configuration record")
@@ -654,8 +623,6 @@ func (r *bitReader) readUE() (uint32, bool) {
 	return (uint32(1) << zeros) - 1 + suffix, true
 }
 
-// BuildHVCCConfig builds an ISO/IEC 14496-15 §8.3.3.1 HEVCDecoderConfigurationRecord (hvcC box)
-// and RFC 6381 codec string (e.g., "hvc1.1.6.L120.90") from raw HEVC VPS, SPS, and PPS NALUs.
 func BuildHVCCConfig(vps, sps, pps []byte) ([]byte, string, error) {
 	vps = stripLeadingStartCode(vps)
 	sps = stripLeadingStartCode(sps)
@@ -672,7 +639,7 @@ func BuildHVCCConfig(vps, sps, pps []byte) ([]byte, string, error) {
 
 	rbsp := removeEmulationPrevention(sps[2:])
 	br := &bitReader{data: rbsp}
-	if _, ok := br.readBits(4); !ok { // sps_video_parameter_set_id
+	if _, ok := br.readBits(4); !ok {
 		return nil, "", errors.New("hevc SPS truncated")
 	}
 	maxSubLayersMinus1, ok := br.readBits(3)
@@ -684,7 +651,6 @@ func BuildHVCCConfig(vps, sps, pps []byte) ([]byte, string, error) {
 		return nil, "", errors.New("hevc SPS truncated")
 	}
 
-	// profile_tier_level(1, maxSubLayersMinus1)
 	profileSpace, ok := br.readBits(2)
 	if !ok {
 		return nil, "", errors.New("hevc SPS missing profile_tier_level")
@@ -714,8 +680,7 @@ func BuildHVCCConfig(vps, sps, pps []byte) ([]byte, string, error) {
 		return nil, "", errors.New("hevc SPS missing level_idc")
 	}
 
-	// Optional sub-layer profile/level flags and chroma/bit-depth metadata.
-	chromaFormat := uint8(1) // default 4:2:0
+	chromaFormat := uint8(1)
 	bitDepthLumaMinus8 := uint8(0)
 	bitDepthChromaMinus8 := uint8(0)
 	if parseRest := func() bool {
@@ -754,7 +719,7 @@ func BuildHVCCConfig(vps, sps, pps []byte) ([]byte, string, error) {
 				}
 			}
 		}
-		if _, ok := br.readUE(); !ok { // sps_seq_parameter_set_id
+		if _, ok := br.readUE(); !ok {
 			return false
 		}
 		cf, ok := br.readUE()
@@ -763,14 +728,14 @@ func BuildHVCCConfig(vps, sps, pps []byte) ([]byte, string, error) {
 		}
 		chromaFormat = uint8(cf & 0x03)
 		if cf == 3 {
-			if _, ok := br.readBits(1); !ok { // separate_colour_plane_flag
+			if _, ok := br.readBits(1); !ok {
 				return false
 			}
 		}
-		if _, ok := br.readUE(); !ok { // pic_width_in_luma_samples
+		if _, ok := br.readUE(); !ok {
 			return false
 		}
-		if _, ok := br.readUE(); !ok { // pic_height_in_luma_samples
+		if _, ok := br.readUE(); !ok {
 			return false
 		}
 		confWin, ok := br.readBits(1)
@@ -796,7 +761,6 @@ func BuildHVCCConfig(vps, sps, pps []byte) ([]byte, string, error) {
 		bitDepthChromaMinus8 = uint8(bdChroma & 0x07)
 		return true
 	}; !parseRest() {
-		// Fall back to standard 4:2:0 8-bit defaults when SPS omits trailing fields.
 		chromaFormat = 1
 		bitDepthLumaMinus8 = 0
 		bitDepthChromaMinus8 = 0
@@ -821,24 +785,24 @@ func BuildHVCCConfig(vps, sps, pps []byte) ([]byte, string, error) {
 	}
 	hvcC := make([]byte, 0, totalLen)
 	hvcC = append(hvcC,
-		0x01, // configurationVersion
+		0x01,
 		byte((profileSpace<<6)|(tierFlag<<5)|(profileIDC&0x1F)),
 		byte(compatFlags>>24), byte(compatFlags>>16), byte(compatFlags>>8), byte(compatFlags),
 		constraints[0], constraints[1], constraints[2], constraints[3], constraints[4], constraints[5],
 		byte(levelIDC),
-		0xF0, 0x00, // min_spatial_segmentation_idc = 0
-		0xFC,                           // parallelismType = 0
-		0xFC|(chromaFormat&0x03),       // chromaFormat
-		0xF8|(bitDepthLumaMinus8&0x07), // bitDepthLumaMinus8
+		0xF0, 0x00,
+		0xFC,
+		0xFC|(chromaFormat&0x03),
+		0xF8|(bitDepthLumaMinus8&0x07),
 		0xF8|(bitDepthChromaMinus8&0x07),
-		0x00, 0x00, // avgFrameRate = 0
-		byte(((maxSubLayersMinus1+1)&0x07)<<3)|byte((temporalIDNesting&0x01)<<2)|0x03, // numTemporalLayers, temporalIdNested, lengthSizeMinusOne=3
+		0x00, 0x00,
+		byte(((maxSubLayersMinus1+1)&0x07)<<3)|byte((temporalIDNesting&0x01)<<2)|0x03,
 		byte(len(arrays)),
 	)
 	for _, a := range arrays {
 		hvcC = append(hvcC,
-			0x80|(a.nalType&0x3F), // array_completeness=1 | nal_unit_type
-			0x00, 0x01,            // numNalus = 1
+			0x80|(a.nalType&0x3F),
+			0x00, 0x01,
 			byte(len(a.data)>>8), byte(len(a.data)),
 		)
 		hvcC = append(hvcC, a.data...)
@@ -848,7 +812,6 @@ func BuildHVCCConfig(vps, sps, pps []byte) ([]byte, string, error) {
 	return hvcC, codecStr, nil
 }
 
-// StartH264Stream captures the local desktop as an Annex-B H.264 stream until ctx is cancelled.
 func (e *Engine) StartH264Stream(
 	ctx context.Context,
 	preset string,
@@ -858,7 +821,6 @@ func (e *Engine) StartH264Stream(
 	return e.StartVideoStream(ctx, preset, "h264", onMeta, nil, onChunk)
 }
 
-// NormalizeVideoCodec normalizes a requested codec name ("hevc" or "h264").
 func NormalizeVideoCodec(codec string) string {
 	switch strings.ToLower(strings.TrimSpace(codec)) {
 	case "hevc", "h265", "h.265":
@@ -868,9 +830,6 @@ func NormalizeVideoCodec(codec string) string {
 	}
 }
 
-// StartVideoStream captures the local desktop as an Annex-B (and AVCC/HVCC) H.264 or HEVC stream,
-// preferring native ScreenCaptureKit + VideoToolbox on macOS and falling back to ffmpeg.
-// onMeta is emitted strictly AFTER capture initialization succeeds (never before bh_sck_start or ffmpeg start).
 func (e *Engine) StartVideoStream(
 	ctx context.Context,
 	preset string,
@@ -885,7 +844,6 @@ func (e *Engine) StartVideoStream(
 	if e.isScreenRecordingDenied(ctx) {
 		return ErrScreenRecordingDenied
 	}
-	// On-demand wake: only block waiting 450ms when macOS reports the display is actually asleep.
 	if macDisplayIsAsleep() {
 		e.wakeMacDisplay(true)
 	}
@@ -896,7 +854,6 @@ func (e *Engine) StartVideoStream(
 	codecName := NormalizeVideoCodec(codec)
 	srcW, srcH, bounds, ok := mainDisplayMetricsWithEnv(ctx, e.Env())
 	if !ok {
-		// On virtual Linux displays, prefer the configured virtual screen resolution if available.
 		if e.vm != nil {
 			vst := e.vm.Status()
 			if vst.Virtual {
@@ -1001,7 +958,6 @@ func (e *Engine) StartVideoStream(
 		if emitted > 0 || err == nil {
 			return err
 		}
-		// Propagate ScreenCaptureKit permission errors or capture interruption directly.
 		lower := strings.ToLower(err.Error())
 		if IsScreenRecordingDeniedError(err) || strings.Contains(lower, "declined") || strings.Contains(lower, "permission") {
 			e.recordScreenRecording("denied")
@@ -1138,8 +1094,6 @@ func buildFFmpegH264ArgsForOS(goos, encoder string, env []string, srcW, srcH, w,
 		fpsVal = 30
 	}
 	fps := strconv.Itoa(fpsVal)
-	// 1-second GOP keeps drop/late-join recovery <=1s on ffmpeg backends where
-	// on-demand ForceKeyframe is not supported.
 	gop := strconv.Itoa(fpsVal)
 	kbps := strconv.Itoa(cfg.BitrateKbps)
 	maxKbps := strconv.Itoa((cfg.BitrateKbps * 15) / 10)
@@ -1248,9 +1202,6 @@ func buildFFmpegH264ArgsForOS(goos, encoder string, env []string, srcW, srcH, w,
 			"-bufsize", kbps+"k",
 		)
 	default:
-		// Constrained VBR (CRF/CQ + VBV ceiling) for libx264 and h264_nvenc keeps
-		// static desktops lightweight instead of pumping full ABR bitrate every GOP,
-		// while capping motion bursts cleanly within cfg.BitrateKbps.
 		args = append(args,
 			"-maxrate", kbps+"k",
 			"-bufsize", kbps+"k",

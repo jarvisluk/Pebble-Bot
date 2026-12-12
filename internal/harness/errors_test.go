@@ -19,7 +19,6 @@ func TestClassifyErrorTransientAndRetryabilityMatrix(t *testing.T) {
 		wantRetryable      bool
 		wantTransientRetry bool
 	}{
-		// Usage limit / rate limit / 429 / 529 / overloaded
 		{
 			name:               "http_429_too_many_requests",
 			err:                errors.New("HTTP 429 Too Many Requests"),
@@ -57,7 +56,6 @@ func TestClassifyErrorTransientAndRetryabilityMatrix(t *testing.T) {
 			wantTransientRetry: true,
 		},
 
-		// Transient 502 / 503 / 504 / network transport errors
 		{
 			name:               "http_502_bad_gateway",
 			err:                errors.New("upstream returned HTTP 502 Bad Gateway"),
@@ -137,7 +135,6 @@ func TestClassifyErrorTransientAndRetryabilityMatrix(t *testing.T) {
 			wantTransientRetry: true,
 		},
 
-		// Timeouts MUST remain ErrorKindTimeout and NOT IsTransientRetryable()
 		{
 			name:               "context_deadline_exceeded",
 			err:                context.DeadlineExceeded,
@@ -153,7 +150,6 @@ func TestClassifyErrorTransientAndRetryabilityMatrix(t *testing.T) {
 			wantTransientRetry: false,
 		},
 
-		// Auth, cancelled, and non-retryable runtime errors
 		{
 			name:               "auth_401",
 			err:                errors.New("HTTP 401 Unauthorized"),
@@ -176,7 +172,6 @@ func TestClassifyErrorTransientAndRetryabilityMatrix(t *testing.T) {
 			wantTransientRetry: false,
 		},
 
-		// Boundary false-positive checks for 502/503/504/529
 		{
 			name:               "boundary_line_502",
 			err:                errors.New("syntax error on line 502 of main.go"),

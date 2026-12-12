@@ -1,7 +1,5 @@
 import SwiftUI
 
-// MARK: 通用小件
-
 struct PressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.scaleEffect(configuration.isPressed ? 0.97 : 1)
@@ -23,7 +21,6 @@ struct Tag: View {
     }
 }
 
-/// 表单内的错误 / 成功提示。
 struct StatusText: View {
     @Environment(\.palette) private var p
     var text: String
@@ -53,7 +50,6 @@ extension View {
     }
 }
 
-/// 简单的换行流式布局。
 struct FlowLayout: Layout {
     var spacing: CGFloat = 8
 
@@ -82,7 +78,6 @@ struct FlowLayout: Layout {
     }
 }
 
-/// 跨平台分段选择器：iOS 与 macOS 共用同一套全宽胶囊分段样式。
 struct HubSegmentedPicker<Selection: Hashable>: View {
     @Environment(\.palette) private var p
     @Binding var selection: Selection
@@ -121,7 +116,6 @@ struct HubSegmentedPicker<Selection: Hashable>: View {
     }
 }
 
-/// 跨平台表单弹出选择器：两端统一 `标签 + 当前值 ⌄` 无边框行样式。
 struct HubMenuPicker<Selection: Hashable>: View {
     @Environment(\.palette) private var p
     var title: String
@@ -168,9 +162,6 @@ struct HubMenuPicker<Selection: Hashable>: View {
     }
 }
 
-/// 跨平台无缝弹窗与 Inspector 顶栏外壳：
-/// - iOS / iPadOS：使用原生 `NavigationStack` + `.toolbar`，获得系统原生顶栏与按钮形态（含 iOS 26 Liquid Glass）。
-/// - macOS：保留顶部一体化栏位（避免系统把模态操作压到底部灰条），在 macOS 26+ 使用原生 `.safeAreaBar` + `.scrollEdgeEffectStyle(.soft, for: .top)` 让滚动内容柔和渐隐穿过顶栏。
 struct HubSheetScaffold<Content: View>: View {
     @Environment(\.palette) private var p
     var title: String
@@ -292,9 +283,6 @@ struct HubSheetScaffold<Content: View>: View {
 }
 
 extension View {
-    /// 原生浮栏边缘容器：
-    /// - iOS 26+ / macOS 26+：使用原生 `.safeAreaBar` + `.scrollEdgeEffectStyle(.soft)`，滚动内容柔和渐隐穿过栏位。
-    /// - 旧系统回退：使用 `.safeAreaInset`；传入 `fadeColor` 时附带从底色到透明的柔和渐变。
     @ViewBuilder
     func hubSafeAreaBar<Bar: View>(
         edge: VerticalEdge,
@@ -332,7 +320,6 @@ extension View {
     }
 }
 
-/// 跨平台胶囊搜索框（支持 macOS `Cmd+K` 聚焦通知）。
 struct HubSearchBar: View {
     @Environment(\.palette) private var p
     @Binding var text: String
@@ -382,9 +369,6 @@ struct HubSearchBar: View {
     }
 }
 
-/// 跨平台高对比度主操作胶囊按钮（深色白底黑字 / 浅色黑底白字）。
-/// 按钮加载态：保留原按钮与标题占位，仅隐藏标题并原位叠加转圈。
-/// 禁止把按钮整体替换为裸 `ProgressView`，否则胶囊 / 工具栏项会塌陷变形、宽度跳动。
 struct HubLoadingLabel<Label: View>: View {
     var loading: Bool
     @ViewBuilder var label: () -> Label

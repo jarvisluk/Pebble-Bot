@@ -137,11 +137,6 @@ function parseSettingsTab(raw: string): SettingsTab | null {
   return null;
 }
 
-/**
- * Parses a Web UI URL hash (`#/<path>[?<query>]`) into a typed route object.
- * Never reads authentication tokens or credentials from the hash or query string.
- * Returns null for empty or unrecognized hashes.
- */
 export function parseHashRoute(hash: string): HashRoute | null {
   if (typeof hash !== 'string') return null;
   const trimmed = hash.trim();

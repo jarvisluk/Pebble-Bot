@@ -12,15 +12,12 @@ import (
 	"bot-hub/internal/project"
 )
 
-// ProjectInitialMount optionally binds an existing Hub or remote node workspace
-// during project registration (POST /api/projects).
 type ProjectInitialMount struct {
 	NodeID      string `json:"nodeId,omitempty"`
 	WorkspaceID string `json:"workspaceId,omitempty"`
 	Path        string `json:"path,omitempty"`
 }
 
-// ProjectAddRequest registers a new synced Git project with the Hub.
 type ProjectAddRequest struct {
 	ID            string                  `json:"id"`
 	Name          string                  `json:"name,omitempty"`
@@ -32,7 +29,6 @@ type ProjectAddRequest struct {
 	InitialMount  *ProjectInitialMount    `json:"initialMount,omitempty"`
 }
 
-// ProjectRelayPatch applies partial updates to a project's relay settings.
 type ProjectRelayPatch struct {
 	Mode         *string `json:"mode,omitempty"`
 	URL          *string `json:"url,omitempty"`
@@ -40,12 +36,10 @@ type ProjectRelayPatch struct {
 	CredEnvVar   *string `json:"credEnvVar,omitempty"`
 }
 
-// IsEmpty reports whether no relay fields are set.
 func (p *ProjectRelayPatch) IsEmpty() bool {
 	return p == nil || (p.Mode == nil && p.URL == nil && p.RefNamespace == nil && p.CredEnvVar == nil)
 }
 
-// ProjectUpstreamPatch applies partial updates to a project's read-only upstream mirror settings.
 type ProjectUpstreamPatch struct {
 	URL         *string `json:"url,omitempty"`
 	MirrorFetch *bool   `json:"mirrorFetch,omitempty"`
@@ -53,12 +47,10 @@ type ProjectUpstreamPatch struct {
 	CredEnvVar  *string `json:"credEnvVar,omitempty"`
 }
 
-// IsEmpty reports whether no upstream fields are set.
 func (p *ProjectUpstreamPatch) IsEmpty() bool {
 	return p == nil || (p.URL == nil && p.MirrorFetch == nil && p.IntervalSec == nil && p.CredEnvVar == nil)
 }
 
-// ProjectSyncPatch applies partial updates to a project's node sync policy.
 type ProjectSyncPatch struct {
 	AutoPush        *bool   `json:"autoPush,omitempty"`
 	AutoFetch       *bool   `json:"autoFetch,omitempty"`
@@ -67,12 +59,10 @@ type ProjectSyncPatch struct {
 	AutoFastForward *string `json:"autoFastForward,omitempty"`
 }
 
-// IsEmpty reports whether no sync policy fields are set.
 func (p *ProjectSyncPatch) IsEmpty() bool {
 	return p == nil || (p.AutoPush == nil && p.AutoFetch == nil && p.IntervalSec == nil && p.ShadowWIP == nil && p.AutoFastForward == nil)
 }
 
-// ProjectUpdateRequest applies partial updates to an existing project (PATCH /api/projects/{id}).
 type ProjectUpdateRequest struct {
 	Name          *string               `json:"name,omitempty"`
 	Description   *string               `json:"description,omitempty"`
@@ -82,7 +72,6 @@ type ProjectUpdateRequest struct {
 	Sync          *ProjectSyncPatch     `json:"sync,omitempty"`
 }
 
-// IsEmpty reports whether no update fields are specified.
 func (r ProjectUpdateRequest) IsEmpty() bool {
 	return r.Name == nil &&
 		r.Description == nil &&
@@ -92,7 +81,6 @@ func (r ProjectUpdateRequest) IsEmpty() bool {
 		r.Sync.IsEmpty()
 }
 
-// ProjectAttachRequest binds an existing Hub directory or remote node workspace to a project.
 type ProjectAttachRequest struct {
 	NodeID          string `json:"nodeId,omitempty"`
 	WorkspaceID     string `json:"workspaceId,omitempty"`
@@ -102,7 +90,6 @@ type ProjectAttachRequest struct {
 	ShadowWIP       *bool  `json:"shadowWip,omitempty"`
 }
 
-// ProjectCheckoutRequest clones/checks out a project onto the Hub or a target remote node.
 type ProjectCheckoutRequest struct {
 	NodeID            string `json:"nodeId,omitempty"`
 	TargetDir         string `json:"targetDir"`
@@ -113,7 +100,6 @@ type ProjectCheckoutRequest struct {
 	RegisterWorkspace *bool  `json:"registerWorkspace,omitempty"`
 }
 
-// ProjectSyncRequest triggers immediate upstream/node history sync for a project.
 type ProjectSyncRequest struct {
 	NodeIDs         []string `json:"nodeIds,omitempty"`
 	Direction       string   `json:"direction,omitempty"`
@@ -121,20 +107,17 @@ type ProjectSyncRequest struct {
 	AutoFastForward string   `json:"autoFastForward,omitempty"`
 }
 
-// ProjectLogRequest specifies the ref and commit limit for GET /api/projects/{id}/log.
 type ProjectLogRequest struct {
 	Ref   string
 	Limit int
 }
 
-// ProjectDiffRequest specifies two refs and an optional size cap for GET /api/projects/{id}/diff.
 type ProjectDiffRequest struct {
 	From     string
 	To       string
 	MaxBytes int
 }
 
-// ProjectMountView represents a single Hub or remote node workspace mounted to a project.
 type ProjectMountView struct {
 	NodeID        string `json:"nodeId"`
 	NodeName      string `json:"nodeName,omitempty"`
@@ -148,25 +131,21 @@ type ProjectMountView struct {
 	LastError     string `json:"lastError,omitempty"`
 }
 
-// ProjectView is the combined config, mount list, and mirror snapshot returned by project endpoints.
 type ProjectView struct {
 	Config project.ProjectConfig `json:"config"`
 	Mounts []ProjectMountView    `json:"mounts"`
 	Mirror *project.MirrorStatus `json:"mirror,omitempty"`
 }
 
-// ProjectListResponse is the response shape for GET /api/projects.
 type ProjectListResponse struct {
 	Projects []ProjectView `json:"projects"`
 }
 
-// ProjectCheckoutResponse is the response shape for POST /api/projects/{id}/checkout.
 type ProjectCheckoutResponse struct {
 	project.CheckoutResult
 	WorkspaceID string `json:"workspaceId,omitempty"`
 }
 
-// ProjectNodeSyncResult captures per-node push/fetch output inside ProjectSyncResponse.
 type ProjectNodeSyncResult struct {
 	NodeID string               `json:"nodeId"`
 	OK     bool                 `json:"ok"`
@@ -175,14 +154,12 @@ type ProjectNodeSyncResult struct {
 	Error  string               `json:"error,omitempty"`
 }
 
-// ProjectSyncResponse is the response shape for POST /api/projects/{id}/sync.
 type ProjectSyncResponse struct {
 	ProjectID string                       `json:"projectId"`
 	Upstream  *project.UpstreamFetchResult `json:"upstream,omitempty"`
 	Nodes     []ProjectNodeSyncResult      `json:"nodes"`
 }
 
-// ProjectLogResponse is the response shape for GET /api/projects/{id}/log.
 type ProjectLogResponse struct {
 	ProjectID string               `json:"projectId"`
 	Ref       string               `json:"ref"`

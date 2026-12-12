@@ -10,7 +10,6 @@ import (
 	"bot-hub/internal/desktop"
 )
 
-// Binary wire protocol v2 constants (docs/remote-desktop-v2.md section 4.1 & 4.2).
 const (
 	V2WireVersion    uint8 = 0x02
 	V2FrameHeaderLen       = 36
@@ -30,7 +29,6 @@ const (
 	V2FlagIdleHeartbeat  uint8 = 0x10
 )
 
-// Structured error codes shared across Go Hub and all clients (docs/remote-desktop-v2.md section 4.4).
 const (
 	ErrCodeScreenRecordingDenied = "screen_recording_denied"
 	ErrCodeAccessibilityDenied   = "accessibility_denied"
@@ -47,7 +45,6 @@ const (
 	ErrCodePeerControlDisabled   = "peer_control_disabled"
 )
 
-// Wire decode/encode sentinel errors for programmatic inspection.
 var (
 	ErrV2TruncatedHeader       = errors.New("desktop v2 frame truncated: shorter than 36-byte header")
 	ErrV2InvalidVersion        = errors.New("desktop v2 frame has unsupported wire version")
@@ -60,10 +57,9 @@ var (
 	ErrV2InvalidVideoPayload   = errors.New("desktop v2 video frame AVCC/HVCC payload is malformed")
 )
 
-// V2ErrorDescriptor defines the canonical metadata for a structured desktop v2 error code.
 type V2ErrorDescriptor struct {
 	Code           string
-	Producer       string // "server" or "client"
+	Producer       string
 	I18nKey        string
 	Retryable      bool
 	DefaultMessage string
@@ -171,20 +167,17 @@ var v2ErrorByCode = func() map[string]V2ErrorDescriptor {
 	return m
 }()
 
-// V2ErrorDescriptors returns a copy of all 13 canonical desktop v2 error descriptors.
 func V2ErrorDescriptors() []V2ErrorDescriptor {
 	out := make([]V2ErrorDescriptor, len(v2ErrorCatalog))
 	copy(out, v2ErrorCatalog)
 	return out
 }
 
-// LookupV2Error returns the canonical descriptor for a structured error code.
 func LookupV2Error(code string) (V2ErrorDescriptor, bool) {
 	d, ok := v2ErrorByCode[strings.TrimSpace(code)]
 	return d, ok
 }
 
-// V2ErrorMessage returns the canonical English message for a structured error code.
 func V2ErrorMessage(code string) string {
 	if d, ok := LookupV2Error(code); ok {
 		return d.DefaultMessage
@@ -192,7 +185,6 @@ func V2ErrorMessage(code string) string {
 	return "Desktop stream error."
 }
 
-// V2ErrorRetryable reports whether a structured error code is retryable by default.
 func V2ErrorRetryable(code string) bool {
 	if d, ok := LookupV2Error(code); ok {
 		return d.Retryable
@@ -200,7 +192,6 @@ func V2ErrorRetryable(code string) bool {
 	return true
 }
 
-// NewV2ErrorMsg builds a typed v2 JSON error message with canonical English fallback copy.
 func NewV2ErrorMsg(code, detail string) V2ErrorMsg {
 	msg := strings.TrimSpace(detail)
 	if msg == "" {
@@ -214,7 +205,6 @@ func NewV2ErrorMsg(code, detail string) V2ErrorMsg {
 	}
 }
 
-// V2CodecName maps a wire codec identifier to its JSON string representation.
 func V2CodecName(codec uint8) string {
 	switch codec {
 	case V2CodecH264:
@@ -228,7 +218,6 @@ func V2CodecName(codec uint8) string {
 	}
 }
 
-// V2CodecFromName parses a JSON/query codec name into its wire codec identifier.
 func V2CodecFromName(name string) (uint8, bool) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "h264", "avc":
@@ -242,8 +231,6 @@ func V2CodecFromName(name string) (uint8, bool) {
 	}
 }
 
-// V2FrameHeader represents the fixed 36-byte big-endian binary header prefixed to
-// every binary WebSocket frame on /api/desktop/v2/video/ws.
 type V2FrameHeader struct {
 	Version     uint8
 	MsgType     uint8
@@ -288,8 +275,6 @@ func validateV2HeaderFields(h V2FrameHeader) error {
 	return nil
 }
 
-// EncodeV2FrameHeader writes the 36-byte big-endian v2 header into dst.
-// If h.Version is zero it defaults to V2WireVersion. Reserved bytes are always written as 0x0000.
 func EncodeV2FrameHeader(dst []byte, h V2FrameHeader) error {
 	if len(dst) < V2FrameHeaderLen {
 		return fmt.Errorf("desktop v2 header buffer too small: %d < %d", len(dst), V2FrameHeaderLen)
@@ -305,7 +290,7 @@ func EncodeV2FrameHeader(dst []byte, h V2FrameHeader) error {
 	dst[2] = h.Codec
 	dst[3] = h.Flags
 	binary.BigEndian.PutUint16(dst[4:6], h.StreamEpoch)
-	binary.BigEndian.PutUint16(dst[6:8], 0) // reserved: encoders always write 0x0000
+	binary.BigEndian.PutUint16(dst[6:8], 0)
 	binary.BigEndian.PutUint64(dst[8:16], h.PTSUs)
 	binary.BigEndian.PutUint32(dst[16:20], h.Seq)
 	binary.BigEndian.PutUint32(dst[20:24], h.PayloadLen)
@@ -318,8 +303,6 @@ func EncodeV2FrameHeader(dst []byte, h V2FrameHeader) error {
 	return nil
 }
 
-// DecodeV2FrameHeader parses and validates the 36-byte big-endian v2 header from raw.
-// Non-zero reserved bytes are ignored for forward compatibility and recorded in Reserved.
 func DecodeV2FrameHeader(raw []byte) (V2FrameHeader, error) {
 	if len(raw) < V2FrameHeaderLen {
 		return V2FrameHeader{}, fmt.Errorf("%w: len=%d", ErrV2TruncatedHeader, len(raw))
@@ -347,7 +330,6 @@ func DecodeV2FrameHeader(raw []byte) (V2FrameHeader, error) {
 	return h, nil
 }
 
-// EncodeV2Frame encodes a complete binary v2 WebSocket frame (36-byte header + payload).
 func EncodeV2Frame(h V2FrameHeader, payload []byte) ([]byte, error) {
 	if uint64(len(payload)) > math.MaxUint32 {
 		return nil, fmt.Errorf("%w: payload too large (%d bytes)", ErrV2PayloadLengthMismatch, len(payload))
@@ -364,8 +346,6 @@ func EncodeV2Frame(h V2FrameHeader, payload []byte) ([]byte, error) {
 	return buf, nil
 }
 
-// DecodeV2Frame parses a complete binary v2 WebSocket message and verifies that
-// len(msg) == 36 + header.PayloadLen. The returned payload slices msg directly.
 func DecodeV2Frame(msg []byte) (V2FrameHeader, []byte, error) {
 	h, err := DecodeV2FrameHeader(msg)
 	if err != nil {
@@ -378,20 +358,17 @@ func DecodeV2Frame(msg []byte) (V2FrameHeader, []byte, error) {
 	return h, msg[V2FrameHeaderLen:], nil
 }
 
-// V2ParamSet holds one raw codec parameter set NALU (without Annex-B start code or 4B length prefix).
 type V2ParamSet struct {
 	NALType uint8
 	Data    []byte
 }
 
-// V2CodecConfig carries the explicit decoder configuration sent in msgType=0x01 frames.
 type V2CodecConfig struct {
 	CodecStr    string
-	Description []byte // Optional ISO BMFF avcC or hvcC box for WebCodecs VideoDecoder.configure.
+	Description []byte
 	ParamSets   []V2ParamSet
 }
 
-// EncodeV2CodecConfig serializes cfg into the msgType=0x01 binary payload format.
 func EncodeV2CodecConfig(cfg V2CodecConfig) ([]byte, error) {
 	if len(cfg.CodecStr) == 0 || len(cfg.CodecStr) > math.MaxUint8 {
 		return nil, fmt.Errorf("%w: codecStr length %d out of range [1,255]", ErrV2InvalidCodecConfig, len(cfg.CodecStr))
@@ -429,7 +406,6 @@ func EncodeV2CodecConfig(cfg V2CodecConfig) ([]byte, error) {
 	return out, nil
 }
 
-// DecodeV2CodecConfig parses a msgType=0x01 binary payload with strict bounds validation.
 func DecodeV2CodecConfig(payload []byte) (V2CodecConfig, error) {
 	off := 0
 	if len(payload) < 1 {
@@ -489,7 +465,6 @@ func DecodeV2CodecConfig(payload []byte) (V2CodecConfig, error) {
 	}, nil
 }
 
-// BuildV2CodecConfigFrame encodes a complete msgType=0x01 binary WebSocket message.
 func BuildV2CodecConfigFrame(h V2FrameHeader, cfg V2CodecConfig) ([]byte, error) {
 	payload, err := EncodeV2CodecConfig(cfg)
 	if err != nil {
@@ -501,7 +476,6 @@ func BuildV2CodecConfigFrame(h V2FrameHeader, cfg V2CodecConfig) ([]byte, error)
 	return EncodeV2Frame(h, payload)
 }
 
-// EncodeV2AVCCPayload packs raw NALUs into 4-byte big-endian length-prefixed AVCC/HVCC format.
 func EncodeV2AVCCPayload(nalus [][]byte) ([]byte, error) {
 	if len(nalus) == 0 {
 		return nil, fmt.Errorf("%w: empty NALU list", ErrV2InvalidVideoPayload)
@@ -526,8 +500,6 @@ func EncodeV2AVCCPayload(nalus [][]byte) ([]byte, error) {
 	return out, nil
 }
 
-// ParseV2AVCCPayload splits and validates a 4-byte big-endian length-prefixed AVCC/HVCC access unit.
-// Returned NALU slices alias payload without copying.
 func ParseV2AVCCPayload(payload []byte) ([][]byte, error) {
 	if len(payload) == 0 {
 		return nil, fmt.Errorf("%w: empty video payload", ErrV2InvalidVideoPayload)
@@ -552,7 +524,6 @@ func ParseV2AVCCPayload(payload []byte) ([][]byte, error) {
 	return nalus, nil
 }
 
-// BuildV2VideoFrame encodes a complete msgType=0x02 AVCC/HVCC video frame after validating the NALU framing.
 func BuildV2VideoFrame(h V2FrameHeader, avccPayload []byte) ([]byte, error) {
 	if _, err := ParseV2AVCCPayload(avccPayload); err != nil {
 		return nil, err
@@ -562,7 +533,6 @@ func BuildV2VideoFrame(h V2FrameHeader, avccPayload []byte) ([]byte, error) {
 	return EncodeV2Frame(h, avccPayload)
 }
 
-// V2StillJPEGParams describes a StillJPEG binary frame (msgType=0x03, codec=0x03).
 type V2StillJPEGParams struct {
 	StreamEpoch uint16
 	Seq         uint32
@@ -577,9 +547,6 @@ type V2StillJPEGParams struct {
 	JPEG        []byte
 }
 
-// BuildV2StillJPEGFrame builds a binary StillJPEG frame with complete display geometry.
-// If LogicalW or LogicalH is omitted (0), it falls back to pixel Width/Height so the
-// header always carries valid pointer-mapping dimensions.
 func BuildV2StillJPEGFrame(p V2StillJPEGParams) ([]byte, error) {
 	if len(p.JPEG) == 0 {
 		return nil, fmt.Errorf("%w: empty JPEG payload", ErrV2PayloadLengthMismatch)
@@ -610,69 +577,59 @@ func BuildV2StillJPEGFrame(p V2StillJPEGParams) ([]byte, error) {
 	return EncodeV2Frame(h, p.JPEG)
 }
 
-// --- Video WS JSON messages (/api/desktop/v2/video/ws) ---
-
-// V2VideoReadyMsg is sent by the server when capture starts or streamEpoch advances.
 type V2VideoReadyMsg struct {
-	Type           string `json:"type"` // "video_ready"
+	Type           string `json:"type"`
 	StreamEpoch    uint16 `json:"streamEpoch"`
-	Codec          string `json:"codec"`          // "hevc" | "h264" | "jpeg"
-	Preset         string `json:"preset"`         // "ultra" | "high" | "medium" | "low" | "preview"
+	Codec          string `json:"codec"`
+	Preset         string `json:"preset"`
 	FPS            int    `json:"fps"`
 	BitrateKbps    int    `json:"bitrateKbps"`
 	Backend        string `json:"backend,omitempty"`
-	TransportClass string `json:"transportClass,omitempty"` // "lan" | "tailscale" | "tailcat" | "wan"
+	TransportClass string `json:"transportClass,omitempty"`
 }
 
-// V2VideoQoSMsg reports adaptive QoS bitrate/fps/preset changes on the active stream.
 type V2VideoQoSMsg struct {
-	Type        string `json:"type"` // "video_qos"
+	Type        string `json:"type"`
 	StreamEpoch uint16 `json:"streamEpoch"`
 	Preset      string `json:"preset"`
 	FPS         int    `json:"fps"`
 	BitrateKbps int    `json:"bitrateKbps"`
 }
 
-// V2TargetStateMsg reports target availability/power/permission state changes.
 type V2TargetStateMsg struct {
-	Type   string `json:"type"` // "target_state"
+	Type   string `json:"type"`
 	Target string `json:"target"`
-	State  string `json:"state"` // "live" | "frozen" | "stopped" | "offline" | "permission_denied"
+	State  string `json:"state"`
 	Code   string `json:"code"`
 	Error  string `json:"error"`
 }
 
-// V2ErrorMsg carries a structured desktop v2 error over either WS channel.
 type V2ErrorMsg struct {
-	Type      string `json:"type"` // "error"
+	Type      string `json:"type"`
 	Code      string `json:"code"`
 	Error     string `json:"error"`
 	Retryable bool   `json:"retryable"`
 }
 
-// V2PingMsg is an application-level ping sent by clients over either WS channel.
 type V2PingMsg struct {
-	Type string `json:"type"` // "ping"
+	Type string `json:"type"`
 	TS   int64  `json:"ts"`
 }
 
-// V2PongMsg is the server response to V2PingMsg.
 type V2PongMsg struct {
-	Type string `json:"type"` // "pong"
+	Type string `json:"type"`
 	TS   int64  `json:"ts"`
 }
 
-// V2ProfileMsg requests a video quality preset or viewport cap update.
 type V2ProfileMsg struct {
-	Type      string `json:"type"` // "profile"
+	Type      string `json:"type"`
 	Preset    string `json:"preset"`
 	MaxWidth  int    `json:"maxWidth,omitempty"`
 	MaxHeight int    `json:"maxHeight,omitempty"`
 }
 
-// V2QoSFeedbackMsg reports client-observed decode and network metrics for adaptive QoS.
 type V2QoSFeedbackMsg struct {
-	Type          string  `json:"type"` // "qos_feedback"
+	Type          string  `json:"type"`
 	RTTMs         float64 `json:"rttMs,omitempty"`
 	DecodeMs      float64 `json:"decodeMs,omitempty"`
 	DecodedFPS    float64 `json:"decodedFps,omitempty"`
@@ -680,9 +637,8 @@ type V2QoSFeedbackMsg struct {
 	QueueDepth    int     `json:"queueDepth,omitempty"`
 }
 
-// V2VideoClientMsg decodes any client-to-server JSON command on /api/desktop/v2/video/ws.
 type V2VideoClientMsg struct {
-	Type          string  `json:"type"` // "keyframe" | "profile" | "qos_feedback" | "pause" | "resume" | "ping"
+	Type          string  `json:"type"`
 	Preset        string  `json:"preset,omitempty"`
 	MaxWidth      int     `json:"maxWidth,omitempty"`
 	MaxHeight     int     `json:"maxHeight,omitempty"`
@@ -694,9 +650,6 @@ type V2VideoClientMsg struct {
 	TS            int64   `json:"ts,omitempty"`
 }
 
-// --- Control & Input WS JSON messages (/api/desktop/v2/control/ws) ---
-
-// V2DisplayMetrics describes the logical and pixel coordinate space of the target display.
 type V2DisplayMetrics struct {
 	LogicalX      float64 `json:"logicalX"`
 	LogicalY      float64 `json:"logicalY"`
@@ -706,21 +659,18 @@ type V2DisplayMetrics struct {
 	PixelHeight   int     `json:"pixelHeight"`
 }
 
-// V2PermissionsState describes OS desktop permission states on the target host.
 type V2PermissionsState struct {
-	ScreenRecording string `json:"screenRecording"` // "granted" | "denied" | "not_determined" | "unsupported"
+	ScreenRecording string `json:"screenRecording"`
 	Accessibility   string `json:"accessibility"`
 }
 
-// V2ScreenState describes screen ownership state (idle/user/bot).
 type V2ScreenState struct {
 	Target string `json:"target"`
 	Owner  string `json:"owner"`
 }
 
-// V2ControlHelloMsg is emitted immediately when /api/desktop/v2/control/ws connects.
 type V2ControlHelloMsg struct {
-	Type            string             `json:"type"` // "hello"
+	Type            string             `json:"type"`
 	Target          string             `json:"target"`
 	CanonicalTarget string             `json:"canonicalTarget"`
 	Platform        string             `json:"platform"`
@@ -731,9 +681,8 @@ type V2ControlHelloMsg struct {
 	Screen          V2ScreenState      `json:"screen"`
 }
 
-// V2DisplayMetricsMsg pushes live display geometry changes on /api/desktop/v2/control/ws.
 type V2DisplayMetricsMsg struct {
-	Type          string  `json:"type"` // "display_metrics"
+	Type          string  `json:"type"`
 	LogicalX      float64 `json:"logicalX"`
 	LogicalY      float64 `json:"logicalY"`
 	LogicalWidth  float64 `json:"logicalWidth"`
@@ -742,32 +691,28 @@ type V2DisplayMetricsMsg struct {
 	PixelHeight   int     `json:"pixelHeight"`
 }
 
-// V2InputAckMsg acknowledges a discrete input event or reports an input injection error.
 type V2InputAckMsg struct {
-	Type  string `json:"type"` // "input_ack"
+	Type  string `json:"type"`
 	ID    uint64 `json:"id"`
 	OK    bool   `json:"ok"`
 	Code  string `json:"code,omitempty"`
 	Error string `json:"error,omitempty"`
 }
 
-// V2PermissionsMsg pushes updated OS permission states.
 type V2PermissionsMsg struct {
-	Type            string `json:"type"` // "permissions"
+	Type            string `json:"type"`
 	ScreenRecording string `json:"screenRecording"`
 	Accessibility   string `json:"accessibility"`
 }
 
-// V2ScreenStateMsg pushes screen ownership updates.
 type V2ScreenStateMsg struct {
-	Type   string `json:"type"` // "screen_state"
+	Type   string `json:"type"`
 	Target string `json:"target"`
 	Owner  string `json:"owner"`
 }
 
-// V2ClipboardDataMsg responds to clipboard_get or clipboard_set requests.
 type V2ClipboardDataMsg struct {
-	Type  string `json:"type"` // "clipboard_data"
+	Type  string `json:"type"`
 	ID    uint64 `json:"id"`
 	OK    bool   `json:"ok"`
 	Text  string `json:"text,omitempty"`
@@ -775,9 +720,8 @@ type V2ClipboardDataMsg struct {
 	Error string `json:"error,omitempty"`
 }
 
-// V2InputEvent is the v2 input payload carried inside client control "input" messages.
 type V2InputEvent struct {
-	Kind       string   `json:"kind"` // move|down|up|click|double_click|right_click|wheel|keydown|keyup|key|text
+	Kind       string   `json:"kind"`
 	NX         *float64 `json:"nx,omitempty"`
 	NY         *float64 `json:"ny,omitempty"`
 	X          *float64 `json:"x,omitempty"`
@@ -795,9 +739,8 @@ type V2InputEvent struct {
 	Text       string   `json:"text,omitempty"`
 }
 
-// V2ControlClientMsg decodes any client-to-server JSON command on /api/desktop/v2/control/ws.
 type V2ControlClientMsg struct {
-	Type  string        `json:"type"` // "input" | "blur" | "ping" | "clipboard_get" | "clipboard_set"
+	Type  string        `json:"type"`
 	ID    uint64        `json:"id,omitempty"`
 	Event *V2InputEvent `json:"event,omitempty"`
 	Text  string        `json:"text,omitempty"`
@@ -818,8 +761,6 @@ func isFinite(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
-// ResolveV2InputCoordinates maps normalized (nx, ny) or absolute (x, y) pointer
-// coordinates against live display metrics per docs/remote-desktop-v2.md section 4.3.
 func ResolveV2InputCoordinates(ev V2InputEvent, m V2DisplayMetrics) (x, y float64, ok bool) {
 	if ev.NX != nil && ev.NY != nil && isFinite(*ev.NX) && isFinite(*ev.NY) && m.LogicalWidth > 0 && m.LogicalHeight > 0 {
 		nx := clampFloat64(*ev.NX, 0, 1)
@@ -837,7 +778,6 @@ func ResolveV2InputCoordinates(ev V2InputEvent, m V2DisplayMetrics) (x, y float6
 	return 0, 0, false
 }
 
-// ToUnifiedInput converts a v2 control input event into desktop.UnifiedInput using live display metrics.
 func (ev V2InputEvent) ToUnifiedInput(m V2DisplayMetrics) desktop.UnifiedInput {
 	out := desktop.UnifiedInput{
 		Kind:   ev.Kind,
@@ -859,8 +799,6 @@ func (ev V2InputEvent) ToUnifiedInput(m V2DisplayMetrics) desktop.UnifiedInput {
 	return out
 }
 
-// IsLocalDesktopTarget implements the unified local-target resolution rule from
-// docs/remote-desktop-v2.md section 6.1 so server and clients agree on host:<selfHostID>.
 func IsLocalDesktopTarget(target, selfHostID string, targetLocalFlag bool) bool {
 	if targetLocalFlag {
 		return true

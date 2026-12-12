@@ -215,8 +215,6 @@ fun BotDetailScreen(
         }
     }
 
-    // Lightweight single-target `/api/desktop/grid/ws` preview (maxDim=640, maxFps=2):
-    // zero MediaCodec slots and zero contention with Stage DesktopStreamHub!
     LaunchedEffect(store.isConnected, isStarted, previewGridWsUrl, store.authToken, previewTarget, store.serverInfo) {
         previewGridClient.sync(
             url = previewGridWsUrl,
@@ -234,7 +232,6 @@ fun BotDetailScreen(
         previewFrameError = ""
     }
 
-    // Fallback HTTP polling ONLY when grid WS URL is unavailable.
     LaunchedEffect(botId, previewTarget, store.isConnected, isStarted, useGridPreview) {
         if (!store.isConnected || !isStarted || useGridPreview) return@LaunchedEffect
         while (isActive && store.isConnected && isStarted && !useGridPreview) {
@@ -330,7 +327,6 @@ fun BotDetailScreen(
                 }
             }
 
-            // Borderless Live Remote Desktop Thumbnail Preview (single-target grid/ws)
             if (store.isConnected) {
                 val previewThumb = if (useGridPreview) {
                     previewGridClient.thumbs[previewTarget] ?: previewFallbackBitmap
@@ -486,7 +482,6 @@ fun BotDetailScreen(
                 }
             }
 
-            // Routines
             RoutinesBlock(
                 store = store,
                 botId = botId,
@@ -495,7 +490,6 @@ fun BotDetailScreen(
                 onError = { err = it },
             )
 
-            // Tasks & Activity
             BotTasksBlock(
                 store = store,
                 botId = botId,

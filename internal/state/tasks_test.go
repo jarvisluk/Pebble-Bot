@@ -32,7 +32,6 @@ func TestBotTaskCRUDListingAndEvents(t *testing.T) {
 	}
 	defer st.Close()
 
-	// Nil store guards.
 	var nilStore *Store
 	if _, err := nilStore.CreateBotTask(BotTask{BotID: "dev"}); err == nil {
 		t.Fatal("expected error creating task on nil store")
@@ -53,7 +52,6 @@ func TestBotTaskCRUDListingAndEvents(t *testing.T) {
 		t.Fatalf("expected empty events on nil store, got %+v err=%v", evs, err)
 	}
 
-	// CreateBotTask populates defaults and appends random entropy to generated IDs.
 	t1, err := st.CreateBotTask(BotTask{
 		BotID:     "dev",
 		Title:     "Run tests",
@@ -75,7 +73,6 @@ func TestBotTaskCRUDListingAndEvents(t *testing.T) {
 		t.Fatalf("expected fixed-width UTC CreatedAt, got %q", t1.CreatedAt)
 	}
 
-	// GetBotTask round-trip.
 	got, found, err := st.GetBotTask(" " + t1.ID + " ")
 	if err != nil || !found {
 		t.Fatalf("GetBotTask: found=%v err=%v", found, err)
@@ -91,7 +88,6 @@ func TestBotTaskCRUDListingAndEvents(t *testing.T) {
 		t.Fatalf("expected not found for missing task, got found=%v err=%v", foundMissing, err)
 	}
 
-	// UpdateBotTask updates mutable fields and returns ErrTaskNotFound for unknown ID.
 	got.Status = TaskStatusRunning
 	got.Harness = "codex"
 	got.Model = "o3"
@@ -123,7 +119,6 @@ func TestBotTaskCRUDListingAndEvents(t *testing.T) {
 		t.Fatalf("expected ErrTaskNotFound, got %v", err)
 	}
 
-	// Create second task on another bot + kind for filtering.
 	t2, err := st.CreateBotTask(BotTask{
 		BotID:     "ops",
 		Kind:      TaskKindDesktop,
@@ -147,7 +142,6 @@ func TestBotTaskCRUDListingAndEvents(t *testing.T) {
 		t.Fatalf("ListBotTasks filtered: %+v err=%v", opsTasks, err)
 	}
 
-	// AppendBotTaskEvent + ListBotTaskEvents with pagination.
 	ev1, err := st.AppendBotTaskEvent(t1.ID, "dev", TaskEventStatus, map[string]any{"status": TaskStatusRunning})
 	if err != nil || ev1.Seq <= 0 {
 		t.Fatalf("AppendBotTaskEvent 1: ev=%+v err=%v", ev1, err)
@@ -185,7 +179,6 @@ func TestSettleInterruptedTasksAndPendingTaskReceipts(t *testing.T) {
 	}
 	defer st.Close()
 
-	// Seed tasks in non-terminal and terminal states.
 	queued, err := st.CreateBotTask(BotTask{BotID: "dev", Status: TaskStatusQueued, Prompt: "q"})
 	if err != nil {
 		t.Fatal(err)
@@ -204,7 +197,6 @@ func TestSettleInterruptedTasksAndPendingTaskReceipts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Also seed a completed routine task whose ID already exists in routine_runs (must be excluded from ListPendingTaskReceipts).
 	routineTask, err := st.CreateBotTask(BotTask{
 		ID:       "run_dup_receipt",
 		BotID:    "dev",
@@ -233,7 +225,6 @@ func TestSettleInterruptedTasksAndPendingTaskReceipts(t *testing.T) {
 		t.Fatalf("SettleInterruptedTasks: settled=%d err=%v, want 2", settled, err)
 	}
 
-	// Second call is a no-op.
 	if settled2, err := st.SettleInterruptedTasks("again"); err != nil || settled2 != 0 {
 		t.Fatalf("expected 0 settled on second call, got %d err=%v", settled2, err)
 	}
@@ -252,19 +243,16 @@ func TestSettleInterruptedTasksAndPendingTaskReceipts(t *testing.T) {
 		}
 	}
 
-	// Completed task was untouched.
 	compAfter, _, _ := st.GetBotTask(completed.ID)
 	if compAfter.Status != TaskStatusCompleted {
 		t.Fatalf("expected completed task untouched, got %+v", compAfter)
 	}
 
-	// ListPendingTaskReceipts returns only completed.ID (excludes routine_runs duplicate).
 	receipts, err := st.ListPendingTaskReceipts("dev", 10)
 	if err != nil || len(receipts) != 1 || receipts[0].ID != completed.ID {
 		t.Fatalf("ListPendingTaskReceipts: got %+v err=%v", receipts, err)
 	}
 
-	// MarkReceiptsInjected atomically marks both routine_runs and bot_tasks.
 	if err := st.MarkReceiptsInjected([]string{completed.ID, routineTask.ID}); err != nil {
 		t.Fatalf("MarkReceiptsInjected: %v", err)
 	}
@@ -275,7 +263,6 @@ func TestSettleInterruptedTasksAndPendingTaskReceipts(t *testing.T) {
 		t.Fatalf("expected 0 pending routine receipts after inject, got %+v", leftRoutines)
 	}
 
-	// DismissPendingReceipts atomically dismisses both tables.
 	tDismiss, err := st.CreateBotTask(BotTask{
 		BotID:    "dev",
 		Status:   TaskStatusCompleted,
@@ -315,7 +302,6 @@ func TestBotTaskTargetedWorktreeUpdatesAndListing(t *testing.T) {
 	}
 	defer st.Close()
 
-	// Nil store guards.
 	var nilStore *Store
 	if err := nilStore.UpdateBotTaskWorktree("x", "", "", "", ""); err == nil {
 		t.Fatal("expected error on nil store UpdateBotTaskWorktree")
@@ -370,7 +356,6 @@ func TestBotTaskTargetedWorktreeUpdatesAndListing(t *testing.T) {
 	}
 	_ = t2
 
-	// UpdateBotTaskWorktree updates only worktree columns, preserving Status, Output, LastReadSeq.
 	if err := st.UpdateBotTaskWorktree(t1.ID, "/state/worktrees/t1", "pebble/task-t1", "refs/pebble/base/t1", "refs/pebble/checkpoints/t1"); err != nil {
 		t.Fatalf("UpdateBotTaskWorktree: %v", err)
 	}
@@ -381,7 +366,6 @@ func TestBotTaskTargetedWorktreeUpdatesAndListing(t *testing.T) {
 		t.Fatalf("unexpected task after UpdateBotTaskWorktree: %+v", got)
 	}
 
-	// UpdateBotTaskCheckpoint clears checkpoint without clobbering worktree or status.
 	if err := st.UpdateBotTaskCheckpoint(t1.ID, ""); err != nil {
 		t.Fatalf("UpdateBotTaskCheckpoint: %v", err)
 	}
@@ -390,7 +374,6 @@ func TestBotTaskTargetedWorktreeUpdatesAndListing(t *testing.T) {
 		t.Fatalf("unexpected task after UpdateBotTaskCheckpoint: %+v", got)
 	}
 
-	// UpdateBotTaskLastReadSeq advances monotonically and ignores regressions.
 	if err := st.UpdateBotTaskLastReadSeq(t1.ID, 12); err != nil {
 		t.Fatalf("UpdateBotTaskLastReadSeq(12): %v", err)
 	}
@@ -402,7 +385,6 @@ func TestBotTaskTargetedWorktreeUpdatesAndListing(t *testing.T) {
 		t.Fatalf("expected LastReadSeq=12 (monotonic), got %d", got.LastReadSeq)
 	}
 
-	// Unknown ID returns ErrTaskNotFound.
 	if err := st.UpdateBotTaskWorktree("missing", "", "", "", ""); !errors.Is(err, ErrTaskNotFound) {
 		t.Fatalf("expected ErrTaskNotFound, got %v", err)
 	}
@@ -413,7 +395,6 @@ func TestBotTaskTargetedWorktreeUpdatesAndListing(t *testing.T) {
 		t.Fatalf("expected ErrTaskNotFound, got %v", err)
 	}
 
-	// ListBotTasksWithWorktree filters properly (including base_ref-only rows).
 	allWT, err := st.ListBotTasksWithWorktree("")
 	if err != nil || len(allWT) != 3 {
 		t.Fatalf("ListBotTasksWithWorktree all: len=%d err=%v", len(allWT), err)
@@ -452,7 +433,6 @@ func TestBotTaskDispatchSeqBumpAndFencedUpdate(t *testing.T) {
 	}
 	defer st.Close()
 
-	// Nil store guards.
 	var nilStore *Store
 	if _, err := nilStore.BumpBotTaskDispatchSeq("tsk_x"); err == nil {
 		t.Fatal("expected error bumping dispatch_seq on nil store")
@@ -461,7 +441,6 @@ func TestBotTaskDispatchSeqBumpAndFencedUpdate(t *testing.T) {
 		t.Fatal("expected error in UpdateBotTaskFenced on nil store")
 	}
 
-	// Missing / empty task ID.
 	if _, err := st.BumpBotTaskDispatchSeq(""); !errors.Is(err, ErrTaskNotFound) {
 		t.Fatalf("expected ErrTaskNotFound for empty taskID, got %v", err)
 	}
@@ -493,7 +472,6 @@ func TestBotTaskDispatchSeqBumpAndFencedUpdate(t *testing.T) {
 		t.Fatalf("expected DispatchSeq=1 in DB, got %+v ok=%v err=%v", got, ok, err)
 	}
 
-	// Matching expectedDispatchSeq succeeds.
 	got.Status = TaskStatusRunning
 	got.Output = "turn-1-running"
 	updated, err := st.UpdateBotTaskFenced(got, seq1)
@@ -501,13 +479,11 @@ func TestBotTaskDispatchSeqBumpAndFencedUpdate(t *testing.T) {
 		t.Fatalf("UpdateBotTaskFenced(matching=%d): updated=%v err=%v", seq1, updated, err)
 	}
 
-	// Bump again to seq 2 (simulating a newer turn/re-dispatch).
 	seq2, err := st.BumpBotTaskDispatchSeq(created.ID)
 	if err != nil || seq2 != 2 {
 		t.Fatalf("BumpBotTaskDispatchSeq #2: seq=%d err=%v, want 2", seq2, err)
 	}
 
-	// Stale seq1 write MUST return updated=false without modifying DB.
 	stale := got
 	stale.Status = TaskStatusCompleted
 	stale.Output = "stale-turn-1-output"
@@ -523,7 +499,6 @@ func TestBotTaskDispatchSeqBumpAndFencedUpdate(t *testing.T) {
 		t.Fatalf("DB modified by stale fenced write: %+v", afterStale)
 	}
 
-	// Non-fenced metadata UpdateBotTask must NOT regress dispatch_seq even if caller holds stale DispatchSeq.
 	meta := afterStale
 	meta.DispatchSeq = 1
 	meta.Title = "Updated Title"
@@ -535,7 +510,6 @@ func TestBotTaskDispatchSeqBumpAndFencedUpdate(t *testing.T) {
 		t.Fatalf("expected UpdateBotTask to preserve dispatch_seq=2, got %+v ok=%v err=%v", afterMeta, ok, err)
 	}
 
-	// Matching seq2 write succeeds.
 	afterMeta.Status = TaskStatusCompleted
 	afterMeta.Output = "turn-2-output"
 	updated, err = st.UpdateBotTaskFenced(afterMeta, seq2)
@@ -609,7 +583,6 @@ VALUES ('tsk_legacy_1', 'dev', 'legacy prompt', 'completed', '2026-11-25T10:00:0
 	}
 	_ = legacyDB.Close()
 
-	// Open with NewStore (triggers schema init + ALTER TABLE migration).
 	st, err := NewStore(dbPath)
 	if err != nil {
 		t.Fatalf("NewStore failed on legacy bot_tasks DB: %v", err)
@@ -631,7 +604,6 @@ VALUES ('tsk_legacy_1', 'dev', 'legacy prompt', 'completed', '2026-11-25T10:00:0
 	}
 	_ = st.Close()
 
-	// Reopening must be completely idempotent and preserve dispatch_seq.
 	st2, err := NewStore(dbPath)
 	if err != nil {
 		t.Fatalf("second NewStore open failed: %v", err)
@@ -673,7 +645,6 @@ func TestBotTaskReplyColumnsClaimAndMessageEventHelpers(t *testing.T) {
 		t.Fatalf("unexpected reply columns: %+v", got)
 	}
 
-	// ClaimTaskReplyDelivery succeeds once and rejects duplicate claims.
 	claimed, err := st.ClaimTaskReplyDelivery(tk.ID)
 	if err != nil || !claimed {
 		t.Fatalf("first ClaimTaskReplyDelivery: claimed=%v err=%v", claimed, err)
@@ -683,7 +654,6 @@ func TestBotTaskReplyColumnsClaimAndMessageEventHelpers(t *testing.T) {
 		t.Fatalf("duplicate ClaimTaskReplyDelivery must return false: claimed=%v err=%v", claimedAgain, err)
 	}
 
-	// Message event seq helpers filter strictly to event_type='message'.
 	if seq, err := st.LatestBotTaskMessageEventSeq(tk.ID); err != nil || seq != 0 {
 		t.Fatalf("expected 0 before message events, got %d err=%v", seq, err)
 	}

@@ -16,49 +16,37 @@ import (
 )
 
 const (
-	maxReceivePackHeaderBytes = 4 << 20  // 4 MiB cap on pkt-line command section
-	maxReceivePackStatusBytes = 1 << 20  // 1 MiB cap for sniffing report-status stdout
-	maxUploadPackBodyBytes    = 16 << 20 // 16 MiB cap on buffered upload-pack negotiation payload
+	maxReceivePackHeaderBytes = 4 << 20
+	maxReceivePackStatusBytes = 1 << 20
+	maxUploadPackBodyBytes    = 16 << 20
 	maxPktLineLen             = 65520
 )
 
 var validGitProtocolRe = regexp.MustCompile(`^version=[012](:version=[012])*$`)
 
-// SmartHTTPAuth carries the caller-verified authorization context for a Git Smart HTTP request.
 type SmartHTTPAuth struct {
-	// AuthorizedNodeID restricts git-receive-pack ref updates strictly to
-	// <RefNamespace>/<AuthorizedNodeID>/*. Empty means admin (may push any non-upstream ref).
 	AuthorizedNodeID string
-	// RefNamespace overrides the default "refs/nodes" ref prefix for namespace enforcement.
-	RefNamespace string
-	// AllowWrite must be true for git-receive-pack (info/refs advertisement and POST).
-	AllowWrite bool
+	RefNamespace     string
+	AllowWrite       bool
 }
 
-// RefUpdate represents a single ref transition requested in a git-receive-pack push.
 type RefUpdate struct {
 	OldSHA string `json:"oldSha"`
 	NewSHA string `json:"newSha"`
 	Ref    string `json:"ref"`
 }
 
-// SmartHTTPOptions configures a SmartHTTPHandler.
 type SmartHTTPOptions struct {
 	Mirrors      *MirrorManager
-	PathPrefix   string // optional URL path prefix stripped before "<projectId>.git/<subpath>" (e.g. "/api/git/")
-	MaxBodyBytes int64  // default: DefaultMaxHTTPBodyBytes (256 MiB)
-	AutoEnsure   bool   // create bare mirror automatically if missing (default false)
+	PathPrefix   string
+	MaxBodyBytes int64
+	AutoEnsure   bool
 
-	// Authorize validates and produces SmartHTTPAuth for each request.
-	// When nil, requests run with admin privileges (AllowWrite=true, AuthorizedNodeID="").
 	Authorize func(r *http.Request, projectID, service string) (SmartHTTPAuth, error)
 
-	// OnPush is called synchronously after a successful git-receive-pack with confirmed updates.
 	OnPush func(projectID, nodeID string, updatedRefs []RefUpdate)
 }
 
-// SmartHTTPHandler serves Git Smart HTTP v2 (and v0/v1 fallback) for bare mirrors
-// managed by MirrorManager, enforcing strict per-node ref namespace isolation in Go.
 type SmartHTTPHandler struct {
 	mirrors      *MirrorManager
 	pathPrefix   string
@@ -68,7 +56,6 @@ type SmartHTTPHandler struct {
 	onPush       func(projectID, nodeID string, updatedRefs []RefUpdate)
 }
 
-// NewSmartHTTPHandler constructs a SmartHTTPHandler from opts.
 func NewSmartHTTPHandler(opts SmartHTTPOptions) *SmartHTTPHandler {
 	maxBytes := opts.MaxBodyBytes
 	if maxBytes <= 0 {
@@ -88,8 +75,6 @@ func NewSmartHTTPHandler(opts SmartHTTPOptions) *SmartHTTPHandler {
 	}
 }
 
-// ServeHTTP parses "<prefix><projectId>.git/<subpath>", authorizes the request, and
-// delegates to ServeProjectHTTP.
 func (h *SmartHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	projectID, subPath, ok := h.parseRoute(r.URL.Path)
 	if !ok {
@@ -127,8 +112,6 @@ func (h *SmartHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.ServeProjectHTTP(w, r, projectID, subPath, auth)
 }
 
-// ServeProjectHTTP handles a pre-routed and pre-authenticated Git Smart HTTP request
-// for projectID and subPath ("info/refs", "git-upload-pack", or "git-receive-pack").
 func (h *SmartHTTPHandler) ServeProjectHTTP(w http.ResponseWriter, r *http.Request, projectID, subPath string, auth SmartHTTPAuth) {
 	if h.mirrors == nil {
 		http.Error(w, "mirror manager unavailable", http.StatusInternalServerError)
@@ -188,8 +171,6 @@ func (h *SmartHTTPHandler) ServeProjectHTTP(w http.ResponseWriter, r *http.Reque
 	}
 }
 
-// ParseSmartHTTPRoute extracts projectID and subPath ("info/refs", "git-upload-pack",
-// or "git-receive-pack") from rawPath after stripping optional pathPrefix (e.g. "/api/git/").
 func ParseSmartHTTPRoute(pathPrefix, rawPath string) (projectID, subPath string, ok bool) {
 	p := rawPath
 	prefix := strings.TrimSpace(pathPrefix)
@@ -367,8 +348,6 @@ func (h *SmartHTTPHandler) handleUploadPack(w http.ResponseWriter, r *http.Reque
 	}
 	defer closeBody()
 
-	// Buffer upload-pack requests (bounded negotiation payloads <= 16 MiB) so size-limit
-	// violations always return HTTP 413 cleanly before response headers are committed.
 	reqBytes, err := io.ReadAll(bodyReader)
 	if err != nil {
 		if errors.Is(err, ErrPayloadTooLarge) || rawLim.exceeded || (decompLim != nil && decompLim.exceeded) {
@@ -437,7 +416,6 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	// Strictly enforce namespace isolation and upstream immutability BEFORE spawning git receive-pack.
 	for _, upd := range commands {
 		if err := validateRefUpdateAuth(upd.Ref, auth); err != nil {
 			http.Error(w, err.Error(), http.StatusForbidden)
@@ -445,8 +423,6 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
-	// Stream the verified command header + remaining PACK data directly to git receive-pack
-	// without buffering the entire packfile in memory, while protecting against body limits.
 	unlock := h.mirrors.lockProject(projectID)
 	unlocked := false
 	releaseLock := func() {
@@ -483,8 +459,6 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 	}
 	stdoutWriter := &boundedGitWriter{limit: maxReceivePackStatusBytes}
 	var stderrBuf bytes.Buffer
-	// Capture git receive-pack stdout (small status report) in full up to limit before sending HTTP response
-	// so payload-size errors mid-stream still return HTTP 413 cleanly.
 	cmd.Stdout = stdoutWriter
 	cmd.Stderr = &stderrBuf
 
@@ -507,8 +481,6 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 
 	copyErr := <-copyErrCh
 	waitErr := cmd.Wait()
-	// Release per-project lock BEFORE writing the HTTP response or invoking OnPush so
-	// callbacks touching MirrorManager on projectID cannot self-deadlock.
 	releaseLock()
 
 	if errors.Is(copyErr, ErrPayloadTooLarge) || rawLim.exceeded || (decompLim != nil && decompLim.exceeded) {
@@ -560,8 +532,6 @@ func parseStrictPktLineLen(lenBuf [4]byte) (int, bool) {
 	return val, true
 }
 
-// parseReceivePackCommands reads the pkt-line command section up to and including the
-// terminating "0000" flush packet, returning both parsed RefUpdates and raw header bytes.
 func parseReceivePackCommands(r io.Reader, maxHeaderBytes int) ([]RefUpdate, []byte, error) {
 	var raw bytes.Buffer
 	var updates []RefUpdate
@@ -604,7 +574,6 @@ func parseReceivePackCommands(r io.Reader, maxHeaderBytes int) ([]RefUpdate, []b
 		}
 		raw.Write(payload)
 
-		// Match Git's packet_read: strip trailing LF before splitting capabilities on NUL.
 		line := strings.TrimSuffix(string(payload), "\n")
 		var cmdPart string
 		if len(updates) == 0 {
@@ -616,7 +585,6 @@ func parseReceivePackCommands(r io.Reader, maxHeaderBytes int) ([]RefUpdate, []b
 			cmdPart = line
 		}
 
-		// Reject push-cert or malformed directives; require strict "<old-sha> <new-sha> <ref>".
 		fields := strings.Split(cmdPart, " ")
 		if len(fields) != 3 {
 			return nil, nil, newError(ErrCodeInvalidGitRequest, "malformed receive-pack ref update command", nil)
@@ -647,8 +615,6 @@ func validateRefUpdateAuth(ref string, auth SmartHTTPAuth) error {
 	if !strings.HasPrefix(ref, "refs/") {
 		return newError(ErrCodeRefForbidden, fmt.Sprintf("ref %q must be under refs/", ref), ErrRefForbidden)
 	}
-	// Case-insensitive check protects case-insensitive filesystems (macOS APFS / Windows NTFS)
-	// from bypassing the read-only refs/upstream/* barrier via mixed-case ref names.
 	lowerRef := strings.ToLower(ref)
 	if lowerRef == UpstreamRefsPrefix || strings.HasPrefix(lowerRef, UpstreamRefsPrefix+"/") {
 		return newError(ErrCodeRefForbidden, fmt.Sprintf("ref %q is read-only under %s/*", ref, UpstreamRefsPrefix), ErrRefForbidden)
@@ -700,9 +666,6 @@ func resolvePushNodeID(auth SmartHTTPAuth, updates []RefUpdate) string {
 	return inferred
 }
 
-// extractConfirmedRefUpdates parses git-receive-pack's report-status output (both plain
-// pkt-lines and side-band-64k channel 1 packets) so OnPush only fires for refs that
-// actually succeeded.
 func extractConfirmedRefUpdates(requested []RefUpdate, rawResp []byte) []RefUpdate {
 	if len(rawResp) == 0 {
 		return requested
@@ -770,7 +733,6 @@ func collectStatusPktLines(raw []byte) []string {
 		case 1:
 			sideband1.Write(payload[1:])
 		case 2, 3:
-			// Progress or error sideband; ignore for status line parsing.
 		default:
 			direct = append(direct, string(payload))
 		}

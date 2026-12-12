@@ -21,7 +21,6 @@ import (
 	"tailscale.com/tsnet"
 )
 
-// TailscaleOptions configures a user-space Tailscale node via tsnet.
 type TailscaleOptions struct {
 	StateDir   string
 	Hostname   string
@@ -30,7 +29,6 @@ type TailscaleOptions struct {
 	Ephemeral  bool
 }
 
-// TailscalePeer describes another device visible on the same tailnet.
 type TailscalePeer struct {
 	ID       string `json:"id"`
 	Hostname string `json:"hostname"`
@@ -42,20 +40,18 @@ type TailscalePeer struct {
 	IsBotHub bool   `json:"isBotHub"`
 }
 
-// TailscaleState is the current status snapshot of a TailscaleNode.
 type TailscaleState struct {
-	State   string          `json:"state"` // disabled | starting | needs_login | running | error
-	AuthURL string          `json:"authUrl,omitempty"`
-	Hostname string         `json:"hostname,omitempty"`
-	DNSName string          `json:"dnsName,omitempty"`
-	IP      string          `json:"ip,omitempty"`
-	Tailnet string          `json:"tailnet,omitempty"`
-	Link    string          `json:"link,omitempty"`
-	Error   string          `json:"error,omitempty"`
-	Peers   []TailscalePeer `json:"peers,omitempty"`
+	State    string          `json:"state"`
+	AuthURL  string          `json:"authUrl,omitempty"`
+	Hostname string          `json:"hostname,omitempty"`
+	DNSName  string          `json:"dnsName,omitempty"`
+	IP       string          `json:"ip,omitempty"`
+	Tailnet  string          `json:"tailnet,omitempty"`
+	Link     string          `json:"link,omitempty"`
+	Error    string          `json:"error,omitempty"`
+	Peers    []TailscalePeer `json:"peers,omitempty"`
 }
 
-// DefaultTailscaleHostname returns a sanitized Tailscale node name such as "pebble-mac-mini".
 func DefaultTailscaleHostname(prefix string) string {
 	p := sanitizeDNSLabel(prefix)
 	if p == "" {
@@ -95,8 +91,6 @@ func sanitizeDNSLabel(s string) string {
 	return strings.Trim(b.String(), "-")
 }
 
-// ParseTailscaleLink parses a tailscale://<host>[:port] link (defaulting to Port)
-// and returns host:port suitable for tsnet dialing.
 func ParseTailscaleLink(raw string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || !strings.EqualFold(u.Scheme, "tailscale") {
@@ -120,23 +114,21 @@ func ParseTailscaleLink(raw string) (string, error) {
 	return net.JoinHostPort(host, strconv.Itoa(int(port))), nil
 }
 
-// TailscaleNode manages a single in-process tsnet.Server lifecycle.
 type TailscaleNode struct {
 	opts TailscaleOptions
 
-	mu          sync.Mutex
-	srv         *tsnet.Server
-	lc          *local.Client
-	state       TailscaleState
-	loginAsked  bool
-	notifyCh    chan struct{}
-	ctx         context.Context
-	cancel      context.CancelFunc
-	done        chan struct{}
-	closed      bool
+	mu         sync.Mutex
+	srv        *tsnet.Server
+	lc         *local.Client
+	state      TailscaleState
+	loginAsked bool
+	notifyCh   chan struct{}
+	ctx        context.Context
+	cancel     context.CancelFunc
+	done       chan struct{}
+	closed     bool
 }
 
-// NewTailscaleNode constructs an unstarted TailscaleNode with opts.
 func NewTailscaleNode(opts TailscaleOptions) *TailscaleNode {
 	if strings.TrimSpace(opts.Hostname) == "" {
 		opts.Hostname = DefaultTailscaleHostname("pebble")
@@ -151,12 +143,10 @@ func NewTailscaleNode(opts TailscaleOptions) *TailscaleNode {
 	}
 }
 
-// Options returns a copy of the node's options (without exposing AuthKey in state).
 func (n *TailscaleNode) Options() TailscaleOptions {
 	return n.opts
 }
 
-// Start initializes the tsnet.Server and begins watching its IPN state bus.
 func (n *TailscaleNode) Start() error {
 	n.mu.Lock()
 	if n.srv != nil {
@@ -376,7 +366,6 @@ func pickPreferredIP(ips []netip.Addr) string {
 	return fallback
 }
 
-// WaitStateChange waits until either the state leaves "starting" or ctx expires.
 func (n *TailscaleNode) WaitStateChange(ctx context.Context) TailscaleState {
 	for {
 		n.mu.Lock()
@@ -394,7 +383,6 @@ func (n *TailscaleNode) WaitStateChange(ctx context.Context) TailscaleState {
 	}
 }
 
-// WaitRunning blocks until the node reaches "running" or fails/requires login.
 func (n *TailscaleNode) WaitRunning(ctx context.Context) error {
 	for {
 		n.mu.Lock()
@@ -424,7 +412,6 @@ func (n *TailscaleNode) WaitRunning(ctx context.Context) error {
 	}
 }
 
-// Listen listens on the given TCP port inside the tailnet.
 func (n *TailscaleNode) Listen(port uint16) (net.Listener, error) {
 	n.mu.Lock()
 	srv := n.srv
@@ -435,7 +422,6 @@ func (n *TailscaleNode) Listen(port uint16) (net.Listener, error) {
 	return srv.Listen("tcp", fmt.Sprintf(":%d", port))
 }
 
-// Dial connects to addr (host:port) inside the tailnet via tsnet.
 func (n *TailscaleNode) Dial(ctx context.Context, addr string) (net.Conn, error) {
 	n.mu.Lock()
 	srv := n.srv
@@ -446,7 +432,6 @@ func (n *TailscaleNode) Dial(ctx context.Context, addr string) (net.Conn, error)
 	return srv.Dial(ctx, "tcp", addr)
 }
 
-// Status returns the current TailscaleState, optionally including sorted tailnet peers.
 func (n *TailscaleNode) Status(ctx context.Context, includePeers bool) TailscaleState {
 	n.mu.Lock()
 	st := n.state
@@ -540,7 +525,6 @@ func peerRank(p TailscalePeer) int {
 	}
 }
 
-// Logout logs out the current node from the tailnet, closes tsnet, and removes StateDir.
 func (n *TailscaleNode) Logout(ctx context.Context) error {
 	n.mu.Lock()
 	lc := n.lc
@@ -561,7 +545,6 @@ func (n *TailscaleNode) Logout(ctx context.Context) error {
 	return err
 }
 
-// Close shuts down the tsnet.Server without removing StateDir.
 func (n *TailscaleNode) Close() error {
 	n.mu.Lock()
 	if n.closed {

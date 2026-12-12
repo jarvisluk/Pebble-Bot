@@ -600,8 +600,6 @@ struct H264DisplayView: NSViewRepresentable {
 }
 #endif
 
-// MARK: - Video Stream Controller (v2 Binary WS + v1 Compatibility)
-
 @MainActor
 @Observable
 final class H264StreamController {
@@ -858,8 +856,6 @@ final class H264StreamController {
         }
     }
 
-    // MARK: - Internal Event Handling
-
     private func markSocketOpened(gen: Int, attemptId: Int) {
         guard generation == gen else { return }
         aliveTracker.touch()
@@ -941,8 +937,6 @@ final class H264StreamController {
         decoder: H264DecoderWorker,
         alive: AtomicTimestamp
     ) async {
-        // Hot-path tracking kept purely on the background receive task so steady-state
-        // 30-60 fps video frames never hop onto @MainActor or trigger SwiftUI rebuilds.
         var openedNotified = false
         var lastEpoch: UInt16 = 0
         var lastHeaderKey: V2HeaderMetaKey? = nil
@@ -1288,7 +1282,6 @@ final class H264StreamController {
             return
         }
 
-        // Legacy v1 text frame handling.
         if type == "meta" {
             let newMeta = H264StreamMeta(
                 imageWidth: (obj["imageWidth"] as? NSNumber)?.doubleValue ?? 0,
@@ -1336,8 +1329,6 @@ final class H264StreamController {
     }
 }
 
-// MARK: - Hardware VideoToolbox Decoder Worker
-
 private final class H264DecoderWorker: @unchecked Sendable {
     private let queue = DispatchQueue(label: "pebble.h264.decode", qos: .userInteractive)
     private let counterLock = NSLock()
@@ -1360,7 +1351,6 @@ private final class H264DecoderWorker: @unchecked Sendable {
     private var spsData: Data?
     private var ppsData: Data?
 
-    // Cached state preserved even when activeLayer == nil (fixes first-IDR drop race).
     private var cachedV2Codec: DesktopV2Codec?
     private var cachedV2Config: DesktopV2CodecConfig?
     private var cachedV2ConfigEpoch: UInt16 = 0
@@ -1641,8 +1631,6 @@ private final class H264DecoderWorker: @unchecked Sendable {
         return c
     }
 
-    // MARK: - v2 Explicit CodecConfig + Zero-Copy AVCC/HVCC Path
-
     func enqueueV2Config(
         header: DesktopV2FrameHeader,
         config: DesktopV2CodecConfig,
@@ -1740,7 +1728,6 @@ private final class H264DecoderWorker: @unchecked Sendable {
             }
 
             guard let layer = self.activeLayer else {
-                // Layer not attached yet: preserve cached CodecConfig + IDR for immediate replay on attach.
                 self.pendingReplayOnAttach = true
                 return
             }
@@ -1878,7 +1865,6 @@ private final class H264DecoderWorker: @unchecked Sendable {
         }
     }
 
-    /// Zero-copy AVCC/HVCC block buffer wrapping a retained NSData buffer directly into CMSampleBuffer.
     private func enqueueZeroCopyAVCC(
         payload: Data,
         formatDesc: CMVideoFormatDescription,
@@ -2025,8 +2011,6 @@ private final class H264DecoderWorker: @unchecked Sendable {
         return true
     }
 
-    // MARK: - Legacy v1 Annex-B Compatibility Path
-
     func enqueueV1Packet(
         _ packet: Data,
         generation: Int,
@@ -2043,7 +2027,6 @@ private final class H264DecoderWorker: @unchecked Sendable {
                 self.lastV1KeyPacket = packet
             }
             guard let layer = self.activeLayer else {
-                // Preserve parameter sets + keyframe even before display layer attaches.
                 self.pendingReplayOnAttach = true
                 return
             }
@@ -2186,8 +2169,6 @@ private final class H264DecoderWorker: @unchecked Sendable {
     }
 }
 
-// MARK: - Shared Desktop Stream & Control Hub
-
 @MainActor
 @Observable
 final class DesktopStreamHub {
@@ -2315,7 +2296,6 @@ final class DesktopStreamHub {
             stopVideoOnly(clearImage: false)
             return
         }
-        // Require actual stream liveness (not just isRunning && error.isEmpty).
         let canReuse = controller.isAlive
             && activeTarget == win.target
             && activeCodec == win.codec
@@ -2393,8 +2373,6 @@ private func parseAnnexBNALURanges(_ data: Data) -> [Range<Data.Index>] {
     }
     return out
 }
-
-// MARK: - Unified Cross-Platform Desktop Stage Surface
 
 struct HubDesktopStageSurface: View {
     let controller: H264StreamController

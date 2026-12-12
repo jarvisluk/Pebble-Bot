@@ -31,7 +31,6 @@ test('mergeLiveTurnFromStatus merges monotonically and never regresses newer SSE
   map = applyToolUseEvent(map, BOT, { turnId: 't1', tool: 'read', seq: 1, createdAt: 10, startedAt: 5 });
   map = applyToolUseEvent(map, BOT, { turnId: 't1', tool: 'bash', seq: 2, createdAt: 20, toolCount: 2 });
   map = applyTurnChunkEvent(map, BOT, { turnId: 't1', chunk: 'partial streamed text' });
-  // Stale status snapshot with fewer steps and shorter text must not regress SSE state
   const same = mergeLiveTurnFromStatus(map, BOT, {
     turnId: 't1',
     startedAt: 5,
@@ -46,7 +45,6 @@ test('mergeLiveTurnFromStatus merges monotonically and never regresses newer SSE
   assert.equal(same[BOT].lastTool, 'bash');
   assert.equal(same[BOT].toolCount, 2);
 
-  // Newer status snapshot advances steps, text, toolCount, lastTool
   const advanced = mergeLiveTurnFromStatus(map, BOT, {
     turnId: 't1',
     steps: [
@@ -89,7 +87,6 @@ test('mergeLiveTurnFromStatus clears entry when liveTurn omitted', () => {
   map = applyToolUseEvent(map, BOT, { turnId: 't1', tool: 'read' });
   map = mergeLiveTurnFromStatus(map, BOT, undefined);
   assert.equal(BOT in map, false);
-  // clearing again is a no-op (same reference)
   const again = mergeLiveTurnFromStatus(map, BOT, undefined);
   assert.equal(again, map);
 });
@@ -118,10 +115,8 @@ test('hydrateLiveTurnsFromBots hydrates busy bots, clears idle/compacting, and p
   assert.equal('gone' in hydrated, false);
   assert.equal('idle' in hydrated, false);
   assert.equal('compacting' in hydrated, false);
-  // busy1 preserved newer SSE step 2
   assert.equal(hydrated.busy1.steps.length, 2);
   assert.equal(hydrated.busy1.lastTool, 'grep');
-  // busy2 hydrated cleanly from snapshot
   assert.equal(hydrated.busy2.turnId, 'tb2');
   assert.equal(hydrated.busy2.text, 'working');
   assert.equal(hydrated.busy2.lastTool, 'bash');

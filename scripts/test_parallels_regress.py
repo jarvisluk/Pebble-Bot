@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Unit tests for scripts/parallels_regress.py (fully offline, mocked prlctl)."""
 
 from __future__ import annotations
 
@@ -148,7 +147,6 @@ class ParallelsRegressTests(unittest.TestCase):
             pass
         self.assertEqual(lc.initial_state, "running")
         self.assertEqual(lc.final_state, "running")
-        # Must never suspend or stop a VM that was already running before the test.
         self.assertNotIn(["prlctl", "suspend", "{run}"], runner.calls)
         self.assertNotIn(["prlctl", "stop", "{run}"], runner.calls)
 
@@ -187,7 +185,6 @@ class ParallelsRegressTests(unittest.TestCase):
             md = gallery.read_text(encoding="utf-8")
             self.assertIn("Windows 11", md)
             self.assertIn("Pebble Linux", md)
-            # Dry-run must never call resume/start/suspend/stop.
             for c in runner.calls:
                 self.assertNotIn(c[1] if len(c) > 1 else "", ("resume", "start", "suspend", "stop"))
 

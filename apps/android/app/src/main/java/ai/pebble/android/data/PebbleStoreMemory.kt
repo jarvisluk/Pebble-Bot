@@ -1,7 +1,5 @@
 package ai.pebble.android.data
 
-// MARK: Pebble Native Memory
-
 internal suspend fun PebbleStore.fetchMemoriesImpl(
     scope: String,
     botId: String? = null,

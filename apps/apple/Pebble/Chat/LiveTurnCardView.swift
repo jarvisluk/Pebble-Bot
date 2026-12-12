@@ -1,8 +1,5 @@
 import SwiftUI
 
-/// 主聊天与 Stage 侧聊天共用的「进行中一轮」折叠卡片：
-/// 折叠形态对齐 AgentReplyBubble（胶囊 + 当前工具/进度 + 工具调用数 + 实时时长 + chevron），
-/// 展开后按时间顺序展示工具步骤与实时流式文本，并在结束后平滑迁移展开态到最终 AgentReplyBubble。
 struct LiveTurnCardView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
@@ -174,7 +171,6 @@ struct LiveTurnCardView: View {
                 }
             }
         } else {
-            // 兜底：bot.isBusy 但 liveTurn 尚未到达（或旧版服务端 / 非用户直发轮次）仍显示进行中胶囊，避免空白。
             HStack(spacing: 6) {
                 BotAvatar(id: botId, size: 18, index: avatarIndex, avatar: avatar, color: avatarColor, busy: true)
                     .fixedSize()

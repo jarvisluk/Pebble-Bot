@@ -1,9 +1,5 @@
 package bothub.tunnel
 
-/**
- * JNI bridge matching the exported C symbol names in cmd/libbothub/jni_android.go:
- * Java_bothub_tunnel_BothubTunnelModule_native*
- */
 object BothubTunnelModule {
     init {
         System.loadLibrary("bothub")

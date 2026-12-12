@@ -284,7 +284,6 @@ internal fun StageDesktopCanvas(
                 } else if (currentStreamConnected) {
                     streamCtrl.sendInput(mapOf("kind" to "move", "x" to pt.x, "y" to pt.y))
                 }
-                // Never fall back to HTTP POST for ephemeral moves while disconnected.
             }
 
             fun emitPointerDiscrete(kind: String, pt: MappedDesktopPoint, button: String? = null, clickCount: Int? = null) {
@@ -341,7 +340,6 @@ internal fun StageDesktopCanvas(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    // Stable key (target, inputMode) — never includes streamMeta so resolution updates never cancel drags!
                     .pointerInput(target, inputMode) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
@@ -416,8 +414,6 @@ internal fun StageDesktopCanvas(
                         }
                     },
             ) {
-                // Canvas layer: keep H264SurfaceView mounted under stable key(target) so last frame stays
-                // frozen cleanly across Reconnecting, Paused, and codec step-downs without black flicker.
                 if (activeTier == DesktopTransportTier.DEGRADED_POLLING) {
                     fallbackBitmap?.let { bmp ->
                         Image(
@@ -452,10 +448,8 @@ internal fun StageDesktopCanvas(
                     }
                 }
 
-                // Unified 9-state overlay mapping (docs/remote-desktop-v2.md §6.1)
                 when (sessionState) {
                     DesktopSessionState.Connecting -> {
-                        // Click-through spinner (no blocking scrim)
                         Column(
                             modifier = Modifier
                                 .align(Alignment.Center)
@@ -709,7 +703,6 @@ internal fun StageDesktopCanvas(
                     -> Unit
                 }
 
-                // Non-blocking input / accessibility warning banner (never blocks video streaming!)
                 val effectiveWarnCode = if (accessibilityDenied) DesktopV2Protocol.ERR_ACCESSIBILITY_DENIED else controlWarningCode
                 val showControlWarning = (effectiveWarnCode.isNotEmpty() || controlWarningMessage.isNotBlank()) &&
                     sessionState != DesktopSessionState.BlockedPermission &&

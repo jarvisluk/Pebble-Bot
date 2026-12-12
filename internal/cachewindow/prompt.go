@@ -8,8 +8,6 @@ import (
 	"strings"
 )
 
-// ProbeFollowUpPrompt is the minimal turn sent after sleeping to test whether
-// the warmed probe prefix was served from prompt cache.
 const ProbeFollowUpPrompt = "Confirm with exactly: OK. Do not call any tools."
 
 const (
@@ -40,9 +38,6 @@ var (
 	}
 )
 
-// BuildProbePrompt generates a deterministic, incompressible-looking ~4,500-token
-// structured reference document prefixed with nonce so concurrent probes never
-// share prompt-cache entries, ending with a strict no-tool instruction.
 func BuildProbePrompt(nonce string) string {
 	if strings.TrimSpace(nonce) == "" {
 		nonce = "default-nonce"

@@ -12,7 +12,6 @@ import (
 	"bot-hub/internal/config"
 )
 
-// ACPOptions configures a generic ACP (Agent Client Protocol) stdio harness.
 type ACPOptions struct {
 	Kind            string
 	Label           string
@@ -24,7 +23,6 @@ type ACPOptions struct {
 	BuiltinCommands []SlashCommand
 }
 
-// ACPHarness runs an Agent Client Protocol (JSON-RPC 2.0 over stdio) agent CLI.
 type ACPHarness struct {
 	opts     ACPOptions
 	pool     procPool[*acpClient]
@@ -140,7 +138,6 @@ func (h *ACPHarness) Close() {
 	h.pool.close()
 }
 
-// Reload terminates cached ACP processes so updated settings apply on the next turn.
 func (h *ACPHarness) Reload() {
 	h.pool.clear()
 }
@@ -172,7 +169,6 @@ func (h *ACPHarness) getOrStartProc(ctx context.Context, opts RunOptions) (*acpC
 			if p.workspace != bot.Workspace || opts.SessionID == "" || p.sessionID != opts.SessionID || p.envDigest != envDigest {
 				return false
 			}
-			// Never reuse an auto/bypass process for a restrictive (plan/ask) turn or vice versa.
 			if p.bypassSession != wantAuto {
 				return false
 			}

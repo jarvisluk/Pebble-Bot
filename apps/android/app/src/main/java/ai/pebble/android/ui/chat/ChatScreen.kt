@@ -353,7 +353,6 @@ fun ChatScreen(
             onDropText = { txt -> insertTextAtCursor(textFieldState, txt) },
         )
 
-        // Message List + Floating Composer overlaid cleanly without black bottom cutoff
         Box(
             modifier = Modifier
                 .weight(1f)

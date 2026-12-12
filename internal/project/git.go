@@ -13,7 +13,6 @@ import (
 	"sync"
 )
 
-// gitAuthConfig supplies ephemeral, non-persisted credentials for a single git invocation.
 type gitAuthConfig struct {
 	BearerToken string
 	CredEnvVar  string
@@ -25,8 +24,6 @@ type gitExecEnv struct {
 	cleanup  func()
 }
 
-// prepareGitAuth builds process-scoped environment variables for ephemeral authentication
-// without ever writing tokens to .git/config or passing secrets via CLI arguments.
 func prepareGitAuth(auth gitAuthConfig) (*gitExecEnv, error) {
 	env := &gitExecEnv{
 		cleanup: func() {},
@@ -68,8 +65,6 @@ func prepareGitAuth(auth gitAuthConfig) (*gitExecEnv, error) {
 			}
 			_ = os.Chmod(tmpDir, 0o700)
 
-			// Use an injection-safe POSIX shell script on all platforms (Git for Windows executes
-			// #!/bin/sh scripts via its bundled POSIX sh, avoiding cmd.exe %VAR% injection).
 			scriptPath := filepath.Join(tmpDir, "askpass.sh")
 			scriptBody := "#!/bin/sh\n" +
 				"case \"$1\" in\n" +
@@ -86,8 +81,6 @@ func prepareGitAuth(auth gitAuthConfig) (*gitExecEnv, error) {
 				askpassEnvPath = filepath.ToSlash(scriptPath)
 			}
 
-			// Disable credential.helper only when an explicit credential env var is active
-			// so git uses GIT_ASKPASS immediately instead of prompting system keychains.
 			cfgPairs = append(cfgPairs, [2]string{"credential.helper", ""})
 			env.extraEnv = append(env.extraEnv,
 				"GIT_ASKPASS="+askpassEnvPath,
@@ -149,8 +142,6 @@ func buildSafeGitArgs(dir string, args ...string) []string {
 func mergeGitEnv(extraEnv []string) []string {
 	base := os.Environ()
 	filtered := make([]string, 0, len(base)+len(extraEnv)+2)
-	// Strip ambient Git environment variables that can hijack repo paths, inject config,
-	// execute external diff helpers, or leak Authorization headers into curl traces.
 	for _, kv := range base {
 		k, _, _ := strings.Cut(kv, "=")
 		switch {
@@ -226,7 +217,6 @@ func (w *boundedGitWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// runGitRaw executes git without trimming newlines and caps stdout at maxBytes.
 func runGitRaw(ctx context.Context, dir string, extraEnv []string, maxBytes int, args ...string) ([]byte, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()

@@ -43,7 +43,6 @@ func TestRoutineCLICreateUpsertUpdateFlags(t *testing.T) {
 	t.Setenv("PEBBLE_API_TOKEN", "tok-test")
 	t.Setenv("PEBBLE_MCP_ROLE", "")
 
-	// 1. routine create with watchCommand, watchTimeoutSec, runAt, timezone
 	var out, errBuf bytes.Buffer
 	code := runCommand(context.Background(), []string{
 		"routine", "create",
@@ -61,7 +60,6 @@ func TestRoutineCLICreateUpsertUpdateFlags(t *testing.T) {
 		t.Fatalf("routine create failed: code=%d stderr=%s", code, errBuf.String())
 	}
 
-	// 2. routine upsert with runAt & timezone
 	out.Reset()
 	errBuf.Reset()
 	code = runCommand(context.Background(), []string{
@@ -77,7 +75,6 @@ func TestRoutineCLICreateUpsertUpdateFlags(t *testing.T) {
 		t.Fatalf("routine upsert failed: code=%d stderr=%s", code, errBuf.String())
 	}
 
-	// 3. routine update (PATCH) with partial fields
 	out.Reset()
 	errBuf.Reset()
 	code = runCommand(context.Background(), []string{
@@ -94,7 +91,6 @@ func TestRoutineCLICreateUpsertUpdateFlags(t *testing.T) {
 		t.Fatalf("routine update failed: code=%d stderr=%s", code, errBuf.String())
 	}
 
-	// 4. routine update with no fields fails cleanly
 	out.Reset()
 	errBuf.Reset()
 	code = runCommand(context.Background(), []string{"routine", "update", "--id", "disk-watch"}, t.TempDir(), &out, &errBuf)
@@ -108,7 +104,6 @@ func TestRoutineCLICreateUpsertUpdateFlags(t *testing.T) {
 		t.Fatalf("expected 3 captured HTTP requests, got %d", len(reqs))
 	}
 
-	// Verify create
 	r0 := reqs[0]
 	if r0.Method != http.MethodPost || r0.Path != "/api/bots/ops/routines" || r0.Query != "" {
 		t.Fatalf("unexpected create request: %+v", r0)
@@ -119,7 +114,6 @@ func TestRoutineCLICreateUpsertUpdateFlags(t *testing.T) {
 		t.Fatalf("unexpected create payload: %+v", r0.Body)
 	}
 
-	// Verify upsert
 	r1 := reqs[1]
 	if r1.Method != http.MethodPost || r1.Path != "/api/bots/ops/routines" || r1.Query != "upsert=1" {
 		t.Fatalf("unexpected upsert request: %+v", r1)
@@ -129,7 +123,6 @@ func TestRoutineCLICreateUpsertUpdateFlags(t *testing.T) {
 		t.Fatalf("unexpected upsert payload: %+v", r1.Body)
 	}
 
-	// Verify update
 	r2 := reqs[2]
 	if r2.Method != http.MethodPatch || r2.Path != "/api/bots/ops/routines/disk-watch" {
 		t.Fatalf("unexpected update request: %+v", r2)

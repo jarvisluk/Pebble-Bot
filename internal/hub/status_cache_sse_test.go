@@ -19,9 +19,11 @@ type statusCacheMockHarness struct {
 	kind string
 }
 
-func (m *statusCacheMockHarness) Kind() string                                 { return m.kind }
-func (m *statusCacheMockHarness) Label() string                                { return m.kind }
-func (m *statusCacheMockHarness) Models(_ context.Context) ([]string, error)   { return []string{"m1"}, nil }
+func (m *statusCacheMockHarness) Kind() string  { return m.kind }
+func (m *statusCacheMockHarness) Label() string { return m.kind }
+func (m *statusCacheMockHarness) Models(_ context.Context) ([]string, error) {
+	return []string{"m1"}, nil
+}
 func (m *statusCacheMockHarness) RunTurn(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 	sessID := opts.SessionID
 	if sessID == "" {
@@ -78,7 +80,6 @@ func TestBotStatusCacheInvalidationAccuracy(t *testing.T) {
 	t.Parallel()
 	h, store := newStatusCacheTestHub(t)
 
-	// 1. Cold read populates both botStats cache and negative-cached latestStages.
 	sts, err := h.Status("")
 	if err != nil || len(sts) != 2 {
 		t.Fatalf("initial Status: len=%d err=%v", len(sts), err)
@@ -99,7 +100,6 @@ func TestBotStatusCacheInvalidationAccuracy(t *testing.T) {
 		t.Fatalf("expected alpha nil stage to be negative-cached, got ok=%v val=%v", stageNegCached, stageVal)
 	}
 
-	// 2. Send turns -> TurnCount and TotalCostUSD reflect immediately with zero staleness.
 	if _, err := h.Send(context.Background(), "alpha", "hello one", SendOptions{Source: "web"}); err != nil {
 		t.Fatalf("send 1: %v", err)
 	}
@@ -119,7 +119,6 @@ func TestBotStatusCacheInvalidationAccuracy(t *testing.T) {
 		t.Fatalf("expected TurnCount=2 after send 2, got %+v err=%v", st2, err)
 	}
 
-	// 3. OpenBotStage overrides negative-cached nil stage immediately.
 	if _, err := h.OpenBotStage("alpha", StageOpenPayload{
 		Kind:  "browser",
 		Title: "Stage",
@@ -132,7 +131,6 @@ func TestBotStatusCacheInvalidationAccuracy(t *testing.T) {
 		t.Fatalf("expected updated LatestStage after OpenBotStage, got %+v err=%v", stStage, err)
 	}
 
-	// 4. ResetSession -> Session becomes nil and ArchivedSessions becomes 1.
 	if _, existed, err := h.ResetSession("alpha"); err != nil || !existed {
 		t.Fatalf("ResetSession: existed=%v err=%v", existed, err)
 	}
@@ -141,7 +139,6 @@ func TestBotStatusCacheInvalidationAccuracy(t *testing.T) {
 		t.Fatalf("expected nil session and archivedSessions=1 after Reset, got %+v err=%v", stReset, err)
 	}
 
-	// 5. Send + RotateSession -> ArchivedSessions becomes 2.
 	if _, err := h.Send(context.Background(), "alpha", "before rotate", SendOptions{Source: "web"}); err != nil {
 		t.Fatalf("send 3: %v", err)
 	}
@@ -154,7 +151,6 @@ func TestBotStatusCacheInvalidationAccuracy(t *testing.T) {
 		t.Fatalf("expected nil session and archivedSessions=2 after Rotate, got %+v err=%v", stRot, err)
 	}
 
-	// 6. Routine upsert + RecordRoutineRun invalidates bot cache entry cleanly.
 	_, err = h.UpsertRoutine("alpha", config.ScheduleConfig{
 		ID:           "r1",
 		Name:         "Daily check",
@@ -186,7 +182,6 @@ func TestBotStatusCacheInvalidationAccuracy(t *testing.T) {
 		t.Fatal("expected alpha botStats cache to be invalidated after RecordRoutineRun")
 	}
 
-	// 7. CreateBot -> UpdateBot harness switch -> DeleteBot cleans up cache & stages.
 	created, err := h.CreateBot(CreateBotRequest{
 		ID:      "gamma",
 		Name:    "Gamma",
@@ -214,7 +209,6 @@ func TestBotStatusCacheInvalidationAccuracy(t *testing.T) {
 		t.Fatal("expected deleted bot gamma to be removed from botStats cache")
 	}
 
-	// 8. Concurrent Status polls while Send/Reset/InvalidateBotStatusCache mutate beta (race & no stale cache fill).
 	var wg sync.WaitGroup
 	for range 6 {
 		wg.Add(1)
@@ -253,8 +247,6 @@ func TestSubscribeSSESincePreEncodedReuseAndRingWrap(t *testing.T) {
 	t.Parallel()
 	h, _ := newStatusCacheTestHub(t)
 
-	// 1. Events broadcast before any SSE subscriber connects are lazily encoded once on first replay
-	// and shared by pointer across subsequent replay subscribers.
 	h.BroadcastEvent("ping", "alpha", map[string]any{"n": 1})
 	h.BroadcastEvent("ping", "alpha", map[string]any{"n": 2})
 
@@ -291,7 +283,6 @@ func TestSubscribeSSESincePreEncodedReuseAndRingWrap(t *testing.T) {
 		}
 	}
 
-	// 2. Live broadcast with active SSE subscribers encodes once and shares the same []byte pointer.
 	h.BroadcastEvent("live_evt", "beta", map[string]any{"ok": true})
 	f1 := <-ch1
 	f2 := <-ch2
@@ -302,7 +293,6 @@ func TestSubscribeSSESincePreEncodedReuseAndRingWrap(t *testing.T) {
 		t.Fatal("expected live broadcast frame to share identical backing []byte across subscribers")
 	}
 
-	// 3. Circular ring wrap-around preserves exact ascending Seq ordering for both SubscribeSince and SubscribeSSESince.
 	h.subsMu.Lock()
 	h.eventRingCap = 4
 	h.eventRing = nil
@@ -426,21 +416,18 @@ func TestSubscribeSSEWithResumeGapAndEpochDetection(t *testing.T) {
 	h, _ := newStatusCacheTestHub(t)
 	epoch := h.Epoch()
 
-	// 1. Fresh connect before any events must not emit resync_required.
 	subFresh, chFresh, resFresh := h.SubscribeSSEWithResume("")
 	defer h.Unsubscribe(subFresh)
 	if resFresh.NeedsResync || len(resFresh.Missed) != 0 || resFresh.Epoch != epoch || resFresh.LatestSeq != 0 {
 		t.Fatalf("unexpected fresh resume result: %+v", resFresh)
 	}
 
-	// Reconnect on epoch:0 when eventSeq == 0 is caught up without resync.
 	subZero, _, resZero := h.SubscribeSSEWithResume(FormatSSEEventID(epoch, 0))
 	defer h.Unsubscribe(subZero)
 	if resZero.NeedsResync || len(resZero.Missed) != 0 {
 		t.Fatalf("expected caught-up epoch:0 resume, got %+v", resZero)
 	}
 
-	// Emit 4 events and verify live delivery on fresh subscriber.
 	for i := 1; i <= 4; i++ {
 		h.BroadcastEvent("ping", "alpha", map[string]any{"i": i})
 	}
@@ -448,7 +435,6 @@ func TestSubscribeSSEWithResumeGapAndEpochDetection(t *testing.T) {
 		t.Fatalf("unexpected live frame on fresh sub: seq=%d wire=%q", f.Seq, string(f.Wire))
 	}
 
-	// 2. Normal reconnect within ring using both <epoch>:<seq> and legacy <seq>.
 	for _, cursor := range []string{FormatSSEEventID(epoch, 2), "2"} {
 		sub, _, res := h.SubscribeSSEWithResume(cursor)
 		h.Unsubscribe(sub)
@@ -460,8 +446,6 @@ func TestSubscribeSSEWithResumeGapAndEpochDetection(t *testing.T) {
 		}
 	}
 
-	// 3. Mismatched epoch triggers resync_required(epoch_mismatch) even when seq is in range,
-	//    and still streams subsequent live events.
 	subMismatch, chMismatch, resMismatch := h.SubscribeSSEWithResume("deadbeef00000000:2")
 	defer h.Unsubscribe(subMismatch)
 	if !resMismatch.NeedsResync || resMismatch.ResyncReason != ResyncReasonEpochMismatch || len(resMismatch.Missed) != 0 {
@@ -476,7 +460,6 @@ func TestSubscribeSSEWithResumeGapAndEpochDetection(t *testing.T) {
 		t.Fatalf("expected live seq 5 after epoch_mismatch resync, got %d", f.Seq)
 	}
 
-	// 4. Legacy numeric cursor > current eventSeq (hub restart) triggers epoch_mismatch.
 	subFuture, _, resFuture := h.SubscribeSSEWithResume("500")
 	defer h.Unsubscribe(subFuture)
 	if !resFuture.NeedsResync || resFuture.ResyncReason != ResyncReasonEpochMismatch || len(resFuture.Missed) != 0 {
@@ -487,14 +470,12 @@ func TestSubscribeSSEWithResumeGapAndEpochDetection(t *testing.T) {
 		t.Fatalf("unexpected legacy restart payload: %+v", futurePayload)
 	}
 
-	// 5. Malformed non-empty cursor triggers epoch_mismatch rather than silently ignoring.
 	subBad, _, resBad := h.SubscribeSSEWithResume("unparseable-foreign-id")
 	defer h.Unsubscribe(subBad)
 	if !resBad.NeedsResync || resBad.ResyncReason != ResyncReasonEpochMismatch {
 		t.Fatalf("expected epoch_mismatch for malformed cursor, got %+v", resBad)
 	}
 
-	// 6. Ring eviction detection (ring cap 4, broadcast 10 -> ring holds [7,8,9,10]).
 	h.subsMu.Lock()
 	h.eventRingCap = 4
 	h.eventRing = nil
@@ -507,7 +488,6 @@ func TestSubscribeSSEWithResumeGapAndEpochDetection(t *testing.T) {
 		h.BroadcastEvent("wrap", "alpha", map[string]any{"i": i})
 	}
 
-	// Exact boundary since == oldestSeq - 1 (6) replays [7,8,9,10] without resync.
 	for _, cursor := range []string{FormatSSEEventID(epoch, 6), "6"} {
 		sub, _, res := h.SubscribeSSEWithResume(cursor)
 		h.Unsubscribe(sub)
@@ -516,7 +496,6 @@ func TestSubscribeSSEWithResumeGapAndEpochDetection(t *testing.T) {
 		}
 	}
 
-	// Evicted cursors (5, 0) trigger ring_evicted and still stream live seq 11 afterward.
 	for _, cursor := range []string{FormatSSEEventID(epoch, 5), "5", FormatSSEEventID(epoch, 0), "0"} {
 		sub, _, res := h.SubscribeSSEWithResume(cursor)
 		h.Unsubscribe(sub)

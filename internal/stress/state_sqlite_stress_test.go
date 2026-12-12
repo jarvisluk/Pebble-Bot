@@ -40,7 +40,6 @@ func TestSQLiteStateFTS5ConcurrencyStress(t *testing.T) {
 		}
 	}
 
-	// Synthetic multilingual + special-character corpus payloads (English + CJK + FTS5 meta chars).
 	sampleBodies := []string{
 		"Deploy pipeline checksum verified for release alpha-42 (retry=3, path=src/core:v2).",
 		"Investigating sqlite WAL checkpoint latency under concurrent FTS5 trigram search.",
@@ -52,31 +51,31 @@ func TestSQLiteStateFTS5ConcurrencyStress(t *testing.T) {
 	searchQueries := []string{
 		"pipeline checksum",
 		"trigram",
-		"\u4efb\u52a1\u8c03\u5ea6",     // 4 CJK chars -> FTS5 trigram
-		"\u68c0\u7d22",                 // 2 CJK chars -> LIKE fallback
-		"C++",                          // punctuation
-		`"quoted" OR (foo*:bar)`,       // FTS5 special operators/punctuation
-		"NOT AND 'unbalanced(",         // malformed FTS5 syntax -> automatic LIKE fallback
-		"WAL",                          // 3 ASCII chars
-		"ok",                           // < 3 chars -> LIKE fallback
-		"\u96f6\u9501\u51b2\u7a81",     // 4 CJK chars
+		"\u4efb\u52a1\u8c03\u5ea6",
+		"\u68c0\u7d22",
+		"C++",
+		`"quoted" OR (foo*:bar)`,
+		"NOT AND 'unbalanced(",
+		"WAL",
+		"ok",
+		"\u96f6\u9501\u51b2\u7a81",
 	}
 
 	var (
 		writeLat = newLatencyRecorder(workers * opsPerWorker)
 		readLat  = newLatencyRecorder(workers * opsPerWorker)
 
-		insertedMsgs     atomic.Int64
-		insertedRuns     atomic.Int64
-		createdTasks     atomic.Int64
-		updatedTasks     atomic.Int64
-		archiveResets    atomic.Int64
-		searches         atomic.Int64
-		exports          atomic.Int64
-		sqliteBusyErrs   atomic.Int64
-		otherErrs        atomic.Int64
-		firstErrMu       sync.Mutex
-		firstErrs        []string
+		insertedMsgs   atomic.Int64
+		insertedRuns   atomic.Int64
+		createdTasks   atomic.Int64
+		updatedTasks   atomic.Int64
+		archiveResets  atomic.Int64
+		searches       atomic.Int64
+		exports        atomic.Int64
+		sqliteBusyErrs atomic.Int64
+		otherErrs      atomic.Int64
+		firstErrMu     sync.Mutex
+		firstErrs      []string
 	)
 
 	recordErr := func(op string, err error) {
@@ -95,7 +94,6 @@ func TestSQLiteStateFTS5ConcurrencyStress(t *testing.T) {
 		firstErrMu.Unlock()
 	}
 
-	// Track created task IDs for concurrent updates.
 	var (
 		taskIDsMu sync.Mutex
 		taskIDs   []string
@@ -117,7 +115,7 @@ func TestSQLiteStateFTS5ConcurrencyStress(t *testing.T) {
 				t0 := time.Now()
 
 				switch {
-				case op < 32: // AppendMessage
+				case op < 32:
 					sess, ok := store.Get(botID)
 					sid := ""
 					if ok {
@@ -139,7 +137,7 @@ func TestSQLiteStateFTS5ConcurrencyStress(t *testing.T) {
 						insertedMsgs.Add(1)
 					}
 
-				case op < 58: // SearchHistory (FTS5 + CJK + special chars) & ListSessions(query)
+				case op < 58:
 					q := searchQueries[rng.IntN(len(searchQueries))]
 					if iter%3 == 0 {
 						_, err := store.ListSessions(state.SessionListOptions{
@@ -166,7 +164,7 @@ func TestSQLiteStateFTS5ConcurrencyStress(t *testing.T) {
 						}
 					}
 
-				case op < 68: // ArchiveAndReset cycle (ArchiveActive + EnsureActiveSession)
+				case op < 68:
 					_, _, err := store.ArchiveActive(botID, "reset", "", fmt.Sprintf("stress reset w=%d i=%d", workerID, iter))
 					if err != nil {
 						writeLat.Record(time.Since(t0))
@@ -181,7 +179,7 @@ func TestSQLiteStateFTS5ConcurrencyStress(t *testing.T) {
 						}
 					}
 
-				case op < 80: // ExportMessagesSince / ExportRoutineRunsSince
+				case op < 80:
 					if iter%2 == 0 {
 						rows, next, err := store.ExportMessagesSince(msgCursor, 100)
 						readLat.Record(time.Since(t0))
@@ -209,7 +207,7 @@ func TestSQLiteStateFTS5ConcurrencyStress(t *testing.T) {
 						}
 					}
 
-				case op < 90: // CreateBotTask / UpdateBotTask
+				case op < 90:
 					taskIDsMu.Lock()
 					existingLen := len(taskIDs)
 					var pickID string
@@ -258,7 +256,7 @@ func TestSQLiteStateFTS5ConcurrencyStress(t *testing.T) {
 						}
 					}
 
-				default: // RecordRoutineRun
+				default:
 					_, err := store.RecordRoutineRun(state.RoutineRun{
 						BotID:       botID,
 						RoutineID:   fmt.Sprintf("rt-%d", (workerID+iter)%4),
@@ -282,7 +280,6 @@ func TestSQLiteStateFTS5ConcurrencyStress(t *testing.T) {
 	wg.Wait()
 	elapsed := time.Since(start)
 
-	// Row integrity verification via full cursor scan & SQL counts.
 	var (
 		exportedTotal int64
 		prevRowID     int64
@@ -326,7 +323,6 @@ func TestSQLiteStateFTS5ConcurrencyStress(t *testing.T) {
 		t.Fatalf("count bot_tasks: %v", err)
 	}
 
-	// Verify CJK FTS5 search actually returns hits after high concurrency writes.
 	cjkRes, err := store.SearchHistory(state.HistorySearchOptions{
 		Query: "\u4efb\u52a1\u8c03\u5ea6",
 		Limit: 10,

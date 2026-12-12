@@ -108,8 +108,6 @@ func TestHTTPSSEResumeEpochMismatchAndRingEviction(t *testing.T) {
 		return resp, cancel, sc
 	}
 
-	// 1. First-time connect (no Last-Event-ID / ?since= / ?lastEventId=):
-	//    emits ready with epoch comment, does NOT emit resync_required, and delivers live events with <epoch>:<seq>.
 	t.Run("first_connect_no_spurious_resync", func(t *testing.T) {
 		h.BroadcastEvent("pre_connect", "a", map[string]any{"n": 1})
 		resp, cancel, sc := openSSE(t, "/api/events", "")
@@ -135,12 +133,10 @@ func TestHTTPSSEResumeEpochMismatchAndRingEviction(t *testing.T) {
 		}
 	})
 
-	// Emit a known sequence window for normal reconnect checks.
 	h.BroadcastEvent("seq_evt", "a", map[string]any{"tag": "m1"})
 	h.BroadcastEvent("seq_evt", "a", map[string]any{"tag": "m2"})
 	h.BroadcastEvent("seq_evt", "a", map[string]any{"tag": "m3"})
 
-	// Discover current latest seq via a quick probe stream.
 	probeResp, probeCancel, probeSc := openSSE(t, "/api/events", "")
 	_ = readSSEFrames(t, probeSc, 1)
 	h.BroadcastEvent("seq_probe", "a", map[string]any{"tag": "probe"})
@@ -154,7 +150,6 @@ func TestHTTPSSEResumeEpochMismatchAndRingEviction(t *testing.T) {
 	latestSeq := probeCur.Seq
 	sinceSeq := latestSeq - 3
 
-	// 2. Normal reconnect within ring via Last-Event-ID, ?since=, and ?lastEventId= (both epoch-qualified and legacy numeric).
 	t.Run("normal_reconnect_within_ring", func(t *testing.T) {
 		cases := []struct {
 			name   string
@@ -176,7 +171,7 @@ func TestHTTPSSEResumeEpochMismatchAndRingEviction(t *testing.T) {
 				if resp.StatusCode != http.StatusOK {
 					t.Fatalf("status = %d, want 200", resp.StatusCode)
 				}
-				frames := readSSEFrames(t, sc, 4) // ready + 3 missed events
+				frames := readSSEFrames(t, sc, 4)
 				if frames[0].Event != "ready" {
 					t.Fatalf("frame[0] = %+v, want ready", frames[0])
 				}
@@ -193,7 +188,6 @@ func TestHTTPSSEResumeEpochMismatchAndRingEviction(t *testing.T) {
 		}
 	})
 
-	// 3. Reconnect with mismatched <oldEpoch>:<seq> emits resync_required(epoch_mismatch) and continues streaming live events.
 	t.Run("mismatched_epoch_emits_resync_and_streams_live", func(t *testing.T) {
 		cases := []struct {
 			name   string
@@ -213,7 +207,7 @@ func TestHTTPSSEResumeEpochMismatchAndRingEviction(t *testing.T) {
 				if resp.StatusCode != http.StatusOK {
 					t.Fatalf("status = %d, want 200", resp.StatusCode)
 				}
-				frames := readSSEFrames(t, sc, 2) // ready + resync_required
+				frames := readSSEFrames(t, sc, 2)
 				if frames[0].Event != "ready" {
 					t.Fatalf("frame[0] = %+v, want ready", frames[0])
 				}
@@ -237,13 +231,11 @@ func TestHTTPSSEResumeEpochMismatchAndRingEviction(t *testing.T) {
 		}
 	})
 
-	// 4. Simulated Hub restart with legacy numeric Last-Event-ID > new Hub seq emits epoch_mismatch.
 	t.Run("hub_restart_legacy_numeric_cursor", func(t *testing.T) {
 		s2, h2 := newR4TestServer(t, tok)
 		ts2 := httptest.NewServer(s2.srv.Handler)
 		defer ts2.Close()
 
-		// New hub has only 2 events; legacy client reconnects with Last-Event-ID: 500.
 		h2.BroadcastEvent("boot", "a", map[string]any{"n": 1})
 		h2.BroadcastEvent("boot", "a", map[string]any{"n": 2})
 
@@ -273,8 +265,6 @@ func TestHTTPSSEResumeEpochMismatchAndRingEviction(t *testing.T) {
 		}
 	})
 
-	// 5. Ring eviction (>2048 events): cursor older than ring head emits resync_required(ring_evicted);
-	//    exact boundary cursor replays without resync_required.
 	t.Run("ring_eviction_over_2048_events", func(t *testing.T) {
 		sRing, hRing := newR4TestServer(t, tok)
 		tsRing := httptest.NewServer(sRing.srv.Handler)
@@ -284,10 +274,8 @@ func TestHTTPSSEResumeEpochMismatchAndRingEviction(t *testing.T) {
 		for i := 1; i <= total; i++ {
 			hRing.BroadcastEvent("flood", "a", map[string]any{"i": i})
 		}
-		// Ring cap is 2048, so buffered events are [13 .. 2060]; oldestSeq == 13.
 		ringEpoch := hRing.Epoch()
 
-		// Cursor 11 missed event 12 -> ring_evicted.
 		for _, tc := range []struct {
 			name   string
 			path   string
@@ -321,7 +309,6 @@ func TestHTTPSSEResumeEpochMismatchAndRingEviction(t *testing.T) {
 			})
 		}
 
-		// Exact boundary cursor 12 (oldestSeq - 1) replays 13..2060 without resync_required.
 		ctxB, cancelB := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancelB()
 		reqB, _ := http.NewRequestWithContext(ctxB, http.MethodGet, tsRing.URL+"/api/events", nil)
@@ -334,7 +321,6 @@ func TestHTTPSSEResumeEpochMismatchAndRingEviction(t *testing.T) {
 		defer respB.Body.Close()
 		scB := bufio.NewScanner(respB.Body)
 		scB.Buffer(make([]byte, 0, 64*1024), 512*1024)
-		// Read ready + first 3 replayed frames (13, 14, 15) to verify no resync_required.
 		framesB := readSSEFrames(t, scB, 4)
 		if framesB[0].Event != "ready" {
 			t.Fatalf("frame[0] = %+v, want ready", framesB[0])
@@ -347,7 +333,6 @@ func TestHTTPSSEResumeEpochMismatchAndRingEviction(t *testing.T) {
 		}
 	})
 
-	// 6. Invalid query cursors return 400; empty ?lastEventId= acts as fresh connect.
 	t.Run("invalid_query_cursors_and_empty_lastEventId", func(t *testing.T) {
 		for _, target := range []string{"/api/events?since=not-a-cursor", "/api/events?since=:5", "/api/events?lastEventId=bad:seq"} {
 			req := httptest.NewRequest(http.MethodGet, target, nil)
@@ -360,11 +345,10 @@ func TestHTTPSSEResumeEpochMismatchAndRingEviction(t *testing.T) {
 			}
 		}
 
-		// Empty ?lastEventId= without header must not spuriously emit resync_required.
 		resp, cancel, sc := openSSE(t, "/api/events?lastEventId=", "")
 		defer cancel()
 		defer resp.Body.Close()
-		_ = readSSEFrames(t, sc, 1) // ready
+		_ = readSSEFrames(t, sc, 1)
 		h.BroadcastEvent("after_empty_param", "a", map[string]any{"ok": true})
 		live := readSSEFrames(t, sc, 1)[0]
 		if live.Event != "after_empty_param" {
@@ -372,7 +356,6 @@ func TestHTTPSSEResumeEpochMismatchAndRingEviction(t *testing.T) {
 		}
 	})
 
-	// 7. Nil hub safety check returns 503 cleanly.
 	t.Run("nil_hub_returns_503", func(t *testing.T) {
 		nilSrv := NewHTTPServer(nil, config.HTTPConfig{Host: "127.0.0.1"})
 		defer nilSrv.Shutdown(t.Context())

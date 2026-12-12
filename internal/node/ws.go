@@ -27,13 +27,9 @@ const (
 	pendingPromptGraceBuffer      = 15 * time.Second
 )
 
-// wsMaxConcurrentPrompts caps concurrent in-flight approval/question handler
-// goroutines per node WebSocket connection to prevent prompt-flood DoS.
 var wsMaxConcurrentPrompts = 16
 
-// WebSocket JSON frame types between remote nodes and the Primary Hub.
 const (
-	// Node -> Hub
 	FrameHello             = "hello"
 	FramePing              = "ping"
 	FramePong              = "pong"
@@ -43,7 +39,6 @@ const (
 	FrameAgentQuestionReq  = "agent_question_req"
 	FrameProjectSyncPushed = "project_sync_pushed"
 
-	// Hub -> Node
 	FrameHelloAck          = "hello_ack"
 	FrameRPCCall           = "rpc_call"
 	FrameAgentStart        = "agent_start"
@@ -54,13 +49,11 @@ const (
 	FrameProjectSyncNotify = "project_sync_notify"
 )
 
-// WSFrame is the JSON envelope sent over /api/nodes/ws.
 type WSFrame struct {
 	Type    string          `json:"type"`
 	Payload json.RawMessage `json:"payload,omitempty"`
 }
 
-// WSHelloPayload is sent by a node immediately after upgrading /api/nodes/ws.
 type WSHelloPayload struct {
 	ID                string            `json:"id"`
 	Name              string            `json:"name,omitempty"`
@@ -78,7 +71,6 @@ type WSHelloPayload struct {
 	ActiveTaskIDs     []string          `json:"activeTaskIds,omitempty"`
 }
 
-// WSHelloAckPayload is returned by the Hub in response to hello.
 type WSHelloAckPayload struct {
 	OK              bool     `json:"ok"`
 	NodeID          string   `json:"nodeId,omitempty"`
@@ -88,19 +80,16 @@ type WSHelloAckPayload struct {
 	Error           string   `json:"error,omitempty"`
 }
 
-// WSPingPayload is used for ping and pong frames.
 type WSPingPayload struct {
 	Timestamp int64 `json:"ts,omitempty"`
 }
 
-// ProjectSyncNotifyPayload is sent by the Hub to wake peer nodes to fetch new project refs
-// and keep their cached relay/sync metadata up to date.
 type ProjectSyncNotifyPayload struct {
 	ProjectID       string   `json:"projectId"`
 	SourceNodeID    string   `json:"sourceNodeId,omitempty"`
-	Source          string   `json:"source,omitempty"` // "node" | "upstream" | "reconnect" | "config"
+	Source          string   `json:"source,omitempty"`
 	RefNamespace    string   `json:"refNamespace,omitempty"`
-	RelayMode       string   `json:"relayMode,omitempty"` // "hub_mirror" | "external"
+	RelayMode       string   `json:"relayMode,omitempty"`
 	RelayURL        string   `json:"relayUrl,omitempty"`
 	CredEnvVar      string   `json:"credEnvVar,omitempty"`
 	AutoPush        *bool    `json:"autoPush,omitempty"`
@@ -113,8 +102,6 @@ type ProjectSyncNotifyPayload struct {
 	Timestamp       int64    `json:"ts,omitempty"`
 }
 
-// ProjectSyncPushedPayload is sent by a Node to the Hub after pushing local refs
-// (especially when using an external Git relay) so peer nodes can fetch immediately.
 type ProjectSyncPushedPayload struct {
 	ProjectID   string   `json:"projectId"`
 	NodeID      string   `json:"nodeId,omitempty"`
@@ -126,13 +113,11 @@ type ProjectSyncPushedPayload struct {
 	Timestamp   int64    `json:"ts,omitempty"`
 }
 
-// AgentContextFile carries an optional context file provided by the Hub for a remote task.
 type AgentContextFile struct {
 	Path    string `json:"path"`
 	Content string `json:"content,omitempty"`
 }
 
-// AgentStartRequest starts a remote agent turn on a node.
 type AgentStartRequest struct {
 	TaskID         string             `json:"taskId"`
 	DispatchSeq    int64              `json:"dispatchSeq,omitempty"`
@@ -154,7 +139,6 @@ type AgentStartRequest struct {
 	ExtraEnv       map[string]string  `json:"extraEnv,omitempty"`
 }
 
-// AgentSendRequest delivers a follow-up prompt to an existing remote task.
 type AgentSendRequest struct {
 	TaskID         string            `json:"taskId"`
 	DispatchSeq    int64             `json:"dispatchSeq,omitempty"`
@@ -164,7 +148,6 @@ type AgentSendRequest struct {
 	ExtraEnv       map[string]string `json:"extraEnv,omitempty"`
 }
 
-// AgentCancelRequest requests cancellation of an active remote task.
 type AgentCancelRequest struct {
 	TaskID      string `json:"taskId"`
 	DispatchSeq int64  `json:"dispatchSeq,omitempty"`
@@ -179,11 +162,10 @@ const (
 	AgentEventError   = "error"
 )
 
-// AgentEvent streams progress and terminal outcomes for a remote task back to the Hub.
 type AgentEvent struct {
 	TaskID      string         `json:"taskId"`
 	DispatchSeq int64          `json:"dispatchSeq,omitempty"`
-	Type        string         `json:"type"` // "chunk" | "tool_use" | "status" | "done" | "error"
+	Type        string         `json:"type"`
 	Chunk       string         `json:"chunk,omitempty"`
 	ToolName    string         `json:"toolName,omitempty"`
 	Status      string         `json:"status,omitempty"`
@@ -195,7 +177,6 @@ type AgentEvent struct {
 	Error       string         `json:"error,omitempty"`
 }
 
-// AgentApprovalRequest bridges a harness OnPermission prompt from a node to the Hub.
 type AgentApprovalRequest struct {
 	RequestID string                    `json:"requestId"`
 	TaskID    string                    `json:"taskId"`
@@ -203,7 +184,6 @@ type AgentApprovalRequest struct {
 	Request   harness.PermissionRequest `json:"request"`
 }
 
-// AgentApprovalResponse carries the Hub's decision back to the node.
 type AgentApprovalResponse struct {
 	RequestID string                     `json:"requestId"`
 	TaskID    string                     `json:"taskId"`
@@ -211,7 +191,6 @@ type AgentApprovalResponse struct {
 	Error     string                     `json:"error,omitempty"`
 }
 
-// AgentQuestionRequest bridges a harness OnQuestion prompt from a node to the Hub.
 type AgentQuestionRequest struct {
 	RequestID string                  `json:"requestId"`
 	TaskID    string                  `json:"taskId"`
@@ -219,7 +198,6 @@ type AgentQuestionRequest struct {
 	Request   harness.QuestionRequest `json:"request"`
 }
 
-// AgentQuestionResponse carries the Hub's answers back to the node.
 type AgentQuestionResponse struct {
 	RequestID string                   `json:"requestId"`
 	TaskID    string                   `json:"taskId"`
@@ -317,7 +295,6 @@ func (w *wsConn) closeNormal(reason string) {
 	_ = w.conn.Close(websocket.StatusNormalClosure, reason)
 }
 
-// ServeWS runs the Hub-side lifecycle for an authenticated node WebSocket connection.
 func (r *Registry) ServeWS(ctx context.Context, rawConn *websocket.Conn) {
 	r.ServeWSWithAuth(ctx, rawConn, NodeAuth{})
 }
@@ -328,10 +305,6 @@ type pendingPromptFrame struct {
 	expiresAt time.Time
 }
 
-// registryPendingPromptStore retains resolved approval/question response frames
-// briefly when a node is in its disconnect grace window so reconnect flushes them
-// instead of leaving the node hung.
-// Lock ordering: always acquire Registry.mu before registryPendingPromptStore.mu.
 var registryPendingPromptStore = struct {
 	mu    sync.Mutex
 	byReg map[*Registry]map[string][]pendingPromptFrame
@@ -508,8 +481,6 @@ func (r *Registry) pruneExpiredPendingPrompts(nodeID string) {
 	}
 }
 
-// ServeWSWithAuth runs the Hub-side lifecycle for a node WebSocket connection,
-// enforcing credential-to-node ownership binding via auth.
 func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn, auth NodeAuth) {
 	wsc := newServerWSConn(rawConn)
 	defer wsc.markReady()
@@ -650,7 +621,6 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 			_ = json.Unmarshal(frame.Payload, &p)
 			_ = wsc.writeFrame(connCtx, FramePong, p)
 		case FramePong:
-			// lastSeen updated by touchWSNode
 		case FrameRPCResult:
 			var res Result
 			if json.Unmarshal(frame.Payload, &res) == nil {
@@ -934,7 +904,6 @@ func (r *Registry) sendWSFrameToNode(ctx context.Context, nodeID, frameType stri
 	return wsc.writeFrame(ctx, frameType, payload)
 }
 
-// SendProjectSyncNotify delivers a project_sync_notify frame to a specific connected WS node.
 func (r *Registry) SendProjectSyncNotify(ctx context.Context, nodeID string, payload ProjectSyncNotifyPayload) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -945,9 +914,6 @@ func (r *Registry) SendProjectSyncNotify(ctx context.Context, nodeID string, pay
 	return r.sendWSFrameToNode(ctx, strings.TrimSpace(nodeID), FrameProjectSyncNotify, payload)
 }
 
-// BroadcastProjectSyncNotify sends a project_sync_notify frame to every connected WS node
-// that has a sync-enabled workspace bound to payload.ProjectID, excluding excludeNodeID.
-// Returns the number of nodes successfully notified.
 func (r *Registry) BroadcastProjectSyncNotify(ctx context.Context, payload ProjectSyncNotifyPayload, excludeNodeID string) int {
 	projectID := strings.TrimSpace(payload.ProjectID)
 	if projectID == "" {
@@ -993,8 +959,6 @@ func (r *Registry) BroadcastProjectSyncNotify(ctx context.Context, payload Proje
 	return sent
 }
 
-// StartAgentTask dispatches an agent_start command to nodeID (or the sole
-// connected node when nodeID is empty) over WebSocket.
 func (r *Registry) StartAgentTask(ctx context.Context, nodeID string, req AgentStartRequest, cb AgentTaskCallbacks) error {
 	taskID := strings.TrimSpace(req.TaskID)
 	if taskID == "" {
@@ -1048,7 +1012,6 @@ func (r *Registry) StartAgentTask(ctx context.Context, nodeID string, req AgentS
 	return nil
 }
 
-// SendAgentTask sends a follow-up prompt to an existing remote agent task.
 func (r *Registry) SendAgentTask(ctx context.Context, nodeID string, req AgentSendRequest) error {
 	taskID := strings.TrimSpace(req.TaskID)
 	if taskID == "" {
@@ -1106,13 +1069,10 @@ func (r *Registry) SendAgentTask(ctx context.Context, nodeID string, req AgentSe
 	return nil
 }
 
-// CancelAgentTask cancels an active remote agent task on nodeID.
 func (r *Registry) CancelAgentTask(ctx context.Context, nodeID, taskID, reason string) error {
 	return r.CancelAgentTaskWithDispatch(ctx, nodeID, taskID, 0, reason)
 }
 
-// CancelAgentTaskWithDispatch cancels an active remote agent task on nodeID,
-// optionally fencing the cancellation to a specific dispatchSeq.
 func (r *Registry) CancelAgentTaskWithDispatch(ctx context.Context, nodeID, taskID string, dispatchSeq int64, reason string) error {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
@@ -1131,8 +1091,6 @@ func (r *Registry) CancelAgentTaskWithDispatch(ctx context.Context, nodeID, task
 		wsc = e.ws
 	}
 	if wsc == nil {
-		// Node already offline/in-grace: clean up locally so callers unblock,
-		// unless this cancel targets a stale dispatchSeq.
 		if task != nil && dispatchSeq > 0 && task.dispatchSeq > 0 && task.dispatchSeq != dispatchSeq {
 			r.mu.Unlock()
 			return nil
@@ -1277,8 +1235,6 @@ func (r *Registry) sendOrQueuePromptResponse(nodeID, taskID, frameType string, p
 			return
 		}
 
-		// Write failed on wsc. Re-check under r.mu: either a newer WS already
-		// replaced wsc (retry once), or the node is disconnecting into its grace window.
 		r.mu.Lock()
 		e2, ok2 := r.nodes[nodeID]
 		task2 := r.agentTasks[taskID]

@@ -19,9 +19,8 @@ import (
 	"bot-hub/internal/state"
 )
 
-// SyncSummary summarizes a peer-to-peer sync or checkpoint operation.
 type SyncSummary struct {
-	Direction         string   `json:"direction"` // "pull" | "push"
+	Direction         string   `json:"direction"`
 	PeerURL           string   `json:"peerUrl,omitempty"`
 	PortableBots      int      `json:"portableBots"`
 	ConfigChanged     bool     `json:"configChanged"`
@@ -33,29 +32,24 @@ type SyncSummary struct {
 	CompletedAt       string   `json:"completedAt"`
 }
 
-// SyncStatus exposes current sync configuration and last run metadata.
 type SyncStatus struct {
-	HostID          string       `json:"hostId"`
-	Role            string       `json:"role"`
-	PeerURL         string       `json:"peerUrl,omitempty"`
-	GitEnabled      bool         `json:"gitEnabled"`
-	WebDAVEnabled   bool         `json:"webdavEnabled"`
-	WebDAVPrefix    string       `json:"webdavPrefix,omitempty"`
-	WebDAVReadOnly  bool         `json:"webdavReadOnly"`
-	LastSync        *SyncSummary `json:"lastSync,omitempty"`
-	LastCheckpoint  string       `json:"lastCheckpoint,omitempty"`
-	LastCheckpointOK bool        `json:"lastCheckpointOk,omitempty"`
-	LastError       string       `json:"lastError,omitempty"`
+	HostID           string       `json:"hostId"`
+	Role             string       `json:"role"`
+	PeerURL          string       `json:"peerUrl,omitempty"`
+	GitEnabled       bool         `json:"gitEnabled"`
+	WebDAVEnabled    bool         `json:"webdavEnabled"`
+	WebDAVPrefix     string       `json:"webdavPrefix,omitempty"`
+	WebDAVReadOnly   bool         `json:"webdavReadOnly"`
+	LastSync         *SyncSummary `json:"lastSync,omitempty"`
+	LastCheckpoint   string       `json:"lastCheckpoint,omitempty"`
+	LastCheckpointOK bool         `json:"lastCheckpointOk,omitempty"`
+	LastError        string       `json:"lastError,omitempty"`
 }
 
-// ApplyPortableFunc merges a PortableBundle into live Hub state under Hub locks
-// and returns a detached HubConfig snapshot safe for rebuilding workspace glue.
 type ApplyPortableFunc func(bundle config.PortableBundle) (changed bool, added []string, updated []string, cfgSnap *config.HubConfig, err error)
 
-// ExportPortableFunc snapshots the Hub's portable config under Hub locks.
 type ExportPortableFunc func(sourceHost string) config.PortableBundle
 
-// Syncer coordinates portable config export/import, P2P file sync, DB cursor sync, and Git checkpoints.
 type Syncer struct {
 	cfg    *config.HubConfig
 	store  *state.Store
@@ -71,12 +65,10 @@ type Syncer struct {
 	lastError        string
 }
 
-// New creates a Syncer bound to cfg.
 func New(cfg *config.HubConfig) *Syncer {
 	return NewWithStore(cfg, nil)
 }
 
-// NewWithStore creates a Syncer bound to cfg and an optional SQLite store for delta & vector-clock sync.
 func NewWithStore(cfg *config.HubConfig, store *state.Store) *Syncer {
 	host, _ := os.Hostname()
 	host = strings.TrimSpace(host)
@@ -135,8 +127,6 @@ func (s *Syncer) exportPortable(sourceHost string) config.PortableBundle {
 	return config.ExportPortable(s.cfg, sourceHost)
 }
 
-// CheckpointPush runs CheckpointPushWithExport using the Syncer's configured
-// ExportPortableFunc callback when present.
 func (s *Syncer) CheckpointPush(ctx context.Context) (CheckpointResult, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
@@ -147,8 +137,6 @@ func (s *Syncer) CheckpointPush(ctx context.Context) (CheckpointResult, error) {
 	return CheckpointPushWithExport(ctx, s.cfg, hostID, exportFn)
 }
 
-// CheckpointPull runs CheckpointPullWithApply using the Syncer's configured
-// ApplyPortableFunc callback when present.
 func (s *Syncer) CheckpointPull(ctx context.Context) (PullResult, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
@@ -205,7 +193,6 @@ func (s *Syncer) RecordCheckpoint(ok bool, err error) {
 	}
 }
 
-// PullFromPeer pulls portable bot config and changed workspace/media files from peerBaseURL.
 func (s *Syncer) PullFromPeer(ctx context.Context, client *http.Client, peerBaseURL, peerToken string) (SyncSummary, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
@@ -313,7 +300,6 @@ func (s *Syncer) PullFromPeer(ctx context.Context, client *http.Client, peerBase
 	return summary, nil
 }
 
-// PushToPeer pushes local portable bot config and changed files to peerBaseURL.
 func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseURL, peerToken string) (SyncSummary, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()

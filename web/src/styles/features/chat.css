@@ -1,4 +1,3 @@
-/* ---------- chat thread, markdown, empty state, composer ---------- */
 .scroll { flex: 1; min-height: 0; overflow-y: auto; scroll-padding-bottom: calc(var(--composer-h, 84px) + 16px); }
 .thread { max-width: 808px; min-height: 100%; margin: 0 auto; padding: 16px 24px calc(var(--composer-h, 84px) + 16px); display: flex; flex-direction: column; gap: 6px; }
 
@@ -682,7 +681,6 @@
 .send svg { width: 16px; height: 16px; }
 .send.stop { background: var(--text); color: var(--float); }
 
-/* ---------- unified form model picker trigger & portal popover ---------- */
 .mpick {
   width: 100%;
   min-width: 0;
@@ -766,13 +764,11 @@
   transform: rotate(180deg);
 }
 
-/* ---------- live turn card ---------- */
 .live-turn-row { margin: 2px 0; }
 .live-turn-summary { color: var(--text-2); }
 .live-turn-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--busy); animation: pulse 1.2s ease-in-out infinite; }
 .live-turn-text { min-width: 0; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; font-size: var(--fs-sm); color: var(--mute); }
 
-/* ---------- composer context ring ---------- */
 .composer-ctx-btn { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; flex: none; color: var(--text-2); transition: background var(--dur-fast), color var(--dur-fast), transform var(--dur-fast); }
 @media (hover: hover) { .composer-ctx-btn:hover:not(:disabled) { background: var(--s1); color: var(--text); } }
 .composer-ctx-btn:active:not(:disabled) { transform: scale(.94); }
@@ -839,7 +835,6 @@
   color: var(--mute);
 }
 
-/* ---------- chat column drag overlay ---------- */
 .chat-col.dragging { position: relative; }
 .chat-drop-overlay {
   position: absolute;
@@ -856,7 +851,6 @@
   color: var(--bot-accent);
 }
 
-/* ---------- chat settings popover / mobile sheet ---------- */
 .cset-layer {
   position: absolute;
   right: 0;

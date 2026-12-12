@@ -547,13 +547,9 @@ func runUpdateApplyCmd(ctx context.Context, args []string, cwd string, stdout, s
 		absFrom = filepath.Clean(resolved)
 	}
 
-	// Automatically run non-blocking when invoked from inside a Pebble bot turn so
-	// the bot never deadlocks waiting for its own turn to drain before restarting.
 	inBotTurn := strings.TrimSpace(os.Getenv("PEBBLE_BOT_ID")) != ""
 	effectiveNoWait := *noWait || inBotTurn
 
-	// Prefer coordinating with a running Hub so active turns/tasks drain cleanly before restart.
-	// Never treat HTTP 401/403 as hubAlive=false (fail immediately instead of falling back to offline disk apply).
 	_, hubAlive, authErr := fetchRunningHubUpdateStatus(ctx, co, cwd)
 	if authErr != nil {
 		return authErr
@@ -695,7 +691,6 @@ func runUpdateApplyCmd(ctx context.Context, args []string, cwd string, stdout, s
 		}
 	}
 
-	// Offline CLI self-update (no running hub): download or stage local artifact, verify, and swap in place.
 	mgr := newCLIUpdateManager(co, cwd)
 	st, err := mgr.ApplySync(ctx, update.ApplyOptions{
 		Version:   strings.TrimSpace(*version),

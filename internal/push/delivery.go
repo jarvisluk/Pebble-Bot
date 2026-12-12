@@ -354,13 +354,10 @@ func (m *Manager) pushLiveActivity(activityKey string, attrs LiveActivityAttribu
 		tokenField := "activity"
 
 		if token != "" {
-			// Activity update tokens only accept event="update" or "end", never "start".
 			if sendEvent == "start" {
 				sendEvent = "update"
 			}
 		} else {
-			// Only perform Push-to-Start on an explicit "start" lifecycle transition,
-			// never on periodic "update" (e.g. 3s tool_use) or "end" events.
 			if event != "start" || d.LiveActivityStartToken == "" {
 				continue
 			}

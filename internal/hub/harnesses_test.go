@@ -80,13 +80,11 @@ func TestSetDefaultModelsBroadcastsPreviewAndValidation(t *testing.T) {
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
 
-	// PreviewDefaultModelsImpact includes only inheriting bots whose resolved model changes.
 	affected := h.PreviewDefaultModelsImpact("m2", map[string]string{"claude": "sonnet"})
 	if len(affected) != 2 || affected[0] != "a" || affected[1] != "b" {
 		t.Fatalf("expected affected=[a b], got %v", affected)
 	}
 
-	// SetDefaultModels broadcasts bot_status for inheriting bots whose effective model changed.
 	subID, evCh := h.Subscribe()
 	defer h.Unsubscribe(subID)
 	if err := h.SetDefaultModels("m2", map[string]string{"claude": "sonnet"}); err != nil {
@@ -113,7 +111,6 @@ func TestSetDefaultModelsBroadcastsPreviewAndValidation(t *testing.T) {
 		t.Fatalf("expected pinned bot c untouched, got %+v", botC)
 	}
 
-	// ValidateHarnessReady with stubbed detector.
 	origDetect, origAuth := detectHarnessFunc, detectHarnessAuthFunc
 	t.Cleanup(func() {
 		detectHarnessFunc = origDetect
@@ -139,7 +136,6 @@ func TestSetDefaultModelsBroadcastsPreviewAndValidation(t *testing.T) {
 		t.Fatalf("expected opencode ready, got %v", err)
 	}
 
-	// ValidateModelForHarness & ValidateGlobalDefaultModel checks.
 	if err := h.ValidateModelForHarness(ctx, "opencode", "m2"); err != nil {
 		t.Fatalf("expected m2 valid for opencode: %v", err)
 	}
@@ -153,8 +149,6 @@ func TestSetDefaultModelsBroadcastsPreviewAndValidation(t *testing.T) {
 		t.Fatalf("expected sonnet accepted for defaultHarness=claude: %v", err)
 	}
 
-	// ValidateBotUpdate rejects switching to a harness that requires login, then succeeds once ready,
-	// while still rejecting carrying incompatible explicit model across harness switch.
 	claudeStr := "claude"
 	emptyStr := ""
 	if _, err := h.ValidateBotUpdate(ctx, "c", BotUpdate{Harness: &claudeStr, Model: &emptyStr}, true); err == nil {
@@ -174,7 +168,6 @@ func TestSetDefaultModelsBroadcastsPreviewAndValidation(t *testing.T) {
 		t.Fatalf("unexpected bot update preview: %+v", preview)
 	}
 
-	// UpdateBot switching harness to claude provisions .claude/skills/pebble-setup/SKILL.md.
 	if _, err := h.UpdateBot("c", BotUpdate{Harness: &claudeStr, Model: &emptyStr}); err != nil {
 		t.Fatalf("UpdateBot to claude failed: %v", err)
 	}
@@ -182,7 +175,6 @@ func TestSetDefaultModelsBroadcastsPreviewAndValidation(t *testing.T) {
 		t.Fatalf("expected .claude skill after switching harness to claude: %v", err)
 	}
 
-	// ValidateModelID enforced on CreateBot, UpdateBot, SetDefaultModels, SetDesktopWorker.
 	badModel := "bad model\nline"
 	if _, err := h.CreateBot(CreateBotRequest{ID: "d", Name: "D", Harness: "opencode", Model: badModel}); err == nil {
 		t.Fatal("expected CreateBot to reject whitespace/newline model ID")

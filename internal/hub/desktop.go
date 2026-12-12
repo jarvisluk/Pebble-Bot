@@ -25,7 +25,6 @@ const (
 	DesktopTaskModeBrowser = "browser"
 )
 
-// NormalizeDesktopTaskMode validates and normalizes a desktop_task execution mode.
 func NormalizeDesktopTaskMode(raw string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", DesktopTaskModeDesktop:
@@ -40,7 +39,7 @@ func NormalizeDesktopTaskMode(raw string) (string, error) {
 type DesktopTaskRequest struct {
 	BotID      string `json:"botId"`
 	Target     string `json:"nodeId,omitempty"`
-	Mode       string `json:"mode,omitempty"` // "desktop" (default) | "browser"
+	Mode       string `json:"mode,omitempty"`
 	Goal       string `json:"goal"`
 	App        string `json:"app,omitempty"`
 	TimeoutSec int    `json:"timeoutSec,omitempty"`
@@ -51,11 +50,8 @@ const (
 	defaultCUWorkdirCleanupWait = 3 * time.Second
 )
 
-// cuWorkdirCleanupWaitNs overrides defaultCUWorkdirCleanupWait in tests when > 0.
 var cuWorkdirCleanupWaitNs atomic.Int64
 
-// ActiveDesktopTarget describes which desktop is currently active for screen sharing
-// and default computer-use tasks.
 type ActiveDesktopTarget struct {
 	Target    string `json:"target"`
 	Name      string `json:"name,omitempty"`
@@ -100,8 +96,6 @@ func formatVirtualTargetName(hostName, slot string) string {
 	return hostName + " · Virtual Screen " + slot
 }
 
-// ActiveDesktopTarget returns the currently active desktop target, falling back to
-// "local" if a temporary remote target has expired, disconnected, or lost desktop permission.
 func (h *Hub) ActiveDesktopTarget() ActiveDesktopTarget {
 	h.desktopTargetMu.Lock()
 	cur := strings.TrimSpace(h.activeDesktopTarget)
@@ -178,8 +172,6 @@ func (h *Hub) ActiveDesktopTarget() ActiveDesktopTarget {
 	return snap
 }
 
-// SetActiveDesktopTarget switches the active desktop target to "local", a local virtual slot,
-// or a connected remote node (with optional virtual slot). Non-local targets expire after ttl.
 func (h *Hub) SetActiveDesktopTarget(target string, ttl time.Duration) (ActiveDesktopTarget, error) {
 	spec := desktop.ParseTarget(target)
 	selfHostID := h.HostID()
@@ -286,9 +278,6 @@ func (h *Hub) touchActiveDesktopTarget(target string) {
 	}
 }
 
-// ResolveBotDesktopTarget resolves the desktop target for a bot task or takeover.
-// Priority: explicitTarget > bot's bound DesktopTarget > global ActiveDesktopTarget.
-// Bound remote targets never fall back silently to local when offline.
 func (h *Hub) ResolveBotDesktopTarget(botID, explicitTarget string) (string, error) {
 	raw := strings.TrimSpace(explicitTarget)
 	boundFromBot := false
@@ -326,7 +315,6 @@ func (h *Hub) ResolveBotDesktopTarget(botID, explicitTarget string) (string, err
 	return spec.Raw, nil
 }
 
-// BrowserProfileDir returns the persistent isolated browser profile directory for botID.
 func (h *Hub) BrowserProfileDir(botID string) string {
 	base := ""
 	if h.cfg != nil && strings.TrimSpace(h.cfg.StateFile) != "" {
@@ -365,7 +353,6 @@ func (h *Hub) botBrowserEnv(bot config.BotConfig) map[string]string {
 	return env
 }
 
-// GetBotBrowserInfo returns browser isolation settings and bound remote target details for node_exec forwarding.
 func (h *Hub) GetBotBrowserInfo(botID string) (session string, isolated bool, boundNodeID string, boundSlot string) {
 	bot, ok := h.GetBot(botID)
 	if !ok {
@@ -421,7 +408,6 @@ func newTaskBrowserSession(botID string) string {
 	return fmt.Sprintf("bot-%s-%s", strings.TrimSpace(botID), hex.EncodeToString(b[:]))
 }
 
-// ActiveDesktopTaskBot returns the bot ID currently running a computer-use worker on target, if any.
 func (h *Hub) ActiveDesktopTaskBot(target string) string {
 	selfHostID := h.HostID()
 	key := desktop.CanonicalTarget(target, selfHostID)
@@ -437,9 +423,6 @@ func (h *Hub) ActiveDesktopTaskBot(target string) string {
 	return ""
 }
 
-// RunDesktopTask executes a multi-step GUI (mode="desktop") or background web/browser
-// (mode="browser") goal in an isolated ephemeral computer-use worker using the
-// configured lightweight desktop model/harness.
 func (h *Hub) RunDesktopTask(ctx context.Context, req DesktopTaskRequest) (*harness.TurnResult, error) {
 	botID := strings.TrimSpace(req.BotID)
 	if botID == "" {
@@ -527,8 +510,6 @@ func (h *Hub) RunDesktopTask(ctx context.Context, req DesktopTaskRequest) (*harn
 		}
 	}
 
-	// Isolate computer-use workers in a clean scratch directory so untrusted web/UI
-	// content cannot accidentally read or mutate files in the bot's main workspace.
 	cuWorkdir, err := os.MkdirTemp("", "pebble-cu-*")
 	if err != nil {
 		return nil, fmt.Errorf("create computer-use workdir: %w", err)

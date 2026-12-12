@@ -11,7 +11,6 @@ const (
 	defaultHistorySearchMaxChars = 320
 )
 
-// HistorySearchOptions configures cross-session full-text message search.
 type HistorySearchOptions struct {
 	Query          string
 	BotID          string
@@ -23,7 +22,6 @@ type HistorySearchOptions struct {
 	MaxChars       int
 }
 
-// HistoryHit represents a single matching message snippet from cross-session history.
 type HistoryHit struct {
 	MessageID string   `json:"messageId"`
 	SessionID string   `json:"sessionId"`
@@ -37,7 +35,6 @@ type HistoryHit struct {
 	Tools     []string `json:"tools,omitempty"`
 }
 
-// HistorySearchResult is returned by Store.SearchHistory.
 type HistorySearchResult struct {
 	Query    string       `json:"query"`
 	Total    int          `json:"total"`
@@ -46,8 +43,6 @@ type HistorySearchResult struct {
 	Hits     []HistoryHit `json:"hits"`
 }
 
-// SearchHistory searches message history across sessions using FTS5 trigram
-// matching with automatic LIKE fallback for short queries or special syntax.
 func (s *Store) SearchHistory(opts HistorySearchOptions) (*HistorySearchResult, error) {
 	query := strings.TrimSpace(opts.Query)
 	if query == "" {

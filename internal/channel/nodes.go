@@ -49,7 +49,7 @@ func (s *HTTPServer) handleNodeWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true, // Origin is already verified by s.guard.
+		InsecureSkipVerify: true,
 	})
 	if err != nil {
 		return
@@ -60,7 +60,6 @@ func (s *HTTPServer) handleNodeWS(w http.ResponseWriter, r *http.Request) {
 	wsCtx, wsCancel := context.WithCancel(r.Context())
 	defer wsCancel()
 	if auth.TokenID == "" {
-		// Node WS authenticated via the master APIToken must close when APIToken rotates.
 		go func() {
 			select {
 			case <-resetCh:
@@ -256,8 +255,6 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		// Enforce authoritative Hub project config: never let scoped bot tokens supply
-		// arbitrary relayUrl, credEnvVar, local filesystem path, or escalated autoFastForward/shadowWip.
 		sanitized := node.ProjectSyncArgs{
 			ProjectID:       proj.ID,
 			WorkspaceID:     strings.TrimSpace(syncArgs.WorkspaceID),

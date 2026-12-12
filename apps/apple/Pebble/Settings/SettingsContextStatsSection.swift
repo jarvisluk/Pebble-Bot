@@ -1,8 +1,6 @@
 import SwiftUI
 
 extension SettingsContextTab {
-    // MARK: Card - Context Statistics
-
     @ViewBuilder
     private var refreshStatsHeaderButton: some View {
         Button {

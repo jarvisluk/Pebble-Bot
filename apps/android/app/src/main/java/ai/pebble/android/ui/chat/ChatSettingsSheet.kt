@@ -275,7 +275,6 @@ internal fun ChatSettingsSheet(
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
-            // Header Row
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -335,7 +334,6 @@ internal fun ChatSettingsSheet(
                 )
             }
 
-            // Scrollable Options + Model Groups
             val trimmedQuery = searchQuery.trim()
             Column(
                 modifier = Modifier
@@ -587,7 +585,6 @@ internal fun ChatSettingsSheet(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            // Harness Group Header
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -861,7 +858,6 @@ internal fun ChatSettingsSheet(
                 }
             }
 
-            // Bottom Pinned Search Bar
             HorizontalDivider(thickness = 0.5.dp, color = p.s2)
             Column(
                 modifier = Modifier

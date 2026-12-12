@@ -57,7 +57,6 @@ func TestTaskFollowUpCoalescingAndCombinedAttachments(t *testing.T) {
 	h, store := newTaskTestHub(t, th, nil)
 	ctx := context.Background()
 
-	// Seed two inbound attachments so SendToTaskWithOptions resolves them.
 	h.inboundAttsMu.Lock()
 	h.inboundAtts["att-1"] = inboundAttEntry{
 		media: state.MessageMedia{ID: "att-1", Kind: "file", Name: "a.txt"},
@@ -79,7 +78,6 @@ func TestTaskFollowUpCoalescingAndCombinedAttachments(t *testing.T) {
 	}
 	<-turn1Entered
 
-	// Queue 3 rapid follow-ups while Turn 1 is actively running.
 	if _, err := h.SendToTaskWithOptions(ctx, tk.ID, "follow-up alpha", TaskSendOptions{MediaIDs: []string{"att-1"}}); err != nil {
 		t.Fatalf("SendToTask 1: %v", err)
 	}
@@ -90,7 +88,6 @@ func TestTaskFollowUpCoalescingAndCombinedAttachments(t *testing.T) {
 		t.Fatalf("SendToTask 3: %v", err)
 	}
 
-	// Verify all 3 follow-ups are durably persisted in SQLite agent_deliveries while Turn 1 runs.
 	pending, err := store.ListPendingDeliveries(state.DeliveryTargetTask, tk.ID, 20)
 	if err != nil || len(pending) != 3 {
 		t.Fatalf("expected 3 durable pending deliveries in SQLite, got %+v err=%v", pending, err)
@@ -102,7 +99,6 @@ func TestTaskFollowUpCoalescingAndCombinedAttachments(t *testing.T) {
 		t.Fatalf("WaitTask: done=%+v err=%v", done, err)
 	}
 
-	// All 3 queued follow-ups must coalesce into ONE single Turn 2.
 	mu.Lock()
 	gotTurns := append([]observedTurn(nil), turns...)
 	mu.Unlock()
@@ -122,7 +118,6 @@ func TestTaskFollowUpCoalescingAndCombinedAttachments(t *testing.T) {
 		t.Fatalf("expected combined attachments [a.txt, c.txt], got %+v", t2.attachments)
 	}
 
-	// All mailbox rows must now be acked (0 pending).
 	left, err := store.ListPendingDeliveries(state.DeliveryTargetTask, tk.ID, 20)
 	if err != nil || len(left) != 0 {
 		t.Fatalf("expected 0 pending deliveries after completion, got %+v err=%v", left, err)
@@ -133,7 +128,6 @@ func TestTaskFollowUpsPreservedAcrossFailureQuotaPauseAndCancelDeadLetter(t *tes
 	t.Parallel()
 	ctx := context.Background()
 
-	// 1. Quota pause preserves queued follow-ups in SQLite and delivers them coalesced after model/harness failover.
 	turn1Entered := make(chan struct{})
 	var turn1EnteredOnce sync.Once
 	releaseTurn1 := make(chan struct{})
@@ -190,13 +184,11 @@ func TestTaskFollowUpsPreservedAcrossFailureQuotaPauseAndCancelDeadLetter(t *tes
 		return gerr == nil && tk.Status == state.TaskStatusPausedQuota
 	})
 
-	// Both follow-ups MUST remain pending in SQLite (never dropped).
 	pend, err := store.ListPendingDeliveries(state.DeliveryTargetTask, members[0].ID, 20)
 	if err != nil || len(pend) != 2 {
 		t.Fatalf("expected 2 preserved pending deliveries on paused_quota, got %+v err=%v", pend, err)
 	}
 
-	// Switch to backup harness; default Resume=true drains the preserved deliveries on the new harness!
 	if _, err := h.SwitchRippleMemberModel(ctx, r.ID, "worker", RippleModelSwitchRequest{
 		Harness: "qbackup",
 		Model:   "backup-pro",
@@ -223,7 +215,6 @@ func TestTaskFollowUpsPreservedAcrossFailureQuotaPauseAndCancelDeadLetter(t *tes
 		}
 	}
 
-	// 2. Failing an in-flight mailbox turn releases the claimed delivery back to pending for retry.
 	var flakyCalls atomic.Int32
 	flaky := &taskTestHarness{
 		kind: "flakyrelease",
@@ -250,7 +241,6 @@ func TestTaskFollowUpsPreservedAcrossFailureQuotaPauseAndCancelDeadLetter(t *tes
 		cur, _ := h2.GetTask(ftk.ID)
 		return cur != nil && cur.Status == state.TaskStatusFailed
 	})
-	// Claimed in-flight delivery MUST have been released back to pending!
 	releasedPend, err := store2.ListPendingDeliveries(state.DeliveryTargetTask, ftk.ID, 10)
 	if err != nil || len(releasedPend) != 1 {
 		t.Fatalf("expected released delivery back in pending, got %+v err=%v", releasedPend, err)
@@ -266,7 +256,6 @@ func TestTaskFollowUpsPreservedAcrossFailureQuotaPauseAndCancelDeadLetter(t *tes
 		t.Fatalf("expected 0 pending after retry ack, got %+v", left)
 	}
 
-	// 3. CancelTask marks queued pending deliveries dead.
 	cancelStarted := make(chan struct{})
 	cancelHarness := &taskTestHarness{
 		kind: "canceldead",
@@ -301,7 +290,6 @@ func TestHubStartupRecoversInFlightDeliveriesWithoutAutoRerun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Interrupted running task with stale in_flight delivery -> SettleInterruptedTasks makes it failed -> RecoverInFlightDeliveries marks delivery dead (never auto-rerun).
 	runningTask, err := st.CreateBotTask(state.BotTask{BotID: "ops", Prompt: "interrupted", Status: state.TaskStatusRunning})
 	if err != nil {
 		t.Fatal(err)
@@ -309,7 +297,6 @@ func TestHubStartupRecoversInFlightDeliveriesWithoutAutoRerun(t *testing.T) {
 	_, _ = st.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetTask, TargetID: runningTask.ID, Source: "followup"})
 	_, _ = st.ClaimPendingDeliveries(state.DeliveryTargetTask, runningTask.ID, 1, 1)
 
-	// 2. Quota-paused task with stale in_flight delivery -> resets to pending without auto-waking until model switch.
 	pausedTask, err := st.CreateBotTask(state.BotTask{BotID: "ops", Prompt: "paused", Status: state.TaskStatusPausedQuota})
 	if err != nil {
 		t.Fatal(err)
@@ -322,7 +309,6 @@ func TestHubStartupRecoversInFlightDeliveriesWithoutAutoRerun(t *testing.T) {
 	})
 	_, _ = st.ClaimPendingDeliveries(state.DeliveryTargetTask, pausedTask.ID, 2, 1)
 
-	// 3. Non-terminal waiting task with stale in_flight delivery -> resets to pending AND startup sweep wakes it to drain follow-up!
 	waitingTask, err := st.CreateBotTask(state.BotTask{BotID: "ops", Prompt: "waiting", Status: state.TaskStatusWaiting})
 	if err != nil {
 		t.Fatal(err)
@@ -335,7 +321,6 @@ func TestHubStartupRecoversInFlightDeliveriesWithoutAutoRerun(t *testing.T) {
 	})
 	_, _ = st.ClaimPendingDeliveries(state.DeliveryTargetTask, waitingTask.ID, 3, 1)
 
-	// 4. Bot mailbox with stale in_flight delivery -> resets to pending without waking main lane.
 	_, _ = st.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetBot, TargetID: "ops", Source: "bot_reply:tsk_1"})
 	_, _ = st.ClaimPendingDeliveries(state.DeliveryTargetBot, "ops", 4, 1)
 
@@ -364,7 +349,6 @@ func TestHubStartupRecoversInFlightDeliveriesWithoutAutoRerun(t *testing.T) {
 	}, st, nil, reg)
 	defer h.Close()
 
-	// Waiting task MUST be woken automatically on startup and consume its recovered delivery.
 	waitCondition(t, 4*time.Second, "waiting task drained recovered delivery on startup", func() bool {
 		tk, gErr := h.GetTask(waitingTask.ID)
 		pend, _ := st.ListPendingDeliveries(state.DeliveryTargetTask, waitingTask.ID, 10)
@@ -548,7 +532,6 @@ func TestTaskCrossHarnessRoundTripDeltaHandoffAndFatalResumeFallback(t *testing.
 			mu.Lock()
 			calls = append(calls, callRec{harness: "beta", sessionID: opts.SessionID, prompt: opts.Prompt})
 			mu.Unlock()
-			// Modify a workspace file during beta's turn so alpha's delta handoff notes it.
 			if err := os.WriteFile(filepath.Join(opts.Bot.Workspace, "changed_by_beta.txt"), []byte("beta edit\n"), 0o644); err != nil {
 				return nil, err
 			}
@@ -562,7 +545,6 @@ func TestTaskCrossHarnessRoundTripDeltaHandoffAndFatalResumeFallback(t *testing.
 	h.registry.Register(beta)
 	initRippleTestGitRepo(t, repoDir)
 
-	// Turn 1 on alpha.
 	tk, err := h.SpawnTask(ctx, TaskSpawnRequest{
 		BotID:    "ops",
 		Title:    "Cross-Harness Worker",
@@ -583,7 +565,6 @@ func TestTaskCrossHarnessRoundTripDeltaHandoffAndFatalResumeFallback(t *testing.
 		t.Fatalf("expected alpha harness binding recorded, got %+v found=%v err=%v", bindA, foundA, err)
 	}
 
-	// Switch alpha -> beta via UpdateTask.
 	betaName := "beta"
 	betaModel := "beta-1"
 	switchedB, err := h.UpdateTask(ctx, tk.ID, TaskUpdate{Harness: &betaName, Model: &betaModel})
@@ -591,7 +572,6 @@ func TestTaskCrossHarnessRoundTripDeltaHandoffAndFatalResumeFallback(t *testing.
 		t.Fatalf("UpdateTask alpha->beta: %+v err=%v", switchedB, err)
 	}
 
-	// Turn 2 on beta (first switch: fresh session + summary from bot_task_events).
 	if _, err := h.SendToTask(ctx, tk.ID, "step 2 on beta"); err != nil {
 		t.Fatal(err)
 	}
@@ -600,7 +580,6 @@ func TestTaskCrossHarnessRoundTripDeltaHandoffAndFatalResumeFallback(t *testing.
 		t.Fatalf("Turn 2 failed: %+v err=%v", done2, err)
 	}
 
-	// Switch beta -> alpha: MUST restore alpha's original runtime_session_id!
 	alphaName := "alpha"
 	alphaModel := "alpha-1"
 	switchedA, err := h.UpdateTask(ctx, tk.ID, TaskUpdate{Harness: &alphaName, Model: &alphaModel})
@@ -608,7 +587,6 @@ func TestTaskCrossHarnessRoundTripDeltaHandoffAndFatalResumeFallback(t *testing.
 		t.Fatalf("UpdateTask beta->alpha should restore rt_alpha_1: %+v err=%v", switchedA, err)
 	}
 
-	// Turn 3 back on alpha: resumes rt_alpha_1 with ONLY delta events from beta + modified file note!
 	if _, err := h.SendToTask(ctx, tk.ID, "step 3 back on alpha"); err != nil {
 		t.Fatal(err)
 	}
@@ -638,7 +616,6 @@ func TestTaskCrossHarnessRoundTripDeltaHandoffAndFatalResumeFallback(t *testing.
 		t.Fatalf("Turn 3 delta handoff should NOT repeat already-synced Turn 1 output, got:\n%s", c3.prompt)
 	}
 
-	// Now test fatal session resume error fallback: switch alpha -> beta -> turn 4 -> switch beta -> alpha (stale rt_alpha_1 fails -> auto-retries fresh!).
 	if _, err := h.UpdateTask(ctx, tk.ID, TaskUpdate{Harness: &betaName}); err != nil {
 		t.Fatal(err)
 	}
@@ -710,8 +687,6 @@ func TestMessageBotAsyncDurableReplyRecordWakeAndIdempotency(t *testing.T) {
 		}
 	})
 
-	// 1. Record mode (default MessageBotAsync): writes durable ReplyToBotID + ReplyDelivery="record",
-	// appends bot_in onto alice's timeline WITHOUT waking alice, and deduplicates retries.
 	recTask, err := h.MessageBotAsync(ctx, "alice", "bob", "check metrics", 0)
 	if err != nil {
 		t.Fatalf("MessageBotAsync: %v", err)
@@ -724,7 +699,6 @@ func TestMessageBotAsyncDurableReplyRecordWakeAndIdempotency(t *testing.T) {
 		t.Fatalf("WaitTask record: %+v err=%v", doneRec, err)
 	}
 
-	// Retry deliverTaskBotReply manually: must be idempotently deduplicated.
 	h.deliverTaskBotReply(*doneRec, 1)
 
 	msgs, err := h.Messages("alice", 20)
@@ -752,7 +726,6 @@ func TestMessageBotAsyncDurableReplyRecordWakeAndIdempotency(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 2. Wake mode via MessageBotAsyncWithDelivery: records single bot_in AND wakes alice's lane!
 	wakeTask, err := h.MessageBotAsyncWithDelivery(ctx, "alice", "bob", "need wakeup", 0, state.TaskReplyDeliveryWake)
 	if err != nil {
 		t.Fatalf("MessageBotAsyncWithDelivery wake: %v", err)
@@ -780,7 +753,6 @@ func TestMessageBotAsyncDurableReplyRecordWakeAndIdempotency(t *testing.T) {
 		t.Fatalf("expected exactly 1 bot_in message for wake reply (no double record), got %d msgs=%+v", wakeBotInCount, msgsAfterWake)
 	}
 
-	// 3. Hop limit respected in wake mode: records bot_in without waking alice.
 	deepTask, err := h.SpawnTask(ctx, TaskSpawnRequest{
 		BotID:         "bob",
 		Prompt:        "deep hop msg",
@@ -813,7 +785,6 @@ func TestMessageBotAsyncDurableReplyRecordWakeAndIdempotency(t *testing.T) {
 		t.Fatalf("expected bot_in persisted even when wake suppressed by hop limit, msgs=%+v", msgsAfterDeep)
 	}
 
-	// 4. Failed async task still persists "Error: ..." as bot_in without any OnFinished closure.
 	failTask, err := h.SpawnTask(ctx, TaskSpawnRequest{
 		BotID:         "bob",
 		Prompt:        "trigger-fail",
@@ -888,7 +859,6 @@ func TestTaskCrossHarnessZeroTurnBouncePreservesDeltaCursor(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Switch A -> B and run Turn 2 on B.
 	nameA, nameB, nameC := "zb_a", "zb_b", "zb_c"
 	if _, err := h.UpdateTask(ctx, tk.ID, TaskUpdate{Harness: &nameB}); err != nil {
 		t.Fatal(err)
@@ -900,7 +870,6 @@ func TestTaskCrossHarnessZeroTurnBouncePreservesDeltaCursor(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Zero-turn bounce: switch B -> A, then immediately A -> C without running A!
 	if _, err := h.UpdateTask(ctx, tk.ID, TaskUpdate{Harness: &nameA}); err != nil {
 		t.Fatal(err)
 	}
@@ -908,7 +877,6 @@ func TestTaskCrossHarnessZeroTurnBouncePreservesDeltaCursor(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Run Turn 3 on C.
 	if _, err := h.SendToTask(ctx, tk.ID, "turn 3 on C"); err != nil {
 		t.Fatal(err)
 	}
@@ -916,7 +884,6 @@ func TestTaskCrossHarnessZeroTurnBouncePreservesDeltaCursor(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Switch C -> A and run Turn 4 on A: must resume rt_zb_a and see BOTH B's and C's delta events!
 	if _, err := h.UpdateTask(ctx, tk.ID, TaskUpdate{Harness: &nameA}); err != nil {
 		t.Fatal(err)
 	}
@@ -972,7 +939,6 @@ func TestFencedFinalizeTaskCancelledPreservesNewerDeliveries(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Stale dispatchSeq=1 cancel MUST be fenced out and MUST NOT dead-letter seq 2's delivery!
 	stale := tk
 	stale.DispatchSeq = 1
 	h.finalizeTaskCancelled(&stale, nil, TaskSpawnRequest{}, 1)
@@ -1017,7 +983,6 @@ func TestMidTurnHarnessSwitchToFreshHarnessDoesNotLeakOldSessionID(t *testing.T)
 	}
 	<-turn1Entered
 
-	// Switch to fresh harness mid_b (whose RuntimeSessionID is "") while mid_a is still running.
 	nameB := "mid_b"
 	if _, err := h.UpdateTask(ctx, tk.ID, TaskUpdate{Harness: &nameB}); err != nil {
 		t.Fatalf("UpdateTask mid-turn: %v", err)

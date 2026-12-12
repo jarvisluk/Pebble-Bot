@@ -161,7 +161,6 @@ internal fun BotMemorySection(
                 StatusTextBanner(text = notice, error = false)
             }
 
-            // Bot MEMORY.md collapsible viewer/editor
             MemoryIndexCollapsible(
                 store = store,
                 title = store.t("memBotIndexTitle"),
@@ -198,7 +197,6 @@ internal fun BotMemorySection(
 
             CardDivider()
 
-            // Status filter (Active / Candidate / All)
             MemoryStatusFilterRow(
                 store = store,
                 statuses = BOT_STATUS_FILTERS,
@@ -213,7 +211,6 @@ internal fun BotMemorySection(
                 },
             )
 
-            // Search input
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -238,7 +235,6 @@ internal fun BotMemorySection(
                 }
             }
 
-            // Items list
             val m = mem
             when {
                 memLoading && m == null -> {
@@ -359,7 +355,6 @@ internal fun BotMemorySection(
 
             CardDivider()
 
-            // Expandable + Add form (supports title, kind, text, pin, daily)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

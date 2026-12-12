@@ -155,9 +155,6 @@ type peerDialCall struct {
 	err   error
 }
 
-// peerTunnelPool caches persistent peer HTTP/WS transports and Tailcat tunnels
-// keyed by canonical peer URL, with idle TTL eviction, singleflight dialing,
-// dial/transport failure eviction, and clean close on server shutdown.
 type peerTunnelPool struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
@@ -426,7 +423,6 @@ func (p *peerTunnelPool) acquire(ctx context.Context, peer config.SyncPeerConfig
 			if call.err != nil {
 				return nil, "", call.err
 			}
-			// Loop to safely borrow the cached entry under p.mu (handles race if evicted immediately).
 		case <-ctx.Done():
 			return nil, "", ctx.Err()
 		case <-p.ctx.Done():
@@ -559,7 +555,6 @@ func (s *HTTPServer) peerPool() *peerTunnelPool {
 	serverPeerPools[s] = p
 	serverPeerPoolsMu.Unlock()
 
-	// Automatically close and unregister the pool when HTTPServer.Shutdown cancels baseCtx.
 	go func() {
 		<-baseCtx.Done()
 		p.Close()
@@ -572,7 +567,6 @@ func (s *HTTPServer) peerPool() *peerTunnelPool {
 	return p
 }
 
-// setPeerPoolForTest swaps the server's peerTunnelPool in unit tests and returns a restore cleanup.
 func (s *HTTPServer) setPeerPoolForTest(p *peerTunnelPool) func() {
 	serverPeerPoolsMu.Lock()
 	prev := serverPeerPools[s]
@@ -617,9 +611,6 @@ func (s *HTTPServer) dialPeerHTTP(ctx context.Context, peer config.SyncPeerConfi
 	return cli, entry.baseURL, peerToken, cleanup, nil
 }
 
-// dialPeerWebSocket dials a WebSocket endpoint on a configured peer host using
-// the server's pooled tunnel transport. Callers MUST invoke cleanup after closing
-// conn so the pool refcount is released cleanly.
 func (s *HTTPServer) dialPeerWebSocket(
 	ctx context.Context,
 	hostID string,
@@ -657,8 +648,6 @@ func (s *HTTPServer) dialPeerWebSocketConfig(
 	if endpointPath != "" && !strings.HasPrefix(endpointPath, "/") {
 		endpointPath = "/" + endpointPath
 	}
-	// Do NOT set http.Client.Timeout on the WebSocket HTTPClient, as net/http
-	// applies Client.Timeout to the entire upgraded connection lifetime.
 	wsClient := &http.Client{
 		Transport: entry.transport,
 	}
@@ -682,8 +671,6 @@ func (s *HTTPServer) dialPeerWebSocketConfig(
 	return conn, resp, cleanup, nil
 }
 
-// splicePeerWebSockets bidirectionally forwards all binary and text WebSocket
-// frames between clientConn and peerConn until either side closes or ctx is done.
 func splicePeerWebSockets(ctx context.Context, clientConn, peerConn *websocket.Conn, clientReadLimit, peerReadLimit int64) error {
 	if clientReadLimit > 0 {
 		clientConn.SetReadLimit(clientReadLimit)
@@ -893,8 +880,6 @@ func (s *HTTPServer) fetchPeerGridThumb(
 	}
 	return raw, h, "live", false, nil
 }
-
-// --- Peer-only desktop endpoints (/api/peer/desktop/*) enforcing local-only ceilings ---
 
 func (s *HTTPServer) handlePeerDesktopThumb(w http.ResponseWriter, r *http.Request) {
 	if !s.peerDesktopViewAllowed() {

@@ -15,8 +15,6 @@ import (
 	"bot-hub/internal/config"
 )
 
-// PiHarness keeps one long-lived `pi --mode rpc` process per bot. The hub
-// picks the session ID, so a restarted process reopens the same session.
 type PiHarness struct {
 	binary   string
 	mu       sync.Mutex
@@ -102,8 +100,6 @@ type piEventMessage struct {
 
 var errPiCommandHandled = errors.New("prompt was handled by a pi command, no run started")
 
-// piRPCError represents a synchronous protocol-level error response returned
-// by `pi --mode rpc` (stream remains synchronized).
 type piRPCError struct {
 	msg string
 }
@@ -184,7 +180,6 @@ func (h *PiHarness) resolveBinary() (string, bool) {
 	return resolveBinaryFor("PI_BIN", "pi", h.binary)
 }
 
-// Models lists `pi --list-models` as provider/model IDs (cached on success).
 func (h *PiHarness) Models(ctx context.Context) ([]string, error) {
 	h.modelsMu.Lock()
 	defer h.modelsMu.Unlock()
@@ -210,8 +205,6 @@ func (h *PiHarness) runListModels(ctx context.Context, bin string, args ...strin
 	defer cancel()
 	cmd := exec.CommandContext(fctx, bin, args...)
 	cmd.Env = augmentedEnv(nil)
-	// pi 0.7x redirects stdout to stderr via takeOverStdout() when stdin is not a TTY,
-	// whereas pi 1.x prints `--list-models` to stdout. Capture both streams.
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil
@@ -287,8 +280,6 @@ func (h *PiHarness) Close() {
 	h.pool.close()
 }
 
-// Reload terminates cached pi RPC processes and clears the cached model list so
-// updated provider settings take effect on the next call.
 func (h *PiHarness) Reload() {
 	h.pool.clear()
 	h.modelsMu.Lock()
@@ -349,15 +340,10 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 	if role == "" {
 		role = strings.TrimSpace(opts.ExtraEnv["PEBBLE_MCP_ROLE"])
 	}
-	// When using an isolated PI_CODING_AGENT_DIR, avoid letting a workspace's
-	// .pi/mcp.json override our scoped pebble server entry (or expose unrelated
-	// workspace servers in computer_use mode).
 	suppressProjectApprove := isoAgentDir != "" && (role == "computer_use" || piWorkspaceDefinesPebbleMCP(bot.Workspace))
 
-	// --approve trusts the workspace's .pi/mcp.json for this run.
 	args := []string{"--mode", "rpc"}
 	if opts.ProbeMode {
-		// Isolate probe turns from tools, MCP servers, and ~/.pi/agent/sessions/.
 		args = append(args, "--no-tools", "--no-mcp", "--session-dir", filepath.Join(bot.Workspace, ".pi-sessions"))
 	} else if opts.TextOnly {
 		args = append(args, "--no-tools", "--no-mcp")
@@ -434,11 +420,6 @@ func piWorkspaceDefinesPebbleMCP(workspace string) bool {
 	return doc.MCPServers[config.MCPServerName] != nil || doc.MCPServers[config.LegacyMCPServerName] != nil
 }
 
-// buildIsolatedPiAgentDir creates a temporary 0700 PI_CODING_AGENT_DIR with a
-// per-run 0600 mcp.json while symlinking existing auth/model/settings/session
-// entries from the user's real Pi agent directory. This gives NoPool/Ephemeral
-// and external-worktree runs working scoped Pebble MCP access without mutating
-// Bot.Workspace or ~/.pi/agent.
 func buildIsolatedPiAgentDir(opts RunOptions, ephemeral bool) (tmpDir, sessionDir string, err error) {
 	tmpDir, err = os.MkdirTemp("", "pebble-pi-iso-*")
 	if err != nil {
@@ -549,10 +530,6 @@ func buildIsolatedPiAgentDir(opts RunOptions, ephemeral bool) (tmpDir, sessionDi
 	return tmpDir, sessionDir, nil
 }
 
-// writePiMCPConfig exposes the bot-hub MCP server through the workspace's
-// .pi/mcp.json while preserving any user-configured servers. It may hold the
-// hub API token, so it is written with 0600 permissions. Ephemeral, NoPool,
-// Probe, and external-workspace runs never mutate the workspace config.
 func (h *PiHarness) writePiMCPConfig(workspace string, opts RunOptions) error {
 	if shouldAvoidWorkspaceMutation(opts) {
 		return nil
@@ -679,8 +656,6 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 		}
 	}
 
-	// Probe model.contextWindow once per pooled process so normal turns report
-	// the true hard window before the first auto-compact is ever triggered.
 	if !p.stateChecked && !opts.Ephemeral {
 		stateEvt, err := h.call(ctx, p, map[string]any{"type": "get_state"})
 		if err != nil {
@@ -725,8 +700,6 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 			text = strings.TrimSpace(evt.Data.Summary)
 		}
 		usage := Usage{ContextWindowTokens: p.contextWindow}
-		// Context tokens are null right after compaction; if contextWindow is not
-		// yet known from get_state/set_model, fall back to get_session_stats.
 		if usage.ContextWindowTokens == 0 {
 			stats, statsErr := h.call(ctx, p, map[string]any{"type": "get_session_stats"})
 			if statsErr != nil {
@@ -901,9 +874,6 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 							delete(activeForms, reqID)
 						}
 						formMu.Unlock()
-						// If cancelled by turn end or superseded by a duplicate reqID while
-						// the turn ctx is still active, suppress stale UI replies into a live
-						// pooled process.
 						if qCtx.Err() != nil && ctx.Err() == nil {
 							return
 						}
@@ -956,7 +926,6 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 	}
 }
 
-// ctxDone returns ctx.Done() until the interrupt has been sent once.
 func ctxDone(ctx context.Context, sent bool) <-chan struct{} {
 	if sent {
 		return nil
@@ -964,8 +933,6 @@ func ctxDone(ctx context.Context, sent bool) <-chan struct{} {
 	return ctx.Done()
 }
 
-// call sends one command and waits for its response, ignoring events that
-// arrive meanwhile (none matter before a prompt is accepted).
 func (h *PiHarness) call(ctx context.Context, p *piProc, cmd map[string]any) (*piEvent, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -994,8 +961,6 @@ func (h *PiHarness) call(ctx context.Context, p *piProc, cmd map[string]any) (*p
 			if evt.Data.Disposition == "handled" {
 				return nil, errPiCommandHandled
 			}
-			// Retain the raw data payload for callers that need fields beyond the
-			// handful typed above (e.g. get_session_stats contextUsage).
 			var d struct {
 				Data json.RawMessage `json:"data"`
 			}

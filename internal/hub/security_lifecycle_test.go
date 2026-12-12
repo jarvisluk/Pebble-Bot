@@ -176,9 +176,7 @@ func TestWorkspaceSensitivePathsAndUTF8Truncation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Build a multi-byte UTF-8 text file whose byte length exceeds maxBytes=100
-	// and splits cleanly across a 3-byte rune boundary (100 % 3 == 1).
-	cjkUnit := string([]rune{0x4e2d, 0x6587}) // 6 bytes per repeat
+	cjkUnit := string([]rune{0x4e2d, 0x6587})
 	mustWrite("notes.txt", "a"+strings.Repeat(cjkUnit, 30))
 
 	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
@@ -212,7 +210,6 @@ func TestWorkspaceSensitivePathsAndUTF8Truncation(t *testing.T) {
 		}
 	}
 
-	// Legitimate skill file under .agents/skills must remain readable.
 	if _, _, _, err := h.ResolveWorkspacePath("alpha", ".agents/skills/demo/SKILL.md"); err != nil {
 		t.Fatalf("expected .agents/skills/demo/SKILL.md to be allowed, got %v", err)
 	}
@@ -228,7 +225,6 @@ func TestWorkspaceSensitivePathsAndUTF8Truncation(t *testing.T) {
 		}
 	}
 
-	// Reading with maxBytes=100 cuts inside a 3-byte UTF-8 rune; must stay text and valid UTF-8.
 	fileRes, err := h.ReadWorkspaceFile("alpha", "notes.txt", 100)
 	if err != nil {
 		t.Fatalf("ReadWorkspaceFile failed: %v", err)
@@ -290,7 +286,6 @@ func TestHubCloseAndDeleteBotNoDeadlock(t *testing.T) {
 	}
 	h := New(cfg, store, nil, reg)
 
-	// Start active turn + queued Send on beta, then DeleteBot("beta") must not deadlock.
 	send1Err := make(chan error, 1)
 	go func() {
 		_, err := h.Send(context.Background(), "beta", "turn-1", SendOptions{})
@@ -329,7 +324,6 @@ func TestHubCloseAndDeleteBotNoDeadlock(t *testing.T) {
 		t.Fatal("queued Send did not unblock on DeleteBot")
 	}
 
-	// Start active turn + queued Send + pending question on alpha, then Hub.Close() must exit promptly.
 	alphaSend1 := make(chan error, 1)
 	go func() {
 		_, err := h.Send(context.Background(), "alpha", "turn-1", SendOptions{})
@@ -380,7 +374,6 @@ func TestHubCloseAndDeleteBotNoDeadlock(t *testing.T) {
 		t.Fatal("queued Send did not unblock on Hub.Close()")
 	}
 
-	// Post-Close calls must fail safely without panicking.
 	if h.GoBackground(func() {}) {
 		t.Fatal("expected GoBackground to return false after Close")
 	}
@@ -395,7 +388,7 @@ func TestHubCloseAndDeleteBotNoDeadlock(t *testing.T) {
 type cycleCollabHarness struct {
 	hubMu sync.Mutex
 	h     *Hub
-	mode  string // "cycle2" | "cycle3" | "async_pingpong"
+	mode  string
 	count atomic.Int32
 }
 
@@ -433,7 +426,6 @@ func (c *cycleCollabHarness) RunTurn(ctx context.Context, opts harness.RunOption
 		if opts.Bot.ID == "b" {
 			next = "a"
 		}
-		// Deliberately pass hop=0 to verify server-side hop tracking prevents bypass.
 		taskCtx := WithCallerTaskID(ctx, opts.ExtraEnv["PEBBLE_TASK_ID"])
 		task, err := h.MessageBotAsync(taskCtx, opts.Bot.ID, next, "ping", 0)
 		if err != nil {
@@ -473,14 +465,12 @@ func TestMessageBotCycleDetectionAndAsyncHopLimit(t *testing.T) {
 	ch.h = h
 	ch.hubMu.Unlock()
 
-	// 2-bot AB-BA synchronous cycle must fail immediately instead of deadlocking.
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel2()
 	if _, err := h.MessageBot(ctx2, "a", "b", "start", 0); err == nil || !strings.Contains(err.Error(), "cycle") {
 		t.Fatalf("expected AB-BA cycle error, got %v", err)
 	}
 
-	// 3-bot A->B->C->A synchronous cycle must also be detected immediately.
 	ch.hubMu.Lock()
 	ch.mode = "cycle3"
 	ch.hubMu.Unlock()
@@ -490,7 +480,6 @@ func TestMessageBotCycleDetectionAndAsyncHopLimit(t *testing.T) {
 		t.Fatalf("expected A->B->C->A cycle error, got %v", err)
 	}
 
-	// Async ping-pong passing hop=0 must still terminate at MaxBotHopDepth.
 	ch.hubMu.Lock()
 	ch.mode = "async_pingpong"
 	ch.hubMu.Unlock()
@@ -583,7 +572,6 @@ func TestSendToTaskAtomicAndCancelStateTransitions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Concurrent SendToTask calls must serialize under tasksMu with zero concurrent runs.
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
 		wg.Add(1)
@@ -600,8 +588,6 @@ func TestSendToTaskAtomicAndCancelStateTransitions(t *testing.T) {
 		t.Fatalf("SendToTask allowed %d concurrent runs on the same task", ah.maxRunning.Load())
 	}
 
-	// Pre-start cancellation (task blocked on unfinished dependency) must invoke OnFinished
-	// and never transition back to running.
 	bh := &atomicTaskHarness{
 		started: make(chan struct{}, 2),
 		release: make(chan struct{}),
@@ -649,7 +635,6 @@ func TestSendToTaskAtomicAndCancelStateTransitions(t *testing.T) {
 		t.Fatal("OnFinished was not invoked on pre-start cancellation")
 	}
 
-	// Unblock dependency and ensure cancelled child is never resurrected.
 	close(bh.release)
 	_, _ = h.WaitTask(context.Background(), depTask.ID)
 	gotChild, err := h.GetTask(child.ID)
@@ -713,7 +698,6 @@ func TestPortableSyncClusterConfigLockedAndRoutineSSERedaction(t *testing.T) {
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
 
-	// P2: routine_updated SSE broadcast must redact WebhookSecret.
 	subID, subCh := h.Subscribe()
 	defer h.Unsubscribe(subID)
 	if _, err := h.CreateRoutine("alpha", config.ScheduleConfig{
@@ -747,7 +731,6 @@ func TestPortableSyncClusterConfigLockedAndRoutineSSERedaction(t *testing.T) {
 		}
 	}
 
-	// P1-11: ApplyPortableBundle adds lane for new bot and reconciles cleanly under race detector.
 	changed, added, _, cfgSnap, err := h.ApplyPortableBundle(config.PortableBundle{
 		Version: 1,
 		Bots: []config.PortableBotConfig{
@@ -762,7 +745,6 @@ func TestPortableSyncClusterConfigLockedAndRoutineSSERedaction(t *testing.T) {
 		t.Fatal("expected ApplyPortableBundle to start lane for added bot gamma")
 	}
 
-	// Concurrent reads + cluster reorder/remove under -race.
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {

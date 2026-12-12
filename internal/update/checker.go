@@ -30,7 +30,6 @@ const (
 	maxNotesRunes = 8000
 )
 
-// ReleaseInfo describes a GitHub Release discovered by the update checker.
 type ReleaseInfo struct {
 	Version     string `json:"version"`
 	Tag         string `json:"tag"`
@@ -41,7 +40,6 @@ type ReleaseInfo struct {
 	Prerelease  bool   `json:"prerelease,omitempty"`
 }
 
-// CheckError wraps a structured error code with an English diagnostic message.
 type CheckError struct {
 	Code    string
 	Message string
@@ -68,11 +66,6 @@ func (e *CheckError) Unwrap() error {
 	return e.Err
 }
 
-// Checker queries release metadata for newer versions.
-// By default it prefers the static CDN manifest (update-manifest branch),
-// falls back to non-API GitHub web endpoints (releases/latest + releases.atom)
-// to avoid GitHub REST API unauthenticated rate limits, and uses the GitHub
-// REST API last (with optional token or gh CLI auth for private repos).
 type Checker struct {
 	Repo              string
 	ManifestURL       string
@@ -94,7 +87,6 @@ func (c *Checker) currentVersion() string {
 	return strings.TrimSpace(c.CurrentVersion)
 }
 
-// SetCurrentVersion updates Checker.CurrentVersion safely for concurrent User-Agent reads.
 func (c *Checker) SetCurrentVersion(v string) {
 	c.verMu.Lock()
 	c.CurrentVersion = strings.TrimSpace(v)
@@ -158,7 +150,6 @@ func (c *Checker) effectiveToken(ctx context.Context, apiBase string) string {
 	if v := strings.TrimSpace(os.Getenv("PEBBLE_GITHUB_TOKEN")); v != "" && allowHTTPSAuth {
 		return v
 	}
-	// Ambient GITHUB_TOKEN must ONLY be sent to official GitHub HTTPS endpoints.
 	if v := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); v != "" && trustedGH {
 		return v
 	}
@@ -174,7 +165,6 @@ func (c *Checker) effectiveToken(ctx context.Context, apiBase string) string {
 	return ""
 }
 
-// ValidateProxyURL validates an optional proxy URL (http, https, socks5, socks5h).
 func ValidateProxyURL(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -232,9 +222,6 @@ func (c *Checker) httpClient(proxyURL string) (*http.Client, func(), error) {
 	}, tr.CloseIdleConnections, nil
 }
 
-// Check queries release sources for the latest release in channel.
-// When cachedETag is non-empty and the upstream returns 304 Not Modified, cached is returned.
-// When no release exists yet (404 or empty feed/channel), (nil, etag, nil) is returned.
 func (c *Checker) Check(ctx context.Context, channel, proxyURL, cachedETag string, cached *ReleaseInfo) (*ReleaseInfo, string, error) {
 	ch := strings.ToLower(strings.TrimSpace(channel))
 	if ch == "" {
@@ -255,7 +242,6 @@ func (c *Checker) Check(ctx context.Context, channel, proxyURL, cachedETag strin
 	expWeb := c.explicitWebBase()
 	expAPI := c.explicitAPIBase()
 
-	// Single-source explicit overrides keep custom mirrors, GHE APIs, and unit tests isolated.
 	switch {
 	case expManifest != "" && expWeb == "" && expAPI == "":
 		info, etag, err := c.checkManifest(ctx, client, repo, ch, expManifest, DefaultWebBase, cachedETag, cached, false)
@@ -275,7 +261,6 @@ func (c *Checker) Check(ctx context.Context, channel, proxyURL, cachedETag strin
 		return info, etag, err
 	}
 
-	// Multi-source fallback chain: Static Manifest -> GitHub Web -> GitHub REST API.
 	useDefaults := expManifest == "" && expWeb == "" && expAPI == ""
 	manifestURL := expManifest
 	if useDefaults {
@@ -491,7 +476,6 @@ func extractGitHubError(body []byte) string {
 	return ""
 }
 
-// ErrorCodeOf extracts the structured error code from err when available.
 func ErrorCodeOf(err error) string {
 	var ce *CheckError
 	if errors.As(err, &ce) && ce != nil {

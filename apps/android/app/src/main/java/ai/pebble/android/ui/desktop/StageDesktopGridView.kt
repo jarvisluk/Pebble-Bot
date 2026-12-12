@@ -339,7 +339,6 @@ private fun DesktopGridTile(
             }
         }
 
-        // Bottom-left floating name pill (minimal chrome)
         Row(
             modifier = Modifier
                 .align(Alignment.BottomStart)
@@ -366,7 +365,6 @@ private fun DesktopGridTile(
             )
         }
 
-        // Bottom-right takeover pill ONLY when takeover pending
         if (takeover != null) {
             Surface(
                 color = Color.White,

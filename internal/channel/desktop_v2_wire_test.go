@@ -434,7 +434,6 @@ func TestDesktopV2ControlAndErrorGoldenConformance(t *testing.T) {
 			if err != nil {
 				t.Fatalf("marshal/unmarshal failed: %v", err)
 			}
-			// Preserve explicit zero-valued optional numeric fields for qos_feedback/profile assertions:
 			if tc.Type == "qos_feedback" {
 				var q V2QoSFeedbackMsg
 				if err := json.Unmarshal(tc.Payload, &q); err != nil {
@@ -536,7 +535,6 @@ func TestDesktopV2ControlAndErrorGoldenConformance(t *testing.T) {
 		})
 	}
 
-	// Verify all 13 structured error codes match Go error catalog 1-to-1.
 	catalog := V2ErrorDescriptors()
 	if len(doc.ErrorCodes) != 13 || len(catalog) != 13 {
 		t.Fatalf("error code count fixture=%d catalog=%d, want 13", len(doc.ErrorCodes), len(catalog))
@@ -612,8 +610,6 @@ type stateMachineVectorFile struct {
 	} `json:"scenarios"`
 }
 
-// referenceDesktopFSM is a deterministic Go reference implementation of the unified 9-state
-// client FSM (docs/remote-desktop-v2.md section 6.1) used to validate state_machine_vectors.json.
 type referenceDesktopFSM struct {
 	state                     string
 	ladder                    []string

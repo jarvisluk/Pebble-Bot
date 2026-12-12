@@ -93,7 +93,6 @@ func TestQuestionsHTTPAPI(t *testing.T) {
 		t.Fatalf("unexpected AskQuestion result: %+v err=%v", out.resp, out.err)
 	}
 
-	// Missing ID -> 404.
 	missingReq := httptest.NewRequest(http.MethodPost, "/api/questions/"+qID+"/reply", bytes.NewBufferString(`{"cancelled":true}`))
 	missingReq.Host = "127.0.0.1:3789"
 	missingRec := httptest.NewRecorder()
@@ -145,12 +144,10 @@ func TestApprovalsAndDefaultPermissionModeHTTPRoutes(t *testing.T) {
 		return rec
 	}
 
-	// Unauthorized access blocked.
 	if rec := doReq(http.MethodGet, "/api/approvals", "", ""); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("GET /api/approvals without auth = %d, want 401", rec.Code)
 	}
 
-	// Start pending approval in background.
 	bot, _ := h.GetBot("assistant")
 	respCh := make(chan harness.PermissionResponse, 1)
 	go func() {
@@ -183,15 +180,12 @@ func TestApprovalsAndDefaultPermissionModeHTTPRoutes(t *testing.T) {
 		t.Fatal("timed out waiting for pending approval over HTTP")
 	}
 
-	// Invalid decision -> 400.
 	if bad := doReq(http.MethodPost, "/api/approvals/"+aprID+"/reply", `{"decision":"bogus"}`, "Bearer secret-token"); bad.Code != http.StatusBadRequest {
 		t.Fatalf("invalid decision status = %d, want 400", bad.Code)
 	}
-	// Unknown ID -> 404.
 	if nf := doReq(http.MethodPost, "/api/approvals/apr_missing/reply", `{"decision":"allow_once"}`, "Bearer secret-token"); nf.Code != http.StatusNotFound {
 		t.Fatalf("unknown id status = %d, want 404", nf.Code)
 	}
-	// Valid reply -> 200 and unblocks RequestApproval.
 	if okRec := doReq(http.MethodPost, "/api/approvals/"+aprID+"/reply", `{"decision":"allow_once"}`, "Bearer secret-token"); okRec.Code != http.StatusOK {
 		t.Fatalf("POST reply status = %d body=%s", okRec.Code, okRec.Body.String())
 	}
@@ -200,11 +194,9 @@ func TestApprovalsAndDefaultPermissionModeHTTPRoutes(t *testing.T) {
 		t.Fatalf("expected allow_once, got %+v", gotResp)
 	}
 
-	// GET/PUT /api/settings defaultPermissionMode.
 	if putBad := doReq(http.MethodPut, "/api/settings", `{"defaultPermissionMode":"bogus"}`, "Bearer secret-token"); putBad.Code != http.StatusBadRequest {
 		t.Fatalf("invalid defaultPermissionMode status = %d, want 400", putBad.Code)
 	}
-	// Legacy "edit" should succeed and persist normalized "ask".
 	if putLegacy := doReq(http.MethodPut, "/api/settings", `{"defaultPermissionMode":"edit"}`, "Bearer secret-token"); putLegacy.Code != http.StatusOK {
 		t.Fatalf("PUT /api/settings legacy edit status = %d body=%s", putLegacy.Code, putLegacy.Body.String())
 	}

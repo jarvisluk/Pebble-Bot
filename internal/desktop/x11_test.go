@@ -89,15 +89,14 @@ type mockX11Server struct {
 	height       uint16
 	minKeycode   uint8
 	maxKeycode   uint8
-	keymap       map[uint8][2]uint32 // keycode -> [col0, col1]
-	sendMappingN bool                // emit unsolicited MappingNotify before GetGeometry reply
+	keymap       map[uint8][2]uint32
+	sendMappingN bool
 	recorded     []recordedFakeInput
 }
 
 func (m *mockX11Server) serve(conn net.Conn) {
 	defer conn.Close()
 
-	// 1. Read connection setup request.
 	var hdr [12]byte
 	if _, err := io.ReadFull(conn, hdr[:]); err != nil {
 		return
@@ -125,12 +124,11 @@ func (m *mockX11Server) serve(conn net.Conn) {
 		return
 	}
 
-	// Build minimal valid Setup Success reply (vendor="mock", 0 formats, 1 screen with 0 depths).
 	vendor := "mock"
 	body := make([]byte, 32+len(vendor)+40)
 	binary.LittleEndian.PutUint16(body[16:18], uint16(len(vendor)))
-	body[20] = 1 // numScreens
-	body[21] = 0 // numFormats
+	body[20] = 1
+	body[21] = 0
 	body[26] = m.minKeycode
 	body[27] = m.maxKeycode
 	copy(body[32:], vendor)
@@ -138,10 +136,10 @@ func (m *mockX11Server) serve(conn net.Conn) {
 	binary.LittleEndian.PutUint32(body[scOff:scOff+4], m.rootWindow)
 	binary.LittleEndian.PutUint16(body[scOff+20:scOff+22], m.width)
 	binary.LittleEndian.PutUint16(body[scOff+22:scOff+24], m.height)
-	body[scOff+39] = 0 // allowedDepthsLen
+	body[scOff+39] = 0
 
 	var setupReplyHdr [8]byte
-	setupReplyHdr[0] = 1 // Success
+	setupReplyHdr[0] = 1
 	binary.LittleEndian.PutUint16(setupReplyHdr[2:4], 11)
 	binary.LittleEndian.PutUint16(setupReplyHdr[6:8], uint16(len(body)/4))
 	if _, err := conn.Write(setupReplyHdr[:]); err != nil {
@@ -151,7 +149,6 @@ func (m *mockX11Server) serve(conn net.Conn) {
 		return
 	}
 
-	// 2. Request loop.
 	var seq uint16
 	for {
 		var reqHdr [4]byte
@@ -203,7 +200,6 @@ func (m *mockX11Server) serve(conn net.Conn) {
 
 		case x11OpcodeGetGeometry:
 			if m.sendMappingN {
-				// Emit an unsolicited 32-byte MappingNotify event (type 34) first to verify skipping.
 				var ev [32]byte
 				ev[0] = 34
 				_, _ = conn.Write(ev[:])
@@ -225,7 +221,6 @@ func (m *mockX11Server) serve(conn net.Conn) {
 			_, _ = conn.Write(rep[:])
 
 		case m.xtestOpcode:
-			// reqHdr[1] == xtestMinorFakeInput (2)
 			ev := recordedFakeInput{
 				eventType: reqBody[0],
 				detail:    reqBody[1],
@@ -265,7 +260,7 @@ func TestX11SessionEndToEndInjectionAndGeometry(t *testing.T) {
 			31: {'i', 'I'},
 			36: {xkReturn, 0},
 			37: {xkControlL, 0},
-			43: {'h', 0}, // col1=0 tests automatic lowercase->uppercase Shift inference
+			43: {'h', 0},
 			50: {xkShiftL, 0},
 			54: {'c', 'C'},
 			55: {'v', 'V'},
@@ -284,13 +279,11 @@ func TestX11SessionEndToEndInjectionAndGeometry(t *testing.T) {
 	}
 	defer sess.Close()
 
-	// 1. Dimensions via GetGeometry (skipping unsolicited MappingNotify).
 	w, h, err := sess.Dimensions(ctx)
 	if err != nil || w != 1920 || h != 1080 {
 		t.Fatalf("Dimensions = (%d, %d, %v), want (1920, 1080, nil)", w, h, err)
 	}
 
-	// 2. Drag sequence: down -> move -> up.
 	x1, y1 := 100.4, 200.6
 	x2, y2 := 350.0, 420.0
 	if err := sess.InjectInput(ctx, UnifiedInput{Kind: "down", X: &x1, Y: &y1, Button: "left"}); err != nil {
@@ -319,7 +312,6 @@ func TestX11SessionEndToEndInjectionAndGeometry(t *testing.T) {
 		}
 	}
 
-	// 3. Scroll down (positive DY -> button 5) and scroll up (negative DY -> button 4).
 	if err := sess.InjectInput(ctx, UnifiedInput{Kind: "wheel", DY: 80}); err != nil {
 		t.Fatalf("wheel down failed: %v", err)
 	}
@@ -328,7 +320,6 @@ func TestX11SessionEndToEndInjectionAndGeometry(t *testing.T) {
 		t.Fatalf("unexpected wheel down events: %+v", got)
 	}
 
-	// 4. Implicit-modifier keydown/keyup (macOS style: keydown(c, ctrl:true) without separate Control down).
 	if err := sess.InjectInput(ctx, UnifiedInput{Kind: "keydown", Key: "c", Code: "KeyC", Ctrl: true}); err != nil {
 		t.Fatalf("keydown ctrl+c failed: %v", err)
 	}
@@ -337,10 +328,10 @@ func TestX11SessionEndToEndInjectionAndGeometry(t *testing.T) {
 	}
 	got = srv.takeRecorded()
 	wantImplicit := []recordedFakeInput{
-		{eventType: x11EventKeyPress, detail: 37},   // Control_L
-		{eventType: x11EventKeyPress, detail: 54},   // c
-		{eventType: x11EventKeyRelease, detail: 54}, // c
-		{eventType: x11EventKeyRelease, detail: 37}, // Control_L
+		{eventType: x11EventKeyPress, detail: 37},
+		{eventType: x11EventKeyPress, detail: 54},
+		{eventType: x11EventKeyRelease, detail: 54},
+		{eventType: x11EventKeyRelease, detail: 37},
 	}
 	if len(got) != len(wantImplicit) {
 		t.Fatalf("implicit ctrl+c len=%d, want %d: %+v", len(got), len(wantImplicit), got)
@@ -351,7 +342,6 @@ func TestX11SessionEndToEndInjectionAndGeometry(t *testing.T) {
 		}
 	}
 
-	// 5. Explicit-modifier keydown/keyup (Web style: Control stays held until explicit Control keyup).
 	_ = sess.InjectInput(ctx, UnifiedInput{Kind: "keydown", Key: "Control"})
 	_ = sess.InjectInput(ctx, UnifiedInput{Kind: "keydown", Key: "c", Ctrl: true})
 	_ = sess.InjectInput(ctx, UnifiedInput{Kind: "keyup", Key: "c", Ctrl: true})
@@ -366,22 +356,21 @@ func TestX11SessionEndToEndInjectionAndGeometry(t *testing.T) {
 		}
 	}
 
-	// 6. ASCII text typing ("Hi!") uses Shift for 'H' (inferred) and '!' (col1), no Shift for 'i'.
 	if err := sess.InjectInput(ctx, UnifiedInput{Kind: "text", Text: "Hi!"}); err != nil {
 		t.Fatalf("ASCII text failed: %v", err)
 	}
 	got = srv.takeRecorded()
 	wantText := []recordedFakeInput{
-		{eventType: x11EventKeyPress, detail: 50},   // Shift_L
-		{eventType: x11EventKeyPress, detail: 43},   // h -> H
-		{eventType: x11EventKeyRelease, detail: 43}, // h
-		{eventType: x11EventKeyRelease, detail: 50}, // Shift_L
-		{eventType: x11EventKeyPress, detail: 31},   // i
-		{eventType: x11EventKeyRelease, detail: 31}, // i
-		{eventType: x11EventKeyPress, detail: 50},   // Shift_L
-		{eventType: x11EventKeyPress, detail: 10},   // 1 -> !
-		{eventType: x11EventKeyRelease, detail: 10}, // 1
-		{eventType: x11EventKeyRelease, detail: 50}, // Shift_L
+		{eventType: x11EventKeyPress, detail: 50},
+		{eventType: x11EventKeyPress, detail: 43},
+		{eventType: x11EventKeyRelease, detail: 43},
+		{eventType: x11EventKeyRelease, detail: 50},
+		{eventType: x11EventKeyPress, detail: 31},
+		{eventType: x11EventKeyRelease, detail: 31},
+		{eventType: x11EventKeyPress, detail: 50},
+		{eventType: x11EventKeyPress, detail: 10},
+		{eventType: x11EventKeyRelease, detail: 10},
+		{eventType: x11EventKeyRelease, detail: 50},
 	}
 	if len(got) != len(wantText) {
 		t.Fatalf("ASCII text len=%d, want %d: %+v", len(got), len(wantText), got)
@@ -392,7 +381,6 @@ func TestX11SessionEndToEndInjectionAndGeometry(t *testing.T) {
 		}
 	}
 
-	// 7. Non-ASCII text signals clipboard paste fallback without typing partial chars.
 	if err := sess.InjectInput(ctx, UnifiedInput{Kind: "text", Text: "hi\u4f60\u597d"}); !errors.Is(err, errX11NeedsClipboard) {
 		t.Fatalf("expected errX11NeedsClipboard for non-ASCII text, got %v", err)
 	}

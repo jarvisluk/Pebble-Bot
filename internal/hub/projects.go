@@ -20,12 +20,9 @@ import (
 )
 
 var (
-	// ErrProjectNotFound indicates the requested project ID does not exist.
 	ErrProjectNotFound = errors.New("project not found")
-	// ErrProjectExists indicates a project with the requested ID is already registered.
-	ErrProjectExists = errors.New("project already exists")
-	// ErrNodeOffline indicates the target remote node is not connected.
-	ErrNodeOffline = errors.New("target node is offline")
+	ErrProjectExists   = errors.New("project already exists")
+	ErrNodeOffline     = errors.New("target node is offline")
 )
 
 const (
@@ -34,7 +31,6 @@ const (
 	defaultHubProjectStandbyInterval = 60 * time.Second
 )
 
-// ProjectMountView represents a single Hub-local or remote-node checkout bound to a project.
 type ProjectMountView struct {
 	NodeID          string `json:"nodeId"`
 	NodeName        string `json:"nodeName"`
@@ -50,14 +46,12 @@ type ProjectMountView struct {
 	LastError       string `json:"lastError,omitempty"`
 }
 
-// ProjectView combines project configuration, live mounts, and offline-capable mirror status.
 type ProjectView struct {
 	Config project.ProjectConfig `json:"config"`
 	Mounts []ProjectMountView    `json:"mounts"`
 	Mirror *project.MirrorStatus `json:"mirror,omitempty"`
 }
 
-// ProjectInitialMount optionally binds an existing repo during POST /api/projects.
 type ProjectInitialMount struct {
 	NodeID          string `json:"nodeId,omitempty"`
 	WorkspaceID     string `json:"workspaceId,omitempty"`
@@ -67,7 +61,6 @@ type ProjectInitialMount struct {
 	ShadowWIP       *bool  `json:"shadowWip,omitempty"`
 }
 
-// ProjectCreateRequest registers a new synced Git project.
 type ProjectCreateRequest struct {
 	ID              string                  `json:"id"`
 	Name            string                  `json:"name,omitempty"`
@@ -81,7 +74,6 @@ type ProjectCreateRequest struct {
 	InitialMount    *ProjectInitialMount    `json:"initialMount,omitempty"`
 }
 
-// ProjectRelayPatch partially updates a project's relay settings.
 type ProjectRelayPatch struct {
 	Mode         *string `json:"mode,omitempty"`
 	URL          *string `json:"url,omitempty"`
@@ -89,7 +81,6 @@ type ProjectRelayPatch struct {
 	CredEnvVar   *string `json:"credEnvVar,omitempty"`
 }
 
-// ProjectUpstreamPatch partially updates a project's upstream settings.
 type ProjectUpstreamPatch struct {
 	URL         *string `json:"url,omitempty"`
 	MirrorFetch *bool   `json:"mirrorFetch,omitempty"`
@@ -97,7 +88,6 @@ type ProjectUpstreamPatch struct {
 	CredEnvVar  *string `json:"credEnvVar,omitempty"`
 }
 
-// ProjectSyncPatch partially updates a project's sync policy settings.
 type ProjectSyncPatch struct {
 	AutoPush        *bool   `json:"autoPush,omitempty"`
 	AutoFetch       *bool   `json:"autoFetch,omitempty"`
@@ -106,7 +96,6 @@ type ProjectSyncPatch struct {
 	AutoFastForward *string `json:"autoFastForward,omitempty"`
 }
 
-// ProjectUpdateRequest patches project metadata, relay, upstream, or sync settings.
 type ProjectUpdateRequest struct {
 	Name          *string               `json:"name,omitempty"`
 	Description   *string               `json:"description,omitempty"`
@@ -117,7 +106,6 @@ type ProjectUpdateRequest struct {
 	Sync          *ProjectSyncPatch     `json:"sync,omitempty"`
 }
 
-// ProjectAttachRequest binds an existing Hub directory or remote node workspace to a project.
 type ProjectAttachRequest struct {
 	NodeID          string `json:"nodeId,omitempty"`
 	WorkspaceID     string `json:"workspaceId,omitempty"`
@@ -127,7 +115,6 @@ type ProjectAttachRequest struct {
 	ShadowWIP       *bool  `json:"shadowWip,omitempty"`
 }
 
-// ProjectCheckoutRequest clones/checks out a project onto Hub or a remote node.
 type ProjectCheckoutRequest struct {
 	NodeID            string `json:"nodeId,omitempty"`
 	TargetDir         string `json:"targetDir"`
@@ -138,22 +125,19 @@ type ProjectCheckoutRequest struct {
 	RegisterWorkspace *bool  `json:"registerWorkspace,omitempty"`
 }
 
-// ProjectCheckoutResponse returns the checkout result along with any registered workspace ID.
 type ProjectCheckoutResponse struct {
 	project.CheckoutResult
 	WorkspaceID string `json:"workspaceId,omitempty"`
 	NodeID      string `json:"nodeId,omitempty"`
 }
 
-// ProjectSyncRequest triggers an immediate sync across upstream and/or mounted nodes.
 type ProjectSyncRequest struct {
 	NodeIDs         []string `json:"nodeIds,omitempty"`
-	Direction       string   `json:"direction,omitempty"` // "both" (default) | "push" | "fetch"
+	Direction       string   `json:"direction,omitempty"`
 	FetchUpstream   *bool    `json:"fetchUpstream,omitempty"`
 	AutoFastForward string   `json:"autoFastForward,omitempty"`
 }
 
-// ProjectNodeSyncResult captures the push/fetch outcome for a single node mount.
 type ProjectNodeSyncResult struct {
 	NodeID string               `json:"nodeId"`
 	OK     bool                 `json:"ok"`
@@ -162,7 +146,6 @@ type ProjectNodeSyncResult struct {
 	Error  string               `json:"error,omitempty"`
 }
 
-// ProjectSyncResponse summarizes an immediate sync run for a project.
 type ProjectSyncResponse struct {
 	ProjectID string                       `json:"projectId"`
 	Upstream  *project.UpstreamFetchResult `json:"upstream,omitempty"`
@@ -181,7 +164,6 @@ type projectMountRuntime struct {
 	dirty         bool
 }
 
-// Mirrors returns the Hub's bare mirror manager.
 func (h *Hub) Mirrors() *project.MirrorManager {
 	if h == nil {
 		return nil
@@ -189,8 +171,6 @@ func (h *Hub) Mirrors() *project.MirrorManager {
 	return h.mirrors
 }
 
-// SetStandbyMirrorSyncFunc registers the Host Group standby mirror sync callback
-// (supplied by HTTPServer so direct HTTP, Tailscale, and Tailcat peers are all supported).
 func (h *Hub) SetStandbyMirrorSyncFunc(fn func(ctx context.Context)) {
 	if h == nil {
 		return
@@ -200,7 +180,6 @@ func (h *Hub) SetStandbyMirrorSyncFunc(fn func(ctx context.Context)) {
 	h.projectsMu.Unlock()
 }
 
-// SetProjectSyncIntervals overrides background poll/debounce/standby intervals (intended for tests).
 func (h *Hub) SetProjectSyncIntervals(poll, debounce, standby time.Duration) {
 	if h == nil {
 		return
@@ -313,19 +292,15 @@ func (h *Hub) snapshotLocalWorkspaces() []config.NodeWorkspaceConfig {
 	return out
 }
 
-// ProjectExists reports whether projectID is registered in Hub config.
 func (h *Hub) ProjectExists(projectID string) bool {
 	_, ok := h.findProjectConfig(projectID)
 	return ok
 }
 
-// ProjectConfig returns a detached clone of the authoritative ProjectConfig for projectID.
 func (h *Hub) ProjectConfig(projectID string) (project.ProjectConfig, bool) {
 	return h.findProjectConfig(projectID)
 }
 
-// ProjectRefNamespace returns the normalized ref namespace configured for projectID,
-// falling back to project.DefaultRefNamespace ("refs/nodes").
 func (h *Hub) ProjectRefNamespace(projectID string) string {
 	if proj, ok := h.findProjectConfig(projectID); ok {
 		return proj.Relay.EffectiveRefNamespace()
@@ -448,7 +423,6 @@ func (h *Hub) getMountRuntime(projectID, nodeID, wsPath string) (lastSyncAt, las
 	if st, ok := h.projectMounts[key]; ok {
 		return st.lastSyncAt, st.lastError, st.currentBranch, st.dirty
 	}
-	// Fallback: match by projectID + nodeID if wsPath wasn't known (e.g. Smart HTTP push notification).
 	prefix := strings.TrimSpace(projectID) + "\x00" + strings.TrimSpace(nodeID) + "\x00"
 	for k, st := range h.projectMounts {
 		if strings.HasPrefix(k, prefix) && st.lastSyncAt != "" {
@@ -560,7 +534,6 @@ func (h *Hub) buildProjectView(ctx context.Context, proj project.ProjectConfig) 
 	}
 }
 
-// ListProjects returns all registered projects with their mounts and mirror summaries.
 func (h *Hub) ListProjects(ctx context.Context) ([]ProjectView, error) {
 	if h == nil || h.cfg == nil {
 		return []ProjectView{}, nil
@@ -573,7 +546,6 @@ func (h *Hub) ListProjects(ctx context.Context) ([]ProjectView, error) {
 	return out, nil
 }
 
-// GetProject returns full project configuration, live mounts, and offline-capable mirror status.
 func (h *Hub) GetProject(ctx context.Context, id string) (*ProjectView, error) {
 	proj, ok := h.findProjectConfig(id)
 	if !ok {
@@ -582,8 +554,6 @@ func (h *Hub) GetProject(ctx context.Context, id string) (*ProjectView, error) {
 	return h.buildProjectView(ctx, proj), nil
 }
 
-// AddProject registers a new project, ensures its bare mirror (when hub_mirror),
-// optionally fetches upstream or attaches an initial mount, and persists atomically via UpdateRaw.
 func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*ProjectView, error) {
 	if h.isClosed() {
 		return nil, ErrHubClosed
@@ -638,14 +608,12 @@ func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*Projec
 		}
 	}
 
-	// Validate strictly without expanding any ${VAR} env references on API input.
 	if err := config.ValidateProjectConfig(proj); err != nil {
 		return nil, err
 	}
 	proj.Relay.RefNamespace = proj.Relay.EffectiveRefNamespace()
 	proj.Sync.AutoFastForward = proj.Sync.EffectiveAutoFastForward()
 
-	// Check duplicates and ensure mirror before persisting.
 	h.lanesMu.RLock()
 	for _, existing := range h.cfg.Projects {
 		if existing.ID == proj.ID {
@@ -721,7 +689,6 @@ func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*Projec
 			AutoFastForward: req.InitialMount.AutoFastForward,
 			ShadowWIP:       req.InitialMount.ShadowWIP,
 		}); attachErr != nil {
-			// Roll back newly created project on initial mount failure so no orphan remains.
 			_ = h.RemoveProject(ctx, proj.ID, true)
 			return nil, attachErr
 		}
@@ -738,7 +705,6 @@ func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*Projec
 	return h.GetProject(ctx, proj.ID)
 }
 
-// UpdateProject updates a registered project's metadata, relay, upstream, or sync settings.
 func (h *Hub) UpdateProject(ctx context.Context, id string, req ProjectUpdateRequest) (*ProjectView, error) {
 	if h.isClosed() {
 		return nil, ErrHubClosed
@@ -799,7 +765,6 @@ func (h *Hub) UpdateProject(ctx context.Context, id string, req ProjectUpdateReq
 			if req.Relay.URL != nil {
 				u := strings.TrimSpace(*req.Relay.URL)
 				if preserveRawURLs && config.ContainsEnvRef(dst.Relay.URL) && u != "" && u == prevMemRelayURL {
-					// Caller echoed back the expanded in-memory URL; keep the raw ${VAR} ref on disk.
 				} else {
 					dst.Relay.URL = u
 				}
@@ -824,7 +789,6 @@ func (h *Hub) UpdateProject(ctx context.Context, id string, req ProjectUpdateReq
 			if req.Upstream.URL != nil {
 				u := strings.TrimSpace(*req.Upstream.URL)
 				if preserveRawURLs && config.ContainsEnvRef(dst.Upstream.URL) && u == prevMemUpstreamURL {
-					// Caller echoed back the expanded in-memory URL; keep the raw ${VAR} ref on disk.
 				} else {
 					dst.Upstream.URL = u
 				}
@@ -915,8 +879,6 @@ func (h *Hub) UpdateProject(ctx context.Context, id string, req ProjectUpdateReq
 	return h.GetProject(ctx, pid)
 }
 
-// RemoveProject unregisters a project, unbinds local workspaces referencing it,
-// and optionally deletes the bare mirror directory from disk.
 func (h *Hub) RemoveProject(ctx context.Context, id string, deleteMirror bool) error {
 	if h.isClosed() {
 		return ErrHubClosed
@@ -1215,9 +1177,6 @@ func (h *Hub) upsertLocalProjectWorkspace(ws config.NodeWorkspaceConfig) (string
 	return wsID, nil
 }
 
-// AttachProject binds an existing Hub directory or remote node workspace to project id,
-// verifies rootCommit, captures origin as upstream.url without mutating origin,
-// configures the dedicated "pebble" sync remote, and triggers an initial push.
 func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachRequest) (*ProjectView, error) {
 	if h.isClosed() {
 		return nil, ErrHubClosed
@@ -1287,7 +1246,6 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 		if err := h.updateProjectMetadataFromProbe(proj.ID, probe); err != nil {
 			return nil, fmt.Errorf("update project metadata: %w", err)
 		}
-		// Reload updated project config.
 		if updated, ok := h.findProjectConfig(proj.ID); ok {
 			proj = updated
 		}
@@ -1314,7 +1272,6 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 			return nil, fmt.Errorf("save local mount: %w", err)
 		}
 
-		// Initial push (best-effort if unborn/busy).
 		localNodeID := h.localProjectNodeID()
 		shadowWIP := proj.Sync.ShadowWIP
 		if wsCfg.ShadowWIP != nil {
@@ -1382,7 +1339,6 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 			proj = updated
 		}
 
-		// Trigger initial push on the newly attached remote node.
 		shadowWIP := proj.Sync.ShadowWIP
 		if req.ShadowWIP != nil {
 			shadowWIP = *req.ShadowWIP
@@ -1427,8 +1383,6 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 	return h.GetProject(ctx, proj.ID)
 }
 
-// CheckoutProject clones/checks out a project onto the Hub host or a remote node with
-// dual remotes (origin = upstream, pebble = relay).
 func (h *Hub) CheckoutProject(ctx context.Context, id string, req ProjectCheckoutRequest) (*ProjectCheckoutResponse, error) {
 	if h.isClosed() {
 		return nil, ErrHubClosed
@@ -1588,8 +1542,6 @@ func (h *Hub) CheckoutProject(ctx context.Context, id string, req ProjectCheckou
 	}, nil
 }
 
-// SyncProject orchestrates an immediate upstream mirror fetch (if requested/configured)
-// and push/fetch across targeted or all online mounted nodes.
 func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest) (*ProjectSyncResponse, error) {
 	if h.isClosed() {
 		return nil, ErrHubClosed
@@ -1617,7 +1569,6 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 		Nodes:     []ProjectNodeSyncResult{},
 	}
 
-	// 1. Upstream read-only mirror fetch (when applicable).
 	wantUpstream := false
 	if proj.Relay.EffectiveMode() == project.RelayModeHubMirror && proj.Upstream != nil && strings.TrimSpace(proj.Upstream.URL) != "" {
 		if req.FetchUpstream != nil {
@@ -1658,7 +1609,6 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 		}
 	}
 
-	// 2. Collect target mounts.
 	localNodeID := h.localProjectNodeID()
 	filterNodes := make(map[string]bool, len(req.NodeIDs))
 	wantLocalExplicit := false
@@ -1797,7 +1747,6 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 		}
 	}
 
-	// Phase 1: push all targets so every node's latest commits reach the relay first.
 	if direction == "push" || direction == "both" {
 		for i, t := range targets {
 			if t.isLocal {
@@ -1859,7 +1808,6 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 		}
 	}
 
-	// Phase 2: fetch all targets so every node sees every peer's latest commits and upstream refs.
 	if direction == "fetch" || direction == "both" {
 		for i, t := range targets {
 			if t.isLocal {
@@ -1941,7 +1889,6 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 	return resp, nil
 }
 
-// GetProjectStatus inspects the project's bare mirror offline (working even when all nodes are offline).
 func (h *Hub) GetProjectStatus(ctx context.Context, id string) (*project.MirrorStatus, error) {
 	proj, ok := h.findProjectConfig(id)
 	if !ok {
@@ -1950,8 +1897,6 @@ func (h *Hub) GetProjectStatus(ctx context.Context, id string) (*project.MirrorS
 	return h.inspectProjectMirror(ctx, proj)
 }
 
-// GetProjectLog returns commits reachable from ref in the project's bare mirror.
-// When ref is empty, it picks a sensible default ref (upstream default branch or newest node branch).
 func (h *Hub) GetProjectLog(ctx context.Context, id, ref string, limit int) ([]project.CommitInfo, string, error) {
 	proj, ok := h.findProjectConfig(id)
 	if !ok {
@@ -2005,7 +1950,6 @@ func pickDefaultMirrorRef(st *project.MirrorStatus) string {
 	return ""
 }
 
-// GetProjectDiff computes changed files and a bounded unified diff between two mirror refs.
 func (h *Hub) GetProjectDiff(ctx context.Context, id, fromRef, toRef string, maxBytes int) (*project.DiffResult, error) {
 	proj, ok := h.findProjectConfig(id)
 	if !ok {
@@ -2017,7 +1961,6 @@ func (h *Hub) GetProjectDiff(ctx context.Context, id, fromRef, toRef string, max
 	return h.mirrors.DiffRefs(ctx, proj.ID, fromRef, toRef, maxBytes)
 }
 
-// OnMirrorPush is invoked by SmartHTTPHandler.OnPush after confirmed git-receive-pack ref updates.
 func (h *Hub) OnMirrorPush(projectID, sourceNodeID string, updatedRefs []project.RefUpdate) {
 	if h == nil || h.isClosed() {
 		return
@@ -2235,7 +2178,6 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 	now := time.Now()
 	localNodeID := h.localProjectNodeID()
 
-	// 1. Hub-local mounted workspaces: change detection + debounce + periodic reconcile + queued fetch.
 	for _, ws := range h.snapshotLocalWorkspaces() {
 		if ctx.Err() != nil {
 			return
@@ -2369,7 +2311,6 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 		}
 	}
 
-	// 2. Periodic read-only Upstream mirror fetch loop (never auto-pushes to upstream).
 	if h.mirrors != nil {
 		for _, proj := range projects {
 			if ctx.Err() != nil {
@@ -2427,7 +2368,6 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 		}
 	}
 
-	// 3. Host Group Standby mirror sync callback (when peers are configured).
 	if standbyFn != nil {
 		due := false
 		if lastStandby.IsZero() {
@@ -2448,9 +2388,6 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 	}
 }
 
-// SyncProjectMirrorsFromPeer pulls bare mirror refs (node namespaces + upstream refs)
-// for every hub_mirror project from a Host Group peer's Smart HTTP endpoint using an
-// ephemeral Bearer token (never persisted to .git/config).
 func (h *Hub) SyncProjectMirrorsFromPeer(ctx context.Context, peerBaseURL, peerToken string) (int, error) {
 	if h == nil || h.mirrors == nil {
 		return 0, errors.New("mirror manager unavailable")
@@ -2529,7 +2466,6 @@ func (h *Hub) SyncProjectMirrorsFromPeer(ctx context.Context, peerBaseURL, peerT
 			if tok != "" && len(tok) >= 4 {
 				msg = strings.ReplaceAll(msg, tok, "[REDACTED]")
 			}
-			// Ignore missing mirrors on peer (404 / repository not found).
 			lower := strings.ToLower(msg)
 			if strings.Contains(lower, "404") || strings.Contains(lower, "not found") {
 				continue
@@ -2561,7 +2497,6 @@ func filterMirrorGitEnv(base []string) []string {
 	return out
 }
 
-// resolveProjectForMount finds the project ID and mount info matching a local or remote workdir.
 func (h *Hub) resolveProjectForMount(deviceID, workspaceID, workdir string) (project.ProjectConfig, string, bool) {
 	if h == nil || h.cfg == nil {
 		return project.ProjectConfig{}, "", false
@@ -2608,9 +2543,6 @@ func (h *Hub) resolveProjectForMount(deviceID, workspaceID, workdir string) (pro
 	return project.ProjectConfig{}, "", false
 }
 
-// prepareTaskProjectContext resolves ProjectID mount paths, best-effort triggers a source-node
-// push if FromRef names a peer node, and fetches latest relay refs onto the target node before
-// the task worktree or remote turn starts.
 func (h *Hub) prepareTaskProjectContext(ctx context.Context, projectID, fromRef, deviceID, workspaceID, workdir string) (resolvedWSID, resolvedWorkdir string, err error) {
 	pid := strings.TrimSpace(projectID)
 	resolvedWSID = strings.TrimSpace(workspaceID)
@@ -2630,14 +2562,12 @@ func (h *Hub) prepareTaskProjectContext(ctx context.Context, projectID, fromRef,
 		}
 	}
 
-	// 1. If FromRef names a source node, best-effort trigger push from that node if online.
 	if srcNode := extractSourceNodeFromRef(ref, proj.Relay.EffectiveRefNamespace(), h.knownProjectNodes(proj.ID)); srcNode != "" {
 		pushCtx, pushCancel := context.WithTimeout(ctx, 20*time.Second)
 		h.bestEffortPushNodeForProject(pushCtx, proj, srcNode)
 		pushCancel()
 	}
 
-	// 2. Resolve target node mount path & workspace ID.
 	if h.isLocalNodeTarget(deviceID) {
 		var matched *config.NodeWorkspaceConfig
 		for _, ws := range h.snapshotLocalWorkspaces() {
@@ -2663,7 +2593,6 @@ func (h *Hub) prepareTaskProjectContext(ctx context.Context, projectID, fromRef,
 			}
 		}
 
-		// 3. Fetch latest relay refs onto local target mount so FromRef resolves cleanly.
 		if resolvedWorkdir != "" {
 			if relayURL, credEnv, rErr := h.localRelayURLForProject(ctx, proj); rErr == nil {
 				fctx, fcancel := context.WithTimeout(ctx, 30*time.Second)
@@ -2681,7 +2610,6 @@ func (h *Hub) prepareTaskProjectContext(ctx context.Context, projectID, fromRef,
 		return resolvedWSID, resolvedWorkdir, nil
 	}
 
-	// Remote node target.
 	if h.nodes == nil {
 		return "", "", fmt.Errorf("node %q is offline: %w", deviceID, ErrNodeOffline)
 	}
@@ -2714,7 +2642,6 @@ func (h *Hub) prepareTaskProjectContext(ctx context.Context, projectID, fromRef,
 		}
 	}
 
-	// Best-effort fetch relay refs on the remote target node before task starts.
 	fctx, fcancel := context.WithTimeout(ctx, 30*time.Second)
 	_, _, _ = h.nodes.Call(fctx, info.ID, "project_sync", node.ProjectSyncArgs{
 		ProjectID:    proj.ID,
@@ -2778,7 +2705,6 @@ func extractSourceNodeFromRef(fromRef, refNamespace string, knownNodes map[strin
 			}
 		}
 	}
-	// Shorthand "<nodeId>/<branch>" when first segment matches a known mounted node.
 	if !strings.HasPrefix(ref, "refs/") {
 		if seg, rest, ok := strings.Cut(ref, "/"); ok && seg != "" && rest != "" && knownNodes[seg] {
 			return seg
@@ -2850,8 +2776,6 @@ func (h *Hub) bestEffortPushNodeForProject(ctx context.Context, proj project.Pro
 	}
 }
 
-// triggerBestEffortProjectPush pushes a project's mount back to the relay after a task
-// completes or lands so peer nodes immediately receive the new commits/branches.
 func (h *Hub) triggerBestEffortProjectPush(projectID, deviceID, workspaceID, workdir string) {
 	if h == nil || h.isClosed() {
 		return
@@ -2874,8 +2798,6 @@ func (h *Hub) triggerBestEffortProjectPush(projectID, deviceID, workspaceID, wor
 	})
 }
 
-// resolveTaskFromRef resolves a task's fromRef (mirror ref, tracking ref, <node>/<branch>,
-// upstream/<branch>, or direct branch/SHA) into a concrete commit SHA inside repoRoot.
 func resolveTaskFromRef(ctx context.Context, repoRoot, fromRef, refNamespace string) (string, error) {
 	ref := strings.TrimSpace(fromRef)
 	if ref == "" {
@@ -2917,7 +2839,6 @@ func resolveTaskFromRef(ctx context.Context, repoRoot, fromRef, refNamespace str
 	}
 	if !strings.HasPrefix(ref, "refs/") {
 		if nodeSeg, branchSeg, ok := strings.Cut(ref, "/"); ok && nodeSeg != "" && branchSeg != "" {
-			// Support shorthand "<nodeId>/<branch>" (e.g. "macbook-pro/feat/sync").
 			candidates = append([]string{
 				project.LocalNodeTrackingBase + "/" + nodeSeg + "/heads/" + branchSeg,
 				project.LocalNodeTrackingBase + "/" + nodeSeg + "/" + branchSeg,
@@ -2941,7 +2862,6 @@ func resolveTaskFromRef(ctx context.Context, repoRoot, fromRef, refNamespace str
 		}
 	}
 
-	// Unique branch-name match across refs/remotes/pebble/*/heads/<ref>.
 	if !strings.HasPrefix(ref, "refs/") {
 		if out, err := runGit(ctx, repoRoot, []string{"GIT_OPTIONAL_LOCKS=0"}, "for-each-ref", "--format=%(refname) %(objectname)", project.LocalNodeTrackingBase); err == nil {
 			prefix := project.LocalNodeTrackingBase + "/"

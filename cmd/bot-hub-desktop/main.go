@@ -1,7 +1,3 @@
-// bot-hub-desktop is the desktop app: a window showing the chat page and a
-// tray icon. It either runs the hub on this computer ("local") or opens a
-// remote bot-hub through a Tailcat link ("remote"). Given arguments, it runs
-// the CLI instead, so bots' `<exe> mcp ...` calls work from inside the app.
 package main
 
 import (
@@ -35,7 +31,7 @@ var trayColorIcon []byte
 
 func main() {
 	log.SetFlags(log.Ltime | log.Lmsgprefix)
-	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-psn") { // -psn_: old macOS Finder launch arg
+	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-psn") {
 		cli.Main(os.Args[1:])
 		return
 	}
@@ -265,7 +261,6 @@ func setSetupSecurityHeaders(w http.ResponseWriter, includeCSP bool) {
 	}
 }
 
-// serveSetup is the in-app page shown before a mode runs (wails:// origin).
 func (d *desktop) serveSetup(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/api/desktop" && r.Method == http.MethodGet:

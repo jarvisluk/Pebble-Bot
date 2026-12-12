@@ -61,7 +61,6 @@ test('replaceNewTabOrOpen replaces active new tab or focuses existing singleton 
   assert.equal(st.tabs.length, 2);
   assert.equal(st.activeTabId, n2.id);
 
-  // Opening already-open 'files' from 'new' removes the 'new' tab and focuses 'files'.
   st = replaceNewTabOrOpen(st, createFilesTab(t));
   assert.equal(st.tabs.length, 1);
   assert.equal(st.activeTabId, 'files');

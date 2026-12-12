@@ -600,16 +600,11 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
     };
   }, [taskId, setAcDismissed]);
 
-  // Direct live SSE append of enriched task_tool_use events (zero REST round-trip latency).
-  // Intentionally do NOT advance lastSeqRef here so contiguous REST fetches never skip
-  // interleaved status/message/approval events with lower seq numbers.
   useEffect(() => {
     if (!taskId || !liveToolEvents || liveToolEvents.length === 0) return;
     setEvents((prev) => mergeTaskEventsBySeq(prev, liveToolEvents));
   }, [taskId, liveToolEvents]);
 
-  // Coalesced single-flight incremental fetch for task lifecycle/message events
-  // (never cancels an in-flight request when rapid SSE bursts arrive).
   const fetchIncrementalEvents = useCallback(() => {
     const tid = activeTaskIdRef.current;
     if (!tid) return;
@@ -666,7 +661,6 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
     fetchIncrementalEvents();
   }, [taskId, taskRefreshSeq, initialLoadEpoch, fetchIncrementalEvents]);
 
-  // Clear liveTail when sub-bot leaves running state, or hydrate from task.liveText.
   useEffect(() => {
     if (!task) return;
     if (!isSubBotRunning(task.status)) {
@@ -972,7 +966,6 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
   const handleUploadFilesRef = useRef(handleUploadFiles);
   handleUploadFilesRef.current = handleUploadFiles;
 
-  // Scoped document paste fallback for sub-bot chat when focus is on body/thread.
   useEffect(() => {
     if (!task || task.status === 'cancelled') return;
     const onDocPaste = (e: ClipboardEvent) => {
@@ -1137,7 +1130,6 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
         const fresh = await fetchTask(task.id);
         onTaskUpdated(fresh);
       } catch {
-        // ignore refresh failure; live events will reconcile
       }
       if (!res.removedWorktree) {
         await loadDiff();
@@ -1167,7 +1159,6 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
         const fresh = await fetchTask(task.id);
         onTaskUpdated(fresh);
       } catch {
-        // ignore refresh failure; live events will reconcile
       }
       if (!res.removedWorktree) {
         await loadDiff();

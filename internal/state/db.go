@@ -24,7 +24,6 @@ import (
 )
 
 var (
-	// ErrSessionNotFound indicates the requested session does not exist.
 	ErrSessionNotFound = errors.New("session not found")
 
 	legacyResetSessionRe = regexp.MustCompile(`(?:旧 Session:|previous:)\s*([^\s）)]+)`) // i18n:allow-cjk
@@ -461,7 +460,6 @@ CREATE TABLE IF NOT EXISTS agent_deliveries (
 CREATE INDEX IF NOT EXISTS idx_agent_deliveries_target_status ON agent_deliveries(target_kind, target_id, status, id);
 `
 
-// DB exposes the underlying SQLite database handle for derived index packages.
 func (s *Store) DB() *sql.DB {
 	if s == nil {
 		return nil
@@ -469,16 +467,12 @@ func (s *Store) DB() *sql.DB {
 	return s.db
 }
 
-// FixedWidthUTCFormat is a zero-padded UTC RFC3339 timestamp layout whose
-// lexicographical SQLite TEXT order always matches chronological order.
 const FixedWidthUTCFormat = "2006-01-02T15:04:05.000000000Z"
 
 func formatFixedUTC(t time.Time) string {
 	return t.UTC().Format(FixedWidthUTCFormat)
 }
 
-// NormalizeTimestampUTC converts an RFC3339/RFC3339Nano timestamp into FixedWidthUTCFormat.
-// Empty or unparseable values are returned trimmed as-is.
 func NormalizeTimestampUTC(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -545,8 +539,6 @@ func openSQLiteReadOnly(dbPath string) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite ro %s: %w", dbPath, err)
 	}
-	// Cap the WAL reader pool conservatively so concurrent modernc.org/sqlite readers
-	// do not starve the single writer or multiply per-store memory/libc lock contention.
 	maxOpen := min(max(4, runtime.NumCPU()/3), 6)
 	db.SetMaxOpenConns(maxOpen)
 	db.SetMaxIdleConns(maxOpen)
@@ -568,7 +560,6 @@ func openSQLite(dbPath string) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %s: %w", dbPath, err)
 	}
-	// Single-writer connection prevents intra-process SQLITE_BUSY under concurrent bots.
 	db.SetMaxOpenConns(1)
 
 	if err := db.Ping(); err != nil {
@@ -1260,7 +1251,6 @@ func splitLegacySegments(msgs []ChatMessage) []legacySegment {
 			}
 		}
 		if msgRuntime != "" && curRuntime != "" && msgRuntime != curRuntime {
-			// If a new non-reset message brings a brand-new runtimeSessionID after an existing one, start a new segment.
 			if !isReset {
 				flush()
 			}
@@ -1312,7 +1302,6 @@ func nonEmpty(a, b string) string {
 }
 
 func buildFTSQuery(raw string) string {
-	// Wrap each non-empty whitespace token in double quotes so special FTS5 operators don't throw syntax errors.
 	fields := strings.Fields(raw)
 	if len(fields) == 0 {
 		return ""
@@ -1391,27 +1380,27 @@ func scanSessionRow(scanner interface{ Scan(...any) error }) (SessionRecord, err
 
 func toSummary(rec SessionRecord) SessionSummary {
 	return SessionSummary{
-		SessionID:            rec.ID,
-		RuntimeSessionID:     rec.RuntimeSessionID,
-		BotID:                rec.BotID,
-		Harness:              rec.Harness,
-		Provider:             rec.Provider,
-		Model:                rec.Model,
-		Status:               rec.Status,
-		Title:                rec.Title,
-		LastError:            rec.LastError,
-		HandoffNote:          rec.HandoffNote,
-		TurnCount:            rec.TurnCount,
-		TotalCostUSD:         rec.TotalCostUSD,
-		LastInputTokens:      rec.LastInputTokens,
-		LastCacheReadTokens:  rec.LastCacheReadTokens,
-		LastCacheWriteTokens: rec.LastCacheWriteTokens,
+		SessionID:               rec.ID,
+		RuntimeSessionID:        rec.RuntimeSessionID,
+		BotID:                   rec.BotID,
+		Harness:                 rec.Harness,
+		Provider:                rec.Provider,
+		Model:                   rec.Model,
+		Status:                  rec.Status,
+		Title:                   rec.Title,
+		LastError:               rec.LastError,
+		HandoffNote:             rec.HandoffNote,
+		TurnCount:               rec.TurnCount,
+		TotalCostUSD:            rec.TotalCostUSD,
+		LastInputTokens:         rec.LastInputTokens,
+		LastCacheReadTokens:     rec.LastCacheReadTokens,
+		LastCacheWriteTokens:    rec.LastCacheWriteTokens,
 		LastContextTokens:       rec.LastContextTokens,
 		LastContextWindowTokens: rec.LastContextWindowTokens,
 		LastCacheTouchAt:        rec.LastCacheTouchAt,
-		CreatedAt:            rec.CreatedAt,
-		LastActiveAt:         rec.LastActiveAt,
-		EndedAt:              rec.EndedAt,
+		CreatedAt:               rec.CreatedAt,
+		LastActiveAt:            rec.LastActiveAt,
+		EndedAt:                 rec.EndedAt,
 	}
 }
 
@@ -1496,7 +1485,6 @@ func decodeStageJSON(raw string) *StageRef {
 	return &out
 }
 
-// UpsertBotLatestStage persists the latest stage reference submitted by botID.
 func (s *Store) UpsertBotLatestStage(botID string, ref StageRef) error {
 	if s == nil || s.db == nil || strings.TrimSpace(botID) == "" {
 		return nil
@@ -1517,7 +1505,6 @@ func (s *Store) UpsertBotLatestStage(botID string, ref StageRef) error {
 	return err
 }
 
-// GetBotLatestStage returns the persisted latest stage reference for botID, if any.
 func (s *Store) GetBotLatestStage(botID string) (*StageRef, bool) {
 	if s == nil || s.reader() == nil || strings.TrimSpace(botID) == "" {
 		return nil, false
@@ -1533,7 +1520,6 @@ func (s *Store) GetBotLatestStage(botID string) (*StageRef, bool) {
 	return ref, true
 }
 
-// DeleteBotLatestStage removes any persisted latest stage reference for botID.
 func (s *Store) DeleteBotLatestStage(botID string) error {
 	if s == nil || s.db == nil || strings.TrimSpace(botID) == "" {
 		return nil

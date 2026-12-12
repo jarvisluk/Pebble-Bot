@@ -63,7 +63,6 @@ done
 	}
 }
 
-
 func TestDshConcurrentApprovalDoesNotBlockReadLoop(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
@@ -132,7 +131,6 @@ done
 
 	<-enteredA
 
-	// While bot A is blocked waiting for human approval on shared dsh process, bot B MUST finish quickly!
 	ctxB, cancelB := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancelB()
 	resB, errB := h.RunTurn(ctxB, RunOptions{
@@ -217,7 +215,6 @@ func TestDshOldReadLoopExitDoesNotWipeNewerConnPendingOrNilPanic(t *testing.T) {
 	acquireShellSlot(t)
 	h := &DshHarness{}
 
-	// Create two distinct connections c1 (old) and c2 (newer active).
 	lp1, err := startLineProc(exec.Command("/bin/sh", "-c", "sleep 30"))
 	if err != nil {
 		t.Fatal(err)
@@ -247,7 +244,6 @@ func TestDshOldReadLoopExitDoesNotWipeNewerConnPendingOrNilPanic(t *testing.T) {
 		close(loop1Done)
 	}()
 
-	// Kill old connection c1; its readLoop must fail c1's pending only and never touch c2 or h.conn.
 	lp1.kill()
 	select {
 	case <-loop1Done:
@@ -320,7 +316,6 @@ done
 	h := &DshHarness{binary: fakeDsh}
 	defer h.Close()
 
-	// Verify openSession returns *dshSession directly so concurrent CleanupSession/Reload cannot cause nil panic.
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot: config.BotConfig{
 			ID:             "dsh-fc",
@@ -345,7 +340,6 @@ done
 		t.Fatalf("expected early dsh permission before setTurn to fail closed with deny, got: %s", raw)
 	}
 
-	// Concurrent Reload while a turn runs must return an error cleanly without panicking.
 	h.Reload()
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:    config.BotConfig{ID: "dsh-fc", Workspace: tmp},
@@ -425,7 +419,6 @@ done
 		t.Fatalf("expected sessionToBot[%q] deleted after cancelDeadline", partial.SessionID)
 	}
 
-	// Subsequent turn must cleanly spawn a brand-new dsh process and succeed.
 	res2, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:    config.BotConfig{ID: "b-wedge", Workspace: tmp},
 		Prompt: "fresh_ok",
@@ -540,7 +533,6 @@ func TestDshEarlyAvailableCommandsAndSessionToBotCleanup(t *testing.T) {
 	acquireShellSlot(t)
 	tmp := t.TempDir()
 	fakeDsh := filepath.Join(tmp, "dsh-early-cmds")
-	// Emit available_commands_update BEFORE returning the session/new response.
 	script := `#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -586,7 +578,6 @@ done
 		t.Fatalf("expected early available_commands_update 'audit' to be retained, got %+v", cmds)
 	}
 
-	// Reload() must clear sessionToBot so stale session entries do not leak.
 	h.Reload()
 	h.mu.Lock()
 	left := len(h.sessionToBot)
@@ -661,8 +652,6 @@ func TestDshCancelDeadlinePreservesSharedProcWhenSiblingActive(t *testing.T) {
 	releaseBotB := filepath.Join(tmp, "release-b")
 	fakeDsh := filepath.Join(tmp, "dsh-shared")
 
-	// Mock ACP server that handles Bot A (ignores session/cancel) and Bot B concurrently
-	// on one shared dsh process by polling for releaseBotB from a background subshell.
 	script := `#!/bin/sh
 echo "$$" >> "` + pidLog + `"
 while IFS= read -r line; do
@@ -738,14 +727,12 @@ done
 	}()
 	waitForFile(botBStarted)
 
-	// Cancel Bot A while Bot B is in flight; Bot A hits cancelDeadline after 80ms.
 	cancelA()
 	outA := <-resACh
 	if outA.err == nil || !strings.Contains(outA.err.Error(), "interrupted") {
 		t.Fatalf("expected Bot A interrupted error on cancelDeadline, got %+v", outA)
 	}
 
-	// Shared dsh connection must still be alive for sibling Bot B, while Bot A's session is cleaned up.
 	h.mu.Lock()
 	conn := h.conn
 	_, botAStillMapped := h.sessionToBot[outA.res.SessionID]
@@ -757,7 +744,6 @@ done
 		t.Fatalf("expected Bot A session %q removed from sessionToBot", outA.res.SessionID)
 	}
 
-	// Release Bot B and verify it completes cleanly on the exact same shared dsh process.
 	if err := os.WriteFile(releaseBotB, []byte("go"), 0o644); err != nil {
 		t.Fatal(err)
 	}

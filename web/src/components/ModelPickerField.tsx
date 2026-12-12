@@ -176,7 +176,6 @@ export const ModelPickerField: React.FC<ModelPickerFieldProps> = ({
     [models, onLoadModels]
   );
 
-  // Ensure display catalog is loaded for the current harness/model so human-readable name & thinking level resolve.
   useEffect(() => {
     if (!onLoadModels) return;
     if (trimmedHarness) {

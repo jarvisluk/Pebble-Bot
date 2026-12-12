@@ -87,7 +87,6 @@ func TestSettingsSessionContextBotPatchHistoryAndCacheWindowsEndpoints(t *testin
 		return rec
 	}
 
-	// 1. GET /api/settings returns resolved sessionContext defaults.
 	rec := doReq(http.MethodGet, "/api/settings", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/settings: %d %s", rec.Code, rec.Body.String())
@@ -124,7 +123,6 @@ func TestSettingsSessionContextBotPatchHistoryAndCacheWindowsEndpoints(t *testin
 		t.Fatalf("unexpected supportsCompact flags: %+v", compactByID)
 	}
 
-	// 2. PUT /api/settings updates sessionContext and validates bounds & supportsCompact.
 	bad := doReq(http.MethodPut, "/api/settings", `{"sessionContext":{"recentMessages":200}}`)
 	if bad.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for out-of-range recentMessages, got %d %s", bad.Code, bad.Body.String())
@@ -159,7 +157,6 @@ func TestSettingsSessionContextBotPatchHistoryAndCacheWindowsEndpoints(t *testin
 		settingsResp.SessionContext.EffectiveMinRotateTokens() != 32000 || settingsResp.SessionContext.EffectiveFallbackTTLSec() != 600 {
 		t.Fatalf("unexpected updated sessionContext: %+v", settingsResp.SessionContext)
 	}
-	// Explicit empty autoCompactHarnesses must persist as [] and omitting contextWindowTokens preserves 250000.
 	updEmptyH := doReq(http.MethodPut, "/api/settings", `{"sessionContext":{"autoCompactHarnesses":[]}}`)
 	if updEmptyH.Code != http.StatusOK {
 		t.Fatalf("PUT empty autoCompactHarnesses: %d %s", updEmptyH.Code, updEmptyH.Body.String())
@@ -172,7 +169,6 @@ func TestSettingsSessionContextBotPatchHistoryAndCacheWindowsEndpoints(t *testin
 		settingsResp.SessionContext.ContextWindowTokens != 250000 {
 		t.Fatalf("expected empty autoCompactHarnesses and preserved contextWindowTokens=250000, got %+v", settingsResp.SessionContext)
 	}
-	// Explicit contextWindowTokens: 0 resets back to auto (0).
 	updResetWin := doReq(http.MethodPut, "/api/settings", `{"sessionContext":{"contextWindowTokens":0}}`)
 	if updResetWin.Code != http.StatusOK {
 		t.Fatalf("PUT contextWindowTokens=0: %d %s", updResetWin.Code, updResetWin.Body.String())
@@ -184,7 +180,6 @@ func TestSettingsSessionContextBotPatchHistoryAndCacheWindowsEndpoints(t *testin
 	if settingsResp.SessionContext == nil || settingsResp.SessionContext.ContextWindowTokens != 0 || settingsResp.SessionContext.HasExplicitContextWindow() {
 		t.Fatalf("expected contextWindowTokens reset to 0 (auto), got %+v", settingsResp.SessionContext)
 	}
-	// Top-level showContextStats in PUT /api/settings also round-trips cleanly.
 	updTop := doReq(http.MethodPut, "/api/settings", `{"showContextStats":false}`)
 	if updTop.Code != http.StatusOK {
 		t.Fatalf("PUT top-level showContextStats: %d %s", updTop.Code, updTop.Body.String())
@@ -196,7 +191,6 @@ func TestSettingsSessionContextBotPatchHistoryAndCacheWindowsEndpoints(t *testin
 		t.Fatalf("expected showContextStats=false after top-level PUT, got %+v", settingsResp.SessionContext)
 	}
 
-	// 3. PATCH /api/bots/{id} sets and clears per-bot sessionContext.
 	patchBot := doReq(http.MethodPatch, "/api/bots/pub", `{"sessionContext":{"recentMessages":8}}`)
 	if patchBot.Code != http.StatusOK {
 		t.Fatalf("PATCH /api/bots/pub: %d %s", patchBot.Code, patchBot.Body.String())
@@ -220,7 +214,6 @@ func TestSettingsSessionContextBotPatchHistoryAndCacheWindowsEndpoints(t *testin
 		t.Fatalf("expected cleared bot sessionContext, got %+v", botResp.SessionContext)
 	}
 
-	// 4. History search routes + PrivateSessions enforcement.
 	pubSess, _ := store.EnsureActiveSession("pub", "claude", "claude-sonnet-4-5")
 	privSess, _ := store.EnsureActiveSession("priv", "claude", "claude-sonnet-4-5")
 	_, _ = store.AppendMessage(state.ChatMessage{BotID: "pub", SessionID: pubSess.ID, Turn: 1, Role: "user", Text: "Deploy kubernetes manifest"})
@@ -255,7 +248,6 @@ func TestSettingsSessionContextBotPatchHistoryAndCacheWindowsEndpoints(t *testin
 		t.Fatalf("expected wildcard history search to exclude private bot, got %+v", histRes)
 	}
 
-	// 5. Cache windows endpoints: list, start (202), conflict (409), cancel, delete.
 	if err := store.UpsertCacheWindowProfile(state.CacheWindowProfile{
 		ProfileKey:      "claude::anthropic::claude-sonnet-4-5",
 		Harness:         "claude",
@@ -317,7 +309,6 @@ func TestSettingsSessionContextBotPatchHistoryAndCacheWindowsEndpoints(t *testin
 		t.Fatalf("expected 0 profiles after delete, got %+v", cwResp.Profiles)
 	}
 
-	// 6. GET /api/context-stats returns rotation & per-bot passive cache hit rate telemetry.
 	if _, err := store.AppendCacheWindowObservation(state.CacheWindowObservation{
 		ProfileKey: "claude::anthropic::claude-sonnet-4-5",
 		BotID:      "pub",

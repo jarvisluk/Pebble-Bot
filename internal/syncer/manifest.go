@@ -18,9 +18,8 @@ import (
 	"bot-hub/internal/state"
 )
 
-const MaxSyncFileSize = 50 * 1024 * 1024 // 50 MiB
+const MaxSyncFileSize = 50 * 1024 * 1024
 
-// FileEntry describes a single syncable file or deletion tombstone inside workspaces/ or media/.
 type FileEntry struct {
 	Path        string      `json:"path"`
 	Size        int64       `json:"size"`
@@ -32,15 +31,12 @@ type FileEntry struct {
 	UpdatedAt   string      `json:"updatedAt,omitempty"`
 }
 
-// Manifest is the snapshot of all syncable files on a host.
 type Manifest struct {
 	HostID      string      `json:"hostId"`
 	GeneratedAt string      `json:"generatedAt"`
 	Files       []FileEntry `json:"files"`
 }
 
-// ShouldSyncPath returns true only for safe relative paths inside workspaces/ or
-// media/, excluding secrets, local glue files, databases, git metadata, and conflict copies.
 func ShouldSyncPath(relPath string) bool {
 	p := strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/")
 	if p == "" || strings.HasPrefix(p, "/") {
@@ -69,8 +65,6 @@ func ShouldSyncPath(relPath string) bool {
 		if lowerSeg == ".env" || strings.HasPrefix(lowerSeg, ".env.") {
 			return false
 		}
-		// Skip bot-local _shared symlink (workspaces/<bot>/_shared/...),
-		// while allowing real files inside workspaces/_shared/...
 		if i == 2 && lowerSeg == "_shared" && !strings.EqualFold(parts[1], "_shared") {
 			return false
 		}
@@ -108,7 +102,6 @@ func ShouldSyncPath(relPath string) bool {
 	return true
 }
 
-// BuildManifest scans workspaces/ (and optionally media/) under projectRoot.
 func BuildManifest(projectRoot, hostID string, includeMedia bool) (*Manifest, error) {
 	if strings.TrimSpace(projectRoot) == "" {
 		return nil, errors.New("projectRoot is required")
@@ -176,8 +169,6 @@ func BuildManifest(projectRoot, hostID string, includeMedia bool) (*Manifest, er
 	}, nil
 }
 
-// BuildManifestWithStore scans disk files and reconciles them against store.sync_files
-// so local edits advance the vector clock and deleted files become tombstones.
 func BuildManifestWithStore(projectRoot, hostID string, store *state.Store, includeMedia bool) (*Manifest, error) {
 	m, err := BuildManifest(projectRoot, hostID, includeMedia)
 	if err != nil || store == nil {
@@ -223,7 +214,6 @@ func BuildManifestWithStore(projectRoot, hostID string, store *state.Store, incl
 		out = append(out, f)
 	}
 
-	// Emit tombstones for tracked files that are no longer on disk.
 	for _, rec := range tracked {
 		if _, onDisk := diskMap[rec.Path]; onDisk {
 			continue
@@ -234,9 +224,6 @@ func BuildManifestWithStore(projectRoot, hostID string, store *state.Store, incl
 		if !includeMedia && strings.HasPrefix(rec.Path, "media/") {
 			continue
 		}
-		// Never emit a delete tombstone unless the file is confirmed absent on disk.
-		// Files skipped by BuildManifest because they exceed MaxSyncFileSize, are symlinks,
-		// or hit permission/transient read errors still exist on disk and must not wipe peers.
 		absPath := filepath.Join(projectRoot, filepath.FromSlash(rec.Path))
 		if _, statErr := os.Lstat(absPath); !errors.Is(statErr, os.ErrNotExist) {
 			continue
@@ -273,7 +260,6 @@ func BuildManifestWithStore(projectRoot, hostID string, store *state.Store, incl
 	return m, nil
 }
 
-// ApplyRemoteFileEntry merges a remote file or tombstone into projectRoot + store using vector clocks.
 func ApplyRemoteFileEntry(
 	projectRoot, localHostID string,
 	store *state.Store,
@@ -309,13 +295,9 @@ func ApplyRemoteFileEntry(
 	localVC := ParseVectorClock(rec.VCJSON)
 	remoteVC := remote.VC.Clone()
 	if len(remoteVC) == 0 {
-		// Backward-compatible fallback if peer didn't send a vector clock.
 		remoteVC.Increment(remote.UpdatedBy)
 	}
 
-	// Reconcile live on-disk state before VC comparison so unsaved local edits
-	// or newly created local files are treated as concurrent conflicts rather than
-	// silently overwritten or deleted under VCBefore.
 	fi, statErr := os.Lstat(abs)
 	if statErr == nil {
 		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
@@ -421,15 +403,13 @@ func ApplyRemoteFileEntry(
 		})
 		return true, "", nil
 
-	default: // VCConcurrent
+	default:
 		mergedVC := localVC.Merge(remoteVC)
-		// Same state on both sides (both deleted or identical content): converge clocks without conflict.
 		if (rec.Deleted && remote.Deleted) || (!rec.Deleted && !remote.Deleted && rec.SHA256 != "" && remote.SHA256 != "" && strings.EqualFold(rec.SHA256, remote.SHA256)) {
 			rec.VCJSON = mergedVC.MarshalJSONString()
 			_ = store.UpsertSyncFile(rec)
 			return false, "", nil
 		}
-		// Delete vs Edit: edit always wins so newly written work is never lost.
 		if rec.Deleted && !remote.Deleted {
 			data, actualSHA, fErr := fetchAndVerifyRemoteData(remote, fetchData)
 			if fErr != nil {
@@ -461,7 +441,6 @@ func ApplyRemoteFileEntry(
 			return false, "", nil
 		}
 
-		// Both sides edited different content -> deterministic winner + .conflict-<loser> copy.
 		data, actualSHA, fErr := fetchAndVerifyRemoteData(remote, fetchData)
 		if fErr != nil {
 			return false, "", fErr
@@ -508,7 +487,6 @@ func ApplyRemoteFileEntry(
 			return true, conflictPath, nil
 		}
 
-		// Local wins -> save remote copy as .conflict-<remoteHost> and merge clocks.
 		conflictRel := conflictRelPath(remote.Path, sanitizeHostTag(remote.UpdatedBy))
 		if conflictAbs, cErr := safeJoin(projectRoot, conflictRel); cErr == nil {
 			if err := atomicWriteFile(conflictAbs, data, 0o644, time.Unix(remote.ModTimeUnix, 0)); err != nil {
@@ -562,7 +540,6 @@ func remoteWinsConflict(localRec state.SyncFileRecord, localVC VectorClock, remo
 	return remote.UpdatedBy > localRec.UpdatedBy
 }
 
-// ReadSyncedFile safely reads a syncable file under projectRoot.
 func ReadSyncedFile(projectRoot, relPath string) ([]byte, FileEntry, error) {
 	if !ShouldSyncPath(relPath) {
 		return nil, FileEntry{}, fmt.Errorf("path %q is not syncable", relPath)
@@ -594,9 +571,6 @@ func ReadSyncedFile(projectRoot, relPath string) ([]byte, FileEntry, error) {
 	}, nil
 }
 
-// WriteSyncedFile atomically writes data to relPath under projectRoot.
-// When local content differs from incoming data, it preserves a .conflict-<host>
-// copy using LWW by modification time so no edits are silently lost.
 func WriteSyncedFile(projectRoot, relPath, sourceHost string, data []byte, remoteModTime time.Time) (conflictPath string, err error) {
 	if !ShouldSyncPath(relPath) {
 		return "", fmt.Errorf("path %q is not syncable", relPath)
@@ -632,7 +606,6 @@ func WriteSyncedFile(projectRoot, relPath, sourceHost string, data []byte, remot
 			}
 			return conflictRel, nil
 		}
-		// Remote wins: preserve local copy before overwriting.
 		localData, rErr := os.ReadFile(abs)
 		if rErr == nil {
 			conflictRel := conflictRelPath(relPath, "local")
@@ -649,8 +622,6 @@ func WriteSyncedFile(projectRoot, relPath, sourceHost string, data []byte, remot
 	return conflictPath, nil
 }
 
-// RebuildWorkspaceGlue ensures workspaces/_shared exists and every bot workspace
-// has a valid _shared -> ../_shared symlink.
 func RebuildWorkspaceGlue(cfg *config.HubConfig) error {
 	if cfg == nil {
 		return nil
@@ -707,8 +678,6 @@ func fileSHA256(absPath string) (string, error) {
 
 var errForbiddenPath = errors.New("forbidden path")
 
-// rejectSymlinkComponents resolves cleanRel beneath root and fails closed if
-// any existing path component beneath root is a symlink or escapes root.
 func rejectSymlinkComponents(root, cleanRel string) (string, error) {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {

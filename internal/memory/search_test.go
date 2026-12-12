@@ -18,7 +18,6 @@ func TestHybridSearchCJKAndEnglishAndSessionFusion(t *testing.T) {
 	ms, st, _ := newTestStore(t, Config{})
 	ctx := context.Background()
 
-	// Seed English (with diacritics), CJK long (>=3 runes), and CJK short (2 runes) items.
 	_, err := ms.Save(ctx, SaveReq{
 		Scope: ScopeGlobal,
 		Kind:  KindPreference,
@@ -62,7 +61,6 @@ func TestHybridSearchCJKAndEnglishAndSessionFusion(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Diacritic-insensitive English unicode61 search ("cafe" matches "café").
 	resEn, err := ms.Search(ctx, SearchOpts{Scope: ScopeAll, Query: "cafe", Compact: true})
 	if err != nil || len(resEn.Items) == 0 || !strings.Contains(resEn.Items[0].Title, "Café") {
 		t.Fatalf("expected unicode61 diacritic match for 'cafe', got %+v err=%v", resEn, err)
@@ -71,13 +69,11 @@ func TestHybridSearchCJKAndEnglishAndSessionFusion(t *testing.T) {
 		t.Fatalf("expected Compact L1 hit to omit Text and populate Snippet: %+v", resEn.Items[0])
 	}
 
-	// 2. CJK >= 3 runes trigram FTS5 search.
 	resTri, err := ms.Search(ctx, SearchOpts{Scope: ScopeBot, BotID: "dev", Query: "数据库连接池"})
 	if err != nil || len(resTri.Items) == 0 || resTri.Items[0].ID != cjkLong.Item.ID {
 		t.Fatalf("expected trigram CJK match %s, got %+v err=%v", cjkLong.Item.ID, resTri, err)
 	}
 
-	// 3. CJK < 3 runes LIKE fallback ("缓存") + excludedBotIds privacy isolation.
 	resShort, err := ms.Search(ctx, SearchOpts{
 		Scope:          ScopeAll,
 		ExcludedBotIDs: []string{"secret-bot"},
@@ -95,13 +91,11 @@ func TestHybridSearchCJKAndEnglishAndSessionFusion(t *testing.T) {
 		t.Fatalf("expected %s top hit, got %s", cjkShort.Item.ID, resShort.Items[0].ID)
 	}
 
-	// 4. Tag filter.
 	resTag, err := ms.Search(ctx, SearchOpts{Scope: ScopeBot, BotID: "dev", Query: "连接池", Tags: []string{"postgres"}})
 	if err != nil || len(resTag.Items) != 1 || resTag.Items[0].ID != cjkLong.Item.ID {
 		t.Fatalf("expected tag-filtered hit, got %+v err=%v", resTag, err)
 	}
 
-	// 5. IncludeSessions searches messages_fts and respects excludedBotIds.
 	if _, err := st.AppendMessage(state.ChatMessage{
 		BotID: "dev", SessionID: "ses_pub", Role: "assistant", Text: "Resolved Kubernetes ingress timeout issue yesterday.",
 	}); err != nil {
@@ -144,7 +138,6 @@ func TestRecencyDecayExemptionsAndFrequencyBoost(t *testing.T) {
 	ms, _, _ := newTestStore(t, Config{})
 	ctx := context.Background()
 
-	// Create old episode (decays) vs old rule (exempt from recency decay).
 	ms.clock = func() time.Time { return oldTime }
 	oldEp, err := ms.Save(ctx, SaveReq{
 		Scope: ScopeBot, BotID: "ops", Kind: KindEpisode,
@@ -241,13 +234,11 @@ func TestTier1SemanticSearchAndGracefulFallback(t *testing.T) {
 		t.Fatalf("SyncEmbeddings failed: embedded=%d err=%v", embedded, err)
 	}
 
-	// Query "car" has zero lexical overlap with "automobile"/"vehicle", so it MUST come from Tier 1 cosine!
 	res, err := ms.Search(ctx, SearchOpts{Scope: ScopeGlobal, Query: "car"})
 	if err != nil || len(res.Items) == 0 || res.Items[0].ID != carDoc.Item.ID {
 		t.Fatalf("expected Tier 1 semantic match %s for 'car', got %+v err=%v", carDoc.Item.ID, res, err)
 	}
 
-	// Status must NEVER expose plaintext Semantic.APIKey.
 	status, err := ms.Status(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -260,7 +251,6 @@ func TestTier1SemanticSearchAndGracefulFallback(t *testing.T) {
 		t.Fatalf("expected active semantic status with SemanticHasKey=true, got %+v", status)
 	}
 
-	// Verify graceful fallback to Tier 0 when embedding endpoint errors.
 	failMode = true
 	resFallback, err := ms.Search(ctx, SearchOpts{Scope: ScopeGlobal, Query: "Kubernetes"})
 	if err != nil || len(resFallback.Items) == 0 {
@@ -285,7 +275,6 @@ func TestSyncEmbeddingsDoesNotBlockConcurrentSearchGetOrPatch(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		// Block multi-item backfill batches while allowing single-item query embeddings to pass fast.
 		if len(req.Input) > 1 {
 			enterOnce.Do(func() { close(batchEntered) })
 			<-releaseBatch
@@ -339,7 +328,6 @@ func TestSyncEmbeddingsDoesNotBlockConcurrentSearchGetOrPatch(t *testing.T) {
 		t.Fatal("timed out waiting for SyncEmbeddings to enter Embed")
 	}
 
-	// While SyncEmbeddings is blocked in Embed(), Get, Search, and Patch must all complete immediately.
 	opDone := make(chan error, 1)
 	go func() {
 		if _, gErr := ms.Get(ctx, GetOpts{ID: doc2.Item.ID}); gErr != nil {
@@ -379,7 +367,6 @@ func TestSyncEmbeddingsDoesNotBlockConcurrentSearchGetOrPatch(t *testing.T) {
 		t.Fatal("timed out waiting for SyncEmbeddings to finish")
 	}
 
-	// doc2 (unchanged) must have an embedding; doc1 (mutated mid-embed -> sha256 changed) must NOT get stale vector.
 	var doc2EmbCnt, doc1EmbCnt int
 	_ = st.DB().QueryRow(`SELECT COUNT(*) FROM memory_embeddings e JOIN memory_chunks c ON c.chunk_id = e.chunk_id WHERE c.doc_id = ?`, doc2.Item.ID).Scan(&doc2EmbCnt)
 	_ = st.DB().QueryRow(`SELECT COUNT(*) FROM memory_embeddings e JOIN memory_chunks c ON c.chunk_id = e.chunk_id WHERE c.doc_id = ?`, doc1.Item.ID).Scan(&doc1EmbCnt)
@@ -394,7 +381,6 @@ func TestSyncEmbeddingsDoesNotBlockConcurrentSearchGetOrPatch(t *testing.T) {
 func TestChunkMarkdownSplitsOversizedLinesAndSyncEmbeddingsBatchFallback(t *testing.T) {
 	t.Parallel()
 
-	// 1. Oversized newline-free ASCII JSON line, CJK line, and oversized heading line must be hard-split <= 800 runes.
 	longJSON := `{"payload":"` + strings.Repeat("abcdef0123456789", 220) + `"}`
 	jsonChunks := chunkMarkdown("doc_json", longJSON, 1)
 	if len(jsonChunks) < 4 {
@@ -411,7 +397,7 @@ func TestChunkMarkdownSplitsOversizedLinesAndSyncEmbeddingsBatchFallback(t *test
 		t.Fatalf("split chunks lost content: got len %d want %d", len(rebuilt.String()), len(longJSON))
 	}
 
-	longCJK := strings.Repeat("记忆系统分块测试", 320) // 2560 CJK runes, zero whitespace/newlines
+	longCJK := strings.Repeat("记忆系统分块测试", 320)
 	cjkChunks := chunkMarkdown("doc_cjk", longCJK, 1)
 	if len(cjkChunks) < 4 {
 		t.Fatalf("expected oversized single-line CJK to split into >= 4 chunks, got %d", len(cjkChunks))
@@ -436,7 +422,6 @@ func TestChunkMarkdownSplitsOversizedLinesAndSyncEmbeddingsBatchFallback(t *test
 		}
 	}
 
-	// 2. One poisoned chunk inside batch 1 must NOT starve the remaining chunks in batch 1 or batch 2.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Input []string `json:"input"`
@@ -473,7 +458,6 @@ func TestChunkMarkdownSplitsOversizedLinesAndSyncEmbeddingsBatchFallback(t *test
 	})
 	ctx := context.Background()
 
-	// Seed 35 docs (> embeddingBatchSize=32 so we span 2 batches), with one bad chunk.
 	const totalDocs = 35
 	for i := 0; i < totalDocs; i++ {
 		body := fmt.Sprintf("Valid memory item number %02d for batch fallback testing.", i)

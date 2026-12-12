@@ -71,7 +71,6 @@ type botLane struct {
 	turnLastMsgID   string
 	turnSentTexts   []string
 
-	// Live in-flight turn state for direct user-visible turns.
 	liveMu    sync.Mutex
 	live      *LiveTurnStatus
 	liveChunk []byte
@@ -96,7 +95,7 @@ type botLane struct {
 	pendingCompactRecord    state.ContextRotationRecord
 
 	cancelMu sync.Mutex
-	cancel   context.CancelCauseFunc // interrupts the running turn
+	cancel   context.CancelCauseFunc
 }
 
 func (l *botLane) beginStop(cause error) {
@@ -124,7 +123,7 @@ func (l *botLane) stop() {
 func (h *Hub) startLaneLocked(bot config.BotConfig) {
 	lane := &botLane{
 		bot:     bot,
-		ch:      make(chan turnJob, botLaneQueueCap+1), // +1 reserved for at-most-one auto_compact job
+		ch:      make(chan turnJob, botLaneQueueCap+1),
 		slots:   make(chan struct{}, botLaneQueueCap),
 		stopCh:  make(chan struct{}),
 		stopped: make(chan struct{}),
@@ -177,7 +176,6 @@ func (h *Hub) runLane(lane *botLane) {
 		h.laneWG.Done()
 	}()
 	for {
-		// Prioritize stopCh over queued jobs when shutting down.
 		select {
 		case <-lane.stopCh:
 			return
@@ -265,7 +263,6 @@ func (h *Hub) buildTurnPromptWithTasks(bot config.BotConfig, prompt string, isFi
 }
 
 func (h *Hub) buildTurnPromptForSession(bot config.BotConfig, prompt string, isFirstTurn bool, excludeMsgID string, platPath string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask, memorySnapshot string) string {
-	// Slash commands must stay at the start of the prompt so harnesses recognize them.
 	if strings.HasPrefix(strings.TrimSpace(prompt), "/") {
 		return prompt
 	}
@@ -281,10 +278,6 @@ func (h *Hub) buildTurnPromptForSession(bot config.BotConfig, prompt string, isF
 
 			recentLimit := sc.EffectiveRecentMessages()
 			prev, hasPrev := h.store.LatestArchivedSession(bot.ID)
-			// Only carry recent conversation messages into the fresh session on
-			// automatic cache rotation, legacy harness-switch archives, or cross-host
-			// handoff. Explicit /reset and error-overflow recovery intentionally
-			// start clean without re-seeding up to 28K of prior history.
 			allowRecentSeed := !hasPrev || prev.Status == "cache_rotated" || prev.Status == "harness_changed"
 			var recentMsgs []state.ChatMessage
 			if recentLimit > 0 && allowRecentSeed {
@@ -411,15 +404,13 @@ func formatSeedWindowWithCount(header string, msgs []state.ChatMessage, maxChars
 		return "", 0
 	}
 
-	// Keep the newest messages that fit within maxChars (measured consistently in runes),
-	// then emit chronologically.
 	var keptRev []string
 	used := 0
 	for i := len(msgs) - 1; i >= 0; i-- {
 		line := formatSeedMessageLine(msgs[i])
 		need := utf8.RuneCountInString(line)
 		if len(keptRev) > 0 {
-			need++ // newline
+			need++
 		}
 		if used+need > budget {
 			if len(keptRev) == 0 {
@@ -444,9 +435,9 @@ func formatSeedWindowWithCount(header string, msgs []state.ChatMessage, maxChars
 type harnessHandoffKind int
 
 const (
-	handoffNone  harnessHandoffKind = iota // Normal turn (or initial Turn 0 of a fresh logical session)
-	handoffDelta                           // Returning to a previously bound harness with unseen delta messages
-	handoffSeed                            // First switch to a harness (or cleared stale binding) on an existing logical session
+	handoffNone harnessHandoffKind = iota
+	handoffDelta
+	handoffSeed
 )
 
 const (
@@ -696,8 +687,6 @@ func (h *Hub) buildCrossHarnessSeedPrompt(
 	return strings.Join(prefixParts, "\n\n") + "\n\n" + prompt
 }
 
-// estimateTextTokens approximates BPE token counts for mixed ASCII/CJK text.
-// ASCII text averages ~3.6 chars/token while CJK/non-ASCII runes average ~1.3 tokens/rune.
 func estimateTextTokens(s string) int {
 	if s == "" {
 		return 0
@@ -714,9 +703,6 @@ func estimateTextTokens(s string) int {
 	return int(math.Ceil(est))
 }
 
-// harnessColdStartTokens provides realistic fallback baselines (system prompt +
-// built-in tools + _shared/PEBBLE.md + 10 core pebble MCP tool schemas) when no
-// empirical Turn-1 measurements exist yet for a bot/harness.
 func harnessColdStartTokens(harnessKind string) int {
 	switch strings.ToLower(strings.TrimSpace(harnessKind)) {
 	case "pi", "dsh":
@@ -752,7 +738,6 @@ func (h *Hub) estimateSeedTokens(
 	}
 	if base < 3000 {
 		base = harnessColdStartTokens(bot.Harness)
-		// Include bot's AGENTS.md when no empirical baseline has absorbed it yet.
 		if bot.Workspace != "" {
 			if raw, err := os.ReadFile(filepath.Join(bot.Workspace, "AGENTS.md")); err == nil && len(raw) > 0 {
 				if len(raw) > 65536 {
@@ -911,7 +896,6 @@ func defaultTurnRetryBackoff(retryIdx int) time.Duration {
 			break
 		}
 	}
-	// Add bounded 0..20% jitter to avoid thundering-herd retries across bots/workers.
 	maxJitter := base / 5
 	if maxJitter <= 0 {
 		return base
@@ -964,9 +948,6 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// shouldRetryTransientTurn returns true only when err is a transient API/network
-// or rate-limit/overload failure and no tool calls or outbound user messages were
-// emitted during the failed attempt (preventing duplicate non-idempotent side effects).
 func shouldRetryTransientTurn(ctx context.Context, err error, toolCount int, sentCount int64) bool {
 	if err == nil || toolCount > 0 || sentCount > 0 {
 		return false
@@ -1014,10 +995,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		return nil, err
 	}
 
-	// Auto-compact is queued against one specific harness and config state.
-	// If the bot switched harnesses, no longer supports /compact, or auto-compact
-	// was disabled while the job sat in the lane queue, drop the job instead of
-	// running /compact against the wrong runtime session.
 	if isAutoCompactSource(opts) {
 		if queuedHarness != "" && bot.Harness != queuedHarness {
 			return nil, fmt.Errorf("auto-compact skipped: harness switched from %s to %s", queuedHarness, bot.Harness)
@@ -1136,8 +1113,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		sc := bot.EffectiveSessionContext(h.cfg)
 		h.lanesMu.RUnlock()
 
-		// Dynamic cache-aware session rotation before calling the harness runtime.
-		// Completely skipped when autoRotate is disabled (the default).
 		if sc.IsAutoRotate() && attempt == 0 && !isSlashCmd && h.store != nil &&
 			sess.TurnCount >= 1 && sess.RuntimeSessionID != "" && sess.LastCacheTouchAt != "" {
 			if lastTouch, ok := parseTimestamp(sess.LastCacheTouchAt); ok {
@@ -1147,8 +1122,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				if sp, found, err := h.store.GetCacheWindowProfile(target.Key()); err == nil && found {
 					prof = stateProfileToCacheWindow(sp)
 				}
-				// Use only verified single-step LastContextTokens (never raw LastInputTokens,
-				// which may hold a 2x-15x inflated multi-step aggregated sum).
 				curCtx := sess.LastContextTokens
 				if curCtx >= sc.EffectiveMinRotateTokens() {
 					prebuiltMemSnapshot = h.buildMemorySnapshot(ctx, bot, 0)
@@ -1252,8 +1225,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 
 		if h.store != nil && !isSlashCmd && !isAutoCompact && sess.ID != "" {
 			if hasBinding && effectiveRuntimeSessionID != "" {
-				// Case A: Existing binding on this harness — check whether newer
-				// conversational turns occurred on another harness after last_synced_seq.
 				if msgs, qErr := h.store.SessionContextMessagesAfterSeq(sess.ID, binding.LastSyncedSeq, userMsgID); qErr == nil && len(msgs) > 0 {
 					handoffKind = handoffDelta
 					deltaMsgs = msgs
@@ -1266,12 +1237,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					workspaceNote = workspaceChangedFilesNote(ctx, bot.Workspace, since, true)
 				}
 			} else if effectiveRuntimeSessionID == "" && sess.TurnCount > 0 {
-				// Case B: No native runtime session ID for this harness on an active
-				// continuous logical session with prior turns. Seed when this harness
-				// has no binding yet (first switch), its binding was cleared, or newer
-				// conversational messages occurred since its last sync. Skip re-seeding
-				// on consecutive same-harness turns when a stateless harness returns an
-				// empty SessionID.
 				needsSeed := !hasBinding || binding.LastSyncedSeq == 0
 				if !needsSeed {
 					if unseen, qErr := h.store.SessionContextMessagesAfterSeq(sess.ID, binding.LastSyncedSeq, userMsgID); qErr == nil && len(unseen) > 0 {
@@ -1288,10 +1253,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 		}
 
-		// Only inject Turn-0 Frozen Memory Snapshot when the underlying native
-		// runtime session has not yet been created (fresh logical session OR Case B
-		// fresh harness session; prevents double-seeding if Turn 0 failed/cancelled
-		// after obtaining a RuntimeSessionID).
 		isFreshSession := sess.TurnCount == 0 && effectiveRuntimeSessionID == ""
 		var memSnapshot string
 		if (isFreshSession || handoffKind == handoffSeed) && !isSlashCmd && !isAutoCompact {
@@ -1335,8 +1296,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		lane.turnSentTexts = nil
 		lane.turnMu.Unlock()
 
-		// Initialize the live in-flight turn state for direct user-visible turns
-		// (auto-compact and background sources stay invisible) and announce it.
 		liveStart := h.now()
 		if !isAutoCompact && isUserDirectSource(opts) {
 			h.startLiveTurn(lane, sess.ID, turnNum, liveStart)
@@ -1384,8 +1343,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		lane.activeTurn = 0
 		lane.turnMu.Unlock()
 
-		// Flush any pending coalesced chunk and clear live turn state BEFORE the
-		// terminal message is persisted/emitted, so clients observe chunk -> reply.
 		h.endLiveTurn(lane)
 
 		toolMu.Lock()
@@ -1506,9 +1463,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				return nil, err
 			}
 
-			// Case A resumed cross-harness binding hit a fatal/stale session error:
-			// clear only this harness's stale binding and retry cleanly as Case B
-			// (fresh native session + cross-harness seed) without archiving the logical session.
 			if !fatalSessionRetried && h.store != nil && handoffKind == handoffDelta && effectiveRuntimeSessionID != "" && isFatalSessionError(err) {
 				fatalSessionRetried = true
 				if res != nil && strings.TrimSpace(res.Text) != "" {
@@ -1528,7 +1482,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				continue
 			}
 
-			// D2-A: Fatal session corruption/overflow on an existing session -> archive & retry once cleanly.
 			if !fatalSessionRetried && h.store != nil && effectiveRuntimeSessionID != "" && isFatalSessionError(err) {
 				fatalSessionRetried = true
 				if res != nil && strings.TrimSpace(res.Text) != "" {
@@ -1633,9 +1586,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 
 		genChanged := gen != lane.sessionGen.Load()
 		if isAutoCompact && genChanged {
-			// Session was reset, rotated, or switched to another harness while
-			// auto-compact was in flight. Skip all completion side effects so the
-			// archived/new session and harness bindings are never polluted.
 			h.InvalidateBotStatusCache(bot.ID)
 			return res, nil
 		}
@@ -1644,9 +1594,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		target := cachewindow.NormalizeTarget(bot.Harness, res.Provider, res.Model, bot.Model)
 		actualContextTokens := res.Usage.ContextTokens()
 		if isCompactTurn {
-			// Post-compact context: only an explicit post-compaction snapshot
-			// (ContextUsedTokens) counts. The summarizer's own input/step tokens
-			// are not the post-compaction context size, so never fall back to them.
 			if res.Usage.ContextUsedTokens > 0 {
 				actualContextTokens = res.Usage.ContextUsedTokens
 			} else {
@@ -1759,14 +1706,10 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			return res, nil
 		}
 
-		// Run asynchronous memory flush for cache_rotate after Turn 0 succeeds.
-		// triggerSessionFlushAsync uniformly enforces both memory.dream.enabled
-		// and a configured dreamModel so there is zero hidden main-model spend.
 		if rotatedPrevSessionID != "" && rotatedPrevTurns >= 3 {
 			h.triggerSessionFlushAsync(bot.ID, rotatedPrevSessionID, "cache_rotate")
 		}
 
-		// Backfill actual Turn-1 Step-1 context tokens and honest net saved tokens for a freshly rotated session.
 		if !isCompactTurn && h.store != nil && prevTurnCount == 0 && sess.ID != "" && firstExact && firstTotal > 0 {
 			if completed, cErr := h.store.CompleteContextRotationByNewSession(sess.ID, firstTotal); cErr == nil && completed != nil && completed.DividerMsgUID != "" {
 				if updatedMsg, ok, uErr := h.store.UpdateMessageRotation(completed.DividerMsgUID, *completed); uErr == nil && ok {
@@ -1779,13 +1722,10 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 		}
 
-		// Backfill post-compact context tokens on the preceding auto-compact divider if /compact
-		// itself did not report a post-compaction token reading.
 		if !isCompactTurn {
 			h.backfillPendingAutoCompact(lane, bot.ID, sess.ID, bot.Harness, firstExact, firstTotal, actualContextTokens)
 		}
 
-		// Step-1 telemetry for passive online learning and per-turn cache hit rate.
 		telemetryPresent := firstCacheRead > 0 || firstCacheWrite > 0 ||
 			(firstTotal > 0 && harnessSupportsCacheTelemetry(bot.Harness))
 		var cacheHitRate *float64
@@ -1801,11 +1741,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			cacheHitRate = &rounded
 		}
 
-		// Passive online learning: zero extra cost observation from warm multi-turn traffic.
-		// Runs by default even while autoRotate is disabled so TTL profiles accumulate
-		// passively at zero token cost.
-		// Skip when model/provider switched mid-session so the forced cross-model cache MISS
-		// does not poison the new model's TTL profile.
 		sameTarget := prevTarget.Key() == target.Key()
 		if !isCompactTurn && firstExact && sameTarget && h.store != nil && prevTurnCount >= 1 && prevContextTokens >= cachewindow.MinClassifyContextTokens && prevCacheTouchAt != "" {
 			if lastTouch, ok := parseTimestamp(prevCacheTouchAt); ok {

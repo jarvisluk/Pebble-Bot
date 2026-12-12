@@ -27,8 +27,6 @@ func registerConnFlags(fs *flag.FlagSet, o *connOpts) {
 	fs.StringVar(&o.token, "token", "", "pebble API token")
 }
 
-// APICommandGroups returns the top-level bot/API CLI command groups routed
-// through Pebble's Hub API.
 func APICommandGroups() []string {
 	return []string{
 		"bot",
@@ -47,8 +45,6 @@ func APICommandGroups() []string {
 	}
 }
 
-// runCommand executes `pebble <bot|stage|settings|session|cache|routine|task|ripple|memory|node|project|desktop|health|update> ...`
-// and returns a process exit code. Separated from os.Exit for unit testing.
 func runCommand(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, "missing command")

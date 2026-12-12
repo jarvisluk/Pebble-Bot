@@ -24,12 +24,10 @@ var cronParser = cron.NewParser(
 		cron.Descriptor,
 )
 
-// ParseCron parses a 5-field standard cron expression, 6-field second-level cron expression, or @every/@daily descriptor.
 func ParseCron(expr string) (cron.Schedule, error) {
 	return cronParser.Parse(strings.TrimSpace(expr))
 }
 
-// ResolveLocation parses an optional IANA timezone name, falling back to time.Local when empty.
 func ResolveLocation(tz string) (*time.Location, error) {
 	tz = strings.TrimSpace(tz)
 	if tz == "" {
@@ -42,8 +40,6 @@ func ResolveLocation(tz string) (*time.Location, error) {
 	return loc, nil
 }
 
-// ParseRunAt parses a one-shot runAt timestamp in RFC3339 or local-in-timezone
-// ("YYYY-MM-DD HH:MM" / "YYYY-MM-DDTHH:MM", optionally with ":SS") format.
 func ParseRunAt(raw string, loc *time.Location) (time.Time, error) {
 	v := strings.TrimSpace(raw)
 	if v == "" {
@@ -71,7 +67,6 @@ func ParseRunAt(raw string, loc *time.Location) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("invalid runAt %q (expected RFC3339 or YYYY-MM-DD HH:MM)", raw)
 }
 
-// Validate checks that the routine has a valid ID/name, trigger, prompt, and delivery mode.
 func (s ScheduleConfig) Validate() error {
 	if strings.TrimSpace(s.Name) == "" {
 		return errors.New("routine name is required")
@@ -173,7 +168,6 @@ var (
 	deskSlotRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 )
 
-// ValidBotAvatars lists the supported built-in bot avatar shapes.
 var ValidBotAvatars = []string{"blob", "pebble-1", "pebble-2", "pebble-3", "pebble-4", "pebble-5", "pebble-6", "pebble-7"}
 
 var legacyBotAvatarAliases = map[string]string{
@@ -186,9 +180,6 @@ var legacyBotAvatarAliases = map[string]string{
 	"sprout":   "pebble-7",
 }
 
-// NormalizeBotAvatar trims, lowercases, and validates a bot avatar shape.
-// An empty string is allowed and represents the default "blob" avatar.
-// Legacy static avatar names are transparently mapped to their Pebble C variants.
 func NormalizeBotAvatar(v string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(v))
 	if s == "" || s == "blob" {
@@ -205,8 +196,6 @@ func NormalizeBotAvatar(v string) (string, error) {
 	return "", fmt.Errorf("invalid bot avatar %q (expected one of %s)", v, strings.Join(ValidBotAvatars, ", "))
 }
 
-// NormalizeBotColor trims, lowercases, and validates a bot hex color (#rrggbb).
-// An empty string is allowed and represents the automatic palette color.
 func NormalizeBotColor(v string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(v))
 	if s == "" {
@@ -228,8 +217,6 @@ func ValidateBotID(id string) error {
 	return nil
 }
 
-// ValidateModelID rejects excessively long or control/whitespace-containing model IDs.
-// Empty string is valid and represents inheriting the hub/harness default.
 func ValidateModelID(model string) error {
 	if model == "" {
 		return nil
@@ -245,13 +232,6 @@ func ValidateModelID(model string) error {
 	return nil
 }
 
-// NormalizeDesktopTarget validates and canonicalizes a bot's desktopTarget binding.
-// Accepted values:
-//   - "" (follow global active target)
-//   - "local" (local host primary screen)
-//   - "virtual:<slot>" or "local:virtual:<slot>" (local Linux virtual screen slot)
-//   - "<nodeId>" (remote node default screen)
-//   - "<nodeId>:virtual:<slot>" (remote Linux node virtual screen slot)
 func NormalizeDesktopTarget(v string) (string, error) {
 	s := strings.TrimSpace(v)
 	if s == "" {
@@ -292,8 +272,6 @@ func NormalizeDesktopTarget(v string) (string, error) {
 	return s, nil
 }
 
-// NormalizeBrowserMode validates and normalizes a bot's browser isolation mode.
-// "" and "auto" normalize to ""; "isolated" and "attach" are preserved.
 func NormalizeBrowserMode(v string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(v))
 	switch s {
@@ -306,9 +284,6 @@ func NormalizeBrowserMode(v string) (string, error) {
 	}
 }
 
-// NormalizePermissionMode validates and normalizes a permission mode.
-// Empty string is preserved (meaning inherit / default). Legacy "edit" is
-// normalized to "ask" for backward compatibility.
 func NormalizePermissionMode(v string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(v))
 	switch s {
@@ -325,7 +300,6 @@ func NormalizePermissionMode(v string) (string, error) {
 	}
 }
 
-// NormalizeRoutinePermissionMode validates and normalizes a routine's unattended permission override.
 func NormalizeRoutinePermissionMode(v string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(v))
 	switch s {
@@ -336,7 +310,6 @@ func NormalizeRoutinePermissionMode(v string) (string, error) {
 	}
 }
 
-// NormalizeMemoryCoexistence validates and normalizes memory coexistence mode ("auto" or "isolated").
 func NormalizeMemoryCoexistence(v string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(v))
 	switch s {
@@ -349,7 +322,6 @@ func NormalizeMemoryCoexistence(v string) (string, error) {
 	}
 }
 
-// ValidateMemoryConfig checks MemoryConfig fields, dream schedule, and optional embedding endpoint.
 func ValidateMemoryConfig(m *MemoryConfig) error {
 	if m == nil {
 		return nil
@@ -408,7 +380,6 @@ func ValidateMemoryConfig(m *MemoryConfig) error {
 	return nil
 }
 
-// ValidateSessionContextConfig checks SessionContextConfig bounds.
 func ValidateSessionContextConfig(sc *SessionContextConfig) error {
 	if sc == nil {
 		return nil
@@ -448,8 +419,6 @@ func ValidateSessionContextConfig(sc *SessionContextConfig) error {
 	return nil
 }
 
-// ValidateProjectConfig checks a ProjectConfig while allowing `${VAR}` environment
-// references in relay.url and upstream.url (never expanding env refs on API input).
 func ValidateProjectConfig(p project.ProjectConfig) error {
 	if err := project.ValidateProjectID(p.ID); err != nil {
 		return err
@@ -529,7 +498,6 @@ func ValidateProjectConfig(p project.ProjectConfig) error {
 	return nil
 }
 
-// ValidateProjects checks all ProjectConfig entries and rejects duplicate IDs.
 func ValidateProjects(projects []project.ProjectConfig) error {
 	seen := make(map[string]struct{}, len(projects))
 	for _, p := range projects {
@@ -547,7 +515,6 @@ func ValidateProjects(projects []project.ProjectConfig) error {
 	return nil
 }
 
-// ValidateNodeWorkspaceConfig validates optional project sync binding fields on a workspace.
 func ValidateNodeWorkspaceConfig(ws NodeWorkspaceConfig) error {
 	if pid := strings.TrimSpace(ws.ProjectID); pid != "" {
 		if err := project.ValidateProjectID(pid); err != nil {
@@ -570,8 +537,6 @@ func ValidateNodeWorkspaceConfig(ws NodeWorkspaceConfig) error {
 	return nil
 }
 
-// NormalizeBot fills defaults and validates normalized bot fields without
-// expanding ${VAR} references from untrusted API-submitted input.
 func NormalizeBot(b *BotConfig, cfg *HubConfig) {
 	normalizeBot(b, cfg, false)
 }
@@ -628,8 +593,6 @@ func normalizeBot(b *BotConfig, cfg *HubConfig, expand bool) {
 	b.Schedules = normalizeSchedules(b.Schedules, expand)
 }
 
-// NormalizeSchedules normalizes IDs and delivery modes across a bot's schedules,
-// preserving unique IDs without expanding ${VAR} references on API input.
 func NormalizeSchedules(in []ScheduleConfig) []ScheduleConfig {
 	return normalizeSchedules(in, false)
 }

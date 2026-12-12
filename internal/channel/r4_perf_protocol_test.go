@@ -23,9 +23,9 @@ type r4MockHarness struct {
 	kind string
 }
 
-func (m *r4MockHarness) Kind() string                                 { return m.kind }
-func (m *r4MockHarness) Label() string                                { return m.kind }
-func (m *r4MockHarness) Models(_ context.Context) ([]string, error)   { return []string{"m1"}, nil }
+func (m *r4MockHarness) Kind() string                               { return m.kind }
+func (m *r4MockHarness) Label() string                              { return m.kind }
+func (m *r4MockHarness) Models(_ context.Context) ([]string, error) { return []string{"m1"}, nil }
 func (m *r4MockHarness) RunTurn(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 	return &harness.TurnResult{
 		BotID:     opts.Bot.ID,
@@ -110,12 +110,10 @@ func TestGETBotsCacheInvalidationViaHTTP(t *testing.T) {
 		return m
 	}
 
-	// Prime cache.
 	if b := getBots()["a"]; b.Session != nil || b.ArchivedSessions != 0 {
 		t.Fatalf("expected clean initial bot a, got %+v", b)
 	}
 
-	// Send message -> GET /api/bots sees active session with turnCount=1.
 	if rec := doReq(http.MethodPost, "/api/bots/a/message", `{"message":"hello"}`); rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/bots/a/message = %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -123,7 +121,6 @@ func TestGETBotsCacheInvalidationViaHTTP(t *testing.T) {
 		t.Fatalf("expected turnCount=1 after message, got %+v", b)
 	}
 
-	// Reset -> GET /api/bots sees nil session and archivedSessions=1.
 	if rec := doReq(http.MethodPost, "/api/bots/a/reset", `{}`); rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/bots/a/reset = %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -131,7 +128,6 @@ func TestGETBotsCacheInvalidationViaHTTP(t *testing.T) {
 		t.Fatalf("expected archivedSessions=1 and nil session after reset, got %+v", b)
 	}
 
-	// Routine create + sync delta import + create/delete bot.
 	if rec := doReq(http.MethodPost, "/api/bots/a/routines", `{"name":"hourly","everyMinutes":60,"prompt":"check"}`); rec.Code != http.StatusCreated {
 		t.Fatalf("POST /api/bots/a/routines = %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -185,14 +181,12 @@ func TestSSEReplayPreEncodedAndDisconnectAbort(t *testing.T) {
 	const tok = "r4-sse-tok"
 	s, h := newR4TestServer(t, tok)
 
-	// Broadcast 200 events before client connects.
 	for i := 1; i <= 200; i++ {
 		h.BroadcastEvent("replay_evt", "a", map[string]any{"i": i})
 	}
 
-	// 1. Replay from ?since=197 delivers events 198, 199, 200 cleanly.
 	ctx1, cancel1 := context.WithCancel(context.Background())
-	rec1 := &cancelAfterNWritesRecorder{cancelAfter: 4, cancel: cancel1} // ready + 3 frames
+	rec1 := &cancelAfterNWritesRecorder{cancelAfter: 4, cancel: cancel1}
 	req1 := httptest.NewRequest(http.MethodGet, "/api/events?since=197&proto=2", nil).WithContext(ctx1)
 	req1.Host = "127.0.0.1:3789"
 	req1.Header.Set("Authorization", "Bearer "+tok)
@@ -221,10 +215,8 @@ func TestSSEReplayPreEncodedAndDisconnectAbort(t *testing.T) {
 		}
 	}
 
-	// 2. Client disconnect mid-replay (?since=0 with 200 missed frames) aborts immediately
-	// instead of continuing through all 200 frames.
 	ctx2, cancel2 := context.WithCancel(context.Background())
-	rec2 := &cancelAfterNWritesRecorder{cancelAfter: 3, cancel: cancel2} // ready + 2 frames
+	rec2 := &cancelAfterNWritesRecorder{cancelAfter: 3, cancel: cancel2}
 	req2 := httptest.NewRequest(http.MethodGet, "/api/events?since=0", nil).WithContext(ctx2)
 	req2.Host = "127.0.0.1:3789"
 	req2.Header.Set("Authorization", "Bearer "+tok)
@@ -282,7 +274,6 @@ func TestProtocolVersionEnforcementAllEndpoints(t *testing.T) {
 		}
 	}
 
-	// 1. Unauthenticated request with ?proto=1 still fails auth with 401 and no protocol header leak.
 	unauthReq := httptest.NewRequest(http.MethodGet, "/api/bots?proto=1", nil)
 	unauthReq.Host = "127.0.0.1:3789"
 	unauthRec := httptest.NewRecorder()
@@ -294,7 +285,6 @@ func TestProtocolVersionEnforcementAllEndpoints(t *testing.T) {
 		t.Fatalf("unauth ?proto=1 leaked %s=%q", protocol.HeaderProtocol, got)
 	}
 
-	// 2. Explicit proto=1 rejected with 426 across REST, SSE, Desktop WS, Grid WS, and Node WS/Poll.
 	assertUpgradeRequired("GET /api/bots?proto=1", doAuthReq(http.MethodGet, "/api/bots?proto=1", "", ""))
 	assertUpgradeRequired("GET /api/bots header=1", doAuthReq(http.MethodGet, "/api/bots", "", "1"))
 	assertUpgradeRequired("GET /api/events?proto=1", doAuthReq(http.MethodGet, "/api/events?proto=1", "", ""))
@@ -304,7 +294,6 @@ func TestProtocolVersionEnforcementAllEndpoints(t *testing.T) {
 	assertUpgradeRequired("POST /api/nodes/poll?proto=1", doAuthReq(http.MethodPost, "/api/nodes/poll?proto=1", `{"id":"n1"}`, ""))
 	assertUpgradeRequired("POST /api/nodes/poll body proto=1", doAuthReq(http.MethodPost, "/api/nodes/poll", `{"id":"n1","protocolVersion":1}`, ""))
 
-	// 3. proto=2 and omitted proto remain allowed across client & node endpoints.
 	if rec := doAuthReq(http.MethodGet, "/api/bots?proto=2", "", ""); rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/bots?proto=2 = %d, want 200", rec.Code)
 	}
@@ -314,7 +303,6 @@ func TestProtocolVersionEnforcementAllEndpoints(t *testing.T) {
 	if rec := doAuthReq(http.MethodGet, "/api/bots", "", "2"); rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/bots header=2 = %d, want 200", rec.Code)
 	}
-	// Non-WS HTTP requests to WS endpoints pass protocol check (failing only at WS upgrade with 426? No, coder/websocket returns 426 Upgrade Required only for missing Upgrade header — check code != protocol_upgrade_required!).
 	for _, wsPath := range []string{
 		"/api/desktop/stream/ws?proto=2",
 		"/api/desktop/stream/ws",
@@ -329,7 +317,6 @@ func TestProtocolVersionEnforcementAllEndpoints(t *testing.T) {
 		}
 	}
 
-	// Node poll with protocolVersion=2 and omitted protocolVersion=0 both pass protocol validation.
 	for _, body := range []string{`{"id":"n2","protocolVersion":2}`, `{"id":"n-legacy"}`} {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 		req := httptest.NewRequest(http.MethodPost, "/api/nodes/poll", strings.NewReader(body)).WithContext(ctx)
@@ -366,14 +353,12 @@ func TestDynamicCapDesktopWSHEVCInMetaAndBots(t *testing.T) {
 		return info
 	}
 
-	// Default matches host platform support.
 	defInfo := fetchMeta()
 	if protocol.HasCapability(defInfo.Capabilities, protocol.CapDesktopWSHEVC) != protocol.HostSupportsDesktopWSHEVC() {
 		t.Fatalf("default /api/meta HEVC=%v, want %v",
 			protocol.HasCapability(defInfo.Capabilities, protocol.CapDesktopWSHEVC), protocol.HostSupportsDesktopWSHEVC())
 	}
 
-	// Explicitly disabled -> CapDesktopWSHEVC omitted while H.264 stays advertised.
 	fVal := false
 	s.hevcSupportedOverride = &fVal
 	noHEVC := fetchMeta()
@@ -384,7 +369,6 @@ func TestDynamicCapDesktopWSHEVCInMetaAndBots(t *testing.T) {
 		t.Fatalf("expected %s retained when HEVC disabled: %v", protocol.CapDesktopWSH264, noHEVC.Capabilities)
 	}
 
-	// Explicitly enabled -> CapDesktopWSHEVC advertised in both /api/meta and /api/bots.
 	tVal := true
 	s.hevcSupportedOverride = &tVal
 	withHEVC := fetchMeta()
@@ -421,7 +405,6 @@ func TestPublicFaviconUnauthenticatedOnLoginPage(t *testing.T) {
 		return rec
 	}
 
-	// Unauthenticated GET /favicon.svg returns 200 (not 401).
 	svgRec := doUnauth(http.MethodGet, "/favicon.svg")
 	if svgRec.Code != http.StatusOK {
 		t.Fatalf("unauth GET /favicon.svg status = %d, want 200; body=%s", svgRec.Code, svgRec.Body.String())
@@ -433,7 +416,6 @@ func TestPublicFaviconUnauthenticatedOnLoginPage(t *testing.T) {
 		t.Fatalf("expected nosniff header on /favicon.svg, got %q", got)
 	}
 
-	// Unauthenticated GET /apple-touch-icon.png and /favicon.png also succeed without 401.
 	for _, p := range []string{"/apple-touch-icon.png", "/favicon.png"} {
 		rec := doUnauth(http.MethodGet, p)
 		if rec.Code != http.StatusOK {
@@ -441,7 +423,6 @@ func TestPublicFaviconUnauthenticatedOnLoginPage(t *testing.T) {
 		}
 	}
 
-	// Unauthenticated GET /favicon.ico returns 404 when absent (never 401), and 200 when present.
 	icoMissing := doUnauth(http.MethodGet, "/favicon.ico")
 	if icoMissing.Code != http.StatusNotFound {
 		t.Fatalf("unauth GET /favicon.ico (absent) status = %d, want 404 (not 401)", icoMissing.Code)
@@ -456,7 +437,6 @@ func TestPublicFaviconUnauthenticatedOnLoginPage(t *testing.T) {
 		t.Fatalf("unauth GET /favicon.ico (present) = (%d, %q), want (200, ICO)", icoPresent.Code, icoPresent.Body.String())
 	}
 
-	// Non-GET/HEAD methods and API routes stay strictly protected with 401.
 	if postFav := doUnauth(http.MethodPost, "/favicon.svg"); postFav.Code != http.StatusUnauthorized {
 		t.Fatalf("unauth POST /favicon.svg status = %d, want 401", postFav.Code)
 	}

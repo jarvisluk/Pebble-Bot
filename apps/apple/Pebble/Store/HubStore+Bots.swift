@@ -1,8 +1,6 @@
 import Foundation
 
 extension HubStore {
-    // MARK: Bot 与消息
-
     func refreshBots() async throws {
         guard !baseURL.isEmpty else { return }
         let d: BotsResp = try await callAPI("/api/bots")
@@ -253,8 +251,6 @@ extension HubStore {
         if !mediaIds.isEmpty {
             body["mediaIds"] = mediaIds
         }
-        // Keep a long fallback timeout in case we are connected to an older hub
-        // that ignores async=true for user messages and blocks until completion.
         let d: TextResp = try await callAPI("/api/bots/\(enc(botId))/message", method: "POST", body: body, timeout: 3600)
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if (["/bots", "/status", "/reset", "/mode"].contains(trimmed) || trimmed.hasPrefix("/mode ")),
@@ -320,8 +316,6 @@ extension HubStore {
         removeBotState(botId)
     }
 
-    // MARK: 定时任务
-
     @discardableResult
     func fetchRoutines(_ botId: String) async throws -> [RoutineItem] {
         let r: RoutinesResp = try await callAPI("/api/bots/\(enc(botId))/routines")
@@ -354,8 +348,6 @@ extension HubStore {
         return r.runs ?? []
     }
 
-    // MARK: 子任务 (BotTask)
-
     func syncTaskLiveState(_ task: BotTask) {
         if !task.isActive || task.status != "running" {
             taskTools.removeValue(forKey: task.id)
@@ -374,7 +366,6 @@ extension HubStore {
             let prevStatus = list[idx].status
             list[idx] = task
             if prevStatus != "running" && task.status == "running" {
-                // 持久子 Bot 开启新一轮时先清掉上一轮残留流式文本，再用服务端 liveText 补齐。
                 taskStreamText[task.id] = task.liveText ?? ""
                 taskTools.removeValue(forKey: task.id)
             }
@@ -534,8 +525,6 @@ extension HubStore {
         try await callAPI("/api/tasks/\(enc(taskId))/land", method: "POST", body: ["removeWorktree": removeWorktree])
     }
 
-    // MARK: Ripple
-
     func upsertRipple(_ ripple: Ripple) {
         var list = ripples[ripple.botId] ?? []
         if let idx = list.firstIndex(where: { $0.id == ripple.id }) {
@@ -658,8 +647,6 @@ extension HubStore {
         upsertBotTask(updated)
         return updated
     }
-
-    // MARK: 工作区文件
 
     func listWorkspaceFiles(botId: String, path: String = "", showHidden: Bool = false) async throws -> WorkspaceListResult {
         try await performAPI { try await $0.listWorkspaceFiles(botId: botId, path: path, showHidden: showHidden) }

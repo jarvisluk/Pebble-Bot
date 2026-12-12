@@ -114,8 +114,6 @@ final class PermissionsManager {
         #if os(macOS)
         return coreItems.contains { $0.status != .granted && $0.status != .requested }
         #else
-        // Local network & wireless data authorization cannot be queried without triggering a prompt,
-        // so the gate check looks at verifiable permissions (notifications & camera).
         return coreItems.contains { $0.id != "network" && $0.status != .granted }
         #endif
     }

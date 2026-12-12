@@ -151,8 +151,6 @@ jobs:
           TOOLS_BIN="$TOOLS_PREFIX/verified-bin"
           rm -rf "$TOOLS_PREFIX"
           mkdir -p "$TOOLS_PREFIX" "$TOOLS_BIN"
-          # Install into an isolated prefix with lifecycle scripts disabled so no untrusted
-          # npm postinstall script can execute on the signing runner.
           npm install --ignore-scripts --prefix "$TOOLS_PREFIX" --no-save --audit=false --fund=false \
             "agent-desktop@${AGENT_DESKTOP_VERSION}" \
             "agent-browser@${AGENT_BROWSER_VERSION}"
@@ -173,7 +171,6 @@ jobs:
               exit 1
               ;;
           esac
-          # Verify exact package.json versions and pinned binary SHA-256 digests BEFORE execution.
           TOOLS_PREFIX="$TOOLS_PREFIX" \
           TOOLS_BIN="$TOOLS_BIN" \
           ARCH_KEY="$ARCH_KEY" \

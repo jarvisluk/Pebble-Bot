@@ -1,11 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  Android XML <domain-config> cannot express CIDR ranges (RFC1918 LAN IPv4,
-  Tailscale CGNAT 100.64.0.0/10, link-local, IPv6 ULA). Cleartext is therefore
-  permitted at the XML layer and strictly restricted programmatically by
-  CleartextHostPolicyInterceptor on SharedHttp (loopback, RFC1918, link-local,
-  ULA, Tailscale CGNAT, .local, .ts.net only; all public cleartext HTTP blocked).
--->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>

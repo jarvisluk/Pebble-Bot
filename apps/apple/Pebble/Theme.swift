@@ -1,7 +1,5 @@
 import SwiftUI
 
-// 颜色 Token 与 DESIGN.md 保持一致。
-
 extension Color {
     init(hex: String) {
         let (r, g, b) = rgb(hex)
@@ -57,7 +55,6 @@ func botColorHex(_ id: String, _ index: Int = -1, custom: String? = nil) -> Stri
     return botColors[index >= 0 ? index % botColors.count : Int(h % UInt32(botColors.count))]
 }
 
-/// 颜色全部沿用 DESIGN.md Token，原生控件只换皮不换结构。
 struct Palette {
     var dark: Bool
     var page, card, s1, s2, s3, text, text2, mute: Color
@@ -88,7 +85,6 @@ struct Palette {
         eye = Color(hex: "#1c1917")
     }
 
-    /// 当前 Bot 局部强调色（仅 Bot 下属页面使用）。
     func bot(_ id: String, _ index: Int, custom: String? = nil) -> (accent: Color, text: Color, soft: Color) {
         let hex = botColorHex(id, index, custom: custom)
         return (Color(hex: hex), contrastText(hex), Color(hex: dark ? "#2a2a2a" : mixHex(hex, "#ffffff", 0.14)))

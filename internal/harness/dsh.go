@@ -14,13 +14,10 @@ import (
 	"bot-hub/internal/config"
 )
 
-// DshHarness drives DeepSeek Harness through one long-lived
-// `dsh --profile acp` process (Agent Client Protocol over stdio). Every bot
-// is one ACP session on that connection.
 type DshHarness struct {
 	binary     string
-	cancelWait time.Duration // 0 = 15s default cancelDeadline
-	startMu    sync.Mutex    // serializes process start + initialize
+	cancelWait time.Duration
+	startMu    sync.Mutex
 
 	mu           sync.Mutex
 	closed       bool
@@ -33,18 +30,15 @@ type DshHarness struct {
 	commands     acpCommandCache
 }
 
-// dshConn encapsulates all per-process state for a single `dsh --profile acp`
-// instance so restarts never cross-contaminate pending RPCs, subscriptions, or
-// open sessions across processes.
 type dshConn struct {
 	proc *lineProc
 
 	mu          sync.Mutex
 	seq         int
 	pending     map[int]chan acpResponse
-	subs        map[string]chan acpSessionUpdate // sessionID → turn listener
-	open        map[string]*dshSession           // sessions live on this proc
-	pendingCmds map[string][]SlashCommand        // early available_commands_update before sessionToBot is registered
+	subs        map[string]chan acpSessionUpdate
+	open        map[string]*dshSession
+	pendingCmds map[string][]SlashCommand
 	closed      bool
 	exitErr     error
 }
@@ -63,7 +57,7 @@ type dshSession struct {
 	acpTurnState
 	mu       sync.Mutex
 	model    string
-	turnLock chan struct{} // buffered(1) semaphore serializing turns on this session
+	turnLock chan struct{}
 }
 
 func newDshSession() *dshSession {
@@ -142,8 +136,6 @@ func (h *DshHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]Sl
 	return mergeSlashCommands(cached, builtins, scanSharedSkills(bot.Workspace)), nil
 }
 
-// Models returns the model choices dsh advertised on the last session it
-// opened, or its stock routes before any session exists.
 func (h *DshHarness) Models(context.Context) ([]string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -195,7 +187,6 @@ func (h *DshHarness) Close() {
 	}
 }
 
-// Reload terminates the shared dsh ACP process so the next turn picks up updated configs.
 func (h *DshHarness) Reload() {
 	h.mu.Lock()
 	h.reloadGen++
@@ -226,7 +217,6 @@ func (h *DshHarness) hasOpenSession(sid string) bool {
 	return ok
 }
 
-// ensure starts and initializes the ACP server if needed and returns its connection.
 func (h *DshHarness) ensure(ctx context.Context) (*dshConn, error) {
 	h.mu.Lock()
 	if h.closed {
@@ -350,7 +340,6 @@ func (h *DshHarness) readLoop(c *dshConn) {
 		case msg.Method == "session/request_permission":
 			go h.answerPermission(c, msg)
 		case msg.Method != "":
-			// Unsupported client method (fs, terminal…): refuse.
 			if msg.isRequest() {
 				sendRPCMethodNotSupported(c.proc, msg.ID)
 			}
@@ -373,7 +362,6 @@ func (h *DshHarness) readLoop(c *dshConn) {
 			ch <- res
 		}
 	}
-	// Process exited: fail every waiter belonging strictly to this connection.
 	exitErr := fmt.Errorf("dsh exited: %s", c.proc.exitDetail())
 	c.mu.Lock()
 	c.closed = true
@@ -462,8 +450,6 @@ func (c *dshConn) request(ctx context.Context, method string, params any) (json.
 	}
 }
 
-// openSession resumes the bot's persisted session on this connection, or
-// starts a new one when there is none (or it can no longer be resumed).
 func (h *DshHarness) openSession(ctx context.Context, c *dshConn, opts RunOptions) (string, *dshSession, error) {
 	sid := opts.SessionID
 	if opts.Ephemeral {
@@ -531,8 +517,6 @@ func (h *DshHarness) openSession(ctx context.Context, c *dshConn, opts RunOption
 	return sid, s, nil
 }
 
-// acpModels turns dsh's `["provider","model"]` option values into
-// provider/model IDs.
 func acpModels(opts []acpConfigOption) []string {
 	var out []string
 	for _, o := range opts {
@@ -635,7 +619,6 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	}
 	sendErrCh := make(chan error, 1)
 	go func() {
-		// Send asynchronously so a wedged stdin pipe still respects ctx/cancelDeadline.
 		if sendErr := sendRPCRequest(c.proc, reqID, "session/prompt", promptParams); sendErr != nil {
 			c.cancelRequest(reqID)
 			sendErrCh <- sendErr
@@ -701,9 +684,6 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 
 			h.mu.Lock()
 			delete(h.sessionToBot, sid)
-			// Only kill the shared dsh process when no sibling turns are in flight
-			// (or the connection/process is already dead). Otherwise drop only this
-			// turn's pending entry and let active sibling turns finish cleanly.
 			killProc := !otherActive || connClosed || !c.proc.alive()
 			if killProc && h.conn == c {
 				h.conn = nil
@@ -720,7 +700,6 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			partial.Text = strings.TrimSpace(texts.String())
 			return partial, fmt.Errorf("dsh failed for bot %q: %w", bot.ID, sendErr)
 		case r := <-respCh:
-			// Drain updates delivered just before the response.
 			for drained := false; !drained; {
 				select {
 				case u := <-updates:
@@ -748,7 +727,6 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	}
 }
 
-// CleanupSession removes an isolated session entry from the shared dsh process map.
 func (h *DshHarness) CleanupSession(_ context.Context, sessionID string) error {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {

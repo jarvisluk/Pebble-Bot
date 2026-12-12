@@ -4,8 +4,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-// MARK: Settings
-
 internal suspend fun PebbleStore.loadSettingsImpl(fresh: Boolean = false): SettingsData {
     val s = api.call<SettingsData>(if (fresh) "/api/settings?fresh=1" else "/api/settings")
     settings = s
@@ -242,14 +240,10 @@ internal suspend fun PebbleStore.setDesktopWorkerImpl(harness: String, model: St
     )
 }
 
-// MARK: Nodes, Tunnel & Desktop
-
 internal suspend fun PebbleStore.refreshNodesImpl() {
     if (baseURL.isEmpty()) return
     nodes = api.call<NodesResp>("/api/nodes").nodes.orEmpty()
 }
-
-// MARK: Software Update
 
 internal fun isSemVerNewerImpl(candidate: String, current: String): Boolean {
     fun parse(raw: String): Triple<IntArray, List<String>, Boolean>? {

@@ -230,8 +230,6 @@ run_after_route_hook() {
   fi
 }
 
-# --- Mobile Driver Helpers (agent-device or simctl / adb fallback) ---
-
 mobile_open_app() {
   local platform="$1"
   local driver_bin="${2:-}"
@@ -254,10 +252,10 @@ mobile_open_app() {
 }
 
 mobile_open_url() {
-  local platform="$1"      # ios | ipad | android
+  local platform="$1"
   local url="$2"
   local driver_bin="${3:-}"
-  local device_id="${4:-}" # explicit UDID/serial (for agent-device) or active simctl UDID / adb serial
+  local device_id="${4:-}"
   local adb_bin="${5:-}"
 
   if [ -n "$driver_bin" ]; then
@@ -323,7 +321,7 @@ mobile_set_appearance() {
 }
 
 mobile_screenshot() {
-  local platform="$1"      # ios | ipad | android
+  local platform="$1"
   local png_path="$2"
   local driver_bin="${3:-}"
   local device_id="${4:-}"
@@ -352,8 +350,6 @@ mobile_screenshot() {
     return 0
   fi
 }
-
-# --- Smart Web Settle & macOS File Command Channel ---
 
 web_wait_settle() {
   local browser_bin="$1"
@@ -404,9 +400,6 @@ sys.exit(1)
 PY
 }
 
-# --- Target Runners (web/macos/android/wails run in parallel; ios/ipad simulators
-# --- run serially under a machine-wide single-simulator lock) ---
-
 run_target_web() {
   local result_json="$1"
   local captures_jsonl="$RUN_META_DIR/captures_web.jsonl"
@@ -423,14 +416,12 @@ run_target_web() {
   }
   trap cleanup_web EXIT
 
-  # Open base loopback URL (NEVER place auth token in URL or hash).
   if ! "$browser_bin" --session "$session_id" open "$URL" >/dev/null 2>&1; then
     write_target_result "$result_json" "web" "skipped" "agent-browser failed to open $URL" "closed browser session $session_id" "$captures_jsonl"
     return 0
   fi
   "$browser_bin" --session "$session_id" wait 600 >/dev/null 2>&1 || true
 
-  # Authenticate via POST /api/login cookie when token is configured.
   if [ -n "$TOKEN" ]; then
     local login_js
     login_js="$(python3 -c 'import json,sys; tok=sys.argv[1]; print(f"(async()=>{{const r=await fetch(\"/api/login\",{{method:\"POST\",headers:{{\"Content-Type\":\"application/json\"}},body:JSON.stringify({{token:{json.dumps(tok)}}})}}); return r.ok;}})()")' "$TOKEN")"
@@ -527,7 +518,6 @@ run_target_macos() {
   app_abs="$(resolve_abs_path "$MACOS_APP")"
   local exec_prefix="${app_abs}/Contents/MacOS/"
 
-  # Snapshot pre-existing PIDs and window IDs so we ONLY interact with & terminate our spawned instance.
   local before_pids before_wids
   before_pids="$(list_app_pids "$exec_prefix")"
   before_wids="$(list_sorted_window_ids "$desktop_bin")"
@@ -558,8 +548,6 @@ run_target_macos() {
   }
   trap cleanup_macos EXIT
 
-  # Launch in background without stealing focus (-g -n -F) with isolated file command channel.
-  # NEVER invoke `open -g -a` for route changes so the user's live Pebble.app stays 100% untouched.
   local -a open_args=(
     -g -n -F "$app_abs"
     --env "PEBBLE_REGRESSION_URL=$URL"
@@ -577,7 +565,6 @@ run_target_macos() {
     return 0
   fi
 
-  # Identify the newly spawned PID and window ID.
   local win_id=""
   local wait_i=0
   while [ "$wait_i" -lt 40 ]; do
@@ -759,7 +746,6 @@ sys.exit(1)' "$udid" 2>/dev/null
 sim_boot_and_wait() {
   local udid="$1"
   if ! xcrun simctl boot "$udid" >/dev/null 2>&1; then
-    # simctl boot returns non-zero when already booted; treat that as success.
     if sim_is_booted "$udid"; then
       return 0
     fi
@@ -788,8 +774,8 @@ sim_shutdown_owned() {
 }
 
 run_target_sim() {
-  local target="$1"        # ios | ipad
-  local sim_kind="$2"      # iphone | ipad
+  local target="$1"
+  local sim_kind="$2"
   local explicit_udid="$3"
   local raw_driver="$4"
   local result_json="$5"
@@ -819,8 +805,6 @@ run_target_sim() {
       device_id="$(python3 "$SEED_PY" detect-sim --kind "$sim_kind" || true)"
     fi
     if [ -z "$device_id" ]; then
-      # No booted simulator of this kind: resolve the canonical model (any state)
-      # and boot it on demand. Machine-wide policy: at most 1 simulator online.
       device_id="$(python3 "$SEED_PY" resolve-sim --kind "$sim_kind" || true)"
     fi
     if [ -z "$device_id" ]; then
@@ -837,7 +821,6 @@ run_target_sim() {
       fi
     fi
     if [ "$booted_by_us" -eq 1 ]; then
-      # simctl install requires a booted device (error 405 on Shutdown)
       sim_install_app_bundle "$device_id" || true
     fi
     cleanup_msg="simulator $device_id left clean (no daemon spawned)"
@@ -934,7 +917,6 @@ run_target_android() {
       return 0
     fi
     viewport_label="Android (agent-device)"
-    # Best-effort adb lookup for optional loopback adb reverse on local devices.
     adb_bin="$(find_adb 2>/dev/null || true)"
     if [ -n "$adb_bin" ] && [ -z "$serial" ]; then
       serial="$("$adb_bin" devices 2>/dev/null | tr -d '\r' | awk 'NR>1 && $2=="device" {print $1; exit}' || true)"
@@ -958,7 +940,6 @@ run_target_android() {
     viewport_label="Android ($serial)"
   fi
 
-  # Forward loopback sandbox port to device via adb reverse and always restore on exit.
   local reverse_port=""
   reverse_port="$(python3 -c 'import urllib.parse,sys; u=urllib.parse.urlparse(sys.argv[1]); print(u.port if (u.hostname in ("127.0.0.1","localhost","::1") and u.port) else "")' "$URL")"
   local reverse_added=0
@@ -1114,8 +1095,6 @@ build_requested_targets() {
     fi
   fi
 }
-
-# --- Argument Parsing & Orchestration ---
 
 URL=""
 TOKEN=""
@@ -1313,7 +1292,6 @@ if [ "$AUTO_SANDBOX" -eq 1 ]; then
   } < <(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["url"]); print(d.get("token","")); print(d["dir"])' "$sb_json")
 fi
 
-# Guard against accidentally targeting the live default port 3789.
 URL_PORT="$(python3 -c 'import urllib.parse,sys; u=urllib.parse.urlparse(sys.argv[1]); print(u.port or "")' "$URL")"
 if [ "$URL_PORT" = "3789" ]; then
   echo "ERROR: refusing to run UI regression against default production port 3789 ($URL)" >&2
@@ -1323,10 +1301,6 @@ fi
 PIDS=()
 RESULT_FILES=()
 
-# ios/ipad targets run serially inside the orchestration loop under a
-# machine-wide flock so that at most ONE iOS/iPadOS simulator is booted at any
-# time, even across concurrent ui-regress.sh invocations. iOS and iPadOS are
-# BOTH still exercised — just never simultaneously.
 run_target_sim_serial() {
   local target="$1"
   local sim_kind="$2"
@@ -1414,10 +1388,8 @@ web_dir_env = os.environ.get("PEBBLE_PROV_WEB_DIR", "").strip()
 macos_app_env = os.environ.get("PEBBLE_PROV_MACOS_APP", "").strip()
 wails_app_env = os.environ.get("PEBBLE_PROV_WAILS_APP", "").strip()
 
-
 def fmt_mtime(path: Path) -> str:
     return datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
 
 def detect_artifact_mtime(target: str) -> str:
     candidates: list[Path] = []
@@ -1449,7 +1421,6 @@ def detect_artifact_mtime(target: str) -> str:
             except OSError:
                 continue
     return ""
-
 
 targets = []
 cleanup_parts = [base_cleanup]

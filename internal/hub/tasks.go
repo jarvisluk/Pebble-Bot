@@ -17,18 +17,17 @@ import (
 	"time"
 )
 
-// TaskSpawnRequest configures a new durable BotTask execution under a Bot.
 type TaskSpawnRequest struct {
 	BotID           string                `json:"botId"`
 	CallerBotID     string                `json:"callerBotId,omitempty"`
-	Kind            string                `json:"kind,omitempty"` // "worker" (default) | "routine" | "desktop"
+	Kind            string                `json:"kind,omitempty"`
 	Title           string                `json:"title,omitempty"`
 	Prompt          string                `json:"prompt"`
-	DeviceID        string                `json:"deviceId,omitempty"` // default "local"
+	DeviceID        string                `json:"deviceId,omitempty"`
 	WorkspaceID     string                `json:"workspaceId,omitempty"`
 	ProjectID       string                `json:"projectId,omitempty"`
 	FromRef         string                `json:"fromRef,omitempty"`
-	Isolation       string                `json:"isolation,omitempty"` // "" | "current" | "worktree" | "temp_dir"
+	Isolation       string                `json:"isolation,omitempty"`
 	IncludeDirty    bool                  `json:"includeDirty,omitempty"`
 	SetupCmd        string                `json:"setupCmd,omitempty"`
 	RippleID        string                `json:"rippleId,omitempty"`
@@ -41,9 +40,9 @@ type TaskSpawnRequest struct {
 	Model           string                `json:"model,omitempty"`
 	PermissionMode  string                `json:"permissionMode,omitempty"`
 	Workdir         string                `json:"workdir,omitempty"`
-	Delivery        string                `json:"delivery,omitempty"` // "wake" | "receipt" (default) | "silent"
+	Delivery        string                `json:"delivery,omitempty"`
 	ReplyToBotID    string                `json:"replyToBotId,omitempty"`
-	ReplyDelivery   string                `json:"replyDelivery,omitempty"` // "" | "record" | "wake"
+	ReplyDelivery   string                `json:"replyDelivery,omitempty"`
 	DependsOn       []string              `json:"dependsOn,omitempty"`
 	ParentTaskID    string                `json:"parentTaskId,omitempty"`
 	RoutineID       string                `json:"routineId,omitempty"`
@@ -61,7 +60,6 @@ type TaskSpawnRequest struct {
 	OnText          func(chunk string)    `json:"-"`
 }
 
-// TaskSendOptions supplies optional attachments and mailbox metadata for a follow-up message sent to a sub-bot task.
 type TaskSendOptions struct {
 	MediaIDs []string
 	Source   string
@@ -94,7 +92,6 @@ func decodeTaskDeliveryPayload(raw string) taskDeliveryPayload {
 	return p
 }
 
-// TaskUpdate patches runtime settings (harness, model, permissionMode) for any sub-bot task.
 type TaskUpdate struct {
 	Harness        *string
 	Model          *string
@@ -278,8 +275,6 @@ func (h *Hub) removeTaskWaiter(taskID string, target chan struct{}) {
 	}
 }
 
-// SpawnTask creates a durable BotTask, persists it, and schedules concurrent execution
-// without blocking the Bot's serial main botLane.
 func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTask, error) {
 	if h.isClosed() {
 		return nil, ErrHubClosed
@@ -465,9 +460,6 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		return nil, ErrHubClosed
 	}
 
-	// Atomically persist the queued BotTask and register its activeTaskRun under
-	// tasksMu so async node-reconnect orphan reconciliation can never settle a
-	// brand-new task before registerTaskRun runs.
 	h.tasksMu.Lock()
 	task, err := h.store.CreateBotTask(state.BotTask{
 		BotID:          botID,
@@ -537,9 +529,6 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		return nil, err
 	}
 
-	// Atomically verify the task was not cancelled while prepareTaskIsolation ran.
-	// If cancelled, clean up the newly created worktree/branch/refs without emitting
-	// task_created or launching runBotTask.
 	h.tasksMu.Lock()
 	cur, hasCur, gErr := h.store.GetBotTask(task.ID)
 	wasCancelled := run.isCancelled() || (gErr == nil && hasCur && cur.Status == state.TaskStatusCancelled)
@@ -590,9 +579,6 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	return &task, nil
 }
 
-// AcquireTaskOp registers an exclusive per-task operation (e.g. "land", "rollback", "retire", "prune")
-// under tasksMu. When requireNotRunning is true, it rejects if the task currently has an active run.
-// The returned release function is idempotent.
 func (h *Hub) AcquireTaskOp(taskID, op string, requireNotRunning bool) (func(), error) {
 	taskID = strings.TrimSpace(taskID)
 	h.tasksMu.Lock()
@@ -696,8 +682,6 @@ func (h *Hub) registerTaskRunLocked(task state.BotTask, hop int, req TaskSpawnRe
 	return run
 }
 
-// SendToTask delivers a follow-up message to an existing BotTask while preserving
-// its runtimeSessionId (queuing onto an active task or re-activating a finished one).
 func (h *Hub) SendToTask(ctx context.Context, taskID, message string) (*state.BotTask, error) {
 	return h.SendToTaskWithOptions(ctx, taskID, message, TaskSendOptions{})
 }
@@ -780,7 +764,6 @@ func (h *Hub) SendToTaskWithOptions(ctx context.Context, taskID, message string,
 		source = "followup"
 	}
 
-	// Pre-check isolated workspace directory outside tasksMu so filesystem stat never runs under lock.
 	checkedWTPath := ""
 	if !isRemoteAgentTask(task.Kind, task.DeviceID) && (task.Isolation == state.TaskIsolationWorktree || task.Isolation == state.TaskIsolationTempDir) {
 		if strings.TrimSpace(task.WorktreePath) == "" {
@@ -843,9 +826,6 @@ func (h *Hub) SendToTaskWithOptions(ctx context.Context, taskID, message string,
 			}
 		}
 
-		// No active run for taskID: atomically re-read, check closed, persist the
-		// delivery into agent_deliveries, register run, and mark queued while still
-		// holding tasksMu so concurrent SendToTask calls cannot spawn duplicate goroutines.
 		latest, found, gerr := h.store.GetBotTask(taskID)
 		if gerr != nil {
 			h.tasksMu.Unlock()
@@ -887,8 +867,6 @@ func (h *Hub) SendToTaskWithOptions(ctx context.Context, taskID, message string,
 			return nil, ErrHubClosed
 		}
 
-		// Clear stale checkpoint_ref via field-scoped update so active/subsequent diffs
-		// inspect the live worktree instead of a previous turn's checkpoint.
 		if latest.CheckpointRef != "" {
 			_ = h.store.UpdateBotTaskCheckpoint(latest.ID, "")
 			latest.CheckpointRef = ""
@@ -959,8 +937,6 @@ func (h *Hub) SendToTaskWithOptions(ctx context.Context, taskID, message string,
 	}
 }
 
-// enqueueRippleTaskDeliveryAndWake durably enqueues a Ripple board wakeup for taskID
-// without prematurely advancing task.LastReadSeq, waking the worker if idle.
 func (h *Hub) enqueueRippleTaskDeliveryAndWake(ctx context.Context, taskID, rippleID string, boardSeq int64) error {
 	if h.store == nil {
 		return errors.New("state store unavailable")
@@ -1014,8 +990,6 @@ func (h *Hub) enqueueRippleTaskDeliveryAndWake(ctx context.Context, taskID, ripp
 				h.tasksMu.Unlock()
 				return err
 			}
-			// If the finishing run already transitioned the task to paused_quota,
-			// enqueue durably without waiting on run.done (prevents self-deadlock).
 			if cur, found, _ := h.store.GetBotTask(taskID); found && cur.Status == state.TaskStatusPausedQuota {
 				err := enqueueOnce(taskID)
 				run.mu.Unlock()
@@ -1047,7 +1021,6 @@ func (h *Hub) enqueueRippleTaskDeliveryAndWake(ctx context.Context, taskID, ripp
 			h.tasksMu.Unlock()
 			return err
 		}
-		// Keep delivery durably queued for quota-paused members without waking until resumed.
 		if latest.Status == state.TaskStatusPausedQuota {
 			h.tasksMu.Unlock()
 			return nil
@@ -1124,8 +1097,6 @@ func (h *Hub) enqueueRippleTaskDeliveryAndWake(ctx context.Context, taskID, ripp
 	}
 }
 
-// wakeTaskForDeliveries starts a worker run to drain already-pending rows in
-// agent_deliveries for taskID (if idle and pending rows exist).
 func (h *Hub) wakeTaskForDeliveries(ctx context.Context, taskID string) (*state.BotTask, error) {
 	if h.isClosed() {
 		return nil, ErrHubClosed
@@ -1277,9 +1248,6 @@ func (h *Hub) startPendingDeliveryRecovery() {
 	})
 }
 
-// recoverPendingTaskDeliveries wakes non-terminal waiting worker tasks that still
-// have pending rows in agent_deliveries (for example after Hub restart recovery)
-// so follow-up or Ripple board messages are never stranded.
 func (h *Hub) recoverPendingTaskDeliveries() {
 	if h.store == nil || h.isClosed() || h.IsDraining() {
 		return
@@ -1315,8 +1283,6 @@ func (h *Hub) recoverPendingTaskDeliveries() {
 	}
 }
 
-// switchTaskHarnessBinding saves the outgoing harness's runtime session binding in
-// harness_bindings and restores any prior runtime_session_id for newHarness.
 func (h *Hub) switchTaskHarnessBinding(task *state.BotTask, prevHarness, prevModel, newHarness string) {
 	if h.store == nil || task == nil {
 		return
@@ -1369,7 +1335,6 @@ func (h *Hub) switchTaskHarnessBinding(task *state.BotTask, prevHarness, prevMod
 	}
 }
 
-// UpdateTask patches runtime settings (harness, model, permissionMode) on any sub-bot task.
 func (h *Hub) UpdateTask(_ context.Context, taskID string, patch TaskUpdate) (*state.BotTask, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
@@ -1473,7 +1438,6 @@ func (h *Hub) UpdateTask(_ context.Context, taskID string, patch TaskUpdate) (*s
 	return &task, nil
 }
 
-// CancelTask cancels an active or queued BotTask and any pending approvals/questions/takeovers bound to it.
 func (h *Hub) CancelTask(taskID string) (*state.BotTask, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
@@ -1546,8 +1510,6 @@ func (h *Hub) CancelTask(taskID string) (*state.BotTask, error) {
 	return &task, nil
 }
 
-// GetTask returns a single persisted BotTask by ID, hydrated with transient
-// in-flight liveText/tools when currently executing.
 func (h *Hub) GetTask(taskID string) (*state.BotTask, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
@@ -1563,7 +1525,6 @@ func (h *Hub) GetTask(taskID string) (*state.BotTask, error) {
 	return &t, nil
 }
 
-// ListTasks returns BotTasks filtered by optional botID, kind, and status.
 func (h *Hub) ListTasks(botID string, filter state.TaskListFilter) ([]state.BotTask, error) {
 	if strings.TrimSpace(botID) != "" {
 		if _, ok := h.GetBot(botID); !ok {
@@ -1581,13 +1542,10 @@ func (h *Hub) ListTasks(botID string, filter state.TaskListFilter) ([]state.BotT
 	return tasks, nil
 }
 
-// ListTaskEvents returns sequenced events for taskID with seq > afterSeq.
 func (h *Hub) ListTaskEvents(taskID string, afterSeq int64, limit int) ([]state.BotTaskEvent, error) {
 	return h.ListTaskEventsFiltered(taskID, afterSeq, limit, false)
 }
 
-// ListTaskEventsFiltered returns sequenced events for taskID with seq > afterSeq,
-// optionally excluding chunk rows inside SQL BEFORE LIMIT is applied.
 func (h *Hub) ListTaskEventsFiltered(taskID string, afterSeq int64, limit int, excludeChunks bool) ([]state.BotTaskEvent, error) {
 	if h.store == nil {
 		return []state.BotTaskEvent{}, nil
@@ -1600,7 +1558,6 @@ func (h *Hub) ListTaskEventsFiltered(taskID string, afterSeq int64, limit int, e
 	return h.store.ListBotTaskEventsFiltered(taskID, afterSeq, limit, excludeChunks)
 }
 
-// WaitTask blocks until taskID reaches a terminal status or ctx is cancelled.
 func (h *Hub) WaitTask(ctx context.Context, taskID string) (*state.BotTask, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
@@ -1754,7 +1711,6 @@ func (h *Hub) restoreTaskRunningState(taskID, botID, fromWaitingStatus string) {
 	})
 }
 
-// NotifyTaskTakeoverStarted transitions a desktop BotTask into waiting_takeover and logs an event.
 func (h *Hub) NotifyTaskTakeoverStarted(taskID, target string) {
 	if h.store == nil || strings.TrimSpace(taskID) == "" {
 		return
@@ -1767,7 +1723,6 @@ func (h *Hub) NotifyTaskTakeoverStarted(taskID, target string) {
 	}
 }
 
-// NotifyTaskTakeoverEnded restores a desktop BotTask from waiting_takeover back to running.
 func (h *Hub) NotifyTaskTakeoverEnded(taskID string) {
 	if h.store == nil || strings.TrimSpace(taskID) == "" {
 		return
@@ -2187,8 +2142,6 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			excludeEventSeqs  map[int64]bool
 		)
 
-		// Atomically verify the task has not been cancelled before transitioning to running
-		// so CancelTask's terminal status can never be resurrected back to running.
 		h.tasksMu.Lock()
 		latest, hasLatest, _ := h.store.GetBotTask(task.ID)
 		if hasLatest && latest.DispatchSeq != dispatchSeq {
@@ -2283,7 +2236,6 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		if task.StartedAt == "" {
 			task.StartedAt = now
 		}
-		// Clear stale checkpoint_ref while executing so live diff inspects the worktree.
 		task.CheckpointRef = ""
 		updated, uErr := h.store.UpdateBotTaskFenced(task, dispatchSeq)
 		h.tasksMu.Unlock()
@@ -2444,8 +2396,6 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			return
 		}
 
-		// Persist succeeded turn result and post-consumption Ripple read cursor under
-		// dispatch_seq fencing BEFORE acking mailbox deliveries.
 		h.tasksMu.Lock()
 		curAfter, hasCurAfter, _ := h.store.GetBotTask(task.ID)
 		if hasCurAfter && curAfter.DispatchSeq != dispatchSeq {
@@ -2847,16 +2797,11 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		bot.AutoApprove = nil
 	}
 
-	// Track active worker/task hop depth server-side so MessageBot / MessageBotAsync
-	// cannot bypass MaxBotHopDepth even when MCP runs in a shared long-lived process.
 	h.recordTaskHop(bot.ID, task.ID, hop)
 	defer h.clearTaskHop(bot.ID, task.ID)
 
 	role := strings.TrimSpace(req.MCPRole)
 	isComputerUse := strings.EqualFold(role, "computer_use") || task.Kind == state.TaskKindDesktop
-	// Task workers, desktop computer-use workers, and routines are never allowed to
-	// self-approve tool permission prompts; only the parent bot's main coordinator
-	// lane can approve child tasks when CoordinatorCanApprove is enabled.
 	canApprove := false
 	scopedTok := h.IssueScopedToken(ScopedTokenClaims{
 		BotID:      bot.ID,
@@ -2926,10 +2871,6 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		task.Isolation == state.TaskIsolationTempDir ||
 		!inBotWorkspace
 
-	// Inbound uploads are stored under origWorkspace/.uploads/ with a relative
-	// WorkspacePath. When a task runs in an isolated worktree, temp_dir, or custom
-	// workdir (!inBotWorkspace), clear WorkspacePath so harnesses fall back to the
-	// valid absolute Path instead of a nonexistent relative path.
 	turnAttachments := attachments
 	if !inBotWorkspace && len(attachments) > 0 {
 		turnAttachments = make([]harness.Attachment, len(attachments))
@@ -2958,10 +2899,6 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		h.flushPendingReload(bot.Harness)
 	}()
 
-	// Computer-use workers receive tailored lean rules in their prompt and are
-	// restricted to node_exec/node_file/request_takeover; sub-bot workers and
-	// routines receive concise inline platform instructions instead of the full
-	// _shared/PEBBLE.md coordinator guide.
 	var sysPromptAppend string
 	if !isComputerUse {
 		sysPromptAppend = subtaskPlatformInstructions(*task)
@@ -3086,9 +3023,6 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 
 		streamer := h.newTaskLiveStreamer(task, "")
 
-		// Always run task turns unpooled (NoPool: true) so concurrent TaskKindWorker
-		// executions never share or evict/SIGKILL the bot's main-lane pooled harness
-		// process while still honoring SessionID persistence across SendToTask calls.
 		res, err = runner.RunTurn(turnCtx, harness.RunOptions{
 			Bot:                 bot,
 			Prompt:              effectivePrompt,
@@ -3160,8 +3094,6 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		}
 		break
 	}
-	// Always capture checkpoint even when the turn failed or was cancelled so
-	// current-isolation rollback and post-cancel diff inspection still work.
 	ckptTimeout := 10 * time.Second
 	if h.isClosed() {
 		ckptTimeout = 2 * time.Second
@@ -3318,8 +3250,6 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 		}
 
 		if h.IsDraining() {
-			// Preserve completed task output as a pending receipt so the next
-			// turn after restart receives it without starting a new turn mid-drain.
 			task.Delivery = state.TaskDeliveryReceipt
 			if h.store != nil {
 				_ = h.store.UpdateBotTask(task)

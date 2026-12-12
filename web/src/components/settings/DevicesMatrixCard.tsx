@@ -170,7 +170,6 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
       const y1 = dr.top - wr.top + dr.height / 2;
       if (x1 <= x0 + 8) continue;
       const k = Math.max(24, (x1 - x0) * 0.45);
-      // Pure horizontal-tangent cubic Bézier curve per DESIGN.md & spec-ux-prototype.md.
       const d = `M ${x0.toFixed(1)} ${y0.toFixed(1)} C ${(x0 + k).toFixed(1)} ${y0.toFixed(1)}, ${(x1 - k).toFixed(1)} ${y1.toFixed(1)}, ${x1.toFixed(1)} ${y1.toFixed(1)}`;
       const activeBot = node.activeBots?.[0];
       next.push({

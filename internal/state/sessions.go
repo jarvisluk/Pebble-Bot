@@ -144,10 +144,6 @@ func switchSessionHarnessTx(tx *sql.Tx, existing SessionRecord, prevHarnessFallb
 	return existing, nil
 }
 
-// SwitchActiveSessionHarness updates the bot's active logical session in place
-// to point at nextHarness without archiving the session. The outgoing harness's
-// binding is preserved in harness_bindings and any existing binding for
-// nextHarness is loaded back onto the session row.
 func (s *Store) SwitchActiveSessionHarness(botID, prevHarness, nextHarness, nextModel string) (SessionRecord, bool, error) {
 	if s == nil || s.db == nil {
 		return SessionRecord{}, false, nil
@@ -199,9 +195,6 @@ func (s *Store) SwitchActiveSessionHarness(botID, prevHarness, nextHarness, next
 	return updated, true, nil
 }
 
-// ClearSessionHarnessRuntime clears the stored native runtime session ID and
-// sync cursor for (sessionID, harness) so the next turn retries cleanly with a
-// fresh native harness session on the same logical session.
 func (s *Store) ClearSessionHarnessRuntime(sessionID, harness string) error {
 	if s == nil || s.db == nil {
 		return nil
@@ -236,10 +229,6 @@ func (s *Store) ClearSessionHarnessRuntime(sessionID, harness string) error {
 	return tx.Commit()
 }
 
-// EnsureActiveSession returns the active session for botID, creating a new Hub
-// session row if none exists. If an active session exists on a different
-// harness, it switches the active harness binding in place while keeping the
-// logical session continuous.
 func (s *Store) EnsureActiveSession(botID, harness, model string) (SessionRecord, error) {
 	now := time.Now().UTC().Format(time.RFC3339)
 
@@ -304,7 +293,6 @@ func (s *Store) EnsureActiveSession(botID, harness, model string) (SessionRecord
 	}, nil
 }
 
-// LatestArchivedSession returns the most recently ended non-active session for botID.
 func (s *Store) LatestArchivedSession(botID string) (SessionRecord, bool) {
 	row := s.reader().QueryRow(`
 		SELECT `+sessionSelectCols+`
@@ -320,7 +308,6 @@ func (s *Store) LatestArchivedSession(botID string) (SessionRecord, bool) {
 	return rec, true
 }
 
-// ArchivedCount returns the number of archived (non-active) sessions for botID.
 func (s *Store) ArchivedCount(botID string) int {
 	var n int
 	_ = s.reader().QueryRow(`SELECT COUNT(*) FROM sessions WHERE bot_id = ? AND status != 'active'`, botID).Scan(&n)
@@ -366,7 +353,6 @@ func (s *Store) RecordTurn(botID, runtimeSessionID string, costUSD float64) (Ses
 			existing.TotalCostUSD = nextCost
 			return existing, nil
 		}
-		// Runtime session ID changed under our feet: archive old as superseded.
 		if _, err := tx.Exec(`
 			UPDATE sessions
 			SET status = 'superseded', ended_at = ?
@@ -403,8 +389,6 @@ func (s *Store) RecordTurn(botID, runtimeSessionID string, costUSD float64) (Ses
 	}, nil
 }
 
-// RecordTurnDetail updates a specific session row by its Hub sessionID without
-// touching any newer active session if the bot was reset mid-flight.
 func (s *Store) RecordTurnDetail(sessionID string, upd TurnRecordUpdate) (SessionRecord, error) {
 	now := strings.TrimSpace(upd.TouchAt)
 	if now == "" {
@@ -423,9 +407,6 @@ func (s *Store) RecordTurnDetail(sessionID string, upd TurnRecordUpdate) (Sessio
 		return SessionRecord{}, err
 	}
 
-	// If runtime session ID changed from an already-established ID while still active,
-	// archive the prior one and migrate caller's turn? No, just record runtime session ID
-	// when empty or matching; if changed while active, record as updated runtime ID.
 	nextRuntime := nonEmpty(upd.RuntimeSessionID, existing.RuntimeSessionID)
 	nextHarness := nonEmpty(upd.Harness, existing.Harness)
 	nextProvider := nonEmpty(upd.Provider, existing.Provider)
@@ -520,8 +501,6 @@ func (s *Store) RecordTurnDetail(sessionID string, upd TurnRecordUpdate) (Sessio
 	return existing, nil
 }
 
-// ArchiveActive marks the active session for botID with status ("reset", "error",
-// "harness_changed", "superseded") and returns the archived record.
 func (s *Store) ArchiveActive(botID, status, lastError, handoffNote string) (SessionRecord, bool, error) {
 	if status == "" || status == "active" {
 		status = "reset"
@@ -571,7 +550,6 @@ func (s *Store) ArchiveActive(botID, status, lastError, handoffNote string) (Ses
 	return prev, true, nil
 }
 
-// ArchiveSessionByID marks a specific session row (if still active) as archived.
 func (s *Store) ArchiveSessionByID(sessionID, status, lastError, handoffNote string) (SessionRecord, bool, error) {
 	if status == "" || status == "active" {
 		status = "reset"
@@ -616,7 +594,6 @@ func (s *Store) ArchiveSessionByID(sessionID, status, lastError, handoffNote str
 	return prev, true, nil
 }
 
-// Reset archives the bot's current active session as "reset".
 func (s *Store) Reset(botID string) (SessionRecord, bool, error) {
 	return s.ArchiveActive(botID, "reset", "", "")
 }

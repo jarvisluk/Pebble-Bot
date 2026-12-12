@@ -100,7 +100,6 @@ func TestSessionRecallRotatePrivateAndMemoryRoutes(t *testing.T) {
 	defer s.Shutdown(t.Context())
 	mux := s.srv.Handler
 
-	// Rotate bot a's session immediately with handoff note.
 	rotReq := httptest.NewRequest(http.MethodPost, "/api/bots/a/rotate", bytes.NewBufferString(`{"handoffNote":"handoff nginx","defer":false}`))
 	rotReq.Host = "127.0.0.1:3789"
 	rotRec := httptest.NewRecorder()
@@ -109,7 +108,6 @@ func TestSessionRecallRotatePrivateAndMemoryRoutes(t *testing.T) {
 		t.Fatalf("POST /api/bots/a/rotate failed: %d %s", rotRec.Code, rotRec.Body.String())
 	}
 
-	// Human can list and recall bot a's session.
 	listReq := httptest.NewRequest(http.MethodGet, "/api/sessions?query=Nginx", nil)
 	listReq.Host = "127.0.0.1:3789"
 	listRec := httptest.NewRecorder()
@@ -126,7 +124,6 @@ func TestSessionRecallRotatePrivateAndMemoryRoutes(t *testing.T) {
 		t.Fatalf("GET /api/bots/a/sessions/previous failed: %d %s", recallRec.Code, recallRec.Body.String())
 	}
 
-	// Cross-bot caller b gets 403 on private bot a.
 	forbReq := httptest.NewRequest(http.MethodGet, "/api/sessions/"+s1.ID+"?callerBotId=b", nil)
 	forbReq.Host = "127.0.0.1:3789"
 	forbRec := httptest.NewRecorder()
@@ -135,7 +132,6 @@ func TestSessionRecallRotatePrivateAndMemoryRoutes(t *testing.T) {
 		t.Fatalf("expected 403 for private bot session recall, got %d %s", forbRec.Code, forbRec.Body.String())
 	}
 
-	// Memory route returns native Pebble memory items.
 	memReq := httptest.NewRequest(http.MethodGet, "/api/memory?scope=global", nil)
 	memReq.Host = "127.0.0.1:3789"
 	memRec := httptest.NewRecorder()
@@ -169,7 +165,6 @@ func TestOutboundCollabAndMediaEndpoints(t *testing.T) {
 	defer srv.Shutdown(t.Context())
 	mux := srv.srv.Handler
 
-	// 1x1 PNG in base64
 	b64 := "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 	outReq := httptest.NewRequest(http.MethodPost, "/api/bots/alpha/outbound", bytes.NewBufferString(
 		`{"text":"look at this","images":[{"dataBase64":"`+b64+`","filename":"dot.png","alt":"dot"}]}`,
@@ -188,7 +183,6 @@ func TestOutboundCollabAndMediaEndpoints(t *testing.T) {
 		t.Fatalf("unexpected outbound message: %+v", sent)
 	}
 
-	// Fetch media
 	medReq := httptest.NewRequest(http.MethodGet, sent.Media[0].URL, nil)
 	medReq.Host = "127.0.0.1:3789"
 	medRec := httptest.NewRecorder()
@@ -197,7 +191,6 @@ func TestOutboundCollabAndMediaEndpoints(t *testing.T) {
 		t.Fatalf("GET media failed: %d ct=%s", medRec.Code, medRec.Header().Get("Content-Type"))
 	}
 
-	// Invalid media ID -> 400
 	badReq := httptest.NewRequest(http.MethodGet, "/api/media/..secret.png", nil)
 	badReq.Host = "127.0.0.1:3789"
 	badRec := httptest.NewRecorder()
@@ -206,7 +199,6 @@ func TestOutboundCollabAndMediaEndpoints(t *testing.T) {
 		t.Fatalf("expected 400 for invalid media id, got %d", badRec.Code)
 	}
 
-	// Collab endpoint
 	colReq := httptest.NewRequest(http.MethodGet, "/api/bots/alpha/collab/beta", nil)
 	colReq.Host = "127.0.0.1:3789"
 	colRec := httptest.NewRecorder()
@@ -215,7 +207,6 @@ func TestOutboundCollabAndMediaEndpoints(t *testing.T) {
 		t.Fatalf("GET collab failed: %d %s", colRec.Code, colRec.Body.String())
 	}
 
-	// Outbound file with attachment disposition & sandbox CSP
 	fileReq := httptest.NewRequest(http.MethodPost, "/api/bots/alpha/outbound", bytes.NewBufferString(
 		`{"text":"report","files":[{"dataBase64":"JVBERi0xLjQK","filename":"report.html"}]}`,
 	))
@@ -242,7 +233,6 @@ func TestOutboundCollabAndMediaEndpoints(t *testing.T) {
 			dlRec.Code, dlRec.Header().Get("Content-Disposition"), dlRec.Header().Get("Content-Security-Policy"))
 	}
 
-	// Ticket-based download when APIToken is enabled
 	authSrv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1", APIToken: "sec-tok"})
 	defer authSrv.Shutdown(t.Context())
 	authMux := authSrv.srv.Handler
@@ -271,7 +261,6 @@ func TestOutboundCollabAndMediaEndpoints(t *testing.T) {
 		t.Fatalf("expected non-empty ticket")
 	}
 
-	// Valid ticket on matching media ID -> 200
 	okTktReq := httptest.NewRequest(http.MethodGet, fileMsg.Media[0].URL+"?ticket="+tktBody.Ticket, nil)
 	okTktReq.Host = "127.0.0.1:3789"
 	okTktRec := httptest.NewRecorder()
@@ -280,7 +269,6 @@ func TestOutboundCollabAndMediaEndpoints(t *testing.T) {
 		t.Fatalf("expected 200 with valid ticket, got %d", okTktRec.Code)
 	}
 
-	// Ticket bound to fileMsg cannot access another media ID -> 401
 	wrongTktReq := httptest.NewRequest(http.MethodGet, sent.Media[0].URL+"?ticket="+tktBody.Ticket, nil)
 	wrongTktReq.Host = "127.0.0.1:3789"
 	wrongTktRec := httptest.NewRecorder()
@@ -317,7 +305,6 @@ func TestHTTPCommandsMentionsAndAttachmentUpload(t *testing.T) {
 
 	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
 
-	// 1. GET /api/bots/a/commands
 	cmdReq := httptest.NewRequest(http.MethodGet, "/api/bots/a/commands", nil)
 	cmdReq.Host = "127.0.0.1:3789"
 	cmdRec := httptest.NewRecorder()
@@ -326,7 +313,6 @@ func TestHTTPCommandsMentionsAndAttachmentUpload(t *testing.T) {
 		t.Fatalf("GET commands failed: %d %s", cmdRec.Code, cmdRec.Body.String())
 	}
 
-	// 2. GET /api/bots/a/mentions?q=hello
 	mReq := httptest.NewRequest(http.MethodGet, "/api/bots/a/mentions?q=hello", nil)
 	mReq.Host = "127.0.0.1:3789"
 	mRec := httptest.NewRecorder()
@@ -335,7 +321,6 @@ func TestHTTPCommandsMentionsAndAttachmentUpload(t *testing.T) {
 		t.Fatalf("GET mentions failed: %d %s", mRec.Code, mRec.Body.String())
 	}
 
-	// 3. POST /api/bots/a/attachments
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	fw, _ := mw.CreateFormFile("file", "sample.txt")
@@ -359,7 +344,6 @@ func TestHTTPCommandsMentionsAndAttachmentUpload(t *testing.T) {
 		t.Fatalf("expected media id, got %s", upRec.Body.String())
 	}
 
-	// 4. POST /api/bots/a/message with mediaIds only
 	msgReq := httptest.NewRequest(http.MethodPost, "/api/bots/a/message", strings.NewReader(fmt.Sprintf(`{"message":"","mediaIds":["%s"]}`, upResp.Media.ID)))
 	msgReq.Host = "127.0.0.1:3789"
 	msgReq.Header.Set("Origin", "http://127.0.0.1:3789")
@@ -452,10 +436,10 @@ type blockingTestHarness struct {
 	done    chan error
 }
 
-func (b *blockingTestHarness) Kind() string                          { return b.kind }
-func (b *blockingTestHarness) Label() string                         { return b.kind }
+func (b *blockingTestHarness) Kind() string                             { return b.kind }
+func (b *blockingTestHarness) Label() string                            { return b.kind }
 func (b *blockingTestHarness) Models(context.Context) ([]string, error) { return nil, nil }
-func (b *blockingTestHarness) Close()                                {}
+func (b *blockingTestHarness) Close()                                   {}
 func (b *blockingTestHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 	select {
 	case b.started <- struct{}{}:
@@ -502,8 +486,6 @@ func TestHTTPMessageDetachesFromRequestContextAndSupportsAsync(t *testing.T) {
 	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
 	defer srv.Shutdown(t.Context())
 
-	// 1. Sync POST /api/bots/a/message: cancelling r.Context() (e.g. 30s mobile timeout)
-	// must NOT cancel the running bot turn or persist a "Stopped" message.
 	reqCtx, reqCancel := context.WithCancel(context.Background())
 	req := httptest.NewRequest(http.MethodPost, "/api/bots/a/message", strings.NewReader(`{"message":"slow sync","source":"mobile"}`)).WithContext(reqCtx)
 	req.Host = "127.0.0.1:3789"
@@ -528,7 +510,6 @@ func TestHTTPMessageDetachesFromRequestContextAndSupportsAsync(t *testing.T) {
 		t.Fatal("HTTP handler did not exit promptly after client disconnect")
 	}
 
-	// Turn must still be running, not canceled; releasing it finishes cleanly.
 	bh.release <- struct{}{}
 	select {
 	case turnErr := <-bh.done:
@@ -539,7 +520,6 @@ func TestHTTPMessageDetachesFromRequestContextAndSupportsAsync(t *testing.T) {
 		t.Fatal("timed out waiting for detached turn to finish")
 	}
 
-	// Wait briefly for message persistence after RunTurn returns.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		msgs, _ := h.Messages("a", 20)
@@ -558,7 +538,6 @@ func TestHTTPMessageDetachesFromRequestContextAndSupportsAsync(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	// 2. Async POST /api/bots/a/message returns 202 Accepted immediately while turn runs.
 	asyncReq := httptest.NewRequest(http.MethodPost, "/api/bots/a/message", strings.NewReader(`{"message":"hello async","source":"mobile","async":true}`))
 	asyncReq.Host = "127.0.0.1:3789"
 	asyncReq.Header.Set("Origin", "http://127.0.0.1:3789")
@@ -586,7 +565,6 @@ func TestHTTPMessageDetachesFromRequestContextAndSupportsAsync(t *testing.T) {
 		t.Fatal("timed out waiting for async turn to finish")
 	}
 
-	// 3. Built-in instant commands (/status) with async=true still return 200 OK with text.
 	cmdReq := httptest.NewRequest(http.MethodPost, "/api/bots/a/message", strings.NewReader(`{"message":"/status","source":"mobile","async":true}`))
 	cmdReq.Host = "127.0.0.1:3789"
 	cmdReq.Header.Set("Origin", "http://127.0.0.1:3789")

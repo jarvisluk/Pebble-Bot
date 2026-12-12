@@ -74,10 +74,10 @@ func TestHubMultiBotLaneScopedTokensTasksAndShutdownChaos(t *testing.T) {
 	}
 
 	var (
-		h                  *hub.Hub
-		cycleRejects       atomic.Int64
-		cycleUnexpectedOK  atomic.Int64
-		cycleRejectLat     = newLatencyRecorder(500)
+		h                 *hub.Hub
+		cycleRejects      atomic.Int64
+		cycleUnexpectedOK atomic.Int64
+		cycleRejectLat    = newLatencyRecorder(500)
 	)
 
 	mockH := &stressMockHarness{
@@ -87,8 +87,6 @@ func TestHubMultiBotLaneScopedTokensTasksAndShutdownChaos(t *testing.T) {
 		chunks:    3,
 		tools:     []string{"bash", "read_file"},
 		onTurn: func(ctx context.Context, opts harness.RunOptions) (string, error) {
-			// Intentional synchronous AB-BA cycle trigger: when B receives a prompt with
-			// [CYCLE_BACK:<A>], B synchronously calls MessageBot back to A inside its lane.
 			const marker = "[CYCLE_BACK:"
 			if idx := strings.Index(opts.Prompt, marker); idx >= 0 {
 				rest := opts.Prompt[idx+len(marker):]
@@ -106,7 +104,6 @@ func TestHubMultiBotLaneScopedTokensTasksAndShutdownChaos(t *testing.T) {
 						cycleUnexpectedOK.Add(1)
 						return "unexpected-cycle-ok", nil
 					}
-					// During shutdown, ctx cancellation or ErrHubClosed is acceptable.
 					return "cycle-aborted-on-close", nil
 				}
 			}
@@ -125,7 +122,6 @@ func TestHubMultiBotLaneScopedTokensTasksAndShutdownChaos(t *testing.T) {
 	}
 	h = hub.New(cfg, store, msgStore, reg)
 
-	// Drain hub SSE events with one subscriber to also exercise broadcast under chaos.
 	subID, subCh := h.Subscribe()
 	var subEvents atomic.Int64
 	subDone := make(chan struct{})
@@ -175,7 +171,6 @@ func TestHubMultiBotLaneScopedTokensTasksAndShutdownChaos(t *testing.T) {
 	var wg sync.WaitGroup
 	stormStart := time.Now()
 
-	// 1. User turns storm (Send + SendAsync across all bots).
 	for w := range turnWorkers {
 		wg.Add(1)
 		go func(worker int) {
@@ -217,7 +212,6 @@ func TestHubMultiBotLaneScopedTokensTasksAndShutdownChaos(t *testing.T) {
 		}(w)
 	}
 
-	// 2. Bot-to-bot MessageBot storm including intentional AB-BA synchronous cycles!
 	for w := range cycleWorkers {
 		wg.Add(1)
 		go func(worker int) {
@@ -227,14 +221,12 @@ func TestHubMultiBotLaneScopedTokensTasksAndShutdownChaos(t *testing.T) {
 				toBot := botIDs[(worker*2+1)%len(botIDs)]
 				tctx, tcancel := context.WithTimeout(stormCtx, 4*time.Second)
 				if iter%2 == 0 {
-					// Intentional AB-BA cycle: fromBot -> toBot -> fromBot.
 					prompt := fmt.Sprintf("check cycle [CYCLE_BACK:%s] iter=%d", fromBot, iter)
 					_, err := h.MessageBot(tctx, fromBot, toBot, prompt, 0)
 					if err != nil && !strings.Contains(err.Error(), "cycle detected") {
 						recordUnexpected("MessageBot(cycle)", err)
 					}
 				} else {
-					// Normal bot-to-bot exchange.
 					_, err := h.MessageBot(tctx, fromBot, toBot, fmt.Sprintf("collab ping %d", iter), 0)
 					if err != nil {
 						if !strings.Contains(err.Error(), "cycle detected") {
@@ -251,7 +243,6 @@ func TestHubMultiBotLaneScopedTokensTasksAndShutdownChaos(t *testing.T) {
 		}(w)
 	}
 
-	// 3. Task Spawn + SendToTask + CancelTask race storm.
 	for w := range taskWorkers {
 		wg.Add(1)
 		go func(worker int) {
@@ -275,8 +266,6 @@ func TestHubMultiBotLaneScopedTokensTasksAndShutdownChaos(t *testing.T) {
 				}
 				tasksSpawned.Add(1)
 
-				// Exercise both ordered SendToTask -> CancelTask (confirming follow-up queuing
-				// / reactivation) AND simultaneous SendToTask vs CancelTask races!
 				if iter%2 == 1 {
 					if _, serr := h.SendToTask(stormCtx, task.ID, "follow-up ordered"); serr == nil {
 						tasksSent.Add(1)
@@ -317,7 +306,6 @@ func TestHubMultiBotLaneScopedTokensTasksAndShutdownChaos(t *testing.T) {
 		}(w)
 	}
 
-	// 4. Scoped token storm: Issue + Lookup + Revoke + GetOrIssueBotToken + RotateBotToken + expiry pruning.
 	for w := range tokenWorkers {
 		wg.Add(1)
 		go func(worker int) {
@@ -326,7 +314,6 @@ func TestHubMultiBotLaneScopedTokensTasksAndShutdownChaos(t *testing.T) {
 				botID := botIDs[(worker+iter)%len(botIDs)]
 				ttl := 5 * time.Minute
 				if iter%16 == 0 {
-					// Already-expired token to exercise pruning path under contention.
 					ttl = -time.Millisecond
 				}
 				tok := h.IssueScopedToken(hub.ScopedTokenClaims{
@@ -369,13 +356,11 @@ func TestHubMultiBotLaneScopedTokensTasksAndShutdownChaos(t *testing.T) {
 		}(w)
 	}
 
-	// Let steady-state storm run, then trigger Hub.Close() WHILE all traffic is still active!
 	time.Sleep(steadyDur)
 	steadyElapsed := time.Since(stormStart)
 	steadyTurns := turnsOK.Load() + turnsAsyncOK.Load()
 	steadyTokens := tokenOps.Load()
 
-	// Brief chaos tail, then trigger Hub.Close() under full in-flight load.
 	time.Sleep(chaosTail)
 	closing.Store(true)
 	closeStart := time.Now()
@@ -385,7 +370,6 @@ func TestHubMultiBotLaneScopedTokensTasksAndShutdownChaos(t *testing.T) {
 		close(closeDone)
 	}()
 
-	// Keep workers firing briefly into closing Hub, then cancel stormCtx so callers stop looping.
 	time.Sleep(80 * time.Millisecond)
 	cancelStorm()
 

@@ -9,7 +9,6 @@ import (
 	"time"
 )
 
-// SyncConflict tracks a replicated workspace file conflict copy so users can resolve it cleanly from any client.
 type SyncConflict struct {
 	ConflictID   string `json:"conflictId"`
 	Path         string `json:"path"`
@@ -18,7 +17,7 @@ type SyncConflict struct {
 	WinnerSHA    string `json:"winnerSha,omitempty"`
 	ConflictSHA  string `json:"conflictSha,omitempty"`
 	ConflictPath string `json:"conflictPath"`
-	Status       string `json:"status"` // "unresolved" | "resolved"
+	Status       string `json:"status"`
 	Resolution   string `json:"resolution,omitempty"`
 	CreatedAt    string `json:"createdAt"`
 	ResolvedAt   string `json:"resolvedAt,omitempty"`
@@ -47,13 +46,11 @@ func ensureMessagesSyncColumns(db *sql.DB) error {
 	return err
 }
 
-// DeterministicConflictID builds a stable conflict identifier from path and both file hashes.
 func DeterministicConflictID(relPath, winnerSHA, conflictSHA string) string {
 	h := sha256.Sum256([]byte(strings.TrimSpace(relPath) + "|" + strings.TrimSpace(winnerSHA) + "|" + strings.TrimSpace(conflictSHA)))
 	return "cf_" + hex.EncodeToString(h[:8])
 }
 
-// RecordSyncConflict persists or updates a file sync conflict record.
 func (s *Store) RecordSyncConflict(c SyncConflict) (SyncConflict, error) {
 	if s == nil || s.db == nil {
 		return c, nil
@@ -80,7 +77,6 @@ func (s *Store) RecordSyncConflict(c SyncConflict) (SyncConflict, error) {
 	return c, err
 }
 
-// ListSyncConflicts returns unresolved (or all) sync conflicts ordered newest first.
 func (s *Store) ListSyncConflicts(includeResolved bool) ([]SyncConflict, error) {
 	if s == nil || s.reader() == nil {
 		return nil, nil
@@ -114,7 +110,6 @@ func (s *Store) ListSyncConflicts(includeResolved bool) ([]SyncConflict, error) 
 	return out, rows.Err()
 }
 
-// GetSyncConflict fetches a single conflict by ID.
 func (s *Store) GetSyncConflict(conflictID string) (SyncConflict, bool, error) {
 	if s == nil || s.reader() == nil || strings.TrimSpace(conflictID) == "" {
 		return SyncConflict{}, false, nil
@@ -138,7 +133,6 @@ func (s *Store) GetSyncConflict(conflictID string) (SyncConflict, bool, error) {
 	return c, true, nil
 }
 
-// ResolveSyncConflict marks a conflict resolved with the chosen strategy.
 func (s *Store) ResolveSyncConflict(conflictID, resolution string) (SyncConflict, error) {
 	if s == nil || s.db == nil {
 		return SyncConflict{}, fmt.Errorf("store unavailable")
@@ -159,7 +153,6 @@ func (s *Store) ResolveSyncConflict(conflictID, resolution string) (SyncConflict
 	return c, err
 }
 
-// FindMessageByClientMsgID looks up an already-recorded message for mid-send failover idempotency.
 func (s *Store) FindMessageByClientMsgID(botID, clientMsgID string) (string, bool) {
 	if s == nil || s.reader() == nil || strings.TrimSpace(botID) == "" || strings.TrimSpace(clientMsgID) == "" {
 		return "", false

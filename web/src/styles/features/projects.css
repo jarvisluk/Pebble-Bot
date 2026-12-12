@@ -1,4 +1,3 @@
-/* ---------- projects settings tab & dialogs ---------- */
 .prj-hd-acts {
   display: flex;
   align-items: center;
@@ -387,7 +386,6 @@
   min-width: 0;
 }
 
-/* ---------- project dialogs ---------- */
 .prj-dlg-form {
   display: flex;
   flex-direction: column;

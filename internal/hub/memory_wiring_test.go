@@ -109,19 +109,15 @@ func TestFrozenSnapshotFirstTurnOnlyClaudeEnvAndRoutineRecursionGuard(t *testing
 		t.Fatal(err)
 	}
 
-	// Turn 1 gets Frozen Snapshot + CLAUDE_CODE_DISABLE_AUTO_MEMORY=1.
 	if _, err := h.Send(context.Background(), "a", "hello turn 1", SendOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	// Turn 2 in same session MUST NOT get Frozen Snapshot (preserves prompt cache).
 	if _, err := h.Send(context.Background(), "a", "follow up turn 2", SendOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	// Bot b overrides CLAUDE_CODE_DISABLE_AUTO_MEMORY via bot.Env -> extraEnv must not overwrite it.
 	if _, err := h.Send(context.Background(), "b", "hello b", SendOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	// Normal routine gets compact Frozen Snapshot; memory_dream and memory_flush skip snapshot.
 	if _, err := h.RunIsolated(context.Background(), "a", "daily check", IsolatedOptions{Source: "routine:daily"}); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +195,6 @@ func TestPrivateBotMemoryIsolationAndSettingsPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Cross-bot caller "b" is forbidden on private bot "a".
 	if _, err := h.MemorySearch(context.Background(), "b", memory.SearchOpts{Scope: memory.ScopeBot, BotID: "a"}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("expected ErrForbidden on search, got %v", err)
 	}
@@ -231,7 +226,6 @@ func TestPrivateBotMemoryIsolationAndSettingsPersistence(t *testing.T) {
 		t.Fatalf("expected ErrForbidden on write index, got %v", err)
 	}
 
-	// Global/all search from "b" excludes private bot "a" silently.
 	allForB, err := h.MemorySearch(context.Background(), "b", memory.SearchOpts{Scope: memory.ScopeAll, Query: "launch"})
 	if err != nil {
 		t.Fatal(err)
@@ -240,7 +234,6 @@ func TestPrivateBotMemoryIsolationAndSettingsPersistence(t *testing.T) {
 		t.Fatalf("private bot memory leaked into scope=all search for b: %+v", allForB.Items)
 	}
 
-	// Private bot Dream attempting scope="global" ADD must stay inside private bot "a" and never touch _shared/memory.
 	capH.mu.Lock()
 	capH.dreamOut = `{"summary":"private secret dream summary","operations":[{"action":"ADD","scope":"global","kind":"fact","title":"Private secret","text":"never share globally"}]}`
 	capH.mu.Unlock()
@@ -260,7 +253,6 @@ func TestPrivateBotMemoryIsolationAndSettingsPersistence(t *testing.T) {
 		t.Fatalf("expected sanitized private dream item stored in bot a scope, got %+v err=%v", botAList, err)
 	}
 
-	// MemoryStatus enforces privateSessions isolation for cross-bot callers.
 	if _, err := h.MemoryStatus(context.Background(), "b", "a"); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("expected ErrForbidden on MemoryStatus(b, a), got %v", err)
 	}
@@ -281,7 +273,6 @@ func TestPrivateBotMemoryIsolationAndSettingsPersistence(t *testing.T) {
 		t.Fatalf("expected human caller to see full status, got %+v err=%v", stForHuman, err)
 	}
 
-	// Settings persistence: preserve ${TEST_HUB_EMBED_KEY} on redacted/empty apiKey and fire schedule sync.
 	var synced atomic.Int32
 	h.SetOnSchedulesChanged(func() { synced.Add(1) })
 	redacted := "********"
@@ -314,7 +305,6 @@ func TestMemoryDreamAndSessionRotateFlushWiring(t *testing.T) {
 		{ID: "a", Name: "A", Harness: "memcap"},
 	})
 
-	// Configure dream model & minNewMessages=4.
 	dreamModel := "cheap-dream-model"
 	minMsgs := 4
 	if err := h.SetMemoryConfig(MemoryConfigPatch{
@@ -323,20 +313,17 @@ func TestMemoryDreamAndSessionRotateFlushWiring(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Below minNewMessages -> non-forced Dream skips.
 	resSkip, err := h.RunMemoryDream(context.Background(), "a", false)
 	if err != nil || len(resSkip) != 1 || !resSkip[0].Skipped {
 		t.Fatalf("expected non-forced dream skip below minNewMessages, got %+v err=%v", resSkip, err)
 	}
 
-	// Run 3 turns (= 6 messages >= 4) so both Dream and RotateSession(>=3 turns) qualify.
 	for i := 0; i < 3; i++ {
 		if _, err := h.Send(context.Background(), "a", "work turn message", SendOptions{}); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	// Non-forced Dream now executes, applies ADD, writes diary + MEMORY.md, and advances cursor.
 	resRun, err := h.RunMemoryDream(context.Background(), "a", false)
 	if err != nil || len(resRun) != 1 || resRun[0].Skipped || resRun[0].Error != "" || resRun[0].Applied == nil || resRun[0].Applied.Added != 1 {
 		t.Fatalf("unexpected dream run result: %+v err=%v", resRun, err)
@@ -344,13 +331,11 @@ func TestMemoryDreamAndSessionRotateFlushWiring(t *testing.T) {
 	if resRun[0].DiaryPath == "" || resRun[0].IndexPath == "" {
 		t.Fatalf("expected diary and index paths from dream: %+v", resRun[0])
 	}
-	// Second non-forced Dream immediately skips because cursor advanced!
 	resAfter, err := h.RunMemoryDream(context.Background(), "a", false)
 	if err != nil || len(resAfter) != 1 || !resAfter[0].Skipped {
 		t.Fatalf("expected second dream run to skip after cursor update, got %+v err=%v", resAfter, err)
 	}
 
-	// Verify dream model was passed to isolated harness call.
 	capH.mu.Lock()
 	foundDreamModel := false
 	for _, c := range capH.calls {
@@ -363,7 +348,6 @@ func TestMemoryDreamAndSessionRotateFlushWiring(t *testing.T) {
 		t.Fatal("expected Dream run to pass configured dream.Model to RunIsolated")
 	}
 
-	// With Dream disabled by default, RotateSession must NOT trigger hidden background memory_flush LLM calls.
 	capH.mu.Lock()
 	callsBeforeDefaultRotate := len(capH.calls)
 	capH.mu.Unlock()
@@ -378,7 +362,6 @@ func TestMemoryDreamAndSessionRotateFlushWiring(t *testing.T) {
 		t.Fatalf("expected zero background memory_flush calls when Dream is disabled by default, got %d extra calls", callsAfterDefaultRotate-callsBeforeDefaultRotate)
 	}
 
-	// Explicitly opt in to Dream consolidation; then RotateSession (>=3 turns) triggers async flush.
 	dreamOn := true
 	if err := h.SetMemoryConfig(MemoryConfigPatch{
 		Dream: &MemoryDreamConfigPatch{Enabled: &dreamOn},
@@ -411,7 +394,6 @@ func TestMemoryDreamAndFlushRequireDreamModelForAutoRuns(t *testing.T) {
 		dreamOut: `{"summary":"manual forced dream","operations":[]}`,
 		flushOut: "- should not run without dreamModel",
 	}
-	// Wrap memoryCaptureHarness to optionally simulate a fatal context overflow on a single turn.
 	var mu sync.Mutex
 	var calls []harness.RunOptions
 	th := &taskTestHarness{
@@ -445,7 +427,7 @@ func TestMemoryDreamAndFlushRequireDreamModelForAutoRuns(t *testing.T) {
 		Memory: &config.MemoryConfig{
 			Dream: &config.MemoryDreamConfig{
 				Enabled:        &dreamOn,
-				Model:          "", // explicitly unset
+				Model:          "",
 				MinNewMessages: 2,
 			},
 		},
@@ -458,20 +440,17 @@ func TestMemoryDreamAndFlushRequireDreamModelForAutoRuns(t *testing.T) {
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
 
-	// Seed 3 turns (= 6 messages >= minNewMessages=2 and >= 3 turns for rotate flush).
 	for i := 0; i < 3; i++ {
 		if _, err := h.Send(context.Background(), "a", "turn msg", SendOptions{}); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	// 1. Non-forced Dream skips when dreamModel is empty (zero hidden main-model calls).
 	resSkip, err := h.RunMemoryDream(context.Background(), "a", false)
 	if err != nil || len(resSkip) != 1 || !resSkip[0].Skipped || !strings.Contains(resSkip[0].Reason, "dream model") {
 		t.Fatalf("expected non-forced dream skip without dreamModel, got %+v err=%v", resSkip, err)
 	}
 
-	// 2. RotateSession (>=3 turns) must NOT trigger background memory_flush without dreamModel.
 	mu.Lock()
 	beforeRotate := len(calls)
 	mu.Unlock()
@@ -486,7 +465,6 @@ func TestMemoryDreamAndFlushRequireDreamModelForAutoRuns(t *testing.T) {
 		t.Fatalf("expected 0 background flush calls on RotateSession without dreamModel, got %d", afterRotate-beforeRotate)
 	}
 
-	// 3. Session overflow recovery must NOT trigger background memory_flush without dreamModel.
 	if _, err := h.Send(context.Background(), "a", "establish session", SendOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -501,12 +479,10 @@ func TestMemoryDreamAndFlushRequireDreamModelForAutoRuns(t *testing.T) {
 	mu.Lock()
 	afterOverflow := len(calls)
 	mu.Unlock()
-	// Expect exactly 2 calls (1 failed overflow + 1 clean retry), zero background flush calls.
 	if afterOverflow-beforeOverflow != 2 {
 		t.Fatalf("expected exactly 2 calls (overflow + retry) and 0 background flushes without dreamModel, got %d", afterOverflow-beforeOverflow)
 	}
 
-	// 4. Explicit manual force=true Dream STILL executes in lightweight TextOnly mode.
 	resForced, err := h.RunMemoryDream(context.Background(), "a", true)
 	if err != nil || len(resForced) != 1 || resForced[0].Skipped || resForced[0].Error != "" || resForced[0].Summary != "manual forced dream" {
 		t.Fatalf("expected explicit force=true dream to run, got %+v err=%v", resForced, err)

@@ -59,7 +59,6 @@ func TestSettingsPreserveDefaultsAndDeleteBotRoute(t *testing.T) {
 	defer s.Shutdown(t.Context())
 	mux := s.srv.Handler
 
-	// Partial PUT /api/settings (only sharedUserMd) must preserve defaultModel & defaultModels.
 	req := httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewBufferString(`{"sharedUserMd":"# User\nNotes"}`))
 	req.Host = "127.0.0.1:3789"
 	rec := httptest.NewRecorder()
@@ -83,7 +82,6 @@ func TestSettingsPreserveDefaultsAndDeleteBotRoute(t *testing.T) {
 		t.Fatalf("unexpected sharedUserMd: %q", got.SharedUserMD)
 	}
 
-	// DELETE /api/bots/b succeeds, then DELETE /api/bots/a fails (last bot), and DELETE missing returns 404.
 	delB := httptest.NewRequest(http.MethodDelete, "/api/bots/b", nil)
 	delB.Host = "127.0.0.1:3789"
 	recB := httptest.NewRecorder()
@@ -133,7 +131,6 @@ func TestOnboardingSettingsRoute(t *testing.T) {
 	defer s.Shutdown(t.Context())
 	mux := s.srv.Handler
 
-	// Fresh hub needs setup and includes harness install metadata.
 	getReq := httptest.NewRequest(http.MethodGet, "/api/settings", nil)
 	getReq.Host = "127.0.0.1:3789"
 	getRec := httptest.NewRecorder()
@@ -166,7 +163,6 @@ func TestOnboardingSettingsRoute(t *testing.T) {
 		t.Fatalf("expected harness install metadata, got %+v", res.Harnesses)
 	}
 
-	// Completing onboarding persists onboardingCompleted=true and clears needsSetup.
 	putReq := httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewBufferString(`{"onboardingCompleted":true}`))
 	putReq.Host = "127.0.0.1:3789"
 	putRec := httptest.NewRecorder()
@@ -206,7 +202,6 @@ func TestSetupInstallAndLoginRoutes(t *testing.T) {
 	defer s.Shutdown(t.Context())
 	mux := s.srv.Handler
 
-	// Disallowed install target returns 400.
 	badInstall := httptest.NewRequest(http.MethodPost, "/api/harnesses/evil/install", nil)
 	badInstall.Host = "127.0.0.1:3789"
 	badRec := httptest.NewRecorder()
@@ -215,7 +210,6 @@ func TestSetupInstallAndLoginRoutes(t *testing.T) {
 		t.Fatalf("expected 400 for bad install target, got %d", badRec.Code)
 	}
 
-	// GET install status for opencode returns idle by default.
 	getInst := httptest.NewRequest(http.MethodGet, "/api/harnesses/opencode/install", nil)
 	getInst.Host = "127.0.0.1:3789"
 	getInstRec := httptest.NewRecorder()
@@ -224,7 +218,6 @@ func TestSetupInstallAndLoginRoutes(t *testing.T) {
 		t.Fatalf("GET install status failed: %d %s", getInstRec.Code, getInstRec.Body.String())
 	}
 
-	// POST login for opencode (does not require login) returns 400.
 	badLogin := httptest.NewRequest(http.MethodPost, "/api/harnesses/opencode/login", nil)
 	badLogin.Host = "127.0.0.1:3789"
 	badLoginRec := httptest.NewRecorder()
@@ -279,7 +272,7 @@ func TestSettingsPatchDryRunValidationAndBotRoutes(t *testing.T) {
 	reg := harness.NewRegistry()
 	reg.Register(catalogNoopHarness{kind: "opencode", models: []string{"m1", "m2"}})
 	reg.Register(catalogNoopHarness{kind: "claude", models: []string{"sonnet", "opus"}})
-	reg.Register(catalogNoopHarness{kind: "trae", models: []string{"auto"}}) // not installed on PATH
+	reg.Register(catalogNoopHarness{kind: "trae", models: []string{"auto"}})
 
 	cfg := &config.HubConfig{
 		ProjectRoot:    tmp,
@@ -310,12 +303,10 @@ func TestSettingsPatchDryRunValidationAndBotRoutes(t *testing.T) {
 		return rec
 	}
 
-	// 1. Conflicting defaultModels + defaultModelsPatch rejected.
 	if rec := doReq(http.MethodPut, "/api/settings", `{"defaultModels":{"opencode":"m1"},"defaultModelsPatch":{"claude":"sonnet"}}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for conflicting defaultModels and defaultModelsPatch, got %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 2. PATCH /api/settings merges defaultModelsPatch without wiping sibling harnesses, and "" clears one key.
 	if rec := doReq(http.MethodPatch, "/api/settings", `{"defaultModelsPatch":{"opencode":"m1","claude":"sonnet"}}`); rec.Code != http.StatusOK {
 		t.Fatalf("initial PATCH /api/settings failed: %d %s", rec.Code, rec.Body.String())
 	}
@@ -334,7 +325,6 @@ func TestSettingsPatchDryRunValidationAndBotRoutes(t *testing.T) {
 		t.Fatalf("expected claude cleared and opencode=m2 preserved, got %v", per)
 	}
 
-	// 3. Invalid validation must fail BEFORE mutating any other setting (e.g. sharedUserMd).
 	if rec := doReq(http.MethodPatch, "/api/settings?validate=1", `{"defaultModel":"bad-model","sharedUserMd":"should-not-save"}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid defaultModel, got %d %s", rec.Code, rec.Body.String())
 	}
@@ -342,7 +332,6 @@ func TestSettingsPatchDryRunValidationAndBotRoutes(t *testing.T) {
 		t.Fatalf("expected sharedUserMd untouched on validation failure, got %q", got)
 	}
 
-	// 4. Dry-run preview returns affectedBots without mutating state.
 	dryRec := doReq(http.MethodPatch, "/api/settings?validate=1&dryRun=1", `{"defaultModelsPatch":{"opencode":"m1"}}`)
 	if dryRec.Code != http.StatusOK {
 		t.Fatalf("dryRun PATCH /api/settings failed: %d %s", dryRec.Code, dryRec.Body.String())
@@ -362,7 +351,6 @@ func TestSettingsPatchDryRunValidationAndBotRoutes(t *testing.T) {
 		t.Fatalf("expected dryRun not to mutate defaultModels, got %v", perNow)
 	}
 
-	// 4b. Switching desktopHarness (or fallback defaultHarness) validates existing desktopModel under validate=1.
 	if rec := doReq(http.MethodPatch, "/api/settings", `{"desktopHarness":"claude","desktopModel":"sonnet"}`); rec.Code != http.StatusOK {
 		t.Fatalf("setup desktopHarness=claude failed: %d %s", rec.Code, rec.Body.String())
 	}
@@ -379,7 +367,6 @@ func TestSettingsPatchDryRunValidationAndBotRoutes(t *testing.T) {
 		t.Fatalf("expected desktop worker updated to (opencode, \"\"), got (%q, %q)", dh, dm)
 	}
 
-	// 5. Bot update validate=1 & dryRun=1.
 	if rec := doReq(http.MethodPatch, "/api/bots/a?validate=1", `{"model":"bad-model"}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for bad model on bot update, got %d %s", rec.Code, rec.Body.String())
 	}
@@ -401,7 +388,6 @@ func TestSettingsPatchDryRunValidationAndBotRoutes(t *testing.T) {
 		t.Fatalf("expected dryRun not to mutate bot b harness, got %q", botB.Harness)
 	}
 
-	// 6. Bot create validate=1 checks uninstalled harness and model catalog.
 	if rec := doReq(http.MethodPost, "/api/bots?validate=1", `{"id":"c1","name":"C1","harness":"trae"}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for uninstalled trae on create?validate=1, got %d %s", rec.Code, rec.Body.String())
 	}
@@ -412,8 +398,6 @@ func TestSettingsPatchDryRunValidationAndBotRoutes(t *testing.T) {
 		t.Fatalf("expected 201 for valid create?validate=1, got %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 7. PUT /api/settings without ?validate=1 still rejects switching defaultHarness to an uninstalled harness,
-	// while allowing switching to an installed harness.
 	if rec := doReq(http.MethodPut, "/api/settings", `{"defaultHarness":"trae"}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for uninstalled defaultHarness trae without validate=1, got %d %s", rec.Code, rec.Body.String())
 	}

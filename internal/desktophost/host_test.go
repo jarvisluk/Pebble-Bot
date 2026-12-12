@@ -110,7 +110,6 @@ func TestControlServerEndpointsAndAuth(t *testing.T) {
 	cs := newControlServer(host, "test-secret")
 	h := cs.handler()
 
-	// Unauthorized without bearer token
 	reqUnauth := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9000/control/status", nil)
 	recUnauth := httptest.NewRecorder()
 	h.ServeHTTP(recUnauth, reqUnauth)
@@ -118,7 +117,6 @@ func TestControlServerEndpointsAndAuth(t *testing.T) {
 		t.Fatalf("unauth status = %d, want 401", recUnauth.Code)
 	}
 
-	// Reject non-loopback Host
 	reqHost := httptest.NewRequest(http.MethodGet, "http://evil.example.com/control/status", nil)
 	reqHost.Header.Set("Authorization", "Bearer test-secret")
 	recHost := httptest.NewRecorder()
@@ -127,7 +125,6 @@ func TestControlServerEndpointsAndAuth(t *testing.T) {
 		t.Fatalf("non-loopback host status = %d, want 403", recHost.Code)
 	}
 
-	// Authorized status
 	reqStatus := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9000/control/status", nil)
 	reqStatus.Header.Set("Authorization", "Bearer test-secret")
 	recStatus := httptest.NewRecorder()
@@ -146,7 +143,6 @@ func TestControlServerEndpointsAndAuth(t *testing.T) {
 		t.Fatal("expected daemon capabilities")
 	}
 
-	// Update local-node prefs
 	reqNode := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:9000/control/local-node", strings.NewReader(`{"enabled":true,"name":"MacBook"}`))
 	reqNode.Header.Set("Authorization", "Bearer test-secret")
 	recNode := httptest.NewRecorder()
@@ -158,7 +154,6 @@ func TestControlServerEndpointsAndAuth(t *testing.T) {
 		t.Fatalf("local-node prefs not updated: %+v", host.Prefs())
 	}
 
-	// Tailscale status when disabled
 	reqTS := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9000/control/tailscale", nil)
 	reqTS.Header.Set("Authorization", "Bearer test-secret")
 	recTS := httptest.NewRecorder()
@@ -167,7 +162,6 @@ func TestControlServerEndpointsAndAuth(t *testing.T) {
 		t.Fatalf("unexpected tailscale status: %d %s", recTS.Code, recTS.Body.String())
 	}
 
-	// Permissions endpoints
 	reqPermsUnauth := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9000/control/permissions", nil)
 	recPermsUnauth := httptest.NewRecorder()
 	h.ServeHTTP(recPermsUnauth, reqPermsUnauth)
@@ -212,7 +206,6 @@ func TestControlServerEndpointsAndAuth(t *testing.T) {
 		t.Fatalf("unknown POST /control/permissions/request = %d, want 400", recPermUnknown.Code)
 	}
 
-	// Reset
 	reqReset := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:9000/control/reset", nil)
 	reqReset.Header.Set("Authorization", "Bearer test-secret")
 	recReset := httptest.NewRecorder()
@@ -233,7 +226,6 @@ func TestSyncRemoteTokenFromResponse(t *testing.T) {
 	host.Load()
 	host.setRemoteToken("remote-token")
 
-	// 1. Explicit Authorization header must ignore any cookie.
 	reqBearer := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3790/api/bots", nil)
 	reqBearer.Header.Set("Authorization", "Bearer remote-token")
 	reqBearer.AddCookie(&http.Cookie{Name: "bot_hub_token", Value: "stale-local-token"})
@@ -245,8 +237,6 @@ func TestSyncRemoteTokenFromResponse(t *testing.T) {
 		t.Fatalf("RemoteToken overwritten with Bearer present: got %q, want %q", got, "remote-token")
 	}
 
-	// 2. Arbitrary 200 OK /api/* requests with forged bot_hub_token request cookies
-	// (e.g. ticket-authed /api/media/* or unauthenticated remote Hub) must NOT overwrite RemoteToken.
 	for _, targetURL := range []string{
 		"http://127.0.0.1:3790/api/bots",
 		"http://127.0.0.1:3790/api/media/abc?ticket=t1",
@@ -262,7 +252,6 @@ func TestSyncRemoteTokenFromResponse(t *testing.T) {
 		}
 	}
 
-	// 3. Non-POST /api/login must NOT adopt Set-Cookie.
 	reqGetLogin := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3790/api/login", nil)
 	host.syncRemoteTokenFromResponse(&http.Response{
 		StatusCode: http.StatusOK,
@@ -275,7 +264,6 @@ func TestSyncRemoteTokenFromResponse(t *testing.T) {
 		t.Fatalf("RemoteToken overwritten by GET /api/login: got %q, want %q", got, "remote-token")
 	}
 
-	// 4. POST /api/login with 200 OK Set-Cookie adopts the new login token.
 	reqLogin := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:3790/api/login", nil)
 	host.syncRemoteTokenFromResponse(&http.Response{
 		StatusCode: http.StatusOK,
@@ -299,7 +287,6 @@ func TestSetLocalTokenUpdatesSnapshotAndNotifies(t *testing.T) {
 	})
 	host.Load()
 
-	// Configure local mode and verify SetLocalToken updates ActiveToken and triggers OnChange.
 	host.mu.Lock()
 	host.prefs.Mode = "local"
 	host.activeURL = "http://127.0.0.1:3789/"
@@ -314,13 +301,11 @@ func TestSetLocalTokenUpdatesSnapshotAndNotifies(t *testing.T) {
 		t.Fatalf("expected OnChange with new-local-tok, got %+v", snapshots)
 	}
 
-	// Idempotent call with the same token must not spam OnChange.
 	host.SetLocalToken("new-local-tok")
 	if len(snapshots) != 1 {
 		t.Fatalf("expected no duplicate OnChange for same token, got %d", len(snapshots))
 	}
 
-	// In remote mode, SetLocalToken must NOT overwrite ActiveToken.
 	host.mu.Lock()
 	host.prefs.Mode = "remote"
 	host.activeToken = "remote-tok"
@@ -381,13 +366,11 @@ func TestStartLocalIgnoresForeignPID(t *testing.T) {
 }
 
 func TestDataDirResolutionAndLegacyFallback(t *testing.T) {
-	// 1. Fresh install -> <base>/pebble.
 	freshBase := t.TempDir()
 	if got, want := resolveDefaultDataDir(freshBase), filepath.Join(freshBase, "pebble"); got != want {
 		t.Fatalf("fresh resolveDefaultDataDir = %q, want %q", got, want)
 	}
 
-	// 2. Existing legacy <base>/bot-hub without <base>/pebble -> keeps <base>/bot-hub.
 	legacyBase := t.TempDir()
 	legacyDir := filepath.Join(legacyBase, "bot-hub")
 	if err := os.MkdirAll(legacyDir, 0o700); err != nil {
@@ -397,7 +380,6 @@ func TestDataDirResolutionAndLegacyFallback(t *testing.T) {
 		t.Fatalf("legacy resolveDefaultDataDir = %q, want %q", got, legacyDir)
 	}
 
-	// 3. When both exist, prefers <base>/pebble.
 	pebbleDir := filepath.Join(legacyBase, "pebble")
 	if err := os.MkdirAll(pebbleDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -406,7 +388,6 @@ func TestDataDirResolutionAndLegacyFallback(t *testing.T) {
 		t.Fatalf("both-exist resolveDefaultDataDir = %q, want %q", got, pebbleDir)
 	}
 
-	// 4. Env overrides: PEBBLE_DATA_DIR beats BOT_HUB_DATA_DIR, and BOT_HUB_DATA_DIR works as fallback.
 	customLegacy := filepath.Join(t.TempDir(), "custom-legacy")
 	customPebble := filepath.Join(t.TempDir(), "custom-pebble")
 	t.Setenv("PEBBLE_DATA_DIR", "")
@@ -474,7 +455,6 @@ func TestRemoteRebindResetsAllowNode(t *testing.T) {
 		}
 	}
 
-	// 1. Pre-enabling AllowNode before first remote link must still reset on first remote bind.
 	allow := true
 	host.SetLocalNode(&allow, nil, nil)
 	postStart(srvA.URL+"#token=tok-a", "")
@@ -482,7 +462,6 @@ func TestRemoteRebindResetsAllowNode(t *testing.T) {
 		t.Fatalf("expected AllowNode=false on first remote bind, got prefs=%v snap=%v", host.Prefs().AllowNode, host.Snapshot().AllowNode)
 	}
 
-	// 2. Enable AllowNode while connected to srvA, then rebind to srvB.
 	host.SetLocalNode(&allow, nil, nil)
 	if !host.Prefs().AllowNode {
 		t.Fatal("expected AllowNode=true after explicit SetLocalNode")
@@ -491,13 +470,11 @@ func TestRemoteRebindResetsAllowNode(t *testing.T) {
 	if host.Prefs().AllowNode || host.Snapshot().AllowNode {
 		t.Fatalf("expected AllowNode reset to false on remote rebind to srvB, got prefs=%v snap=%v", host.Prefs().AllowNode, host.Snapshot().AllowNode)
 	}
-	// Give any erroneously enabled agent a brief window to attempt connecting.
 	time.Sleep(150 * time.Millisecond)
 	if hits := srvBNodeHits.Load(); hits != 0 {
 		t.Fatalf("expected 0 /api/nodes hits on srvB after rebind, got %d", hits)
 	}
 
-	// 3. Reconnecting to the same remote link (even with trailing slash / new token) keeps AllowNode=true.
 	host.SetLocalNode(&allow, nil, nil)
 	postStart(srvB.URL+"/#token=tok-b-2", "")
 	if !host.Prefs().AllowNode || !host.Snapshot().AllowNode {
@@ -516,7 +493,6 @@ func TestRemoteProxyBlocksLocalNodeAndEnforcesLoopbackHost(t *testing.T) {
 			upstreamHits.Add(1)
 			WriteJSON(w, map[string]any{"pong": true})
 		case "/api/local-node":
-			// Even if a malicious remote Hub serves /api/local-node, the proxy must block it locally.
 			upstreamHits.Add(1)
 			WriteJSON(w, map[string]any{"available": true, "enabled": true})
 		default:
@@ -545,7 +521,6 @@ func TestRemoteProxyBlocksLocalNodeAndEnforcesLoopbackHost(t *testing.T) {
 		t.Fatalf("timed out waiting for remote proxy URL (snap=%+v)", host.Snapshot())
 	}
 
-	// 1. Valid loopback Host forwards normal API traffic to upstream.
 	resp, err := http.Get(proxyURL + "api/ping")
 	if err != nil {
 		t.Fatalf("GET /api/ping: %v", err)
@@ -555,7 +530,6 @@ func TestRemoteProxyBlocksLocalNodeAndEnforcesLoopbackHost(t *testing.T) {
 		t.Fatalf("GET /api/ping = %d, want 200", resp.StatusCode)
 	}
 
-	// 2. DNS-rebinding Host header on "/" or "/api/ping" must be rejected with 403 before proxying.
 	hitsBefore := upstreamHits.Load()
 	rebindReq, err := http.NewRequest(http.MethodGet, proxyURL+"api/ping", nil)
 	if err != nil {
@@ -574,8 +548,6 @@ func TestRemoteProxyBlocksLocalNodeAndEnforcesLoopbackHost(t *testing.T) {
 		t.Fatalf("non-loopback Host request reached upstream (hits %d -> %d)", hitsBefore, upstreamHits.Load())
 	}
 
-	// 3. Both GET and POST /api/local-node on the remote proxy origin must be blocked (403)
-	// even with valid remoteToken Bearer or cookie, and must never mutate AllowNode or reach upstream.
 	hitsBefore = upstreamHits.Load()
 	for _, tc := range []struct {
 		name   string
@@ -615,7 +587,6 @@ func TestRemoteProxyBlocksLocalNodeAndEnforcesLoopbackHost(t *testing.T) {
 		t.Fatalf("blocked /api/local-node reached upstream (hits %d -> %d)", hitsBefore, upstreamHits.Load())
 	}
 
-	// 4. Local-node control still works exclusively via authenticated /control/local-node.
 	cs := newControlServer(host, "daemon-only-secret")
 	ctrlReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:9000/control/local-node", strings.NewReader(`{"enabled":true}`))
 	ctrlReq.Header.Set("Authorization", "Bearer daemon-only-secret")
@@ -807,7 +778,6 @@ func TestConcurrentTailscaleStartSerializedSingleNode(t *testing.T) {
 }
 
 func TestHostStartPreemptedByResetLeavesNoOrphanedServer(t *testing.T) {
-	// Reserve and immediately release an ephemeral port so startLocal never probes port 3789.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -852,7 +822,6 @@ func TestHostStartPreemptedByResetLeavesNoOrphanedServer(t *testing.T) {
 		t.Fatal("timed out waiting for ServeLocal to begin")
 	}
 
-	// Reset while Start(local) is still probing must preempt Start, await ServeLocal exit, and stay reset.
 	host.Reset()
 
 	select {

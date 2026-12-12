@@ -14,7 +14,6 @@ enum MemoryKindConstants {
     }
 }
 
-/// Compact pill button safe inside `HubFormStyle` (overrides `HubRowButtonStyle`).
 struct MemoryChipButton: View {
     @Environment(\.palette) private var p
     var title: String
@@ -46,7 +45,6 @@ struct MemoryChipButton: View {
     }
 }
 
-/// Wrapping status filter pills (320pt narrow safe, never truncates).
 struct MemoryStatusFilterBar: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
@@ -96,7 +94,6 @@ struct MemoryStatusFilterBar: View {
     }
 }
 
-/// Collapsible `MEMORY.md` viewer and editor with line count indicator.
 struct MemoryIndexEditorBlock: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
@@ -210,7 +207,6 @@ struct MemoryIndexEditorBlock: View {
     }
 }
 
-/// Reusable vertical fields for creating or editing a memory item (320pt safe).
 struct MemoryEditorFormFields: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p

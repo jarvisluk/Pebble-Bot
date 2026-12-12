@@ -46,7 +46,6 @@ var managedIgnoreLines = []string{
 	"*.conflict-*",
 }
 
-// CheckpointResult summarizes a Git checkpoint commit/push run.
 type CheckpointResult struct {
 	Committed bool   `json:"committed"`
 	Pushed    bool   `json:"pushed"`
@@ -55,7 +54,6 @@ type CheckpointResult struct {
 	Message   string `json:"message,omitempty"`
 }
 
-// PullResult summarizes a Git checkpoint pull and portable apply run.
 type PullResult struct {
 	Pulled       bool     `json:"pulled"`
 	Branch       string   `json:"branch"`
@@ -64,7 +62,6 @@ type PullResult struct {
 	UpdatedBots  []string `json:"updatedBots,omitempty"`
 }
 
-// EnsureGitIgnore idempotently maintains the managed ignore block in projectRoot/.gitignore.
 func EnsureGitIgnore(projectRoot string) error {
 	if strings.TrimSpace(projectRoot) == "" {
 		return errors.New("projectRoot is required")
@@ -106,14 +103,10 @@ func EnsureGitIgnore(projectRoot string) error {
 	return os.WriteFile(p, []byte(updated), 0o644)
 }
 
-// CheckpointPush exports portable config, ensures .gitignore safety rules, commits
-// changes if any, and pushes to origin when configured.
 func CheckpointPush(ctx context.Context, cfg *config.HubConfig, hostID string) (CheckpointResult, error) {
 	return CheckpointPushWithExport(ctx, cfg, hostID, nil)
 }
 
-// CheckpointPushWithExport behaves like CheckpointPush, calling exportFn under
-// caller locks when provided instead of reading cfg directly.
 func CheckpointPushWithExport(ctx context.Context, cfg *config.HubConfig, hostID string, exportFn ExportPortableFunc) (CheckpointResult, error) {
 	if cfg == nil || strings.TrimSpace(cfg.ProjectRoot) == "" {
 		return CheckpointResult{}, errors.New("hub config with projectRoot is required")
@@ -187,15 +180,10 @@ func CheckpointPushWithExport(ctx context.Context, cfg *config.HubConfig, hostID
 	return res, nil
 }
 
-// CheckpointPull pulls the latest checkpoint from origin (if configured) and applies
-// config/portable.json plus workspace glue.
 func CheckpointPull(ctx context.Context, cfg *config.HubConfig) (PullResult, error) {
 	return CheckpointPullWithApply(ctx, cfg, nil)
 }
 
-// CheckpointPullWithApply behaves like CheckpointPull, routing config/portable.json
-// through applyFn (such as Hub.ApplyPortableBundle) when provided so live bot lanes
-// and schedules stay reconciled under Hub locks.
 func CheckpointPullWithApply(ctx context.Context, cfg *config.HubConfig, applyFn ApplyPortableFunc) (PullResult, error) {
 	if cfg == nil || strings.TrimSpace(cfg.ProjectRoot) == "" {
 		return PullResult{}, errors.New("hub config with projectRoot is required")
@@ -285,14 +273,12 @@ func CheckpointPullWithApply(ctx context.Context, cfg *config.HubConfig, applyFn
 func ensureGitRepo(ctx context.Context, root, branch, repoURL string) error {
 	if _, err := os.Stat(filepath.Join(root, ".git")); os.IsNotExist(err) {
 		if _, err := runGit(ctx, root, "init", "-b", branch); err != nil {
-			// Fallback for older git without -b
 			if _, err2 := runGit(ctx, root, "init"); err2 != nil {
 				return err2
 			}
 			_, _ = runGit(ctx, root, "checkout", "-B", branch)
 		}
 	}
-	// Ensure local committer identity exists so automated checkpoints never fail on fresh machines.
 	if name, err := runGit(ctx, root, "config", "--get", "user.name"); err != nil || strings.TrimSpace(name) == "" {
 		_, _ = runGit(ctx, root, "config", "user.name", "Pebble Sync")
 	}
@@ -379,12 +365,10 @@ func resolveRebaseConflicts(ctx context.Context, root string) (bool, error) {
 			}
 		}
 		if !isRebaseInProgress(root) {
-			// Resolved an autostash pop conflict outside rebase; unstage clean main file and drop stash.
 			_, _ = runGit(ctx, root, "reset", "HEAD")
 			_, _ = runGit(ctx, root, "stash", "drop")
 			return resolvedAny, nil
 		}
-		// If taking ours left no staged delta against upstream, skip the empty rebased commit.
 		if staged, sErr := hasStagedChanges(ctx, root); sErr == nil && !staged {
 			if _, skipErr := runGit(ctx, root, "rebase", "--skip"); skipErr == nil {
 				if !isRebaseInProgress(root) {

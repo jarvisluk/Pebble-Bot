@@ -26,7 +26,6 @@ func TestDesktopTargetsMachinesControlAndGridWS(t *testing.T) {
 	}`)
 	mux := srv.srv.Handler
 
-	// 1. GET /api/desktop/targets returns clusterActiveHostId & machines[] including peer host.
 	req := httptest.NewRequest(http.MethodGet, "/api/desktop/targets", nil)
 	req.Host = "127.0.0.1:3789"
 	req.Header.Set("Authorization", "Bearer tok")
@@ -47,7 +46,6 @@ func TestDesktopTargetsMachinesControlAndGridWS(t *testing.T) {
 		t.Fatalf("expected active host + peer host in machines[], got %+v", dirResp)
 	}
 
-	// 2. Control claim / conflict / force / release.
 	doJSON := func(method, path, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, bytes.NewBufferString(body))
 		r.Host = "127.0.0.1:3789"
@@ -74,7 +72,6 @@ func TestDesktopTargetsMachinesControlAndGridWS(t *testing.T) {
 		t.Fatalf("release c2 = %d: %s", r4.Code, r4.Body.String())
 	}
 
-	// 3. Multiplexed Grid WS subscribe + pause + resume.
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/desktop/grid/ws"
@@ -120,31 +117,26 @@ func TestClusterStatusReorderRemoveAndSyncConflicts(t *testing.T) {
 		return rr
 	}
 
-	// 1. Cluster status returns ordered hosts.
 	stRec := doReq(http.MethodGet, "/api/cluster/status", "")
 	if stRec.Code != http.StatusOK || !strings.Contains(stRec.Body.String(), `"Mac mini"`) {
 		t.Fatalf("GET /api/cluster/status = %d: %s", stRec.Code, stRec.Body.String())
 	}
 
-	// 2. Reorder swaps priority cleanly.
 	roRec := doReq(http.MethodPost, "/api/cluster/hosts/reorder", `{"hostIds":["mac-mini","`+h.HostID()+`"]}`)
 	if roRec.Code != http.StatusOK {
 		t.Fatalf("reorder = %d: %s", roRec.Code, roRec.Body.String())
 	}
 
-	// 3. Remove host without confirmLocalAuth is blocked with 403 local_auth_required.
 	rmFail := doReq(http.MethodPost, "/api/cluster/hosts/remove", `{"hostId":"mac-mini"}`)
 	if rmFail.Code != http.StatusForbidden || !strings.Contains(rmFail.Body.String(), `"local_auth_required"`) {
 		t.Fatalf("expected 403 local_auth_required, got %d: %s", rmFail.Code, rmFail.Body.String())
 	}
 
-	// 4. Remove host with confirmLocalAuth=true succeeds.
 	rmOK := doReq(http.MethodPost, "/api/cluster/hosts/remove", `{"hostId":"mac-mini","confirmLocalAuth":true}`)
 	if rmOK.Code != http.StatusOK {
 		t.Fatalf("remove with auth = %d: %s", rmOK.Code, rmOK.Body.String())
 	}
 
-	// 5. Sync conflicts list + resolve (keep_conflict).
 	wsDir := filepath.Join(h.Config().ProjectRoot, "workspaces", "ops")
 	_ = os.MkdirAll(wsDir, 0o755)
 	_ = os.WriteFile(filepath.Join(wsDir, "plan.md"), []byte("local version"), 0o644)
@@ -196,19 +188,16 @@ func TestDesktopViewerFocusAPI(t *testing.T) {
 		return rr
 	}
 
-	// Initially null.
 	rec := doReq(http.MethodGet, "/api/desktop/viewer?botId=alpha", "")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"viewerFocus":null`) {
 		t.Fatalf("initial viewer focus = %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// Report single-screen focus for alpha.
 	set1 := doReq(http.MethodPost, "/api/desktop/viewer", `{"clientId":"c1","botId":"alpha","mode":"single","target":"host:macbook-air","name":"MacBook Air"}`)
 	if set1.Code != http.StatusOK || !strings.Contains(set1.Body.String(), `"target":"host:macbook-air"`) {
 		t.Fatalf("set viewer focus = %d: %s", set1.Code, set1.Body.String())
 	}
 
-	// Report grid focus for beta from another client; alpha query still prefers alpha's focus.
 	set2 := doReq(http.MethodPost, "/api/desktop/viewer", `{"clientId":"c2","botId":"beta","mode":"grid","targets":["local","host:macbook-air"]}`)
 	if set2.Code != http.StatusOK || !strings.Contains(set2.Body.String(), `"mode":"grid"`) {
 		t.Fatalf("set grid viewer focus = %d: %s", set2.Code, set2.Body.String())
@@ -224,7 +213,6 @@ func TestDesktopViewerFocusAPI(t *testing.T) {
 		t.Fatalf("viewer?botId=beta = %d: %s", betaRec.Code, betaRec.Body.String())
 	}
 
-	// Clear c1 and verify alpha falls back to freshest active viewer (c2), then clear c2 -> null.
 	_ = doReq(http.MethodPost, "/api/desktop/viewer", `{"clientId":"c1","clear":true}`)
 	_ = doReq(http.MethodPost, "/api/desktop/viewer", `{"clientId":"c2","clear":true}`)
 	cleared := doReq(http.MethodGet, "/api/desktop/viewer?botId=alpha", "")

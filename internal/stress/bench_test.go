@@ -110,7 +110,6 @@ func BenchmarkScopedTokenLookup(b *testing.B) {
 
 func BenchmarkScopedTokenIssueAndRevoke(b *testing.B) {
 	h, botIDs, _ := setupBenchHub(b, 4)
-	// Pre-populate 128 live tokens to reflect realistic scan cost during IssueScopedToken.
 	for i := range 128 {
 		h.IssueScopedToken(hub.ScopedTokenClaims{
 			BotID:     botIDs[i%len(botIDs)],
@@ -253,7 +252,6 @@ func BenchmarkMemoryStoreHybridSearch(b *testing.B) {
 		b.Fatal(err)
 	}
 
-	// Warm query embedding cache for steady-state hybrid search measurement.
 	if _, err := memStore.Search(ctx, memory.SearchOpts{
 		Scope: memory.ScopeAll,
 		Query: "sqlite wal concurrency",
@@ -278,7 +276,6 @@ func BenchmarkMemoryStoreHybridSearch(b *testing.B) {
 	})
 
 	b.Run("CJKHybrid", func(b *testing.B) {
-		// Warm CJK query vector.
 		_, _ = memStore.Search(ctx, memory.SearchOpts{
 			Scope: memory.ScopeAll,
 			Query: "\u5206\u5e03\u5f0f\u8bb0\u5fc6\u68c0\u7d22",

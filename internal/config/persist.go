@@ -14,12 +14,10 @@ import (
 
 var persistFileMu sync.Mutex
 
-// ContainsEnvRef reports whether s contains a `${VAR}` environment variable reference.
 func ContainsEnvRef(s string) bool {
 	return envRefRe.MatchString(s)
 }
 
-// ExpandEnv expands `${VAR}` references in s using process environment variables.
 func ExpandEnv(s string) string {
 	return expandEnv(s)
 }
@@ -76,8 +74,6 @@ func ResolvePath(projectRoot, explicit string) (string, error) {
 	return "", fmt.Errorf("no config file found; create %s from config/bots.example.json", local)
 }
 
-// EnsureStarterConfig creates a minimal config/bots.json in projectRoot with a
-// single general-purpose assistant bot if none exists yet.
 func EnsureStarterConfig(projectRoot, preferredHarness string) (string, bool, error) {
 	path := filepath.Join(projectRoot, "config", "bots.json")
 	if _, err := os.Stat(path); err == nil {
@@ -388,8 +384,6 @@ func readRawAPIToken(configPath string) string {
 	return strings.TrimSpace(doc.HTTP.APIToken)
 }
 
-// RawAPITokenEnvRef returns the raw http.apiToken string if it contains an
-// unexpanded `${VAR}` environment reference, or empty string otherwise.
 func RawAPITokenEnvRef(configPath string) string {
 	tok := readRawAPIToken(configPath)
 	if envRefRe.MatchString(tok) {
@@ -398,8 +392,6 @@ func RawAPITokenEnvRef(configPath string) string {
 	return ""
 }
 
-// RawTailscaleAuthKeyEnvRef returns the raw http.tailscale.authKey string if it
-// contains an unexpanded `${VAR}` environment reference, or empty string otherwise.
 func RawTailscaleAuthKeyEnvRef(configPath string) string {
 	if configPath == "" {
 		return ""
@@ -419,8 +411,6 @@ func RawTailscaleAuthKeyEnvRef(configPath string) string {
 	return ""
 }
 
-// RawMemoryEmbedAPIKeyEnvRef returns the raw memory.embedding.apiKey string if
-// it contains an unexpanded `${VAR}` environment reference, or empty string otherwise.
 func RawMemoryEmbedAPIKeyEnvRef(configPath string) string {
 	if configPath == "" {
 		return ""
@@ -440,8 +430,6 @@ func RawMemoryEmbedAPIKeyEnvRef(configPath string) string {
 	return ""
 }
 
-// ReadAPIToken reads and expands http.apiToken from configPath (loading any
-// sibling .env file from its project root).
 func ReadAPIToken(configPath string) string {
 	tok := readRawAPIToken(configPath)
 	if tok == "" {
@@ -451,7 +439,6 @@ func ReadAPIToken(configPath string) string {
 	return strings.TrimSpace(expandEnv(tok))
 }
 
-// SaveLocal writes the current config into config/bots.json (never overwriting bots.example.json).
 func SaveLocal(cfg *HubConfig) (string, error) {
 	persistFileMu.Lock()
 	defer persistFileMu.Unlock()
@@ -464,9 +451,6 @@ func SaveLocal(cfg *HubConfig) (string, error) {
 		return "", err
 	}
 
-	// Re-read the on-disk config without env expansion so `${VAR}` references
-	// (tokens, secrets) stay as references instead of being persisted in plaintext.
-	// Existing bots keep their raw on-disk form; only newly created bots are appended.
 	if raw, err := os.ReadFile(cfg.ConfigPath); err == nil {
 		var onDisk HubConfig
 		if err := json.Unmarshal(raw, &onDisk); err == nil {
@@ -492,7 +476,6 @@ func SaveLocal(cfg *HubConfig) (string, error) {
 		}
 	}
 
-	// Fallback (no readable source file): store clean relative paths where possible.
 	toSave := *cfg
 	toSave.Bots = make([]BotConfig, len(cfg.Bots))
 	for i, b := range cfg.Bots {
@@ -518,8 +501,6 @@ func SaveLocal(cfg *HubConfig) (string, error) {
 	return writeConfigLocked(cfg, target, toSave)
 }
 
-// UpdateRaw applies fn to the on-disk config as written (`${VAR}`
-// references unexpanded) and saves it to config/bots.json.
 func UpdateRaw(cfg *HubConfig, fn func(raw *HubConfig) error) error {
 	persistFileMu.Lock()
 	defer persistFileMu.Unlock()

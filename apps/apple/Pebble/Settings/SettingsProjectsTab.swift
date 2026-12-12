@@ -208,8 +208,6 @@ struct SettingsProjectsTab: View {
         }
     }
 
-    // MARK: - List View Sections
-
     private var listOverviewSection: some View {
         Section {
             VStack(alignment: .leading, spacing: 10) {
@@ -437,8 +435,6 @@ struct SettingsProjectsTab: View {
         .padding(.vertical, 2)
     }
 
-    // MARK: - Sheets
-
     @ViewBuilder
     private func sheetView(for route: ProjectSheetRoute) -> some View {
         switch route {
@@ -511,15 +507,12 @@ struct SettingsProjectsTab: View {
         }
     }
 
-    // MARK: - Actions
-
     private func loadAll() async {
         error = ""
         async let n: Void? = try? hub.refreshNodes()
         do {
             _ = try await hub.refreshProjects()
         } catch let err as HubError where err.isUnsupportedCapability {
-            // Capability flag is updated by HubStore.refreshProjects.
         } catch {
             self.error = hub.projectErrorMessage(error)
         }

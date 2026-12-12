@@ -172,8 +172,6 @@ func TestPrivateBotLiveTurnStrippedForScopedPrincipal(t *testing.T) {
 		if strings.Contains(body, "secret-chunk") {
 			t.Fatalf("scoped status leaked private liveTurn text: %s", body)
 		}
-		// The running private bot's own liveTurn must be stripped; the status
-		// should not carry a liveTurn for "secret".
 		if idx := strings.Index(body, `"id":"secret"`); idx >= 0 {
 			segment := body[idx:]
 			if end := strings.Index(segment, `,{"id"`); end >= 0 {
@@ -231,8 +229,6 @@ func TestTaskEventsExcludeChunksFiltersInSQLBeforeLimit(t *testing.T) {
 	if _, err := store.CreateBotTask(task); err != nil {
 		t.Fatal(err)
 	}
-	// Insert >200 chunk rows BEFORE tool_use and message rows to prove SQL
-	// filters chunk rows BEFORE applying LIMIT 200.
 	for i := 0; i < 210; i++ {
 		if _, err := store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventChunk, map[string]any{"chunk": "c"}); err != nil {
 			t.Fatal(err)

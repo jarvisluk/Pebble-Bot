@@ -957,7 +957,6 @@ data class BotTaskEvent(
     val createdAt: String? = null,
 )
 
-// Response wrappers
 @Serializable data class BotsResp(val bots: List<BotStatus>? = null, val server: ServerInfo? = null)
 @Serializable data class MessagesResp(val messages: List<ChatMessage>? = null)
 @Serializable data class NodesResp(val nodes: List<NodeInfo>? = null)
@@ -1326,7 +1325,7 @@ data class WorkspaceFileContent(
     val size: Long = 0L,
     val modTime: String? = null,
     val mimeType: String = "application/octet-stream",
-    val kind: String = "binary", // "text" | "markdown" | "image" | "binary"
+    val kind: String = "binary",
     val content: String? = null,
     val truncated: Boolean? = null,
 )
@@ -1413,8 +1412,6 @@ data class UpdateStatus(
     val isApplying: Boolean
         get() = state == "downloading" || state == "verifying" || state == "waiting_idle" || state == "draining" || state == "restarting"
 }
-
-// MARK: Project Git History Sync
 
 @Serializable
 data class ProjectRelay(

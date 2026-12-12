@@ -13,7 +13,6 @@ func TestBuildTurnPromptIncludesCrossHostHandoff(t *testing.T) {
 	t.Parallel()
 	h := newTestHubForDesktop(t)
 
-	// Simulate messages synced from primary host into standby's SQLite store.
 	if _, err := h.store.ImportMessages([]state.SyncMessageRow{
 		{
 			MsgUID:    "uid_1",

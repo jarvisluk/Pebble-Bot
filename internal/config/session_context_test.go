@@ -40,7 +40,6 @@ func TestSessionContextConfigDefaultsMergeAndValidation(t *testing.T) {
 		t.Fatalf("expected explicit empty autoCompactHarnesses to disable all harnesses")
 	}
 
-	// Explicit 0 recentMessages must be preserved rather than defaulting to 16.
 	zeroSC := &SessionContextConfig{
 		AutoRotate:     boolPtr(false),
 		RecentMessages: intPtr(0),
@@ -52,7 +51,6 @@ func TestSessionContextConfigDefaultsMergeAndValidation(t *testing.T) {
 		t.Fatalf("EffectiveRecentMessages() = %d, want 0", got)
 	}
 
-	// Clamping on direct EffectiveRecentMessages calls.
 	if got := (&SessionContextConfig{RecentMessages: intPtr(-3)}).EffectiveRecentMessages(); got != 0 {
 		t.Fatalf("negative recentMessages clamped to %d, want 0", got)
 	}
@@ -60,7 +58,6 @@ func TestSessionContextConfigDefaultsMergeAndValidation(t *testing.T) {
 		t.Fatalf("oversized recentMessages clamped to %d, want %d", got, MaxSessionRecentMessages)
 	}
 
-	// Validation rejects out-of-range values.
 	invalidCases := []*SessionContextConfig{
 		{RecentMessages: intPtr(-1)},
 		{RecentMessages: intPtr(MaxSessionRecentMessages + 1)},
@@ -81,7 +78,6 @@ func TestSessionContextConfigDefaultsMergeAndValidation(t *testing.T) {
 		}
 	}
 
-	// Explicit empty AutoCompactHarnesses survives Merge and UpdateRaw JSON serialization.
 	mergedEmpty := (&SessionContextConfig{
 		AutoCompact:          boolPtr(true),
 		ContextWindowTokens:  250000,
@@ -103,7 +99,6 @@ func TestSessionContextConfigDefaultsMergeAndValidation(t *testing.T) {
 		t.Fatalf("expected ClearContextWindow to reset ContextWindowTokens to 0, got %+v", clearedWin)
 	}
 
-	// Bot override merges cleanly over hub defaults without aliasing.
 	hubCfg := &HubConfig{
 		SessionContext: &SessionContextConfig{
 			AutoRotate:       boolPtr(true),

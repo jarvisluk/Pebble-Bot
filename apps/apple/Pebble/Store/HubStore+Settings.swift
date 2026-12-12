@@ -1,8 +1,6 @@
 import Foundation
 
 extension HubStore {
-    // MARK: 设置
-
     @discardableResult
     func loadSettings(fresh: Bool = false) async throws -> SettingsData {
         let s: SettingsData = try await callAPI(fresh ? "/api/settings?fresh=1" : "/api/settings")
@@ -112,8 +110,6 @@ extension HubStore {
         return stats
     }
 
-    // MARK: Prompt Cache Windows
-
     @discardableResult
     func loadCacheWindows() async throws -> CacheWindowsResponse {
         let resp = try await performAPI { try await $0.loadCacheWindows() }
@@ -215,8 +211,6 @@ extension HubStore {
         let localized = t(key)
         return localized == key ? mode : localized
     }
-
-    // MARK: 更新检测
 
     func refreshUpdateStatus() async {
         guard !baseURL.isEmpty, supports("update.check") else { return }

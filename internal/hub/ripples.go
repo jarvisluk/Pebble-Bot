@@ -21,11 +21,8 @@ const (
 	defaultWatchdogTick  = 15 * time.Second
 )
 
-// ErrUnlandedWorktreeChanges indicates a Ripple member cannot be retired without force
-// because its isolated worktree contains unlanded changes.
 var ErrUnlandedWorktreeChanges = errors.New("worktree has unlanded changes")
 
-// UnlandedWorktreeChangesError carries structured diff details for HTTP 409 conflict responses.
 type UnlandedWorktreeChangesError struct {
 	Alias  string
 	Branch string
@@ -51,7 +48,6 @@ var (
 	rippleMentionRe = regexp.MustCompile(`(?:^|[^a-zA-Z0-9_@.-])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,23})`)
 )
 
-// RippleCreateRequest starts a new Ripple collaborative group under a Bot.
 type RippleCreateRequest struct {
 	BotID           string `json:"botId"`
 	Title           string `json:"title,omitempty"`
@@ -61,30 +57,28 @@ type RippleCreateRequest struct {
 	SetupCmd        string `json:"setupCmd,omitempty"`
 	MaxTurns        int    `json:"maxTurns,omitempty"`
 	StallTimeoutSec int    `json:"stallTimeoutSec,omitempty"`
-	OpenStage       *bool  `json:"openStage,omitempty"` // default true
+	OpenStage       *bool  `json:"openStage,omitempty"`
 }
 
-// RippleUpdateRequest updates a Ripple's metadata or lifecycle status.
 type RippleUpdateRequest struct {
 	Title                 *string `json:"title,omitempty"`
 	Goal                  *string `json:"goal,omitempty"`
-	Status                *string `json:"status,omitempty"` // active | paused | completed | cancelled
+	Status                *string `json:"status,omitempty"`
 	Summary               string  `json:"summary,omitempty"`
 	CleanupWorktrees      bool    `json:"cleanupWorktrees,omitempty"`
 	ForceCleanupWorktrees bool    `json:"forceCleanupWorktrees,omitempty"`
 }
 
-// RippleAddMembersRequest adds one named member or a numbered group to a Ripple.
 type RippleAddMembersRequest struct {
 	Alias          string   `json:"alias"`
-	Role           string   `json:"role,omitempty"` // worker (default) | verifier | reviewer
+	Role           string   `json:"role,omitempty"`
 	Brief          string   `json:"brief"`
-	Count          int      `json:"count,omitempty"` // >1 spawns <alias>-1..<alias>-<count>
-	Tasks          []string `json:"tasks,omitempty"` // per-slice briefs; spawns <alias>-1..<alias>-<len>
+	Count          int      `json:"count,omitempty"`
+	Tasks          []string `json:"tasks,omitempty"`
 	Harness        string   `json:"harness,omitempty"`
 	Model          string   `json:"model,omitempty"`
-	Isolation      string   `json:"isolation,omitempty"`    // current | worktree | temp_dir
-	IncludeDirty   *bool    `json:"includeDirty,omitempty"` // defaults to true when isolation=worktree
+	Isolation      string   `json:"isolation,omitempty"`
+	IncludeDirty   *bool    `json:"includeDirty,omitempty"`
 	Workdir        string   `json:"workdir,omitempty"`
 	SetupCmd       string   `json:"setupCmd,omitempty"`
 	DeviceID       string   `json:"deviceId,omitempty"`
@@ -92,16 +86,15 @@ type RippleAddMembersRequest struct {
 	ProjectID      string   `json:"projectId,omitempty"`
 	FromRef        string   `json:"fromRef,omitempty"`
 	PermissionMode string   `json:"permissionMode,omitempty"`
-	ForkFrom       string   `json:"forkFrom,omitempty"` // "coordinator" or an existing member alias
+	ForkFrom       string   `json:"forkFrom,omitempty"`
 	TimeoutSec     int      `json:"timeoutSec,omitempty"`
 }
 
-// RipplePostRequest posts a public message onto a Ripple's shared board.
 type RipplePostRequest struct {
-	AuthorKind           string         `json:"authorKind,omitempty"` // coordinator | worker | user | system
+	AuthorKind           string         `json:"authorKind,omitempty"`
 	AuthorID             string         `json:"authorId,omitempty"`
 	AuthorAlias          string         `json:"authorAlias,omitempty"`
-	Kind                 string         `json:"kind,omitempty"` // brief | update | question | review | decision | system
+	Kind                 string         `json:"kind,omitempty"`
 	Body                 string         `json:"body"`
 	Mentions             []string       `json:"mentions,omitempty"`
 	Attachments          map[string]any `json:"attachments,omitempty"`
@@ -110,12 +103,11 @@ type RipplePostRequest struct {
 	ExplicitMentionsOnly bool           `json:"-"`
 }
 
-// RippleModelSwitchRequest moves a waiting or quota-paused Ripple member onto a new model/harness.
 type RippleModelSwitchRequest struct {
 	Harness string `json:"harness,omitempty"`
 	Model   string `json:"model,omitempty"`
 	Reason  string `json:"reason,omitempty"`
-	Resume  *bool  `json:"resume,omitempty"` // defaults to true when member was paused_quota
+	Resume  *bool  `json:"resume,omitempty"`
 }
 
 func isReservedRippleAlias(alias string) bool {
@@ -235,7 +227,6 @@ func (h *Hub) broadcastRippleUpdated(rippleID string) {
 	})
 }
 
-// CreateRipple creates a new Ripple owned by req.BotID and optionally submits its Stage tab.
 func (h *Hub) CreateRipple(ctx context.Context, req RippleCreateRequest) (*state.Ripple, error) {
 	if h.isClosed() {
 		return nil, ErrHubClosed
@@ -391,7 +382,6 @@ func (h *Hub) CreateRipple(ctx context.Context, req RippleCreateRequest) (*state
 	return &hydrated, nil
 }
 
-// GetRipple returns a hydrated Ripple including its members, post count, and latest post.
 func (h *Hub) GetRipple(rippleID string) (*state.Ripple, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
@@ -407,7 +397,6 @@ func (h *Hub) GetRipple(rippleID string) (*state.Ripple, error) {
 	return &hydrated, nil
 }
 
-// ListRipples returns Ripples for botID (or all bots if botID is empty).
 func (h *Hub) ListRipples(botID string, filter state.RippleListFilter) ([]state.Ripple, error) {
 	if strings.TrimSpace(botID) != "" {
 		if _, ok := h.GetBot(botID); !ok {
@@ -428,7 +417,6 @@ func (h *Hub) ListRipples(botID string, filter state.RippleListFilter) ([]state.
 	return out, nil
 }
 
-// ListRipplePosts returns board posts for rippleID matching filter.
 func (h *Hub) ListRipplePosts(rippleID string, filter state.RipplePostFilter) ([]state.RipplePost, error) {
 	if h.store == nil {
 		return []state.RipplePost{}, nil
@@ -441,7 +429,6 @@ func (h *Hub) ListRipplePosts(rippleID string, filter state.RipplePostFilter) ([
 	return h.store.ListRipplePosts(rippleID, filter)
 }
 
-// UpdateRipple updates a Ripple's title, goal, or status (and retires/cancels members when closing).
 func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdateRequest) (*state.Ripple, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
@@ -557,7 +544,7 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 						if info, serr := os.Stat(m.WorktreePath); serr == nil && info.IsDir() {
 							n, derr := countGitWorktreeDirtyFilesStrict(cleanCtx, m.WorktreePath, m.BaseRef, taskBaseRefName(m.ID))
 							if derr != nil && n == 0 {
-								n = 1 // fail closed: never silently drop edits on inspection error
+								n = 1
 							}
 							dirty = n
 						} else if m.WorktreeBranch != "" && taskRepo != "" {
@@ -607,7 +594,6 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 				}
 
 			default:
-				// Current-isolation member: remove only hidden refs/pebble/* without touching user workspace files.
 				releaseOp, opErr := h.AcquireTaskOp(m.ID, "prune", true)
 				if opErr != nil {
 					continue
@@ -721,8 +707,6 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 		if doCleanup {
 			preservedDirty = cleanupMemberWorktrees(req.ForceCleanupWorktrees)
 		}
-		// Always remove the temporary target integration worktree directory on close
-		// while preserving TargetBranch so the user can checkout/merge/PR it cleanly.
 		cleanupTargetWorktree()
 
 		summary := strings.TrimSpace(req.Summary)
@@ -747,7 +731,6 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 		}
 		postPreservedDirtyNotice(preservedDirty)
 	} else if doCleanup && state.IsRippleTerminalStatus(r.Status) {
-		// Idempotent post-close worktree cleanup on an already-terminal Ripple.
 		preservedDirty := cleanupMemberWorktrees(req.ForceCleanupWorktrees)
 		cleanupTargetWorktree()
 		postPreservedDirtyNotice(preservedDirty)
@@ -762,7 +745,6 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 	return &hydrated, nil
 }
 
-// AddRippleMembers adds one named worker/verifier or a numbered shard group to an active Ripple.
 func (h *Hub) AddRippleMembers(ctx context.Context, rippleID string, req RippleAddMembersRequest) ([]state.BotTask, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
@@ -851,7 +833,6 @@ func (h *Hub) AddRippleMembers(ctx context.Context, rippleID string, req RippleA
 		return nil, errors.New("at least one member brief is required")
 	}
 
-	// Ensure aliases do not collide with active/waiting members in this Ripple or within this batch.
 	existing, _ := h.store.ListRippleMembers(r.ID)
 	taken := make(map[string]bool, len(existing)+len(specs))
 	for _, m := range existing {
@@ -866,7 +847,6 @@ func (h *Hub) AddRippleMembers(ctx context.Context, rippleID string, req RippleA
 		taken[sp.alias] = true
 	}
 
-	// Inherit project Workdir and SetupCmd from Ripple when omitted.
 	workdir := strings.TrimSpace(req.Workdir)
 	if workdir == "" {
 		workdir = strings.TrimSpace(r.Workdir)
@@ -876,8 +856,6 @@ func (h *Hub) AddRippleMembers(ctx context.Context, rippleID string, req RippleA
 		setupCmd = strings.TrimSpace(r.SetupCmd)
 	}
 
-	// Pre-validate device, permission mode, harness, workdir, and isolation BEFORE posting
-	// the public brief or spawning any shard so failures leave zero orphaned board posts or shards.
 	deviceID := strings.TrimSpace(req.DeviceID)
 	if deviceID == "" || strings.EqualFold(deviceID, "local") {
 		deviceID = "local"
@@ -963,14 +941,12 @@ func (h *Hub) AddRippleMembers(ctx context.Context, rippleID string, req RippleA
 		}
 	}
 
-	// Optional fork context from coordinator or an existing member.
 	forkContext := ""
 	forkFrom := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(req.ForkFrom, "@")))
 	if forkFrom != "" {
 		forkContext = h.buildRippleForkContext(r, forkFrom)
 	}
 
-	// Publish the public brief(s) on the Board first so every member sees assignments.
 	var briefMentions []string
 	if len(specs) > 1 && specs[0].groupName != "" {
 		briefMentions = []string{specs[0].groupName}
@@ -1047,7 +1023,6 @@ func (h *Hub) AddRippleMembers(ctx context.Context, rippleID string, req RippleA
 			TimeoutSec:     req.TimeoutSec,
 		})
 		if err != nil {
-			// Roll back any shards already spawned in this batch so partial shards never leak.
 			for _, prev := range spawned {
 				_, _ = h.CancelTask(prev.ID)
 				h.waitTaskRunStopped(prev.ID, 5*time.Second)
@@ -1182,7 +1157,6 @@ func (h *Hub) buildTaskHandoffSummaryExcluding(t state.BotTask, header string, e
 	return strings.Join(lines, "\n")
 }
 
-// PostRippleBoard appends a public post to a Ripple's board and wakes any mentioned members or coordinator.
 func (h *Hub) PostRippleBoard(ctx context.Context, rippleID string, req RipplePostRequest) (*state.RipplePost, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
@@ -1248,7 +1222,6 @@ func (h *Hub) PostRippleBoard(ctx context.Context, rippleID string, req RipplePo
 	} else {
 		mentions = parseRippleMentions(body, req.Mentions)
 	}
-	// Restrict @all to coordinator/user/system so workers cannot fan-out wake everyone uncontrollably.
 	if authorKind == state.RippleAuthorWorker {
 		filtered := make([]string, 0, len(mentions))
 		sawAll := false
@@ -1276,14 +1249,12 @@ func (h *Hub) PostRippleBoard(ctx context.Context, rippleID string, req RipplePo
 
 	hop := req.Hop
 	if authorKind == state.RippleAuthorWorker {
-		// Derive causal hop from the previous post if not explicitly set.
 		if hop == 0 {
 			if prev, err := h.store.LatestRipplePost(r.ID); err == nil && prev != nil && prev.AuthorKind == state.RippleAuthorWorker {
 				hop = prev.Hop + 1
 			}
 		}
 	} else {
-		// Human or coordinator posts reset the worker-to-worker ping-pong counter.
 		hop = 0
 	}
 
@@ -1303,9 +1274,6 @@ func (h *Hub) PostRippleBoard(ctx context.Context, rippleID string, req RipplePo
 		return nil, err
 	}
 
-	// Advance the author's read cursor only when no unread posts by other authors
-	// sit between the author's previous cursor and this new post, using field-scoped
-	// monotonic updates so concurrent status/worktree mutations are never clobbered.
 	if authorKind == state.RippleAuthorWorker && authorID != "" {
 		if t, found, _ := h.store.GetBotTask(authorID); found && post.Seq > t.LastReadSeq {
 			hasUnreadOther := false
@@ -1369,7 +1337,6 @@ func (h *Hub) routeRipplePostWakeups(ctx context.Context, r state.Ripple, post s
 		return
 	}
 
-	// Guardrail: worker ping-pong loop or turn budget reached -> escalate to coordinator instead of waking workers.
 	budgetExceeded := r.MaxTurns > 0 && r.TotalTurns >= r.MaxTurns
 	hopExceeded := post.AuthorKind == state.RippleAuthorWorker && post.Hop >= maxRipplePingPongHop
 	if budgetExceeded || hopExceeded {
@@ -1428,10 +1395,6 @@ func (h *Hub) routeRipplePostWakeups(ctx context.Context, r state.Ripple, post s
 		}
 		wokenTaskIDs[m.ID] = true
 
-		// Never advance m.LastReadSeq before consumption: enqueue a durable
-		// pending delivery and wake the worker (which advances LastReadSeq only
-		// after completing its turn). For quota-paused members, enqueue durably
-		// without waking until the coordinator switches their model/harness.
 		if m.Status == state.TaskStatusPausedQuota {
 			if _, err := h.store.EnqueueAgentDelivery(state.AgentDelivery{
 				TargetKind:  state.DeliveryTargetTask,
@@ -1518,7 +1481,6 @@ func (h *Hub) wakeRippleCoordinator(r state.Ripple, latest state.RipplePost) {
 	}
 }
 
-// GetRippleMemberDiff returns the git diff for a named member in a Ripple.
 func (h *Hub) GetRippleMemberDiff(ctx context.Context, rippleID, alias string) (*TaskDiffResult, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
@@ -1540,7 +1502,6 @@ func (h *Hub) GetRippleMemberDiff(ctx context.Context, rippleID, alias string) (
 	return h.GetTaskDiff(ctx, member.ID)
 }
 
-// SwitchRippleMemberModel switches a waiting or quota-paused member onto a new model (and optionally harness).
 func (h *Hub) SwitchRippleMemberModel(ctx context.Context, rippleID, alias string, req RippleModelSwitchRequest) (*state.BotTask, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
@@ -1572,7 +1533,6 @@ func (h *Hub) SwitchRippleMemberModel(ctx context.Context, rippleID, alias strin
 		}
 	}
 
-	// Pre-compute hub default model for newHarness outside tasksMu to preserve lock ordering.
 	defaultModelForNewHarness := ""
 	if newHarness != "" && newModel == "" {
 		h.lanesMu.RLock()
@@ -1624,8 +1584,6 @@ func (h *Hub) SwitchRippleMemberModel(ctx context.Context, rippleID, alias strin
 		if newHarness != "" && newHarness != member.Harness {
 			h.switchTaskHarnessBinding(&member, prevHarness, prevModel, newHarness)
 			if newModel == "" {
-				// Do not carry a stale model from the previous harness across harnesses;
-				// restore the new harness's last bound model if available, otherwise fall back to hub default.
 				member.Model = defaultModelForNewHarness
 				if incoming, found, err := h.store.GetHarnessBinding(state.HarnessBindingOwnerTask, member.ID, newHarness); err == nil && found && strings.TrimSpace(incoming.LastModel) != "" {
 					member.Model = strings.TrimSpace(incoming.LastModel)
@@ -1723,8 +1681,6 @@ func (h *Hub) completeRippleMemberAfterWorktreeRemoval(taskID, rippleID string) 
 	}
 }
 
-// LandRippleMember applies a Ripple member's isolated worktree changes into the main workspace
-// (or the Ripple's target branch integration worktree when configured).
 func (h *Hub) LandRippleMember(ctx context.Context, rippleID, alias string, removeWorktree bool) (*TaskLandResult, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
@@ -1745,8 +1701,6 @@ func (h *Hub) LandRippleMember(ctx context.Context, rippleID, alias string, remo
 	}
 	res, landErr := h.LandTask(ctx, member.ID, removeWorktree)
 
-	// LandTask already transitions idle/paused Ripple members to completed when removeWorktree=true;
-	// keep this call idempotent as a belt-and-suspenders guard.
 	if landErr == nil && removeWorktree {
 		h.completeRippleMemberAfterWorktreeRemoval(member.ID, r.ID)
 	}
@@ -1787,7 +1741,6 @@ func (h *Hub) LandRippleMember(ctx context.Context, rippleID, alias string, remo
 	return res, landErr
 }
 
-// RetireRippleMember permanently retires a Ripple member, guarding against unlanded worktree edits unless force=true.
 func (h *Hub) RetireRippleMember(ctx context.Context, rippleID, alias string, force bool) (*state.BotTask, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
@@ -1816,13 +1769,10 @@ func (h *Hub) RetireRippleMember(ctx context.Context, rippleID, alias string, fo
 	}
 	defer releaseOp()
 
-	// Re-read fresh member state under exclusive retire op.
 	if fresh, found, gerr := h.store.GetBotTask(member.ID); gerr == nil && found {
 		member = fresh
 	}
 
-	// Stop any actively running member BEFORE checking unlanded worktree diffs
-	// to eliminate TOCTOU races between a running writer and the diff check.
 	if !state.IsTaskTerminalStatus(member.Status) &&
 		member.Status != state.TaskStatusWaiting &&
 		member.Status != state.TaskStatusPausedQuota {
@@ -1837,8 +1787,6 @@ func (h *Hub) RetireRippleMember(ctx context.Context, rippleID, alias string, fo
 
 	if !force && !isRemoteAgentTask(member.Kind, member.DeviceID) &&
 		member.Isolation == state.TaskIsolationWorktree && member.WorktreePath != "" {
-		// Refresh checkpoint from the live worktree so post-turn edits are never missed;
-		// fail closed if either checkpointing or diffing errors.
 		if ckptErr := h.captureTaskCheckpoint(ctx, &member); ckptErr != nil {
 			return nil, fmt.Errorf("failed to inspect worktree changes for @%s before retire (pass force=true to override): %w", member.Alias, ckptErr)
 		}
@@ -1885,7 +1833,6 @@ func (h *Hub) RetireRippleMember(ctx context.Context, rippleID, alias string, fo
 		h.removeRemoteBridge(member.ID)
 	}
 
-	// Release retire op before invoking RollbackTask (which acquires exclusive "rollback" op).
 	releaseOp()
 
 	if !isRemoteAgentTask(member.Kind, member.DeviceID) &&
@@ -1915,8 +1862,6 @@ func (h *Hub) RetireRippleMember(ctx context.Context, rippleID, alias string, fo
 	return &member, nil
 }
 
-// --- Internal helpers called from tasks.go and hub.go ---
-
 func (h *Hub) shouldRippleMemberWait(rippleID string) bool {
 	if h.store == nil || strings.TrimSpace(rippleID) == "" {
 		return false
@@ -1945,8 +1890,6 @@ func (h *Hub) maybeAutoPostRippleWorkerOutput(task state.BotTask, output string,
 	if trimmed == "" || h.store == nil {
 		return
 	}
-	// Inspect board posts from turnStartBoardSeq onward (paging forward if needed)
-	// so Ripples with >200 historical posts still see posts created during this turn.
 	const pageLimit = 200
 	afterSeq := turnStartBoardSeq
 	for {
@@ -1957,10 +1900,10 @@ func (h *Hub) maybeAutoPostRippleWorkerOutput(task state.BotTask, output string,
 		for _, p := range posts {
 			if p.AuthorID == task.ID {
 				if turnStartBoardSeq > 0 {
-					return // worker explicitly posted on the board after this turn started
+					return
 				}
 				if ts, perr := time.Parse(time.RFC3339Nano, p.CreatedAt); perr == nil && !ts.Before(turnStartedAt) {
-					return // worker explicitly posted during this turn
+					return
 				}
 			}
 		}
@@ -2006,7 +1949,6 @@ func (h *Hub) startRippleWatchdog() {
 	}()
 }
 
-// checkStalledRipples inspects active ripples and nudges the coordinator once if all members are idle past stallTimeoutSec.
 func (h *Hub) checkStalledRipples() {
 	now := time.Now().UTC()
 	if h.nowFunc != nil {
@@ -2062,7 +2004,6 @@ func (h *Hub) checkStalledRipplesAt(now time.Time) {
 		if now.Sub(lastTime) < time.Duration(timeoutSec)*time.Second {
 			continue
 		}
-		// Avoid waking coordinator if the bot's main lane is already actively working.
 		if h.isBotLaneBusy(r.BotID) {
 			continue
 		}
@@ -2082,8 +2023,6 @@ func (h *Hub) checkStalledRipplesAt(now time.Time) {
 			Body:        fmt.Sprintf("@coordinator Watchdog notice: all %d active member(s) in Ripple **%s** have been idle for %ds (%d waiting, %d paused). Review progress, assign next steps, or close the Ripple.", hydrated.WaitingCount+hydrated.PausedCount, r.Title, timeoutSec, hydrated.WaitingCount, hydrated.PausedCount),
 		})
 		if perr == nil && post != nil {
-			// Record the newly appended stall post seq so the watchdog fires at most once
-			// until genuine new activity advances the board beyond post.Seq.
 			h.rippleMu.Lock()
 			if post.Seq > h.rippleStallNotified[r.ID] {
 				h.rippleStallNotified[r.ID] = post.Seq
@@ -2099,8 +2038,6 @@ func (h *Hub) cleanupBotRipplesAndWorktrees(botID, botWorkspace string) {
 	}
 	ctx := context.Background()
 
-	// 1. Cancel any active/paused Ripples for botID and remove temporary integration
-	//    worktree directories while preserving any user TargetBranch.
 	if ripples, err := h.store.ListRipples(botID, state.RippleListFilter{Limit: 200}); err == nil {
 		for _, r := range ripples {
 			if !state.IsRippleTerminalStatus(r.Status) {
@@ -2121,7 +2058,6 @@ func (h *Hub) cleanupBotRipplesAndWorktrees(botID, botWorkspace string) {
 		}
 	}
 
-	// 2. Cancel/settle any remaining non-terminal tasks (including standalone waiting/paused_quota tasks).
 	for _, st := range []string{
 		state.TaskStatusQueued,
 		state.TaskStatusRunning,
@@ -2141,8 +2077,6 @@ func (h *Hub) cleanupBotRipplesAndWorktrees(botID, botWorkspace string) {
 		}
 	}
 
-	// 3. Prune clean worktrees, terminal temp_dirs, branches, and current-isolation hidden refs
-	//    belonging to botID while preserving any dirty git worktrees.
 	var extraRepos []string
 	if ws := strings.TrimSpace(botWorkspace); ws != "" {
 		extraRepos = append(extraRepos, ws)
@@ -2172,7 +2106,6 @@ func buildCoordinatorDirectivePrompt(r state.Ripple, userGoal string) string {
 	}, "\n")
 }
 
-// ListActiveRippleMentions returns @alias mention candidates for any active Ripple on botID.
 func (h *Hub) ListActiveRippleMentions(botID string) []MentionCandidate {
 	if h.store == nil {
 		return nil
@@ -2240,7 +2173,6 @@ func (h *Hub) formatBotRipplesStatus(botID string) string {
 	return strings.Join(lines, "\n")
 }
 
-// ResolveRippleWorktreeDefault reports the default isolation for a role.
 func ResolveRippleWorktreeDefault(role string) string {
 	switch strings.ToLower(strings.TrimSpace(role)) {
 	case state.TaskRoleVerifier, state.TaskRoleReviewer:

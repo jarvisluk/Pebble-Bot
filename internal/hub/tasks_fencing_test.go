@@ -103,10 +103,8 @@ func TestRemoteTaskBridgeDropsStaleEventsAndAllowsLegacyZero(t *testing.T) {
 	bot := config.BotConfig{ID: "ops", Name: "Ops", Harness: "fake"}
 	bridge := newRemoteTaskBridge("tsk-bridge-1", "node-1", bot, config.PermissionModeAuto, 1)
 
-	// Advance turn context to dispatchSeq=2.
 	bridge.setTurnContext(bot, config.PermissionModeAuto, 2)
 
-	// Push stale events from dispatchSeq=1: ALL must be dropped without mutating state.
 	for _, stale := range []node.AgentEvent{
 		{TaskID: "tsk-bridge-1", DispatchSeq: 1, Type: node.AgentEventStatus, Status: "running"},
 		{TaskID: "tsk-bridge-1", DispatchSeq: 1, Type: node.AgentEventChunk, Chunk: "stale-chunk"},
@@ -123,13 +121,11 @@ func TestRemoteTaskBridgeDropsStaleEventsAndAllowsLegacyZero(t *testing.T) {
 		t.Fatalf("expected all stale events dropped, got %+v", popped)
 	}
 
-	// Legacy remote node event (DispatchSeq=0) MUST pass through for backward compatibility.
 	bridge.pushEvent(node.AgentEvent{
 		TaskID: "tsk-bridge-1",
 		Type:   node.AgentEventChunk,
 		Chunk:  "legacy-chunk",
 	})
-	// Current dispatchSeq=2 event MUST pass through.
 	bridge.pushEvent(node.AgentEvent{
 		TaskID:      "tsk-bridge-1",
 		DispatchSeq: 2,
@@ -174,7 +170,6 @@ func TestExecuteRemoteBotTaskTurnFencingEndToEnd(t *testing.T) {
 	}, "fake-remote-1 connected")
 	time.Sleep(20 * time.Millisecond)
 
-	// Turn 1: timeout after 1 second; verify StartAgentTask carries DispatchSeq=1 and CancelAgentTask carries DispatchSeq=1.
 	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:      "ops",
 		Prompt:     "turn 1 timeout",
@@ -198,7 +193,6 @@ func TestExecuteRemoteBotTaskTurnFencingEndToEnd(t *testing.T) {
 		t.Fatalf("expected turn 1 start with DispatchSeq=1, got %+v", start1)
 	}
 
-	// Wait for timeout cancel frame carrying DispatchSeq=1.
 	fCancel := readFakeNodeFrame(t, conn)
 	if fCancel.Type != node.FrameAgentCancel {
 		t.Fatalf("expected FrameAgentCancel on timeout, got %+v", fCancel)
@@ -211,13 +205,11 @@ func TestExecuteRemoteBotTaskTurnFencingEndToEnd(t *testing.T) {
 		t.Fatalf("expected cancel with DispatchSeq=1, got %+v", cancelReq)
 	}
 
-	// Wait for turn 1 to settle as failed.
 	failedTk, err := h.WaitTask(context.Background(), tk.ID)
 	if err != nil || failedTk.Status != state.TaskStatusFailed || failedTk.DispatchSeq != 1 {
 		t.Fatalf("expected failed turn 1 with DispatchSeq=1, got %+v err=%v", failedTk, err)
 	}
 
-	// Turn 2 via SendToTask: Hub bumps dispatch_seq to 2 and starts turn 2.
 	if _, err := h.SendToTask(context.Background(), tk.ID, "turn 2 retry"); err != nil {
 		t.Fatalf("SendToTask: %v", err)
 	}
@@ -239,7 +231,6 @@ func TestExecuteRemoteBotTaskTurnFencingEndToEnd(t *testing.T) {
 		t.Fatalf("expected turn 2 DispatchSeq=2, got %d", turn2Seq)
 	}
 
-	// Inject late stale events from turn 1 (DispatchSeq=1) right into active turn 2!
 	writeFakeNodeFrame(t, conn, node.FrameAgentEvent, node.AgentEvent{
 		TaskID:      tk.ID,
 		DispatchSeq: 1,
@@ -259,7 +250,6 @@ func TestExecuteRemoteBotTaskTurnFencingEndToEnd(t *testing.T) {
 		Text:        "STALE_TURN1_DONE",
 	})
 
-	// Now send legitimate turn 2 events (DispatchSeq=2).
 	writeFakeNodeFrame(t, conn, node.FrameAgentEvent, node.AgentEvent{
 		TaskID:      tk.ID,
 		DispatchSeq: 2,
@@ -287,7 +277,6 @@ func TestExecuteRemoteBotTaskTurnFencingEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected turn 2 final task: %+v", doneTk)
 	}
 
-	// Verify bot_task_events NEVER recorded STALE_TURN1_CHUNK or STALE_TURN1_ERROR.
 	evts, err := h.ListTaskEvents(tk.ID, 0, 100)
 	if err != nil {
 		t.Fatal(err)
@@ -307,7 +296,6 @@ func TestExecuteRemoteBotTaskTurnFencingEndToEnd(t *testing.T) {
 		t.Fatalf("expected FRESH_TURN2_CHUNK in bot_task_events, got %+v", evts)
 	}
 
-	// Verify SSE stream NEVER broadcast STALE_TURN1_CHUNK.
 drain:
 	for {
 		select {
@@ -359,7 +347,6 @@ func TestExecuteRemoteBotTaskTurnLegacyNodeZeroDispatchSeqCompat(t *testing.T) {
 		t.Fatalf("expected FrameAgentStart, got %+v", f)
 	}
 
-	// Legacy remote node omits dispatchSeq (zero value) on all emitted events.
 	writeFakeNodeFrame(t, conn, node.FrameAgentEvent, node.AgentEvent{
 		TaskID: tk.ID,
 		Type:   node.AgentEventStatus,
@@ -424,7 +411,6 @@ func TestRunBotTaskFencedWriteRejectsStaleCompletionFailureAndBumpsFollowUp(t *t
 		}
 		<-turnEntered
 
-		// Capture active run handle so we can wait deterministically for runBotTask to exit.
 		h.tasksMu.Lock()
 		run := h.taskRuns[tk.ID]
 		h.tasksMu.Unlock()
@@ -432,7 +418,6 @@ func TestRunBotTaskFencedWriteRejectsStaleCompletionFailureAndBumpsFollowUp(t *t
 			t.Fatal("expected active task run")
 		}
 
-		// Simulate a newer dispatch advancing dispatch_seq in SQLite while turn 1 is still in flight.
 		nextSeq, err := store.BumpBotTaskDispatchSeq(tk.ID)
 		if err != nil || nextSeq != 2 {
 			t.Fatalf("expected BumpBotTaskDispatchSeq=2, got %d err=%v", nextSeq, err)
@@ -446,7 +431,6 @@ func TestRunBotTaskFencedWriteRejectsStaleCompletionFailureAndBumpsFollowUp(t *t
 			t.Fatalf("UpdateBotTaskFenced seq=2: updated=%v err=%v", updated, uErr)
 		}
 
-		// Drain earlier task_created / task_updated events before releasing stale turn 1.
 	drainBefore:
 		for {
 			select {
@@ -456,7 +440,6 @@ func TestRunBotTaskFencedWriteRejectsStaleCompletionFailureAndBumpsFollowUp(t *t
 			}
 		}
 
-		// Release stale turn 1 and wait for its goroutine to exit.
 		close(releaseTurn)
 		select {
 		case <-run.done:
@@ -464,7 +447,6 @@ func TestRunBotTaskFencedWriteRejectsStaleCompletionFailureAndBumpsFollowUp(t *t
 			t.Fatal("timed out waiting for fenced runBotTask to exit")
 		}
 
-		// DB MUST retain newer dispatch's state (running, output="newer-dispatch-output", dispatch_seq=2).
 		after, ok, err := store.GetBotTask(tk.ID)
 		if err != nil || !ok {
 			t.Fatalf("GetBotTask after fenced exit: ok=%v err=%v", ok, err)
@@ -476,7 +458,6 @@ func TestRunBotTaskFencedWriteRejectsStaleCompletionFailureAndBumpsFollowUp(t *t
 			t.Fatal("stale fenced turn must not invoke OnFinished")
 		}
 
-		// Verify no stale task_completed SSE broadcast occurred.
 	drainAfter:
 		for {
 			select {
@@ -489,7 +470,6 @@ func TestRunBotTaskFencedWriteRejectsStaleCompletionFailureAndBumpsFollowUp(t *t
 			}
 		}
 
-		// Verify no stale assistant message or completed status event was appended.
 		evts, err := store.ListBotTaskEvents(tk.ID, 0, 50)
 		if err != nil {
 			t.Fatal(err)
@@ -613,7 +593,6 @@ func TestRunBotTaskFencedWriteRejectsStaleCompletionFailureAndBumpsFollowUp(t *t
 		}
 		<-turn1Entered
 
-		// Queue follow-up while turn 1 is still active.
 		if _, err := h.SendToTask(context.Background(), tk.ID, "follow-up prompt"); err != nil {
 			t.Fatalf("SendToTask queued: %v", err)
 		}

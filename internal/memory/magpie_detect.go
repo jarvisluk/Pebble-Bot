@@ -56,7 +56,6 @@ func cloneMagpieStatus(st MagpieStatus) MagpieStatus {
 	return st
 }
 
-// DefaultMagpieConfigDir returns ~/.config/magpie.
 func DefaultMagpieConfigDir() string {
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
@@ -65,7 +64,6 @@ func DefaultMagpieConfigDir() string {
 	return filepath.Join(home, ".config", "magpie")
 }
 
-// DetectMagpieMemory inspects the local Magpie Memory installation with TTL caching.
 func (s *Store) DetectMagpieMemory(ctx context.Context) MagpieStatus {
 	_ = ctx
 	dir := ""
@@ -86,15 +84,11 @@ func (s *Store) DetectMagpieMemory(ctx context.Context) MagpieStatus {
 	return detectMagpieMemoryDir(dir, explicitDir)
 }
 
-// externalMemoryPresence describes whether a harness already has an external
-// memory MCP provider injected on the host.
 type externalMemoryPresence struct {
 	Detected bool
 	Provider string
 }
 
-// detectExternalMemoryForHarness checks registered external memory compatibility
-// adapters (currently optional Magpie Memory MCP) for harnessKind.
 func (s *Store) detectExternalMemoryForHarness(ctx context.Context, harnessKind string) externalMemoryPresence {
 	if s.HarnessHasMagpieMemory(ctx, harnessKind) {
 		return externalMemoryPresence{Detected: true, Provider: "magpie"}
@@ -102,23 +96,19 @@ func (s *Store) detectExternalMemoryForHarness(ctx context.Context, harnessKind 
 	return externalMemoryPresence{}
 }
 
-// HarnessHasMagpieMemory reports whether Magpie injects magpie-memory MCP into harnessKind.
 func (s *Store) HarnessHasMagpieMemory(ctx context.Context, harnessKind string) bool {
 	return s.DetectMagpieMemory(ctx).HarnessHasMagpieMemory(harnessKind)
 }
 
-// DetectMagpieMemory detects local Magpie Memory state in the default ~/.config/magpie directory.
 func DetectMagpieMemory(ctx context.Context) MagpieStatus {
 	_ = ctx
 	return detectMagpieMemoryDir(DefaultMagpieConfigDir(), false)
 }
 
-// DetectMagpieMemoryInDir detects Magpie Memory state in an explicit config directory.
 func DetectMagpieMemoryInDir(configDir string) MagpieStatus {
 	return detectMagpieMemoryDir(strings.TrimSpace(configDir), true)
 }
 
-// HarnessHasMagpieMemory reports whether harnessKind is among Magpie's injected harnesses.
 func (m MagpieStatus) HarnessHasMagpieMemory(harnessKind string) bool {
 	if !m.Installed || len(m.InjectedHarnesses) == 0 {
 		return false

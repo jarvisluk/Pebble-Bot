@@ -28,8 +28,6 @@ func repoRoot(t *testing.T) string {
 	}
 }
 
-// stripCommentsLineByLine removes // and /* ... */ comments while preserving string literals.
-// Lines containing "nativecheck:allow" are cleared so intentional exceptions are explicitly opt-in.
 func stripCommentsLineByLine(src string) []string {
 	lines := strings.Split(src, "\n")
 	out := make([]string, len(lines))
@@ -141,8 +139,6 @@ func walkSourceFiles(t *testing.T, root, relDir, ext string) []string {
 	return files
 }
 
-// applePlatformShellFiles lists platform-abstraction, primitive, app-shell, hardware/OS-bridge,
-// and non-UI model/store files where #if os(...) or shell-level SwiftUI containers belong.
 var applePlatformShellFiles = map[string]bool{
 	"apps/apple/Pebble/API.swift":                  true,
 	"apps/apple/Pebble/ComposerStyles.swift":       true,
@@ -172,12 +168,9 @@ func isApplePlatformOrShellFile(rel string) bool {
 	return strings.HasPrefix(rel, "apps/apple/Pebble/Store/")
 }
 
-// allowedBusinessViewOSCapabilitySymbols enumerates the narrow, non-layout OS SDK capability
-// symbols that are permitted inside #if os(...) blocks in specific existing business views.
-// Any UI/layout #if os(...) branch in these or any other business view will still fail the gate.
 var allowedBusinessViewOSCapabilitySymbols = map[string][]string{
-	"apps/apple/Pebble/Chat/ChatComposerView.swift":    {"PhotosUI", "PhotosPickerItem", ".photosPicker", "showPhotoPicker"},
-	"apps/apple/Pebble/Chat/MessageBubble.swift":       {"ShareSheet", "NSSavePanel"},
+	"apps/apple/Pebble/Chat/ChatComposerView.swift":       {"PhotosUI", "PhotosPickerItem", ".photosPicker", "showPhotoPicker"},
+	"apps/apple/Pebble/Chat/MessageBubble.swift":          {"ShareSheet", "NSSavePanel"},
 	"apps/apple/Pebble/Settings/SettingsGeneralTab.swift": {".ephemeral"},
 }
 
@@ -210,7 +203,6 @@ func checkAppleBusinessViewIfOS(rel, src string) []string {
 		if !reIfOS.MatchString(line) {
 			continue
 		}
-		// Inspect the active branch body up to the matching #else / #endif.
 		blockLines := collectPreprocessorBranch(lines, i)
 		if matchesAnySymbol(blockLines, allowedSyms) {
 			continue
@@ -265,7 +257,6 @@ func checkAppleNoSidebarListStyle(rel, src string) []string {
 	return violations
 }
 
-// braceBlockEnd returns the inclusive line index where the brace block starting at startLine closes.
 func braceBlockEnd(lines []string, startLine int) int {
 	depth := 0
 	opened := false
@@ -285,7 +276,6 @@ func braceBlockEnd(lines []string, startLine int) int {
 				}
 			}
 		}
-		// Stop searching if the opening brace did not appear within a few lines.
 		if !opened && i-startLine >= 4 {
 			return startLine
 		}
@@ -293,8 +283,6 @@ func braceBlockEnd(lines []string, startLine int) int {
 	return len(lines) - 1
 }
 
-// allowedLegacySheetNavigationStack lists existing single-purpose modal wrappers on HEAD that
-// predate full HubSheetScaffold migration so new regressions are still blocked immediately.
 var allowedLegacySheetNavigationStack = map[string]string{
 	"apps/apple/Pebble/ChatView.swift": "CollabSheetView",
 }
@@ -303,7 +291,6 @@ func checkAppleSheetAndToolbarPrimitives(rel, src string) []string {
 	lines := stripCommentsLineByLine(src)
 	var violations []string
 
-	// 1. SheetToolbar is banned across all Apple Swift files.
 	for i, line := range lines {
 		if reSheetToolbar.MatchString(line) {
 			violations = append(violations, fmt.Sprintf("%s:%d: forbidden SheetToolbar: %s", rel, i+1, strings.TrimSpace(line)))
@@ -314,8 +301,6 @@ func checkAppleSheetAndToolbarPrimitives(rel, src string) []string {
 		return violations
 	}
 
-	// 2. Check .sheet / .inspector / .popover closures in business views for bare NavigationStack
-	//    and fake .buttonStyle(.plain) + Capsule background buttons.
 	flaggedLines := make(map[int]bool)
 	for i, line := range lines {
 		if reSheetContainer.MatchString(line) {
@@ -367,10 +352,10 @@ func findFakeCapsulePlainButtons(rel string, lines []string, start, end int, fla
 }
 
 var appleFontSizeExemptFiles = map[string]bool{
-	"apps/apple/Pebble/Platform.swift":                true, // Defines AppFont constants.
+	"apps/apple/Pebble/Platform.swift":                true,
 	"apps/apple/Pebble/Theme.swift":                   true,
-	"apps/apple/Pebble/Markdown/MarkdownInline.swift": true, // Custom-drawn Markdown AttributedString spans (DESIGN.md §10).
-	"apps/apple/Pebble/Markdown/MarkdownMath.swift":   true, // Custom-drawn math renderer (DESIGN.md §10).
+	"apps/apple/Pebble/Markdown/MarkdownInline.swift": true,
+	"apps/apple/Pebble/Markdown/MarkdownMath.swift":   true,
 }
 
 func checkAppleHardcodedFontSizes(rel, src string) []string {
@@ -387,7 +372,6 @@ func checkAppleHardcodedFontSizes(rel, src string) []string {
 			}
 			sizeVal, err := strconv.ParseFloat(m[1], 64)
 			if err == nil && sizeVal >= 24 && isPrecededBySFSymbolIcon(lines, i) {
-				// Intentional large empty-state / hero SF Symbol icon.
 				continue
 			}
 			violations = append(violations, fmt.Sprintf("%s:%d: hardcoded Apple font size %s (use AppFont constants): %s", rel, i+1, m[1], strings.TrimSpace(line)))
@@ -410,7 +394,7 @@ func isPrecededBySFSymbolIcon(lines []string, idx int) bool {
 }
 
 var androidFontSizeExemptFiles = map[string]bool{
-	"apps/android/app/src/main/java/ai/pebble/android/ui/theme/Theme.kt": true, // Defines PebbleFont constants.
+	"apps/android/app/src/main/java/ai/pebble/android/ui/theme/Theme.kt": true,
 }
 
 func checkAndroidHardcodedFontSizes(rel, src string) []string {
@@ -534,7 +518,6 @@ func TestNativeNoHardcodedFontSizes(t *testing.T) {
 func TestNativeCheckMatchersCatchRegressions(t *testing.T) {
 	t.Parallel()
 
-	// 1. UI-level #if os(...) caught in business views, allowed in Platform.swift or with nativecheck:allow.
 	if got := checkAppleBusinessViewIfOS("apps/apple/Pebble/BotListView.swift", "#if os(macOS)\nText(\"mac\")\n#endif\n"); len(got) != 1 {
 		t.Fatalf("expected 1 #if os violation in BotListView.swift, got %v", got)
 	}
@@ -548,12 +531,10 @@ func TestNativeCheckMatchersCatchRegressions(t *testing.T) {
 		t.Fatalf("expected nativecheck:allow opt-in to pass, got %v", got)
 	}
 
-	// 2. .listStyle(.sidebar) caught.
 	if got := checkAppleNoSidebarListStyle("apps/apple/Pebble/BotListView.swift", "List { }.listStyle(.sidebar)\n"); len(got) != 1 {
 		t.Fatalf("expected .listStyle(.sidebar) violation, got %v", got)
 	}
 
-	// 3. SheetToolbar, bare NavigationStack inside .sheet, and fake Capsule .buttonStyle(.plain) in toolbar caught.
 	if got := checkAppleSheetAndToolbarPrimitives("apps/apple/Pebble/CreateBotView.swift", "SheetToolbar(title: \"x\")\n"); len(got) != 1 {
 		t.Fatalf("expected SheetToolbar violation, got %v", got)
 	}
@@ -566,7 +547,6 @@ func TestNativeCheckMatchersCatchRegressions(t *testing.T) {
 		t.Fatalf("expected fake capsule toolbar button violation, got %v", got)
 	}
 
-	// 4. Hardcoded Apple and Android font sizes caught; large empty-state SF symbols & lineHeight allowed.
 	if got := checkAppleHardcodedFontSizes("apps/apple/Pebble/BotListView.swift", "Text(\"hi\").font(.system(size: 14))\n"); len(got) != 1 {
 		t.Fatalf("expected Apple hardcoded font size violation, got %v", got)
 	}

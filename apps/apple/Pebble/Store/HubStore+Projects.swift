@@ -1,8 +1,6 @@
 import Foundation
 
 extension HubStore {
-    // MARK: - Project Git History Sync
-
     var projectsSupported: Bool {
         supports("projects")
     }

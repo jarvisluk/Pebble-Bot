@@ -38,7 +38,6 @@ func TestRemoteProxyOriginGuardAndRewrite(t *testing.T) {
 	}
 	handler := newRemoteProxyHandler(upstreamURL, http.DefaultTransport, nil)
 
-	// 1. Valid loopback Origin matching r.Host is allowed and rewritten to upstream scheme://host.
 	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3790/api/meta", nil)
 	req.Host = "127.0.0.1:3790"
 	req.Header.Set("Origin", "http://127.0.0.1:3790")
@@ -54,7 +53,6 @@ func TestRemoteProxyOriginGuardAndRewrite(t *testing.T) {
 		t.Fatalf("upstream Host = %q, want %q", got, upstreamURL.Host)
 	}
 
-	// 2. Empty Origin (native Apple/Android clients) passes through WITHOUT synthetic Origin header.
 	reqNative := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3790/api/meta", nil)
 	reqNative.Host = "127.0.0.1:3790"
 	recNative := httptest.NewRecorder()
@@ -66,7 +64,6 @@ func TestRemoteProxyOriginGuardAndRewrite(t *testing.T) {
 		t.Fatalf("expected no synthetic Origin header when client omitted Origin, got %q", seenOrigin.Load().(string))
 	}
 
-	// 3. Cross-origin and non-http(s) Origins are rejected with 403 before reaching upstream.
 	hitsBeforeReject := upstreamHits.Load()
 	rejectedOrigins := []struct {
 		name   string
@@ -104,7 +101,6 @@ func TestRemoteProxyOriginGuardAndRewrite(t *testing.T) {
 		t.Fatalf("rejected cross-origin requests reached upstream: hits increased from %d to %d", hitsBeforeReject, got)
 	}
 
-	// 4. Non-loopback Host header remains blocked with 403 invalid host.
 	rRebind := httptest.NewRequest(http.MethodGet, "http://evil.example/api/meta", nil)
 	rRebind.Host = "evil.example"
 	wRebind := httptest.NewRecorder()
@@ -113,7 +109,6 @@ func TestRemoteProxyOriginGuardAndRewrite(t *testing.T) {
 		t.Fatalf("DNS rebinding status = %d body=%s, want 403 invalid host", wRebind.Code, wRebind.Body.String())
 	}
 
-	// 5. /api/local-node remains forbidden on remote proxy.
 	rLocalNode := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:3790/api/local-node", nil)
 	rLocalNode.Host = "127.0.0.1:3790"
 	wLocalNode := httptest.NewRecorder()
@@ -126,7 +121,6 @@ func TestRemoteProxyOriginGuardAndRewrite(t *testing.T) {
 func TestRemoteProxyWebSocketOriginCSWSH(t *testing.T) {
 	t.Parallel()
 
-	// Upstream mimics Hub HTTPServer.guard: rejects any non-empty Origin whose Host != r.Host.
 	var lastUpstreamOrigin atomic.Value
 	upstreamWS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
@@ -170,7 +164,6 @@ func TestRemoteProxyWebSocketOriginCSWSH(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// 1. Browser WebSocket with matching loopback Origin succeeds and upstream sees rewritten Origin.
 	conn, resp, err := websocket.Dial(ctx, wsEndpoint, &websocket.DialOptions{
 		HTTPHeader: http.Header{"Origin": []string{"http://" + proxyURL.Host}},
 	})
@@ -189,7 +182,6 @@ func TestRemoteProxyWebSocketOriginCSWSH(t *testing.T) {
 		t.Fatalf("upstream WS saw Origin=%q, want %q", upOrigin, upstreamURL.Scheme+"://"+upstreamURL.Host)
 	}
 
-	// 2. Native WebSocket without Origin succeeds and upstream sees empty Origin (no synthetic header).
 	connNative, respNative, err := websocket.Dial(ctx, wsEndpoint, nil)
 	if err != nil {
 		t.Fatalf("native WS dial without Origin failed (resp=%v): %v", respNative, err)
@@ -199,7 +191,6 @@ func TestRemoteProxyWebSocketOriginCSWSH(t *testing.T) {
 		t.Fatalf("upstream WS saw synthetic Origin=%q for native client, want empty", upOrigin)
 	}
 
-	// 3. Cross-origin CSWSH WebSocket upgrade is rejected with 403.
 	_, respEvil, err := websocket.Dial(ctx, wsEndpoint, &websocket.DialOptions{
 		HTTPHeader: http.Header{"Origin": []string{"https://evil.example"}},
 	})
@@ -214,8 +205,6 @@ func TestRemoteProxyWebSocketOriginCSWSH(t *testing.T) {
 func TestRemoteProxyTailcatUpstreamNilPreservesOriginSemantics(t *testing.T) {
 	t.Parallel()
 
-	// When upstream == nil (tailcat mode), valid loopback Origin is preserved as-is,
-	// empty Origin stays empty, and cross-origin is rejected before transport.
 	var seenOrigin string
 	var seenOriginPresent bool
 	rt := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
@@ -227,7 +216,6 @@ func TestRemoteProxyTailcatUpstreamNilPreservesOriginSemantics(t *testing.T) {
 	})
 	h := newRemoteProxyHandler(nil, rt, nil)
 
-	// Valid same-origin loopback
 	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3790/api/meta", nil)
 	req.Host = "127.0.0.1:3790"
 	req.Header.Set("Origin", "http://127.0.0.1:3790")
@@ -237,7 +225,6 @@ func TestRemoteProxyTailcatUpstreamNilPreservesOriginSemantics(t *testing.T) {
 		t.Fatalf("tailcat valid Origin: status=%d seenOrigin=%q", rec.Code, seenOrigin)
 	}
 
-	// Empty origin stays absent
 	reqEmpty := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3790/api/meta", nil)
 	reqEmpty.Host = "127.0.0.1:3790"
 	recEmpty := httptest.NewRecorder()
@@ -246,7 +233,6 @@ func TestRemoteProxyTailcatUpstreamNilPreservesOriginSemantics(t *testing.T) {
 		t.Fatalf("tailcat empty Origin: status=%d seenOriginPresent=%v", recEmpty.Code, seenOriginPresent)
 	}
 
-	// Cross-origin rejected 403
 	reqBad := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3790/api/meta", nil)
 	reqBad.Host = "127.0.0.1:3790"
 	reqBad.Header.Set("Origin", "https://evil.example")

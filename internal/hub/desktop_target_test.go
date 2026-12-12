@@ -74,7 +74,6 @@ func TestActiveDesktopTargetLifecycle(t *testing.T) {
 	t.Parallel()
 	h := newTestHubForDesktop(t)
 
-	// Default stays "local" even when a remote node connects.
 	cancelFilesOnly := startFakeNodePoll(t, h, "macbook-ro", "MacBook RO", []string{node.PermFiles, node.PermExec})
 	defer cancelFilesOnly()
 
@@ -82,12 +81,10 @@ func TestActiveDesktopTargetLifecycle(t *testing.T) {
 		t.Fatalf("expected default local target, got %+v", got)
 	}
 
-	// Reject switching to a node without desktop permission.
 	if _, err := h.SetActiveDesktopTarget("macbook-ro", time.Minute); err == nil {
 		t.Fatalf("expected error switching to node without desktop permission")
 	}
 
-	// Connect a node with desktop permission and switch to it.
 	cancelMB := startFakeNodePoll(t, h, "macbook", "MacBook Pro", []string{node.PermFiles, node.PermExec, node.PermDesktop})
 	defer cancelMB()
 
@@ -99,7 +96,6 @@ func TestActiveDesktopTargetLifecycle(t *testing.T) {
 		t.Fatalf("unexpected active target snapshot: %+v", snap)
 	}
 
-	// Wait for TTL expiry and verify automatic fallback to "local".
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
 		if h.ActiveDesktopTarget().Target == "local" {
@@ -111,7 +107,6 @@ func TestActiveDesktopTargetLifecycle(t *testing.T) {
 		t.Fatalf("expected fallback to local after TTL, got %+v", got)
 	}
 
-	// Switch again and verify Disconnect forces immediate fallback to "local".
 	if _, err := h.SetActiveDesktopTarget("macbook", time.Minute); err != nil {
 		t.Fatalf("SetActiveDesktopTarget(macbook) error: %v", err)
 	}
@@ -129,12 +124,8 @@ type desktopTestHarness struct {
 	delay   time.Duration
 	active  atomic.Int32
 	maxConc atomic.Int32
-	// enterCh (optional) receives one value per RunTurn entry so a test can wait
-	// for turns to overlap deterministically instead of relying on wall-clock sleeps.
 	enterCh chan struct{}
-	// holdCh (optional) blocks each turn until closed, keeping concurrent turns
-	// observably overlapped regardless of scheduler load.
-	holdCh chan struct{}
+	holdCh  chan struct{}
 }
 
 func (f *desktopTestHarness) Kind() string                             { return "desktest" }
@@ -202,7 +193,6 @@ func TestPerBotDesktopBindingOfflineProtectionAndConcurrency(t *testing.T) {
 	h := New(cfg, store, msgStore, reg)
 	defer h.Close()
 
-	// Offline bound target must return ErrBoundDesktopOffline (never silently fall back to local).
 	if _, err := h.ResolveBotDesktopTarget("bot-a", ""); !errors.Is(err, ErrBoundDesktopOffline) {
 		t.Fatalf("expected ErrBoundDesktopOffline for offline bound node, got %v", err)
 	}
@@ -210,7 +200,6 @@ func TestPerBotDesktopBindingOfflineProtectionAndConcurrency(t *testing.T) {
 		t.Fatalf("expected RunDesktopTask to fail with ErrBoundDesktopOffline, got %v", err)
 	}
 
-	// Bring both remote nodes online and verify concurrent execution across different bound screens.
 	cancelA := startFakeNodePoll(t, h, "node-a", "Node A", []string{node.PermDesktop})
 	defer cancelA()
 	cancelB := startFakeNodePoll(t, h, "node-b", "Node B", []string{node.PermDesktop})
@@ -229,9 +218,6 @@ func TestPerBotDesktopBindingOfflineProtectionAndConcurrency(t *testing.T) {
 		_, err := h.RunDesktopTask(context.Background(), DesktopTaskRequest{BotID: "bot-b", Goal: "task B"})
 		errs <- err
 	}()
-	// Both bound nodes must run their desktop turns at the same time. Turns block on
-	// holdCh after signaling enterCh, so overlap is observed directly instead of
-	// depending on scheduling within the harness delay window.
 	enteredBoth := true
 	for i := 0; i < 2; i++ {
 		select {
@@ -255,7 +241,6 @@ func TestPerBotDesktopBindingOfflineProtectionAndConcurrency(t *testing.T) {
 		t.Fatalf("expected bot-a and bot-b on different bound nodes to run concurrently, maxConc=%d", dh.maxConc.Load())
 	}
 
-	// Running two tasks on the same bound target concurrently must return ErrDesktopTaskBusy.
 	doneFirst := make(chan error, 1)
 	go func() {
 		_, err := h.RunDesktopTask(context.Background(), DesktopTaskRequest{BotID: "bot-a", Goal: "hold"})
@@ -274,7 +259,6 @@ func TestPerBotBrowserEnvIsolation(t *testing.T) {
 	t.Parallel()
 	h := newTestHubForDesktop(t)
 
-	// Default auto mode injects AGENT_BROWSER_SESSION=bot-<id> without profile.
 	envAuto := h.botBrowserEnv(config.BotConfig{ID: "alpha"})
 	if envAuto["AGENT_BROWSER_SESSION"] != "bot-alpha" {
 		t.Fatalf("expected AGENT_BROWSER_SESSION=bot-alpha, got %+v", envAuto)
@@ -283,7 +267,6 @@ func TestPerBotBrowserEnvIsolation(t *testing.T) {
 		t.Fatalf("did not expect AGENT_BROWSER_PROFILE in auto mode: %+v", envAuto)
 	}
 
-	// Isolated mode creates and injects AGENT_BROWSER_PROFILE.
 	envIso := h.botBrowserEnv(config.BotConfig{ID: "beta", BrowserMode: "isolated"})
 	if envIso["AGENT_BROWSER_SESSION"] != "bot-beta" {
 		t.Fatalf("expected AGENT_BROWSER_SESSION=bot-beta, got %+v", envIso)
@@ -293,7 +276,6 @@ func TestPerBotBrowserEnvIsolation(t *testing.T) {
 		t.Fatalf("expected AGENT_BROWSER_PROFILE=%q, got %q", wantProf, envIso["AGENT_BROWSER_PROFILE"])
 	}
 
-	// Explicit user override in bot.Env is preserved (extraEnv does not overwrite).
 	envCustom := h.botBrowserEnv(config.BotConfig{
 		ID:          "gamma",
 		BrowserMode: "isolated",

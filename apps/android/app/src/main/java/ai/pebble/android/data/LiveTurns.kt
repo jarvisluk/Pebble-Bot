@@ -17,7 +17,6 @@ internal fun JsonObject.positiveNumField(key: String, fallback: Long): Long =
 internal fun JsonObject.strField(key: String): String =
     runCatching { this[key]?.jsonPrimitive?.content }.getOrNull().orEmpty()
 
-/** Parse a [LiveTurn] out of an SSE payload object (bot_status.liveTurn). */
 internal fun JsonObject.liveTurnField(key: String): LiveTurn? {
     val obj = this[key] as? JsonObject ?: return null
     return runCatching { HubJson.decodeFromJsonElement<LiveTurn>(obj) }.getOrNull()
@@ -47,11 +46,6 @@ internal fun liveTurnStateFromStatus(live: LiveTurn): LiveTurn {
     )
 }
 
-/**
- * Pure monotonic merge of a `BotStatus.liveTurn` snapshot into existing SSE state.
- * For the same `turnId`, an older status snapshot never regresses newer SSE steps,
- * tool count, or streamed text.
- */
 internal fun mergeLiveTurnStatus(existing: LiveTurn?, incoming: LiveTurn?): LiveTurn? {
     if (incoming == null || incoming.turnId.isEmpty()) return null
     val normalized = liveTurnStateFromStatus(incoming)
@@ -109,7 +103,6 @@ private fun mergeLiveSteps(
     return if (unsequenced.isEmpty()) sequenced else sequenced + unsequenced
 }
 
-/** Pure reducer for an SSE `tool_use` payload into a bot's live turn state. */
 internal fun reduceToolUseEvent(
     existing: LiveTurn?,
     p: JsonObject,
@@ -161,7 +154,6 @@ internal fun reduceToolUseEvent(
     )
 }
 
-/** Pure reducer for an SSE `turn_chunk` payload into a bot's live turn state. */
 internal fun reduceTurnChunkEvent(
     existing: LiveTurn?,
     p: JsonObject,
@@ -191,10 +183,6 @@ internal fun reduceTurnChunkEvent(
     }
 }
 
-/**
- * Pure helper to merge an SSE `task_tool_use` event into a task's event list.
- * Deduplicates strictly by exact positive `seq`, never suppressing identical consecutive tools.
- */
 internal fun mergeTaskToolEvent(
     existing: List<BotTaskEvent>,
     taskId: String,
@@ -219,8 +207,6 @@ internal fun mergeTaskToolEvent(
     val dupeIdx = out.indexOfFirst { it.seq == seq }
     if (dupeIdx >= 0) {
         if (out[dupeIdx].eventType == "tool_use") return existing
-        // If a backend emits a turn-local seq colliding with an earlier non-tool event
-        // (e.g. Turn 1 status seq=1), append after the current tail instead of overwriting it.
         val tailSeq = (out.maxOfOrNull { it.seq } ?: 0L) + 1L
         out.add(ev.copy(seq = tailSeq))
         return out

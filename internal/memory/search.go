@@ -27,8 +27,6 @@ type searchCandidate struct {
 	finalScore  float64
 }
 
-// Search queries Pebble memory using Tier 0 (unicode61 + trigram FTS5 + short-token LIKE + BM25 +
-// recency decay + memory_stats frequency boost) and optional Tier 1 vector cosine + RRF + MMR reranking.
 func (s *Store) Search(ctx context.Context, opts SearchOpts) (*ListResponse, error) {
 	if s == nil || s.db == nil {
 		return &ListResponse{
@@ -86,7 +84,6 @@ func (s *Store) Search(ctx context.Context, opts SearchOpts) (*ListResponse, err
 	ranked := s.rankAndRerank(ctx, candidates, vecActive, opts.Limit)
 	s.hydrateRankedCandidates(ctx, ranked)
 
-	// Record SQLite-only access stats for retrieved memory items (never written to Markdown).
 	hitIDs := make([]string, 0, len(ranked))
 	items := make([]Item, 0, len(ranked))
 	for _, c := range ranked {
@@ -196,7 +193,6 @@ func (s *Store) retrieveCandidates(ctx context.Context, opts SearchOpts, query s
 		}
 	}
 
-	// 1. Unicode61 FTS5 (AND first, fallback to OR if multi-token AND finds nothing).
 	uniHits := 0
 	if ftsAnd := buildFTSMatchQuery(query, "AND"); ftsAnd != "" {
 		uniHits = s.runFTSSearch(ctx, "memory_fts_uni", ftsAnd, filterClause, baseArgs, 60, upsert)
@@ -207,17 +203,14 @@ func (s *Store) retrieveCandidates(ctx context.Context, opts SearchOpts, query s
 		}
 	}
 
-	// 2. Trigram FTS5 (CJK >= 3 runes, substrings, code identifiers).
 	if triQ := buildTrigramMatchQuery(query); triQ != "" {
 		s.runFTSSearch(ctx, "memory_fts_tri", triQ, filterClause, baseArgs, 60, upsert)
 	}
 
-	// 3. Short-token LIKE fallback (< 3 runes) or zero-hit rescue.
 	if hasShortToken(query) || len(cands) == 0 {
 		s.runLikeSearch(ctx, query, filterClause, baseArgs, 60, upsert)
 	}
 
-	// 4. Optional Tier 1 semantic cosine search.
 	vecActive := false
 	vecErr := ""
 	_, embedClient := s.runtimeConfig()
@@ -571,8 +564,6 @@ func (s *Store) runVectorScan(
 	return scanned
 }
 
-// hydrateRankedCandidates loads full memory_docs fields and winning chunk text
-// in two small batched queries ONLY for the final ranked top-K results.
 func (s *Store) hydrateRankedCandidates(ctx context.Context, ranked []*searchCandidate) {
 	rdb := s.readerDB()
 	if rdb == nil || len(ranked) == 0 {

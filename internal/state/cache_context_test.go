@@ -106,7 +106,6 @@ CREATE TABLE messages (
 		}
 	}
 
-	// Reopen must remain idempotent.
 	_ = store.Close()
 	store2, err := NewStore(dbPath)
 	if err != nil {
@@ -131,7 +130,6 @@ func TestSessionCacheTouchAndMessageCacheMetadata(t *testing.T) {
 		t.Fatalf("new session must have empty LastCacheTouchAt, got %q", sess.LastCacheTouchAt)
 	}
 
-	// Queuing a user message must NOT touch LastCacheTouchAt.
 	_, err = store.AppendMessage(ChatMessage{
 		BotID:     "dev",
 		SessionID: sess.ID,
@@ -148,7 +146,6 @@ func TestSessionCacheTouchAndMessageCacheMetadata(t *testing.T) {
 		t.Fatalf("AppendMessage must never set LastCacheTouchAt, got %+v", afterQueue)
 	}
 
-	// Partial/non-completed update (IncrementTurn: false) must NOT set LastCacheTouchAt.
 	afterPartial, err := store.RecordTurnDetail(sess.ID, TurnRecordUpdate{
 		RuntimeSessionID: "rt-1",
 		Harness:          "pi",
@@ -163,7 +160,6 @@ func TestSessionCacheTouchAndMessageCacheMetadata(t *testing.T) {
 		t.Fatalf("unexpected partial RecordTurnDetail: %+v", afterPartial)
 	}
 
-	// Completed turn (IncrementTurn: true) sets LastCacheTouchAt and cache counters.
 	afterTurn1, err := store.RecordTurnDetail(sess.ID, TurnRecordUpdate{
 		RuntimeSessionID: "rt-1",
 		Harness:          "pi",
@@ -187,7 +183,6 @@ func TestSessionCacheTouchAndMessageCacheMetadata(t *testing.T) {
 		t.Fatalf("unexpected turn 1 session record: %+v", afterTurn1)
 	}
 
-	// Subsequent turn with cache MISS (CacheReadTokens=0) overwrites stale cache read.
 	afterTurn2, err := store.RecordTurnDetail(sess.ID, TurnRecordUpdate{
 		InputTokens:      15000,
 		CacheReadTokens:  0,
@@ -202,7 +197,6 @@ func TestSessionCacheTouchAndMessageCacheMetadata(t *testing.T) {
 		t.Fatalf("expected cache miss turn to reset LastCacheReadTokens to 0, got %+v", afterTurn2)
 	}
 
-	// SessionSummary exposes the new fields.
 	summaries, err := store.ListSessions(SessionListOptions{BotID: "dev", IncludeActive: true})
 	if err != nil || len(summaries) != 1 {
 		t.Fatalf("ListSessions: len=%d err=%v", len(summaries), err)
@@ -211,7 +205,6 @@ func TestSessionCacheTouchAndMessageCacheMetadata(t *testing.T) {
 		t.Fatalf("unexpected SessionSummary cache fields: %+v", summaries[0])
 	}
 
-	// Message cache fields on AppendMessage and UpdateMessageMeta (both 6-arg and 8-arg).
 	m1, err := store.AppendMessage(ChatMessage{
 		BotID:            "dev",
 		SessionID:        sess.ID,
@@ -227,7 +220,6 @@ func TestSessionCacheTouchAndMessageCacheMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Backwards-compatible 6-arg UpdateMessageMeta preserves existing cache columns.
 	u1, ok, err := store.UpdateMessageMeta(m1.ID, []string{"read_file"}, 120, 0.02, 500, 45)
 	if err != nil || !ok {
 		t.Fatalf("UpdateMessageMeta 6-arg: ok=%v err=%v", ok, err)
@@ -235,7 +227,6 @@ func TestSessionCacheTouchAndMessageCacheMetadata(t *testing.T) {
 	if u1.CacheReadTokens != 12000 || u1.CacheWriteTokens != 2000 || u1.OutputTokens != 45 {
 		t.Fatalf("6-arg UpdateMessageMeta unexpectedly modified cache fields: %+v", u1)
 	}
-	// 8-arg UpdateMessageMeta updates cache columns.
 	u2, ok, err := store.UpdateMessageMeta(m1.ID, []string{"read_file"}, 130, 0.03, 600, 50, 9000, 1500)
 	if err != nil || !ok {
 		t.Fatalf("UpdateMessageMeta 8-arg: ok=%v err=%v", ok, err)
@@ -373,7 +364,6 @@ func TestSearchHistoryFTSLikeAndFilters(t *testing.T) {
 		}
 	}
 
-	// Cross-session FTS5 trigram search for bot "dev" excludes internal traces & other bots.
 	res, err := store.SearchHistory(HistorySearchOptions{
 		Query: "kubernetes",
 		BotID: "dev",
@@ -389,7 +379,6 @@ func TestSearchHistoryFTSLikeAndFilters(t *testing.T) {
 		t.Fatalf("unexpected hit ordering or metadata: %+v", res.Hits)
 	}
 
-	// ExcludedBotIDs works for wildcard bot search.
 	wild, err := store.SearchHistory(HistorySearchOptions{
 		Query:          "kubernetes",
 		BotID:          "*",
@@ -402,7 +391,6 @@ func TestSearchHistoryFTSLikeAndFilters(t *testing.T) {
 		t.Fatalf("expected private-bot excluded, got total=%d", wild.Total)
 	}
 
-	// SessionID filter accepts runtime session ID as well as hub session ID.
 	byRuntime, err := store.SearchHistory(HistorySearchOptions{
 		Query:     "kubernetes",
 		BotID:     "dev",
@@ -415,7 +403,6 @@ func TestSearchHistoryFTSLikeAndFilters(t *testing.T) {
 		t.Fatalf("expected 2 hits in s1 via runtime ID, got %d", byRuntime.Total)
 	}
 
-	// Date window [After, Before).
 	windowed, err := store.SearchHistory(HistorySearchOptions{
 		Query:  "kubernetes",
 		BotID:  "dev",
@@ -429,7 +416,6 @@ func TestSearchHistoryFTSLikeAndFilters(t *testing.T) {
 		t.Fatalf("unexpected windowed hits: %+v", windowed)
 	}
 
-	// Short query (<3 runes) uses LIKE fallback cleanly.
 	shortRes, err := store.SearchHistory(HistorySearchOptions{
 		Query: "k8",
 		BotID: "dev",
@@ -501,8 +487,6 @@ func TestCacheWindowProfileAndObservationCRUDAndPruning(t *testing.T) {
 		t.Fatalf("expected profiles ordered by updated_at DESC, got %+v", list)
 	}
 
-	// Append MaxCacheWindowObservationsPerProfile+15 observations for keyA and 2 for keyB;
-	// verify keyA prunes to the newest MaxCacheWindowObservationsPerProfile while keyB stays untouched.
 	totalInsert := MaxCacheWindowObservationsPerProfile + 15
 	obsBaseTime := time.Date(2026, 11, 28, 20, 0, 0, 0, time.UTC)
 	for i := 1; i <= totalInsert; i++ {
@@ -553,7 +537,6 @@ func TestCacheWindowProfileAndObservationCRUDAndPruning(t *testing.T) {
 		t.Fatalf("expected 2 observations for keyB, got len=%d err=%v", len(obsB), err)
 	}
 
-	// Delete profile A removes both profile and its observations.
 	if err := store.DeleteCacheWindowProfile(keyA); err != nil {
 		t.Fatalf("DeleteCacheWindowProfile A: %v", err)
 	}

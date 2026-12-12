@@ -23,7 +23,7 @@ const (
 )
 
 type gridClientMsg struct {
-	Type    string   `json:"type"` // subscribe | pause | resume
+	Type    string   `json:"type"`
 	Targets []string `json:"targets,omitempty"`
 	MaxDim  int      `json:"maxDim,omitempty"`
 	MaxFPS  float64  `json:"maxFps,omitempty"`
@@ -38,9 +38,6 @@ type gridTargetSlot struct {
 	nextPollAt  time.Time
 }
 
-// handleDesktopGridWS serves a single multiplexed WebSocket for the Multi-Screen Overview Grid.
-// It uses lightweight hash-deduped JPEG thumbnails (0 hardware H.264/HEVC encoder slots),
-// drops immediately to 0 FPS when paused, and never wakes frozen/stopped virtual screens.
 func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request) {
 	if !s.enforceClientProtocol(w, r) {
 		return
@@ -54,7 +51,7 @@ func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request)
 	}
 
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true, // Origin verified by s.guard.
+		InsecureSkipVerify: true,
 	})
 	if err != nil {
 		return
@@ -66,7 +63,6 @@ func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	// Tear down this Grid WebSocket immediately if the API token is rotated or the server shuts down.
 	go func() {
 		select {
 		case <-resetCh:
@@ -120,7 +116,6 @@ func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request)
 		return conn.Write(wctx, websocket.MessageBinary, pkt)
 	}
 
-	// Reader goroutine for subscribe / pause / resume commands.
 	go func() {
 		defer cancel()
 		for {
@@ -239,7 +234,6 @@ func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request)
 
 				jpegBytes, hash, stateStr, unchanged, ferr := s.fetchGridThumb(fctx, selfHostID, slot.target, curDim, 62, ifNoneMatch)
 
-				// Ensure subscription did not change while capturing and update slot fields under mu.
 				mu.Lock()
 				if subVer != curVer || paused || ctx.Err() != nil {
 					mu.Unlock()
@@ -258,7 +252,6 @@ func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request)
 					slot.nextPollAt = time.Now().Add(3 * time.Second)
 				case unchanged || len(jpegBytes) == 0:
 					slot.staticCount++
-					// Back off static idle screens down to 0.33 FPS (3s) so idle grid consumes near-zero CPU/bandwidth.
 					delay := baseInterval
 					if slot.staticCount >= 4 {
 						delay = 3 * time.Second
@@ -332,11 +325,9 @@ func (s *HTTPServer) fetchGridThumb(
 	}
 
 	if spec.IsPeerHost(selfHostID) {
-		// Peer host relay via configured sync peer URL (if reachable).
 		return s.fetchPeerGridThumb(ctx, spec.HostID, spec.VirtualSlot, maxDim, quality, ifNoneMatchHash)
 	}
 
-	// Execution node target: prefer lightweight non-waking desktop_thumb, falling back to desktop_frame.
 	n, found := s.nodes().Get(spec.NodeID)
 	if !found || !n.Connected {
 		return nil, "", "offline", false, nil
@@ -354,7 +345,6 @@ func (s *HTTPServer) fetchGridThumb(
 		"ifNoneMatchHash": ifNoneMatchHash,
 	}, spec.VirtualSlot), 3500*time.Millisecond, &thumbResp)
 	if rerr != nil {
-		// Backward compatibility for older nodes that don't implement desktop_thumb yet.
 		errLower := strings.ToLower(rerr.Error())
 		if strings.Contains(errLower, "unknown desktop action") ||
 			strings.Contains(errLower, "unsupported node action") ||

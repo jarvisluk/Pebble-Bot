@@ -255,7 +255,6 @@ clean_apple_mac_build() {
   rm -f "$dir/pebble"
 }
 
-# 1. Isolated web/node_modules copy (never a shared symlink)
 if [ -d "$ROOT/web/node_modules" ] || [ -L "$ROOT/web/node_modules" ]; then
   echo "worktree-bootstrap: web/node_modules already present, skipped."
 elif [ ! -d "$MAIN_ROOT/web/node_modules" ]; then
@@ -279,7 +278,6 @@ if [ "$WEB_ONLY" = "1" ]; then
   exit 0
 fi
 
-# 2. Local Apple signing xcconfig & Android local.properties
 for LOCAL_REL in "apps/apple/Config/Signing.local.xcconfig" "apps/android/local.properties"; do
   if [ -f "$ROOT/$LOCAL_REL" ] || [ -L "$ROOT/$LOCAL_REL" ]; then
     echo "worktree-bootstrap: $LOCAL_REL already present, skipped."
@@ -292,7 +290,6 @@ for LOCAL_REL in "apps/apple/Config/Signing.local.xcconfig" "apps/android/local.
   fi
 done
 
-# 3. Optional Xcode derived data warm-up
 if [ "$WARM_XCODE" = "1" ]; then
   for rel in build/apple-mac build/apple-ios-sim; do
     if [ -d "$ROOT/$rel" ] || [ -L "$ROOT/$rel" ]; then

@@ -49,7 +49,6 @@ func TestNormalizeProtocolAndParseClientMeta(t *testing.T) {
 func TestCheckClientAndNodeProtocol(t *testing.T) {
 	t.Parallel()
 
-	// Omitted proto metadata remains backwards-compatible.
 	omitted := ParseClientMeta(httptest.NewRequest(http.MethodGet, "/api/bots", nil))
 	if err := CheckClientProtocol(omitted); err != nil {
 		t.Fatalf("omitted client proto should be allowed, got %v", err)
@@ -58,7 +57,6 @@ func TestCheckClientAndNodeProtocol(t *testing.T) {
 		t.Fatalf("omitted node proto should be allowed, got %v", err)
 	}
 
-	// Explicitly declared proto=1 is rejected with protocol_upgrade_required.
 	for _, r := range []*http.Request{
 		httptest.NewRequest(http.MethodGet, "/api/events?proto=1", nil),
 		func() *http.Request {
@@ -78,14 +76,12 @@ func TestCheckClientAndNodeProtocol(t *testing.T) {
 		}
 	}
 
-	// Explicitly declared proto=2 and higher are allowed.
 	for _, rawURL := range []string{"/api/events?proto=2", "/api/events?proto=3"} {
 		if err := CheckClientProtocol(ParseClientMeta(httptest.NewRequest(http.MethodGet, rawURL, nil))); err != nil {
 			t.Fatalf("expected %s to be allowed, got %v", rawURL, err)
 		}
 	}
 
-	// Node enforcement checks both request metadata and explicit body protocolVersion.
 	if err := CheckNodeProtocol(ParseClientMeta(httptest.NewRequest(http.MethodGet, "/api/nodes/ws?proto=1", nil)), 0); err == nil {
 		t.Fatal("expected CheckNodeProtocol rejection for ?proto=1")
 	}
@@ -181,7 +177,6 @@ func TestDesktopV2CapabilitiesAndRollbackSwitch(t *testing.T) {
 		t.Fatalf("unexpected desktop v2 capability constants")
 	}
 
-	// Default (env unset): desktop.v2 and desktop.v2_remote_video emitted; desktop.v2_hevc gated on HEVCSupported.
 	t.Setenv("PEBBLE_DESKTOP_V2", "")
 	if !DesktopV2Enabled() {
 		t.Fatal("expected DesktopV2Enabled()=true when PEBBLE_DESKTOP_V2 is empty")
@@ -201,7 +196,6 @@ func TestDesktopV2CapabilitiesAndRollbackSwitch(t *testing.T) {
 		}
 	}
 
-	// Instant rollback switch: PEBBLE_DESKTOP_V2=0 suppresses all desktop.v2* capabilities while keeping v1 intact.
 	for _, offVal := range []string{"0", "false", "OFF", " 0 "} {
 		t.Setenv("PEBBLE_DESKTOP_V2", offVal)
 		if DesktopV2Enabled() {
@@ -220,7 +214,6 @@ func TestDesktopV2CapabilitiesAndRollbackSwitch(t *testing.T) {
 		}
 	}
 
-	// Explicit enablement re-advertises desktop.v2.
 	t.Setenv("PEBBLE_DESKTOP_V2", "1")
 	if !DesktopV2Enabled() {
 		t.Fatal("expected DesktopV2Enabled()=true when PEBBLE_DESKTOP_V2=1")
@@ -230,7 +223,6 @@ func TestDesktopV2CapabilitiesAndRollbackSwitch(t *testing.T) {
 		t.Fatalf("expected v2 capabilities re-enabled, got %v", reEnabled.Capabilities)
 	}
 
-	// ServerInfo exposes HostID as JSON "hostId" with omitempty.
 	rawEmpty, err := json.Marshal(reEnabled)
 	if err != nil {
 		t.Fatalf("marshal ServerInfo without HostID: %v", err)

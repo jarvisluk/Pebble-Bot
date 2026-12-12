@@ -31,9 +31,6 @@ type wsClientMsg struct {
 	Event       desktop.UnifiedInput `json:"event,omitempty"`
 }
 
-// v1FrameQueue buffers encoded chunks for a single v1 WebSocket writer with
-// strict drop-to-next-IDR semantics: an IDR is never placed behind queued deltas,
-// and deltas depending on a dropped frame are discarded until the next IDR.
 type v1FrameQueue struct {
 	mu         sync.Mutex
 	pendingKey *desktop.H264Chunk
@@ -64,7 +61,6 @@ func (q *v1FrameQueue) Push(chunk desktop.H264Chunk) (dropped bool, needKeyframe
 		return false, false
 	}
 	if chunk.Key {
-		// Atomically discard stale deltas and keep the latest IDR at the head.
 		hadStale := len(q.deltas) > 0 || q.pendingKey != nil
 		q.deltas = q.deltas[:0]
 		c := chunk
@@ -81,7 +77,6 @@ func (q *v1FrameQueue) Push(chunk desktop.H264Chunk) (dropped bool, needKeyframe
 		q.signalLocked()
 		return false, false
 	}
-	// Overflow: drop all stale deltas and wait cleanly for the next IDR.
 	q.deltas = q.deltas[:0]
 	q.needIDR = true
 	return true, true
@@ -148,7 +143,7 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 	}
 
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true, // Origin is already verified by s.guard.
+		InsecureSkipVerify: true,
 	})
 	if err != nil {
 		return
@@ -212,9 +207,6 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 		return conn.Write(wctx, websocket.MessageText, b)
 	}
 
-	// Non-blocking ordered input dispatcher: coalesces pointer moves atomically,
-	// never blocks conn.Read, surfaces injection errors back to the client, and
-	// releases all held modifiers/buttons on blur or disconnect.
 	dispatcher := newInputDispatcher(
 		ctx,
 		func(ictx context.Context, ev desktop.UnifiedInput) error {
@@ -236,7 +228,6 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 	)
 	defer dispatcher.Close()
 
-	// Reader goroutine: handle input events, blur, keyframe, congestion, bitrate, and profile updates.
 	go func() {
 		defer cancel()
 		for {
@@ -326,7 +317,6 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 	var pktBuf []byte
 
 	for ctx.Err() == nil {
-		// Drain any pending congestion triggers from a previous tier.
 		for {
 			select {
 			case <-congestionCh:
@@ -349,8 +339,6 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 		writeErrCh := make(chan error, 1)
 		steppedForCongestion := false
 
-		// Non-blocking writer goroutine: drains frameQ, adapts bitrate smoothly via QoSController,
-		// and never restarts the encoder on isolated write jitter.
 		writerDone := make(chan struct{})
 		go func() {
 			defer close(writerDone)
@@ -540,7 +528,6 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 		if ctx.Err() != nil {
 			break
 		}
-		// Restart triggered by auto-adaptation or client profile change.
 		if needRestart {
 			continue
 		}

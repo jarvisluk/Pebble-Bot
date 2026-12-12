@@ -43,8 +43,6 @@ func parseDiskDoc(meta diskFileMeta, raw, sum string) parsedDoc {
 		fm, body, hasFM := ParseMarkdownItem(raw)
 		if hasFM {
 			bodyOffset = frontmatterBodyStartLine(raw)
-			// Filesystem path (meta.scope, meta.botID) is strictly authoritative;
-			// ignore untrusted frontmatter scope/bot_id and reserved doc_id prefixes.
 			if candID := strings.TrimSpace(fm.ID); candID != "" && !isReservedMemoryDocID(candID) {
 				doc.docID = candID
 			}
@@ -144,8 +142,6 @@ func isReservedMemoryDocID(id string) bool {
 }
 
 func upsertParsedDocTx(ctx context.Context, tx *sql.Tx, doc parsedDoc, preserved map[embCacheKey]savedEmbedding, replaceExisting bool) error {
-	// Reject cross-owner doc_id collisions before allowing ON CONFLICT(doc_id) DO UPDATE
-	// so one bot cannot overwrite or hijack global or sibling-bot rows via crafted frontmatter id.
 	var existPath, existScope, existBotID string
 	if qErr := tx.QueryRowContext(ctx, `SELECT path, scope, bot_id FROM memory_docs WHERE doc_id = ? LIMIT 1`, doc.docID).Scan(&existPath, &existScope, &existBotID); qErr == nil {
 		if existScope != doc.scope || existBotID != doc.botID {

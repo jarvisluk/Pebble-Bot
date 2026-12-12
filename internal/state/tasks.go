@@ -50,10 +50,8 @@ const (
 	TaskEventError    = "error"
 )
 
-// ErrTaskNotFound indicates that the requested BotTask does not exist.
 var ErrTaskNotFound = errors.New("task not found")
 
-// BotTask represents a durable child-process execution unit under a Bot.
 type BotTask struct {
 	ID               string   `json:"id"`
 	BotID            string   `json:"botId"`
@@ -90,7 +88,7 @@ type BotTask struct {
 	SlotKey          string   `json:"slotKey,omitempty"`
 	RuntimeSessionID string   `json:"runtimeSessionId,omitempty"`
 	Output           string   `json:"output,omitempty"`
-	LiveText         string   `json:"liveText,omitempty"` // transient in-flight text (not persisted)
+	LiveText         string   `json:"liveText,omitempty"`
 	Error            string   `json:"error,omitempty"`
 	Tools            []string `json:"tools,omitempty"`
 	DurationMs       int64    `json:"durationMs,omitempty"`
@@ -103,7 +101,6 @@ type BotTask struct {
 	InjectedAt       string   `json:"injectedAt,omitempty"`
 }
 
-// BotTaskEvent represents a durable sequenced event emitted during a BotTask run.
 type BotTaskEvent struct {
 	Seq       int64  `json:"seq"`
 	TaskID    string `json:"taskId"`
@@ -113,7 +110,6 @@ type BotTaskEvent struct {
 	CreatedAt string `json:"createdAt"`
 }
 
-// TaskListFilter narrows BotTask queries.
 type TaskListFilter struct {
 	Kind     string
 	Status   string
@@ -130,8 +126,6 @@ const botTaskSelectCols = `
   input_tokens, output_tokens, created_at, started_at, finished_at, injected_at
 `
 
-// dispatch_seq is monotonically managed by BumpBotTaskDispatchSeq and intentionally
-// excluded from the generic SET clause so stale metadata updates cannot regress it.
 const botTaskUpdateSetSQL = `
 	title = ?, prompt = ?, status = ?, device_id = ?, harness = ?, model = ?,
 	permission_mode = ?, workdir = ?, workspace_id = ?, isolation = ?,
@@ -243,7 +237,6 @@ func scanBotTaskRow(scanner interface{ Scan(...any) error }) (BotTask, error) {
 	return t, nil
 }
 
-// CreateBotTask inserts a new BotTask into SQLite.
 func (s *Store) CreateBotTask(t BotTask) (BotTask, error) {
 	if s == nil || s.db == nil {
 		return t, errors.New("state store unavailable")
@@ -284,7 +277,6 @@ func (s *Store) CreateBotTask(t BotTask) (BotTask, error) {
 	return t, err
 }
 
-// GetBotTask loads a single BotTask by ID.
 func (s *Store) GetBotTask(taskID string) (BotTask, bool, error) {
 	if s == nil || s.reader() == nil {
 		return BotTask{}, false, errors.New("state store unavailable")
@@ -300,7 +292,6 @@ func (s *Store) GetBotTask(taskID string) (BotTask, bool, error) {
 	return t, true, nil
 }
 
-// UpdateBotTask persists mutable fields of t back to SQLite.
 func (s *Store) UpdateBotTask(t BotTask) error {
 	if s == nil || s.db == nil {
 		return errors.New("state store unavailable")
@@ -321,8 +312,6 @@ func (s *Store) UpdateBotTask(t BotTask) error {
 	return nil
 }
 
-// UpdateBotTaskWorktree atomically updates only the worktree-related columns of a BotTask
-// so concurrent mutations to status, output, or read cursors are never overwritten.
 func (s *Store) UpdateBotTaskWorktree(taskID, worktreePath, worktreeBranch, baseRef, checkpointRef string) error {
 	if s == nil || s.db == nil {
 		return errors.New("state store unavailable")
@@ -341,7 +330,6 @@ func (s *Store) UpdateBotTaskWorktree(taskID, worktreePath, worktreeBranch, base
 	return nil
 }
 
-// UpdateBotTaskCheckpoint atomically updates only the checkpoint_ref column of a BotTask.
 func (s *Store) UpdateBotTaskCheckpoint(taskID, checkpointRef string) error {
 	if s == nil || s.db == nil {
 		return errors.New("state store unavailable")
@@ -360,7 +348,6 @@ func (s *Store) UpdateBotTaskCheckpoint(taskID, checkpointRef string) error {
 	return nil
 }
 
-// UpdateBotTaskLastReadSeq atomically advances last_read_seq monotonically to MAX(last_read_seq, seq).
 func (s *Store) UpdateBotTaskLastReadSeq(taskID string, seq int64) error {
 	if s == nil || s.db == nil {
 		return errors.New("state store unavailable")
@@ -379,8 +366,6 @@ func (s *Store) UpdateBotTaskLastReadSeq(taskID string, seq int64) error {
 	return nil
 }
 
-// ListBotTasksWithWorktree returns all BotTasks that hold a worktree path, worktree branch,
-// base ref, or checkpoint ref, optionally filtered by botID (no row limit).
 func (s *Store) ListBotTasksWithWorktree(botID string) ([]BotTask, error) {
 	if s == nil || s.reader() == nil {
 		return []BotTask{}, nil
@@ -421,8 +406,6 @@ func (s *Store) ListBotTasksWithWorktree(botID string) ([]BotTask, error) {
 	return out, rows.Err()
 }
 
-// ListDistinctKnownRepoDirs returns distinct non-empty repository/working directories
-// referenced by historical Ripples or local BotTasks (capped for bounded GC scans).
 func (s *Store) ListDistinctKnownRepoDirs(limit int) ([]string, error) {
 	if s == nil || s.reader() == nil {
 		return []string{}, nil
@@ -458,7 +441,6 @@ func (s *Store) ListDistinctKnownRepoDirs(limit int) ([]string, error) {
 	return out, rows.Err()
 }
 
-// BumpBotTaskDispatchSeq atomically increments dispatch_seq for taskID and returns the new value.
 func (s *Store) BumpBotTaskDispatchSeq(taskID string) (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, errors.New("state store unavailable")
@@ -493,8 +475,6 @@ func (s *Store) BumpBotTaskDispatchSeq(taskID string) (int64, error) {
 	return next, nil
 }
 
-// UpdateBotTaskFenced persists mutable fields of t back to SQLite only when
-// the stored dispatch_seq matches expectedDispatchSeq.
 func (s *Store) UpdateBotTaskFenced(t BotTask, expectedDispatchSeq int64) (bool, error) {
 	if s == nil || s.db == nil {
 		return false, errors.New("state store unavailable")
@@ -516,7 +496,6 @@ func (s *Store) UpdateBotTaskFenced(t BotTask, expectedDispatchSeq int64) (bool,
 	return n > 0, nil
 }
 
-// ListBotTasks returns tasks optionally filtered by botID, kind, and status.
 func (s *Store) ListBotTasks(botID string, filter TaskListFilter) ([]BotTask, error) {
 	if s == nil || s.db == nil {
 		return []BotTask{}, nil
@@ -574,7 +553,6 @@ func (s *Store) ListBotTasks(botID string, filter TaskListFilter) ([]BotTask, er
 	return out, rows.Err()
 }
 
-// AppendBotTaskEvent records a sequenced task event into bot_task_events.
 func (s *Store) AppendBotTaskEvent(taskID, botID, eventType string, payload any) (BotTaskEvent, error) {
 	if s == nil || s.db == nil {
 		return BotTaskEvent{}, errors.New("state store unavailable")
@@ -604,14 +582,10 @@ func (s *Store) AppendBotTaskEvent(taskID, botID, eventType string, payload any)
 	}, nil
 }
 
-// ListBotTaskEvents returns sequenced task events with seq > afterSeq in ascending order.
 func (s *Store) ListBotTaskEvents(taskID string, afterSeq int64, limit int) ([]BotTaskEvent, error) {
 	return s.ListBotTaskEventsFiltered(taskID, afterSeq, limit, false)
 }
 
-// ListBotTaskEventsFiltered returns sequenced task events with seq > afterSeq
-// in ascending order. When excludeChunks is true, chunk events are filtered in
-// SQL BEFORE LIMIT is applied so dense chunk streams never starve tool/message events.
 func (s *Store) ListBotTaskEventsFiltered(taskID string, afterSeq int64, limit int, excludeChunks bool) ([]BotTaskEvent, error) {
 	if s == nil || s.db == nil {
 		return []BotTaskEvent{}, nil
@@ -660,8 +634,6 @@ func (s *Store) ListBotTaskEventsFiltered(taskID string, afterSeq int64, limit i
 	return out, rows.Err()
 }
 
-// LatestBotTaskMessageEventSeq returns the highest bot_task_events.seq recorded
-// for taskID with event_type='message', or 0 if none exist yet.
 func (s *Store) LatestBotTaskMessageEventSeq(taskID string) (int64, error) {
 	if s == nil || s.reader() == nil {
 		return 0, nil
@@ -681,8 +653,6 @@ func (s *Store) LatestBotTaskMessageEventSeq(taskID string) (int64, error) {
 	return seq, nil
 }
 
-// ListBotTaskMessageEventsAfter returns task message events with seq > afterSeq
-// in ascending order.
 func (s *Store) ListBotTaskMessageEventsAfter(taskID string, afterSeq int64, limit int) ([]BotTaskEvent, error) {
 	if s == nil || s.reader() == nil {
 		return []BotTaskEvent{}, nil
@@ -729,9 +699,6 @@ func (s *Store) ListBotTaskMessageEventsAfter(taskID string, afterSeq int64, lim
 	return out, rows.Err()
 }
 
-// ClaimTaskReplyDelivery atomically stamps injected_at on taskID when it is still
-// empty and reply_to_bot_id is set, returning true to the single caller that wins
-// delivery so retries never duplicate bot_in replies or wake turns.
 func (s *Store) ClaimTaskReplyDelivery(taskID string) (bool, error) {
 	if s == nil || s.db == nil {
 		return false, errors.New("state store unavailable")
@@ -756,8 +723,6 @@ func (s *Store) ClaimTaskReplyDelivery(taskID string) (bool, error) {
 	return n > 0, nil
 }
 
-// SettleInterruptedTasks transitions any non-terminal tasks left over from a prior
-// hub instance into failed with reason and finished_at stamped.
 func (s *Store) SettleInterruptedTasks(reason string) (int, error) {
 	if s == nil || s.db == nil {
 		return 0, nil
@@ -839,8 +804,6 @@ func (s *Store) SettleInterruptedTasks(reason string) (int, error) {
 	return int(n), nil
 }
 
-// ListPendingTaskReceipts returns uninjected completed tasks with delivery='receipt'
-// that do not already have a matching routine_runs receipt row.
 func (s *Store) ListPendingTaskReceipts(botID string, limit int) ([]BotTask, error) {
 	if s == nil || s.db == nil {
 		return nil, nil

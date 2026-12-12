@@ -84,7 +84,6 @@ func TestListWorkspaceFilesAndSandbox(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newWorkspaceTestHub(t)
 
-	// Default listing hides dotfiles, .git, .env, and escaping symlinks.
 	res, err := h.ListWorkspaceFiles("helper", "", false)
 	if err != nil {
 		t.Fatalf("ListWorkspaceFiles: %v", err)
@@ -105,7 +104,6 @@ func TestListWorkspaceFilesAndSandbox(t *testing.T) {
 		}
 	}
 
-	// showHidden reveals .gitignore and .hidden_dir, but still blocks .env, .pebble, and escape.txt.
 	resHidden, err := h.ListWorkspaceFiles("helper", "", true)
 	if err != nil {
 		t.Fatalf("ListWorkspaceFiles(showHidden): %v", err)
@@ -121,7 +119,6 @@ func TestListWorkspaceFilesAndSandbox(t *testing.T) {
 		t.Fatalf("expected .env, .pebble, and escape.txt to remain blocked, got %+v", resHidden.Entries)
 	}
 
-	// _shared traversal works.
 	sharedRes, err := h.ListWorkspaceFiles("helper", "_shared", false)
 	if err != nil {
 		t.Fatalf("ListWorkspaceFiles(_shared): %v", err)
@@ -130,7 +127,6 @@ func TestListWorkspaceFilesAndSandbox(t *testing.T) {
 		t.Fatalf("unexpected _shared entries: %+v", sharedRes.Entries)
 	}
 
-	// Traversal, symlink escape, and .pebble workspace context paths are blocked.
 	for _, bad := range []string{"../outside", "memory/../../outside", "/etc/passwd", ".env", ".pebble", ".pebble/context.json", "memory/.pebble/context.json", "escape.txt"} {
 		if _, _, _, err := h.ResolveWorkspacePath("helper", bad); err == nil {
 			t.Fatalf("expected error for blocked path %q", bad)
@@ -191,7 +187,6 @@ func TestReadWorkspaceFileAndOpenStage(t *testing.T) {
 		t.Fatalf("unexpected broadcast event: %+v", evt)
 	}
 
-	// OpenBotStage supports kind=file, kind=desktop, kind=browser, autoOpen, and silent flags.
 	fileSt, err := h.OpenBotStage("helper", StageOpenPayload{
 		Kind:     "file",
 		Path:     "memory/notes.md",

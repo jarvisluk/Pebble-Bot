@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Generate the static multi-channel update.json manifest from GitHub Releases."""
 
 from __future__ import annotations
 

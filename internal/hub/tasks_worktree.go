@@ -25,14 +25,10 @@ const (
 	taskCleanupTimeout = 15 * time.Second
 )
 
-// maxTaskDiffBytes caps git diff patch output for UI previews to protect Hub memory against giant diffs.
-// Declared as a var so tests can verify truncation limits deterministically.
 var maxTaskDiffBytes = 4 << 20
 
-// taskWorktreeSetupTimeout bounds optional setup_cmd execution inside newly created worktrees.
 var taskWorktreeSetupTimeout = 120 * time.Second
 
-// TaskDiffFile summarizes a single file changed in a BotTask workspace/checkpoint.
 type TaskDiffFile struct {
 	Path      string `json:"path"`
 	Status    string `json:"status,omitempty"`
@@ -41,7 +37,6 @@ type TaskDiffFile struct {
 	Binary    bool   `json:"binary,omitempty"`
 }
 
-// TaskDiffResult describes the git diff and hidden checkpoint state for a BotTask.
 type TaskDiffResult struct {
 	TaskID        string         `json:"taskId"`
 	Branch        string         `json:"branch,omitempty"`
@@ -52,7 +47,6 @@ type TaskDiffResult struct {
 	Truncated     bool           `json:"truncated,omitempty"`
 }
 
-// TaskRollbackResult describes the outcome of rolling back a BotTask's isolated changes.
 type TaskRollbackResult struct {
 	TaskID          string `json:"taskId"`
 	RolledBack      bool   `json:"rolledBack"`
@@ -61,10 +55,8 @@ type TaskRollbackResult struct {
 	WorktreePath    string `json:"worktreePath,omitempty"`
 }
 
-// ErrLandConflict indicates a worktree patch cannot be cleanly applied onto the target workspace.
 var ErrLandConflict = errors.New("worktree changes conflict with main workspace")
 
-// TaskLandResult describes the outcome of landing a BotTask's isolated worktree changes.
 type TaskLandResult struct {
 	TaskID          string   `json:"taskId"`
 	Landed          bool     `json:"landed"`
@@ -143,10 +135,6 @@ func normalizeTaskIsolation(raw string) (string, error) {
 	}
 }
 
-// evalCleanPath returns an absolute, cleaned path with symlinks resolved for the
-// deepest existing ancestor (e.g. /var -> /private/var on macOS) and the remaining
-// non-existent components appended verbatim, so paths that do not exist yet still
-// normalize the same way as their existing parents.
 func evalCleanPath(p string) string {
 	p = strings.TrimSpace(p)
 	if p == "" {
@@ -159,8 +147,6 @@ func evalCleanPath(p string) string {
 	if real, err := filepath.EvalSymlinks(abs); err == nil {
 		return filepath.Clean(real)
 	}
-	// Resolve the deepest existing ancestor so partially materialized paths stay comparable
-	// (e.g. /var -> /private/var on macOS while <state>/worktrees/tsk_1 does not exist yet).
 	rest := ""
 	for cur := abs; ; {
 		parent := filepath.Dir(cur)
@@ -192,8 +178,6 @@ func isPathWithinDir(parent, child string) bool {
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
-// isWithinManagedTaskDir reports whether path lies strictly inside Pebble's managed
-// <stateDir>/worktrees or <stateDir>/task-dirs directory.
 func isWithinManagedTaskDir(stateDir, path string) bool {
 	if strings.TrimSpace(stateDir) == "" || strings.TrimSpace(path) == "" {
 		return false
@@ -415,13 +399,11 @@ func (w *boundedGitWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// trimIncompleteUTF8 drops a trailing partial UTF-8 rune left by byte-level truncation.
 func trimIncompleteUTF8(b []byte) []byte {
 	n := len(b)
 	if n == 0 {
 		return b
 	}
-	// Walk back over up to 3 trailing continuation bytes (10xxxxxx).
 	i := n - 1
 	for i >= 0 && n-i <= 3 && (b[i]&0xC0) == 0x80 {
 		i--
@@ -435,8 +417,6 @@ func trimIncompleteUTF8(b []byte) []byte {
 	return b[:i]
 }
 
-// runGitRaw executes git without stripping trailing newlines or CRLF, bounding
-// stdout to maxBytes (when > 0) so huge diffs cannot exhaust Hub memory.
 func runGitRaw(ctx context.Context, dir string, extraEnv []string, maxBytes int, args ...string) ([]byte, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -494,9 +474,6 @@ func gitRepoTopLevel(ctx context.Context, dir string) (string, bool) {
 	return evalCleanPath(top), true
 }
 
-// gitMainRepoRoot resolves the primary repository root (via --git-common-dir)
-// so worktree cleanup commands remain valid even after a linked worktree directory
-// has been deleted.
 func gitMainRepoRoot(ctx context.Context, dir string) (string, bool) {
 	if strings.TrimSpace(dir) == "" {
 		return "", false
@@ -695,7 +672,6 @@ func (h *Hub) prepareTaskIsolation(ctx context.Context, task *state.BotTask, inc
 			}
 		}
 
-		// Pin baseline exclusively under refs/pebble/base/<seg> so git gc never prunes it.
 		if _, err := runGit(ctx, mainRepo, nil, "update-ref", baseRefName, startSHA); err != nil {
 			unlockRepo()
 			return err
@@ -712,7 +688,6 @@ func (h *Hub) prepareTaskIsolation(ctx context.Context, task *state.BotTask, inc
 		task.WorktreeBranch = branch
 		task.BaseRef = baseRefName
 
-		// Release repo lock before running potentially slow user setup_cmd in the isolated worktree.
 		unlockRepo()
 
 		if strings.TrimSpace(setupCmd) != "" {
@@ -750,8 +725,6 @@ func (h *Hub) prepareTaskIsolation(ctx context.Context, task *state.BotTask, inc
 	return nil
 }
 
-// cleanupTaskIsolation removes worktree/temp_dir directories, branches, and refs created for a task.
-// Always runs with a detached timeout context so cancellation cannot leave partial state behind.
 func (h *Hub) cleanupTaskIsolation(ctx context.Context, task state.BotTask) {
 	cleanCtx, cancel := detachedGitContext(ctx, taskCleanupTimeout)
 	defer cancel()
@@ -807,7 +780,6 @@ func deleteGitBranchForce(ctx context.Context, mainRepo, branch string) {
 		return
 	}
 	if _, err := runGit(ctx, mainRepo, nil, "branch", "-D", branch); err != nil {
-		// If a stale prunable worktree record still pins the branch, prune and retry once.
 		_, _ = runGit(ctx, mainRepo, nil, "worktree", "prune")
 		_, _ = runGit(ctx, mainRepo, nil, "branch", "-D", branch)
 	}
@@ -926,8 +898,6 @@ func (h *Hub) captureTaskCheckpointLockedRepo(ctx context.Context, task *state.B
 		return err
 	}
 
-	// Use field-scoped DB update so we never clobber concurrent status (e.g. cancelled)
-	// or other columns while still recording checkpoint_ref for post-cancel rollback/diff.
 	if h.store != nil {
 		if err := h.store.UpdateBotTaskCheckpoint(task.ID, refName); err != nil && !errors.Is(err, state.ErrTaskNotFound) {
 			return err
@@ -1090,7 +1060,6 @@ func prepareIntentToAddIndex(ctx context.Context, repoDir string) (tmpDir, idxPa
 	return tmpDir, idxPath, nil
 }
 
-// GetTaskDiff computes the git diff files and patch for a BotTask against its pre-task baseline and hidden checkpoint.
 func (h *Hub) GetTaskDiff(ctx context.Context, taskID string) (*TaskDiffResult, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
@@ -1171,8 +1140,6 @@ func (h *Hub) GetTaskDiff(ctx context.Context, taskID string) (*TaskDiffResult, 
 			return nil, err
 		}
 	} else {
-		// Active/uncheckpointed workspace: copy real index + `git add -N -A` (zero loose blobs)
-		// and diff working tree against baseRef in a single pass.
 		if baseRef == "" {
 			baseRef = recordedBaseSHA
 		}
@@ -1209,8 +1176,6 @@ func (h *Hub) GetTaskDiff(ctx context.Context, taskID string) (*TaskDiffResult, 
 	return res, nil
 }
 
-// streamGitDiffApply streams `git diff --binary <fromRef> <toRef>` directly into
-// `git apply --whitespace=nowarn [-R] [--check] -` via io.Pipe with no 4 MiB cap.
 func streamGitDiffApply(ctx context.Context, diffRepo, fromRef, toRef, targetDir string, reverse, checkOnly bool) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1295,7 +1260,6 @@ func streamGitDiffApply(ctx context.Context, diffRepo, fromRef, toRef, targetDir
 	return "", nil
 }
 
-// RollbackTask restores the workspace changes or removes the task's isolated worktree and branch cleanly.
 func (h *Hub) RollbackTask(ctx context.Context, taskID string, removeWorktree bool) (*TaskRollbackResult, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
@@ -1487,7 +1451,6 @@ func (h *Hub) RollbackTask(ctx context.Context, taskID string, removeWorktree bo
 		}
 	}
 
-	// Persist only worktree columns via field-scoped update.
 	if err := h.store.UpdateBotTaskWorktree(task.ID, task.WorktreePath, task.WorktreeBranch, task.BaseRef, task.CheckpointRef); err != nil {
 		return nil, err
 	}
@@ -1510,9 +1473,6 @@ func (h *Hub) RollbackTask(ctx context.Context, taskID string, removeWorktree bo
 	return res, nil
 }
 
-// EnsureRippleTargetWorktree creates or reuses a temporary integration worktree at
-// <stateDir>/worktrees/ripple-<seg> checked out on targetBranch.
-// Fails clearly if targetBranch is already checked out in the main repo or another worktree.
 func (h *Hub) EnsureRippleTargetWorktree(ctx context.Context, repoRoot, rippleID, targetBranch string) (wtPath string, createdBranch bool, err error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1578,8 +1538,6 @@ func (h *Hub) EnsureRippleTargetWorktree(ctx context.Context, repoRoot, rippleID
 	return wtPath, true, nil
 }
 
-// CleanupRippleTargetWorktree removes ONLY the temporary integration worktree directory
-// while preserving the target branch in the repository for the user to review/merge/PR.
 func (h *Hub) CleanupRippleTargetWorktree(ctx context.Context, repoRoot, wtPath string) error {
 	wtPath = strings.TrimSpace(wtPath)
 	if wtPath == "" {
@@ -1678,8 +1636,6 @@ func defaultLandCommitMessage(task state.BotTask, ripple *state.Ripple) string {
 	return fmt.Sprintf("pebble: land %s", who)
 }
 
-// LandTask applies a BotTask's isolated worktree incremental diff onto the main workspace repository
-// (or automatically onto the Ripple's target-branch integration worktree if configured on the Ripple).
 func (h *Hub) LandTask(ctx context.Context, taskID string, removeWorktree bool) (*TaskLandResult, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
@@ -1703,9 +1659,6 @@ func (h *Hub) LandTask(ctx context.Context, taskID string, removeWorktree bool) 
 	return h.LandTaskToTarget(ctx, taskID, removeWorktree, targetDir, commitMsg)
 }
 
-// LandTaskToTarget applies a BotTask's isolated worktree incremental diff onto targetDir
-// (or the main repository when targetDir is empty). When targetDir is set (Mode B integration worktree),
-// applied changes are cleanly committed on the target branch without modifying the user's main workspace.
 func (h *Hub) LandTaskToTarget(ctx context.Context, taskID string, removeWorktree bool, targetDir, commitMessage string) (*TaskLandResult, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
@@ -1784,7 +1737,6 @@ func (h *Hub) LandTaskToTarget(ctx context.Context, taskID string, removeWorktre
 		AppliedFiles: []string{},
 	}
 
-	// Lock canonical repo and target worktree in deterministic sorted order.
 	unlockRepos := h.lockRepos(canonicalMain, mainRepo, destDir)
 
 	if err := h.captureTaskCheckpointLockedRepo(ctx, &task, wtRepo); err != nil {
@@ -1837,7 +1789,6 @@ func (h *Hub) LandTaskToTarget(ctx context.Context, taskID string, removeWorktre
 				return res, applyErr
 			}
 		} else {
-			// Exact apply conflicted: try safe 3-way merge without mutating destDir.
 			merged, conflicts, mergeMsg, mergeErr := tryThreeWayLand(ctx, wtRepo, baseRef, task.CheckpointRef, destDir)
 			if !merged {
 				unlockRepos()
@@ -1861,7 +1812,6 @@ func (h *Hub) LandTaskToTarget(ctx context.Context, taskID string, removeWorktre
 		if isTargetBranchMode {
 			sha, cerr := commitLandedTargetWorktree(ctx, destDir, commitMessage, task)
 			if cerr != nil {
-				// Revert uncommitted applied files in target worktree so it stays clean.
 				cleanCtx, cleanCancel := detachedGitContext(ctx, taskCleanupTimeout)
 				_, _ = runGit(cleanCtx, destDir, nil, "reset", "--hard", "HEAD")
 				_, _ = runGit(cleanCtx, destDir, nil, "clean", "-ffd")
@@ -1878,7 +1828,6 @@ func (h *Hub) LandTaskToTarget(ctx context.Context, taskID string, removeWorktre
 				res.AppliedFiles = append(res.AppliedFiles, f.Path)
 			}
 		}
-		// Advance pinned refs/pebble/base/<seg> so incremental multi-turn lands survive git gc.
 		if ckptSHA, rerr := runGit(ctx, canonicalMain, nil, "rev-parse", "--verify", task.CheckpointRef); rerr == nil && ckptSHA != "" {
 			if _, uerr := runGit(ctx, canonicalMain, nil, "update-ref", baseRefName, ckptSHA); uerr == nil {
 				if strings.HasPrefix(task.BaseRef, "refs/pebble/bases/") {
@@ -1912,14 +1861,11 @@ func (h *Hub) LandTaskToTarget(ctx context.Context, taskID string, removeWorktre
 
 	unlockRepos()
 
-	// Persist worktree fields via field-scoped update so concurrent status/read-seq changes survive.
 	if err := h.store.UpdateBotTaskWorktree(task.ID, task.WorktreePath, task.WorktreeBranch, task.BaseRef, task.CheckpointRef); err != nil {
 		return nil, err
 	}
 	releaseOp()
 
-	// When landing succeeded and removed a Ripple member's worktree, transition idle/paused
-	// members to completed so no zombie waiting member lingers without a workspace.
 	if removeWorktree && res.Landed && strings.TrimSpace(task.RippleID) != "" {
 		h.completeRippleMemberAfterWorktreeRemoval(task.ID, task.RippleID)
 	}
@@ -1947,10 +1893,6 @@ func (h *Hub) LandTaskToTarget(ctx context.Context, taskID string, removeWorktre
 	return res, nil
 }
 
-// tryThreeWayLand computes an in-memory 3-way merge via `git merge-tree --write-tree`
-// against destDir's current working tree without mutating destDir. Only when the 3-way merge
-// succeeds cleanly (exit code 0, zero conflicts) does it stream the exact diff from destDir's
-// snapshot to the merged tree into `git apply`.
 func tryThreeWayLand(ctx context.Context, diffRepo, baseRef, checkpointRef, destDir string) (merged bool, conflicts []string, msg string, err error) {
 	statusOut, serr := runGit(ctx, destDir, nil, "status", "--porcelain", "-unormal")
 	if serr != nil {
@@ -1988,7 +1930,6 @@ func tryThreeWayLand(ctx context.Context, diffRepo, baseRef, checkpointRef, dest
 
 	outBytes := stdout.Bytes()
 	if runErr != nil {
-		// Exit status 1 from merge-tree indicates genuine merge conflicts; parse -z conflict paths.
 		conflicts = parseMergeTreeConflictsZ(outBytes)
 		infoMsg := strings.TrimSpace(stderr.String())
 		if infoMsg == "" && len(conflicts) > 0 {
@@ -2025,7 +1966,6 @@ func parseMergeTreeConflictsZ(out []byte) []string {
 	}
 	seen := make(map[string]bool)
 	var conflicts []string
-	// Token 0 is the tree OID; tokens 1..k until the first empty token are conflicted file paths.
 	for i := 1; i < len(tokens); i++ {
 		if len(tokens[i]) == 0 {
 			break
@@ -2045,7 +1985,6 @@ func commitLandedTargetWorktree(ctx context.Context, targetDir, commitMessage st
 		return "", err
 	}
 	if _, err := runGit(ctx, targetDir, nil, "diff", "--cached", "--quiet"); err == nil {
-		// Nothing staged after applying changes (e.g. only ignored/excluded paths).
 		return runGit(ctx, targetDir, nil, "rev-parse", "HEAD")
 	}
 
@@ -2086,7 +2025,6 @@ func parseGitApplyConflicts(stderr string) []string {
 		}
 		rest := strings.TrimPrefix(line, "error: ")
 
-		// Format 1: "error: patch failed: <path with possible spaces>:<line>"
 		if strings.HasPrefix(rest, "patch failed: ") {
 			tail := strings.TrimPrefix(rest, "patch failed: ")
 			if idx := strings.LastIndex(tail, ":"); idx > 0 {
@@ -2098,7 +2036,6 @@ func parseGitApplyConflicts(stderr string) []string {
 			continue
 		}
 
-		// Format 2: binary patch errors quoting the path in single quotes.
 		if idx := strings.Index(rest, "binary patch does not apply to '"); idx >= 0 {
 			tail := rest[idx+len("binary patch does not apply to '"):]
 			if end := strings.IndexByte(tail, '\''); end > 0 {
@@ -2114,7 +2051,6 @@ func parseGitApplyConflicts(stderr string) []string {
 			}
 		}
 
-		// Format 3: "error: <path with possible spaces>: <reason>"
 		if idx := strings.LastIndex(rest, ": "); idx > 0 {
 			cand := strings.TrimSpace(rest[:idx])
 			lowerCand := strings.ToLower(cand)

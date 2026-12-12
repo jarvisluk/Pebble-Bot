@@ -268,7 +268,6 @@ internal fun ModelPickerSheet(
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
-            // Header Row
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -849,7 +848,6 @@ internal fun ModelPickerSheet(
                 }
             }
 
-            // Bottom Pinned Search Bar
             HorizontalDivider(thickness = 0.5.dp, color = p.s2)
             Column(
                 modifier = Modifier

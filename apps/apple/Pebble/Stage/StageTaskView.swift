@@ -254,7 +254,6 @@ struct StageTaskView: View {
         let items = streamItems
 
         VStack(spacing: 0) {
-            // Compact Sub-bot header (single row when wide, 2 rows when narrow)
             let identityView = HStack(spacing: 10) {
                 BotAvatar(id: avatarSeed, size: 28, color: parentColorHex, busy: running, subBot: true)
 
@@ -380,7 +379,6 @@ struct StageTaskView: View {
                 Rectangle().fill(p.s2).frame(height: 0.5)
             }
 
-            // Bubble-less standard AI session stream
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
@@ -756,8 +754,6 @@ struct StageTaskView: View {
         .background(p.pink.opacity(0.65), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
-    // MARK: Native Inspector & Changes Sheet
-
     @ViewBuilder
     private func worktreeFeedbackBanner(inForm: Bool) -> some View {
         if !landConflictFiles.isEmpty {
@@ -1073,8 +1069,6 @@ struct StageTaskView: View {
         }
     }
 
-    // MARK: Actions & Data Loading
-
     private func loadInspectorData() async {
         err = ""
         diffErr = ""
@@ -1097,7 +1091,6 @@ struct StageTaskView: View {
         } catch is CancellationError {
             return
         } catch {
-            // Non-fatal
         }
         if hasWorktreeInfo {
             await loadDiff()

@@ -1,8 +1,6 @@
 import Foundation
 
 extension HubStore {
-    // MARK: 事件流与会话状态
-
     func setActiveChat(_ botId: String?) {
         activeChat = botId
         if let botId { unread[botId] = nil }
@@ -60,7 +58,6 @@ extension HubStore {
         turnId.isEmpty ? "bot:\(botId)" : turnId
     }
 
-    /// 将 REST `/api/bots` 返回的 `BotStatus.liveTurn` 单调同步到内存中的 `liveTurns`。
     func syncLiveTurns(from list: [BotStatus]) {
         let validIds = Set(list.map(\.id))
         for key in Array(liveTurns.keys) where !validIds.contains(key) {
@@ -80,7 +77,6 @@ extension HubStore {
         }
     }
 
-    /// 将 SSE tool_use / bot_status.liveTurn 携带的信息单调合并进内存中的 live turn 状态。
     func mergeLiveTurn(_ botId: String, incoming: LiveTurn) {
         if let cur = liveTurns[botId] {
             let sameTurn = (cur.turnId == incoming.turnId) || incoming.turnId.isEmpty || cur.turnId.isEmpty
@@ -485,7 +481,6 @@ extension HubStore {
                     list[idx].tools = toolsList
                     tasks[bid] = list
                 }
-                // 直接按 SQLite seq 追加/去重 tool_use 步骤，重复调用同名工具也能实时展示且不触发 REST 风暴。
                 if let seqNum = (p["seq"] as? NSNumber)?.int64Value, seqNum > 0 {
                     let createdAt = isoStringFromAnyTimestamp(p["createdAt"])
                     let ev = BotTaskEvent(
@@ -503,7 +498,6 @@ extension HubStore {
                         taskEvents[taskId] = existing
                     }
                 } else {
-                    // 兼容旧服务端未带 seq 的 task_tool_use，回退增量拉取。
                     taskUnsequencedToolTick[taskId, default: 0] += 1
                 }
             }

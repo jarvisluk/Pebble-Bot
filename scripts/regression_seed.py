@@ -1,11 +1,4 @@
 #!/usr/bin/env python3
-"""Isolated regression sandbox seeder, route builder, and gallery generator.
-
-Uses Python 3 standard library only (zero third-party dependencies).
-Never duplicates SQLite DDL: `pebble serve` (Go `internal/state`) creates and
-migrates `state/hub.db`, then `populate` inserts deterministic regression data
-and optional `--fixture <json>` overlays into the live schema.
-"""
 
 from __future__ import annotations
 
@@ -64,7 +57,6 @@ def iso_utc(dt: datetime) -> str:
 
 
 def pick_free_port(host: str = "127.0.0.1") -> int:
-    """Bind an ephemeral loopback port and guarantee it is never 3789."""
     if host not in ("127.0.0.1", "localhost", "::1"):
         raise ValueError(f"regression sandbox must bind loopback only, got host={host!r}")
     for _ in range(32):
@@ -142,7 +134,6 @@ def make_png_bytes(
     bg_rgb: tuple[int, int, int] = (30, 58, 76),
     accent_rgb: tuple[int, int, int] = (122, 170, 152),
 ) -> bytes:
-    """Generate a tiny valid RGB PNG image using Python stdlib only."""
     w = max(8, min(512, int(width)))
     h = max(8, min(512, int(height)))
     br, bg, bb = bg_rgb
@@ -151,7 +142,7 @@ def make_png_bytes(
     rows = bytearray()
     border = 3
     for y in range(h):
-        rows.append(0)  # filter type 0 (None)
+        rows.append(0)
         for x in range(w):
             in_border = x < border or y < border or x >= w - border or y >= h - border
             in_card = (
@@ -162,7 +153,6 @@ def make_png_bytes(
             if in_border or in_card:
                 r, g, b = ar, ag, ab
             else:
-                # Subtle diagonal gradient for crisp thumbnail contrast.
                 delta = ((x * 24) // w) + ((y * 18) // h) - 18
                 r = max(0, min(255, br + delta))
                 g = max(0, min(255, bg + delta))
@@ -180,7 +170,6 @@ def make_png_bytes(
 
 
 def load_fixture_overlay(fixture: Path | str | dict[str, Any] | None) -> dict[str, Any]:
-    """Load an optional declarative JSON fixture overlay."""
     if fixture is None or fixture == "":
         return {}
     if isinstance(fixture, dict):
@@ -439,7 +428,6 @@ func RunProbe(ctx context.Context, target string) (ProbeResult, error) {
             _write_text_file(p, arch_md)
             created.append(p)
 
-    # Ensure workspace directories exist for any fixture-added bots.
     for bot in cfg.get("bots") or []:
         ws_rel = str(bot.get("workspace") or "").strip()
         if ws_rel:
@@ -450,7 +438,6 @@ func RunProbe(ctx context.Context, target string) (ProbeResult, error) {
             except ValueError:
                 pass
 
-    # Shared USER.md for Settings -> Memory tab.
     user_md = workspaces_root / "_shared" / "USER.md"
     _write_text_file(
         user_md,
@@ -460,7 +447,6 @@ func RunProbe(ctx context.Context, target string) (ProbeResult, error) {
     )
     created.append(user_md)
 
-    # Declarative fixture workspace files.
     if fixture_data and "workspaceFiles" in fixture_data:
         raw_files = fixture_data["workspaceFiles"]
         if isinstance(raw_files, dict):
@@ -486,7 +472,6 @@ func RunProbe(ctx context.Context, target string) (ProbeResult, error) {
 
 
 def _seed_stage_worktree(root: Path) -> dict[str, str]:
-    """Initialize a lightweight isolated git repo + worktree for Stage regression fixtures."""
     repo_dir = (root / "workspaces" / "assistant").resolve()
     target_branch = "pebble/rpl_regress_1"
     wt_branch = "pebble/rpl_regress_1-parser"
@@ -613,8 +598,6 @@ def _render_memory_item(
 
 
 class _LiveSchemaHelper:
-    """Introspects the live SQLite schema migrated by Go `internal/state`."""
-
     def __init__(self, conn: sqlite3.Connection) -> None:
         self.conn = conn
         self._cols: dict[str, set[str]] = {}
@@ -863,7 +846,6 @@ def _write_media_asset(
     mime_type: str = "image/png",
     kind: str = "image",
 ) -> dict[str, Any]:
-    """Write a media file into state/media/<id> (served at /api/media/<id>) and bot .uploads/."""
     if not VALID_MEDIA_ID_RE.match(media_id):
         raise ValueError(
             f"invalid media id {media_id!r}: must match {VALID_MEDIA_ID_RE.pattern}"
@@ -977,7 +959,6 @@ def prepare_sandbox(
     *,
     keep_existing_db: bool = False,
 ) -> dict[str, Any]:
-    """Phase 1: Write config/bots.json and workspace files without creating SQLite DB."""
     if preset not in VALID_PRESETS:
         raise ValueError(f"invalid preset {preset!r}, expected one of {VALID_PRESETS}")
     if port == FORBIDDEN_DEFAULT_PORT or not (1 <= port <= 65535):
@@ -1032,7 +1013,6 @@ def _resolve_port_from_config(root: Path, port: int | None) -> int:
 
 
 def _clear_seeded_tables(conn: sqlite3.Connection) -> None:
-    """Clear data tables idempotently while keeping Go-created schema and meta."""
     for table in (
         "memory_fts_uni",
         "memory_fts_tri",
@@ -1191,7 +1171,6 @@ def populate_sandbox(
     preset: str = "full",
     fixture: Path | str | dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Phase 2: Populate an existing Go-migrated state/hub.db, media, and JSONL mirror."""
     if preset not in VALID_PRESETS:
         raise ValueError(f"invalid preset {preset!r}, expected one of {VALID_PRESETS}")
 
@@ -1219,12 +1198,10 @@ def populate_sandbox(
         schema.verify_required_tables()
         _clear_seeded_tables(conn)
 
-        # Mark legacy_imported=1 so internal/state.NewStore never re-imports JSONL mirror.
         conn.execute(
             "INSERT OR REPLACE INTO meta(key, value) VALUES ('legacy_imported', '1')"
         )
 
-        # Sessions
         s_asst_old = "ses_regress_asst_0"
         s_asst_cur = "ses_regress_asst_1"
         s_coder_cur = "ses_regress_coder_1"
@@ -1308,7 +1285,6 @@ def populate_sandbox(
         for s_row in default_sessions:
             schema.insert("sessions", s_row, replace=True)
 
-        # Fixture sessions overlay
         fixture_sessions = fixture_data.get("sessions") or []
         if not isinstance(fixture_sessions, list):
             raise ValueError("fixture 'sessions' must be a list")
@@ -1362,7 +1338,6 @@ def populate_sandbox(
             if s_status == "active":
                 active_session_by_bot[s_bot] = sid
 
-        # Rotation metadata (shared between context_rotations table and chat divider)
         rot_created = iso_utc(now - timedelta(minutes=20))
         rot_completed = iso_utc(now - timedelta(minutes=19))
         rot_payload = {
@@ -1681,10 +1656,8 @@ def populate_sandbox(
                 replace=True,
             )
 
-        # Fixture extra media assets
         seeded_media.extend(_seed_fixture_media(root, fixture_data))
 
-        # Coder bot turns
         messages.extend(
             [
                 {
@@ -1745,7 +1718,6 @@ def populate_sandbox(
             ]
         )
 
-        # Declarative fixture messages overlay
         fixture_messages = fixture_data.get("messages") or []
         if not isinstance(fixture_messages, list):
             raise ValueError("fixture 'messages' must be a list")
@@ -1829,7 +1801,6 @@ def populate_sandbox(
                 },
             )
 
-        # Write matching JSONL mirror files under state/messages/<bot>.jsonl
         by_bot: dict[str, list[dict[str, Any]]] = {}
         for m in messages:
             by_bot.setdefault(m["bot_id"], []).append(m)
@@ -1881,7 +1852,6 @@ def populate_sandbox(
                 "\n".join(jsonl_lines) + "\n",
             )
 
-        # Tasks, ripples & routine runs
         seeded_tasks_count = 0
         seeded_ripples_count = 0
 
@@ -2004,9 +1974,6 @@ def populate_sandbox(
                 replace=True,
             )
 
-        # Sub-bot task `tsk_regress_parser` + Ripple `rpl_regress_1` in `stage` and `full`.
-        # Note: Ripple members live in `bot_tasks` (linked via `ripple_id`), while
-        # ripples and board posts live in `ripples` and `ripple_posts` per internal/state/db.go.
         if preset in ("stage", "full"):
             rpl_created = iso_utc(now - timedelta(minutes=15))
             rpl_updated = iso_utc(now - timedelta(minutes=2))
@@ -2017,8 +1984,6 @@ def populate_sandbox(
             v_finished = iso_utc(now - timedelta(minutes=3))
             wt_meta = _seed_stage_worktree(root)
 
-            # High stall_timeout_sec (86400s) prevents the background ripple watchdog from
-            # posting synthetic stall notices during regression capture runs.
             schema.insert(
                 "ripples",
                 {
@@ -2046,7 +2011,6 @@ def populate_sandbox(
             )
             seeded_ripples_count += 1
 
-            # Primary waiting Sub-bot member: tsk_regress_parser (alias: parser)
             schema.insert(
                 "bot_tasks",
                 {
@@ -2158,7 +2122,6 @@ def populate_sandbox(
                     },
                 )
 
-            # Companion completed verifier member in rpl_regress_1 for realistic Ripple board/graph.
             schema.insert(
                 "bot_tasks",
                 {
@@ -2290,7 +2253,6 @@ def populate_sandbox(
                 (last_post_seq,),
             )
 
-        # Declarative fixture tasks overlay
         fixture_tasks = fixture_data.get("tasks") or []
         if not isinstance(fixture_tasks, list):
             raise ValueError("fixture 'tasks' must be a list")
@@ -2303,7 +2265,6 @@ def populate_sandbox(
             for ev in task_events:
                 schema.insert("bot_task_events", ev)
 
-        # Optional top-level fixture taskEvents
         fixture_task_events = fixture_data.get("taskEvents") or []
         if not isinstance(fixture_task_events, list):
             raise ValueError("fixture 'taskEvents' must be a list")
@@ -2330,7 +2291,6 @@ def populate_sandbox(
                 },
             )
 
-        # Declarative fixture ripples overlay
         fixture_ripples = fixture_data.get("ripples") or []
         if not isinstance(fixture_ripples, list):
             raise ValueError("fixture 'ripples' must be a list")
@@ -2378,7 +2338,6 @@ def populate_sandbox(
             )
             seeded_ripples_count += 1
 
-            # Optional nested members (inserted as bot_tasks linked to rid)
             raw_members = raw_r.get("members") or []
             if not isinstance(raw_members, list):
                 raise ValueError(f"fixture ripple {rid!r} 'members' must be a list")
@@ -2397,7 +2356,6 @@ def populate_sandbox(
                 for ev in t_evs:
                     schema.insert("bot_task_events", ev)
 
-            # Optional nested posts
             raw_posts = raw_r.get("posts") or []
             if not isinstance(raw_posts, list):
                 raise ValueError(f"fixture ripple {rid!r} 'posts' must be a list")
@@ -2447,7 +2405,6 @@ def populate_sandbox(
                     (last_seq, rid),
                 )
 
-        # Optional top-level fixture ripplePosts
         fixture_ripple_posts = fixture_data.get("ripplePosts") or []
         if not isinstance(fixture_ripple_posts, list):
             raise ValueError("fixture 'ripplePosts' must be a list")
@@ -2489,7 +2446,6 @@ def populate_sandbox(
                 },
             )
 
-        # Optional fixture stageLatest overlay
         fixture_stages = fixture_data.get("stageLatest") or {}
         if fixture_stages:
             if not isinstance(fixture_stages, dict):
@@ -2509,7 +2465,6 @@ def populate_sandbox(
                     replace=True,
                 )
 
-        # Context stats, rotations, cache windows & memory items
         seeded_memories: list[dict[str, Any]] = []
         if preset in ("settings", "full"):
             for prof in (
@@ -2687,7 +2642,6 @@ def _find_pebble_binary(explicit: Path | str | None = None) -> Path | None:
 def _bootstrap_db_with_pebble(
     root: Path, port: int, pebble_bin: Path | str | None = None
 ) -> None:
-    """Start pebble serve briefly so Go internal/state creates/migrates state/hub.db."""
     exe = _find_pebble_binary(pebble_bin)
     if exe is None:
         raise RuntimeError(
@@ -2756,7 +2710,6 @@ def seed_sandbox(
     db_already_initialized: bool = False,
     pebble_bin: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Backwards-compatible full seed helper: prepare + (optional Go bootstrap) + populate."""
     prep = prepare_sandbox(
         sandbox_dir=sandbox_dir,
         port=port,
@@ -2806,12 +2759,6 @@ def build_route_url(
     theme: str = "",
     lang: str = "",
 ) -> str:
-    """Build unified Web (#/) or Native (pebble://) route URL.
-
-    Preserves Stage query params (`panel`, `kind`, `taskId`, `rippleId`, `path`,
-    `scroll`, etc.) cleanly for both Web and Native targets.
-    Security invariant: NEVER places auth tokens in Web or Native route URLs.
-    """
     path_part, existing_params = normalize_route(route)
     drop_keys = {"token"}
     if theme:
@@ -2828,8 +2775,6 @@ def build_route_url(
     if lang:
         filtered.append(("lang", lang))
 
-    # Use RFC 3986 percent-encoding (space -> %20, not '+') so Web URLSearchParams,
-    # Apple URLComponents, and Android Uri all decode values identically.
     query = urllib.parse.urlencode(filtered, quote_via=urllib.parse.quote)
     suffix = f"?{query}" if query else ""
 
@@ -2837,7 +2782,6 @@ def build_route_url(
         route_path = path_part or "chat"
         return f"{base_url.rstrip('/')}/#/{route_path}{suffix}"
 
-    # Native platforms (macos, ios, ipad, android) use pebble:// deep links.
     if path_part == "chat":
         native_path = "close-settings"
     else:
@@ -2846,7 +2790,6 @@ def build_route_url(
 
 
 def build_web_hash(route: str, theme: str = "", lang: str = "") -> str:
-    """Return only the #/... fragment (never includes token)."""
     full = build_route_url("web", "http://127.0.0.1", route, theme=theme, lang=lang)
     return full.split("http://127.0.0.1/", 1)[1]
 
@@ -2865,7 +2808,6 @@ def build_connect_url(
 
 
 def validate_png(path: Path) -> tuple[bool, int, str]:
-    """Verify screenshot exists, is >1KB, and has valid PNG signature."""
     if not path.exists():
         return False, 0, "file missing"
     size = path.stat().st_size
@@ -2890,7 +2832,6 @@ SIMULATOR_NAME_ENV_VARS: dict[str, str] = {
 
 
 def _simctl_devices_json(extra_args: list[str] | None = None) -> str | None:
-    """Run ``xcrun simctl list devices [-j]`` and return raw JSON, or None on failure."""
     try:
         proc = subprocess.run(
             ["xcrun", "simctl", "list", "devices", *(extra_args or []), "-j"],
@@ -2964,11 +2905,6 @@ def detect_booted_simulator(
     preferred_name: str | None = None,
     warn_stream: Any = None,
 ) -> str:
-    """Return UDID of a booted iPhone or iPad simulator, preferring the canonical model.
-
-    Emits a warning to ``warn_stream`` (defaulting to ``sys.stderr``) when multiple
-    booted simulators of the same kind exist so operators can shut down idle extras.
-    """
     kind_norm = kind.strip().lower()
     if kind_norm not in ("iphone", "ipad"):
         raise ValueError(f"unsupported simulator kind: {kind!r}")
@@ -3010,12 +2946,6 @@ def resolve_simulator(
     simctl_json: str | None = None,
     preferred_name: str | None = None,
 ) -> str:
-    """Return UDID of the canonical simulator for a kind, regardless of boot state.
-
-    Unlike ``detect_booted_simulator`` this scans ALL simulators (including
-    Shutdown ones) so callers can boot the canonical model on demand. Prefers
-    the preferred/canonical model name, then any device of the kind.
-    """
     kind_norm = kind.strip().lower()
     if kind_norm not in ("iphone", "ipad"):
         raise ValueError(f"unsupported simulator kind: {kind!r}")
@@ -3042,7 +2972,6 @@ def resolve_simulator(
 
 
 def parse_agent_desktop_window_ids(raw_json: str) -> list[str]:
-    """Parse window IDs from agent-desktop list-windows JSON output."""
     text = raw_json.strip()
     if not text:
         return []
@@ -3098,14 +3027,6 @@ def _theme_label(theme: str) -> str:
 
 
 def generate_gallery_markdown(meta: dict[str, Any]) -> str:
-    """Render a UI regression gallery Markdown document per docs/rules/visual-regression.md §4.
-
-    Rules enforced:
-    - Top metadata header (sandbox port, font tiers, covered routes/themes, cleanup status).
-    - Plain Markdown images `![caption](/abs/path.png)` — NEVER `carousel` code blocks.
-    - macOS vs iPadOS side-by-side comparison section with adjacent same-route/same-theme ordering.
-    - Explicit skipped / failed items section with reasons.
-    """
     sandbox_url = str(meta.get("url", ""))
     parsed = urllib.parse.urlparse(sandbox_url)
     port_str = str(parsed.port or meta.get("port") or "unknown")
@@ -3142,7 +3063,6 @@ def generate_gallery_markdown(meta: dict[str, Any]) -> str:
         "",
     ]
 
-    # macOS vs iPadOS side-by-side comparison section (adjacent ordering per §4.4)
     macos_res = results_by_target.get("macos")
     ipad_res = results_by_target.get("ipad")
     if macos_res and ipad_res:

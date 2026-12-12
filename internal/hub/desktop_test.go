@@ -111,7 +111,6 @@ func TestRunDesktopTaskOverrideGuardAndInterrupt(t *testing.T) {
 		t.Fatalf("expected ActiveDesktopTaskBot=ops, got %q", activeBot)
 	}
 
-	// Re-entrancy / concurrent task on same target must be rejected.
 	if _, err := h.RunDesktopTask(context.Background(), DesktopTaskRequest{
 		BotID:  "ops",
 		Target: "local",
@@ -120,7 +119,6 @@ func TestRunDesktopTaskOverrideGuardAndInterrupt(t *testing.T) {
 		t.Fatalf("expected ErrDesktopTaskBusy, got %v", err)
 	}
 
-	// Interrupt(botID) must cancel the in-flight isolated desktop worker.
 	interrupted, err := h.Interrupt("ops")
 	if err != nil || !interrupted {
 		t.Fatalf("expected Interrupt=true, got %v err=%v", interrupted, err)
@@ -133,7 +131,6 @@ func TestRunDesktopTaskOverrideGuardAndInterrupt(t *testing.T) {
 		t.Fatalf("expected active desktop task cleared after exit, got %q", activeBot)
 	}
 
-	// Unblocked run verifies harness, model, and PEBBLE_MCP_ROLE=computer_use.
 	deskH.mu.Lock()
 	deskH.started = nil
 	deskH.release = nil
@@ -183,8 +180,6 @@ func TestRunDesktopTaskBrowserModeAndIsolation(t *testing.T) {
 		release: make(chan struct{}),
 	}
 
-	// Wrap RunTurn so only visible desktop tasks block on release, proving
-	// mode="browser" can run concurrently while visible desktop lock is held.
 	modeAwareH := &modeAwareFakeHarness{inner: deskBlocking}
 	reg := harness.NewRegistry()
 	reg.Register(modeAwareH)
@@ -214,7 +209,6 @@ func TestRunDesktopTaskBrowserModeAndIsolation(t *testing.T) {
 		closedCh <- sess
 	}
 
-	// Invalid mode is rejected cleanly.
 	if _, err := h.RunDesktopTask(context.Background(), DesktopTaskRequest{
 		BotID: "ops",
 		Mode:  "invalid",
@@ -223,7 +217,6 @@ func TestRunDesktopTaskBrowserModeAndIsolation(t *testing.T) {
 		t.Fatalf("expected invalid mode error, got %v", err)
 	}
 
-	// Start a blocking visible desktop task to verify mode="browser" does NOT contend on screen lock.
 	deskDone := make(chan error, 1)
 	go func() {
 		_, rerr := h.RunDesktopTask(context.Background(), DesktopTaskRequest{
@@ -240,7 +233,6 @@ func TestRunDesktopTaskBrowserModeAndIsolation(t *testing.T) {
 		t.Fatalf("expected visible desktop lock held by ops, got %q", active)
 	}
 
-	// While visible desktop lock is actively held, two concurrent browser-mode tasks must succeed.
 	browserDone := make(chan *harness.TurnResult, 2)
 	browserErrs := make(chan error, 2)
 	var wg sync.WaitGroup
@@ -313,7 +305,6 @@ func TestRunDesktopTaskBrowserModeAndIsolation(t *testing.T) {
 		t.Fatalf("expected distinct per-task browser sessions, got %v", sessions)
 	}
 
-	// Both ephemeral browser sessions must be closed asynchronously on completion.
 	closed := map[string]bool{}
 	deadline := time.After(2 * time.Second)
 	for len(closed) < 2 {
@@ -337,10 +328,12 @@ type modeAwareFakeHarness struct {
 	browserCalls []harness.RunOptions
 }
 
-func (m *modeAwareFakeHarness) Kind() string                                { return m.inner.Kind() }
-func (m *modeAwareFakeHarness) Label() string                               { return m.inner.Label() }
-func (m *modeAwareFakeHarness) Models(ctx context.Context) ([]string, error) { return m.inner.Models(ctx) }
-func (m *modeAwareFakeHarness) Close()                                      { m.inner.Close() }
+func (m *modeAwareFakeHarness) Kind() string  { return m.inner.Kind() }
+func (m *modeAwareFakeHarness) Label() string { return m.inner.Label() }
+func (m *modeAwareFakeHarness) Models(ctx context.Context) ([]string, error) {
+	return m.inner.Models(ctx)
+}
+func (m *modeAwareFakeHarness) Close() { m.inner.Close() }
 func (m *modeAwareFakeHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 	if strings.Contains(opts.Prompt, "[Computer Use Worker · Browser]") {
 		m.mu.Lock()
@@ -459,7 +452,6 @@ func (s *slowExitDesktopHarness) RunTurn(ctx context.Context, opts harness.RunOp
 	s.started <- opts
 	<-ctx.Done()
 	<-s.exitGate
-	// Verify cuWorkdir is still intact until the exiting harness actually finishes.
 	err := os.WriteFile(filepath.Join(opts.Bot.Workspace, "exit-marker.txt"), []byte("done"), 0o600)
 	s.writeErr <- err
 	return &harness.TurnResult{BotID: opts.Bot.ID}, ctx.Err()
@@ -529,7 +521,6 @@ func TestRunDesktopTaskBindsRealTaskIDAndSafeWorkdirCleanup(t *testing.T) {
 		t.Fatalf("expected desktop coordinator lease bound to real taskID %q, got %+v", wantTaskID, st)
 	}
 
-	// Cancel RunDesktopTask while the harness is still slow to exit.
 	cancelRun()
 	select {
 	case rerr := <-runDone:
@@ -540,18 +531,15 @@ func TestRunDesktopTaskBindsRealTaskIDAndSafeWorkdirCleanup(t *testing.T) {
 		t.Fatal("timed out waiting for RunDesktopTask to return after cancel")
 	}
 
-	// Coordinator lease must be released with the real taskID.
 	if st := h.Desktop().ScreenState("local"); st.Owner != desktop.OwnerIdle {
 		t.Fatalf("expected desktop lease released after task return, got %+v", st)
 	}
 
-	// cuWorkdir must NOT be deleted while the exiting harness is still running.
 	cuDir := opts.Bot.Workspace
 	if _, statErr := os.Stat(cuDir); statErr != nil {
 		t.Fatalf("expected cuWorkdir %q to remain intact while harness is still exiting, got err=%v", cuDir, statErr)
 	}
 
-	// Allow the harness to finish exiting; it must write cleanly and then cuWorkdir must be removed.
 	close(slowH.exitGate)
 	select {
 	case werr := <-slowH.writeErr:

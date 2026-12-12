@@ -83,8 +83,6 @@ const ProjectDialogShell: React.FC<DialogShellProps> = ({
   );
 };
 
-/* ---------- Add / Edit Project Dialog ---------- */
-
 type AddProjectMode = 'local' | 'remote' | 'empty';
 
 interface ProjectFormDialogProps {
@@ -114,24 +112,20 @@ export const ProjectFormDialog: React.FC<ProjectFormDialogProps> = ({
   const [description, setDescription] = useState('');
   const [defaultBranch, setDefaultBranch] = useState('');
 
-  // Initial mount (create + local mode)
   const [mountNodeId, setMountNodeId] = useState('local');
   const [mountWorkspaceId, setMountWorkspaceId] = useState('');
   const [mountPath, setMountPath] = useState('');
 
-  // Upstream
   const [upstreamUrl, setUpstreamUrl] = useState('');
   const [upstreamCredEnv, setUpstreamCredEnv] = useState('');
   const [upstreamMirrorFetch, setUpstreamMirrorFetch] = useState(true);
   const [upstreamIntervalMin, setUpstreamIntervalMin] = useState('5');
 
-  // Relay
   const [relayMode, setRelayMode] = useState<ProjectRelayMode>('hub_mirror');
   const [relayUrl, setRelayUrl] = useState('');
   const [relayCredEnv, setRelayCredEnv] = useState('');
   const [refNamespace, setRefNamespace] = useState('refs/nodes');
 
-  // Sync policy
   const [autoPush, setAutoPush] = useState(true);
   const [autoFetch, setAutoFetch] = useState(true);
   const [syncIntervalSec, setSyncIntervalSec] = useState('60');
@@ -397,7 +391,6 @@ export const ProjectFormDialog: React.FC<ProjectFormDialogProps> = ({
             </div>
           )}
 
-          {/* Core Identity */}
           <div className="two">
             <div className="fld">
               <label htmlFor="prjName">{t('projectNameLabel')}</label>
@@ -471,7 +464,6 @@ export const ProjectFormDialog: React.FC<ProjectFormDialogProps> = ({
             )}
           </div>
 
-          {/* Local Attach mount fields */}
           {!isEdit && addMode === 'local' && (
             <div className="prj-form-sec">
               <div className="prj-form-sec-hd">{t('projectModeLocal')}</div>
@@ -529,7 +521,6 @@ export const ProjectFormDialog: React.FC<ProjectFormDialogProps> = ({
             </div>
           )}
 
-          {/* Upstream Repository Section */}
           <div className="prj-form-sec">
             <div className="prj-form-sec-hd">{t('projectUpstreamSection')}</div>
             <div className="fld">
@@ -597,7 +588,6 @@ export const ProjectFormDialog: React.FC<ProjectFormDialogProps> = ({
             )}
           </div>
 
-          {/* Sync Relay Section */}
           <div className="prj-form-sec">
             <div className="prj-form-sec-hd">{t('projectRelaySection')}</div>
             <div className="fld">
@@ -658,7 +648,6 @@ export const ProjectFormDialog: React.FC<ProjectFormDialogProps> = ({
             )}
           </div>
 
-          {/* Sync Policy Section */}
           <div className="prj-form-sec">
             <div className="prj-form-sec-hd">{t('projectSyncSection')}</div>
             <div className="prj-sw-row">
@@ -742,8 +731,6 @@ export const ProjectFormDialog: React.FC<ProjectFormDialogProps> = ({
     </ProjectDialogShell>
   );
 };
-
-/* ---------- Attach Node Dialog ---------- */
 
 interface AttachNodeDialogProps {
   open: boolean;
@@ -912,8 +899,6 @@ export const AttachNodeDialog: React.FC<AttachNodeDialogProps> = ({
     </ProjectDialogShell>
   );
 };
-
-/* ---------- Checkout on Node Dialog ---------- */
 
 interface CheckoutNodeDialogProps {
   open: boolean;
@@ -1105,8 +1090,6 @@ export const CheckoutNodeDialog: React.FC<CheckoutNodeDialogProps> = ({
     </ProjectDialogShell>
   );
 };
-
-/* ---------- History & Diff Dialog ---------- */
 
 interface ProjectHistoryDiffDialogProps {
   open: boolean;
@@ -1448,8 +1431,6 @@ export const ProjectHistoryDiffDialog: React.FC<ProjectHistoryDiffDialogProps> =
     </ProjectDialogShell>
   );
 };
-
-/* ---------- Remove Confirmation Dialog ---------- */
 
 interface RemoveProjectDialogProps {
   open: boolean;

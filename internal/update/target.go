@@ -16,17 +16,13 @@ const (
 	ReasonUnsupportedPlatform = "unsupported_platform"
 )
 
-// InstallTarget describes the detected local Pebble installation that would be replaced.
 type InstallTarget struct {
 	Supported bool
-	Kind      string // "binary" | "macos_app" | ""
-	Path      string // resolved executable path or *.app bundle path
-	Reason    string // ReasonDevBuild | ReasonNotWritable | ReasonUnsupportedPlatform
+	Kind      string
+	Path      string
+	Reason    string
 }
 
-// DetectInstallTarget inspects the running executable (or overridePath / PEBBLE_SELF_UPDATE_TARGET)
-// to determine whether in-place self-update is supported and whether the target is a standalone
-// CLI binary or a macOS Pebble.app bundle.
 func DetectInstallTarget(overridePath string) InstallTarget {
 	return detectInstallTargetFor(overridePath, runtime.GOOS)
 }
@@ -57,13 +53,10 @@ func detectInstallTargetFor(overridePath, goos string) InstallTarget {
 	}
 	exePath = filepath.Clean(exePath)
 
-	// Detect ephemeral `go run` / `go test` binaries unless explicitly overridden.
 	if explicit == "" && isEphemeralGoBuildPath(exePath) {
 		return InstallTarget{Supported: false, Path: exePath, Reason: ReasonDevBuild}
 	}
 
-	// Detect macOS app bundle: <parent>/Pebble.app/Contents/Resources/bin/{pebble,bot-hub}
-	// or explicit <parent>/Pebble.app.
 	if goos == "darwin" {
 		if appPath, ok := extractMacOSAppBundlePath(exePath); ok {
 			parentDir := filepath.Dir(appPath)

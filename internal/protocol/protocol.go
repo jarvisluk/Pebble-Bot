@@ -1,6 +1,3 @@
-// Package protocol defines the single source of truth for protocol version
-// levels, capability identifiers, header names, and upgrade errors shared across
-// the Hub HTTP API, remote device nodes, desktop host daemon, and clients.
 package protocol
 
 import (
@@ -15,24 +12,15 @@ import (
 )
 
 const (
-	// CurrentProtocol is the active integer protocol generation.
-	// Peers or clients omitting protocolVersion default to 1 (legacy).
 	CurrentProtocol = 2
 
-	// MinClientProtocol is the minimum explicitly declared client protocol accepted by the hub.
-	// Clients omitting protocol metadata remain accepted for backwards compatibility.
 	MinClientProtocol = 2
 
-	// MinNodeProtocol is the minimum explicitly declared remote node protocol accepted by the hub.
-	// Legacy nodes omitting protocol metadata remain accepted for backwards compatibility.
 	MinNodeProtocol = 2
 )
 
-// AppVersion can be overridden at build time via:
-// -ldflags "-X bot-hub/internal/protocol.AppVersion=..."
 var AppVersion = "0.1.0"
 
-// BuildCommit and BuildDate can be overridden at build time via -ldflags.
 var (
 	BuildCommit = ""
 	BuildDate   = ""
@@ -51,7 +39,6 @@ const (
 	ErrCodeCapabilityUnsupported   = "capability_unsupported"
 )
 
-// Server capabilities advertised in GET /api/bots ("server") and GET /api/meta.
 const (
 	CapBotDesktopBinding    = "bot.desktop_binding"
 	CapBotBrowserIsolation  = "bot.browser_isolation"
@@ -78,7 +65,6 @@ const (
 	CapUpdateApply          = "update.apply"
 )
 
-// Remote node capabilities advertised in POST /api/nodes/poll and WS hello.
 const (
 	CapNodeExecEnv            = "node.exec_env"
 	CapNodeBrowserProfile     = "node.browser_profile"
@@ -92,14 +78,12 @@ const (
 	CapNodeProjectSync        = "node.project_sync"
 )
 
-// Local desktop host-daemon capabilities advertised in the stdout handshake.
 const (
 	CapDaemonLocalNode = "daemon.local_node"
 	CapDaemonFailover  = "daemon.failover"
 	CapDaemonTailscale = "daemon.tailscale"
 )
 
-// ServerInfo describes the hub's protocol generation and enabled capabilities.
 type ServerInfo struct {
 	ProtocolVersion   int      `json:"protocolVersion"`
 	MinClientProtocol int      `json:"minClientProtocol"`
@@ -109,7 +93,6 @@ type ServerInfo struct {
 	Capabilities      []string `json:"capabilities,omitempty"`
 }
 
-// ClientMeta captures optional client identification headers sent on API requests.
 type ClientMeta struct {
 	ProtocolVersion int    `json:"protocolVersion"`
 	Declared        bool   `json:"declared,omitempty"`
@@ -117,7 +100,6 @@ type ClientMeta struct {
 	Version         string `json:"version,omitempty"`
 }
 
-// NormalizeProtocol maps missing or non-positive protocol versions to 1 (legacy).
 func NormalizeProtocol(v int) int {
 	if v <= 0 {
 		return 1
@@ -125,7 +107,6 @@ func NormalizeProtocol(v int) int {
 	return v
 }
 
-// ParseClientMeta extracts client protocol metadata from request headers or query params.
 func ParseClientMeta(r *http.Request) ClientMeta {
 	meta := ClientMeta{ProtocolVersion: 1}
 	if r == nil {
@@ -146,8 +127,6 @@ func ParseClientMeta(r *http.Request) ClientMeta {
 	return meta
 }
 
-// CheckClientProtocol rejects requests that explicitly declare a protocol version
-// below MinClientProtocol while remaining backwards-compatible when protocol metadata is omitted.
 func CheckClientProtocol(meta ClientMeta) error {
 	if !meta.Declared || meta.ProtocolVersion >= MinClientProtocol {
 		return nil
@@ -159,9 +138,6 @@ func CheckClientProtocol(meta ClientMeta) error {
 	}
 }
 
-// CheckNodeProtocol rejects remote nodes that explicitly declare a protocol version
-// (via request header/query or a positive body protocolVersion) below MinNodeProtocol
-// while remaining backwards-compatible when protocol metadata is omitted.
 func CheckNodeProtocol(meta ClientMeta, bodyProto int) error {
 	if meta.Declared && meta.ProtocolVersion < MinNodeProtocol {
 		return &UpgradeError{
@@ -180,7 +156,6 @@ func CheckNodeProtocol(meta ClientMeta, bodyProto int) error {
 	return nil
 }
 
-// NormalizeCapabilities trims, deduplicates, and sorts capability strings deterministically.
 func NormalizeCapabilities(in []string) []string {
 	if len(in) == 0 {
 		return nil
@@ -205,7 +180,6 @@ func NormalizeCapabilities(in []string) []string {
 	return out
 }
 
-// HasCapability reports whether cap is present in caps.
 func HasCapability(caps []string, capName string) bool {
 	want := strings.TrimSpace(capName)
 	if want == "" {
@@ -214,28 +188,20 @@ func HasCapability(caps []string, capName string) bool {
 	return slices.Contains(caps, want)
 }
 
-// HostSupportsDesktopWSHEVC reports whether this host binary supports native
-// desktop WebSocket HEVC streaming (macOS with cgo / ScreenCaptureKit).
 func HostSupportsDesktopWSHEVC() bool {
 	return defaultDesktopWSHEVCSupported
 }
 
-// DesktopV2Enabled reports whether Split-Channel Binary WS v2 capabilities are
-// advertised. Setting PEBBLE_DESKTOP_V2=0 (or "false"/"off") disables v2
-// advertisement immediately for rollback to v1.
 func DesktopV2Enabled() bool {
 	v := strings.ToLower(strings.TrimSpace(os.Getenv("PEBBLE_DESKTOP_V2")))
 	return v != "0" && v != "false" && v != "off"
 }
 
-// ServerCapabilitiesOptions controls dynamic host-dependent server capabilities.
 type ServerCapabilitiesOptions struct {
 	VirtualSupported bool
 	HEVCSupported    bool
 }
 
-// ServerCapabilitiesWithOptions builds the deterministic list of capabilities
-// advertised by the hub for the given host capability flags.
 func ServerCapabilitiesWithOptions(opts ServerCapabilitiesOptions) []string {
 	caps := []string{
 		CapBotBrowserIsolation,
@@ -272,8 +238,6 @@ func ServerCapabilitiesWithOptions(opts ServerCapabilitiesOptions) []string {
 	return NormalizeCapabilities(caps)
 }
 
-// ServerCapabilities builds the deterministic list of capabilities advertised by the hub
-// using the current host's native HEVC support detection.
 func ServerCapabilities(virtualSupported bool) []string {
 	return ServerCapabilitiesWithOptions(ServerCapabilitiesOptions{
 		VirtualSupported: virtualSupported,
@@ -281,7 +245,6 @@ func ServerCapabilities(virtualSupported bool) []string {
 	})
 }
 
-// DaemonCapabilities builds the deterministic list of host-daemon capabilities.
 func DaemonCapabilities() []string {
 	return NormalizeCapabilities([]string{
 		CapDaemonFailover,
@@ -290,7 +253,6 @@ func DaemonCapabilities() []string {
 	})
 }
 
-// BuildServerInfoWithOptions creates a ServerInfo snapshot using explicit capability flags.
 func BuildServerInfoWithOptions(opts ServerCapabilitiesOptions) ServerInfo {
 	return ServerInfo{
 		ProtocolVersion:   CurrentProtocol,
@@ -301,7 +263,6 @@ func BuildServerInfoWithOptions(opts ServerCapabilitiesOptions) ServerInfo {
 	}
 }
 
-// BuildServerInfo creates a ServerInfo snapshot for API responses.
 func BuildServerInfo(virtualSupported bool) ServerInfo {
 	return BuildServerInfoWithOptions(ServerCapabilitiesOptions{
 		VirtualSupported: virtualSupported,
@@ -309,7 +270,6 @@ func BuildServerInfo(virtualSupported bool) ServerInfo {
 	})
 }
 
-// UpgradeError carries structured capability/protocol mismatch context alongside a readable message.
 type UpgradeError struct {
 	Code               string
 	Message            string
@@ -324,8 +284,6 @@ func (e *UpgradeError) Error() string {
 	return e.Message
 }
 
-// WriteErrorPayload formats an error into the standard JSON response map,
-// preserving "error" for legacy clients while exposing structured compatibility fields.
 func WriteErrorPayload(err error) map[string]any {
 	if err == nil {
 		return map[string]any{"error": ""}

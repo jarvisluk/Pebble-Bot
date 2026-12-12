@@ -58,7 +58,6 @@ func TestManagerLiveActivityThrottleAndTakeover(t *testing.T) {
 	mgr := NewManagerWithSender(store, sender)
 	defer mgr.Close()
 
-	// 1. Bot becomes busy -> Push-to-Start live activity.
 	mgr.processEvent(rawEvent{
 		Type:  "bot_status",
 		BotID: "alpha",
@@ -73,7 +72,6 @@ func TestManagerLiveActivityThrottleAndTakeover(t *testing.T) {
 		t.Fatalf("expected push-to-start liveactivity, got %+v", reqs)
 	}
 
-	// Register activity token for bot:alpha, then burst two tool_use events -> both throttled within 3s.
 	_ = store.SetPushActivityToken("iphone-1", "bot:alpha", "act-tok")
 	mgr.processEvent(rawEvent{Type: "tool_use", BotID: "alpha", Payload: map[string]any{"botId": "alpha", "tool": "bash"}})
 	mgr.processEvent(rawEvent{Type: "tool_use", BotID: "alpha", Payload: map[string]any{"botId": "alpha", "tool": "read"}})
@@ -81,7 +79,6 @@ func TestManagerLiveActivityThrottleAndTakeover(t *testing.T) {
 		t.Fatalf("expected tool_use within 3s to be throttled, got %d requests", len(sender.list()))
 	}
 
-	// 2. Bot returns idle -> end live activity.
 	mgr.processEvent(rawEvent{
 		Type:  "bot_status",
 		BotID: "alpha",
@@ -100,7 +97,6 @@ func TestManagerLiveActivityThrottleAndTakeover(t *testing.T) {
 		t.Fatalf("unexpected end payload: %+v", endPayload.APS)
 	}
 
-	// 3. Takeover request -> time-sensitive alert + desktop liveactivity start.
 	mgr.processEvent(rawEvent{
 		Type: "takeover",
 		Payload: map[string]any{
@@ -118,7 +114,6 @@ func TestManagerLiveActivityThrottleAndTakeover(t *testing.T) {
 		t.Fatalf("unexpected takeover alert payload: %+v", alertPayload)
 	}
 
-	// 4. Question request -> alert emits pebble://bot/ deep link.
 	mgr.processEvent(rawEvent{
 		Type: "questions",
 		Payload: map[string]any{
@@ -191,7 +186,6 @@ $$
 	}
 }
 
-
 func TestManagerApprovalsAndQuestionTitle(t *testing.T) {
 	t.Parallel()
 	store, err := state.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
@@ -223,7 +217,6 @@ func TestManagerApprovalsAndQuestionTitle(t *testing.T) {
 		Payload: map[string]any{"id": "alpha", "name": "Alpha", "status": "busy"},
 	})
 
-	// Pending approval -> time-sensitive alert + Live Activity phase="approval".
 	mgr.processEvent(rawEvent{
 		Type: "approvals",
 		Payload: map[string]any{
@@ -251,7 +244,6 @@ func TestManagerApprovalsAndQuestionTitle(t *testing.T) {
 		t.Fatalf("missing approval alert/LA: reqs=%+v", reqs)
 	}
 
-	// Clearing approvals while bot still busy restores phase="running".
 	before := len(sender.list())
 	mgr.processEvent(rawEvent{
 		Type:    "approvals",
@@ -266,7 +258,6 @@ func TestManagerApprovalsAndQuestionTitle(t *testing.T) {
 		t.Fatalf("expected restored phase=running, got %+v", restorePl.APS.ContentState)
 	}
 
-	// Questions event reads Title (and falls back to Prompt).
 	beforeQ := len(sender.list())
 	mgr.processEvent(rawEvent{
 		Type: "questions",
@@ -309,7 +300,6 @@ func TestManagerMessageAgentReplyAndRoutineTaskReceipts(t *testing.T) {
 	mgr := NewManagerWithSender(store, sender)
 	defer mgr.Close()
 
-	// Normal agent_reply after >= 5s run must trigger alert.
 	mgr.mu.Lock()
 	mgr.botNames["alpha"] = "Alpha"
 	mgr.botRuns["alpha"] = &botRunState{
@@ -334,7 +324,6 @@ func TestManagerMessageAgentReplyAndRoutineTaskReceipts(t *testing.T) {
 		t.Fatalf("expected 1 alert for long agent_reply, got %d", len(sender.list()))
 	}
 
-	// Short routine:, task:, schedule, webhook receipts must trigger alerts even with no long active run.
 	mgr.mu.Lock()
 	delete(mgr.botRuns, "alpha")
 	mgr.mu.Unlock()
@@ -365,7 +354,6 @@ func TestManagerMessageAgentReplyAndRoutineTaskReceipts(t *testing.T) {
 		}
 	}
 
-	// User role messages must remain ignored.
 	beforeUser := len(sender.list())
 	mgr.processEvent(rawEvent{
 		Type:  "message",
@@ -450,19 +438,16 @@ func TestManagerCloseCancelsInFlightSendAndWaits(t *testing.T) {
 		t.Fatal("expected in-flight Send context to be canceled before Close() returned")
 	}
 
-	// Closing the SQLite store immediately after Manager.Close() must never race.
 	if err := store.Close(); err != nil {
 		t.Fatalf("store.Close after mgr.Close: %v", err)
 	}
 
-	// Nil sender manager must also close cleanly without spawning a worker.
 	nilMgr := NewManagerWithSender(nil, nil)
 	nilMgr.Close()
 }
 
 func TestCompactPreviewNestedLatexRunsInLinearTime(t *testing.T) {
 	t.Parallel()
-	// Construct a ~120 KB pathological nested superscript expression that previously triggered O(D^2) multi-GB OOM.
 	const depth = 30000
 	var b strings.Builder
 	b.Grow(depth*3 + 16)
@@ -486,7 +471,6 @@ func TestCompactPreviewNestedLatexRunsInLinearTime(t *testing.T) {
 	if len([]rune(out)) > 120 {
 		t.Fatalf("compactPreview output exceeded maxRunes=120: len=%d", len([]rune(out)))
 	}
-	// Direct latexToPlain call on deeply nested input must also stay bounded & fast.
 	startDirect := time.Now()
 	plain := latexToPlain(strings.Repeat("^{", 20000) + "y" + strings.Repeat("}", 20000))
 	if d := time.Since(startDirect); d > 250*time.Millisecond {
@@ -531,7 +515,6 @@ func TestLiveActivityUpdateVsStartNoToolStormAndNonIOSTokenPreserved(t *testing.
 	mgr := NewManagerWithSender(store, sender)
 	defer mgr.Close()
 
-	// 1. Without an activity token, periodic tool_use updates must NEVER trigger Push-to-Start storm.
 	mgr.processEvent(rawEvent{
 		Type:    "tool_use",
 		BotID:   "alpha",
@@ -541,11 +524,9 @@ func TestLiveActivityUpdateVsStartNoToolStormAndNonIOSTokenPreserved(t *testing.
 		t.Fatalf("tool_use with no activity token must not send Push-to-Start, got %+v", sender.list())
 	}
 
-	// 2. When an activity token IS registered, a "start" event must be downgraded to event="update" without attributes.
 	if err := store.SetPushActivityToken("iphone-1", "bot:alpha", "act-tok-hex"); err != nil {
 		t.Fatal(err)
 	}
-	// Reset bot run to idle so bot_status=busy fires "start".
 	mgr.mu.Lock()
 	delete(mgr.botRuns, "alpha")
 	mgr.mu.Unlock()
@@ -563,9 +544,8 @@ func TestLiveActivityUpdateVsStartNoToolStormAndNonIOSTokenPreserved(t *testing.
 		t.Fatalf("existing activity token must receive event=update with nil attributes, got %+v", laPayload.APS)
 	}
 
-	// 3. Direct APNs alert must ONLY target iOS devices and NEVER send to or wipe Android tokens.
 	sender.mu.Lock()
-	sender.err = ErrInvalidToken // even if APNs returned ErrInvalidToken, Android device must never be touched
+	sender.err = ErrInvalidToken
 	sender.mu.Unlock()
 
 	before := len(sender.list())

@@ -14,10 +14,6 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/**
- * Encrypts sensitive payloads (saved server profiles including API tokens) with
- * an Android Keystore AES-256-GCM key and persists them in private SharedPreferences.
- */
 class SecureStore(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -50,13 +46,11 @@ class SecureStore(context: Context) {
         val secretKey = try {
             getExistingKey()
         } catch (e: Throwable) {
-            // Transient Keystore failure (e.g., locked keystore / daemon busy): preserve ciphertext.
             lastError = e
             runCatching { Log.w(TAG, "Keystore read failed transiently for $key; preserving entry", e) }
             return null
         }
         if (secretKey == null) {
-            // Keystore loaded cleanly but no key exists for existing ciphertext.
             return null
         }
 

@@ -82,9 +82,6 @@ func (c *Client) RemoveWorktree(ctx context.Context, id string, force bool) ([]b
 	if wtID == "" {
 		return nil, errors.New("worktree id is required")
 	}
-	// Encode each path segment individually so slash-containing orphan branch IDs
-	// (e.g. orphan:branch:<repo>:pebble/<name>) match Go's /api/worktrees/{id...}
-	// wildcard cleanly without percent-encoded slash rejections.
 	segs := strings.Split(wtID, "/")
 	for i, seg := range segs {
 		segs[i] = url.PathEscape(seg)

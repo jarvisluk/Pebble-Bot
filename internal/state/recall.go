@@ -69,7 +69,6 @@ func (s *Store) ListSessions(opts SessionListOptions) ([]SessionSummary, error) 
 		return out, rows.Err()
 	}
 
-	// Query mode: match session metadata (title/last_error/handoff_note) OR non-internal message text via FTS5 (with short-query LIKE fallback).
 	matchedMsgCond, msgArgs := s.messageTextCondition(query)
 	metaLike := "%" + escapeLike(strings.ToLower(query)) + "%"
 
@@ -99,7 +98,6 @@ func (s *Store) ListSessions(opts SessionListOptions) ([]SessionSummary, error) 
 	`
 	rows, err := s.reader().Query(sqlStr, qArgs...)
 	if err != nil && canUseTrigramFTS(query) {
-		// Fallback to LIKE if FTS5 rejects unusual punctuation.
 		matchedMsgCond = `LOWER(m.text) LIKE ? ESCAPE '\'`
 		qArgs = nil
 		qArgs = append(qArgs, args...)
@@ -219,7 +217,6 @@ func (s *Store) sessionSnippets(sessionID, query string, max int) ([]SearchSnipp
 			CreatedAt: createdAt,
 		})
 	}
-	// Reverse to chronological order
 	for i, j := 0, len(snips)-1; i < j; i, j = i+1, j-1 {
 		snips[i], snips[j] = snips[j], snips[i]
 	}
@@ -232,7 +229,6 @@ func (s *Store) RecallSession(opts RecallOptions) (*RecallResult, error) {
 		maxChars = defaultRecallMaxChars
 	}
 
-	// Single-message full fetch bypasses truncation so callers can inspect a clipped message cleanly.
 	if msgID := strings.TrimSpace(opts.MessageID); msgID != "" {
 		row := s.reader().QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, msgID)
 		m, err := scanMessageRow(row)
@@ -386,8 +382,6 @@ func (s *Store) RecallSession(opts RecallOptions) (*RecallResult, error) {
 			}
 		}
 	} else {
-		// Stream session messages while keeping only matched rows and their immediate +/-1
-		// neighbors in memory so very large sessions do not allocate full message arrays.
 		rows, err := s.reader().Query(`
 			SELECT `+messageSelectCols+`
 			FROM messages
@@ -400,11 +394,11 @@ func (s *Store) RecallSession(opts RecallOptions) (*RecallResult, error) {
 		defer rows.Close()
 
 		var (
-			pool            []ChatMessage
-			prev            ChatMessage
-			hasPrev         bool
-			prevAdded       bool
-			includeNext     bool
+			pool        []ChatMessage
+			prev        ChatMessage
+			hasPrev     bool
+			prevAdded   bool
+			includeNext bool
 		)
 		for rows.Next() {
 			m, err := scanMessageRow(rows)

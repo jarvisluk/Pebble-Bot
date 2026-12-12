@@ -54,8 +54,6 @@ enum WorktreeContractTests {
     }
 
     static func main() {
-        // MARK: - BotTask worktreeBranch & effectiveWorktreeBranch
-
         if let task = decode(
             BotTask.self,
             """
@@ -117,8 +115,6 @@ enum WorktreeContractTests {
             expectNil(plainTask.effectiveWorktreeBranch, "effectiveWorktreeBranch is nil when absent")
         }
 
-        // MARK: - TaskDiffFile & TaskDiffResult
-
         if let diff = decode(
             TaskDiffResult.self,
             """
@@ -144,8 +140,6 @@ enum WorktreeContractTests {
             expectNil(diff.files[0].binary, "text file binary is nil")
             expectEqual(diff.files[1].binary, true, "binary file binary is true")
         }
-
-        // MARK: - TaskLandResult (Go backend contract)
 
         if let landed = decode(
             TaskLandResult.self,
@@ -191,8 +185,6 @@ enum WorktreeContractTests {
             expectNil(cleanLand.appliedFiles, "clean TaskLandResult.appliedFiles nil")
         }
 
-        // MARK: - Ripple workdir / targetBranch / setupCmd
-
         if let ripple = decode(
             Ripple.self,
             """
@@ -217,8 +209,6 @@ enum WorktreeContractTests {
             expectEqual(ripple.targetWorktreePath, "/tmp/pebble/rip-1-target", "Ripple.targetWorktreePath")
             expectEqual(ripple.setupCmd, "npm ci", "Ripple.setupCmd")
         }
-
-        // MARK: - HubError HTTP 409 Structured Decoding
 
         let conflictJSON = Data("""
         {

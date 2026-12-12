@@ -8,19 +8,16 @@ const (
 	defaultModel    = "default"
 )
 
-// Target uniquely identifies a prompt cache domain across harness, upstream provider, and model.
 type Target struct {
 	Harness  string `json:"harness"`
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
 }
 
-// Key returns the canonical profile key for this target.
 func (t Target) Key() string {
 	return ProfileKey(t.Harness, t.Provider, t.Model)
 }
 
-// ProfileKey builds a deterministic canonical key: "<harness>::<provider>::<model>".
 func ProfileKey(harness, provider, model string) string {
 	h := normalizeSegment(harness, defaultHarness)
 	p := normalizeSegment(provider, defaultProvider)
@@ -28,14 +25,6 @@ func ProfileKey(harness, provider, model string) string {
 	return h + "::" + p + "::" + m
 }
 
-// NormalizeTarget resolves a canonical Target from harness kind, runtime-reported
-// provider/model telemetry, and configured model string.
-//
-// Resolution priority for provider:
-//  1. Explicit runtimeProvider (e.g. Pi RPC message_end provider field).
-//  2. Leading "<provider>/<model>" segment in runtimeModel, then configuredModel.
-//  3. Harness default provider (with model-prefix disambiguation for multi-provider harnesses like agy).
-//  4. Fallback "default".
 func NormalizeTarget(harness, runtimeProvider, runtimeModel, configuredModel string) Target {
 	h := normalizeSegment(harness, defaultHarness)
 	rp := cleanToken(runtimeProvider)
@@ -49,7 +38,6 @@ func NormalizeTarget(harness, runtimeProvider, runtimeModel, configuredModel str
 	}
 
 	if provider != "" {
-		// Strip redundant "<provider>/" prefix when the model string already carries it.
 		prefix := provider + "/"
 		if strings.HasPrefix(model, prefix) && len(model) > len(prefix) {
 			model = strings.TrimSpace(model[len(prefix):])
@@ -59,8 +47,6 @@ func NormalizeTarget(harness, runtimeProvider, runtimeModel, configuredModel str
 			provider = p
 			model = rest
 		} else if rm != "" && cm != "" {
-			// Runtime returned a bare model ID (e.g. resolved alias), while configuredModel
-			// carried the explicit provider prefix (e.g. "openrouter/anthropic/claude-sonnet-4-5").
 			if p, _, ok := splitProviderModel(cm); ok {
 				provider = p
 			}

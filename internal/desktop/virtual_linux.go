@@ -69,7 +69,6 @@ func detectLinuxNativeDisplay() (bool, string) {
 }
 
 func x11SocketExists(disp string) bool {
-	// Formats: ":0", ":0.0", "localhost:10.0"
 	idx := strings.LastIndex(disp, ":")
 	if idx < 0 {
 		return false
@@ -86,7 +85,6 @@ func x11SocketExists(disp string) bool {
 	if info, err := os.Stat(sock); err == nil && (info.Mode()&os.ModeSocket != 0) {
 		return true
 	}
-	// Fallback: try abstract socket or tcp dial if DISPLAY is remote.
 	conn, err := net.DialTimeout("unix", sock, 150*time.Millisecond)
 	if err == nil {
 		_ = conn.Close()
@@ -196,9 +194,6 @@ func (b *linuxVirtualBackend) Start(ctx context.Context, resolution string) erro
 	w, h := parseResolution(resolution)
 	screenArg := fmt.Sprintf("%dx%dx24", w, h)
 
-	// Start Xvfb + openbox (+ optional at-spi-bus-launcher) inside a single isolated process group.
-	// Using a shell supervisor ensures SIGSTOP/SIGCONT/SIGTERM affects the entire virtual display session.
-	// Xvfb uses a private 0600 MIT-MAGIC-COOKIE-1 file via $XAUTHORITY instead of -ac.
 	script := fmt.Sprintf(
 		`Xvfb %s -screen 0 %s -nolisten tcp -auth "$XAUTHORITY" &
 XVFB_PID=$!
@@ -452,7 +447,6 @@ func (b *linuxVirtualBackend) Install(ctx context.Context) (*SetupResult, error)
 	}, nil
 }
 
-// parseAgentDesktopWindows extracts window entries from either a JSON array or {data:{windows:[...]}}.
 func parseAgentDesktopWindows(raw []byte) ([]WindowInfo, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -482,7 +476,6 @@ var (
 	linuxLastWake time.Time
 )
 
-// wakeLinuxNativeDisplay gently wakes an X11 display via xset dpms force on (rate-limited).
 func wakeLinuxNativeDisplay() {
 	if strings.TrimSpace(os.Getenv("DISPLAY")) == "" {
 		return

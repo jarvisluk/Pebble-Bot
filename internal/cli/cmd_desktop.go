@@ -12,7 +12,6 @@ import (
 	"bot-hub/internal/pebbleapi"
 )
 
-// runLocalDesktopSetup is a test hook around offline local desktop setup.
 var runLocalDesktopSetup = defaultRunLocalDesktopSetup
 
 func defaultRunLocalDesktopSetup(ctx context.Context, stdout io.Writer) error {
@@ -34,8 +33,6 @@ func defaultRunLocalDesktopSetup(ctx context.Context, stdout io.Writer) error {
 	}
 	return nil
 }
-
-// --- desktop ---
 
 func runDesktopCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {

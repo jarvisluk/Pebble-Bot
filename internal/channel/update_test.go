@@ -64,12 +64,10 @@ func TestUpdateRoutesAndCapability(t *testing.T) {
 		return rec
 	}
 
-	// Auth enforced on update endpoints.
 	if rec := do(http.MethodGet, "/api/update", "", ""); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 without token, got %d", rec.Code)
 	}
 
-	// /api/meta includes update.check capability.
 	metaRec := do(http.MethodGet, "/api/meta", "", "Bearer tok-1")
 	if metaRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/meta status = %d", metaRec.Code)
@@ -82,7 +80,6 @@ func TestUpdateRoutesAndCapability(t *testing.T) {
 		t.Fatalf("expected capability %q in %v", protocol.CapUpdateCheck, info.Capabilities)
 	}
 
-	// POST /api/update/check detects newer release.
 	chkRec := do(http.MethodPost, "/api/update/check", `{}`, "Bearer tok-1")
 	if chkRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/update/check failed: %d %s", chkRec.Code, chkRec.Body.String())
@@ -95,7 +92,6 @@ func TestUpdateRoutesAndCapability(t *testing.T) {
 		t.Fatalf("unexpected check status: %+v", st)
 	}
 
-	// GET /api/update returns cached status.
 	getRec := do(http.MethodGet, "/api/update", "", "Bearer tok-1")
 	if getRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/update failed: %d", getRec.Code)
@@ -106,7 +102,6 @@ func TestUpdateRoutesAndCapability(t *testing.T) {
 		t.Fatalf("unexpected GET /api/update status: %+v", st2)
 	}
 
-	// PATCH /api/update/config validates and persists config.
 	if badRec := do(http.MethodPatch, "/api/update/config", `{"interval":"2m"}`, "Bearer tok-1"); badRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 on bad interval, got %d", badRec.Code)
 	}
@@ -125,7 +120,6 @@ func TestUpdateApplyAndCancelHTTPRoutes(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	targetBin := tmp + "/pebble"
-	// Not creating fake archive yet; first test unsupported install target returns 501.
 	mgrUnsupported := update.NewManager(update.Options{
 		StateDir:       tmp + "/s1",
 		CurrentVersion: "0.1.0",
@@ -148,7 +142,6 @@ func TestUpdateApplyAndCancelHTTPRoutes(t *testing.T) {
 		t.Fatalf("expected error code %q, got %+v", update.ErrCodeSelfUpdateUnsupported, errPayload)
 	}
 
-	// Verify /api/meta advertises update.apply capability.
 	metaReq := httptest.NewRequest(http.MethodGet, "/api/meta", nil)
 	metaReq.Host = "127.0.0.1:3789"
 	metaReq.Header.Set("Authorization", "Bearer tok-1")
@@ -160,7 +153,6 @@ func TestUpdateApplyAndCancelHTTPRoutes(t *testing.T) {
 		t.Fatalf("expected capability %q in %v", protocol.CapUpdateApply, info.Capabilities)
 	}
 
-	// Verify POST /api/update/cancel is idempotent when idle.
 	cancelReq := httptest.NewRequest(http.MethodPost, "/api/update/cancel", bytes.NewBufferString(`{}`))
 	cancelReq.Host = "127.0.0.1:3789"
 	cancelReq.Header.Set("Authorization", "Bearer tok-1")
@@ -204,7 +196,6 @@ func TestUpdateApplyLocalPathLoopbackGuardAndIdleWait(t *testing.T) {
 		"idleSeconds": 30,
 	})
 
-	// 1. Non-loopback RemoteAddr MUST be rejected with 403 local_update_forbidden.
 	remoteReq := httptest.NewRequest(http.MethodPost, "/api/update/apply", bytes.NewReader(bodyJSON))
 	remoteReq.Host = "127.0.0.1:3789"
 	remoteReq.RemoteAddr = "192.0.2.10:55555"
@@ -220,7 +211,6 @@ func TestUpdateApplyLocalPathLoopbackGuardAndIdleWait(t *testing.T) {
 		t.Fatalf("expected code %q, got %+v", update.ErrCodeLocalUpdateForbidden, errPayload)
 	}
 
-	// 2. X-Forwarded-For spoofed request MUST also be rejected with 403.
 	fwdReq := httptest.NewRequest(http.MethodPost, "/api/update/apply", bytes.NewReader(bodyJSON))
 	fwdReq.Host = "127.0.0.1:3789"
 	fwdReq.RemoteAddr = "127.0.0.1:55555"
@@ -232,7 +222,6 @@ func TestUpdateApplyLocalPathLoopbackGuardAndIdleWait(t *testing.T) {
 		t.Fatalf("expected 403 for forwarded localPath, got %d %s", fwdRec.Code, fwdRec.Body.String())
 	}
 
-	// 3. Direct loopback request succeeds with 202 Accepted and waiting_idle state.
 	localReq := httptest.NewRequest(http.MethodPost, "/api/update/apply", bytes.NewReader(bodyJSON))
 	localReq.Host = "127.0.0.1:3789"
 	localReq.RemoteAddr = "127.0.0.1:55555"
@@ -248,7 +237,6 @@ func TestUpdateApplyLocalPathLoopbackGuardAndIdleWait(t *testing.T) {
 		t.Fatalf("unexpected waiting_idle status: %+v", st)
 	}
 
-	// 4. Cancel cleans up cleanly.
 	cancelReq := httptest.NewRequest(http.MethodPost, "/api/update/cancel", bytes.NewBufferString(`{}`))
 	cancelReq.Host = "127.0.0.1:3789"
 	cancelReq.RemoteAddr = "127.0.0.1:55555"

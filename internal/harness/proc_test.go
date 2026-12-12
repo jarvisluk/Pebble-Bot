@@ -147,8 +147,6 @@ func TestProcPoolConcurrentAcquireDoesNotKillOrShareInUse(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Concurrent acquire with reusable==true must NOT share p1 (single-stream stdio)
-	// and must spawn an isolated unpooled proc killed on release.
 	p2, release2, err := pool.acquire("b1", func(*fakePoolProc) bool { return true }, func() (*fakePoolProc, error) {
 		return newFakePoolProc(), nil
 	})
@@ -162,8 +160,6 @@ func TestProcPoolConcurrentAcquireDoesNotKillOrShareInUse(t *testing.T) {
 		t.Fatal("concurrent acquire must not kill an in-use proc")
 	}
 
-	// Concurrent acquire with reusable==false (e.g. worker task with another session)
-	// must NOT evict or kill p1 either.
 	p3, release3, err := pool.acquire("b1", func(*fakePoolProc) bool { return false }, func() (*fakePoolProc, error) {
 		return newFakePoolProc(), nil
 	})
@@ -177,7 +173,6 @@ func TestProcPoolConcurrentAcquireDoesNotKillOrShareInUse(t *testing.T) {
 		t.Fatal("non-reusable concurrent acquire must not kill active pooled proc")
 	}
 
-	// Dropping an unpooled proc must kill only itself, never removing p1 from pool.
 	pool.drop("b1", p3)
 	if !p3.killed.Load() {
 		t.Fatal("expected drop to kill unpooled proc p3")
@@ -187,7 +182,6 @@ func TestProcPoolConcurrentAcquireDoesNotKillOrShareInUse(t *testing.T) {
 		t.Fatal("dropping unpooled proc must not kill pooled proc p1")
 	}
 
-	// Releasing unpooled proc p2 must kill p2 while leaving p1 intact.
 	release2()
 	if !p2.killed.Load() {
 		t.Fatal("expected unpooled release to kill p2")
@@ -196,7 +190,6 @@ func TestProcPoolConcurrentAcquireDoesNotKillOrShareInUse(t *testing.T) {
 		t.Fatal("releasing unpooled proc p2 must not kill p1")
 	}
 
-	// After p1 is released, a subsequent acquire reuses p1.
 	release1()
 	if p1.killed.Load() {
 		t.Fatal("releasing pooled proc p1 must keep it warm")
@@ -245,7 +238,6 @@ func TestProcPoolConcurrentColdMissesDoNotKillEachOther(t *testing.T) {
 		})
 	}()
 
-	// Wait until both goroutines are inside start() concurrently.
 	<-startEntered
 	<-startEntered
 	close(allowFinish1)
@@ -263,7 +255,6 @@ func TestProcPoolConcurrentColdMissesDoNotKillEachOther(t *testing.T) {
 		t.Fatalf("neither concurrent proc may be killed while in use: p1.killed=%v p2.killed=%v", p1.killed.Load(), p2.killed.Load())
 	}
 
-	// Closing the pool must also kill any tracked active unpooled proc.
 	pool.close()
 	if !p1.killed.Load() || !p2.killed.Load() {
 		t.Fatalf("expected pool.close to kill both pooled and unpooled procs: p1=%v p2=%v", p1.killed.Load(), p2.killed.Load())
@@ -275,14 +266,12 @@ func TestProcPoolConcurrentColdMissesDoNotKillEachOther(t *testing.T) {
 func TestStartLineProcKillUnblocksFullBufferAndReaps(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
-	// Emit >1024 non-empty lines to saturate p.lines buffer, then sleep so kill must unblock reader and reap child.
 	cmd := exec.Command("/bin/sh", "-c", `i=0; while [ "$i" -lt 2500 ]; do echo "{\"n\":$i}"; i=$((i+1)); done; sleep 30`)
 	lp, err := startLineProc(cmd)
 	if err != nil {
 		t.Fatalf("startLineProc: %v", err)
 	}
 
-	// Wait until buffer is completely full without consuming any lines.
 	deadline := time.Now().Add(5 * time.Second)
 	for len(lp.lines) < cap(lp.lines) && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
@@ -317,7 +306,6 @@ func TestStartLineProcDoesNotSignalAfterReap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("startLineProc: %v", err)
 	}
-	// Drain lines until process exits naturally and is reaped.
 	for range lp.lines {
 	}
 	select {
@@ -359,7 +347,6 @@ func TestProcPoolClearPreservesActiveTurnsAndKillsOnReleaseOrClose(t *testing.T)
 		t.Fatal(err)
 	}
 
-	// clear() must kill idle procs immediately but keep in-use procs alive until release.
 	pool.clear()
 	if !pIdle.killed.Load() {
 		t.Fatal("expected idle proc to be killed by clear()")
@@ -368,7 +355,6 @@ func TestProcPoolClearPreservesActiveTurnsAndKillsOnReleaseOrClose(t *testing.T)
 		t.Fatal("clear() must not kill an in-use proc while active")
 	}
 
-	// New acquire for the same bot after clear() must spawn a fresh proc without reusing pActive.
 	pFresh, relFresh, err := pool.acquire("active-bot", nil, func() (*fakePoolProc, error) {
 		return newFakePoolProc(), nil
 	})
@@ -379,13 +365,11 @@ func TestProcPoolClearPreservesActiveTurnsAndKillsOnReleaseOrClose(t *testing.T)
 		t.Fatal("expected fresh proc after clear() evicted pActive")
 	}
 
-	// Releasing evicted pActive must now kill it.
 	relActive()
 	if !pActive.killed.Load() {
 		t.Fatal("expected evicted proc to be killed on release")
 	}
 
-	// Evict pFresh while still active and verify close() terminates it even before release.
 	pool.clear()
 	if pFresh.killed.Load() {
 		t.Fatal("clear() must not kill active pFresh")
@@ -430,7 +414,6 @@ func TestStartLineProcEnforcesMaxLineBytesCap(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 
-	// Child emits a single 16 KiB line while cap is 1 KiB -> must terminate cleanly without OOM/hang.
 	cmd := exec.Command("/bin/sh", "-c", `awk 'BEGIN { for (i=0; i<16384; i++) printf "a"; printf "\n" }'`)
 	lp, err := startLineProcWithLimit(cmd, 1024)
 	if err != nil {

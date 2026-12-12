@@ -69,7 +69,6 @@ func TestDesktopSetupScopedTokenAndBotContextGuards(t *testing.T) {
 
 	plainDir := t.TempDir()
 
-	// 1. Scoped bot token (pbl_s_*) must fail closed immediately without running local setup or hitting Hub.
 	t.Setenv("PEBBLE_URL", api.URL)
 	t.Setenv("PEBBLE_API_TOKEN", "pbl_s_bot_scoped")
 	t.Setenv("PEBBLE_BOT_ID", "ops")
@@ -85,7 +84,6 @@ func TestDesktopSetupScopedTokenAndBotContextGuards(t *testing.T) {
 		t.Fatalf("scoped token bypassed guard: localCalls=%d remoteTargets=%v", localSetupCalls.Load(), remoteTargets)
 	}
 
-	// 2. Task worker (PEBBLE_TASK_ID set) must also fail closed even without pbl_s_ token.
 	t.Setenv("PEBBLE_API_TOKEN", "")
 	t.Setenv("PEBBLE_TASK_ID", "tsk_worker_1")
 	_, errOut, code = runIn(plainDir, "desktop", "setup", "--node", "local")
@@ -96,8 +94,6 @@ func TestDesktopSetupScopedTokenAndBotContextGuards(t *testing.T) {
 		t.Fatal("task worker must not run offline local desktop setup")
 	}
 
-	// 3. Bot workspace context (SelfBotID != "" even if PEBBLE_API_TOKEN unset) must NEVER run offline setup;
-	//    it must route through Hub POST /api/desktop/setup so Hub enforces 403.
 	t.Setenv("PEBBLE_TASK_ID", "")
 	t.Setenv("PEBBLE_BOT_ID", "")
 	botWS := t.TempDir()
@@ -120,7 +116,6 @@ func TestDesktopSetupScopedTokenAndBotContextGuards(t *testing.T) {
 		t.Fatalf("expected Hub /api/desktop/setup called with target=local, got %v", remoteTargets)
 	}
 
-	// 4. computer_use role is blocked by CapDesktopAdmin.
 	t.Setenv("PEBBLE_MCP_ROLE", "computer_use")
 	_, errOut, code = runIn(plainDir, "desktop", "setup", "--node", "local")
 	if code == 0 || !strings.Contains(errOut, "computer-use") {
@@ -128,8 +123,6 @@ func TestDesktopSetupScopedTokenAndBotContextGuards(t *testing.T) {
 	}
 	t.Setenv("PEBBLE_MCP_ROLE", "")
 
-	// 5. Operator CLI outside bot context (empty SelfBotID, non-scoped token):
-	//    --node local runs local setup; --node mac-studio calls Hub remote setup.
 	t.Setenv("PEBBLE_API_TOKEN", "master-admin-tok")
 	remoteStatus.Store(http.StatusOK)
 	out, errOut, code := runIn(plainDir, "desktop", "setup", "--node", "local")
@@ -141,7 +134,6 @@ func TestDesktopSetupScopedTokenAndBotContextGuards(t *testing.T) {
 		t.Fatalf("expected operator remote setup to succeed: code=%d out=%q err=%q", code, out, errOut)
 	}
 
-	// 6. desktop power & validation errors.
 	out, errOut, code = runIn(plainDir, "desktop", "power", "--node", "mac-studio", "wake")
 	if code != 0 || !strings.Contains(out, `"action": "wake"`) {
 		t.Fatalf("expected desktop power positional action to succeed: code=%d out=%q err=%q", code, out, errOut)
@@ -202,7 +194,6 @@ func TestTaskApproveLiveToggleAndCLICoveragePaths(t *testing.T) {
 		return out.String(), errBuf.String(), code
 	}
 
-	// 1. task approve reflects live Hub toggle even with PEBBLE_COORDINATOR_CAN_APPROVE unset.
 	t.Setenv("PEBBLE_BOT_ID", "coord")
 	t.Setenv("PEBBLE_API_TOKEN", "pbl_s_coord")
 	if _, _, code := run("task", "approve", "--id", "apr_cli", "--decision", "allow_once"); code == 0 || replyHits.Load() != 0 {
@@ -213,7 +204,6 @@ func TestTaskApproveLiveToggleAndCLICoveragePaths(t *testing.T) {
 		t.Fatalf("expected task approve to succeed after Hub enables toggle: code=%d hits=%d out=%q err=%q", code, replyHits.Load(), out, errOut)
 	}
 
-	// 2. update cancel & update status (admin client).
 	t.Setenv("PEBBLE_BOT_ID", "")
 	t.Setenv("PEBBLE_API_TOKEN", "admin-tok")
 	if out, errOut, code := run("update", "cancel"); code != 0 || !strings.Contains(out, "Update cancelled") {
@@ -226,7 +216,6 @@ func TestTaskApproveLiveToggleAndCLICoveragePaths(t *testing.T) {
 		t.Fatalf("update status --json failed: code=%d out=%q err=%q", code, out, errOut)
 	}
 
-	// 3. intSliceFlag & parseMCPServerOptions helpers.
 	var ints intSliceFlag
 	if err := ints.Set("42"); err != nil || ints.String() != "[42]" {
 		t.Fatalf("intSliceFlag valid failed: %v %q", err, ints.String())
@@ -239,7 +228,6 @@ func TestTaskApproveLiveToggleAndCLICoveragePaths(t *testing.T) {
 		t.Fatalf("parseMCPServerOptions failed: opts=%+v err=%v", opts, err)
 	}
 
-	// 4. node list / exec / file (--content-file) + memory embed subcommands + usage/error branches.
 	contentFile := filepath.Join(dir, "payload.txt")
 	if err := os.WriteFile(contentFile, []byte("hello-node"), 0o644); err != nil {
 		t.Fatal(err)
@@ -268,7 +256,6 @@ func TestTaskApproveLiveToggleAndCLICoveragePaths(t *testing.T) {
 		}
 	}
 
-	// Validation & usage error branches across subcommands.
 	for _, bad := range [][]string{
 		{"bot"}, {"bot", "nope"}, {"bot", "delete"}, {"bot", "message"}, {"bot", "send"},
 		{"cache"}, {"cache", "nope"}, {"cache", "probe"}, {"cache", "cancel"}, {"cache", "delete"},

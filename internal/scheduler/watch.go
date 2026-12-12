@@ -21,15 +21,15 @@ import (
 )
 
 const (
-	maxWatchCaptureBytes = 1 << 20   // 1 MiB safety cap per stream
-	maxWatchPromptBytes  = 16 * 1024 // 16 KiB prompt injection cap
+	maxWatchCaptureBytes = 1 << 20
+	maxWatchPromptBytes  = 16 * 1024
 )
 
 var watchBlockedHostEnvKeys = map[string]struct{}{
-	"PEBBLE_API_TOKEN":        {},
-	"BOT_HUB_API_TOKEN":       {},
-	"PEBBLE_WEBHOOK_SECRET":   {},
-	"BOT_HUB_WEBHOOK_SECRET":  {},
+	"PEBBLE_API_TOKEN":       {},
+	"BOT_HUB_API_TOKEN":      {},
+	"PEBBLE_WEBHOOK_SECRET":  {},
+	"BOT_HUB_WEBHOOK_SECRET": {},
 }
 
 type limitedBuffer struct {
@@ -248,7 +248,6 @@ func (s *Scheduler) prepareWatchProbe(ctx context.Context, bot config.BotConfig,
 			log.Printf("[scheduler] watch skip %s/%s (empty output)", bot.ID, rid)
 			return watchOutcome{skip: true}, nil
 		}
-		// Manual RunNow: bypass empty skip and wake LLM directly.
 		_ = s.hub.UpsertRoutineWatchState(state.RoutineWatchState{
 			BotID:           bot.ID,
 			RoutineID:       rid,
@@ -284,7 +283,6 @@ func (s *Scheduler) prepareWatchProbe(ctx context.Context, bot config.BotConfig,
 			log.Printf("[scheduler] watch skip %s/%s (unchanged output)", bot.ID, rid)
 			return watchOutcome{skip: true}, nil
 		}
-		// Update last_checked_at without overwriting last_hash until LLM run succeeds.
 		_ = s.hub.UpsertRoutineWatchState(state.RoutineWatchState{
 			BotID:           bot.ID,
 			RoutineID:       rid,
@@ -305,7 +303,6 @@ func (s *Scheduler) prepareWatchProbe(ctx context.Context, bot config.BotConfig,
 		}, nil
 	}
 
-	// Non-zero exit code: hash exit code + combined stderr/stdout.
 	combined := formatWatchErrorOutput(probe, timeoutSec)
 	hash := sha256Hex(fmt.Sprintf("exit=%d\n%s", probe.ExitCode, combined))
 	if trigger == "schedule" && hasPrev && prev.LastExitCode == probe.ExitCode && prev.LastHash == hash {

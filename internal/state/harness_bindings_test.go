@@ -14,7 +14,6 @@ func TestHarnessBindingsCRUDAndOwnerKinds(t *testing.T) {
 	}
 	defer store.Close()
 
-	// Validation: required keys must be non-empty.
 	if err := store.UpsertHarnessBinding(HarnessBinding{OwnerID: "s1", Harness: "codex"}); err == nil {
 		t.Fatal("expected error for missing owner_kind")
 	}
@@ -25,7 +24,6 @@ func TestHarnessBindingsCRUDAndOwnerKinds(t *testing.T) {
 		t.Fatal("expected error for missing harness")
 	}
 
-	// Upsert bindings for both session and task owners sharing the same owner_id.
 	if err := store.UpsertHarnessBinding(HarnessBinding{
 		OwnerKind:        HarnessBindingOwnerSession,
 		OwnerID:          "owner-1",
@@ -77,7 +75,6 @@ func TestHarnessBindingsCRUDAndOwnerKinds(t *testing.T) {
 		t.Fatalf("unexpected ListHarnessBindings result: err=%v list=%+v", err, list)
 	}
 
-	// Upsert updates existing row including clearing runtime_session_id.
 	if err := store.UpsertHarnessBinding(HarnessBinding{
 		OwnerKind:        HarnessBindingOwnerSession,
 		OwnerID:          "owner-1",
@@ -93,7 +90,6 @@ func TestHarnessBindingsCRUDAndOwnerKinds(t *testing.T) {
 		t.Fatalf("expected updated codex binding, got ok=%v err=%v b=%+v", ok, err, gotUpdated)
 	}
 
-	// DeleteHarnessBinding deletes only one harness row.
 	if err := store.DeleteHarnessBinding(HarnessBindingOwnerSession, "owner-1", "codex"); err != nil {
 		t.Fatalf("DeleteHarnessBinding: %v", err)
 	}
@@ -104,7 +100,6 @@ func TestHarnessBindingsCRUDAndOwnerKinds(t *testing.T) {
 		t.Fatalf("expected claude binding still present, got ok=%v err=%v", ok, err)
 	}
 
-	// DeleteHarnessBindingsByOwner removes all session bindings without touching task bindings.
 	if err := store.DeleteHarnessBindingsByOwner(HarnessBindingOwnerSession, "owner-1"); err != nil {
 		t.Fatalf("DeleteHarnessBindingsByOwner: %v", err)
 	}
@@ -120,7 +115,6 @@ func TestOpenSQLiteMigratesExistingDBWithHarnessBindings(t *testing.T) {
 	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "hub.db")
 
-	// Simulate an existing SQLite DB created before harness_bindings existed.
 	legacy, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		t.Fatal(err)
@@ -163,7 +157,6 @@ func TestOpenSQLiteMigratesExistingDBWithHarnessBindings(t *testing.T) {
 		t.Fatalf("expected harness_bindings table migrated onto existing DB: %v", err)
 	}
 
-	// Switching harness on the legacy session preserves its outgoing binding cleanly.
 	switched, existed, err := store.SwitchActiveSessionHarness("dev", "codex", "claude", "sonnet")
 	if err != nil || !existed {
 		_ = store.Close()
@@ -175,7 +168,6 @@ func TestOpenSQLiteMigratesExistingDBWithHarnessBindings(t *testing.T) {
 	}
 	_ = store.Close()
 
-	// Reopening must be idempotent and retain the migrated binding.
 	reopened, err := NewStore(dbPath)
 	if err != nil {
 		t.Fatalf("reopen NewStore failed: %v", err)
@@ -219,7 +211,6 @@ func TestSwitchActiveSessionHarnessAndZeroTurnBounce(t *testing.T) {
 		t.Fatalf("LatestSessionMessageSeq: seq=%d err=%v", seqAfter1, err)
 	}
 
-	// Switch codex -> claude (preserves codex binding without archiving logical session).
 	sw1, ok, err := store.SwitchActiveSessionHarness("dev", "codex", "claude", "sonnet")
 	if err != nil || !ok {
 		t.Fatalf("SwitchActiveSessionHarness codex->claude: ok=%v err=%v", ok, err)
@@ -227,12 +218,10 @@ func TestSwitchActiveSessionHarnessAndZeroTurnBounce(t *testing.T) {
 	if sw1.ID != s1.ID || sw1.Harness != "claude" || sw1.Model != "sonnet" || sw1.RuntimeSessionID != "" || store.ArchivedCount("dev") != 0 {
 		t.Fatalf("unexpected sw1: %+v archived=%d", sw1, store.ArchivedCount("dev"))
 	}
-	// GetSessionByID still resolves the non-active harness's runtime_session_id via harness_bindings.
 	if found, ok := store.GetSessionByID("rt_codex_1"); !ok || found.ID != s1.ID {
 		t.Fatalf("expected GetSessionByID(rt_codex_1) to resolve to %s, got ok=%v rec=%+v", s1.ID, ok, found)
 	}
 
-	// Simulate Turn 2 on claude.
 	if _, err := store.AppendMessage(ChatMessage{BotID: "dev", SessionID: s1.ID, Turn: 2, Role: "user", From: "web", Text: "turn 2"}); err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +248,6 @@ func TestSwitchActiveSessionHarnessAndZeroTurnBounce(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Switch claude -> codex and run Turn 3 on codex.
 	sw2, ok, err := store.SwitchActiveSessionHarness("dev", "claude", "codex", "gpt-5.4")
 	if err != nil || !ok || sw2.ID != s1.ID || sw2.RuntimeSessionID != "rt_codex_1" {
 		t.Fatalf("expected codex runtime restored on switch back, got ok=%v err=%v sw2=%+v", ok, err, sw2)
@@ -282,7 +270,6 @@ func TestSwitchActiveSessionHarnessAndZeroTurnBounce(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Zero-turn bounce: codex -> claude (0 turns!) -> codex must NOT advance claude's LastSyncedSeq!
 	if _, _, err := store.SwitchActiveSessionHarness("dev", "codex", "claude", "sonnet"); err != nil {
 		t.Fatal(err)
 	}
@@ -294,13 +281,11 @@ func TestSwitchActiveSessionHarnessAndZeroTurnBounce(t *testing.T) {
 		t.Fatalf("zero-turn bounce must preserve claude LastSyncedSeq=%d, got ok=%v err=%v b=%+v", seqAfter2, ok, err, claudeB)
 	}
 
-	// EnsureActiveSession with another harness switches in place without archiving.
 	ensured, err := store.EnsureActiveSession("dev", "claude", "sonnet")
 	if err != nil || ensured.ID != s1.ID || ensured.RuntimeSessionID != "rt_claude_1" || store.ArchivedCount("dev") != 0 {
 		t.Fatalf("expected EnsureActiveSession to switch in place, got err=%v rec=%+v archived=%d", err, ensured, store.ArchivedCount("dev"))
 	}
 
-	// ClearSessionHarnessRuntime clears claude only, leaving codex intact.
 	if err := store.ClearSessionHarnessRuntime(s1.ID, "claude"); err != nil {
 		t.Fatalf("ClearSessionHarnessRuntime: %v", err)
 	}
@@ -326,7 +311,6 @@ func TestSessionContextMessagesAfterSeqAndRecentScoped(t *testing.T) {
 	}
 	defer store.Close()
 
-	// Create and archive s1 as reset.
 	s1, err := store.EnsureActiveSession("dev", "codex", "gpt-5.4")
 	if err != nil {
 		t.Fatal(err)
@@ -334,7 +318,6 @@ func TestSessionContextMessagesAfterSeqAndRecentScoped(t *testing.T) {
 	_, _ = store.AppendMessage(ChatMessage{BotID: "dev", SessionID: s1.ID, Turn: 1, Role: "user", From: "web", Text: "old pre-reset message"})
 	_, _, _ = store.ArchiveActive("dev", "reset", "", "")
 
-	// Active logical session s2.
 	s2, err := store.EnsureActiveSession("dev", "codex", "gpt-5.4")
 	if err != nil {
 		t.Fatal(err)
@@ -343,7 +326,6 @@ func TestSessionContextMessagesAfterSeqAndRecentScoped(t *testing.T) {
 	_, _ = store.AppendMessage(ChatMessage{BotID: "dev", SessionID: s2.ID, Turn: 1, Role: "agent_reply", From: "bot:dev", Text: "s2 turn 1 reply"})
 	seq1, _ := store.LatestSessionMessageSeq(s2.ID)
 
-	// System switch message + routine message + Turn 2 user + queued Turn 3 user + Turn 2 reply.
 	_, _ = store.AppendMessage(ChatMessage{BotID: "dev", SessionID: s2.ID, Turn: 0, Role: "system", From: "system", Text: "Switched harness"})
 	_, _ = store.AppendMessage(ChatMessage{BotID: "dev", SessionID: s2.ID, Turn: 2, Role: "user", From: "routine:daily", Text: "routine prompt"})
 	_, _ = store.AppendMessage(ChatMessage{BotID: "dev", SessionID: s2.ID, Turn: 2, Role: "user", From: "web", Text: "s2 turn 2 user"})
@@ -359,7 +341,6 @@ func TestSessionContextMessagesAfterSeqAndRecentScoped(t *testing.T) {
 		t.Fatalf("expected only turn 2 user+reply in delta, got %+v", delta)
 	}
 
-	// RecentSessionContextMessagesBefore must stay strictly within s2 (no pre-reset leak).
 	recent, err := store.RecentSessionContextMessagesBefore(s2.ID, 10, curUser.ID)
 	if err != nil {
 		t.Fatalf("RecentSessionContextMessagesBefore: %v", err)

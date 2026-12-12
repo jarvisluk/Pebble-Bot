@@ -14,7 +14,6 @@ import (
 	"bot-hub/internal/state"
 )
 
-// ConflictDetail enriches a SyncConflict with concise previews of both versions for the client drawer.
 type ConflictDetail struct {
 	state.SyncConflict
 	LocalPreview    string `json:"localPreview,omitempty"`
@@ -27,7 +26,6 @@ type ConflictDetail struct {
 
 const maxConflictPreviewBytes = 4096
 
-// ReadConflictDetail reads metadata and truncated UTF-8 text previews for both the main file and conflict copy.
 func ReadConflictDetail(projectRoot string, c state.SyncConflict, includePreview bool) ConflictDetail {
 	d := ConflictDetail{SyncConflict: c}
 	readOne := func(rel string) (preview string, size int64, mtime string) {
@@ -57,7 +55,6 @@ func ReadConflictDetail(projectRoot string, c state.SyncConflict, includePreview
 			return "", size, mtime
 		}
 		if size > int64(len(raw)) {
-			// Trim an incomplete multi-byte UTF-8 rune split across the preview byte boundary.
 			for trim := 1; trim <= 3 && trim <= len(raw); trim++ {
 				tail := raw[len(raw)-trim:]
 				if utf8.RuneStart(tail[0]) {
@@ -78,8 +75,6 @@ func ReadConflictDetail(projectRoot string, c state.SyncConflict, includePreview
 	return d
 }
 
-// ResolveConflict applies a lossless 3-way user decision ("keep_local" | "keep_conflict" | "keep_both")
-// on disk, updates vector clock tracking, and marks the conflict resolved in SQLite.
 func ResolveConflict(projectRoot, hostID string, store *state.Store, conflictID, action string) (state.SyncConflict, error) {
 	if store == nil {
 		return state.SyncConflict{}, errors.New("state store unavailable")
@@ -120,7 +115,6 @@ func ResolveConflict(projectRoot, hostID string, store *state.Store, conflictID,
 		}
 		_ = os.Remove(conflictAbs)
 
-		// Bump vector clock on main file so the resolved content propagates cleanly to peers.
 		sum := sha256.Sum256(data)
 		sha := hex.EncodeToString(sum[:])
 		var vc VectorClock
@@ -142,7 +136,6 @@ func ResolveConflict(projectRoot, hostID string, store *state.Store, conflictID,
 			UpdatedAt: now.Format(time.RFC3339),
 		})
 	case "keep_both":
-		// Preserve both files on disk and simply mark the conflict reviewed/resolved.
 	default:
 		return state.SyncConflict{}, fmt.Errorf("invalid conflict resolution action %q (want keep_local, keep_conflict, or keep_both)", action)
 	}

@@ -343,7 +343,6 @@ fun ModelsSettingsTab(
 
     val uninstalledHarnesses = harnesses.filter { it.installed != true }
 
-    // Section 1: Defaults
     SectionHeader(store.t("globalDefaults"))
     SectionCard {
         Column(
@@ -460,7 +459,6 @@ fun ModelsSettingsTab(
     }
     SectionFooter(store.t("permDefaultModeDesc"))
 
-    // Section 2: Bot Overrides
     SectionHeader(store.t("botModelsSection"))
     SectionCard {
         Column(
@@ -559,7 +557,6 @@ fun ModelsSettingsTab(
         }
     }
 
-    // Card 2: Execution Engines
     SectionHeader(
         title = store.t("enginesTitle"),
         trailing = {

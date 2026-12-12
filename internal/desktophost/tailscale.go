@@ -10,7 +10,6 @@ import (
 	"time"
 )
 
-// tailscaleNodeHandle abstracts *tunnel.TailscaleNode for serialization and unit testing.
 type tailscaleNodeHandle interface {
 	Options() tunnel.TailscaleOptions
 	Start() error
@@ -29,7 +28,6 @@ func (h *Host) newTailscaleNode(opts tunnel.TailscaleOptions) tailscaleNodeHandl
 	return tunnel.NewTailscaleNode(opts)
 }
 
-// CloseTailscale shuts down the embedded Tailscale node if active.
 func (h *Host) CloseTailscale() {
 	h.tsMu.Lock()
 	defer h.tsMu.Unlock()
@@ -43,8 +41,6 @@ func (h *Host) CloseTailscale() {
 	}
 }
 
-// TailscaleStart starts or reconfigures the embedded Tailscale node.
-// Concurrent startup calls are serialized so at most one TailscaleNode is created per state dir.
 func (h *Host) TailscaleStart(ctx context.Context, authKey, controlURL string, openBrowser bool) (tunnel.TailscaleState, error) {
 	ctrl := strings.TrimSpace(controlURL)
 	key := strings.TrimSpace(authKey)
@@ -110,8 +106,6 @@ func (h *Host) TailscaleStart(ctx context.Context, authKey, controlURL string, o
 	return st, nil
 }
 
-// ensureTailscaleNodeForDial returns the active embedded Tailscale node, starting it
-// cleanly (serialized via tsMu) when TailscaleBound is enabled in prefs.
 func (h *Host) ensureTailscaleNodeForDial(ctx context.Context) tailscaleNodeHandle {
 	h.mu.Lock()
 	tsNode := h.tsNode
@@ -128,7 +122,6 @@ func (h *Host) ensureTailscaleNodeForDial(ctx context.Context) tailscaleNodeHand
 	return tsNode
 }
 
-// TailscaleStatus returns the current embedded Tailscale node status.
 func (h *Host) TailscaleStatus(ctx context.Context, includePeers bool) tunnel.TailscaleState {
 	h.mu.Lock()
 	n := h.tsNode
@@ -139,7 +132,6 @@ func (h *Host) TailscaleStatus(ctx context.Context, includePeers bool) tunnel.Ta
 	return n.Status(ctx, includePeers)
 }
 
-// TailscaleLogout logs out and removes the embedded Tailscale client state.
 func (h *Host) TailscaleLogout(ctx context.Context) tunnel.TailscaleState {
 	h.tsMu.Lock()
 	h.mu.Lock()

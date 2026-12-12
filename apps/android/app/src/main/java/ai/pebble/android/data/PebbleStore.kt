@@ -34,7 +34,6 @@ class PebbleStore(context: Context) {
     internal val mediaCache = LinkedHashMap<String, ByteArray>(64, 0.75f, true)
     internal var mediaCacheBytes = 0L
 
-    // Preferences
     var themePref by mutableStateOf(prefs.getString("pebble.theme", "system") ?: "system")
         internal set
     var langPref by mutableStateOf(prefs.getString("pebble.lang", "system") ?: "system")
@@ -56,7 +55,6 @@ class PebbleStore(context: Context) {
     var unboxPermsDone by mutableStateOf(prefs.getBoolean("pebble.unboxPermsDone", false))
         internal set
 
-    // Connection
     var servers by mutableStateOf<List<ServerProfile>>(emptyList())
         internal set
     var activeServerId by mutableStateOf<String?>(prefs.getString("pebble.activeServer", null))
@@ -80,7 +78,6 @@ class PebbleStore(context: Context) {
     var usingStandby by mutableStateOf(false)
         internal set
 
-    // Domain Data
     var bots by mutableStateOf<List<BotStatus>>(emptyList())
         internal set
     val msgs = mutableStateMapOf<String, List<ChatMessage>>()
@@ -268,7 +265,6 @@ class PebbleStore(context: Context) {
         }
     }
 
-    // UI Callback for opening external URLs (Tailscale auth)
     var onOpenExternalUrl: ((String) -> Unit)? = null
 
     internal var activeChat: String? = null

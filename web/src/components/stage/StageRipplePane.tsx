@@ -105,14 +105,12 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const [closeCleanupWorktrees, setCloseCleanupWorktrees] = useState(true);
 
-  // Add member inline form state
   const [addOpen, setAddOpen] = useState(false);
   const [newAlias, setNewAlias] = useState('');
   const [newRole, setNewRole] = useState<'worker' | 'verifier' | 'reviewer'>('worker');
   const [newIsolation, setNewIsolation] = useState<'worktree' | 'current'>('worktree');
   const [newBrief, setNewBrief] = useState('');
 
-  // Graph replay state
   const [replayLive, setReplayLive] = useState(true);
   const [replayStep, setReplayStep] = useState(0);
 

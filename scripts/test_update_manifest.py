@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Unit tests for scripts/release/update-manifest.py."""
 
 from __future__ import annotations
 

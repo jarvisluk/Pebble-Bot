@@ -558,9 +558,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const handleUploadFilesRef = useRef(handleUploadFiles);
   handleUploadFilesRef.current = handleUploadFiles;
 
-  // Scoped document-level paste fallback so Cmd+V image/file paste works even
-  // when focus is on document.body (outside the textarea), without colliding
-  // with modals, other inputs, Stage task panes, or inactive views.
   useEffect(() => {
     if (hidden || !activeBot?.id) return;
     if (!inDesktopSidebar && deskOpen) return;

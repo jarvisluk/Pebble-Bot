@@ -82,7 +82,6 @@ object MarkdownParser {
             val line = lines[i]
             val t = line.trim()
 
-            // 1. Fenced code block (``` or ~~~)
             val fence = matchFenceStart(t)
             if (fence != null) {
                 flushPara()
@@ -102,7 +101,6 @@ object MarkdownParser {
                 continue
             }
 
-            // 2. Block math $$...$$ or \[...\]
             if (t.startsWith("$$") || t.startsWith("\\[")) {
                 val closeDelim = if (t.startsWith("$$")) "$$" else "\\]"
                 flushPara()
@@ -132,7 +130,6 @@ object MarkdownParser {
                 continue
             }
 
-            // 3. <details>...</details>
             val dm = detailsOpenRegex.find(t)
             if (dm != null) {
                 var endIdx: Int? = null
@@ -171,7 +168,6 @@ object MarkdownParser {
                 }
             }
 
-            // 4. Blank line
             if (t.isEmpty()) {
                 flushPara()
                 flushList()
@@ -179,7 +175,6 @@ object MarkdownParser {
                 continue
             }
 
-            // 5. Headings H1–H6
             val hm = headingRegex.find(t)
             if (hm != null) {
                 flushPara()
@@ -190,7 +185,6 @@ object MarkdownParser {
                 continue
             }
 
-            // 6. Horizontal rule
             if (ruleRegex.matches(t)) {
                 flushPara()
                 flushList()
@@ -199,7 +193,6 @@ object MarkdownParser {
                 continue
             }
 
-            // 7. GFM Table
             if (t.contains('|') && i + 1 < lines.size) {
                 val aligns = parseTableAlignments(lines[i + 1])
                 if (aligns != null) {
@@ -221,7 +214,6 @@ object MarkdownParser {
                 }
             }
 
-            // 8. Blockquote (supports multiline + nested >>)
             if (t.startsWith(">")) {
                 flushPara()
                 flushList()
@@ -242,7 +234,6 @@ object MarkdownParser {
                 continue
             }
 
-            // 9. List (ordered, unordered, task, indented)
             val listItem = parseListLine(line)
             if (listItem != null) {
                 flushPara()
@@ -251,7 +242,6 @@ object MarkdownParser {
                 continue
             }
 
-            // 10. Footnote definition [^id]: text
             val fn = parseFootnoteDef(t)
             if (fn != null) {
                 flushPara()
@@ -261,7 +251,6 @@ object MarkdownParser {
                 continue
             }
 
-            // 11. Standalone image line ![alt](url)
             val img = parseStandaloneImage(t)
             if (img != null) {
                 flushPara()

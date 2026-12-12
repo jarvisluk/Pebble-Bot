@@ -377,7 +377,6 @@ func TestExtractSingleFromTarGz(t *testing.T) {
 		t.Fatalf("unexpected extracted content: %q err=%v", string(got), err)
 	}
 
-	// Unsafe path must be rejected when RejectUnsafePaths=true.
 	evilArchive := filepath.Join(dir, "evil.tar.gz")
 	writeTestTarGz(t, evilArchive, []tarTestEntry{
 		{name: "../escape", body: []byte("bad")},
@@ -391,7 +390,6 @@ func TestExtractSingleFromTarGz(t *testing.T) {
 		t.Fatalf("expected ErrUnsafePath, got %v", err)
 	}
 
-	// Oversized entry must fail with ErrSizeExceeded and leave no staged file.
 	bigDest := filepath.Join(dir, "too-big")
 	err = ExtractSingleFromTarGz(goodArchive, bigDest, ExtractOptions{
 		MaxFileBytes: 4,
@@ -404,7 +402,6 @@ func TestExtractSingleFromTarGz(t *testing.T) {
 		t.Fatalf("oversized dest must not exist")
 	}
 
-	// Missing entry returns ErrArchiveEntryNotFound.
 	err = ExtractSingleFromTarGz(goodArchive, filepath.Join(dir, "missing"), ExtractOptions{
 		Filter: func(_, base string) bool { return base == "nonexistent" },
 	})
@@ -416,7 +413,6 @@ func TestExtractSingleFromTarGz(t *testing.T) {
 func TestExtractFlatTarGzAndZipGuards(t *testing.T) {
 	dir := t.TempDir()
 
-	// 1. tar.gz with valid file, safe symlink, escaping symlink, and zip-slip path.
 	tgz := filepath.Join(dir, "runtime.tar.gz")
 	writeTestTarGz(t, tgz, []tarTestEntry{
 		{name: "pkg/llama-server", body: []byte("bin"), mode: 0o755},
@@ -460,7 +456,6 @@ func TestExtractFlatTarGzAndZipGuards(t *testing.T) {
 		}
 	}
 
-	// 2. zip with valid binary, Windows backslash zip-slip, and max-bytes check.
 	zipPath := filepath.Join(dir, "runtime.zip")
 	zf, err := os.Create(zipPath)
 	if err != nil {
@@ -510,7 +505,6 @@ func TestExtractFlatTarGzAndZipGuards(t *testing.T) {
 		t.Fatalf("backslash zip-slip must not escape")
 	}
 
-	// RejectUnsafePaths=true on zip must fail with ErrUnsafePath.
 	stageReject := filepath.Join(dir, "stage-zip-reject")
 	if err := os.MkdirAll(stageReject, 0o755); err != nil {
 		t.Fatal(err)
@@ -521,7 +515,6 @@ func TestExtractFlatTarGzAndZipGuards(t *testing.T) {
 		t.Fatalf("expected ErrUnsafePath on zip traversal, got %v", err)
 	}
 
-	// MaxFileBytes exceeded on zip must fail with ErrSizeExceeded.
 	stageSmall := filepath.Join(dir, "stage-zip-small")
 	if err := os.MkdirAll(stageSmall, 0o755); err != nil {
 		t.Fatal(err)
@@ -539,7 +532,7 @@ func TestPercentProgressThrottling(t *testing.T) {
 	}
 	var got []int
 	cb := PercentProgress(5, func(pct int) { got = append(got, pct) })
-	cb(50, 0) // unknown total ignored
+	cb(50, 0)
 	for _, w := range []int64{1, 3, 4, 6, 8, 9, 50, 99, 100} {
 		cb(w, 100)
 	}
@@ -562,13 +555,11 @@ func TestWriteFileLimitedBoundsAndExclusive(t *testing.T) {
 	if err != nil || n != 5 {
 		t.Fatalf("WriteFileLimited valid: n=%d err=%v", n, err)
 	}
-	// Exclusive mode rejects already-existing destination.
 	_, err = WriteFileLimited(dst, strings.NewReader("again"), 10, 0o755, true, false)
 	var fileErr *FileOpError
 	if !errors.As(err, &fileErr) || fileErr.Op != "create" {
 		t.Fatalf("expected create FileOpError on exclusive conflict, got %v", err)
 	}
-	// Oversized input removes destination file.
 	overDst := filepath.Join(dir, "over.bin")
 	_, err = WriteFileLimited(overDst, strings.NewReader("0123456789abcdef"), 8, 0o644, true, false)
 	if !errors.Is(err, ErrSizeExceeded) {
@@ -589,7 +580,6 @@ func TestDownloadToFileBlocksPrivateAndLoopbackSSRF(t *testing.T) {
 	defer srv.Close()
 
 	dir := t.TempDir()
-	// Default DownloadOptions (AllowPrivateHosts=false) must block loopback/private/IMDS URLs before dialing.
 	blockedURLs := []string{
 		srv.URL + "/payload",
 		"http://localhost:3789/api/bots",
@@ -615,7 +605,6 @@ func TestDownloadToFileBlocksPrivateAndLoopbackSSRF(t *testing.T) {
 		t.Fatalf("loopback server should never be dialed when AllowPrivateHosts is false, got %d hits", hits)
 	}
 
-	// Verify ValidatePublicIP directly on public vs disallowed IPs.
 	for _, pub := range []string{"1.1.1.1", "8.8.8.8", "140.82.121.4", "2606:4700:4700::1111"} {
 		if err := ValidatePublicIP(net.ParseIP(pub)); err != nil {
 			t.Fatalf("expected public IP %s allowed, got %v", pub, err)
@@ -627,7 +616,6 @@ func TestDownloadToFileBlocksPrivateAndLoopbackSSRF(t *testing.T) {
 		}
 	}
 
-	// Verify dial-time protection blocks DNS resolving to loopback ("localhost") even if URL check were bypassed.
 	dial := SafeDialContext(func(ctx context.Context, network, addr string) (net.Conn, error) {
 		t.Fatalf("base dialer must not be invoked for blocked address %s", addr)
 		return nil, errors.New("should not dial")
@@ -668,7 +656,6 @@ func TestDownloadToFileRejectsHTTPSDowngradeAndDetachesJar(t *testing.T) {
 	}))
 	defer tlsOrigin.Close()
 
-	// Build a client trusting both TLS test servers AND attaching a populated CookieJar.
 	tr := tlsOrigin.Client().Transport.(*http.Transport).Clone()
 	tr.TLSClientConfig.InsecureSkipVerify = true
 	jar, _ := cookiejar.New(nil)
@@ -677,7 +664,6 @@ func TestDownloadToFileRejectsHTTPSDowngradeAndDetachesJar(t *testing.T) {
 	client := &http.Client{Transport: tr, Jar: jar}
 
 	dir := t.TempDir()
-	// 1. HTTPS -> HTTP downgrade redirect must be rejected.
 	_, err := DownloadToFile(context.Background(), DownloadOptions{
 		Client:            client,
 		URL:               tlsOrigin.URL + "/downgrade",
@@ -691,7 +677,6 @@ func TestDownloadToFileRejectsHTTPSDowngradeAndDetachesJar(t *testing.T) {
 		t.Fatalf("cleartext server must not be reached after https->http downgrade, got %d hits", httpHits)
 	}
 
-	// 2. Cross-host HTTPS redirect must detach Jar cookies and strip sensitive auth headers.
 	if _, err := DownloadToFile(context.Background(), DownloadOptions{
 		Client:            client,
 		URL:               tlsOrigin.URL + "/cross-tls",
@@ -710,7 +695,6 @@ func TestExtractBombCapsSymlinkProtectionAndNonRegularZipFilter(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 
-	// 1. WriteFileLimited(..., exclusive=false) must refuse to follow/overwrite a symlink and leave its target intact.
 	if runtime.GOOS != "windows" {
 		victim := filepath.Join(dir, "victim.txt")
 		if err := os.WriteFile(victim, []byte("precious"), 0o600); err != nil {
@@ -730,7 +714,6 @@ func TestExtractBombCapsSymlinkProtectionAndNonRegularZipFilter(t *testing.T) {
 		}
 	}
 
-	// 2. Tar.gz aggregate MaxTotalBytes cap blocks multi-file bombs even when each file is below MaxFileBytes.
 	multiTar := filepath.Join(dir, "multi.tar.gz")
 	writeTestTarGz(t, multiTar, []tarTestEntry{
 		{name: "a.bin", body: bytes.Repeat([]byte("a"), 100)},
@@ -753,7 +736,6 @@ func TestExtractBombCapsSymlinkProtectionAndNonRegularZipFilter(t *testing.T) {
 		t.Fatalf("expected ErrTooManyFiles on tar MaxFiles, got %v", err)
 	}
 
-	// 3. Gzip bomb of skipped entries in ExtractSingleFromTarGz is capped by MaxDecompressedBytes.
 	bombTar := filepath.Join(dir, "bomb.tar.gz")
 	writeTestTarGz(t, bombTar, []tarTestEntry{
 		{name: "ignored-bomb.bin", body: bytes.Repeat([]byte{0}, 128*1024)},
@@ -767,7 +749,6 @@ func TestExtractBombCapsSymlinkProtectionAndNonRegularZipFilter(t *testing.T) {
 		t.Fatalf("expected ErrSizeExceeded on gzip decompressed bomb, got %v", err)
 	}
 
-	// 4. Zip aggregate MaxTotalBytes, MaxFiles, and non-regular FIFO entry filtering.
 	zipPath := filepath.Join(dir, "multi.zip")
 	zf, err := os.Create(zipPath)
 	if err != nil {

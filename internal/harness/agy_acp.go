@@ -139,7 +139,6 @@ func (p *agyACPProc) setModel(ctx context.Context, modelID string) error {
 			if !mUnsupported {
 				return mErr
 			}
-			// Neither RPC is implemented on this server; do not falsely cache appliedModel.
 			return nil
 		}
 	}

@@ -155,7 +155,6 @@ test('collectProjectRefs, counts, timestamps, delta, and sync outcome helpers wo
     ]
   );
 
-  // Cross-timezone timestamp comparison uses epoch ms, not string comparison.
   assert.equal(
     latestProjectSyncTime({
       config: { id: 'p1' },

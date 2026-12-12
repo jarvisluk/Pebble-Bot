@@ -22,7 +22,6 @@ import (
 	"bot-hub/internal/update"
 )
 
-// DaemonOptions configures RunDaemon.
 type DaemonOptions struct {
 	Dir                   string
 	ServeLocal            func(ctx context.Context, dir string) error
@@ -67,7 +66,6 @@ func (s *controlServer) broadcast(name string, payload any) {
 		select {
 		case c.ch <- ev:
 		default:
-			// Drop oldest event by draining one item so slow readers never stall Host locks.
 			select {
 			case <-c.ch:
 			default:
@@ -348,8 +346,6 @@ func generateControlSecret() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
-// RunDaemon starts the headless desktop host control API on 127.0.0.1:0,
-// writes the handshake JSON line to opts.Out, and stops when ctx cancels or Stdin reaches EOF.
 func RunDaemon(ctx context.Context, opts DaemonOptions) error {
 	dir := opts.Dir
 	if dir == "" {
@@ -430,7 +426,6 @@ func RunDaemon(ctx context.Context, opts DaemonOptions) error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	// Exit cleanly if the parent GUI app terminates or closes stdin.
 	go func() {
 		_, _ = io.Copy(io.Discard, stdin)
 		cancel()

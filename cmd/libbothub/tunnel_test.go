@@ -70,14 +70,12 @@ func TestTunnelProxyAuthHostAndOriginGuards(t *testing.T) {
 	handler, tr := newTunnelProxyHandler(dial, initialTok)
 	defer tr.CloseIdleConnections()
 
-	// 1. Unauthenticated request must be rejected with 401 and never reach upstream.
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:41234/api/bots", nil))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated status = %d, want 401", rec.Code)
 	}
 
-	// 2. Non-loopback Host header (DNS rebinding) must be rejected with 403 even with valid Bearer.
 	reqHost := httptest.NewRequest(http.MethodGet, "http://evil.example:41234/api/bots", nil)
 	reqHost.Header.Set("Authorization", "Bearer "+initialTok)
 	rec = httptest.NewRecorder()
@@ -86,7 +84,6 @@ func TestTunnelProxyAuthHostAndOriginGuards(t *testing.T) {
 		t.Fatalf("non-loopback host status = %d, want 403", rec.Code)
 	}
 
-	// 3. Any Origin header (cross-origin or null) must be rejected with 403 even with valid Bearer.
 	for _, orig := range []string{"https://evil.example", "null", "http://127.0.0.1:41234"} {
 		reqOrig := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:41234/api/bots/a/message", strings.NewReader(`{}`))
 		reqOrig.Header.Set("Authorization", "Bearer "+initialTok)
@@ -98,7 +95,6 @@ func TestTunnelProxyAuthHostAndOriginGuards(t *testing.T) {
 		}
 	}
 
-	// 4. Malformed or wrong Bearer token must be rejected with 401 (constant-time check against tok).
 	for _, hdr := range []string{"Bearer ", "Basic abc", "raw-token", "Bearer x", "Bearer wrong-token", "Bearer " + initialTok + "x"} {
 		reqBad := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:41234/api/bots", nil)
 		reqBad.Header.Set("Authorization", hdr)
@@ -109,7 +105,6 @@ func TestTunnelProxyAuthHostAndOriginGuards(t *testing.T) {
 		}
 	}
 
-	// 5. Query ?ticket=... is NOT accepted on arbitrary endpoints or POST.
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:41234/api/bots?ticket=tk1", nil))
 	if rec.Code != http.StatusUnauthorized {
@@ -127,7 +122,6 @@ func TestTunnelProxyAuthHostAndOriginGuards(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 6. Matching Bearer token is accepted and forwarded verbatim.
 	reqOK := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:41234/api/bots", nil)
 	reqOK.Header.Set("Authorization", "Bearer "+initialTok)
 	rec = httptest.NewRecorder()
@@ -141,7 +135,6 @@ func TestTunnelProxyAuthHostAndOriginGuards(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 7. Token rotation via POST /api/tailcat updates expected proxy token; old token is immediately rejected.
 	reqRotate := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:41234/api/tailcat", strings.NewReader(`{"resetToken":true}`))
 	reqRotate.Header.Set("Authorization", "Bearer "+initialTok)
 	rec = httptest.NewRecorder()
@@ -150,7 +143,6 @@ func TestTunnelProxyAuthHostAndOriginGuards(t *testing.T) {
 		t.Fatalf("rotation response: code=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// Old token must now fail with 401.
 	reqOld := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:41234/api/bots", nil)
 	reqOld.Header.Set("Authorization", "Bearer "+initialTok)
 	rec = httptest.NewRecorder()
@@ -159,7 +151,6 @@ func TestTunnelProxyAuthHostAndOriginGuards(t *testing.T) {
 		t.Fatalf("stale token after rotation status = %d, want 401", rec.Code)
 	}
 
-	// New rotated token succeeds and can rotate again via /api/tailscale.
 	reqNew := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:41234/api/tailscale", strings.NewReader(`{"resetToken":true}`))
 	reqNew.Header.Set("Authorization", "Bearer rotated-caller-token")
 	rec = httptest.NewRecorder()
@@ -175,7 +166,6 @@ func TestTunnelProxyAuthHostAndOriginGuards(t *testing.T) {
 		t.Fatalf("tailscale rotated token status = %d, want 200", rec.Code)
 	}
 
-	// 8. GET and HEAD /api/bots/{id}/files/raw with ticket query param work without Authorization.
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
 		reqRaw := httptest.NewRequest(method, "http://127.0.0.1:41234/api/bots/b1/files/raw?path=a.txt&ticket=tk-123", nil)
 		rec = httptest.NewRecorder()
@@ -190,7 +180,6 @@ func TestTunnelProxyAuthHostAndOriginGuards(t *testing.T) {
 		mu.Unlock()
 	}
 
-	// 9. When expectedToken is empty, any non-empty Bearer is accepted while missing Bearer is still 401.
 	openHandler, openTr := newTunnelProxyHandler(dial, "")
 	defer openTr.CloseIdleConnections()
 	rec = httptest.NewRecorder()
@@ -251,7 +240,6 @@ func TestStopTunnelClosesActiveSSEAndSerializesStarts(t *testing.T) {
 	localURL := startOne()
 	defer stopTunnelInternal()
 
-	// Open a streaming SSE request through the proxy.
 	sseDone := make(chan error, 1)
 	go func() {
 		req, _ := http.NewRequest(http.MethodGet, localURL+"/api/events", nil)
@@ -272,7 +260,6 @@ func TestStopTunnelClosesActiveSSEAndSerializesStarts(t *testing.T) {
 		t.Fatal("timed out waiting for SSE stream to establish")
 	}
 
-	// Stopping the tunnel must cleanly terminate the active SSE stream quickly.
 	stopStart := time.Now()
 	stopTunnelInternal()
 	if elapsed := time.Since(stopStart); elapsed > 2500*time.Millisecond {
@@ -284,7 +271,6 @@ func TestStopTunnelClosesActiveSSEAndSerializesStarts(t *testing.T) {
 		t.Fatal("SSE client did not unblock after stopTunnelInternal")
 	}
 
-	// Concurrent starts must serialize and close every displaced instance.
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
 		wg.Add(1)
@@ -329,7 +315,6 @@ func TestStopTunnelCancelsInFlightConnectWithoutBlocking(t *testing.T) {
 		t.Fatal("timed out waiting for startTunnelInternal to enter Connect")
 	}
 
-	// StopTunnel must return immediately without being wedged by the blocking Connect.
 	stopAt := time.Now()
 	stopTunnelInternal()
 	if elapsed := time.Since(stopAt); elapsed > 500*time.Millisecond {
@@ -375,11 +360,11 @@ func TestStartTunnelPreemptsSlowConnectAndReturnsToken(t *testing.T) {
 			return nil, nil, ctx.Err()
 		}
 		return func(dctx context.Context) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(dctx, "tcp", upstream.Listener.Addr().String())
-		}, func() error {
-			closedClients.Add(1)
-			return nil
-		}, nil
+				return (&net.Dialer{}).DialContext(dctx, "tcp", upstream.Listener.Addr().String())
+			}, func() error {
+				closedClients.Add(1)
+				return nil
+			}, nil
 	}
 
 	link1 := makeValidTailcatTestLink(t, "tok-1")
@@ -392,7 +377,6 @@ func TestStartTunnelPreemptsSlowConnectAndReturnsToken(t *testing.T) {
 	}()
 	<-slowEntered
 
-	// Second start must immediately cancel the first slow connect and succeed with tok-2.
 	raw := startTunnelJSON(link2, "")
 	var resp tunnelResp
 	if err := json.Unmarshal([]byte(raw), &resp); err != nil {
@@ -411,7 +395,6 @@ func TestStartTunnelPreemptsSlowConnectAndReturnsToken(t *testing.T) {
 		t.Fatal("first slow connect was not cancelled by second start")
 	}
 
-	// Verify live proxy enforces tok-2 and rejects tok-1.
 	reqBad, _ := http.NewRequest(http.MethodGet, resp.URL+"/api/bots", nil)
 	reqBad.Header.Set("Authorization", "Bearer tok-1")
 	httpResp, err := (&http.Client{Timeout: 2 * time.Second}).Do(reqBad)
@@ -446,37 +429,31 @@ func TestStartTunnelValidationAndTailscaleLifecycle(t *testing.T) {
 		_ = tailscaleLogoutJSON("")
 	}()
 
-	// Invalid link returns JSON error.
 	var resp tunnelResp
 	if err := json.Unmarshal([]byte(startTunnelJSON("not-a-link", "")), &resp); err != nil || resp.Error == "" {
 		t.Fatalf("expected invalid link error, got %+v", resp)
 	}
 
-	// Invalid tailscale link returns JSON error.
 	resp = tunnelResp{}
 	if err := json.Unmarshal([]byte(startTunnelJSON("tailscale://", "")), &resp); err != nil || resp.Error == "" {
 		t.Fatalf("expected invalid tailscale link error, got %+v", resp)
 	}
 
-	// Valid tailscale link without bound tsNode returns error immediately.
 	resp = tunnelResp{}
 	if err := json.Unmarshal([]byte(startTunnelJSON("tailscale://pebble-mac.ts.net:3789#token=abc", "")), &resp); err != nil || resp.Error == "" {
 		t.Fatalf("expected unbound tailscale error, got %+v", resp)
 	}
 
-	// Tailscale start with empty stateDir returns error JSON.
 	var tsSt tunnel.TailscaleState
 	if err := json.Unmarshal([]byte(tailscaleStartJSON("", "", "", "")), &tsSt); err != nil || tsSt.State != "error" {
 		t.Fatalf("expected error state for empty stateDir, got %+v", tsSt)
 	}
 
-	// Tailscale status when unbound returns disabled.
 	tsSt = tunnel.TailscaleState{}
 	if err := json.Unmarshal([]byte(tailscaleStatusJSON(false)), &tsSt); err != nil || tsSt.State != "disabled" {
 		t.Fatalf("expected disabled status, got %+v", tsSt)
 	}
 
-	// Remembered tsStateDir must be removed by 0-arg logout (tailscaleLogoutJSON("")) even when tsNode == nil.
 	stateDir := filepath.Join(t.TempDir(), "tsnet-keys")
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -499,7 +476,6 @@ func TestStartTunnelValidationAndTailscaleLifecycle(t *testing.T) {
 		t.Fatalf("expected remembered stateDir %s removed by logout, stat err=%v", stateDir, err)
 	}
 
-	// dialTailscale and dialTailscaleCheck return error when unbound.
 	if _, err := dialTailscaleCheck(context.Background()); err == nil {
 		t.Fatal("expected dialTailscaleCheck error when unbound")
 	}
@@ -507,7 +483,6 @@ func TestStartTunnelValidationAndTailscaleLifecycle(t *testing.T) {
 		t.Fatal("expected dialTailscale error when unbound")
 	}
 
-	// tailscaleStartJSON reuses an existing non-error node for the same target without holding tsMu across Status.
 	reuseDir := filepath.Join(t.TempDir(), "tsnet-reuse")
 	existing := tunnel.NewTailscaleNode(tunnel.TailscaleOptions{
 		StateDir: reuseDir,
@@ -526,7 +501,6 @@ func TestStartTunnelValidationAndTailscaleLifecycle(t *testing.T) {
 		t.Fatalf("expected reused node starting state, got %+v", tsSt)
 	}
 
-	// Logout clears both tsNode and reuseDir.
 	_ = os.MkdirAll(reuseDir, 0o700)
 	_ = tailscaleLogoutJSON("")
 	if _, err := os.Stat(reuseDir); !os.IsNotExist(err) {

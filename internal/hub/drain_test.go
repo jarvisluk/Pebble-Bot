@@ -18,10 +18,10 @@ type blockingDrainHarness struct {
 	release chan struct{}
 }
 
-func (h *blockingDrainHarness) Kind() string                                     { return "opencode" }
-func (h *blockingDrainHarness) Label() string                                    { return "OpenCode" }
-func (h *blockingDrainHarness) Close()                                           {}
-func (h *blockingDrainHarness) Models(context.Context) ([]string, error)         { return nil, nil }
+func (h *blockingDrainHarness) Kind() string                             { return "opencode" }
+func (h *blockingDrainHarness) Label() string                            { return "OpenCode" }
+func (h *blockingDrainHarness) Close()                                   {}
+func (h *blockingDrainHarness) Models(context.Context) ([]string, error) { return nil, nil }
 func (h *blockingDrainHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 	if h.started != nil {
 		select {
@@ -107,7 +107,6 @@ func TestHubDrainWaitsForInFlightTurnAndBlocksNewExternalWork(t *testing.T) {
 		t.Fatalf("expected 1 active turn during drain, got %+v", act)
 	}
 
-	// External Send and external SpawnTask must be rejected with ErrHubDraining.
 	if _, err := h.Send(context.Background(), "dev", "new external msg", SendOptions{Source: "web"}); !errors.Is(err, ErrHubDraining) {
 		t.Fatalf("expected ErrHubDraining for external Send, got %v", err)
 	}
@@ -115,7 +114,6 @@ func TestHubDrainWaitsForInFlightTurnAndBlocksNewExternalWork(t *testing.T) {
 		t.Fatal("expected error for unknown bot")
 	}
 
-	// WaitDrained must stay blocked while the turn is running.
 	var mu sync.Mutex
 	var snapshots []DrainActivity
 	drainDone := make(chan error, 1)
@@ -133,7 +131,6 @@ func TestHubDrainWaitsForInFlightTurnAndBlocksNewExternalWork(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 
-	// Release the in-flight turn; both the turn and WaitDrained should succeed cleanly.
 	close(runner.release)
 
 	select {
@@ -189,7 +186,6 @@ func TestHubDrainWaitsForTaskAndSkipsWakeReceipt(t *testing.T) {
 		t.Fatalf("expected 1 active task during drain, got %+v", act)
 	}
 
-	// New external task without parent/hop/busy lane must be rejected during drain.
 	if _, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:  "dev",
 		Prompt: "another task",
@@ -216,7 +212,6 @@ func TestHubDrainWaitsForTaskAndSkipsWakeReceipt(t *testing.T) {
 		t.Fatal("timed out waiting for task drain")
 	}
 
-	// Task must have completed cleanly and kept receipt un-injected since wake was deferred during drain.
 	got, err := h.GetTask(task.ID)
 	if err != nil {
 		t.Fatalf("GetTask: %v", err)
@@ -284,7 +279,6 @@ func TestHubWaitIdleAcceptsTrafficAndResetsQuietTimer(t *testing.T) {
 		idleDone <- h.WaitIdle(context.Background(), 120*time.Millisecond, nil)
 	}()
 
-	// Wait partially into the quiet window, then send a real turn.
 	time.Sleep(50 * time.Millisecond)
 	if h.IsDraining() {
 		t.Fatal("WaitIdle must not put hub into draining mode")
@@ -301,14 +295,12 @@ func TestHubWaitIdleAcceptsTrafficAndResetsQuietTimer(t *testing.T) {
 		t.Fatal("expected external Send to be accepted while WaitIdle is waiting")
 	}
 
-	// While the turn is active, WaitIdle must NOT return even past the initial quiet window.
 	select {
 	case err := <-idleDone:
 		t.Fatalf("WaitIdle returned prematurely while turn active: %v", err)
 	case <-time.After(160 * time.Millisecond):
 	}
 
-	// Release the turn; WaitIdle should now succeed after the quiet window elapses.
 	close(runner.release)
 	if err := <-turnDone; err != nil {
 		t.Fatalf("Send during WaitIdle failed: %v", err)

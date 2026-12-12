@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// PortableBotConfig contains only cross-machine portable bot fields.
-// Machine-local runtime settings (harness, model, workspace path, env) are excluded.
 type PortableBotConfig struct {
 	ID               string           `json:"id"`
 	Name             string           `json:"name"`
@@ -24,8 +22,6 @@ type PortableBotConfig struct {
 	UpdatedBy        string           `json:"updatedBy,omitempty"`
 }
 
-// PortableMemoryConfig contains cross-machine portable memory settings.
-// Secret fields such as embedding.apiKey are intentionally excluded.
 type PortableMemoryConfig struct {
 	Enabled                 *bool              `json:"enabled,omitempty"`
 	Coexistence             string             `json:"coexistence,omitempty"`
@@ -35,8 +31,6 @@ type PortableMemoryConfig struct {
 	Embedding               *MemoryEmbedConfig `json:"embedding,omitempty"`
 }
 
-// PortableBundle is the versioned portable snapshot exchanged across hosts or
-// committed to the checkpoint repository.
 type PortableBundle struct {
 	Version    int                     `json:"version"`
 	UpdatedAt  string                  `json:"updatedAt"`
@@ -46,8 +40,6 @@ type PortableBundle struct {
 	Bots       []PortableBotConfig     `json:"bots"`
 }
 
-// ExportPortable extracts only portable bot definitions, project sync definitions,
-// and non-secret memory config from cfg.
 func ExportPortable(cfg *HubConfig, sourceHost string) PortableBundle {
 	out := PortableBundle{
 		Version:    1,
@@ -60,8 +52,6 @@ func ExportPortable(cfg *HubConfig, sourceHost string) PortableBundle {
 	for _, b := range cfg.Bots {
 		scheds := make([]ScheduleConfig, len(b.Schedules))
 		for i, sc := range b.Schedules {
-			// Never export plaintext routine webhook secrets or secret-bearing webhook URLs
-			// (e.g. Slack/Discord/Feishu/DingTalk bearer URLs) in portable bundles.
 			sc.WebhookSecret = ""
 			sc.WebhookURL = ""
 			scheds[i] = sc
@@ -104,7 +94,6 @@ func exportPortableMemory(m *MemoryConfig) *PortableMemoryConfig {
 		pm.Dream = &d
 	}
 	if m.Embedding != nil {
-		// Never export APIKey in portable bundles.
 		pm.Embedding = &MemoryEmbedConfig{
 			Enabled:        m.Embedding.Enabled,
 			Provider:       strings.TrimSpace(m.Embedding.Provider),
@@ -198,7 +187,7 @@ func applyPortableMemory(dst *MemoryConfig, src *PortableMemoryConfig) (*MemoryC
 			IdleTimeoutSec: src.Embedding.IdleTimeoutSec,
 			MirrorURL:      mirrorURL,
 			BaseURL:        baseURL,
-			APIKey:         existingKey, // Strictly preserve local API key / ${ENV_VAR}.
+			APIKey:         existingKey,
 			Model:          model,
 		}
 	}
@@ -208,8 +197,6 @@ func applyPortableMemory(dst *MemoryConfig, src *PortableMemoryConfig) (*MemoryC
 	return next, true
 }
 
-// ApplyPortable merges portable bot definitions into cfg while strictly preserving
-// each machine's local harness, model, workspace path, env, and HTTP/token settings.
 func ApplyPortable(cfg *HubConfig, bundle PortableBundle) (changed bool, added []string, updated []string, err error) {
 	if cfg == nil {
 		return false, nil, nil, nil
@@ -396,7 +383,6 @@ func mergeSchedules(local, remote []ScheduleConfig, deletedIDs []string) []Sched
 			continue
 		}
 		if idx, exists := idxByID[id]; exists {
-			// Strictly preserve local webhook secrets, local webhook URLs, and ${ENV_VAR} references.
 			s.WebhookSecret = out[idx].WebhookSecret
 			if strings.TrimSpace(s.WebhookURL) == "" || ContainsEnvRef(out[idx].WebhookURL) {
 				s.WebhookURL = out[idx].WebhookURL
@@ -420,7 +406,6 @@ func sanitizePortableProjectURL(raw string) string {
 	if s == "" || ContainsEnvRef(s) {
 		return s
 	}
-	// Strip machine-local filesystem URLs/paths so portable configs never leak local paths.
 	if strings.HasPrefix(strings.ToLower(s), "file://") || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "~/") {
 		return ""
 	}
@@ -439,7 +424,6 @@ func exportPortableProjects(in []project.ProjectConfig) []project.ProjectConfig 
 		cp := CloneProjectConfig(p)
 		cp.Relay.URL = sanitizePortableProjectURL(cp.Relay.URL)
 		if cp.Relay.EffectiveMode() == project.RelayModeExternal && cp.Relay.URL == "" {
-			// Fall back to hub_mirror when external relay pointed at a machine-local path.
 			cp.Relay.Mode = project.RelayModeHubMirror
 		}
 		if cp.Upstream != nil {
@@ -471,7 +455,6 @@ func mergePortableProjects(local, remote []project.ProjectConfig) ([]project.Pro
 		}
 		if idx, exists := idxByID[cand.ID]; exists {
 			cur := out[idx]
-			// Strictly preserve local ${VAR} references on relay/upstream URLs.
 			if ContainsEnvRef(cur.Relay.URL) {
 				cand.Relay.URL = cur.Relay.URL
 			}

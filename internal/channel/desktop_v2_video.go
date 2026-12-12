@@ -22,9 +22,9 @@ import (
 )
 
 const (
-	v2VideoReadLimit            = 64 << 10 // 64 KiB for client JSON commands
+	v2VideoReadLimit            = 64 << 10
 	v2VideoWriteTimeout         = 8 * time.Second
-	v2VideoPeerSpliceReadLimit  = 16 << 20 // 16 MiB for peer binary video frames
+	v2VideoPeerSpliceReadLimit  = 16 << 20
 	defaultDesktopV2MaxViewers  = 16
 	v2StillPollInterval         = 160 * time.Millisecond
 	v2StillOfflineRetryInterval = 2 * time.Second
@@ -74,8 +74,6 @@ func (s *HTTPServer) desktopV2ViewerCount(canonicalTarget string) int {
 	return s.v2Viewers[key]
 }
 
-// handleDesktopV2VideoWS serves the Split-Channel Binary WS v2 video stream:
-// GET /api/desktop/v2/video/ws?target=<id>&codec=<auto|hevc|h264|jpeg>&preset=<auto|ultra|high|medium|low|preview>
 func (s *HTTPServer) handleDesktopV2VideoWS(w http.ResponseWriter, r *http.Request) {
 	if !s.enforceClientProtocol(w, r) {
 		return
@@ -93,7 +91,7 @@ func (s *HTTPServer) handleDesktopV2VideoWS(w http.ResponseWriter, r *http.Reque
 	}
 
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true, // Origin is verified by s.guard.
+		InsecureSkipVerify: true,
 	})
 	if err != nil {
 		return
@@ -136,8 +134,6 @@ func (s *HTTPServer) handleDesktopV2VideoWS(w http.ResponseWriter, r *http.Reque
 	s.serveNodeDesktopV2VideoWS(ctx, conn, target, spec, reqPreset, transportClass)
 }
 
-// handlePeerDesktopV2VideoWS serves the peer-only v2 video WebSocket:
-// GET /api/peer/desktop/v2/video/ws?slot=<slot>&codec=<...>&preset=<...>
 func (s *HTTPServer) handlePeerDesktopV2VideoWS(w http.ResponseWriter, r *http.Request) {
 	if !s.enforceClientProtocol(w, r) {
 		return
@@ -162,7 +158,7 @@ func (s *HTTPServer) handlePeerDesktopV2VideoWS(w http.ResponseWriter, r *http.R
 	}
 
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true, // Origin is verified by s.guard.
+		InsecureSkipVerify: true,
 	})
 	if err != nil {
 		return
@@ -224,7 +220,7 @@ func (s *HTTPServer) resolveRequestedV2VideoCodec(rawCodec string) string {
 		return "h264"
 	case "h264", "avc", "h.264":
 		return "h264"
-	default: // "" or "auto"
+	default:
 		if s.hevcSupported() {
 			return "hevc"
 		}
@@ -331,7 +327,6 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(
 		})
 	}
 
-	// Reader goroutine: handle keyframe, profile, qos_feedback, pause, resume, ping.
 	go func() {
 		defer cancel()
 		for {
@@ -838,7 +833,7 @@ func (s *HTTPServer) serveLocalDesktopV2JPEGWS(
 		preset,
 		"local/v2-jpeg",
 		transportClass,
-		0, // local jpeg (not remote fallback)
+		0,
 		writeJSONMsg,
 		writeBinaryMsg,
 		func(fctx context.Context, maxDim, quality int, ifNoneMatch string) (v2RemoteFrame, error) {
@@ -979,7 +974,6 @@ func (s *HTTPServer) servePeerDesktopV2VideoWS(
 		return
 	}
 
-	// Fallback to unified v2 StillJPEG frames carrying full geometry when peer lacks v2 endpoint.
 	if resp != nil && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusNotImplemented) {
 		preset := reqPreset
 		if preset == "" || preset == "auto" {
@@ -1003,7 +997,6 @@ func (s *HTTPServer) servePeerDesktopV2VideoWS(
 		return
 	}
 
-	// Peer unreachable / offline.
 	_ = writeJSONMsg(V2TargetStateMsg{
 		Type:   "target_state",
 		Target: target,
@@ -1279,7 +1272,6 @@ func (s *HTTPServer) serveStillJPEGV2Loop(
 		}
 	}
 
-	// Reader goroutine handles ping, pause, resume, keyframe, profile.
 	go func() {
 		defer cancel()
 		for {

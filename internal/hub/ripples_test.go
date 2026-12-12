@@ -108,7 +108,6 @@ func TestRippleBoardWakeupWaitingAndClose(t *testing.T) {
 		t.Fatalf("expected active ripple, got %s", r.Status)
 	}
 
-	// Verify stage jump card was posted.
 	msgs, _ := h.Messages("ops", 10)
 	foundStage := false
 	for _, m := range msgs {
@@ -120,7 +119,6 @@ func TestRippleBoardWakeupWaitingAndClose(t *testing.T) {
 		t.Fatalf("expected ripple Stage jump card in bot timeline")
 	}
 
-	// Add verifier first (it finishes initial turn and goes to waiting), then parser (which auto-posts @verifier -> wakes verifier -> wakes coordinator).
 	vMembers, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{
 		Alias: "verifier",
 		Role:  state.TaskRoleVerifier,
@@ -155,7 +153,6 @@ func TestRippleBoardWakeupWaitingAndClose(t *testing.T) {
 		return vTurns >= 2 && coordWoken
 	})
 
-	// Ensure verifier reused its runtimeSessionId across waiting -> wakeup.
 	mu.Lock()
 	reused := false
 	for _, c := range calls {
@@ -168,7 +165,6 @@ func TestRippleBoardWakeupWaitingAndClose(t *testing.T) {
 		t.Fatalf("expected verifier to reuse runtimeSessionId rt_verifier_1, calls=%v", calls)
 	}
 
-	// Check mentions candidate list exposes active members.
 	mentions, err := h.ListBotMentions(ctx, "ops", "ver", 10)
 	if err != nil {
 		t.Fatalf("ListBotMentions: %v", err)
@@ -183,7 +179,6 @@ func TestRippleBoardWakeupWaitingAndClose(t *testing.T) {
 		t.Fatalf("expected active ripple member @verifier in mentions, got %+v", mentions)
 	}
 
-	// Close ripple and ensure waiting members transition to completed.
 	closedStatus := state.RippleStatusCompleted
 	closed, err := h.UpdateRipple(ctx, r.ID, RippleUpdateRequest{
 		Status:  &closedStatus,
@@ -280,12 +275,10 @@ func TestRippleWorktreeDirtyInheritLandConflictAndRetireGuard(t *testing.T) {
 		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 			alias := opts.ExtraEnv["PEBBLE_RIPPLE_ALIAS"]
 			if alias == "editor" {
-				// Verify uncommitted dirty file from main workspace was inherited into worktree.
 				dirtyBytes, err := os.ReadFile(filepath.Join(opts.Bot.Workspace, "dirty.txt"))
 				if err != nil || string(dirtyBytes) != "uncommitted-before-spawn\n" {
 					return nil, errors.New("dirty file not inherited into worktree")
 				}
-				// Make worker's own incremental change.
 				if err := os.WriteFile(filepath.Join(opts.Bot.Workspace, "feature.txt"), []byte("hello from worker\n"), 0o644); err != nil {
 					return nil, err
 				}
@@ -299,7 +292,6 @@ func TestRippleWorktreeDirtyInheritLandConflictAndRetireGuard(t *testing.T) {
 		repoDir = cfg.Bots[0].Workspace
 	})
 	initRippleTestGitRepo(t, repoDir)
-	// Create an uncommitted untracked file in main workspace before spawning worktree worker.
 	if err := os.WriteFile(filepath.Join(repoDir, "dirty.txt"), []byte("uncommitted-before-spawn\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +315,6 @@ func TestRippleWorktreeDirtyInheritLandConflictAndRetireGuard(t *testing.T) {
 		return err == nil && tk.Status == state.TaskStatusWaiting
 	})
 
-	// Diff should ONLY show feature.txt, NOT dirty.txt!
 	diff, err := h.GetTaskDiff(ctx, members[0].ID)
 	if err != nil {
 		t.Fatalf("GetTaskDiff: %v", err)
@@ -332,12 +323,10 @@ func TestRippleWorktreeDirtyInheritLandConflictAndRetireGuard(t *testing.T) {
 		t.Fatalf("expected only feature.txt in worker incremental diff, got %+v", diff.Files)
 	}
 
-	// Retire without force must refuse while unlanded changes exist.
 	if _, err := h.RetireRippleMember(ctx, r.ID, "editor", false); err == nil {
 		t.Fatalf("expected retire guard to block unlanded worktree edits")
 	}
 
-	// Land cleanly into main workspace and remove worktree.
 	landRes, err := h.LandRippleMember(ctx, r.ID, "editor", true)
 	if err != nil {
 		t.Fatalf("LandRippleMember: %v", err)
@@ -350,7 +339,6 @@ func TestRippleWorktreeDirtyInheritLandConflictAndRetireGuard(t *testing.T) {
 		t.Fatalf("expected feature.txt landed into main repo, got %q err=%v", string(gotFeature), err)
 	}
 
-	// Now retire succeeds cleanly.
 	retired, err := h.RetireRippleMember(ctx, r.ID, "editor", false)
 	if err != nil || retired.Status != state.TaskStatusCompleted {
 		t.Fatalf("expected clean retire after land, got %+v err=%v", retired, err)
@@ -375,7 +363,6 @@ func TestRippleWatchdogAndSlashCommand(t *testing.T) {
 	h, _ := newTaskTestHub(t, th, nil)
 	ctx := context.Background()
 
-	// /ripple <goal> starts a Ripple and wraps coordinator directive.
 	if _, err := h.HandleInput(ctx, "ops", "/ripple Refactor auth and billing in parallel", SendOptions{}); err != nil {
 		t.Fatalf("HandleInput /ripple: %v", err)
 	}
@@ -389,7 +376,6 @@ func TestRippleWatchdogAndSlashCommand(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// Spawn a sharded group (@fix-1, @fix-2) and verify deterministic watchdog nudge when stalled.
 	members, err := h.AddRippleMembers(ctx, ripples[0].ID, RippleAddMembersRequest{
 		Alias: "fix",
 		Brief: "Fix package tests",
@@ -408,7 +394,6 @@ func TestRippleWatchdogAndSlashCommand(t *testing.T) {
 		return t1 != nil && t2 != nil && t1.Status == state.TaskStatusWaiting && t2.Status == state.TaskStatusWaiting && coordIdle
 	})
 
-	// Advance clock past stallTimeoutSec and invoke watchdog directly without mutating h.nowFunc.
 	future := time.Now().UTC().Add(5 * time.Minute)
 	h.checkStalledRipplesAt(future)
 
@@ -426,7 +411,6 @@ func TestRippleWatchdogAndSlashCommand(t *testing.T) {
 		t.Fatalf("expected exactly 1 watchdog notice on board, got %d", n)
 	}
 
-	// Re-running watchdog without genuine new non-system activity must NOT emit a duplicate stall post.
 	h.checkStalledRipplesAt(future.Add(5 * time.Minute))
 	if n := countWatchdog(); n != 1 {
 		t.Fatalf("expected watchdog runaway guard to prevent duplicate notice, got %d", n)
@@ -436,7 +420,6 @@ func TestRippleWatchdogAndSlashCommand(t *testing.T) {
 func TestRippleProjectScopedWorkdirTargetBranchSetupCmdAndCleanup(t *testing.T) {
 	extRepo := filepath.Join(t.TempDir(), "ext-project")
 	initRippleTestGitRepo(t, extRepo)
-	// Ignore setupCmd bootstrap artifact (mirrors real node_modules/.venv artifacts).
 	if err := os.WriteFile(filepath.Join(extRepo, ".gitignore"), []byte(".setup_ran\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -465,7 +448,6 @@ func TestRippleProjectScopedWorkdirTargetBranchSetupCmdAndCleanup(t *testing.T) 
 				builderConfigWS = opts.ConfigWorkspace
 				builderExecWS = opts.Bot.Workspace
 				mu.Unlock()
-				// Verify setupCmd ran inside fresh worktree.
 				if _, err := os.Stat(filepath.Join(opts.Bot.Workspace, ".setup_ran")); err != nil {
 					return nil, errors.New("setupCmd did not run in worker worktree: " + err.Error())
 				}
@@ -494,7 +476,6 @@ func TestRippleProjectScopedWorkdirTargetBranchSetupCmdAndCleanup(t *testing.T) 
 	})
 	ctx := context.Background()
 
-	// Create project-scoped Ripple targeting external repo + integration target branch + setupCmd.
 	r, err := h.CreateRipple(ctx, RippleCreateRequest{
 		BotID:        "ops",
 		Title:        "External Project",
@@ -513,7 +494,6 @@ func TestRippleProjectScopedWorkdirTargetBranchSetupCmdAndCleanup(t *testing.T) 
 		t.Fatalf("expected target worktree directory on disk: %v", err)
 	}
 
-	// Add worker with empty Isolation & empty Workdir/SetupCmd -> inherits Ripple values and defaults to worktree.
 	bMembers, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{
 		Alias: "builder",
 		Role:  state.TaskRoleWorker,
@@ -541,7 +521,6 @@ func TestRippleProjectScopedWorkdirTargetBranchSetupCmdAndCleanup(t *testing.T) 
 		t.Fatalf("expected isolated worktree exec workspace, got %q", gotExecWS)
 	}
 
-	// Add verifier with empty Isolation -> defaults to current and gets diff/worktree verification guidance.
 	vMembers, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{
 		Alias: "qa",
 		Role:  state.TaskRoleVerifier,
@@ -564,13 +543,11 @@ func TestRippleProjectScopedWorkdirTargetBranchSetupCmdAndCleanup(t *testing.T) 
 		t.Fatalf("expected verifier prompt to guide diff & worktree verification, got:\n%s", gotVPrompt)
 	}
 
-	// GetRippleMemberDiff returns builder's diff.
 	diff, err := h.GetRippleMemberDiff(ctx, r.ID, "builder")
 	if err != nil || len(diff.Files) != 1 || diff.Files[0].Path != "module.go" {
 		t.Fatalf("unexpected GetRippleMemberDiff: %+v err=%v", diff, err)
 	}
 
-	// Land builder with removeWorktree=true -> commits onto feat/ripple-int, leaves extRepo untouched, completes member.
 	landRes, err := h.LandRippleMember(ctx, r.ID, "builder", true)
 	if err != nil {
 		t.Fatalf("LandRippleMember: %v", err)
@@ -596,7 +573,6 @@ func TestRippleProjectScopedWorkdirTargetBranchSetupCmdAndCleanup(t *testing.T) 
 		t.Fatalf("expected system board post with targetBranch and commit SHA, posts=%+v", posts)
 	}
 
-	// Add a clean worker (no edits) AND a failing dirty worker (scratch.txt) so we verify safe clean-only cleanup vs explicit force.
 	cMembers, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{
 		Alias: "cleanw",
 		Role:  state.TaskRoleWorker,
@@ -633,7 +609,6 @@ func TestRippleProjectScopedWorkdirTargetBranchSetupCmdAndCleanup(t *testing.T) 
 	leftoverWTPath := failedBefore.WorktreePath
 	targetWTPath := r.TargetWorktreePath
 
-	// Close ripple WITHOUT cleanupWorktrees first -> closes ripple and removes temporary TargetWorktreePath while preserving TargetBranch.
 	completedStatus := state.RippleStatusCompleted
 	closed, err := h.UpdateRipple(ctx, r.ID, RippleUpdateRequest{
 		Status:  &completedStatus,
@@ -649,8 +624,6 @@ func TestRippleProjectScopedWorkdirTargetBranchSetupCmdAndCleanup(t *testing.T) 
 		t.Fatalf("expected temporary target worktree directory removed on close, stat err=%v", err)
 	}
 
-	// Idempotent post-close UpdateRipple(cleanupWorktrees=true) MUST safely clean cleanw + qa's hidden refs
-	// while PRESERVING dirty leftover (scratch.txt) and posting a warning notice!
 	if _, err := h.UpdateRipple(ctx, r.ID, RippleUpdateRequest{CleanupWorktrees: true}); err != nil {
 		t.Fatalf("idempotent post-close UpdateRipple(cleanupWorktrees=true): %v", err)
 	}
@@ -676,7 +649,6 @@ func TestRippleProjectScopedWorkdirTargetBranchSetupCmdAndCleanup(t *testing.T) 
 		t.Fatalf("expected system notice about preserved dirty @leftover worktree, posts=%+v", postsAfterClean)
 	}
 
-	// Explicit ForceCleanupWorktrees=true removes the dirty leftover member worktree.
 	if _, err := h.UpdateRipple(ctx, r.ID, RippleUpdateRequest{CleanupWorktrees: true, ForceCleanupWorktrees: true}); err != nil {
 		t.Fatalf("post-close UpdateRipple(ForceCleanupWorktrees=true): %v", err)
 	}
@@ -688,7 +660,6 @@ func TestRippleProjectScopedWorkdirTargetBranchSetupCmdAndCleanup(t *testing.T) 
 		t.Fatalf("expected failed member worktree metadata cleared, got %+v", failedAfter)
 	}
 
-	// Verify feat/ripple-int branch STILL exists in extRepo with module.go committed!
 	out, err := exec.Command("git", "-C", extRepo, "show", "feat/ripple-int:module.go").CombinedOutput()
 	if err != nil || strings.TrimSpace(string(out)) != "package ext" {
 		t.Fatalf("expected feat/ripple-int branch preserved with module.go, out=%q err=%v", string(out), err)
@@ -706,7 +677,6 @@ func TestRippleAddMembersPreValidationAndNonGitFallback(t *testing.T) {
 	h, _ := newTaskTestHub(t, th, nil)
 	ctx := context.Background()
 
-	// TargetBranch in a non-git workdir must fail cleanly.
 	if _, err := h.CreateRipple(ctx, RippleCreateRequest{
 		BotID:        "ops",
 		Title:        "Bad Target",
@@ -727,7 +697,6 @@ func TestRippleAddMembersPreValidationAndNonGitFallback(t *testing.T) {
 	}
 	postsBefore, _ := h.ListRipplePosts(r.ID, state.RipplePostFilter{})
 
-	// Explicit isolation=worktree in a non-git dir must fail BEFORE posting any brief on the board.
 	if _, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{
 		Alias:     "badwt",
 		Role:      state.TaskRoleWorker,
@@ -741,7 +710,6 @@ func TestRippleAddMembersPreValidationAndNonGitFallback(t *testing.T) {
 		t.Fatalf("failed AddRippleMembers leaked %d board posts", len(postsAfter)-len(postsBefore))
 	}
 
-	// Empty isolation for worker in non-git dir falls back cleanly to current.
 	members, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{
 		Alias: "plain",
 		Role:  state.TaskRoleWorker,
@@ -799,7 +767,6 @@ func TestRippleRetireStopsActiveWorkerAndFailsClosed(t *testing.T) {
 		t.Fatal("timed out waiting for busy worker to start")
 	}
 
-	// Retire while running with force=false must stop the worker first, then block with typed ErrUnlandedWorktreeChanges.
 	_, err = h.RetireRippleMember(ctx, r.ID, "busy", false)
 	var unlanded *UnlandedWorktreeChangesError
 	if !errors.Is(err, ErrUnlandedWorktreeChanges) || !errors.As(err, &unlanded) {
@@ -809,7 +776,6 @@ func TestRippleRetireStopsActiveWorkerAndFailsClosed(t *testing.T) {
 		t.Fatalf("unexpected UnlandedWorktreeChangesError payload: %+v", unlanded)
 	}
 
-	// Corrupt/remove the worktree directory so GetTaskDiff fails -> retire(force=false) must fail closed!
 	tk, _ := h.GetTask(members[0].ID)
 	if err := os.RemoveAll(tk.WorktreePath); err != nil {
 		t.Fatal(err)
@@ -818,7 +784,6 @@ func TestRippleRetireStopsActiveWorkerAndFailsClosed(t *testing.T) {
 		t.Fatal("expected RetireRippleMember(force=false) to fail closed when worktree diff inspection fails")
 	}
 
-	// Force retire cleans up metadata cleanly.
 	retired, err := h.RetireRippleMember(ctx, r.ID, "busy", true)
 	if err != nil || (retired.Status != state.TaskStatusCompleted && retired.Status != state.TaskStatusCancelled && retired.Status != state.TaskStatusFailed) {
 		t.Fatalf("expected force retire to succeed, got %+v err=%v", retired, err)
@@ -861,7 +826,6 @@ func TestRippleSwitchHarnessClearsStaleModelAndRemoteUpdateTask(t *testing.T) {
 		return err == nil && tk.Status == state.TaskStatusWaiting
 	})
 
-	// Switching harness with empty Model must NOT retain primary-only-model (resolves to secondary default).
 	noResume := false
 	switched, err := h.SwitchRippleMemberModel(ctx, r.ID, "coder", RippleModelSwitchRequest{
 		Harness: "secondary",
@@ -875,7 +839,6 @@ func TestRippleSwitchHarnessClearsStaleModelAndRemoteUpdateTask(t *testing.T) {
 		t.Fatalf("expected harness=secondary model=sec-default, got harness=%q model=%q", switched.Harness, switched.Model)
 	}
 
-	// UpdateTask on a remote task skips local h.registry.Get and evicts cached remote bridge.
 	remoteTask := state.BotTask{
 		ID:       "tsk_remote_upd",
 		BotID:    "ops",
@@ -988,7 +951,6 @@ func TestRippleLastReadSeqPostConsumptionAndRapidMentionCoalescing(t *testing.T)
 	initialTk, _ := h.GetTask(verifierID)
 	initialCursor := initialTk.LastReadSeq
 
-	// 1. Trigger a mention whose worker turn hits quota error: LastReadSeq MUST NOT advance!
 	mu.Lock()
 	failNext = true
 	mu.Unlock()
@@ -1016,7 +978,6 @@ func TestRippleLastReadSeqPostConsumptionAndRapidMentionCoalescing(t *testing.T)
 		t.Fatalf("expected unconsumed ripple delivery preserved in pending, got %+v", pendAfterFail)
 	}
 
-	// Post a second mention while verifier is paused_quota.
 	p2, err := h.PostRippleBoard(ctx, r.ID, RipplePostRequest{
 		AuthorKind:  state.RippleAuthorUser,
 		AuthorAlias: "user",
@@ -1026,7 +987,6 @@ func TestRippleLastReadSeqPostConsumptionAndRapidMentionCoalescing(t *testing.T)
 		t.Fatal(err)
 	}
 
-	// Switch to backup harness -> resumes and consumes BOTH p1 and p2 in ONE coalesced digest!
 	if _, err := h.SwitchRippleMemberModel(ctx, r.ID, "verifier", RippleModelSwitchRequest{
 		Harness: "rcursorbackup",
 		Model:   "backup-1",
@@ -1047,8 +1007,6 @@ func TestRippleLastReadSeqPostConsumptionAndRapidMentionCoalescing(t *testing.T)
 		t.Fatalf("expected coalesced unread digest containing both posts, got:\n%s", recoveredPrompt)
 	}
 
-	// 2. Rapid @mention storm while verifier is actively running coalesces into ONE next turn with zero dropped posts.
-	// Switch back to primary (which supports our blockTurn hook).
 	resumeFalse := false
 	if _, err := h.SwitchRippleMemberModel(ctx, r.ID, "verifier", RippleModelSwitchRequest{
 		Harness: "rcursorprimary",
@@ -1074,7 +1032,6 @@ func TestRippleLastReadSeqPostConsumptionAndRapidMentionCoalescing(t *testing.T)
 	}
 	<-turnEntered
 
-	// Fire 3 rapid posts (including an intermediate general post) while verifier is busy.
 	pStorm1, err := h.PostRippleBoard(ctx, r.ID, RipplePostRequest{
 		AuthorKind:  state.RippleAuthorUser,
 		AuthorAlias: "user",
@@ -1084,9 +1041,9 @@ func TestRippleLastReadSeqPostConsumptionAndRapidMentionCoalescing(t *testing.T)
 		t.Fatal(err)
 	}
 	_, err = h.PostRippleBoard(ctx, r.ID, RipplePostRequest{
-		AuthorKind:  state.RippleAuthorUser,
-		AuthorAlias: "user",
-		Body:        "intermediate context note",
+		AuthorKind:   state.RippleAuthorUser,
+		AuthorAlias:  "user",
+		Body:         "intermediate context note",
 		SuppressWake: true,
 	})
 	if err != nil {
@@ -1112,7 +1069,6 @@ func TestRippleLastReadSeqPostConsumptionAndRapidMentionCoalescing(t *testing.T)
 	_ = pStorm1
 	_ = pStorm2
 
-	// While blocked turn is running, LastReadSeq must NOT yet have advanced to pStorm3.
 	midTk, _ := h.GetTask(verifierID)
 	if midTk.LastReadSeq >= pStorm3.Seq {
 		t.Fatalf("LastReadSeq prematurely advanced to %d before consumption of %d", midTk.LastReadSeq, pStorm3.Seq)
@@ -1127,7 +1083,6 @@ func TestRippleLastReadSeqPostConsumptionAndRapidMentionCoalescing(t *testing.T)
 	mu.Lock()
 	stormPrompts := append([]string(nil), verifierPrompts[promptsBeforeStorm:]...)
 	mu.Unlock()
-	// Expect exactly 2 turns: 1 for pBlock + 1 single coalesced turn for pStorm1/intermediate/pStorm2/pStorm3.
 	if len(stormPrompts) != 2 {
 		t.Fatalf("expected 2 turns (1 blocked + 1 coalesced storm), got %d", len(stormPrompts))
 	}
@@ -1141,7 +1096,6 @@ func TestRippleLastReadSeqPostConsumptionAndRapidMentionCoalescing(t *testing.T)
 		}
 	}
 
-	// 3. wakeRippleCoordinator must NOT advance CoordinatorReadSeq when SendAsync fails.
 	beforeCoord, _ := h.GetRipple(r.ID)
 	bogusRipple := *beforeCoord
 	bogusRipple.BotID = "missing-bot"
@@ -1212,7 +1166,6 @@ func TestRippleCrossHarnessRoundTripResumesOriginalSessionWithDelta(t *testing.T
 		return gerr == nil && tk.Status == state.TaskStatusWaiting && tk.RuntimeSessionID == "rt_rha_1"
 	})
 
-	// Switch A -> B and wake on B.
 	resumeFalse := false
 	if _, err := h.SwitchRippleMemberModel(ctx, r.ID, "coder", RippleModelSwitchRequest{
 		Harness: "rhb",
@@ -1229,7 +1182,6 @@ func TestRippleCrossHarnessRoundTripResumesOriginalSessionWithDelta(t *testing.T
 		return gerr == nil && tk.Status == state.TaskStatusWaiting && tk.RuntimeSessionID == "rt_rhb_1"
 	})
 
-	// Switch B -> A: restores rt_rha_1 and resumes with delta handoff from B!
 	switchedBack, err := h.SwitchRippleMemberModel(ctx, r.ID, "coder", RippleModelSwitchRequest{
 		Harness: "rha",
 		Model:   "a-pro",
@@ -1369,7 +1321,6 @@ func TestRippleCloseSafeCleanupAndCoordinatorReminder(t *testing.T) {
 		})
 	}
 
-	// Verify Coordinator Reminder includes --remove-worktree and --cleanup-worktrees.
 	if _, err := h.PostRippleBoard(ctx, r.ID, RipplePostRequest{
 		AuthorKind:  state.RippleAuthorWorker,
 		AuthorID:    mCur[0].ID,
@@ -1390,16 +1341,10 @@ func TestRippleCloseSafeCleanupAndCoordinatorReminder(t *testing.T) {
 		t.Fatalf("expected Coordinator Reminder to include --remove-worktree and --cleanup-worktrees, got:\n%s", gotCoordPrompt)
 	}
 
-	// Land landedw WITHOUT removeWorktree so its worktree stays on disk, now clean (baseRef advanced).
 	if res, err := h.LandRippleMember(ctx, r.ID, "landedw", false); err != nil || !res.Landed || res.RemovedWorktree {
 		t.Fatalf("LandRippleMember(removeWorktree=false): res=%+v err=%v", res, err)
 	}
 
-	// Close Ripple directly with CleanupWorktrees=true (ForceCleanupWorktrees=false):
-	// - landedw (clean) -> REMOVED
-	// - tempw (temp_dir) -> REMOVED
-	// - qa (current hidden refs) -> refs REMOVED, repo files UNTOUCHED
-	// - dirtyw (unlanded.txt) -> PRESERVED
 	completed := state.RippleStatusCompleted
 	if _, err := h.UpdateRipple(ctx, r.ID, RippleUpdateRequest{
 		Status:           &completed,
@@ -1476,7 +1421,6 @@ func TestRippleAutoPostDoesNotDuplicateBeyond200Posts(t *testing.T) {
 	}
 	rippleIDRef = r.ID
 
-	// Seed 215 historical board posts so the board exceeds the legacy 200-post window.
 	for i := 0; i < 215; i++ {
 		if _, err := store.AppendRipplePost(state.RipplePost{
 			RippleID:    r.ID,
@@ -1496,8 +1440,6 @@ func TestRippleAutoPostDoesNotDuplicateBeyond200Posts(t *testing.T) {
 		t.Fatalf("expected >200 seeded posts, got %d err=%v", beforeCount, err)
 	}
 
-	// 1. Worker explicitly posts on the board during its turn (>200 posts):
-	//    maybeAutoPostRippleWorkerOutput MUST NOT append a duplicate auto-post.
 	members, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{
 		Alias: "worker",
 		Brief: "Post update explicitly",
@@ -1528,8 +1470,6 @@ func TestRippleAutoPostDoesNotDuplicateBeyond200Posts(t *testing.T) {
 		t.Fatalf("expected exactly 1 explicit worker post beyond #200, got %d: %+v", workerPosts, postsAfterExplicit)
 	}
 
-	// 2. When worker does NOT post explicitly on a subsequent turn (>200 posts),
-	//    maybeAutoPostRippleWorkerOutput MUST still auto-post its output once.
 	explicitPost.Store(false)
 	beforeSecond, _ := store.LatestRipplePost(r.ID)
 	if _, err := h.SendToTask(ctx, workerID, "now reply without posting explicitly"); err != nil {

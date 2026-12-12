@@ -55,7 +55,6 @@ function shortenSingleLine(text: string): { summary: string; truncated: boolean 
     return { summary: normalized, truncated: false };
   }
 
-  // Prefer ending at a natural sentence boundary within [24, SUMMARY_MAX].
   const windowText = normalized.slice(0, SUMMARY_MAX + 2);
   let searchOffset = 0;
   while (searchOffset < windowText.length) {
@@ -69,13 +68,11 @@ function shortenSingleLine(text: string): { summary: string; truncated: boolean 
     searchOffset += m.index + Math.max(1, m[0].length);
   }
 
-  // Next prefer a semicolon boundary (e.g. before "; it has ...").
   const semiIdx = normalized.indexOf('; ');
   if (semiIdx >= 32 && semiIdx <= SUMMARY_MAX) {
     return { summary: `${normalized.slice(0, semiIdx).trim()}…`, truncated: true };
   }
 
-  // Fallback to a word boundary before SUMMARY_MAX.
   const spaceIdx = normalized.lastIndexOf(' ', SUMMARY_MAX);
   if (spaceIdx >= 120) {
     return { summary: `${normalized.slice(0, spaceIdx).trim()}…`, truncated: true };

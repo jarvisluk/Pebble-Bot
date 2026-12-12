@@ -95,7 +95,6 @@ sleep 5
 		t.Fatalf("initial state = %q, want running", task.State)
 	}
 
-	// Wait deterministically for URL extraction and browser-open callback.
 	var openedURL string
 	select {
 	case openedURL = <-openedCh:
@@ -111,7 +110,6 @@ sleep 5
 		t.Fatalf("openedURL = %q, want %q", openedURL, st.LoginURL)
 	}
 
-	// Simulate auth completion by writing ~/.codex/auth.json.
 	codexDir := filepath.Join(fakeHome, ".codex")
 	if err := os.MkdirAll(codexDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -144,8 +142,6 @@ func TestStartInstallLongLineNoDeadlock(t *testing.T) {
 		lookPathFunc = origLookPath
 	})
 
-	// Emit a >160 KiB single line (exceeding bufio.Scanner's 64 KiB token limit),
-	// followed by CR progress frames and a final completion line.
 	tmp := t.TempDir()
 	installer := filepath.Join(tmp, "big-install.sh")
 	script := `#!/bin/sh

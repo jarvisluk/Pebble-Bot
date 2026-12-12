@@ -58,10 +58,6 @@ data class ConfirmItem(
     val onConfirm: () -> Unit,
 )
 
-/**
- * 按钮加载态：保留原按钮与内容占位，仅隐藏内容并原位叠加转圈。
- * 禁止把按钮整体替换为裸 CircularProgressIndicator，否则顶栏 / 行内按钮宽度跳动、相邻元素位移。
- */
 @Composable
 fun LoadingContent(loading: Boolean, color: Color, content: @Composable () -> Unit) {
     Box(contentAlignment = Alignment.Center) {
@@ -263,9 +259,6 @@ fun CardDivider() {
     )
 }
 
-/**
- * Material 3 原生顶栏配色：未滚动时与底色无缝融合，内容向上滚入顶栏后自然过渡至抬升面色阶。
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun pebbleTopAppBarColors(
@@ -282,9 +275,6 @@ fun pebbleTopAppBarColors(
     )
 }
 
-/**
- * 非 TopAppBar 固定栏（如弹窗标题栏、侧栏搜索/底栏）的滚动边界细线：仅在内容滚入栏下时平滑淡入。
- */
 @Composable
 fun ScrollEdgeDivider(
     visible: Boolean,
@@ -302,9 +292,6 @@ fun ScrollEdgeDivider(
     )
 }
 
-/**
- * 悬浮底部输入栏后方的柔和渐隐层，随停靠栏（含任务条与输入框）实际高度自适应，避免滚动消息透出杂乱叠加或被硬截断。
- */
 fun Modifier.bottomFadeScrim(
     color: Color,
     fadeHeight: Dp = 32.dp,
@@ -388,7 +375,6 @@ fun BotAppearancePicker(
             }
         }
 
-        // 4 x 2 avatar grid
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             BotAvatars.chunked(4).forEach { rowItems ->
                 Row(

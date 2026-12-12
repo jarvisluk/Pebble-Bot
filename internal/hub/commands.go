@@ -12,13 +12,12 @@ import (
 )
 
 type MentionCandidate struct {
-	Kind        string `json:"kind"` // "file" | "bot" | "agent"
+	Kind        string `json:"kind"`
 	Value       string `json:"value"`
 	Label       string `json:"label"`
 	Description string `json:"description,omitempty"`
 }
 
-// ListBotCommands aggregates Hub built-in commands with commands/skills exposed by the bot's harness.
 func (h *Hub) ListBotCommands(ctx context.Context, botID string) ([]harness.SlashCommand, error) {
 	bot, ok := h.GetBot(botID)
 	if !ok {
@@ -169,7 +168,6 @@ func scanWorkspaceMentionFiles(workspace string) []string {
 	return files
 }
 
-// ListBotMentions returns @-mention candidates (other bots, harness agents, and workspace files).
 func (h *Hub) ListBotMentions(ctx context.Context, botID, query string, limit int) ([]MentionCandidate, error) {
 	bot, ok := h.GetBot(botID)
 	if !ok {
@@ -206,7 +204,6 @@ func (h *Hub) ListBotMentions(ctx context.Context, botID, query string, limit in
 		}
 	}
 
-	// 1. Active Ripple members on this bot.
 	for _, rm := range h.ListActiveRippleMentions(botID) {
 		if sc, ok := matchScore(rm.Value, rm.Label); ok {
 			all = append(all, scored{
@@ -216,7 +213,6 @@ func (h *Hub) ListBotMentions(ctx context.Context, botID, query string, limit in
 		}
 	}
 
-	// 2. Other bots in the hub.
 	h.lanesMu.RLock()
 	for _, id := range h.order {
 		if id == botID {
@@ -241,7 +237,6 @@ func (h *Hub) ListBotMentions(ctx context.Context, botID, query string, limit in
 	}
 	h.lanesMu.RUnlock()
 
-	// 2. Harness agents (if supported).
 	if runner, err := h.registry.Get(bot.Harness); err == nil {
 		if al, ok := runner.(harness.AgentLister); ok {
 			actx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -265,7 +260,6 @@ func (h *Hub) ListBotMentions(ctx context.Context, botID, query string, limit in
 		}
 	}
 
-	// 3. Workspace files.
 	for _, rel := range scanWorkspaceMentionFiles(bot.Workspace) {
 		if sc, ok := matchScore(rel, filepath.Base(rel)); ok {
 			all = append(all, scored{

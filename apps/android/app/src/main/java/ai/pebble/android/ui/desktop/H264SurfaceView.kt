@@ -471,7 +471,6 @@ class DesktopStreamHub {
         }
         frameCounter.set(0)
         prevWs?.cancel()
-        // Keep last rendered visual frame during reconnect/step-down; only tear down codec state.
         sView?.beginAttempt(myAttemptId)
         bView?.beginAttempt(myAttemptId)
 
@@ -532,7 +531,6 @@ class DesktopStreamHub {
                                 lastMeta = meta
                                 activeViewLocked()
                             }
-                            // Serialized onto decodeHandler inside H264NativeSurfaceView (no OkHttp vs mainHandler race!)
                             view?.applyMetaSerialized(myAttemptId, meta, fps)
                         }
                         "video_ready" -> {
@@ -653,7 +651,6 @@ class DesktopStreamHub {
                     attemptEnded.set(true)
                     if (ws === webSocket) ws = null
                 }
-                // Surface both pre-frame AND post-frame disconnects to FSM (never leave Stage in infinite spinner!).
                 emitAttemptError(myGen, myAttemptId, attemptFailedLatch, "", reason.ifBlank { "closed" })
             }
         })
@@ -671,7 +668,6 @@ class DesktopStreamHub {
             return
         }
 
-        // 5s WebSocket handshake connect timeout (docs/remote-desktop-v2.md §6.1)
         val connectTimeout = Runnable {
             val shouldFail = synchronized(stateLock) {
                 connGen == myGen && !wsOpened
@@ -898,7 +894,6 @@ class DesktopStreamHub {
             Triple(preFirst, latch, sock)
         }
         if (snap.first) {
-            // Single-fire latched failure before first frame -> clean tier step-down!
             if (!snap.second.compareAndSet(false, true)) return
             snap.third?.cancel()
             mainHandler.post {
@@ -910,7 +905,6 @@ class DesktopStreamHub {
                 view?.deliverStreamError(attemptId, DesktopV2Protocol.ERR_DECODER_FAILED, message, true)
             }
         } else {
-            // During active streaming: report to FSM (3 consecutive fails -> Reconnecting) and request IDR.
             requestKeyframe()
             mainHandler.post {
                 val isCurrent = synchronized(stateLock) { activeAttemptId == attemptId }
@@ -1084,7 +1078,6 @@ internal class H264NativeSurfaceView(
     private var decodeThread: HandlerThread? = null
     private var decodeHandler: Handler? = null
 
-    // All fields below are strictly accessed ONLY on decodeHandler (single-threaded serialization!)
     private var surface: Surface? = null
     private var codec: MediaCodec? = null
     private var codecAttemptId: Long = -1L
@@ -1114,7 +1107,6 @@ internal class H264NativeSurfaceView(
     private var streamFps = 30
     private var syntheticPtsUs = 0L
 
-    // UI-thread only fields
     private var uiVideoW = 0
     private var uiVideoH = 0
     private var streamKey: String = ""
@@ -1251,7 +1243,6 @@ internal class H264NativeSurfaceView(
                 mainHandler.post { deliverMeta(meta) }
             }
 
-            // If decoder was already running with incompatible params, tear down now before next IDR.
             val targetCodec = if (isHevc) "hevc" else "h264"
             if (codec != null && (
                     configuredCodec != targetCodec ||
@@ -1484,7 +1475,7 @@ internal class H264NativeSurfaceView(
     private fun handleVideoFrameOnDecodeThread(frame: QueuedFrame) {
         if (frame.attemptId != activeAttemptId) return
         if (frame.trackFrame && needKeyframe && !frame.isKey) return
-        val surf = surface ?: return // pendingKeyFrame is retained and replayed onSurfaceTextureAvailable!
+        val surf = surface ?: return
 
         val w = if (decodeVideoW > 0) decodeVideoW else 1280
         val h = if (decodeVideoH > 0) decodeVideoH else 720
@@ -1514,10 +1505,8 @@ internal class H264NativeSurfaceView(
         }
 
         if (frame.isKey) {
-            // Drop stale queued deltas behind a fresh keyframe to minimize latency & avoid decode corruption.
             pendingFrames.clear()
         } else if (pendingFrames.size >= 4) {
-            // Queue backed up: drop deltas and wait for next IDR.
             pendingFrames.clear()
             needKeyframe = true
             hub.requestKeyframe()
@@ -1726,8 +1715,6 @@ internal class H264NativeSurfaceView(
 
     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
         hub.detachView(owner, this)
-        // Synchronously detach codec & surface on decodeHandler before Android destroys SurfaceTexture.
-        // decodeHandler never blocks on main thread so this latch completes in <1ms with zero deadlock risk.
         val latch = CountDownLatch(1)
         val posted = runCatching {
             val h = synchronized(threadLock) { decodeHandler }

@@ -41,13 +41,6 @@ import ai.pebble.android.ui.theme.PebbleIcons
 import kotlinx.coroutines.delay
 import java.time.Instant
 
-/**
- * Collapsible live-progress card mirroring the agent reply bubble anatomy:
- * collapsed pill shows the live activity + tool-call count + duration; the
- * expanded body lists tool steps chronologically plus any streamed text.
- * Expand state is keyed via [expandKey] in `store.expandedReplyKeys` so it
- * survives live updates and carries over to the persisted `agent_reply`.
- */
 @Composable
 internal fun LiveTurnCard(
     store: PebbleStore,

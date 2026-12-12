@@ -91,7 +91,6 @@ func TestLandTaskHappyPathDoubleLandAndTempDirRejection(t *testing.T) {
 		cfg.Bots[0].Workspace = repo
 	})
 
-	// 1. Happy path: tracked edit, untracked file, binary file, deletion + Binary flag in GetTaskDiff.
 	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:     "ops",
 		Prompt:    "edit-files",
@@ -139,7 +138,6 @@ func TestLandTaskHappyPathDoubleLandAndTempDirRejection(t *testing.T) {
 		t.Fatal("delete.txt should have been deleted by land")
 	}
 
-	// 2. Double-land after worktree removal MUST be rejected.
 	if _, err := h.LandTask(context.Background(), tk.ID, false); err == nil {
 		t.Fatal("expected second LandTask after removal to fail")
 	}
@@ -150,7 +148,6 @@ func TestLandTaskHappyPathDoubleLandAndTempDirRejection(t *testing.T) {
 		t.Fatal("expected RollbackTask(false) after worktree removal to fail")
 	}
 
-	// 3. Clean no-op land reports Clean=true.
 	noopTk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:     "ops",
 		Prompt:    "noop",
@@ -168,7 +165,6 @@ func TestLandTaskHappyPathDoubleLandAndTempDirRejection(t *testing.T) {
 		t.Fatalf("expected clean no-op land, got %+v err=%v", noopRes, err)
 	}
 
-	// 4. temp_dir task MUST reject LandTask, GetTaskDiff, and RollbackTask(false).
 	tmpTk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:     "ops",
 		Prompt:    "tempdir",
@@ -218,7 +214,6 @@ func TestLandTaskThreeWayFallbackAndTrueConflictWithSpaces(t *testing.T) {
 		cfg.Bots[0].Workspace = repo
 	})
 
-	// Spawn both tasks from the same initial HEAD.
 	tkClean3Way, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:     "ops",
 		Prompt:    "edit-line4",
@@ -244,7 +239,6 @@ func TestLandTaskThreeWayFallbackAndTrueConflictWithSpaces(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Main working tree edits line 2 (within 3-line context of line 4!) and has an unrelated untracked file.
 	mainEdited := "line1\nLINE2_FROM_MAIN\nline3\nline4\nline5\n"
 	if err := os.WriteFile(filepath.Join(repo, spacedPath), []byte(mainEdited), 0o644); err != nil {
 		t.Fatal(err)
@@ -253,8 +247,6 @@ func TestLandTaskThreeWayFallbackAndTrueConflictWithSpaces(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Clean 3-way fallback: exact `git apply` fails because line 2 changed inside hunk context,
-	//    but 3-way merge resolves cleanly with ZERO conflict markers and preserves keep_me.txt!
 	res3, err := h.LandTask(context.Background(), tkClean3Way.ID, true)
 	if err != nil {
 		t.Fatalf("expected 3-way clean merge to succeed, got err=%v res=%+v", err, res3)
@@ -271,8 +263,6 @@ func TestLandTaskThreeWayFallbackAndTrueConflictWithSpaces(t *testing.T) {
 		t.Fatalf("unrelated untracked user file clobbered: %q", string(gotKeep))
 	}
 
-	// 2. True conflict on line 2 (with spaces in filename): MUST return ErrLandConflict,
-	//    report the exact spaced path in res.Conflicts, and leave target file untouched without conflict markers.
 	confRes, err := h.LandTask(context.Background(), tkConflict.ID, false)
 	if !errors.Is(err, ErrLandConflict) {
 		t.Fatalf("expected ErrLandConflict, got err=%v res=%+v", err, confRes)
@@ -285,7 +275,6 @@ func TestLandTaskThreeWayFallbackAndTrueConflictWithSpaces(t *testing.T) {
 		t.Fatalf("target file was mutated on conflict:\n%s", string(afterConflict))
 	}
 
-	// Verify parseGitApplyConflicts directly handles spaces in both formats.
 	parsed := parseGitApplyConflicts(
 		"error: patch failed: dir with spaces/foo bar.txt:12\n" +
 			"error: dir with spaces/foo bar.txt: patch does not apply\n" +
@@ -343,7 +332,6 @@ func TestLandTaskMultiTurnWithGitGCPruneNowAndActiveDiff(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Land Turn 1 with removeWorktree=false -> advances pinned refs/pebble/base/<seg>.
 	land1, err := h.LandTask(context.Background(), tk.ID, false)
 	if err != nil || !land1.Landed || land1.RemovedWorktree || len(land1.AppliedFiles) != 1 || land1.AppliedFiles[0] != "t1.txt" {
 		t.Fatalf("unexpected land1: %+v err=%v", land1, err)
@@ -353,12 +341,10 @@ func TestLandTaskMultiTurnWithGitGCPruneNowAndActiveDiff(t *testing.T) {
 		t.Fatalf("expected BaseRef pinned to %s, got %q", taskBaseRefName(tk.ID), afterLand1.BaseRef)
 	}
 
-	// Run aggressive git gc --prune=now to verify pinned baseRef is NEVER pruned!
 	if _, err := runGit(context.Background(), repo, nil, "gc", "--prune=now"); err != nil {
 		t.Fatalf("git gc --prune=now: %v", err)
 	}
 
-	// Send Turn 2 -> CheckpointRef must be cleared so active GetTaskDiff inspects live worktree!
 	if _, err := h.SendToTask(context.Background(), tk.ID, "turn-2"); err != nil {
 		t.Fatalf("SendToTask turn-2: %v", err)
 	}
@@ -378,12 +364,10 @@ func TestLandTaskMultiTurnWithGitGCPruneNowAndActiveDiff(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Run git gc --prune=now AGAIN after Turn 2 checkpoint overwrote refs/pebble/checkpoints/<seg>!
 	if _, err := runGit(context.Background(), repo, nil, "gc", "--prune=now"); err != nil {
 		t.Fatalf("second git gc --prune=now: %v", err)
 	}
 
-	// Land Turn 2 with removeWorktree=true -> only t2.txt applied, worktree + refs cleaned up!
 	land2, err := h.LandTask(context.Background(), tk.ID, true)
 	if err != nil || !land2.Landed || !land2.RemovedWorktree || len(land2.AppliedFiles) != 1 || land2.AppliedFiles[0] != "t2.txt" {
 		t.Fatalf("unexpected land2: %+v err=%v", land2, err)
@@ -434,7 +418,6 @@ func TestLandTaskConcurrentRaceAndTaskOpMutualExclusion(t *testing.T) {
 		}
 	}
 
-	// Land all workers concurrently onto the same repo under -race.
 	var wg sync.WaitGroup
 	errs := make([]error, workers)
 	for i, id := range taskIDs {
@@ -463,7 +446,6 @@ func TestLandTaskConcurrentRaceAndTaskOpMutualExclusion(t *testing.T) {
 		}
 	}
 
-	// Verify AcquireTaskOp blocks conflicting SendToTask, UpdateTask, RollbackTask, LandTask.
 	tkBusy, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:     "ops",
 		Prompt:    "busy",
@@ -501,7 +483,6 @@ func TestLandTaskConcurrentRaceAndTaskOpMutualExclusion(t *testing.T) {
 }
 
 func TestGitConfigPollutionAndEnvScrubbingImmunity(t *testing.T) {
-	// Not parallel because we mutate process env via t.Setenv.
 	fakeHome := t.TempDir()
 	hookDir := filepath.Join(fakeHome, "evil-hooks")
 	if err := os.MkdirAll(hookDir, 0o755); err != nil {
@@ -536,12 +517,10 @@ func TestGitConfigPollutionAndEnvScrubbingImmunity(t *testing.T) {
 	repo := initWorktreeTestRepo(t, map[string][]byte{
 		"ws.txt": []byte("hello\n"),
 	})
-	// Also poison local repo config with the same hostile settings.
 	_, _ = runGit(context.Background(), repo, nil, "config", "diff.noprefix", "true")
 	_, _ = runGit(context.Background(), repo, nil, "config", "apply.whitespace", "error")
 	_, _ = runGit(context.Background(), repo, nil, "config", "status.showUntrackedFiles", "no")
 
-	// Create an untracked file in main repo to test includeDirty under status.showUntrackedFiles=no.
 	if err := os.WriteFile(filepath.Join(repo, "dirty_untracked.txt"), []byte("wip  \n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -549,7 +528,6 @@ func TestGitConfigPollutionAndEnvScrubbingImmunity(t *testing.T) {
 	th := &taskTestHarness{
 		kind: "polluted",
 		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
-			// Trailing spaces would trigger apply.whitespace=error if --whitespace=nowarn were missing!
 			if err := os.WriteFile(filepath.Join(opts.Bot.Workspace, "ws.txt"), []byte("hello   \ntrailing whitespace   \n"), 0o644); err != nil {
 				return nil, err
 			}
@@ -578,12 +556,10 @@ func TestGitConfigPollutionAndEnvScrubbingImmunity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify includeDirty saw dirty_untracked.txt despite status.showUntrackedFiles=no!
 	if got, err := os.ReadFile(filepath.Join(tk.WorktreePath, "dirty_untracked.txt")); err != nil || string(got) != "wip  \n" {
 		t.Fatalf("expected dirty_untracked.txt copied via includeDirty despite showUntrackedFiles=no, got %q err=%v", string(got), err)
 	}
 
-	// Diff and Land MUST succeed despite diff.noprefix=true, apply.whitespace=error, and failing hooksPath!
 	diff, err := h.GetTaskDiff(context.Background(), tk.ID)
 	if err != nil {
 		t.Fatalf("GetTaskDiff failed under polluted gitconfig: %v", err)
@@ -603,7 +579,6 @@ func TestPebbleSecretFilesExcludedFromIncludeDirtyDiffAndLand(t *testing.T) {
 		"main.go": []byte("package main\n"),
 	})
 
-	// Seed Pebble secret/runtime files AND a user CLAUDE.md + user dirty file in main repo.
 	writeFile := func(base, rel, body string) {
 		p := filepath.Join(base, rel)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -625,7 +600,6 @@ func TestPebbleSecretFilesExcludedFromIncludeDirtyDiffAndLand(t *testing.T) {
 	th := &taskTestHarness{
 		kind: "secretcheck",
 		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
-			// Also create Pebble secret files inside the worktree during execution.
 			writeFile(opts.Bot.Workspace, ".pebble/runtime.json", `{"tok":"wt-secret"}`)
 			writeFile(opts.Bot.Workspace, "sub/opencode.json", `{"tok":"nested-secret"}`)
 			writeFile(opts.Bot.Workspace, "feature.go", "package main\n// feat\n")
@@ -652,18 +626,15 @@ func TestPebbleSecretFilesExcludedFromIncludeDirtyDiffAndLand(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Excluded Pebble files from main repo MUST NOT have been copied into the worktree by includeDirty.
 	for _, secretRel := range []string{"opencode.json", ".agents/mcp_config.json", ".pi/mcp.json", "_shared/USER.md", ".agents/rules/pebble.md"} {
 		if _, err := os.Stat(filepath.Join(tk.WorktreePath, secretRel)); !os.IsNotExist(err) {
 			t.Fatalf("excluded Pebble file %q leaked into worktree via includeDirty", secretRel)
 		}
 	}
-	// Real user dirty files (including CLAUDE.md!) MUST be present.
 	if got, _ := os.ReadFile(filepath.Join(tk.WorktreePath, "user_wip.txt")); string(got) != "real user dirty\n" {
 		t.Fatalf("expected user_wip.txt preserved in worktree, got %q", string(got))
 	}
 
-	// Diff and Land MUST exclude .pebble/* and sub/opencode.json while including feature.go and CLAUDE.md!
 	diff, err := h.GetTaskDiff(context.Background(), tk.ID)
 	if err != nil {
 		t.Fatalf("GetTaskDiff: %v", err)
@@ -694,7 +665,6 @@ func TestCancelTaskAndRollbackOnCurrentIsolation(t *testing.T) {
 		"tracked.txt": []byte("original\n"),
 		"user.txt":    []byte("base\n"),
 	})
-	// Pre-existing uncommitted user edit must be preserved on rollback.
 	if err := os.WriteFile(filepath.Join(repo, "user.txt"), []byte("user draft\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -736,7 +706,6 @@ func TestCancelTaskAndRollbackOnCurrentIsolation(t *testing.T) {
 	}
 	h.waitTaskRunStopped(tk.ID, 5*time.Second)
 
-	// Checkpoint MUST have been captured even though the turn was cancelled!
 	afterCancel, err := h.GetTask(tk.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -748,7 +717,6 @@ func TestCancelTaskAndRollbackOnCurrentIsolation(t *testing.T) {
 		t.Fatal("expected CheckpointRef captured on cancelled current-isolation turn")
 	}
 
-	// RollbackTask must cleanly revert partial edits and preserve user.txt!
 	rb, err := h.RollbackTask(context.Background(), tk.ID, false)
 	if err != nil || !rb.RolledBack {
 		t.Fatalf("RollbackTask after cancel failed: %+v err=%v", rb, err)
@@ -785,12 +753,10 @@ func TestTargetBranchIntegrationLandingCommitAndCleanup(t *testing.T) {
 		cfg.Bots[0].Workspace = repo
 	})
 
-	// 1. Reject creating integration worktree on a branch already checked out in main repo.
 	if _, _, err := h.EnsureRippleTargetWorktree(context.Background(), repo, "rpl_conflict", curMainBranch); err == nil {
 		t.Fatalf("expected error when targetBranch %q is already checked out in main repo", curMainBranch)
 	}
 
-	// 2. Create integration worktree on a new target branch and verify idempotent reuse.
 	targetBranch := "feat/ripple-integration"
 	ripple, err := store.CreateRipple(state.Ripple{
 		BotID:        "ops",
@@ -817,7 +783,6 @@ func TestTargetBranchIntegrationLandingCommitAndCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 3. Spawn two workers in the Ripple; verify readable branch naming pebble/<shortRipple>-<alias>.
 	tk1, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:     "ops",
 		Prompt:    "alpha",
@@ -832,7 +797,6 @@ func TestTargetBranchIntegrationLandingCommitAndCleanup(t *testing.T) {
 	if !strings.HasPrefix(tk1.WorktreeBranch, "pebble/") || !strings.Contains(tk1.WorktreeBranch, "api-author") {
 		t.Fatalf("expected readable ripple branch name, got %q", tk1.WorktreeBranch)
 	}
-	// Spawn colliding alias in same ripple -> must still succeed with suffix!
 	tk2, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:     "ops",
 		Prompt:    "beta",
@@ -848,7 +812,6 @@ func TestTargetBranchIntegrationLandingCommitAndCleanup(t *testing.T) {
 		t.Fatalf("expected distinct collision-fallback branch, got %q vs %q", tk2.WorktreeBranch, tk1.WorktreeBranch)
 	}
 
-	// Members of an active Ripple park in status "waiting" when their turn finishes.
 	for _, id := range []string{tk1.ID, tk2.ID} {
 		waitForHubCondition(t, 5*time.Second, func() bool {
 			cur, err := h.GetTask(id)
@@ -856,8 +819,6 @@ func TestTargetBranchIntegrationLandingCommitAndCleanup(t *testing.T) {
 		}, "ripple member waiting: "+id)
 	}
 
-	// 4. Direct LandTask on a task whose Ripple has TargetBranch/TargetWorktreePath MUST automatically
-	//    land into TargetWorktreePath and commit on targetBranch without touching main repo!
 	res1, err := h.LandTask(context.Background(), tk1.ID, true)
 	if err != nil || !res1.Landed || res1.TargetBranch != targetBranch || res1.CommitSHA == "" {
 		t.Fatalf("LandTask worker 1 to targetBranch: res=%+v err=%v", res1, err)
@@ -867,14 +828,12 @@ func TestTargetBranchIntegrationLandingCommitAndCleanup(t *testing.T) {
 		t.Fatalf("LandTask worker 2 to targetBranch: res=%+v err=%v", res2, err)
 	}
 
-	// Main workspace MUST remain completely untouched!
 	curHead, _ := runGit(context.Background(), repo, nil, "rev-parse", "HEAD")
 	mainStatus, _ := runGit(context.Background(), repo, nil, "status", "--porcelain", "-unormal")
 	if curHead != origMainHead || mainStatus != "" {
 		t.Fatalf("main repo was modified by targetBranch landing: head=%s vs %s status=%q", curHead, origMainHead, mainStatus)
 	}
 
-	// 5. CleanupRippleTargetWorktree removes ONLY the integration worktree while PRESERVING targetBranch!
 	if err := h.CleanupRippleTargetWorktree(context.Background(), repo, wtPath); err != nil {
 		t.Fatalf("CleanupRippleTargetWorktree: %v", err)
 	}
@@ -916,7 +875,6 @@ func TestWorktreeSetupCmdSuccessFailureAndCancelRace(t *testing.T) {
 		cfg.Bots[0].Workspace = repo
 	})
 
-	// 1. SetupCmd success creates marker inside worktree before turn runs.
 	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:     "ops",
 		Prompt:    "with-setup",
@@ -932,7 +890,6 @@ func TestWorktreeSetupCmdSuccessFailureAndCancelRace(t *testing.T) {
 		t.Fatalf("unexpected task with setup cmd: %+v err=%v", done, err)
 	}
 
-	// 2. SetupCmd failure cleans up worktree, branch, and refs cleanly.
 	branchesBefore, _ := runGit(context.Background(), repo, nil, "for-each-ref", "--format=%(refname:short)", "refs/heads/pebble/")
 	_, err = h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:     "ops",
@@ -949,7 +906,6 @@ func TestWorktreeSetupCmdSuccessFailureAndCancelRace(t *testing.T) {
 		t.Fatalf("failed setup_cmd leaked branch: before=%q after=%q", branchesBefore, branchesAfter)
 	}
 
-	// 3. CancelTask racing prepareTaskIsolation: cleans up worktree/branch/refs, does NOT emit task_created or run turn!
 	subID, subCh := h.Subscribe()
 	defer h.Unsubscribe(subID)
 
@@ -968,7 +924,6 @@ func TestWorktreeSetupCmdSuccessFailureAndCancelRace(t *testing.T) {
 		})
 	}()
 
-	// Wait until setup_cmd has started (so task row exists and prepareTaskIsolation is in flight).
 	waitForHubCondition(t, 5*time.Second, func() bool {
 		_, err := os.Stat(markerFile)
 		return err == nil
@@ -1002,7 +957,6 @@ func TestWorktreeSetupCmdSuccessFailureAndCancelRace(t *testing.T) {
 	if _, err := os.Stat(wtDir); !os.IsNotExist(err) {
 		t.Fatalf("worktree dir %s leaked after cancel during prepare", wtDir)
 	}
-	// Verify task_created was NOT emitted for raceTaskID.
 drain:
 	for {
 		select {
@@ -1039,7 +993,6 @@ func TestWorktreeInventoryPruneRemoveAndStartupGC(t *testing.T) {
 	})
 	h.waitStartupGC()
 
-	// 1. Create a terminal_clean task and a terminal_dirty task.
 	cleanTk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:     "ops",
 		Prompt:    "clean-task",
@@ -1065,7 +1018,6 @@ func TestWorktreeInventoryPruneRemoveAndStartupGC(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 2. Create a clean crash-orphan worktree and a dirty crash-orphan worktree (no DB rows!).
 	cleanOrphanPath := filepath.Join(h.stateDir(), "worktrees", "orphan_clean_wt")
 	dirtyOrphanPath := filepath.Join(h.stateDir(), "worktrees", "orphan_dirty_wt")
 	if _, err := runGit(context.Background(), repo, nil, "worktree", "add", "-b", "pebble/task-orphan_clean_wt", cleanOrphanPath, "HEAD"); err != nil {
@@ -1078,7 +1030,6 @@ func TestWorktreeInventoryPruneRemoveAndStartupGC(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 3. Create an active Ripple target worktree — GC MUST NEVER treat it as an orphan!
 	ripple, err := store.CreateRipple(state.Ripple{
 		BotID:        "ops",
 		Title:        "Live Target",
@@ -1098,7 +1049,6 @@ func TestWorktreeInventoryPruneRemoveAndStartupGC(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify ListWorktrees classifies every entry accurately.
 	all, err := h.ListWorktrees(context.Background(), "", "", "")
 	if err != nil {
 		t.Fatalf("ListWorktrees: %v", err)
@@ -1123,7 +1073,6 @@ func TestWorktreeInventoryPruneRemoveAndStartupGC(t *testing.T) {
 		t.Fatal("Ripple TargetWorktreePath must NOT be reported as an orphan")
 	}
 
-	// 4. Dry-run prune with IncludeDirty=false must preview removing cleanTk + cleanOrphan only!
 	dryRes, err := h.PruneWorktrees(context.Background(), WorktreePruneRequest{DryRun: true, IncludeDirty: false})
 	if err != nil {
 		t.Fatalf("PruneWorktrees dryRun: %v", err)
@@ -1132,7 +1081,6 @@ func TestWorktreeInventoryPruneRemoveAndStartupGC(t *testing.T) {
 		t.Fatalf("expected 2 entries in dry-run removed (cleanTk + cleanOrphan), got %+v", dryRes.Removed)
 	}
 
-	// 5. Real prune with IncludeDirty=false removes cleanTk & cleanOrphan, preserves dirtyTk & dirtyOrphan & targetWT!
 	pruneRes, err := h.PruneWorktrees(context.Background(), WorktreePruneRequest{IncludeDirty: false})
 	if err != nil {
 		t.Fatalf("PruneWorktrees: %v", err)
@@ -1156,7 +1104,6 @@ func TestWorktreeInventoryPruneRemoveAndStartupGC(t *testing.T) {
 		t.Fatalf("Ripple target worktree must be preserved: %v", err)
 	}
 
-	// 6. RemoveWorktree refuses dirty without force=true, succeeds with force=true.
 	if _, err := h.RemoveWorktree(context.Background(), dirtyTk.ID, false); err == nil {
 		t.Fatal("expected RemoveWorktree without force to reject dirty worktree")
 	}
@@ -1167,7 +1114,6 @@ func TestWorktreeInventoryPruneRemoveAndStartupGC(t *testing.T) {
 		t.Fatal("expected dirtyTk worktree removed after force=true")
 	}
 
-	// Clean up remaining orphan with IncludeDirty=true.
 	pruneDirty, err := h.PruneWorktrees(context.Background(), WorktreePruneRequest{OrphanOnly: true, IncludeDirty: true})
 	if err != nil || len(pruneDirty.Removed) != 1 {
 		t.Fatalf("expected dirty orphan pruned with IncludeDirty=true, got %+v err=%v", pruneDirty, err)
@@ -1177,7 +1123,6 @@ func TestWorktreeInventoryPruneRemoveAndStartupGC(t *testing.T) {
 func TestWorktreeSecurityBoundariesAndHelpers(t *testing.T) {
 	t.Parallel()
 
-	// 1. Private bot workdir boundary check in SpawnTask.
 	tmp := t.TempDir()
 	privWS := filepath.Join(tmp, "workspaces", "secret-bot")
 	pubWS := filepath.Join(tmp, "workspaces", "ops")
@@ -1207,7 +1152,6 @@ func TestWorktreeSecurityBoundariesAndHelpers(t *testing.T) {
 		t.Fatalf("expected ErrForbidden when callerBot accesses private bot workspace, got %v", err)
 	}
 
-	// 2. sanitizeTaskPathSegment strips ".." and ".lock" so refnames are always valid.
 	for _, bad := range []string{"foo..bar", "evil.lock", "a..b.lock", "...lock", "-leading"} {
 		seg := sanitizeTaskPathSegment(bad)
 		if strings.Contains(seg, "..") || strings.HasSuffix(strings.ToLower(seg), ".lock") || strings.HasPrefix(seg, "-") || seg == "" {
@@ -1215,7 +1159,6 @@ func TestWorktreeSecurityBoundariesAndHelpers(t *testing.T) {
 		}
 	}
 
-	// 3. isWithinManagedTaskDir rejects unmanaged paths and roots themselves.
 	sd := h.stateDir()
 	if isWithinManagedTaskDir(sd, sd) ||
 		isWithinManagedTaskDir(sd, filepath.Join(sd, "worktrees")) ||
@@ -1229,7 +1172,6 @@ func TestWorktreeSecurityBoundariesAndHelpers(t *testing.T) {
 		t.Fatal("isWithinManagedTaskDir rejected valid managed task directory")
 	}
 
-	// 4. effectiveTaskExecDir handles "..foo" directory names and missing empty subdirectories.
 	repo := initWorktreeTestRepo(t, map[string][]byte{"README.md": []byte("x\n")})
 	dotdotSub := filepath.Join(repo, "..foo", "empty_sub")
 	if err := os.MkdirAll(dotdotSub, 0o755); err != nil {
@@ -1252,7 +1194,6 @@ func TestWorktreeSecurityBoundariesAndHelpers(t *testing.T) {
 		t.Fatalf("expected missing empty subdirectory materialized inside worktree: %v", err)
 	}
 
-	// 5. trimIncompleteUTF8 never leaves broken UTF-8 sequences after truncation.
 	s := []byte("hello 世界!")
 	for cut := 1; cut <= len(s); cut++ {
 		trimmed := trimIncompleteUTF8(s[:cut])
@@ -1269,7 +1210,6 @@ func TestLandTaskRejectsGitlinkSubmodule(t *testing.T) {
 	th := &taskTestHarness{
 		kind: "gitlink",
 		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
-			// Create a real nested git repo at vendor/sub and record its 160000 gitlink in the worktree.
 			nested := filepath.Join(opts.Bot.Workspace, "vendor", "sub")
 			if err := os.MkdirAll(nested, 0o755); err != nil {
 				return nil, err
@@ -1316,7 +1256,6 @@ func TestLandTaskRejectsGitlinkSubmodule(t *testing.T) {
 		t.Fatalf("expected gitlink rejection error, got %v", err)
 	}
 
-	// Also verify RollbackTask(false) uses `git clean -ffd` to remove untracked nested git repos.
 	untrackedNested := filepath.Join(tk.WorktreePath, "scratch-nested-repo")
 	if err := os.MkdirAll(untrackedNested, 0o755); err != nil {
 		t.Fatal(err)
@@ -1341,7 +1280,6 @@ func TestHubStartupGCPrunesCleanOrphanAndPreservesDirtyOrphan(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Pre-seed a clean orphan worktree and a dirty orphan worktree before hub.New starts.
 	wtRoot := filepath.Join(tmp, "worktrees")
 	if err := os.MkdirAll(wtRoot, 0o755); err != nil {
 		t.Fatal(err)
@@ -1374,20 +1312,17 @@ func TestHubStartupGCPrunesCleanOrphanAndPreservesDirtyOrphan(t *testing.T) {
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
 
-	// Wait for async startup GC to remove cleanOrphan.
 	waitForHubCondition(t, 5*time.Second, func() bool {
 		_, err := os.Stat(cleanOrphan)
 		return os.IsNotExist(err)
 	}, "startup GC removes clean crash-orphan")
 
-	// Dirty orphan MUST remain untouched on disk!
 	if _, err := os.Stat(filepath.Join(dirtyOrphan, "unsaved.go")); err != nil {
 		t.Fatalf("startup GC must NOT touch dirty orphan: %v", err)
 	}
 }
 
 func TestLandTaskStreamsBeyondDiffPreviewCap(t *testing.T) {
-	// Not parallel because we override maxTaskDiffBytes.
 	repo := initWorktreeTestRepo(t, map[string][]byte{"README.md": []byte("init\n")})
 	bigPayload := bytes.Repeat([]byte("A"), 64*1024)
 
@@ -1423,7 +1358,6 @@ func TestLandTaskStreamsBeyondDiffPreviewCap(t *testing.T) {
 		t.Fatalf("expected truncated preview diff, got trunc=%v err=%v", diff != nil && diff.Truncated, err)
 	}
 
-	// Streaming LandTask MUST succeed with full payload intact even though maxTaskDiffBytes is 256!
 	res, err := h.LandTask(context.Background(), tk.ID, true)
 	if err != nil || !res.Landed {
 		t.Fatalf("streaming LandTask failed under small maxTaskDiffBytes: res=%+v err=%v", res, err)
@@ -1458,7 +1392,6 @@ func TestPeriodicWorktreeGCAndTempDirTTL(t *testing.T) {
 	})
 	ctx := context.Background()
 
-	// 1. Spawn terminal_clean worktree, terminal_dirty worktree, non-empty temp_dir, empty temp_dir, and waiting ripple worktree.
 	cleanTk, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Prompt: "clean-wt", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent})
 	if err != nil {
 		t.Fatal(err)
@@ -1494,7 +1427,6 @@ func TestPeriodicWorktreeGCAndTempDirTTL(t *testing.T) {
 		return err == nil && cur.Status == state.TaskStatusWaiting
 	}, "waiting ripple member")
 
-	// Verify temp_dir with files is classified as terminal_clean (DirtyFiles==0), NOT terminal_dirty!
 	entries, err := h.ListWorktrees(ctx, "ops", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -1509,14 +1441,11 @@ func TestPeriodicWorktreeGCAndTempDirTTL(t *testing.T) {
 
 	baseNow := time.Now().UTC()
 
-	// 2. At T+30m (< 1h grace): periodic GC preserves everything.
 	res30m, err := h.runWorktreeGCPassAt(ctx, baseNow.Add(30*time.Minute), false)
 	if err != nil || len(res30m.Removed) != 0 {
 		t.Fatalf("at T+30m expected 0 removals, got %+v err=%v", res30m, err)
 	}
 
-	// 3. At T+2h (>= 1h grace, < 24h temp_dir TTL): cleans terminal_clean git worktree & empty temp_dir;
-	//    preserves non-empty temp_dir, terminal_dirty worktree, and waiting ripple worktree!
 	res2h, err := h.runWorktreeGCPassAt(ctx, baseNow.Add(2*time.Hour), false)
 	if err != nil {
 		t.Fatalf("runWorktreeGCPassAt(2h): %v", err)
@@ -1541,7 +1470,6 @@ func TestPeriodicWorktreeGCAndTempDirTTL(t *testing.T) {
 		t.Fatalf("expected non-empty temp_dir preserved within 24h TTL: %v", err)
 	}
 
-	// 4. At T+25h (>= 24h temp_dir TTL): non-empty temp_dir IS cleaned, while dirtyTk and waiting member remain untouched!
 	res25h, err := h.runWorktreeGCPassAt(ctx, baseNow.Add(25*time.Hour), false)
 	if err != nil {
 		t.Fatalf("runWorktreeGCPassAt(25h): %v", err)
@@ -1558,7 +1486,6 @@ func TestPeriodicWorktreeGCAndTempDirTTL(t *testing.T) {
 	if _, err := os.Stat(waitingMembers[0].WorktreePath); err != nil {
 		t.Fatalf("waiting member worktree must NEVER be pruned by background GC: %v", err)
 	}
-	// Verify direct LandTask(removeWorktree=true) on waiting Ripple member transitions it to completed!
 	landRes, err := h.LandTask(ctx, waitingMembers[0].ID, true)
 	if err != nil || !landRes.Landed || !landRes.RemovedWorktree {
 		t.Fatalf("direct LandTask(removeWorktree=true) on waiting member failed: %+v err=%v", landRes, err)
@@ -1592,7 +1519,6 @@ func TestCurrentIsolationHiddenRefsCleanupGCAndDeleteBot(t *testing.T) {
 	h.waitStartupGC()
 	ctx := context.Background()
 
-	// 1. Run a normal completed current-isolation task (creates refs/pebble/base/<id> & refs/pebble/checkpoints/<id>).
 	curTk, err := h.SpawnTask(ctx, TaskSpawnRequest{
 		BotID:     "ops",
 		Prompt:    "edit-in-current",
@@ -1607,7 +1533,6 @@ func TestCurrentIsolationHiddenRefsCleanupGCAndDeleteBot(t *testing.T) {
 		t.Fatalf("expected completed current task with base+checkpoint refs, got %+v err=%v", doneCur, err)
 	}
 
-	// Also plant an orphan hidden ref with no DB task!
 	headSHA, _ := runGit(ctx, repo, nil, "rev-parse", "HEAD")
 	if _, err := runGit(ctx, repo, nil, "update-ref", "refs/pebble/checkpoints/orphan_ghost_ref", headSHA); err != nil {
 		t.Fatal(err)
@@ -1615,8 +1540,6 @@ func TestCurrentIsolationHiddenRefsCleanupGCAndDeleteBot(t *testing.T) {
 
 	baseNow := time.Now().UTC()
 
-	// At T+2h: background GC preserves doneCur's refs (within 24h diff/rollback window),
-	// while cleaning the orphan hidden ref!
 	res2h, err := h.runWorktreeGCPassAt(ctx, baseNow.Add(2*time.Hour), false)
 	if err != nil {
 		t.Fatalf("runWorktreeGCPassAt(2h): %v", err)
@@ -1631,7 +1554,6 @@ func TestCurrentIsolationHiddenRefsCleanupGCAndDeleteBot(t *testing.T) {
 		t.Fatal("expected recent current task checkpoint ref preserved at T+2h")
 	}
 
-	// At T+25h: background GC cleans doneCur's refs/pebble/* & clears DB columns WITHOUT touching app.txt!
 	res25h, err := h.runWorktreeGCPassAt(ctx, baseNow.Add(25*time.Hour), false)
 	if err != nil || res25h.CleanedRefs < 1 {
 		t.Fatalf("expected current task refs cleaned at T+25h, got %+v err=%v", res25h, err)
@@ -1650,7 +1572,6 @@ func TestCurrentIsolationHiddenRefsCleanupGCAndDeleteBot(t *testing.T) {
 		t.Fatalf("user workspace file must NEVER be modified by ref GC, got %q", string(got))
 	}
 
-	// 2. Explicit PruneWorktrees cleans a freshly completed current task's hidden refs immediately.
 	curTk2, err := h.SpawnTask(ctx, TaskSpawnRequest{
 		BotID:     "ops",
 		Prompt:    "fresh-current",
@@ -1672,7 +1593,6 @@ func TestCurrentIsolationHiddenRefsCleanupGCAndDeleteBot(t *testing.T) {
 		t.Fatal("expected doneCur2 checkpoint ref deleted by PruneWorktrees")
 	}
 
-	// 3. DeleteBot cleans terminal current task refs (including base_ref-only failed tasks) without touching user workspace files!
 	delCur, err := h.SpawnTask(ctx, TaskSpawnRequest{
 		BotID:     "tempbot",
 		Prompt:    "bot-del-current",
@@ -1686,7 +1606,6 @@ func TestCurrentIsolationHiddenRefsCleanupGCAndDeleteBot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Also simulate a base_ref-only crashed current task on tempbot.
 	delHead, _ := runGit(ctx, delRepo, nil, "rev-parse", "HEAD")
 	if _, err := runGit(ctx, delRepo, nil, "update-ref", "refs/pebble/base/tsk_base_only", delHead); err != nil {
 		t.Fatal(err)
@@ -1735,8 +1654,6 @@ func TestWorktreeGCEdgeCasesPrunableMultiRepoStaleTargetAndInFlight(t *testing.T
 	h.waitStartupGC()
 	ctx := context.Background()
 
-	// 1. Externally deleted worktree directory leaves prunable git metadata + pebble/* branch:
-	//    ListWorktrees must NOT treat prunable worktree as checked out, and PruneWorktrees must prune metadata & branch!
 	staleWT := filepath.Join(t.TempDir(), "vanished-wt")
 	if _, err := runGit(ctx, mainRepo, nil, "worktree", "add", "-b", "pebble/task-vanished", staleWT, "HEAD"); err != nil {
 		t.Fatal(err)
@@ -1745,7 +1662,6 @@ func TestWorktreeGCEdgeCasesPrunableMultiRepoStaleTargetAndInFlight(t *testing.T
 		t.Fatal(err)
 	}
 
-	// 2. External repo (used by a Ripple WITHOUT targetBranch) has an orphan pebble/* branch & orphan hidden ref.
 	if _, err := store.CreateRipple(state.Ripple{
 		BotID:    "ops",
 		Title:    "External No Target",
@@ -1764,8 +1680,6 @@ func TestWorktreeGCEdgeCasesPrunableMultiRepoStaleTargetAndInFlight(t *testing.T
 		t.Fatal(err)
 	}
 
-	// 3. Stale terminal Ripple TargetWorktreePath on a pebble/* TargetBranch:
-	//    PruneWorktrees must remove ONLY the temporary target worktree dir and PRESERVE TargetBranch!
 	staleRip, err := store.CreateRipple(state.Ripple{
 		BotID:        "ops",
 		Title:        "Stale Target",
@@ -1787,7 +1701,6 @@ func TestWorktreeGCEdgeCasesPrunableMultiRepoStaleTargetAndInFlight(t *testing.T
 		t.Fatal(err)
 	}
 
-	// 4. In-flight ripple target worktree (not yet persisted to SQLite): must NOT be touched by concurrent PruneWorktrees!
 	inFlightID := "rpl_inflight_race"
 	releaseInFlight := h.acquireInFlightManagedDir("ripple-" + sanitizeTaskPathSegment(inFlightID))
 	inFlightWT, _, err := h.EnsureRippleTargetWorktree(ctx, mainRepo, inFlightID, "feat/inflight-target")

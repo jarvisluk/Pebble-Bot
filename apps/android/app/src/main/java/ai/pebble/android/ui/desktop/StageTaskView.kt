@@ -677,7 +677,6 @@ internal fun StageTaskView(
             .fillMaxSize()
             .background(bgColor),
     ) {
-        // Compact Sub-bot header
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -811,7 +810,6 @@ internal fun StageTaskView(
 
         HorizontalDivider(thickness = 0.5.dp, color = p.s2)
 
-        // Bubble-less standard AI session stream + dual-row ChatComposer
         val showComposer = task != null && task.status != "cancelled"
         val floatComposer = showComposer && !inWideStage
         var dragTargeted by remember(botId, taskId) { mutableStateOf(false) }
@@ -1365,7 +1363,6 @@ internal fun StageTaskView(
         }
     }
 
-    // Native Material 3 ModalBottomSheet for Inspector & Changes
     if (inspectorOpen && task != null) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
@@ -1797,10 +1794,6 @@ private fun InspectorDetailRow(label: String, value: String, mono: Boolean = fal
 private fun eventField(payload: JsonElement?, key: String): String? =
     (payload as? JsonObject)?.get(key)?.asDisplayString()?.takeIf { it.isNotEmpty() }
 
-/**
- * Chronological live tool steps for the task's current running turn (events after the
- * last message/error), preserving identical consecutive tool calls without deduping.
- */
 internal fun buildLiveTaskSteps(
     events: List<BotTaskEvent>,
     fallbackTools: List<String>? = null,

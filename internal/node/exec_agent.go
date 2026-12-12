@@ -34,7 +34,7 @@ type remoteAgentTask struct {
 	bot            config.BotConfig
 	harnessKind    string
 	workdir        string
-	scratchDir     string // non-empty only when resolveTaskWorkdir created a temp scratch dir
+	scratchDir     string
 	mcpHubURL      string
 	extraEnv       map[string]string
 	permissionMode string
@@ -98,8 +98,6 @@ func slugifyWorkspaceID(raw string) string {
 	return s
 }
 
-// NormalizeWorkspaces expands, cleans, deduplicates IDs, and detects git repos
-// for configured authorized workspaces on a node.
 func NormalizeWorkspaces(in []NodeWorkspace, homeDir string) []NodeWorkspace {
 	if len(in) == 0 {
 		return nil
@@ -299,8 +297,6 @@ func (a *Agent) enqueueOutbound(f WSFrame) {
 		a.outboundQueue = append(a.outboundQueue, f)
 		return
 	}
-	// Prefer evicting the oldest droppable frame (streaming text/tool/status chunk)
-	// before ever evicting critical terminal/control frames.
 	for idx, existing := range a.outboundQueue {
 		if !isCriticalOutboundFrame(existing) {
 			copy(a.outboundQueue[idx:], a.outboundQueue[idx+1:])
@@ -308,8 +304,6 @@ func (a *Agent) enqueueOutbound(f WSFrame) {
 			return
 		}
 	}
-	// Every queued frame is critical: drop a non-critical incoming frame rather
-	// than evicting a critical frame; otherwise evict the oldest critical frame.
 	if !isCriticalOutboundFrame(f) {
 		return
 	}
@@ -486,10 +480,6 @@ func isLoopbackURL(raw string) bool {
 	return false
 }
 
-// resolveMCPHubURL picks the hub URL for remote agent MCP/CLI callbacks. When a
-// remote node connects to the hub over a non-loopback address (LAN/Tailscale),
-// a loopback reqMCPHubURL (e.g. 127.0.0.1/localhost/::1) would misroute calls
-// back to the node itself, so prefer reqTunnelProxy or agentBaseURL instead.
 func resolveMCPHubURL(reqMCPHubURL, reqTunnelProxy, agentBaseURL string) string {
 	mcpURL := strings.TrimRight(strings.TrimSpace(reqMCPHubURL), "/")
 	tunnelURL := strings.TrimRight(strings.TrimSpace(reqTunnelProxy), "/")
@@ -1289,5 +1279,4 @@ func (a *Agent) deliverQuestionResponse(resp AgentQuestionResponse) {
 	}
 }
 
-// Keep json referenced when needed by future extensions.
 var _ = json.Marshal

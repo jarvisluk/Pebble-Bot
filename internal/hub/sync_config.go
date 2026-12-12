@@ -73,8 +73,6 @@ func cloneSyncConfig(sc *config.SyncConfig) *config.SyncConfig {
 	return &cp
 }
 
-// ExportPortableBundle safely snapshots the portable bot and memory config
-// under the hub's lane lock.
 func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 	if h == nil {
 		return config.PortableBundle{}
@@ -87,9 +85,6 @@ func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 	return config.ExportPortable(h.cfg, sourceHost)
 }
 
-// ApplyPortableBundle merges a portable sync bundle into HubConfig under
-// lanesMu, reconciles active bot lanes and schedules, and returns a detached
-// HubConfig snapshot safe for rebuilding workspace glue outside the lock.
 func (h *Hub) ApplyPortableBundle(bundle config.PortableBundle) (changed bool, added []string, updated []string, cfgSnap *config.HubConfig, err error) {
 	if h == nil || h.cfg == nil {
 		return false, nil, nil, nil, errors.New("hub unavailable")
@@ -213,8 +208,6 @@ func (h *Hub) ApplyPortableBundle(bundle config.PortableBundle) (changed bool, a
 	return changed, added, updated, cfgSnap, nil
 }
 
-// ClusterSyncSnapshot returns a race-free snapshot of the sync priority, peers,
-// and legacy single-peer settings.
 func (h *Hub) ClusterSyncSnapshot() (priority int, peers []config.SyncPeerConfig, peerURL string, peerToken string) {
 	priority = 10
 	if h == nil {
@@ -255,8 +248,6 @@ func persistSyncConfigLocked(cfg *config.HubConfig, mutateRaw func(sc *config.Sy
 	return err
 }
 
-// ReorderClusterHosts updates host priority ordering under lanesMu and persists
-// the updated configuration, rolling back in-memory state if persistence fails.
 func (h *Hub) ReorderClusterHosts(selfHostID string, hostIDs []string) error {
 	if h == nil || h.cfg == nil {
 		return errors.New("hub unavailable")
@@ -299,8 +290,6 @@ func (h *Hub) ReorderClusterHosts(selfHostID string, hostIDs []string) error {
 	return nil
 }
 
-// RemoveClusterHost removes a configured peer host under lanesMu and persists
-// the change, rolling back in-memory state if persistence fails.
 func (h *Hub) RemoveClusterHost(targetID string) error {
 	if h == nil || h.cfg == nil {
 		return errors.New("hub unavailable")

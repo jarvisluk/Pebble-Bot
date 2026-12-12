@@ -160,7 +160,6 @@ private func stripTasks(from allTasks: [BotTask], activeRippleIds: Set<String>) 
     Array(allTasks.filter { $0.isActive && !activeRippleIds.contains($0.rippleId ?? "") }.prefix(6))
 }
 
-/// Compact horizontal strip displayed in active Bot Chat for running Ripples & child tasks.
 struct BotChatTaskStrip: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
@@ -310,7 +309,6 @@ struct BotChatTaskStrip: View {
     }
 }
 
-/// Unified Tasks / Activity section inside Bot Detail Inspector.
 struct BotTasksSection: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p

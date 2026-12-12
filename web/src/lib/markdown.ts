@@ -325,14 +325,12 @@ function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
   while (i < n) {
     const ch = src[i];
 
-    // 1. Backslash escape
     if (ch === '\\' && i + 1 < n && /[\\`*_{}[\]()#+\-.!|>~$]/.test(src[i + 1])) {
       out += escHtml(src[i + 1]);
       i += 2;
       continue;
     }
 
-    // 2. Inline code (`...` or ``...``) — never parse inner markdown
     if (ch === '`') {
       let ticks = 0;
       while (i + ticks < n && src[i + ticks] === '`') ticks++;
@@ -349,7 +347,6 @@ function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
       }
     }
 
-    // 3. <br> / safe attribute-free HTML tags / autolink <https://...>
     if (ch === '<') {
       const slice = src.slice(i);
       const brMatch = slice.match(/^<br\s*\/?>/i);
@@ -379,7 +376,6 @@ function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
       }
     }
 
-    // 4. Markdown Image ![alt](url)
     if (ch === '!' && i + 1 < n && src[i + 1] === '[') {
       const closeBracket = src.indexOf(']', i + 2);
       if (closeBracket !== -1 && closeBracket + 1 < n && src[closeBracket + 1] === '(') {
@@ -400,7 +396,6 @@ function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
       }
     }
 
-    // 5. Footnote ref [^id]
     if (ch === '[' && i + 1 < n && src[i + 1] === '^') {
       const fnMatch = src.slice(i).match(/^\[\^([^\]]+)\](?!:)/);
       if (fnMatch) {
@@ -410,7 +405,6 @@ function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
       }
     }
 
-    // 6. Link [label](url)
     if (ch === '[') {
       const closeBracket = src.indexOf(']', i + 1);
       if (closeBracket !== -1 && closeBracket + 1 < n && src[closeBracket + 1] === '(') {
@@ -428,7 +422,6 @@ function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
       }
     }
 
-    // 7. Inline Math $...$ (avoid currency like $100 - $200)
     if (ch === '$' && (i === 0 || src[i - 1] !== '$') && i + 1 < n && src[i + 1] !== '$' && !/\s/.test(src[i + 1])) {
       let end = -1;
       for (let j = i + 1; j < n; j++) {
@@ -454,7 +447,6 @@ function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
       }
     }
 
-    // 8. Bold+Italic ***...*** or ___...___
     if ((src.startsWith('***', i) || src.startsWith('___', i)) && i + 3 < n && !/\s/.test(src[i + 3])) {
       const delim = src.slice(i, i + 3);
       const isUnder = delim === '___';
@@ -468,7 +460,6 @@ function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
       }
     }
 
-    // 9. Bold **...** or __...__
     if ((src.startsWith('**', i) || src.startsWith('__', i)) && i + 2 < n && !/\s/.test(src[i + 2])) {
       const delim = src.slice(i, i + 2);
       const isUnder = delim === '__';
@@ -482,7 +473,6 @@ function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
       }
     }
 
-    // 10. Strikethrough ~~...~~
     if (src.startsWith('~~', i) && i + 2 < n && !/\s/.test(src[i + 2])) {
       const end = findClosingDelimiter(src, i + 2, '~~', false);
       if (end !== -1) {
@@ -492,7 +482,6 @@ function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
       }
     }
 
-    // 11. Italic *...* or _..._
     if ((ch === '*' || ch === '_') && i + 1 < n && !/\s/.test(src[i + 1]) && src[i + 1] !== ch) {
       const isUnder = ch === '_';
       if (!isUnder || !isWordChar(i > 0 ? src[i - 1] : undefined)) {
@@ -505,7 +494,6 @@ function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
       }
     }
 
-    // 12. Bare URL https://... or http://...
     if ((src.startsWith('https://', i) || src.startsWith('http://', i)) && (i === 0 || /[\s(]/.test(src[i - 1]))) {
       const urlMatch = src.slice(i).match(/^https?:\/\/[^\s<]+/);
       if (urlMatch) {
@@ -640,7 +628,6 @@ function renderBlocks(lines: string[], copyLabel: string, labels: Required<Markd
     const line = lines[i];
     const trimmed = line.trim();
 
-    // 1. Fenced code block (``` or ~~~)
     const fenceMatch = trimmed.match(/^(`{3,}|~{3,})(.*)$/);
     if (fenceMatch) {
       flushPara();
@@ -666,7 +653,6 @@ function renderBlocks(lines: string[], copyLabel: string, labels: Required<Markd
       continue;
     }
 
-    // 2. Block math $$...$$
     if (trimmed.startsWith('$$')) {
       flushPara();
       flushList();
@@ -694,7 +680,6 @@ function renderBlocks(lines: string[], copyLabel: string, labels: Required<Markd
       continue;
     }
 
-    // 3. <details>...</details> collapsible block
     const detailsOpenMatch = trimmed.match(/^<details(\s+open)?\s*>(.*)$/i);
     if (detailsOpenMatch) {
       const hasEndOnSameOrLater = (() => {
@@ -729,7 +714,6 @@ function renderBlocks(lines: string[], copyLabel: string, labels: Required<Markd
       }
     }
 
-    // 4. Blank line
     if (!trimmed) {
       flushPara();
       flushList();
@@ -737,7 +721,6 @@ function renderBlocks(lines: string[], copyLabel: string, labels: Required<Markd
       continue;
     }
 
-    // 5. Headings H1-H6
     const hMatch = trimmed.match(/^(#{1,6})\s+(.*)$/);
     if (hMatch) {
       flushPara();
@@ -748,7 +731,6 @@ function renderBlocks(lines: string[], copyLabel: string, labels: Required<Markd
       continue;
     }
 
-    // 6. Horizontal rule --- / *** / ___
     if (/^(?:-\s*){3,}$|^(?:\*\s*){3,}$|^(?:_\s*){3,}$/.test(trimmed)) {
       flushPara();
       flushList();
@@ -757,7 +739,6 @@ function renderBlocks(lines: string[], copyLabel: string, labels: Required<Markd
       continue;
     }
 
-    // 7. GFM Table
     if (trimmed.includes('|') && i + 1 < lines.length) {
       const aligns = parseTableAlignments(lines[i + 1]);
       if (aligns) {
@@ -792,7 +773,6 @@ function renderBlocks(lines: string[], copyLabel: string, labels: Required<Markd
       }
     }
 
-    // 8. Blockquote (supports multiline + nested >>)
     if (trimmed.startsWith('>')) {
       flushPara();
       flushList();
@@ -805,7 +785,6 @@ function renderBlocks(lines: string[], copyLabel: string, labels: Required<Markd
       continue;
     }
 
-    // 9. List (unordered / ordered / task / indented)
     const listItem = parseListLine(line);
     if (listItem) {
       flushPara();
@@ -814,7 +793,6 @@ function renderBlocks(lines: string[], copyLabel: string, labels: Required<Markd
       continue;
     }
 
-    // 10. Footnote definition [^id]: ...
     const fnDefMatch = trimmed.match(/^\[\^([^\]]+)\]:\s*(.*)$/);
     if (fnDefMatch) {
       flushPara();
@@ -826,7 +804,6 @@ function renderBlocks(lines: string[], copyLabel: string, labels: Required<Markd
       continue;
     }
 
-    // 11. Normal paragraph line
     flushList();
     para.push(line);
     i++;

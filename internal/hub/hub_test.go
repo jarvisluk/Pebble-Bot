@@ -138,7 +138,6 @@ func TestHubSerializationConcurrencyCollabAndCreate(t *testing.T) {
 		t.Fatalf("unexpected session record for a: %+v (ok=%v)", recA, ok)
 	}
 
-	// Cross-bot messaging
 	askRes, err := h.MessageBot(context.Background(), "a", "b", "please summarize", 0)
 	if err != nil {
 		t.Fatalf("MessageBot failed: %v", err)
@@ -147,7 +146,6 @@ func TestHubSerializationConcurrencyCollabAndCreate(t *testing.T) {
 		t.Fatalf("expected forwarded turn to use ses_b, got %q", askRes.SessionID)
 	}
 
-	// Verify both timelines recorded collaboration
 	msgsA, _ := h.Messages("a", 50)
 	hasOut := false
 	for _, m := range msgsA {
@@ -159,12 +157,10 @@ func TestHubSerializationConcurrencyCollabAndCreate(t *testing.T) {
 		t.Fatalf("expected bot_out message in sender timeline")
 	}
 
-	// Verify hop limit blocks infinite loop
 	if _, err := h.MessageBot(context.Background(), "a", "b", "loop", MaxBotHopDepth); err == nil || !strings.Contains(err.Error(), "hop limit") {
 		t.Fatalf("expected hop limit error, got %v", err)
 	}
 
-	// Dynamic CreateBot
 	created, err := h.CreateBot(CreateBotRequest{
 		ID:           "writer",
 		Harness:      "fake",
@@ -183,7 +179,6 @@ func TestHubSerializationConcurrencyCollabAndCreate(t *testing.T) {
 		t.Fatalf("GetBotDetail failed: %+v, err=%v", detail, err)
 	}
 
-	// Reset session
 	if _, err := h.HandleInput(context.Background(), "a", "/reset", SendOptions{}); err != nil {
 		t.Fatalf("/reset failed: %v", err)
 	}
@@ -192,7 +187,6 @@ func TestHubSerializationConcurrencyCollabAndCreate(t *testing.T) {
 	}
 }
 
-// failOnceHarness fails its first turn after opencode already created a session.
 type failOnceHarness struct {
 	calls     atomic.Int32
 	gotSecond string
@@ -295,15 +289,15 @@ func TestRunTurnInjectsPebbleEnvAndMCP(t *testing.T) {
 }
 
 type cancelTestHarness struct {
-	started    chan struct{}
-	cancelErr  error
-	mu         sync.Mutex
+	started   chan struct{}
+	cancelErr error
+	mu        sync.Mutex
 }
 
-func (c *cancelTestHarness) Kind() string                          { return "fake" }
-func (c *cancelTestHarness) Label() string                         { return "Fake" }
+func (c *cancelTestHarness) Kind() string                             { return "fake" }
+func (c *cancelTestHarness) Label() string                            { return "Fake" }
 func (c *cancelTestHarness) Models(context.Context) ([]string, error) { return nil, nil }
-func (c *cancelTestHarness) Close()                                {}
+func (c *cancelTestHarness) Close()                                   {}
 func (c *cancelTestHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 	select {
 	case c.started <- struct{}{}:
@@ -341,7 +335,6 @@ func TestTurnCancelCausesDistinguishUserStopFromUnexpectedCancel(t *testing.T) {
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
 
-	// 1. Explicit Interrupt writes "Stopped" without an error card.
 	done1 := make(chan error, 1)
 	go func() {
 		_, err := h.Send(context.Background(), "a", "turn-user-stop", SendOptions{Source: "web"})
@@ -364,7 +357,6 @@ func TestTurnCancelCausesDistinguishUserStopFromUnexpectedCancel(t *testing.T) {
 		}
 	}
 
-	// 2. Explicit Interrupt while runner captured an upstream error records both error and Stopped.
 	ch.mu.Lock()
 	ch.cancelErr = &harness.InterruptedAfterError{Cause: `pi interrupted after error for bot "a": HTTP 429 rate limit`}
 	ch.mu.Unlock()
@@ -392,7 +384,6 @@ func TestTurnCancelCausesDistinguishUserStopFromUnexpectedCancel(t *testing.T) {
 		t.Fatalf("expected both upstream error and Stopped, got %+v", msgs[len(msgs)-2:])
 	}
 
-	// 3. Unexpected caller context cancel (not Interrupt) records an error card instead of silent Stopped.
 	ch.mu.Lock()
 	ch.cancelErr = nil
 	ch.mu.Unlock()
@@ -405,7 +396,6 @@ func TestTurnCancelCausesDistinguishUserStopFromUnexpectedCancel(t *testing.T) {
 	<-ch.started
 	callerCancel(errors.New("caller connection dropped"))
 	<-done3
-	// Wait for executeTurn to finish persisting its error message after Send unblocked on callerCtx.Done().
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		msgs, _ = h.Messages("a", 30)
@@ -423,10 +413,10 @@ func TestTurnCancelCausesDistinguishUserStopFromUnexpectedCancel(t *testing.T) {
 
 type emptyTurnHarness struct{}
 
-func (emptyTurnHarness) Kind() string                          { return "fake" }
-func (emptyTurnHarness) Label() string                         { return "Fake" }
+func (emptyTurnHarness) Kind() string                             { return "fake" }
+func (emptyTurnHarness) Label() string                            { return "Fake" }
 func (emptyTurnHarness) Models(context.Context) ([]string, error) { return nil, nil }
-func (emptyTurnHarness) Close()                                {}
+func (emptyTurnHarness) Close()                                   {}
 func (emptyTurnHarness) RunTurn(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 	return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "ses-empty", Text: ""}, nil
 }
@@ -452,7 +442,6 @@ func TestEmptyDirectTurnRecordsNoResponseSystemNote(t *testing.T) {
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
 
-	// 1. Direct user turn with empty output & no send_message writes a system notice instead of silent drop.
 	if _, err := h.Send(context.Background(), "a", "hello", SendOptions{Source: "web"}); err != nil {
 		t.Fatalf("direct Send failed: %v", err)
 	}
@@ -461,7 +450,6 @@ func TestEmptyDirectTurnRecordsNoResponseSystemNote(t *testing.T) {
 		t.Fatalf("expected user + No response returned system note, got %+v", msgs)
 	}
 
-	// 2. Background webhook turn with empty output remains silent (no extra system note).
 	if _, err := h.Send(context.Background(), "a", "bg event", SendOptions{Source: "webhook"}); err != nil {
 		t.Fatalf("webhook Send failed: %v", err)
 	}
@@ -717,15 +705,11 @@ func TestSendAndSendAsyncNoOrphanUserMessageOnEnqueueFailure(t *testing.T) {
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
 
-	// 1. Occupy the running slot with "blocker".
 	if _, err := h.SendAsync("a", "blocker", SendOptions{Source: "web"}); err != nil {
 		t.Fatalf("SendAsync blocker: %v", err)
 	}
 	<-blockStarted
 
-	// 2. Flood concurrently with 80 SendAsync calls against a 64-slot queue:
-	//    exact 64 must succeed, 16 must fail with ErrBotQueueFull, and ZERO
-	//    failed calls may leave an orphaned user message in SQLite.
 	var (
 		wg        sync.WaitGroup
 		accepted  atomic.Int32
@@ -752,7 +736,6 @@ func TestSendAndSendAsyncNoOrphanUserMessageOnEnqueueFailure(t *testing.T) {
 		t.Fatalf("accepted=%d queueFull=%d, want %d and 16", accepted.Load(), queueFull.Load(), botLaneQueueCap)
 	}
 
-	// 3. Blocking Send whose ctx cancels while queue is full must NOT persist an orphan user message.
 	cancelCtx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
 	defer cancel()
 	if _, err := h.Send(cancelCtx, "a", "orphan-send-timeout", SendOptions{Source: "web"}); !errors.Is(err, context.DeadlineExceeded) {
@@ -763,7 +746,6 @@ func TestSendAndSendAsyncNoOrphanUserMessageOnEnqueueFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Expected user messages: 1 blocker + 64 accepted flood messages = 65 total.
 	if len(msgs) != botLaneQueueCap+1 {
 		t.Fatalf("persisted user messages = %d, want %d (orphan message leaked!)", len(msgs), botLaneQueueCap+1)
 	}
@@ -773,7 +755,6 @@ func TestSendAndSendAsyncNoOrphanUserMessageOnEnqueueFailure(t *testing.T) {
 		}
 	}
 
-	// 4. Close hub while blocked; subsequent Send & SendAsync must return ErrHubClosed without persisting orphans.
 	close(releaseBlock)
 	h.Close()
 	if _, err := h.SendAsync("a", "orphan-after-close-async", SendOptions{Source: "web"}); !errors.Is(err, ErrHubClosed) {

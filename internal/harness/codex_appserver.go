@@ -237,19 +237,16 @@ func (p *codexAppProc) call(ctx context.Context, method string, params any, onNo
 			if json.Unmarshal(line, &msg) != nil {
 				continue
 			}
-			// Server-to-client request.
 			if msg.Method != "" && len(msg.ID) > 0 && string(msg.ID) != "null" {
 				go p.handleServerRequest(msg)
 				continue
 			}
-			// Notification.
 			if msg.Method != "" {
 				if onNotify != nil {
 					onNotify(msg)
 				}
 				continue
 			}
-			// Match response ID (quotes stripped if numeric/string).
 			gotID := strings.TrimSpace(string(msg.ID))
 			if gotID == wantID {
 				if msg.Error != nil {

@@ -16,32 +16,32 @@ import (
 )
 
 type cacheTestTurnSpec struct {
-	provider   string
-	model      string
-	text       string
-	usage      harness.Usage
-	sessionID  string
-	err        error
-	onRun      func(opts harness.RunOptions)
+	provider  string
+	model     string
+	text      string
+	usage     harness.Usage
+	sessionID string
+	err       error
+	onRun     func(opts harness.RunOptions)
 }
 
 type cacheTestHarness struct {
 	kind      string
 	noCompact bool
 
-	mu            sync.Mutex
-	calls         []harness.RunOptions
-	nextSpecs     []cacheTestTurnSpec
-	defaultSpec   func(callIdx int, opts harness.RunOptions) cacheTestTurnSpec
-	cleanedIDs    []string
-	sessionSeq    atomic.Int64
+	mu          sync.Mutex
+	calls       []harness.RunOptions
+	nextSpecs   []cacheTestTurnSpec
+	defaultSpec func(callIdx int, opts harness.RunOptions) cacheTestTurnSpec
+	cleanedIDs  []string
+	sessionSeq  atomic.Int64
 }
 
-func (c *cacheTestHarness) Kind() string                                { return c.kind }
-func (c *cacheTestHarness) Label() string                               { return c.kind }
-func (c *cacheTestHarness) SupportsCompact() bool                       { return !c.noCompact }
-func (c *cacheTestHarness) Models(context.Context) ([]string, error)    { return nil, nil }
-func (c *cacheTestHarness) Close()                                      {}
+func (c *cacheTestHarness) Kind() string                             { return c.kind }
+func (c *cacheTestHarness) Label() string                            { return c.kind }
+func (c *cacheTestHarness) SupportsCompact() bool                    { return !c.noCompact }
+func (c *cacheTestHarness) Models(context.Context) ([]string, error) { return nil, nil }
+func (c *cacheTestHarness) Close()                                   {}
 func (c *cacheTestHarness) CleanupSession(_ context.Context, id string) error {
 	c.mu.Lock()
 	c.cleanedIDs = append(c.cleanedIDs, id)
@@ -183,7 +183,6 @@ func TestCacheAwareAutoRotationAndRollingSeed(t *testing.T) {
 		FallbackTTLSec:  300,
 	})
 
-	// Seed a known profile with TTL ~300s (lower=240s, upper=360s).
 	target := cachewindow.NormalizeTarget("claude", "anthropic", "claude-sonnet-4-5", "claude-sonnet-4-5")
 	if err := h.store.UpsertCacheWindowProfile(state.CacheWindowProfile{
 		ProfileKey:      target.Key(),
@@ -200,7 +199,6 @@ func TestCacheAwareAutoRotationAndRollingSeed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Turn 1: establishes session with 58,000 total context tokens.
 	if _, err := h.Send(context.Background(), "coder", "Draft the caching design", SendOptions{Source: "web"}); err != nil {
 		t.Fatalf("turn 1: %v", err)
 	}
@@ -212,14 +210,12 @@ func TestCacheAwareAutoRotationAndRollingSeed(t *testing.T) {
 		t.Fatalf("unexpected session1 telemetry: ctx=%d provider=%q", sess1.LastContextTokens, sess1.Provider)
 	}
 
-	// Adjust last_cache_touch_at to align with mock clock, then advance 60s (< 240s lower bound -> hot).
 	clockMu.Lock()
 	baseTime := *clock
 	*clock = baseTime.Add(60 * time.Second)
 	clockMu.Unlock()
 	setSessionTouchAt(t, h.store, sess1.ID, baseTime)
 
-	// Turn 2: cache is HOT, must NOT rotate.
 	if _, err := h.Send(context.Background(), "coder", "Add unit test plan", SendOptions{Source: "web"}); err != nil {
 		t.Fatalf("turn 2: %v", err)
 	}
@@ -228,7 +224,6 @@ func TestCacheAwareAutoRotationAndRollingSeed(t *testing.T) {
 		t.Fatalf("expected hot cache to keep session %s, got %s", sess1.ID, sess2.ID)
 	}
 
-	// Record a pending routine receipt to verify cache rotation does NOT dismiss it.
 	if _, err := h.store.RecordRoutineRun(state.RoutineRun{
 		ID:          "run_keep_me",
 		BotID:       "coder",
@@ -242,14 +237,12 @@ func TestCacheAwareAutoRotationAndRollingSeed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Advance 420s (> 360s upper bound -> expired).
 	clockMu.Lock()
 	touch2 := *clock
 	*clock = touch2.Add(420 * time.Second)
 	clockMu.Unlock()
 	setSessionTouchAt(t, h.store, sess2.ID, touch2)
 
-	// Turn 3: cache is EXPIRED and context >= minRotateTokens -> MUST silently rotate.
 	if _, err := h.Send(context.Background(), "coder", "Proceed with implementation", SendOptions{Source: "web"}); err != nil {
 		t.Fatalf("turn 3: %v", err)
 	}
@@ -266,7 +259,6 @@ func TestCacheAwareAutoRotationAndRollingSeed(t *testing.T) {
 		t.Fatalf("expected archived session status=cache_rotated, got %+v", archived)
 	}
 
-	// Verify NO noisy "Session reset" system bubble was added to the user's timeline.
 	msgs, err := h.store.ListMessages("coder", 50)
 	if err != nil {
 		t.Fatal(err)
@@ -281,7 +273,6 @@ func TestCacheAwareAutoRotationAndRollingSeed(t *testing.T) {
 	if len(calls) != 3 {
 		t.Fatalf("expected 3 harness calls, got %d", len(calls))
 	}
-	// Call 2 resumed runtime session; Call 3 started fresh runtime session.
 	if calls[1].SessionID == "" {
 		t.Fatalf("expected turn 2 to resume runtime session")
 	}
@@ -289,8 +280,6 @@ func TestCacheAwareAutoRotationAndRollingSeed(t *testing.T) {
 		t.Fatalf("expected turn 3 to start fresh runtime session, got %q", calls[2].SessionID)
 	}
 
-	// Verify rolling seed window in turn 3 includes prior messages + pending receipt + search_history hint,
-	// and does NOT duplicate the current incoming user prompt inside the rolling seed block.
 	p3 := calls[2].Prompt
 	for _, want := range []string{
 		"Draft the caching design",
@@ -336,7 +325,6 @@ func TestCacheRotationSkippedWhenSmallContextOrDisabled(t *testing.T) {
 		FallbackTTLSec:  300,
 	})
 
-	// Bot "small": context 4000 < 24000 -> never rotates even after 1 hour.
 	if _, err := h.Send(context.Background(), "small", "hi", SendOptions{Source: "web"}); err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +343,6 @@ func TestCacheRotationSkippedWhenSmallContextOrDisabled(t *testing.T) {
 		t.Fatalf("expected small context not to rotate, got %s -> %s", s1.ID, s2.ID)
 	}
 
-	// Bot "disabled": autoRotate=false with huge context -> never rotates.
 	mock.mu.Lock()
 	mock.nextSpecs = []cacheTestTurnSpec{
 		{provider: "anthropic", model: "claude-sonnet-4-5", usage: harness.Usage{InputTokens: 50000}},
@@ -421,7 +408,6 @@ func TestPassiveCacheLearningUpdatesProfile(t *testing.T) {
 	}
 	sess, _ := h.store.Get("pi-bot")
 
-	// Turn 2 after 120s -> HIT.
 	clockMu.Lock()
 	t0 := *clock
 	*clock = t0.Add(120 * time.Second)
@@ -431,7 +417,6 @@ func TestPassiveCacheLearningUpdatesProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Turn 3 after 400s -> MISS.
 	clockMu.Lock()
 	t1 := *clock
 	*clock = t1.Add(400 * time.Second)
@@ -456,7 +441,6 @@ func TestPassiveCacheLearningUpdatesProfile(t *testing.T) {
 
 func TestManualCacheProbeLifecycleCancelAndUnsupported(t *testing.T) {
 	t.Parallel()
-	// 1. Verify zero auto-probe on startup.
 	var probeTurnCount atomic.Int32
 	mock := &cacheTestHarness{
 		kind: "opencode",
@@ -469,14 +453,12 @@ func TestManualCacheProbeLifecycleCancelAndUnsupported(t *testing.T) {
 				t.Errorf("expected probe turn permissionMode=plan, got %q", opts.PermissionMode)
 			}
 			if opts.SessionID == "" {
-				// Warm turn
 				return cacheTestTurnSpec{
 					provider: "anthropic",
 					model:    "claude-sonnet-4-5",
 					usage:    harness.Usage{InputTokens: 3200, CacheWriteTokens: 3000},
 				}
 			}
-			// Follow-up turn: simulate TTL = 240s based on virtual clock tracked per session
 			return cacheTestTurnSpec{
 				provider: "anthropic",
 				model:    "claude-sonnet-4-5",
@@ -501,7 +483,6 @@ func TestManualCacheProbeLifecycleCancelAndUnsupported(t *testing.T) {
 		t.Fatalf("expected 0 active probes on startup, got %d", len(cw.ActiveProbes))
 	}
 
-	// Simulate exact TTL=240s using per-session sleep delay tracking.
 	var delayMu sync.Mutex
 	var lastDelaySec int
 	h.cacheProber.SleepFunc = func(ctx context.Context, d time.Duration) error {
@@ -521,7 +502,6 @@ func TestManualCacheProbeLifecycleCancelAndUnsupported(t *testing.T) {
 			EnableFlakeGuard: &flake,
 		}
 	}
-	// Track each warm session's assigned delay by intercepting run order.
 	sessionDelays := map[string]int{}
 	var sdMu sync.Mutex
 	mock.mu.Lock()
@@ -576,7 +556,6 @@ func TestManualCacheProbeLifecycleCancelAndUnsupported(t *testing.T) {
 		t.Fatalf("unexpected profileKey %q", job.ProfileKey)
 	}
 
-	// Wait for terminal SSE event.
 	deadline := time.After(5 * time.Second)
 	var terminalJob *CacheProbeJob
 	for terminalJob == nil {
@@ -610,7 +589,6 @@ func TestManualCacheProbeLifecycleCancelAndUnsupported(t *testing.T) {
 		t.Fatalf("expected 1 probed profile, got %+v", cw.Profiles)
 	}
 
-	// 2. Test unsupported harness/model detection in Step 0.
 	unsup := &cacheTestHarness{
 		kind: "customcli",
 		defaultSpec: func(_ int, _ harness.RunOptions) cacheTestTurnSpec {
@@ -646,7 +624,6 @@ unsupDone:
 		t.Fatalf("expected unsupported profile persisted, ok=%v err=%v prof=%+v", ok, err, prof2)
 	}
 
-	// 3. Test probe cancellation.
 	blockStarted := make(chan struct{}, 1)
 	h.cacheProber.SleepFunc = func(ctx context.Context, _ time.Duration) error {
 		select {
@@ -705,19 +682,13 @@ func setSessionTouchAt(t *testing.T, store *state.Store, sessionID string, ts ti
 
 func TestMultiStepToolCallPreventsFalseHitAndTracksTrueContext(t *testing.T) {
 	t.Parallel()
-	// Turn 1: establishes 20,000 context tokens.
-	// Turn 2 (after 400s idle): 5-step tool call where Step 1 is a cache MISS
-	// (0 read, 20,500 write), and Steps 2..5 are intra-turn cache HITs!
-	// Cumulative cacheRead = 88,000 (looks like a massive HIT if summed!),
-	// cumulative totalInput = 115,000, while final Step 5 prompt size is 25,000.
 	var turn2Usage harness.Usage
-	turn2Usage.RecordStep(500, 100, 0, 20000)     // Step 1: MISS (total 20,500)
-	turn2Usage.RecordStep(200, 100, 20600, 1000)  // Step 2: intra-turn HIT
-	turn2Usage.RecordStep(200, 100, 21800, 1000)  // Step 3: intra-turn HIT
-	turn2Usage.RecordStep(200, 100, 23000, 1000)  // Step 4: intra-turn HIT
-	turn2Usage.RecordStep(200, 150, 24200, 600)   // Step 5: final prompt = 25,000
+	turn2Usage.RecordStep(500, 100, 0, 20000)
+	turn2Usage.RecordStep(200, 100, 20600, 1000)
+	turn2Usage.RecordStep(200, 100, 21800, 1000)
+	turn2Usage.RecordStep(200, 100, 23000, 1000)
+	turn2Usage.RecordStep(200, 150, 24200, 600)
 
-	// Turn 3 (after 100s idle): AggregatedOnly tool-call turn -> must be skipped by passive learning.
 	turn3Usage := harness.Usage{
 		InputTokens:     4000,
 		CacheReadTokens: 80000,
@@ -759,7 +730,6 @@ func TestMultiStepToolCallPreventsFalseHitAndTracksTrueContext(t *testing.T) {
 	}
 	sess1, _ := h.store.Get("coder")
 
-	// Turn 2 after 400s idle -> MUST classify as MISS from Step 1, NOT false HIT!
 	clockMu.Lock()
 	t0 := *clock
 	*clock = t0.Add(400 * time.Second)
@@ -797,7 +767,6 @@ func TestMultiStepToolCallPreventsFalseHitAndTracksTrueContext(t *testing.T) {
 		t.Fatalf("expected turn 2 assistant message contextTokens=25000 cacheHitRate=0.0, got %+v", turn2Msg)
 	}
 
-	// Turn 3: AggregatedOnly -> passive learning must skip (still only 1 obs), cacheHitRate must be nil!
 	clockMu.Lock()
 	t1 := *clock
 	*clock = t1.Add(100 * time.Second)
@@ -855,7 +824,6 @@ func TestEstimateSeedTokensColdStartOverheadAndRotationDividerBackfill(t *testin
 		FallbackTTLSec:  300,
 	})
 
-	// Verify cold-start overhead by harness + memorySnapshot + recent messages.
 	sc := &config.SessionContextConfig{}
 	estPi, _, _, memPi := h.estimateSeedTokens(config.BotConfig{ID: "coder", Harness: "pi"}, sc, strings.Repeat("m", 900), "", "", "", nil, nil)
 	if memPi != 900 || estPi != 7500+250 {
@@ -870,7 +838,6 @@ func TestEstimateSeedTokensColdStartOverheadAndRotationDividerBackfill(t *testin
 		t.Fatalf("default estimateSeedTokens = %d, want 10000", estOther)
 	}
 
-	// Seed a probed profile so BotStatus.Session.EffectiveTTLSec reflects it.
 	target := cachewindow.NormalizeTarget("claude", "anthropic", "claude-sonnet-4-5", "claude-sonnet-4-5")
 	if err := h.store.UpsertCacheWindowProfile(state.CacheWindowProfile{
 		ProfileKey:      target.Key(),
@@ -887,7 +854,6 @@ func TestEstimateSeedTokensColdStartOverheadAndRotationDividerBackfill(t *testin
 		t.Fatal(err)
 	}
 
-	// Turn 1: establishes 50,000 context tokens.
 	if _, err := h.Send(context.Background(), "coder", "analyze system", SendOptions{Source: "web"}); err != nil {
 		t.Fatal(err)
 	}
@@ -897,7 +863,6 @@ func TestEstimateSeedTokensColdStartOverheadAndRotationDividerBackfill(t *testin
 	}
 	sess1 := sts[0].Session
 
-	// Subscribe to SSE before Turn 2 so we observe both divider creation and message_updated backfill.
 	subID, evCh := h.Subscribe()
 	defer h.Unsubscribe(subID)
 
@@ -907,7 +872,6 @@ func TestEstimateSeedTokensColdStartOverheadAndRotationDividerBackfill(t *testin
 	clockMu.Unlock()
 	setSessionTouchAt(t, h.store, sess1.ID, t0)
 
-	// Turn 2: triggers rotation -> inserts context_rotations + divider message -> Turn 1 completes -> backfills & broadcasts message_updated!
 	if _, err := h.Send(context.Background(), "coder", "continue after break", SendOptions{Source: "web"}); err != nil {
 		t.Fatal(err)
 	}
@@ -969,13 +933,11 @@ func TestAuditFixesZeroHiddenFlushNoDoubleSeedModelSwitchAndProbeGuards(t *testi
 			Status: cachewindow.StatusProbed, LowerBoundSec: 270, UpperBoundSec: 330, EstimatedTTLSec: 300,
 		})
 
-		// Run 3 warm turns so prevSess.TurnCount >= 3.
 		for i := 0; i < 3; i++ {
 			if _, err := h.Send(context.Background(), "b1", fmt.Sprintf("turn %d", i+1), SendOptions{Source: "web"}); err != nil {
 				t.Fatal(err)
 			}
 		}
-		// Advance idle > 300s to trigger cache rotation.
 		sts, _ := h.Status("b1")
 		clockMu.Lock()
 		t0 := *clock
@@ -986,7 +948,6 @@ func TestAuditFixesZeroHiddenFlushNoDoubleSeedModelSwitchAndProbeGuards(t *testi
 		if _, err := h.Send(context.Background(), "b1", "turn 4 rotates", SendOptions{Source: "web"}); err != nil {
 			t.Fatal(err)
 		}
-		// Give any stray async goroutine a moment; no extra memory_flush call may happen.
 		time.Sleep(50 * time.Millisecond)
 		if calls := mock.getCalls(); len(calls) != 4 {
 			t.Fatalf("expected exactly 4 LLM calls (zero hidden memory_flush on cache_rotate), got %d", len(calls))
@@ -997,13 +958,9 @@ func TestAuditFixesZeroHiddenFlushNoDoubleSeedModelSwitchAndProbeGuards(t *testi
 		mock := &cacheTestHarness{
 			kind: "pi",
 			nextSpecs: []cacheTestTurnSpec{
-				// Turn 1: succeeds normally.
 				{provider: "anthropic", model: "claude-sonnet-4-5", text: "old context reply", usage: harness.Usage{InputTokens: 10000}},
-				// Turn 2 (after explicit /reset): succeeds.
 				{provider: "anthropic", model: "claude-sonnet-4-5", text: "post reset reply", usage: harness.Usage{InputTokens: 40000}},
-				// Turn 3 (rotated Turn 0): fails AFTER emitting a SessionID!
 				{sessionID: "rt_partial_0", err: fmt.Errorf("upstream timeout")},
-				// Turn 4 (retry on same rt_partial_0): succeeds.
 				{provider: "anthropic", model: "claude-sonnet-4-5", text: "retry ok", usage: harness.Usage{InputTokens: 12000}},
 			},
 		}
@@ -1015,7 +972,6 @@ func TestAuditFixesZeroHiddenFlushNoDoubleSeedModelSwitchAndProbeGuards(t *testi
 		if _, err := h.Send(context.Background(), "b2", "hello before reset", SendOptions{Source: "web"}); err != nil {
 			t.Fatal(err)
 		}
-		// Explicit reset archives session with status="reset" -> next turn must NOT carry [Recent conversation window].
 		if _, _, err := h.ResetSession("b2"); err != nil {
 			t.Fatal(err)
 		}
@@ -1027,7 +983,6 @@ func TestAuditFixesZeroHiddenFlushNoDoubleSeedModelSwitchAndProbeGuards(t *testi
 			t.Fatalf("explicit /reset must not re-seed old conversation:\n%s", calls[1].Prompt)
 		}
 
-		// Now trigger cache rotation with probed TTL and simulate Turn-0 failure after RuntimeSessionID is saved.
 		target := cachewindow.NormalizeTarget("pi", "anthropic", "claude-sonnet-4-5", "anthropic/claude-sonnet-4-5")
 		_ = h.store.UpsertCacheWindowProfile(state.CacheWindowProfile{
 			ProfileKey: target.Key(), Harness: target.Harness, Provider: target.Provider, Model: target.Model,
@@ -1040,8 +995,6 @@ func TestAuditFixesZeroHiddenFlushNoDoubleSeedModelSwitchAndProbeGuards(t *testi
 		clockMu.Unlock()
 		setSessionTouchAt(t, h.store, sts[0].Session.ID, t0)
 
-		// Directly simulate partial session ID returned on error via custom harness hook?
-		// Since cacheTestHarness returns nil result on err, pre-populate RuntimeSessionID on the rotated session after failure.
 		_, _ = h.Send(context.Background(), "b2", "trigger rotate fail", SendOptions{Source: "web"})
 		stsAfterFail, _ := h.Status("b2")
 		_, _ = h.store.RecordTurnDetail(stsAfterFail[0].Session.ID, state.TurnRecordUpdate{
@@ -1066,7 +1019,6 @@ func TestAuditFixesZeroHiddenFlushNoDoubleSeedModelSwitchAndProbeGuards(t *testi
 			kind: "pi",
 			nextSpecs: []cacheTestTurnSpec{
 				{provider: "anthropic", model: "claude-sonnet-4-5", text: "t1", usage: harness.Usage{InputTokens: 10000, CacheWriteTokens: 10000}},
-				// Model changed mid-session -> forced cache MISS after 15s must NOT poison claude-opus-4-6 profile!
 				{provider: "anthropic", model: "claude-opus-4-6", text: "t2", usage: harness.Usage{InputTokens: 10500, CacheReadTokens: 0, CacheWriteTokens: 10500}},
 			},
 		}
@@ -1150,7 +1102,6 @@ func TestAuditFixesZeroHiddenFlushNoDoubleSeedModelSwitchAndProbeGuards(t *testi
 			t.Fatalf("DeleteCacheWindowProfile: %v", err)
 		}
 		h.CancelCacheWindowProbe(job2.ProfileKey)
-		// Profile 1 must NOT be resurrected after probe goroutine exits.
 		if _, found, err := h.store.GetCacheWindowProfile(job1.ProfileKey); err != nil || found {
 			t.Fatalf("deleted profile %q was resurrected! found=%v err=%v", job1.ProfileKey, found, err)
 		}

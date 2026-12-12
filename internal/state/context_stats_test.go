@@ -14,7 +14,6 @@ func TestContextRotationsStatsAndMessageFields(t *testing.T) {
 	}
 	defer store.Close()
 
-	// 1. Messages persist context_tokens, cache_hit_rate (nil vs 0.0 vs >0), and rotation_json.
 	sess, err := store.EnsureActiveSession("coder", "claude", "claude-sonnet-4-5")
 	if err != nil {
 		t.Fatal(err)
@@ -46,7 +45,6 @@ func TestContextRotationsStatsAndMessageFields(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// UpdateMessageTurnMeta persists contextTokens and cacheHitRate.
 	hitRate := 0.875
 	uMsg, ok, err := store.UpdateMessageTurnMeta(mNil.ID, MessageTurnMeta{
 		Tools:            []string{"Read"},
@@ -66,7 +64,6 @@ func TestContextRotationsStatsAndMessageFields(t *testing.T) {
 		t.Fatalf("unexpected updated turn meta: %+v", uMsg)
 	}
 
-	// Divider message with rotation record + UpdateMessageRotation backfill.
 	rot1 := ContextRotationRecord{
 		ID:                  NewContextRotationID(),
 		BotID:               "coder",
@@ -103,7 +100,6 @@ func TestContextRotationsStatsAndMessageFields(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// SearchHistory must exclude role = 'context_rotation'.
 	searchRes, err := store.SearchHistory(HistorySearchOptions{
 		Query: "rotation marker needle",
 		BotID: "coder",
@@ -115,7 +111,6 @@ func TestContextRotationsStatsAndMessageFields(t *testing.T) {
 		t.Fatalf("expected SearchHistory to exclude context_rotation messages, got %+v", searchRes)
 	}
 
-	// Complete rotation on Turn 1 backfill.
 	completed, err := store.CompleteContextRotationByNewSession("ses_new_1", 14500)
 	if err != nil || completed == nil {
 		t.Fatalf("CompleteContextRotationByNewSession: rec=%v err=%v", completed, err)
@@ -131,7 +126,6 @@ func TestContextRotationsStatsAndMessageFields(t *testing.T) {
 		t.Fatalf("unexpected updated divider rotation: %+v", updatedDivider.Rotation)
 	}
 
-	// Verify ListMessages distinguishes 0.0 cacheHitRate from updated 0.875 and returns rotation payload.
 	msgs, err := store.ListMessages("coder", 20)
 	if err != nil {
 		t.Fatal(err)
@@ -155,7 +149,6 @@ func TestContextRotationsStatsAndMessageFields(t *testing.T) {
 		t.Fatalf("missing expected messages in ListMessages: m0=%v divider=%v", foundM0, foundDivider)
 	}
 
-	// Insert second rotation (different bot, actual > prev -> honest negative saved_tokens) + passive/probe obs.
 	rot2 := ContextRotationRecord{
 		BotID:             "helper",
 		OldSessionID:      "ses_h1",
@@ -171,8 +164,6 @@ func TestContextRotationsStatsAndMessageFields(t *testing.T) {
 		t.Fatalf("expected honest negative saved_tokens=-2000 when actual > prev, got %+v err=%v", comp2, err)
 	}
 
-	// Add passive observations (coder: 2 hits, 0 miss -> 1.0; helper: 1 hit, 1 miss -> 0.5; all: 3/4 -> 0.75)
-	// plus 1 probe observation (must be ignored by stats).
 	now := time.Now().UTC()
 	obsSpecs := []struct {
 		botID string

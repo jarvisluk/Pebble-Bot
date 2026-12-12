@@ -69,7 +69,6 @@ func TestRemoteBotTaskLifecycleApprovalsFollowUpAndCancel(t *testing.T) {
 		cfg.Bots[0].PermissionMode = config.PermissionModeAuto
 	})
 
-	// Seed bot role AGENTS.md and _shared/USER.md to verify ContextSummary forwarding.
 	if err := os.MkdirAll(h.cfg.Bots[0].Workspace, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -83,11 +82,9 @@ func TestRemoteBotTaskLifecycleApprovalsFollowUpAndCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Subscribe Hub SSE stream to verify task_chunk / task_tool_use / task_updated / task_completed events.
 	subID, subCh := h.Subscribe()
 	defer h.Unsubscribe(subID)
 
-	// 1. Validation: unknown / offline / no-PermAgent nodes must fail SpawnTask.
 	if _, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:    "ops",
 		Prompt:   "hi",
@@ -118,7 +115,6 @@ func TestRemoteBotTaskLifecycleApprovalsFollowUpAndCancel(t *testing.T) {
 		t.Fatalf("expected PermAgent validation error, got %v", err)
 	}
 
-	// 2. Connect full WS agent node with authorized workspace and MaxPermissionMode="ask".
 	remoteRepo := t.TempDir()
 	remoteSub := filepath.Join(remoteRepo, "sub")
 	if err := os.MkdirAll(remoteSub, 0o755); err != nil {
@@ -205,10 +201,8 @@ func TestRemoteBotTaskLifecycleApprovalsFollowUpAndCancel(t *testing.T) {
 		info, ok := h.Nodes().Get("mac-studio")
 		return ok && info.Connected && info.Transport == "ws"
 	}, "mac-studio ws connected")
-	// Let the initial WS connect's asynchronous onNodeReconnect settle before spawning tasks.
 	time.Sleep(25 * time.Millisecond)
 
-	// 3. Spawn remote task with WorkspaceID + Delivery="wake".
 	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:       "ops",
 		Title:       "Remote Build",
@@ -222,7 +216,6 @@ func TestRemoteBotTaskLifecycleApprovalsFollowUpAndCancel(t *testing.T) {
 		t.Fatalf("SpawnTask remote failed: %v", err)
 	}
 
-	// Answer bridged question.
 	var pq PendingQuestion
 	waitForHubCondition(t, 5*time.Second, func() bool {
 		qs := h.ListQuestions("ops")
@@ -243,7 +236,6 @@ func TestRemoteBotTaskLifecycleApprovalsFollowUpAndCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Approve bridged permission.
 	var pa PendingApproval
 	waitForHubCondition(t, 5*time.Second, func() bool {
 		aprs := h.ListApprovals("ops")
@@ -272,7 +264,6 @@ func TestRemoteBotTaskLifecycleApprovalsFollowUpAndCancel(t *testing.T) {
 		t.Fatalf("unexpected remote task output/session: %+v", doneTk)
 	}
 
-	// Verify ContextSummary and MCPHubURL were sent to remote node.
 	mu.Lock()
 	firstOpts := seenOpts[0]
 	mu.Unlock()
@@ -286,7 +277,6 @@ func TestRemoteBotTaskLifecycleApprovalsFollowUpAndCancel(t *testing.T) {
 		t.Fatalf("expected AGENT_BROWSER_SESSION=bot-ops propagated to remote worker, got %v", firstOpts.ExtraEnv)
 	}
 
-	// Verify wake delivery fired.
 	select {
 	case wakePrompt := <-mainWakeCh:
 		if !strings.Contains(wakePrompt, "done:staging:allow_once") {
@@ -296,7 +286,6 @@ func TestRemoteBotTaskLifecycleApprovalsFollowUpAndCancel(t *testing.T) {
 		t.Fatal("expected wake delivery after remote task completion")
 	}
 
-	// Verify bot_task_events and SSE broadcast recorded chunk, tool_use, status, completed.
 	evts, err := h.ListTaskEvents(tk.ID, 0, 50)
 	if err != nil {
 		t.Fatal(err)
@@ -334,7 +323,6 @@ drainSSE:
 		t.Fatalf("expected task_chunk, task_tool_use, task_completed SSE events (got chunk=%v tool=%v done=%v)", sawSSEChunk, sawSSETool, sawSSECompleted)
 	}
 
-	// 4. Follow-up SendToTask preserves RuntimeSessionID via SendAgentTask.
 	if _, err := h.SendToTask(context.Background(), tk.ID, "second step"); err != nil {
 		t.Fatalf("SendToTask remote failed: %v", err)
 	}
@@ -349,7 +337,6 @@ drainSSE:
 	}
 	mu.Unlock()
 
-	// 5. Remote tasks reject worktree/temp_dir isolation and local git diff/land/rollback.
 	for _, iso := range []string{state.TaskIsolationWorktree, state.TaskIsolationTempDir} {
 		if _, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 			BotID:     "ops",
@@ -371,7 +358,6 @@ drainSSE:
 		t.Fatalf("expected LandTask remote error, got %v", err)
 	}
 
-	// 6. CancelTask cancels active remote task.
 	_ = blockCancelTurn
 	cTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:    "ops",
@@ -449,7 +435,6 @@ func TestRemoteBotTaskOfflineSettlementAndReconnect(t *testing.T) {
 	}
 	<-startedTurn
 
-	// Abruptly close server-side WS and stop agent so grace expires -> OnNodeOffline settles task + triggers wake!
 	agent.Close()
 	connMu.Lock()
 	ws := lastWS
@@ -475,7 +460,6 @@ func TestRemoteBotTaskOfflineSettlementAndReconnect(t *testing.T) {
 		t.Fatal("expected wake trigger when remote device went offline")
 	}
 
-	// Verify OnNodeReconnected reconciles dangling DB tasks not reported in activeTaskIds.
 	dangling, err := store.CreateBotTask(state.BotTask{
 		BotID:    "ops",
 		Kind:     state.TaskKindWorker,
@@ -535,7 +519,6 @@ func TestBotTaskWorktreeIsolationCheckpointDiffAndRollback(t *testing.T) {
 				}
 				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s-tmp", Text: "temp-ok"}, nil
 			}
-			// Modify tracked file and add untracked file inside isolated worktree.
 			if err := os.WriteFile(filepath.Join(opts.Bot.Workspace, "README.md"), []byte("hello\nmodified in worktree\n"), 0o644); err != nil {
 				return nil, err
 			}
@@ -554,7 +537,6 @@ func TestBotTaskWorktreeIsolationCheckpointDiffAndRollback(t *testing.T) {
 		cfg.Bots[0].Workspace = repo
 	})
 
-	// 1. Worktree isolation + hidden checkpoint + diff + in-place rollback.
 	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:     "ops",
 		Prompt:    "edit in worktree",
@@ -577,22 +559,18 @@ func TestBotTaskWorktreeIsolationCheckpointDiffAndRollback(t *testing.T) {
 		t.Fatalf("expected CheckpointRef, got %+v", doneTk)
 	}
 
-	// Original repo must remain clean and on original HEAD!
 	curHead, _ := runGit(context.Background(), repo, nil, "rev-parse", "HEAD")
 	origStatus, _ := runGit(context.Background(), repo, nil, "status", "--porcelain")
 	if curHead != origHead || origStatus != "" {
 		t.Fatalf("expected original repo untouched (head=%s vs %s, status=%q)", curHead, origHead, origStatus)
 	}
 
-	// Worktree branch HEAD must stay untouched (checkpoint did not commit onto user branch),
-	// and worktree working tree still has uncommitted changes!
 	wtHead, _ := runGit(context.Background(), doneTk.WorktreePath, nil, "rev-parse", "HEAD")
 	wtStatus, _ := runGit(context.Background(), doneTk.WorktreePath, nil, "status", "--porcelain")
 	if wtHead != origHead || !strings.Contains(wtStatus, "README.md") || !strings.Contains(wtStatus, "new_file.txt") {
 		t.Fatalf("expected worktree index/HEAD untouched with tracked+untracked changes, head=%s status=%q", wtHead, wtStatus)
 	}
 
-	// GetTaskDiff must show both tracked modification and untracked file.
 	diff, err := h.GetTaskDiff(context.Background(), tk.ID)
 	if err != nil {
 		t.Fatalf("GetTaskDiff failed: %v", err)
@@ -604,7 +582,6 @@ func TestBotTaskWorktreeIsolationCheckpointDiffAndRollback(t *testing.T) {
 		t.Fatalf("expected patch to include tracked & untracked changes:\n%s", diff.Patch)
 	}
 
-	// Rollback without removing worktree restores clean state.
 	rb1, err := h.RollbackTask(context.Background(), tk.ID, false)
 	if err != nil || !rb1.RolledBack || rb1.RemovedWorktree {
 		t.Fatalf("RollbackTask(removeWorktree=false) failed: %+v err=%v", rb1, err)
@@ -614,7 +591,6 @@ func TestBotTaskWorktreeIsolationCheckpointDiffAndRollback(t *testing.T) {
 		t.Fatalf("expected clean worktree after rollback, got %q", wtStatusAfter)
 	}
 
-	// 2. Rollback with removeWorktree=true removes worktree directory and branch.
 	tk2, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:     "ops",
 		Prompt:    "edit again",
@@ -639,7 +615,6 @@ func TestBotTaskWorktreeIsolationCheckpointDiffAndRollback(t *testing.T) {
 		t.Fatalf("expected worktree branch %s removed", done2.WorktreeBranch)
 	}
 
-	// 3. TempDir isolation creates isolated directory under <stateDir>/task-dirs/<taskId> and cleans up.
 	tkTmp, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:     "ops",
 		Prompt:    "temp-dir-job",
@@ -665,7 +640,6 @@ func TestBotTaskWorktreeIsolationCheckpointDiffAndRollback(t *testing.T) {
 		t.Fatalf("expected temp_dir removed after rollback")
 	}
 
-	// Verify errors.Is works cleanly with ErrTaskNotFound.
 	if _, err := h.GetTaskDiff(context.Background(), "nonexistent"); !errors.Is(err, state.ErrTaskNotFound) {
 		t.Fatalf("expected ErrTaskNotFound, got %v", err)
 	}
@@ -711,8 +685,6 @@ func TestSubtaskIsolationEnvBrowserSessionPromptsAndRemoteRipple(t *testing.T) {
 		_ = os.MkdirAll(cfg.Bots[1].Workspace, 0o755)
 	})
 
-	// 1. Two parallel local worktree workers get SkipWorkspaceWrites=true, slim worker prompt,
-	// CLAUDE_CODE_DISABLE_AUTO_MEMORY=1, distinct per-task AGENT_BROWSER_SESSION, and clean git diff.
 	wt1, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:     "ops",
 		Kind:      state.TaskKindWorker,
@@ -803,7 +775,6 @@ func TestSubtaskIsolationEnvBrowserSessionPromptsAndRemoteRipple(t *testing.T) {
 		t.Fatalf("expected no PEBBLE.md / SystemPromptAppend for computer_use desktop task, got path=%q append=%q", oDesk.PlatformInstructionsPath, oDesk.SystemPromptAppend)
 	}
 
-	// Browser session isolation: parallel workers & routines get task-<id>; desktop keeps bot-<id>; overrides preserved.
 	if o1.ExtraEnv["AGENT_BROWSER_SESSION"] != "task-"+wt1.ID || o2.ExtraEnv["AGENT_BROWSER_SESSION"] != "task-"+wt2.ID || o1.ExtraEnv["AGENT_BROWSER_SESSION"] == o2.ExtraEnv["AGENT_BROWSER_SESSION"] {
 		t.Fatalf("expected distinct task-scoped AGENT_BROWSER_SESSION, got wt1=%q wt2=%q", o1.ExtraEnv["AGENT_BROWSER_SESSION"], o2.ExtraEnv["AGENT_BROWSER_SESSION"])
 	}
@@ -820,7 +791,6 @@ func TestSubtaskIsolationEnvBrowserSessionPromptsAndRemoteRipple(t *testing.T) {
 		t.Fatalf("expected req.ExtraEnv AGENT_BROWSER_SESSION preserved, got %q", oReqOv.ExtraEnv["AGENT_BROWSER_SESSION"])
 	}
 
-	// Auto-memory disable env injected on local task unless overridden in bot.Env.
 	if o1.ExtraEnv["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] != "1" {
 		t.Fatalf("expected CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 on local task, got %+v", o1.ExtraEnv)
 	}
@@ -828,7 +798,6 @@ func TestSubtaskIsolationEnvBrowserSessionPromptsAndRemoteRipple(t *testing.T) {
 		t.Fatalf("expected bot.Env CLAUDE_CODE_DISABLE_AUTO_MEMORY override respected, got %+v", oCustom.ExtraEnv)
 	}
 
-	// Worktree diff contains ONLY feature.txt (no CLAUDE.md / .claude/skills pollution).
 	diffRes, err := h.GetTaskDiff(context.Background(), wt1.ID)
 	if err != nil {
 		t.Fatalf("GetTaskDiff failed: %v", err)
@@ -837,7 +806,6 @@ func TestSubtaskIsolationEnvBrowserSessionPromptsAndRemoteRipple(t *testing.T) {
 		t.Fatalf("expected clean worktree diff with only feature.txt, got %+v", diffRes.Files)
 	}
 
-	// 2. Remote Ripple worker receives PEBBLE_TASK_KIND, PEBBLE_RIPPLE_*, CLAUDE_CODE_DISABLE_AUTO_MEMORY, and SkipWorkspaceWrites=true.
 	srv := startTestNodeWSServer(t, h, nil)
 	var (
 		remMu   sync.Mutex

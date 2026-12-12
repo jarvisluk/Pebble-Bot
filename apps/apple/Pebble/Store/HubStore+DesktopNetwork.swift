@@ -1,8 +1,6 @@
 import Foundation
 
 extension HubStore {
-    // MARK: 节点与桌面
-
     func refreshNodes() async throws {
         guard !baseURL.isEmpty else { return }
         let d: NodesResp = try await callAPI("/api/nodes")

@@ -421,7 +421,6 @@ func (s *HTTPServer) handlePostRippleBoard(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
-	// Prevent sub-bot workers from spoofing coordinator/system/peer authorship or posting to foreign Ripples.
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.TaskID != "" {
 		t, err := s.hub.GetTask(p.TaskID)
 		if err != nil || strings.TrimSpace(t.RippleID) != strings.TrimSpace(rippleID) {

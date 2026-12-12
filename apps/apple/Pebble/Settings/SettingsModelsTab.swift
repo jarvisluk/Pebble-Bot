@@ -115,8 +115,6 @@ struct SettingsModelsTab: View {
             .onChange(of: botSnapshotKeys) { _, _ in syncDrafts() }
     }
 
-    // MARK: Section 1 - Defaults
-
     private var defaultsSection: some View {
         Section {
             VStack(alignment: .leading, spacing: 3) {
@@ -185,8 +183,6 @@ struct SettingsModelsTab: View {
             Text(hub.t("permDefaultModeDesc"))
         }
     }
-
-    // MARK: Section 2 - Bot Overrides
 
     private var botModelsSection: some View {
         Section(hub.t("botModelsSection")) {
@@ -267,8 +263,6 @@ struct SettingsModelsTab: View {
             }
         }
     }
-
-    // MARK: Actions & Sync
 
     private func sync() {
         guard hub.settings != nil else { return }

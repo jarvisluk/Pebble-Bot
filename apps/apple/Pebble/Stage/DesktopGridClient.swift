@@ -150,7 +150,6 @@ final class DesktopGridClient {
             sendSubscribe(targets: targets, maxDim: maxDim, maxFps: maxFps, over: ws)
         }
 
-        // 5s WS handshake connect timeout.
         let connectTimeoutNs = UInt64(DesktopSessionTiming.wsConnectTimeoutMs) * 1_000_000
         connectTimer = Task { [weak self] in
             try? await Task.sleep(nanoseconds: connectTimeoutNs)
@@ -158,7 +157,6 @@ final class DesktopGridClient {
             self.handleSocketLost(ws: ws, gen: gen)
         }
 
-        // 5s ping / 15s liveness watchdog.
         let pingIntervalNs = UInt64(DesktopSessionTiming.pingIntervalMs) * 1_000_000
         let pongTimeoutSec = Double(DesktopSessionTiming.pongTimeoutMs) / 1000.0
         heartbeatLoop = Task { [weak self] in

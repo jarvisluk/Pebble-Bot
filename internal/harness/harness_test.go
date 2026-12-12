@@ -11,8 +11,6 @@ import (
 	"bot-hub/internal/config"
 )
 
-// shellTestSem bounds concurrent #!/bin/sh mock harness tests so parallel runs
-// speed up internal/harness without saturating macOS exec/syspolicyd across sibling packages.
 var shellTestSem = make(chan struct{}, 4)
 
 func acquireShellSlot(t *testing.T) {
@@ -258,7 +256,6 @@ func TestClaudeHarnessMigratesLegacyClaudeMD(t *testing.T) {
 	h := NewClaudeHarness()
 	defer h.Close()
 
-	// 1. Legacy CLAUDE.md bridge migrates to @_shared/PEBBLE.md and passes "pebble" in --mcp-config.
 	wsLegacy := filepath.Join(tmp, "ws-legacy")
 	if err := os.MkdirAll(wsLegacy, 0o755); err != nil {
 		t.Fatal(err)
@@ -293,7 +290,6 @@ func TestClaudeHarnessMigratesLegacyClaudeMD(t *testing.T) {
 		t.Fatalf("expected --mcp-config to register pebble MCP server, got:\n%s", argsRaw)
 	}
 
-	// 2. Custom CLAUDE.md must never be overwritten.
 	wsCustom := filepath.Join(tmp, "ws-custom")
 	if err := os.MkdirAll(wsCustom, 0o755); err != nil {
 		t.Fatal(err)
@@ -320,7 +316,6 @@ func TestClaudeHarnessMigratesLegacyClaudeMD(t *testing.T) {
 func TestClassifyError429Boundary(t *testing.T) {
 	t.Parallel()
 
-	// Arbitrary occurrences of "429" must NOT be misclassified as usage_limit.
 	nonLimit := []string{
 		"syntax error on line 429 of server.go",
 		"processed 429 items before crash",
@@ -336,7 +331,6 @@ func TestClassifyError429Boundary(t *testing.T) {
 		}
 	}
 
-	// Genuine HTTP/API 429 signals MUST classify as ErrorKindUsageLimit.
 	limit := []string{
 		"HTTP/2 429",
 		"upstream returned status_code=429",

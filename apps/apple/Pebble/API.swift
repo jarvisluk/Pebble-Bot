@@ -65,7 +65,6 @@ func errText(_ error: Error, _ fallback: String) -> String {
         }
         return e.message.isEmpty ? fallback : e.message
     }
-    // 系统网络错误的文案语言跟随系统，不一定与 App 语言一致，统一用自己的文案。
     if let u = error as? URLError {
         switch u.code {
         case .timedOut: return L.t("netTimeout")
@@ -92,7 +91,6 @@ func projectErrText(_ error: Error, fallback: String? = nil) -> String {
     return errText(error, resolvedFallback)
 }
 
-/// 路径段编码（与 encodeURIComponent 一致）。
 func enc(_ s: String) -> String {
     var allowed = CharacterSet.alphanumerics
     allowed.insert(charactersIn: "-_.!~*'()")
@@ -106,7 +104,6 @@ struct NormalizedAddress {
     var isTailscale: Bool
 }
 
-/// 拆出 `#token=`，tailcat:// 与 tailscale:// 原样保留，其余补 http:// 并去掉末尾斜杠。
 func normalizeAddress(_ raw: String) -> NormalizedAddress {
     let trimmed = raw
         .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -167,7 +164,6 @@ func buildPairingLink(_ baseLink: String, token: String) -> String? {
     return "\(base)#token=\(encoded)"
 }
 
-/// 独立于系统共享 Cookie 存储的 HTTP 会话，避免本机多端口或模式切换时残留的 `bot_hub_token` Cookie 污染请求。
 let hubAPISession: URLSession = {
     let cfg = URLSessionConfiguration.default
     cfg.httpShouldSetCookies = false
@@ -177,7 +173,6 @@ let hubAPISession: URLSession = {
     return URLSession(configuration: cfg)
 }()
 
-/// 独立的 Ephemeral WebSocket 会话，不读写共享 Cookie、缓存与凭据存储。
 let hubWebSocketSession: URLSession = {
     let cfg = URLSessionConfiguration.ephemeral
     cfg.httpShouldSetCookies = false
@@ -188,8 +183,6 @@ let hubWebSocketSession: URLSession = {
     return URLSession(configuration: cfg)
 }()
 
-/// Lightweight per-task delegate so WebSocket clients observe HTTP 101 open and close events
-/// immediately for exact 5s connect / 4s first-frame watchdogs.
 final class HubWebSocketTaskDelegate: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
     private let onOpenHandler: @Sendable () -> Void
     private let onCloseHandler: (@Sendable (URLSessionWebSocketTask.CloseCode, String?) -> Void)?
@@ -424,8 +417,6 @@ struct APIClient {
         return try await call("/api/context-stats\(qs)")
     }
 
-    // MARK: - Project Git History Sync
-
     func rawEncodable<B: Encodable>(
         _ path: String,
         method: String = "POST",
@@ -530,7 +521,6 @@ struct APIClient {
     }
 }
 
-/// `/api/events` SSE：ready 事件表示在线，断开后按 1s 起、×1.8、上限 12s 重连，401 停止；支持 `?since=<seq>` 断点续传。
 final class EventStream {
     private var task: Task<Void, Never>?
 
@@ -622,11 +612,9 @@ final class EventStream {
     }
 }
 
-/// Go Tailcat 隧道（iOS 链接 cmd/libbothub c-archive；macOS 由 sidecar 管理）。
 enum Tunnel {
     #if os(iOS)
     static func start(link: String, token: String) async throws -> (url: String, token: String) {
-        // 先发一个普通请求触发 iOS「无线数据」授权弹窗，否则 Go 侧直连会被系统静默拦截。
         var probe = URLRequest(url: URL(string: "https://captive.apple.com/hotspot-detect.html")!)
         probe.httpMethod = "HEAD"
         probe.timeoutInterval = 5
@@ -711,7 +699,6 @@ enum Tunnel {
     #endif
 }
 
-/// 主机列表含访问口令：iOS 存 Keychain；macOS 存用户支持目录下 0600 文件，避免 ad-hoc 重建后钥匙串反复弹窗。
 enum SecureStore {
     #if os(iOS)
     private static let service = "local.bothub.apple"

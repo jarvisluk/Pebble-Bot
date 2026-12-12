@@ -121,8 +121,6 @@ internal fun readUriPayload(context: Context, uri: Uri, forceImage: Boolean): Pi
 
     var finalMime = resolvedMime
     var finalName = name
-    // Backend detects png/jpeg/gif/webp as images; transcode HEIC/BMP/TIFF to PNG so
-    // pasted or dropped platform images render and attach as true images.
     if (isImg && finalMime.lowercase(Locale.ROOT) !in webNativeImageMimes) {
         val decoded = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
         if (decoded != null) {
@@ -139,10 +137,6 @@ internal fun readUriPayload(context: Context, uri: Uri, forceImage: Boolean): Pi
     return PickedPayload(name = finalName, mime = finalMime, isImage = isImg, bytes = bytes)
 }
 
-/**
- * Checks only `primaryClipDescription` so Android 12+ does not display a spurious
- * "pasted from clipboard" toast when merely opening the `+` attachment menu.
- */
 internal fun hasClipboardAttachment(context: Context): Boolean {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
     val desc = cm.primaryClipDescription ?: return false
@@ -195,11 +189,6 @@ internal fun insertImageTokensIntoState(state: TextFieldState, startIndex: Int, 
     }
 }
 
-/**
- * Reads all URIs on IO while holding any [DragAndDropPermissions], releases the
- * permissions only AFTER reading completes, assigns deterministic `#N` image indices,
- * inserts `[Image #N]` at the current cursor selection, and uploads each payload.
- */
 internal fun enqueueAttachmentUris(
     scope: CoroutineScope,
     context: Context,

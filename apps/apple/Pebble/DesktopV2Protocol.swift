@@ -1,7 +1,5 @@
 import Foundation
 
-// MARK: - Wire Protocol v2 Constants & Types
-
 enum DesktopV2Wire {
     static let headerSize = 36
     static let version: UInt8 = 0x02
@@ -58,8 +56,6 @@ enum DesktopV2ParseError: Error, Equatable, Sendable {
     case trailingCodecConfigBytes(remaining: Int)
     case invalidAccessUnit
 }
-
-// MARK: - Fixed 36-Byte Big-Endian Frame Header
 
 struct DesktopV2FrameHeader: Equatable, Sendable {
     var ver: UInt8 = DesktopV2Wire.version
@@ -145,7 +141,7 @@ struct DesktopV2FrameHeader: Equatable, Sendable {
         out.append(codec.rawValue)
         out.append(flags.rawValue)
         appendUInt16BE(&out, streamEpoch)
-        appendUInt16BE(&out, 0) // encoders always write 0x0000 in reserved (offset 6..7)
+        appendUInt16BE(&out, 0)
         appendUInt64BE(&out, ptsUs)
         appendUInt32BE(&out, seq)
         appendUInt32BE(&out, payloadLen)
@@ -184,8 +180,6 @@ struct DesktopV2Packet: Equatable, Sendable {
         return out
     }
 }
-
-// MARK: - Explicit CodecConfig Payload (msgType = 0x01)
 
 struct DesktopV2ParamSet: Equatable, Sendable {
     var nalType: UInt8
@@ -265,8 +259,6 @@ struct DesktopV2CodecConfig: Equatable, Sendable {
         return out
     }
 
-    /// Validates that a `VideoFrame` payload consists of 1+ valid 4-byte BE length-prefixed NALUs
-    /// consuming the exact payload length without truncation or zero-length NALUs.
     static func validateAVCCAccessUnit(_ payload: Data) -> Bool {
         let end = payload.endIndex
         var cursor = payload.startIndex
@@ -282,8 +274,6 @@ struct DesktopV2CodecConfig: Equatable, Sendable {
         return count > 0
     }
 }
-
-// MARK: - Canonical Error Code & State i18n Mapper (Table 4.4)
 
 enum DesktopV2ErrorMapper {
     static let allErrorCodes: [String: String] = [
@@ -334,8 +324,6 @@ enum DesktopV2ErrorMapper {
     }
 }
 
-// MARK: - Canonical Local Target Resolution
-
 struct DesktopTargetDescriptor: Equatable, Sendable {
     var id: String
     var canonicalId: String?
@@ -370,8 +358,6 @@ enum DesktopTargetResolver {
     }
 }
 
-// MARK: - Unified 9-State Desktop Session FSM (§6.1)
-
 enum DesktopSessionTiming {
     static let wsConnectTimeoutMs: Int = 5_000
     static let firstFrameWatchdogMs: Int = 4_000
@@ -386,7 +372,6 @@ enum DesktopSessionTiming {
     static let maxTotalReconnects: Int = 5
     static let maxConsecutiveDecodeFailures: Int = 3
 
-    /// Computes jittered backoff delay in ms. `jitterUnit` in `[-1.0, 1.0]` enables deterministic tests.
     static func backoffDelayMs(attempt: Int, jitterUnit: Double? = nil) -> Int {
         let idx = min(max(0, attempt), reconnectBackoffMs.count - 1)
         let base = Double(reconnectBackoffMs[idx])
@@ -888,8 +873,6 @@ struct DesktopSessionFSM: Equatable, Sendable {
         }
     }
 }
-
-// MARK: - Big-Endian Binary Helpers
 
 private func readUInt16BE(_ data: Data, at offset: Data.Index) -> UInt16 {
     (UInt16(data[offset]) << 8) | UInt16(data[offset + 1])

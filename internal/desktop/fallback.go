@@ -340,7 +340,6 @@ function run(argv) {
 		if text == "" {
 			return nil
 		}
-		// System Events keystroke handles ASCII/IME cleanly via AppleScript without mutating the clipboard.
 		script := `on run argv
   tell application "System Events" to keystroke (item 1 of argv)
 end run`
@@ -387,16 +386,16 @@ function run(argv) {
 }`
 		var flags int64
 		if mods.Shift {
-			flags |= 1 << 17 // kCGEventFlagMaskShift
+			flags |= 1 << 17
 		}
 		if mods.Ctrl {
-			flags |= 1 << 18 // kCGEventFlagMaskControl
+			flags |= 1 << 18
 		}
 		if mods.Alt {
-			flags |= 1 << 19 // kCGEventFlagMaskAlternate
+			flags |= 1 << 19
 		}
 		if mods.Meta {
-			flags |= 1 << 20 // kCGEventFlagMaskCommand
+			flags |= 1 << 20
 		}
 		return exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", script, strconv.Itoa(code), strconv.FormatInt(flags, 10)).Run()
 
@@ -410,10 +409,7 @@ func macOSKeyCode(keyName, webCode string) (int, bool) {
 	return kc, ok
 }
 
-// macOSKeyCodeDetailed resolves a Web key name or KeyboardEvent.code to a macOS Carbon/HID
-// virtual keycode and reports whether the key character implies Shift (e.g., "!", "@", "{").
 func macOSKeyCodeDetailed(keyName, webCode string) (int, bool, bool) {
-	// Prefer explicit KeyboardEvent.code for physical keys when provided (handles left/right modifiers, digits, punctuation).
 	if code := strings.TrimSpace(webCode); code != "" {
 		if kc, ok := macOSKeyCodeByWebCode(code); ok {
 			return kc, false, true
@@ -423,7 +419,6 @@ func macOSKeyCodeDetailed(keyName, webCode string) (int, bool, bool) {
 	if keyName == " " {
 		return 0x31, false, true
 	}
-	// Check shifted ANSI punctuation characters before lowercasing.
 	switch trimmed {
 	case "!":
 		return 0x12, true, true
@@ -468,7 +463,6 @@ func macOSKeyCodeDetailed(keyName, webCode string) (int, bool, bool) {
 	case "~":
 		return 0x32, true, true
 	}
-	// Preserve uppercase single ASCII letter shift intent when no explicit webCode was given.
 	if len(trimmed) == 1 && trimmed[0] >= 'A' && trimmed[0] <= 'Z' && webCode == "" {
 		if kc, ok := macOSLetterKeyCode(trimmed[0] + ('a' - 'A')); ok {
 			return kc, false, true
@@ -506,7 +500,6 @@ func macOSKeyCodeDetailed(keyName, webCode string) (int, bool, bool) {
 		return 0x74, false, true
 	case "pagedown":
 		return 0x79, false, true
-	// Standalone modifiers
 	case "meta", "metaleft", "cmd", "command", "super", "os", "osleft":
 		return 0x37, false, true
 	case "metaright", "rightcommand", "osright":
@@ -527,7 +520,6 @@ func macOSKeyCodeDetailed(keyName, webCode string) (int, bool, bool) {
 		return 0x3E, false, true
 	case "fn", "function":
 		return 0x3F, false, true
-	// Digits 0-9
 	case "0":
 		return 0x1D, false, true
 	case "1":
@@ -548,7 +540,6 @@ func macOSKeyCodeDetailed(keyName, webCode string) (int, bool, bool) {
 		return 0x1C, false, true
 	case "9":
 		return 0x19, false, true
-	// ANSI unshifted punctuation
 	case "=":
 		return 0x18, false, true
 	case "-":
@@ -571,7 +562,6 @@ func macOSKeyCodeDetailed(keyName, webCode string) (int, bool, bool) {
 		return 0x2F, false, true
 	case "`":
 		return 0x32, false, true
-	// Function keys F1-F20
 	case "f1":
 		return 0x7A, false, true
 	case "f2":

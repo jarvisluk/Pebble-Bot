@@ -30,9 +30,9 @@ const (
 	llamaServerStartupTimeout     = 45 * time.Second
 	llamaServerStopGraceTimeout   = 3 * time.Second
 	localEmbedProgressThrottle    = 250 * time.Millisecond
-	maxLocalEmbedArchiveFileBytes = 256 << 20 // 256 MiB safety cap per extracted file
-	maxLocalEmbedDownloadBytes    = 2 << 30   // 2 GiB absolute upper bound on single download
-	defaultLocalEmbedDownloadCap  = 1 << 30   // 1 GiB fallback cap when expected size is unknown
+	maxLocalEmbedArchiveFileBytes = 256 << 20
+	maxLocalEmbedDownloadBytes    = 2 << 30
+	defaultLocalEmbedDownloadCap  = 1 << 30
 	localEmbedDownloadTimeout     = 30 * time.Minute
 )
 
@@ -43,7 +43,6 @@ var (
 	ErrLocalEmbedNotReady    = errors.New("local embedding model or runtime is not installed")
 )
 
-// LocalEmbedPreset defines a pinned, SHA256-verified GGUF embedding model.
 type LocalEmbedPreset struct {
 	ID          string
 	Name        string
@@ -54,14 +53,14 @@ type LocalEmbedPreset struct {
 	Dims        int
 	ContextLen  int
 	BatchSize   int
-	Pooling     string // "" (default mean) | "last"
+	Pooling     string
 	Recommended bool
 }
 
 type llamaRuntimeAsset struct {
 	Platform string
 	Archive  string
-	Format   string // "tar.gz" | "zip"
+	Format   string
 	Size     int64
 	SHA256   string
 }
@@ -140,14 +139,12 @@ var llamaRuntimeAssets = map[string]llamaRuntimeAsset{
 	},
 }
 
-// LocalEmbedPresets returns a copy of the curated local GGUF embedding presets.
 func LocalEmbedPresets() []LocalEmbedPreset {
 	out := make([]LocalEmbedPreset, len(localEmbedPresetCatalog))
 	copy(out, localEmbedPresetCatalog)
 	return out
 }
 
-// FindLocalEmbedPreset resolves a local embedding preset by ID (defaults when empty).
 func FindLocalEmbedPreset(id string) (LocalEmbedPreset, bool) {
 	id = strings.ToLower(strings.TrimSpace(id))
 	if id == "" {
@@ -161,8 +158,6 @@ func FindLocalEmbedPreset(id string) (LocalEmbedPreset, bool) {
 	return LocalEmbedPreset{}, false
 }
 
-// LocalLlamaManager manages on-demand installation, lazy startup, and idle
-// auto-unloading of a local llama-server embedding runtime.
 type LocalLlamaManager struct {
 	rootDir string
 
@@ -172,9 +167,8 @@ type LocalLlamaManager struct {
 	closeCancel   context.CancelFunc
 	idleTimeout   time.Duration
 	onChange      func(LocalEmbedStatus)
-	activeModelID string // active configured model ID for Status reporting
+	activeModelID string
 
-	// Process lifecycle
 	procMu       sync.Mutex
 	cmd          *exec.Cmd
 	procDone     chan struct{}
@@ -186,14 +180,12 @@ type LocalLlamaManager struct {
 	idleTimerGen uint64
 	lastUsedAt   time.Time
 
-	// Install / uninstall lifecycle
 	installCancel context.CancelFunc
 	installWG     sync.WaitGroup
 	installState  *LocalEmbedInstallState
 	uninstalling  bool
 	lastEmitAt    time.Time
 
-	// Testability hooks (zero-cost defaults in production)
 	httpClient          *http.Client
 	maxDownloadBytes    int64
 	allowPrivateHosts   bool
@@ -207,7 +199,6 @@ type LocalLlamaManager struct {
 	beforeRemoveHook    func()
 }
 
-// NewLocalLlamaManager creates a manager storing runtime and GGUF files under rootDir.
 func NewLocalLlamaManager(rootDir string) *LocalLlamaManager {
 	closeCtx, closeCancel := context.WithCancel(context.Background())
 	transport := &http.Transport{
@@ -235,7 +226,6 @@ func NewLocalLlamaManager(rootDir string) *LocalLlamaManager {
 	}
 }
 
-// SetOnChange registers a callback fired on install progress and process state transitions.
 func (m *LocalLlamaManager) SetOnChange(fn func(LocalEmbedStatus)) {
 	if m == nil {
 		return
@@ -245,7 +235,6 @@ func (m *LocalLlamaManager) SetOnChange(fn func(LocalEmbedStatus)) {
 	m.mu.Unlock()
 }
 
-// SetConfig updates idle timeout and active configured model ID used in status reports.
 func (m *LocalLlamaManager) SetConfig(activeModelID string, idleTimeoutSec int) {
 	if m == nil {
 		return
@@ -299,7 +288,6 @@ func (m *LocalLlamaManager) modelFilePath(preset LocalEmbedPreset) string {
 	return filepath.Join(m.modelsDir(), preset.Filename)
 }
 
-// IsRuntimeInstalled reports whether the managed llama-server binary exists on disk.
 func (m *LocalLlamaManager) IsRuntimeInstalled() bool {
 	if m == nil || m.rootDir == "" {
 		return false
@@ -308,7 +296,6 @@ func (m *LocalLlamaManager) IsRuntimeInstalled() bool {
 	return err == nil && !info.IsDir() && info.Size() > 0
 }
 
-// IsModelInstalled reports whether both the runtime and the given preset GGUF exist on disk.
 func (m *LocalLlamaManager) IsModelInstalled(modelID string) bool {
 	if m == nil || !m.IsRuntimeInstalled() {
 		return false
@@ -329,7 +316,6 @@ func (m *LocalLlamaManager) isModelFilePresent(preset LocalEmbedPreset) bool {
 	return err == nil && !info.IsDir() && info.Size() > 0
 }
 
-// Status returns the current runtime, process, install progress, and preset model states.
 func (m *LocalLlamaManager) Status(activeModelID string) LocalEmbedStatus {
 	if m == nil {
 		return LocalEmbedStatus{IdleTimeoutSec: DefaultLocalEmbedIdleSec, Models: []LocalEmbedModelInfo{}}
@@ -401,8 +387,6 @@ func (m *LocalLlamaManager) emitStatus(force bool) {
 	cb(m.Status(""))
 }
 
-// StartInstall downloads llama-server (if missing) and the requested GGUF preset
-// asynchronously, verifying SHA256 before committing files into place.
 func (m *LocalLlamaManager) StartInstall(baseCtx context.Context, modelID, mirrorURL string, onDone func(modelID string, err error)) (LocalEmbedStatus, error) {
 	if m == nil || m.rootDir == "" {
 		return LocalEmbedStatus{}, ErrLocalEmbedUnsupported
@@ -493,7 +477,6 @@ func (m *LocalLlamaManager) StartInstall(baseCtx context.Context, modelID, mirro
 	return m.Status(""), nil
 }
 
-// CancelInstall aborts an in-flight download if one is active.
 func (m *LocalLlamaManager) CancelInstall() bool {
 	if m == nil {
 		return false
@@ -690,7 +673,6 @@ func (m *LocalLlamaManager) extractRuntimeArchive(archivePath, format string) er
 		return err
 	}
 
-	// Clear macOS quarantine attribute best-effort so Gatekeeper does not block execution.
 	if runtime.GOOS == "darwin" {
 		_ = exec.Command("xattr", "-dr", "com.apple.quarantine", stageDir).Run()
 	}
@@ -719,8 +701,6 @@ func shouldExtractRuntimeFile(base string) bool {
 	return false
 }
 
-// Uninstall removes an installed model GGUF (and optionally the runtime binary if requested
-// or no models remain), stopping the managed server first if necessary.
 func (m *LocalLlamaManager) Uninstall(modelID string, removeRuntime bool) (LocalEmbedStatus, error) {
 	if m == nil || m.rootDir == "" {
 		return LocalEmbedStatus{}, ErrLocalEmbedUnsupported
@@ -788,8 +768,6 @@ func (m *LocalLlamaManager) Uninstall(modelID string, removeRuntime bool) (Local
 	return m.Status(""), nil
 }
 
-// EnsureEndpoint lazily starts llama-server for modelID (or reuses the warm process)
-// and resets the idle auto-unload timer.
 func (m *LocalLlamaManager) EnsureEndpoint(ctx context.Context, modelID string) (string, error) {
 	ep, release, err := m.AcquireEndpoint(ctx, modelID)
 	if err != nil {
@@ -799,8 +777,6 @@ func (m *LocalLlamaManager) EnsureEndpoint(ctx context.Context, modelID string) 
 	return ep, nil
 }
 
-// AcquireEndpoint lazily starts llama-server for modelID (or reuses the warm process)
-// and holds an active-request lease until the returned release function is called.
 func (m *LocalLlamaManager) AcquireEndpoint(ctx context.Context, modelID string) (string, func(), error) {
 	if m == nil {
 		return "", nil, ErrLocalEmbedNotReady
@@ -828,7 +804,6 @@ func (m *LocalLlamaManager) AcquireEndpoint(ctx context.Context, modelID string)
 	if m.cmd != nil && m.procDone != nil && m.runningModel == preset.ID && m.endpoint != "" {
 		select {
 		case <-m.procDone:
-			// Process exited unexpectedly; fall through and restart.
 			m.clearProcStateLocked()
 		default:
 			gen := m.procGen
@@ -844,7 +819,6 @@ func (m *LocalLlamaManager) AcquireEndpoint(ctx context.Context, modelID string)
 	afterHealth := m.afterHealthHook
 	m.mu.Unlock()
 
-	// Stop any previous model before launching the requested preset.
 	m.stopServerLocked()
 
 	port, err := reserveLoopbackPort()
@@ -1109,7 +1083,6 @@ func (m *LocalLlamaManager) clearProcStateLocked() {
 	m.endpoint = ""
 }
 
-// StopServer gracefully terminates the running llama-server to release memory immediately.
 func (m *LocalLlamaManager) StopServer() bool {
 	if m == nil {
 		return false
@@ -1136,7 +1109,6 @@ func (m *LocalLlamaManager) stopServerLocked() bool {
 	return true
 }
 
-// Close cancels any active download or startup wait and terminates any running llama-server child process.
 func (m *LocalLlamaManager) Close() {
 	if m == nil {
 		return

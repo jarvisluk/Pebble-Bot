@@ -49,13 +49,11 @@ func TestUpdateDeleteBotAndSharedUserMD(t *testing.T) {
 	h := New(cfg, store, msgStore, reg)
 	defer h.Close()
 
-	// Empty name should fail
 	empty := "   "
 	if _, err := h.UpdateBot("a", BotUpdate{Name: &empty}); err == nil {
 		t.Fatal("expected error for empty bot name")
 	}
 
-	// Update name, description, and instructions
 	newName := "Bot Alpha"
 	newDesc := "Updated description"
 	newInst := "# Alpha\nFollow strict rules."
@@ -71,7 +69,6 @@ func TestUpdateDeleteBotAndSharedUserMD(t *testing.T) {
 		t.Fatalf("unexpected instructions: %q, err=%v", detail.Instructions, err)
 	}
 
-	// Shared USER.md read/write
 	if err := h.SetSharedUserMD("Prefer concise Chinese replies."); err != nil {
 		t.Fatalf("SetSharedUserMD failed: %v", err)
 	}
@@ -79,7 +76,6 @@ func TestUpdateDeleteBotAndSharedUserMD(t *testing.T) {
 		t.Fatalf("SharedUserMD = %q", got)
 	}
 
-	// DeleteBot removes b from hub and config while preserving its workspace
 	wsB := h.BotWorkspace("b")
 	if err := h.DeleteBot("b"); err != nil {
 		t.Fatalf("DeleteBot(b) failed: %v", err)
@@ -102,7 +98,6 @@ func TestUpdateDeleteBotAndSharedUserMD(t *testing.T) {
 		t.Fatalf("unexpected bots on disk after delete: %+v", diskCfg.Bots)
 	}
 
-	// Deleting the last remaining bot must fail
 	if err := h.DeleteBot("a"); err == nil {
 		t.Fatal("expected error when deleting the last bot")
 	}
@@ -160,7 +155,6 @@ func TestBotAvatarAndColorCreateUpdatePersist(t *testing.T) {
 		t.Fatalf("unexpected updated avatar/color: %+v", upd)
 	}
 
-	// Reload from disk to verify persistence.
 	reloaded, _, err := config.Load(tmp, cfgPath)
 	if err != nil {
 		t.Fatal(err)
@@ -176,7 +170,6 @@ func TestBotAvatarAndColorCreateUpdatePersist(t *testing.T) {
 		t.Fatalf("expected persisted avatar/color in bots.json, got %+v", found)
 	}
 
-	// Resetting to empty restores default.
 	cleared, err := h.UpdateBot("beta", BotUpdate{Avatar: ptr(""), Color: ptr("")})
 	if err != nil {
 		t.Fatalf("UpdateBot clear failed: %v", err)
@@ -262,7 +255,6 @@ func TestDeleteBotCleansRipplesTargetWorktreeAndCleanWorktrees(t *testing.T) {
 		t.Fatalf("DeleteBot(drop): %v", err)
 	}
 
-	// Active Ripple must be cancelled and TargetWorktreePath removed while TargetBranch stays intact.
 	rAfter, err := h.GetRipple(r.ID)
 	if err != nil || rAfter.Status != state.RippleStatusCancelled || rAfter.TargetWorktreePath != "" || rAfter.TargetBranch != "feat/keep-after-delete" {
 		t.Fatalf("unexpected ripple after DeleteBot: %+v err=%v", rAfter, err)
@@ -274,7 +266,6 @@ func TestDeleteBotCleansRipplesTargetWorktreeAndCleanWorktrees(t *testing.T) {
 		t.Fatalf("expected TargetBranch preserved after DeleteBot: %v (%s)", err, string(out))
 	}
 
-	// Waiting members settled to cancelled; clean worktree pruned; dirty worktree preserved!
 	cleanAfter, _ := h.GetTask(cleanM[0].ID)
 	dirtyAfter, _ := h.GetTask(dirtyM[0].ID)
 	if cleanAfter.Status != state.TaskStatusCancelled || dirtyAfter.Status != state.TaskStatusCancelled {

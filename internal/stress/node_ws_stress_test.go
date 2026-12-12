@@ -156,10 +156,10 @@ func (m *mockWSNode) Close() {
 func TestNodeRegistryWSRPCAuthAndFuzzStress(t *testing.T) {
 	heavy := isHeavy()
 	const (
-		adminToken   = "stress-node-admin-token"
-		plainDevTok  = "stress-dev-plain-token"
-		hashDevTok   = "stress-dev-hash-token"
-		revokedTok   = "stress-dev-revoked-token"
+		adminToken  = "stress-node-admin-token"
+		plainDevTok = "stress-dev-plain-token"
+		hashDevTok  = "stress-dev-hash-token"
+		revokedTok  = "stress-dev-revoked-token"
 	)
 	nodeCount := 4
 	rpcWorkers := 12
@@ -228,10 +228,8 @@ func TestNodeRegistryWSRPCAuthAndFuzzStress(t *testing.T) {
 	wsURL := "ws" + strings.TrimPrefix(iso.BaseURL, "http") + "/api/nodes/ws"
 	httpClient, httpTr := newIsolatedHTTPClient(5*time.Second, rpcWorkers*2)
 
-	// Phase 1: Auth boundary & malformed/oversized/spoofed WS & HTTP fuzzing.
 	var fuzzChecked atomic.Int64
 
-	// 1a. Unauthenticated WS dial must return 401.
 	{
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_, resp, err := websocket.Dial(ctx, wsURL, nil)
@@ -241,7 +239,6 @@ func TestNodeRegistryWSRPCAuthAndFuzzStress(t *testing.T) {
 			t.Fatalf("unauth WS dial: err=%v resp=%v, want 401", err, resp)
 		}
 	}
-	// 1b. Revoked device token must return 401.
 	{
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
@@ -253,7 +250,6 @@ func TestNodeRegistryWSRPCAuthAndFuzzStress(t *testing.T) {
 			t.Fatalf("revoked device token WS dial: err=%v resp=%v, want 401", err, resp)
 		}
 	}
-	// 1c. Node-scoped token must be rejected on admin endpoints.
 	for _, path := range []string{"/api/bots", "/api/settings"} {
 		req, _ := http.NewRequest(http.MethodGet, iso.BaseURL+path, nil)
 		req.Header.Set("Authorization", "Bearer "+plainDevTok)
@@ -267,7 +263,6 @@ func TestNodeRegistryWSRPCAuthAndFuzzStress(t *testing.T) {
 			t.Fatalf("node-scoped token GET %s status=%d, want 401", path, resp.StatusCode)
 		}
 	}
-	// 1d. Device token spoofing a different nodeID in FrameHello must be rejected.
 	{
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
@@ -295,7 +290,6 @@ func TestNodeRegistryWSRPCAuthAndFuzzStress(t *testing.T) {
 		}
 	}
 
-	// Phase 2: Spin up real mock WS nodes (steady pool + churn pool + device-token bound nodes).
 	rootCtx, cancelRoot := context.WithCancel(context.Background())
 	defer cancelRoot()
 
@@ -304,7 +298,6 @@ func TestNodeRegistryWSRPCAuthAndFuzzStress(t *testing.T) {
 	var activeNodesMu sync.Mutex
 	activeNodes := make(map[string]*mockWSNode)
 
-	// Connect device-token bound nodes too.
 	for _, spec := range []struct{ id, tok string }{
 		{"dev-plain-node", plainDevTok},
 		{"dev-hash-node", hashDevTok},
@@ -331,7 +324,6 @@ func TestNodeRegistryWSRPCAuthAndFuzzStress(t *testing.T) {
 		}
 	}
 
-	// Confirm all nodes appear connected in Registry.
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		allOK := true
@@ -347,7 +339,6 @@ func TestNodeRegistryWSRPCAuthAndFuzzStress(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 
-	// Phase 3: Concurrent RPC load + disconnect/reconnect churn + concurrent fuzz burst!
 	var (
 		rpcDirectLat    = newLatencyRecorder(rpcWorkers * rpcIters)
 		rpcHTTPLat      = newLatencyRecorder(rpcWorkers * rpcIters)
@@ -364,7 +355,6 @@ func TestNodeRegistryWSRPCAuthAndFuzzStress(t *testing.T) {
 	start := time.Now()
 	var wg sync.WaitGroup
 
-	// 3a. Steady-node high-concurrency RPC callers (Registry.Call + HTTP POST /api/nodes/{id}/call).
 	for w := range rpcWorkers {
 		wg.Add(1)
 		go func(worker int) {
@@ -412,7 +402,6 @@ func TestNodeRegistryWSRPCAuthAndFuzzStress(t *testing.T) {
 		}(w)
 	}
 
-	// 3b. Rapid disconnect/reconnect churn on churnIDs while calls hit them concurrently.
 	churnDone := make(chan struct{})
 	var churnLoadWG sync.WaitGroup
 	for _, cid := range churnIDs {
@@ -463,7 +452,6 @@ func TestNodeRegistryWSRPCAuthAndFuzzStress(t *testing.T) {
 		}
 	}()
 
-	// 3c. Concurrent WS & HTTP fuzz burst (malformed frames, invalid node IDs, oversized frame, spoofed HTTP results).
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -490,7 +478,6 @@ func TestNodeRegistryWSRPCAuthAndFuzzStress(t *testing.T) {
 			}
 			fcancel()
 
-			// HTTP malformed / spoofed /api/nodes/result boundary check.
 			if i%3 == 0 {
 				badRes := []byte(`{"callId":"nonexistent","nodeId":"ws-node-01","ok":true}`)
 				req, _ := http.NewRequest(http.MethodPost, iso.BaseURL+"/api/nodes/result", bytes.NewReader(badRes))
@@ -519,7 +506,6 @@ func TestNodeRegistryWSRPCAuthAndFuzzStress(t *testing.T) {
 			}
 		}
 
-		// Oversized WS frame (> 16 MiB server read limit) must close cleanly without panic or OOM.
 		octx, ocancel := context.WithTimeout(rootCtx, 5*time.Second)
 		conn, _, err := websocket.Dial(octx, wsURL, &websocket.DialOptions{
 			HTTPHeader: http.Header{"Authorization": []string{"Bearer " + adminToken}},
@@ -541,7 +527,6 @@ func TestNodeRegistryWSRPCAuthAndFuzzStress(t *testing.T) {
 	churnLoadWG.Wait()
 	elapsed := time.Since(start)
 
-	// Clean teardown: close mock nodes, shut down HTTP server, close Hub, check goroutines & memory.
 	cancelRoot()
 	activeNodesMu.Lock()
 	for id, n := range activeNodes {

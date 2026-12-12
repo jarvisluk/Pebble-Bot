@@ -169,10 +169,6 @@ private func isSameHTTPOrigin(_ a: URLComponents, _ b: URLComponents) -> Bool {
     return true
 }
 
-/// Resolves an API request path against `base` while preventing authority/userinfo
-/// injection (`@attacker.example/x`, `.attacker.example/x`, `//attacker.example/x`)
-/// and enforcing identical scheme/host/effective-port with empty userinfo before
-/// attaching `Authorization: Bearer`.
 func resolveAPIRequestTarget(
     base: String,
     path: String,
@@ -303,7 +299,6 @@ struct DeepLinkRoute: Equatable, Sendable {
               !host.isEmpty else {
             return false
         }
-        // Reject scheme-like prefixes such as `javascript:alert(1)` or `tel:123` where `:` is not a valid host:port.
         if base.contains(":"), !base.hasPrefix("[") {
             let blockedPrefixes: Set<String> = ["javascript", "data", "file", "mailto", "tel", "sms", "smb", "ssh", "about", "vbscript"]
             if blockedPrefixes.contains(host.lowercased()) {
@@ -372,8 +367,6 @@ struct DeepLinkRoute: Equatable, Sendable {
         }
     }
 
-    /// Converts a buffered cold-launch `.interrupt` route into a confirmation payload
-    /// without mutating theme/lang prior to explicit user confirmation.
     static func pendingInterrupt(from route: DeepLinkRoute) -> PendingDeepLinkInterrupt? {
         guard case let .interrupt(botId) = route.action else { return nil }
         let trimmed = botId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -381,9 +374,6 @@ struct DeepLinkRoute: Equatable, Sendable {
         return PendingDeepLinkInterrupt(botId: trimmed, theme: route.theme, lang: route.lang)
     }
 
-    /// On macOS, Stage (`router.desktop`) renders inline in the window while sheets present
-    /// above it, so SheetHost must host confirmation alerts even when Stage is open.
-    /// On iOS, `router.desktop` is presented as a `.fullScreenCover` which hosts alerts itself.
     static func shouldPresentConfirmationOnSheet(macStage: Bool, hasDesktop: Bool) -> Bool {
         macStage || !hasDesktop
     }
@@ -582,9 +572,6 @@ struct RegressionLaunchConfig: Equatable, Sendable {
         self.ackFile = ackFile
     }
 
-    /// Validates that a URL string is strictly an HTTP loopback origin with an explicit port:
-    /// `http://127.0.0.1:<port>`, `http://localhost:<port>`, or `http://[::1]:<port>`.
-    /// Rejects non-HTTP schemes, non-loopback hosts, userinfo, paths, queries, fragments, or missing/invalid ports.
     static func validateLoopbackURL(_ raw: String?) -> String? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty else {
@@ -617,9 +604,6 @@ struct RegressionLaunchConfig: Equatable, Sendable {
         }
     }
 
-    /// Validates a regression command/ack control file path.
-    /// Requires a clean absolute file path with no control characters or `..` traversal components.
-    /// `from(environment:)` already requires `PEBBLE_REGRESSION_URL` to be a valid loopback origin.
     static func validateControlFilePath(_ raw: String?) -> String? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty else {

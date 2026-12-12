@@ -80,7 +80,6 @@ test('parseHashRoute parses bot routes, panels, and URL-encoded bot IDs', () => 
     });
   }
 
-  // Unknown or empty panel falls back cleanly to 'chat'.
   assert.deepEqual(parseHashRoute('#/bot/assistant?panel=bogus'), {
     kind: 'bot',
     botId: 'assistant',
@@ -92,7 +91,6 @@ test('parseHashRoute parses bot routes, panels, and URL-encoded bot IDs', () => 
     panel: 'chat',
   });
 
-  // URL-encoded botId (spaces, slashes, special chars)
   assert.deepEqual(parseHashRoute('#/bot/my%20bot%2F1?panel=detail&theme=dark&lang=zh-cn'), {
     kind: 'bot',
     botId: 'my bot/1',
@@ -125,7 +123,6 @@ test('parseHashRoute parses settings root and all valid tabs', () => {
     });
   }
 
-  // Case-insensitive tab name
   assert.deepEqual(parseHashRoute('#/SETTINGS/Models?theme=DARK&lang=ZH-CN'), {
     kind: 'settings',
     tab: 'models',
@@ -169,7 +166,6 @@ test('parseHashRoute parses desktop and appearance routes with query params', ()
     kind: 'appearance',
     lang: 'system',
   });
-  // Invalid theme/lang values are ignored without rejecting the route.
   assert.deepEqual(parseHashRoute('#/appearance?theme=neon&lang=fr'), {
     kind: 'appearance',
   });
@@ -226,7 +222,6 @@ test('parseHashRoute parses bot Stage sub-tab params and kind inference', () => 
     }
   );
 
-  // Infer stageKind when kind is omitted.
   assert.deepEqual(parseHashRoute('#/bot/assistant?panel=stage&taskId=tsk_regress_parser'), {
     kind: 'bot',
     botId: 'assistant',
@@ -249,7 +244,6 @@ test('parseHashRoute parses bot Stage sub-tab params and kind inference', () => 
     path: 'src/app.ts',
   });
 
-  // Invalid kind falls back to inferred kind when an ID/path is present, else omitted.
   assert.deepEqual(parseHashRoute('#/bot/assistant?panel=stage&kind=bogus&taskId=tsk_1'), {
     kind: 'bot',
     botId: 'assistant',
@@ -263,7 +257,6 @@ test('parseHashRoute parses bot Stage sub-tab params and kind inference', () => 
     panel: 'stage',
   });
 
-  // Empty/whitespace stage params are ignored.
   assert.deepEqual(parseHashRoute('#/bot/assistant?panel=stage&taskId=%20&rippleId=&path=%20%20'), {
     kind: 'bot',
     botId: 'assistant',
@@ -319,7 +312,6 @@ test('parseHashRoute auto-promotes omitted panel to stage for Stage sub-tab para
     stageKind: 'new',
   });
 
-  // Unknown kind alone or scroll alone does NOT auto-promote to stage.
   assert.deepEqual(parseHashRoute('#/bot/assistant?kind=bogus'), {
     kind: 'bot',
     botId: 'assistant',
@@ -421,6 +413,5 @@ test('parseHashRoute never reads or exposes auth tokens from URL hash', () => {
     assert.equal(serialized.includes('k999'), false);
   }
 
-  // Native-only connect route is rejected on Web.
   assert.equal(parseHashRoute('#/connect?link=http://127.0.0.1:3789&token=secret'), null);
 });

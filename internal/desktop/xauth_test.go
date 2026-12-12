@@ -68,7 +68,6 @@ func TestEncodeXAuthority(t *testing.T) {
 		t.Fatalf("unexpected wild entry: %+v", entries[1])
 	}
 
-	// Empty hostname emits only FamilyWild entry.
 	rawNoHost := encodeXAuthority("", ":105", cookie)
 	noHostEntries := parseXAuthEntries(t, rawNoHost)
 	if len(noHostEntries) != 1 || noHostEntries[0].family != xauthFamilyWild || noHostEntries[0].num != "105" {

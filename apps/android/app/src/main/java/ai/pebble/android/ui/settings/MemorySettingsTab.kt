@@ -51,18 +51,15 @@ fun MemorySettingsTab(
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
 
-    // Card 1: _shared/USER.md
     var userMd by remember { mutableStateOf("") }
     var userMdTouched by remember { mutableStateOf(false) }
     var userMdSaving by remember { mutableStateOf(false) }
 
-    // Card 2: Global MEMORY.md
     var indexDoc by remember { mutableStateOf<MemoryIndexDoc?>(null) }
     var indexText by remember { mutableStateOf("") }
     var indexTouched by remember { mutableStateOf(false) }
     var indexSaving by remember { mutableStateOf(false) }
 
-    // Card 3: Settings & Maintenance
     var memStatus by remember { mutableStateOf<MemoryStatusResp?>(null) }
     var cfgCoexistence by remember { mutableStateOf("auto") }
     var cfgDisableClaudeAuto by remember { mutableStateOf(true) }
@@ -79,7 +76,6 @@ fun MemorySettingsTab(
     var cfgTouched by remember { mutableStateOf(false) }
     var prevLocalInstallActive by remember { mutableStateOf(false) }
 
-    // Card 4: Memory Items Browser
     var mem by remember { mutableStateOf<MemoryList?>(null) }
     var memScope by remember { mutableStateOf("global") }
     var memStatusFilter by remember { mutableStateOf("active") }
@@ -367,7 +363,6 @@ fun MemorySettingsTab(
         }
     }
 
-    // Card 1: _shared/USER.md
     SectionHeader(store.t("globalSharedMem"))
     SectionCard {
         Column(
@@ -407,7 +402,6 @@ fun MemorySettingsTab(
         }
     }
 
-    // Card 2: Global MEMORY.md
     SectionHeader(store.t("memIndexTitle"))
     SectionCard {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -427,7 +421,6 @@ fun MemorySettingsTab(
         }
     }
 
-    // Card 3: Pebble Memory Settings & Maintenance
     val liveBaseCfg = currentBaseCfg()
     val hasSavedEmbeddingApiKey = (liveBaseCfg?.embedding?.hasApiKey == true) || !liveBaseCfg?.embedding?.apiKey.isNullOrBlank()
     val liveLocalEmbedStatus = store.localEmbedStatus ?: memStatus?.localEmbed ?: memStatus?.semantic?.local ?: mem?.semantic?.local
@@ -555,7 +548,6 @@ fun MemorySettingsTab(
         },
     )
 
-    // Card 4: Pebble Native Memory Items Browser
     MemoryBrowserCard(
         store = store,
         mem = mem,

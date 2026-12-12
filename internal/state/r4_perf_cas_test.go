@@ -12,7 +12,6 @@ import (
 func TestReadDBPoolConcurrencyZeroBusyAndCleanClose(t *testing.T) {
 	t.Parallel()
 
-	// 1. :memory: store must fall back to the single writer DB.
 	memStore, err := NewStore("")
 	if err != nil {
 		t.Fatalf("NewStore(:memory:): %v", err)
@@ -25,7 +24,6 @@ func TestReadDBPoolConcurrencyZeroBusyAndCleanClose(t *testing.T) {
 		t.Fatalf("memStore.Close: %v", err)
 	}
 
-	// 2. File-backed store must open a distinct read-only WAL pool.
 	dbPath := filepath.Join(t.TempDir(), "hub.db")
 	store, err := NewStore(dbPath)
 	if err != nil {
@@ -37,12 +35,10 @@ func TestReadDBPoolConcurrencyZeroBusyAndCleanClose(t *testing.T) {
 		t.Fatal("expected file-backed store to have a dedicated non-nil ReadDB() pool")
 	}
 
-	// Verify ReadDB strictly rejects writes (mode=ro + query_only=ON).
 	if _, err := store.ReadDB().Exec(`INSERT INTO meta(key, value) VALUES ('ro_probe', 'fail')`); err == nil {
 		t.Fatal("expected write via ReadDB() to fail, but it succeeded")
 	}
 
-	// Seed baseline rows across tables.
 	botIDs := []string{"ro-bot-1", "ro-bot-2", "ro-bot-3", "ro-bot-4"}
 	for _, b := range botIDs {
 		if _, err := store.EnsureActiveSession(b, "mock", "m1"); err != nil {
@@ -65,7 +61,6 @@ func TestReadDBPoolConcurrencyZeroBusyAndCleanClose(t *testing.T) {
 		t.Fatalf("UpsertPushDevice: %v", err)
 	}
 
-	// 3. Heavy concurrent reader + writer stress across the separate pools.
 	var (
 		busyErrs  atomic.Int64
 		otherErrs atomic.Int64
@@ -86,7 +81,6 @@ func TestReadDBPoolConcurrencyZeroBusyAndCleanClose(t *testing.T) {
 	}
 
 	var wg sync.WaitGroup
-	// 4 writer goroutines
 	for w := range 4 {
 		wg.Add(1)
 		go func(wid int) {
@@ -125,7 +119,6 @@ func TestReadDBPoolConcurrencyZeroBusyAndCleanClose(t *testing.T) {
 		}(w)
 	}
 
-	// 16 concurrent reader goroutines hitting s.reader()
 	for r := range 16 {
 		wg.Add(1)
 		go func(rid int) {
@@ -177,7 +170,6 @@ func TestReadDBPoolConcurrencyZeroBusyAndCleanClose(t *testing.T) {
 		t.Fatalf("concurrent readDB stress errors: busy=%d other=%d sample=%s", busyErrs.Load(), otherErrs.Load(), sampleErr)
 	}
 
-	// Verify read-after-write visibility immediately via ReadDB.
 	marker := "unique_wal_visibility_marker_99182"
 	if _, err := store.AppendMessage(ChatMessage{BotID: botIDs[0], Role: "user", Text: marker}); err != nil {
 		t.Fatalf("AppendMessage marker: %v", err)
@@ -187,7 +179,6 @@ func TestReadDBPoolConcurrencyZeroBusyAndCleanClose(t *testing.T) {
 		t.Fatalf("expected immediate read-after-write visibility via ReadDB, got total=%d err=%v", res.Total, err)
 	}
 
-	// Clean and idempotent Close().
 	if err := store.Close(); err != nil {
 		t.Fatalf("first Close: %v", err)
 	}
@@ -220,7 +211,6 @@ func TestClearInvalidPushTokenCAS(t *testing.T) {
 		t.Fatalf("UpsertPushDevice: %v", err)
 	}
 
-	// Rotate all three tokens to v2.
 	if err := store.UpsertPushDevice(PushDevice{
 		DeviceID:               "dev-cas",
 		Platform:               "ios",
@@ -235,7 +225,6 @@ func TestClearInvalidPushTokenCAS(t *testing.T) {
 		t.Fatalf("SetPushActivityToken rotate: %v", err)
 	}
 
-	// 1. Stale CAS clears with v1 MUST NOT wipe freshly rotated v2 tokens.
 	if err := store.ClearInvalidPushToken("dev-cas", "push", "", "push-v1"); err != nil {
 		t.Fatalf("CAS push stale: %v", err)
 	}
@@ -245,7 +234,6 @@ func TestClearInvalidPushTokenCAS(t *testing.T) {
 	if err := store.ClearInvalidPushToken("dev-cas", "activity", "bot:alpha", "act-alpha-v1"); err != nil {
 		t.Fatalf("CAS activity stale: %v", err)
 	}
-	// Explicit empty expected token must also be a no-op (never accidentally wipe).
 	if err := store.ClearInvalidPushToken("dev-cas", "push", "", ""); err != nil {
 		t.Fatalf("CAS push empty expected: %v", err)
 	}
@@ -259,7 +247,6 @@ func TestClearInvalidPushTokenCAS(t *testing.T) {
 		t.Fatalf("stale CAS wiped rotated tokens: %+v", got)
 	}
 
-	// 2. Matching CAS clears MUST atomically clear only the matching field/key.
 	if err := store.ClearInvalidPushToken("dev-cas", "push", "", "push-v2"); err != nil {
 		t.Fatalf("CAS push match: %v", err)
 	}
@@ -284,7 +271,6 @@ func TestClearInvalidPushTokenCAS(t *testing.T) {
 		t.Fatalf("sibling activity token clobbered: %+v", got2.ActivityTokens)
 	}
 
-	// 3. Concurrent rotation vs stale CAS clears must preserve latest token cleanly.
 	if err := store.UpsertPushDevice(PushDevice{
 		DeviceID:  "dev-cas",
 		Platform:  "ios",
@@ -313,7 +299,6 @@ func TestClearInvalidPushTokenCAS(t *testing.T) {
 		t.Fatalf("concurrent stale CAS corrupted live tokens: %+v", got3)
 	}
 
-	// 4. Legacy 3-argument signature remains backwards-compatible and clears unconditionally.
 	if err := store.ClearInvalidPushToken("dev-cas", "push", ""); err != nil {
 		t.Fatalf("legacy 3-arg push clear: %v", err)
 	}
@@ -362,7 +347,6 @@ func TestGetOrCreateHostIDConcurrencyAndCacheCoherency(t *testing.T) {
 		t.Fatalf("meta sync_host_id = %q, want %q", meta, first)
 	}
 
-	// Explicit SetMeta("sync_host_id", ...) must refresh the in-memory cache immediately.
 	if err := store.SetMeta("sync_host_id", "override-host-01"); err != nil {
 		t.Fatalf("SetMeta override: %v", err)
 	}

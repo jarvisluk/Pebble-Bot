@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// 右侧工作面板 Inspector：仅保留无外框电脑屏幕实时预览、定时任务（Routines）与任务记录。
 struct BotDetailView: View {
     @Environment(HubStore.self) private var hub
     @Environment(Router.self) private var router

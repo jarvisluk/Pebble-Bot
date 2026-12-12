@@ -164,9 +164,6 @@ func formatAssistantContextFooter(msg: ChatMessage, hub: HubStore) -> String? {
         parts.append(hub.t("ctxMsgTokens", ["tokens": formatCompactTokens(ctx)]))
     }
 
-    // Strictly rely on server-computed Step-1 cacheHitRate; never fall back to
-    // cacheRead/ctx when nil (backend intentionally clears cacheHitRate on
-    // AggregatedOnly multi-step turns to avoid reporting fake intra-turn hits).
     if let rate = msg.cacheHitRate, rate.isFinite {
         let normalized = rate > 1.0 && rate <= 100.0 ? rate / 100.0 : rate
         if normalized > 0.005 {

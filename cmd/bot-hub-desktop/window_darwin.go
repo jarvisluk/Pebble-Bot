@@ -37,7 +37,6 @@ static void configureMacWindowNative(void *ptr) {
 import "C"
 import "unsafe"
 
-// configureMacWindow disables background drag interception so native window edge resizing stays smooth.
 func configureMacWindow(ptr unsafe.Pointer) {
 	if ptr != nil {
 		C.configureMacWindowNative(ptr)

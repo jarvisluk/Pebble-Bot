@@ -140,7 +140,6 @@ func TestCrossHarnessSwitchABAndABAWithGitWorkspace(t *testing.T) {
 	claudeH := &handoffFakeHarness{
 		kind: "claude",
 		onRun: func(_ context.Context, _ int, opts harness.RunOptions) (*harness.TurnResult, error) {
-			// Modify tracked file and create untracked file while claude is active.
 			if err := os.WriteFile(filepath.Join(wsPath, "app.go"), []byte("package main\n// updated by claude\n"), 0o644); err != nil {
 				return nil, err
 			}
@@ -154,7 +153,6 @@ func TestCrossHarnessSwitchABAndABAWithGitWorkspace(t *testing.T) {
 	h, ws := newCrossHarnessTestHub(t, codexH, claudeH)
 	wsPath = ws
 
-	// Initialize git repository in bot workspace so git status --short is available.
 	runHandoffTestGit(t, ws, "init")
 	if err := os.WriteFile(filepath.Join(ws, "app.go"), []byte("package main\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -162,7 +160,6 @@ func TestCrossHarnessSwitchABAndABAWithGitWorkspace(t *testing.T) {
 	runHandoffTestGit(t, ws, "add", "app.go")
 	runHandoffTestGit(t, ws, "commit", "--no-verify", "-m", "chore: initial commit")
 
-	// Turn 1 on codex.
 	if _, err := h.Send(context.Background(), "dev", "Design API for X", SendOptions{Source: "web"}); err != nil {
 		t.Fatalf("turn 1 codex failed: %v", err)
 	}
@@ -175,7 +172,6 @@ func TestCrossHarnessSwitchABAndABAWithGitWorkspace(t *testing.T) {
 		t.Fatalf("expected codex binding after turn 1, got ok=%v err=%v b=%+v", ok, err, bCodex1)
 	}
 
-	// Switch codex -> claude: logical session must stay active (no archive split).
 	claudeName := "claude"
 	stSwitchB, err := h.UpdateBot("dev", BotUpdate{Harness: &claudeName})
 	if err != nil {
@@ -186,7 +182,6 @@ func TestCrossHarnessSwitchABAndABAWithGitWorkspace(t *testing.T) {
 		t.Fatalf("expected continuous logical session on switch A->B, got %+v", stSwitchB)
 	}
 
-	// Turn 2 on claude (Case B: fresh native session + cross-harness seed of Turn 1).
 	if _, err := h.Send(context.Background(), "dev", "Implement the API now", SendOptions{Source: "web"}); err != nil {
 		t.Fatalf("turn 2 claude failed: %v", err)
 	}
@@ -207,7 +202,6 @@ func TestCrossHarnessSwitchABAndABAWithGitWorkspace(t *testing.T) {
 		t.Fatalf("expected continuous logical session after claude turn 2, got ok=%v sess=%+v", ok, sessAfterB)
 	}
 
-	// Switch claude -> codex: logical session restores codex native runtime_session_id.
 	codexName := "codex"
 	stSwitchA, err := h.UpdateBot("dev", BotUpdate{Harness: &codexName})
 	if err != nil {
@@ -218,7 +212,6 @@ func TestCrossHarnessSwitchABAndABAWithGitWorkspace(t *testing.T) {
 		t.Fatalf("expected codex runtime restored on switch B->A, got %+v", stSwitchA)
 	}
 
-	// Turn 3 on codex (Case A: resumes rt_codex_1 with ONLY delta from Turn 2 + changed files note).
 	if _, err := h.Send(context.Background(), "dev", "Review the implementation", SendOptions{Source: "web"}); err != nil {
 		t.Fatalf("turn 3 codex failed: %v", err)
 	}
@@ -241,7 +234,6 @@ func TestCrossHarnessSwitchABAndABAWithGitWorkspace(t *testing.T) {
 		t.Fatalf("expected workspace modified-files warning note in Case A delta, got:\n%s", p3)
 	}
 
-	// Turn 4 on codex (Case C: same harness, last_synced_seq already up to date -> zero overhead).
 	if _, err := h.Send(context.Background(), "dev", "Add changelog entry", SendOptions{Source: "web"}); err != nil {
 		t.Fatalf("turn 4 codex failed: %v", err)
 	}
@@ -253,7 +245,6 @@ func TestCrossHarnessSwitchABAndABAWithGitWorkspace(t *testing.T) {
 		t.Fatalf("expected Case C zero-overhead prompt on normal same-harness turn, got:\n%s", codexCalls[2].Prompt)
 	}
 
-	// Verify system switch notices stayed on the single continuous logical session ID.
 	msgs, err := h.Messages("dev", 50)
 	if err != nil {
 		t.Fatal(err)
@@ -284,7 +275,6 @@ func TestCrossHarnessDeltaHandoffNonGitMtimeNote(t *testing.T) {
 	claudeH := &handoffFakeHarness{
 		kind: "claude",
 		onRun: func(_ context.Context, _ int, opts harness.RunOptions) (*harness.TurnResult, error) {
-			// Ensure strictly newer mtime than Turn 1's binding UpdatedAt.
 			time.Sleep(15 * time.Millisecond)
 			if err := os.WriteFile(filepath.Join(wsPath, "draft.txt"), []byte("updated outside git\n"), 0o644); err != nil {
 				return nil, err
@@ -296,7 +286,6 @@ func TestCrossHarnessDeltaHandoffNonGitMtimeNote(t *testing.T) {
 	h, ws := newCrossHarnessTestHub(t, codexH, claudeH)
 	wsPath = ws
 
-	// Pre-existing file created before Turn 1 must NOT be flagged as modified after Turn 1.
 	if err := os.WriteFile(filepath.Join(ws, "existing.txt"), []byte("old\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -356,13 +345,11 @@ func TestCrossHarnessFatalResumeFallbackToSeed(t *testing.T) {
 
 	h, _ := newCrossHarnessTestHub(t, codexH, claudeH)
 
-	// Turn 1 on codex.
 	if _, err := h.Send(context.Background(), "dev", "Kick off codex", SendOptions{Source: "web"}); err != nil {
 		t.Fatal(err)
 	}
 	sess1, _ := h.store.Get("dev")
 
-	// Switch to claude -> Turn 2.
 	claudeName := "claude"
 	if _, err := h.UpdateBot("dev", BotUpdate{Harness: &claudeName}); err != nil {
 		t.Fatal(err)
@@ -371,7 +358,6 @@ func TestCrossHarnessFatalResumeFallbackToSeed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Switch back to codex -> Turn 3 hits stale resume error on rt_codex_stale, clears binding, retries as Case B!
 	codexName := "codex"
 	if _, err := h.UpdateBot("dev", BotUpdate{Harness: &codexName}); err != nil {
 		t.Fatal(err)
@@ -400,7 +386,6 @@ func TestCrossHarnessFatalResumeFallbackToSeed(t *testing.T) {
 		t.Fatalf("expected attempt 1 to retry cleanly as Case B with full logical session seed, got:\n%s", codexCalls[2].Prompt)
 	}
 
-	// Logical session must NOT have been archived, bindings updated cleanly, no duplicate user messages.
 	sessNow, ok := h.store.Get("dev")
 	if !ok || sessNow.ID != sess1.ID || sessNow.TurnCount != 3 || sessNow.RuntimeSessionID != "rt_codex_fresh" || h.store.ArchivedCount("dev") != 0 {
 		t.Fatalf("unexpected session after fallback: ok=%v sess=%+v archived=%d", ok, sessNow, h.store.ArchivedCount("dev"))
@@ -445,13 +430,11 @@ func TestCrossHarnessZeroTurnBounceAndExplicitReset(t *testing.T) {
 
 	h, _ := newCrossHarnessTestHub(t, codexH, claudeH)
 
-	// Turn 1 on codex.
 	if _, err := h.Send(context.Background(), "dev", "Pre-reset secret", SendOptions{Source: "web"}); err != nil {
 		t.Fatal(err)
 	}
 	sessBeforeReset, _ := h.store.Get("dev")
 
-	// Zero-turn bounce codex -> claude -> codex: Turn 2 resumes codex with ZERO delta overhead.
 	claudeName, codexName := "claude", "codex"
 	if _, err := h.UpdateBot("dev", BotUpdate{Harness: &claudeName}); err != nil {
 		t.Fatal(err)
@@ -467,7 +450,6 @@ func TestCrossHarnessZeroTurnBounceAndExplicitReset(t *testing.T) {
 		t.Fatalf("expected zero-turn bounce to resume cleanly without delta prefix, got %+v", calls[1])
 	}
 
-	// Explicit /reset archives logical session; next turn starts completely clean with no bindings carried over.
 	if _, existed, err := h.ResetSession("dev"); err != nil || !existed {
 		t.Fatalf("ResetSession: existed=%v err=%v", existed, err)
 	}
@@ -490,7 +472,6 @@ func TestCrossHarnessZeroTurnBounceAndExplicitReset(t *testing.T) {
 		t.Fatalf("expected only new session binding after /reset, got err=%v list=%+v", err, bindingsAfterReset)
 	}
 
-	// Switching to claude in the post-reset session must seed ONLY post-reset messages (no pre-reset leak).
 	if _, err := h.UpdateBot("dev", BotUpdate{Harness: &claudeName}); err != nil {
 		t.Fatal(err)
 	}
@@ -536,7 +517,6 @@ func TestMidFlightHarnessSwitchDoesNotClobberActiveSession(t *testing.T) {
 	}()
 	<-started
 
-	// Switch harness to claude while codex turn is still in flight.
 	claudeName := "claude"
 	if _, err := h.UpdateBot("dev", BotUpdate{Harness: &claudeName}); err != nil {
 		t.Fatalf("mid-flight UpdateBot failed: %v", err)
@@ -546,7 +526,6 @@ func TestMidFlightHarnessSwitchDoesNotClobberActiveSession(t *testing.T) {
 		t.Fatalf("in-flight codex turn failed: %v", err)
 	}
 
-	// Active session must still point to claude (not clobbered back to codex), while codex's binding was recorded.
 	sess, ok := h.store.Get("dev")
 	if !ok || sess.Harness != "claude" || sess.RuntimeSessionID != "" || sess.TurnCount != 1 {
 		t.Fatalf("expected active session to remain on claude after mid-flight switch, got ok=%v sess=%+v", ok, sess)
@@ -556,7 +535,6 @@ func TestMidFlightHarnessSwitchDoesNotClobberActiveSession(t *testing.T) {
 		t.Fatalf("expected in-flight codex binding saved, got ok=%v err=%v b=%+v", ok, err, bCodex)
 	}
 
-	// Next turn on claude receives the mid-flight codex turn via Case B seed.
 	if _, err := h.Send(context.Background(), "dev", "Follow up on claude", SendOptions{Source: "web"}); err != nil {
 		t.Fatalf("claude follow-up failed: %v", err)
 	}

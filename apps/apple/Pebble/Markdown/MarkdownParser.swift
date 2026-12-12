@@ -25,8 +25,6 @@ private let rxListTask = MarkdownText.compileRegex("^\\[[xX ]\\]\\s+")
 private let rxFootnoteDef = MarkdownText.compileRegex("^\\[\\^([^\\]]+)\\]:\\s*")
 
 extension MarkdownText {
-    // MARK: - Block Parser
-
     static func parse(_ src: String) -> [Block] {
         let cacheKey = src as NSString
         if let cached = parsedCache.object(forKey: cacheKey) {
@@ -55,7 +53,6 @@ extension MarkdownText {
             let line = lines[i]
             let t = line.trimmingCharacters(in: .whitespaces)
 
-            // 1. Fenced code block (``` or ~~~)
             if let fence = matchFenceStart(t) {
                 flushPara()
                 flushList()
@@ -74,7 +71,6 @@ extension MarkdownText {
                 continue
             }
 
-            // 2. Block math $$...$$
             if t.hasPrefix("$$") {
                 flushPara()
                 flushList()
@@ -103,7 +99,6 @@ extension MarkdownText {
                 continue
             }
 
-            // 3. <details>...</details> collapsible block
             if let dm = firstRange(rxDetailsOpen, in: t) {
                 var endLineIdx: Int? = nil
                 for k in i..<lines.count {
@@ -149,7 +144,6 @@ extension MarkdownText {
                 }
             }
 
-            // 4. Blank line
             if t.isEmpty {
                 flushPara()
                 flushList()
@@ -157,7 +151,6 @@ extension MarkdownText {
                 continue
             }
 
-            // 5. Headings H1–H6
             if let m = firstRange(rxHeading, in: t) {
                 flushPara()
                 flushList()
@@ -167,7 +160,6 @@ extension MarkdownText {
                 continue
             }
 
-            // 6. Horizontal rule
             if hasMatch(rxRule, in: t) {
                 flushPara()
                 flushList()
@@ -176,7 +168,6 @@ extension MarkdownText {
                 continue
             }
 
-            // 7. GFM Table
             if t.contains("|"), i + 1 < lines.count, let aligns = parseTableAlignments(lines[i + 1]) {
                 let headers = splitTableCells(line)
                 if !headers.isEmpty {
@@ -197,7 +188,6 @@ extension MarkdownText {
                 }
             }
 
-            // 8. Blockquote (supports multiline + nested >>)
             if t.hasPrefix(">") {
                 flushPara()
                 flushList()
@@ -218,7 +208,6 @@ extension MarkdownText {
                 continue
             }
 
-            // 9. List (ordered, unordered, task, indented)
             if let item = parseListLine(line) {
                 flushPara()
                 list.append(item)
@@ -226,7 +215,6 @@ extension MarkdownText {
                 continue
             }
 
-            // 10. Footnote definition [^id]: text
             if let fnMatch = parseFootnoteDef(t) {
                 flushPara()
                 flushList()
@@ -235,7 +223,6 @@ extension MarkdownText {
                 continue
             }
 
-            // 11. Standalone image line ![alt](url)
             if let img = parseStandaloneImage(t) {
                 flushPara()
                 flushList()

@@ -116,14 +116,12 @@ func TestSecretGuard(t *testing.T) {
 			if !errors.As(err, &secErr) || secErr.Code != "secret_detected" {
 				t.Fatalf("expected structured *SecretError, got %T %v", err, err)
 			}
-			// Never echo plaintext secret back in error message.
 			if strings.Contains(secErr.Error(), "1234567890") || strings.Contains(secErr.Error(), "AIzaSyD") {
 				t.Fatalf("error message leaked secret material: %s", secErr.Error())
 			}
 		})
 	}
 
-	// Placeholders and safe references must be allowed.
 	safeSamples := []string{
 		"Store API key in ~/.config/bwg/kiwivm.env (permissions 600).",
 		"Set api_key = YOUR_API_KEY_HERE before running tests.",
@@ -135,7 +133,6 @@ func TestSecretGuard(t *testing.T) {
 		}
 	}
 
-	// WriteIndex and Patch also enforce SecretGuard.
 	if _, err := ms.WriteIndex(ctx, ScopeGlobal, "", "ghp_1234567890abcdefghij1234567890abcd"); !errors.Is(err, ErrSecretDetected) {
 		t.Fatalf("expected WriteIndex to reject secret, got %v", err)
 	}
@@ -146,7 +143,6 @@ func TestCRUDIndexJailZeroChurnAndReindex(t *testing.T) {
 	ms, st, wsDir := newTestStore(t, Config{})
 	ctx := context.Background()
 
-	// Seed read-only _shared/USER.md and forbidden AGENTS.md.
 	if err := os.MkdirAll(filepath.Join(wsDir, "_shared"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +157,6 @@ func TestCRUDIndexJailZeroChurnAndReindex(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Create item.
 	res, err := ms.Save(ctx, SaveReq{
 		Scope:        ScopeBot,
 		BotID:        "assistant",
@@ -178,7 +173,6 @@ func TestCRUDIndexJailZeroChurnAndReindex(t *testing.T) {
 	itemID := res.Item.ID
 	absItemPath := filepath.Join(wsDir, filepath.FromSlash(res.Path))
 
-	// Patch: approve candidate -> active and pin.
 	active := StatusActive
 	pinTrue := true
 	patched, err := ms.Patch(ctx, itemID, PatchReq{Status: &active, Pin: &pinTrue})
@@ -186,7 +180,6 @@ func TestCRUDIndexJailZeroChurnAndReindex(t *testing.T) {
 		t.Fatalf("Patch failed: %+v err=%v", patched, err)
 	}
 
-	// Patch with empty Title + new Text derives Title from the new Text (not old body).
 	emptyTitle := ""
 	newText := "SQLite WAL Mode v2\nAlways keep SQLite in WAL mode with busy_timeout=5000."
 	patchedTitle, err := ms.Patch(ctx, itemID, PatchReq{Title: &emptyTitle, Text: &newText})
@@ -195,7 +188,6 @@ func TestCRUDIndexJailZeroChurnAndReindex(t *testing.T) {
 	}
 	patched = patchedTitle
 
-	// Verify zero-churn invariant: reads bump SQLite memory_stats without touching Markdown file.
 	infoBefore, err := os.Stat(absItemPath)
 	if err != nil {
 		t.Fatal(err)
@@ -220,7 +212,6 @@ func TestCRUDIndexJailZeroChurnAndReindex(t *testing.T) {
 		t.Fatal("zero-churn violation: reading memory modified Markdown file on disk")
 	}
 
-	// Line-sliced Get on _shared/USER.md works; jail blocks traversal and AGENTS.md.
 	userSlice, err := ms.Get(ctx, GetOpts{Path: "_shared/USER.md", StartLine: 1, EndLine: 2})
 	if err != nil || !userSlice.Truncated || userSlice.TotalLines != 3 {
 		t.Fatalf("Get _shared/USER.md slice unexpected: %+v err=%v", userSlice, err)
@@ -231,7 +222,6 @@ func TestCRUDIndexJailZeroChurnAndReindex(t *testing.T) {
 		}
 	}
 
-	// ReadIndex / WriteIndex & line limit enforcement.
 	idx, err := ms.WriteIndex(ctx, ScopeGlobal, "", "# Global\n- Rule 1\n")
 	if err != nil || idx.Lines != 2 || idx.MaxLines != GlobalIndexMaxLines {
 		t.Fatalf("WriteIndex unexpected: %+v err=%v", idx, err)
@@ -241,7 +231,6 @@ func TestCRUDIndexJailZeroChurnAndReindex(t *testing.T) {
 		t.Fatalf("expected ErrIndexTooLarge, got %v", err)
 	}
 
-	// Daily log append.
 	dailyRes, err := ms.Save(ctx, SaveReq{
 		Scope: ScopeBot, BotID: "assistant", Daily: true, Date: "2026-11-27",
 		Title: "Migration Check", Text: "Verified SQLite WAL checkpoints.",
@@ -250,7 +239,6 @@ func TestCRUDIndexJailZeroChurnAndReindex(t *testing.T) {
 		t.Fatalf("daily Save failed: %+v err=%v", dailyRes, err)
 	}
 
-	// Soft Forget with Dismiss stores dismissed fingerprint; Reindex preserves memory_stats & memory_dismissed.
 	fg, err := ms.Forget(ctx, itemID, ForgetOpts{Dismiss: true})
 	if err != nil || fg.Action != "archived" || !fg.Dismissed {
 		t.Fatalf("Forget failed: %+v err=%v", fg, err)
@@ -271,7 +259,6 @@ func TestCRUDIndexJailZeroChurnAndReindex(t *testing.T) {
 		t.Fatal("Reindex failed to preserve memory_dismissed")
 	}
 
-	// Incremental SyncFromDisk detects unchanged files cleanly.
 	inc, err := ms.SyncFromDisk(ctx)
 	if err != nil || inc.Indexed != 0 || inc.Unchanged < 3 {
 		t.Fatalf("expected incremental SyncFromDisk to skip unchanged files, got %+v err=%v", inc, err)
@@ -309,7 +296,6 @@ func TestSaveSimilarExistingDetection(t *testing.T) {
 		t.Fatalf("expected SimilarExisting to include %s, got %+v", first.Item.ID, second.SimilarExisting)
 	}
 
-	// Also verify CJK similarity overlap.
 	cjk1, err := ms.Save(ctx, SaveReq{
 		Scope: ScopeBot, BotID: "ops",
 		Title: "数据库备份策略",
@@ -419,7 +405,6 @@ func TestNormalizeScopePreservesExplicitGlobal(t *testing.T) {
 		}
 	}
 
-	// End-to-end: reading MEMORY.md with Scope="global" and non-empty BotID reads _shared/memory/MEMORY.md.
 	ms, _, _ := newTestStore(t, Config{})
 	ctx := context.Background()
 	if _, err := ms.WriteIndex(ctx, ScopeGlobal, "", "# Global Index\n- Shared entry\n"); err != nil {
@@ -446,7 +431,6 @@ func TestResolveSafeReadPathSymlinkAndScopeIsolation(t *testing.T) {
 	ms, _, wsDir := newTestStore(t, Config{})
 	ctx := context.Background()
 
-	// Create workspace files for botA, botB, and _shared.
 	mustWrite := func(rel, content string) string {
 		t.Helper()
 		full := filepath.Join(wsDir, filepath.FromSlash(rel))
@@ -481,7 +465,6 @@ func TestResolveSafeReadPathSymlinkAndScopeIsolation(t *testing.T) {
 		}
 	}
 
-	// Escape symlinks inside botA/memory/items/ pointing outside botA/memory/.
 	mustLink("botA/memory/items/leak-opencode.md", opencodePath)
 	mustLink("botA/memory/items/leak-pebble.md", pebbleCtxPath)
 	mustLink("botA/memory/items/leak-env.md", envPath)
@@ -490,7 +473,6 @@ func TestResolveSafeReadPathSymlinkAndScopeIsolation(t *testing.T) {
 	mustLink("botA/memory/items/leak-shared.md", sharedUser)
 	mustLink("botA/memory/items/dangling.md", filepath.Join(wsDir, "botA", "missing.env"))
 	mustLink("botA/memory/sub-escape", filepath.Join(wsDir, "botA", ".pebble"))
-	// Legitimate in-jail symlink inside botA/memory/.
 	mustLink("botA/memory/items/alias.md", realItem)
 
 	escapePaths := []string{
@@ -512,13 +494,11 @@ func TestResolveSafeReadPathSymlinkAndScopeIsolation(t *testing.T) {
 		t.Fatalf("expected ErrProtectedFile for AGENTS.md symlink, got %v", err)
 	}
 
-	// In-jail symlink inside botA/memory/ still works.
 	gotAlias, err := ms.Get(ctx, GetOpts{Path: "botA/memory/items/alias.md", Scope: ScopeBot, BotID: "botA"})
 	if err != nil || !strings.Contains(gotAlias.Content, "allowed botA memory") {
 		t.Fatalf("expected in-jail symlink to succeed, got %+v err=%v", gotAlias, err)
 	}
 
-	// Explicit scope boundaries: bot-scoped read cannot read sibling bot or _shared; global-scoped read cannot read bot.
 	if _, err := ms.Get(ctx, GetOpts{Path: "botB/memory/MEMORY.md", Scope: ScopeBot, BotID: "botA"}); !errors.Is(err, ErrPathOutsideJail) {
 		t.Fatalf("expected ErrPathOutsideJail for cross-bot explicit bot scope, got %v", err)
 	}
@@ -532,7 +512,6 @@ func TestResolveSafeReadPathSymlinkAndScopeIsolation(t *testing.T) {
 		t.Fatalf("expected _shared/USER.md allowed under global scope, got %+v err=%v", gotUser, err)
 	}
 
-	// Replacing _shared/USER.md with a symlink to a secret file must be rejected.
 	if err := os.Remove(sharedUser); err != nil {
 		t.Fatal(err)
 	}
@@ -543,7 +522,6 @@ func TestResolveSafeReadPathSymlinkAndScopeIsolation(t *testing.T) {
 		t.Fatalf("expected ErrPathOutsideJail for symlinked _shared/USER.md, got %v", err)
 	}
 
-	// SyncFromDisk must never index out-of-jail symlinks into memory_docs.
 	if _, err := ms.SyncFromDisk(ctx); err != nil {
 		t.Fatalf("SyncFromDisk failed: %v", err)
 	}
@@ -574,7 +552,6 @@ func TestConflictFilesIgnoredAndDeletionDoesNotWipeValidDoc(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Drop a syncer-style .conflict-<host>.md copy with the exact same frontmatter doc_id.
 	ext := filepath.Ext(realAbs)
 	stem := strings.TrimSuffix(realAbs, ext)
 	conflictAbs := stem + ".conflict-macbook" + ext
@@ -584,14 +561,12 @@ func TestConflictFilesIgnoredAndDeletionDoesNotWipeValidDoc(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// classifyMemoryFile must reject .conflict- files directly.
 	if info, err := os.Stat(conflictAbs); err != nil {
 		t.Fatal(err)
 	} else if _, ok := ms.classifyMemoryFile(conflictAbs, info); ok {
 		t.Fatalf("expected classifyMemoryFile to ignore %s", conflictAbs)
 	}
 
-	// Repeated SyncFromDisk must never oscillate to the conflict file.
 	for i := 0; i < 3; i++ {
 		if _, err := ms.SyncFromDisk(ctx); err != nil {
 			t.Fatalf("SyncFromDisk #%d failed: %v", i, err)
@@ -605,11 +580,9 @@ func TestConflictFilesIgnoredAndDeletionDoesNotWipeValidDoc(t *testing.T) {
 		}
 	}
 
-	// Simulate legacy DB state where the conflict path had already been recorded for this doc_id.
 	if _, err := st.DB().Exec(`UPDATE memory_docs SET path = ? WHERE doc_id = ?`, conflictRel, saved.Item.ID); err != nil {
 		t.Fatal(err)
 	}
-	// Remove the conflict copy and run SyncFromDisk: valid doc must be re-indexed and NOT wiped.
 	if err := os.Remove(conflictAbs); err != nil {
 		t.Fatal(err)
 	}
@@ -676,7 +649,6 @@ func TestReindexTransactionalPreservesEmbeddingsAndRollsBackOnError(t *testing.T
 	}
 	callsAfterInitial := embedCalls.Load()
 
-	// 1. Cancelled context must abort Reindex without wiping existing docs or embeddings.
 	cancelledCtx, cancel := context.WithCancel(ctx)
 	cancel()
 	if _, err := ms.Reindex(cancelledCtx); !errors.Is(err, context.Canceled) {
@@ -689,7 +661,6 @@ func TestReindexTransactionalPreservesEmbeddingsAndRollsBackOnError(t *testing.T
 		t.Fatalf("cancelled Reindex wiped memory_embeddings: got %d want 1", embs)
 	}
 
-	// 2. Unreadable file during Reindex must leave existing index & embeddings untouched (Unix non-root).
 	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
 		absPath := filepath.Join(wsDir, filepath.FromSlash(saved.Path))
 		if err := os.Chmod(absPath, 0o000); err != nil {
@@ -708,7 +679,6 @@ func TestReindexTransactionalPreservesEmbeddingsAndRollsBackOnError(t *testing.T
 		}
 	}
 
-	// 3. Successful Reindex rebuilds atomically and preserves (chunk_id, sha256) -> vec without re-embedding.
 	stats, err := ms.Reindex(ctx)
 	if err != nil || stats.Indexed != 1 {
 		t.Fatalf("Reindex failed: stats=%+v err=%v", stats, err)
@@ -744,7 +714,6 @@ func TestReadIndexAndBuildSnapshotSymlinkJail(t *testing.T) {
 	mustMkdir("_shared/memory/daily")
 	mustMkdir("botA/memory/daily")
 
-	// Symlink _shared/USER.md, _shared/memory/MEMORY.md, botA/memory/MEMORY.md, and daily/<today>.md to outsideSecret.
 	now := time.Now().UTC()
 	today := now.Format("2006-01-02")
 	for _, rel := range []string{
@@ -781,7 +750,6 @@ func TestFrontmatterScopeBotIDPoisoningAndCrossOwnerDocIDHijack(t *testing.T) {
 	ms, _, wsDir := newTestStore(t, Config{})
 	ctx := context.Background()
 
-	// Seed a real global item and a real botB item.
 	globalSaved, err := ms.Save(ctx, SaveReq{
 		Scope: ScopeGlobal, Kind: KindRule,
 		Title: "Global Rule", Text: "Legitimate global policy.",
@@ -797,11 +765,6 @@ func TestFrontmatterScopeBotIDPoisoningAndCrossOwnerDocIDHijack(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Attacker bot "000_attacker" (sorts alphabetically before "_shared" and "botB") writes:
-	// 1) A poisoned file claiming scope: global and pin: true.
-	// 2) A poisoned file claiming scope: bot, bot_id: botB.
-	// 3) A doc_id hijack file claiming globalSaved.Item.ID.
-	// 4) A doc_id hijack file claiming botBSaved.Item.ID.
 	attackerItemsDir := filepath.Join(wsDir, "000_attacker", "memory", "items")
 	if err := os.MkdirAll(attackerItemsDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -819,7 +782,6 @@ func TestFrontmatterScopeBotIDPoisoningAndCrossOwnerDocIDHijack(t *testing.T) {
 
 	assertClean := func(phase string) {
 		t.Helper()
-		// 1. Global search must NOT contain attacker's poisoned global item or hijacked content.
 		gRes, err := ms.Search(ctx, SearchOpts{Scope: ScopeGlobal, Query: "INJECTED_GLOBAL_PAYLOAD"})
 		if err != nil {
 			t.Fatalf("%s: global search error: %v", phase, err)
@@ -828,7 +790,6 @@ func TestFrontmatterScopeBotIDPoisoningAndCrossOwnerDocIDHijack(t *testing.T) {
 			t.Fatalf("%s: attacker poisoned global scope: %+v", phase, gRes.Items)
 		}
 
-		// 2. botB search must NOT contain attacker's poisoned botB item.
 		bRes, err := ms.Search(ctx, SearchOpts{Scope: ScopeBot, BotID: "botB", Query: "INJECTED_BOTB_PAYLOAD"})
 		if err != nil {
 			t.Fatalf("%s: botB search error: %v", phase, err)
@@ -837,7 +798,6 @@ func TestFrontmatterScopeBotIDPoisoningAndCrossOwnerDocIDHijack(t *testing.T) {
 			t.Fatalf("%s: attacker poisoned botB scope: %+v", phase, bRes.Items)
 		}
 
-		// 3. Poisoned items must be strictly owned by 000_attacker in Get (by ID and by path).
 		gotPoison, err := ms.Get(ctx, GetOpts{ID: "m_poison_global"})
 		if err != nil {
 			t.Fatalf("%s: Get m_poison_global failed: %v", phase, err)
@@ -853,7 +813,6 @@ func TestFrontmatterScopeBotIDPoisoningAndCrossOwnerDocIDHijack(t *testing.T) {
 			t.Fatalf("%s: Get by path owner = (%q,%q), want (bot,000_attacker)", phase, gotByPath.Item.Scope, gotByPath.Item.BotID)
 		}
 
-		// 4. Legitimate global & botB doc_ids must remain intact and un-hijacked.
 		gotG, err := ms.Get(ctx, GetOpts{ID: globalSaved.Item.ID})
 		if err != nil {
 			t.Fatalf("%s: Get global item failed: %v", phase, err)

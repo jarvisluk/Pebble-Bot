@@ -342,8 +342,6 @@ internal suspend fun PebbleStore.replyApprovalImpl(id: String, decision: String,
     approvals = r.items.orEmpty()
 }
 
-// MARK: Workspace Files & Stage
-
 internal suspend fun PebbleStore.listWorkspaceFilesImpl(
     botId: String,
     path: String = "",

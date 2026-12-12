@@ -541,7 +541,6 @@ fun ConnectScreen(
         return
     }
 
-    // Form Content (gate manual mode or modal management sheet)
     val norm = remember(address) { normalizeAddress(address) }
 
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
@@ -634,7 +633,6 @@ fun ConnectScreen(
                     }
                 }
 
-                // Scan QR Section
                 SectionHeader(store.t("scanPairTitle"))
                 SectionCard {
                     Row(
@@ -672,7 +670,6 @@ fun ConnectScreen(
                 }
                 SectionFooter(store.t("scanPairDesc"))
 
-                // Manual / Paste Section
                 SectionHeader(store.t("manualPairingBtn"))
                 SectionCard {
                     Column(
@@ -792,7 +789,6 @@ fun ConnectScreen(
                     }
                 }
 
-                // Tailscale Network
                 val ts = store.mobileTailscale
                 val tsState = ts?.state ?: "disabled"
                 SectionHeader(store.t("tsNetwork"))
@@ -976,7 +972,6 @@ fun ConnectScreen(
                     }
                 }
 
-                // Saved Hosts
                 if (store.servers.isNotEmpty()) {
                     SectionHeader(store.t("savedHosts"))
                     SectionCard {

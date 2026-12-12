@@ -1,6 +1,3 @@
-// Package node implements remote device nodes that connect to the hub over
-// the authenticated Tailcat HTTP channel so bots can run files, shell, and
-// desktop actions inside a secondary machine's GUI session.
 package node
 
 import (
@@ -34,13 +31,11 @@ const (
 
 var validNodeIDRe = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 
-// IsValidNodeID reports whether id is a valid non-traversal node identifier.
 func IsValidNodeID(id string) bool {
 	id = strings.TrimSpace(id)
 	return id != "" && id != "." && id != ".." && validNodeIDRe.MatchString(id)
 }
 
-// ValidPerms normalizes and filters permissions into canonical order.
 func ValidPerms(in []string) []string {
 	has := make(map[string]bool, len(in))
 	for _, p := range in {
@@ -55,7 +50,6 @@ func ValidPerms(in []string) []string {
 	return out
 }
 
-// PermLabel returns a concise label for a permission scope.
 func PermLabel(p string) string {
 	switch p {
 	case PermFiles:
@@ -71,7 +65,6 @@ func PermLabel(p string) string {
 	}
 }
 
-// RequiredPerm maps a node command action to its required permission scope.
 func RequiredPerm(action string) (string, error) {
 	switch action {
 	case "file_read", "file_write", "file_list",
@@ -93,17 +86,10 @@ func RequiredPerm(action string) (string, error) {
 	}
 }
 
-// RequiredPermForCall resolves the required permission scope for an action
-// taking its arguments and the local OS into account (for example, bare
-// executable launches via "open" require PermExec).
 func RequiredPermForCall(action string, rawArgs json.RawMessage) (string, error) {
 	return RequiredPermForCallOnOS(action, rawArgs, runtime.GOOS)
 }
 
-// RequiredPermForCallOnOS resolves the required permission scope for an action
-// targeting targetOS. Under PermDesktop, "open" is restricted strictly to
-// url.Parse-validated http/https/mailto URLs with app == ""; any local path,
-// explicit app launch, or other scheme requires PermExec.
 func RequiredPermForCallOnOS(action string, rawArgs json.RawMessage, _ string) (string, error) {
 	if action == "open" {
 		var args struct {
@@ -135,9 +121,6 @@ func permissionRank(mode string) (int, bool) {
 	}
 }
 
-// IntersectPermissionMode returns the stricter (less permissive) of requested
-// and ceiling, enforcing downward-only permission mode intersection.
-// Legacy "edit" is normalized to "ask".
 func IntersectPermissionMode(requested, ceiling string) string {
 	req := strings.ToLower(strings.TrimSpace(requested))
 	if req == "" {
@@ -167,17 +150,15 @@ func IntersectPermissionMode(requested, ceiling string) string {
 	return req
 }
 
-// NodeHarnessInfo describes an agent harness installed on a remote node.
 type NodeHarnessInfo struct {
 	Kind                   string                         `json:"kind"`
 	Label                  string                         `json:"label,omitempty"`
 	Installed              bool                           `json:"installed"`
-	AuthStatus             string                         `json:"authStatus,omitempty"` // "ready" | "needs_login" | "unknown"
+	AuthStatus             string                         `json:"authStatus,omitempty"`
 	AuthDetail             string                         `json:"authDetail,omitempty"`
 	PermissionCapabilities harness.PermissionCapabilities `json:"permissionCapabilities,omitempty"`
 }
 
-// NodeWorkspace describes a user-authorized directory or git repository on a remote node.
 type NodeWorkspace struct {
 	ID              string `json:"id"`
 	Name            string `json:"name"`
@@ -193,7 +174,6 @@ type NodeWorkspace struct {
 	UpstreamURL     string `json:"upstreamUrl,omitempty"`
 }
 
-// IsSyncEnabled reports whether project Git sync is active for this workspace mount.
 func (w NodeWorkspace) IsSyncEnabled() bool {
 	return strings.TrimSpace(w.ProjectID) != "" && (w.SyncEnabled == nil || *w.SyncEnabled)
 }
@@ -257,7 +237,6 @@ func equalNodeWorkspaces(a, b []NodeWorkspace) bool {
 	return true
 }
 
-// NodeInfo describes a connected or recently seen remote device node.
 type NodeInfo struct {
 	ID                string            `json:"id"`
 	Name              string            `json:"name"`
@@ -271,7 +250,7 @@ type NodeInfo struct {
 	Version           string            `json:"version,omitempty"`
 	Connected         bool              `json:"connected"`
 	Reconnecting      bool              `json:"reconnecting,omitempty"`
-	Transport         string            `json:"transport,omitempty"` // "ws" | "poll"
+	Transport         string            `json:"transport,omitempty"`
 	LastSeenAt        string            `json:"lastSeenAt,omitempty"`
 	Harnesses         []NodeHarnessInfo `json:"harnesses,omitempty"`
 	Workspaces        []NodeWorkspace   `json:"workspaces,omitempty"`
@@ -279,17 +258,14 @@ type NodeInfo struct {
 	ActiveTaskIDs     []string          `json:"activeTaskIds,omitempty"`
 }
 
-// HasCapability reports whether the node advertised capability capName.
 func (n NodeInfo) HasCapability(capName string) bool {
 	return protocol.HasCapability(n.Capabilities, capName)
 }
 
-// IsOutdated reports whether the node's protocol generation trails CurrentProtocol.
 func (n NodeInfo) IsOutdated() bool {
 	return protocol.NormalizeProtocol(n.ProtocolVersion) < protocol.CurrentProtocol
 }
 
-// PollRequest is sent by a remote node when long-polling for commands.
 type PollRequest struct {
 	ID                string            `json:"id"`
 	Name              string            `json:"name,omitempty"`
@@ -306,7 +282,6 @@ type PollRequest struct {
 	MaxPermissionMode string            `json:"maxPermissionMode,omitempty"`
 }
 
-// Command is a single RPC invocation dispatched from the hub to a node.
 type Command struct {
 	CallID     string          `json:"callId"`
 	Action     string          `json:"action"`
@@ -314,7 +289,6 @@ type Command struct {
 	TimeoutSec int             `json:"timeoutSec,omitempty"`
 }
 
-// Result is returned by a remote node for a Command.
 type Result struct {
 	CallID     string `json:"callId"`
 	NodeID     string `json:"nodeId"`
@@ -327,9 +301,6 @@ type Result struct {
 	SavedPath  string `json:"savedPath,omitempty"`
 }
 
-// NodeAuth carries the authenticated caller's credential binding for node
-// registration over WebSocket or long-polling. An empty TokenID represents a
-// master/admin credential.
 type NodeAuth struct {
 	TokenID          string
 	AllowedNodeID    string
@@ -343,7 +314,7 @@ type nodeEntry struct {
 	activePolls  int
 	connected    bool
 	inGrace      bool
-	transport    string // "ws" | "poll"
+	transport    string
 	cmdCh        chan Command
 	ws           *wsConn
 	offlineTimer *time.Timer
@@ -351,24 +322,18 @@ type nodeEntry struct {
 	activeTasks  map[string]struct{}
 }
 
-// NodeLifecycleHooks receives asynchronous notifications when a WS node
-// connects/reconnects, reports a project push, or becomes permanently offline
-// after its grace period.
 type NodeLifecycleHooks struct {
 	OnNodeReconnected   func(nodeID string, info NodeInfo, activeTaskIDs []string)
 	OnNodeOffline       func(nodeID string, activeTaskIDs []string)
 	OnProjectSyncPushed func(nodeID string, payload ProjectSyncPushedPayload)
 }
 
-// AgentTaskCallbacks receives streaming events and interactive prompts from a remote agent task.
 type AgentTaskCallbacks struct {
 	OnEvent    func(evt AgentEvent)
 	OnApproval func(ctx context.Context, req AgentApprovalRequest) (harness.PermissionResponse, error)
 	OnQuestion func(ctx context.Context, req AgentQuestionRequest) (harness.QuestionResponse, error)
 }
 
-// NodeAgentDispatcher is the Hub-side interface for dispatching and controlling
-// remote agent tasks on connected device nodes.
 type NodeAgentDispatcher interface {
 	StartAgentTask(ctx context.Context, nodeID string, req AgentStartRequest, cb AgentTaskCallbacks) error
 	SendAgentTask(ctx context.Context, nodeID string, req AgentSendRequest) error
@@ -391,8 +356,6 @@ type agentTaskEntry struct {
 
 var _ NodeAgentDispatcher = (*Registry)(nil)
 
-// Registry tracks remote device nodes connected to the hub and routes RPC calls
-// and remote agent tasks.
 type Registry struct {
 	mu                    sync.Mutex
 	nodes                 map[string]*nodeEntry
@@ -406,8 +369,6 @@ type Registry struct {
 	onChange              func()
 }
 
-// NewRegistry creates a Registry. onChange is invoked asynchronously outside
-// locks whenever a node connects, disconnects, or updates its permissions.
 func NewRegistry(onChange func()) *Registry {
 	return &Registry{
 		nodes:                 make(map[string]*nodeEntry),
@@ -421,8 +382,6 @@ func NewRegistry(onChange func()) *Registry {
 	}
 }
 
-// RemoveAgentTask removes taskID from the registry's tracked remote agent tasks
-// and cancels its prompt context if still active.
 func (r *Registry) RemoveAgentTask(taskID string) {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
@@ -445,7 +404,6 @@ func (r *Registry) RemoveAgentTask(taskID string) {
 	}
 }
 
-// NodeIDForToken returns the node ID currently bound to device tokenID.
 func (r *Registry) NodeIDForToken(tokenID string) (string, bool) {
 	tokID := strings.TrimSpace(tokenID)
 	if tokID == "" {
@@ -495,8 +453,6 @@ func (r *Registry) bindNodeOwnershipLocked(id string, e *nodeEntry, auth NodeAut
 	}
 }
 
-// SetDisconnectGracePeriod configures how long a WS-disconnected node with
-// active remote agent tasks remains in grace before being declared offline.
 func (r *Registry) SetDisconnectGracePeriod(d time.Duration) {
 	if d < 0 {
 		d = 0
@@ -506,7 +462,6 @@ func (r *Registry) SetDisconnectGracePeriod(d time.Duration) {
 	r.mu.Unlock()
 }
 
-// SetLifecycleHooks installs callbacks for WS node reconnect and offline reconciliation.
 func (r *Registry) SetLifecycleHooks(hooks NodeLifecycleHooks) {
 	r.mu.Lock()
 	r.hooks = hooks
@@ -555,7 +510,6 @@ func snapshotInfoLocked(e *nodeEntry, now time.Time) NodeInfo {
 	return info
 }
 
-// List returns all known remote nodes sorted by ID.
 func (r *Registry) List() []NodeInfo {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -568,7 +522,6 @@ func (r *Registry) List() []NodeInfo {
 	return out
 }
 
-// Get returns a snapshot of nodeID if registered.
 func (r *Registry) Get(nodeID string) (NodeInfo, bool) {
 	id := strings.TrimSpace(nodeID)
 	if id == "" {
@@ -583,14 +536,10 @@ func (r *Registry) Get(nodeID string) (NodeInfo, bool) {
 	return snapshotInfoLocked(e, time.Now()), true
 }
 
-// Poll registers/refreshes a node and waits up to wait for a pending command.
-// Returning (nil, nil) indicates the long-poll timed out cleanly with no work.
 func (r *Registry) Poll(ctx context.Context, req PollRequest, wait time.Duration) (*Command, error) {
 	return r.PollWithAuth(ctx, req, wait, NodeAuth{})
 }
 
-// PollWithAuth registers/refreshes a node with credential ownership checks and
-// waits up to wait for a pending command.
 func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.Duration, auth NodeAuth) (*Command, error) {
 	id := strings.TrimSpace(req.ID)
 	if !IsValidNodeID(id) {
@@ -710,7 +659,6 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 	}
 }
 
-// Disconnect marks a node offline immediately and fails any queued commands and active agent tasks.
 func (r *Registry) Disconnect(nodeID string) {
 	id := strings.TrimSpace(nodeID)
 	if id == "" {
@@ -831,8 +779,6 @@ func (r *Registry) notifyLostTasks(nodeID string, lost []*agentTaskEntry, offlin
 	}
 }
 
-// Call dispatches an action to nodeID (or auto-selects the sole connected node
-// when nodeID is empty) and waits for its result.
 func (r *Registry) Call(ctx context.Context, nodeID, action string, args any, timeout time.Duration) (*Result, string, error) {
 	var rawArgs json.RawMessage
 	if args != nil {
@@ -931,8 +877,6 @@ func (r *Registry) Call(ctx context.Context, nodeID, action string, args any, ti
 	}
 }
 
-// resolveConnectedNodeLocked acquires r.mu and returns the resolved targetID and nodeEntry
-// with r.mu STILL HELD on success (and unlocked on error).
 func (r *Registry) resolveConnectedNodeLocked(nodeID, reqPerm string) (string, *nodeEntry, error) {
 	targetID := strings.TrimSpace(nodeID)
 	r.mu.Lock()
@@ -969,9 +913,6 @@ func (r *Registry) resolveConnectedNodeLocked(nodeID, reqPerm string) (string, *
 	return targetID, e, nil
 }
 
-// DeliverFromNode supplies a command Result from senderNodeID back to its
-// waiting Call, rejecting results whose sender does not match the node that
-// owns the pending call without consuming the call.
 func (r *Registry) DeliverFromNode(senderNodeID string, res Result) bool {
 	if res.CallID == "" {
 		return false
@@ -1002,7 +943,6 @@ func (r *Registry) DeliverFromNode(senderNodeID string, res Result) bool {
 	}
 }
 
-// Deliver supplies a command Result from a node back to its waiting Call.
 func (r *Registry) Deliver(res Result) bool {
 	return r.DeliverFromNode(res.NodeID, res)
 }

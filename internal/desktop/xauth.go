@@ -15,8 +15,6 @@ const (
 	xauthProtoName          = "MIT-MAGIC-COOKIE-1"
 )
 
-// encodeXAuthority encodes Xauthority entries (FamilyLocal + FamilyWild) for displayNum
-// using the standard libXau big-endian binary record format.
 func encodeXAuthority(hostname, displayNum string, cookie []byte) []byte {
 	num := strings.TrimPrefix(strings.TrimSpace(displayNum), ":")
 	if dot := strings.IndexByte(num, '.'); dot >= 0 {
@@ -41,8 +39,6 @@ func encodeXAuthority(hostname, displayNum string, cookie []byte) []byte {
 	return buf.Bytes()
 }
 
-// writeXAuthorityFile creates a private 0600 Xauthority file containing a fresh
-// 128-bit MIT-MAGIC-COOKIE-1 secret for display (e.g. ":99").
 func writeXAuthorityFile(display string) (string, error) {
 	num := strings.TrimPrefix(strings.TrimSpace(display), ":")
 	if num == "" {

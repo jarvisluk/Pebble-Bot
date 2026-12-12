@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Unit tests for scripts/e2e/remote_regression.py."""
 
 from __future__ import annotations
 
@@ -41,7 +40,7 @@ class RemoteRegressionTests(unittest.TestCase):
 
     def test_make_smoke_task_is_deterministic(self) -> None:
         prompt, expected = rr.make_smoke_task("run42")
-        self.assertNotIn(expected, prompt)  # Must not leak computed answer in prompt
+        self.assertNotIn(expected, prompt)
         self.assertIn("PEBBLE_E2E_OK:run42:PRODUCT", prompt)
         self.assertTrue(expected.startswith("PEBBLE_E2E_OK:run42:"))
         self.assertIn("send_message", prompt)
@@ -125,13 +124,10 @@ class RemoteRegressionTests(unittest.TestCase):
         backup = '/Applications/.Pebble "Test" \'v1\' $(touch /tmp/nope).app.prev'
 
         script = rr.build_remote_swap_script(hostile_app, staging, backup)
-        # Must parse cleanly under bash -n even with spaces, quotes, and command substitution syntax.
         syntax = subprocess.run(["bash", "-n"], input=script, capture_output=True, text=True, check=False)
         self.assertEqual(syntax.returncode, 0, msg=syntax.stderr)
-        # Must pass path to osascript via argv rather than raw string interpolation.
         self.assertIn("osascript -e 'on run argv' -e 'tell application (item 1 of argv) to quit' -e 'end run' -- \"$APP_PATH\"", script)
 
-        # Verify rollback restores backup when mv "$STAGING" "$APP_PATH" fails.
         with tempfile.TemporaryDirectory(prefix="pebble-swap-rollback-") as td:
             root = Path(td)
             fake_bin = root / "bin"

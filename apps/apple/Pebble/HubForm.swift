@@ -1,13 +1,10 @@
 import SwiftUI
 
 extension View {
-    /// 原生 Form 套 DESIGN 页面底色与分组卡片圆角。
     func hubForm() -> some View { modifier(HubSurface(form: true)) }
 
-    /// 设置页分组 Form：参考系统设置（insetGrouped 圆角分组卡片 + 组外标题/页脚 + 宽屏居中限宽）。
     func hubSettingsForm() -> some View { modifier(HubSurface(form: true, maxWidth: 720)) }
 
-    /// 窄宽度：insetGrouped + page 底。
     @ViewBuilder
     func hubColumnList(compact: Bool, page: Color) -> some View {
         #if os(iOS)
@@ -37,7 +34,6 @@ extension View {
     }
 }
 
-/// 跨平台表单上下结构输入行（标签在输入框上方，避免窄屏折行并给足输入宽度）。
 struct HubFormField<Field: View>: View {
     @Environment(\.palette) private var p
     var label: String
@@ -55,7 +51,6 @@ struct HubFormField<Field: View>: View {
     }
 }
 
-/// 系统设置风格的行内键值输入行（左标签、右对齐无框输入值，避免分组卡片内叠套输入框）。
 struct HubInlineField<Field: View>: View {
     @Environment(\.palette) private var p
     var label: String

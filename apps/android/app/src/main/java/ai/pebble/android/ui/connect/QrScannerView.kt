@@ -309,7 +309,6 @@ fun QrScannerBox(
                 },
             )
 
-            // Viewfinder mask + corner frame
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val topPad = 16.dp.toPx()
                 val gapAboveBar = 10.dp.toPx()
@@ -343,7 +342,6 @@ fun QrScannerBox(
                 }
             }
 
-            // Bottom floating pills: hint + torch + album picker
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)

@@ -13,15 +13,10 @@ import (
 	"time"
 )
 
-// NewWebDAVHandler returns an HTTP handler exposing workspacesDir over minimal WebDAV
-// (OPTIONS, PROPFIND, GET, HEAD, and PUT/MKCOL/DELETE when readOnly is false).
 func NewWebDAVHandler(workspacesDir string, readOnly bool) http.Handler {
 	return NewWebDAVHandlerWithPrefix(workspacesDir, "", readOnly)
 }
 
-// NewWebDAVHandlerWithPrefix is like NewWebDAVHandler and prepends mountPrefix
-// (e.g. "/webdav") to PROPFIND D:href values so mounted clients resolve paths
-// per RFC 4918.
 func NewWebDAVHandlerWithPrefix(workspacesDir, mountPrefix string, readOnly bool) http.Handler {
 	absRoot, _ := filepath.Abs(workspacesDir)
 	prefix := normalizeWebDAVMountPrefix(mountPrefix)
@@ -83,8 +78,6 @@ func NewWebDAVHandlerWithPrefix(workspacesDir, mountPrefix string, readOnly bool
 				http.Error(w, "cannot overwrite root", http.StatusBadRequest)
 				return
 			}
-			// Buffer body BEFORE directory creation and final symlink check so a
-			// slow/large upload cannot widen the TOCTOU window.
 			data, err := io.ReadAll(io.LimitReader(r.Body, MaxSyncFileSize+1))
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -103,7 +96,6 @@ func NewWebDAVHandlerWithPrefix(workspacesDir, mountPrefix string, readOnly bool
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
-			// Re-verify full component chain right before atomic write/rename.
 			absTarget, err = rejectSymlinkComponents(absRoot, relTrim)
 			if err != nil {
 				http.Error(w, "forbidden path", http.StatusForbidden)
@@ -183,10 +175,6 @@ func normalizeWebDAVMountPrefix(mountPrefix string) string {
 	return strings.TrimRight(p, "/")
 }
 
-// deleteWebDAVPath deletes only WebDAV-allowed (syncable) files and empty
-// directories beneath relTrim, never calling os.RemoveAll over excluded or
-// sensitive workspace files (such as .pebble/context.json, .env, .git,
-// opencode.json, _shared, or .agents/mcp_config.json).
 func deleteWebDAVPath(absRoot, relTrim string) error {
 	if relTrim == "" || !isWebDAVAllowedRel(relTrim) {
 		return errForbiddenPath
@@ -234,7 +222,6 @@ func deleteWebDAVPath(absRoot, relTrim string) error {
 		}
 	}
 	if !preservedExcluded {
-		// Only remove the directory itself if it is now empty (never os.RemoveAll).
 		_ = os.Remove(absTarget)
 	}
 	return nil
@@ -263,11 +250,11 @@ func servePropfind(w http.ResponseWriter, r *http.Request, absRoot, absTarget, c
 	}
 
 	type davProp struct {
-		DisplayName   string `xml:"D:displayname,omitempty"`
-		ContentLength int64  `xml:"D:getcontentlength,omitempty"`
-		LastModified  string `xml:"D:getlastmodified,omitempty"`
+		DisplayName   string    `xml:"D:displayname,omitempty"`
+		ContentLength int64     `xml:"D:getcontentlength,omitempty"`
+		LastModified  string    `xml:"D:getlastmodified,omitempty"`
 		IsCollection  *struct{} `xml:"D:resourcetype>D:collection,omitempty"`
-		ResourceType  string `xml:"-"`
+		ResourceType  string    `xml:"-"`
 	}
 	type davPropStat struct {
 		Prop   davProp `xml:"D:prop"`

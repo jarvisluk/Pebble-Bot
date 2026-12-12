@@ -18,14 +18,10 @@ var pebbleSetupSkillMD string
 //go:embed skills/pebble-ripple/SKILL.md
 var pebbleRippleSkillMD string
 
-// PebbleSetupSkillText returns the managed SKILL.md content describing Pebble's
-// interfaces, model switching, global settings, and safety guardrails.
 func PebbleSetupSkillText() string {
 	return pebbleSetupSkillMD
 }
 
-// PebbleRippleSkillText returns the managed SKILL.md content describing Pebble's
-// Ripple multi-subsession orchestration protocol.
 func PebbleRippleSkillText() string {
 	return pebbleRippleSkillMD
 }
@@ -48,8 +44,6 @@ func writeSkillFileIfChanged(target, content string) error {
 	return nil
 }
 
-// EnsureClaudeWorkspaceSkill writes .claude/skills/pebble-setup/SKILL.md into
-// workspace so Claude Code discovers the skill locally inside the bot workspace.
 func EnsureClaudeWorkspaceSkill(workspace string) error {
 	ws := strings.TrimSpace(workspace)
 	if ws == "" {
@@ -61,8 +55,6 @@ func EnsureClaudeWorkspaceSkill(workspace string) error {
 	return writeSkillFileIfChanged(filepath.Join(ws, ".claude", "skills", PebbleRippleSkillName, "SKILL.md"), PebbleRippleSkillText())
 }
 
-// EnsureWorkspaceSkill writes the managed pebble-setup and pebble-ripple skills into the bot's
-// cross-tool .agents/skills directory (and .claude/skills when running Claude Code).
 func EnsureWorkspaceSkill(bot *BotConfig) error {
 	if bot == nil || strings.TrimSpace(bot.Workspace) == "" {
 		return nil

@@ -47,7 +47,6 @@ func TestDesktopTargetHTTP(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	// 1. GET /api/desktop/targets returns activeTarget = local
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/desktop/targets", nil)
 	s.handleDesktopTargets(rec, req)
@@ -64,7 +63,6 @@ func TestDesktopTargetHTTP(t *testing.T) {
 		t.Fatalf("expected initial local target, got %+v", targetsResp.ActiveTarget)
 	}
 
-	// 2. PUT /api/desktop/target switches to macbook
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPut, "/api/desktop/target", strings.NewReader(`{"target":"macbook","ttlMinutes":15}`))
 	s.handleDesktopTargetSet(rec, req)
@@ -81,7 +79,6 @@ func TestDesktopTargetHTTP(t *testing.T) {
 		t.Fatalf("expected temporary macbook target, got %+v", setResp.ActiveTarget)
 	}
 
-	// 3. PUT /api/desktop/target switches back to local
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPut, "/api/desktop/target", strings.NewReader(`{"target":"local"}`))
 	s.handleDesktopTargetSet(rec, req)
@@ -103,7 +100,6 @@ func TestBotBindingHTTPAndNodeExecForwarding(t *testing.T) {
 		"bots": [{"id": "a", "name": "A", "harness": "opencode"}]
 	}`)
 
-	// 1. PATCH /api/bots/{id} updates desktopTarget and browserMode.
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPatch, "/api/bots/a", strings.NewReader(`{"desktopTarget":"linux-box","browserMode":"isolated"}`))
 	req.SetPathValue("id", "a")
@@ -122,7 +118,6 @@ func TestBotBindingHTTPAndNodeExecForwarding(t *testing.T) {
 		t.Fatalf("unexpected updated bot fields: %+v", botResp)
 	}
 
-	// 2. POST /api/desktop/task returns 503 when bound remote node is offline.
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/api/desktop/task", strings.NewReader(`{"botId":"a","goal":"check"}`))
 	s.handleDesktopTask(rec, req)
@@ -130,8 +125,6 @@ func TestBotBindingHTTPAndNodeExecForwarding(t *testing.T) {
 		t.Fatalf("expected 503 for offline bound node, got status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// 3. Connect linux-box node with desktop + exec perms, verify GET /api/desktop/targets reports virtualSupported
-	// and node_exec forwards AGENT_BROWSER_SESSION & browserProfileBotId.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	gotCmdCh := make(chan node.Command, 1)

@@ -223,9 +223,6 @@ func (s *Store) ListPushDevices() ([]PushDevice, error) {
 	return out, rows.Err()
 }
 
-// ClearInvalidPushToken clears an expired/invalid token field ("push", "start", or "activity").
-// When expectedToken is provided, the clear performs an atomic compare-and-swap and only clears
-// the stored token if it still matches expectedToken, preventing races with freshly rotated tokens.
 func (s *Store) ClearInvalidPushToken(deviceID, field, activityKey string, expectedToken ...string) error {
 	if s == nil || s.db == nil {
 		return nil

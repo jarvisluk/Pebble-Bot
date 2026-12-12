@@ -20,8 +20,6 @@ private let rxBareURL = MarkdownText.compileRegex("^https?://[^\\s<]+")
 private let safeInlineTags = Set(["sup", "sub", "u", "s", "del", "b", "strong", "i", "em", "code", "kbd", "mark"])
 
 extension MarkdownText {
-    // MARK: - Single-Pass Inline Tokenizer -> AttributedString
-
     private static func isWordChar(_ ch: Character?) -> Bool {
         guard let ch else { return false }
         return ch.isLetter || ch.isNumber || ch == "_"
@@ -92,14 +90,12 @@ extension MarkdownText {
         while i < n {
             let ch = chars[i]
 
-            // 1. Backslash escape
             if ch == "\\", i + 1 < n, escapable.contains(chars[i + 1]) {
                 plainBuf.append(chars[i + 1])
                 i += 2
                 continue
             }
 
-            // 2. Inline code (`...` or ``...``)
             if ch == "`" {
                 var ticks = 0
                 while i + ticks < n, chars[i + ticks] == "`" { ticks += 1 }
@@ -119,7 +115,6 @@ extension MarkdownText {
                 }
             }
 
-            // 3. <br> / safe attribute-free HTML tags / autolink <https://...>
             if ch == "<" {
                 let tail = String(chars[i...])
                 if let m = firstRange(rxBrTag, in: tail, anchored: true) {
@@ -179,7 +174,6 @@ extension MarkdownText {
                 }
             }
 
-            // 4. Inline image ![alt](url) -> clickable [图片: alt] or text
             if ch == "!", i + 1 < n, chars[i + 1] == "[" {
                 if let closeB = findSingleChar(chars, from: i + 2, target: "]"),
                    closeB + 1 < n, chars[closeB + 1] == "(",
@@ -204,7 +198,6 @@ extension MarkdownText {
                 }
             }
 
-            // 5. Footnote ref [^id]
             if ch == "[", i + 1 < n, chars[i + 1] == "^" {
                 let tail = String(chars[i...])
                 if let m = firstRange(rxFootnoteRef, in: tail, anchored: true) {
@@ -221,7 +214,6 @@ extension MarkdownText {
                 }
             }
 
-            // 6. Link [label](url)
             if ch == "[" {
                 if let closeB = findSingleChar(chars, from: i + 1, target: "]"),
                    closeB + 1 < n, chars[closeB + 1] == "(",
@@ -246,7 +238,6 @@ extension MarkdownText {
                 }
             }
 
-            // 7. Inline math $...$ (avoid currency like $100 - $200)
             if ch == "$", (i == 0 || chars[i - 1] != "$"), i + 1 < n, chars[i + 1] != "$", !chars[i + 1].isWhitespace {
                 var end: Int? = nil
                 var j = i + 1
@@ -282,7 +273,6 @@ extension MarkdownText {
                 }
             }
 
-            // 8. Bold+Italic *** or ___
             if i + 2 < n, ((chars[i] == "*" && chars[i + 1] == "*" && chars[i + 2] == "*") ||
                            (chars[i] == "_" && chars[i + 1] == "_" && chars[i + 2] == "_")),
                i + 3 < n, !chars[i + 3].isWhitespace {
@@ -298,7 +288,6 @@ extension MarkdownText {
                 }
             }
 
-            // 9. Bold ** or __
             if i + 1 < n, ((chars[i] == "*" && chars[i + 1] == "*") || (chars[i] == "_" && chars[i + 1] == "_")),
                i + 2 < n, !chars[i + 2].isWhitespace {
                 let delim = chars[i]
@@ -313,7 +302,6 @@ extension MarkdownText {
                 }
             }
 
-            // 10. Strikethrough ~~
             if i + 1 < n, chars[i] == "~", chars[i + 1] == "~", i + 2 < n, !chars[i + 2].isWhitespace {
                 if let end = findClosingDelim(chars, from: i + 2, delim: "~", count: 2, checkWord: false) {
                     flushPlain()
@@ -323,7 +311,6 @@ extension MarkdownText {
                 }
             }
 
-            // 11. Italic * or _
             if (ch == "*" || ch == "_"), i + 1 < n, !chars[i + 1].isWhitespace, chars[i + 1] != ch {
                 let isUnder = ch == "_"
                 if !isUnder || !isWordChar(i > 0 ? chars[i - 1] : nil) {
@@ -336,7 +323,6 @@ extension MarkdownText {
                 }
             }
 
-            // 12. Bare URL
             if ch == "h", (i == 0 || chars[i - 1].isWhitespace || chars[i - 1] == "(") {
                 let tail = String(chars[i...])
                 if let m = firstRange(rxBareURL, in: tail, anchored: true) {

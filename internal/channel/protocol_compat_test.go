@@ -21,7 +21,6 @@ func TestHealthzRemainsMinimalAndAuthEndpointsExposeProtocol(t *testing.T) {
 		"bots": [{"id": "a", "name": "A", "harness": "opencode"}]
 	}`)
 
-	// 1. /healthz stays unauthenticated and returns strictly {"ok":true} without protocol header.
 	hReq := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	hReq.Host = "127.0.0.1:3789"
 	hRec := httptest.NewRecorder()
@@ -36,7 +35,6 @@ func TestHealthzRemainsMinimalAndAuthEndpointsExposeProtocol(t *testing.T) {
 		t.Fatalf("/healthz leaked %s=%q", protocol.HeaderProtocol, got)
 	}
 
-	// 2. Unauthenticated /api/meta must return 401 and no protocol header.
 	unauthReq := httptest.NewRequest(http.MethodGet, "/api/meta", nil)
 	unauthReq.Host = "127.0.0.1:3789"
 	unauthRec := httptest.NewRecorder()
@@ -48,7 +46,6 @@ func TestHealthzRemainsMinimalAndAuthEndpointsExposeProtocol(t *testing.T) {
 		t.Fatalf("unauth /api/meta leaked %s=%q", protocol.HeaderProtocol, got)
 	}
 
-	// 3. Authenticated /api/bots and /api/meta return X-Pebble-Protocol and server metadata.
 	botsReq := httptest.NewRequest(http.MethodGet, "/api/bots", nil)
 	botsReq.Host = "127.0.0.1:3789"
 	botsReq.Header.Set("Authorization", "Bearer secret-tok")
@@ -106,7 +103,6 @@ func TestLegacyRemoteNodeFallbacksAndUpgradeProtection(t *testing.T) {
 				OS:          "linux",
 				Arch:        "amd64",
 				Permissions: []string{node.PermExec, node.PermDesktop},
-				// Omit ProtocolVersion & Capabilities to simulate legacy node.
 			}, 2*time.Second)
 			if err != nil || cmd == nil {
 				continue
@@ -141,7 +137,6 @@ func TestLegacyRemoteNodeFallbacksAndUpgradeProtection(t *testing.T) {
 		t.Fatalf("expected normalized legacy node protocol=1 outdated=true, got %+v (ok=%v)", n, ok)
 	}
 
-	// 1. GET /api/desktop/targets reports virtualSupported=false & outdated=true.
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/desktop/targets", nil)
 	s.handleDesktopTargets(rec, req)
@@ -172,7 +167,6 @@ func TestLegacyRemoteNodeFallbacksAndUpgradeProtection(t *testing.T) {
 		t.Fatalf("legacy-linux missing from targets: %+v", targetsResp.Targets)
 	}
 
-	// 2. Switching active target to legacy-linux:virtual:a fails closed with 422 node_upgrade_required.
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPut, "/api/desktop/target", strings.NewReader(`{"target":"legacy-linux:virtual:a"}`))
 	s.handleDesktopTargetSet(rec, req)
@@ -183,7 +177,6 @@ func TestLegacyRemoteNodeFallbacksAndUpgradeProtection(t *testing.T) {
 		t.Fatalf("expected %s in body=%s", protocol.ErrCodeNodeUpgradeRequired, rec.Body.String())
 	}
 
-	// 3. GET /api/desktop/permissions falls back to desktop_status transparently.
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/desktop/permissions?target=legacy-linux", nil)
 	s.handleDesktopPermissions(rec, req)
@@ -200,7 +193,6 @@ func TestLegacyRemoteNodeFallbacksAndUpgradeProtection(t *testing.T) {
 		t.Fatalf("unexpected synthesized permissions: %+v", permResp)
 	}
 
-	// 4. POST /api/desktop/power fails fast with 501 node_upgrade_required.
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/api/desktop/power", strings.NewReader(`{"target":"legacy-linux","action":"wake"}`))
 	s.handleDesktopPower(rec, req)
@@ -208,7 +200,6 @@ func TestLegacyRemoteNodeFallbacksAndUpgradeProtection(t *testing.T) {
 		t.Fatalf("POST power on legacy node = %d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// 5. Ordinary node_exec succeeds on legacy node without forwarding browserProfileBotId.
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/api/nodes/legacy-linux/call", strings.NewReader(`{"botId":"a","action":"exec","args":{"command":"echo ok"}}`))
 	req.SetPathValue("id", "legacy-linux")

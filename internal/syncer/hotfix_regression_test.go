@@ -44,7 +44,6 @@ func TestSyncerUsesApplyAndExportPortableCallbacks(t *testing.T) {
 		}
 	})
 
-	// 1. PullFromPeer routes through applyPortableFn and rebuilds workspace glue from detached cfgSnap.
 	peerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -72,7 +71,6 @@ func TestSyncerUsesApplyAndExportPortableCallbacks(t *testing.T) {
 		t.Fatalf("expected RebuildWorkspaceGlue to use detached cfgSnap for synced-bot: %v", err)
 	}
 
-	// 2. CheckpointPush uses exportPortableFn and CheckpointPull uses applyPortableFn.
 	if _, err := svc.CheckpointPush(context.Background()); err != nil {
 		t.Fatalf("CheckpointPush failed: %v", err)
 	}
@@ -110,10 +108,8 @@ func TestWebDAVMountPrefixFilteredDeleteAndSymlinkRejection(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Syncable files (should be deletable via WebDAV).
 	mustWrite("bot1/notes.md", "hello")
 	mustWrite("bot1/memory/items/fact.md", "fact")
-	// Excluded/sensitive files (MUST survive DELETE /webdav/bot1!).
 	mustWrite("bot1/.pebble/context.json", `{"botId":"bot1"}`)
 	mustWrite("bot1/.env", "API_KEY=secret")
 	mustWrite("bot1/opencode.json", `{"mcp":{}}`)
@@ -130,7 +126,6 @@ func TestWebDAVMountPrefixFilteredDeleteAndSymlinkRejection(t *testing.T) {
 
 	dav := http.StripPrefix("/webdav", NewWebDAVHandlerWithPrefix(wsRoot, "/webdav", false))
 
-	// 1. PROPFIND must include /webdav mount prefix in D:href.
 	req := httptest.NewRequest("PROPFIND", "/webdav/bot1", nil)
 	req.Header.Set("Depth", "1")
 	rec := httptest.NewRecorder()
@@ -143,7 +138,6 @@ func TestWebDAVMountPrefixFilteredDeleteAndSymlinkRejection(t *testing.T) {
 		t.Fatalf("expected /webdav mount prefix in PROPFIND hrefs:\n%s", body)
 	}
 
-	// 2. PUT to a symlinked path must be forbidden (403) and leave target untouched.
 	putReq := httptest.NewRequest(http.MethodPut, "/webdav/bot1/escape.md", strings.NewReader("pwned"))
 	putRec := httptest.NewRecorder()
 	dav.ServeHTTP(putRec, putReq)
@@ -154,7 +148,6 @@ func TestWebDAVMountPrefixFilteredDeleteAndSymlinkRejection(t *testing.T) {
 		t.Fatalf("outside secret was modified through WebDAV symlink: %q", string(raw))
 	}
 
-	// 3. DELETE /webdav/bot1 deletes syncable files ONLY and preserves excluded/sensitive files & symlinks.
 	delReq := httptest.NewRequest(http.MethodDelete, "/webdav/bot1", nil)
 	delRec := httptest.NewRecorder()
 	dav.ServeHTTP(delRec, delReq)

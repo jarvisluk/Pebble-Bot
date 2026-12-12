@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Single-source-of-truth version manager and Conventional Commits changelog generator."""
 
 from __future__ import annotations
 
@@ -201,7 +200,6 @@ def compute_bump(
                 )
             return format_semver(major, minor, patch, f"{target}.1"), next_build
 
-        # Currently stable -> bump base according to --base, then start <target>.1
         if base_bump == "patch":
             return format_semver(major, minor, patch + 1, f"{target}.1"), next_build
         if base_bump == "minor":
@@ -210,7 +208,6 @@ def compute_bump(
             return format_semver(major + 1, 0, 0, f"{target}.1"), next_build
         raise ValueError(f"Unsupported --base {base_bump!r}")
 
-    # Explicit SemVer string
     emajor, eminor, epatch, epre = parse_semver(target)
     return format_semver(emajor, eminor, epatch, epre), next_build
 
@@ -259,7 +256,6 @@ def _update_plist_text(text: str, short_ver: str, bundle_ver: str) -> str:
 def sync_all(root: Path, state: VersionState) -> list[str]:
     changed: list[str] = []
 
-    # 1. internal/protocol/protocol.go
     proto_path = root / "internal/protocol/protocol.go"
     if proto_path.is_file():
         proto_text = proto_path.read_text(encoding="utf-8")
@@ -270,7 +266,6 @@ def sync_all(root: Path, state: VersionState) -> list[str]:
         if _write_if_changed(proto_path, new_proto):
             changed.append("internal/protocol/protocol.go")
 
-    # 2. web/package.json
     pkg_path = root / "web/package.json"
     if pkg_path.is_file():
         pkg_data = json.loads(pkg_path.read_text(encoding="utf-8"))
@@ -279,7 +274,6 @@ def sync_all(root: Path, state: VersionState) -> list[str]:
             if _write_if_changed(pkg_path, json.dumps(pkg_data, indent=2, ensure_ascii=False) + "\n"):
                 changed.append("web/package.json")
 
-    # 3. web/package-lock.json
     lock_path = root / "web/package-lock.json"
     if lock_path.is_file():
         lock_data = json.loads(lock_path.read_text(encoding="utf-8"))
@@ -296,19 +290,16 @@ def sync_all(root: Path, state: VersionState) -> list[str]:
         ):
             changed.append("web/package-lock.json")
 
-    # 4. apps/apple/Config/Version.xcconfig
     if (root / "apps/apple").is_dir():
         xcconfig_path = root / "apps/apple/Config/Version.xcconfig"
         if _write_if_changed(xcconfig_path, _render_apple_xcconfig(state)):
             changed.append("apps/apple/Config/Version.xcconfig")
 
-    # 5. apps/android/version.properties
     if (root / "apps/android").is_dir():
         props_path = root / "apps/android/version.properties"
         if _write_if_changed(props_path, _render_android_properties(state)):
             changed.append("apps/android/version.properties")
 
-    # 6. build/darwin/Info.plist
     plist_path = root / "build/darwin/Info.plist"
     if plist_path.is_file():
         plist_text = plist_path.read_text(encoding="utf-8")
@@ -329,7 +320,6 @@ def check_all(root: Path, state: VersionState, expect_tag: str | None = None) ->
         if norm_tag != state.tag:
             errors.append(f"tag mismatch: expected {norm_tag!r}, version.json has {state.tag!r}")
 
-    # 1. internal/protocol/protocol.go
     proto_path = root / "internal/protocol/protocol.go"
     if proto_path.is_file():
         m = re.search(r'^var AppVersion = "([^"]*)"$', proto_path.read_text(encoding="utf-8"), re.MULTILINE)
@@ -337,14 +327,12 @@ def check_all(root: Path, state: VersionState, expect_tag: str | None = None) ->
             got = m.group(1) if m else "<missing>"
             errors.append(f"internal/protocol/protocol.go: AppVersion={got!r}, want {state.version!r}")
 
-    # 2. web/package.json
     pkg_path = root / "web/package.json"
     if pkg_path.is_file():
         pkg_data = json.loads(pkg_path.read_text(encoding="utf-8"))
         if pkg_data.get("version") != state.version:
             errors.append(f"web/package.json: version={pkg_data.get('version')!r}, want {state.version!r}")
 
-    # 3. web/package-lock.json
     lock_path = root / "web/package-lock.json"
     if lock_path.is_file():
         lock_data = json.loads(lock_path.read_text(encoding="utf-8"))
@@ -358,7 +346,6 @@ def check_all(root: Path, state: VersionState, expect_tag: str | None = None) ->
                 f"web/package-lock.json: packages[''].version={root_pkg_ver!r}, want {state.version!r}"
             )
 
-    # 4. apps/apple/Config/Version.xcconfig & project.pbxproj
     if (root / "apps/apple").is_dir():
         xcconfig_path = root / "apps/apple/Config/Version.xcconfig"
         if not xcconfig_path.is_file():
@@ -386,7 +373,6 @@ def check_all(root: Path, state: VersionState, expect_tag: str | None = None) ->
                     "apps/apple/Pebble.xcodeproj/project.pbxproj: contains hardcoded MARKETING_VERSION or CURRENT_PROJECT_VERSION overrides"
                 )
 
-    # 5. apps/android/version.properties
     if (root / "apps/android").is_dir():
         props_path = root / "apps/android/version.properties"
         if not props_path.is_file():
@@ -406,7 +392,6 @@ def check_all(root: Path, state: VersionState, expect_tag: str | None = None) ->
                     f"apps/android/version.properties: VERSION_CODE={got_code!r}, want {str(state.build)!r}"
                 )
 
-    # 6. build/darwin/Info.plist
     plist_path = root / "build/darwin/Info.plist"
     if plist_path.is_file():
         with plist_path.open("rb") as fh:
@@ -550,7 +535,6 @@ def update_changelog_file(changelog_path: Path, section_md: str, version: str) -
         changelog_path.write_text(initial, encoding="utf-8")
 
     content = changelog_path.read_text(encoding="utf-8")
-    # Remove existing section for the same version for idempotency
     existing_re = re.compile(
         rf"^## \[{re.escape(ver_tag)}\][^\n]*\n(?:(?!^## \[).*\n?)*",
         re.MULTILINE,

@@ -87,7 +87,6 @@ func TestBotMessagesETagAndNotModified(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. First GET returns 200 with strong ETag and Cache-Control: no-cache.
 	rec1 := doGet("/api/bots/a/messages?limit=200", tok, "")
 	if rec1.Code != http.StatusOK {
 		t.Fatalf("GET messages = %d body=%s", rec1.Code, rec1.Body.String())
@@ -100,7 +99,6 @@ func TestBotMessagesETagAndNotModified(t *testing.T) {
 		t.Fatalf("Cache-Control = %q, want no-cache", got)
 	}
 
-	// 2. Conditional GET with exact ETag, weak ETag, multi-value header, and wildcard all return 304 with empty body.
 	for _, header := range []string{etag1, "W/" + etag1, `"other", ` + etag1, "*"} {
 		rec304 := doGet("/api/bots/a/messages?limit=200", tok, header)
 		if rec304.Code != http.StatusNotModified {
@@ -114,7 +112,6 @@ func TestBotMessagesETagAndNotModified(t *testing.T) {
 		}
 	}
 
-	// 3. Different limit produces a distinct ETag (cannot match limit=200 ETag).
 	recLimit1 := doGet("/api/bots/a/messages?limit=1", tok, etag1)
 	if recLimit1.Code != http.StatusOK {
 		t.Fatalf("limit=1 with limit=200 ETag status = %d, want 200", recLimit1.Code)
@@ -123,7 +120,6 @@ func TestBotMessagesETagAndNotModified(t *testing.T) {
 		t.Fatalf("expected distinct ETag for limit=1, got %q (same as %q)", etagLimit1, etag1)
 	}
 
-	// 4. Updating metadata on an existing message invalidates the ETag.
 	if _, ok, err := store.UpdateMessageTurnMeta(m2.ID, state.MessageTurnMeta{
 		Tools:         []string{"read_file"},
 		DurationMs:    250,
@@ -141,7 +137,6 @@ func TestBotMessagesETagAndNotModified(t *testing.T) {
 		t.Fatalf("expected new ETag after metadata update, got %q (old %q)", etag2, etag1)
 	}
 
-	// 5. Appending a new message invalidates ETag2 and returns the new message.
 	m3, err := store.AppendMessage(state.ChatMessage{
 		BotID: "a",
 		Role:  "user",
@@ -164,7 +159,6 @@ func TestBotMessagesETagAndNotModified(t *testing.T) {
 		t.Fatalf("unexpected messages after append: %+v", payload.Messages)
 	}
 
-	// 6. Auth & scoped privacy checks run before ETag/304 (never return 304 or leak ETag).
 	unauth := doGet("/api/bots/a/messages?limit=200", "", "*")
 	if unauth.Code != http.StatusUnauthorized {
 		t.Fatalf("unauth status = %d, want 401", unauth.Code)
@@ -182,7 +176,6 @@ func TestBotMessagesETagAndNotModified(t *testing.T) {
 		t.Fatalf("private 403 leaked ETag %q", privRec.Header().Get("ETag"))
 	}
 
-	// 7. ServerInfo in /api/bots and /api/meta exposes stable hostId matching hub.HostID().
 	wantHostID := h.HostID()
 	if wantHostID == "" {
 		t.Fatal("expected non-empty hub.HostID()")

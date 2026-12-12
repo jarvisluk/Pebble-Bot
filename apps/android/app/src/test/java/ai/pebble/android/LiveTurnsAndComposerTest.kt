@@ -41,7 +41,6 @@ class LiveTurnsAndComposerTest {
             text = "Inspecting files and running tests...",
         )
 
-        // Older status snapshot with fewer steps and shorter text must NOT regress SSE state.
         val stale = LiveTurn(
             turnId = "s1:3:1000",
             sessionId = "s1",
@@ -60,7 +59,6 @@ class LiveTurnsAndComposerTest {
         assertEquals("bash", mergedStale.lastTool)
         assertEquals("Inspecting files and running tests...", mergedStale.text)
 
-        // Newer status snapshot with additional step and longer text advances cleanly.
         val newer = stale.copy(
             steps = listOf(
                 LiveTurnStep(seq = 1L, kind = "tool", tool = "read_file", createdAt = 1100L),
@@ -76,13 +74,11 @@ class LiveTurnsAndComposerTest {
         assertEquals(3, mergedNewer.toolCount)
         assertEquals("Inspecting files and running tests... all green!", mergedNewer.text)
 
-        // Different turnId starts a fresh live turn.
         val nextTurn = LiveTurn(turnId = "s1:4:2000", startedAt = 2000L, lastTool = "grep", toolCount = 1)
         val switched = mergeLiveTurnStatus(current, nextTurn)!!
         assertEquals("s1:4:2000", switched.turnId)
         assertEquals("", switched.text)
 
-        // Null clears live turn.
         assertNull(mergeLiveTurnStatus(current, null))
     }
 
@@ -96,7 +92,6 @@ class LiveTurnsAndComposerTest {
         assertEquals(1, t1.steps?.size)
         assertEquals("bash", t1.lastTool)
 
-        // Exact same seq ignored (idempotent reconnect replay).
         val t1Dup = reduceToolUseEvent(
             existing = t1,
             p = jsonObj("""{"botId":"b1","turnId":"t1","seq":1,"tool":"bash","toolCount":1,"createdAt":1050}"""),
@@ -104,7 +99,6 @@ class LiveTurnsAndComposerTest {
         )
         assertEquals(1, t1Dup.steps?.size)
 
-        // Consecutive identical tool name with a NEW seq MUST be kept!
         val t2 = reduceToolUseEvent(
             existing = t1Dup,
             p = jsonObj("""{"botId":"b1","turnId":"t1","seq":2,"tool":"bash","toolCount":2,"createdAt":1100}"""),
@@ -114,7 +108,6 @@ class LiveTurnsAndComposerTest {
         assertEquals(2, t2.toolCount)
         assertEquals(listOf("bash", "bash"), t2.steps?.map { it.tool })
 
-        // Chunk appends seamlessly onto same turn.
         val withChunk = reduceTurnChunkEvent(
             existing = t2,
             p = jsonObj("""{"botId":"b1","turnId":"t1","chunk":"Running build\n","startedAt":1000}"""),
@@ -123,7 +116,6 @@ class LiveTurnsAndComposerTest {
         assertEquals("Running build\n", withChunk.text)
         assertEquals(2, withChunk.steps?.size)
 
-        // Chunk arriving first with startedAt=0 must fall back to nowMs (never 0 / 55y elapsed).
         val zeroStartChunk = reduceTurnChunkEvent(
             existing = null,
             p = jsonObj("""{"botId":"b1","turnId":"t2","chunk":"Hello","startedAt":0}"""),
@@ -150,7 +142,6 @@ class LiveTurnsAndComposerTest {
             "tsk_1",
             jsonObj("""{"taskId":"tsk_1","botId":"b1","seq":5,"tool":"bash","createdAt":1700000002000}"""),
         )
-        // Duplicate seq=5 is ignored.
         events = mergeTaskToolEvent(
             events,
             "tsk_1",
@@ -158,11 +149,9 @@ class LiveTurnsAndComposerTest {
         )
 
         val liveSteps = buildLiveTaskSteps(events)
-        // Must only include current turn's tools (after seq=3 message) AND preserve consecutive bash calls.
         assertEquals(listOf("bash", "bash"), liveSteps.map { it.tool })
         assertEquals(listOf(4L, 5L), liveSteps.map { it.seq })
 
-        // BotTask.liveText decodes cleanly when present and defaults to null when omitted.
         val taskWithLive = HubJson.decodeFromString<BotTask>(
             """{"id":"tsk_1","botId":"b1","kind":"worker","status":"running","liveText":"Streaming output"}""",
         )
@@ -175,25 +164,20 @@ class LiveTurnsAndComposerTest {
 
     @Test
     fun insertImageTokensAtCursorAndFileDetectionWork() {
-        // Empty draft
         val (t1, c1) = insertImageTokensAtCursor("", 0, 0, startIndex = 1, count = 1)
         assertEquals("[Image #1] ", t1)
         assertEquals(t1.length, c1)
 
-        // Middle of sentence inserts right at cursor with clean surrounding spaces
         val (t2, c2) = insertImageTokensAtCursor("check error please", 5, 5, startIndex = 1, count = 1)
         assertEquals("check [Image #1] error please", t2)
         assertEquals("check [Image #1]".length, c2)
 
-        // Replacing a selection with multiple pasted/dropped images
         val (t3, c3) = insertImageTokensAtCursor("see HERE now", 4, 8, startIndex = 2, count = 2)
         assertEquals("see [Image #2] [Image #3] now", t3)
         assertEquals("see [Image #2] [Image #3]".length, c3)
 
-        // Removing image #2 renumbers #3 -> #2
         assertEquals("see [Image #2] now", removeImageTokenFromDraft(t3, 2))
 
-        // Image filename extension fallback
         assertTrue(isImageFileName("screenshot.PNG"))
         assertTrue(isImageFileName("photo.heic"))
         assertFalse(isImageFileName("report.pdf"))

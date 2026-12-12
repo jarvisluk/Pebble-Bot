@@ -168,8 +168,6 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
         }
         return true;
       }
-      // Discrete event: drop stale queued move if this discrete event carries
-      // coordinates so clicks never jump backward; otherwise flush first.
       const hasCoords =
         (typeof event.nx === 'number' && typeof event.ny === 'number') ||
         (typeof event.x === 'number' && typeof event.y === 'number');

@@ -1,8 +1,6 @@
 import SwiftUI
 
 extension SettingsContextTab {
-    // MARK: Card - Prompt Cache Windows
-
     private var probeHarnessOptions: [(String, String)] {
         let list = installedHarnesses.isEmpty ? harnesses : installedHarnesses
         return list.map { ($0.id, $0.title) }
@@ -244,8 +242,6 @@ extension SettingsContextTab {
         }
         .padding(.vertical, 2)
     }
-
-    // MARK: Formatting & Actions
 
     private func cacheStatusTagColors(_ status: String) -> (bg: Color, fg: Color) {
         switch status {

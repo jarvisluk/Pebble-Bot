@@ -9,8 +9,6 @@ import (
 
 const RoleComputerUse = "computer_use"
 
-// Capability identifies a logical Pebble operation guarded uniformly across
-// both MCP tool calls and CLI subcommands.
 type Capability string
 
 const (
@@ -49,8 +47,6 @@ const (
 	CapUpdate          Capability = "update"
 )
 
-// ComputerUseCapabilities returns the strict allowlist of capabilities
-// permitted inside a PEBBLE_MCP_ROLE=computer_use worker.
 func ComputerUseCapabilities() []Capability {
 	return []Capability{
 		CapNodeExec,
@@ -61,7 +57,6 @@ func ComputerUseCapabilities() []Capability {
 
 const ScopedTokenPrefix = "pbl_s_"
 
-// Policy enforces unified role and approval boundaries across MCP and CLI.
 type Policy struct {
 	Role                  string
 	CoordinatorCanApprove bool
@@ -69,7 +64,6 @@ type Policy struct {
 	ScopedToken           bool
 }
 
-// PolicyFromEnv constructs a Policy from process environment variables.
 func PolicyFromEnv(selfBotID string) Policy {
 	tok := strings.TrimSpace(config.LookupEnv("PEBBLE_API_TOKEN", "BOT_HUB_API_TOKEN"))
 	taskID := strings.TrimSpace(config.LookupEnv("PEBBLE_TASK_ID", ""))
@@ -81,15 +75,10 @@ func PolicyFromEnv(selfBotID string) Policy {
 	}
 }
 
-// IsComputerUse reports whether this policy represents a computer-use worker.
 func (p Policy) IsComputerUse() bool {
 	return strings.EqualFold(strings.TrimSpace(p.Role), RoleComputerUse)
 }
 
-// CanApproveTasks reports whether task approval is permitted under this policy.
-// Admin CLI invocations (empty SelfBotID and non-scoped token) are permitted
-// unless restricted by computer_use role; bot/scoped invocations require
-// CoordinatorCanApprove=true (and are also re-verified server-side).
 func (p Policy) CanApproveTasks() bool {
 	if p.IsComputerUse() {
 		return false
@@ -103,12 +92,10 @@ func (p Policy) CanApproveTasks() bool {
 	return p.CoordinatorCanApprove
 }
 
-// AllowsCapability reports whether cap is permitted under this policy.
 func (p Policy) AllowsCapability(cap Capability) bool {
 	return p.Check(cap, string(cap)) == nil
 }
 
-// Check returns a descriptive error when cap is forbidden under this policy.
 func (p Policy) Check(cap Capability, actionLabel string) error {
 	label := strings.TrimSpace(actionLabel)
 	if label == "" {

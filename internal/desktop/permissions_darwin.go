@@ -247,7 +247,6 @@ func requestPlatformPermission(ctx context.Context, id string, openSettings bool
 	if !openSettings {
 		switch id {
 		case "all":
-			// Trigger every ungranted promptable permission once without auto-opening System Settings.
 			if C.bhScreenRecordingGranted() == 0 {
 				_ = C.bhRequestScreenRecording()
 				prompted = true

@@ -1,7 +1,3 @@
-// Package tunnel exposes bot-hub over Tailcat (github.com/tailscale/tailcat):
-// a WireGuard pipe bootstrapped through a DERP relay, needing no Tailscale
-// account, tailnet login or system VPN on either end. The link carries the
-// server's keys, so it is a secret; HTTP still requires http.apiToken.
 package tunnel
 
 import (
@@ -21,11 +17,8 @@ import (
 	"github.com/tailscale/tailcat"
 )
 
-// Port is the port bot-hub announces on its Tailcat address.
 const Port = 3789
 
-// Listen starts a Tailcat server whose identity lives in identityFile (0600),
-// so the link survives restarts. derpMapURL is optional (self-hosted DERP).
 func Listen(ctx context.Context, identityFile, derpMapURL string) (net.Listener, string, func(), error) {
 	id, err := loadIdentity(identityFile)
 	if err != nil {
@@ -33,7 +26,7 @@ func Listen(ctx context.Context, identityFile, derpMapURL string) (net.Listener,
 	}
 	srv := &tailcat.Server{Key: id.Private, PresharedKey: id.Public.PresharedKey, DERPMapURL: derpMapURL, Logf: logf}
 	if len(id.Public.Region) > 0 && derpMapURL == "" {
-		srv.Region = id.Public.Region[0] // keep last run's relay: same link
+		srv.Region = id.Public.Region[0]
 	}
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
@@ -59,9 +52,6 @@ func Listen(ctx context.Context, identityFile, derpMapURL string) (net.Listener,
 	return ln, link, func() { ln.Close(); srv.Close() }, nil
 }
 
-// Connect validates link, establishes a Tailcat client and waits for the
-// initial ping to succeed, returning a dialer for the target port and a close
-// function.
 func Connect(ctx context.Context, link string) (dial func(context.Context) (net.Conn, error), closeFn func() error, err error) {
 	addr, port, err := ParseLink(link)
 	if err != nil {
@@ -69,7 +59,6 @@ func Connect(ctx context.Context, link string) (dial func(context.Context) (net.
 	}
 	client := &tailcat.Client{Server: addr, Logf: logf}
 
-	// Ping gives up after 10s whatever ctx says; the first DERP connect can take longer.
 	err = waitForPing(ctx, 60*time.Second, 250*time.Millisecond, func(pctx context.Context) error {
 		_, perr := client.Ping(pctx)
 		return perr
@@ -117,8 +106,6 @@ func waitForPing(ctx context.Context, timeout, retryDelay time.Duration, pingFn 
 	}
 }
 
-// Forward serves localAddr, piping each connection to the bot-hub behind link,
-// until ctx is done. ready is called once the server answered a ping.
 func Forward(ctx context.Context, link, localAddr string, ready func(localURL string)) error {
 	if _, _, err := ParseLink(link); err != nil {
 		return err
@@ -142,7 +129,6 @@ func Forward(ctx context.Context, link, localAddr string, ready func(localURL st
 	return ServeForward(ctx, ln, dial)
 }
 
-// ServeForward accepts connections on ln and proxies each one via dial until ctx is done.
 func ServeForward(ctx context.Context, ln net.Listener, dial func(context.Context) (net.Conn, error)) error {
 	for {
 		c, err := ln.Accept()
@@ -162,8 +148,6 @@ func ServeForward(ctx context.Context, ln net.Listener, dial func(context.Contex
 	}
 }
 
-// ExtractTokenFromLink splits an optional `#token=<val>` fragment from a
-// tailcat:// pairing link, returning the clean link and extracted token.
 func ExtractTokenFromLink(raw string) (cleanLink, token string) {
 	raw = strings.TrimSpace(raw)
 	u, err := url.Parse(raw)
@@ -180,7 +164,6 @@ func ExtractTokenFromLink(raw string) (cleanLink, token string) {
 	return u.String(), token
 }
 
-// ParseLink validates a tailcat://connect/<addr>?port=N link without network I/O.
 func ParseLink(link string) (tailcat.Addr, uint16, error) {
 	u, err := url.Parse(strings.TrimSpace(link))
 	if err != nil || u.Scheme != "tailcat" || u.Host != "connect" {

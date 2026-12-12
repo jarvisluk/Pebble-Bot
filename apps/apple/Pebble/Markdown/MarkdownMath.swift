@@ -40,8 +40,6 @@ private let latexAccents: [String: String] = [
 ]
 
 extension MarkdownText {
-    // MARK: - LaTeX Math Renderer -> AttributedString
-
     static func readLatexArg(_ chars: [Character], from pos: Int) -> (arg: String, next: Int) {
         var p = pos
         while p < chars.count, chars[p] == " " || chars[p] == "\t" { p += 1 }

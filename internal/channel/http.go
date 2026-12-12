@@ -61,9 +61,9 @@ type HTTPServer struct {
 	gitHandlerOnce   sync.Once
 	gitHandler       *project.SmartHTTPHandler
 	fleetOnce        sync.Once
-	fleetRt      *cluster.FleetRuntime
-	fleetObsMu   sync.Mutex
-	fleetPeerObs map[string]cluster.PeerObservation
+	fleetRt          *cluster.FleetRuntime
+	fleetObsMu       sync.Mutex
+	fleetPeerObs     map[string]cluster.PeerObservation
 
 	mediaTicketsMu sync.Mutex
 	mediaTickets   map[string]mediaTicket
@@ -217,16 +217,13 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	}
 	mux := http.NewServeMux()
 
-	// Web UI
 	mux.HandleFunc("GET /", s.handleIndex)
 
-	// Health, Meta & SSE
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /api/health", s.handleAPIHealth)
 	mux.HandleFunc("GET /api/meta", s.handleMeta)
 	mux.HandleFunc("GET /api/events", s.handleEvents)
 
-	// Bots API
 	mux.HandleFunc("GET /api/status", s.handleStatus)
 	mux.HandleFunc("GET /api/bots", s.handleStatus)
 	mux.HandleFunc("POST /api/bots", s.handleCreateBot)
@@ -384,7 +381,6 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/nodes/disconnect", s.handleNodeDisconnect)
 	mux.HandleFunc("POST /api/nodes/{id}/call", s.handleNodeCall)
 
-	// Projects & Git Smart HTTP v2
 	mux.HandleFunc("GET /api/projects", s.handleListProjects)
 	mux.HandleFunc("POST /api/projects", s.handleCreateProject)
 	mux.HandleFunc("GET /api/projects/{id}", s.handleGetProject)
@@ -399,7 +395,6 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/git/{rest...}", s.handleGitSmartHTTP)
 	mux.HandleFunc("POST /api/git/{rest...}", s.handleGitSmartHTTP)
 
-	// Multi-host cluster, sync & optional WebDAV
 	mux.HandleFunc("GET /api/cluster/status", s.handleClusterStatus)
 	mux.HandleFunc("POST /api/cluster/hosts/reorder", s.handleClusterHostsReorder)
 	mux.HandleFunc("POST /api/cluster/hosts/remove", s.handleClusterHostsRemove)
@@ -421,7 +416,6 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/sync/git/pull", s.handleSyncGitPull)
 	s.mountWebDAVIfEnabled(mux)
 
-	// External Webhooks
 	mux.HandleFunc("POST /hooks/{id}", s.handleWebhook)
 	mux.HandleFunc("POST /hooks/{id}/routines/{routineId}", s.handleRoutineWebhook)
 
@@ -563,7 +557,6 @@ func (s *HTTPServer) closeAllSSE(permanent bool) {
 	}
 	s.sseResetMu.Unlock()
 
-	// Abort any stalled SSE writers immediately so HTTPServer.Shutdown does not wait on sseWriteTimeout.
 	for _, g := range guards {
 		g.abort()
 	}
@@ -647,10 +640,8 @@ func (s *HTTPServer) enforceNodeProtocol(w http.ResponseWriter, r *http.Request,
 	return true
 }
 
-// guard blocks cross-site requests (CSRF / DNS rebinding) and enforces auth and scopes.
 func (s *HTTPServer) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Browsers always send Origin on cross-site POSTs; reject any origin other than ourselves.
 		if origin := r.Header.Get("Origin"); origin != "" {
 			u, err := url.Parse(origin)
 			if err != nil || u.Host != r.Host {
@@ -662,15 +653,11 @@ func (s *HTTPServer) guard(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		// Webhooks may arrive through a tunnel with any Host ONLY when a webhook secret
-		// is configured for the target endpoint; otherwise fail closed through normal guards.
 		if strings.HasPrefix(r.URL.Path, "/hooks/") && s.hasWebhookSecretForPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
 		tunneled := viaTailcat(r) || viaTailscale(r)
-		// DNS-rebinding protection: a loopback server only answers loopback host names.
-		// Tunneled requests carry the client's own Host and always need the token below.
 		if s.cfg.IsLoopback() && !tunneled {
 			host := r.Host
 			if h, _, err := net.SplitHostPort(host); err == nil {
@@ -851,7 +838,6 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Has("since") {
 		rawSince := strings.TrimSpace(r.URL.Query().Get("since"))
 		if rawSince == "" {
-			// Preserve historical behavior: ?since= (empty) replays from seq 0.
 			lastEventID = "0"
 		} else {
 			if _, err := hub.ParseSSECursor(rawSince); err != nil {
@@ -889,7 +875,6 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	subID, ch, resume := s.hub.SubscribeSSEWithResume(lastEventID)
 	defer s.hub.Unsubscribe(subID)
 
-	// Send an initial ready frame (with hub epoch comment) so clients mark connected immediately.
 	if err := writeSSEBytes(w, guard, formatSSEReadyFrame(resume.Epoch)); err != nil {
 		return
 	}
@@ -928,7 +913,6 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	defer keepalive.Stop()
 
 	for {
-		// Prioritize shutdown/token-rotation/disconnect before selecting queued events.
 		select {
 		case <-r.Context().Done():
 			return
@@ -959,8 +943,6 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 				}
 				written++
 			}
-			// Drain already-buffered frames in small batches without blocking so burst fanout
-			// minimizes chunked-write flushes while keeping single-event latency unchanged.
 			for written < sseMaxFlushBatch {
 				select {
 				case <-r.Context().Done():

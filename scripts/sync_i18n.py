@@ -1,31 +1,4 @@
 #!/usr/bin/env python3
-"""Single-source-of-truth i18n generator and drift checker for Web, Apple, and Android.
-
-Canonical source files:
-  - i18n/en.json
-  - i18n/zh-CN.json
-
-Each locale file is a JSON object with 7 mutually disjoint platform-scope maps and
-an explicit per-platform overrides section:
-  - "shared"      -> web, apple, android
-  - "native"      -> apple, android
-  - "web_apple"   -> web, apple
-  - "web_android" -> web, android
-  - "web"         -> web only
-  - "apple"       -> apple only
-  - "android"     -> android only
-  - "overrides"   -> { "web": {...}, "apple": {...}, "android": {...} }
-                     Overrides may only target keys in a multi-platform scope
-                     that includes that platform, and must differ from the base value.
-
-Generated targets (do not edit manually):
-  - web/src/lib/i18n/en.ts
-  - web/src/lib/i18n/zh-CN.ts
-  - apps/apple/Pebble/strings-en.json
-  - apps/apple/Pebble/strings-zh.json
-  - apps/android/app/src/main/java/ai/pebble/android/i18n/StringsEn.kt
-  - apps/android/app/src/main/java/ai/pebble/android/i18n/StringsZh.kt
-"""
 
 from __future__ import annotations
 
@@ -59,7 +32,6 @@ SOURCE_REL_PATHS: dict[str, str] = {
 }
 
 TARGET_SPECS: tuple[tuple[str, str, str, str], ...] = (
-    # (platform, locale, target_rel_path, symbol_name)
     ("web", "en", "web/src/lib/i18n/en.ts", "en"),
     ("web", "zh-CN", "web/src/lib/i18n/zh-CN.ts", "zhCN"),
     ("apple", "en", "apps/apple/Pebble/strings-en.json", ""),
@@ -70,7 +42,7 @@ TARGET_SPECS: tuple[tuple[str, str, str, str], ...] = (
 
 
 class CanonicalI18nError(ValueError):
-    """Raised when canonical i18n JSON files fail schema or parity validation."""
+    pass
 
 
 def _load_json_no_duplicates(path: Path) -> object:
@@ -108,12 +80,6 @@ def _validate_string_map(obj: object, label: str) -> dict[str, str]:
 
 
 def load_locale(path: Path) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, str]]]:
-    """Load and validate one canonical locale JSON file.
-
-    Returns (scopes, resolved_by_platform):
-      - scopes: {scope_name: {key: base_value}}
-      - resolved_by_platform: {platform: {key: final_value}}
-    """
     data = _load_json_no_duplicates(path)
     if not isinstance(data, dict):
         raise CanonicalI18nError(f"{path.name}: root must be a JSON object")
@@ -201,10 +167,6 @@ def load_locale(path: Path) -> tuple[dict[str, dict[str, str]], dict[str, dict[s
 
 
 def load_canonical(root: Path) -> dict[str, dict[str, dict[str, str]]]:
-    """Load, validate, and cross-check all canonical locale files.
-
-    Returns {locale: {platform: {key: value}}}.
-    """
     scopes_by_locale: dict[str, dict[str, dict[str, str]]] = {}
     resolved_by_locale: dict[str, dict[str, dict[str, str]]] = {}
 
@@ -231,7 +193,6 @@ def load_canonical(root: Path) -> dict[str, dict[str, dict[str, str]]]:
 
 
 def escape_ts_single(value: str) -> str:
-    """Escape a Python string for a TypeScript single-quoted string literal."""
     out: list[str] = []
     for ch in value:
         code = ord(ch)
@@ -261,7 +222,6 @@ def escape_ts_single(value: str) -> str:
 
 
 def escape_kotlin_double(value: str) -> str:
-    """Escape a Python string for a Kotlin double-quoted string literal."""
     out: list[str] = []
     for ch in value:
         code = ord(ch)
@@ -280,7 +240,6 @@ def escape_kotlin_double(value: str) -> str:
         elif ch == "\b":
             out.append("\\b")
         elif code < 0x20:
-            # Note: Kotlin string literals do not have \f; emit \u000c etc.
             out.append(f"\\u{code:04x}")
         else:
             out.append(ch)
@@ -303,7 +262,6 @@ def render_web_ts(entries: dict[str, str], export_name: str, source_rel: str) ->
 def render_apple_json(entries: dict[str, str]) -> str:
     ordered = {k: entries[k] for k in sorted(entries.keys())}
     rendered = json.dumps(ordered, indent=2, ensure_ascii=False)
-    # Escape U+2028 / U+2029 so Python json.dumps matches Go encoding/json byte-for-byte.
     rendered = rendered.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
     return rendered + "\n"
 

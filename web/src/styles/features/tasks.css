@@ -1,5 +1,3 @@
-/* ---------- child tasks: inline strip, inspector drawer, detail activity & node caps ---------- */
-
 .task-strip-wrap {
   flex: none;
   padding: 0 0 8px;
@@ -172,7 +170,6 @@
   height: 12px;
 }
 
-/* ---------- shared task pills & status badges ---------- */
 .task-pill {
   display: inline-flex;
   align-items: center;
@@ -220,7 +217,6 @@
   animation: pulse 1.2s ease-in-out infinite;
 }
 
-/* ---------- fullscreen stage task pane, diff, & new-tab tasks ---------- */
 .stage-task-card {
   flex: 1;
   min-width: 0;
@@ -647,7 +643,6 @@
   }
 }
 
-/* ---------- bot detail unified tasks / activity ---------- */
 .task-act-row {
   width: 100%;
   display: flex;
@@ -691,7 +686,6 @@
   color: var(--mute);
 }
 
-/* ---------- remote node capability tags ---------- */
 .node-caps-wrap {
   display: flex;
   flex-direction: column;
@@ -732,8 +726,6 @@
     animation: none !important;
   }
 }
-
-/* ---------- ripple strip & stage ripple pane ---------- */
 
 .ripple-strip-ico {
   flex: none;
@@ -1205,7 +1197,6 @@
 }
 
 
-/* ---------- sidebar sub-bot tree ---------- */
 .bot-tree-group {
   display: flex;
   flex-direction: column;
@@ -1372,7 +1363,6 @@
 .sub-pv.busy .sub-dot { background: var(--busy); }
 .sub-pv.bad .sub-dot { background: var(--pink-ink); }
 
-/* ---------- sub-bot conversational stream ---------- */
 .subchat-shell {
   position: relative;
   flex: 1;
@@ -1671,7 +1661,6 @@
   }
 }
 
-/* ---------- sub-bot inspector sheet ---------- */
 .subchat-sheet-shade {
   position: absolute;
   inset: 0;

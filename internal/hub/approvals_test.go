@@ -129,7 +129,6 @@ drain:
 		t.Fatalf("expected questions SSE event to be broadcast")
 	}
 
-	// Non-user sources (e.g. routine) must not receive OnQuestion.
 	res2, err := h.Send(context.Background(), "ops", "cron", SendOptions{Source: "routine:morning"})
 	if err != nil || res2.Text != "unattended" {
 		t.Fatalf("unexpected unattended turn result: %+v err=%v", res2, err)
@@ -247,7 +246,6 @@ func TestPermissionModeApprovalLifecycleAndSessionAllow(t *testing.T) {
 	h := New(cfg, store, msgStore, reg)
 	defer h.Close()
 
-	// 1. /mode command queries & updates mode (including legacy "edit" -> "ask").
 	resQ, err := h.HandleInput(context.Background(), "dev", "/mode", SendOptions{Source: "web"})
 	if err != nil || !strings.Contains(resQ.Text, "Current permission mode: ask") || strings.Contains(resQ.Text, "edit") {
 		t.Fatalf("/mode query failed: res=%+v err=%v", resQ, err)
@@ -260,7 +258,6 @@ func TestPermissionModeApprovalLifecycleAndSessionAllow(t *testing.T) {
 		t.Fatal("expected /mode invalid to fail")
 	}
 
-	// 2. Interactive approval + ReplyApproval("allow_always") + audit message + sessionAllow cache hit.
 	done1 := make(chan *harness.TurnResult, 1)
 	go func() {
 		r, err := h.HandleInput(context.Background(), "dev", "run tool 1", SendOptions{Source: "web"})
@@ -288,7 +285,6 @@ func TestPermissionModeApprovalLifecycleAndSessionAllow(t *testing.T) {
 	}
 	<-done1
 
-	// Subsequent call for same tool must auto-allow immediately using real protocol optionId ("real_once", NOT "session_allow")!
 	res2, err := h.HandleInput(context.Background(), "dev", "run tool 2", SendOptions{Source: "web"})
 	if err != nil || res2.Text != "allow_once" {
 		t.Fatalf("expected sessionAllow hit -> allow_once, got %+v err=%v", res2, err)
@@ -300,7 +296,6 @@ func TestPermissionModeApprovalLifecycleAndSessionAllow(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 3. ResetSession clears sessionAllow -> prompts again, then ReplyApproval("reject", reason).
 	if _, _, err := h.ResetSession("dev"); err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +337,6 @@ func TestPermissionModeApprovalLifecycleAndSessionAllow(t *testing.T) {
 		t.Fatalf("missing audit messages in %+v", msgs)
 	}
 
-	// 4. Unattended RunIsolated with permissionMode="ask" sets OnPermission=nil and auto-denies.
 	isoRes, err := h.RunIsolated(context.Background(), "dev", "routine", IsolatedOptions{
 		Source:         "routine",
 		PermissionMode: config.PermissionModeAsk,
@@ -357,7 +351,6 @@ func TestPermissionModeApprovalLifecycleAndSessionAllow(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 5. Switching harness to autoOnly auto-falls back permissionMode to "auto"; setting unsupported mode explicitly fails.
 	capAutoKind := "capauto"
 	askMode := config.PermissionModeAsk
 	st, err := h.UpdateBot("dev", BotUpdate{Harness: &capAutoKind})
@@ -405,9 +398,6 @@ func TestBackgroundSourceConsistencyTaskAndRipple(t *testing.T) {
 		})
 	}
 
-	// End-to-end verification: task:* and ripple:* wakeups must receive nil OnQuestion & OnPermission,
-	// stay silent (role="internal") when raw text is returned without send_message, and never append
-	// "No response returned." when empty.
 	tmp := t.TempDir()
 	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
 	if err != nil {
@@ -416,10 +406,10 @@ func TestBackgroundSourceConsistencyTaskAndRipple(t *testing.T) {
 	defer store.Close()
 
 	var (
-		mu             sync.Mutex
-		sawOnQuestion  []bool
-		sawOnPerm      []bool
-		hRef           *Hub
+		mu            sync.Mutex
+		sawOnQuestion []bool
+		sawOnPerm     []bool
+		hRef          *Hub
 	)
 	reg := harness.NewRegistry()
 	reg.Register(&questionTestHarness{

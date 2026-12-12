@@ -64,7 +64,6 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
   const [touchedBots, setTouchedBots] = useState<Set<string>>(() => new Set());
   const [err, setErr] = useState('');
 
-  // Engine install/login
   const [moreEnginesOpen, setMoreEnginesOpen] = useState(false);
   const [expandedInstall, setExpandedInstall] = useState<Set<string>>(() => new Set());
   const [installTasks, setInstallTasks] = useState<Record<string, SetupTaskStatus>>({});
@@ -559,7 +558,6 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
 
   return (
     <div id="sTabModels" className="tab-pane tab-anim">
-      {/* Group 1: Global Defaults */}
       <div className="set-group">
         <div className="set-group-hd">
           <h2>{t('globalDefaults')}</h2>
@@ -657,7 +655,6 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
         <p className="set-group-ft">{t('permDefaultModeDesc')}</p>
       </div>
 
-      {/* Group 2: Bot Overrides */}
       <div className="set-group">
         <div className="set-group-hd">
           <h2>{t('botModels')}</h2>
@@ -736,7 +733,6 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
         <p className="set-group-ft">{t('botModelsDesc')}</p>
       </div>
 
-      {/* Group 3: Harnesses (read-only routing status) */}
       <div className="set-group">
         <div className="set-group-hd">
           <h2>{t('enginesTitle')}</h2>

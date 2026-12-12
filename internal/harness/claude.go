@@ -15,15 +15,12 @@ import (
 	"bot-hub/internal/config"
 )
 
-// ClaudeHarness keeps one long-lived Claude Code process per bot, talking
-// stream-json over stdin/stdout. The process is restarted (resuming the
-// session) when the model changes, the session is reset, or it dies.
 type ClaudeHarness struct {
 	binary        string
 	mu            sync.Mutex
 	pool          procPool[*claudeProc]
 	cmdCache      map[string][]SlashCommand
-	probeSessions map[string]string // sessionID -> probe workspace dir (only populated for ProbeMode)
+	probeSessions map[string]string
 }
 
 type claudeProc struct {
@@ -139,8 +136,6 @@ func claudeCLIPermMode(mode string) string {
 	}
 }
 
-// Models returns Claude Code's aliases; any model ID the CLI accepts
-// (e.g. one routed through a gateway) can also be typed in.
 func (h *ClaudeHarness) Models(context.Context) ([]string, error) {
 	return []string{"sonnet", "opus", "haiku"}, nil
 }
@@ -216,7 +211,6 @@ func (h *ClaudeHarness) Close() {
 	h.pool.close()
 }
 
-// Reload terminates cached claude processes so updated settings apply on the next turn.
 func (h *ClaudeHarness) Reload() {
 	h.pool.clear()
 }
@@ -259,9 +253,6 @@ func (h *ClaudeHarness) proc(opts RunOptions) (*claudeProc, func(), error) {
 	)
 }
 
-// CleanupSession removes temporary session JSONL artifacts for isolated probe sessions.
-// Only sessions explicitly recorded under ProbeMode (in pebble-cache-probe-* temp dirs)
-// are eligible, so user workspaces are never touched.
 func (h *ClaudeHarness) CleanupSession(_ context.Context, sessionID string) error {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
@@ -281,14 +272,13 @@ func (h *ClaudeHarness) CleanupSession(_ context.Context, sessionID string) erro
 	if cfgDir == "" {
 		return nil
 	}
-	// Claude Code encodes workspace paths under ~/.claude/projects/<path-with-slashes-replaced-by-dashes>.
 	encoded := strings.NewReplacer("/", "-", "\\", "-", ".", "-").Replace(filepath.Clean(workDir))
 	if encoded == "" {
 		return nil
 	}
 	projDir := filepath.Join(cfgDir, "projects", encoded)
 	_ = os.Remove(filepath.Join(projDir, sessionID+".jsonl"))
-	_ = os.Remove(projDir) // removes only if empty
+	_ = os.Remove(projDir)
 	return nil
 }
 
@@ -301,8 +291,6 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 	needPromptTool := mode != config.PermissionModeAuto && !textOnly
 
 	if !skipWorkspaceWrites {
-		// Claude Code reads CLAUDE.md; bridge _shared/PEBBLE.md and @AGENTS.md
-		// unless the user already customized CLAUDE.md (auto-migrating legacy BOT_HUB.md bridge).
 		claudeMD := filepath.Join(bot.Workspace, "CLAUDE.md")
 		const (
 			wantClaudeMD   = "@_shared/" + config.PlatformInstructionsFilename + "\n@AGENTS.md\n"
@@ -340,8 +328,6 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 		}
 	}
 	if textOnly {
-		// Isolate probe / lightweight text-only turns from user global MCP servers
-		// and built-in tools so they stay minimal and cannot invoke tool calls.
 		args = append(args, "--mcp-config", `{"mcpServers":{}}`, "--strict-mcp-config", "--tools", "")
 	} else if len(opts.MCPCommand) > 0 {
 		mcp, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{
@@ -352,9 +338,6 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = bot.Workspace
-	// Drop a parent Claude Code session's variables (pebble may run inside
-	// one) so they do not override the bot's own env or Claude CLI config,
-	// while preserving augmented PATH entries for GUI/launchd environments.
 	cmd.Env = nil
 	for _, kv := range augmentedEnv(nil) {
 		if !strings.HasPrefix(kv, "ANTHROPIC_") && !strings.HasPrefix(kv, "CLAUDECODE=") &&
@@ -488,7 +471,6 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 	for {
 		select {
 		case <-ctx.Done():
-			// Killing is the interrupt; the next turn resumes the session.
 			cancelAllPerms()
 			partial.Text = partialText()
 			dropProc()
@@ -572,9 +554,6 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						delete(activePerms, reqID)
 					}
 					permMu.Unlock()
-					// If cancelled by turn end or superseded by a duplicate reqID while
-					// the turn ctx is still active, suppress stale control_response writes
-					// into a live pooled process.
 					if pCtx.Err() != nil && ctx.Err() == nil {
 						return
 					}
@@ -711,9 +690,6 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				if evt.Message == nil {
 					continue
 				}
-				// Ignore subagent / sidechain assistant events completely so spawned helper
-				// agents (e.g. Haiku subagents inside an Opus session) do not overwrite the
-				// main session model, corrupt FirstStep/LastStep telemetry, or leak text/tool_use.
 				if strings.TrimSpace(evt.ParentToolUseID) != "" || evt.IsSidechain {
 					continue
 				}
@@ -814,9 +790,6 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					usage.CacheReadTokens = evt.Usage.CacheRead
 					usage.CacheWriteTokens = evt.Usage.CacheWrite
 				}
-				// result.modelUsage[<model>].contextWindow carries the effective
-				// context window for the session; prefer the main session model
-				// over helper/subagent models (e.g. Haiku) and avoid random map order.
 				if w := extractClaudeContextWindow(evt.ModelUsage, runtimeModel, bot.Model); w > 0 {
 					usage.ContextWindowTokens = w
 				}
@@ -911,9 +884,6 @@ func extractClaudeContextWindow(modelUsage map[string]any, runtimeModel, botMode
 			return bestWin
 		}
 	}
-	// Fallback when neither runtimeModel nor botModel matches: pick deterministically
-	// by highest input+cache usage (main model over small auxiliary subagents),
-	// breaking ties lexicographically by key.
 	bestKey := ""
 	bestInput := -1
 	bestWin := 0

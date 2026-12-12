@@ -80,7 +80,6 @@ done
 	h := &ClaudeHarness{binary: fakeClaude, cmdCache: make(map[string][]SlashCommand)}
 	defer h.Close()
 
-	// Turn 1: NoPool warm turn with custom proxy ANTHROPIC_BASE_URL.
 	res1, err := h.RunTurn(context.Background(), RunOptions{
 		Bot: config.BotConfig{
 			ID:        "probe-claude",
@@ -107,7 +106,6 @@ done
 		t.Fatalf("TotalInputTokens = %d, want 4800", res1.Usage.TotalInputTokens())
 	}
 
-	// Turn 2: NoPool follow-up resumes res1.SessionID without polluting h.pool.
 	res2, err := h.RunTurn(context.Background(), RunOptions{
 		Bot: config.BotConfig{
 			ID:        "probe-claude",
@@ -370,7 +368,6 @@ done
 		t.Fatalf("unexpected agy result: %+v", ares)
 	}
 
-	// Verify multi-provider model inference on agy (e.g. claude-* -> anthropic).
 	fakeAgyClaude := filepath.Join(tmp, "agy-claude")
 	agyClaudeScript := `#!/bin/sh
 while IFS= read -r line; do
@@ -458,11 +455,8 @@ done
 func TestUsageMultiStepContextAndFirstStepTelemetry(t *testing.T) {
 	t.Parallel()
 	var u Usage
-	// Step 1: cache MISS after idle (20,000 written, 0 read)
 	u.RecordStep(500, 100, 0, 20000)
-	// Step 2: tool loop HIT (20,600 read, 900 written)
 	u.RecordStep(200, 120, 20600, 900)
-	// Step 3: final answer HIT (21,700 read, 800 written)
 	u.RecordStep(150, 200, 21700, 800)
 
 	if u.Steps != 3 {
@@ -479,7 +473,6 @@ func TestUsageMultiStepContextAndFirstStepTelemetry(t *testing.T) {
 		t.Fatalf("FirstStepTelemetry = (%d, %d, %d, %v), want (20500, 0, 20000, true)", firstTotal, firstRead, firstWrite, exact)
 	}
 
-	// AggregatedOnly without FirstStep/LastStep must return exact=false AND ContextTokens=0.
 	agg := Usage{
 		InputTokens:     50000,
 		CacheReadTokens: 35000,
@@ -658,7 +651,6 @@ done
 			t.Fatalf("FirstStepTelemetry = (%d, %d, %d, %v)", ft, fr, fw, exact)
 		}
 
-		// When assistant events omit per-step usage but tools ran, mark AggregatedOnly.
 		resAgg, err := h.RunTurn(context.Background(), RunOptions{
 			Bot:    config.BotConfig{ID: "cl-m", Workspace: ws, Model: "sonnet"},
 			Prompt: "no_step_usage",
@@ -728,7 +720,6 @@ done
 			t.Fatalf("codex app-server FirstStepTelemetry = (%d, %d, %v), want (20000, 0, true)", ft, fr, exact)
 		}
 
-		// Exec mode with tool call must set AggregatedOnly=true.
 		execScript := filepath.Join(dir, "mock-codex-exec")
 		execBody := `#!/bin/sh
 cat >/dev/null
@@ -1080,29 +1071,22 @@ done
 func TestACPInputIncludesCacheColdCacheWriteAndThoughtTokens(t *testing.T) {
 	t.Parallel()
 
-	// Signature: acpInputIncludesCache(totalTokens, inputTokens, outputTokens, cachedRead, cachedWrite, thoughtTokens)
-	// Cold cache write (cachedRead==0, cachedWrite>0, total == input+output):
-	// input already includes cache write -> must return true so TotalInputTokens does NOT double-count!
 	if !acpInputIncludesCache(10500, 10000, 500, 0, 8000, 0) {
 		t.Fatal("expected acpInputIncludesCache=true when cachedRead=0, cachedWrite=8000, total=input+output")
 	}
 
-	// Thought tokens included in total (total == input + output + thought):
 	if !acpInputIncludesCache(10800, 10000, 500, 4000, 1000, 300) {
 		t.Fatal("expected acpInputIncludesCache=true when total=input+output+thought")
 	}
 
-	// Separate cache tokens (total == input + cachedRead + cachedWrite + output):
 	if acpInputIncludesCache(7500, 2000, 500, 4000, 1000, 0) {
 		t.Fatal("expected acpInputIncludesCache=false when total includes cache tokens on top of input")
 	}
 
-	// Zero cache tokens -> false.
 	if acpInputIncludesCache(2500, 2000, 500, 0, 0, 0) {
 		t.Fatal("expected acpInputIncludesCache=false when no cache tokens reported")
 	}
 
-	// Tool call deduplication by ToolCallID across tool_call + tool_call_update.
 	var acc acpTurnAccumulator
 	acc.applyUpdate(acpSessionUpdate{SessionUpdate: "tool_call", ToolCallID: "tc-1", Title: "Bash"})
 	acc.applyUpdate(acpSessionUpdate{SessionUpdate: "tool_call_update", ToolCallID: "tc-1", Title: "Bash"})

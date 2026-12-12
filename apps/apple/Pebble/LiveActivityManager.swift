@@ -76,8 +76,6 @@ final class LiveActivityManager {
         }
     }
 
-    /// Reconciles active system Live Activities against the server's live bot list,
-    /// immediately ending any stale activities whose bot is no longer busy or present.
     func syncBots(_ bots: [BotStatus]) {
         reconcileExistingActivities()
         let busyBotIds = Set(bots.filter(\.isBusy).map(\.id))
@@ -95,7 +93,6 @@ final class LiveActivityManager {
         }
     }
 
-    /// Ends all tracked and untracked system Live Activities (e.g. on disconnect, 401, or server switch).
     func endAll() {
         for (_, task) in tokenTasks {
             task.cancel()

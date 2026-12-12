@@ -8,21 +8,17 @@ import (
 	"time"
 )
 
-// ScopedTokenPrefix marks hub-issued ephemeral/session tokens bound server-side
-// to a specific bot, task, role, and approval capability.
 const ScopedTokenPrefix = "pbl_s_"
 
 const defaultScopedTokenTTL = 24 * time.Hour
 
-// ScopedTokenClaims describes the server-verified identity and permissions of
-// a hub-issued scoped token.
 type ScopedTokenClaims struct {
 	BotID          string
 	TaskID         string
 	DeviceID       string
-	Role           string // "" (bot/task) | "computer_use"
+	Role           string
 	CanApprove     bool
-	DynamicApprove bool // refresh CanApprove from live bot config on lookup (for long-lived bot tokens)
+	DynamicApprove bool
 	ExpiresAt      time.Time
 }
 
@@ -36,8 +32,6 @@ func generateScopedToken() string {
 	return ScopedTokenPrefix + hex.EncodeToString(raw[:])
 }
 
-// IssueScopedToken registers a new server-verified scoped token and returns its
-// bearer value. Callers for short-lived tasks should defer RevokeScopedToken.
 func (h *Hub) IssueScopedToken(claims ScopedTokenClaims) string {
 	if h == nil {
 		return ""
@@ -72,8 +66,6 @@ func (h *Hub) IssueScopedToken(claims ScopedTokenClaims) string {
 	return tok
 }
 
-// GetOrIssueBotToken returns a stable hub-managed scoped session token for botID's
-// pooled main-lane turns. Its CanApprove permission tracks live bot settings.
 func (h *Hub) GetOrIssueBotToken(botID string) string {
 	botID = strings.TrimSpace(botID)
 	if h == nil || botID == "" {
@@ -103,8 +95,6 @@ func (h *Hub) GetOrIssueBotToken(botID string) string {
 	return tok
 }
 
-// RotateBotToken revokes any existing pooled session token for botID and issues
-// a fresh hub-managed scoped token (Role: "", non-admin, DynamicApprove: true).
 func (h *Hub) RotateBotToken(botID string) string {
 	botID = strings.TrimSpace(botID)
 	if h == nil || botID == "" {
@@ -132,7 +122,6 @@ func (h *Hub) RotateBotToken(botID string) string {
 	return tok
 }
 
-// RevokeScopedToken invalidates a previously issued scoped token.
 func (h *Hub) RevokeScopedToken(token string) {
 	if h == nil || strings.TrimSpace(token) == "" {
 		return
@@ -143,7 +132,6 @@ func (h *Hub) RevokeScopedToken(token string) {
 	h.scopedTokensMu.Unlock()
 }
 
-// RevokeBotToken invalidates the pooled session token associated with botID.
 func (h *Hub) RevokeBotToken(botID string) {
 	botID = strings.TrimSpace(botID)
 	if h == nil || botID == "" {
@@ -157,8 +145,6 @@ func (h *Hub) RevokeBotToken(botID string) {
 	h.scopedTokensMu.Unlock()
 }
 
-// LookupScopedToken verifies a hub-issued scoped bearer token and returns its
-// server-enforced claims.
 func (h *Hub) LookupScopedToken(token string) (ScopedTokenClaims, bool) {
 	if h == nil {
 		return ScopedTokenClaims{}, false

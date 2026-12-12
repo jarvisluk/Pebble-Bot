@@ -59,12 +59,10 @@ func TestCLIUpdateCommands(t *testing.T) {
 		return out.String(), errBuf.String(), code
 	}
 
-	// Default check -> finds v9.9.0.
 	if out, errOut, code := run("update"); code != 0 || !strings.Contains(out, "v9.9.0") {
 		t.Fatalf("pebble update failed: code=%d out=%s err=%s", code, out, errOut)
 	}
 
-	// JSON check with --channel prerelease.
 	out, errOut, code := run("update", "check", "--channel", "prerelease", "--json")
 	if code != 0 {
 		t.Fatalf("pebble update check --json failed: code=%d err=%s", code, errOut)
@@ -77,7 +75,6 @@ func TestCLIUpdateCommands(t *testing.T) {
 		t.Fatalf("unexpected status: %+v", st)
 	}
 
-	// Configure auto, channel, and proxy.
 	if out, errOut, code := run("update", "auto", "off", "24h"); code != 0 || !strings.Contains(out, "autoCheck: off (interval: 24h)") {
 		t.Fatalf("update auto failed: code=%d out=%s err=%s", code, out, errOut)
 	}
@@ -94,7 +91,6 @@ func TestCLIUpdateCommands(t *testing.T) {
 		t.Fatal("expected non-zero exit code for invalid auto argument")
 	}
 
-	// Up-to-date case.
 	protocol.AppVersion = "9.9.0"
 	if out, errOut, code := run("update", "check", "--channel", "stable"); code != 0 || !strings.Contains(out, "up to date") {
 		t.Fatalf("expected up to date message: code=%d out=%s err=%s", code, out, errOut)
@@ -161,7 +157,6 @@ func TestCLIUpdateApplyAndStatusOffline(t *testing.T) {
 		return out.String(), errBuf.String(), code
 	}
 
-	// Status reports self-update supported.
 	out, errOut, code := run("update", "status", "--json")
 	if code != 0 {
 		t.Fatalf("update status failed: code=%d err=%s", code, errOut)
@@ -174,7 +169,6 @@ func TestCLIUpdateApplyAndStatusOffline(t *testing.T) {
 		t.Fatalf("expected binary self-update support, got %+v", st)
 	}
 
-	// Apply downloads, verifies checksum, and atomically replaces targetBin.
 	out, errOut, code = run("update", "apply", "--version", "0.9.0")
 	if code != 0 || !strings.Contains(out, "0.9.0") {
 		t.Fatalf("update apply failed: code=%d out=%s err=%s", code, out, errOut)
@@ -232,7 +226,6 @@ func TestCLIUpdateApplyLocalFromInsideBotTurnIsNonBlocking(t *testing.T) {
 	}))
 	defer hubSrv.Close()
 
-	// Simulate invocation inside an active Pebble bot turn without passing --no-wait.
 	t.Setenv("PEBBLE_URL", hubSrv.URL)
 	t.Setenv("PEBBLE_BOT_ID", "dev-bot")
 	t.Setenv("PEBBLE_UPDATE_STATE_DIR", "")
@@ -299,7 +292,6 @@ func TestCLIUpdateRefusesOfflineFallbackOnAuthErrorOrScopedToken(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Hub responds with HTTP 403 Forbidden (simulating scoped token or unauthorized admin).
 	hubSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)
@@ -319,7 +311,6 @@ func TestCLIUpdateRefusesOfflineFallbackOnAuthErrorOrScopedToken(t *testing.T) {
 		return out.String(), errBuf.String(), code
 	}
 
-	// 1. Live Hub returning 403 must fail immediately and NEVER run offline mgr.ApplySync.
 	if _, errOut, code := run("update", "apply", "--hub-url", hubSrv.URL, "--from", stagedBin); code == 0 || !strings.Contains(strings.ToLower(errOut), "forbidden") {
 		t.Fatalf("expected update apply to fail with forbidden, got code=%d err=%s", code, errOut)
 	}
@@ -327,7 +318,6 @@ func TestCLIUpdateRefusesOfflineFallbackOnAuthErrorOrScopedToken(t *testing.T) {
 		t.Fatalf("update apply modified target binary offline despite Hub 403: err=%v body=%q", err, string(raw))
 	}
 
-	// 2. Live Hub returning 403 must fail update auto/channel/proxy without writing state/update.json.
 	for _, cmdArgs := range [][]string{
 		{"update", "auto", "--hub-url", hubSrv.URL, "off"},
 		{"update", "channel", "--hub-url", hubSrv.URL, "prerelease"},
@@ -342,7 +332,6 @@ func TestCLIUpdateRefusesOfflineFallbackOnAuthErrorOrScopedToken(t *testing.T) {
 		t.Fatalf("expected state/update.json untouched after Hub 403, got err=%v", err)
 	}
 
-	// 3. Scoped bot token (pbl_s_*) must fail immediately even without a reachable Hub.
 	t.Setenv("PEBBLE_API_TOKEN", "pbl_s_bot_scoped_token")
 	t.Setenv("PEBBLE_URL", "http://127.0.0.1:1")
 	for _, cmdArgs := range [][]string{

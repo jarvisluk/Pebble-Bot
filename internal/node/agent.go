@@ -29,7 +29,6 @@ const (
 	maxScreenshotBytes = 4 * 1024 * 1024
 )
 
-// AgentOptions configures a remote device node worker.
 type AgentOptions struct {
 	NodeID                       string
 	Name                         string
@@ -50,11 +49,10 @@ type AgentOptions struct {
 	ProjectSyncReconcileInterval time.Duration
 }
 
-// AgentStatus describes the live connection state of the local node agent.
 type AgentStatus struct {
 	Enabled           bool              `json:"enabled"`
 	Connected         bool              `json:"connected"`
-	Status            string            `json:"status"` // disabled | connecting | connected | waiting_auth | error
+	Status            string            `json:"status"`
 	Transport         string            `json:"transport,omitempty"`
 	Error             string            `json:"error,omitempty"`
 	NodeID            string            `json:"nodeId"`
@@ -65,7 +63,6 @@ type AgentStatus struct {
 	MaxPermissionMode string            `json:"maxPermissionMode,omitempty"`
 }
 
-// DefaultIdentity derives a stable node ID and display name from the OS hostname.
 func DefaultIdentity() (id, name string) {
 	host, _ := os.Hostname()
 	name = strings.TrimSpace(host)
@@ -97,13 +94,11 @@ func DefaultIdentity() (id, name string) {
 	return id, name
 }
 
-// Agent runs on a secondary machine, connecting to the hub over WebSocket
-// (with HTTP long-poll fallback) to execute permitted actions and remote agent turns.
 type Agent struct {
-	nodeID         string
-	baseURL        string
-	hostname       string
-	homeDir        string
+	nodeID              string
+	baseURL             string
+	hostname            string
+	homeDir             string
 	client              *http.Client
 	onState             func()
 	onWorkspacesChanged func([]NodeWorkspace)
@@ -155,7 +150,6 @@ type Agent struct {
 	projSyncWake chan struct{}
 }
 
-// NewAgent initializes a node Agent and starts connecting if opts.Enabled is true.
 func NewAgent(opts AgentOptions) *Agent {
 	defID, defName := DefaultIdentity()
 	id := strings.TrimSpace(opts.NodeID)
@@ -175,10 +169,10 @@ func NewAgent(opts AgentOptions) *Agent {
 	perms := ValidPerms(opts.Permissions)
 	taskCtx, taskCancel := context.WithCancel(context.Background())
 	a := &Agent{
-		nodeID:            id,
-		baseURL:           strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/"),
-		hostname:          host,
-		homeDir:           home,
+		nodeID:                id,
+		baseURL:               strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/"),
+		hostname:              host,
+		homeDir:               home,
 		client:                client,
 		onState:               opts.OnState,
 		onWorkspacesChanged:   opts.OnWorkspacesChanged,
@@ -217,7 +211,6 @@ func (a *Agent) notifyState() {
 	}
 }
 
-// Status returns a snapshot of the node agent's current state.
 func (a *Agent) Status() AgentStatus {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -236,7 +229,6 @@ func (a *Agent) Status() AgentStatus {
 	}
 }
 
-// SetWorkspaces updates the authorized workspaces advertised by this node.
 func (a *Agent) SetWorkspaces(ws []NodeWorkspace) {
 	norm := NormalizeWorkspaces(ws, a.homeDir)
 	a.mu.Lock()
@@ -252,7 +244,6 @@ func (a *Agent) SetWorkspaces(ws []NodeWorkspace) {
 	}
 }
 
-// SetMaxPermissionMode updates the device-side permission mode ceiling.
 func (a *Agent) SetMaxPermissionMode(mode string) {
 	norm := normalizeCeilingMode(mode)
 	a.mu.Lock()
@@ -275,7 +266,6 @@ func (a *Agent) pushLiveHello() {
 	_ = wsc.writeFrame(context.Background(), FrameHello, hello)
 }
 
-// SetToken updates the bearer token used for hub requests and wakes waiting polls.
 func (a *Agent) SetToken(token string) {
 	token = strings.TrimSpace(token)
 	a.mu.Lock()
@@ -291,7 +281,6 @@ func (a *Agent) SetToken(token string) {
 	a.mu.Unlock()
 }
 
-// Configure updates enablement, display name, and granted permission scopes.
 func (a *Agent) Configure(enabled bool, name string, perms []string) {
 	a.mu.Lock()
 	if a.closed {
@@ -355,8 +344,6 @@ func (a *Agent) Configure(enabled bool, name string, perms []string) {
 	go a.loop(ctx, done)
 }
 
-// Close stops connections, cancels active remote agent tasks, and sends a
-// best-effort disconnect notice to the hub.
 func (a *Agent) Close() {
 	a.mu.Lock()
 	if a.closed {

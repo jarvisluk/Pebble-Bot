@@ -16,7 +16,6 @@ async function copyText(text: string): Promise<boolean> {
       return true;
     }
   } catch {
-    // Fallback below
   }
   try {
     const ta = document.createElement('textarea');

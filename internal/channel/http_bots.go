@@ -185,9 +185,6 @@ type messageReq struct {
 	Async      bool     `json:"async,omitempty"`
 }
 
-// runDetached runs fn with workCtx (decoupled from the HTTP request context)
-// so a client timeout or disconnect does not abort long-running hub work, while
-// letting the HTTP handler return promptly if reqCtx closes first.
 func runDetached[T any](h *hub.Hub, reqCtx, workCtx context.Context, fn func(context.Context) (T, error)) (res T, err error, disconnected bool) {
 	type result struct {
 		val T
@@ -283,8 +280,6 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 	if src == "" {
 		src = "web"
 	}
-	// "auto_compact" is internal-only provenance for the silent compaction
-	// path; external callers must not be able to forge it.
 	if strings.TrimSpace(src) == "auto_compact" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid source"})
 		return
@@ -321,9 +316,6 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Detach turn execution from r.Context() so a client timeout, app
-	// backgrounding, or network drop does not kill the running turn and record
-	// a misleading "Stopped" system message. Explicit stops use /interrupt.
 	res, err, disconnected := runDetached(s.hub, r.Context(), s.hub.TurnContext(), func(ctx context.Context) (*harness.TurnResult, error) {
 		return s.hub.HandleInput(ctx, botID, req.Message, opts)
 	})

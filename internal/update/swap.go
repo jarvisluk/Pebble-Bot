@@ -13,7 +13,6 @@ import (
 	"time"
 )
 
-// RestartRequest carries the post-drain restart handoff invoked after HTTP/Hub shutdown.
 type RestartRequest struct {
 	Kind       string
 	TargetPath string
@@ -24,7 +23,6 @@ type RestartRequest struct {
 	Exec       func() error
 }
 
-// AppSwapHelperOptions configures ApplyAppSwapHelper (used by `pebble update __apply-app`).
 type AppSwapHelperOptions struct {
 	TargetApp   string
 	StagedApp   string
@@ -34,11 +32,9 @@ type AppSwapHelperOptions struct {
 	WaitTimeout time.Duration
 }
 
-// relaunchMacOSAppFn can be overridden in unit tests to verify rollback on relaunch failure.
 var relaunchMacOSAppFn = defaultRelaunchMacOSApp
 
 func defaultRelaunchMacOSApp(targetApp string, hadWaitPIDs bool) error {
-	// Brief settle after old PIDs exit so macOS LaunchServices clears the exiting app instance.
 	if hadWaitPIDs {
 		time.Sleep(350 * time.Millisecond)
 	}
@@ -96,8 +92,6 @@ func validateAppSwapPaths(targetApp, stagedApp, stageDir string) error {
 	return nil
 }
 
-// isPIDInsideBundle reports whether pid's executable path resides inside bundlePath.
-// Used to avoid waiting on an unrelated parent shell (e.g. zsh) when pebble was launched from a terminal.
 func isPIDInsideBundle(pid int, bundlePath string) bool {
 	if pid <= 1 || strings.TrimSpace(bundlePath) == "" {
 		return false
@@ -134,7 +128,6 @@ func isPIDInsideBundle(pid int, bundlePath string) bool {
 func swapBinaryAtomic(stagedPath, targetPath string) (backupPath string, err error) {
 	backupPath = targetPath + ".prev"
 	_ = os.Remove(backupPath)
-	// Preserve a hardlink backup of the current binary on the same filesystem for exec rollback.
 	if linkErr := os.Link(targetPath, backupPath); linkErr != nil {
 		backupPath = ""
 	}
@@ -151,7 +144,6 @@ func swapBinaryAtomic(stagedPath, targetPath string) (backupPath string, err err
 	return backupPath, nil
 }
 
-// CleanupStaleBackup removes a leftover `<exe>.prev` backup after a successful restart.
 func CleanupStaleBackup(targetPath string) {
 	if strings.TrimSpace(targetPath) == "" {
 		return
@@ -159,9 +151,6 @@ func CleanupStaleBackup(targetPath string) {
 	_ = os.Remove(targetPath + ".prev")
 }
 
-// ApplyAppSwapHelper waits for waitPIDs to exit, atomically swaps stagedApp into targetApp,
-// optionally relaunches targetApp via `open -g` (rolling back to backup on relaunch failure),
-// and cleans up backup & staging directories only after relaunch succeeds.
 func ApplyAppSwapHelper(opts AppSwapHelperOptions) error {
 	targetApp := strings.TrimSpace(opts.TargetApp)
 	stagedApp := strings.TrimSpace(opts.StagedApp)
@@ -201,7 +190,6 @@ func ApplyAppSwapHelper(opts AppSwapHelperOptions) error {
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
-	// Re-verify all wait PIDs have exited before mutating targetApp.
 	for _, pid := range opts.WaitPIDs {
 		if pid <= 1 || pid == os.Getpid() {
 			continue
@@ -231,7 +219,6 @@ func ApplyAppSwapHelper(opts AppSwapHelperOptions) error {
 		return fmt.Errorf("replace app bundle failed: %w", err)
 	}
 
-	// Keep backupApp intact until relaunch succeeds so we can roll back if the new bundle fails to launch.
 	if opts.Relaunch && runtime.GOOS == "darwin" {
 		if err := relaunchMacOSAppFn(targetApp, len(opts.WaitPIDs) > 0); err != nil {
 			if hadTarget {

@@ -50,8 +50,6 @@ private func insertMessageOrdered(_ list: inout [ChatMessage], _ msg: ChatMessag
     list.append(msg)
 }
 
-/// Merges fetched bot message history with any SSE/local messages that arrived
-/// concurrently while the fetch was in flight.
 func mergeFetchedMessages(
     fetched: [ChatMessage],
     current: [ChatMessage],
@@ -100,7 +98,6 @@ func mergeFetchedMessages(
     return (result, hasConcurrentDurableChange)
 }
 
-/// Merges disk-cached history with any live SSE/local messages already in memory.
 func mergeCachedWithInMemory(
     cached: [ChatMessage],
     inMemory: [ChatMessage]
@@ -252,7 +249,6 @@ actor ChatHistoryCache {
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             #endif
         } catch {
-            // Cache write failures are non-fatal.
         }
     }
 

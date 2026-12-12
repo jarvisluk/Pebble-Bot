@@ -47,7 +47,6 @@ func TestCheckerStableAndETag(t *testing.T) {
 		t.Fatalf("unexpected etag: %q", etag)
 	}
 
-	// Second call hits 304 Not Modified and returns cached info.
 	info2, etag2, err := c.Check(context.Background(), ChannelStable, "", etag, info)
 	if err != nil {
 		t.Fatalf("Check 304 failed: %v", err)
@@ -137,7 +136,7 @@ func TestCheckerManifestStablePrereleaseAndETag(t *testing.T) {
 		},
 	}
 
-	var mode atomic.Int32 // 0 = normal, 1 = stable null, 2 = 404
+	var mode atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := hits.Add(1)
 		switch mode.Load() {
@@ -172,26 +171,22 @@ func TestCheckerManifestStablePrereleaseAndETag(t *testing.T) {
 		t.Fatalf("unexpected manifest stable result: %+v etag=%q", info, etag)
 	}
 
-	// Second call hits 304 Not Modified.
 	info2, etag2, err := c.Check(context.Background(), ChannelStable, "", etag, info)
 	if err != nil || info2 == nil || info2.Version != "0.4.0" || etag2 != `"m-v1"` {
 		t.Fatalf("unexpected manifest 304 result: info=%+v etag=%q err=%v", info2, etag2, err)
 	}
 
-	// Prerelease channel picks 0.5.0-rc.1.
 	pre, _, err := c.Check(context.Background(), ChannelPrerelease, "", "", nil)
 	if err != nil || pre == nil || pre.Version != "0.5.0-rc.1" || !pre.Prerelease {
 		t.Fatalf("unexpected manifest prerelease result: %+v err=%v", pre, err)
 	}
 
-	// Empty channels return (nil, etag, nil).
 	mode.Store(1)
 	emptyInfo, emptyETag, err := c.Check(context.Background(), ChannelStable, "", "", nil)
 	if err != nil || emptyInfo != nil || emptyETag != `"m-empty"` {
 		t.Fatalf("expected empty manifest result, got info=%+v etag=%q err=%v", emptyInfo, emptyETag, err)
 	}
 
-	// Explicit manifest URL returning 404 reports invalid response rather than silently succeeding.
 	mode.Store(2)
 	if _, _, err := c.Check(context.Background(), ChannelStable, "", "", nil); ErrorCodeOf(err) != ErrCodeInvalidResponse {
 		t.Fatalf("expected ErrCodeInvalidResponse on explicit manifest 404, got %q (%v)", ErrorCodeOf(err), err)
@@ -219,7 +214,7 @@ func TestCheckerGitHubWebStableAndAtom(t *testing.T) {
   </entry>
 </feed>`
 
-	var mode atomic.Int32 // 0 = normal, 1 = no releases yet, 2 = atom 500
+	var mode atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/jarvisluk/pebble/releases/latest":
@@ -254,7 +249,6 @@ func TestCheckerGitHubWebStableAndAtom(t *testing.T) {
 
 	c := &Checker{WebBase: srv.URL, CurrentVersion: "0.1.0", DisableGHAuth: true}
 
-	// Stable resolves via /releases/latest redirect and enriches notes from releases.atom.
 	stInfo, stETag, err := c.Check(context.Background(), ChannelStable, "", "", nil)
 	if err != nil {
 		t.Fatalf("web stable check failed: %v", err)
@@ -264,26 +258,22 @@ func TestCheckerGitHubWebStableAndAtom(t *testing.T) {
 		t.Fatalf("unexpected web stable result: %+v etag=%q", stInfo, stETag)
 	}
 
-	// Second check reuses Atom 304 when tag matches cached.
 	stInfo2, stETag2, err := c.Check(context.Background(), ChannelStable, "", stETag, stInfo)
 	if err != nil || stInfo2 == nil || stInfo2.Notes != wantNotes || stETag2 != `W/"atom-1"` {
 		t.Fatalf("unexpected web stable 304 result: %+v etag=%q err=%v", stInfo2, stETag2, err)
 	}
 
-	// Prerelease picks highest SemVer from releases.atom.
 	preInfo, preETag, err := c.Check(context.Background(), ChannelPrerelease, "", "", nil)
 	if err != nil || preInfo == nil || preInfo.Version != "0.5.0-beta.2" || !preInfo.Prerelease || preInfo.Notes != "Beta 2 notes" || preETag != `W/"atom-1"` {
 		t.Fatalf("unexpected web prerelease result: %+v etag=%q err=%v", preInfo, preETag, err)
 	}
 
-	// Even if releases.atom fails (500), stable still succeeds from /releases/latest redirect.
 	mode.Store(2)
 	degraded, _, err := c.Check(context.Background(), ChannelStable, "", "", nil)
 	if err != nil || degraded == nil || degraded.Version != "0.4.0" || degraded.Tag != "v0.4.0" {
 		t.Fatalf("expected degraded stable success without atom, got %+v err=%v", degraded, err)
 	}
 
-	// Public repo with no releases yet: /releases/latest -> /releases and empty Atom feed.
 	mode.Store(1)
 	noneStable, _, err := c.Check(context.Background(), ChannelStable, "", "", nil)
 	if err != nil || noneStable != nil {
@@ -297,8 +287,8 @@ func TestCheckerGitHubWebStableAndAtom(t *testing.T) {
 
 func TestCheckerMultiSourceFallbackChain(t *testing.T) {
 	t.Parallel()
-	var manifestMode atomic.Int32 // 0 = 404, 1 = 200
-	var webMode atomic.Int32      // 0 = 200/302, 1 = 404 (private repo)
+	var manifestMode atomic.Int32
+	var webMode atomic.Int32
 	var manifestHits, webHits, apiHits atomic.Int32
 	var lastManifestIfNoneMatch, lastAPIAuth string
 
@@ -365,7 +355,6 @@ func TestCheckerMultiSourceFallbackChain(t *testing.T) {
 		},
 	}
 
-	// 1. Manifest 404 -> falls back to GitHub Web without ever hitting API.
 	info, etag, err := c.Check(context.Background(), ChannelStable, "", "", nil)
 	if err != nil || info == nil || info.Version != "0.6.0" || etag != `atom:W/"atom-6"` {
 		t.Fatalf("expected web fallback v0.6.0, got info=%+v etag=%q err=%v", info, etag, err)
@@ -374,7 +363,6 @@ func TestCheckerMultiSourceFallbackChain(t *testing.T) {
 		t.Fatalf("expected 0 API hits when web succeeded, got %d", apiHits.Load())
 	}
 
-	// 2. Manifest appears -> atom ETag is NOT sent to manifest; stops before Web or API.
 	manifestMode.Store(1)
 	webHitsBefore := webHits.Load()
 	info2, etag2, err := c.Check(context.Background(), ChannelStable, "", etag, info)
@@ -388,7 +376,6 @@ func TestCheckerMultiSourceFallbackChain(t *testing.T) {
 		t.Fatalf("expected manifest hit to short-circuit web and API")
 	}
 
-	// 3. Manifest 404 + Web 404 (private repo) -> falls back to GitHub API with gh auth token.
 	manifestMode.Store(0)
 	webMode.Store(1)
 	info3, etag3, err := c.Check(context.Background(), ChannelStable, "", "", nil)

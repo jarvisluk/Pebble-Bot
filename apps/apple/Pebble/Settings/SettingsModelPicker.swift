@@ -60,7 +60,6 @@ func localizedMemoryKind(_ raw: String?, hub: HubStore) -> String {
     }
 }
 
-/// 统一模型选择器弹窗（与对话设置弹层一致：合并思考程度变体、提供独立思考程度选择、搜索与自定义模型输入）。
 struct ModelPickerSheet: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p

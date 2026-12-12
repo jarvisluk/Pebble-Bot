@@ -15,7 +15,6 @@ import (
 	"time"
 )
 
-// DreamRunResult describes the outcome of running Dream consolidation for a single bot.
 type DreamRunResult struct {
 	BotID      string                   `json:"botId"`
 	Skipped    bool                     `json:"skipped,omitempty"`
@@ -28,7 +27,6 @@ type DreamRunResult struct {
 	Error      string                   `json:"error,omitempty"`
 }
 
-// RunMemoryDream runs Dream consolidation for one bot (if botID != "") or all configured bots.
 func (h *Hub) RunMemoryDream(ctx context.Context, botID string, force bool) ([]DreamRunResult, error) {
 	if h.IsDraining() {
 		return nil, ErrHubDraining
@@ -176,8 +174,6 @@ func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, dreamMod
 	return res
 }
 
-// sanitizePrivateBotDreamPlan prevents a private bot's Dream consolidation from
-// promoting or writing any memory outside its own bot scope (such as global _shared/memory).
 func sanitizePrivateBotDreamPlan(plan *memory.DreamPlan, botID string) {
 	if plan == nil {
 		return
@@ -341,9 +337,6 @@ func (h *Hub) collectDismissedHints(botID string) []string {
 }
 
 func (h *Hub) triggerSessionFlushAsync(botID, sessionID, reason string) {
-	// Only run background LLM session flush when automatic memory consolidation
-	// (memory.dream.enabled) is explicitly enabled AND a dedicated dreamModel is
-	// configured (prevents silent background spend on expensive main models).
 	if h.memory == nil || h.store == nil || !h.memoryDreamEnabled() || h.memoryDreamModel() == "" {
 		return
 	}

@@ -51,7 +51,6 @@ func TestRoutineWatchStatePersistence(t *testing.T) {
 	}
 	st.Close()
 
-	// Reopen SQLite database to confirm durability.
 	st2, err := NewStore(dbPath)
 	if err != nil {
 		t.Fatal(err)
@@ -84,7 +83,6 @@ func TestHasDailyRunOnDateInLocationAndCompletedSlotKey(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 2026-12-12T16:30:00Z is 2026-12-13 00:30 in Asia/Shanghai, but 2026-12-12 in UTC.
 	if _, err := st.RecordRoutineRun(RoutineRun{
 		BotID:     "ops",
 		RoutineID: "morning",
@@ -105,7 +103,6 @@ func TestHasDailyRunOnDateInLocationAndCompletedSlotKey(t *testing.T) {
 		t.Fatal("expected daily run on 2026-12-12 in UTC")
 	}
 
-	// A :once: run must not suppress DailyAt.
 	if _, err := st.RecordRoutineRun(RoutineRun{
 		BotID:     "ops",
 		RoutineID: "combo",
@@ -120,7 +117,6 @@ func TestHasDailyRunOnDateInLocationAndCompletedSlotKey(t *testing.T) {
 		t.Fatal("once run must not suppress HasDailyRunOnDateInLocation")
 	}
 
-	// HasCompletedRoutineSlotKey distinguishes ok/silent from error/cancelled.
 	if _, err := st.RecordRoutineRun(RoutineRun{
 		BotID:     "ops",
 		RoutineID: "r1",

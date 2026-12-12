@@ -101,7 +101,6 @@ func TestVectorCacheInvalidationOnUpdateDeleteReindexAndConfigChange(t *testing.
 		t.Fatalf("SyncEmbeddings: n=%d err=%v", n, err)
 	}
 
-	// 1. First semantic search populates vecCache; second search reuses the exact cached snapshot.
 	res1, err := ms.Search(ctx, SearchOpts{Scope: ScopeGlobal, Query: "yacht"})
 	if err != nil || len(res1.Items) == 0 || res1.Items[0].ID != boatDoc.Item.ID {
 		t.Fatalf("expected semantic hit %s for 'yacht', got %+v err=%v", boatDoc.Item.ID, res1, err)
@@ -124,7 +123,6 @@ func TestVectorCacheInvalidationOnUpdateDeleteReindexAndConfigChange(t *testing.
 		t.Fatal("expected repeated search to reuse cached vecCacheSnapshot pointer")
 	}
 
-	// 2. Patch updates doc content -> invalidates vecCache; after re-embedding, new semantics take effect.
 	newTitle := "Dome Facility"
 	newText := "Now repurposed into an observatory telescope dome."
 	if _, err := ms.Patch(ctx, boatDoc.Item.ID, PatchReq{Title: &newTitle, Text: &newText}); err != nil {
@@ -136,7 +134,6 @@ func TestVectorCacheInvalidationOnUpdateDeleteReindexAndConfigChange(t *testing.
 	if afterPatchSnap != nil {
 		t.Fatal("expected Patch to invalidate vecCache")
 	}
-	// Before re-embedding, boatDoc's stale sailboat vector must no longer match "yacht".
 	resAfterPatch, err := ms.Search(ctx, SearchOpts{Scope: ScopeGlobal, Query: "yacht"})
 	if err != nil {
 		t.Fatalf("Search after patch: %v", err)
@@ -147,7 +144,6 @@ func TestVectorCacheInvalidationOnUpdateDeleteReindexAndConfigChange(t *testing.
 		}
 	}
 
-	// 3. Hard delete invalidates vecCache immediately; deleted doc must never reappear in semantic search.
 	if _, err := ms.Forget(ctx, starDoc.Item.ID, ForgetOpts{HardDelete: true}); err != nil {
 		t.Fatalf("Forget HardDelete: %v", err)
 	}
@@ -167,7 +163,6 @@ func TestVectorCacheInvalidationOnUpdateDeleteReindexAndConfigChange(t *testing.
 		}
 	}
 
-	// 4. Reindex invalidates vecCache and cleanly reloads preserved embeddings.
 	if _, err := ms.SyncEmbeddings(ctx); err != nil {
 		t.Fatalf("SyncEmbeddings before reindex: %v", err)
 	}
@@ -193,7 +188,6 @@ func TestVectorCacheInvalidationOnUpdateDeleteReindexAndConfigChange(t *testing.
 		t.Fatalf("expected preserved embedding to match after Reindex, got %+v err=%v", resAfterReindex, err)
 	}
 
-	// 5. UpdateConfig invalidates vecCache cleanly.
 	ms.UpdateConfig(Config{
 		Semantic: EmbeddingConfig{
 			Enabled: true,
@@ -208,7 +202,6 @@ func TestVectorCacheInvalidationOnUpdateDeleteReindexAndConfigChange(t *testing.
 		t.Fatal("expected UpdateConfig to invalidate vecCache")
 	}
 
-	// 6. Close clears cached snapshots cleanly.
 	ms.Close()
 	ms.vecCacheMu.RLock()
 	afterCloseVec := ms.vecCache
@@ -224,7 +217,6 @@ func TestFastSyncDetectsExternalCreateEditDeleteImmediately(t *testing.T) {
 	ms, _, wsDir := newFileBackedTestStore(t, Config{})
 	ctx := context.Background()
 
-	// Seed an initial item via Store API and warm diskCache via Search.
 	if _, err := ms.Save(ctx, SaveReq{
 		Scope: ScopeBot,
 		BotID: "alpha",
@@ -242,7 +234,6 @@ func TestFastSyncDetectsExternalCreateEditDeleteImmediately(t *testing.T) {
 		t.Fatal("expected warmup Search to populate diskCache")
 	}
 
-	// 1. External file creation in existing items/ dir must be visible immediately to Search().
 	extPath := filepath.Join(wsDir, "alpha", "memory", "items", "external-note.md")
 	extV1 := "---\nid: mem_ext_001\nkind: fact\ntitle: \"External Create\"\nstatus: active\n---\n\nQUARTZ_ALPHA_TOKEN created directly on disk.\n"
 	if err := os.WriteFile(extPath, []byte(extV1), 0o644); err != nil {
@@ -253,7 +244,6 @@ func TestFastSyncDetectsExternalCreateEditDeleteImmediately(t *testing.T) {
 		t.Fatalf("external file create not immediately visible: res=%+v err=%v", resCreate, err)
 	}
 
-	// 2. External in-place overwrite (does NOT change parent directory mtime!) must be visible immediately.
 	extV2 := "---\nid: mem_ext_001\nkind: fact\ntitle: \"External Edit\"\nstatus: active\n---\n\nOBSIDIAN_BETA_TOKEN edited in place on disk without rename.\n"
 	if err := os.WriteFile(extPath, []byte(extV2), 0o644); err != nil {
 		t.Fatal(err)
@@ -267,7 +257,6 @@ func TestFastSyncDetectsExternalCreateEditDeleteImmediately(t *testing.T) {
 		t.Fatalf("stale pre-edit content still returned: res=%+v err=%v", resOldToken, err)
 	}
 
-	// 3. External file deletion must be visible immediately to Search().
 	if err := os.Remove(extPath); err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +265,6 @@ func TestFastSyncDetectsExternalCreateEditDeleteImmediately(t *testing.T) {
 		t.Fatalf("deleted external file still visible: res=%+v err=%v", resDel, err)
 	}
 
-	// 4. External creation of a brand-new bot workspace directory must be visible immediately.
 	newBotDir := filepath.Join(wsDir, "brandnew", "memory", "items")
 	if err := os.MkdirAll(newBotDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -291,7 +279,6 @@ func TestFastSyncDetectsExternalCreateEditDeleteImmediately(t *testing.T) {
 		t.Fatalf("new workspace file not immediately visible: res=%+v err=%v", resNewBot, err)
 	}
 
-	// 5. Explicit SyncFromDisk always performs a full check and reports accurate SyncStats.
 	stats, err := ms.SyncFromDisk(ctx)
 	if err != nil || stats.Scanned != 2 || stats.Unchanged != 2 || stats.Indexed != 0 {
 		t.Fatalf("explicit SyncFromDisk stats unexpected: %+v err=%v", stats, err)
@@ -317,7 +304,6 @@ func TestBatchedRecordAccessAccuracyAndConcurrency(t *testing.T) {
 		ids = append(ids, res.Item.ID)
 	}
 
-	// Sequential search bumps all 5 items in one batched UPSERT.
 	res, err := ms.Search(ctx, SearchOpts{Scope: ScopeGlobal, Query: "ZIRCON_ACCESS_BATCH", Limit: 10})
 	if err != nil || len(res.Items) != 5 {
 		t.Fatalf("Search expected 5 hits, got %+v err=%v", res, err)
@@ -329,7 +315,6 @@ func TestBatchedRecordAccessAccuracyAndConcurrency(t *testing.T) {
 		}
 	}
 
-	// Concurrent searches bump all 5 items cleanly without races or SQLITE_BUSY.
 	const workers = 8
 	const iters = 5
 	var wg sync.WaitGroup

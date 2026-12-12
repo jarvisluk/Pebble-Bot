@@ -121,7 +121,6 @@ func TestStageBotSwitchConcurrentStress(t *testing.T) {
 				botID := botIDs[(workerID+i)%len(botIDs)]
 				otherID := botIDs[(workerID+i+1)%len(botIDs)]
 
-				// 1. Messages
 				msgRec := doGet("/api/bots/" + botID + "/messages?limit=200")
 				totalReqs.Add(1)
 				if msgRec.Code != http.StatusOK {
@@ -146,7 +145,6 @@ func TestStageBotSwitchConcurrentStress(t *testing.T) {
 					}
 				}
 
-				// 2. Tasks
 				taskRec := doGet("/api/bots/" + botID + "/tasks?limit=50")
 				totalReqs.Add(1)
 				if taskRec.Code != http.StatusOK {
@@ -154,7 +152,6 @@ func TestStageBotSwitchConcurrentStress(t *testing.T) {
 					return
 				}
 
-				// 3. Commands
 				cmdRec := doGet("/api/bots/" + botID + "/commands")
 				totalReqs.Add(1)
 				if cmdRec.Code != http.StatusOK {
@@ -162,7 +159,6 @@ func TestStageBotSwitchConcurrentStress(t *testing.T) {
 					return
 				}
 
-				// 4. Workspace file listing
 				filesRec := doGet("/api/bots/" + botID + "/files")
 				totalReqs.Add(1)
 				if filesRec.Code != http.StatusOK {
@@ -175,7 +171,6 @@ func TestStageBotSwitchConcurrentStress(t *testing.T) {
 					return
 				}
 
-				// 5. Workspace file preview content
 				contentRec := doGet("/api/bots/" + botID + "/files/content?path=" + botID + "-notes.md")
 				totalReqs.Add(1)
 				if contentRec.Code != http.StatusOK {

@@ -72,7 +72,6 @@ func TestPeerTunnelPoolReusesTunnelAcrossRequestsAndSingleflightsColdStart(t *te
 	restore := s.setPeerPoolForTest(pool)
 	defer restore()
 
-	// 1. 6 concurrent cold-start calls must singleflight into exactly ONE tunnel.Connect.
 	var wg sync.WaitGroup
 	errs := make(chan error, 6)
 	for i := 0; i < 6; i++ {
@@ -100,7 +99,6 @@ func TestPeerTunnelPoolReusesTunnelAcrossRequestsAndSingleflightsColdStart(t *te
 		t.Fatalf("concurrent callPeerDesktopJSON failed: %v", err)
 	}
 
-	// 2. Subsequent sequential thumb/input calls continue reusing the exact same tunnel.
 	for i := 0; i < 4; i++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		var resp map[string]any
@@ -158,7 +156,6 @@ func TestPeerTunnelPoolIdleTTLEvictionAndActiveProtection(t *testing.T) {
 
 	peer := config.SyncPeerConfig{ID: "p1", URL: "tailcat://connect/idle-test?port=3789"}
 
-	// Acquire and hold active reference; advancing clock past idleTTL must NOT evict while active > 0.
 	entry, _, err := pool.acquire(context.Background(), peer)
 	if err != nil {
 		t.Fatalf("acquire: %v", err)
@@ -169,7 +166,6 @@ func TestPeerTunnelPoolIdleTTLEvictionAndActiveProtection(t *testing.T) {
 		t.Fatalf("active entry was evicted early: closeCalls=%d len=%d", closeCalls.Load(), pool.len())
 	}
 
-	// Release entry (resets lastUsed to current fakeNow), then advance past idleTTL and verify proactive sweep closes it.
 	pool.release(entry)
 	advance(150 * time.Millisecond)
 
@@ -184,7 +180,6 @@ func TestPeerTunnelPoolIdleTTLEvictionAndActiveProtection(t *testing.T) {
 		t.Fatalf("expected idle entry to be evicted and closed: closeCalls=%d len=%d", closeCalls.Load(), pool.len())
 	}
 
-	// Acquiring again after idle eviction dials a fresh tunnel.
 	entry2, _, err := pool.acquire(context.Background(), peer)
 	if err != nil {
 		t.Fatalf("re-acquire after eviction: %v", err)
@@ -238,7 +233,6 @@ func TestPeerTunnelPoolEvictsOnTransportErrorAndShutdownCloses(t *testing.T) {
 	restore := s.setPeerPoolForTest(pool)
 	defer restore()
 
-	// 1. Initial call fails on underlying dial -> entry must be evicted and closed cleanly.
 	failDial.Store(true)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	err := s.callPeerDesktopJSON(ctx, "p-err", http.MethodGet, "/api/peer/desktop/state", nil, nil)
@@ -250,7 +244,6 @@ func TestPeerTunnelPoolEvictsOnTransportErrorAndShutdownCloses(t *testing.T) {
 		t.Fatalf("broken entry not evicted/closed: closeCalls=%d len=%d", closeCalls.Load(), pool.len())
 	}
 
-	// 2. Subsequent call dials a fresh healthy tunnel and succeeds.
 	failDial.Store(false)
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 3*time.Second)
 	var out map[string]any
@@ -263,7 +256,6 @@ func TestPeerTunnelPoolEvictsOnTransportErrorAndShutdownCloses(t *testing.T) {
 		t.Fatalf("expected 2nd tunnel active in pool: connectCalls=%d len=%d", connectCalls.Load(), pool.len())
 	}
 
-	// 3. Closing pool immediately closes remaining pooled tunnels (and is idempotent).
 	pool.Close()
 	pool.Close()
 	if closeCalls.Load() != 2 || pool.len() != 0 {
@@ -279,7 +271,6 @@ func TestHTTPServerShutdownClosesPeerTunnelPool(t *testing.T) {
 		"bots": [{"id": "a", "name": "A"}]
 	}`)
 
-	// Touch peerPool via a plain HTTP peer so the server-scoped pool is created and wired to baseCtx.
 	peerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
@@ -325,7 +316,6 @@ func TestHTTPServerShutdownClosesPeerTunnelPool(t *testing.T) {
 func TestDialPeerWebSocketAndSpliceOverPooledTunnel(t *testing.T) {
 	t.Parallel()
 
-	// Fake peer Hub serving both HTTP /api/peer/desktop/state and WS /api/peer/desktop/v2/video/ws.
 	var seenProto atomic.Value
 	var seenAuth atomic.Value
 	var seenOriginPresent atomic.Bool
@@ -344,7 +334,6 @@ func TestDialPeerWebSocketAndSpliceOverPooledTunnel(t *testing.T) {
 				return
 			}
 			defer conn.CloseNow()
-			// Push a valid binary v2 StillJPEG frame, echo one text control message, then close cleanly.
 			frame, err := BuildV2StillJPEGFrame(V2StillJPEGParams{
 				StreamEpoch: 1,
 				Seq:         1,
@@ -401,14 +390,12 @@ func TestDialPeerWebSocketAndSpliceOverPooledTunnel(t *testing.T) {
 	restore := s.setPeerPoolForTest(pool)
 	defer restore()
 
-	// Warm the tunnel via HTTP first, then dial WebSocket over the exact same pooled tunnel.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := s.callPeerDesktopJSON(ctx, "remote-peer", http.MethodGet, "/api/peer/desktop/state", nil, nil); err != nil {
 		t.Fatalf("warm HTTP call failed: %v", err)
 	}
 
-	// Front-end relay server that uses dialPeerWebSocket + splicePeerWebSockets.
 	spliceErrCh := make(chan error, 1)
 	relaySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		clientConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
@@ -436,7 +423,6 @@ func TestDialPeerWebSocketAndSpliceOverPooledTunnel(t *testing.T) {
 	}
 	defer clientConn.CloseNow()
 
-	// 1. Receive binary v2 StillJPEG frame spliced from peer -> client.
 	typ, binFrame, err := clientConn.Read(ctx)
 	if err != nil {
 		t.Fatalf("read spliced binary frame: %v", err)
@@ -452,7 +438,6 @@ func TestDialPeerWebSocketAndSpliceOverPooledTunnel(t *testing.T) {
 		t.Fatalf("unexpected spliced v2 frame: header=%+v payload=%x", hdr, jpegBytes)
 	}
 
-	// 2. Send text frame client -> peer and receive echoed text peer -> client.
 	if err := clientConn.Write(ctx, websocket.MessageText, []byte(`{"type":"keyframe"}`)); err != nil {
 		t.Fatalf("write text to relay: %v", err)
 	}
@@ -464,7 +449,6 @@ func TestDialPeerWebSocketAndSpliceOverPooledTunnel(t *testing.T) {
 		t.Fatalf("unexpected spliced echo: typ=%v body=%q", typ2, string(echo))
 	}
 
-	// 3. Peer closes cleanly -> client sees StatusNormalClosure and splice exits with nil error.
 	_, _, closeErr := clientConn.Read(ctx)
 	if code := websocket.CloseStatus(closeErr); code != websocket.StatusNormalClosure {
 		t.Fatalf("expected clean StatusNormalClosure, got code=%v err=%v", code, closeErr)
@@ -478,7 +462,6 @@ func TestDialPeerWebSocketAndSpliceOverPooledTunnel(t *testing.T) {
 		t.Fatal("timed out waiting for splicePeerWebSockets exit")
 	}
 
-	// 4. Verify single pooled tunnel was reused across both HTTP and WebSocket, with proper headers and no synthetic Origin.
 	if got := connectCalls.Load(); got != 1 {
 		t.Fatalf("tailcatConnect calls = %d, want 1 (HTTP + WS must share pooled tunnel)", got)
 	}
@@ -492,7 +475,6 @@ func TestDialPeerWebSocketAndSpliceOverPooledTunnel(t *testing.T) {
 		t.Fatal("expected peer WS dial not to inject a synthetic Origin header")
 	}
 
-	// 5. Dialing an unsupported endpoint (HTTP 404 from an older v1 peer) must NOT evict the healthy pooled tunnel.
 	_, resp404, cleanup404, err404 := s.dialPeerWebSocket(ctx, "remote-peer", "/api/peer/desktop/v2/missing", nil)
 	cleanup404()
 	if err404 == nil || resp404 == nil || resp404.StatusCode != http.StatusNotFound {

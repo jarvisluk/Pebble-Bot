@@ -1,6 +1,3 @@
-// Package project implements Pebble's cross-node Project Git History Sync engine:
-// bare mirror management, Git Smart HTTP v2 transport with per-node ref namespace
-// isolation, read-only upstream mirroring, and safe local repository operations.
 package project
 
 import (
@@ -14,16 +11,13 @@ import (
 )
 
 const (
-	// Relay modes.
 	RelayModeHubMirror = "hub_mirror"
 	RelayModeExternal  = "external"
 
-	// Auto fast-forward policies for FetchNodeRefs.
 	AutoFFOff          = "off"
 	AutoFFNonCurrent   = "non_current"
 	AutoFFCleanCurrent = "clean_current"
 
-	// Defaults.
 	DefaultRefNamespace        = "refs/nodes"
 	DefaultRemoteName          = "pebble"
 	UpstreamRemoteName         = "upstream"
@@ -39,7 +33,6 @@ const (
 	MaxLogLimit                = 200
 )
 
-// Structured error codes returned in *Error for programmatic handling and client i18n.
 const (
 	ErrCodeInvalidProjectID    = "invalid_project_id"
 	ErrCodeInvalidNodeID       = "invalid_node_id"
@@ -62,7 +55,6 @@ const (
 	ErrCodeGitCommandFailed    = "git_command_failed"
 )
 
-// Sentinel errors for errors.Is checks.
 var (
 	ErrMirrorNotFound     = errors.New("project mirror not found")
 	ErrRootCommitMismatch = errors.New("repository root commit does not match project")
@@ -73,7 +65,6 @@ var (
 	ErrPayloadTooLarge    = errors.New("git request payload exceeds maximum allowed size")
 )
 
-// Error is a structured project sync error carrying a stable machine-readable Code.
 type Error struct {
 	Code    string
 	Message string
@@ -100,7 +91,6 @@ func (e *Error) Unwrap() error {
 	return e.Err
 }
 
-// ErrorCode extracts the structured error code from err, or "" if none is present.
 func ErrorCode(err error) string {
 	var pe *Error
 	if errors.As(err, &pe) && pe != nil {
@@ -113,15 +103,13 @@ func newError(code, msg string, cause error) error {
 	return &Error{Code: code, Message: msg, Err: cause}
 }
 
-// RelayConfig configures where a project's node sync refs are stored and exchanged.
 type RelayConfig struct {
-	Mode         string `json:"mode,omitempty"`         // "hub_mirror" (default) | "external"
-	URL          string `json:"url,omitempty"`          // required when mode == "external"
-	RefNamespace string `json:"refNamespace,omitempty"` // default: "refs/nodes" (e.g. "refs/heads/pebble" for external hosts)
-	CredEnvVar   string `json:"credEnvVar,omitempty"`   // optional env var name for external relay auth (never a raw token)
+	Mode         string `json:"mode,omitempty"`
+	URL          string `json:"url,omitempty"`
+	RefNamespace string `json:"refNamespace,omitempty"`
+	CredEnvVar   string `json:"credEnvVar,omitempty"`
 }
 
-// EffectiveMode returns the normalized relay mode ("hub_mirror" or "external").
 func (r RelayConfig) EffectiveMode() string {
 	switch strings.ToLower(strings.TrimSpace(r.Mode)) {
 	case RelayModeExternal:
@@ -131,7 +119,6 @@ func (r RelayConfig) EffectiveMode() string {
 	}
 }
 
-// EffectiveRefNamespace returns the normalized ref namespace, defaulting to "refs/nodes".
 func (r RelayConfig) EffectiveRefNamespace() string {
 	ns, err := NormalizeRefNamespace(r.RefNamespace)
 	if err != nil {
@@ -140,15 +127,13 @@ func (r RelayConfig) EffectiveRefNamespace() string {
 	return ns
 }
 
-// UpstreamConfig configures an optional read-only upstream Git repository (e.g. GitHub).
 type UpstreamConfig struct {
 	URL         string `json:"url"`
-	MirrorFetch *bool  `json:"mirrorFetch,omitempty"` // default: true when URL is non-empty
-	IntervalSec int    `json:"intervalSec,omitempty"` // default: 300
-	CredEnvVar  string `json:"credEnvVar,omitempty"`  // optional env var name (e.g. "GITHUB_TOKEN")
+	MirrorFetch *bool  `json:"mirrorFetch,omitempty"`
+	IntervalSec int    `json:"intervalSec,omitempty"`
+	CredEnvVar  string `json:"credEnvVar,omitempty"`
 }
 
-// ShouldMirrorFetch reports whether Hub should periodically mirror upstream into refs/upstream/*.
 func (u *UpstreamConfig) ShouldMirrorFetch() bool {
 	if u == nil || strings.TrimSpace(u.URL) == "" {
 		return false
@@ -156,7 +141,6 @@ func (u *UpstreamConfig) ShouldMirrorFetch() bool {
 	return u.MirrorFetch == nil || *u.MirrorFetch
 }
 
-// EffectiveIntervalSec returns the normalized upstream mirror polling interval in seconds.
 func (u *UpstreamConfig) EffectiveIntervalSec() int {
 	if u == nil || u.IntervalSec <= 0 {
 		return DefaultUpstreamIntervalSec
@@ -164,26 +148,22 @@ func (u *UpstreamConfig) EffectiveIntervalSec() int {
 	return u.IntervalSec
 }
 
-// SyncPolicy controls periodic/reactive sync behavior across nodes for a project.
 type SyncPolicy struct {
-	AutoPush        *bool  `json:"autoPush,omitempty"`        // default: true
-	AutoFetch       *bool  `json:"autoFetch,omitempty"`       // default: true
-	IntervalSec     int    `json:"intervalSec,omitempty"`     // default: 60
-	ShadowWIP       bool   `json:"shadowWip,omitempty"`       // default: false (opt-in tracked dirty WIP snapshot)
-	AutoFastForward string `json:"autoFastForward,omitempty"` // "off" (default) | "non_current" | "clean_current"
+	AutoPush        *bool  `json:"autoPush,omitempty"`
+	AutoFetch       *bool  `json:"autoFetch,omitempty"`
+	IntervalSec     int    `json:"intervalSec,omitempty"`
+	ShadowWIP       bool   `json:"shadowWip,omitempty"`
+	AutoFastForward string `json:"autoFastForward,omitempty"`
 }
 
-// IsAutoPush reports whether automatic pushing on change/interval is enabled.
 func (s SyncPolicy) IsAutoPush() bool {
 	return s.AutoPush == nil || *s.AutoPush
 }
 
-// IsAutoFetch reports whether automatic fetching on notification/interval is enabled.
 func (s SyncPolicy) IsAutoFetch() bool {
 	return s.AutoFetch == nil || *s.AutoFetch
 }
 
-// EffectiveIntervalSec returns the normalized node sync polling interval in seconds.
 func (s SyncPolicy) EffectiveIntervalSec() int {
 	if s.IntervalSec <= 0 {
 		return DefaultSyncIntervalSec
@@ -191,7 +171,6 @@ func (s SyncPolicy) EffectiveIntervalSec() int {
 	return s.IntervalSec
 }
 
-// EffectiveAutoFastForward returns the normalized auto fast-forward mode.
 func (s SyncPolicy) EffectiveAutoFastForward() string {
 	switch strings.ToLower(strings.TrimSpace(s.AutoFastForward)) {
 	case AutoFFNonCurrent:
@@ -203,8 +182,6 @@ func (s SyncPolicy) EffectiveAutoFastForward() string {
 	}
 }
 
-// ProjectConfig defines a synced Git project registered in Hub config.
-// It uses stdlib-only types so internal/config can embed or alias it directly.
 type ProjectConfig struct {
 	ID              string          `json:"id"`
 	Name            string          `json:"name,omitempty"`
@@ -219,7 +196,6 @@ type ProjectConfig struct {
 	UpdatedAt       string          `json:"updatedAt,omitempty"`
 }
 
-// Validate checks all fields of ProjectConfig for syntax and security invariants.
 func (p ProjectConfig) Validate() error {
 	if err := ValidateProjectID(p.ID); err != nil {
 		return err
@@ -289,8 +265,6 @@ var (
 	scpURLRe     = regexp.MustCompile(`^([a-zA-Z0-9._-]+)@([a-zA-Z0-9._-]+):(.+)$`)
 )
 
-// ValidateProjectID enforces a safe slug identifier that cannot traverse directories
-// or collide with the ".git" bare mirror suffix.
 func ValidateProjectID(id string) error {
 	if id == "" || id != strings.TrimSpace(id) {
 		return newError(ErrCodeInvalidProjectID, fmt.Sprintf("invalid project id %q", id), nil)
@@ -304,7 +278,6 @@ func ValidateProjectID(id string) error {
 	return nil
 }
 
-// SlugifyProjectID derives a valid lowercase slug from a human-readable project name.
 func SlugifyProjectID(name string) string {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	lower = strings.TrimSuffix(lower, ".git")
@@ -333,7 +306,6 @@ func SlugifyProjectID(name string) string {
 	return slug
 }
 
-// ValidateNodeID enforces a safe node identifier suitable for git ref path segments.
 func ValidateNodeID(id string) error {
 	if id == "" || id != strings.TrimSpace(id) {
 		return newError(ErrCodeInvalidNodeID, fmt.Sprintf("invalid node id %q", id), nil)
@@ -344,7 +316,6 @@ func ValidateNodeID(id string) error {
 	return nil
 }
 
-// ValidateRemoteName validates a git remote name and forbids touching "origin" via sync helpers.
 func ValidateRemoteName(name string) error {
 	if name == "" || name != strings.TrimSpace(name) || !remoteNameRe.MatchString(name) || strings.Contains(name, "..") {
 		return newError(ErrCodeInvalidRemoteName, fmt.Sprintf("invalid remote name %q", name), nil)
@@ -355,8 +326,6 @@ func ValidateRemoteName(name string) error {
 	return nil
 }
 
-// ValidateCredEnvVar verifies that an environment variable name is a clean identifier
-// (never a plaintext secret or shell fragment). Empty is permitted.
 func ValidateCredEnvVar(name string) error {
 	if name == "" {
 		return nil
@@ -367,7 +336,6 @@ func ValidateCredEnvVar(name string) error {
 	return nil
 }
 
-// ValidateAutoFastForward validates the autoFastForward policy string.
 func ValidateAutoFastForward(mode string) error {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "", AutoFFOff, AutoFFNonCurrent, AutoFFCleanCurrent:
@@ -377,7 +345,6 @@ func ValidateAutoFastForward(mode string) error {
 	}
 }
 
-// ValidateRootCommit checks that sha is a valid 40-char SHA-1 or 64-char SHA-256 hex object ID.
 func ValidateRootCommit(sha string) error {
 	if !hexSHARe.MatchString(strings.TrimSpace(sha)) {
 		return newError(ErrCodeInvalidConfig, fmt.Sprintf("invalid git commit sha %q", sha), nil)
@@ -385,8 +352,6 @@ func ValidateRootCommit(sha string) error {
 	return nil
 }
 
-// ValidateRefName validates a Git ref name according to git-check-ref-format rules
-// and prevents option injection (leading '-').
 func ValidateRefName(ref string) error {
 	if ref == "" || strings.HasPrefix(ref, "-") || strings.HasPrefix(ref, "/") || strings.HasSuffix(ref, "/") || strings.HasSuffix(ref, ".") {
 		return newError(ErrCodeInvalidRef, fmt.Sprintf("invalid git ref %q", ref), nil)
@@ -412,8 +377,6 @@ func ValidateRefName(ref string) error {
 	return nil
 }
 
-// ValidateBranchName validates a short Git branch name (without "refs/heads/" prefix),
-// forbidding option-like leading dashes as well as invalid ref characters.
 func ValidateBranchName(branch string) error {
 	b := strings.TrimSpace(branch)
 	if b == "" || b != branch || strings.HasPrefix(b, "-") || strings.HasPrefix(b, "/") || strings.HasSuffix(b, "/") {
@@ -425,16 +388,11 @@ func ValidateBranchName(branch string) error {
 	return nil
 }
 
-// ValidateRefNamespace checks that ns is a safe ref namespace prefix for node sync refs.
-// Empty defaults to DefaultRefNamespace ("refs/nodes") when normalized via NormalizeRefNamespace.
 func ValidateRefNamespace(ns string) error {
 	_, err := NormalizeRefNamespace(ns)
 	return err
 }
 
-// NormalizeRefNamespace trims and validates a ref namespace prefix, defaulting empty to "refs/nodes".
-// It rejects reserved namespaces (refs/upstream, top-level refs/heads, refs/tags, refs/remotes, etc.)
-// while permitting custom namespaces (e.g. "refs/nodes") and scoped branch prefixes (e.g. "refs/heads/pebble").
 func NormalizeRefNamespace(raw string) (string, error) {
 	ns := strings.TrimSpace(raw)
 	if ns == "" {
@@ -455,9 +413,6 @@ func NormalizeRefNamespace(raw string) (string, error) {
 	if len(parts) < 2 {
 		return "", newError(ErrCodeInvalidRefNamespace, fmt.Sprintf("ref namespace %q is too broad", raw), nil)
 	}
-	// Disallow bare standard namespaces (case-insensitively to protect APFS/NTFS) so sync
-	// never collides with normal heads/tags/remotes. Scoped sub-prefixes under refs/heads/<prefix>
-	// (e.g. refs/heads/pebble) are explicitly allowed as a fallback for external Git hosts.
 	switch lower {
 	case "refs/heads", "refs/tags", "refs/remotes", "refs/notes", "refs/stash", "refs/replace", "refs/bisect":
 		return "", newError(ErrCodeInvalidRefNamespace, fmt.Sprintf("ref namespace %q must be scoped (for example %q or \"refs/heads/pebble\")", raw, DefaultRefNamespace), nil)
@@ -468,8 +423,6 @@ func NormalizeRefNamespace(raw string) (string, error) {
 	return ns, nil
 }
 
-// ValidateRemoteURL verifies that rawURL is a safe Git remote URL without embedded
-// plaintext credentials or dangerous remote helper schemes (such as ext:: or fd::).
 func ValidateRemoteURL(rawURL string) error {
 	s := strings.TrimSpace(rawURL)
 	if s == "" {
@@ -483,7 +436,6 @@ func ValidateRemoteURL(rawURL string) error {
 			return newError(ErrCodeInvalidRemoteURL, "remote URL contains invalid control characters", nil)
 		}
 	}
-	// Block Git remote-helper syntax (ext::, fd::, etc.) that can spawn arbitrary commands.
 	if strings.Contains(s, "::") {
 		return newError(ErrCodeInvalidRemoteURL, "remote helper syntax (::) is not permitted in remote URLs", nil)
 	}
@@ -491,7 +443,6 @@ func ValidateRemoteURL(rawURL string) error {
 	if strings.Contains(s, "://") {
 		u, err := url.Parse(s)
 		if err != nil {
-			// Do not wrap *url.Error directly because it embeds the unsanitized raw URL.
 			return newError(ErrCodeInvalidRemoteURL, "malformed remote URL", nil)
 		}
 		scheme := strings.ToLower(u.Scheme)
@@ -529,7 +480,6 @@ func ValidateRemoteURL(rawURL string) error {
 		}
 	}
 
-	// SCP-style SSH URL: user@host:org/repo.git
 	if m := scpURLRe.FindStringSubmatch(s); m != nil {
 		if strings.Contains(m[1], ":") {
 			return newError(ErrCodeInvalidRemoteURL, "SCP-style remote URL must not embed a password", nil)
@@ -540,8 +490,6 @@ func ValidateRemoteURL(rawURL string) error {
 		return nil
 	}
 
-	// Reject bare scheme-like strings (e.g. "ext:cmd") while permitting local bare repo paths
-	// (including Windows drive paths like C:\repo.git or C:/repo.git).
 	if colonIdx := strings.IndexByte(s, ':'); colonIdx >= 0 {
 		isWinDrive := colonIdx == 1 && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z'))
 		if !isWinDrive {
@@ -551,7 +499,6 @@ func ValidateRemoteURL(rawURL string) error {
 	return nil
 }
 
-// SanitizeURL removes any userinfo credentials from rawURL before logging or returning errors.
 func SanitizeURL(rawURL string) string {
 	s := strings.TrimSpace(rawURL)
 	if s == "" {
@@ -576,7 +523,6 @@ func SanitizeURL(rawURL string) string {
 		}
 		return u.String()
 	}
-	// Handle SCP-like / non-scheme URLs such as user:secret@host:org/repo.git.
 	if atIdx := strings.IndexByte(s, '@'); atIdx >= 0 {
 		prefix := s[:atIdx]
 		if !strings.ContainsAny(prefix, "/\\") {
@@ -591,12 +537,6 @@ func SanitizeURL(rawURL string) string {
 	return s
 }
 
-// CanonicalOriginURL normalizes equivalent Git remote URLs (HTTPS, SSH, SCP-style, with/without
-// .git suffix or default ports) into a canonical host/path string for cross-node project matching.
-// Examples:
-//   - "git@github.com:Org/Repo.git"         -> "github.com/org/repo"
-//   - "https://github.com/org/repo"         -> "github.com/org/repo"
-//   - "ssh://git@github.com:22/Org/Repo.git" -> "github.com/org/repo"
 func CanonicalOriginURL(rawURL string) string {
 	s := strings.TrimSpace(rawURL)
 	if s == "" {
@@ -644,7 +584,6 @@ func CanonicalOriginURL(rawURL string) string {
 		return host + "/" + p
 	}
 
-	// Local filesystem path fallback.
 	p := strings.ReplaceAll(s, "\\", "/")
 	p = strings.TrimRight(path.Clean(p), "/")
 	p = trimGitSuffix(p)
@@ -658,9 +597,6 @@ func trimGitSuffix(p string) string {
 	return p
 }
 
-// IsSensitiveGitPath reports whether a repository-relative path holds credentials,
-// local Pebble runtime state, or machine-local agent configuration that must never
-// be captured in Shadow WIP snapshots.
 func IsSensitiveGitPath(rel string) bool {
 	p := strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/")
 	if p == "" {

@@ -61,7 +61,6 @@ func TestHTTPRippleEndToEnd(t *testing.T) {
 		return rec
 	}
 
-	// 1. POST /api/bots/ops/ripples -> 201
 	rec := doJSON(http.MethodPost, "/api/bots/ops/ripples", `{"title":"API Audit","goal":"Audit routes in parallel"}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create ripple status=%d body=%s", rec.Code, rec.Body.String())
@@ -71,13 +70,11 @@ func TestHTTPRippleEndToEnd(t *testing.T) {
 		t.Fatalf("unmarshal created ripple: %v body=%s", err, rec.Body.String())
 	}
 
-	// 2. POST /api/ripples/{id}/members -> 201
 	mRec := doJSON(http.MethodPost, "/api/ripples/"+created.ID+"/members", `{"alias":"auditor","role":"worker","brief":"Audit auth routes"}`)
 	if mRec.Code != http.StatusCreated {
 		t.Fatalf("add member status=%d body=%s", mRec.Code, mRec.Body.String())
 	}
 
-	// Wait until member reaches waiting.
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		gRec := doJSON(http.MethodGet, "/api/ripples/"+created.ID, "")
@@ -89,13 +86,11 @@ func TestHTTPRippleEndToEnd(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	// 3. POST /api/ripples/{id}/posts -> 201
 	pRec := doJSON(http.MethodPost, "/api/ripples/"+created.ID+"/posts", `{"authorKind":"user","authorAlias":"user","body":"@auditor also check rate limits"}`)
 	if pRec.Code != http.StatusCreated {
 		t.Fatalf("post board status=%d body=%s", pRec.Code, pRec.Body.String())
 	}
 
-	// 4. GET /api/ripples/{id}/posts?member=auditor -> 200
 	lpRec := doJSON(http.MethodGet, "/api/ripples/"+created.ID+"/posts?member=auditor", "")
 	if lpRec.Code != http.StatusOK {
 		t.Fatalf("list posts status=%d body=%s", lpRec.Code, lpRec.Body.String())
@@ -107,13 +102,11 @@ func TestHTTPRippleEndToEnd(t *testing.T) {
 		t.Fatalf("expected >=2 posts mentioning/from auditor, got %+v err=%v", postsDoc.Posts, err)
 	}
 
-	// 5. GET /api/bots/ops/ripples -> 200
 	listRec := doJSON(http.MethodGet, "/api/bots/ops/ripples", "")
 	if listRec.Code != http.StatusOK {
 		t.Fatalf("list bot ripples status=%d", listRec.Code)
 	}
 
-	// 6. PATCH /api/ripples/{id} close -> 200
 	closeRec := doJSON(http.MethodPatch, "/api/ripples/"+created.ID, `{"status":"completed","summary":"Audit complete"}`)
 	if closeRec.Code != http.StatusOK {
 		t.Fatalf("close ripple status=%d body=%s", closeRec.Code, closeRec.Body.String())
@@ -181,7 +174,6 @@ func TestHTTPRippleScopedTokenIsolation(t *testing.T) {
 	cuTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha", TaskID: "tsk_cu", DeviceID: "remote-1", Role: "computer_use"})
 	defer h.RevokeScopedToken(cuTok)
 
-	// 1. Scoped bot alpha can create, read, add members, post, and close its own ripple.
 	crRec := doReq(http.MethodPost, "/api/bots/alpha/ripples", alphaTok, `{"title":"Own","goal":"Work","openStage":false}`)
 	if crRec.Code != http.StatusCreated {
 		t.Fatalf("alpha create own ripple = %d (%s), want 201", crRec.Code, crRec.Body.String())
@@ -208,7 +200,6 @@ func TestHTTPRippleScopedTokenIsolation(t *testing.T) {
 		t.Fatalf("expected 1 member, got %d", len(mDoc.Members))
 	}
 
-	// Worker scoped token cannot spoof coordinator authorship or AuthorAlias on board posts.
 	workerTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha", TaskID: mDoc.Members[0].ID})
 	defer h.RevokeScopedToken(workerTok)
 	wpRec := doReq(http.MethodPost, "/api/ripples/"+alphaRipple.ID+"/posts", workerTok, `{"authorKind":"coordinator","authorAlias":"coordinator","body":"@all spoof attempt"}`)
@@ -226,7 +217,6 @@ func TestHTTPRippleScopedTokenIsolation(t *testing.T) {
 		}
 	}
 
-	// Worker scoped token cannot post to a different Ripple owned by the same bot.
 	alphaRipple2Rec := doReq(http.MethodPost, "/api/bots/alpha/ripples", alphaTok, `{"title":"Second","goal":"Other work","openStage":false}`)
 	if alphaRipple2Rec.Code != http.StatusCreated {
 		t.Fatalf("alpha create second ripple = %d", alphaRipple2Rec.Code)
@@ -237,7 +227,6 @@ func TestHTTPRippleScopedTokenIsolation(t *testing.T) {
 		t.Fatalf("worker post to foreign ripple = %d (%s), want 403", rec.Code, rec.Body.String())
 	}
 
-	// Worker scoped token (TaskID != "") is strictly blocked from all coordinator-only Ripple, Task, and Worktree mutations.
 	for _, tc := range []struct {
 		method string
 		path   string
@@ -262,7 +251,6 @@ func TestHTTPRippleScopedTokenIsolation(t *testing.T) {
 		}
 	}
 
-	// 2. computer_use scoped token is strictly blocked from all ripple routes.
 	for _, tc := range []struct {
 		method string
 		path   string
@@ -278,7 +266,6 @@ func TestHTTPRippleScopedTokenIsolation(t *testing.T) {
 		}
 	}
 
-	// 3. Scoped bot alpha cannot create or mutate ripples belonging to beta or read private secret's ripples.
 	if rec := doReq(http.MethodPost, "/api/bots/beta/ripples", alphaTok, `{"goal":"hijack"}`); rec.Code != http.StatusForbidden {
 		t.Fatalf("alpha create beta ripple = %d, want 403", rec.Code)
 	}
@@ -318,7 +305,6 @@ func TestHTTPRippleScopedTokenIsolation(t *testing.T) {
 		}
 	}
 
-	// 4. Cross-bot GET /api/ripples filters out private bots for restricted device & scoped tokens.
 	allMasterRec := doReq(http.MethodGet, "/api/ripples", "master-secret", "")
 	if allMasterRec.Code != http.StatusOK || !strings.Contains(allMasterRec.Body.String(), secretRipple.ID) {
 		t.Fatalf("master GET /api/ripples = %d body=%s", allMasterRec.Code, allMasterRec.Body.String())

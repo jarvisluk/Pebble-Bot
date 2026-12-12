@@ -86,7 +86,6 @@ func TestBotMessageRejectsExternalAutoCompactSource(t *testing.T) {
 func TestTailcatTokenSyncRevealAndEnvProtection(t *testing.T) {
 	srv, h := newTestServer(t, `{"bots":[{"id":"a","name":"A"}]}`)
 
-	// ResetToken generates token, syncs Hub + rotates bot-scoped opencode.json token, and reveals once in POST response.
 	prevBotTok := h.GetOrIssueBotToken("a")
 	req := httptest.NewRequest("POST", "/api/tailcat", strings.NewReader(`{"resetToken":true}`))
 	req.Host = "127.0.0.1:3789"
@@ -120,7 +119,6 @@ func TestTailcatTokenSyncRevealAndEnvProtection(t *testing.T) {
 		t.Fatalf(".pebble/context.json must never contain master apiToken: err=%v body=%s", err, string(ctxBytes))
 	}
 
-	// Passive GET /api/tailcat must NOT leak apiToken; ?reveal=1 reveals it.
 	req = httptest.NewRequest("GET", "/api/tailcat", nil)
 	req.Host = "127.0.0.1:3789"
 	req.Header.Set("Authorization", "Bearer "+tok)
@@ -145,7 +143,6 @@ func TestTailcatTokenSyncRevealAndEnvProtection(t *testing.T) {
 		t.Fatalf("reveal=1 did not return apiToken: %v", getResp)
 	}
 
-	// Env-ref token must never be revealed or overwritten.
 	t.Setenv("MY_ENV_TOK", "env-secret-123")
 	srvEnv, _ := newTestServer(t, `{"http":{"apiToken":"${MY_ENV_TOK}"},"bots":[{"id":"a","name":"A"}]}`)
 
@@ -176,7 +173,6 @@ func TestNodesHTTPHandlers(t *testing.T) {
 	ts := httptest.NewServer(srv.srv.Handler)
 	defer ts.Close()
 
-	// Start a simulated poll client that handles screenshot and returns base64 data.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -212,7 +208,6 @@ func TestNodesHTTPHandlers(t *testing.T) {
 		}
 	}()
 
-	// Wait until node appears in GET /api/nodes.
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		r, _ := http.NewRequest("GET", ts.URL+"/api/nodes", nil)
@@ -231,7 +226,6 @@ func TestNodesHTTPHandlers(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	// Call screenshot via POST /api/nodes/_default/call.
 	callReq, _ := http.NewRequest("POST", ts.URL+"/api/nodes/_default/call", strings.NewReader(`{"action":"screenshot","botId":"a"}`))
 	callReq.Header.Set("Authorization", "Bearer t-node")
 	callResp, err := http.DefaultClient.Do(callReq)
@@ -251,7 +245,6 @@ func TestNodesHTTPHandlers(t *testing.T) {
 		t.Fatalf("saved screenshot mismatch: err=%v data=%q", err, string(data))
 	}
 
-	// Disconnect via POST /api/nodes/disconnect.
 	discReq, _ := http.NewRequest("POST", ts.URL+"/api/nodes/disconnect", strings.NewReader(`{"id":"mbp"}`))
 	discReq.Header.Set("Authorization", "Bearer t-node")
 	discResp, err := http.DefaultClient.Do(discReq)
@@ -275,7 +268,6 @@ func TestTailcatTokenCallbackAndSSEReset(t *testing.T) {
 	}
 	t.Cleanup(func() { OnAPITokenChanged = nil })
 
-	// 1. Enabling tailcat when token is empty generates a token and notifies callback.
 	req := httptest.NewRequest("POST", "/api/tailcat", strings.NewReader(`{"enabled":true}`))
 	req.Host = "127.0.0.1:3789"
 	rec := httptest.NewRecorder()
@@ -290,7 +282,6 @@ func TestTailcatTokenCallbackAndSSEReset(t *testing.T) {
 		t.Fatalf("expected OnAPITokenChanged(%q), got %v", tok1, gotTokens)
 	}
 
-	// Turn off tailcat cleanly so no background tunnel goroutine lingers.
 	reqOff := httptest.NewRequest("POST", "/api/tailcat", strings.NewReader(`{"enabled":false}`))
 	reqOff.Host = "127.0.0.1:3789"
 	reqOff.Header.Set("Authorization", "Bearer "+tok1)
@@ -300,7 +291,6 @@ func TestTailcatTokenCallbackAndSSEReset(t *testing.T) {
 		t.Fatalf("POST /api/tailcat disable status %d: %s", recOff.Code, recOff.Body.String())
 	}
 
-	// 2. Open SSE stream closes when resetToken triggers notifyTokenChanged.
 	ts := httptest.NewServer(srv.srv.Handler)
 	defer ts.Close()
 

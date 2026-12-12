@@ -160,8 +160,6 @@ func (h *Hub) removeRemoteBridge(taskID string) {
 	}
 }
 
-// evictRemoteBridge drops any cached remote task bridge so the next turn re-sends
-// AgentStartRequest with updated harness/model settings.
 func (h *Hub) evictRemoteBridge(taskID string) {
 	h.removeRemoteBridge(taskID)
 }
@@ -192,7 +190,6 @@ func (h *Hub) markRemoteBridgeIdle(taskID string) {
 		}
 	}
 	if len(idleList) > maxIdleRemoteBridges {
-		// Evict oldest idle completed bridges so h.remoteTasks stays bounded.
 		slices.SortFunc(idleList, func(a, b idleEntry) int {
 			if a.idleAt.Before(b.idleAt) {
 				return -1
@@ -555,9 +552,6 @@ func (h *Hub) handleRemoteNodeReconnected(nodeID string, info node.NodeInfo, act
 			activeSet[tid] = true
 		}
 	}
-	// Evict any cached bridges for this node whose tasks are no longer active on the
-	// reconnected node so future SendToTask follow-ups re-start cleanly with SessionID
-	// instead of hitting "unknown remote task" via SendAgentTask.
 	h.tasksMu.Lock()
 	for tid, b := range h.remoteTasks {
 		if b.nodeID == nodeID && !activeSet[tid] {

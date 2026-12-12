@@ -8,7 +8,6 @@ import AppKit
 @MainActor
 @Observable
 final class HubStore {
-    // Preferences
     var ephemeralPrefs: Bool = false
     var themePref: String {
         didSet {
@@ -51,7 +50,6 @@ final class HubStore {
         }
     }
 
-    // 连接
     var servers: [ServerProfile] = []
     var activeServerId: String?
     var ephemeralServer: ServerProfile? = nil
@@ -63,7 +61,6 @@ final class HubStore {
     var isTailscale = false
     var online = false
 
-    // 数据
     var bots: [BotStatus] = []
     var msgs: [String: [ChatMessage]] = [:]
     var last: [String: ChatMessage] = [:]
@@ -107,8 +104,6 @@ final class HubStore {
     var taskTools: [String: String] = [:]
     var taskStreamText: [String: String] = [:]
     var taskUnsequencedToolTick: [String: Int] = [:]
-    /// 记录各子 Bot 最近一次通过 REST `/api/tasks/{id}/events` 同步到的最大 seq，
-    /// 避免 SSE `task_tool_use` 提前追加高 seq 事件后导致增量拉取跳过中间未拉取的事件。
     var taskFetchedMaxSeq: [String: Int64] = [:]
     var liveTurns: [String: LiveTurn] = [:]
     var expandedLiveTurnIds: Set<String> = []
@@ -269,7 +264,6 @@ final class HubStore {
 
     var lang: String { langPref == "zh-CN" || langPref == "en" ? langPref : L.systemLang }
 
-    /// 视图内取文案时读取 lang，以便切换语言时自动刷新。
     func t(_ key: String, _ vars: [String: Any] = [:]) -> String {
         _ = lang
         return L.t(key, vars)

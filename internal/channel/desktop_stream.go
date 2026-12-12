@@ -428,9 +428,6 @@ func (s *HTTPServer) handleDesktopTask(w http.ResponseWriter, r *http.Request) {
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" {
 		body.BotID = p.BotID
 	}
-	// Detach desktop worker execution from r.Context() so a client timeout or
-	// disconnect does not abort an active computer-use worker. Explicit stops
-	// use /interrupt or task cancellation.
 	res, err, disconnected := runDetached(s.hub, r.Context(), s.hub.TurnContext(), func(ctx context.Context) (*harness.TurnResult, error) {
 		return s.hub.RunDesktopTask(ctx, hub.DesktopTaskRequest{
 			BotID:      body.BotID,

@@ -35,11 +35,6 @@ export const CLIENT_PROTOCOL = 2;
 
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
 
-/**
- * Validates an external URL strictly against the https: scheme without
- * embedded credentials or control characters. Returns the normalized URL
- * string, or '' if rejected.
- */
 export function safeHttpsUrl(raw?: string | null): string {
   const s = (raw ?? '').trim();
   if (!s || CONTROL_CHARS_RE.test(s) || !/^https:\/\//i.test(s)) return '';
@@ -54,10 +49,6 @@ export function safeHttpsUrl(raw?: string | null): string {
   }
 }
 
-/**
- * Appends (or replaces) the explicit `proto=<CLIENT_PROTOCOL>` query parameter
- * on SSE/WebSocket URLs while preserving existing query parameters and hashes.
- */
 export function withProtocolQuery(rawUrl: string, protocol: number = CLIENT_PROTOCOL): string {
   const hashIdx = rawUrl.indexOf('#');
   const base = hashIdx >= 0 ? rawUrl.slice(0, hashIdx) : rawUrl;

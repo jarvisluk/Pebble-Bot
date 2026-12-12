@@ -65,7 +65,6 @@ class DesktopV2ConformanceTest {
 
     @Test
     fun golden86ByteCodecConfigMatchesSpecByteForByte() {
-        // Exact 86-byte Golden example from docs/remote-desktop-v2.md §4.2
         val goldenHex = """
             02 01 01 02
             00 01 00 00
@@ -130,23 +129,16 @@ class DesktopV2ConformanceTest {
     fun headerHandlesNegativeLogicalCoordsAndUnsignedSeq() {
         val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
         val raw = ByteArray(DesktopV2Protocol.HEADER_SIZE + jpeg.size)
-        raw[0] = 0x02 // ver
+        raw[0] = 0x02
         raw[1] = DesktopV2Protocol.MSG_TYPE_STILL_JPEG.toByte()
         raw[2] = DesktopV2Protocol.CODEC_JPEG.toByte()
         raw[3] = (DesktopV2Protocol.FLAG_KEY or DesktopV2Protocol.FLAG_REMOTE_FALLBACK or DesktopV2Protocol.FLAG_IDLE_HEARTBEAT).toByte()
-        // streamEpoch = 2, reserved = 0x1234 (ignored)
         raw[4] = 0x00; raw[5] = 0x02; raw[6] = 0x12; raw[7] = 0x34
-        // ptsUs = 0x0000_0000_002D_C6C0 (3_000_000)
         raw[13] = 0x2D; raw[14] = 0xC6.toByte(); raw[15] = 0xC0.toByte()
-        // seq = 0x80000005 (unsigned 32-bit with MSB set)
         raw[16] = 0x80.toByte(); raw[17] = 0x00; raw[18] = 0x00; raw[19] = 0x05
-        // payloadLen = 4
         raw[23] = 0x04
-        // width = 1280 (0x0500), height = 720 (0x02D0)
         raw[24] = 0x05; raw[25] = 0x00; raw[26] = 0x02; raw[27] = 0xD0.toByte()
-        // logicalW = 2560 (0x0A00), logicalH = 1440 (0x05A0)
         raw[28] = 0x0A; raw[29] = 0x00; raw[30] = 0x05; raw[31] = 0xA0.toByte()
-        // logicalX = -1920 (0xF880), logicalY = -120 (0xFF88)
         raw[32] = 0xF8.toByte(); raw[33] = 0x80.toByte()
         raw[34] = 0xFF.toByte(); raw[35] = 0x88.toByte()
         System.arraycopy(jpeg, 0, raw, 36, jpeg.size)
@@ -175,23 +167,19 @@ class DesktopV2ConformanceTest {
 
     @Test
     fun avccHvccInPlaceAndByteBufferAnnexBConversion() {
-        // Two NALUs: len=3 [0x06, 0x05, 0x01] + len=5 [0x65, 0x88, 0x84, 0x21, 0xA0]
         val avcc = hexToBytes("00 00 00 03 06 05 01 00 00 00 05 65 88 84 21 A0")
         val expectedAnnexB = hexToBytes("00 00 00 01 06 05 01 00 00 00 01 65 88 84 21 A0")
 
-        // 1. Direct zero-copy ByteBuffer write
         val dst = ByteBuffer.allocate(avcc.size)
         val written = DesktopV2Protocol.writeLengthPrefixedAsAnnexB(avcc, 0, avcc.size, dst)
         assertEquals(avcc.size, written)
         assertArrayEquals(expectedAnnexB, dst.array())
 
-        // 2. In-place ByteArray overwrite (O(N_nalus), zero extra allocation)
         val inPlace = avcc.copyOf()
         val nalCount = DesktopV2Protocol.convertLengthPrefixedToAnnexBInPlace(inPlace)
         assertEquals(2, nalCount)
         assertArrayEquals(expectedAnnexB, inPlace)
 
-        // 3. Reject malformed buffers without mutating them
         val truncated = hexToBytes("00 00 00 03 06 05 01 00 00 00 09 65 88")
         val truncatedOrig = truncated.copyOf()
         assertEquals(-1, DesktopV2Protocol.convertLengthPrefixedToAnnexBInPlace(truncated))
@@ -206,7 +194,6 @@ class DesktopV2ConformanceTest {
 
     @Test
     fun rejectsMalformedHeadersAndCodecConfigs() {
-        // Truncated < 36 bytes
         assertNull(DesktopV2Protocol.parseHeader(ByteArray(35)))
         assertNull(DesktopV2Protocol.parseHeader(ByteArray(0)))
 
@@ -214,20 +201,17 @@ class DesktopV2ConformanceTest {
         validBase[0] = 0x02
         validBase[1] = DesktopV2Protocol.MSG_TYPE_VIDEO_FRAME.toByte()
         validBase[2] = DesktopV2Protocol.CODEC_H264.toByte()
-        validBase[23] = 0x04 // payloadLen = 4
+        validBase[23] = 0x04
 
         assertNotNull(DesktopV2Protocol.parseHeader(validBase))
 
-        // Bad version != 0x02
         assertNull(DesktopV2Protocol.parseHeader(validBase.copyOf().apply { this[0] = 0x01 }))
         assertNull(DesktopV2Protocol.parseHeader(validBase.copyOf().apply { this[0] = 0x03 }))
 
-        // Unknown msgType
         assertNull(DesktopV2Protocol.parseHeader(validBase.copyOf().apply { this[1] = 0x00 }))
         assertNull(DesktopV2Protocol.parseHeader(validBase.copyOf().apply { this[1] = 0x04 }))
         assertNull(DesktopV2Protocol.parseHeader(validBase.copyOf().apply { this[1] = 0x11 }))
 
-        // Mismatched codec / msgType
         assertNull(DesktopV2Protocol.parseHeader(validBase.copyOf().apply { this[2] = 0x00 }))
         assertNull(DesktopV2Protocol.parseHeader(validBase.copyOf().apply { this[2] = DesktopV2Protocol.CODEC_JPEG.toByte() }))
         assertNull(DesktopV2Protocol.parseHeader(validBase.copyOf().apply {
@@ -235,11 +219,9 @@ class DesktopV2ConformanceTest {
             this[2] = DesktopV2Protocol.CODEC_H264.toByte()
         }))
 
-        // payloadLen mismatch (header claims 5, actual is 4; or header claims 3, actual is 4)
         assertNull(DesktopV2Protocol.parseHeader(validBase.copyOf().apply { this[23] = 0x05 }))
         assertNull(DesktopV2Protocol.parseHeader(validBase.copyOf().apply { this[23] = 0x03 }))
 
-        // Truncated CodecConfig & trailing garbage
         assertNull(DesktopV2Protocol.parseCodecConfig(byteArrayOf(0x05, 0x61, 0x62), 0, 3))
         val trailingGarbage = hexToBytes(
             "0B 61 76 63 31 2E 36 34 30 30 32 38 00 00 01 07 00 02 67 64 FF",
@@ -249,7 +231,6 @@ class DesktopV2ConformanceTest {
 
     @Test
     fun hevcCodecConfigBuildsSingleCombinedCsd0() {
-        // codecStr = "hvc1.1.6.L120.90" (16 bytes), descLen = 0, psCount = 3 (VPS=32, SPS=33, PPS=34)
         val payload = hexToBytes(
             "10 68 76 63 31 2E 31 2E 36 2E 4C 31 32 30 2E 39 30 " +
                 "00 00 " +
@@ -399,7 +380,6 @@ class DesktopV2ConformanceTest {
 
     @Test
     fun unified9StateFsmEnforcesLadderLatchBackoffAndNoInfiniteSpinner() {
-        // Verify exact spec timer constants
         assertEquals(5_000L, DesktopV2Protocol.WS_CONNECT_TIMEOUT_MS)
         assertEquals(4_000L, DesktopV2Protocol.FIRST_FRAME_WATCHDOG_MS)
         assertEquals(5_000L, DesktopV2Protocol.PING_INTERVAL_MS)
@@ -409,14 +389,12 @@ class DesktopV2ConformanceTest {
         assertEquals(10_000L, DesktopV2Protocol.FRAME_POLL_TIMEOUT_MS)
         assertEquals(2, DesktopV2Protocol.FRAME_POLL_MAX_CONSEC_ERRORS)
 
-        // Verify backoff ±20% jitter bounds
         assertEquals(400L, DesktopV2Protocol.computeReconnectDelayMs(0, jitterUnit = -1.0))
         assertEquals(500L, DesktopV2Protocol.computeReconnectDelayMs(0, jitterUnit = 0.0))
         assertEquals(600L, DesktopV2Protocol.computeReconnectDelayMs(0, jitterUnit = 1.0))
         assertEquals(8_000L, DesktopV2Protocol.computeReconnectDelayMs(4, jitterUnit = 0.0))
         assertEquals(9_600L, DesktopV2Protocol.computeReconnectDelayMs(99, jitterUnit = 1.0))
 
-        // Full local v2 fallback ladder: v2-hevc -> v2-h264 -> v2-jpeg -> DegradedPolling -> Error
         val ladder = DesktopV2Protocol.buildFallbackLadder(
             supportsV2 = true,
             supportsV2Hevc = true,
@@ -438,29 +416,24 @@ class DesktopV2ConformanceTest {
         val fsm = DesktopSessionFsm(ladder, jitterProvider = { 0.0 })
         assertEquals(DesktopSessionState.Disconnected, fsm.currentState)
 
-        // Open -> Connecting on V2_HEVC
         var s = fsm.open(nowMs = 1_000L)
         assertEquals(DesktopSessionState.Connecting, s.state)
         assertEquals(DesktopTransportTier.V2_HEVC, s.tier)
         val hevcAttempt = s.attemptId
 
-        // WS onOpen -> WaitingFirstFrame
         s = fsm.onWsOpen(hevcAttempt)
         assertEquals(DesktopSessionState.WaitingFirstFrame, s.state)
 
-        // Single-fire latch: firing two failures with same attemptId MUST NOT skip V2_H264!
         s = fsm.onDecodeError(hevcAttempt, "hevc configure failed", nowMs = 1_500L)
         assertEquals(DesktopSessionState.Connecting, s.state)
         assertEquals(DesktopTransportTier.V2_H264, s.tier)
         val h264Attempt = s.attemptId
         assertTrue(h264Attempt > hevcAttempt)
 
-        // Stale duplicate failure for hevcAttempt is ignored completely
         s = fsm.onPreFirstFrameFailure(hevcAttempt, "stream_timeout", "stale close", nowMs = 1_600L)
         assertEquals(DesktopTransportTier.V2_H264, s.tier)
         assertEquals(h264Attempt, s.attemptId)
 
-        // V2_H264 4s first-frame timeout -> step down to V2_JPEG
         s = fsm.onWsOpen(h264Attempt)
         assertEquals(DesktopSessionState.WaitingFirstFrame, s.state)
         s = fsm.onFirstFrameTimeout(h264Attempt, nowMs = 5_600L)
@@ -468,19 +441,16 @@ class DesktopV2ConformanceTest {
         assertEquals(DesktopTransportTier.V2_JPEG, s.tier)
         val jpegAttempt = s.attemptId
 
-        // V2_JPEG 5s connect timeout -> step down to DegradedPolling
         s = fsm.onConnectTimeout(jpegAttempt, nowMs = 10_600L)
         assertEquals(DesktopSessionState.DegradedPolling, s.state)
         assertEquals(DesktopTransportTier.DEGRADED_POLLING, s.tier)
 
-        // 1st polling error stays in DegradedPolling; 2nd consecutive error -> Error (zero infinite spinner!)
         s = fsm.onPollingError("", "timeout 1")
         assertEquals(DesktopSessionState.DegradedPolling, s.state)
         s = fsm.onPollingError("stream_timeout", "timeout 2")
         assertEquals(DesktopSessionState.Error, s.state)
         assertEquals("stream_timeout", s.errorCode)
 
-        // Manual retry restarts from top tier (V2_HEVC)
         s = fsm.manualRetry(nowMs = 20_000L)
         assertEquals(DesktopSessionState.Connecting, s.state)
         assertEquals(DesktopTransportTier.V2_HEVC, s.tier)
@@ -490,7 +460,6 @@ class DesktopV2ConformanceTest {
         assertEquals(DesktopSessionState.Streaming, s.state)
         assertTrue(s.hasRenderedFrame)
 
-        // 3 consecutive decode errors while Streaming -> Reconnecting with 500ms backoff
         s = fsm.onDecodeError(a1, "err1", nowMs = 21_000L)
         assertEquals(DesktopSessionState.Streaming, s.state)
         s = fsm.onDecodeError(a1, "err2", nowMs = 21_100L)
@@ -499,7 +468,6 @@ class DesktopV2ConformanceTest {
         assertEquals(DesktopSessionState.Reconnecting, s.state)
         assertEquals(500L, s.reconnectDelayMs)
 
-        // Reconnect succeeds, streams continuously >= 10s -> backoff resets to index 0!
         val r1 = s.attemptId
         s = fsm.onFrameRendered(r1, nowMs = 21_800L)
         assertEquals(DesktopSessionState.Streaming, s.state)
@@ -507,7 +475,6 @@ class DesktopV2ConformanceTest {
         assertEquals(0, s.backoffIndex)
         assertEquals(0, s.totalReconnectAttempts)
 
-        // Drop -> Reconnecting (500ms), then 3x reconnect fail -> steps down to next tier (V2_H264)
         s = fsm.onStreamingDrop(r1, "", "closed", nowMs = 32_000L)
         assertEquals(DesktopSessionState.Reconnecting, s.state)
         assertEquals(500L, s.reconnectDelayMs)
@@ -521,17 +488,14 @@ class DesktopV2ConformanceTest {
         assertEquals(DesktopSessionState.Connecting, s.state)
         assertEquals(DesktopTransportTier.V2_H264, s.tier)
 
-        // Pause -> Paused, Resume -> Connecting
         s = fsm.pause()
         assertEquals(DesktopSessionState.Paused, s.state)
         s = fsm.resume(nowMs = 36_000L)
         assertEquals(DesktopSessionState.Connecting, s.state)
 
-        // screen_recording_denied -> BlockedPermission
         s = fsm.onPermissionDenied(s.attemptId, DesktopV2Protocol.ERR_SCREEN_RECORDING_DENIED, "denied")
         assertEquals(DesktopSessionState.BlockedPermission, s.state)
 
-        // Error -> switchToCompatMode -> DegradedPolling
         s = fsm.open(nowMs = 40_000L)
         s = fsm.onPreFirstFrameFailure(s.attemptId, DesktopV2Protocol.ERR_TARGET_OFFLINE, "offline", nowMs = 40_100L)
         assertEquals(DesktopSessionState.Error, s.state)
@@ -543,13 +507,11 @@ class DesktopV2ConformanceTest {
 
     @Test
     fun targetResolutionServerInfoAndNetworkGuardsMatchSpec() {
-        // ServerInfo decodes hostId
         val info = HubJson.decodeFromString<ServerInfo>(
             """{"protocolVersion":2,"hostId":"mac-studio-1","capabilities":["desktop.v2","desktop.v2_hevc"]}""",
         )
         assertEquals("mac-studio-1", info.hostId)
 
-        // supports("desktop.v2") / supports("desktop.v2_hevc") must return false when serverInfo == null
         assertFalse(PebbleStore.supportsCapability("desktop.v2", serverInfo = null))
         assertFalse(PebbleStore.supportsCapability("desktop.v2_hevc", serverInfo = null))
         assertFalse(PebbleStore.supportsCapability("desktop.v2_remote_video", serverInfo = null))
@@ -558,7 +520,6 @@ class DesktopV2ConformanceTest {
         assertTrue(PebbleStore.supportsCapability("desktop.v2_hevc", serverInfo = info))
         assertFalse(PebbleStore.supportsCapability("desktop.v2", serverInfo = info, unsupportedCaps = setOf("desktop.v2")))
 
-        // Canonical host:<selfHostId> is recognized as local!
         assertTrue(PebbleStore.isLocalDesktopTarget("host:mac-studio-1", selfHostId = "mac-studio-1"))
         assertTrue(PebbleStore.isLocalDesktopTarget("host:mac-studio-1:virtual:bot1", selfHostId = "mac-studio-1"))
         assertFalse(PebbleStore.isLocalDesktopTarget("host:other-mac", selfHostId = "mac-studio-1"))
@@ -577,19 +538,16 @@ class DesktopV2ConformanceTest {
             ),
         )
 
-        // Frame poll HTTP client has 10s timeouts and enforces CleartextHostPolicyInterceptor
         assertEquals(10_000, SharedHttp.framePollClient.connectTimeoutMillis)
         assertEquals(10_000, SharedHttp.framePollClient.readTimeoutMillis)
         assertEquals(10_000, SharedHttp.framePollClient.writeTimeoutMillis)
         assertTrue(SharedHttp.framePollClient.interceptors.contains(CleartextHostPolicyInterceptor))
         assertTrue(SharedHttp.framePollClient.networkInterceptors.contains(CleartextHostPolicyInterceptor))
 
-        // Grid pong message parsed
         val pong = parseGridTextMessage("""{"type":"pong","ts":1733180000123}""") as? GridServerEvent.Pong
         assertNotNull(pong)
         assertEquals(1733180000123L, pong!!.ts)
 
-        // Full canvas point mapping provides both logical (x, y) and normalized (nx, ny)
         val meta = DesktopStreamMeta(
             imageWidth = 1920.0,
             imageHeight = 1080.0,

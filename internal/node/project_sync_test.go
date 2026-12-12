@@ -72,7 +72,6 @@ func TestProjectRPCRequiredPermAndHelloWorkspaceAdvertisement(t *testing.T) {
 		}
 	}
 
-	// Node with ONLY PermFiles (no PermAgent) must still advertise Workspaces and CapNodeProjectSync.
 	repoDir := filepath.Join(t.TempDir(), "repo")
 	initTestRepo(t, repoDir, "README.md", "hello\n")
 
@@ -119,7 +118,6 @@ func TestProjectRPCRequiredPermAndHelloWorkspaceAdvertisement(t *testing.T) {
 		t.Fatalf("expected workspaces advertised without PermAgent, got %+v", info.Workspaces)
 	}
 
-	// Updating workspace sync metadata in-place (same slice length!) must trigger onChange.
 	mu.Lock()
 	beforeChanges := changeCount
 	mu.Unlock()
@@ -135,7 +133,6 @@ func TestProjectRPCRequiredPermAndHelloWorkspaceAdvertisement(t *testing.T) {
 		return ok && len(cur.Workspaces) == 1 && cur.Workspaces[0].ProjectID == "proj-x" && c > beforeChanges
 	}, "in-place workspace metadata change detection")
 
-	// Node without PermFiles must reject project_probe on BOTH Hub Registry.Call and Node Agent.execute.
 	agentNoFiles := NewAgent(AgentOptions{
 		NodeID:      "no-files",
 		BaseURL:     srv.URL,
@@ -156,7 +153,6 @@ func TestNodeProjectSyncAutoPushLockDeferAndPeerFetch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Create upstream repo so origin coexistence is verified.
 	upstreamBare := filepath.Join(tmp, "upstream.git")
 	if err := os.MkdirAll(upstreamBare, 0o755); err != nil {
 		t.Fatal(err)
@@ -241,7 +237,6 @@ func TestNodeProjectSyncAutoPushLockDeferAndPeerFetch(t *testing.T) {
 		return okA && a.Connected && okB && b.Connected
 	}, "node-a and node-b WS connected")
 
-	// 1. Attach repoA on node-a via RPC.
 	attachRes, _, err := reg.Call(context.Background(), "node-a", "project_attach", ProjectAttachArgs{
 		ProjectID: "demo",
 		Path:      repoA,
@@ -250,7 +245,6 @@ func TestNodeProjectSyncAutoPushLockDeferAndPeerFetch(t *testing.T) {
 	if err != nil || !attachRes.OK {
 		t.Fatalf("project_attach failed: err=%v res=%+v", err, attachRes)
 	}
-	// Verify origin untouched and token NOT persisted in .git/config.
 	if origin := runTestGit(t, repoA, "remote", "get-url", "origin"); origin != upstreamBare {
 		t.Fatalf("origin remote mutated: got %q, want %q", origin, upstreamBare)
 	}
@@ -259,13 +253,11 @@ func TestNodeProjectSyncAutoPushLockDeferAndPeerFetch(t *testing.T) {
 		t.Fatal("bearer token leaked into .git/config")
 	}
 
-	// Wait for node-a background sync loop to auto-push initial commit.
 	waitNodeCond(t, 5*time.Second, func() bool {
 		st, err := mirrors.InspectMirror(context.Background(), "demo")
 		return err == nil && len(st.Nodes) == 1 && st.Nodes[0].NodeID == "node-a" && len(st.Nodes[0].Branches) == 1 && st.Nodes[0].Branches[0].SHA == rootSHA
 	}, "node-a initial auto-push to mirror")
 
-	// 2. Checkout on node-b via RPC (dual remotes: origin=upstream, pebble=relay).
 	repoB := filepath.Join(tmp, "node-b-repo")
 	coRes, _, err := reg.Call(context.Background(), "node-b", "project_checkout", ProjectCheckoutArgs{
 		ProjectID:   "demo",
@@ -282,8 +274,6 @@ func TestNodeProjectSyncAutoPushLockDeferAndPeerFetch(t *testing.T) {
 		t.Fatalf("node-b origin = %q, want %q", originB, upstreamBare)
 	}
 
-	// 3. Test lock avoidance: place index.lock on repoA, commit on a feature branch via GIT_INDEX_FILE?
-	// Simpler: create branch ref directly while index.lock exists, verify push is deferred until lock removed.
 	runTestGit(t, repoA, "checkout", "-b", "feat/auto")
 	if err := os.WriteFile(filepath.Join(repoA, "feat.txt"), []byte("new feature\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -292,7 +282,6 @@ func TestNodeProjectSyncAutoPushLockDeferAndPeerFetch(t *testing.T) {
 	runTestGit(t, repoA, "commit", "-m", "feat commit")
 	featSHA := runTestGit(t, repoA, "rev-parse", "HEAD")
 
-	// Place index.lock immediately after commit (before debounce fires) to test lock avoidance.
 	lockPath := filepath.Join(repoA, ".git", "index.lock")
 	if err := os.WriteFile(lockPath, []byte("locked"), 0o600); err != nil {
 		t.Fatal(err)
@@ -310,7 +299,6 @@ func TestNodeProjectSyncAutoPushLockDeferAndPeerFetch(t *testing.T) {
 		}
 	}
 
-	// Remove index.lock -> node-a pushes -> Hub broadcasts project_sync_notify -> node-b auto-fetches!
 	_ = os.Remove(lockPath)
 	waitNodeCond(t, 5*time.Second, func() bool {
 		out, err := exec.Command("git", "-C", repoB, "rev-parse", "--verify", "refs/remotes/pebble/node-a/heads/feat/auto").Output()
@@ -410,7 +398,6 @@ func TestProjectSyncFetchPreservesCachedShadowWIP(t *testing.T) {
 	})
 	defer agent.Close()
 
-	// 1. Push with ShadowWIP = true caches ShadowWIP=true in relayMetaFor.
 	swTrue := true
 	pushRaw, _ := json.Marshal(ProjectSyncArgs{
 		ProjectID:    "wip-proj",
@@ -430,7 +417,6 @@ func TestProjectSyncFetchPreservesCachedShadowWIP(t *testing.T) {
 		t.Fatalf("expected cached ShadowWIP=true after push, got %+v", meta.ShadowWIP)
 	}
 
-	// 2. Subsequent fetch omitting ShadowWIP (nil) must NOT reset cached ShadowWIP to false.
 	fetchRaw, _ := json.Marshal(ProjectSyncArgs{
 		ProjectID:    "wip-proj",
 		WorkspaceID:  "ws-wip",

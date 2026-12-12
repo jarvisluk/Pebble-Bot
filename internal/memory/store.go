@@ -13,7 +13,6 @@ import (
 	"time"
 )
 
-// Store manages Pebble's file-first Markdown memory SoT and its derived SQLite index.
 type Store struct {
 	workspacesDir string
 	stateStore    *state.Store
@@ -63,7 +62,6 @@ func buildStoreEmbedClient(mgr *LocalLlamaManager, sem EmbeddingConfig) *Embeddi
 	return nil
 }
 
-// NewStore creates a memory engine backed by workspacesDir (Markdown SoT) and stateStore (derived SQLite index).
 func NewStore(workspacesDir string, st *state.Store, cfg Config) (*Store, error) {
 	wsDir := strings.TrimSpace(workspacesDir)
 	if wsDir == "" {
@@ -111,7 +109,6 @@ func (s *Store) readerDB() *sql.DB {
 	return s.db
 }
 
-// LocalLlama returns the managed local llama-server runtime manager (nil if no LocalEmbedDir configured).
 func (s *Store) LocalLlama() *LocalLlamaManager {
 	if s == nil {
 		return nil
@@ -119,8 +116,6 @@ func (s *Store) LocalLlama() *LocalLlamaManager {
 	return s.localLlama
 }
 
-// Close releases background resources owned by the memory store (such as background
-// embedding sync goroutines and managed llama-server).
 func (s *Store) Close() {
 	if s == nil {
 		return
@@ -140,7 +135,6 @@ func (s *Store) Close() {
 	}
 }
 
-// WorkspacesDir returns the absolute workspaces root managed by this Store.
 func (s *Store) WorkspacesDir() string {
 	if s == nil {
 		return ""
@@ -148,7 +142,6 @@ func (s *Store) WorkspacesDir() string {
 	return s.workspacesDir
 }
 
-// UpdateConfig refreshes runtime memory settings (such as semantic embedding or coexistence config).
 func (s *Store) UpdateConfig(cfg Config) {
 	if s == nil {
 		return
@@ -195,7 +188,6 @@ func (s *Store) now() time.Time {
 	return time.Now()
 }
 
-// Save creates or updates a durable memory item, or appends a daily working log entry.
 func (s *Store) Save(ctx context.Context, req SaveReq) (*SaveResult, error) {
 	text := strings.TrimSpace(req.Text)
 	if text == "" {
@@ -231,7 +223,6 @@ func (s *Store) Save(ctx context.Context, req SaveReq) (*SaveResult, error) {
 		return s.updateExistingItem(ctx, id, req)
 	}
 
-	// Pre-write similarity check before creating a new item.
 	title := DeriveTitle(req.Title, text)
 	similar, _ := s.FindSimilar(ctx, scope, botID, title, text, 5)
 
@@ -406,7 +397,6 @@ func (s *Store) updateExistingItem(ctx context.Context, id string, req SaveReq) 
 	}, nil
 }
 
-// Patch selectively updates fields on an existing memory item (e.g. approving candidate -> active).
 func (s *Store) Patch(ctx context.Context, id string, req PatchReq) (*Item, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -478,7 +468,6 @@ func (s *Store) Patch(ctx context.Context, id string, req PatchReq) (*Item, erro
 	return &it, nil
 }
 
-// Forget soft-archives (default) or hard-deletes a memory item, optionally recording a dismissal fingerprint.
 func (s *Store) Forget(ctx context.Context, id string, opts ForgetOpts) (*ForgetResult, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {

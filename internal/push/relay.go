@@ -46,7 +46,6 @@ func NewRelaySender(relayURL string, client *http.Client) (*RelaySender, error) 
 
 func (s *RelaySender) Mode() string { return "relay" }
 
-// SupportsPlatform allows relays to handle all mobile platforms (e.g. APNs + FCM).
 func (s *RelaySender) SupportsPlatform(string) bool { return true }
 
 func (s *RelaySender) Send(ctx context.Context, req SendRequest) error {

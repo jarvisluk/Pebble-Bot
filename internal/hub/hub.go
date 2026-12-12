@@ -27,44 +27,33 @@ import (
 
 const MaxBotHopDepth = 4
 
-// ErrBotNotFound indicates that the requested bot ID is not registered in the hub.
 var ErrBotNotFound = errors.New("bot not found")
 
-// ErrRoutineNotFound indicates that the requested routine ID does not exist on the bot.
 var ErrRoutineNotFound = errors.New("routine not found")
 
-// ErrDesktopTaskBusy indicates a computer-use worker is already running on the target desktop.
 var ErrDesktopTaskBusy = errors.New("desktop task already running for target")
 
-// ErrLocalDesktopDisabled indicates local host desktop automation is turned off in settings.
 var ErrLocalDesktopDisabled = errors.New("local desktop control is disabled in Settings -> Connection & Devices")
 
-// ErrBoundDesktopOffline indicates a bot's explicitly bound desktop target is offline or unavailable.
 var ErrBoundDesktopOffline = errors.New("bound desktop node is offline or desktop permission is disabled")
 
-// ErrNodeUpgradeRequired indicates the target remote node is running an older version that lacks a required capability.
 var ErrNodeUpgradeRequired = errors.New("remote node version is too old for this feature; please upgrade the node")
 
-// ErrForbidden indicates the caller is not permitted to access another bot's private sessions.
 var ErrForbidden = errors.New("forbidden")
 
-// ErrQuestionNotFound indicates that the requested pending question does not exist or has already been settled.
 var ErrQuestionNotFound = errors.New("question not found")
 
-// ErrApprovalNotFound indicates that the requested pending approval does not exist or has already been settled.
 var ErrApprovalNotFound = errors.New("approval not found")
 
-// ErrHubClosed indicates the hub is shutting down and no longer accepts new background work.
 var ErrHubClosed = errors.New("hub is shutting down")
 
 type Event struct {
 	Seq     uint64 `json:"seq,omitempty"`
-	Type    string `json:"type"` // "message" | "tool_use" | "bot_status" | "bot_created" | "bot_deleted" | "task_*"
+	Type    string `json:"type"`
 	BotID   string `json:"botId,omitempty"`
 	Payload any    `json:"payload"`
 }
 
-// SSEFrame carries a pre-serialized SSE wire frame safe for lock-free sharing across subscribers.
 type SSEFrame struct {
 	Seq  uint64
 	Wire []byte
@@ -77,24 +66,18 @@ const (
 	ResyncReasonRingEvicted   = "ring_evicted"
 )
 
-// ResyncRequiredPayload is emitted in a resync_required SSE event whenever a
-// reconnecting client's cursor cannot be replayed losslessly from the current hub ring.
 type ResyncRequiredPayload struct {
 	Epoch     string `json:"epoch"`
 	LatestSeq uint64 `json:"latestSeq"`
 	Reason    string `json:"reason"`
 }
 
-// SSECursor represents a parsed SSE resume cursor from Last-Event-ID or query parameters.
-// Supported wire formats are "<epoch>:<seq>" and legacy bare "<seq>".
 type SSECursor struct {
 	Epoch    string
 	Seq      uint64
 	HasEpoch bool
 }
 
-// SSEResumeResult captures the atomic replay or resync decision returned when
-// subscribing to the hub SSE stream.
 type SSEResumeResult struct {
 	Missed       []SSEFrame
 	NeedsResync  bool
@@ -104,7 +87,6 @@ type SSEResumeResult struct {
 	LatestSeq    uint64
 }
 
-// FormatSSEEventID formats an SSE event id as "<epoch>:<seq>", or bare "<seq>" when epoch is empty.
 func FormatSSEEventID(epoch string, seq uint64) string {
 	if epoch == "" {
 		return strconv.FormatUint(seq, 10)
@@ -112,7 +94,6 @@ func FormatSSEEventID(epoch string, seq uint64) string {
 	return epoch + ":" + strconv.FormatUint(seq, 10)
 }
 
-// ParseSSECursor parses an SSE resume cursor in "<epoch>:<seq>" or legacy "<seq>" format.
 func ParseSSECursor(raw string) (SSECursor, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -174,10 +155,6 @@ func encodeSSEFrameWithID(id string, evt Event) ([]byte, error) {
 	return buf, nil
 }
 
-// EncodeSSEFrameWithEpoch encodes evt into its complete SSE wire representation
-// ("id: <epoch>:<seq>\nevent: <type>\ndata: <json>\n\n", falling back to
-// "id: <seq>" when epoch is empty, and omitting id when Seq == 0).
-// The returned byte slice is immutable and may be written directly to any number of subscribers.
 func EncodeSSEFrameWithEpoch(epoch string, evt Event) ([]byte, error) {
 	id := ""
 	if evt.Seq > 0 {
@@ -186,15 +163,10 @@ func EncodeSSEFrameWithEpoch(epoch string, evt Event) ([]byte, error) {
 	return encodeSSEFrameWithID(id, evt)
 }
 
-// EncodeSSEFrame encodes evt into its complete SSE wire representation
-// ("id: <seq>\nevent: <type>\ndata: <json>\n\n", omitting id when Seq == 0).
-// The returned byte slice is immutable and may be written directly to any number of subscribers.
 func EncodeSSEFrame(evt Event) ([]byte, error) {
 	return EncodeSSEFrameWithEpoch("", evt)
 }
 
-// EncodeResyncRequiredFrame encodes a resync_required SSE control frame carrying
-// the current hub epoch, latest sequence number, and resync reason.
 func EncodeResyncRequiredFrame(epoch string, latestSeq uint64, reason string) ([]byte, error) {
 	id := ""
 	if epoch != "" {
@@ -261,7 +233,7 @@ type Hub struct {
 	isolatedSeq       atomic.Uint64
 
 	desktopTaskMu         sync.Mutex
-	activeDesktopTasks    map[string]string // target -> botID
+	activeDesktopTasks    map[string]string
 	closeBrowserSessionFn func(session string)
 
 	desktopTargetMu      sync.Mutex
@@ -283,18 +255,18 @@ type Hub struct {
 	eventRingCount int
 	eventRingCap   int
 
-	taskBaseCtx    context.Context
-	taskBaseCancel context.CancelFunc
-	taskWg         sync.WaitGroup
+	taskBaseCtx          context.Context
+	taskBaseCancel       context.CancelFunc
+	taskWg               sync.WaitGroup
 	tasksMu              sync.Mutex
 	taskRuns             map[string]*activeTaskRun
 	taskWaiters          map[string][]chan struct{}
 	remoteTasks          map[string]*remoteTaskBridge
 	rollingBackTasks     map[string]chan struct{}
-	taskOps              map[string]string        // taskID -> exclusive op ("land" | "rollback" | "retire" | "prune")
-	taskOpDone           map[string]chan struct{} // taskID -> closed when exclusive op finishes
-	inFlightWorktreeDirs map[string]int           // managed dir basename -> active creator refcount
-	startupGCDone        chan struct{}            // closed once initial startup worktree GC pass completes
+	taskOps              map[string]string
+	taskOpDone           map[string]chan struct{}
+	inFlightWorktreeDirs map[string]int
+	startupGCDone        chan struct{}
 
 	repoLocksMu sync.Mutex
 	repoLocks   map[string]*sync.Mutex
@@ -313,8 +285,6 @@ type Hub struct {
 	drainStartedAt time.Time
 	drainNotify    chan struct{}
 
-	// hops records the bot-to-bot hop depth of each bot's in-flight turn and
-	// worker tasks, plus active synchronous call edges for AB-BA cycle detection.
 	hopsMu          sync.Mutex
 	hops            map[string]int
 	taskHops        map[string]int
@@ -395,26 +365,26 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 	}
 	taskBaseCtx, taskBaseCancel := context.WithCancel(context.Background())
 	h := &Hub{
-		cfg:                cfg,
-		store:              store,
-		messages:           messages,
-		memory:             memStore,
-		mediaDir:           mediaDir,
-		registry:           reg,
-		localDeskPool:      desktop.NewEnginePool(deskCfg),
-		bgCtx:              bgCtx,
-		bgCancel:           bgCancel,
-		dreamActive:        make(map[string]bool),
-		lanes:              make(map[string]*botLane, len(cfg.Bots)),
-		order:              make([]string, 0, len(cfg.Bots)),
-		pendingReload:      make(map[string]bool),
-		activeEphemeral:    make(map[string]int),
-		isolatedCancels:    make(map[string]map[uint64]context.CancelFunc),
-		activeDesktopTasks: make(map[string]string),
-		subs:               make(map[uint64]chan Event),
-		sseSubs:            make(map[uint64]chan SSEFrame),
-		hubEpoch:           generateHubEpoch(),
-		eventRingCap:       2048,
+		cfg:                      cfg,
+		store:                    store,
+		messages:                 messages,
+		memory:                   memStore,
+		mediaDir:                 mediaDir,
+		registry:                 reg,
+		localDeskPool:            desktop.NewEnginePool(deskCfg),
+		bgCtx:                    bgCtx,
+		bgCancel:                 bgCancel,
+		dreamActive:              make(map[string]bool),
+		lanes:                    make(map[string]*botLane, len(cfg.Bots)),
+		order:                    make([]string, 0, len(cfg.Bots)),
+		pendingReload:            make(map[string]bool),
+		activeEphemeral:          make(map[string]int),
+		isolatedCancels:          make(map[string]map[uint64]context.CancelFunc),
+		activeDesktopTasks:       make(map[string]string),
+		subs:                     make(map[uint64]chan Event),
+		sseSubs:                  make(map[uint64]chan SSEFrame),
+		hubEpoch:                 generateHubEpoch(),
+		eventRingCap:             2048,
 		taskBaseCtx:              taskBaseCtx,
 		taskBaseCancel:           taskBaseCancel,
 		projectMounts:            make(map[string]*projectMountRuntime),
@@ -429,26 +399,26 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		inFlightWorktreeDirs:     make(map[string]int),
 		startupGCDone:            make(chan struct{}),
 		repoLocks:                make(map[string]*sync.Mutex),
-		rippleStallNotified: make(map[string]int64),
-		hops:               make(map[string]int),
-		taskHops:           make(map[string]int),
-		botTaskHops:        make(map[string]map[string]int),
-		activeSyncCalls:    make(map[string]map[string]int),
-		scopedTokens:       make(map[[32]byte]ScopedTokenClaims),
-		botScopedTokens:    make(map[string]string),
-		questions:          make(map[string]*pendingQuestionEntry),
-		approvals:          make(map[string]*pendingApprovalEntry),
-		sessionAllow:       make(map[string]map[string]bool),
-		inboundAtts:        make(map[string]inboundAttEntry),
-		latestStages:       make(map[string]*state.StageRef),
-		stageGen:           make(map[string]uint64),
-		botStats:           make(map[string]botStatusStats),
-		botStatsGen:        make(map[string]uint64),
-		botStatsLoading:    make(map[string]chan struct{}),
-		probeJobs:          make(map[string]CacheProbeJob),
-		probeRuns:          make(map[string]*activeHubProbe),
-		push:               push.NewManager(cfg, store),
-		drainNotify:        make(chan struct{}, 1),
+		rippleStallNotified:      make(map[string]int64),
+		hops:                     make(map[string]int),
+		taskHops:                 make(map[string]int),
+		botTaskHops:              make(map[string]map[string]int),
+		activeSyncCalls:          make(map[string]map[string]int),
+		scopedTokens:             make(map[[32]byte]ScopedTokenClaims),
+		botScopedTokens:          make(map[string]string),
+		questions:                make(map[string]*pendingQuestionEntry),
+		approvals:                make(map[string]*pendingApprovalEntry),
+		sessionAllow:             make(map[string]map[string]bool),
+		inboundAtts:              make(map[string]inboundAttEntry),
+		latestStages:             make(map[string]*state.StageRef),
+		stageGen:                 make(map[string]uint64),
+		botStats:                 make(map[string]botStatusStats),
+		botStatsGen:              make(map[string]uint64),
+		botStatsLoading:          make(map[string]chan struct{}),
+		probeJobs:                make(map[string]CacheProbeJob),
+		probeRuns:                make(map[string]*activeHubProbe),
+		push:                     push.NewManager(cfg, store),
+		drainNotify:              make(chan struct{}, 1),
 	}
 	h.mirrors = project.NewMirrorManagerFromStateDir(h.stateDir())
 	h.probeRunner = newHubProbeRunner(h)
@@ -521,7 +491,6 @@ func (h *Hub) repoMutex(repoRoot string) *sync.Mutex {
 	return mu
 }
 
-// lockRepos acquires per-canonical-repo mutexes in deterministic sorted order to prevent AB-BA deadlocks.
 func (h *Hub) lockRepos(paths ...string) func() {
 	seen := make(map[string]bool, len(paths))
 	keys := make([]string, 0, len(paths))
@@ -556,10 +525,6 @@ func (h *Hub) lockRepos(paths ...string) func() {
 	}
 }
 
-// TurnContext returns a hub-scoped context for bot turns decoupled from
-// transient caller connections (such as HTTP client timeouts or disconnects).
-// Turns using this context are cancelled on explicit Interrupt/Reset/Delete,
-// bot TimeoutSec, or hub shutdown.
 func (h *Hub) TurnContext() context.Context {
 	if h == nil || h.bgCtx == nil {
 		return context.Background()
@@ -593,8 +558,6 @@ func (h *Hub) tryAddTask() bool {
 	return true
 }
 
-// GoBackground runs fn in a tracked background goroutine if the hub is not
-// closed. Returns false when the hub is shutting down or already closed.
 func (h *Hub) GoBackground(fn func()) bool {
 	if !h.tryAddBG() {
 		return false
@@ -649,9 +612,6 @@ func (h *Hub) Close() {
 	}
 	h.lanesMu.RUnlock()
 
-	// Cancel all in-flight lanes, isolated runs, approvals, questions, and takeovers
-	// BEFORE waiting on <-lane.stopped so turns blocked on interactive prompts or
-	// taskBaseCtx wake turns cannot deadlock shutdown.
 	for _, lane := range lanes {
 		lane.beginStop(errTurnHubShutdown)
 	}
@@ -731,8 +691,6 @@ func (h *Hub) syncBotWorkspaceTokenLocked(bot *config.BotConfig) {
 	if info, err := os.Stat(bot.Workspace); err != nil || !info.IsDir() {
 		return
 	}
-	// Only refresh existing managed workspace files on startup so bare test repos
-	// or unprovisioned directories passed to hub.New are not dirtied with new files.
 	ctxPath := filepath.Join(bot.Workspace, config.WorkspaceContextDir, config.WorkspaceContextFile)
 	if _, err := os.Stat(ctxPath); err == nil {
 		_ = config.EnsureWorkspaceContext(bot, h.cfg)
@@ -743,9 +701,6 @@ func (h *Hub) syncBotWorkspaceTokenLocked(bot *config.BotConfig) {
 	}
 }
 
-// SetAPIToken updates the in-memory API token, rotates all per-bot scoped
-// tokens, and re-syncs workspace MCP configs with the rotated bot-scoped
-// pbl_s_ tokens (never writing the master apiToken into bot workspaces).
 func (h *Hub) SetAPIToken(token string) {
 	h.lanesMu.Lock()
 	defer h.lanesMu.Unlock()
@@ -761,8 +716,6 @@ func (h *Hub) Subscribe() (uint64, <-chan Event) {
 	return id, ch
 }
 
-// SubscribeSince registers an event subscriber and, when replay is true, atomically
-// snapshots buffered events with Seq > since before live delivery resumes.
 func (h *Hub) SubscribeSince(since uint64, replay bool) (uint64, <-chan Event, []Event) {
 	id := h.subSeq.Add(1)
 	ch := make(chan Event, 128)
@@ -786,8 +739,6 @@ func (h *Hub) SubscribeSince(since uint64, replay bool) (uint64, <-chan Event, [
 	return id, ch, missed
 }
 
-// Epoch returns this hub process's unique SSE epoch identifier.
-// It rotates on every Hub instance creation so reconnecting clients can detect restarts.
 func (h *Hub) Epoch() string {
 	if h == nil {
 		return ""
@@ -825,10 +776,6 @@ func (h *Hub) collectMissedSSELocked(since uint64) []SSEFrame {
 	return missed
 }
 
-// SubscribeSSESince registers an SSE subscriber that receives pre-serialized wire frames.
-// When replay is true, buffered events with Seq > since are returned as pre-encoded frames
-// atomically before live delivery begins, caching encoded bytes in the replay ring so
-// reconnect storms never re-marshal JSON per subscriber.
 func (h *Hub) SubscribeSSESince(since uint64, replay bool) (uint64, <-chan SSEFrame, []SSEFrame) {
 	id := h.subSeq.Add(1)
 	ch := make(chan SSEFrame, 128)
@@ -845,10 +792,6 @@ func (h *Hub) SubscribeSSESince(since uint64, replay bool) (uint64, <-chan SSEFr
 	return id, ch, missed
 }
 
-// SubscribeSSEWithResume registers an SSE subscriber and atomically evaluates
-// lastEventID ("<epoch>:<seq>" or legacy "<seq>") against the hub epoch and replay ring
-// before live delivery begins. Empty lastEventID represents a fresh connection and
-// neither replays buffered events nor requests a resync.
 func (h *Hub) SubscribeSSEWithResume(lastEventID string) (uint64, <-chan SSEFrame, SSEResumeResult) {
 	id := h.subSeq.Add(1)
 	ch := make(chan SSEFrame, 128)
@@ -938,7 +881,6 @@ func (h *Hub) broadcast(evt Event) {
 		select {
 		case ch <- evt:
 		default:
-			// Drop if a slow subscriber lags behind.
 		}
 	}
 	if len(wire) > 0 {
@@ -947,7 +889,6 @@ func (h *Hub) broadcast(evt Event) {
 			select {
 			case ch <- frame:
 			default:
-				// Drop if a slow web client lags behind.
 			}
 		}
 	}
@@ -964,7 +905,6 @@ func (h *Hub) BroadcastUpdateStatus(payload any) {
 	})
 }
 
-// BroadcastEvent emits a server-side SSE event to all connected clients.
 func (h *Hub) BroadcastEvent(eventType, botID string, payload any) {
 	if h == nil || eventType == "" {
 		return
@@ -976,7 +916,6 @@ func (h *Hub) BroadcastEvent(eventType, botID string, payload any) {
 	})
 }
 
-// HostID returns this hub's stable host identifier (persisted in SQLite when available).
 func (h *Hub) HostID() string {
 	fallback, _ := os.Hostname()
 	if fallback == "" {
@@ -1016,7 +955,6 @@ func (h *Hub) DeletePushDevice(deviceID string) error {
 	return h.store.DeletePushDevice(deviceID)
 }
 
-// SetOnSchedulesChanged registers a callback invoked whenever bots or routines change.
 func (h *Hub) SetOnSchedulesChanged(fn func()) {
 	h.schedMu.Lock()
 	h.onSchedulesChanged = fn

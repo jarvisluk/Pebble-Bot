@@ -13,8 +13,6 @@ import (
 	"bot-hub/internal/project"
 )
 
-// --- project ---
-
 func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: pebble project <list|get|create|add|init|update|delete|remove|attach|checkout|sync|status|log|diff> [flags]")
@@ -558,8 +556,6 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 	}
 }
 
-// resolveLocalProjectPath expands relative paths against cwd only when targeting the local Hub node.
-// Remote node paths are passed through verbatim so local OS path rules never corrupt remote paths.
 func resolveLocalProjectPath(rawPath, nodeID, cwd string) string {
 	p := strings.TrimSpace(rawPath)
 	if p == "" {

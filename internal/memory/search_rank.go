@@ -80,8 +80,6 @@ func (s *Store) rankAndRerank(ctx context.Context, cands map[string]*searchCandi
 	if len(pool) <= 1 {
 		return pool
 	}
-	// If any candidate in the MMR pool lacks a vector, load title+body only for those
-	// candidates so lexical n-gram MMR remains exact without hydrating vectors-backed docs.
 	s.hydrateTextForLexicalMMR(ctx, pool)
 
 	const lambda = 0.75
@@ -225,7 +223,6 @@ func (s *Store) searchSessions(ctx context.Context, opts SearchOpts, query strin
 	return out
 }
 
-// FindSimilar returns active items in the same scope/botId with high lexical overlap (>= 0.45).
 func (s *Store) FindSimilar(ctx context.Context, scope, botID, title, text string, limit int) ([]Item, error) {
 	if s == nil || s.db == nil {
 		return nil, nil

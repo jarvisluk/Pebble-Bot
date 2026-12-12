@@ -13,8 +13,6 @@ import (
 	"time"
 )
 
-// ContextRotationRecord captures a single cache-aware session rotation event
-// and its post-Turn-1 actual context measurement and token savings backfill.
 type ContextRotationRecord struct {
 	ID                           string  `json:"id"`
 	BotID                        string  `json:"botId"`
@@ -39,8 +37,6 @@ type ContextRotationRecord struct {
 	CompletedAt                  string  `json:"completedAt,omitempty"`
 }
 
-// ContextStatsSummary aggregates prompt cache hit-rate and session rotation
-// telemetry over a trailing window of days.
 type ContextStatsSummary struct {
 	Days                      int                     `json:"days"`
 	BotID                     string                  `json:"botId,omitempty"`
@@ -62,7 +58,6 @@ const contextRotationSelectCols = `
   created_at, completed_at
 `
 
-// NewContextRotationID creates a unique identifier for a context_rotations row.
 func NewContextRotationID() string {
 	b := make([]byte, 3)
 	_, _ = rand.Read(b)
@@ -97,7 +92,6 @@ func scanContextRotationRow(scanner interface{ Scan(...any) error }) (ContextRot
 	return rec, err
 }
 
-// InsertContextRotation persists a new cache-aware rotation event.
 func (s *Store) InsertContextRotation(rec ContextRotationRecord) (ContextRotationRecord, error) {
 	if strings.TrimSpace(rec.ID) == "" {
 		rec.ID = NewContextRotationID()
@@ -124,8 +118,6 @@ func (s *Store) InsertContextRotation(rec ContextRotationRecord) (ContextRotatio
 	return rec, nil
 }
 
-// CompleteContextRotationByNewSession backfills the first-turn actual context
-// tokens and saved token delta for the pending rotation that created newSessionID.
 func (s *Store) CompleteContextRotationByNewSession(newSessionID string, actualFirstTurnContextTokens int) (*ContextRotationRecord, error) {
 	newSessionID = strings.TrimSpace(newSessionID)
 	if newSessionID == "" || actualFirstTurnContextTokens <= 0 {
@@ -153,8 +145,6 @@ func (s *Store) CompleteContextRotationByNewSession(newSessionID string, actualF
 		return nil, err
 	}
 
-	// Record honest net delta (negative if a rotation unexpectedly increased Turn-1 context)
-	// so losing rotations are never masked as zero.
 	saved := rec.PrevContextTokens - actualFirstTurnContextTokens
 	completedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	if _, err := tx.Exec(`
@@ -174,9 +164,6 @@ func (s *Store) CompleteContextRotationByNewSession(newSessionID string, actualF
 	return &rec, nil
 }
 
-// CompleteContextRotationAndDivider atomically backfills actual post-compaction
-// context tokens and saved delta on both the context_rotations row and its
-// divider message's rotation_json in a single SQLite transaction.
 func (s *Store) CompleteContextRotationAndDivider(rotationID, dividerMsgUID string, rec ContextRotationRecord) (ChatMessage, bool, error) {
 	rotationID = strings.TrimSpace(rotationID)
 	dividerMsgUID = strings.TrimSpace(dividerMsgUID)
@@ -229,11 +216,6 @@ func (s *Store) CompleteContextRotationAndDivider(rotationID, dividerMsgUID stri
 	return msg, true, nil
 }
 
-// EmpiricalColdStartBaseTokens estimates a bot's (or harness's) real cold-start
-// baseline tokens (harness system prompt + built-in tools + PEBBLE.md + MCP
-// schemas + AGENTS.md + user global config) from recent completed rotations by
-// subtracting the estimated variable seed+memory portion from actual Turn-1 context.
-// Returns 0 when no completed rotations exist yet.
 func (s *Store) EmpiricalColdStartBaseTokens(botID, harnessKind string) int {
 	query := func(where string, arg string) []int {
 		rows, err := s.reader().Query(`
@@ -283,8 +265,6 @@ func (s *Store) EmpiricalColdStartBaseTokens(botID, harnessKind string) int {
 	return samples[len(samples)/2]
 }
 
-// GetContextStats aggregates passive prompt-cache hit rates and session rotation
-// telemetry over the last days (default 30) with up to limit recent rotations.
 func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSummary, error) {
 	if days <= 0 {
 		days = 30

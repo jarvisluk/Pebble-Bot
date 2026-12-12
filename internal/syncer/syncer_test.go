@@ -76,7 +76,6 @@ func TestWriteSyncedFileConflictPreservation(t *testing.T) {
 	now := time.Now()
 	_ = os.Chtimes(abs, now, now)
 
-	// Incoming is older -> keep local main, save remote as .conflict-mac-mini
 	conflict, err := WriteSyncedFile(tmp, rel, "mac-mini", []byte("remote-older"), now.Add(-time.Minute))
 	if err != nil {
 		t.Fatal(err)
@@ -127,7 +126,6 @@ func TestPeerPullAndPushSync(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(primaryDir, "workspaces", "assistant", "AGENTS.md"), []byte("be helpful"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Secret and glue files must NOT be synced.
 	_ = os.WriteFile(filepath.Join(primaryDir, "workspaces", "assistant", "opencode.json"), []byte("{}"), 0o644)
 	_ = os.WriteFile(filepath.Join(primaryDir, "workspaces", "assistant", ".env"), []byte("SECRET=1"), 0o600)
 	_ = os.MkdirAll(filepath.Join(primaryDir, "workspaces", "assistant", ".pebble"), 0o700)
@@ -216,7 +214,6 @@ func TestGitCheckpointPushAndPull(t *testing.T) {
 		t.Fatalf("expected committed and pushed, got %+v", pushRes)
 	}
 
-	// Verify .env, .pebble/context.json, and state/hub.db were NOT tracked in git.
 	lsFiles, err := runGit(ctx, primaryDir, "ls-files")
 	if err != nil {
 		t.Fatal(err)
@@ -225,7 +222,6 @@ func TestGitCheckpointPushAndPull(t *testing.T) {
 		t.Fatalf("sensitive files leaked into git: %s", lsFiles)
 	}
 
-	// Second machine pulls from bare repo.
 	standbyDir := t.TempDir()
 	standbyCfg := &config.HubConfig{
 		ProjectRoot:    standbyDir,
@@ -260,7 +256,6 @@ func TestWebDAVReadOnlyAndPropfind(t *testing.T) {
 
 	h := NewWebDAVHandler(wsRoot, true)
 
-	// PROPFIND on /assistant/
 	req := httptest.NewRequest("PROPFIND", "/assistant/", nil)
 	req.Header.Set("Depth", "1")
 	rec := httptest.NewRecorder()
@@ -272,7 +267,6 @@ func TestWebDAVReadOnlyAndPropfind(t *testing.T) {
 		t.Fatalf("unexpected PROPFIND body:\n%s", rec.Body.String())
 	}
 
-	// GET blocked .pebble/context.json
 	req = httptest.NewRequest(http.MethodGet, "/assistant/.pebble/context.json", nil)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -280,7 +274,6 @@ func TestWebDAVReadOnlyAndPropfind(t *testing.T) {
 		t.Fatalf("expected 403 on GET .pebble/context.json, got %d", rec.Code)
 	}
 
-	// GET allowed file
 	req = httptest.NewRequest(http.MethodGet, "/assistant/AGENTS.md", nil)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -288,7 +281,6 @@ func TestWebDAVReadOnlyAndPropfind(t *testing.T) {
 		t.Fatalf("GET AGENTS.md status=%d body=%q", rec.Code, rec.Body.String())
 	}
 
-	// PUT blocked in read-only mode
 	req = httptest.NewRequest(http.MethodPut, "/assistant/new.txt", strings.NewReader("nope"))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -399,7 +391,6 @@ func TestBidirectionalDeltaSyncWithStores(t *testing.T) {
 		t.Fatalf("expected 1 msg and 1 run pulled, got %+v", pullSum)
 	}
 
-	// Standby creates a new message while taken over, then pushes back to primary.
 	_, _ = sStore.AppendMessage(state.ChatMessage{
 		ID:        "s_msg_2",
 		BotID:     "assistant",
@@ -415,7 +406,6 @@ func TestBidirectionalDeltaSyncWithStores(t *testing.T) {
 		t.Fatalf("expected 1 new message pushed back, got %+v", pushSum)
 	}
 
-	// Second push should be a no-op (cursor advanced).
 	pushSum2, err := standbySvc.PushToPeer(context.Background(), srv.Client(), srv.URL, "")
 	if err != nil {
 		t.Fatal(err)
@@ -558,7 +548,6 @@ func TestSyncerAndWebDAVRejectSymlinks(t *testing.T) {
 		t.Skipf("symlink unsupported: %v", err)
 	}
 
-	// Syncer manifest read/write/apply must reject both dir and leaf symlinks.
 	for _, rel := range []string{
 		"workspaces/assistant/dirlink/secret.txt",
 		"workspaces/assistant/filelink.txt",
@@ -574,7 +563,6 @@ func TestSyncerAndWebDAVRejectSymlinks(t *testing.T) {
 		}
 	}
 
-	// WebDAV read-write handler must reject GET/HEAD/PROPFIND/PUT/MKCOL/DELETE through symlinks.
 	dav := NewWebDAVHandler(filepath.Join(root, "workspaces"), false)
 	cases := []struct {
 		method string
@@ -604,7 +592,6 @@ func TestSyncerAndWebDAVRejectSymlinks(t *testing.T) {
 		}
 	}
 
-	// Outside file must remain completely untouched.
 	got, err := os.ReadFile(outsideFile)
 	if err != nil || string(got) != "top-secret" {
 		t.Fatalf("outside file modified or deleted: content=%q err=%v", string(got), err)
@@ -623,19 +610,16 @@ func TestResolvePeerTokenOriginGuard(t *testing.T) {
 		},
 	})
 
-	// 1. Empty peerUrl falls back to configured PeerURL + PeerToken.
 	base, tok, _ := svc.resolvePeer(nil, "", "")
 	if base != "https://peer.example.com:8443/prefix" || tok != "stored-secret-token" {
 		t.Fatalf("empty peerUrl resolved (%q, %q)", base, tok)
 	}
 
-	// 2. Same origin (case-insensitive host) inherits stored PeerToken.
 	base, tok, _ = svc.resolvePeer(nil, "https://PEER.EXAMPLE.COM:8443/", "")
 	if base != "https://PEER.EXAMPLE.COM:8443" || tok != "stored-secret-token" {
 		t.Fatalf("same-origin resolved (%q, %q)", base, tok)
 	}
 
-	// 3. Different host, different port, or scheme downgrade must NOT receive stored PeerToken.
 	for _, foreign := range []string{
 		"https://attacker.example:8443",
 		"https://peer.example.com:9999",

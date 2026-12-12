@@ -164,7 +164,6 @@ func TestWatchCommandZeroTokenSkipTriggerFailurePreservationAndManualBypass(t *t
 	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
 	slot := func(min int) time.Time { return t0.Add(time.Duration(min) * time.Minute) }
 
-	// 1. Exit 0 + empty stdout -> zero-token skip, updates last_checked_at and sets empty hash.
 	if err := os.WriteFile(probeFile, []byte("   \n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +182,6 @@ func TestWatchCommandZeroTokenSkipTriggerFailurePreservationAndManualBypass(t *t
 		t.Fatalf("expected 0 routine runs on zero-token skip, got %d", len(runs))
 	}
 
-	// 2. Exit 0 + non-empty stdout, BUT transient LLM failure -> must NOT commit new hash!
 	if err := os.WriteFile(probeFile, []byte("ALERT: /var 95%"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +203,6 @@ func TestWatchCommandZeroTokenSkipTriggerFailurePreservationAndManualBypass(t *t
 		t.Fatalf("transient LLM failure must preserve previous hash, got %q", wsState.LastHash)
 	}
 
-	// 3. LLM recovers on next tick with SAME alert -> MUST fire again because hash wasn't committed!
 	fh.mu.Lock()
 	fh.failEphemeral = nil
 	fh.mu.Unlock()
@@ -221,7 +218,6 @@ func TestWatchCommandZeroTokenSkipTriggerFailurePreservationAndManualBypass(t *t
 		t.Fatalf("expected committed watch hash after successful LLM run, got %+v", wsState)
 	}
 
-	// 4. Same alert on next scheduled tick -> zero-token skip (hash matches & exit_code==0).
 	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(15), "interval")
 	if err != nil || run != nil {
 		t.Fatalf("expected zero-token skip on unchanged output, got run=%+v err=%v", run, err)
@@ -230,7 +226,6 @@ func TestWatchCommandZeroTokenSkipTriggerFailurePreservationAndManualBypass(t *t
 		t.Fatalf("expected LLM call count unchanged (2), got %d", fh.callCount())
 	}
 
-	// 5. Manual RunNow bypasses unchanged-hash skip and still includes [Watch Probe Output].
 	run, err = s.RunNow(context.Background(), "ops", "disk-watch")
 	if err != nil || run == nil || run.Status != "ok" {
 		t.Fatalf("manual RunNow failed: run=%+v err=%v", run, err)
@@ -242,7 +237,6 @@ func TestWatchCommandZeroTokenSkipTriggerFailurePreservationAndManualBypass(t *t
 		t.Fatalf("expected manual RunNow prompt to include current probe output, got:\n%s", fh.lastCall().Prompt)
 	}
 
-	// 6. Alert clears (empty stdout) -> resets hash to empty hash; then SAME alert returns -> fires again!
 	if err := os.WriteFile(probeFile, []byte(""), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +252,6 @@ func TestWatchCommandZeroTokenSkipTriggerFailurePreservationAndManualBypass(t *t
 		t.Fatalf("expected re-appearing alert to wake LLM again, run=%+v err=%v calls=%d", run, err, fh.callCount())
 	}
 
-	// 7. Non-zero exit code -> wakes LLM with [Watch Probe Error (exit=2)]; same error skips on next tick.
 	if err := os.WriteFile(modeFile, []byte("err"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -273,13 +266,11 @@ func TestWatchCommandZeroTokenSkipTriggerFailurePreservationAndManualBypass(t *t
 	if wsState.LastExitCode != 2 {
 		t.Fatalf("expected LastExitCode=2, got %+v", wsState)
 	}
-	// Identical error on next tick -> zero-token skip.
 	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(35), "interval")
 	if err != nil || run != nil || fh.callCount() != 5 {
 		t.Fatalf("expected unchanged watch error to skip, run=%+v err=%v calls=%d", run, err, fh.callCount())
 	}
 
-	// 8. Manual RunNow when probe returns empty -> still wakes LLM directly.
 	if err := os.WriteFile(modeFile, []byte("ok"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +296,6 @@ func TestWatchCommandSafeEnvTimeoutAndTruncation(t *testing.T) {
 	h, _, _ := newControllableTestHub(t, fh, map[string]string{"CUSTOM_BOT_VAR": "hello-bot"}, "cfg-master-token", false)
 	s := New(h)
 
-	// 1. Safe env: Bot.Env + PEBBLE_BOT_ID + PEBBLE_URL + short-lived bot-scoped PEBBLE_API_TOKEN present; master tokens never leaked.
 	envSched, err := h.CreateRoutine("ops", config.ScheduleConfig{
 		ID:           "env-watch",
 		Name:         "Env Watch",
@@ -326,7 +316,6 @@ func TestWatchCommandSafeEnvTimeoutAndTruncation(t *testing.T) {
 	if !strings.Contains(prompt, " legacy= hook= alias=") {
 		t.Fatalf("unexpected leaked env vars in watch output:\n%s", prompt)
 	}
-	// Extract the scoped token and confirm it was revoked once the probe finished.
 	if _, rest, ok := strings.Cut(prompt, "tok="); ok {
 		tok := strings.Fields(rest)[0]
 		if _, alive := h.LookupScopedToken(tok); alive {
@@ -337,7 +326,6 @@ func TestWatchCommandSafeEnvTimeoutAndTruncation(t *testing.T) {
 		t.Fatalf("master token leaked into watch command prompt:\n%s", prompt)
 	}
 
-	// 2. Timeout enforcement kills child process cleanly.
 	toSched, err := h.CreateRoutine("ops", config.ScheduleConfig{
 		ID:              "timeout-watch",
 		Name:            "Timeout Watch",
@@ -360,7 +348,6 @@ func TestWatchCommandSafeEnvTimeoutAndTruncation(t *testing.T) {
 		t.Fatalf("expected timeout error in prompt, got:\n%s", fh.lastCall().Prompt)
 	}
 
-	// 3. Large stdout is truncated cleanly at 16 KiB.
 	big := strings.Repeat("a", maxWatchPromptBytes+4096)
 	trunc := truncateWatchOutput(big, maxWatchPromptBytes)
 	if len(trunc) > maxWatchPromptBytes+32 || !strings.HasSuffix(trunc, "... (truncated)") {
@@ -371,7 +358,6 @@ func TestWatchCommandSafeEnvTimeoutAndTruncation(t *testing.T) {
 func TestRunAtOneShotFireAutoDisableCatchUpAndErrorPreservation(t *testing.T) {
 	t.Parallel()
 
-	// 1. Past-due runAt catches up once on startup and persists enabled=false on disk.
 	fh := &controllableRoutineHarness{reply: "reminder delivered"}
 	h, store, cfgPath := newControllableTestHub(t, fh, nil, "", true)
 	s := New(h)
@@ -420,7 +406,6 @@ func TestRunAtOneShotFireAutoDisableCatchUpAndErrorPreservation(t *testing.T) {
 		t.Fatalf("expected enabled:false persisted to bots.json:\n%s", diskRaw)
 	}
 
-	// Simulate restart with enabled mistakenly true again while slotKey is already completed -> must NOT re-fire!
 	en := true
 	if _, err := h.UpdateRoutine("ops", "once-catchup", hub.RoutinePatch{Enabled: &en}); err != nil {
 		t.Fatal(err)
@@ -434,7 +419,6 @@ func TestRunAtOneShotFireAutoDisableCatchUpAndErrorPreservation(t *testing.T) {
 		t.Fatalf("expected already-completed one-shot routine re-disabled on Sync, got %+v", list[0])
 	}
 
-	// 2. Silent (NO_REPLY) one-shot run ALSO auto-disables.
 	fh.mu.Lock()
 	fh.reply = "NO_REPLY"
 	fh.mu.Unlock()
@@ -471,7 +455,6 @@ func TestRunAtOneShotFireAutoDisableCatchUpAndErrorPreservation(t *testing.T) {
 		}
 	}
 
-	// 3. Failed (error) one-shot run must NOT auto-disable and must NOT poison slotKey.
 	fh.mu.Lock()
 	fh.failEphemeral = errors.New("boom")
 	fh.reply = "ok"
@@ -503,7 +486,6 @@ func TestRunAtOneShotFireAutoDisableCatchUpAndErrorPreservation(t *testing.T) {
 		}
 	}
 
-	// 4. Manual RunNow on a future one-shot routine must NOT auto-disable it.
 	fh.mu.Lock()
 	fh.failEphemeral = nil
 	fh.reply = "manual test ok"
@@ -545,10 +527,8 @@ func TestScheduleTimezoneDailyCronAndRunAt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 2026-12-12 00:30 UTC == 2026-12-12 08:30 Asia/Shanghai == 2026-12-11 19:30 America/New_York.
 	now := time.Date(2026, 12, 12, 0, 30, 0, 0, time.UTC)
 
-	// DailyAt 09:00 in Asia/Shanghai -> 30 min later (2026-12-12 01:00 UTC).
 	dailySpec := config.ScheduleConfig{
 		ID:       "sh-daily",
 		Name:     "Shanghai Daily",
@@ -562,7 +542,6 @@ func TestScheduleTimezoneDailyCronAndRunAt(t *testing.T) {
 		t.Fatalf("DailyAt in Asia/Shanghai = %v (UTC %v), want %v (UTC %v)", dailyNext, dailyNext.UTC(), wantDaily, wantDaily.UTC())
 	}
 
-	// Record a daily run at 2026-12-12 00:15 UTC (= 08:15 CST on 2026-12-12) -> already ran today in Shanghai -> next is Dec 13 09:00 CST.
 	if _, err := store.RecordRoutineRun(state.RoutineRun{
 		BotID:     "ops",
 		RoutineID: "sh-daily",
@@ -579,7 +558,6 @@ func TestScheduleTimezoneDailyCronAndRunAt(t *testing.T) {
 		t.Fatalf("DailyAt after today's run in Asia/Shanghai = %v, want %v", dailyNext2, wantTomorrow)
 	}
 
-	// Cron "0 20 * * *" in America/New_York at 19:30 EST -> 20:00 EST (= 2026-12-12 01:00 UTC).
 	cronSpec := config.ScheduleConfig{
 		ID:       "ny-cron",
 		Name:     "NY Cron",
@@ -593,7 +571,6 @@ func TestScheduleTimezoneDailyCronAndRunAt(t *testing.T) {
 		t.Fatalf("Cron in America/New_York = %v (UTC %v), want %v (UTC %v)", cronNext, cronNext.UTC(), wantCron, wantCron.UTC())
 	}
 
-	// RunAt "2026-12-13 02:30" in Asia/Shanghai -> 2026-12-12 18:30 UTC.
 	onceSpec := config.ScheduleConfig{
 		ID:       "sh-once",
 		Name:     "SH Once",
@@ -626,7 +603,6 @@ func TestSchedulerSyncDoesNotCancelInFlightRun(t *testing.T) {
 	}()
 	s.Start(ctx)
 
-	// Arm a fast second-level cron so runJob spawns the scheduled execution goroutine immediately.
 	if _, err := h.CreateRoutine("ops", config.ScheduleConfig{
 		ID:     "inflight",
 		Name:   "In-Flight Routine",
@@ -642,7 +618,6 @@ func TestSchedulerSyncDoesNotCancelInFlightRun(t *testing.T) {
 		t.Fatal("timed out waiting for scheduled routine to start")
 	}
 
-	// Update routine config (triggers Sync(), which cancels old jctx and re-arms a new job).
 	if _, err := h.UpdateRoutine("ops", "inflight", hub.RoutinePatch{
 		Prompt: strPtr("updated prompt while running"),
 		Cron:   strPtr("@every 1h"),
@@ -650,7 +625,6 @@ func TestSchedulerSyncDoesNotCancelInFlightRun(t *testing.T) {
 		t.Fatalf("UpdateRoutine failed: %v", err)
 	}
 
-	// Give any accidental cancellation a chance to propagate before unblocking.
 	time.Sleep(50 * time.Millisecond)
 	close(fh.blockCh)
 
@@ -695,13 +669,11 @@ func TestNotifyDeliveryFallsBackToReceiptOnMainSendFailure(t *testing.T) {
 		t.Fatalf("expected fallback run delivery=receipt with empty injectedAt, got %+v", run)
 	}
 
-	// Verify pending receipt is stored in SQLite for next main turn injection.
 	pending, err := store.ListPendingReceipts("ops", 5)
 	if err != nil || len(pending) != 1 || pending[0].ID != run.ID || pending[0].Output != "CRITICAL: service down" {
 		t.Fatalf("expected 1 pending receipt after notify fallback, got %+v err=%v", pending, err)
 	}
 
-	// Verify receipt message was appended onto the main timeline.
 	msgs, err := h.Messages("ops", 10)
 	if err != nil {
 		t.Fatal(err)
@@ -721,7 +693,6 @@ func TestNotifyDeliveryFallsBackToReceiptOnMainSendFailure(t *testing.T) {
 func TestOutboundWebhookBoundedRetryAndContextCancel(t *testing.T) {
 	t.Parallel()
 
-	// 1. Fails with 500 and 503, succeeds on 3rd attempt.
 	var attempts atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := attempts.Add(1)
@@ -749,7 +720,6 @@ func TestOutboundWebhookBoundedRetryAndContextCancel(t *testing.T) {
 		t.Fatalf("expected 3 attempts, got %d", got)
 	}
 
-	// 2. Permanent 500 -> stops after 3 bounded attempts.
 	var permAttempts atomic.Int32
 	srv500 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		permAttempts.Add(1)
@@ -764,7 +734,6 @@ func TestOutboundWebhookBoundedRetryAndContextCancel(t *testing.T) {
 		t.Fatalf("expected bounded 3 attempts on persistent 502, got %d", got)
 	}
 
-	// 3. Non-retryable 400 -> fails fast on 1st attempt.
 	var badReqAttempts atomic.Int32
 	srv400 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		badReqAttempts.Add(1)
@@ -779,7 +748,6 @@ func TestOutboundWebhookBoundedRetryAndContextCancel(t *testing.T) {
 		t.Fatalf("expected fail-fast 1 attempt on HTTP 400, got %d", got)
 	}
 
-	// 4. Context cancellation aborts during backoff without waiting full delay.
 	var cancelAttempts atomic.Int32
 	srvCancel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cancelAttempts.Add(1)
@@ -802,7 +770,6 @@ func TestOutboundWebhookBoundedRetryAndContextCancel(t *testing.T) {
 		t.Fatalf("expected 1 attempt before cancelled backoff, got %d", got)
 	}
 
-	// Keep fmt imported usage clean for error check.
 	_ = fmt.Sprintf("%d", len(defaultWebhookRetryBackoff))
 	if len(defaultWebhookRetryBackoff) != 2 || defaultWebhookRetryBackoff[0] != time.Second || defaultWebhookRetryBackoff[1] != 3*time.Second {
 		t.Fatalf("unexpected default webhook retry backoff: %v", defaultWebhookRetryBackoff)

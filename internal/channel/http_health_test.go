@@ -91,7 +91,6 @@ func TestHealthEndpointHealthyAndQueryParams(t *testing.T) {
 		}
 	}
 
-	// Default healthy response.
 	rec, report := doHealthGET(t, srv, "/api/health", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/health status=%d body=%s", rec.Code, rec.Body.String())
@@ -109,7 +108,6 @@ func TestHealthEndpointHealthyAndQueryParams(t *testing.T) {
 		t.Fatalf("expected 1 harness check call, got %d", harnessCalls.Load())
 	}
 
-	// stuckSec min clamping (10 -> 60) and checkHarnesses=0 skipping harness checks.
 	rec, report = doHealthGET(t, srv, "/api/health?stuckSec=10&checkHarnesses=0", "")
 	if rec.Code != http.StatusOK || report.StuckSec != 60 || report.Summary.HarnessesChecked != 0 {
 		t.Fatalf("unexpected clamped/skipped health report: code=%d report=%+v", rec.Code, report)
@@ -118,7 +116,6 @@ func TestHealthEndpointHealthyAndQueryParams(t *testing.T) {
 		t.Fatalf("expected checkHarnesses=0 to skip harness check, got %d calls", harnessCalls.Load())
 	}
 
-	// checkHarnesses=false and invalid stuckSec fallback to 900.
 	rec, report = doHealthGET(t, srv, "/api/health?stuckSec=-5&checkHarnesses=false", "")
 	if rec.Code != http.StatusOK || report.StuckSec != 900 || report.Summary.HarnessesChecked != 0 {
 		t.Fatalf("unexpected fallback health report: code=%d report=%+v", rec.Code, report)
@@ -165,7 +162,6 @@ func TestHealthEndpointHarnessesUsedByBots(t *testing.T) {
 			{ID: "claude", Installed: false, AuthStatus: "unknown"},
 			{ID: "codex", Installed: true, AuthStatus: "needs_login", AuthDetail: "Sign in to ChatGPT account"},
 			{ID: "agy", Installed: true, AuthStatus: "unknown"},
-			// Unused harness is not installed, must NOT trigger an issue.
 			{ID: "grok", Installed: false, AuthStatus: "unknown"},
 		}
 	}
@@ -217,7 +213,6 @@ func TestHealthEndpointStuckLaneAndQueueBacklog(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Kick off first blocking turn so lane becomes busy with an active LiveTurn.
 	go func() {
 		_, _ = h.Send(ctx, "mercury", "first", hub.SendOptions{})
 	}()
@@ -227,14 +222,12 @@ func TestHealthEndpointStuckLaneAndQueueBacklog(t *testing.T) {
 		t.Fatal("timed out waiting for blocking turn to start")
 	}
 
-	// Queue 8 more messages to exceed queue backlog warning threshold (>= 8).
 	for i := 0; i < 8; i++ {
 		go func() {
 			_, _ = h.Send(ctx, "mercury", "queued", hub.SendOptions{})
 		}()
 	}
 
-	// Wait until Hub status reflects busy + LiveTurn + queued >= 8.
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		sts, _ := h.Status("mercury")
@@ -247,7 +240,6 @@ func TestHealthEndpointStuckLaneAndQueueBacklog(t *testing.T) {
 	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
 	defer srv.Shutdown(context.Background())
 
-	// At current time, lane is NOT stuck yet (within 900s), only queue_backlog warn should fire.
 	srv.healthNowFn = func() time.Time { return time.Now().UTC() }
 	rec, report := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
 	if rec.Code != http.StatusOK {
@@ -257,7 +249,6 @@ func TestHealthEndpointStuckLaneAndQueueBacklog(t *testing.T) {
 		t.Fatalf("expected only queue_backlog warn, got %+v", report)
 	}
 
-	// Advance clock 20 minutes into the future -> both lane_stuck (error) and queue_backlog (warn).
 	srv.healthNowFn = func() time.Time { return time.Now().UTC().Add(20 * time.Minute) }
 	rec, report = doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
 	if rec.Code != http.StatusOK {
@@ -273,7 +264,6 @@ func TestHealthEndpointStuckLaneAndQueueBacklog(t *testing.T) {
 		t.Fatalf("unexpected issue[1]: %+v", report.Issues[1])
 	}
 
-	// Clean up blocked goroutines cleanly.
 	cancel()
 	close(bh.release)
 }
@@ -319,8 +309,6 @@ func TestHealthEndpointTasks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Seed a fresh approval event for tsk_wait_ap_fresh so a long-running task that just
-	// entered waiting_approval moments ago is NOT false-alarmed.
 	if _, err := store.AppendBotTaskEvent("tsk_wait_ap_fresh", "ops", state.TaskEventApproval, map[string]any{"approvalId": "ap1"}); err != nil {
 		t.Fatal(err)
 	}
@@ -336,11 +324,9 @@ func TestHealthEndpointTasks(t *testing.T) {
 	if report.Healthy {
 		t.Fatalf("expected unhealthy report, got %+v", report)
 	}
-	// Active tasks excludes tsk_done -> 7 active tasks.
 	if report.Summary.ActiveTasks != 7 {
 		t.Fatalf("expected 7 activeTasks, got %d (%+v)", report.Summary.ActiveTasks, report.Summary)
 	}
-	// Expected issues: tsk_quota (error), tsk_run_old (error), tsk_wait_ap_old (warn), tsk_wait_q_old (warn), tsk_wait_to_old (warn).
 	if report.Summary.Errors != 2 || report.Summary.Warnings != 3 || len(report.Issues) != 5 {
 		t.Fatalf("expected 2 errors + 3 warnings, got %+v", report)
 	}
@@ -401,7 +387,6 @@ func TestHealthEndpointRoutinesAndWatchProbes(t *testing.T) {
 	h := hub.New(cfg, store, nil, reg)
 	defer h.Close()
 
-	// Sunday 2026-12-13 12:00:00Z (so weekday cron checked Fri 09:00 is NOT stale).
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 
 	if _, err := store.RecordRoutineRun(state.RoutineRun{
@@ -440,7 +425,7 @@ func TestHealthEndpointRoutinesAndWatchProbes(t *testing.T) {
 		BotID:         "mercury",
 		RoutineID:     "watch-stale",
 		LastExitCode:  0,
-		LastCheckedAt: now.Add(-12 * time.Minute).Format(state.FixedWidthUTCFormat), // > max(2*5m, 5m) = 10m
+		LastCheckedAt: now.Add(-12 * time.Minute).Format(state.FixedWidthUTCFormat),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -448,7 +433,7 @@ func TestHealthEndpointRoutinesAndWatchProbes(t *testing.T) {
 		BotID:         "mercury",
 		RoutineID:     "watch-fast-ok",
 		LastExitCode:  0,
-		LastCheckedAt: now.Add(-4 * time.Minute).Format(state.FixedWidthUTCFormat), // <= max(2*1m, 5m) = 5m
+		LastCheckedAt: now.Add(-4 * time.Minute).Format(state.FixedWidthUTCFormat),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -460,7 +445,6 @@ func TestHealthEndpointRoutinesAndWatchProbes(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// Checked Friday 2026-12-11 09:00:00Z; next scheduled tick is Monday 2026-12-14 09:00:00Z.
 	if err := store.UpsertRoutineWatchState(state.RoutineWatchState{
 		BotID:         "mercury",
 		RoutineID:     "watch-weekday",
@@ -479,7 +463,6 @@ func TestHealthEndpointRoutinesAndWatchProbes(t *testing.T) {
 			},
 		},
 	})
-	// Hub uptime = 10m < 2*15m (30m) for watch-brand-new -> MUST NOT false-alarm.
 	srv.startedAt = now.Add(-10 * time.Minute)
 	srv.healthNowFn = func() time.Time { return now }
 
@@ -504,7 +487,6 @@ func TestHealthEndpointRoutinesAndWatchProbes(t *testing.T) {
 		t.Fatalf("unexpected issue[2]: %+v", report.Issues[2])
 	}
 
-	// Now advance hub uptime to 45m (>= 30m) with no future schedule for watch-brand-new -> should flag watch_probe_stale.
 	srv.startedAt = now.Add(-45 * time.Minute)
 	rec, report = doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
 	if rec.Code != http.StatusOK || len(report.Issues) != 4 {
@@ -520,7 +502,6 @@ func TestHealthEndpointRoutinesAndWatchProbes(t *testing.T) {
 		t.Fatalf("missing watch-brand-new stale issue: %+v", report.Issues)
 	}
 
-	// If scheduler actively armed watch-brand-new for a future tick, do NOT false-alarm even on long-running hub.
 	srv.SetScheduler(&stubHealthScheduler{
 		status: map[string]map[string]scheduler.RoutineRuntimeStatus{
 			"mercury": {
@@ -592,7 +573,6 @@ func TestHealthEndpointScopedAuthAndPrivateRedaction(t *testing.T) {
 	defer srv.Shutdown(context.Background())
 	srv.healthNowFn = func() time.Time { return now }
 
-	// 1. /healthz remains unauthenticated.
 	hzReq := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	hzReq.Host = "127.0.0.1:3789"
 	hzRec := httptest.NewRecorder()
@@ -601,13 +581,11 @@ func TestHealthEndpointScopedAuthAndPrivateRedaction(t *testing.T) {
 		t.Fatalf("GET /healthz regressed: %d %s", hzRec.Code, hzRec.Body.String())
 	}
 
-	// 2. Unauthenticated GET /api/health returns 401.
 	unauthRec, _ := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
 	if unauthRec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 unauthenticated /api/health, got %d", unauthRec.Code)
 	}
 
-	// 3. computer_use scoped token returns 403.
 	cuTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops", Role: "computer_use"})
 	defer h.RevokeScopedToken(cuTok)
 	cuRec, _ := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "Bearer "+cuTok)
@@ -615,7 +593,6 @@ func TestHealthEndpointScopedAuthAndPrivateRedaction(t *testing.T) {
 		t.Fatalf("expected 403 for computer_use token on /api/health, got %d", cuRec.Code)
 	}
 
-	// 4. Bot-scoped token for "ops" succeeds AND redacts private bot details.
 	opsTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops"})
 	defer h.RevokeScopedToken(opsTok)
 	opsRec, opsReport := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "Bearer "+opsTok)
@@ -638,7 +615,6 @@ func TestHealthEndpointScopedAuthAndPrivateRedaction(t *testing.T) {
 		t.Fatalf("unexpected redacted task issue: %+v", opsReport.Issues[1])
 	}
 
-	// 5. Private bot's OWN scoped token can see its own details.
 	selfTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "secret"})
 	defer h.RevokeScopedToken(selfTok)
 	selfRec, selfReport := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "Bearer "+selfTok)
@@ -649,7 +625,6 @@ func TestHealthEndpointScopedAuthAndPrivateRedaction(t *testing.T) {
 		t.Fatalf("expected private bot self-token to see own details: %d %+v", selfRec.Code, selfReport)
 	}
 
-	// 6. Admin master token sees full details.
 	admRec, admReport := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "Bearer master-secret-tok")
 	if admRec.Code != http.StatusOK || len(admReport.Issues) != 2 ||
 		!strings.Contains(admReport.Issues[0].Message, "private-broker-key") ||

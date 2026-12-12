@@ -102,8 +102,8 @@ func TestClassifyError(t *testing.T) {
 
 type minimalHarness struct{}
 
-func (minimalHarness) Kind() string                             { return "minimal" }
-func (minimalHarness) Label() string                            { return "Minimal" }
+func (minimalHarness) Kind() string  { return "minimal" }
+func (minimalHarness) Label() string { return "Minimal" }
 func (minimalHarness) RunTurn(context.Context, RunOptions) (*TurnResult, error) {
 	return nil, nil
 }
@@ -207,7 +207,6 @@ done
 	})
 	defer h.Close()
 
-	// 1. Streaming chunks, tool calls, permission prompt, and available commands replay.
 	var chunks []string
 	var tools []string
 	var permSeen PermissionRequest
@@ -243,7 +242,6 @@ done
 	}
 	assertHasCommand(t, cmds, "audit")
 
-	// 2. Cancellation & terminal settlement replay.
 	cancelCtx, cancel := context.WithCancel(context.Background())
 	permStarted := make(chan struct{})
 	permCancelled := make(chan struct{})
@@ -274,7 +272,6 @@ done
 		t.Fatal("permission prompt context was not cancelled")
 	}
 
-	// 3. ACP JSON-RPC error classified as usage_limit.
 	_, rlErr := h.RunTurn(context.Background(), RunOptions{
 		Bot:       config.BotConfig{ID: "r1", Workspace: ws},
 		Prompt:    "replay_rate_limit",
@@ -362,7 +359,6 @@ done
 	}
 	assertHasCommand(t, cmds, "deploy-skill")
 
-	// Usage limit error result replay.
 	_, ulErr := h.RunTurn(context.Background(), RunOptions{
 		Bot:       config.BotConfig{ID: "c-replay", Workspace: ws},
 		Prompt:    "replay_usage_limit",

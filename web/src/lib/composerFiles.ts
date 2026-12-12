@@ -1,6 +1,3 @@
-// Clipboard / drag-drop file extraction helpers for the chat composer.
-// Pure DOM logic, unit-testable with stub events.
-
 const IMAGE_EXTENSIONS = new Set([
   'png',
   'jpg',
@@ -37,7 +34,6 @@ export function isImageFile(file: File): boolean {
   return IMAGE_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
 }
 
-/** Returns true when a DragEvent's DataTransfer carries files (handles DOMStringList & items). */
 export function hasTransferFiles(dt: DataTransfer | null | undefined): boolean {
   if (!dt) return false;
   const rawTypes = dt.types as unknown;
@@ -60,7 +56,6 @@ export function hasTransferFiles(dt: DataTransfer | null | undefined): boolean {
   return Boolean(dt.files && dt.files.length > 0);
 }
 
-/** True when focus is currently inside another editable element or blocking overlay. */
 export function isEditableTarget(el: EventTarget | null): boolean {
   if (!el || typeof el !== 'object') return false;
   const node = el as HTMLElement;
@@ -113,7 +108,6 @@ function extensionForBlob(file: File): string {
   return 'bin';
 }
 
-/** Dedup identical entries and give unnamed blobs stable unique names. */
 export function dedupeAndNameFiles(files: File[]): File[] {
   const seen = new Set<string>();
   const usedNames = new Set<string>();
@@ -121,7 +115,6 @@ export function dedupeAndNameFiles(files: File[]): File[] {
   const ts = Date.now();
   let unnamedCounter = 0;
   for (const file of files) {
-    // Unnamed blobs have no distinguishing metadata; track them by identity.
     const key = file.name ? fileKey(file) : `blob\u0000${out.length + unnamedCounter}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -150,14 +143,12 @@ export function dedupeAndNameFiles(files: File[]): File[] {
   return out;
 }
 
-/** Extract files from a paste event's clipboardData (items first, files fallback). */
 export function extractClipboardFiles(e: ClipboardEvent): File[] {
   const dt = e.clipboardData;
   if (!dt) return [];
   return dedupeAndNameFiles(extractDataTransferFiles(dt));
 }
 
-/** Extract files from a drop event's dataTransfer (files first, items fallback). */
 export function extractDroppedFiles(e: DragEvent): File[] {
   const dt = e.dataTransfer;
   if (!dt) return [];

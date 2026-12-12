@@ -35,10 +35,6 @@ export function isLocalTarget(tgt: string, ctx?: LocalTargetContext): boolean {
 let cachedClientHwHevc: boolean | null = null;
 let cachedV1HevcCodecStr: string | null = null;
 
-/**
- * Probes whether this browser's WebCodecs VideoDecoder supports hardware HEVC decoding
- * without hardcoding a single non-portable codec string.
- */
 export async function detectClientHwHevc(): Promise<boolean> {
   if (cachedClientHwHevc !== null) return cachedClientHwHevc;
   if (typeof VideoDecoder === 'undefined') {
@@ -142,13 +138,6 @@ interface PendingBufferedFrame {
   payload: Uint8Array;
 }
 
-/**
- * Connects `/api/desktop/v2/video/ws` with:
- * - 36-byte big-endian binary framing & dynamic `CodecConfig` (`avcC`/`hvcC`)
- * - Zero-copy AVCC/HVCC decoding via WebCodecs + native `StillJPEG` (`createImageBitmap`)
- * - Latched `attemptId` watchdogs: 5s connect, 4s first-frame, 5s/15s ping/pong
- * - Complete `VideoDecoder` `error` & synchronous `decode()` exception surfacing
- */
 export function connectDesktopV2VideoWs(
   opts: DesktopV2VideoWsOpts
 ): DesktopVideoWsHandle {
@@ -210,7 +199,6 @@ export function connectDesktopV2VideoWs(
   let lastFrameCodec: DesktopActiveCodec = codec;
   const submittedAtByTs = new Map<number, { t0: number; idle: boolean; epoch: number; codec: DesktopActiveCodec }>();
 
-  // JPEG decode coalescing (prevent bitmap backlog on slow devices)
   let jpegBusy = false;
   let pendingJpeg: { buf: ArrayBuffer; header: DesktopV2Header } | null = null;
 
@@ -325,7 +313,6 @@ export function connectDesktopV2VideoWs(
     if (disposed || failureLatched) return;
     closeDecoder();
     if (!hadFrame) {
-      // Pre-first-frame decode failure: NEVER loop requesting keyframes; immediately fall back.
       latchAndCall(() => onDecoderFailed(attemptId, errMsg));
       return;
     }
@@ -797,10 +784,6 @@ export interface DesktopV1VideoWsOpts {
   onUnsupportedCap?: (cap: string) => void;
 }
 
-/**
- * Legacy v1 `/api/desktop/stream/ws` compatibility client hardened with the same
- * 5s connect timeout, 4s first-frame watchdog, and latched decode-failure handling.
- */
 export function connectDesktopV1VideoWs(
   opts: DesktopV1VideoWsOpts
 ): DesktopVideoWsHandle {
@@ -1096,7 +1079,6 @@ export function connectDesktopV1VideoWs(
     if (bytes.length < 2) return;
     const kind = bytes[0];
 
-    // v1 remote JPEG frame (0x11)
     if (kind === 0x11) {
       const blob = new Blob([ev.data.slice(1)], { type: 'image/jpeg' });
       createImageBitmap(blob)

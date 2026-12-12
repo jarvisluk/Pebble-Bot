@@ -13,8 +13,6 @@ import (
 	"bot-hub/internal/pebbleapi"
 )
 
-// --- node ---
-
 func runNodeCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: pebble node <list|exec|file> [flags]")

@@ -12,7 +12,6 @@ import (
 func TestEnginePoolPeekSlotAndNilSafety(t *testing.T) {
 	t.Parallel()
 
-	// Nil pool methods must be safe.
 	var nilPool *EnginePool
 	if nilPool.Default() != nil || nilPool.VirtualSupported() || nilPool.PeekSlot("a") != nil || nilPool.SlotEnv("a") != nil || nilPool.ListSlots() != nil {
 		t.Fatal("expected nil EnginePool accessors to return zero values")
@@ -36,17 +35,14 @@ func TestEnginePoolPeekSlotAndNilSafety(t *testing.T) {
 	})
 	defer pool.Close()
 
-	// 1 factory call for defaultEng.
 	if got := factoryCalls.Load(); got != 1 {
 		t.Fatalf("initial factory calls = %d, want 1", got)
 	}
 
-	// PeekSlot for empty string returns Default() without allocating.
 	if pool.PeekSlot("") != pool.Default() {
 		t.Fatal("PeekSlot(\"\") should return Default()")
 	}
 
-	// PeekSlot for nonexistent slots must return nil and must NOT allocate engines or goroutines.
 	for _, slot := range []string{"nonexistent", "bot-1", "bad/slot"} {
 		if got := pool.PeekSlot(slot); got != nil {
 			t.Fatalf("PeekSlot(%q) = %v, want nil", slot, got)
@@ -59,7 +55,6 @@ func TestEnginePoolPeekSlotAndNilSafety(t *testing.T) {
 		t.Fatalf("expected 0 slots after PeekSlot, got %+v", slots)
 	}
 
-	// After ForSlot creates a slot, PeekSlot returns that exact engine.
 	eng, err := pool.ForSlot("worker_1")
 	if err != nil {
 		t.Fatalf("ForSlot(worker_1): %v", err)
@@ -83,7 +78,6 @@ func TestEnginePoolSlotValidationCapAndClose(t *testing.T) {
 	pool.maxSlots = 3
 	defer pool.Close()
 
-	// Invalid slot names must be rejected before allocating.
 	invalidNames := []string{
 		"../escape",
 		"bad slot",
@@ -98,7 +92,6 @@ func TestEnginePoolSlotValidationCapAndClose(t *testing.T) {
 		}
 	}
 
-	// Fill up to maxSlots = 3.
 	e1, err := pool.ForSlot("slot-1")
 	if err != nil {
 		t.Fatalf("ForSlot(slot-1): %v", err)
@@ -110,18 +103,15 @@ func TestEnginePoolSlotValidationCapAndClose(t *testing.T) {
 		t.Fatalf("ForSlot(slot-3): %v", err)
 	}
 
-	// Re-fetching an existing slot succeeds even at capacity.
 	again, err := pool.ForSlot("slot-1")
 	if err != nil || again != e1 {
 		t.Fatalf("expected existing slot-1 at cap, got (%v, %v)", again, err)
 	}
 
-	// Creating a 4th distinct slot must fail with ErrMaxVirtualSlots.
 	if _, err := pool.ForSlot("slot-4"); !errors.Is(err, ErrMaxVirtualSlots) {
 		t.Fatalf("ForSlot(slot-4) err = %v, want ErrMaxVirtualSlots", err)
 	}
 
-	// Removing one slot frees capacity for a new slot.
 	pool.RemoveSlot("slot-2")
 	if pool.PeekSlot("slot-2") != nil {
 		t.Fatal("expected slot-2 removed")
@@ -130,7 +120,6 @@ func TestEnginePoolSlotValidationCapAndClose(t *testing.T) {
 		t.Fatalf("ForSlot(slot-4) after RemoveSlot: %v", err)
 	}
 
-	// Closing the pool rejects subsequent new slots.
 	pool.Close()
 	if _, err := pool.ForSlot("slot-5"); err == nil {
 		t.Fatal("expected error from ForSlot after Close")

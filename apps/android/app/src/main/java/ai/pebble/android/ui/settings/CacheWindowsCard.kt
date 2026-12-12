@@ -229,7 +229,6 @@ internal fun CacheWindowsCard(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Quiet note banner
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -244,7 +243,6 @@ internal fun CacheWindowsCard(
                 )
             }
 
-            // Live active probes
             if (store.activeCacheProbes.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -265,7 +263,6 @@ internal fun CacheWindowsCard(
                 CardDivider()
             }
 
-            // Known profiles list
             if (store.cacheWindowProfiles.isEmpty()) {
                 Text(
                     text = store.t("cacheWindowsEmpty"),
@@ -301,7 +298,6 @@ internal fun CacheWindowsCard(
 
             CardDivider()
 
-            // Manual Probe Form
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = store.t("cacheProbeFormTitle"),

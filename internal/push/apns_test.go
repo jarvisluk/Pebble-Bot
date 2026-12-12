@@ -107,7 +107,6 @@ func TestAPNsSenderHeadersJWTAnd410(t *testing.T) {
 		t.Fatalf("unexpected collapse-id: %s", gotCollapse)
 	}
 
-	// Verify 410 / BadDeviceToken maps to ErrInvalidToken.
 	respStatus = http.StatusGone
 	respBody = `{"reason":"Unregistered"}`
 	err = sender.Send(context.Background(), SendRequest{
@@ -200,7 +199,6 @@ func TestAPNsJWTWallClockExpiry403RefreshAndTokenValidation(t *testing.T) {
 	}
 	sender.nowFn = func() time.Time { return curTime }
 
-	// 1. Path traversal / non-hex tokens must be rejected before making any HTTP request.
 	for _, badTok := range []string{"../../evil", "not-hex-token", "abcd?foo=bar", "abcd 1234"} {
 		if err := sender.Send(context.Background(), SendRequest{
 			Platform: "ios",
@@ -214,7 +212,6 @@ func TestAPNsJWTWallClockExpiry403RefreshAndTokenValidation(t *testing.T) {
 		t.Fatalf("expected 0 HTTP requests for invalid tokens, got %d", attempts.Load())
 	}
 
-	// 2. Non-Apple platform must be rejected without returning ErrInvalidToken.
 	if err := sender.Send(context.Background(), SendRequest{
 		Platform: "android",
 		Token:    "deadbeef",
@@ -223,7 +220,6 @@ func TestAPNsJWTWallClockExpiry403RefreshAndTokenValidation(t *testing.T) {
 		t.Fatalf("expected ErrUnsupportedPlatform (not ErrInvalidToken), got %v", err)
 	}
 
-	// 3. Initial send caches JWT and caps >64B collapse-id to <=64 bytes.
 	longCollapse := "takeover-" + strings.Repeat("a", 80)
 	if err := sender.Send(context.Background(), SendRequest{
 		Platform:   "ios",
@@ -238,8 +234,6 @@ func TestAPNsJWTWallClockExpiry403RefreshAndTokenValidation(t *testing.T) {
 	}
 	firstJWT := seenAuths[0]
 
-	// 4. Advance wall clock by 2 hours (simulating system sleep where monotonic clock stalls) -> must mint fresh JWT!
-	// Attempt 2 returns 403 ExpiredProviderToken -> sender must invalidate and retry with a fresh JWT (attempt 3).
 	curTime = baseTime.Add(2 * time.Hour)
 	if err := sender.Send(context.Background(), SendRequest{
 		Platform: "ios",
@@ -258,7 +252,6 @@ func TestAPNsJWTWallClockExpiry403RefreshAndTokenValidation(t *testing.T) {
 		t.Fatalf("403 ExpiredProviderToken must invalidate and re-sign JWT before retry")
 	}
 
-	// 5. Backward NTP clock jump must also invalidate cached JWT.
 	curTime = baseTime.Add(-10 * time.Minute)
 	tokAfterBackJump, err := sender.bearerJWT()
 	if err != nil {

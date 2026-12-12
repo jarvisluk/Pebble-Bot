@@ -34,7 +34,6 @@ func TestCoordinatorTakeover(t *testing.T) {
 		t.Fatalf("expected initial idle state, got %+v", st)
 	}
 
-	// RequestTakeover blocks until ResolveTakeover wakes it.
 	resCh := make(chan string, 1)
 	go func() {
 		note, err := coord.RequestTakeover(context.Background(), "local", "helper", "Helper", "需要扫码登录", "WeChat")
@@ -76,7 +75,6 @@ func TestCoordinatorTakeover(t *testing.T) {
 		t.Fatalf("expected idle after resolve, got %+v", st)
 	}
 
-	// CancelTakeoversByBot aborts pending takeover cleanly.
 	cancelCh := make(chan error, 1)
 	go func() {
 		_, err := coord.RequestTakeover(context.Background(), "node-b", "ops", "Ops", "2FA", "")

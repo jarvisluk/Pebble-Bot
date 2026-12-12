@@ -14,16 +14,15 @@ import (
 )
 
 type BotStatus struct {
-	ID          string          `json:"id"`
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	Avatar      string          `json:"avatar,omitempty"`
-	Color       string          `json:"color,omitempty"`
-	Workspace   string          `json:"workspace"`
-	Harness     string          `json:"harness"`
-	Model       string          `json:"model,omitempty"`
-	LiveTurn    *LiveTurnStatus `json:"liveTurn,omitempty"`
-	// ModelInherited: the model is the hub default for the bot's harness.
+	ID                    string                       `json:"id"`
+	Name                  string                       `json:"name"`
+	Description           string                       `json:"description,omitempty"`
+	Avatar                string                       `json:"avatar,omitempty"`
+	Color                 string                       `json:"color,omitempty"`
+	Workspace             string                       `json:"workspace"`
+	Harness               string                       `json:"harness"`
+	Model                 string                       `json:"model,omitempty"`
+	LiveTurn              *LiveTurnStatus              `json:"liveTurn,omitempty"`
 	ModelInherited        bool                         `json:"modelInherited"`
 	PrivateSessions       bool                         `json:"privateSessions,omitempty"`
 	DesktopTarget         string                       `json:"desktopTarget,omitempty"`
@@ -60,8 +59,6 @@ type CreateBotRequest struct {
 	CoordinatorCanApprove *bool  `json:"coordinatorCanApprove,omitempty"`
 }
 
-// BotUpdate changes a bot's settings; nil fields stay as they are. An empty
-// Model means "inherit the hub default".
 type BotUpdate struct {
 	Name                  *string                      `json:"name,omitempty"`
 	Description           *string                      `json:"description,omitempty"`
@@ -133,8 +130,6 @@ type botLaneSnapshot struct {
 	live        *LiveTurnStatus
 }
 
-// InvalidateBotStatusCache invalidates cached SQLite-backed status stats for botID
-// (or all bots when botID is empty) so the next Status() call re-reads fresh state.
 func (h *Hub) InvalidateBotStatusCache(botID string) {
 	if h == nil {
 		return
@@ -153,9 +148,6 @@ func (h *Hub) InvalidateBotStatusCache(botID string) {
 	h.botStatsMu.Unlock()
 }
 
-// onActiveSessionEnsured reconciles the cache after EnsureActiveSession without
-// allowing a concurrent caller goroutine (e.g. prepareTurnJob) to overwrite a
-// newer TurnCount/CostUSD written by RecordTurnDetail on the bot's serial lane.
 func (h *Hub) onActiveSessionEnsured(botID string, rec state.SessionRecord, harnessKind, botModel string) {
 	if h == nil || botID == "" {
 		return
@@ -172,10 +164,6 @@ func (h *Hub) onActiveSessionEnsured(botID string, rec state.SessionRecord, harn
 	h.InvalidateBotStatusCache(botID)
 }
 
-// updateCachedBotSession writes through an already-loaded active SessionRecord
-// from the serialized bot lane (RecordTurnDetail) into the per-bot status cache
-// when the session ID and cache-profile key match, avoiding redundant SQLite
-// round-trips on hot turns. Otherwise it invalidates botID.
 func (h *Hub) updateCachedBotSession(botID string, rec state.SessionRecord, harnessKind, botModel string) {
 	if h == nil || botID == "" {
 		return
@@ -200,8 +188,6 @@ func (h *Hub) updateCachedBotSession(botID string, rec state.SessionRecord, harn
 	h.botStatsMu.Unlock()
 }
 
-// onSessionMessageAppended keeps cached session metadata synchronized with
-// state.Store.AppendMessage without invalidating unrelated assistant/system messages.
 func (h *Hub) onSessionMessageAppended(saved state.ChatMessage) {
 	if h == nil || saved.BotID == "" || saved.SessionID == "" {
 		return
@@ -249,8 +235,6 @@ func (h *Hub) loadBotStatusStats(botID, harnessKind, botModel string) botStatusS
 			}
 		}
 
-		// Coalesce concurrent cache misses for the same botID so polling storms do not
-		// stampede SQLite while a single refresh is already in flight.
 		h.botStatsMu.Lock()
 		if cached, ok = h.botStats[botID]; ok {
 			if !cached.hasSession || cached.profileKey == cachewindow.NormalizeTarget(harnessKind, cached.session.Provider, cached.session.Model, botModel).Key() {
@@ -410,8 +394,6 @@ func (h *Hub) GetBotDetail(botID string) (*BotDetail, error) {
 	}, nil
 }
 
-// CreateBot dynamically provisions a new bot workspace, persists config/bots.json,
-// and starts its dedicated serialized worker goroutine immediately.
 func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 	req.ID = strings.TrimSpace(req.ID)
 	req.Name = strings.TrimSpace(req.Name)
@@ -501,7 +483,6 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 	h.cfg.Bots = append(h.cfg.Bots, bot)
 	if h.cfg.ProjectRoot != "" {
 		if _, err := config.SaveLocal(h.cfg); err != nil {
-			// Roll back slice entry if persisting fails
 			h.cfg.Bots = h.cfg.Bots[:len(h.cfg.Bots)-1]
 			h.RevokeBotToken(bot.ID)
 			h.lanesMu.Unlock()
@@ -524,7 +505,6 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 	return &st, nil
 }
 
-// BotUpdatePreview describes the outcome of validating or dry-running a bot update.
 type BotUpdatePreview struct {
 	DryRun             bool   `json:"dryRun"`
 	Valid              bool   `json:"valid"`
@@ -600,8 +580,6 @@ func (h *Hub) normalizeBotUpdate(upd *BotUpdate) error {
 	return nil
 }
 
-// ValidateCreateBot checks bot creation fields and, when strict is true, verifies
-// the target harness is ready and any explicit model is valid for it.
 func (h *Hub) ValidateCreateBot(ctx context.Context, req CreateBotRequest, strict bool) error {
 	if err := config.ValidateBotID(strings.TrimSpace(req.ID)); err != nil {
 		return err
@@ -630,8 +608,6 @@ func (h *Hub) ValidateCreateBot(ctx context.Context, req CreateBotRequest, stric
 	return nil
 }
 
-// ValidateBotUpdate validates a partial bot update and computes the resulting
-// effective harness/model/session archive impact without mutating state.
 func (h *Hub) ValidateBotUpdate(ctx context.Context, botID string, upd BotUpdate, strict bool) (*BotUpdatePreview, error) {
 	if err := h.normalizeBotUpdate(&upd); err != nil {
 		return nil, err
@@ -689,10 +665,6 @@ func (h *Hub) ValidateBotUpdate(ctx context.Context, botID string, upd BotUpdate
 	}, nil
 }
 
-// UpdateBot changes a bot's name, description, harness, model or instructions
-// (AGENTS.md), persists it, and applies it from the bot's next turn. Switching
-// harness preserves the continuous logical session while switching the active
-// per-harness runtime binding.
 func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 	if err := h.normalizeBotUpdate(&upd); err != nil {
 		return nil, err
@@ -863,8 +835,6 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 	return &st, nil
 }
 
-// DeleteBot stops the bot's serial lane and removes it from config, keeping its
-// workspace directory and chat history files intact on disk.
 func (h *Hub) DeleteBot(botID string) error {
 	h.lanesMu.Lock()
 	lane, ok := h.lanes[botID]
@@ -912,8 +882,6 @@ func (h *Hub) DeleteBot(botID string) error {
 		}
 	}
 	h.cfg.Bots = nextBots
-	// Begin stopping the removed lane before unlocking lanesMu so concurrent
-	// Hub.Close() (which waits on laneWG) cannot stall on an uncancelled lane.
 	lane.beginStop(errTurnUserStopped)
 	h.lanesMu.Unlock()
 

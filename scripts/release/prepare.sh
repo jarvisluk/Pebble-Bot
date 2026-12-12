@@ -102,7 +102,6 @@ if [ "$DRY_RUN" = "1" ]; then
   exit 0
 fi
 
-# Verify tag does not already exist BEFORE mutating version.json or synced files.
 if git rev-parse -q --verify "refs/tags/$PREVIEW_TAG" >/dev/null 2>&1; then
   echo "ERROR: git tag $PREVIEW_TAG already exists" >&2
   exit 1

@@ -6,12 +6,8 @@ import (
 	"time"
 )
 
-// ErrHubDraining indicates the hub has entered graceful drain mode (e.g. for a
-// self-update restart) and is temporarily rejecting new external work while
-// allowing in-flight turns and tasks to finish cleanly.
 var ErrHubDraining = errors.New("hub is draining for update")
 
-// DrainActivity reports in-flight work the hub is waiting on before restarting.
 type DrainActivity struct {
 	ActiveTurns   int `json:"activeTurns"`
 	QueuedTurns   int `json:"queuedTurns"`
@@ -19,17 +15,14 @@ type DrainActivity struct {
 	PendingInputs int `json:"pendingInputs"`
 }
 
-// Total returns the total count of active/queued turns and background tasks.
 func (a DrainActivity) Total() int {
 	return a.ActiveTurns + a.QueuedTurns + a.ActiveTasks
 }
 
-// IsIdle reports whether there are no active/queued turns, background tasks, or pending inputs.
 func (a DrainActivity) IsIdle() bool {
 	return a.Total() == 0 && a.PendingInputs == 0
 }
 
-// IsDraining reports whether the hub is currently draining for an update or shutdown.
 func (h *Hub) IsDraining() bool {
 	if h == nil {
 		return false
@@ -39,9 +32,6 @@ func (h *Hub) IsDraining() bool {
 	return h.draining
 }
 
-// BeginDrain puts the hub into graceful drain mode, cancelling passive cache
-// probes and rejecting new external work while allowing in-flight turns and
-// tasks to finish uninterrupted.
 func (h *Hub) BeginDrain(reason string) DrainActivity {
 	if h == nil {
 		return DrainActivity{}
@@ -59,7 +49,6 @@ func (h *Hub) BeginDrain(reason string) DrainActivity {
 	return h.DrainActivity()
 }
 
-// EndDrain exits graceful drain mode and resumes accepting external work.
 func (h *Hub) EndDrain() {
 	if h == nil {
 		return
@@ -75,8 +64,6 @@ func (h *Hub) EndDrain() {
 	}
 }
 
-// DrainActivity returns a live snapshot of in-flight turns, queued turns,
-// background tasks, and pending user inputs (approvals/questions/takeovers).
 func (h *Hub) DrainActivity() DrainActivity {
 	if h == nil {
 		return DrainActivity{}
@@ -132,9 +119,6 @@ func (h *Hub) DrainActivity() DrainActivity {
 	return act
 }
 
-// WaitDrained blocks until DrainActivity().Total() reaches zero, drain mode is
-// cancelled via EndDrain, or ctx is cancelled. onChange is invoked initially
-// and whenever the observed DrainActivity changes.
 func (h *Hub) WaitDrained(ctx context.Context, onChange func(DrainActivity)) error {
 	if h == nil {
 		return nil
@@ -173,10 +157,6 @@ func (h *Hub) WaitDrained(ctx context.Context, onChange func(DrainActivity)) err
 	}
 }
 
-// WaitIdle blocks until the hub has remained continuously idle (no active/queued
-// turns, no background tasks, and no pending user inputs) for at least quiet, or
-// until ctx is cancelled. Unlike WaitDrained, WaitIdle does not enter drain mode
-// and continues accepting external traffic while waiting.
 func (h *Hub) WaitIdle(ctx context.Context, quiet time.Duration, onChange func(DrainActivity)) error {
 	if h == nil {
 		return nil

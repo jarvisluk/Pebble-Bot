@@ -248,7 +248,6 @@ export const StageShell: React.FC<StageShellProps> = ({
     };
   }, [isDesktopPageFullscreen]);
 
-  // Report current Stage screen focus so bots can inspect via `pebble desktop focus`.
   useEffect(() => {
     const clientId = viewerClientIdRef.current;
     if (!authenticated) {

@@ -31,11 +31,8 @@ const (
 	ghAuthTimeout        = 2 * time.Second
 )
 
-// errSourceNotFound signals that a non-authoritative source (static manifest or
-// public web endpoint) returned 404 and the checker may fall back to the next source.
 var errSourceNotFound = errors.New("update source not found")
 
-// Manifest describes the static multi-channel release metadata published by CI.
 type Manifest struct {
 	SchemaVersion int                     `json:"schemaVersion"`
 	Repo          string                  `json:"repo,omitempty"`
@@ -250,7 +247,6 @@ func (c *Checker) checkManifest(
 		return info, etag, nil
 	}
 
-	// Prerelease channel selects the highest SemVer across prerelease and stable entries.
 	var best *ReleaseInfo
 	var bestVer Version
 	for _, key := range []string{ChannelPrerelease, ChannelStable} {
@@ -360,7 +356,6 @@ func (c *Checker) checkGitHubWeb(
 			Prerelease: false,
 		}
 
-		// Best-effort enrichment from releases.atom for release notes, title, and published timestamp.
 		sameCached := cached != nil && (cached.Tag == tag || cached.Version == v.Normalized)
 		atomETagReq := ""
 		if sameCached {
@@ -388,7 +383,6 @@ func (c *Checker) checkGitHubWeb(
 		return info, "", nil
 	}
 
-	// GitHub redirects /releases/latest -> /releases when a public repo has no stable release yet.
 	cleanPath := strings.TrimRight(targetURL.Path, "/")
 	if strings.HasSuffix(cleanPath, "/releases") {
 		return nil, "", nil
@@ -573,7 +567,6 @@ func extractAtomEntryTagAndURL(entry atomEntry, baseURL *url.URL) (string, strin
 		if rawErr != nil {
 			continue
 		}
-		// Reject explicit non-https schemes (e.g. javascript:, file:, data:, http:).
 		if parsedRaw.Scheme != "" && !strings.EqualFold(parsedRaw.Scheme, "https") {
 			continue
 		}
@@ -633,7 +626,6 @@ func extractTagFromReleasePath(p string) (string, bool) {
 	return rest, true
 }
 
-// htmlToPlainText renders GitHub release-note HTML snippets into compact plain text.
 func htmlToPlainText(raw string) string {
 	var b strings.Builder
 	b.Grow(len(raw))
@@ -652,7 +644,6 @@ func htmlToPlainText(raw string) string {
 			}
 			closeIdx := strings.IndexByte(raw[i+1:], '>')
 			if closeIdx < 0 {
-				// Unterminated tag-like sequence; treat remaining as text.
 				if skipDepth == 0 {
 					b.WriteString(html.UnescapeString(raw[i:]))
 				}

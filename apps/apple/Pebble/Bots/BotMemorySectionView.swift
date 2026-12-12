@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// Bot Detail native Pebble Memory section (safe down to 320pt narrow width).
 struct BotMemorySectionView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p

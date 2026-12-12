@@ -19,18 +19,16 @@ import (
 )
 
 const (
-	maxBinaryExtractBytes  = 256 << 20 // 256 MiB
+	maxBinaryExtractBytes  = 256 << 20
 	maxAppZipEntries       = 65536
-	maxAppZipUncompressed  = 2 << 30 // 2 GiB
+	maxAppZipUncompressed  = 2 << 30
 	binaryVerifyTimeout    = 15 * time.Second
 	codesignVerifyTimeout  = 15 * time.Second
 	codesignInspectTimeout = 10 * time.Second
 )
 
-// codesignBinaryPath can be overridden in unit tests to verify fail-closed behavior.
 var codesignBinaryPath = "/usr/bin/codesign"
 
-// codesignPolicy controls macOS .app code-signature verification.
 type codesignPolicy struct {
 	TargetApp   string
 	BundleID    string
@@ -102,8 +100,6 @@ func extractBinaryFromTarGz(archivePath, destDir string) (string, error) {
 	return stagedPath, nil
 }
 
-// precheckMacOSAppZip inspects zip headers prior to invoking /usr/bin/ditto to
-// reject path traversals, escaping symlinks, entry-count bombs, and decompression bombs.
 func precheckMacOSAppZip(archivePath string) error {
 	zr, err := zip.OpenReader(archivePath)
 	if err != nil {
@@ -169,7 +165,6 @@ func extractMacOSAppFromZip(ctx context.Context, archivePath, parentDir string) 
 
 	stagedApp = filepath.Join(stageDir, "Pebble.app")
 	if info, statErr := os.Lstat(stagedApp); statErr != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		// Fall back to searching one level deep for a single real *.app bundle directory (never a symlink).
 		entries, _ := os.ReadDir(stageDir)
 		found := ""
 		for _, e := range entries {
@@ -192,7 +187,6 @@ func verifyPebbleBinary(ctx context.Context, binPath, expectedVersion string) (s
 	defer cancel()
 	cmd := exec.CommandContext(vctx, binPath, "version", "--json")
 	cmd.Stdin = nil
-	// Never leak ambient secrets (PEBBLE_API_TOKEN, GITHUB_TOKEN, etc.) into an unverified staged binary.
 	cmd.Env = minimalVerifyEnv()
 	out, err := cmd.Output()
 	if err != nil {
@@ -300,7 +294,6 @@ func buildCodesignRequirement(info codesignInfo) string {
 		parts = append(parts, fmt.Sprintf(`identifier "%s"`, bundleID))
 	}
 	if info.IsDeveloperID {
-		// Pin Developer ID Application certificate OID + Team ID so ad-hoc or third-party bundles cannot replace a production app.
 		parts = append(parts, "certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */")
 		parts = append(parts, "certificate leaf[field.1.2.840.113635.100.6.13] /* exists */")
 	}
@@ -329,7 +322,6 @@ func resolveCodesignRequirement(ctx context.Context, policy codesignPolicy) (req
 		TeamID:     strings.TrimSpace(policy.TeamID),
 	}
 	if info.TeamID != "" {
-		// Explicit Team ID configured -> enforce Apple generic anchor + Team ID (+ Bundle ID if provided).
 		return buildCodesignRequirement(info), info.Identifier, nil
 	}
 	if target := strings.TrimSpace(policy.TargetApp); target != "" {
@@ -381,7 +373,6 @@ func verifyMacOSAppCodesign(ctx context.Context, appPath string, policy codesign
 		}
 	}
 
-	// Even for ad-hoc dev bundles without a Team ID, ensure bundle identifier matches when known.
 	if req == "" && wantBundleID != "" {
 		if stagedInfo, ierr := inspectMacOSAppCodesign(ctx, appPath); ierr == nil && stagedInfo.Identifier != "" && stagedInfo.Identifier != wantBundleID {
 			return &CheckError{

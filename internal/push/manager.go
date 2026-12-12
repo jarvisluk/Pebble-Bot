@@ -35,7 +35,7 @@ type Manager struct {
 
 	mu                 sync.Mutex
 	botRuns            map[string]*botRunState
-	activeTakeover     map[string]string // target -> takeover id
+	activeTakeover     map[string]string
 	knownQuestions     map[string]bool
 	knownApprovals     map[string]bool
 	activeApprovalBots map[string]bool
@@ -148,7 +148,6 @@ func (m *Manager) EnqueueEvent(evtType, botID string, payload any) {
 	select {
 	case m.eventCh <- rawEvent{Type: evtType, BotID: botID, Payload: payload}:
 	default:
-		// Drop under heavy load so Hub.broadcast never blocks.
 	}
 }
 
@@ -239,7 +238,6 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 		return
 	}
 
-	// Transitioned to idle.
 	if exists && run.Busy {
 		run.Busy = false
 		startedAt := run.StartedAt

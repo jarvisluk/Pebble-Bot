@@ -1,15 +1,4 @@
 #!/usr/bin/env python3
-"""Real end-to-end remote regression runner for Pebble.
-
-Connects updated Pebble clients (macOS, iOS, iPadOS, Android, Web) to a real
-remote Pebble Hub (such as a Mac mini over Tailcat/Tailscale/HTTP), creates an
-ephemeral temporary bot bound to a specified harness+model, executes a
-deterministic prompt through the real client UI, verifies both server-side
-persistence and live UI rendering, measures per-stage wall-clock timings, and
-cleans up all temporary state.
-
-Zero third-party Python dependencies (standard library only).
-"""
 
 from __future__ import annotations
 
@@ -48,7 +37,7 @@ ANDROID_ADB_CANDIDATES = [
 
 
 class RegressionError(RuntimeError):
-    """Raised when a regression step fails."""
+    pass
 
 
 def utc_now_iso() -> str:
@@ -86,7 +75,6 @@ def load_env_file(path: Path) -> dict[str, str]:
 
 
 def split_link_and_token(raw_link: str, explicit_token: str = "") -> tuple[str, str]:
-    """Split #token=... fragment from a pairing link without exposing it."""
     raw = raw_link.strip()
     token = explicit_token.strip()
     if "#token=" in raw:
@@ -344,7 +332,6 @@ class HubClient:
 
 
 def fetch_remote_connection_via_ssh(ssh_host: str) -> dict[str, Any]:
-    """Fetch remote hub port, token, and live Tailcat link in memory over SSH."""
     remote_py = r'''
 import json, os, urllib.request
 for d in ["~/Library/Application Support/pebble", "~/Library/Application Support/bot-hub"]:
@@ -397,7 +384,6 @@ print(json.dumps({
 
 
 def update_local_macos_app(src_app: Path, dst_app: Path) -> None:
-    """Replace local running macOS Pebble.app with the newly signed bundle and relaunch smoothly (-g)."""
     if not src_app.is_dir():
         raise RegressionError(f"Built local macOS app not found: {src_app}")
     run_cmd(["codesign", "--verify", "--deep", "--strict", str(src_app)], timeout=60)
@@ -405,7 +391,6 @@ def update_local_macos_app(src_app: Path, dst_app: Path) -> None:
     dst_real = dst_app.resolve()
     dst_str = str(dst_real)
 
-    # Gracefully stop the target installed instance only (never touch unrelated processes).
     run_cmd(
         [
             "osascript",
@@ -467,7 +452,6 @@ def update_local_macos_app(src_app: Path, dst_app: Path) -> None:
 
 
 def build_remote_swap_script(remote_app_path: str, staging: str, backup: str) -> str:
-    """Build the remote macOS app swap script with safe argv quoting and backup rollback."""
     return f"""
 set -euo pipefail
 APP_PATH={shlex.quote(remote_app_path)}
@@ -526,7 +510,6 @@ def deploy_macos_app_to_remote(
     remote_app_path: str,
     expected_commit: str = "",
 ) -> dict[str, Any]:
-    """Deploy a locally signed Pebble.app to a remote Mac preserving its signature & TCC permissions."""
     if not local_app.is_dir():
         raise RegressionError(f"Local macOS app not found: {local_app}")
     run_cmd(["codesign", "--verify", "--deep", "--strict", str(local_app)], timeout=60)
@@ -536,7 +519,6 @@ def deploy_macos_app_to_remote(
     staging = f"{parent_dir}/.{app_name}.staging"
     backup = f"{parent_dir}/.{app_name}.prev"
 
-    # Stage transfer with zero downtime while remote Pebble continues serving.
     run_cmd(
         [
             "rsync",
@@ -571,7 +553,6 @@ def deploy_macos_app_to_remote(
             f"Remote commit mismatch after deploy: got {version_info['commit']}, expected {expected_commit}"
         )
 
-    # Wait for remote hub HTTP + Tailcat to become ready after restart.
     deadline = time.monotonic() + 60
     last_err = ""
     while time.monotonic() < deadline:
@@ -669,7 +650,6 @@ def wait_for_model_reply(
     timeout_sec: int,
     require_tools: bool = False,
 ) -> dict[str, Any]:
-    """Poll remote Hub until the bot finishes the turn and verify server-side outcome."""
     deadline = time.monotonic() + timeout_sec
     saw_user_msg = False
     mismatch_since: float | None = None
@@ -690,7 +670,6 @@ def wait_for_model_reply(
         if stopped and not bool(bot.get("busy") or bot.get("isBusy")):
             raise RegressionError("Bot turn ended with system 'Stopped' message before producing reply")
 
-        # Fail fast if the bot requested human takeover (e.g. macOS Accessibility TCC gate).
         try:
             active_takeovers = [t for t in client.takeovers() if t.get("botId") == bot_id]
         except Exception:
@@ -757,7 +736,6 @@ def wait_for_model_reply(
             )
         tools_missing_since = None
 
-        # Fail fast if the bot finished its turn with a reply that does NOT contain expected_token.
         non_matching_replies = [
             m for m in new_msgs if m.get("role") in ("assistant", "agent_reply")
         ]
@@ -847,7 +825,6 @@ def node_identifier(node: dict[str, Any]) -> str:
 
 
 def agent_desktop_env() -> dict[str, str]:
-    """Ensure agent-desktop has a short private TMPDIR so macOS AF_UNIX socket paths stay under 104 bytes."""
     env = dict(os.environ)
     cur_tmp = env.get("TMPDIR", "")
     if sys.platform == "darwin" and len(cur_tmp) > 55:
@@ -940,7 +917,6 @@ def run_macos_platform(
             if not wid:
                 raise RegressionError("Could not locate isolated macOS Pebble window via agent-desktop")
 
-            # Wait until composer text input appears (proves remote Tailcat connected + bot opened).
             composer_ref = ""
             send_ref = ""
             model_trigger_ref = ""
@@ -1024,8 +1000,6 @@ def run_macos_platform(
             fresh_send, send_enabled, dbg = _find_send_node()
             print(f"[e2e] macos send_node ref={fresh_send} enabled={send_enabled} ({dbg})", file=sys.stderr, flush=True)
             if not send_enabled:
-                # SwiftUI TextField(..., axis: .vertical) on macOS may ignore raw AXValue set-value;
-                # fall back to headed physical typing on the exact composer ref (takes ~0.2s for short prompt).
                 tp = run_cmd(
                     [agent_desktop, "--headed", "type", "--session", ad_session, composer_ref, prompt],
                     env=ad_env,
@@ -1092,7 +1066,6 @@ def run_macos_platform(
 def _macos_switch_model_ui(agent_desktop: str, ad_env: dict[str, str], ad_session: str, wid: str, trigger_ref: str, target_model: str) -> None:
     run_cmd([agent_desktop, "click", "--session", ad_session, trigger_ref], env=ad_env, timeout=15)
     time.sleep(0.8)
-    # ChatSettingsSheet opens as a popover on macOS; check popover surface first, then window.
     refs: list[dict[str, Any]] = []
     for extra in (["--surface", "popover"], []):
         snap = run_cmd([agent_desktop, "snapshot", "--session", ad_session, "--window-id", wid, *extra, "-i", "--compact"], env=ad_env, check=False, timeout=15)
@@ -1157,7 +1130,6 @@ def run_web_platform(
             run_cmd([agent_browser, "open", target_url], env=env, timeout=30, secrets=secrets)
             time.sleep(1.0)
             if token:
-                # Authenticate via official /api/login endpoint so HttpOnly session cookie is set cleanly.
                 login_js = (
                     f"(async () => {{"
                     f"const r = await fetch('/api/login', {{"
@@ -1170,7 +1142,6 @@ def run_web_platform(
                 run_cmd([agent_browser, "eval", login_js], env=env, timeout=20, secrets=secrets)
                 run_cmd([agent_browser, "open", target_url], env=env, timeout=30, secrets=secrets)
 
-            # Wait for composer input to be present & active bot selected
             deadline = time.monotonic() + 30
             ready = False
             while time.monotonic() < deadline:
@@ -1277,7 +1248,6 @@ def run_ios_platform(
     secrets: list[str],
     require_tools: bool = False,
 ) -> dict[str, Any]:
-    """Drive iOS or iPadOS Simulator via an agent-device CLI command bound to the target device."""
     if not agent_device_cmd.strip():
         raise RegressionError(
             f"{platform_label} requires --{platform_label}-agent-device-cmd (obtained from device_open or agent-device)"
@@ -1364,7 +1334,6 @@ def run_ios_platform(
 
 
 def _find_agent_device_ref(snapshot_text: str, needles: list[str], preferred_types: list[str]) -> str:
-    """Match an @eN ref from agent-device snapshot text."""
     lines = snapshot_text.splitlines()
     for needle in needles:
         for line in lines:
@@ -1479,7 +1448,6 @@ def run_android_platform(
     with StageTimer(timers, "send_and_model_turn"):
         run_cmd([adb, "-s", serial, "shell", "input", "tap", str(input_pt[0]), str(input_pt[1])], timeout=10)
         time.sleep(0.3)
-        # Single-quote for Android /system/bin/sh and encode spaces as %s for `input text`.
         escaped = prompt.replace(" ", "%s")
         run_cmd([adb, "-s", serial, "shell", f"input text {shlex.quote(escaped)}"], timeout=20, secrets=secrets)
         time.sleep(0.4)
@@ -1846,7 +1814,6 @@ def main(argv: list[str] | None = None) -> int:
             client.create_bot(create_payload, validate=not args.allow_unlisted_model)
             bot_created = True
 
-        # If web platform is requested and pairing link is tailcat://, also spin up a real Tailcat proxy for Web.
         if "web" in platforms and not web_proxy_url:
             clean_link, _ = split_link_and_token(pairing_link)
             if clean_link.startswith("tailcat://"):

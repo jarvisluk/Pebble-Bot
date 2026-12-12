@@ -18,19 +18,16 @@ import (
 	"time"
 )
 
-// OpenCodeHarness keeps one long-lived `opencode serve` (or a configured
-// external server) and drives sessions over its HTTP API, receiving output
-// from a single shared SSE event stream.
 type OpenCodeHarness struct {
 	binary        string
 	external      string
 	dbPath        string
 	httpClient    *http.Client
 	modelsCache   ttlCache[[]string]
-	killGrace     time.Duration // 0 = 2s default SIGTERM->SIGKILL grace
-	interruptWait time.Duration // 0 = 500ms default wait for interrupted SSE ack
+	killGrace     time.Duration
+	interruptWait time.Duration
 
-	startMu   sync.Mutex // serializes shared server startup outside h.mu
+	startMu   sync.Mutex
 	mu        sync.Mutex
 	server    *ocServer
 	isolated  map[*ocServer]struct{}
@@ -42,24 +39,24 @@ type OpenCodeHarness struct {
 	subsMu           sync.Mutex
 	pendingInterrupt map[string]time.Time
 
-	applied      sync.Map // sessionID -> model last applied
-	appliedAgent sync.Map // sessionID -> agent last applied
+	applied      sync.Map
+	appliedAgent sync.Map
 }
 
 type ocSub struct {
 	events chan ocEvent
-	resync chan struct{} // buffered(1), signaled when events drop for this session
+	resync chan struct{}
 }
 
 type ocServer struct {
 	baseURL  string
 	password string
 	cmd      *exec.Cmd
-	exited   chan struct{} // closed when cmd.Wait() returns (nil for external server)
+	exited   chan struct{}
 	stopEv   context.CancelFunc
 	down     chan struct{}
 	downOnce sync.Once
-	tempDir  string // isolated temp dir cleaned up on isolated server teardown
+	tempDir  string
 
 	resyncMu sync.Mutex
 	resyncCh chan struct{}
@@ -121,9 +118,6 @@ func NewOpenCodeHarness(externalURL string) *OpenCodeHarness {
 	return NewOpenCodeHarnessWithDB(externalURL, "")
 }
 
-// NewOpenCodeHarnessWithDB constructs an OpenCodeHarness whose managed child
-// processes store their SQLite database at dbPath instead of the user's shared
-// ~/.local/share/opencode/opencode.db.
 func NewOpenCodeHarnessWithDB(externalURL, dbPath string) *OpenCodeHarness {
 	binary := os.Getenv("OPENCODE_BIN")
 	if binary == "" {
@@ -168,10 +162,6 @@ func (h *OpenCodeHarness) effectiveDBPath() string {
 	return defaultIsolatedOpenCodeDBPath()
 }
 
-// opencodeEnv builds child-process environment variables with OPENCODE_DB
-// pinned to Pebble's isolated database path (unless explicitly overridden in
-// extra or the caller's environment), while stripping inherited Pebble master
-// tokens/config paths so opencode serve never leaks admin credentials.
 func (h *OpenCodeHarness) opencodeEnv(extra map[string]string) []string {
 	merged := make(map[string]string, len(extra)+2)
 	for k, v := range extra {
@@ -222,8 +212,6 @@ func (h *OpenCodeHarness) needsIsolatedServer(opts RunOptions) bool {
 	return opts.Ephemeral || opts.NoPool || opts.SkipWorkspaceWrites || isExternalWorkspace(opts)
 }
 
-// buildIsolatedOpenCodeConfig writes a temporary 0600 opencode.json inside a
-// 0700 temp dir without touching the bot workspace's shared opencode.json.
 func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJSON []byte, err error) {
 	tmpDir, err = os.MkdirTemp("", "pebble-oc-iso-*")
 	if err != nil {
@@ -412,7 +400,6 @@ func (h *OpenCodeHarness) ensureChannelsLocked() (closeCh, reloadCh <-chan struc
 	return h.closeCh, h.reloadCh, h.reloadGen
 }
 
-// ensure returns a ready server (started on first use) with its event stream connected.
 func (h *OpenCodeHarness) ensure(ctx context.Context) (*ocServer, error) {
 	h.mu.Lock()
 	if h.closed {
@@ -466,7 +453,6 @@ func (h *OpenCodeHarness) ensure(ctx context.Context) (*ocServer, error) {
 		}
 		cmd = exec.Command(bin, "serve", "--hostname", "127.0.0.1", "--port", fmt.Sprint(port))
 		cmd.Env = h.opencodeEnv(map[string]string{"OPENCODE_SERVER_PASSWORD": pw})
-		// Own process group so Close also stops the MCP servers it spawns.
 		configureProcessGroup(cmd)
 		if err := cmd.Start(); err != nil {
 			return nil, fmt.Errorf("start opencode serve: %w", err)
@@ -588,10 +574,6 @@ func (h *OpenCodeHarness) ensure(ctx context.Context) (*ocServer, error) {
 	return srv, nil
 }
 
-// startIsolatedServer spawns a short-lived dedicated `opencode serve` for an
-// isolated/worker/computer_use/probe turn with per-turn env and isolated temp
-// opencode.json, without touching the workspace's opencode.json or sharing the
-// main opencode serve instance.
 func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptions) (*ocServer, func(), error) {
 	h.mu.Lock()
 	if h.closed {
@@ -807,8 +789,6 @@ func (h *OpenCodeHarness) Close() {
 	}
 }
 
-// Reload terminates the idle opencode serve process (keeping the harness open)
-// so subsequent turns restart it with updated CLI/provider configs.
 func (h *OpenCodeHarness) Reload() {
 	h.mu.Lock()
 	if h.closed {

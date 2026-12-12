@@ -63,8 +63,6 @@ enum RoutineContractTests {
     }
 
     static func main() {
-        // MARK: - RoutineItem Decoding (new fields + backward compatibility)
-
         if let full = decode(
             RoutineItem.self,
             """
@@ -128,8 +126,6 @@ enum RoutineContractTests {
             expectEqual(draft.watchTimeoutSec, "30", "default watchTimeoutSec is 30")
         }
 
-        // MARK: - Trigger Mode Detection
-
         expectEqual(RoutineTriggerMode.detect(from: nil), .interval, "nil routine defaults to .interval")
         expectEqual(
             RoutineTriggerMode.detect(from: RoutineItem(id: "a", everyMinutes: 15)),
@@ -151,8 +147,6 @@ enum RoutineContractTests {
             .webhook,
             "webhookTrigger only -> .webhook"
         )
-
-        // MARK: - Validation Errors
 
         do {
             var draft = RoutineFormDraft.from(nil)
@@ -178,8 +172,6 @@ enum RoutineContractTests {
             expectEqual(res.errorKey, "rtWatchTimeoutRange", "invalid watchTimeoutSec \(badTimeout) uses rtWatchTimeoutRange")
         }
 
-        // MARK: - Valid Payloads & Stale-Field Clearing
-
         do {
             var draft = RoutineFormDraft.from(nil)
             draft.name = "One-shot check"
@@ -201,7 +193,6 @@ enum RoutineContractTests {
                 expectEqual(body["watchTimeoutSec"] as? Int, 120, "once keeps valid watchTimeoutSec")
             }
 
-            // Switch once -> interval: clears runAt and timezone, preserves watch
             draft.mode = .interval
             draft.every = "30"
             let res2 = draft.buildPayload()
@@ -214,7 +205,6 @@ enum RoutineContractTests {
                 expectEqual(body["watchTimeoutSec"] as? Int, 120, "interval keeps watchTimeoutSec")
             }
 
-            // Empty watchCommand clears watchTimeoutSec to 0 (even if watchTimeoutSec holds bad value)
             draft.watchCommand = "   "
             draft.watchTimeoutSec = "999"
             let res3 = draft.buildPayload()
@@ -224,14 +214,12 @@ enum RoutineContractTests {
                 expectEqual(body["watchTimeoutSec"] as? Int, 0, "empty watchCommand clears watchTimeoutSec to 0")
             }
 
-            // Blank watchTimeoutSec with non-empty watchCommand sends 0 (backend default 30s)
             draft.watchCommand = "echo hi"
             draft.watchTimeoutSec = ""
             let res4 = draft.buildPayload()
             expectNil(res4.errorKey, "blank watchTimeoutSec allowed for default")
             expectEqual(res4.body?["watchTimeoutSec"] as? Int, 0, "blank watchTimeoutSec sends 0")
 
-            // Switch -> webhook: clears runAt, timezone, watchCommand, watchTimeoutSec
             draft.mode = .webhook
             draft.timezone = "UTC"
             draft.runAt = "2026-12-20 09:00"
@@ -251,7 +239,6 @@ enum RoutineContractTests {
             }
         }
 
-        // Boundary timeout values: 1 and 300
         for edge in ["1", "300"] {
             var draft = RoutineFormDraft.from(nil)
             draft.name = "Edge"

@@ -29,7 +29,6 @@ type cachedQueryVec struct {
 	expiresAt time.Time
 }
 
-// EmbeddingClient calls an OpenAI-compatible /v1/embeddings endpoint using stdlib net/http.
 type EmbeddingClient struct {
 	cfg           EmbeddingConfig
 	endpoint      string
@@ -42,7 +41,6 @@ type EmbeddingClient struct {
 	cache   map[string]cachedQueryVec
 }
 
-// NewEmbeddingClient constructs a Tier 1 embedding client from cfg.
 func NewEmbeddingClient(cfg EmbeddingConfig) *EmbeddingClient {
 	timeout := defaultEmbeddingTimeout
 	if cfg.TimeoutSec > 0 {
@@ -57,9 +55,6 @@ func NewEmbeddingClient(cfg EmbeddingConfig) *EmbeddingClient {
 	}
 }
 
-// NewLocalEmbeddingClient constructs a lazy Tier 1 embedding client backed by a managed
-// on-demand llama-server process. Ready() checks disk installation without waking the server;
-// Embed() starts llama-server lazily and holds an active-request lease across the request.
 func NewLocalEmbeddingClient(mgr *LocalLlamaManager, cfg EmbeddingConfig) *EmbeddingClient {
 	preset, ok := FindLocalEmbedPreset(cfg.LocalModel)
 	modelID := strings.TrimSpace(cfg.LocalModel)
@@ -116,7 +111,6 @@ func normalizeEmbeddingEndpoint(baseURL string) string {
 	return u + "/v1/embeddings"
 }
 
-// Model returns the configured embedding model identifier.
 func (c *EmbeddingClient) Model() string {
 	if c == nil {
 		return ""
@@ -124,7 +118,6 @@ func (c *EmbeddingClient) Model() string {
 	return strings.TrimSpace(c.cfg.Model)
 }
 
-// Ready reports whether the client has the minimum configuration required to run.
 func (c *EmbeddingClient) Ready() bool {
 	if c == nil {
 		return false
@@ -146,7 +139,6 @@ func truncateEmbedInput(s string, maxRunes int) string {
 	return string(r[:maxRunes])
 }
 
-// Embed computes float32 embeddings for each input string in order.
 func (c *EmbeddingClient) Embed(ctx context.Context, inputs []string) ([][]float32, error) {
 	if !c.Ready() {
 		return nil, fmt.Errorf("embedding client is not configured")
@@ -235,7 +227,6 @@ func (c *EmbeddingClient) Embed(ctx context.Context, inputs []string) ([][]float
 	return out, nil
 }
 
-// EmbedQuery embeds a single search query with a short in-memory TTL cache.
 func (c *EmbeddingClient) EmbedQuery(ctx context.Context, query string) ([]float32, error) {
 	key := c.Model() + "|" + strings.TrimSpace(query)
 	now := time.Now()
@@ -271,7 +262,6 @@ func (c *EmbeddingClient) EmbedQuery(ctx context.Context, query string) ([]float
 	return vecs[0], nil
 }
 
-// EncodeFloat32s serializes a float32 slice into little-endian bytes for SQLite BLOB storage.
 func EncodeFloat32s(vec []float32) []byte {
 	if len(vec) == 0 {
 		return nil
@@ -283,7 +273,6 @@ func EncodeFloat32s(vec []float32) []byte {
 	return buf
 }
 
-// DecodeFloat32s deserializes little-endian bytes into a float32 slice.
 func DecodeFloat32s(b []byte) []float32 {
 	if len(b) == 0 || len(b)%4 != 0 {
 		return nil
@@ -296,7 +285,6 @@ func DecodeFloat32s(b []byte) []float32 {
 	return out
 }
 
-// vecNorm computes the L2 norm of v.
 func vecNorm(v []float32) float64 {
 	var sum float64
 	for _, x := range v {
@@ -309,7 +297,6 @@ func vecNorm(v []float32) float64 {
 	return math.Sqrt(sum)
 }
 
-// cosineSimilarityWithNorms computes cosine similarity using precomputed L2 norms.
 func cosineSimilarityWithNorms(a []float32, normA float64, b []float32, normB float64) float64 {
 	if len(a) == 0 || len(a) != len(b) || normA == 0 || normB == 0 {
 		return 0
@@ -321,7 +308,6 @@ func cosineSimilarityWithNorms(a []float32, normA float64, b []float32, normB fl
 	return dot / (normA * normB)
 }
 
-// CosineSimilarity computes cosine similarity between two equal-length float32 vectors.
 func CosineSimilarity(a, b []float32) float64 {
 	if len(a) == 0 || len(a) != len(b) {
 		return 0
@@ -588,8 +574,6 @@ type pendingEmbedChunk struct {
 	text    string
 }
 
-// SyncEmbeddings backfills missing embeddings for indexed chunks when Tier 1 semantic search is enabled.
-// It serializes backfills via embedMu and NEVER holds Store.mu across network or llama-server I/O.
 func (s *Store) SyncEmbeddings(ctx context.Context) (int, error) {
 	if s == nil || s.db == nil {
 		return 0, nil
@@ -635,7 +619,6 @@ func (s *Store) SyncEmbeddings(ctx context.Context) (int, error) {
 			inputs[i] = truncateEmbedInput(p.text, embedClient.maxInputRunes)
 		}
 
-		// Run embedding inference completely unlocked (without holding s.mu).
 		vecs, batchErr := embedClient.Embed(ctx, inputs)
 		if batchErr != nil {
 			if ctx.Err() != nil {
@@ -647,7 +630,6 @@ func (s *Store) SyncEmbeddings(ctx context.Context) (int, error) {
 			if len(batch) == 1 {
 				return embedded, batchErr
 			}
-			// Batch failed: fall back to per-chunk embedding so one bad chunk cannot poison the queue.
 			vecs = make([][]float32, len(batch))
 			succeeded := 0
 			var singleErr error

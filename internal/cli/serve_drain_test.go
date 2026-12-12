@@ -104,7 +104,6 @@ func TestRunServeGracefulDrainWaitsForInFlightTurn(t *testing.T) {
 		serveDone <- err
 	}()
 
-	// Start an in-flight turn on the hub.
 	turnDone := make(chan error, 1)
 	go func() {
 		_, err := h.Send(context.Background(), "ops", "important work", hub.SendOptions{Source: "web"})
@@ -112,10 +111,8 @@ func TestRunServeGracefulDrainWaitsForInFlightTurn(t *testing.T) {
 	}()
 	<-dh.started
 
-	// Trigger shutdown signal (parent context cancel).
 	parentCancel()
 
-	// Wait until Hub enters drain mode and rejects new external work.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) && !h.IsDraining() {
 		time.Sleep(10 * time.Millisecond)
@@ -127,14 +124,12 @@ func TestRunServeGracefulDrainWaitsForInFlightTurn(t *testing.T) {
 		t.Fatalf("expected ErrHubDraining during shutdown drain, got %v", err)
 	}
 
-	// runServeWithDrain must stay blocked while the in-flight turn is running.
 	select {
 	case err := <-serveDone:
 		t.Fatalf("runServeWithDrain returned before in-flight turn finished: %v", err)
 	case <-time.After(60 * time.Millisecond):
 	}
 
-	// Release the in-flight turn: both the turn and runServeWithDrain must complete cleanly.
 	close(dh.release)
 	if err := <-turnDone; err != nil {
 		t.Fatalf("in-flight turn failed during graceful drain: %v", err)

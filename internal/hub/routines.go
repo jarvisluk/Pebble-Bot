@@ -44,8 +44,6 @@ type RoutinePatch struct {
 	Enabled            *bool   `json:"enabled,omitempty"`
 }
 
-// RunIsolated runs a single ephemeral turn for botID without touching or blocking
-// the bot's active main session.
 func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts IsolatedOptions) (*harness.TurnResult, error) {
 	if h.IsDraining() && !h.isBotActiveForDrain(botID) {
 		return nil, ErrHubDraining
@@ -111,8 +109,6 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 	isTextOnly := opts.TextOnly || opts.Source == "memory_dream" || opts.Source == "memory_flush"
 
 	if isTextOnly {
-		// Run single-turn text summarization in an empty temp dir with no tools,
-		// no MCP server, and no PEBBLE.md / AGENTS.md / skills overhead.
 		tmpDir, mkErr := os.MkdirTemp("", "pebble-textonly-*")
 		if mkErr != nil {
 			return nil, fmt.Errorf("create text-only workspace: %w", mkErr)
@@ -244,8 +240,6 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 	return res, nil
 }
 
-// AppendRoutineReceipt writes a routine receipt onto the bot's main timeline
-// without waking the main LLM session.
 func (h *Hub) AppendRoutineReceipt(botID, routineName, text string, durMs int64, costUSD float64, inTok, outTok int) state.ChatMessage {
 	var sessID string
 	var turn int
@@ -281,17 +275,14 @@ func (h *Hub) ListRoutines(botID string) ([]config.ScheduleConfig, error) {
 	return out, nil
 }
 
-// CreateRoutine adds a new routine on botID (auto-assigning a unique ID if omitted).
 func (h *Hub) CreateRoutine(botID string, raw config.ScheduleConfig) (config.ScheduleConfig, error) {
 	return h.saveRoutine(botID, raw, "", true)
 }
 
-// UpsertRoutine creates or updates a routine by ID (or by matching name when ID is omitted).
 func (h *Hub) UpsertRoutine(botID string, raw config.ScheduleConfig) (config.ScheduleConfig, error) {
 	return h.saveRoutine(botID, raw, strings.TrimSpace(raw.ID), false)
 }
 
-// UpdateRoutine applies a partial patch to an existing routine.
 func (h *Hub) UpdateRoutine(botID, routineID string, patch RoutinePatch) (config.ScheduleConfig, error) {
 	routineID = strings.TrimSpace(routineID)
 	if routineID == "" {

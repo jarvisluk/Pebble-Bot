@@ -1,4 +1,3 @@
-// Package cli holds Pebble's commands, shared by the CLI and the desktop app.
 package cli
 
 import (
@@ -37,7 +36,6 @@ import (
 	"bot-hub/internal/update"
 )
 
-// Main runs a pebble command; args excludes the program name.
 func Main(args []string) {
 	cwd, _ := os.Getwd()
 	if code := runMain(args, cwd, os.Stdin, os.Stdout, os.Stderr); code != 0 {
@@ -77,7 +75,6 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 	case "bot", "stage", "settings", "session", "cache", "routine", "task", "ripple", "memory", "node", "project", "desktop", "health", "update":
 		return runCommand(context.Background(), args, cwd, stdout, stderr)
 	case "serve", "chat", "status":
-		// Validated before flag parsing and load() so unknown subcommands never mutate CWD.
 	default:
 		fmt.Fprintf(stderr, "unknown command: %s\n", sub)
 		fmt.Fprintln(stdout, usageText())
@@ -453,13 +450,10 @@ func load(root, cfgFlag string) (*hub.Hub, string, error) {
 	return hub.New(cfg, store, msgStore, harness.NewDefaultRegistry(cfg)), cfgPath, nil
 }
 
-// Serve runs the hub rooted at root (config/, state/, workspaces/) until ctx is done.
 func Serve(ctx context.Context, root string) error {
 	return ServeWithRestart(ctx, root, nil)
 }
 
-// ServeWithRestart runs the hub rooted at root and invokes onRestart (after cleanly
-// shutting down HTTP, scheduler, and Hub) if a drained self-update requests a restart.
 func ServeWithRestart(ctx context.Context, root string, onRestart func(update.RestartRequest)) error {
 	h, cfgPath, err := load(root, "")
 	if err != nil {
@@ -529,9 +523,6 @@ func runServe(parent context.Context, h *hub.Hub, cfgPath string) (*update.Resta
 func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drainTimeout time.Duration, abortDrain <-chan struct{}) (*update.RestartRequest, error) {
 	ensurePebbleInPath(h.Config().ProjectRoot)
 
-	// Keep serviceCtx alive across the graceful drain window so in-flight
-	// routines and scheduled jobs can finish cleanly before shutdown tears down
-	// HTTP, scheduler, and updater.
 	serviceCtx, cancelService := context.WithCancel(context.Background())
 	defer cancelService()
 
@@ -625,8 +616,6 @@ func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drain
 	pendingRestart := restartReq
 	restartMu.Unlock()
 	if pendingRestart == nil {
-		// Cancel any pending update apply BEFORE entering shutdown drain so
-		// updater cleanup cannot call EndDrain() mid-shutdown.
 		_, _ = upd.CancelApply()
 	}
 

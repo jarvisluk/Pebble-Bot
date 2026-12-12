@@ -8,19 +8,16 @@ import (
 	"strings"
 )
 
-// OutboundImage represents a local image attachment in SendMessage.
 type OutboundImage struct {
 	Path string `json:"path"`
 	Alt  string `json:"alt,omitempty"`
 }
 
-// OutboundFile represents a local file attachment in SendMessage.
 type OutboundFile struct {
 	Path string `json:"path"`
 	Name string `json:"name,omitempty"`
 }
 
-// SendMessageRequest sends a visible outbound message from a bot to the user.
 type SendMessageRequest struct {
 	BotID  string
 	Text   string
@@ -28,7 +25,6 @@ type SendMessageRequest struct {
 	Files  []OutboundFile
 }
 
-// BotMessageRequest sends a bot-to-bot collaboration message.
 type BotMessageRequest struct {
 	BotID   string
 	Message string
@@ -36,7 +32,6 @@ type BotMessageRequest struct {
 	Hop     *int
 }
 
-// StageOpenRequest opens or submits a Stage side tab and chat jump card.
 type StageOpenRequest struct {
 	BotID    string
 	Kind     string

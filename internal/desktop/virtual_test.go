@@ -126,13 +126,11 @@ func TestVirtualManagerHeadlessLifecycleAndLeases(t *testing.T) {
 	vm.now = func() time.Time { return now }
 	defer vm.Close()
 
-	// Read-only Status() must NOT wake a stopped virtual desktop.
 	st := vm.Status()
 	if !st.Virtual || st.PowerState != PowerStopped || mb.started != 0 {
 		t.Fatalf("expected stopped virtual desktop on Status(), got %+v started=%d", st, mb.started)
 	}
 
-	// EnsureAwake() starts the virtual desktop.
 	used, err := vm.EnsureAwake(context.Background())
 	if err != nil || !used {
 		t.Fatalf("EnsureAwake failed: used=%v err=%v", used, err)
@@ -144,7 +142,6 @@ func TestVirtualManagerHeadlessLifecycleAndLeases(t *testing.T) {
 		t.Fatalf("expected DISPLAY=:99 env, got %v", vm.Env())
 	}
 
-	// Lease prevents freeze even after idle threshold.
 	release := vm.AcquireLease()
 	now = now.Add(6 * time.Minute)
 	vm.CheckIdle(context.Background())
@@ -153,7 +150,6 @@ func TestVirtualManagerHeadlessLifecycleAndLeases(t *testing.T) {
 	}
 	release()
 
-	// Takeover also prevents freeze.
 	takeoverActive := true
 	vm.SetHasTakeover(func() bool { return takeoverActive })
 	now = now.Add(6 * time.Minute)
@@ -163,7 +159,6 @@ func TestVirtualManagerHeadlessLifecycleAndLeases(t *testing.T) {
 	}
 	takeoverActive = false
 
-	// KeepAwake prevents freeze.
 	if err := vm.Power(context.Background(), "keep_awake"); err != nil {
 		t.Fatal(err)
 	}
@@ -174,21 +169,18 @@ func TestVirtualManagerHeadlessLifecycleAndLeases(t *testing.T) {
 	}
 	_ = vm.Power(context.Background(), "allow_sleep")
 
-	// After idleFreeze, transitions to frozen.
 	now = now.Add(6 * time.Minute)
 	vm.CheckIdle(context.Background())
 	if vm.Status().PowerState != PowerFrozen || mb.frozen != 1 {
 		t.Fatalf("expected frozen state, got %s frozen=%d", vm.Status().PowerState, mb.frozen)
 	}
 
-	// After idleStop with open windows, remains frozen (does not kill windows).
 	now = now.Add(31 * time.Minute)
 	vm.CheckIdle(context.Background())
 	if vm.Status().PowerState != PowerFrozen || mb.stopped != 0 {
 		t.Fatalf("expected to stay frozen while windows exist, got %s stopped=%d", vm.Status().PowerState, mb.stopped)
 	}
 
-	// Once windows are gone, next idle check stops the virtual display.
 	mb.mu.Lock()
 	mb.hasWindows = false
 	mb.mu.Unlock()
@@ -197,7 +189,6 @@ func TestVirtualManagerHeadlessLifecycleAndLeases(t *testing.T) {
 		t.Fatalf("expected stopped state when no windows remain, got %s stopped=%d", vm.Status().PowerState, mb.stopped)
 	}
 
-	// EnsureAwake restarts from stopped.
 	if _, err := vm.EnsureAwake(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +196,6 @@ func TestVirtualManagerHeadlessLifecycleAndLeases(t *testing.T) {
 		t.Fatalf("expected restart from stopped, state=%s started=%d", vm.Status().PowerState, mb.started)
 	}
 
-	// Manual freeze + EnsureAwake resumes via SIGCONT without restarting.
 	if err := vm.Power(context.Background(), "freeze"); err != nil {
 		t.Fatal(err)
 	}

@@ -17,8 +17,6 @@ import (
 
 const acpControlRPCTimeout = 15 * time.Second
 
-// acpRPCError captures a JSON-RPC 2.0 error response from an ACP server while
-// preserving its numeric code for capability vs fatal-session discrimination.
 type acpRPCError struct {
 	prefix  string
 	method  string
@@ -73,11 +71,6 @@ func isACPMethodUnsupported(err error) bool {
 	return false
 }
 
-// classifyACPResumeError determines whether a session/resume error indicates
-// that the ACP server lacks resume support altogether (safe to fall back to
-// session/new) or failed to resume a concrete session. Missing/invalid/corrupt
-// session errors are returned as explicit "failed to resume session ..." errors
-// so Hub can archive and re-seed context instead of silently wiping memory.
 func classifyACPResumeError(sessionID string, err error) (fallbackToNew bool, retErr error) {
 	if err == nil {
 		return false, nil
@@ -102,8 +95,6 @@ func classifyACPResumeError(sessionID string, err error) (fallbackToNew bool, re
 	return false, fmt.Errorf("failed to resume session %q: %w", sessionID, err)
 }
 
-// rpcMessage is a JSON-RPC 2.0 frame shared by ACP and Codex app-server
-// stdio transports.
 type rpcMessage struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id,omitempty"`
@@ -232,8 +223,6 @@ type activePermEntry struct {
 	cancel context.CancelFunc
 }
 
-// acpTurnState tracks active turn context/options and in-flight interactive
-// permission approvals so they can be resolved or cancelled cleanly on turn end.
 type acpTurnState struct {
 	turnMu      sync.Mutex
 	hasTurn     bool
@@ -420,7 +409,6 @@ func buildACPPermissionOutcome(resp PermissionResponse, options []acpPermissionO
 		return map[string]any{"outcome": "cancelled"}
 	}
 
-	// Honour an explicit protocol optionId when valid (excluding synthetic session_allow).
 	if resp.OptionID != "" && resp.OptionID != "session_allow" {
 		for _, opt := range options {
 			if opt.OptionID == resp.OptionID {
@@ -492,8 +480,6 @@ func parseACPCommands(raw []acpAvailableCommand) []SlashCommand {
 	return list
 }
 
-// acpCommandCache stores per-bot slash commands advertised via ACP
-// available_commands_update notifications. Zero value is ready to use.
 type acpCommandCache struct {
 	mu       sync.Mutex
 	commands map[string][]SlashCommand
@@ -594,8 +580,6 @@ func extractACPChunkText(raw json.RawMessage) string {
 	return ""
 }
 
-// acpTurnAccumulator collects streamed text, tool calls, usage context updates,
-// and advertised slash commands from ACP session/update notifications.
 type acpTurnAccumulator struct {
 	opts        RunOptions
 	onCommands  func([]SlashCommand)
@@ -777,8 +761,6 @@ type acpSessionInfo struct {
 	CurrentModel   string
 }
 
-// acpClient drives a single-session ACP stdio process (used by ACPHarness and
-// AgyHarness's ACP mode).
 type acpClient struct {
 	*lineProc
 	acpTurnState
@@ -835,19 +817,16 @@ func (c *acpClient) call(ctx context.Context, method string, params any, onMsg f
 			if json.Unmarshal(line, &msg) != nil {
 				continue
 			}
-			// Handle server-to-client requests (string or integer ID, e.g. session/request_permission).
 			if msg.isRequest() {
 				go c.handleServerRequest(msg)
 				continue
 			}
-			// Handle notifications.
 			if msg.Method != "" {
 				if onMsg != nil {
 					onMsg(msg)
 				}
 				continue
 			}
-			// Match response by ID.
 			if strings.TrimSpace(string(msg.ID)) == wantID {
 				if msg.Error != nil {
 					return nil, &acpRPCError{
@@ -871,7 +850,6 @@ func (c *acpClient) handleServerRequest(msg rpcMessage) {
 		sendACPPermissionResult(c.lineProc, rawID, buildACPPermissionOutcome(resp, acpOpts))
 		return
 	}
-	// Unsupported server request: respond with method not found so server does not hang.
 	sendRPCMethodNotSupported(c.lineProc, rawID)
 }
 

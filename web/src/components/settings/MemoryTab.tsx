@@ -210,7 +210,6 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
       const st = await fetchMemoryStatus();
       setMemStatusData(st);
     } catch {
-      // Status endpoint may be unavailable on older servers; keep UI resilient.
     }
   }, []);
 

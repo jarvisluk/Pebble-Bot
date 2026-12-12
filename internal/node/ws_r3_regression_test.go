@@ -104,7 +104,6 @@ func TestWSPromptSemaphoreAndNotRunningRejection(t *testing.T) {
 		t.Fatalf("StartAgentTask: %v", err)
 	}
 
-	// Drain initial agent_start frame.
 	rctx, rcancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer rcancel()
 	startFrame, err := wsc.readFrame(rctx)
@@ -112,7 +111,6 @@ func TestWSPromptSemaphoreAndNotRunningRejection(t *testing.T) {
 		t.Fatalf("expected agent_start, got %+v err=%v", startFrame, err)
 	}
 
-	// Send 5 concurrent approval prompts when semaphore cap is 2: at least 3 must be rejected immediately.
 	for i := 0; i < 5; i++ {
 		if err := wsc.writeFrame(rctx, FrameAgentApprovalReq, AgentApprovalRequest{
 			RequestID: fmt.Sprintf("req-%d", i),
@@ -147,7 +145,6 @@ func TestWSPromptSemaphoreAndNotRunningRejection(t *testing.T) {
 		t.Fatalf("concurrent approval handlers = %d, exceeds semaphore cap 2", got)
 	}
 
-	// Unblock the 2 in-flight handlers and drain their allow_once responses.
 	close(blockPrompts)
 	for drained := 0; drained < 2; {
 		fctx, fcancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -161,7 +158,6 @@ func TestWSPromptSemaphoreAndNotRunningRejection(t *testing.T) {
 		}
 	}
 
-	// Complete task (task.running -> false); subsequent approval and question prompts MUST be rejected.
 	if err := wsc.writeFrame(rctx, FrameAgentEvent, AgentEvent{
 		TaskID: "tsk-flood",
 		Type:   AgentEventDone,
@@ -222,7 +218,6 @@ func TestAgentTasksCleanupOnTerminalErrorDisconnectReconnectAndIdleBound(t *test
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// 1. Terminal AgentEventError deletes r.agentTasks entry immediately.
 	if err := reg.StartAgentTask(ctx, "clean-node", AgentStartRequest{
 		TaskID: "tsk-err", BotID: "ops", Harness: "fake", Prompt: "fail",
 	}, AgentTaskCallbacks{
@@ -263,7 +258,6 @@ func TestAgentTasksCleanupOnTerminalErrorDisconnectReconnectAndIdleBound(t *test
 	}
 	errMu.Unlock()
 
-	// 2. Completing more than maxIdleAgentTasks (3) bounds idle entries in r.agentTasks.
 	for i := 0; i < 5; i++ {
 		tid := fmt.Sprintf("tsk-done-%d", i)
 		if err := reg.StartAgentTask(ctx, "clean-node", AgentStartRequest{
@@ -284,7 +278,6 @@ func TestAgentTasksCleanupOnTerminalErrorDisconnectReconnectAndIdleBound(t *test
 		t.Fatalf("expected idle r.agentTasks bounded <= 3, got %d", idleCount)
 	}
 
-	// 3. Reconnecting without reporting those tasks purges all remaining idle entries for the node.
 	wsc2, cleanup2 := dialTestNodeWS(t, reg, "clean-node", nil)
 	defer cleanup2()
 	_ = wsc2
@@ -295,7 +288,6 @@ func TestAgentTasksCleanupOnTerminalErrorDisconnectReconnectAndIdleBound(t *test
 		t.Fatalf("expected 0 stale r.agentTasks after reconnect with empty ActiveTaskIDs, got %d", afterReconnect)
 	}
 
-	// 4. Disconnect purges all r.agentTasks entries for the disconnected node.
 	if err := reg.StartAgentTask(ctx, "clean-node", AgentStartRequest{
 		TaskID: "tsk-disc", BotID: "ops", Harness: "fake", Prompt: "ok",
 	}, AgentTaskCallbacks{}); err != nil {
@@ -343,7 +335,6 @@ func TestOutboundFlushFailureRequeuesAllUnsentInOrder(t *testing.T) {
 		agent.enqueueOutbound(makeFrame(i))
 	}
 
-	// Succeed on index 0, fail on index 1 while a newer frame (msg-4) is enqueued concurrently.
 	var sentFirst []string
 	err := agent.flushOutboundAndActivate(context.Background(), nil, func(_ context.Context, f WSFrame) error {
 		txt := extractText(f)
@@ -361,7 +352,6 @@ func TestOutboundFlushFailureRequeuesAllUnsentInOrder(t *testing.T) {
 		t.Fatalf("expected only msg-0 sent before error, got %v", sentFirst)
 	}
 
-	// Remaining frames [msg-1, msg-2, msg-3] must be preserved in order AHEAD of msg-4.
 	agent.wsMu.Lock()
 	var queuedTexts []string
 	for _, f := range agent.outboundQueue {
@@ -373,7 +363,6 @@ func TestOutboundFlushFailureRequeuesAllUnsentInOrder(t *testing.T) {
 		t.Fatalf("requeued outbound frames = %v, want %v", queuedTexts, want)
 	}
 
-	// Next reconnect flush sends all remaining frames in exact chronological order.
 	var sentSecond []string
 	if err := agent.flushOutboundAndActivate(context.Background(), nil, func(_ context.Context, f WSFrame) error {
 		sentSecond = append(sentSecond, extractText(f))
@@ -399,7 +388,6 @@ func TestOutboundQueuePriorityEvictionPreservesCriticalFrames(t *testing.T) {
 		return f
 	}
 
-	// Place all 4 critical frame classes at the front of the queue.
 	critDone := mustFrame(FrameAgentEvent, AgentEvent{TaskID: "t1", Type: AgentEventDone, Text: "crit-done"})
 	critErr := mustFrame(FrameAgentEvent, AgentEvent{TaskID: "t2", Type: AgentEventError, Error: "crit-err"})
 	critApr := mustFrame(FrameAgentApprovalReq, AgentApprovalRequest{RequestID: "apr-1", TaskID: "t3"})
@@ -410,7 +398,6 @@ func TestOutboundQueuePriorityEvictionPreservesCriticalFrames(t *testing.T) {
 	agent.enqueueOutbound(critApr)
 	agent.enqueueOutbound(critQ)
 
-	// Overflow the 128-frame buffer with 200 droppable streaming chunk / tool_use frames.
 	for i := 0; i < 200; i++ {
 		if i%2 == 0 {
 			agent.enqueueOutbound(mustFrame(FrameAgentEvent, AgentEvent{TaskID: "t5", Type: AgentEventChunk, Chunk: fmt.Sprintf("c-%d", i)}))
@@ -448,7 +435,6 @@ func TestOutboundQueuePriorityEvictionPreservesCriticalFrames(t *testing.T) {
 		t.Fatalf("critical frames lost during chunk overflow: done=%v err=%v apr=%v q=%v", sawDone, sawErr, sawApr, sawQ)
 	}
 
-	// Fill a fresh agent with 128 critical frames; pushing a droppable chunk must drop the chunk, not a critical frame.
 	agentFullCrit := NewAgent(AgentOptions{NodeID: "full-crit", Enabled: false})
 	defer agentFullCrit.Close()
 	for i := 0; i < maxOutboundQueueSize; i++ {
@@ -489,7 +475,6 @@ func TestRemoteAgentTurnTimeoutExtendedForNonAutoMode(t *testing.T) {
 		t.Fatalf("plan 120s timeout = %d, want %d", got, minInteractiveRemoteTimeoutSec)
 	}
 
-	// End-to-end check inside executeAgentTurn via WS.
 	reg := NewRegistry(nil)
 	srv := newWSTestServer(t, reg)
 
@@ -693,7 +678,6 @@ func TestPromptResponsesRetainedDuringGraceAndFlushedOnReconnect(t *testing.T) {
 		}, "node reconnected after "+label)
 	}
 
-	// 1. Approval resolves while node is disconnected inside the grace window.
 	select {
 	case <-approvalEntered:
 	case <-time.After(3 * time.Second):
@@ -708,7 +692,6 @@ func TestPromptResponsesRetainedDuringGraceAndFlushedOnReconnect(t *testing.T) {
 	}, "retained approval response in grace store")
 	wakeAndWaitReconnected("approval")
 
-	// 2. Question resolves while node is disconnected inside the grace window.
 	select {
 	case <-questionEntered:
 	case <-time.After(5 * time.Second):
@@ -723,7 +706,6 @@ func TestPromptResponsesRetainedDuringGraceAndFlushedOnReconnect(t *testing.T) {
 	}, "retained question response in grace store")
 	wakeAndWaitReconnected("question")
 
-	// 3. Task finishes with both answers cleanly delivered across two WS drops.
 	select {
 	case ev := <-doneCh:
 		if ev.Type != AgentEventDone || ev.Text != "allow_once:staging" {
@@ -733,7 +715,6 @@ func TestPromptResponsesRetainedDuringGraceAndFlushedOnReconnect(t *testing.T) {
 		t.Fatal("timed out waiting for task completion after question reconnect flush")
 	}
 
-	// Pending prompt store for this registry must be empty after flush.
 	registryPendingPromptStore.mu.Lock()
 	_, leftover := registryPendingPromptStore.byReg[reg]
 	registryPendingPromptStore.mu.Unlock()

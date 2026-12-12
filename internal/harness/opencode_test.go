@@ -95,7 +95,6 @@ func TestOpenCodeQuestionCardFlow(t *testing.T) {
 	h := NewOpenCodeHarness(srv.URL)
 	defer h.Close()
 
-	// 1. Reply flow: form.created with sessionID nested inside data.form.sessionID.
 	go func() {
 		<-prompted
 		evCh <- `{"type":"form.created","data":{"form":{"id":"frm_1","sessionID":"ses_1","title":"Questions","fields":[{"key":"q0","title":"饮品","description":"茶还是咖啡？","type":"string","options":[{"value":"tea","label":"茶"},{"value":"coffee","label":"咖啡"}],"custom":true}]}}}`
@@ -126,7 +125,6 @@ func TestOpenCodeQuestionCardFlow(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 2. Non-interactive flow (OnQuestion == nil) must DELETE the form immediately.
 	go func() {
 		<-prompted
 		evCh <- `{"type":"form.created","data":{"form":{"id":"frm_cancel","sessionID":"ses_1","title":"Questions","fields":[{"key":"q0","title":"饮品","type":"string"}]}}}`
@@ -310,25 +308,21 @@ func TestOpenCodeCompactRejectsMissingOrGoneSession(t *testing.T) {
 	defer cancel()
 	bot := config.BotConfig{ID: "b1", Workspace: t.TempDir(), Model: "openai/gpt-5"}
 
-	// 1. Empty SessionID must fail without creating a session.
 	if _, err := h.RunTurn(ctx, RunOptions{Bot: bot, Prompt: "/compact"}); err == nil {
 		t.Fatal("expected error when compacting with empty SessionID")
 	}
 
-	// 2. GET /api/session/{sid} 404 must fail without creating a new empty session.
 	getStatus.Store(http.StatusNotFound)
 	if _, err := h.RunTurn(ctx, RunOptions{Bot: bot, SessionID: "ses_gone", Prompt: "/compact"}); err == nil {
 		t.Fatal("expected error when session lookup returns 404 for /compact")
 	}
 
-	// 3. POST /api/session/{sid}/model 404 must fail without creating a new empty session.
 	getStatus.Store(http.StatusOK)
 	modelStatus.Store(http.StatusNotFound)
 	if _, err := h.RunTurn(ctx, RunOptions{Bot: bot, SessionID: "ses_gone", Prompt: "/compact"}); err == nil {
 		t.Fatal("expected error when /model returns 404 for /compact")
 	}
 
-	// 4. POST /api/session/{sid}/compact 404 must fail and evict cached applied model.
 	modelStatus.Store(http.StatusOK)
 	compactStatus.Store(http.StatusNotFound)
 	if _, err := h.RunTurn(ctx, RunOptions{Bot: bot, SessionID: "ses_gone", Prompt: "/compact"}); err == nil {
@@ -435,7 +429,6 @@ func TestOpenCodeSkipsPreflightAndRecoversOn404(t *testing.T) {
 		t.Fatalf("expected 0 preflight GET /api/session calls for known session, got %d", got)
 	}
 
-	// Simulate server restarting and forgetting ses_1; known session should recover via 404 -> create ses_2.
 	dropFirstSession.Store(true)
 	res3, err := h.RunTurn(context.Background(), RunOptions{Bot: bot, SessionID: res1.SessionID, Prompt: "third"})
 	if err != nil {
@@ -573,7 +566,6 @@ func TestOpenCodePermissionFlowAndAgentSwitch(t *testing.T) {
 	h := NewOpenCodeHarness(srv.URL)
 	defer h.Close()
 
-	// 1. Plan mode sets agent="plan" and auto-rejects non-read actions (e.g. bash) without invoking OnPermission.
 	go func() {
 		<-prompted
 		evCh <- `{"type":"permission.asked","data":{"id":"p1","sessionID":"ses_p1","action":"bash","resources":["ls"],"metadata":{"apiKey":"topsecret"},"message":"List files"}}`
@@ -589,7 +581,6 @@ func TestOpenCodePermissionFlowAndAgentSwitch(t *testing.T) {
 		t.Fatalf("turn 1 error: %v", err)
 	}
 
-	// 2. Ask mode switches agent back to "build" and prompts OnPermission (allow_once -> "once", apiKey redacted).
 	go func() {
 		<-prompted
 		evCh <- `{"type":"permission.asked","data":{"id":"p1b","sessionID":"ses_p1","action":"bash","resources":["ls"],"metadata":{"apiKey":"topsecret"},"message":"List files"}}`
@@ -608,7 +599,6 @@ func TestOpenCodePermissionFlowAndAgentSwitch(t *testing.T) {
 		t.Fatalf("turn 2 error: %v", err)
 	}
 
-	// 3. permission.replied externally cancels pending OnPermission.
 	permCancelled := make(chan struct{})
 	permEntered := make(chan struct{})
 	go func() {
@@ -679,7 +669,6 @@ func TestOpenCodeModelsCLIAndMissingBinary(t *testing.T) {
 		t.Fatalf("unexpected parsed opencode models: %#v", models)
 	}
 
-	// Missing binary should return empty best-effort without starting serve or erroring.
 	t.Setenv("OPENCODE_BIN", filepath.Join(tmp, "missing-opencode"))
 	hMissing := NewOpenCodeHarness("")
 	defer hMissing.Close()
@@ -762,7 +751,6 @@ func TestOpenCodeIsolatesDBEnvInModelsAndServe(t *testing.T) {
 		t.Fatalf("expected isolated DB parent dir to exist: %v", err)
 	}
 
-	// Serve env preserves extra variables alongside isolated OPENCODE_DB.
 	serveEnv := h.opencodeEnv(map[string]string{"OPENCODE_SERVER_PASSWORD": "secret"})
 	if got, ok := envLookup(serveEnv, "OPENCODE_DB"); !ok || got != dbPath {
 		t.Fatalf("serve env OPENCODE_DB = (%q, %v), want %q", got, ok, dbPath)
@@ -774,7 +762,6 @@ func TestOpenCodeIsolatesDBEnvInModelsAndServe(t *testing.T) {
 		t.Fatalf("serve env OPENCODE_SERVER_PASSWORD = (%q, %v), want secret", got, ok)
 	}
 
-	// Explicit caller OPENCODE_DB override is respected.
 	customDB := filepath.Join(tmp, "custom.db")
 	t.Setenv("OPENCODE_DB", customDB)
 	t.Setenv("OPENCODE_DISABLE_CHANNEL_DB", "0")
@@ -883,7 +870,6 @@ func TestOpenCodeSSEReconnectRecoversCompletedTurn(t *testing.T) {
 					flusher.Flush()
 				}
 				<-dropSSE
-				// Close SSE stream without sending session.execution.succeeded (dropped during gap).
 				return
 			}
 			<-r.Context().Done()
@@ -970,7 +956,6 @@ func TestOpenCodeLateInterruptedDoesNotAbortNextTurn(t *testing.T) {
 				turn2Prompted <- struct{}{}
 			}
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_late/interrupt":
-			// Acknowledge HTTP /interrupt immediately, but intentionally withhold SSE event until Turn 2 starts.
 			interruptSeen.Store(true)
 			_, _ = w.Write([]byte(`{}`))
 		default:
@@ -985,7 +970,6 @@ func TestOpenCodeLateInterruptedDoesNotAbortNextTurn(t *testing.T) {
 
 	bot := config.BotConfig{ID: "oc-late", Workspace: t.TempDir()}
 
-	// Turn 1: cancel once the turn is actively consuming SSE events.
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	res1, err1 := h.RunTurn(ctx1, RunOptions{
 		Bot:    bot,
@@ -999,7 +983,6 @@ func TestOpenCodeLateInterruptedDoesNotAbortNextTurn(t *testing.T) {
 		t.Fatal("expected Turn 1 cancellation to POST /interrupt")
 	}
 
-	// Turn 2: stale late session.execution.interrupted arrives right after Turn 2 starts, followed by Turn 2 output.
 	go func() {
 		<-turn2Prompted
 		evCh <- `{"type":"session.execution.interrupted","data":{"sessionID":"ses_late"}}`
@@ -1025,12 +1008,9 @@ func TestOpenCodeEnsureDoesNotBlockCloseAndEscalatesSIGKILL(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 
-	// Subtest 1: Close() does not block on h.mu while ensure() is waiting for health,
-	// and interrupts ensure() promptly.
 	t.Run("close interrupts ensure without blocking on h.mu", func(t *testing.T) {
 		tmp := t.TempDir()
 		fakeOC := filepath.Join(tmp, "opencode-hang")
-		// Never opens HTTP port so waitHealthy keeps polling.
 		if err := os.WriteFile(fakeOC, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -1065,7 +1045,6 @@ func TestOpenCodeEnsureDoesNotBlockCloseAndEscalatesSIGKILL(t *testing.T) {
 		}
 	})
 
-	// Subtest 2: terminateProcessGroup escalates SIGTERM -> SIGKILL when child ignores SIGTERM.
 	t.Run("SIGKILL escalation when child ignores SIGTERM", func(t *testing.T) {
 		cmd := exec.Command("/bin/sh", "-c", `trap '' TERM; sleep 30`)
 		configureProcessGroup(cmd)
@@ -1077,7 +1056,6 @@ func TestOpenCodeEnsureDoesNotBlockCloseAndEscalatesSIGKILL(t *testing.T) {
 			_ = cmd.Wait()
 			close(exited)
 		}()
-		// Give shell time to install SIGTERM trap.
 		time.Sleep(100 * time.Millisecond)
 
 		start := time.Now()
@@ -1105,7 +1083,6 @@ func TestOpenCodeSanitizesEnvAndIsolatesScopedServerConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. opencodeEnv must strip inherited master tokens and config overrides from parent process env.
 	t.Setenv("PEBBLE_API_TOKEN", "master-admin-secret")
 	t.Setenv("BOT_HUB_API_TOKEN", "legacy-admin-secret")
 	t.Setenv("PEBBLE_CONFIG", "/etc/pebble/bots.json")
@@ -1122,8 +1099,6 @@ func TestOpenCodeSanitizesEnvAndIsolatesScopedServerConfig(t *testing.T) {
 		}
 	}
 
-	// 2. computer_use / worker isolated config must never overwrite workspace opencode.json,
-	// must only include the scoped pebble server (and drop unrelated user servers for computer_use).
 	isoOpts := RunOptions{
 		Bot:        config.BotConfig{ID: "b1", Workspace: ws},
 		Ephemeral:  true,
@@ -1144,7 +1119,6 @@ func TestOpenCodeSanitizesEnvAndIsolatesScopedServerConfig(t *testing.T) {
 	}
 	defer os.RemoveAll(isoDir)
 
-	// Main workspace opencode.json must be completely untouched.
 	afterMain, err := os.ReadFile(mainOCPath)
 	if err != nil {
 		t.Fatal(err)
@@ -1196,7 +1170,6 @@ func TestOpenCodeIsolatedConfigInheritsConfigWorkspaceAndInstructions(t *testing
 	h := NewOpenCodeHarnessWithDB("", filepath.Join(tmp, "oc.db"))
 	defer h.Close()
 
-	// 1. External worktree with ConfigWorkspace requires isolated server even without NoPool.
 	opts := RunOptions{
 		Bot:                      config.BotConfig{ID: "b-ext", Workspace: extWS},
 		ConfigWorkspace:          cfgWS,
@@ -1258,7 +1231,6 @@ func TestOpenCodeIsolatedConfigInheritsConfigWorkspaceAndInstructions(t *testing
 		t.Fatalf("expected instructions to include %q and %q, got %+v", platPath, customDoc, doc.Instructions)
 	}
 
-	// 2. External worktree with NoPool and no opencode.json anywhere still gets PlatformInstructionsPath + scoped pebble MCP.
 	bareWS := filepath.Join(tmp, "bare-worktree")
 	if err := os.MkdirAll(bareWS, 0o755); err != nil {
 		t.Fatal(err)
@@ -1382,7 +1354,6 @@ func TestOpenCodeIsolatedServerEndToEnd(t *testing.T) {
 	h.killGrace = 100 * time.Millisecond
 	defer h.Close()
 
-	// 1. Normal turn starts shared opencode serve without leaking master token.
 	resMain, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:    config.BotConfig{ID: "b1", Workspace: ws},
 		Prompt: "main",
@@ -1391,7 +1362,6 @@ func TestOpenCodeIsolatedServerEndToEnd(t *testing.T) {
 		t.Fatalf("main RunTurn failed: res=%+v err=%v", resMain, err)
 	}
 
-	// 2. computer_use ephemeral turn spawns a separate isolated opencode serve with scoped env/config.
 	resCU, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:        config.BotConfig{ID: "b1", Workspace: ws},
 		Ephemeral:  true,
@@ -1482,8 +1452,6 @@ func TestOpenCodeWaitAckFiltersByExecutionID(t *testing.T) {
 			}
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_ack/interrupt":
 			_, _ = w.Write([]byte(`{}`))
-			// Emit a STALE interrupted event for a prior executionID "exec-0" during waitAck.
-			// waitAck MUST ignore exec-0 and leave pendingInterrupt armed for exec-1's delayed interrupt!
 			evCh <- `{"type":"session.execution.interrupted","data":{"sessionID":"ses_ack","executionID":"exec-0"}}`
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -1507,7 +1475,6 @@ func TestOpenCodeWaitAckFiltersByExecutionID(t *testing.T) {
 		t.Fatalf("Turn 1 expected interrupted error, got %v", err1)
 	}
 
-	// Verify pendingInterrupt was NOT prematurely cleared by stale exec-0.
 	h.subsMu.Lock()
 	_, armed := h.pendingInterrupt[res1.SessionID]
 	h.subsMu.Unlock()
@@ -1515,7 +1482,6 @@ func TestOpenCodeWaitAckFiltersByExecutionID(t *testing.T) {
 		t.Fatal("stale exec-0 interrupted event prematurely cleared pendingInterrupt during waitAck")
 	}
 
-	// Turn 2 receives an unattributed late interrupt before Turn 2 emits activity, then Turn 2 completes.
 	go func() {
 		<-turn2Prompted
 		evCh <- `{"type":"session.execution.interrupted","data":{"sessionID":"ses_ack"}}`
@@ -1558,7 +1524,6 @@ func TestOpenCodeResyncIdleRequiresActivityAndFetchesFinalMessage(t *testing.T) 
 					<-dropSSE
 					return
 				}
-				// Wait for status resync to see "idle" before turn activity, then deliver real turn output.
 				deadline := time.Now().Add(3 * time.Second)
 				for statusChecks.Load() == 0 && time.Now().Before(deadline) {
 					time.Sleep(10 * time.Millisecond)
@@ -1578,7 +1543,6 @@ func TestOpenCodeResyncIdleRequiresActivityAndFetchesFinalMessage(t *testing.T) 
 				statusChecks.Add(1)
 				_, _ = w.Write([]byte(`{"data":{"id":"ses_early_idle","status":"idle"}}`))
 			case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_early_idle/message":
-				// Only an old message from a prior turn exists.
 				_, _ = w.Write([]byte(`{"data":[{"info":{"role":"assistant","executionID":"exec-old"},"parts":[{"type":"text","text":"stale old reply"}]}]}`))
 			default:
 				w.WriteHeader(http.StatusNotFound)
@@ -1628,7 +1592,6 @@ func TestOpenCodeResyncIdleRequiresActivityAndFetchesFinalMessage(t *testing.T) 
 				}
 				if call == 1 {
 					<-prompted
-					// Only send text.delta (not text.ended or step.ended) before dropping SSE.
 					_, _ = w.Write([]byte("data: {\"type\":\"session.text.delta\",\"data\":{\"sessionID\":\"ses_fetch\",\"executionID\":\"exec-f1\",\"delta\":\"partial\"}}\n\n"))
 					if flusher != nil {
 						flusher.Flush()
@@ -1870,7 +1833,6 @@ func TestOpenCodeExternalServerIsolationBoundary(t *testing.T) {
 	}))
 	defer extSrv.Close()
 
-	// 1. needsIsolatedServer enforces strict isolation even when external URL is configured.
 	hNoBin := NewOpenCodeHarness(extSrv.URL)
 	hNoBin.binary = filepath.Join(tmp, "nonexistent-opencode")
 	t.Setenv("OPENCODE_BIN", hNoBin.binary)
@@ -1903,8 +1865,6 @@ func TestOpenCodeExternalServerIsolationBoundary(t *testing.T) {
 		t.Fatalf("strict isolated turns bypassed isolation and hit external server %d times", extHits.Load())
 	}
 
-	// 2. When a local opencode binary IS present, strict isolated turns spawn an isolated server
-	// instead of touching the shared external server.
 	captureFile := filepath.Join(tmp, "capture-ext-iso.jsonl")
 	testBin, err := os.Executable()
 	if err != nil {

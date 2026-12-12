@@ -11,7 +11,6 @@ import (
 	"unicode"
 )
 
-// NormalizeScope normalizes scope values ("global", "bot", "all").
 func NormalizeScope(scope, botID string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(scope))
 	b := strings.TrimSpace(botID)
@@ -32,7 +31,6 @@ func NormalizeScope(scope, botID string) (string, error) {
 	}
 }
 
-// NormalizeKind normalizes memory kind into one of the canonical values.
 func NormalizeKind(kind string) string {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case KindProfile:
@@ -56,7 +54,6 @@ func NormalizeKind(kind string) string {
 	}
 }
 
-// NormalizeStatus normalizes item status.
 func NormalizeStatus(status string) string {
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case StatusCandidate:
@@ -72,7 +69,6 @@ func NormalizeStatus(status string) string {
 	}
 }
 
-// NormalizeAuthor normalizes source_author.
 func NormalizeAuthor(author string) string {
 	switch strings.ToLower(strings.TrimSpace(author)) {
 	case AuthorUser:
@@ -90,7 +86,6 @@ func NormalizeAuthor(author string) string {
 	}
 }
 
-// NormalizeCoexistence normalizes coexistence policy ("auto", "isolated", or legacy aliases).
 func NormalizeCoexistence(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case CoexistenceIsolated:
@@ -104,7 +99,6 @@ func NormalizeCoexistence(mode string) string {
 	}
 }
 
-// NormalizeTags cleans, deduplicates, and preserves order of tags.
 func NormalizeTags(tags []string) []string {
 	if len(tags) == 0 {
 		return nil
@@ -129,7 +123,6 @@ func NormalizeTags(tags []string) []string {
 	return out
 }
 
-// IsRecencyExempt reports whether a memory item should not decay over time.
 func IsRecencyExempt(pin bool, kind string) bool {
 	if pin {
 		return true
@@ -142,7 +135,6 @@ func IsRecencyExempt(pin bool, kind string) bool {
 	}
 }
 
-// Slugify converts a title or fallback text into a safe ASCII filename slug.
 func Slugify(text string) string {
 	var b strings.Builder
 	prevDash := false
@@ -165,7 +157,6 @@ func Slugify(text string) string {
 	return slug
 }
 
-// DeriveTitle returns an explicit title or derives a concise one from body text.
 func DeriveTitle(title, text string) string {
 	if t := strings.TrimSpace(title); t != "" {
 		return truncateRunes(strings.Join(strings.Fields(t), " "), 96)
@@ -180,7 +171,6 @@ func DeriveTitle(title, text string) string {
 	return "Untitled memory"
 }
 
-// Fingerprint produces a deterministic content hash for dismissal and dedup checks.
 func Fingerprint(scope, botID, title, text string) string {
 	norm := normalizeForFingerprint(title + " " + text)
 	h := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(scope)) + "|" + strings.TrimSpace(botID) + "|" + norm))

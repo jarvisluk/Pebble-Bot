@@ -37,13 +37,10 @@ func TestSchedulerDreamTimerSyncAndFailover(t *testing.T) {
 	h.SetOnSchedulesChanged(s.Sync)
 	s.Start(ctx)
 
-	// Unarmed by default so nightly Dream never burns background tokens unexpectedly.
 	if firstNext := s.DreamNextRunAt(); !firstNext.IsZero() {
 		t.Fatalf("expected system Dream timer unarmed by default on Start, got %v", firstNext)
 	}
 
-	// Enabling Dream with DailyAt but WITHOUT a configured dreamModel keeps timer unarmed
-	// and skips executeMemoryDream so background Dream never silently burns the main model.
 	enabled := true
 	newTime := "05:15"
 	if err := h.SetMemoryConfig(hub.MemoryConfigPatch{
@@ -58,7 +55,6 @@ func TestSchedulerDreamTimerSyncAndFailover(t *testing.T) {
 		t.Fatalf("expected executeMemoryDream skipped when dreamModel is empty, got ran=%v err=%v", ran, err)
 	}
 
-	// Configuring dreamModel arms the Dream timer to 05:15 via Sync().
 	dreamModel := "cheap-dream-model"
 	if err := h.SetMemoryConfig(hub.MemoryConfigPatch{
 		Dream: &hub.MemoryDreamConfigPatch{Model: &dreamModel},
@@ -70,7 +66,6 @@ func TestSchedulerDreamTimerSyncAndFailover(t *testing.T) {
 		t.Fatalf("expected Dream timer armed to 05:15 when enabled with dreamModel, got %v", secondNext)
 	}
 
-	// Standby failover guard: while primary is alive, executeMemoryDream skips.
 	var probeMu sync.Mutex
 	primaryAlive := true
 	s.SetPrimaryProbe(func(context.Context) bool {
@@ -89,7 +84,6 @@ func TestSchedulerDreamTimerSyncAndFailover(t *testing.T) {
 		t.Fatalf("expected standby Dream skipped while primary alive, got ran=%v err=%v", ran, err)
 	}
 
-	// Primary goes down; first unreachable probe records start, <60s still skips, >=60s takes over.
 	setPrimaryAlive(false)
 	cur := advance(30 * time.Second)
 	ran, err = s.executeMemoryDream(ctx, cur)
@@ -109,13 +103,11 @@ func TestSchedulerDreamTimerSyncAndFailover(t *testing.T) {
 		t.Fatalf("expected standby Dream takeover after failover timeout, got ran=%v err=%v", ran, err)
 	}
 
-	// Same slot minute deduplicated via SlotKey.
 	ran2, err := s.executeMemoryDream(ctx, cur)
 	if err != nil || ran2 {
 		t.Fatalf("expected duplicate Dream slot skipped, got ran=%v err=%v", ran2, err)
 	}
 
-	// Disabling Dream unarms the timer.
 	disabled := false
 	if err := h.SetMemoryConfig(hub.MemoryConfigPatch{
 		Dream: &hub.MemoryDreamConfigPatch{Enabled: &disabled},

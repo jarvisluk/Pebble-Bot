@@ -26,14 +26,11 @@ type ctxKey int
 
 const viaTailcatKey ctxKey = 0
 
-// viaTailcat reports whether r arrived through the Tailcat tunnel.
 func viaTailcat(r *http.Request) bool { v, _ := r.Context().Value(viaTailcatKey).(bool); return v }
 
-// tailcatServe serves the same handler as the loopback server on a Tailcat
-// listener. Requests arriving there are marked so guard always demands the token.
 type tailcatServe struct {
 	mu    sync.Mutex
-	state string // disabled | connecting | ready | error
+	state string
 	link  string
 	err   string
 	srv   *http.Server

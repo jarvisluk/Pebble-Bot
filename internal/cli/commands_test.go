@@ -47,7 +47,6 @@ func TestCLIBotCommandsAndPartialUpdate(t *testing.T) {
 	}))
 	defer api.Close()
 
-	// Simulate an opencode workspace with no per-turn env vars set (primary pebble MCP config).
 	ws := t.TempDir()
 	ocDoc := map[string]any{
 		"mcp": map[string]any{
@@ -87,7 +86,6 @@ func TestCLIBotCommandsAndPartialUpdate(t *testing.T) {
 		t.Fatalf("unexpected create payload: %#v", gotCreate)
 	}
 
-	// Update only name and instructions-file; description/model/harness must not be sent.
 	if _, errOut, code := run("bot", "update", "--name", "Jarvis", "--instructions-file", "AGENTS.md", "--desktop-target", "macbook", "--browser-mode", "attach"); code != 0 {
 		t.Fatalf("bot update failed: code=%d err=%s", code, errOut)
 	}
@@ -194,14 +192,12 @@ func TestCLISessionRoutineNodeDesktopAndAgyDiscovery(t *testing.T) {
 		}
 	}
 
-	// computer_use role blocks nested desktop task (both PEBBLE_MCP_ROLE and legacy BOT_HUB_MCP_ROLE).
 	t.Setenv("PEBBLE_MCP_ROLE", "computer_use")
 	var out, errBuf bytes.Buffer
 	if code := runCommand(context.Background(), []string{"desktop", "task", "--goal", "nested"}, ws, &out, &errBuf); code == 0 {
 		t.Fatalf("expected computer_use role to reject nested desktop task")
 	}
 
-	// Backward compatibility: legacy BOT_HUB_URL / BOT_HUB_BOT_ID / BOT_HUB_API_TOKEN and servers["bot-hub"] fallback still work.
 	legacyWS := t.TempDir()
 	legacyOC := `{"mcp":{"servers":{"bot-hub":{"type":"local","command":["/usr/local/bin/bot-hub","mcp","--hub-url","` + api.URL + `","--bot-id","coder"],"environment":{"BOT_HUB_API_TOKEN":"tok-agy"}}}}}`
 	if err := os.WriteFile(filepath.Join(legacyWS, "opencode.json"), []byte(legacyOC), 0o600); err != nil {
@@ -293,7 +289,6 @@ func TestCLISettingsAndGuardrails(t *testing.T) {
 		return out.String(), errBuf.String(), code
 	}
 
-	// settings get & --fresh
 	if out, errOut, code := run("settings", "get"); code != 0 || !strings.Contains(out, `"defaultHarness": "opencode"`) || gotSettingsGetQuery != "" {
 		t.Fatalf("settings get failed: code=%d query=%q out=%s err=%s", code, gotSettingsGetQuery, out, errOut)
 	}
@@ -301,7 +296,6 @@ func TestCLISettingsAndGuardrails(t *testing.T) {
 		t.Fatalf("settings get --fresh failed: code=%d query=%q err=%s", code, gotSettingsGetQuery, errOut)
 	}
 
-	// settings models auto-detects current bot harness ("claude"), plus explicit --harness.
 	if out, errOut, code := run("settings", "models"); code != 0 || !strings.Contains(out, `"harness": "claude"`) || !strings.Contains(out, `"sonnet"`) || gotModelsQuery != "harness=claude" {
 		t.Fatalf("settings models auto failed: code=%d query=%q out=%s err=%s", code, gotModelsQuery, out, errOut)
 	}
@@ -309,7 +303,6 @@ func TestCLISettingsAndGuardrails(t *testing.T) {
 		t.Fatalf("settings models explicit failed: code=%d query=%q out=%s err=%s", code, gotModelsQuery, out, errOut)
 	}
 
-	// settings set flags, defaultModelsPatch, --shared-user-md-file, --dry-run, --force.
 	if _, errOut, code := run(
 		"settings", "set",
 		"--default-harness", "opencode",
@@ -336,7 +329,6 @@ func TestCLISettingsAndGuardrails(t *testing.T) {
 		t.Fatalf("unexpected defaultModelsPatch: %#v", gotSettingsPatch["defaultModelsPatch"])
 	}
 
-	// settings set clear flags & --force.
 	if _, errOut, code := run(
 		"settings", "set",
 		"--clear-default-model",
@@ -350,7 +342,6 @@ func TestCLISettingsAndGuardrails(t *testing.T) {
 		t.Fatalf("unexpected clear settings payload/query: query=%q payload=%#v", gotSettingsQuery, gotSettingsPatch)
 	}
 
-	// settings set rejects empty values and conflicting flags.
 	badSettingsCases := [][]string{
 		{"settings", "set"},
 		{"settings", "set", "--default-harness", ""},
@@ -367,7 +358,6 @@ func TestCLISettingsAndGuardrails(t *testing.T) {
 		}
 	}
 
-	// bot create validate vs --force.
 	if _, errOut, code := run("bot", "create", "--id", "b1", "--name", "B1"); code != 0 || gotBotCreateQuery != "validate=1" {
 		t.Fatalf("bot create validate failed: code=%d query=%q err=%s", code, gotBotCreateQuery, errOut)
 	}
@@ -375,7 +365,6 @@ func TestCLISettingsAndGuardrails(t *testing.T) {
 		t.Fatalf("bot create --force failed: code=%d query=%q err=%s", code, gotBotCreateQuery, errOut)
 	}
 
-	// bot update --inherit-model, --dry-run, --force, and conflict guard.
 	if _, errOut, code := run("bot", "update", "--inherit-model"); code != 0 || gotBotPatch["model"] != "" || gotBotPatchQuery != "validate=1" {
 		t.Fatalf("bot update --inherit-model failed: code=%d query=%q patch=%#v err=%s", code, gotBotPatchQuery, gotBotPatch, errOut)
 	}
@@ -386,7 +375,6 @@ func TestCLISettingsAndGuardrails(t *testing.T) {
 		t.Fatalf("expected --inherit-model with non-empty --model to fail")
 	}
 
-	// bot delete self-protection guard.
 	if _, errOut, code := run("bot", "delete", "--id", "coder"); code == 0 || !strings.Contains(errOut, "--confirm-self") {
 		t.Fatalf("expected self-delete refusal with --confirm-self hint, got code=%d err=%s", code, errOut)
 	}
@@ -394,12 +382,10 @@ func TestCLISettingsAndGuardrails(t *testing.T) {
 		t.Fatalf("expected self-delete with --confirm-self to succeed, got code=%d path=%q err=%s", code, gotDeletedBotPath, errOut)
 	}
 
-	// desktop targets.
 	if out, errOut, code := run("desktop", "targets"); code != 0 || !strings.Contains(out, `"id": "local"`) {
 		t.Fatalf("desktop targets failed: code=%d out=%s err=%s", code, out, errOut)
 	}
 
-	// computer_use role blocks mutating bot/settings commands.
 	t.Setenv("PEBBLE_MCP_ROLE", "computer_use")
 	for _, tc := range [][]string{
 		{"bot", "create", "--id", "x", "--name", "X"},
@@ -541,7 +527,6 @@ func TestCLIMemoryCommands(t *testing.T) {
 		t.Fatalf("unexpected import body: %#v", gotImportBody)
 	}
 
-	// computer_use role blocks mutating memory commands.
 	t.Setenv("PEBBLE_MCP_ROLE", "computer_use")
 	for _, tc := range [][]string{
 		{"memory", "save", "--text", "x"},
@@ -621,7 +606,6 @@ func TestCLITaskCommands(t *testing.T) {
 	if _, errOut, code := run("task", "cancel", "tsk_1"); code != 0 || gotCancelPath != "/api/tasks/tsk_1/cancel" {
 		t.Fatalf("task cancel failed: code=%d path=%q err=%s", code, gotCancelPath, errOut)
 	}
-	// Bot-scoped task approve requires PEBBLE_COORDINATOR_CAN_APPROVE=1.
 	t.Setenv("PEBBLE_COORDINATOR_CAN_APPROVE", "")
 	if _, errOut, code := run("task", "approve", "--id", "apr_9", "--decision", "allow_once"); code == 0 || !strings.Contains(errOut, "PEBBLE_COORDINATOR_CAN_APPROVE") {
 		t.Fatalf("expected bot-scoped task approve without PEBBLE_COORDINATOR_CAN_APPROVE=1 to fail, got code=%d err=%s", code, errOut)
@@ -630,7 +614,6 @@ func TestCLITaskCommands(t *testing.T) {
 	if _, errOut, code := run("task", "approve", "--id", "apr_9", "--decision", "allow_once"); code != 0 || gotApprove["decision"] != "allow_once" || gotApprove["callerBotId"] != "assistant" {
 		t.Fatalf("task approve failed: code=%d payload=%#v err=%s", code, gotApprove, errOut)
 	}
-	// Admin CLI (no bot ID) may approve without PEBBLE_COORDINATOR_CAN_APPROVE=1.
 	t.Setenv("PEBBLE_COORDINATOR_CAN_APPROVE", "")
 	{
 		var out, errBuf bytes.Buffer
@@ -656,9 +639,9 @@ func TestCLISessionSearchCacheAndSettingsSessionContext(t *testing.T) {
 		gotProbe    map[string]any
 		gotCancel   map[string]any
 		gotDelete   map[string]any
-		gotSettings   map[string]any
-		gotHistURL    string
-		gotStatsURL   string
+		gotSettings map[string]any
+		gotHistURL  string
+		gotStatsURL string
 	)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -775,7 +758,6 @@ func TestCLIStageAsyncTakeoverContextDiscoveryAndComputerUseAllowlist(t *testing
 	}))
 	defer api.Close()
 
-	// Setup workspace with BOTH legacy opencode.json (wrong token/bot) and .pebble/context.json (authoritative).
 	ws := t.TempDir()
 	legacyOC := `{"mcp":{"servers":{"pebble":{"type":"local","command":["/usr/local/bin/pebble","mcp","--hub-url","http://127.0.0.1:1","--bot-id","wrong"],"environment":{"PEBBLE_API_TOKEN":"tok-wrong"}}}}}`
 	if err := os.WriteFile(filepath.Join(ws, "opencode.json"), []byte(legacyOC), 0o600); err != nil {
@@ -813,7 +795,6 @@ func TestCLIStageAsyncTakeoverContextDiscoveryAndComputerUseAllowlist(t *testing
 		return out.String(), errBuf.String(), code
 	}
 
-	// 1. .pebble/context.json overrides legacy opencode.json; test stage open.
 	if out, errOut, code := runIn(ws, "stage", "open", "--kind", "file", "--path", "report.md", "--title", "Report", "--subtitle", "Summary", "--auto-open"); code != 0 || !strings.Contains(out, "report.md") {
 		t.Fatalf("stage open failed: code=%d out=%s err=%s", code, out, errOut)
 	}
@@ -821,7 +802,6 @@ func TestCLIStageAsyncTakeoverContextDiscoveryAndComputerUseAllowlist(t *testing
 		t.Fatalf("unexpected stage open payload: %#v", gotStage)
 	}
 
-	// 2. Ancestor .pebble/context.json discovery from subdirectory + bot message --async.
 	t.Setenv("PEBBLE_HOP", "1")
 	if out, errOut, code := runIn(subDir, "bot", "message", "--id", "worker", "--message", "bg task", "--async"); code != 0 || !strings.Contains(out, "tsk_async_1") {
 		t.Fatalf("bot message --async from subdir failed: code=%d out=%s err=%s", code, out, errOut)
@@ -830,13 +810,11 @@ func TestCLIStageAsyncTakeoverContextDiscoveryAndComputerUseAllowlist(t *testing
 		t.Fatalf("unexpected async bot message payload: %#v", gotAsyncMsg)
 	}
 
-	// 3. desktop focus + desktop takeover propagates PEBBLE_TASK_ID, PEBBLE_DEVICE_ID, and --timeout.
 	if out, errOut, code := runIn(ws, "desktop", "focus"); code != 0 || !strings.Contains(out, `"target": "local"`) || gotFocus != "/api/desktop/viewer?botId=assistant" {
 		t.Fatalf("desktop focus failed: code=%d focus=%q out=%s err=%s", code, gotFocus, out, errOut)
 	}
 	t.Setenv("PEBBLE_TASK_ID", "tsk_cu_7")
 	t.Setenv("PEBBLE_DEVICE_ID", "mac-studio")
-	// Task workers must NOT inherit workspace tokens from disk when PEBBLE_API_TOKEN is unset.
 	if _, _, code := runIn(ws, "desktop", "takeover", "--reason", "2FA code", "--node", "mac-studio"); code == 0 {
 		t.Fatalf("expected task worker without PEBBLE_API_TOKEN to fail auth rather than inheriting workspace token")
 	}
@@ -848,7 +826,6 @@ func TestCLIStageAsyncTakeoverContextDiscoveryAndComputerUseAllowlist(t *testing
 		t.Fatalf("unexpected desktop takeover payload: %#v", gotTakeover)
 	}
 
-	// 4. Env overrides .pebble/context.json, and flags override env.
 	t.Setenv("PEBBLE_TASK_ID", "")
 	t.Setenv("PEBBLE_API_TOKEN", "tok-bad-env")
 	if _, _, code := runIn(ws, "desktop", "focus"); code == 0 {
@@ -858,8 +835,6 @@ func TestCLIStageAsyncTakeoverContextDiscoveryAndComputerUseAllowlist(t *testing
 		t.Fatalf("expected --token flag to override env, got code=%d err=%s", code, errOut)
 	}
 
-	// 5. Strict PEBBLE_MCP_ROLE=computer_use allowlist: ONLY node exec, node file, desktop takeover succeed.
-	// Also verify computer_use never inherits workspace tokens when PEBBLE_API_TOKEN is unset.
 	t.Setenv("PEBBLE_MCP_ROLE", "computer_use")
 	t.Setenv("PEBBLE_COORDINATOR_CAN_APPROVE", "1")
 	t.Setenv("PEBBLE_API_TOKEN", "")
@@ -971,43 +946,35 @@ func TestCLITaskRippleAndWorktreeWave2Commands(t *testing.T) {
 		return out.String(), errBuf.String(), code
 	}
 
-	// task list --ripple
 	if _, errOut, code := runCLI("task", "list", "--ripple", "rip_1"); code != 0 || lastPath != "/api/bots/ops/tasks?rippleId=rip_1" {
 		t.Fatalf("task list --ripple failed: code=%d path=%q err=%s", code, lastPath, errOut)
 	}
-	// task spawn --include-dirty=false --setup-cmd
 	if _, errOut, code := runCLI("task", "spawn", "--prompt", "build", "--isolation", "worktree", "--include-dirty=false", "--setup-cmd", "npm ci"); code != 0 ||
 		lastBody["includeDirty"] != false || lastBody["setupCmd"] != "npm ci" {
 		t.Fatalf("task spawn failed: code=%d body=%#v err=%s", code, lastBody, errOut)
 	}
-	// task update
 	if _, errOut, code := runCLI("task", "update", "--id", "tsk_1", "--harness", "codex", "--model", "gpt-5", "--permission-mode", "ask"); code != 0 ||
 		lastMethod != http.MethodPatch || lastPath != "/api/tasks/tsk_1" ||
 		lastBody["harness"] != "codex" || lastBody["model"] != "gpt-5" || lastBody["permissionMode"] != "ask" {
 		t.Fatalf("task update failed: code=%d method=%s path=%q body=%#v err=%s", code, lastMethod, lastPath, lastBody, errOut)
 	}
 
-	// ripple start --workdir --target-branch --setup-cmd
 	if _, errOut, code := runCLI("ripple", "start", "--title", "Ext", "--workdir", "/repo", "--target-branch", "feat/x", "--setup-cmd", "make deps"); code != 0 ||
 		lastBody["workdir"] != "/repo" || lastBody["targetBranch"] != "feat/x" || lastBody["setupCmd"] != "make deps" {
 		t.Fatalf("ripple start failed: code=%d body=%#v err=%s", code, lastBody, errOut)
 	}
-	// ripple list --all
 	if _, errOut, code := runCLI("ripple", "list", "--all", "--status", "active"); code != 0 || lastPath != "/api/ripples?status=active" {
 		t.Fatalf("ripple list --all failed: code=%d path=%q err=%s", code, lastPath, errOut)
 	}
-	// ripple add --setup-cmd
 	if _, errOut, code := runCLI("ripple", "add", "--id", "rip_1", "--alias", "w1", "--brief", "do work", "--setup-cmd", "go mod tidy"); code != 0 ||
 		lastBody["setupCmd"] != "go mod tidy" {
 		t.Fatalf("ripple add --setup-cmd failed: code=%d body=%#v err=%s", code, lastBody, errOut)
 	}
-	// ripple diff
 	if _, errOut, code := runCLI("ripple", "diff", "--id", "rip_1", "--alias", "w1"); code != 0 ||
 		lastMethod != http.MethodGet || lastPath != "/api/ripples/rip_1/members/w1/diff" {
 		t.Fatalf("ripple diff failed: code=%d method=%s path=%q err=%s", code, lastMethod, lastPath, errOut)
 	}
 
-	// ripple close defaults cleanupWorktrees=true, supports --cleanup-worktrees=false and --force; pause defaults false.
 	if _, errOut, code := runCLI("ripple", "close", "--id", "rip_1", "--summary", "done"); code != 0 ||
 		lastMethod != http.MethodPatch || lastPath != "/api/ripples/rip_1" ||
 		lastBody["status"] != "completed" || lastBody["cleanupWorktrees"] != true || lastBody["forceCleanupWorktrees"] != nil {
@@ -1026,7 +993,6 @@ func TestCLITaskRippleAndWorktreeWave2Commands(t *testing.T) {
 		t.Fatalf("ripple pause failed: code=%d body=%#v err=%s", code, lastBody, errOut)
 	}
 
-	// worktree list | prune | remove via runMain
 	if _, errOut, code := runCLI("worktree", "list", "--bot", "ops", "--repo", "/repo", "--status", "terminal_clean"); code != 0 ||
 		lastMethod != http.MethodGet || !strings.HasPrefix(lastPath, "/api/worktrees?") || !strings.Contains(lastPath, "status=terminal_clean") {
 		t.Fatalf("worktree list failed: code=%d method=%s path=%q err=%s", code, lastMethod, lastPath, errOut)

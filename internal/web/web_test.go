@@ -25,8 +25,6 @@ func TestDistFSContainsIndexAndReferencedAssets(t *testing.T) {
 	}
 	indexHTML := string(indexBytes)
 
-	// Verify strict CSP compliance (script-src 'self' without 'unsafe-inline'):
-	// every <script> tag must reference an external src and contain no inline body.
 	scriptMatches := scriptTagRE.FindAllStringSubmatch(indexHTML, -1)
 	if len(scriptMatches) == 0 {
 		t.Fatal("index.html contains no <script> tags")

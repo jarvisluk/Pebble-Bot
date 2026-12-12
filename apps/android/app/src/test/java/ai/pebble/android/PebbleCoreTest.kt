@@ -426,7 +426,6 @@ class PebbleCoreTest {
         router.translate = { it }
         val bots = (1..8).map { "bot-$it" }
 
-        // Seed distinct stage tabs and unread stage markers for every bot.
         bots.forEachIndexed { idx, botId ->
             router.openStage(
                 botId = botId,
@@ -451,7 +450,6 @@ class PebbleCoreTest {
             )
         }
 
-        // Open Stage on bot-1 and stress-switch 1,000 times across all 8 bots.
         router.openBot("bot-1")
         assertEquals("bot-1", router.desktop?.botId)
         assertFalse(router.hasUnreadLatestStage("bot-1"))
@@ -473,7 +471,6 @@ class PebbleCoreTest {
             }
         }
 
-        // Verify strict per-bot tab isolation: no bot contains another bot's file tabs.
         bots.forEach { botId ->
             val st = router.botStages[botId]!!
             assertTrue(st.tabs.isNotEmpty())
@@ -486,7 +483,6 @@ class PebbleCoreTest {
             }
         }
 
-        // Verify PendingChatInsert bot scoping metadata.
         val scopedInsert = PendingChatInsert(seq = 1, text = "@docs/bot-1.md ", botId = "bot-1")
         assertEquals("bot-1", scopedInsert.botId)
         assertEquals("@docs/bot-1.md ", scopedInsert.text)
@@ -675,7 +671,6 @@ class PebbleCoreTest {
         assertEquals(131400, rot.effectiveSavedTokens())
         val pendingRot = rot.copy(actualFirstTurnContextTokens = 0, savedTokens = 0)
         assertEquals(9800, pendingRot.effectiveNewContextTokens())
-        // Pending Turn-0 rotations must NOT claim savings until actualFirstTurnContextTokens > 0.
         assertEquals(0, pendingRot.effectiveSavedTokens())
 
         val rotMsg = HubJson.decodeFromString<ChatMessage>(
@@ -719,7 +714,6 @@ class PebbleCoreTest {
         }
         assertEquals(listOf("18.4K ctx", "91% cached"), formatReplyContextMeta(fakeT, replyMsg))
         assertEquals(listOf("18.4K ctx", "cold"), formatReplyContextMeta(fakeT, replyMsg.copy(cacheHitRate = 0.0)))
-        // AggregatedOnly turns clear cacheHitRate on the server; client must NOT fabricate hit% from cacheReadTokens.
         assertEquals(listOf("18.4K ctx"), formatReplyContextMeta(fakeT, replyMsg.copy(cacheHitRate = null)))
 
         assertEquals("0", formatCompactTokens(0))
@@ -861,7 +855,6 @@ class PebbleCoreTest {
         assertEquals(80, sc.autoCompactThresholdPct)
         assertEquals(emptyList<String>(), sc.autoCompactHarnesses)
 
-        // Encoding explicit empty list must preserve "autoCompactHarnesses":[]
         val encoded = HubJson.encodeToString(SessionContextConfig(autoCompactHarnesses = emptyList()))
         assertTrue(encoded.contains("\"autoCompactHarnesses\":[]"))
         val mapEncoded = mapToJsonObject(mapOf("autoCompactHarnesses" to emptyList<String>())).toString()
@@ -886,7 +879,6 @@ class PebbleCoreTest {
         assertEquals(200_000, bot.session?.contextWindowTokens)
         assertFalse(HubJson.decodeFromString<BotStatus>("""{"id":"b2"}""").compacting)
 
-        // Preserving per-bot auto-compact overrides in applyBotSessionContextPatch
         val existingSc = SessionContextConfig(
             recentMessages = 12,
             contextWindowTokens = 250_000,
@@ -914,7 +906,6 @@ class PebbleCoreTest {
         assertEquals(70, updatedSc["autoCompactThresholdPct"])
         assertEquals(emptyList<String>(), updatedSc["autoCompactHarnesses"])
 
-        // Auto-compact divider summary formatting
         val fakeT: (String) -> String = { key ->
             when (key) {
                 "ctxRotAutoCompacted" -> "Auto-compacted"
@@ -977,26 +968,21 @@ class PebbleCoreTest {
         val agentT2 = ChatMessage(id = "ar2", sessionId = "s1", turn = 2, role = "agent_reply", text = "Direct native answer")
         val agentNewSessionT1 = ChatMessage(id = "ar_s2_1", sessionId = "s2", turn = 1, role = "agent_reply", text = "Fresh session reply")
 
-        // Same turn & session: formal assistant message wins over trailing agent_reply.
         assertEquals(formalT1, pickLastPreviewMessage(listOf(userT1, formalT1, agentT1)))
         assertEquals(formalT1, pickLastPreviewMessage(listOf(userT1, formalT1, agentT1, rot)))
         assertTrue(shouldSuppressAgentReplyPreview(incoming = agentT1, currentLast = formalT1, history = listOf(userT1, formalT1)))
         assertTrue(shouldSuppressAgentReplyPreview(incoming = agentT1, currentLast = formalT1, history = emptyList()))
 
-        // Same turn & session with intermediate stage card still suppresses agent_reply overwrite.
         val stageT1 = ChatMessage(id = "st1", sessionId = "s1", turn = 1, role = "stage", stage = StageRef(id = "f1", kind = "file", title = "Report"))
         assertTrue(shouldSuppressAgentReplyPreview(incoming = agentT1, currentLast = stageT1, history = listOf(userT1, formalT1, stageT1)))
         assertEquals(stageT1, pickLastPreviewMessage(listOf(userT1, formalT1, stageT1, agentT1)))
 
-        // Turn without formal assistant message uses agent_reply as preview and is NOT suppressed.
         assertEquals(agentT2, pickLastPreviewMessage(listOf(userT1, formalT1, agentT1, userT2, agentT2)))
         assertFalse(shouldSuppressAgentReplyPreview(incoming = agentT2, currentLast = formalT1, history = listOf(userT1, formalT1, userT2)))
 
-        // Same turn number in a different session is NOT suppressed.
         assertEquals(agentNewSessionT1, pickLastPreviewMessage(listOf(formalT1, rot, agentNewSessionT1)))
         assertFalse(shouldSuppressAgentReplyPreview(incoming = agentNewSessionT1, currentLast = formalT1, history = listOf(formalT1)))
 
-        // Sidebar preview formatting.
         val fakeT: (String) -> String = { key ->
             when (key) {
                 "agentReplyLabel" -> "Agent reply"
@@ -1013,7 +999,6 @@ class PebbleCoreTest {
         assertEquals("You: Hi", formatLastMessagePreview(userT1, fakeT))
         assertEquals("Sent to Stage: Report", formatLastMessagePreview(stageT1, fakeT))
 
-        // Collapsed pill metadata formatting.
         val fakeTVars: (String, Map<String, Any>) -> String = { key, vars ->
             when (key) {
                 "msgToolCalls" -> "${vars["count"]} calls"
@@ -1039,7 +1024,6 @@ class PebbleCoreTest {
             ),
         )
 
-        // Explicit bot model wins over settings defaults.
         val explicitBot = BotStatus(
             id = "b1",
             harness = "claude",
@@ -1049,7 +1033,6 @@ class PebbleCoreTest {
         assertEquals("claude-opus-4-20250514", resolveEffectiveBotModel(explicitBot, settings))
         assertEquals("claude-opus-4", formatCompactModelName(resolveEffectiveBotModel(explicitBot, settings), "Default"))
 
-        // Inherited model already resolved on bot.model is used directly.
         val inheritedPopulated = BotStatus(
             id = "b2",
             harness = "opencode",
@@ -1059,25 +1042,20 @@ class PebbleCoreTest {
         assertEquals("anthropic/claude-sonnet-4-5-20250929", resolveEffectiveBotModel(inheritedPopulated, settings))
         assertEquals("claude-sonnet-4-5", formatCompactModelName(resolveEffectiveBotModel(inheritedPopulated, settings), "Default"))
 
-        // Inherited bot with empty model falls back to per-harness defaultModels.
         val inheritedPerHarness = BotStatus(id = "b3", harness = "codex", model = "", modelInherited = true)
         assertEquals("gpt-5-codex", resolveEffectiveBotModel(inheritedPerHarness, settings))
 
-        // Provider-prefixed global default applies to opencode, but not claude.
         val inheritedOpencode = BotStatus(id = "b4", harness = "opencode", model = "", modelInherited = true)
         assertEquals("openai/gpt-5-20250801", resolveEffectiveBotModel(inheritedOpencode, settings))
         assertEquals("gpt-5", formatCompactModelName(resolveEffectiveBotModel(inheritedOpencode, settings), "Default"))
 
-        // Claude skips provider-prefixed global default and falls back to harness defaultModel.
         val inheritedClaude = BotStatus(id = "b5", harness = "claude", model = null, modelInherited = true)
         assertEquals("claude-sonnet-4-5-20250929", resolveEffectiveBotModel(inheritedClaude, settings))
         assertEquals("claude-sonnet-4-5", formatCompactModelName(resolveEffectiveBotModel(inheritedClaude, settings), "Default"))
 
-        // Blank harness falls back to settings.defaultHarness.
         val blankHarnessBot = BotStatus(id = "b6", harness = "", model = "", modelInherited = true)
         assertEquals("claude-sonnet-4-5-20250929", resolveEffectiveBotModel(blankHarnessBot, settings))
 
-        // Unconfigured settings returns empty and formats to fallback.
         assertEquals("", resolveEffectiveBotModel(BotStatus(id = "b7", harness = "unknown"), null))
         assertEquals("Default", formatCompactModelName("", "Default"))
         assertEquals("Default", formatCompactModelName("   ", "Default"))
@@ -1087,7 +1065,6 @@ class PebbleCoreTest {
         assertEquals("provider/", formatCompactModelName("provider/", "Default"))
         assertEquals("Default", formatCompactModelName("-20250929", "Default"))
 
-        // ChatSettingsSheet minimal PATCH builder.
         assertTrue(
             buildChatSettingsPatch(
                 currentHarness = "claude",
@@ -1126,7 +1103,6 @@ class PebbleCoreTest {
     fun permissionModeNormalizationAndClampingUseThreeCanonicalTiers() {
         assertEquals(listOf("auto", "ask", "plan"), CANONICAL_PERMISSION_MODES)
 
-        // Legacy "edit" normalizes to "ask"; canonical tiers stay intact.
         assertEquals("ask", normalizePermissionMode("edit"))
         assertEquals("ask", normalizePermissionMode("  edit  "))
         assertEquals("ask", normalizePermissionMode("EDIT"))
@@ -1136,7 +1112,6 @@ class PebbleCoreTest {
         assertEquals("", normalizePermissionMode(null))
         assertEquals("", normalizePermissionMode("   "))
 
-        // Supported modes normalize legacy "edit" -> "ask", deduplicate preserving order, and default to 3 canonical tiers.
         assertEquals(listOf("auto", "ask", "plan"), normalizeSupportedPermissionModes(null))
         assertEquals(listOf("auto", "ask", "plan"), normalizeSupportedPermissionModes(emptyList()))
         assertEquals(listOf("auto", "ask", "plan"), normalizeSupportedPermissionModes(listOf("", "  ")))
@@ -1185,7 +1160,6 @@ class PebbleCoreTest {
         assertEquals(listOf("auto"), supportedPermissionModesFor(settings, "auto-only"))
         assertEquals(listOf("plan"), supportedPermissionModesFor(settings, "plan-only"))
 
-        // Clamping normalizes legacy "edit" -> "ask" before checking harness membership.
         assertEquals("ask", clampPermissionModeFor("edit", settings, "claude"))
         assertEquals("ask", clampPermissionModeFor(" edit ", settings, "claude"))
         assertEquals("ask", clampPermissionModeFor("edit", settings, "codex"))

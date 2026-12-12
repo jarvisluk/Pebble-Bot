@@ -17,8 +17,6 @@ const (
 	DeliveryStatusDead     = "dead"
 )
 
-// AgentDelivery represents a durable queued message or wakeup in the SQLite
-// agent_deliveries mailbox.
 type AgentDelivery struct {
 	ID          int64  `json:"id"`
 	TargetKind  string `json:"targetKind"`
@@ -102,7 +100,6 @@ func normalizeAgentDelivery(d AgentDelivery) (AgentDelivery, error) {
 	return d, nil
 }
 
-// EnqueueAgentDelivery persists a new delivery row in agent_deliveries.
 func (s *Store) EnqueueAgentDelivery(d AgentDelivery) (AgentDelivery, error) {
 	if s == nil || s.db == nil {
 		return AgentDelivery{}, errors.New("state store unavailable")
@@ -128,8 +125,6 @@ func (s *Store) EnqueueAgentDelivery(d AgentDelivery) (AgentDelivery, error) {
 	return d, nil
 }
 
-// ClaimPendingDeliveries atomically transitions up to limit pending rows for
-// (targetKind, targetID) into in_flight stamped with dispatchSeq, ordered by id ASC.
 func (s *Store) ClaimPendingDeliveries(targetKind, targetID string, dispatchSeq int64, limit int) ([]AgentDelivery, error) {
 	if s == nil || s.db == nil {
 		return nil, errors.New("state store unavailable")
@@ -210,8 +205,6 @@ func (s *Store) ClaimPendingDeliveries(targetKind, targetID string, dispatchSeq 
 	return out, nil
 }
 
-// AckDeliveriesByDispatch transitions in_flight deliveries for (targetKind, targetID, dispatchSeq)
-// into acked and returns the count updated.
 func (s *Store) AckDeliveriesByDispatch(targetKind, targetID string, dispatchSeq int64) (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, errors.New("state store unavailable")
@@ -234,8 +227,6 @@ func (s *Store) AckDeliveriesByDispatch(targetKind, targetID string, dispatchSeq
 	return n, err
 }
 
-// ReleaseInFlightDeliveries transitions in_flight deliveries for (targetKind, targetID, dispatchSeq)
-// back to pending (clearing dispatch_seq) so a subsequent turn can consume them.
 func (s *Store) ReleaseInFlightDeliveries(targetKind, targetID string, dispatchSeq int64) (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, errors.New("state store unavailable")
@@ -258,7 +249,6 @@ func (s *Store) ReleaseInFlightDeliveries(targetKind, targetID string, dispatchS
 	return n, err
 }
 
-// MarkDeliveriesDead marks all pending and in_flight deliveries for (targetKind, targetID) as dead.
 func (s *Store) MarkDeliveriesDead(targetKind, targetID string) (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, errors.New("state store unavailable")
@@ -281,7 +271,6 @@ func (s *Store) MarkDeliveriesDead(targetKind, targetID string) (int64, error) {
 	return n, err
 }
 
-// ListPendingDeliveries returns up to limit pending deliveries for (targetKind, targetID) ordered by id ASC.
 func (s *Store) ListPendingDeliveries(targetKind, targetID string, limit int) ([]AgentDelivery, error) {
 	if s == nil || s.reader() == nil {
 		return []AgentDelivery{}, nil
@@ -320,10 +309,6 @@ func (s *Store) ListPendingDeliveries(targetKind, targetID string, limit int) ([
 	return out, rows.Err()
 }
 
-// RecoverInFlightDeliveries reconciles stale mailbox rows on Hub startup without
-// auto-replaying interrupted turns:
-//   - For terminal or missing tasks, pending/in_flight deliveries are marked dead.
-//   - For non-terminal tasks and bot targets, stale in_flight deliveries are reset to pending.
 func (s *Store) RecoverInFlightDeliveries() (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, nil
@@ -336,7 +321,6 @@ func (s *Store) RecoverInFlightDeliveries() (int64, error) {
 
 	now := formatFixedUTC(time.Now())
 
-	// 1. Terminal (or orphaned/deleted) task targets: mark stale pending/in_flight -> dead.
 	deadRes, err := tx.Exec(`
 		UPDATE agent_deliveries
 		SET status = 'dead', updated_at = ?
@@ -356,7 +340,6 @@ func (s *Store) RecoverInFlightDeliveries() (int64, error) {
 	}
 	deadN, _ := deadRes.RowsAffected()
 
-	// 2. Remaining non-terminal task targets and bot targets: reset stale in_flight -> pending.
 	resetRes, err := tx.Exec(`
 		UPDATE agent_deliveries
 		SET status = 'pending', dispatch_seq = 0, updated_at = ?

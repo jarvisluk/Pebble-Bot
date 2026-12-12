@@ -309,7 +309,6 @@ func (a *Agent) runOSAScript(ctx context.Context, raw json.RawMessage) Result {
 	return Result{OK: true, Output: out}
 }
 
-// RunOSAScript runs an AppleScript or JXA snippet on macOS inside the current GUI session.
 func RunOSAScript(ctx context.Context, script, language string) (string, error) {
 	if runtime.GOOS != "darwin" {
 		return "", errors.New("osascript is only supported on macOS")
@@ -348,8 +347,6 @@ func (a *Agent) openTarget(ctx context.Context, raw json.RawMessage) Result {
 	return Result{OK: true, Output: "opened"}
 }
 
-// isSafeDesktopOpenURL reports whether target is a validated http, https, or
-// mailto URL safe to open under PermDesktop without requiring PermExec.
 func isSafeDesktopOpenURL(target string) bool {
 	target = strings.TrimSpace(target)
 	if target == "" || strings.HasPrefix(target, "-") || strings.ContainsAny(target, "\x00\r\n\"") {
@@ -371,7 +368,6 @@ func isSafeDesktopOpenURL(target string) bool {
 }
 
 func hasBlockedOpenScheme(target string) (string, bool) {
-	// Windows drive letters like C:\foo or C:/foo have a 1-letter "scheme" in url.Parse.
 	if len(target) >= 2 && ((target[0] >= 'a' && target[0] <= 'z') || (target[0] >= 'A' && target[0] <= 'Z')) && target[1] == ':' {
 		if len(target) == 2 || target[2] == '\\' || target[2] == '/' {
 			return "", false
@@ -390,7 +386,6 @@ func hasBlockedOpenScheme(target string) (string, bool) {
 	}
 }
 
-// OpenTarget opens a file, URL, or application inside the current GUI session.
 func OpenTarget(ctx context.Context, target, app, homeDir string) error {
 	target = strings.TrimSpace(target)
 	app = strings.TrimSpace(app)

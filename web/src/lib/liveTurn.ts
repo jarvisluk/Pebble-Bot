@@ -1,6 +1,3 @@
-// Pure live-turn state for chat live progress. Kept free of React so the
-// merge logic is unit-testable; the SSE hook owns the map state.
-
 export interface LiveTurnToolStep {
   seq: number;
   kind: 'tool';
@@ -155,7 +152,6 @@ function stateFromStatus(live: LiveTurnFromStatus, nowMs = Date.now()): LiveTurn
   };
 }
 
-/** Merge BotStatus.liveTurn into the map monotonically; missing liveTurn clears the entry. */
 export function mergeLiveTurnFromStatus(
   map: LiveTurnMap,
   botId: string,
@@ -222,7 +218,6 @@ export function mergeLiveTurnFromStatus(
   return { ...map, [botId]: stateFromStatus(live, nowMs) };
 }
 
-/** Hydrate liveTurnMap from a full /api/bots snapshot without regressing live SSE state. */
 export function hydrateLiveTurnsFromBots(
   map: LiveTurnMap,
   bots: Array<{ id: string; busy?: boolean; compacting?: boolean; liveTurn?: LiveTurnFromStatus | null }>,
@@ -247,7 +242,6 @@ export function hydrateLiveTurnsFromBots(
   return next;
 }
 
-/** Append a tool_use SSE event; a different turnId starts a fresh turn. */
 export function applyToolUseEvent(
   map: LiveTurnMap,
   botId: string,
@@ -313,7 +307,6 @@ export function applyToolUseEvent(
   };
 }
 
-/** Append a turn_chunk SSE event's text to the live turn. */
 export function applyTurnChunkEvent(
   map: LiveTurnMap,
   botId: string,
@@ -357,7 +350,6 @@ export function applyTurnChunkEvent(
   };
 }
 
-/** Clear the live turn for a bot (agent_reply finalized, bot idle). */
 export function clearLiveTurn(map: LiveTurnMap, botId: string): LiveTurnMap {
   if (!(botId in map)) return map;
   const next = { ...map };

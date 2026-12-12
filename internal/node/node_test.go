@@ -74,7 +74,6 @@ func TestRegistryAndAgentEndToEnd(t *testing.T) {
 	})
 	defer agent.Close()
 
-	// Wait until the node shows up as connected.
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		list := reg.List()
@@ -96,7 +95,6 @@ func TestRegistryAndAgentEndToEnd(t *testing.T) {
 		}
 	}
 
-	// Auto-select single connected node when nodeID is "".
 	res, resolvedID, err := reg.Call(context.Background(), "", "exec", map[string]string{"command": "echo hello-node"}, 10*time.Second)
 	if err != nil {
 		t.Fatalf("exec failed: %v", err)
@@ -105,7 +103,6 @@ func TestRegistryAndAgentEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected exec result: resolved=%q res=%+v", resolvedID, res)
 	}
 
-	// File write, read, and list inside TempDir.
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "sub", "note.txt")
 	res, _, err = reg.Call(context.Background(), "", "file_write", map[string]any{"path": fp, "content": "alpha"}, 10*time.Second)
@@ -121,7 +118,6 @@ func TestRegistryAndAgentEndToEnd(t *testing.T) {
 		t.Fatalf("file_list failed: err=%v res=%+v", err, res)
 	}
 
-	// Update permissions live: remove PermExec, keep PermFiles.
 	agent.Configure(true, "MacBook Pro", []string{PermFiles})
 	deadline = time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -135,7 +131,6 @@ func TestRegistryAndAgentEndToEnd(t *testing.T) {
 		t.Fatalf("expected permission denial after removing PermExec")
 	}
 
-	// Disable node and confirm it immediately disconnects on the hub.
 	agent.Configure(false, "", nil)
 	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -231,7 +226,6 @@ func TestIntersectPermissionMode(t *testing.T) {
 		{"ask", "plan", "plan"},
 		{"plan", "auto", "plan"},
 		{"plan", "ask", "plan"},
-		// Legacy "edit" backward compatibility -> normalized to "ask".
 		{"auto", "edit", "ask"},
 		{"edit", "auto", "ask"},
 		{"edit", "ask", "ask"},
@@ -323,7 +317,6 @@ func TestWSHandshakeStreamingApprovalsAndCancel(t *testing.T) {
 					Text:      "follow-up:" + opts.Prompt,
 				}, nil
 			}
-			// Third turn blocks until cancelled.
 			<-ctx.Done()
 			return nil, ctx.Err()
 		},
@@ -363,13 +356,11 @@ func TestWSHandshakeStreamingApprovalsAndCancel(t *testing.T) {
 		t.Fatalf("unexpected advertised workspaces: %+v", info.Workspaces)
 	}
 
-	// Short RPC over WS still works.
 	rpcRes, _, err := reg.Call(context.Background(), "studio-1", "exec", map[string]string{"command": "echo ws-rpc"}, 5*time.Second)
 	if err != nil || !rpcRes.OK || !strings.Contains(rpcRes.Output, "ws-rpc") {
 		t.Fatalf("WS rpc_call failed: err=%v res=%+v", err, rpcRes)
 	}
 
-	// Streamed turn + Permission ceiling (auto -> ask) + Approval/Question round-trip + MCP env wiring.
 	var (
 		evMu   sync.Mutex
 		events []AgentEvent
@@ -380,7 +371,7 @@ func TestWSHandshakeStreamingApprovalsAndCancel(t *testing.T) {
 		BotID:          "coder",
 		BotName:        "Coder",
 		Harness:        "opencode",
-		PermissionMode: config.PermissionModeAuto, // must be clamped to "ask"
+		PermissionMode: config.PermissionModeAuto,
 		WorkspaceID:    "repo",
 		Workdir:        "sub",
 		Prompt:         "inspect repo",
@@ -457,7 +448,6 @@ func TestWSHandshakeStreamingApprovalsAndCancel(t *testing.T) {
 		t.Fatalf("expected chunk and tool_use events, got %+v", events)
 	}
 
-	// Path traversal outside authorized workspace must fail.
 	errCh := make(chan AgentEvent, 1)
 	if err := reg.StartAgentTask(context.Background(), "studio-1", AgentStartRequest{
 		TaskID:      "task-escape",
@@ -487,7 +477,6 @@ func TestWSHandshakeStreamingApprovalsAndCancel(t *testing.T) {
 		t.Fatal("timed out waiting for path traversal error event")
 	}
 
-	// Follow-up agent_send reuses task-1 sessionId.
 	if err := reg.SendAgentTask(context.Background(), "studio-1", AgentSendRequest{
 		TaskID: "task-1",
 		Prompt: "continue",
@@ -506,7 +495,6 @@ func TestWSHandshakeStreamingApprovalsAndCancel(t *testing.T) {
 		t.Fatalf("expected second turn to reuse remote-sess-1, got %q", secondTurnSession)
 	}
 
-	// agent_cancel interrupts an in-flight turn cleanly.
 	cancelCh := make(chan AgentEvent, 1)
 	doneCh2 := make(chan AgentEvent, 1)
 	if err := reg.StartAgentTask(context.Background(), "studio-1", AgentStartRequest{
@@ -558,7 +546,7 @@ func TestPermAgentDenial(t *testing.T) {
 	agent := NewAgent(AgentOptions{
 		NodeID:      "no-agent",
 		BaseURL:     srv.URL,
-		Permissions: []string{PermFiles, PermExec}, // PermAgent omitted
+		Permissions: []string{PermFiles, PermExec},
 		Enabled:     true,
 	})
 	defer agent.Close()
@@ -594,10 +582,9 @@ func TestWSDisconnectGracePeriodReconnectAndExpiry(t *testing.T) {
 		},
 	})
 
-	// Hold server-side WS connections so the test can drop a connection abruptly.
 	var (
-		connMu    sync.Mutex
-		lastWS    *websocket.Conn
+		connMu sync.Mutex
+		lastWS *websocket.Conn
 	)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/nodes/ws", func(w http.ResponseWriter, r *http.Request) {
@@ -644,9 +631,8 @@ func TestWSDisconnectGracePeriodReconnectAndExpiry(t *testing.T) {
 		info, ok := reg.Get("grace-node")
 		return ok && info.Connected
 	}, "grace-node connected")
-	<-reconnCh // initial hello
+	<-reconnCh
 
-	// Part 1: Drop connection while task is active -> enters grace, reconnects, and task finishes cleanly.
 	doneCh := make(chan AgentEvent, 1)
 	if err := reg.StartAgentTask(context.Background(), "grace-node", AgentStartRequest{
 		TaskID:  "grace-task-1",
@@ -679,7 +665,6 @@ func TestWSDisconnectGracePeriodReconnectAndExpiry(t *testing.T) {
 		return ok && info.Connected && info.Reconnecting
 	}, "grace-node in grace period")
 
-	// Wake agent immediately so it reconnects well before the 300ms grace period expires.
 	select {
 	case agent.wakeCh <- struct{}{}:
 	default:
@@ -704,7 +689,6 @@ func TestWSDisconnectGracePeriodReconnectAndExpiry(t *testing.T) {
 		t.Fatal("timed out waiting for resumed task completion")
 	}
 
-	// Part 2: Drop connection while task is active and DO NOT reconnect -> grace expires -> OnNodeOffline fires.
 	reg.SetDisconnectGracePeriod(120 * time.Millisecond)
 	unblock2 := make(chan struct{})
 	defer close(unblock2)
@@ -741,8 +725,6 @@ func TestWSDisconnectGracePeriodReconnectAndExpiry(t *testing.T) {
 		return len(agent.activeTaskIDs()) == 1
 	}, "second task running on node")
 
-	// Close agent cleanly? No, disable reconnect by closing loop via Configure? Wait: Configure(false) sends disconnect!
-	// Instead, point agent to dead server or close server after closing ws? Closing srv shuts down new dials cleanly!
 	connMu.Lock()
 	secondConn := lastWS
 	connMu.Unlock()
@@ -772,4 +754,3 @@ func TestWSDisconnectGracePeriodReconnectAndExpiry(t *testing.T) {
 		t.Fatalf("expected grace-node offline after grace expiry, got %+v", info)
 	}
 }
-

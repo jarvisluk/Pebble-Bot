@@ -61,9 +61,6 @@ func extractBearerOrCookieToken(r *http.Request) string {
 	return got
 }
 
-// authenticateRequest verifies credentials for r and checks route-level scope
-// constraints. On failure, status is 401 (missing/invalid/device-scope denied)
-// or 403 (scoped bot/task/computer_use token forbidden on this route).
 func (s *HTTPServer) authenticateRequest(r *http.Request, tunneled bool) (authPrincipal, int, bool) {
 	got := extractBearerOrCookieToken(r)
 
@@ -219,9 +216,6 @@ func ensureCoordinatorScoped(w http.ResponseWriter, r *http.Request, action stri
 	return true
 }
 
-// effectiveCallerBotID returns the server-verified BotID when the request is
-// authenticated with a hub-issued scoped token, ignoring any client-supplied
-// callerBotId. Admin/UI callers continue to use supplied.
 func (s *HTTPServer) effectiveCallerBotID(r *http.Request, supplied string) string {
 	p := authPrincipalFromRequest(r)
 	if p.Kind == principalScoped && p.BotID != "" {
@@ -317,9 +311,6 @@ func isNodeCallRoute(method, reqPath string) bool {
 	return ok
 }
 
-// allowedComputerUseNodeAndSlot resolves the remote execution node ID (and
-// optional virtual slot) authorized for a computer_use scoped token bound to
-// deviceID. Empty, local, or host-group targets return ("", "").
 func allowedComputerUseNodeAndSlot(deviceID, selfHostID string) (string, string) {
 	raw := strings.TrimSpace(deviceID)
 	if raw == "" {
@@ -352,7 +343,6 @@ func splitBotRoute(reqPath string) (botID string, rest []string, ok bool) {
 func isMCPRoute(method, reqPath string) bool {
 	p := cleanAPIPath(reqPath)
 
-	// /api/bots and /api/bots/{id}/... (explicit method + path allowlist; NO create/PATCH/DELETE bot)
 	if p == "/api/bots" {
 		return method == http.MethodGet
 	}
@@ -394,7 +384,6 @@ func isMCPRoute(method, reqPath string) bool {
 		}
 	}
 
-	// /api/tasks/{taskId}...
 	if strings.HasPrefix(p, "/api/tasks/") {
 		parts := strings.Split(strings.TrimPrefix(p, "/api/tasks/"), "/")
 		if len(parts) == 1 && isSingleSegment(parts[0]) {
@@ -413,7 +402,6 @@ func isMCPRoute(method, reqPath string) bool {
 		return false
 	}
 
-	// /api/ripples and /api/ripples/{rippleId}...
 	if p == "/api/ripples" {
 		return method == http.MethodGet
 	}
@@ -445,7 +433,6 @@ func isMCPRoute(method, reqPath string) bool {
 		return false
 	}
 
-	// /api/sessions and /api/history
 	if p == "/api/sessions" || p == "/api/history" {
 		return method == http.MethodGet
 	}
@@ -454,7 +441,6 @@ func isMCPRoute(method, reqPath string) bool {
 		return method == http.MethodGet && isSingleSegment(seg)
 	}
 
-	// /api/memory (data operations only; excludes local-embed, dream, reindex, import)
 	if p == "/api/memory" {
 		return method == http.MethodGet || method == http.MethodPost
 	}
@@ -476,7 +462,6 @@ func isMCPRoute(method, reqPath string) bool {
 		return method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete
 	}
 
-	// /api/media/{id} and /api/media/{id}/ticket
 	if strings.HasPrefix(p, "/api/media/") {
 		parts := strings.Split(strings.TrimPrefix(p, "/api/media/"), "/")
 		if len(parts) == 1 && isSingleSegment(parts[0]) {
@@ -517,14 +502,10 @@ func deviceTokenAllowsRequest(scopes []string, method, reqPath string) bool {
 	return false
 }
 
-// isCoordinatorOnlyScopedRoute reports routes that sub-bot/worker scoped tokens
-// (p.TaskID != "") are never permitted to call.
 func isCoordinatorOnlyScopedRoute(method, cp string) bool {
-	// POST /api/bots/{id}/ripples
 	if _, rest, ok := splitBotRoute(cp); ok && len(rest) == 1 && rest[0] == "ripples" && method == http.MethodPost {
 		return true
 	}
-	// /api/ripples/{rippleId}...
 	if strings.HasPrefix(cp, "/api/ripples/") {
 		parts := strings.Split(strings.TrimPrefix(cp, "/api/ripples/"), "/")
 		if len(parts) == 1 && isSingleSegment(parts[0]) && method == http.MethodPatch {
@@ -540,7 +521,6 @@ func isCoordinatorOnlyScopedRoute(method, cp string) bool {
 			}
 		}
 	}
-	// /api/tasks/{taskId}...
 	if strings.HasPrefix(cp, "/api/tasks/") {
 		parts := strings.Split(strings.TrimPrefix(cp, "/api/tasks/"), "/")
 		if len(parts) == 1 && isSingleSegment(parts[0]) && method == http.MethodPatch {
@@ -553,7 +533,6 @@ func isCoordinatorOnlyScopedRoute(method, cp string) bool {
 			}
 		}
 	}
-	// /api/worktrees...
 	if cp == "/api/worktrees" || cp == "/api/worktrees/prune" || strings.HasPrefix(cp, "/api/worktrees/") {
 		return true
 	}
@@ -563,8 +542,6 @@ func isCoordinatorOnlyScopedRoute(method, cp string) bool {
 func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 	cp := cleanAPIPath(reqPath)
 
-	// computer_use workers are strictly restricted to their bound remote device's
-	// exec/file calls (further action-filtered in handleNodeCall) and takeover requests.
 	if strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
 		if cp == "/api/desktop/takeover/request" && method == http.MethodPost {
 			return true
@@ -580,8 +557,6 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 		return targetNode == allowedNode || targetNode == "_default"
 	}
 
-	// Sub-bot/worker scoped tokens (p.TaskID != "") cannot invoke coordinator-only
-	// destructive/orchestration/worktree routes.
 	if p.TaskID != "" && isCoordinatorOnlyScopedRoute(method, cp) {
 		return false
 	}
@@ -590,7 +565,6 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 		return true
 	}
 
-	// Worktree inventory and GC endpoints for coordinator bot sessions (bot-scoped in handlers).
 	if p.TaskID == "" {
 		if cp == "/api/worktrees" && method == http.MethodGet {
 			return true
@@ -603,7 +577,6 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 		}
 	}
 
-	// Self-bot routine management for bot/CLI sessions.
 	if botID, rest, ok := splitBotRoute(cp); ok && p.BotID != "" && botID == p.BotID && len(rest) >= 1 && rest[0] == "routines" {
 		if len(rest) == 1 && method == http.MethodPost {
 			return true
@@ -616,7 +589,6 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 		}
 	}
 
-	// Task update, rollback, and land for bot/MCP sessions (ownership verified in handlers).
 	if strings.HasPrefix(cp, "/api/tasks/") {
 		parts := strings.Split(strings.TrimPrefix(cp, "/api/tasks/"), "/")
 		if len(parts) == 1 && isSingleSegment(parts[0]) && method == http.MethodPatch {
@@ -627,7 +599,6 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 		}
 	}
 
-	// Coordinator approval endpoints (server-side verified in handleApprovalReply).
 	if cp == "/api/approvals" && method == http.MethodGet {
 		return true
 	}
@@ -638,7 +609,6 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 		}
 	}
 
-	// Node list / call and desktop read / task / takeover for bot MCP tools.
 	if cp == "/api/nodes" && method == http.MethodGet {
 		return true
 	}

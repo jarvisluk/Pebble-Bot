@@ -33,7 +33,6 @@ const (
 	restartNotifyGrace = 150 * time.Millisecond
 )
 
-// DrainStatus describes in-flight work the hub is waiting on before restarting.
 type DrainStatus struct {
 	ActiveTurns   int    `json:"activeTurns"`
 	QueuedTurns   int    `json:"queuedTurns"`
@@ -43,12 +42,10 @@ type DrainStatus struct {
 	IdleSeconds   int    `json:"idleSeconds,omitempty"`
 }
 
-// Total returns active turns + queued turns + active tasks.
 func (d DrainStatus) Total() int {
 	return d.ActiveTurns + d.QueuedTurns + d.ActiveTasks
 }
 
-// DrainHooks connects Manager's L1 self-update flow to the Hub's graceful drain gate.
 type DrainHooks struct {
 	BeginDrain  func(reason string) DrainStatus
 	EndDrain    func()
@@ -56,7 +53,6 @@ type DrainHooks struct {
 	WaitIdle    func(ctx context.Context, quiet time.Duration, onChange func(DrainStatus)) error
 }
 
-// ApplyOptions configures Manager.StartApply / Manager.ApplySync.
 type ApplyOptions struct {
 	Version         string
 	Channel         string
@@ -86,7 +82,6 @@ func (o ApplyOptions) effectiveIdleWait() (time.Duration, int) {
 	return 0, 0
 }
 
-// IsApplyingState reports whether state is an active self-update lifecycle stage.
 func IsApplyingState(state string) bool {
 	switch state {
 	case StateDownloading, StateVerifying, StateWaitingIdle, StateDraining, StateRestarting:
@@ -96,9 +91,6 @@ func IsApplyingState(state string) bool {
 	}
 }
 
-// lockForApply acquires m.mu after superseding any armed waiting_idle update.
-// If another applying stage is active, it unlocks m.mu and returns (snap, true).
-// When busy is false, m.mu remains locked for the caller.
 func (m *Manager) lockForApply() (Status, bool) {
 	for {
 		m.mu.Lock()
@@ -111,7 +103,6 @@ func (m *Manager) lockForApply() (Status, bool) {
 				select {
 				case <-prevDone:
 				case <-time.After(3 * time.Second):
-					// Previous waiting_idle goroutine did not exit promptly; report busy rather than overlapping.
 					return m.Status(), true
 				}
 			}
@@ -126,11 +117,6 @@ func (m *Manager) lockForApply() (Status, bool) {
 	}
 }
 
-// StartApply validates the installation target and starts an asynchronous L1
-// self-update (download/local-stage -> verify -> optional idle wait -> graceful
-// drain -> atomic swap -> restart).
-// When the current version is already up to date (and !opts.Force and no
-// opts.LocalPath), it returns the current Status with no error.
 func (m *Manager) StartApply(ctx context.Context, opts ApplyOptions) (Status, error) {
 	if ch := strings.ToLower(strings.TrimSpace(opts.Channel)); ch != "" && ch != ChannelStable && ch != ChannelPrerelease {
 		return m.Status(), fmt.Errorf("invalid update channel %q (expected stable or prerelease)", opts.Channel)
@@ -164,9 +150,6 @@ func (m *Manager) StartApply(ctx context.Context, opts ApplyOptions) (Status, er
 		return snap, &CheckError{Code: code, Message: msg}
 	}
 
-	// Local artifact mode: stage and verify synchronously before arming so callers
-	// (including Pebble bots) get immediate validation errors without disturbing
-	// any existing waiting_idle update.
 	if localPath != "" {
 		skipCodesign := m.skipCodesignVerify
 		policy := m.codesignPolicy
@@ -177,7 +160,6 @@ func (m *Manager) StartApply(ctx context.Context, opts ApplyOptions) (Status, er
 			return m.Status(), err
 		}
 
-		// Supersede any previously armed waiting_idle update cleanly.
 		if busySnap, busy := m.lockForApply(); busy {
 			cleanupStagedArtifact(stageDir, stagedPath)
 			return busySnap, &CheckError{Code: ErrCodeBusy, Message: "an update is already in progress"}
@@ -301,7 +283,6 @@ func (m *Manager) StartApply(ctx context.Context, opts ApplyOptions) (Status, er
 		}
 	}
 
-	// Supersede any previously armed waiting_idle update before starting a new download.
 	if busySnap, busy := m.lockForApply(); busy {
 		return busySnap, &CheckError{Code: ErrCodeBusy, Message: "an update is already in progress"}
 	}
@@ -327,7 +308,6 @@ func (m *Manager) StartApply(ctx context.Context, opts ApplyOptions) (Status, er
 	return snap, nil
 }
 
-// ApplySync starts an update and blocks until completion, cancellation, or error.
 func (m *Manager) ApplySync(ctx context.Context, opts ApplyOptions) (Status, error) {
 	st, err := m.StartApply(ctx, opts)
 	if err != nil {
@@ -364,8 +344,6 @@ func (m *Manager) ApplySync(ctx context.Context, opts ApplyOptions) (Status, err
 	return finalSt, applyErr
 }
 
-// CancelApply cancels an in-progress download, verification, or drain phase and
-// restores normal hub operation without interrupting any running work.
 func (m *Manager) CancelApply() (Status, error) {
 	m.mu.Lock()
 	if m.state == StateRestarting {
@@ -489,7 +467,6 @@ func (m *Manager) runApply(
 
 	repo := m.checker.effectiveRepo()
 
-	// 1. Download SHA256SUMS.txt and resolve matching asset.
 	sumsRaw, err := m.checker.fetchReleaseAssetBytes(ctx, client, repo, targetTag, "SHA256SUMS.txt", maxSumsBytes)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -509,7 +486,6 @@ func (m *Manager) runApply(
 		return
 	}
 
-	// 2. Stream-download release archive while computing SHA-256.
 	tmpFile, err := os.CreateTemp("", "pebble-release-*")
 	if err != nil {
 		m.failApply(id, &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}, false)
@@ -540,7 +516,6 @@ func (m *Manager) runApply(
 		return
 	}
 
-	// 3. Verify checksum, extract to staging location on target filesystem, and validate binary/signature.
 	m.mu.Lock()
 	if m.applyID != id {
 		m.mu.Unlock()
@@ -602,8 +577,6 @@ func (m *Manager) finishStagedApply(
 	draining := alreadyDraining
 	idleWait, idleSec := opts.effectiveIdleWait()
 
-	// 4a. Optional idle-wait phase: allow normal traffic until the hub stays
-	// continuously idle for idleWait, then atomically acquire the drain gate.
 	if !draining && !opts.NoRestart && idleWait > 0 && m.drainHooks != nil && m.drainHooks.WaitIdle != nil {
 		waitCtx := ctx
 		var waitCancel context.CancelFunc
@@ -670,7 +643,6 @@ func (m *Manager) finishStagedApply(
 			if m.drainHooks.BeginDrain != nil {
 				act := m.drainHooks.BeginDrain("update")
 				if act.Total() > 0 || act.PendingInputs > 0 {
-					// Activity arrived right at the boundary; release gate and keep waiting.
 					if m.drainHooks.EndDrain != nil {
 						m.drainHooks.EndDrain()
 					}
@@ -697,7 +669,6 @@ func (m *Manager) finishStagedApply(
 		}
 	}
 
-	// 4b. L1 graceful drain: wait for all in-flight turns & tasks to finish without interrupting them.
 	if !opts.NoRestart && m.drainHooks != nil && m.drainHooks.BeginDrain != nil {
 		if !draining {
 			initDrain := m.drainHooks.BeginDrain("update")
@@ -760,14 +731,12 @@ func (m *Manager) finishStagedApply(
 		}
 	}
 
-	// Final cancellation check before entering point-of-no-return swap + restart.
 	if ctx.Err() != nil {
 		cleanupStaged()
 		m.cancelApplyCleanup(id, draining)
 		return
 	}
 
-	// Refuse to enter StateRestarting or swap when restart is required but no restart hook is wired.
 	if !opts.NoRestart && m.onRestart == nil {
 		cleanupStaged()
 		m.failApply(id, &CheckError{
@@ -777,7 +746,6 @@ func (m *Manager) finishStagedApply(
 		return
 	}
 
-	// 5. Point of no return: mark restarting and swap into place.
 	m.mu.Lock()
 	if m.applyID != id {
 		m.mu.Unlock()

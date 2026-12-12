@@ -339,7 +339,6 @@ private func decodeQRPayloads(from data: Data?) -> [String] {
         }
     }
 
-    // 1. Primary: Vision barcode detection
     let request = VNDetectBarcodesRequest()
     request.symbologies = [.qr]
     let handler = VNImageRequestHandler(data: data, options: [:])
@@ -352,7 +351,6 @@ private func decodeQRPayloads(from data: Data?) -> [String] {
         return results
     }
 
-    // 2. Fallback: CoreImage CIDetector
     guard let ciImage = CIImage(data: data, options: [.applyOrientationProperty: true]),
           let detector = CIDetector(
               ofType: CIDetectorTypeQRCode,
@@ -371,7 +369,6 @@ private func decodeQRPayloads(from data: Data?) -> [String] {
         return results
     }
 
-    // 3. Transparent PNG fallback: composite over white background
     let white = CIImage(color: .white).cropped(to: ciImage.extent)
     let composited = ciImage.composited(over: white)
     for feature in detector.features(in: composited) {

@@ -13,8 +13,6 @@ import (
 	"bot-hub/internal/pebbleapi"
 )
 
-// --- routine ---
-
 type routineFlagValues struct {
 	botID              *string
 	id                 *string

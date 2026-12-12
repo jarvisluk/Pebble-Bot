@@ -628,7 +628,6 @@ struct HubSplitLeadingToolbar<First: View, Second: View, Third: View>: ToolbarCo
             }
         }
         #elseif os(macOS)
-        // 与右侧工具栏按钮一致：使用系统工具栏玻璃样式，不自定义 `.glass` 圆形按钮。
         ToolbarItem(placement: .navigation) {
             first()
         }
@@ -650,9 +649,6 @@ struct HubSplitLeadingToolbar<First: View, Second: View, Third: View>: ToolbarCo
     }
 }
 
-/// Toolbar-safe dropdown menu trigger that displays a rasterized avatar + title reliably on both macOS and iOS.
-/// On macOS, SwiftUI toolbar `Menu` converts its label into an `NSToolbarItem` and ignores custom `Canvas` views,
-/// so passing a pre-rendered `PlatformImage` via `Label` + `.titleAndIcon` keeps the colored avatar intact.
 struct HubToolbarImageMenu<MenuContent: View>: View {
     let title: String
     let image: PlatformImage?
@@ -795,7 +791,6 @@ extension View {
         }
     }
 
-    /// 跟踪剪贴板是否含可粘贴的图片/文件（macOS 轮询 changeCount，iOS 仅在前台激活时刷新）。
     func hubTrackPasteboardAttachments(_ hasAttachments: Binding<Bool>) -> some View {
         #if canImport(AppKit)
         self.modifier(MacPasteboardTracker(has: hasAttachments))
@@ -1063,8 +1058,6 @@ var platformInspectorUsesWindowToolbarTitle: Bool {
 }
 
 extension View {
-    /// macOS 原生 `.inspector` 顶栏标题：触发系统 `inspectorTrackingSeparator`，
-    /// 使聊天栏标题居中、右上角按钮被侧边面板顶走，并让工作区标题与顶栏齐平。
     @ViewBuilder
     func hubInspectorToolbarTitle(_ title: String) -> some View {
         #if os(macOS)
@@ -1080,7 +1073,6 @@ extension View {
         #endif
     }
 
-    /// 全端（macOS / iPadOS / iOS）统一使用原生 `.inspector`，使 macOS 标题栏自动推开按钮并居中聊天标题。
     @ViewBuilder
     func hubSplitInspector<Panel: View>(isPresented: Binding<Bool>, @ViewBuilder panel: @escaping () -> Panel) -> some View {
         self.inspector(isPresented: isPresented, content: panel)
@@ -1367,14 +1359,11 @@ extension Notification.Name {
     static let hubOpenUnboxPermissions = Notification.Name("pebble.openUnboxPermissions")
 }
 
-/// Triggers native Touch ID / Face ID / Apple Watch / device passcode verification
-/// before sensitive cluster membership changes (adding or removing hosts).
 @MainActor
 func platformAuthenticateLocal(reason: String) async -> Bool {
     let ctx = LAContext()
     var err: NSError?
     guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else {
-        // Fallback if simulator or device has no passcode configured.
         return true
     }
     return await withCheckedContinuation { cont in
@@ -1438,8 +1427,6 @@ func platformRelaunchPebbleApp() {
     #endif
 }
 
-// MARK: - Composer native text view (paste image/file interception)
-
 let hubComposerMaxInputHeight: CGFloat = {
     #if canImport(AppKit)
     return 132
@@ -1448,8 +1435,6 @@ let hubComposerMaxInputHeight: CGFloat = {
     #endif
 }()
 
-/// 原生输入框包装：拦截图片/文件粘贴进入附件管线；macOS Enter 发送、Shift+Enter 换行；
-/// 完整覆盖输入区顶部与左右内边距作为原生文本热区，并安全处理 IME 组字与光标定位。
 struct HubComposerTextView: View {
     @Binding var text: String
     var placeholder: String
@@ -1637,7 +1622,6 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
         textView.textContainerInset = NSSize(width: 16, height: 12)
         textView.textContainer?.lineFragmentPadding = 0
         textView.autoresizingMask = [.width]
-        // 不吞文件/图片拖拽，让外层 onDrop 接管
         textView.unregisterDraggedTypes()
         scrollView.unregisterDraggedTypes()
         scrollView.documentView = textView
@@ -1946,8 +1930,6 @@ private struct IOSPasteboardTracker: ViewModifier {
 }
 #endif
 
-// MARK: - Drop / pasteboard attachment resolution
-
 private let hubWebNativeImageMIMEs: Set<String> = [
     "image/png",
     "image/jpeg",
@@ -1955,7 +1937,6 @@ private let hubWebNativeImageMIMEs: Set<String> = [
     "image/webp",
 ]
 
-/// 将 HEIC / TIFF / BMP 等非 Web 原生图片格式转换为 PNG，避免后端将其降级为普通文件附件。
 func hubNormalizeWebImageData(_ data: Data, filename: String, mimeType: String) -> (data: Data, filename: String, mimeType: String) {
     let lower = mimeType.lowercased()
     if hubWebNativeImageMIMEs.contains(lower) {

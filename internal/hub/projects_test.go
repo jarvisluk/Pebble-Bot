@@ -57,7 +57,6 @@ func TestHubProjectCRUDAttachUpstreamMirrorAndOfflineInspection(t *testing.T) {
 		cfg.Node = &config.NodeConfig{ID: "hub-main", Name: "Hub Main"}
 	})
 
-	// Create an upstream bare repository simulating GitHub.
 	upstreamBare := filepath.Join(tmp, "github-upstream.git")
 	if err := os.MkdirAll(upstreamBare, 0o755); err != nil {
 		t.Fatal(err)
@@ -69,7 +68,6 @@ func TestHubProjectCRUDAttachUpstreamMirrorAndOfflineInspection(t *testing.T) {
 	runHubTestGit(t, localRepo, "remote", "add", "origin", upstreamBare)
 	runHubTestGit(t, localRepo, "push", "-u", "origin", "main")
 
-	// Create project with initial local mount: should capture origin as upstream.url without mutating origin.
 	view, err := h.AddProject(context.Background(), ProjectCreateRequest{
 		ID:   "pebble-demo",
 		Name: "Pebble Demo",
@@ -91,7 +89,6 @@ func TestHubProjectCRUDAttachUpstreamMirrorAndOfflineInspection(t *testing.T) {
 		t.Fatalf("origin remote was mutated: %q", origin)
 	}
 
-	// Unrelated repo must be rejected with ErrRootCommitMismatch.
 	unrelatedRepo := filepath.Join(tmp, "unrelated")
 	initHubTestRepo(t, unrelatedRepo, "other.txt", "different history\n")
 	if _, err := h.AttachProject(context.Background(), "pebble-demo", ProjectAttachRequest{
@@ -101,7 +98,6 @@ func TestHubProjectCRUDAttachUpstreamMirrorAndOfflineInspection(t *testing.T) {
 		t.Fatalf("expected ErrRootCommitMismatch, got %v", err)
 	}
 
-	// Push an upstream-only commit directly to upstreamBare and trigger SyncProject.
 	upWork := filepath.Join(tmp, "up-work")
 	runHubTestGit(t, tmp, "clone", upstreamBare, upWork)
 	if err := os.WriteFile(filepath.Join(upWork, "upstream.txt"), []byte("from github\n"), 0o644); err != nil {
@@ -124,7 +120,6 @@ func TestHubProjectCRUDAttachUpstreamMirrorAndOfflineInspection(t *testing.T) {
 		t.Fatalf("expected upstream mirror fetch changed=true, got %+v", syncResp.Upstream)
 	}
 
-	// Verify offline inspection (status, log, diff) works directly from Hub bare mirror.
 	st, err := h.GetProjectStatus(context.Background(), "pebble-demo")
 	if err != nil {
 		t.Fatalf("GetProjectStatus failed: %v", err)
@@ -141,7 +136,6 @@ func TestHubProjectCRUDAttachUpstreamMirrorAndOfflineInspection(t *testing.T) {
 		t.Fatalf("GetProjectDiff unexpected: res=%+v err=%v", diffRes, err)
 	}
 
-	// Verify UpdateProject updates description and RemoveProject deletes mirror cleanly.
 	desc := "Updated project"
 	upd, err := h.UpdateProject(context.Background(), "pebble-demo", ProjectUpdateRequest{Description: &desc})
 	if err != nil || upd.Config.Description != desc {
@@ -158,7 +152,6 @@ func TestHubProjectCRUDAttachUpstreamMirrorAndOfflineInspection(t *testing.T) {
 func TestHubPeriodicUpstreamFetchAndStandbyMirrorSync(t *testing.T) {
 	tmp := t.TempDir()
 
-	// Primary hub with a 1-second upstream mirror fetch interval.
 	h1, _ := newTaskTestHub(t, &taskTestHarness{kind: "fake"}, func(cfg *config.HubConfig) {
 		cfg.Node = &config.NodeConfig{ID: "hub-primary"}
 	})
@@ -184,7 +177,6 @@ func TestHubPeriodicUpstreamFetchAndStandbyMirrorSync(t *testing.T) {
 		t.Fatalf("AddProject failed: %v", err)
 	}
 
-	// Push v2 directly to upstream; background loop on h1 should fetch it automatically into refs/upstream/*.
 	if err := os.WriteFile(filepath.Join(seed, "f.txt"), []byte("v2\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +190,6 @@ func TestHubPeriodicUpstreamFetchAndStandbyMirrorSync(t *testing.T) {
 		return err == nil && st.Upstream != nil && len(st.Upstream.Branches) > 0 && st.Upstream.Branches[0].SHA == v2SHA
 	}, "periodic upstream mirror fetch")
 
-	// Standby Hub mirrors bare repo from primary over Smart HTTP with ephemeral Bearer token.
 	const peerTok = "standby-secret-token"
 	gitHandler := project.NewSmartHTTPHandler(project.SmartHTTPOptions{
 		Mirrors:    h1.Mirrors(),
@@ -227,7 +218,6 @@ func TestHubPeriodicUpstreamFetchAndStandbyMirrorSync(t *testing.T) {
 	if err != nil || st2.Upstream == nil || len(st2.Upstream.Branches) == 0 || st2.Upstream.Branches[0].SHA != v2SHA {
 		t.Fatalf("expected standby mirror to have v2SHA=%s, got %+v", v2SHA, st2)
 	}
-	// Verify peerTok was never written into standby bare mirror config.
 	mirrorPath, _ := h2.Mirrors().MirrorPath("periodic-proj")
 	mirrorCfg, _ := os.ReadFile(filepath.Join(mirrorPath, "config"))
 	if strings.Contains(string(mirrorCfg), peerTok) {
@@ -248,7 +238,6 @@ func TestSpawnTaskAndRippleWithProjectAndFromRef(t *testing.T) {
 			if err == nil {
 				gotWorkdirContent = strings.TrimSpace(string(b))
 			}
-			// Make a commit inside the isolated worktree so post-task sync pushes it back to the relay!
 			if err := os.WriteFile(filepath.Join(opts.Bot.Workspace, "task-out.txt"), []byte("created by task\n"), 0o644); err != nil {
 				return nil, err
 			}
@@ -262,7 +251,6 @@ func TestSpawnTaskAndRippleWithProjectAndFromRef(t *testing.T) {
 		cfg.Bots[0].PermissionMode = config.PermissionModeAuto
 	})
 
-	// Seed shared base commit in local Hub repo and peer node repo.
 	hubRepo := filepath.Join(tmp, "hub-checkout")
 	initHubTestRepo(t, hubRepo, "base.txt", "base\n")
 
@@ -276,8 +264,6 @@ func TestSpawnTaskAndRippleWithProjectAndFromRef(t *testing.T) {
 		t.Fatalf("AddProject failed: %v", err)
 	}
 
-	// Simulate remote peer node "macbook" cloning hubRepo, creating feat/cross-node branch,
-	// and connecting over WS + Smart HTTP so SpawnTask triggers pre-push from macbook!
 	peerRepo := filepath.Join(tmp, "macbook-checkout")
 	runHubTestGit(t, tmp, "clone", hubRepo, peerRepo)
 	runHubTestGit(t, peerRepo, "checkout", "-b", "feat/cross-node")
@@ -288,7 +274,6 @@ func TestSpawnTaskAndRippleWithProjectAndFromRef(t *testing.T) {
 	runHubTestGit(t, peerRepo, "commit", "-m", "macbook feature commit")
 	macFeatureSHA := runHubTestGit(t, peerRepo, "rev-parse", "HEAD")
 
-	// Serve both /api/nodes/ws and /api/git/ for macbook Agent.
 	gitHTTP := project.NewSmartHTTPHandler(project.SmartHTTPOptions{
 		Mirrors:    h.Mirrors(),
 		PathPrefix: "/api/git/",
@@ -312,9 +297,6 @@ func TestSpawnTaskAndRippleWithProjectAndFromRef(t *testing.T) {
 		return ok && info.Connected && len(info.Workspaces) == 1
 	}, "macbook connected with bound workspace")
 
-	// Spawn a worktree task on Hub referencing macbook/feat/cross-node via --project + --from-ref!
-	// Note: macbook has NOT pushed feat/cross-node yet; SpawnTask should pre-push macbook,
-	// fetch onto hubRepo, and start the worktree at macFeatureSHA!
 	task, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:     h.cfg.Bots[0].ID,
 		Prompt:    "build on macbook feature",
@@ -346,7 +328,6 @@ func TestSpawnTaskAndRippleWithProjectAndFromRef(t *testing.T) {
 		t.Fatalf("expected worktree seeded from macbook feature branch, got %q", gotWorkdirContent)
 	}
 
-	// Verify post-task best-effort push synced the new task worktree branch to the Hub mirror!
 	waitForHubCondition(t, 5*time.Second, func() bool {
 		st, err := h.GetProjectStatus(context.Background(), "sync-proj")
 		if err != nil {
@@ -365,7 +346,6 @@ func TestSpawnTaskAndRippleWithProjectAndFromRef(t *testing.T) {
 		return false
 	}, "post-task sync push of worktree branch to mirror")
 
-	// Also verify Ripple AddRippleMembers forwards ProjectID and FromRef.
 	rip, err := h.CreateRipple(context.Background(), RippleCreateRequest{
 		BotID: h.cfg.Bots[0].ID,
 		Goal:  "verify ripple project ref",
@@ -416,7 +396,6 @@ func TestRemoteTaskReceivesPebbleProjectIDAndHubHardening(t *testing.T) {
 		cfg.Bots[0].PermissionMode = config.PermissionModeAuto
 	})
 
-	// 1. SyncProjectMirrorsFromPeer rejects non-HTTP(S) URLs, credentials, and query strings.
 	for _, badURL := range []string{
 		"file:///tmp/repo.git",
 		"/tmp/local/repo.git",
@@ -429,7 +408,6 @@ func TestRemoteTaskReceivesPebbleProjectIDAndHubHardening(t *testing.T) {
 		}
 	}
 
-	// 2. AttachProject and CheckoutProject reject ".." traversal segments on Hub-local paths.
 	if _, err := h.AddProject(context.Background(), ProjectCreateRequest{ID: "trav-proj"}); err != nil {
 		t.Fatalf("AddProject failed: %v", err)
 	}
@@ -437,7 +415,6 @@ func TestRemoteTaskReceivesPebbleProjectIDAndHubHardening(t *testing.T) {
 		NodeID: "local",
 		Path:   filepath.Join(tmp, "a", "..", "b"),
 	}); err == nil {
-		// Note: filepath.Join cleans ".."; test literal raw ".." segment directly.
 	}
 	if _, err := h.AttachProject(context.Background(), "trav-proj", ProjectAttachRequest{
 		NodeID: "local",
@@ -452,7 +429,6 @@ func TestRemoteTaskReceivesPebbleProjectIDAndHubHardening(t *testing.T) {
 		t.Fatal("expected CheckoutProject to reject '..' traversal segment")
 	}
 
-	// 3. Remote agent task with ProjectID receives PEBBLE_PROJECT_ID in ExtraEnv.
 	remoteRepo := filepath.Join(tmp, "remote-proj")
 	initHubTestRepo(t, remoteRepo, "r.txt", "remote\n")
 

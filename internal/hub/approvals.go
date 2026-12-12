@@ -13,7 +13,6 @@ import (
 	"time"
 )
 
-// PendingQuestion describes an interactive question card awaiting user input.
 type PendingQuestion struct {
 	ID        string                  `json:"id"`
 	BotID     string                  `json:"botId"`
@@ -30,7 +29,6 @@ type pendingQuestionEntry struct {
 	ch   chan harness.QuestionResponse
 }
 
-// PendingApproval describes a pending tool execution approval awaiting user decision.
 type PendingApproval struct {
 	ID        string                     `json:"id"`
 	BotID     string                     `json:"botId"`
@@ -52,11 +50,6 @@ type pendingApprovalEntry struct {
 	ch   chan harness.PermissionResponse
 }
 
-// isUserDirectSource reports whether a main-lane turn originated from a direct
-// user interaction (as opposed to automated/background wakeups such as routines,
-// webhooks, bot-to-bot calls, task wakes, or Ripple coordinator wakeups, which
-// intentionally record un-delivered raw text as role="internal" unless the bot
-// explicitly calls send_message).
 func isUserDirectSource(opts SendOptions) bool {
 	if opts.autoCompact || opts.FromBotID != "" {
 		return false
@@ -74,9 +67,6 @@ func isUserDirectSource(opts SendOptions) bool {
 	return true
 }
 
-// isInteractiveQuestionSource reports whether a main-lane turn may block on
-// interactive UI question or tool-approval cards. All background/automated
-// sources return false so unattended turns never hang waiting for human input.
 func isInteractiveQuestionSource(opts SendOptions) bool {
 	if !isUserDirectSource(opts) {
 		return false
@@ -111,7 +101,6 @@ func (h *Hub) listQuestionsLocked(botID string) []PendingQuestion {
 	return items
 }
 
-// ListQuestions returns all pending interactive question cards, optionally filtered by botID.
 func (h *Hub) ListQuestions(botID string) []PendingQuestion {
 	h.questionsMu.Lock()
 	defer h.questionsMu.Unlock()
@@ -126,12 +115,10 @@ func (h *Hub) broadcastQuestions(items []PendingQuestion) {
 	h.notifyDrainState()
 }
 
-// AskQuestion publishes a pending question card to connected clients and blocks until answered or cancelled.
 func (h *Hub) AskQuestion(ctx context.Context, bot config.BotConfig, req harness.QuestionRequest) (harness.QuestionResponse, error) {
 	return h.AskQuestionForTask(ctx, bot, "", "", req)
 }
 
-// AskQuestionForTask publishes a pending question card (optionally bound to a BotTask) and blocks until answered or cancelled.
 func (h *Hub) AskQuestionForTask(ctx context.Context, bot config.BotConfig, taskID, deviceID string, req harness.QuestionRequest) (harness.QuestionResponse, error) {
 	taskID = strings.TrimSpace(taskID)
 	deviceID = strings.TrimSpace(deviceID)
@@ -196,7 +183,6 @@ func (h *Hub) AskQuestionForTask(ctx context.Context, bot config.BotConfig, task
 	}
 }
 
-// CancelQuestionsByBot cancels and removes pending questions for botID (or all bots when botID == "").
 func (h *Hub) CancelQuestionsByBot(botID string) int {
 	botID = strings.TrimSpace(botID)
 	h.questionsMu.Lock()
@@ -221,7 +207,6 @@ func (h *Hub) CancelQuestionsByBot(botID string) int {
 	return len(cancelled)
 }
 
-// CancelQuestionsByTask cancels and removes any pending questions bound to taskID.
 func (h *Hub) CancelQuestionsByTask(taskID string) int {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
@@ -249,7 +234,6 @@ func (h *Hub) CancelQuestionsByTask(taskID string) int {
 	return len(cancelled)
 }
 
-// AnswerQuestion delivers a user's response (or cancellation) to a pending question card.
 func (h *Hub) AnswerQuestion(id string, answers map[string]any, cancelled bool, message string) ([]PendingQuestion, error) {
 	h.questionsMu.Lock()
 	entry, ok := h.questions[id]
@@ -326,7 +310,6 @@ func (h *Hub) listApprovalsLocked(botID string) []PendingApproval {
 	return items
 }
 
-// ListApprovals returns all pending tool approval cards, optionally filtered by botID.
 func (h *Hub) ListApprovals(botID string) []PendingApproval {
 	h.approvalsMu.Lock()
 	defer h.approvalsMu.Unlock()
@@ -352,9 +335,6 @@ func approvalAllowKey(req harness.PermissionRequest) string {
 	return name
 }
 
-// scopedApprovalAllowKey scopes sessionAllow keys by (deviceID, taskScope, tool)
-// so approving a tool in one task or on one device never silently auto-approves
-// it on another device, another task, or the bot's main lane.
 func scopedApprovalAllowKey(taskID, deviceID string, req harness.PermissionRequest) string {
 	dev := strings.TrimSpace(deviceID)
 	if dev == "" || strings.EqualFold(dev, "local") {
@@ -423,7 +403,6 @@ func (h *Hub) clearTaskSessionAllow(botID, taskID string) {
 	h.allowlistMu.Unlock()
 }
 
-// CancelApprovalsByTask cancels and removes all pending approvals bound to taskID.
 func (h *Hub) CancelApprovalsByTask(taskID string) int {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
@@ -452,7 +431,6 @@ func (h *Hub) CancelApprovalsByTask(taskID string) int {
 	return len(cancelled)
 }
 
-// CancelApprovalsByBot cancels and removes all pending approvals for botID.
 func (h *Hub) CancelApprovalsByBot(botID string) int {
 	h.approvalsMu.Lock()
 	var cancelled []*pendingApprovalEntry
@@ -551,12 +529,10 @@ func (h *Hub) auditApproval(botID, taskID string, req harness.PermissionRequest,
 	})
 }
 
-// RequestApproval publishes a pending tool approval card to connected clients and blocks until resolved or cancelled.
 func (h *Hub) RequestApproval(ctx context.Context, bot config.BotConfig, mode string, req harness.PermissionRequest) (harness.PermissionResponse, error) {
 	return h.RequestApprovalForTask(ctx, bot, "", "", mode, req)
 }
 
-// RequestApprovalForTask publishes a pending tool approval card (optionally bound to a BotTask) and blocks until resolved or cancelled.
 func (h *Hub) RequestApprovalForTask(ctx context.Context, bot config.BotConfig, taskID, deviceID, mode string, req harness.PermissionRequest) (harness.PermissionResponse, error) {
 	taskID = strings.TrimSpace(taskID)
 	deviceID = strings.TrimSpace(deviceID)
@@ -676,9 +652,6 @@ func (h *Hub) canCoordinatorApprove(botID string) bool {
 	return false
 }
 
-// ReplyApprovalAsCoordinator resolves a pending task approval on behalf of a parent Bot
-// when CoordinatorCanApprove is enabled for that Bot. Human and coordinator replies race
-// on approvalsMu so the first answer wins.
 func (h *Hub) ReplyApprovalAsCoordinator(callerBotID, id, decision, optionID, reason string) ([]PendingApproval, error) {
 	callerBotID = strings.TrimSpace(callerBotID)
 	decision = strings.ToLower(strings.TrimSpace(decision))
@@ -728,7 +701,6 @@ func (h *Hub) ReplyApprovalAsCoordinator(callerBotID, id, decision, optionID, re
 	return h.ReplyApproval(id, decision, optionID, reason)
 }
 
-// ReplyApproval delivers a user's decision to a pending tool approval card.
 func (h *Hub) ReplyApproval(id, decision, optionID, reason string) ([]PendingApproval, error) {
 	decision = strings.ToLower(strings.TrimSpace(decision))
 	switch decision {

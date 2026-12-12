@@ -14,8 +14,6 @@ const (
 	WorkspaceContextVersion = 1
 )
 
-// WorkspaceContext holds harness-agnostic Pebble hub connection details for a
-// bot workspace, written atomically with 0600 permissions to .pebble/context.json.
 type WorkspaceContext struct {
 	Version    int    `json:"version"`
 	HubURL     string `json:"hubUrl,omitempty"`
@@ -24,7 +22,6 @@ type WorkspaceContext struct {
 	APIToken   string `json:"apiToken,omitempty"`
 }
 
-// IsEmpty reports whether all connection fields in c are blank.
 func (c WorkspaceContext) IsEmpty() bool {
 	return strings.TrimSpace(c.HubURL) == "" &&
 		strings.TrimSpace(c.BotID) == "" &&
@@ -32,11 +29,6 @@ func (c WorkspaceContext) IsEmpty() bool {
 		strings.TrimSpace(c.APIToken) == ""
 }
 
-// EnsureWorkspaceContext writes <bot.Workspace>/.pebble/context.json atomically
-// with 0700 directory and 0600 file permissions. It deliberately omits the
-// master http.apiToken so bot workspaces never hold admin credentials on disk;
-// bot CLI/MCP processes authenticate via per-turn PEBBLE_API_TOKEN env vars or
-// hub-issued bot-scoped pbl_s_ tokens.
 func EnsureWorkspaceContext(bot *BotConfig, cfg *HubConfig) error {
 	if bot == nil || cfg == nil || strings.TrimSpace(bot.Workspace) == "" {
 		return nil
@@ -99,7 +91,6 @@ func EnsureWorkspaceContext(bot *BotConfig, cfg *HubConfig) error {
 	return nil
 }
 
-// ReadWorkspaceContext reads <dir>/.pebble/context.json when present and valid.
 func ReadWorkspaceContext(dir string) (WorkspaceContext, bool) {
 	if strings.TrimSpace(dir) == "" {
 		return WorkspaceContext{}, false

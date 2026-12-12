@@ -9,10 +9,7 @@ func TestComputeUpperBoundDuplicateIdleSecCrossesThreshold(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 
-	// Two decayed MISSes at the exact same IdleSec=300 each have weight ~0.10 (< minSupportWeight=0.15),
-	// so their combined weight ~0.20 crosses minSupportWeight at IdleSec=300.
-	// A later MISS at IdleSec=600 must NOT shadow IdleSec=300.
-	ageFor010 := time.Duration(float64(passiveHalfLife) * 3.32) // 0.5^3.32 ≈ 0.100
+	ageFor010 := time.Duration(float64(passiveHalfLife) * 3.32)
 	obs := []Observation{
 		{Source: SourcePassive, IdleSec: 60, Hit: true, ObservedAt: now},
 		{Source: SourcePassive, IdleSec: 300, Hit: false, ObservedAt: now.Add(-ageFor010)},
@@ -33,7 +30,6 @@ func TestDecayedZeroWeightsAndStaleProbeSmokeMiss(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 
-	// Extreme age where exponential decay underflows float64 weights to 0.0.
 	ancient := now.Add(-50000 * 24 * time.Hour)
 	obs := []Observation{
 		{Source: SourcePassive, IdleSec: 120, Hit: true, ObservedAt: ancient},
@@ -47,9 +43,7 @@ func TestDecayedZeroWeightsAndStaleProbeSmokeMiss(t *testing.T) {
 		t.Fatalf("UpperBoundSec = %d, want 0 when all miss weights underflow to 0", p.UpperBoundSec)
 	}
 
-	// An ancient probe smoke-miss whose weight has decayed below minSupportWeight
-	// must NOT permanently lock the profile into StatusUnsupported.
-	staleProbeAt := now.Add(-150 * 24 * time.Hour) // 2.0 * 0.5^(150/30) = 0.0625 < 0.15
+	staleProbeAt := now.Add(-150 * 24 * time.Hour)
 	pStale := RecomputeProfile([]Observation{
 		{Source: SourceProbe, IdleSec: 5, Hit: false, ObservedAt: staleProbeAt},
 	}, now)
@@ -57,7 +51,6 @@ func TestDecayedZeroWeightsAndStaleProbeSmokeMiss(t *testing.T) {
 		t.Fatalf("expected decayed probe smoke miss to expire, got status=%q", pStale.Status)
 	}
 
-	// A fresh probe smoke-miss still reports StatusUnsupported.
 	pFresh := RecomputeProfile([]Observation{
 		{Source: SourceProbe, IdleSec: 5, Hit: false, ObservedAt: now},
 	}, now)

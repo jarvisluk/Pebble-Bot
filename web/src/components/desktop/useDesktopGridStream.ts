@@ -18,11 +18,6 @@ interface UseDesktopGridStreamOpts {
   canvasMapRef: React.MutableRefObject<Record<string, HTMLCanvasElement | null>>;
 }
 
-/**
- * Connects a single multiplexed /api/desktop/grid/ws WebSocket for all visible tiles,
- * rendering binary 0x10 JPEG packets via createImageBitmap (0 VideoDecoders).
- * Enforces 0 FPS whenever inactive or document.hidden.
- */
 export function useDesktopGridStream({
   active,
   targets,

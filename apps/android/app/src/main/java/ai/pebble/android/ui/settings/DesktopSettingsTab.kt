@@ -185,7 +185,6 @@ fun DesktopSettingsTab(
         }
     }
 
-    // Card 1: Desktop Permissions
     SectionHeader(
         title = store.t("deskPermsTitle"),
         trailing = {
@@ -349,7 +348,6 @@ fun DesktopSettingsTab(
     }
     SectionFooter(store.t("deskPermsDesc"))
 
-    // Card 2: Desktop Worker
     val defHarness = store.settings?.defaultHarness?.takeIf { it.isNotEmpty() } ?: (harnesses.firstOrNull()?.id.orEmpty())
     val orderedGlobal = orderedGlobalHarnesses(harnesses, defHarness, store.models)
 

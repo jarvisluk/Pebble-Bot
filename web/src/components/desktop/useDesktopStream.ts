@@ -35,10 +35,6 @@ export interface DesktopStreamSession {
 
 export type DesktopTransportMode = 'v2-ws' | 'v1-ws' | 'webrtc' | 'polling' | 'idle';
 
-/**
- * Per Decision D2 (docs/remote-desktop-v2.md §3.4, §9), WebRTC is removed from
- * the default startup waterfall and gated strictly behind explicit `?transport=webrtc`.
- */
 export function isWebRtcOptIn(): boolean {
   if (typeof window === 'undefined') return false;
   try {
@@ -333,7 +329,6 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
     }
   }, []);
 
-  // Forward-declared ref so FSM transition runner & attempt launchers can call each other cleanly.
   const executeTransitionRef = useRef<(tr: DesktopFSMTransition) => void>(() => {});
 
   const startHttpFramePolling = useCallback(
@@ -472,7 +467,6 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
           ) {
             return;
           }
-          // Ignore intentional aborts from stopStreams/unmount; DO NOT ignore timeout aborts!
           if (ctrl.signal.aborted && !manualTimeoutFired) {
             return;
           }
@@ -628,7 +622,6 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
         return;
       }
 
-      // Legacy v1 WS compatibility (when server lacks `desktop.v2`)
       const v1Codec = tier === 'v1-hevc' ? 'hevc' : 'h264';
       transportModeRef.current = 'v1-ws';
       setTransportMode('v1-ws');
@@ -734,9 +727,6 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
     }
   };
 
-  /**
-   * Optional WebRTC path — ONLY runs when URL explicitly has `?transport=webrtc`.
-   */
   const startWebRtcOptIn = useCallback(
     async (fallbackToLadder: () => Promise<void>) => {
       if (!openRef.current || typeof RTCPeerConnection === 'undefined') {
@@ -951,7 +941,6 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
     } catch (err) {
       if (!openRef.current || targetRef.current !== runTarget) return;
       if (isUnsupportedCapabilityError(err)) return;
-      // Do not interrupt an already streaming v2 WS if /api/desktop/state fails transiently.
     }
   }, []);
 
@@ -968,7 +957,6 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
     suspendedByHiddenRef.current = false;
     const runTarget = targetRef.current;
 
-    // Kick off metadata/windows/host-state fetches concurrently — never block WS startup!
     void refreshTargets();
     void refreshWindows();
     void fetchHostStateBackground(runTarget);

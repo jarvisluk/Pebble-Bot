@@ -12,7 +12,6 @@ import (
 	"time"
 )
 
-// virtualClock drives deterministic, millisecond-fast discrete-event time for concurrent sleepers.
 type virtualClock struct {
 	mu      sync.Mutex
 	now     time.Time
@@ -102,7 +101,6 @@ func (c *virtualClock) run() {
 		case <-time.After(1 * time.Millisecond):
 		}
 
-		// Briefly settle so concurrently spawned anchor goroutines register their sleepers together.
 		timer := time.NewTimer(2 * time.Millisecond)
 	settle:
 		for {
@@ -124,7 +122,6 @@ func (c *virtualClock) run() {
 		}
 
 		c.mu.Lock()
-		// Prune cancelled waiters first.
 		active := c.waiters[:0]
 		for _, w := range c.waiters {
 			if w.ctx.Err() == nil {
@@ -164,7 +161,6 @@ func (c *virtualClock) run() {
 	}
 }
 
-// simulatedProviderRunner simulates a sliding-TTL prompt cache with optional LRU flakes.
 type simulatedProviderRunner struct {
 	clock              *virtualClock
 	ttl                time.Duration
@@ -175,7 +171,7 @@ type simulatedProviderRunner struct {
 	sessions         map[string]*simSession
 	warmPrompts      map[string]int
 	followUpDelays   []int
-	flakeOnceAtDelay map[int]int // remaining forced LRU misses at exact idleSec
+	flakeOnceAtDelay map[int]int
 }
 
 type simSession struct {
@@ -286,7 +282,6 @@ func TestBuildProbePromptProperties(t *testing.T) {
 	if !strings.Contains(p1, "Do not call any tools. Reply with exactly: OK") {
 		t.Fatal("prompt missing strict no-tool instruction")
 	}
-	// Verify approximate token size (~4,500 tokens => ~14,000..22,000 chars depending on tokenizer).
 	estTokens := len(p1) / 4
 	if estTokens < 3800 || estTokens > 5800 {
 		t.Fatalf("estimated token length = %d (chars=%d), want ~4500", estTokens, len(p1))
@@ -324,8 +319,6 @@ func TestProberConverges5MinuteTTLAndCancelsLongerAnchors(t *testing.T) {
 	if res.Profile.Key != "pi::openrouter::anthropic/claude-sonnet-4-5" {
 		t.Fatalf("key = %q, unexpected", res.Profile.Key)
 	}
-	// Staged Wave-1 bracketing must stop after 360s MISS and NEVER warm 960s/2160s/3960s anchors.
-	// 1 smoke + 2 wave-1 anchors + <= 4 binary steps = at most 7 warm sessions.
 	runner.mu.Lock()
 	warmCount := runner.nextSession
 	runner.mu.Unlock()
@@ -338,7 +331,6 @@ func TestProberConverges5MinuteTTLAndCancelsLongerAnchors(t *testing.T) {
 			res.Profile.EstimatedTTLSec, res.Profile.LowerBoundSec, res.Profile.UpperBoundSec)
 	}
 
-	// Verify staggered early cancellation: longer anchors (960, 2160, 3960) MUST NOT have executed follow-ups!
 	runner.mu.Lock()
 	delays := append([]int(nil), runner.followUpDelays...)
 	uniquePrompts := len(runner.warmPrompts)
@@ -393,7 +385,6 @@ func TestProberFlakeGuardPreventsFalseCollapse(t *testing.T) {
 	defer clock.Close()
 
 	runner := newSimulatedRunner(clock, 300*time.Second, true)
-	// Inject a single flaky LRU early eviction at the first binary midpoint (240s).
 	runner.flakeOnceAtDelay[240] = 1
 
 	prober := NewProber(runner)
@@ -487,17 +478,14 @@ func TestProberContextCancellationAndDeduplication(t *testing.T) {
 
 	<-started
 
-	// Duplicate concurrent probe for the same key must fail immediately.
 	if _, err := prober.StartProbe(context.Background(), target, ProbeOptions{}); !errors.Is(err, ErrProbeAlreadyRunning) {
 		t.Fatalf("duplicate StartProbe err = %v, want ErrProbeAlreadyRunning", err)
 	}
 
-	// ActiveProbe should report the in-flight probe.
 	if prog, ok := prober.ActiveProbe(target.Key()); !ok || prog.ProfileKey != target.Key() {
 		t.Fatalf("ActiveProbe = (%+v, %v), want active entry", prog, ok)
 	}
 
-	// CancelProbe must unblock StartProbe promptly.
 	if !prober.CancelProbe(target.Key()) {
 		t.Fatal("CancelProbe returned false for running probe")
 	}

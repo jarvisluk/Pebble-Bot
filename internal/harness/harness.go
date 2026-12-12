@@ -15,7 +15,6 @@ import (
 	"bot-hub/internal/config"
 )
 
-// StepUsage captures single LLM API step token usage inside a multi-step agent turn.
 type StepUsage struct {
 	InputTokens      int `json:"inputTokens,omitempty"`
 	OutputTokens     int `json:"outputTokens,omitempty"`
@@ -48,9 +47,6 @@ type Usage struct {
 	ContextWindowTokens int        `json:"contextWindowTokens,omitempty"`
 }
 
-// RecordStep records a single LLM step's token counts into the cumulative turn
-// totals while preserving FirstStep (for prompt-cache hit/miss classification)
-// and LastStep (for true single-step context size).
 func (u *Usage) RecordStep(in, out, cacheRead, cacheWrite int) {
 	u.Steps++
 	step := StepUsage{
@@ -71,9 +67,6 @@ func (u *Usage) RecordStep(in, out, cacheRead, cacheWrite int) {
 	u.CacheWriteTokens += cacheWrite
 }
 
-// TotalInputTokens returns the cumulative input tokens across the turn
-// regardless of whether the underlying harness reports InputTokens inclusive of
-// cached input (e.g. Codex/OpenAI) or exclusive of cached input (e.g. Claude/Pi/OpenCode).
 func (u Usage) TotalInputTokens() int {
 	if u.InputIncludesCache {
 		if u.CacheReadTokens > u.InputTokens {
@@ -84,11 +77,6 @@ func (u Usage) TotalInputTokens() int {
 	return u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens
 }
 
-// ContextTokens returns the true single-step prompt size at the end of the turn
-// (LastStep when per-step usage was captured, falling back to TotalInputTokens
-// only when the usage is NOT a multi-step aggregated sum). Returning 0 for
-// AggregatedOnly turns without per-step usage prevents multi-step cumulative
-// sums from inflating context size by 2x-15x and triggering false rotations.
 func (u Usage) ContextTokens() int {
 	if u.ContextUsedTokens > 0 {
 		return u.ContextUsedTokens
@@ -102,10 +90,6 @@ func (u Usage) ContextTokens() int {
 	return u.TotalInputTokens()
 }
 
-// FirstStepTelemetry returns Step 1 input/cache token counts for prompt-cache
-// classification. When a harness only emits a cumulative multi-step sum
-// (AggregatedOnly == true without FirstStep), exact is false so passive
-// learning skips potentially contaminated intra-turn tool-loop cache hits.
 func (u Usage) FirstStepTelemetry() (totalInput, cacheRead, cacheWrite int, exact bool) {
 	if u.FirstStep != nil {
 		return u.FirstStep.totalInputTokens(u.InputIncludesCache), u.FirstStep.CacheReadTokens, u.FirstStep.CacheWriteTokens, true
@@ -162,7 +146,7 @@ type SlashCommand struct {
 	Name         string `json:"name"`
 	Description  string `json:"description,omitempty"`
 	ArgumentHint string `json:"argumentHint,omitempty"`
-	Source       string `json:"source"` // "harness" | "skill" | "workflow" | "hub"
+	Source       string `json:"source"`
 }
 
 type AgentInfo struct {
@@ -172,7 +156,7 @@ type AgentInfo struct {
 
 type Attachment struct {
 	ID            string `json:"id"`
-	Kind          string `json:"kind"` // "image" | "file"
+	Kind          string `json:"kind"`
 	Name          string `json:"name"`
 	MimeType      string `json:"mimeType,omitempty"`
 	Path          string `json:"path"`
@@ -185,45 +169,21 @@ type RunOptions struct {
 	Attachments              []Attachment
 	SessionID                string
 	Ephemeral                bool
-	// NoPool runs the turn in a dedicated unpooled process (terminated when the
-	// turn returns) while still honoring SessionID persistence/resume. Used by
-	// multi-turn isolated probes so they never leak idle processes or pollute a
-	// real bot's process pool.
-	NoPool bool
-	// ProbeMode marks an isolated active prompt-cache probe turn. Harnesses use
-	// this to disable built-in tools/MCP servers, skip workspace skill bridging,
-	// and isolate temporary session storage so probes stay minimal and clean.
-	ProbeMode bool
-	// TextOnly marks a lightweight single-turn text-only call (such as memory
-	// consolidation or session flush) that needs no tools, no MCP servers, and
-	// no workspace instruction/skill bridging, while keeping ProbeMode's probe
-	// session tracking untouched.
-	TextOnly bool
-	// SkipWorkspaceWrites instructs harnesses not to create or mutate bridge,
-	// skill, or rule files (e.g. CLAUDE.md, .claude/skills, .agents/rules)
-	// inside Bot.Workspace so isolated worktrees/temp dirs and external repos
-	// stay clean.
+	NoPool                   bool
+	ProbeMode                bool
+	TextOnly                 bool
 	SkipWorkspaceWrites      bool
 	PermissionMode           string
 	PlatformInstructionsPath string
-	// ConfigWorkspace optionally holds the bot's home workspace when Bot.Workspace
-	// points to an external project repo or isolated worktree. When non-empty and
-	// different from Bot.Workspace, harnesses read base config from ConfigWorkspace
-	// without mutating Bot.Workspace.
-	ConfigWorkspace string
-	// SystemPromptAppend provides inline platform instructions appended via
-	// non-file harness flags (e.g. --append-system-prompt) instead of writing
-	// files into Bot.Workspace.
-	SystemPromptAppend string
-	// MCPCommand/MCPEnv describe the bot-hub MCP server for harnesses that
-	// take MCP config per process rather than from the workspace.
-	MCPCommand   []string
-	MCPEnv       map[string]string
-	ExtraEnv     map[string]string
-	OnText       func(chunk string)
-	OnToolUse    func(toolName string)
-	OnQuestion   func(ctx context.Context, req QuestionRequest) (QuestionResponse, error)
-	OnPermission func(ctx context.Context, req PermissionRequest) (PermissionResponse, error)
+	ConfigWorkspace          string
+	SystemPromptAppend       string
+	MCPCommand               []string
+	MCPEnv                   map[string]string
+	ExtraEnv                 map[string]string
+	OnText                   func(chunk string)
+	OnToolUse                func(toolName string)
+	OnQuestion               func(ctx context.Context, req QuestionRequest) (QuestionResponse, error)
+	OnPermission             func(ctx context.Context, req PermissionRequest) (PermissionResponse, error)
 }
 
 func (o RunOptions) isTextOnly() bool {
@@ -247,14 +207,10 @@ type PermissionCapabilities struct {
 	SupportsAllowAlways bool     `json:"supportsAllowAlways"`
 }
 
-// CompactCapable is optionally implemented by harnesses that support explicit
-// /compact session compaction (either via a dedicated RPC/HTTP API or a
-// verified native slash command).
 type CompactCapable interface {
 	SupportsCompact() bool
 }
 
-// SupportsCompact reports whether h supports explicit /compact compaction.
 func SupportsCompact(h Harness) bool {
 	if cc, ok := h.(CompactCapable); ok {
 		return cc.SupportsCompact()
@@ -262,13 +218,10 @@ func SupportsCompact(h Harness) bool {
 	return false
 }
 
-// PermissionCapable is optionally implemented by harnesses that support
-// non-auto permission modes or interactive tool approvals.
 type PermissionCapable interface {
 	PermissionCapabilities() PermissionCapabilities
 }
 
-// CapabilitiesOf returns the permission capabilities of h, defaulting to auto-only.
 func CapabilitiesOf(h Harness) PermissionCapabilities {
 	if pc, ok := h.(PermissionCapable); ok {
 		caps := pc.PermissionCapabilities()
@@ -282,14 +235,14 @@ func CapabilitiesOf(h Harness) PermissionCapabilities {
 
 type PermissionOption struct {
 	ID    string `json:"id"`
-	Kind  string `json:"kind"` // "allow_once" | "allow_always" | "reject"
+	Kind  string `json:"kind"`
 	Label string `json:"label"`
 }
 
 type PermissionRequest struct {
 	ID       string             `json:"id"`
 	ToolName string             `json:"toolName"`
-	Kind     string             `json:"kind"` // "shell" | "write" | "read" | "mcp" | "network" | "other"
+	Kind     string             `json:"kind"`
 	Title    string             `json:"title,omitempty"`
 	Summary  string             `json:"summary,omitempty"`
 	RawInput map[string]any     `json:"rawInput,omitempty"`
@@ -297,53 +250,39 @@ type PermissionRequest struct {
 }
 
 type PermissionResponse struct {
-	Decision string `json:"decision"` // "allow_once" | "allow_always" | "reject" | "cancelled"
+	Decision string `json:"decision"`
 	OptionID string `json:"optionId,omitempty"`
 	Reason   string `json:"reason,omitempty"`
 }
 
-// Harness runs agent turns. Implementations keep a long-lived connection to
-// the agent runtime; RunTurn must honour ctx cancellation as an interrupt.
 type Harness interface {
 	Kind() string
 	Label() string
 	RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, error)
-	// Models lists model IDs the harness can use (best effort, may be empty).
 	Models(ctx context.Context) ([]string, error)
 	Close()
 }
 
-// CommandLister is optionally implemented by harnesses that expose slash commands or skills.
 type CommandLister interface {
 	ListCommands(ctx context.Context, bot config.BotConfig) ([]SlashCommand, error)
 }
 
-// AgentLister is optionally implemented by harnesses that expose subagents.
 type AgentLister interface {
 	ListAgents(ctx context.Context, bot config.BotConfig) ([]AgentInfo, error)
 }
 
-// ModelNameLister is optionally implemented by harnesses that expose
-// human-readable display names alongside model IDs.
 type ModelNameLister interface {
 	ModelDisplayNames(ctx context.Context) map[string]string
 }
 
-// Reloader is optionally implemented by harnesses whose cached runtime process
-// or catalog should be restarted after CLI model/provider changes.
 type Reloader interface {
 	Reload()
 }
 
-// SessionCleaner is optionally implemented by harnesses that manage remote or
-// shared-process sessions and can clean up an isolated session (such as a probe).
 type SessionCleaner interface {
 	CleanupSession(ctx context.Context, sessionID string) error
 }
 
-// isExternalWorkspace reports whether opts points at a different execution
-// workspace than the bot's home ConfigWorkspace (e.g. an external project repo
-// or isolated git worktree).
 func isExternalWorkspace(opts RunOptions) bool {
 	cfgWS := strings.TrimSpace(opts.ConfigWorkspace)
 	if cfgWS == "" {
@@ -356,14 +295,10 @@ func isExternalWorkspace(opts RunOptions) bool {
 	return filepath.Clean(cfgWS) != filepath.Clean(botWS)
 }
 
-// shouldAvoidWorkspaceMutation reports whether a harness must avoid writing
-// Pebble-managed config, rule, or skill files into opts.Bot.Workspace.
 func shouldAvoidWorkspaceMutation(opts RunOptions) bool {
 	return opts.isTextOnly() || opts.Ephemeral || opts.NoPool || opts.SkipWorkspaceWrites || opts.isComputerUseRole() || isExternalWorkspace(opts)
 }
 
-// readPlatformInstructions reads and trims opts.PlatformInstructionsPath,
-// returning "" when unset, unreadable, or empty.
 func readPlatformInstructions(path string) string {
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -376,8 +311,6 @@ func readPlatformInstructions(path string) string {
 	return strings.TrimSpace(string(raw))
 }
 
-// splitProviderModel extracts (provider, model) from "provider/model", or
-// ("", model) when no slash is present.
 func splitProviderModel(raw string) (provider, model string) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -389,10 +322,6 @@ func splitProviderModel(raw string) (provider, model string) {
 	return "", s
 }
 
-// providerFromBaseURL inspects envMaps (highest priority first) for envKey. If
-// set to a custom endpoint outside defaultDomain, it returns the lowercased
-// host (including port if specified) so proxies/relays map to distinct cache
-// profiles; otherwise it returns defaultProvider.
 func providerFromBaseURL(envKey, defaultProvider, defaultDomain string, envMaps ...map[string]string) string {
 	return providerFromURLValue(lookupEnvMaps(envKey, envMaps...), defaultProvider, defaultDomain)
 }
@@ -434,10 +363,6 @@ func isTruthyEnv(v string) bool {
 	}
 }
 
-// ProviderFromEnv derives the canonical upstream provider for a harness using
-// bot/extra env vars and (when unset) CLI config files (~/.claude/settings.json
-// or ~/.codex/config.toml), ensuring custom gateways, Bedrock, and Vertex never
-// collide with official provider cache profiles.
 func ProviderFromEnv(harnessKind string, envMaps ...map[string]string) string {
 	switch strings.ToLower(strings.TrimSpace(harnessKind)) {
 	case "claude":
@@ -472,7 +397,6 @@ func claudeProviderFromEnv(envMaps ...map[string]string) string {
 	if raw := lookupEnvMaps("ANTHROPIC_BASE_URL", envMaps...); raw != "" {
 		return providerFromURLValue(raw, "anthropic", "anthropic.com")
 	}
-	// Fall back to ~/.claude/settings.json (or $CLAUDE_CONFIG_DIR/settings.json) env overrides.
 	if cfgDir := claudeConfigDir(envMaps...); cfgDir != "" {
 		if raw, err := os.ReadFile(filepath.Join(cfgDir, "settings.json")); err == nil {
 			var doc struct {
@@ -511,7 +435,6 @@ func codexProviderFromEnv(envMaps ...map[string]string) string {
 	if raw := lookupEnvMaps("OPENAI_BASE_URL", envMaps...); raw != "" {
 		return providerFromURLValue(raw, "openai", "openai.com")
 	}
-	// Fall back to ~/.codex/config.toml (or $CODEX_HOME/config.toml) model_provider/base_url.
 	if cfgDir := codexConfigDir(envMaps...); cfgDir != "" {
 		if raw, err := os.ReadFile(filepath.Join(cfgDir, "config.toml")); err == nil {
 			if prov := parseCodexConfigProvider(string(raw)); prov != "" {
@@ -522,8 +445,6 @@ func codexProviderFromEnv(envMaps ...map[string]string) string {
 	return "openai"
 }
 
-// parseCodexConfigProvider inspects Codex's config.toml for a non-default
-// model_provider or [model_providers.<id>] base_url.
 func parseCodexConfigProvider(content string) string {
 	var (
 		section       string
@@ -566,9 +487,6 @@ func parseCodexConfigProvider(content string) string {
 	return strings.ToLower(modelProvider)
 }
 
-// acpInputIncludesCache infers whether an ACP usage payload's inputTokens already
-// includes cachedReadTokens/cachedWriteTokens by comparing totalTokens against
-// inclusive vs exclusive sums (accounting for optional thoughtTokens).
 func acpInputIncludesCache(totalTokens, inputTokens, outputTokens, cachedRead, cachedWrite, thoughtTokens int) bool {
 	if totalTokens <= 0 || (cachedRead <= 0 && cachedWrite <= 0) {
 		return false
@@ -586,7 +504,6 @@ func acpInputIncludesCache(totalTokens, inputTokens, outputTokens, cachedRead, c
 	return diffIncl < diffExcl
 }
 
-// ParseSlashCommand extracts a leading "/<name> [args]" from the first line of prompt.
 func ParseSlashCommand(prompt string) (name, args string, ok bool) {
 	trimmed := strings.TrimSpace(prompt)
 	if !strings.HasPrefix(trimmed, "/") || len(trimmed) < 2 {
@@ -603,14 +520,11 @@ func ParseSlashCommand(prompt string) (name, args string, ok bool) {
 	return rest[:idx], strings.TrimSpace(rest[idx+1:]), true
 }
 
-// IsCompactCommand reports whether prompt invokes the /compact slash command.
 func IsCompactCommand(prompt string) bool {
 	name, _, ok := ParseSlashCommand(prompt)
 	return ok && strings.EqualFold(name, "compact")
 }
 
-// AppendAttachmentContext appends workspace paths for attached files so any harness
-// can read them directly from disk.
 func AppendAttachmentContext(prompt string, atts []Attachment) string {
 	trimmed := strings.TrimSpace(prompt)
 	if len(atts) == 0 {
@@ -635,7 +549,6 @@ func AppendAttachmentContext(prompt string, atts []Attachment) string {
 	return fmt.Sprintf("%s\n\n[Attached files in workspace: %s]", trimmed, strings.Join(paths, ", "))
 }
 
-// parseFrontmatter extracts name and description from YAML frontmatter if present.
 func parseFrontmatter(content string) (name, desc string) {
 	s := strings.TrimPrefix(content, "\ufeff")
 	if !strings.HasPrefix(s, "---") {
@@ -673,8 +586,6 @@ func parseFrontmatter(content string) (name, desc string) {
 
 const frontmatterHeadBytes = 4096
 
-// readFrontmatterHead reads at most maxBytes from path so command/skill
-// scanning never loads full markdown bodies into memory.
 func readFrontmatterHead(path string, maxBytes int) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -688,7 +599,6 @@ func readFrontmatterHead(path string, maxBytes int) (string, error) {
 	return string(buf), nil
 }
 
-// scanMarkdownCommands scans top-level *.md files in dir as slash commands.
 func scanMarkdownCommands(dir, source string) []SlashCommand {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -720,7 +630,6 @@ func scanMarkdownCommands(dir, source string) []SlashCommand {
 	return out
 }
 
-// scanSkillDirs scans */SKILL.md inside dir as skill commands (following symlinks to directories).
 func scanSkillDirs(dir string) []SlashCommand {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -758,7 +667,6 @@ func scanSkillDirs(dir string) []SlashCommand {
 	return out
 }
 
-// scanSharedSkills scans the cross-tool .agents/skills directories in workspace and $HOME.
 func scanSharedSkills(workspace string) []SlashCommand {
 	var out []SlashCommand
 	if workspace != "" {
@@ -770,7 +678,6 @@ func scanSharedSkills(workspace string) []SlashCommand {
 	return out
 }
 
-// parseTOMLTopFields extracts top-level name and description string fields before any [section].
 func parseTOMLTopFields(content string) (name, desc string) {
 	s := strings.TrimPrefix(content, "\ufeff")
 	for _, line := range strings.Split(s, "\n") {
@@ -799,7 +706,6 @@ func parseTOMLTopFields(content string) (name, desc string) {
 	return name, desc
 }
 
-// scanAgentsDir scans top-level *.md and *.toml agent definitions in dir.
 func scanAgentsDir(dir string) []AgentInfo {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -939,7 +845,6 @@ func (r *Registry) Get(kind string) (Harness, error) {
 	return h, nil
 }
 
-// harnessOrder is the display order; unknown kinds sort after, by name.
 var harnessOrder = map[string]int{
 	"opencode":  1,
 	"codebuddy": 2,
@@ -953,7 +858,6 @@ var harnessOrder = map[string]int{
 	"agy":       10,
 }
 
-// All returns the registered harnesses in display order.
 func (r *Registry) All() []Harness {
 	out := make([]Harness, 0, len(r.items))
 	for _, h := range r.items {

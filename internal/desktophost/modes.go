@@ -20,8 +20,6 @@ import (
 	"time"
 )
 
-// canonicalRemoteLink normalizes a remote target link for identity comparison
-// (stripping fragments/tokens, trailing slashes, and normalizing scheme/host case).
 func canonicalRemoteLink(raw string) string {
 	clean, _ := tunnel.ExtractTokenFromLink(raw)
 	clean = strings.TrimSpace(clean)
@@ -45,14 +43,10 @@ func canonicalRemoteLink(raw string) string {
 	return strings.TrimRight(clean, "/")
 }
 
-// remoteLinkChanged reports whether switching to nextLink targets a different
-// remote host than prevLink.
 func remoteLinkChanged(prevLink, nextLink string) bool {
 	return canonicalRemoteLink(prevLink) != canonicalRemoteLink(nextLink)
 }
 
-// Start runs mode p ("local" or "remote") and updates the active URL/token.
-// Concurrent lifecycle operations are serialized and any in-flight Start is preempted cleanly.
 func (h *Host) Start(p Prefs) {
 	h.preemptActiveStart()
 	h.opMu.Lock()
@@ -192,7 +186,6 @@ func (h *Host) startLocal(ctx context.Context, done chan struct{}) (string, stri
 	return "", "", errors.New("local service did not respond")
 }
 
-// ParseRemoteTarget parses tailcat://, tailscale://, or http(s):// addresses.
 func ParseRemoteTarget(rawLink string) (RemoteTarget, error) {
 	link, tok := tunnel.ExtractTokenFromLink(rawLink)
 	trimmed := strings.TrimSpace(link)
@@ -317,7 +310,6 @@ func (h *Host) startRemote(ctx context.Context, rawLink, overrideToken string, d
 		tok = strings.TrimSpace(overrideToken)
 	}
 
-	// Keep a fixed local port so cookies/endpoints stay stable across restarts.
 	ln, err := net.Listen("tcp", "127.0.0.1:3790")
 	if err != nil {
 		ln, err = net.Listen("tcp", "127.0.0.1:0")
@@ -407,9 +399,6 @@ func (h *Host) startRemote(ctx context.Context, rawLink, overrideToken string, d
 	return localURL + "/", tok, nil
 }
 
-// requireSameOrigin guards the local remote-mode proxy against cross-site
-// requests and CSWSH upgrades before forwarding to ReverseProxy. Requests with
-// no Origin header (e.g. native Apple/Android clients) pass through unchanged.
 func requireSameOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if origin := r.Header.Get("Origin"); origin != "" {
@@ -425,8 +414,6 @@ func requireSameOrigin(next http.Handler) http.Handler {
 	})
 }
 
-// newRemoteProxyHandler builds the loopback-guarded, CSWSH-safe HTTP/WebSocket
-// reverse proxy handler used in desktop remote mode.
 func newRemoteProxyHandler(upstream *url.URL, tr http.RoundTripper, modifyResponse func(*http.Response) error) http.Handler {
 	rp := &httputil.ReverseProxy{
 		Transport:     tr,
@@ -436,9 +423,6 @@ func newRemoteProxyHandler(upstream *url.URL, tr http.RoundTripper, modifyRespon
 				pr.Out.URL.Scheme = upstream.Scheme
 				pr.Out.URL.Host = upstream.Host
 				pr.Out.Host = upstream.Host
-				// Only rewrite Origin when the caller originally sent one (validated
-				// by requireSameOrigin above); never inject a synthetic Origin for
-				// native clients that omit the header.
 				if pr.In.Header.Get("Origin") != "" {
 					pr.Out.Header.Set("Origin", upstream.Scheme+"://"+upstream.Host)
 				}
@@ -452,9 +436,6 @@ func newRemoteProxyHandler(upstream *url.URL, tr http.RoundTripper, modifyRespon
 	}
 
 	mux := http.NewServeMux()
-	// Never expose local-node mutation or proxy upstream /api/local-node on the
-	// untrusted remote-Hub origin; local-node control lives exclusively on the
-	// authenticated daemon /control/local-node API or native Go tray/bindings.
 	mux.HandleFunc("/api/local-node", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)
@@ -465,8 +446,6 @@ func newRemoteProxyHandler(upstream *url.URL, tr http.RoundTripper, modifyRespon
 	return requireLoopbackHost(requireSameOrigin(mux))
 }
 
-// syncRemoteTokenFromResponse adopts a browser login token strictly from a
-// successful POST /api/login Set-Cookie response, never from arbitrary request cookies.
 func (h *Host) syncRemoteTokenFromResponse(resp *http.Response) {
 	if resp == nil || resp.StatusCode != http.StatusOK || resp.Request == nil {
 		return
@@ -538,7 +517,6 @@ func (h *Host) peerHTTPClient(ctx context.Context, rawLink, fallbackToken string
 	return &http.Client{Timeout: 15 * time.Second}, strings.TrimRight(link, "/"), tok, func() {}, nil
 }
 
-// FailoverToLocal pulls state from the remote primary and switches to local mode.
 func (h *Host) FailoverToLocal() {
 	h.opMu.Lock()
 	h.mu.Lock()
@@ -593,7 +571,6 @@ func (h *Host) FailoverToLocal() {
 	}
 }
 
-// FailbackToRemote pushes local delta to the remote primary and switches back to remote mode.
 func (h *Host) FailbackToRemote() {
 	h.opMu.Lock()
 	h.mu.Lock()

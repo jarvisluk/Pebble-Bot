@@ -69,7 +69,6 @@ var (
 	ErrDocIDCollision  = errors.New("memory doc_id collides with another owner")
 )
 
-// SecretError is a structured error returned when SecretGuard blocks a write.
 type SecretError struct {
 	Code    string `json:"code"`
 	Kind    string `json:"kind"`
@@ -91,13 +90,12 @@ func (e *SecretError) Unwrap() error {
 	return ErrSecretDetected
 }
 
-// EmbeddingConfig configures optional Tier 1 embeddings (managed local llama-server or custom OpenAI-compatible endpoint).
 type EmbeddingConfig struct {
 	Enabled        bool   `json:"enabled"`
-	Provider       string `json:"provider,omitempty"`       // "" / "custom" | "local"
-	LocalModel     string `json:"localModel,omitempty"`     // preset ID when Provider == "local"
-	IdleTimeoutSec int    `json:"idleTimeoutSec,omitempty"` // default: 300s auto-unload
-	MirrorURL      string `json:"mirrorUrl,omitempty"`      // optional HuggingFace/download mirror override
+	Provider       string `json:"provider,omitempty"`
+	LocalModel     string `json:"localModel,omitempty"`
+	IdleTimeoutSec int    `json:"idleTimeoutSec,omitempty"`
+	MirrorURL      string `json:"mirrorUrl,omitempty"`
 	BaseURL        string `json:"baseUrl,omitempty"`
 	APIKey         string `json:"apiKey,omitempty"`
 	Model          string `json:"model,omitempty"`
@@ -105,7 +103,6 @@ type EmbeddingConfig struct {
 	TimeoutSec     int    `json:"timeoutSec,omitempty"`
 }
 
-// LocalEmbedModelInfo describes one curated local GGUF embedding model preset and its install state.
 type LocalEmbedModelInfo struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
@@ -118,17 +115,15 @@ type LocalEmbedModelInfo struct {
 	Active      bool   `json:"active,omitempty"`
 }
 
-// LocalEmbedInstallState tracks an active or recently failed runtime/model download.
 type LocalEmbedInstallState struct {
 	Active     bool   `json:"active"`
 	ModelID    string `json:"modelId,omitempty"`
-	Stage      string `json:"stage,omitempty"` // "runtime" | "extracting" | "model" | "verifying" | "indexing"
+	Stage      string `json:"stage,omitempty"`
 	BytesDone  int64  `json:"bytesDone,omitempty"`
 	BytesTotal int64  `json:"bytesTotal,omitempty"`
 	Error      string `json:"error,omitempty"`
 }
 
-// LocalEmbedStatus reports managed local llama.cpp embedding runtime and model state.
 type LocalEmbedStatus struct {
 	Supported        bool                    `json:"supported"`
 	Platform         string                  `json:"platform,omitempty"`
@@ -142,7 +137,6 @@ type LocalEmbedStatus struct {
 	Models           []LocalEmbedModelInfo   `json:"models"`
 }
 
-// Config configures the Pebble memory engine.
 type Config struct {
 	Coexistence      string          `json:"coexistence,omitempty"`
 	Semantic         EmbeddingConfig `json:"semantic"`
@@ -153,7 +147,6 @@ type Config struct {
 	LocalEmbedDir    string          `json:"-"`
 }
 
-// ConfigSummary is a secret-safe view of Config exposed in StatusSummary.
 type ConfigSummary struct {
 	Coexistence      string `json:"coexistence"`
 	SnapshotMaxChars int    `json:"snapshotMaxChars"`
@@ -166,7 +159,6 @@ type ConfigSummary struct {
 	SemanticHasKey   bool   `json:"semanticHasKey,omitempty"`
 }
 
-// SemanticStatus describes Tier 1 embedding search availability.
 type SemanticStatus struct {
 	Enabled        bool              `json:"enabled"`
 	Provider       string            `json:"provider,omitempty"`
@@ -180,7 +172,6 @@ type SemanticStatus struct {
 	Local          *LocalEmbedStatus `json:"local,omitempty"`
 }
 
-// MagpieStatus describes local Magpie Memory coexistence state.
 type MagpieStatus struct {
 	Installed         bool     `json:"installed"`
 	ConfigDir         string   `json:"configDir,omitempty"`
@@ -189,7 +180,6 @@ type MagpieStatus struct {
 	InjectedHarnesses []string `json:"injectedHarnesses,omitempty"`
 }
 
-// Counts aggregates memory item totals by status and scope.
 type Counts struct {
 	Total      int `json:"total"`
 	Active     int `json:"active"`
@@ -202,7 +192,6 @@ type Counts struct {
 	Dream      int `json:"dream,omitempty"`
 }
 
-// Item is the canonical memory item DTO matching the shared HTTP contract.
 type Item struct {
 	ID            string   `json:"id"`
 	Path          string   `json:"path,omitempty"`
@@ -228,7 +217,6 @@ type Item struct {
 	UpdatedAt     string   `json:"updatedAt,omitempty"`
 }
 
-// ListResponse is returned by Search and list queries.
 type ListResponse struct {
 	Backend   string          `json:"backend"`
 	Installed bool            `json:"installed"`
@@ -240,7 +228,6 @@ type ListResponse struct {
 	Items     []Item          `json:"items"`
 }
 
-// IndexDoc describes a curated MEMORY.md document.
 type IndexDoc struct {
 	Path     string `json:"path"`
 	Content  string `json:"content"`
@@ -248,7 +235,6 @@ type IndexDoc struct {
 	MaxLines int    `json:"maxLines"`
 }
 
-// DreamRecord summarizes a recent Dream audit diary file.
 type DreamRecord struct {
 	Scope     string `json:"scope"`
 	BotID     string `json:"botId,omitempty"`
@@ -258,7 +244,6 @@ type DreamRecord struct {
 	UpdatedAt string `json:"updatedAt,omitempty"`
 }
 
-// StatusSummary summarizes overall memory health and stats.
 type StatusSummary struct {
 	Backend      string          `json:"backend"`
 	Config       ConfigSummary   `json:"config"`
@@ -270,7 +255,6 @@ type StatusSummary struct {
 	RecentDreams []DreamRecord   `json:"recentDreams,omitempty"`
 }
 
-// SearchOpts filters and configures memory retrieval.
 type SearchOpts struct {
 	Scope           string
 	BotID           string
@@ -285,7 +269,6 @@ type SearchOpts struct {
 	Limit           int
 }
 
-// GetOpts selects an L2 memory item by ID or a line-sliced file by workspace-relative path.
 type GetOpts struct {
 	ID        string
 	Path      string
@@ -295,7 +278,6 @@ type GetOpts struct {
 	EndLine   int
 }
 
-// GetResult returns the L2 item or line-sliced file content.
 type GetResult struct {
 	Item       *Item  `json:"item,omitempty"`
 	Path       string `json:"path"`
@@ -306,7 +288,6 @@ type GetResult struct {
 	Truncated  bool   `json:"truncated,omitempty"`
 }
 
-// SaveReq creates/updates a durable item or appends to a daily working log.
 type SaveReq struct {
 	ID            string   `json:"id,omitempty"`
 	Scope         string   `json:"scope,omitempty"`
@@ -327,7 +308,6 @@ type SaveReq struct {
 	Date          string   `json:"date,omitempty"`
 }
 
-// SaveResult describes the saved memory record and any high-overlap existing items.
 type SaveResult struct {
 	Item            Item   `json:"item"`
 	Created         bool   `json:"created"`
@@ -335,7 +315,6 @@ type SaveResult struct {
 	SimilarExisting []Item `json:"similarExisting,omitempty"`
 }
 
-// PatchReq updates mutable metadata and body fields of an existing memory item.
 type PatchReq struct {
 	Title        *string   `json:"title,omitempty"`
 	Text         *string   `json:"text,omitempty"`
@@ -350,7 +329,6 @@ type PatchReq struct {
 	SupersededBy *string   `json:"supersededBy,omitempty"`
 }
 
-// ForgetOpts configures soft-archival, hard deletion, and dismissal tracking.
 type ForgetOpts struct {
 	HardDelete   bool   `json:"hardDelete,omitempty"`
 	Dismiss      bool   `json:"dismiss,omitempty"`
@@ -358,7 +336,6 @@ type ForgetOpts struct {
 	SupersededBy string `json:"supersededBy,omitempty"`
 }
 
-// ForgetResult reports the outcome of a Forget operation.
 type ForgetResult struct {
 	ID        string `json:"id"`
 	Action    string `json:"action"`
@@ -366,7 +343,6 @@ type ForgetResult struct {
 	Path      string `json:"path,omitempty"`
 }
 
-// SyncStats reports how many files were scanned, updated, or pruned during sync.
 type SyncStats struct {
 	Scanned   int `json:"scanned"`
 	Indexed   int `json:"indexed"`
@@ -375,7 +351,6 @@ type SyncStats struct {
 	Chunks    int `json:"chunks"`
 }
 
-// SnapshotOpts controls frozen session snapshot rendering.
 type SnapshotOpts struct {
 	BotID           string
 	Harness         string
@@ -385,15 +360,13 @@ type SnapshotOpts struct {
 	Now             time.Time
 }
 
-// ImportOpts configures importing memories from Magpie Memory markdown files.
 type ImportOpts struct {
-	Mode      string `json:"mode,omitempty"` // "bots_only" (default) | "all"
+	Mode      string `json:"mode,omitempty"`
 	BotID     string `json:"botId,omitempty"`
 	DryRun    bool   `json:"dryRun,omitempty"`
 	MagpieDir string `json:"-"`
 }
 
-// ImportResult summarizes a Magpie Memory import run.
 type ImportResult struct {
 	Imported    int            `json:"imported"`
 	Skipped     int            `json:"skipped"`

@@ -13,7 +13,6 @@ import (
 	"strings"
 )
 
-// RepoProbe summarizes the Git identity, working-tree state, and lock state of a local directory.
 type RepoProbe struct {
 	IsGit           bool   `json:"isGit"`
 	RepoRoot        string `json:"repoRoot,omitempty"`
@@ -29,7 +28,6 @@ type RepoProbe struct {
 	BusyOp          string `json:"busyOp,omitempty"`
 }
 
-// ProbeRepo inspects dir as a Git working tree without mutating repository state or taking optional locks.
 func ProbeRepo(ctx context.Context, dir string) (*RepoProbe, error) {
 	cleanDir := strings.TrimSpace(dir)
 	if cleanDir == "" {
@@ -134,8 +132,6 @@ func detectLocalDefaultBranch(ctx context.Context, repoRoot, currentBranch strin
 	return currentBranch
 }
 
-// ComputeRefsDigest computes a deterministic SHA-256 digest of all local branches and tags
-// (refs/heads and refs/tags). Returns empty string when the repository has no refs/commits yet.
 func ComputeRefsDigest(ctx context.Context, dir string) (string, error) {
 	if _, err := runGitReadOnly(ctx, dir, "rev-parse", "--git-dir"); err != nil {
 		return "", newError(ErrCodeNotGitRepo, fmt.Sprintf("%q is not a git repository", dir), ErrNotGitRepo)
@@ -152,9 +148,6 @@ func ComputeRefsDigest(ctx context.Context, dir string) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// IsRepoBusy detects active Git locks or in-progress interactive operations
-// (index.lock, rebase, merge, cherry-pick, revert, bisect, packed-refs.lock)
-// using the repository's resolved --git-dir (supporting linked worktrees).
 func IsRepoBusy(dir string) (bool, string) {
 	cleanDir := strings.TrimSpace(dir)
 	if cleanDir == "" {
@@ -202,8 +195,6 @@ func isGitDirBusy(gitDir, commonDir string) (bool, string) {
 	return false, ""
 }
 
-// EnsureSyncRemote creates or updates remoteName (default "pebble") to remoteURL
-// without ever modifying or overwriting the repository's "origin" remote.
 func EnsureSyncRemote(ctx context.Context, dir, remoteName, remoteURL string) error {
 	name := strings.TrimSpace(remoteName)
 	if name == "" {
@@ -232,20 +223,18 @@ func EnsureSyncRemote(ctx context.Context, dir, remoteName, remoteURL string) er
 	return err
 }
 
-// PushOptions configures PushNodeRefs.
 type PushOptions struct {
 	Dir          string
 	NodeID       string
-	RemoteName   string // default: "pebble" (must never be "origin")
-	RemoteURL    string // optional: ensures sync remote before pushing
-	RefNamespace string // default: "refs/nodes"
-	BearerToken  string // ephemeral HTTP Bearer token (never persisted to .git/config)
-	CredEnvVar   string // optional env var name for external Git relay auth
-	ShadowWIP    bool   // optional tracked-file dirty snapshot pushed to <ns>/<nodeID>/wip/<branch>
-	ExpectedRoot string // optional: reject push if local repo root commit mismatches
+	RemoteName   string
+	RemoteURL    string
+	RefNamespace string
+	BearerToken  string
+	CredEnvVar   string
+	ShadowWIP    bool
+	ExpectedRoot string
 }
 
-// PushResult summarizes the result of PushNodeRefs.
 type PushResult struct {
 	Pushed     bool     `json:"pushed"`
 	Deferred   bool     `json:"deferred,omitempty"`
@@ -257,11 +246,6 @@ type PushResult struct {
 	RootCommit string   `json:"rootCommit,omitempty"`
 }
 
-// PushNodeRefs pushes all local branches and tags into the node's isolated ref namespace
-// (<refNamespace>/<nodeID>/heads/* and <refNamespace>/<nodeID>/tags/*), optionally
-// capturing a Shadow WIP commit of tracked modified files (excluding sensitive paths).
-// If the repository is busy (e.g. rebase or index.lock), PushNodeRefs returns a structured
-// Deferred result instead of failing or contending on locks.
 func PushNodeRefs(ctx context.Context, opts PushOptions) (*PushResult, error) {
 	if err := ValidateNodeID(opts.NodeID); err != nil {
 		return nil, err
@@ -409,10 +393,6 @@ func collectLocalNodePushTargets(ctx context.Context, dir, ns, nodeID string, in
 	return targets
 }
 
-// captureShadowWIP snapshots tracked dirty working-tree modifications into
-// refs/pebble/wip/<branch> using an isolated temp GIT_INDEX_FILE rooted at the repository
-// toplevel, strictly excluding untracked files and sensitive paths (IsSensitiveGitPath).
-// Never touches the user's working tree or real Git index.
 func captureShadowWIP(ctx context.Context, dir, nodeID string) (wipRef string, skippedSensitive int, created bool, err error) {
 	repoRoot, err := runGitReadOnly(ctx, dir, "rev-parse", "--show-toplevel")
 	if err != nil || strings.TrimSpace(repoRoot) == "" {
@@ -433,8 +413,6 @@ func captureShadowWIP(ctx context.Context, dir, nodeID string) (wipRef string, s
 	}
 	wipRef = LocalWIPRefPrefix + "/" + branch
 
-	// Prune stale WIP refs for inactive branches and any D/F-conflicting ancestor/descendant
-	// refs (e.g. switching between "feat" and "feat/sub") before writing wipRef.
 	pruneStaleAndConflictingWIPRefs(ctx, repoRoot, branch)
 
 	tmpDir, err := os.MkdirTemp("", "pebble-wip-*")
@@ -456,12 +434,10 @@ func captureShadowWIP(ctx context.Context, dir, nodeID string) (wipRef string, s
 	if _, err := runGit(ctx, repoRoot, gitEnv, nil, "read-tree", headSHA); err != nil {
 		return "", 0, false, err
 	}
-	// Stage ONLY tracked modifications/deletions (`git add -u`); untracked files are never included.
 	if _, err := runGit(ctx, repoRoot, gitEnv, nil, "add", "-u"); err != nil {
 		return "", 0, false, err
 	}
 
-	// Inspect modified tracked paths and fail closed if the diff list exceeds our safety cap.
 	diffOut, truncated, err := runGitRaw(ctx, repoRoot, gitEnv, 4<<20, "diff", "--no-ext-diff", "--no-textconv", "--cached", "--name-only", "-z", headSHA)
 	if err != nil {
 		return "", 0, false, err
@@ -487,13 +463,11 @@ func captureShadowWIP(ctx context.Context, dir, nodeID string) (wipRef string, s
 		}
 	}
 
-	// Check if any non-sensitive tracked changes remain relative to HEAD.
 	remOut, _, err := runGitRaw(ctx, repoRoot, gitEnv, 1<<20, "diff", "--no-ext-diff", "--no-textconv", "--cached", "--name-only", headSHA)
 	if err != nil {
 		return "", skippedSensitive, false, err
 	}
 	if len(bytes.TrimSpace(remOut)) == 0 {
-		// Working tree has no non-sensitive tracked changes; clean up any stale local WIP ref.
 		_, _ = runGit(ctx, repoRoot, nil, nil, "update-ref", "-d", wipRef)
 		return wipRef, skippedSensitive, false, nil
 	}
@@ -558,21 +532,19 @@ func listAllCheckedOutWorktreeBranches(ctx context.Context, dir string) map[stri
 	return res
 }
 
-// FetchOptions configures FetchNodeRefs.
 type FetchOptions struct {
 	Dir             string
-	SelfNodeID      string // skip self node refs when fetching into refs/remotes/pebble/*
-	RemoteName      string // default: "pebble" (must never be "origin")
-	RemoteURL       string // optional: ensures sync remote before fetching
-	RefNamespace    string // default: "refs/nodes"
-	BearerToken     string // ephemeral HTTP Bearer token (never persisted)
-	CredEnvVar      string // optional env var name for external Git relay auth
-	SkipUpstream    bool   // when false (default), also fetches +refs/upstream/*:refs/remotes/pebble-upstream/*
-	AutoFastForward string // "off" (default) | "non_current" | "clean_current"
-	AutoFFSource    string // optional ref prefix restricting AutoFF candidates (e.g. "refs/remotes/pebble-upstream/heads")
+	SelfNodeID      string
+	RemoteName      string
+	RemoteURL       string
+	RefNamespace    string
+	BearerToken     string
+	CredEnvVar      string
+	SkipUpstream    bool
+	AutoFastForward string
+	AutoFFSource    string
 }
 
-// FastForwardAction records a single local branch updated by AutoFastForward.
 type FastForwardAction struct {
 	Branch  string `json:"branch"`
 	FromSHA string `json:"fromSha"`
@@ -580,7 +552,6 @@ type FastForwardAction struct {
 	Source  string `json:"source"`
 }
 
-// FetchResult summarizes the result of FetchNodeRefs.
 type FetchResult struct {
 	Fetched       bool                `json:"fetched"`
 	Deferred      bool                `json:"deferred,omitempty"`
@@ -590,9 +561,6 @@ type FetchResult struct {
 	SkippedFF     []string            `json:"skippedFf,omitempty"`
 }
 
-// FetchNodeRefs fetches peer node refs into refs/remotes/pebble/* (skipping SelfNodeID)
-// and upstream mirror refs into refs/remotes/pebble-upstream/*, never modifying local
-// branches or the working tree unless AutoFastForward is explicitly enabled and safe.
 func FetchNodeRefs(ctx context.Context, opts FetchOptions) (*FetchResult, error) {
 	if opts.SelfNodeID != "" {
 		if err := ValidateNodeID(opts.SelfNodeID); err != nil {
@@ -661,7 +629,6 @@ func FetchNodeRefs(ctx context.Context, opts FetchOptions) (*FetchResult, error)
 		return nil, err
 	}
 
-	// Ensure no stale self-node tracking refs linger under refs/remotes/pebble/<selfNodeID>/*.
 	if opts.SelfNodeID != "" {
 		pruneLocalRefPrefix(ctx, opts.Dir, LocalNodeTrackingBase+"/"+opts.SelfNodeID)
 	}
@@ -759,8 +726,6 @@ func applyAutoFastForward(ctx context.Context, dir, mode, sourcePrefix string) (
 			continue
 		}
 
-		// Find a unique remote tip that is a strict descendant of localSHA AND an ancestor-dominating
-		// descendant of all other remote tips for branch b (refusing to guess when peers diverged).
 		best, hasCandidate, diverged := pickUniqueFFTarget(ctx, dir, localSHA, cands)
 		if diverged {
 			skipped = append(skipped, b)
@@ -870,7 +835,6 @@ func collectFFCandidates(ctx context.Context, dir, sourcePrefix string) map[stri
 }
 
 func pickUniqueFFTarget(ctx context.Context, dir, localSHA string, cands []ffCandidate) (best ffCandidate, ok bool, diverged bool) {
-	// Deduplicate by SHA while keeping deterministic source ref preference (upstream first).
 	bySHA := make(map[string]ffCandidate, len(cands))
 	for _, c := range cands {
 		prev, exists := bySHA[c.sha]
@@ -885,7 +849,6 @@ func pickUniqueFFTarget(ctx context.Context, dir, localSHA string, cands []ffCan
 	}
 	sort.Slice(unique, func(i, j int) bool { return unique[i].ref < unique[j].ref })
 
-	// Look for a tip that dominates every other remote tip AND strictly descends from localSHA.
 	var dominator *ffCandidate
 	for i := range unique {
 		cand := unique[i]
@@ -914,7 +877,6 @@ func pickUniqueFFTarget(ctx context.Context, dir, localSHA string, cands []ffCan
 		return *dominator, true, false
 	}
 
-	// No single dominator: distinguish "already up-to-date/ahead locally" from true divergence.
 	for _, c := range unique {
 		if c.sha == localSHA {
 			continue
@@ -934,28 +896,25 @@ func isAncestor(ctx context.Context, dir, ancestor, descendant string) bool {
 	return err == nil
 }
 
-// CheckoutOptions configures CheckoutProject for setting up a new local working copy
-// with dual-remote separation (origin = upstream, pebble = sync relay).
 type CheckoutOptions struct {
 	TargetDir       string
-	UpstreamURL     string // optional upstream URL; becomes "origin"
-	UpstreamCredEnv string // optional env var for upstream auth
-	AllowUpstream   *bool  // default true: prefer cloning from upstream when reachable
-	RelayURL        string // Hub mirror or external relay URL; becomes "pebble" (or RemoteName)
-	RemoteName      string // default: "pebble" (must never be "origin")
-	RefNamespace    string // default: "refs/nodes"
-	SelfNodeID      string // optional: skip self when fetching relay refs
-	BearerToken     string // ephemeral bearer token for Hub Smart HTTP relay
-	RelayCredEnv    string // optional env var for external relay auth
-	FromRef         string // optional ref or SHA to check out (supports mirror ref names too)
-	Branch          string // optional local branch name to create at FromRef
-	ExpectedRoot    string // optional: verify root commit matches project
+	UpstreamURL     string
+	UpstreamCredEnv string
+	AllowUpstream   *bool
+	RelayURL        string
+	RemoteName      string
+	RefNamespace    string
+	SelfNodeID      string
+	BearerToken     string
+	RelayCredEnv    string
+	FromRef         string
+	Branch          string
+	ExpectedRoot    string
 }
 
-// CheckoutResult summarizes a completed CheckoutProject operation.
 type CheckoutResult struct {
 	TargetDir     string `json:"targetDir"`
-	ClonedFrom    string `json:"clonedFrom"` // "upstream" | "relay"
+	ClonedFrom    string `json:"clonedFrom"`
 	OriginURL     string `json:"originUrl,omitempty"`
 	RelayURL      string `json:"relayUrl,omitempty"`
 	CurrentBranch string `json:"currentBranch,omitempty"`
@@ -963,10 +922,6 @@ type CheckoutResult struct {
 	RootCommit    string `json:"rootCommit,omitempty"`
 }
 
-// CheckoutProject clones a project into TargetDir (preferring UpstreamURL when reachable
-// and permitted, else falling back to RelayURL), preserves dual remotes (origin = UpstreamURL,
-// pebble = RelayURL without writing tokens to .git/config), fetches relay refs, and checks out
-// FromRef when specified.
 func CheckoutProject(ctx context.Context, opts CheckoutOptions) (*CheckoutResult, error) {
 	targetDir := strings.TrimSpace(opts.TargetDir)
 	if targetDir == "" {
@@ -1025,7 +980,6 @@ func CheckoutProject(ctx context.Context, opts CheckoutOptions) (*CheckoutResult
 		}
 	}
 
-	// Ensure TargetDir does not already contain files.
 	createdTarget := false
 	if st, statErr := os.Stat(targetDir); statErr == nil {
 		if !st.IsDir() {
@@ -1123,8 +1077,6 @@ func CheckoutProject(ctx context.Context, opts CheckoutOptions) (*CheckoutResult
 				return nil, newError(ErrCodeCheckoutFailed, fmt.Sprintf("fetch from relay failed: %s", err.Error()), err)
 			}
 		}
-		// If cloning from relay with no explicit FromRef and only SelfNodeID has refs on the relay,
-		// fetch including SelfNodeID temporarily so the initial checkout can succeed.
 		if clonedFrom == "relay" && strings.TrimSpace(opts.FromRef) == "" && fetchSelfID != "" {
 			if _, _, ok := pickDefaultRelayCheckout(ctx, targetDir); !ok {
 				if _, err := FetchNodeRefs(ctx, FetchOptions{
@@ -1207,7 +1159,6 @@ func CheckoutProject(ctx context.Context, opts CheckoutOptions) (*CheckoutResult
 func resolveCheckoutRef(ctx context.Context, dir, fromRef, ns string) (sha string, inferredBranch string, err error) {
 	candidates := []string{fromRef}
 
-	// Map mirror-side refs cleanly onto local tracking refs.
 	nsPrefix := ns + "/"
 	if strings.HasPrefix(fromRef, nsPrefix) {
 		mapped := LocalNodeTrackingBase + "/" + strings.TrimPrefix(fromRef, nsPrefix)
@@ -1223,7 +1174,6 @@ func resolveCheckoutRef(ctx context.Context, dir, fromRef, ns string) (sha strin
 	if strings.HasPrefix(fromRef, "pebble-upstream/") {
 		candidates = append(candidates, LocalUpstreamTrackingBase+"/"+strings.TrimPrefix(fromRef, "pebble-upstream/"))
 	}
-	// Bare branch name fallbacks.
 	if !strings.HasPrefix(fromRef, "refs/") {
 		candidates = append(candidates,
 			"refs/heads/"+fromRef,
@@ -1238,7 +1188,6 @@ func resolveCheckoutRef(ctx context.Context, dir, fromRef, ns string) (sha strin
 		}
 	}
 
-	// Fallback: search refs/remotes/pebble/*/heads/<fromRef> using exact branch name match.
 	if !strings.HasPrefix(fromRef, "refs/") {
 		if out, rErr := runGitReadOnly(ctx, dir, "for-each-ref", "--format=%(refname) %(objectname)", LocalNodeTrackingBase); rErr == nil {
 			var matchSHA string

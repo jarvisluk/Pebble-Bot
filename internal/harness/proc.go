@@ -20,8 +20,6 @@ import (
 	"bot-hub/internal/config"
 )
 
-// lineProc is a long-lived child process speaking newline-delimited JSON on
-// stdin/stdout. Lines arrive on lines, which is closed when the process exits.
 type lineProc struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
@@ -41,10 +39,6 @@ const maxLineProcBytes = 16 * 1024 * 1024
 
 var errLineTooLong = errors.New("stdout line exceeded maximum allowed length")
 
-// readBoundedLine reads one LF-delimited line (preserving U+2028/U+2029 inside
-// JSON strings) capped at maxBytes. If a single line exceeds maxBytes it stops
-// accumulating immediately and returns errLineTooLong so a runaway child process
-// cannot OOM the Hub.
 func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
 	if maxBytes <= 0 {
 		maxBytes = maxLineProcBytes
@@ -119,7 +113,6 @@ func startLineProcWithLimit(cmd *exec.Cmd, maxLineBytes int) (*lineProc, error) 
 				goto finish
 			default:
 			}
-			// Split on LF only: JSON strings may contain U+2028/U+2029.
 			line, err := readBoundedLine(r, maxLineBytes)
 			if errors.Is(err, errLineTooLong) {
 				_, _ = fmt.Fprintf(p.stderr, "stdout line exceeded %d bytes limit\n", maxLineBytes)
@@ -193,7 +186,6 @@ func (p *lineProc) kill() {
 	}
 }
 
-// exitDetail describes why the process ended, from its stderr tail.
 func (p *lineProc) exitDetail() string {
 	if s := strings.TrimSpace(p.stderr.String()); s != "" {
 		return s
@@ -201,7 +193,6 @@ func (p *lineProc) exitDetail() string {
 	return "process exited"
 }
 
-// tailWriter keeps the last 4 KiB written to it.
 type tailWriter struct {
 	mu  sync.Mutex
 	buf []byte
@@ -223,7 +214,6 @@ func (w *tailWriter) String() string {
 	return string(w.buf)
 }
 
-// splitModel splits "provider/model..." at the first slash.
 func splitModel(m string) (provider, id string) {
 	provider, id, _ = strings.Cut(m, "/")
 	return provider, id
@@ -231,7 +221,6 @@ func splitModel(m string) (provider, id string) {
 
 func newUUID() string {
 	h := randHex(16)
-	// version 4, variant 10
 	b := []byte(h)
 	b[12] = '4'
 	b[16] = "89ab"[int(b[16])%4]
@@ -289,8 +278,6 @@ func setEnvVar(env []string, key, val string) []string {
 	return append(env, prefix+val)
 }
 
-// mergedEnv builds an environment from augmentedEnv, applying botEnv first and
-// extraEnv overrides second.
 func mergedEnv(botEnv, extraEnv map[string]string) []string {
 	env := augmentedEnv(nil)
 	for k, v := range botEnv {
@@ -335,9 +322,6 @@ func readImageAttachments(atts []Attachment) []imageAttachment {
 
 var mcpConfigMu sync.Mutex
 
-// upsertMCPConfig merges the pebble MCP server entry into path while preserving
-// any user-configured servers. It skips rewriting when the file is unchanged and
-// writes atomically with 0600 permissions because MCPEnv may hold API tokens.
 func upsertMCPConfig(path string, opts RunOptions) error {
 	if len(opts.MCPCommand) == 0 {
 		return nil
@@ -386,7 +370,6 @@ func upsertMCPConfig(path string, opts RunOptions) error {
 }
 
 const (
-	// Idle reaping is disabled by default so long-lived Prompt Caches are never evicted.
 	defaultProcIdleTTL      = 0
 	defaultProcReapInterval = 5 * time.Minute
 )
@@ -413,14 +396,12 @@ type procEntry[P poolProc] struct {
 	evicted  bool
 }
 
-// procPool manages long-lived per-bot CLI processes. Idle reaping is off by
-// default to preserve Prompt Caches, and can be enabled via PEBBLE_HARNESS_IDLE_MINUTES.
 type procPool[P poolProc] struct {
 	mu           sync.Mutex
 	entries      map[string]*procEntry[P]
 	unpooled     map[P]struct{}
-	idleTTL      *time.Duration // nil = read configuredProcIdleTTL()
-	reapInterval time.Duration  // 0 = defaultProcReapInterval
+	idleTTL      *time.Duration
+	reapInterval time.Duration
 	stopReaper   chan struct{}
 	closed       bool
 }
@@ -523,7 +504,6 @@ func (p *procPool[P]) acquire(botID string, reusable func(P) bool, start func() 
 	}
 	if e := p.entries[botID]; e != nil {
 		if e.inUse > 0 {
-			// Never evict, kill, or share an active single-stream process.
 			forceUnpooled = true
 		} else if e.proc.alive() && (reusable == nil || reusable(e.proc)) {
 			e.inUse++
@@ -568,8 +548,6 @@ func (p *procPool[P]) acquire(botID string, reusable func(P) bool, start func() 
 	}
 	if prev := p.entries[botID]; prev != nil {
 		if prev.inUse > 0 {
-			// Another concurrent miss published an active entry while we were starting;
-			// keep our proc isolated and kill it on release rather than killing prev.
 			p.trackUnpooledLocked(proc)
 			p.mu.Unlock()
 			return proc, p.unpooledReleaseFunc(proc), nil
@@ -649,7 +627,6 @@ func (p *procPool[P]) clear() {
 	for id, e := range p.entries {
 		delete(p.entries, id)
 		if e.inUse > 0 {
-			// Active turn in flight: let it finish and kill on release (or Close).
 			e.evicted = true
 			p.trackUnpooledLocked(e.proc)
 		} else {

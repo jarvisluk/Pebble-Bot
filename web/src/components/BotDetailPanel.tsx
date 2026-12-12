@@ -88,7 +88,6 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
 
-  // Inline edit form fields
   const [editName, setEditName] = useState('');
   const [editDesc, setEditDesc] = useState('');
   const [editAvatar, setEditAvatar] = useState('');

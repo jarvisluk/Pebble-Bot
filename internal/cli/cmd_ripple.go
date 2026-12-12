@@ -10,8 +10,6 @@ import (
 	"bot-hub/internal/pebbleapi"
 )
 
-// --- ripple ---
-
 func runRippleCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: pebble ripple <start|list|status|add|post|read|diff|model|land|retire|close|pause|resume> [flags]")

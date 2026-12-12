@@ -12,8 +12,6 @@ import (
 	"bot-hub/internal/pebbleapi"
 )
 
-// --- bot ---
-
 func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: pebble bot <list|get|create|update|delete|message|send> [flags]")

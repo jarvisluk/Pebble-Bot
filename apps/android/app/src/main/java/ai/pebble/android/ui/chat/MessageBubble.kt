@@ -500,9 +500,6 @@ internal fun formatReplyContextMeta(
     if (ctxTokens > 0) {
         add(t("msgCtxTokens", mapOf("tokens" to formatCompactTokens(ctxTokens))))
     }
-    // Strictly rely on server-computed Step-1 cacheHitRate; never fall back to
-    // cacheReadTokens/ctxTokens when null (backend clears cacheHitRate on
-    // AggregatedOnly multi-step turns to avoid reporting fake intra-turn hits).
     val hitRate = msg.cacheHitRate
     if (hitRate != null) {
         if (hitRate > 0.0) {

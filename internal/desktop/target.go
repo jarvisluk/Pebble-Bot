@@ -2,7 +2,6 @@ package desktop
 
 import "strings"
 
-// TargetKind classifies the physical machine scope of a desktop target.
 type TargetKind string
 
 const (
@@ -11,13 +10,6 @@ const (
 	TargetKindNode  TargetKind = "node"
 )
 
-// TargetSpec represents a parsed desktop target string:
-//   - "local" (legacy alias for the active host's default desktop)
-//   - "virtual:<slot>" (legacy alias for a dedicated local Linux virtual display slot)
-//   - "host:<hostId>" (canonical host-group machine main desktop)
-//   - "host:<hostId>:virtual:<slot>" (canonical host-group machine virtual slot)
-//   - "node:<nodeId>" or "<nodeId>" (execution node main desktop)
-//   - "node:<nodeId>:virtual:<slot>" or "<nodeId>:virtual:<slot>" (execution node virtual slot)
 type TargetSpec struct {
 	Raw         string
 	Kind        TargetKind
@@ -27,7 +19,6 @@ type TargetSpec struct {
 	LegacyAlias bool
 }
 
-// ParseTarget normalizes and parses a desktop target identifier.
 func ParseTarget(raw string) TargetSpec {
 	t := strings.TrimSpace(raw)
 	if t == "" || strings.EqualFold(t, "local") {
@@ -140,8 +131,6 @@ func ParseTarget(raw string) TargetSpec {
 	}
 }
 
-// CanonicalTarget converts raw into its cluster-wide canonical target ID when selfHostID is known.
-// If selfHostID is empty, local aliases remain "local" / "virtual:<slot>".
 func CanonicalTarget(raw, selfHostID string) string {
 	spec := ParseTarget(raw)
 	selfHostID = strings.TrimSpace(selfHostID)
@@ -166,8 +155,6 @@ func CanonicalTarget(raw, selfHostID string) string {
 	}
 }
 
-// EquivalentTarget reports whether two target strings refer to the same physical screen
-// on the given selfHostID (handling legacy "local" and bare "<nodeId>" aliases).
 func EquivalentTarget(a, b, selfHostID string) bool {
 	return CanonicalTarget(a, selfHostID) == CanonicalTarget(b, selfHostID)
 }
@@ -176,7 +163,6 @@ func (t TargetSpec) IsLocal() bool {
 	return t.Kind == TargetKindLocal || (t.NodeID == "" && t.HostID == "")
 }
 
-// IsLocalFor reports whether this target resolves to the local machine with ID selfHostID.
 func (t TargetSpec) IsLocalFor(selfHostID string) bool {
 	if t.IsLocal() {
 		return true
@@ -185,7 +171,6 @@ func (t TargetSpec) IsLocalFor(selfHostID string) bool {
 	return t.Kind == TargetKindHost && selfHostID != "" && t.HostID == selfHostID
 }
 
-// IsPeerHost reports whether this target refers to a different Host Group peer machine.
 func (t TargetSpec) IsPeerHost(selfHostID string) bool {
 	if t.Kind != TargetKindHost || t.HostID == "" {
 		return false

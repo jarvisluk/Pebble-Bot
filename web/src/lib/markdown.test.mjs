@@ -55,29 +55,24 @@ test('renderMarkdownHtml covers full Markdown/GFM and edge cases', () => {
   assert.match(html, /<strong>双下划线<\/strong>/);
   assert.match(html, /<em>单下划线<\/em>/);
 
-  // snake_case & currency & inline code protection
   assert.ok(html.includes('snake_case_name'), 'snake_case should stay intact');
   assert.ok(html.includes('$100 - $200'), 'currency should not become math');
   assert.ok(html.includes('<code>**not bold** https://not.link</code>'), 'inline code should not be parsed');
 
-  // math, footnote, links
   assert.ok(html.includes('<span class="md-math-inline">E = mc<sup>2</sup></span>'));
   assert.ok(html.includes('<sup class="md-fn-ref">1</sup>'));
   assert.ok(html.includes('<a href="https://example.com/a(b)"'));
   assert.ok(html.includes('<a href="mailto:test@example.com"'));
   assert.ok(html.includes('<a href="https://example.com/foo"'));
 
-  // GFM table
   assert.ok(html.includes('<div class="md-table-wrap"><table>'));
   assert.ok(html.includes('<th style="text-align:center">列B</th>'));
   assert.ok(html.includes('<td style="text-align:right">第一行<br>第二行</td>'));
 
-  // Task list & indentation & ordered list
   assert.ok(html.includes('md-task is-checked'));
   assert.ok(html.includes('md-indent-1 md-task'));
   assert.ok(html.includes('<span class="md-li-mark">3.</span>'));
 
-  // Blockquote nesting & hr & block math & details & tilde code fence
   assert.ok(html.includes('<blockquote><p>第一行引用</p><blockquote><p>嵌套引用</p></blockquote></blockquote>'));
   assert.ok(html.includes('<hr>'));
   assert.ok(html.includes('∑<sub>i=1</sub><sup>n</sup>'));
@@ -88,7 +83,6 @@ test('renderMarkdownHtml covers full Markdown/GFM and edge cases', () => {
   assert.ok(html.includes('H<sub>2</sub>O'));
   assert.ok(html.includes('<span>ts</span>') && html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
 
-  // Images & XSS
   assert.ok(html.includes('<img class="md-img" src="https://example.com/img.png" alt="外链图"'));
   assert.ok(html.includes('<span class="md-img-fallback">[图片: 本地图]</span>'));
   assert.ok(!html.includes('href="javascript:'));

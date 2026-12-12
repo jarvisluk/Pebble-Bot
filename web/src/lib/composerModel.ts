@@ -343,8 +343,6 @@ export function humanizeModelSlug(rawModel: string | null | undefined): string {
     let tok = rawTokens[i];
     const low = tok.toLowerCase();
 
-    // Join adjacent 1-2 digit version tokens (e.g. claude-opus-5-5 -> 5.5),
-    // except directly after gpt/glm where version already has dot or stands alone.
     if (
       SHORT_INT_RE.test(tok) &&
       i + 1 < rawTokens.length &&

@@ -14,10 +14,6 @@ import (
 
 var errLegacyStreamJSON = errors.New("agy emitted legacy stream-json instead of acp")
 
-// AgyHarness runs Antigravity CLI (`agy`). It prefers `agy acp` (Agent Client
-// Protocol over stdio) for full per-turn permission modes and interactive tool
-// approvals, and falls back to legacy `--output-format stream-json` on older
-// binaries that lack ACP support.
 type AgyHarness struct {
 	binary string
 
@@ -30,7 +26,7 @@ type AgyHarness struct {
 
 	acpProbeMu   sync.Mutex
 	acpSupported map[string]bool
-	probeTimeout time.Duration // 0 = 3s default
+	probeTimeout time.Duration
 
 	commands acpCommandCache
 }
@@ -110,9 +106,6 @@ func (h *AgyHarness) Kind() string { return "agy" }
 
 func (h *AgyHarness) Label() string { return "Antigravity CLI" }
 
-// inferAgyProvider maps an Antigravity model ID to its upstream provider using
-// the same prefix rules as cachewindow.NormalizeTarget so live turns and manual
-// probes produce identical canonical profile keys.
 func inferAgyProvider(model string) string {
 	if p, rest := splitProviderModel(model); p != "" {
 		_ = rest
@@ -193,7 +186,6 @@ func (h *AgyHarness) ListAgents(_ context.Context, bot config.BotConfig) ([]Agen
 	return mergeAgents(local), nil
 }
 
-// Models lists model slugs from `agy models` (cached on success).
 func (h *AgyHarness) Models(ctx context.Context) ([]string, error) {
 	h.modelsMu.Lock()
 	defer h.modelsMu.Unlock()
@@ -261,7 +253,6 @@ func parseAgyModelList(raw string) ([]string, map[string]string) {
 	return list, names
 }
 
-// ModelDisplayNames returns human-readable labels reported by `agy models`.
 func (h *AgyHarness) ModelDisplayNames(ctx context.Context) map[string]string {
 	h.modelsMu.Lock()
 	hasModels := len(h.models) > 0
@@ -286,8 +277,6 @@ func (h *AgyHarness) Close() {
 	h.acpPool.close()
 }
 
-// Reload terminates cached agy processes and clears the cached model and
-// protocol capability state so updated settings apply cleanly.
 func (h *AgyHarness) Reload() {
 	h.pool.clear()
 	h.acpPool.clear()
@@ -327,11 +316,9 @@ func (h *AgyHarness) supportsACP(ctx context.Context, bin string) (bool, error) 
 	probeCmd.Env = augmentedEnv(nil)
 	out, err := probeCmd.CombinedOutput()
 	if ctx.Err() != nil {
-		// Caller cancelled/timed out: never cache false or fall back to legacy stream-json.
 		return false, ctx.Err()
 	}
 	if pctx.Err() != nil {
-		// Transient probe timeout: do not poison cache or downgrade to legacy stream-json.
 		return true, nil
 	}
 	text := string(out)
@@ -357,10 +344,6 @@ func (h *AgyHarness) setACPSupported(bin string, supported bool) {
 	h.acpProbeMu.Unlock()
 }
 
-// writeAgyWorkspaceFiles configures workspace-local .agents/mcp_config.json and
-// .agents/rules/pebble.md for Antigravity CLI without touching global configs.
-// Ephemeral, NoPool, Probe, and external-workspace runs skip all workspace
-// writes so external project repos and shared bot workspaces are never mutated.
 func writeAgyWorkspaceFiles(workspace string, opts RunOptions) error {
 	if shouldAvoidWorkspaceMutation(opts) {
 		return nil
@@ -388,9 +371,6 @@ func writeAgyWorkspaceFiles(workspace string, opts RunOptions) error {
 	return nil
 }
 
-// injectAgyPlatformInstructions prepends inline SystemPromptAppend or fallback
-// PlatformInstructionsPath to opts.Prompt on fresh sessions when workspace rule
-// files are not written (or when an explicit SystemPromptAppend is supplied).
 func injectAgyPlatformInstructions(opts RunOptions) RunOptions {
 	if opts.isTextOnly() {
 		return opts
@@ -421,7 +401,6 @@ func injectAgyPlatformInstructions(opts RunOptions) RunOptions {
 func (h *AgyHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, error) {
 	started := time.Now()
 	if opts.isTextOnly() {
-		// Isolate ProbeMode and TextOnly turns from MCP servers and tokens.
 		opts.MCPCommand = nil
 		opts.MCPEnv = nil
 	}

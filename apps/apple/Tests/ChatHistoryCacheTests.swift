@@ -69,7 +69,6 @@ enum ChatHistoryCacheTests {
     }
 
     static func main() async {
-        // 1. resolveManagedCacheScope prefers hostId and falls back cleanly.
         let infoWithHost = ServerInfo(protocolVersion: 2, minClientProtocol: 2, minNodeProtocol: 2, version: "1.0", hostId: "mac-mini-01", capabilities: nil)
         expectEqual(
             resolveManagedCacheScope(serverInfo: infoWithHost, baseURL: "http://127.0.0.1:54321", isRemote: true),
@@ -83,7 +82,6 @@ enum ChatHistoryCacheTests {
             "managed scope falls back to local URL"
         )
 
-        // 2. prepareMessagesForCache strips synthetic command/error messages and caps count.
         let rawList = [
             msg("m1"),
             msg("cmd_1", role: "system", from: "command", text: "status"),
@@ -95,7 +93,6 @@ enum ChatHistoryCacheTests {
         let prepared = prepareMessagesForCache(rawList, limit: 2)
         expectEqual(prepared.map(\.id), ["m3", "m4"], "prepareMessagesForCache strips synthetic and trims")
 
-        // 3. mergeFetchedMessages keeps concurrent SSE additions, updates, and synthetic commands.
         let fetched = [msg("m2", durationMs: 10), msg("m3")]
         let current = [
             msg("m1"),
@@ -114,7 +111,6 @@ enum ChatHistoryCacheTests {
         expectEqual(mergedFetched[0].durationMs, 250, "mergeFetchedMessages preserves newer updated metadata")
         expectEqual(hadDurableChange, true, "mergeFetchedMessages flags concurrent durable changes")
 
-        // 4. mergeCachedWithInMemory overlays SSE updates and orders context_rotation.
         let cached = [msg("m1", sessionId: "s1", turn: 1), msg("m2", sessionId: "s1", turn: 1, durationMs: 0)]
         let live = [
             msg("m2", sessionId: "s1", turn: 1, durationMs: 300),
@@ -126,7 +122,6 @@ enum ChatHistoryCacheTests {
         expectEqual(hydrated.map(\.id), ["m1", "m2", "rot1", "m3"], "mergeCachedWithInMemory merges and orders rotation")
         expectEqual(hydrated[1].durationMs, 300, "mergeCachedWithInMemory applies live update")
 
-        // 5. Disk round-trip, pruneScope, deleteBot, removeScope, and corrupt file recovery.
         let tmpDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("pebble-chat-cache-test-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tmpDir) }

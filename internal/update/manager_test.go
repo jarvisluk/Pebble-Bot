@@ -63,7 +63,6 @@ func TestManagerCheckConfigAndPersistence(t *testing.T) {
 		t.Fatal("expected error for invalid interval 5m")
 	}
 
-	// Reload from disk and verify config + cached latest persisted.
 	mgr2 := NewManager(Options{
 		StateDir:       stateDir,
 		CurrentVersion: "0.1.0",
@@ -164,7 +163,6 @@ func TestManagerCheckNowCoalescesConcurrentRequests(t *testing.T) {
 		}(i)
 	}
 
-	// Wait briefly until all callers are coalesced behind the single in-flight request.
 	time.Sleep(40 * time.Millisecond)
 	close(gate)
 	wg.Wait()

@@ -74,8 +74,6 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 	return s[:end]
 }
 
-// readLatexGroupBounds returns slice bounds [start:end] inside r and the next cursor position,
-// avoiding any intermediate string or []rune allocations during recursion.
 func readLatexGroupBounds(r []rune, pos int) (start, end, next int) {
 	for pos < len(r) && (r[pos] == ' ' || r[pos] == '\t') {
 		pos++
@@ -170,7 +168,6 @@ func latexToPlainSlice(r []rune, depth int, b *strings.Builder, maxOut int) {
 		return
 	}
 	if depth >= maxLatexDepth {
-		// Depth cap reached: emit stripped characters linearly without further recursion.
 		for _, ch := range r {
 			if b.Len() >= maxOut {
 				return
@@ -340,7 +337,6 @@ func compactPreview(s string, maxRunes int) string {
 	if maxRunes <= 0 || s == "" {
 		return ""
 	}
-	// Cap raw input before regex/LaTeX processing to bound CPU and heap O(n).
 	s = truncateUTF8Bytes(s, maxPreviewInputBytes)
 	s = stripMarkdownForPreview(s)
 	s = strings.Join(strings.Fields(s), " ")

@@ -592,7 +592,6 @@ fun ProjectsSettingsTab(
         }
     }
 
-    // Add Project Sheet
     if (showCreateSheet) {
         ProjectFormSheet(
             store = store,
@@ -607,7 +606,6 @@ fun ProjectsSettingsTab(
         )
     }
 
-    // Edit Project Settings Sheet
     editProject?.let { target ->
         ProjectFormSheet(
             store = store,
@@ -621,7 +619,6 @@ fun ProjectsSettingsTab(
         )
     }
 
-    // Attach Node Dialog
     attachProject?.let { target ->
         AttachProjectDialog(
             store = store,
@@ -635,7 +632,6 @@ fun ProjectsSettingsTab(
         )
     }
 
-    // Checkout on Node Dialog
     checkoutProject?.let { target ->
         val mirror = store.projectStatuses[target.config.id] ?: target.mirror
         CheckoutProjectDialog(
@@ -651,7 +647,6 @@ fun ProjectsSettingsTab(
         )
     }
 
-    // History & Diff Sheet
     historyState?.let { target ->
         ProjectHistoryDiffSheet(
             store = store,
@@ -661,7 +656,6 @@ fun ProjectsSettingsTab(
         )
     }
 
-    // Remove Project AlertDialog
     removeProject?.let { target ->
         RemoveProjectDialog(
             store = store,

@@ -13,8 +13,6 @@ import (
 	"bot-hub/internal/state"
 )
 
-// liveTurnMockHarness emits chunks and a tool use, then blocks until released
-// so tests can inspect the live turn state mid-flight.
 type liveTurnMockHarness struct {
 	emitted chan struct{}
 	release chan struct{}
@@ -110,7 +108,6 @@ func TestLiveTurnEmissionOrderingAndClear(t *testing.T) {
 
 	<-m.emitted
 
-	// Mid-flight: live turn must be visible on status with recorded step and text.
 	sts, err := h.Status("alpha")
 	if err != nil || len(sts) != 1 {
 		t.Fatalf("Status mid-flight: %v %v", sts, err)
@@ -135,7 +132,6 @@ func TestLiveTurnEmissionOrderingAndClear(t *testing.T) {
 	close(m.release)
 	<-sendDone
 
-	// After completion the live turn must be cleared.
 	sts, err = h.Status("alpha")
 	if err != nil || len(sts) != 1 || sts[0].LiveTurn != nil {
 		t.Fatalf("expected liveTurn cleared after turn: %+v err=%v", sts, err)
@@ -197,8 +193,6 @@ func TestLiveTurnEmissionOrderingAndClear(t *testing.T) {
 	if replyIdx == -1 {
 		t.Fatalf("terminal reply event missing: %+v", evts)
 	}
-	// Ordering: chunk/tool emission strictly before the terminal reply, and
-	// the cleared bot_status after the live events.
 	if chunkIdx > replyIdx || toolIdx > replyIdx {
 		t.Fatalf("live events after terminal reply: chunk=%d tool=%d reply=%d", chunkIdx, toolIdx, replyIdx)
 	}
@@ -206,11 +200,8 @@ func TestLiveTurnEmissionOrderingAndClear(t *testing.T) {
 		t.Fatalf("cleared bot_status (idx %d) arrived before tool_use (idx %d)", clearedIdx, toolIdx)
 	}
 	if clearedStatus != nil && clearedStatus.Busy && clearedStatus.LiveTurn == nil && clearedIdx < replyIdx {
-		// busy-clearing status can legitimately precede the reply; only enforce
-		// that no status after the reply still carries a live turn.
 		_ = clearedStatus
 	}
-	// No bot_status after the terminal reply may carry a liveTurn.
 	for i, evt := range evts {
 		if evt.Type == "bot_status" && i > replyIdx {
 			var st BotStatus
@@ -257,14 +248,12 @@ func TestLiveTurnTextCapAndCoalescing(t *testing.T) {
 	lane := h.lanes["alpha"]
 	h.startLiveTurn(lane, "sess-1", 1, h.now())
 
-	// Small chunk stays buffered until the 80ms timer fires.
 	h.liveAppendText(lane, "ab")
 	select {
 	case evt := <-ch:
 		t.Fatalf("chunk flushed too early: %+v", evt)
 	case <-time.After(20 * time.Millisecond):
 	}
-	// Timer coalesces both chunks into one event.
 	h.liveAppendText(lane, "cd")
 	evt := <-ch
 	if evt.Type != "turn_chunk" {
@@ -276,7 +265,6 @@ func TestLiveTurnTextCapAndCoalescing(t *testing.T) {
 		t.Fatalf("unexpected coalesced chunk: %v", payload["chunk"])
 	}
 
-	// A >=512-byte chunk flushes immediately.
 	big := strings.Repeat("x", 600)
 	h.liveAppendText(lane, big)
 	select {
@@ -288,7 +276,6 @@ func TestLiveTurnTextCapAndCoalescing(t *testing.T) {
 		t.Fatal("expected immediate flush for large chunk")
 	}
 
-	// Total live text is capped at 64KiB.
 	h.startLiveTurn(lane, "sess-2", 2, h.now())
 	for i := 0; i < 200; i++ {
 		h.liveAppendText(lane, strings.Repeat("x", 600))
@@ -417,7 +404,6 @@ func TestTaskEventPayloadEnrichment(t *testing.T) {
 		t.Fatalf("missing task events: chunk=%v tool=%v", sawChunk, sawTool)
 	}
 
-	// Verify every SSE task_chunk / task_tool_use seq matches real SQLite bot_task_events.seq.
 	persisted, err := h.ListTaskEvents(tk.ID, 0, 200)
 	if err != nil {
 		t.Fatal(err)
@@ -457,20 +443,15 @@ func TestLiveTurnStepCapFormattedToolsAndNewlineBoundaries(t *testing.T) {
 	lane := h.lanes["alpha"]
 	h.startLiveTurn(lane, "sess-cap", 1, h.now())
 
-	// Tool before any text must not insert a leading newline.
 	h.emitLiveToolStep(lane, "alpha", "init")
 	h.liveAppendText(lane, "line1")
-	// Tool after text without trailing newline inserts "\n" before next text.
 	h.emitLiveToolStep(lane, "alpha", "read")
 	h.liveAppendText(lane, "line2\n")
-	// Prior text already ends with "\n": no double newline.
 	h.emitLiveToolStep(lane, "alpha", "read")
 	h.liveAppendText(lane, "line3")
-	// Incoming text already starts with "\n": no double newline.
 	h.emitLiveToolStep(lane, "alpha", "bash")
 	h.liveAppendText(lane, "\nline4")
 
-	// Push total steps past liveStepsMax (200): 4 above + 221 more = 225.
 	for i := 0; i < 148; i++ {
 		h.emitLiveToolStep(lane, "alpha", "read")
 	}
@@ -513,7 +494,6 @@ func TestTaskLiveTextHydrationCoalescingAndMonotonicSeqAcrossFollowUp(t *testing
 		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 			turnNum++
 			if turnNum == 1 {
-				// Rapid small chunks should coalesce into 1 chunk before tool_use.
 				opts.OnText("par")
 				opts.OnText("t1")
 				opts.OnToolUse("read")
@@ -548,7 +528,6 @@ func TestTaskLiveTextHydrationCoalescingAndMonotonicSeqAcrossFollowUp(t *testing
 
 	<-midFlight
 
-	// Mid-flight GetTask and ListTasks must surface transient LiveText and live Tools.
 	liveTask, err := h.GetTask(tk.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -569,7 +548,6 @@ func TestTaskLiveTextHydrationCoalescingAndMonotonicSeqAcrossFollowUp(t *testing
 		t.Fatal(err)
 	}
 
-	// After completion LiveText must be cleared.
 	doneTask, err := h.GetTask(tk.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -578,7 +556,6 @@ func TestTaskLiveTextHydrationCoalescingAndMonotonicSeqAcrossFollowUp(t *testing
 		t.Fatalf("expected cleared LiveText after completion, got %q", doneTask.LiveText)
 	}
 
-	// Verify turn 1 coalesced "par"+"t1" into a single persisted chunk event before tool_use.
 	t1Events, err := h.ListTaskEvents(tk.ID, 0, 100)
 	if err != nil {
 		t.Fatal(err)
@@ -599,7 +576,6 @@ func TestTaskLiveTextHydrationCoalescingAndMonotonicSeqAcrossFollowUp(t *testing
 		t.Fatalf("expected coalesced turn1 chunks [part1, \\npart2], got %q", chunkTexts)
 	}
 
-	// Drain turn 1 SSE events, then send follow-up turn 2 and verify SSE seq continues > t1MaxSeq.
 	_ = drainEvents(ch, 150*time.Millisecond)
 	if _, err := h.SendToTask(context.Background(), tk.ID, "second"); err != nil {
 		t.Fatal(err)
@@ -675,7 +651,6 @@ func TestTaskIsolatedTempDirClearsAttachmentWorkspacePath(t *testing.T) {
 	if len(gotIsolated) != 1 || gotIsolated[0].WorkspacePath != "" || gotIsolated[0].Path != att.Path {
 		t.Fatalf("isolated task attachments = %+v, want WorkspacePath cleared and Path preserved", gotIsolated)
 	}
-	// Original caller slice must remain untouched.
 	if att.WorkspacePath != ".uploads/shot.png" {
 		t.Fatalf("caller attachment mutated: %+v", att)
 	}

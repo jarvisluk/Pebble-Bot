@@ -53,12 +53,6 @@ function insertMessageOrdered(list: ChatMessage[], msg: ChatMessage): void {
   list.push(msg);
 }
 
-/**
- * Merges disk/IndexedDB cached messages with any live SSE/local messages that
- * already arrived in memory before hydration finished.
- * Returns `dirty: true` when non-synthetic in-memory messages differed from cache
- * (meaning cached ETag is no longer valid and the merged list should be persisted).
- */
 export function mergeCachedWithInMemory(
   cached: ChatMessage[],
   inMemory: ChatMessage[]

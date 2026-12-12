@@ -57,7 +57,6 @@ func terminateProcessGroup(cmd *exec.Cmd, exited <-chan struct{}, grace time.Dur
 			return
 		case <-timer.C:
 		}
-		// Re-check before SIGKILL to avoid signaling a reused PID.
 		select {
 		case <-exited:
 			return

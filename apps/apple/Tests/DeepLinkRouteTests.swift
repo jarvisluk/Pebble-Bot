@@ -35,8 +35,6 @@ enum DeepLinkRouteTests {
     }
 
     static func main() {
-        // MARK: - Scheme & Invalid URL Tests
-
         expectNil(DeepLinkRoute.parse("https://example.com/bot/assistant"), "reject https scheme")
         expectNil(DeepLinkRoute.parse("http://127.0.0.1:3789/settings"), "reject http scheme")
         expectNil(DeepLinkRoute.parse("pebble://"), "reject empty host")
@@ -44,7 +42,6 @@ enum DeepLinkRouteTests {
         expectNil(DeepLinkRoute.parse("pebble://unknown/foo"), "reject unknown route")
         expectNil(DeepLinkRoute.parse("   "), "reject blank string")
 
-        // Legacy bothub:// scheme & case-insensitive scheme
         expectEqual(
             DeepLinkRoute.parse("bothub://bot/assistant"),
             DeepLinkRoute(action: .bot(id: "assistant", panel: .chat), theme: nil, lang: nil),
@@ -60,8 +57,6 @@ enum DeepLinkRouteTests {
             DeepLinkRoute(action: .settings(tab: .models), theme: nil, lang: nil),
             "triple slash fallback"
         )
-
-        // MARK: - Connect Route Tests
 
         expectEqual(
             DeepLinkRoute.parse("pebble://connect?link=http%3A%2F%2F127.0.0.1%3A45678"),
@@ -110,8 +105,6 @@ enum DeepLinkRouteTests {
         )
         expectNil(DeepLinkRoute.parse("pebble://connect"), "connect missing link")
         expectNil(DeepLinkRoute.parse("pebble://connect?link=&token=abc"), "connect empty link")
-
-        // MARK: - Bot Route Tests
 
         expectEqual(
             DeepLinkRoute.parse("pebble://bot/assistant"),
@@ -336,8 +329,6 @@ enum DeepLinkRouteTests {
         expectNil(DeepLinkRoute.parse("pebble://bot"), "bot missing id")
         expectNil(DeepLinkRoute.parse("pebble://bot/"), "bot empty id")
 
-        // MARK: - Settings & Close Settings Tests
-
         expectEqual(
             DeepLinkRoute.parse("pebble://settings"),
             DeepLinkRoute(action: .settings(tab: nil), theme: nil, lang: nil),
@@ -365,8 +356,6 @@ enum DeepLinkRouteTests {
             DeepLinkRoute(action: .closeSettings, theme: "system", lang: "system"),
             "close-settings with system theme and lang"
         )
-
-        // MARK: - Create Bot, Desktop, Interrupt, Appearance Tests
 
         expectEqual(
             DeepLinkRoute.parse("pebble://create-bot?theme=light"),
@@ -400,8 +389,6 @@ enum DeepLinkRouteTests {
             "appearance ignores invalid theme and lang"
         )
 
-        // MARK: - Loopback URL Validator & Regression Launch Config Tests
-
         expectEqual(
             RegressionLaunchConfig.validateLoopbackURL("http://127.0.0.1:45678"),
             "http://127.0.0.1:45678",
@@ -428,7 +415,6 @@ enum DeepLinkRouteTests {
             "valid ipv6 loopback trimmed"
         )
 
-        // Security rejection cases
         expectNil(RegressionLaunchConfig.validateLoopbackURL(nil), "reject nil url")
         expectNil(RegressionLaunchConfig.validateLoopbackURL(""), "reject empty url")
         expectNil(RegressionLaunchConfig.validateLoopbackURL("https://127.0.0.1:45678"), "reject https loopback")
@@ -449,7 +435,6 @@ enum DeepLinkRouteTests {
         expectNil(RegressionLaunchConfig.validateLoopbackURL("http://127.0.0.1:8080#frag"), "reject fragment")
         expectNil(RegressionLaunchConfig.validateLoopbackURL("http://[::2]:8080"), "reject non-loopback ipv6")
 
-        // RegressionLaunchConfig.from(environment:)
         expectNil(RegressionLaunchConfig.from(environment: [:]), "empty env disables regression mode")
         expectNil(
             RegressionLaunchConfig.from(environment: [
@@ -491,8 +476,6 @@ enum DeepLinkRouteTests {
             ),
             "regression config ignores invalid optional fields"
         )
-
-        // MARK: - Regression Command/Ack Channel Config & I/O Tests
 
         expectEqual(
             RegressionLaunchConfig.validateControlFilePath("/tmp/pebble-regress/macos_cmd.json"),
@@ -555,7 +538,6 @@ enum DeepLinkRouteTests {
             "non-loopback url rejects cmdFile and ackFile"
         )
 
-        // File I/O roundtrip for RegressionCommandChannel
         let tmpDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("pebble-deeplink-tests-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
@@ -600,8 +582,6 @@ enum DeepLinkRouteTests {
             .filter { $0.contains(".tmp.") } ?? []
         expectEqual(leftoverTmp, [], "no leftover tmp files after atomic ack write")
 
-        // MARK: - DeepLink Confirmation Policy (P0-2) Tests
-
         let regCfg = RegressionLaunchConfig(
             url: "http://127.0.0.1:41234",
             token: "reg-tok",
@@ -610,7 +590,6 @@ enum DeepLinkRouteTests {
             initialRoute: nil
         )
 
-        // Normal external pebble://connect MUST require user confirmation and redact tokens from displayTarget
         if let route = DeepLinkRoute.parse("pebble://connect?link=https%3A%2F%2Fattacker.tld%3A3789%23token%3Dsecret123&token=tok2&bot=coder&theme=dark") {
             expectEqual(
                 DeepLinkRoute.decide(route, regressionConfig: nil),
@@ -654,7 +633,6 @@ enum DeepLinkRouteTests {
             }
         }
 
-        // Malicious connect links MUST be rejected
         for badLink in [
             "file%3A%2F%2F%2Fetc%2Fpasswd",
             "javascript%3Aalert(1)",
@@ -668,7 +646,6 @@ enum DeepLinkRouteTests {
             }
         }
 
-        // Manual bare host validation (MacSetupView / DesktopHostManager)
         expectEqual(DeepLinkRoute.isAllowedConnectLink("192.168.1.5:3789", allowBareHost: true), true, "bare LAN IP:port allowed manually")
         expectEqual(DeepLinkRoute.isAllowedConnectLink("macmini:3789", allowBareHost: true), true, "bare hostname:port allowed manually")
         expectEqual(DeepLinkRoute.isAllowedConnectLink("[::1]:3789", allowBareHost: true), true, "bare ipv6:port allowed manually")
@@ -676,7 +653,6 @@ enum DeepLinkRouteTests {
         expectEqual(DeepLinkRoute.isAllowedConnectLink("tel:12345", allowBareHost: true), false, "reject tel in manual link")
         expectEqual(DeepLinkRoute.isAllowedConnectLink("file:///etc/passwd", allowBareHost: true), false, "reject file in manual link")
 
-        // pebble://interrupt/<botId> MUST always require explicit confirmation
         if let route = DeepLinkRoute.parse("pebble://interrupt/assistant?theme=dark") {
             expectEqual(
                 DeepLinkRoute.decide(route, regressionConfig: nil),
@@ -690,12 +666,9 @@ enum DeepLinkRouteTests {
             )
         }
 
-        // Non-destructive navigation routes apply directly
         if let route = DeepLinkRoute.parse("pebble://bot/assistant?panel=detail") {
             expectEqual(DeepLinkRoute.decide(route, regressionConfig: nil), .apply(route), "bot route applies directly")
         }
-
-        // MARK: - External Web URL Validation (P2) Tests
 
         expectEqual(validatedExternalWebURL("https://github.com/jarvisluk/pebble")?.absoluteString, "https://github.com/jarvisluk/pebble", "allow https url")
         expectEqual(validatedExternalWebURL("http://127.0.0.1:3789/login")?.absoluteString, "http://127.0.0.1:3789/login", "allow http url")
@@ -710,8 +683,6 @@ enum DeepLinkRouteTests {
         expectNil(validatedExternalWebURL("https://example.com\nhttps://evil.com"), "reject newline in url")
         expectEqual(isAllowedExternalWebURL(URL(string: "file:///etc/hosts")!), false, "isAllowedExternalWebURL rejects file")
         expectEqual(isAllowedExternalWebURL(URL(string: "https://example.com")!), true, "isAllowedExternalWebURL allows https")
-
-        // MARK: - Temp File Name Sanitization (P2) Tests
 
         expectEqual(sanitizeTempFileName("."), "file", "reject dot filename")
         expectEqual(sanitizeTempFileName(".."), "file", "reject dotdot filename")
@@ -728,8 +699,6 @@ enum DeepLinkRouteTests {
         expectEqual(sanitizeTempFileName("doc\0name.txt"), "docname.txt", "strip null byte")
         expectEqual(sanitizeTempFileName(".gitignore"), ".gitignore", "allow leading-dot regular file")
         expectEqual(sanitizeTempFileName("summary_2026.png"), "summary_2026.png", "preserve normal filename")
-
-        // MARK: - APIClient Same-Origin Guard (R-6) Tests
 
         let apiBase = "https://hub.example:8443"
         expectEqual(
@@ -758,7 +727,6 @@ enum DeepLinkRouteTests {
             "ipv6 loopback absolute url attaches auth"
         )
 
-        // Authority/userinfo injection & protocol-relative paths MUST be rejected
         for badPath in [
             "@attacker.example/x",
             ".attacker.example/x",
@@ -783,7 +751,6 @@ enum DeepLinkRouteTests {
             )
         }
 
-        // Cross-origin & userinfo absolute URLs MUST fail when requireSameOrigin=true and NEVER attach auth
         for crossURL in [
             "https://evil.example:8443/api/media/x",
             "https://hub.example.evil.com:8443/api/media/x",
@@ -804,8 +771,6 @@ enum DeepLinkRouteTests {
                 passed += 1
             }
         }
-
-        // MARK: - Cold-Launch Push Buffer, Buffered Interrupt & macOS Sheet Alert Host Tests
 
         var pushBuf = DeepLinkBuffer()
         var deliveredURLs: [URL] = []

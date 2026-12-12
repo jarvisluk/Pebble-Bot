@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Unit tests for scripts/version.py."""
 
 from __future__ import annotations
 
@@ -103,17 +102,14 @@ class VersionManagerTests(unittest.TestCase):
             self.assertGreaterEqual(len(changed), 5)
             self.assertEqual(vm.check_all(root, state, expect_tag="refs/tags/v0.2.0-rc.1"), [])
 
-            # Apple MARKETING_VERSION must use base (without -rc.1)
             xcconfig = (root / "apps/apple/Config/Version.xcconfig").read_text(encoding="utf-8")
             self.assertIn("MARKETING_VERSION = 0.2.0", xcconfig)
             self.assertIn("CURRENT_PROJECT_VERSION = 7", xcconfig)
 
-            # Android keeps full SemVer
             aprops = (root / "apps/android/version.properties").read_text(encoding="utf-8")
             self.assertIn("VERSION_NAME=0.2.0-rc.1", aprops)
             self.assertIn("VERSION_CODE=7", aprops)
 
-            # Drift in pbxproj or protocol.go is caught
             (root / "apps/apple/Pebble.xcodeproj/project.pbxproj").write_text(
                 "\t\tMARKETING_VERSION = 1.0;\n",
                 encoding="utf-8",

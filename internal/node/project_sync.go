@@ -18,8 +18,6 @@ const (
 	defaultNodeProjectReconcileInterval = 300 * time.Second
 )
 
-// nodeProjectRelayMeta caches the Hub-provided relay and sync policy for a project ID
-// so the node's background sync loop can push/fetch without querying admin-only endpoints.
 type nodeProjectRelayMeta struct {
 	RelayMode       string
 	RelayURL        string
@@ -64,13 +62,11 @@ type nodeWorkspaceSyncState struct {
 	fetchQueued   bool
 }
 
-// ProjectProbeArgs are RPC arguments for the "project_probe" node action.
 type ProjectProbeArgs struct {
 	WorkspaceID string `json:"workspaceId,omitempty"`
 	Path        string `json:"path,omitempty"`
 }
 
-// ProjectAttachArgs are RPC arguments for the "project_attach" node action.
 type ProjectAttachArgs struct {
 	ProjectID       string `json:"projectId"`
 	WorkspaceID     string `json:"workspaceId,omitempty"`
@@ -86,19 +82,17 @@ type ProjectAttachArgs struct {
 	ShadowWIP       *bool  `json:"shadowWip,omitempty"`
 }
 
-// ProjectAttachResponse is the JSON Result.Output payload for "project_attach".
 type ProjectAttachResponse struct {
 	Attached    bool               `json:"attached"`
 	Probe       *project.RepoProbe `json:"probe"`
 	WorkspaceID string             `json:"workspaceId"`
 }
 
-// ProjectSyncArgs are RPC arguments for the "project_sync" node action.
 type ProjectSyncArgs struct {
 	ProjectID       string `json:"projectId"`
 	WorkspaceID     string `json:"workspaceId,omitempty"`
 	Path            string `json:"path,omitempty"`
-	Direction       string `json:"direction,omitempty"` // "both" | "push" | "fetch"
+	Direction       string `json:"direction,omitempty"`
 	RemoteName      string `json:"remoteName,omitempty"`
 	RelayMode       string `json:"relayMode,omitempty"`
 	RelayURL        string `json:"relayUrl,omitempty"`
@@ -109,13 +103,11 @@ type ProjectSyncArgs struct {
 	ExpectedRoot    string `json:"expectedRoot,omitempty"`
 }
 
-// ProjectSyncResponse is the JSON Result.Output payload for "project_sync".
 type ProjectSyncResponse struct {
 	Push  *project.PushResult  `json:"push,omitempty"`
 	Fetch *project.FetchResult `json:"fetch,omitempty"`
 }
 
-// ProjectCheckoutArgs are RPC arguments for the "project_checkout" node action.
 type ProjectCheckoutArgs struct {
 	ProjectID         string `json:"projectId"`
 	TargetDir         string `json:"targetDir"`
@@ -133,7 +125,6 @@ type ProjectCheckoutArgs struct {
 	RegisterWorkspace *bool  `json:"registerWorkspace,omitempty"`
 }
 
-// ProjectCheckoutResponse is the JSON Result.Output payload for "project_checkout".
 type ProjectCheckoutResponse struct {
 	Checkout    *project.CheckoutResult `json:"checkout"`
 	WorkspaceID string                  `json:"workspaceId,omitempty"`
@@ -911,7 +902,6 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 		dueReconcile := st.lastReconcile.IsZero() || now.Sub(st.lastReconcile) >= reconcileInterval
 		a.projSyncMu.Unlock()
 
-		// 1. Handle queued fetch (from WS project_sync_notify or reconnect) or periodic reconcile fetch.
 		if (needFetch || dueReconcile) && meta.isAutoFetch() {
 			if busy, _ := project.IsRepoBusy(ws.Path); !busy {
 				fctx, fcancel := context.WithTimeout(ctx, 45*time.Second)
@@ -941,7 +931,6 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 			a.projSyncMu.Unlock()
 		}
 
-		// 2. Lightweight change detection + debounce + lock avoidance for push.
 		if !meta.isAutoPush() {
 			continue
 		}
@@ -963,7 +952,6 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 				shouldPush = true
 			}
 		} else if dueReconcile && shadowWIP {
-			// Shadow WIP tracks dirty working-tree modifications even when refs/heads digest is unchanged.
 			shouldPush = true
 		}
 

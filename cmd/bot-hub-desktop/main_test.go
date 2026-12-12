@@ -125,7 +125,6 @@ func TestServeSetupAssetsAndSPAFallback(t *testing.T) {
 	d := newTestDesktop(t)
 	distFS := webassets.DistFS()
 
-	// 1. SPA routes (including /desktop-setup, directory paths, and traversal attempts) serve index.html.
 	spaPaths := []string{
 		"/desktop-setup",
 		"/",
@@ -169,7 +168,6 @@ func TestServeSetupAssetsAndSPAFallback(t *testing.T) {
 		})
 	}
 
-	// 2. Root static asset (/favicon.svg) serves exact embedded bytes, not index.html.
 	t.Run("static:favicon.svg", func(t *testing.T) {
 		want, err := fs.ReadFile(distFS, "favicon.svg")
 		if err != nil {
@@ -189,7 +187,6 @@ func TestServeSetupAssetsAndSPAFallback(t *testing.T) {
 		}
 	})
 
-	// 3. Embedded /assets/* file serves exact bytes without SPA fallback.
 	t.Run("static:assets", func(t *testing.T) {
 		entries, err := fs.ReadDir(distFS, "assets")
 		if err != nil {
@@ -226,7 +223,6 @@ func TestServeSetupAssetsAndSPAFallback(t *testing.T) {
 
 func TestServeSetupAPIInitialStateAndMethodGuards(t *testing.T) {
 	dir := t.TempDir()
-	// Pre-populate tailscale state so we can confirm GET /api/desktop/tailscale/logout does not mutate it.
 	if err := os.WriteFile(filepath.Join(dir, "desktop.json"), []byte(`{"tailscaleBound":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -236,13 +232,11 @@ func TestServeSetupAPIInitialStateAndMethodGuards(t *testing.T) {
 	}
 	d := newTestDesktopWithHooks(t, dir, desktophost.Hooks{})
 
-	// GET /api/desktop returns initial idle state with dataDir.
 	state := getDesktopAPI(t, d)
 	if state.DataDir != dir || state.Mode != "" || state.StatusState != "" || state.StatusError != "" {
 		t.Fatalf("unexpected initial /api/desktop state: %+v", state)
 	}
 
-	// Mismatched methods on API paths must NOT execute API handlers or mutate state.
 	methodCases := []struct {
 		method string
 		path   string
@@ -272,7 +266,6 @@ func TestServeSetupAPIInitialStateAndMethodGuards(t *testing.T) {
 		})
 	}
 
-	// Confirm GET/DELETE /api/desktop/tailscale/logout did not clear tailscaleBound or remove tailscale-client.
 	if !d.host.Prefs().TailscaleBound {
 		t.Fatal("mismatched HTTP method mutated TailscaleBound")
 	}
@@ -304,7 +297,6 @@ func TestServeSetupStartValidationAndErrorPaths(t *testing.T) {
 		}
 	})
 
-	// Reserve a closed ephemeral loopback port for an immediate connection-refused remote error test.
 	closedLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("allocate closed port: %v", err)
@@ -452,7 +444,6 @@ func TestServeSetupLocalStartTokenRotationAndReset(t *testing.T) {
 		OnReset:   func() { resetCh <- struct{}{} },
 	})
 
-	// Start local mode with padded whitespace to verify TrimSpace handling.
 	req := httptest.NewRequest(http.MethodPost, "/api/desktop/start", strings.NewReader(`{"mode":"  local  "}`))
 	rec := httptest.NewRecorder()
 	d.serveSetup(rec, req)
@@ -485,13 +476,11 @@ func TestServeSetupLocalStartTokenRotationAndReset(t *testing.T) {
 		t.Fatalf("ActiveToken = %q, want %q", got, localToken)
 	}
 
-	// Token rotation hook propagates to host snapshot.
 	d.host.SetLocalToken("rotated-local-token")
 	if got := d.host.Snapshot().ActiveToken; got != "rotated-local-token" {
 		t.Fatalf("rotated ActiveToken = %q, want %q", got, "rotated-local-token")
 	}
 
-	// Reset stops local server, triggers OnReset (returning window to /desktop-setup), and persists empty mode.
 	d.host.Reset()
 	select {
 	case <-resetCh:
@@ -562,7 +551,6 @@ func TestServeSetupRemoteStartProxyAndTraySync(t *testing.T) {
 	})
 	attachTestTrayMenu(d)
 
-	// 1. Start remote mode with link containing #token= fragment and surrounding whitespace.
 	startBody := fmt.Sprintf(`{"mode":"remote","link":"  %s#token=tok-from-link  "}`, upstream.URL)
 	req := httptest.NewRequest(http.MethodPost, "/api/desktop/start", strings.NewReader(startBody))
 	rec := httptest.NewRecorder()
@@ -581,7 +569,6 @@ func TestServeSetupRemoteStartProxyAndTraySync(t *testing.T) {
 		t.Fatalf("unexpected remote proxy URL: %q", proxyURL)
 	}
 
-	// Token must be stripped from persisted/exposed link and stored in RemoteToken.
 	state := getDesktopAPI(t, d)
 	if state.Mode != "remote" || state.Link != upstream.URL || state.StatusState != "" {
 		t.Fatalf("unexpected /api/desktop in remote mode: %+v", state)
@@ -590,7 +577,6 @@ func TestServeSetupRemoteStartProxyAndTraySync(t *testing.T) {
 		t.Fatalf("RemoteToken = %q, want %q", got, "tok-from-link")
 	}
 
-	// Verify reverse proxy forwards upstream traffic and blocks /api/local-node on the remote origin.
 	resp, err := http.Get(proxyURL + "api/ping")
 	if err != nil {
 		t.Fatalf("GET proxy /api/ping: %v", err)
@@ -619,7 +605,6 @@ func TestServeSetupRemoteStartProxyAndTraySync(t *testing.T) {
 		t.Fatal("expected AllowNode to remain false after blocked remote-proxy /api/local-node POST")
 	}
 
-	// Verify tray menu synced for active remote mode (node toggle + failover visible, failback hidden).
 	remoteTray := waitTraySnapshot(t, trayEvents, func(ts trayMenuSnapshot) bool {
 		return ts.snap.Mode == "remote" && ts.snap.StatusState == "" && !ts.nodeHidden && !ts.takeoverHidden
 	}, "remote mode tray items visible")
@@ -630,7 +615,6 @@ func TestServeSetupRemoteStartProxyAndTraySync(t *testing.T) {
 		t.Fatal("expected pushbackItem hidden in remote mode")
 	}
 
-	// 2. Enabling local node updates tray checkbox via OnChange -> syncTrayFromSnapshot.
 	allow := true
 	d.host.SetLocalNode(&allow, nil, nil)
 	checkedTray := waitTraySnapshot(t, trayEvents, func(ts trayMenuSnapshot) bool {
@@ -640,7 +624,6 @@ func TestServeSetupRemoteStartProxyAndTraySync(t *testing.T) {
 		t.Fatal("expected nodeItem visible while in remote mode")
 	}
 
-	// 3. Explicit remoteToken in /api/desktop/start overrides saved token; omitting it preserves it.
 	reqOverride := httptest.NewRequest(
 		http.MethodPost,
 		"/api/desktop/start",
@@ -660,7 +643,6 @@ func TestServeSetupRemoteStartProxyAndTraySync(t *testing.T) {
 		t.Fatalf("RemoteToken after override = %q, want %q", got, "override-tok")
 	}
 
-	// 4. Reset hides all mode-specific tray items and fires OnReset.
 	d.host.Reset()
 	select {
 	case <-resetCh:
@@ -695,7 +677,6 @@ func TestServeSetupTailscaleStatusAndLogout(t *testing.T) {
 		},
 	})
 
-	// Both peers=0 and peers=1 return disabled when node is not running.
 	for _, target := range []string{"/api/desktop/tailscale", "/api/desktop/tailscale?peers=1"} {
 		req := httptest.NewRequest(http.MethodGet, target, nil)
 		rec := httptest.NewRecorder()
@@ -708,7 +689,6 @@ func TestServeSetupTailscaleStatusAndLogout(t *testing.T) {
 		}
 	}
 
-	// POST /api/desktop/tailscale/logout clears TailscaleBound, deletes tailscale-client/, and persists desktop.json.
 	reqLogout := httptest.NewRequest(http.MethodPost, "/api/desktop/tailscale/logout", nil)
 	recLogout := httptest.NewRecorder()
 	d.serveSetup(recLogout, reqLogout)
@@ -742,7 +722,6 @@ func TestServeSetupTailscaleStatusAndLogout(t *testing.T) {
 }
 
 func TestSyncTrayFromSnapshotStateMatrix(t *testing.T) {
-	// Nil-safe when tray menu and items have not been initialized.
 	empty := &desktop{}
 	empty.syncTrayFromSnapshot(desktophost.Snapshot{Mode: "remote", AllowNode: true, CanFailover: true, CanFailback: true})
 	empty.setWindowURL("/desktop-setup")
@@ -848,14 +827,12 @@ func TestTrayIconAssets(t *testing.T) {
 			if b.Dx() != tc.size || b.Dy() != tc.size {
 				t.Fatalf("%s bounds = %dx%d, want %dx%d", tc.name, b.Dx(), b.Dy(), tc.size, tc.size)
 			}
-			// Corners must be transparent.
 			for _, pt := range [][2]int{{0, 0}, {tc.size - 1, 0}, {0, tc.size - 1}, {tc.size - 1, tc.size - 1}} {
 				_, _, _, a := img.At(pt[0], pt[1]).RGBA()
 				if a != 0 {
 					t.Fatalf("%s corner (%d,%d) alpha = %d, want 0", tc.name, pt[0], pt[1], a)
 				}
 			}
-			// Interior must contain opaque/non-transparent pixels.
 			nonTransparent := 0
 			for y := b.Min.Y; y < b.Max.Y; y++ {
 				for x := b.Min.X; x < b.Max.X; x++ {
@@ -935,7 +912,6 @@ func TestNewDesktopWiresServeWithRestart(t *testing.T) {
 	if execCalls.Load() != 1 {
 		t.Fatalf("restart Exec count = %d, want 1", execCalls.Load())
 	}
-	// Second call must be a no-op once consumed.
 	if err := d.execPendingRestart(); err != nil {
 		t.Fatalf("second execPendingRestart failed: %v", err)
 	}

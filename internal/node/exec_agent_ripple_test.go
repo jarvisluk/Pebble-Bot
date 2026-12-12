@@ -190,7 +190,6 @@ func TestRemoteAgentCancelAndPruneCleanUpTasksAndScratchDirs(t *testing.T) {
 	})
 	defer agent.Close()
 
-	// 1. Active scratch task cancelled mid-turn cleans up both a.tasks entry and scratch dir after RunTurn exits.
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -217,7 +216,6 @@ func TestRemoteAgentCancelAndPruneCleanUpTasksAndScratchDirs(t *testing.T) {
 		t.Fatal("expected cancelled task removed from a.tasks")
 	}
 
-	// 2. Cancelling a task with an explicit user workdir removes a.tasks entry without deleting user's workdir.
 	userDir := t.TempDir()
 	agent.handleAgentStart(AgentStartRequest{
 		TaskID:  "task-cancel-userdir",
@@ -237,7 +235,6 @@ func TestRemoteAgentCancelAndPruneCleanUpTasksAndScratchDirs(t *testing.T) {
 		t.Fatal("expected cancelled user-dir task removed from a.tasks")
 	}
 
-	// 3. pruneIdleTasks evicts stale idle scratch tasks past TTL while preserving fresh idle tasks.
 	staleScratch := filepath.Join(t.TempDir(), "stale-scratch")
 	freshScratch := filepath.Join(t.TempDir(), "fresh-scratch")
 	if err := os.MkdirAll(staleScratch, 0o700); err != nil {

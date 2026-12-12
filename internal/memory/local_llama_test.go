@@ -230,12 +230,10 @@ func TestLocalLlamaInstallLazyStartEmbedIdleUnloadAndUninstall(t *testing.T) {
 		return []string{srv.URL + "/model-primary.gguf", srv.URL + "/model-mirror.gguf"}
 	}
 
-	// Before install, Ready() is false and server is not running.
 	if stBefore := store.semanticStatus(context.Background()); stBefore.ModelReady || stBefore.Local.Running {
 		t.Fatalf("expected ModelReady=false and Running=false before install, got %+v", stBefore)
 	}
 
-	// 1. Install asynchronously; verify mirror fallback, zip-slip defense, and completion callback.
 	doneCh := make(chan error, 1)
 	_, err = mgr.StartInstall(context.Background(), "qwen3-embedding-0.6b", "", func(_ string, installErr error) {
 		doneCh <- installErr
@@ -265,7 +263,6 @@ func TestLocalLlamaInstallLazyStartEmbedIdleUnloadAndUninstall(t *testing.T) {
 		t.Fatalf("expected runtime installed and server still sleeping (0 RAM), got %+v", stAfter)
 	}
 
-	// 2. Save memories and sync embeddings -> lazily boots fake llama-server with --pooling last!
 	if _, err := store.Save(context.Background(), SaveReq{
 		Scope: ScopeGlobal,
 		Kind:  KindFact,
@@ -283,7 +280,6 @@ func TestLocalLlamaInstallLazyStartEmbedIdleUnloadAndUninstall(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Shorten idle timeout to verify automatic idle shutdown after embedding completes.
 	mgr.mu.Lock()
 	mgr.idleTimeout = 200 * time.Millisecond
 	mgr.mu.Unlock()
@@ -304,7 +300,6 @@ func TestLocalLlamaInstallLazyStartEmbedIdleUnloadAndUninstall(t *testing.T) {
 		t.Fatalf("expected --embeddings and --pooling last for qwen3-embedding-0.6b, got:\n%s", argStr)
 	}
 
-	// Semantic search uses the running local server and returns active semantic status.
 	res, err := store.Search(context.Background(), SearchOpts{
 		Scope: ScopeGlobal,
 		Query: "physics",
@@ -317,7 +312,6 @@ func TestLocalLlamaInstallLazyStartEmbedIdleUnloadAndUninstall(t *testing.T) {
 		t.Fatalf("expected active local semantic status, got %+v", res.Semantic)
 	}
 
-	// 3. Wait for idle auto-unload -> server exits cleanly to 0 RAM.
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		if !mgr.Status("qwen3-embedding-0.6b").Running {
@@ -329,7 +323,6 @@ func TestLocalLlamaInstallLazyStartEmbedIdleUnloadAndUninstall(t *testing.T) {
 		t.Fatal("expected llama-server to auto-unload after idle timeout")
 	}
 
-	// 4. Uninstall removes both GGUF and runtime when no models remain.
 	stUn, err := mgr.Uninstall("qwen3-embedding-0.6b", false)
 	if err != nil {
 		t.Fatalf("Uninstall failed: %v", err)
@@ -403,8 +396,6 @@ func TestLocalLlamaIdleTimerGenerationActiveLeaseAndElapsedGuard(t *testing.T) {
 	mgr.idleTimeout = 150 * time.Millisecond
 	mgr.mu.Unlock()
 
-	// 1. Acquire active lease: server must NOT unload while lease is held, even past idleTimeout
-	// or if a timer callback fires directly.
 	ep, release, err := mgr.AcquireEndpoint(context.Background(), modelID)
 	if err != nil {
 		t.Fatalf("AcquireEndpoint failed: %v", err)
@@ -414,7 +405,6 @@ func TestLocalLlamaIdleTimerGenerationActiveLeaseAndElapsedGuard(t *testing.T) {
 	timerGen1 := mgr.idleTimerGen
 	mgr.mu.Unlock()
 
-	// Simulate an idle timer callback firing while activeReqs > 0.
 	mgr.onIdleTimerFired(gen1, timerGen1)
 	time.Sleep(240 * time.Millisecond)
 	if !mgr.Status(modelID).Running {
@@ -426,21 +416,18 @@ func TestLocalLlamaIdleTimerGenerationActiveLeaseAndElapsedGuard(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 
-	// 2. Release lease -> arms fresh idle timer; stale generation callback and early elapsed callback must NOT stop server.
 	release()
 	mgr.mu.Lock()
 	curGen := mgr.procGen
 	curTimerGen := mgr.idleTimerGen
 	mgr.mu.Unlock()
 
-	// Stale generation callback is ignored.
 	mgr.onIdleTimerFired(curGen-1, curTimerGen)
 	mgr.onIdleTimerFired(curGen, curTimerGen-1)
 	if !mgr.Status(modelID).Running {
 		t.Fatal("stale generation timer callback stopped active server")
 	}
 
-	// Early callback (elapsed < idleTimeout) must re-arm instead of stopping prematurely.
 	mgr.mu.Lock()
 	mgr.idleTimeout = 200 * time.Millisecond
 	mgr.lastUsedAt = time.Now()
@@ -451,7 +438,6 @@ func TestLocalLlamaIdleTimerGenerationActiveLeaseAndElapsedGuard(t *testing.T) {
 		t.Fatal("idle callback stopped server before idleTimeout actually elapsed")
 	}
 
-	// 3. Once genuinely idle with activeReqs == 0, server auto-unloads cleanly.
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if !mgr.Status(modelID).Running {
@@ -473,7 +459,6 @@ func TestLocalLlamaStartupExitRaceNeverPublishesDeadCmd(t *testing.T) {
 
 	const modelID = "qwen3-embedding-0.6b"
 	mgr := seedFakeInstalledLocalLlama(t, modelID)
-	// Wait right after /health succeeds until the child exits and closes done before m.mu.Lock().
 	mgr.afterHealthHook = func(done <-chan struct{}) {
 		select {
 		case <-done:
@@ -522,13 +507,11 @@ func TestLocalLlamaUninstallLockPreventsConcurrentInstallAndLaunchTOCTOU(t *test
 		t.Fatal("timed out waiting for Uninstall to enter removal critical section")
 	}
 
-	// Concurrent StartInstall while Uninstall holds the uninstall lock must fail with ErrLocalEmbedBusy.
 	if _, err := mgr.StartInstall(context.Background(), modelID, "", nil); !errors.Is(err, ErrLocalEmbedBusy) {
 		close(resumeUninstall)
 		t.Fatalf("expected ErrLocalEmbedBusy from StartInstall during Uninstall, got %v", err)
 	}
 
-	// Concurrent AcquireEndpoint must block behind procMu until Uninstall finishes, then return ErrLocalEmbedNotReady.
 	acqDone := make(chan error, 1)
 	go func() {
 		_, rel, err := mgr.AcquireEndpoint(context.Background(), modelID)
@@ -538,7 +521,6 @@ func TestLocalLlamaUninstallLockPreventsConcurrentInstallAndLaunchTOCTOU(t *test
 		acqDone <- err
 	}()
 
-	// Give AcquireEndpoint a moment to contend on procMu before releasing Uninstall.
 	time.Sleep(50 * time.Millisecond)
 	select {
 	case err := <-acqDone:

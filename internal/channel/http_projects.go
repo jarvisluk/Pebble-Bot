@@ -340,8 +340,6 @@ func (s *HTTPServer) handleGitSmartHTTP(w http.ResponseWriter, r *http.Request) 
 	s.gitSmartHTTPHandler().ServeHTTP(w, r)
 }
 
-// syncStandbyProjectMirrors pulls bare project mirrors from the active Host Group peer
-// when this Hub is operating in standby mode.
 func (s *HTTPServer) syncStandbyProjectMirrors(ctx context.Context) {
 	if s.hub == nil {
 		return

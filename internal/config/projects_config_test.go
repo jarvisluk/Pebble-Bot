@@ -102,7 +102,6 @@ func TestProjectsLoadValidateAndEnvRefPreservation(t *testing.T) {
 		t.Fatalf("expected expanded workspace upstreamUrl, got %q", ws.UpstreamURL)
 	}
 
-	// Update via UpdateRaw must preserve ${VAR} refs on disk.
 	if err := UpdateRaw(cfg, func(raw *HubConfig) error {
 		raw.Projects[0].Description = "Updated description"
 		return nil
@@ -126,7 +125,6 @@ func TestProjectsLoadValidateAndEnvRefPreservation(t *testing.T) {
 }
 
 func TestValidateProjectsAndPortableSync(t *testing.T) {
-	// Reject invalid configs.
 	if err := ValidateProjectConfig(project.ProjectConfig{
 		ID:    "bad-ext",
 		Relay: project.RelayConfig{Mode: project.RelayModeExternal},
@@ -146,7 +144,6 @@ func TestValidateProjectsAndPortableSync(t *testing.T) {
 		t.Fatal("expected duplicate project ID validation error")
 	}
 
-	// Portable export strips local file paths, preserves env var names and HTTPS URLs.
 	root := t.TempDir()
 	cfgDir := filepath.Join(root, "config")
 	_ = os.MkdirAll(cfgDir, 0o755)
@@ -212,7 +209,6 @@ func TestValidateProjectsAndPortableSync(t *testing.T) {
 	if len(bundle.Projects) != 2 {
 		t.Fatalf("expected 2 exported projects, got %d", len(bundle.Projects))
 	}
-	// Machine-local paths must be stripped from portable export.
 	if bundle.Projects[1].Relay.URL != "" || bundle.Projects[1].Relay.Mode != project.RelayModeHubMirror {
 		t.Fatalf("expected machine-local relay path stripped, got %+v", bundle.Projects[1].Relay)
 	}
@@ -220,7 +216,6 @@ func TestValidateProjectsAndPortableSync(t *testing.T) {
 		t.Fatalf("expected file:// upstream stripped, got %+v", bundle.Projects[1].Upstream)
 	}
 
-	// ApplyPortable onto targetCfg must merge by ID while strictly preserving local ${VAR} refs on disk.
 	t.Setenv("LOCAL_RELAY", "https://local.relay.example.com/a.git")
 	t.Setenv("LOCAL_UPSTREAM", "https://github.com/local/proj-a.git")
 	targetCfg, _, err := Load(root, cfgPath)

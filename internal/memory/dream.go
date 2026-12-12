@@ -16,15 +16,13 @@ const (
 	DreamActionNoop      = "NOOP"
 )
 
-// DreamPlan is the structured consolidation output returned by a Dream LLM run.
 type DreamPlan struct {
 	Summary    string    `json:"summary"`
 	Operations []DreamOp `json:"operations"`
 }
 
-// DreamOp describes one atomic consolidation operation.
 type DreamOp struct {
-	Action     string   `json:"action"` // ADD | UPDATE | SUPERSEDE | ARCHIVE | NOOP
+	Action     string   `json:"action"`
 	ID         string   `json:"id,omitempty"`
 	Scope      string   `json:"scope,omitempty"`
 	BotID      string   `json:"botId,omitempty"`
@@ -39,7 +37,6 @@ type DreamOp struct {
 	Reason     string   `json:"reason,omitempty"`
 }
 
-// DreamPromptInput provides context to BuildDreamPrompt.
 type DreamPromptInput struct {
 	Scope           string
 	BotID           string
@@ -50,7 +47,6 @@ type DreamPromptInput struct {
 	MaxIndexLines   int
 }
 
-// DreamApplyResult summarizes the applied operations and generated artifacts of a Dream run.
 type DreamApplyResult struct {
 	Added      int      `json:"added"`
 	Updated    int      `json:"updated"`
@@ -64,7 +60,6 @@ type DreamApplyResult struct {
 	Warnings   []string `json:"warnings,omitempty"`
 }
 
-// DreamCursor tracks incremental Dream progress in state.Store meta.
 type DreamCursor struct {
 	LastRunAt        string `json:"lastRunAt,omitempty"`
 	LastMessageRowID int64  `json:"lastMessageRowId,omitempty"`
@@ -81,7 +76,6 @@ func dreamCursorKey(scope, botID string) string {
 	return "memory_dream_cursor:bot:" + strings.TrimSpace(botID)
 }
 
-// GetDreamCursor reads the persisted DreamCursor from state.Store meta.
 func (s *Store) GetDreamCursor(scope, botID string) DreamCursor {
 	if s == nil || s.stateStore == nil {
 		return DreamCursor{}
@@ -97,7 +91,6 @@ func (s *Store) GetDreamCursor(scope, botID string) DreamCursor {
 	return cur
 }
 
-// SetDreamCursor persists a DreamCursor in state.Store meta.
 func (s *Store) SetDreamCursor(scope, botID string, cur DreamCursor) error {
 	if s == nil || s.stateStore == nil {
 		return nil
@@ -109,7 +102,6 @@ func (s *Store) SetDreamCursor(scope, botID string, cur DreamCursor) error {
 	return s.stateStore.SetMeta(dreamCursorKey(scope, botID), string(raw))
 }
 
-// BuildDreamPrompt creates a structured consolidation prompt instructing an LLM to emit a DreamPlan JSON.
 func BuildDreamPrompt(input DreamPromptInput) string {
 	scope := input.Scope
 	if scope == "" {
@@ -190,8 +182,6 @@ func BuildDreamPrompt(input DreamPromptInput) string {
 	return b.String()
 }
 
-// ApplyDreamPlan safely applies a parsed DreamPlan, enforcing SecretGuard, pin protection,
-// memory_dismissed protection, global candidate status, MEMORY.md rebuild, and audit diary append.
 func (s *Store) ApplyDreamPlan(ctx context.Context, scope, botID string, plan *DreamPlan, now time.Time) (*DreamApplyResult, error) {
 	if s == nil {
 		return nil, fmt.Errorf("%w: store is nil", ErrInvalidRequest)
@@ -228,7 +218,6 @@ func (s *Store) ApplyDreamPlan(ctx context.Context, scope, botID string, plan *D
 			continue
 		}
 
-		// Enforce scope & bot ownership boundary for ADD operations.
 		opScope := normScope
 		opBotID := botID
 		if act == DreamActionAdd {
@@ -243,7 +232,6 @@ func (s *Store) ApplyDreamPlan(ctx context.Context, scope, botID string, plan *D
 				opScope = ScopeGlobal
 				opBotID = ""
 			} else {
-				// Bot-scoped dream may write into its own bot or propose a global candidate (never another bot).
 				if reqBotID != "" && reqBotID != botID {
 					res.Blocked++
 					res.Warnings = append(res.Warnings, fmt.Sprintf("blocked ADD: dream for bot %q cannot write into bot %q", botID, reqBotID))
@@ -260,7 +248,6 @@ func (s *Store) ApplyDreamPlan(ctx context.Context, scope, botID string, plan *D
 			}
 		}
 
-		// SecretGuard check on all textual fields.
 		if secErr := CheckFields(map[string]string{
 			"title": op.Title,
 			"text":  op.Text,
@@ -475,7 +462,6 @@ func (s *Store) ApplyDreamPlan(ctx context.Context, scope, botID string, plan *D
 		}
 	}
 
-	// Rebuild curated MEMORY.md index within line & byte caps.
 	idxDoc, err := s.RebuildIndex(ctx, normScope, botID)
 	if err != nil {
 		return res, err
@@ -483,7 +469,6 @@ func (s *Store) ApplyDreamPlan(ctx context.Context, scope, botID string, plan *D
 	res.IndexPath = idxDoc.Path
 	res.IndexLines = idxDoc.Lines
 
-	// Append audit diary entry under dreams/YYYY-MM-DD.md.
 	diaryPath, err := s.appendDreamDiary(ctx, normScope, botID, plan.Summary, diaryOps, res, now)
 	if err != nil {
 		return res, err

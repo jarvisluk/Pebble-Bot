@@ -237,7 +237,6 @@ func TestEnsureStarterConfig(t *testing.T) {
 		t.Fatalf("unexpected starter bots: %+v", cfg.Bots)
 	}
 
-	// Idempotent when config/bots.json already exists.
 	path2, created2, err := EnsureStarterConfig(root, "pi")
 	if err != nil {
 		t.Fatal(err)
@@ -280,7 +279,6 @@ func TestScheduleConfigNormalizationAndValidation(t *testing.T) {
 			},
 		},
 	}
-	// Exported NormalizeBot / NormalizeSchedules are used on API-submitted payloads and MUST NOT expand ${VAR}.
 	NormalizeBot(&bot, cfg)
 
 	if bot.Model != "${TEST_API_SECRET}" {
@@ -310,7 +308,6 @@ func TestScheduleConfigNormalizationAndValidation(t *testing.T) {
 		}
 	}
 
-	// Loading from local config/bots.json on disk still expands ${VAR} references.
 	cfgDir := filepath.Join(root, "config")
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -372,7 +369,6 @@ func TestScheduleConfigNormalizationAndValidation(t *testing.T) {
 		}
 	}
 
-	// EffectiveWatchTimeoutSec default & clamping
 	if got := (ScheduleConfig{}).EffectiveWatchTimeoutSec(); got != DefaultRoutineWatchTimeoutSec {
 		t.Fatalf("default EffectiveWatchTimeoutSec = %d, want %d", got, DefaultRoutineWatchTimeoutSec)
 	}
@@ -383,7 +379,6 @@ func TestScheduleConfigNormalizationAndValidation(t *testing.T) {
 		t.Fatalf("clamped EffectiveWatchTimeoutSec = %d, want %d", got, MaxRoutineWatchTimeoutSec)
 	}
 
-	// ParseRunAt respects Timezone for local timestamps and explicit offset for RFC3339.
 	shLoc, err := ResolveLocation("Asia/Shanghai")
 	if err != nil {
 		t.Fatal(err)
@@ -400,7 +395,6 @@ func TestScheduleConfigNormalizationAndValidation(t *testing.T) {
 		t.Fatalf("ParseRunAt local (%v) != RFC3339 (%v)", tLocal, tRFC)
 	}
 
-	// WatchCommand shell variable syntax must NOT be expanded during config Load.
 	watchCfgPath := filepath.Join(cfgDir, "watch.json")
 	watchCfg := `{"bots":[{"id":"ops","schedules":[{"name":"Watch Env","everyMinutes":5,"watchCommand":"echo ${TEST_API_SECRET}","watchTimeoutSec":15,"timezone":"Asia/Shanghai","prompt":"check"}]}]}`
 	if err := os.WriteFile(watchCfgPath, []byte(watchCfg), 0o600); err != nil {
@@ -681,7 +675,6 @@ func TestWorkspaceSkillProvisioningAndValidateModelID(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Both bots get .agents/skills/pebble-setup/SKILL.md.
 	for _, b := range cfg.Bots {
 		sharedSkill := filepath.Join(b.Workspace, ".agents", "skills", PebbleSetupSkillName, "SKILL.md")
 		data, err := os.ReadFile(sharedSkill)
@@ -692,7 +685,6 @@ func TestWorkspaceSkillProvisioningAndValidateModelID(t *testing.T) {
 			t.Fatalf("skill mismatch for bot %s", b.ID)
 		}
 	}
-	// Only claude bot gets .claude/skills/pebble-setup/SKILL.md on initial provisioning.
 	if _, err := os.Stat(filepath.Join(cfg.Bots[1].Workspace, ".claude", "skills", PebbleSetupSkillName, "SKILL.md")); err != nil {
 		t.Fatalf("expected .claude skill for claude bot: %v", err)
 	}
@@ -718,7 +710,6 @@ func TestWorkspaceSkillProvisioningAndValidateModelID(t *testing.T) {
 }
 
 func TestLegacyMigrationLookupEnvAndResolveBinary(t *testing.T) {
-	// 1. LookupEnv prefers PEBBLE_* and falls back to BOT_HUB_*.
 	t.Setenv("PEBBLE_TEST_KEY", "")
 	t.Setenv("BOT_HUB_TEST_KEY", "legacy-val")
 	if got := LookupEnv("PEBBLE_TEST_KEY", "BOT_HUB_TEST_KEY"); got != "legacy-val" {
@@ -729,7 +720,6 @@ func TestLegacyMigrationLookupEnvAndResolveBinary(t *testing.T) {
 		t.Fatalf("LookupEnv primary = %q, want new-val", got)
 	}
 
-	// 2. ResolvePebbleBinary prefers bin/pebble and falls back to bin/bot-hub.
 	binRoot := t.TempDir()
 	binDir := filepath.Join(binRoot, "bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
@@ -750,7 +740,6 @@ func TestLegacyMigrationLookupEnvAndResolveBinary(t *testing.T) {
 		t.Fatalf("ResolvePebbleBinary primary = %q, want %q", got, pebbleBin)
 	}
 
-	// 3. Managed legacy _shared/BOT_HUB.md and opencode.json bot-hub server migrate cleanly.
 	root := t.TempDir()
 	cfgDir := filepath.Join(root, "config")
 	sharedDir := filepath.Join(root, "workspaces", "_shared")
@@ -820,7 +809,6 @@ func TestLegacyMigrationLookupEnvAndResolveBinary(t *testing.T) {
 	if !ok || wsCtx.BotID != "ops" || wsCtx.APIToken != "" {
 		t.Fatalf("expected .pebble/context.json without master apiToken, got ok=%v ctx=%+v", ok, wsCtx)
 	}
-	// Hub-issued bot-scoped pbl_s_ token IS accepted by EnsureOpenCodeMCPConfig, while raw master tokens are rejected.
 	if err := EnsureOpenCodeMCPConfig(&BotConfig{ID: "ops", Workspace: ws}, &HubConfig{ProjectRoot: root, HTTP: HTTPConfig{Host: "127.0.0.1", Port: 3789, APIToken: "tok-mig"}}, "tok-mig"); err != nil {
 		t.Fatal(err)
 	}
@@ -887,7 +875,6 @@ func TestDeviceTokensAndNodeConfigLoad(t *testing.T) {
 		t.Fatalf("unexpected node workspaces: %+v (want path %q)", cfg.Node.Workspaces, wantPath)
 	}
 
-	// Invalid maxPermissionMode must fail Load.
 	badRaw := `{"node": {"maxPermissionMode": "superuser"}, "bots": [{"id": "a"}]}`
 	if err := os.WriteFile(filepath.Join(cfgDir, "bots.json"), []byte(badRaw), 0o600); err != nil {
 		t.Fatal(err)
@@ -896,5 +883,3 @@ func TestDeviceTokensAndNodeConfigLoad(t *testing.T) {
 		t.Fatal("expected invalid node.maxPermissionMode to fail Load")
 	}
 }
-
-

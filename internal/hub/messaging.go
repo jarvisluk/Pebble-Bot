@@ -19,8 +19,6 @@ type SendOptions struct {
 	OnText    func(chunk string)
 	OnToolUse func(toolName string)
 
-	// autoCompact is internal-only provenance. Source is client-controlled and
-	// must never be sufficient to enter the silent auto-compact path.
 	autoCompact bool
 }
 
@@ -34,8 +32,6 @@ type callerTaskIDCtxKey struct{}
 
 type callerBotIDCtxKey struct{}
 
-// WithCallerTaskID attaches the originating task ID to ctx so server-side hop
-// enforcement can resolve active task hop depth even when client env omits it.
 func WithCallerTaskID(ctx context.Context, taskID string) context.Context {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
@@ -52,8 +48,6 @@ func callerTaskIDFromContext(ctx context.Context) string {
 	return strings.TrimSpace(v)
 }
 
-// WithCallerBotID attaches the server-verified originating bot ID to ctx so
-// task spawn and follow-up hop tracking attributes hops to the caller bot.
 func WithCallerBotID(ctx context.Context, botID string) context.Context {
 	botID = strings.TrimSpace(botID)
 	if botID == "" {
@@ -127,9 +121,6 @@ func (h *Hub) effectiveCallerHop(fromBotID, callerTaskID string, suppliedHop int
 		if active, ok := h.hops[fromBotID]; ok && active > hop {
 			hop = active
 		}
-		// Shared long-lived MCP processes may not know which worker task invoked them;
-		// inherit the highest active worker hop for fromBotID unless callerTaskID was
-		// explicitly resolved above (still taking max with main lane).
 		if callerTaskID == "" {
 			for _, th := range h.botTaskHops[fromBotID] {
 				if th > hop {
@@ -149,8 +140,6 @@ func (h *Hub) enterSyncCall(fromBotID, toBotID string) error {
 	}
 	h.hopsMu.Lock()
 	defer h.hopsMu.Unlock()
-	// Detect any synchronous cycle: if fromBotID is already reachable from toBotID
-	// in the active synchronous call graph, adding fromBotID -> toBotID deadlocks.
 	visited := map[string]bool{toBotID: true}
 	queue := []string{toBotID}
 	for len(queue) > 0 {
@@ -557,9 +546,6 @@ func (h *Hub) HandleInput(ctx context.Context, botID, rawInput string, opts Send
 	return h.Send(ctx, botID, input, opts)
 }
 
-// HandleInputAsync runs instant built-in commands synchronously (returning
-// accepted=false with TurnResult) and enqueues normal turns or cross-bot asks
-// asynchronously on hub-scoped contexts (returning accepted=true immediately).
 func (h *Hub) HandleInputAsync(botID, rawInput string, opts SendOptions) (*harness.TurnResult, string, bool, error) {
 	input := strings.TrimSpace(rawInput)
 	if res, handled, err := h.handleInstantInput(botID, input, opts); handled {
@@ -653,8 +639,6 @@ func (h *Hub) HandleInputAsync(botID, rawInput string, opts SendOptions) (*harne
 	return nil, msgID, true, nil
 }
 
-// MessageBot sends a message from one bot to another with loop-protection hop limits
-// and logs the exchange in both bots' chat timelines so users can observe collaboration.
 func (h *Hub) MessageBot(ctx context.Context, fromBotID, toBotID, message string, hop int) (*harness.TurnResult, error) {
 	if fromBotID == toBotID {
 		return nil, fmt.Errorf("bot %q cannot message itself", fromBotID)
@@ -671,7 +655,6 @@ func (h *Hub) MessageBot(ctx context.Context, fromBotID, toBotID, message string
 	}
 	defer h.leaveSyncCall(fromBotID, toBotID)
 
-	// Record outgoing collaboration message on sender's timeline.
 	var fromSessID string
 	var fromTurn int
 	if fromBotID != "" {
@@ -704,7 +687,6 @@ func (h *Hub) MessageBot(ctx context.Context, fromBotID, toBotID, message string
 		return nil, err
 	}
 
-	// Record reply back on sender's timeline as well so sender's chat shows the full round-trip.
 	if fromBotID != "" {
 		if _, ok := h.GetBot(fromBotID); ok {
 			h.appendMessage(state.ChatMessage{
@@ -724,15 +706,10 @@ func (h *Hub) MessageBot(ctx context.Context, fromBotID, toBotID, message string
 	return res, nil
 }
 
-// MessageBotAsync dispatches a cross-bot message asynchronously via a worker BotTask
-// and returns immediately without blocking the caller. Replies are durably persisted
-// onto fromBotID's chat timeline via bot_tasks.reply_to_bot_id.
 func (h *Hub) MessageBotAsync(ctx context.Context, fromBotID, toBotID, message string, hop int) (*state.BotTask, error) {
 	return h.MessageBotAsyncWithDelivery(ctx, fromBotID, toBotID, message, hop, state.TaskReplyDeliveryRecord)
 }
 
-// MessageBotAsyncWithDelivery dispatches an asynchronous cross-bot message via a
-// worker BotTask with an explicit durable reply delivery mode ("record" or "wake").
 func (h *Hub) MessageBotAsyncWithDelivery(ctx context.Context, fromBotID, toBotID, message string, hop int, replyDelivery string) (*state.BotTask, error) {
 	if fromBotID == toBotID {
 		return nil, fmt.Errorf("bot %q cannot message itself", fromBotID)
@@ -817,9 +794,6 @@ func (h *Hub) enqueueTurnJob(ctx context.Context, botID, prompt string, opts Sen
 		return nil, turnJob{}, "", fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
 	}
 
-	// Reserve a queue slot BEFORE persisting the user message into SQLite or
-	// emitting timeline events so queue-full, shutdown, or context cancellation
-	// never leaves an orphaned user message behind.
 	select {
 	case <-lane.stopCh:
 		return nil, turnJob{}, "", ErrHubClosed
@@ -853,8 +827,6 @@ func (h *Hub) enqueueTurnJob(ctx context.Context, botID, prompt string, opts Sen
 		}
 	}
 
-	// Re-check drain active status before acquiring enqueueMu (isBotActiveForDrain
-	// acquires lanesMu, and beginStop locks lanesMu -> enqueueMu).
 	fromActive = opts.FromBotID != "" && h.isBotActiveForDrain(opts.FromBotID)
 
 	lane.enqueueMu.Lock()
@@ -939,8 +911,6 @@ func (h *Hub) enqueueTurnJob(ctx context.Context, botID, prompt string, opts Sen
 	return lane, job, userMsg.ID, nil
 }
 
-// Send enqueues a turn on the bot's single-lane serialized goroutine.
-// Different bots execute concurrently without blocking each other.
 func (h *Hub) Send(ctx context.Context, botID, prompt string, opts SendOptions) (*harness.TurnResult, error) {
 	lane, job, _, err := h.enqueueTurnJob(ctx, botID, prompt, opts, true, true)
 	if err != nil {
@@ -962,11 +932,8 @@ func (h *Hub) Send(ctx context.Context, botID, prompt string, opts SendOptions) 
 	}
 }
 
-// ErrBotQueueFull indicates the bot's single-lane turn queue is saturated.
 var ErrBotQueueFull = errors.New("bot message queue is full")
 
-// SendAsync persists the user message and enqueues the turn on the bot's lane
-// using a hub-scoped context, returning immediately without waiting for the turn.
 func (h *Hub) SendAsync(botID, prompt string, opts SendOptions) (string, error) {
 	_, _, msgID, err := h.enqueueTurnJob(h.TurnContext(), botID, prompt, opts, false, false)
 	if err != nil {
@@ -975,7 +942,6 @@ func (h *Hub) SendAsync(botID, prompt string, opts SendOptions) (string, error) 
 	return msgID, nil
 }
 
-// Interrupt cancels the bot's running turn and any active isolated tasks, if any.
 func (h *Hub) Interrupt(botID string) (bool, error) {
 	h.lanesMu.RLock()
 	lane, ok := h.lanes[botID]

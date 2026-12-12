@@ -80,7 +80,6 @@ func TestProjectClientMethodsAndPayloads(t *testing.T) {
 	})
 	ctx := context.Background()
 
-	// ListProjects
 	raw, err := c.ListProjects(ctx)
 	if err != nil {
 		t.Fatalf("ListProjects: %v", err)
@@ -90,7 +89,6 @@ func TestProjectClientMethodsAndPayloads(t *testing.T) {
 		t.Fatalf("unexpected ListProjects response: %s (err=%v)", string(raw), err)
 	}
 
-	// GetProject
 	raw, err = c.GetProject(ctx, "pebble-app")
 	if err != nil {
 		t.Fatalf("GetProject: %v", err)
@@ -100,7 +98,6 @@ func TestProjectClientMethodsAndPayloads(t *testing.T) {
 		t.Fatalf("unexpected GetProject response: %s (err=%v)", string(raw), err)
 	}
 
-	// AddProject
 	_, err = c.AddProject(ctx, ProjectAddRequest{
 		ID:            "pebble-app",
 		Name:          "Pebble App",
@@ -153,7 +150,6 @@ func TestProjectClientMethodsAndPayloads(t *testing.T) {
 		t.Fatalf("unexpected AddProject initialMount: %#v", mountMap)
 	}
 
-	// UpdateProject (partial patch preserves explicit false/empty values and omits untouched groups)
 	_, err = c.UpdateProject(ctx, "pebble-app", ProjectUpdateRequest{
 		Name: strPtr("Renamed"),
 		Sync: &ProjectSyncPatch{
@@ -178,7 +174,6 @@ func TestProjectClientMethodsAndPayloads(t *testing.T) {
 		t.Fatalf("expected intervalSec=120 in patch: %#v", patchSync)
 	}
 
-	// RemoveProject (with and without deleteMirror)
 	if _, err := c.RemoveProject(ctx, "pebble-app", false); err != nil {
 		t.Fatalf("RemoveProject(false): %v", err)
 	}
@@ -189,7 +184,6 @@ func TestProjectClientMethodsAndPayloads(t *testing.T) {
 		t.Fatalf("unexpected delete queries: %#v", deleteCalls)
 	}
 
-	// AttachProject
 	_, err = c.AttachProject(ctx, "pebble-app", ProjectAttachRequest{
 		NodeID:          "macbook",
 		WorkspaceID:     "ws-1",
@@ -205,7 +199,6 @@ func TestProjectClientMethodsAndPayloads(t *testing.T) {
 		t.Fatalf("unexpected attach payload: %#v", gotAttach)
 	}
 
-	// CheckoutProject
 	raw, err = c.CheckoutProject(ctx, "pebble-app", ProjectCheckoutRequest{
 		NodeID:            "linux-box",
 		TargetDir:         "/srv/code/pebble-app",
@@ -226,7 +219,6 @@ func TestProjectClientMethodsAndPayloads(t *testing.T) {
 		t.Fatalf("unexpected CheckoutProject response: %s (err=%v)", string(raw), err)
 	}
 
-	// SyncProject
 	raw, err = c.SyncProject(ctx, "pebble-app", ProjectSyncRequest{
 		NodeIDs:         []string{"macbook", "linux-box"},
 		Direction:       "fetch",
@@ -244,7 +236,6 @@ func TestProjectClientMethodsAndPayloads(t *testing.T) {
 		t.Fatalf("unexpected SyncProject response: %s (err=%v)", string(raw), err)
 	}
 
-	// GetProjectStatus
 	raw, err = c.GetProjectStatus(ctx, "pebble-app")
 	if err != nil {
 		t.Fatalf("GetProjectStatus: %v", err)
@@ -254,7 +245,6 @@ func TestProjectClientMethodsAndPayloads(t *testing.T) {
 		t.Fatalf("unexpected GetProjectStatus response: %s (err=%v)", string(raw), err)
 	}
 
-	// GetProjectLog
 	raw, err = c.GetProjectLog(ctx, "pebble-app", ProjectLogRequest{
 		Ref:   "refs/nodes/macbook/heads/main",
 		Limit: 15,
@@ -270,7 +260,6 @@ func TestProjectClientMethodsAndPayloads(t *testing.T) {
 		t.Fatalf("unexpected GetProjectLog response: %s (err=%v)", string(raw), err)
 	}
 
-	// GetProjectDiff
 	raw, err = c.GetProjectDiff(ctx, "pebble-app", ProjectDiffRequest{
 		From:     "refs/upstream/heads/main",
 		To:       "refs/nodes/macbook/heads/main",
@@ -301,7 +290,6 @@ func TestProjectClientValidationAndComputerUseDenial(t *testing.T) {
 
 	ctx := context.Background()
 
-	// 1. Computer-use role must deny all project client methods without making any HTTP call.
 	cu := NewClient(Options{
 		HubURL: srv.URL,
 		BotID:  "worker",
@@ -342,7 +330,6 @@ func TestProjectClientValidationAndComputerUseDenial(t *testing.T) {
 		t.Fatal("expected computer_use to deny GetProjectDiff")
 	}
 
-	// 2. Client-side validation rejects missing required fields without hitting the server.
 	admin := NewClient(Options{HubURL: srv.URL, Token: "tok-admin"})
 	if _, err := admin.GetProject(ctx, ""); err == nil {
 		t.Fatal("expected error on empty project ID")

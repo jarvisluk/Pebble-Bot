@@ -58,8 +58,6 @@ import ai.pebble.android.ui.theme.copyToClipboard
 import coil3.compose.SubcomposeAsyncImage
 import kotlinx.coroutines.delay
 
-// MARK: - Compose Views
-
 @Composable
 fun MarkdownText(
     text: String,
@@ -322,7 +320,6 @@ private fun TableBlockView(
             val divH = 1.dp.roundToPx().coerceAtLeast(1)
             val rowCount = allRows.size
 
-            // Pass 1 (intrinsic only): compute unified width per column
             val colWidths = IntArray(colCount) { minCellPx }
             var idx = 0
             for (r in 0 until rowCount) {
@@ -333,7 +330,6 @@ private fun TableBlockView(
                 if (r < rowCount - 1) idx++
             }
 
-            // Pass 2 (intrinsic only): compute unified height per row
             val rowHeights = IntArray(rowCount) { minRowPx }
             idx = 0
             for (r in 0 until rowCount) {
@@ -344,7 +340,6 @@ private fun TableBlockView(
                 if (r < rowCount - 1) idx++
             }
 
-            // Pass 3 (single measure per measurable)
             val totalW = colWidths.sum()
             val cellPlaceables = Array(rowCount) { arrayOfNulls<androidx.compose.ui.layout.Placeable>(colCount) }
             val dividerPlaceables = mutableListOf<androidx.compose.ui.layout.Placeable>()

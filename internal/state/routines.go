@@ -130,8 +130,6 @@ func (s *Store) HasDailyRunOnDate(botID, routineID, localDate string) bool {
 	return s.HasDailyRunOnDateInLocation(botID, routineID, localDate, time.Local)
 }
 
-// HasDailyRunOnDateInLocation reports whether a scheduled daily run already exists
-// for (botID, routineID) on localDate as interpreted in loc.
 func (s *Store) HasDailyRunOnDateInLocation(botID, routineID, localDate string, loc *time.Location) bool {
 	if loc == nil {
 		loc = time.Local
@@ -169,8 +167,6 @@ func (s *Store) HasDailyRunOnDateInLocation(botID, routineID, localDate string, 
 	return false
 }
 
-// HasCompletedRoutineSlotKey reports whether a routine run with slotKey already finished
-// cleanly with status "ok" or "silent".
 func (s *Store) HasCompletedRoutineSlotKey(slotKey string) bool {
 	if s == nil || s.reader() == nil || strings.TrimSpace(slotKey) == "" {
 		return false
@@ -185,7 +181,6 @@ func (s *Store) HasCompletedRoutineSlotKey(slotKey string) bool {
 	return err == nil
 }
 
-// RoutineWatchState stores the last zero-token shell watch probe state for a routine.
 type RoutineWatchState struct {
 	BotID           string `json:"botId"`
 	RoutineID       string `json:"routineId"`

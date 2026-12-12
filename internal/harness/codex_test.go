@@ -226,7 +226,6 @@ done
 	h.appServerSupported = map[string]bool{script: true}
 	defer h.Close()
 
-	// Turn 1: ask mode -> command approval (allow_once), permissions approval (allow_always -> scope session), requestUserInput
 	res1, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:    config.BotConfig{ID: "cx1", Workspace: ws, Model: "gpt-5.4", PermissionMode: config.PermissionModeAsk},
 		Prompt: "cmd_approve",
@@ -250,7 +249,6 @@ done
 		t.Fatalf("unexpected Turn 1 usage: %+v", res1.Usage)
 	}
 
-	// Turn 2: legacy "edit" mode normalizes to "ask" (reuses same pooled process!) with fileChange grantRoot outside workspace -> MUST prompt user!
 	var promptedOutside bool
 	res2, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:       config.BotConfig{ID: "cx1", Workspace: ws, PermissionMode: "edit"},
@@ -271,7 +269,6 @@ done
 		t.Fatalf("unexpected Turn 2 session: %+v", res2)
 	}
 
-	// Turn 3: plan mode (still reuses same process!).
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:       config.BotConfig{ID: "cx1", Workspace: ws, PermissionMode: config.PermissionModePlan},
 		SessionID: res1.SessionID,
@@ -285,7 +282,6 @@ done
 		t.Fatalf("expected 1 pooled codex app-server across ask->legacy edit->plan, got %d:\n%s", len(lines), pidRaw)
 	}
 
-	// Turn 4: interrupt during approval sends turn/interrupt.
 	ctx, cancel := context.WithCancel(context.Background())
 	permStarted := make(chan struct{})
 	go func() {
@@ -383,7 +379,6 @@ done
 	h.appServerSupported = map[string]bool{script: true}
 	defer h.Close()
 
-	// /compact routes to thread/compact/start and waits for matching turn/completed.
 	res, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:    config.BotConfig{ID: "cx", Workspace: ws},
 		Prompt: "/compact focus on the bugfix",
@@ -407,8 +402,6 @@ done
 		t.Fatalf("compact log missing thread/compact/start:\n%s", sLog)
 	}
 
-	// A subsequent normal turn still works on the same thread (trailing
-	// compact notifications did not poison the shared process).
 	res2, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:       config.BotConfig{ID: "cx", Workspace: ws},
 		SessionID: res.SessionID,
@@ -627,7 +620,6 @@ func TestCodexAppServerFailClosedWithoutActiveTurn(t *testing.T) {
 		},
 	}
 
-	// Before setTurn: command approval MUST decline, never auto-accept.
 	p.handleServerRequest(rpcMessage{
 		ID:     json.RawMessage(`"cmd-before"`),
 		Method: "item/commandExecution/requestApproval",
@@ -637,7 +629,6 @@ func TestCodexAppServerFailClosedWithoutActiveTurn(t *testing.T) {
 		t.Fatalf("expected decline before setTurn, got: %s", out.String())
 	}
 
-	// Set active turn, then clearTurn: subsequent permission and user-input requests MUST fail closed.
 	out.Reset()
 	p.setTurn(context.Background(), RunOptions{
 		Bot: config.BotConfig{ID: "cx-fc", PermissionMode: config.PermissionModeAuto},
@@ -863,7 +854,6 @@ done
 
 		bot := config.BotConfig{ID: "cx-p1-10", Workspace: dir, PermissionMode: config.PermissionModeAuto}
 
-		// Turn 1: transient errors followed by status="completed" must succeed.
 		res1, err := h.RunTurn(context.Background(), RunOptions{Bot: bot, Prompt: "case_retry_recover"})
 		if err != nil {
 			t.Fatalf("Turn 1 after transient retry errors failed: %v", err)
@@ -872,7 +862,6 @@ done
 			t.Fatalf("unexpected Turn 1 result: %+v", res1)
 		}
 
-		// Turn 2: server-reported interrupted consumes tokens (total 500/100/200) and updates baseline.
 		if _, err := h.RunTurn(context.Background(), RunOptions{
 			Bot:       bot,
 			SessionID: res1.SessionID,
@@ -881,7 +870,6 @@ done
 			t.Fatalf("Turn 2 expected interrupted error, got %v", err)
 		}
 
-		// Turn 3 on same pooled proc: delta usage must be 700-500=200 in, 150-100=50 out, 250-200=50 cached (NOT double-charged!).
 		res3, err := h.RunTurn(context.Background(), RunOptions{
 			Bot:       bot,
 			SessionID: res1.SessionID,
@@ -983,8 +971,6 @@ exit 1
 	h.binary = script
 	defer h.Close()
 
-	// 1. First turn hits transient initialize error -> must NOT poison appServerSupported[script]=false
-	// and must NOT fall back to codex exec.
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:    config.BotConfig{ID: "cx-p2", Workspace: dir, PermissionMode: config.PermissionModeAuto},
 		Prompt: "first",
@@ -995,7 +981,6 @@ exit 1
 		t.Fatalf("transient initialize error poisoned appServerSupported=false: ok=%v err=%v", ok, supErr)
 	}
 
-	// 2. Second turn succeeds via app-server and deduplicates identical thread/tokenUsage/updated notifications.
 	res, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:    config.BotConfig{ID: "cx-p2", Workspace: dir, PermissionMode: config.PermissionModeAuto},
 		Prompt: "second",

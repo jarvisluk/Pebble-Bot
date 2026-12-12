@@ -1,12 +1,8 @@
-/* Feature-specific styles: avatars, lists, desktop stage, chat, details panel, settings, unbox */
-
-/* ---------- avatar: blob with two eyes, no backdrop ---------- */
 .av { position: relative; flex: none; }
 .av svg { width: 100%; height: 100%; overflow: visible; }
 .av .busy { position: absolute; right: -1px; bottom: -1px; width: 28%; height: 28%; min-width: 9px; min-height: 9px; border-radius: 50%; background: var(--busy); box-shadow: 0 0 0 2px var(--card); animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { transform: scale(.7); opacity: .6; } }
 
-/* ---------- sidebar search, bot list, settings nav ---------- */
 .search { flex: none; display: flex; align-items: center; gap: 8px; height: 36px; margin: 8px 0; padding: 0 12px; border-radius: var(--r-row); background: var(--s1); border: 1px solid transparent; color: var(--mute); transition: border-color var(--dur-fast); }
 .search:focus-within { border-color: var(--accent); }
 .search svg { width: 15px; height: 15px; flex: none; }
@@ -35,7 +31,6 @@
 .snav-item.on { background: var(--sel); color: var(--text); }
 .snav-back { margin: 8px 0 6px; color: var(--text); }
 
-/* ---------- takeover banner ---------- */
 .to-banner {
   margin: 4px var(--pad) 8px;
   padding: 8px 12px;
@@ -62,7 +57,6 @@
   border: 1px solid var(--line);
 }
 
-/* ---------- remote desktop stage ---------- */
 .desk-stage {
   position: relative;
   flex: 1;

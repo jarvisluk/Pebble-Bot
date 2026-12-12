@@ -25,7 +25,6 @@ import (
 )
 
 var (
-	// ErrRoutineAlreadyRunning is returned by RunNow if the target routine is already executing.
 	ErrRoutineAlreadyRunning = errors.New("routine is already running")
 )
 
@@ -87,7 +86,6 @@ func New(h *hub.Hub) *Scheduler {
 	}
 }
 
-// SetPrimaryProbe overrides the liveness probe used by standby hosts before failing over a routine.
 func (s *Scheduler) SetPrimaryProbe(fn func(context.Context) bool) {
 	s.probeMu.Lock()
 	s.primaryProbe = fn
@@ -95,7 +93,6 @@ func (s *Scheduler) SetPrimaryProbe(fn func(context.Context) bool) {
 	s.probeMu.Unlock()
 }
 
-// SetPeerProbe overrides the per-peer liveness probe used when checking higher-priority hosts.
 func (s *Scheduler) SetPeerProbe(fn func(context.Context, string) bool) {
 	s.probeMu.Lock()
 	s.peerProbe = fn
@@ -149,7 +146,6 @@ func (s *Scheduler) Start(ctx context.Context) {
 	s.Sync()
 }
 
-// Sync reconciles active timer goroutines against the hub's current bot schedules.
 func (s *Scheduler) Sync() {
 	s.mu.Lock()
 	rootCtx := s.ctx
@@ -251,7 +247,6 @@ func (s *Scheduler) Wait() {
 	s.wg.Wait()
 }
 
-// Status returns runtime scheduling metadata keyed by routine ID for botID.
 func (s *Scheduler) Status(botID string) map[string]RoutineRuntimeStatus {
 	out := make(map[string]RoutineRuntimeStatus)
 	bot, ok := s.hub.GetBot(botID)
@@ -285,24 +280,18 @@ func (s *Scheduler) Status(botID string) map[string]RoutineRuntimeStatus {
 	return out
 }
 
-// RunNow triggers a routine immediately in an isolated turn.
 func (s *Scheduler) RunNow(ctx context.Context, botID, routineID string) (*state.RoutineRun, error) {
 	return s.trigger(ctx, botID, routineID, "manual", "")
 }
 
-// TriggerWebhook triggers a routine via an inbound webhook with an optional payload.
 func (s *Scheduler) TriggerWebhook(ctx context.Context, botID, routineID, payload string) (*state.RoutineRun, error) {
 	return s.trigger(ctx, botID, routineID, "webhook", payload)
 }
 
-// StartRunNowAsync atomically validates and reserves the routine execution slot,
-// launching the isolated turn asynchronously via hub background execution.
 func (s *Scheduler) StartRunNowAsync(ctx context.Context, botID, routineID string) error {
 	return s.startTriggerAsync(ctx, botID, routineID, "manual", "")
 }
 
-// StartWebhookAsync atomically validates and reserves the routine execution slot,
-// launching the webhook-triggered turn asynchronously via hub background execution.
 func (s *Scheduler) StartWebhookAsync(ctx context.Context, botID, routineID, payload string) error {
 	return s.startTriggerAsync(ctx, botID, routineID, "webhook", payload)
 }
@@ -409,9 +398,6 @@ const (
 	defaultProbeInterval = 15 * time.Second
 )
 
-// sleepUntilScheduled waits until wall-clock time reaches target, waking at least
-// every maxScheduleSleepStep so laptop sleep cannot stall timers and backward NTP
-// clock jumps cannot fire routines early.
 func sleepUntilScheduled(ctx context.Context, target time.Time, nowFn func() time.Time) (time.Time, bool) {
 	for {
 		now := nowFn()
@@ -468,7 +454,6 @@ func (s *Scheduler) runJob(ctx context.Context, job *scheduledJob, intervalNext,
 			return
 		}
 
-		// Guard against backward NTP steps: always advance schedule state past max(firedAt, next).
 		advanceBase := firedAt
 		if advanceBase.Before(next) {
 			advanceBase = next
@@ -504,8 +489,6 @@ func (s *Scheduler) runJob(ctx context.Context, job *scheduledJob, intervalNext,
 			slotKind = "cron"
 		}
 
-		// Detach execution from per-job timer context so Sync() config updates do not
-		// cancel in-flight runs; hub shutdown cancels root s.ctx.
 		execCtx := s.rootCtx()
 		scheduledAt := next
 		s.wg.Add(1)
@@ -836,7 +819,6 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		run.Error = errText
 		run.Output = strings.TrimSpace(finishedTask.Output)
 		if finishedTask.Status == state.TaskStatusCancelled || (ctx != nil && ctx.Err() != nil) || effectiveSlotKind == "once" {
-			// Do not permanently poison slot_key when cancelled or when a one-shot run fails.
 			run.SlotKey = ""
 		}
 		saved, recErr := s.hub.RecordRoutineRun(run)
@@ -973,9 +955,6 @@ func (s *Scheduler) runHeartbeatLoop(ctx context.Context) {
 	}
 }
 
-// probeHigherPeersOnce probes all higher-priority peers concurrently with bounded
-// per-peer timeouts and updates firstUnreachableAt per peer (clearing immediately
-// on any successful probe).
 func (s *Scheduler) probeHigherPeersOnce(ctx context.Context) (anyAlive bool, minUnreachable time.Duration, hasTargets bool) {
 	cfg := s.hub.Config()
 	if cfg == nil || cfg.Sync == nil {

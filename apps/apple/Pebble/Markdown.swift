@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// 完整 Markdown / GFM 渲染：代码块、LaTeX 公式、标题 H1–H6、分隔线、表格、嵌套引用、列表与任务列表、折叠块、脚注、图片与单次扫描行内样式。
 struct MarkdownText: View {
     @Environment(\.palette) private var p
     var text: String

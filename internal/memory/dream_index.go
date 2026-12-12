@@ -11,7 +11,6 @@ import (
 	"time"
 )
 
-// ParseDreamPlan parses a DreamPlan JSON payload from raw LLM output, tolerating fenced JSON blocks.
 func ParseDreamPlan(raw string) (*DreamPlan, error) {
 	cleaned := extractJSONPayload(raw)
 	if cleaned == "" {
@@ -33,8 +32,6 @@ func ParseDreamPlan(raw string) (*DreamPlan, error) {
 	return &plan, nil
 }
 
-// RebuildIndex deterministically rebuilds global or bot MEMORY.md from active items,
-// strictly enforcing line and byte budgets (100 lines / 4KB global, 150 lines / 6KB bot).
 func (s *Store) RebuildIndex(ctx context.Context, scope, botID string) (*IndexDoc, error) {
 	if err := s.ensureSynced(ctx); err != nil {
 		return nil, err
@@ -61,8 +58,6 @@ func (s *Store) RebuildIndex(ctx context.Context, scope, botID string) (*IndexDo
 	}, nil
 }
 
-// BuildFlushPrompt constructs a concise Pre-Rotation / Post-Overflow flush prompt
-// asking an agent to extract durable notes before session rotation.
 func BuildFlushPrompt(botID, reason, recentTranscript string) string {
 	var b strings.Builder
 	b.WriteString("Session context is about to rotate")
@@ -83,8 +78,6 @@ func BuildFlushPrompt(botID, reason, recentTranscript string) string {
 	return b.String()
 }
 
-// ApplyFlushNote appends a validated Pre-Rotation / Post-Overflow flush note into daily/YYYY-MM-DD.md.
-// Empty notes or NOOP/NONE responses are skipped cleanly.
 func (s *Store) ApplyFlushNote(ctx context.Context, scope, botID, note string, now time.Time) (*SaveResult, error) {
 	trimmed := strings.TrimSpace(note)
 	if trimmed == "" || strings.EqualFold(trimmed, "NOOP") || strings.EqualFold(trimmed, "NONE") {

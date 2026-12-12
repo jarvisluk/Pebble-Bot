@@ -168,14 +168,12 @@ func TestTailscaleNodeWaitAndLogoutLifecycle(t *testing.T) {
 		t.Fatal("expected Dial before Start to fail")
 	}
 
-	// WaitRunning returns error on context timeout while starting.
 	tctx, tcancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer tcancel()
 	if err := node.WaitRunning(tctx); err == nil {
 		t.Fatal("expected WaitRunning timeout error")
 	}
 
-	// Transition to running unblocks WaitRunning and WaitStateChange.
 	go func() {
 		time.Sleep(15 * time.Millisecond)
 		node.mu.Lock()
@@ -191,7 +189,6 @@ func TestTailscaleNodeWaitAndLogoutLifecycle(t *testing.T) {
 		t.Fatalf("WaitStateChange state = %q, want running", st.State)
 	}
 
-	// NeedsLogin / Error / Disabled return distinct errors.
 	for _, tc := range []struct {
 		state  string
 		errMsg string
@@ -212,7 +209,6 @@ func TestTailscaleNodeWaitAndLogoutLifecycle(t *testing.T) {
 		}
 	}
 
-	// Logout removes StateDir and marks node closed/disabled; Start after Close fails.
 	if err := node.Logout(context.Background()); err != nil {
 		t.Fatalf("Logout: %v", err)
 	}

@@ -22,7 +22,6 @@ func TestDesktopTakeoverRoutes(t *testing.T) {
 	defer s.Shutdown(t.Context())
 	mux := s.srv.Handler
 
-	// Blocking takeover/request resumes when takeover/resolve hits.
 	done := make(chan int, 1)
 	go func() {
 		trReq := httptest.NewRequest(http.MethodPost, "/api/desktop/takeover/request", bytes.NewBufferString(`{"target":"local","botId":"ops","reason":"扫描二维码"}`))
@@ -120,7 +119,6 @@ func TestDesktopTaskAndSettingsRoutes(t *testing.T) {
 	defer s.Shutdown(t.Context())
 	mux := s.srv.Handler
 
-	// PUT /api/settings persists desktopHarness & desktopModel
 	putReq := httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewBufferString(`{"desktopHarness":"opencode","desktopModel":"anthropic/claude-haiku-4-5"}`))
 	putReq.Host = "127.0.0.1:3789"
 	putRec := httptest.NewRecorder()
@@ -129,7 +127,6 @@ func TestDesktopTaskAndSettingsRoutes(t *testing.T) {
 		t.Fatalf("PUT /api/settings desktop failed: %d %s", putRec.Code, putRec.Body.String())
 	}
 
-	// POST /api/desktop/task succeeds and reports actual harness/model
 	taskReq := httptest.NewRequest(http.MethodPost, "/api/desktop/task", bytes.NewBufferString(`{"botId":"ops","nodeId":"local","goal":"open Settings"}`))
 	taskReq.Host = "127.0.0.1:3789"
 	taskRec := httptest.NewRecorder()
@@ -141,7 +138,6 @@ func TestDesktopTaskAndSettingsRoutes(t *testing.T) {
 		t.Fatalf("POST /api/desktop/task failed: %d %s", taskRec.Code, taskRec.Body.String())
 	}
 
-	// POST /api/desktop/task supports mode="browser" and rejects invalid mode with 400
 	browserReq := httptest.NewRequest(http.MethodPost, "/api/desktop/task", bytes.NewBufferString(`{"botId":"ops","nodeId":"local","mode":"browser","goal":"read status page"}`))
 	browserReq.Host = "127.0.0.1:3789"
 	browserRec := httptest.NewRecorder()
@@ -164,7 +160,6 @@ func TestDesktopSetupAndPowerRoutes(t *testing.T) {
 	srv := NewHTTPServer(nil, config.HTTPConfig{Host: "127.0.0.1", Port: 3789, APIToken: "tok-123"})
 	mux := srv.srv.Handler
 
-	// Unauthorized request should return 401.
 	unauth := httptest.NewRequest(http.MethodPost, "/api/desktop/power", bytes.NewBufferString(`{"action":"wake"}`))
 	unauth.Host = "127.0.0.1:3789"
 	unauthRec := httptest.NewRecorder()
@@ -173,7 +168,6 @@ func TestDesktopSetupAndPowerRoutes(t *testing.T) {
 		t.Fatalf("expected 401 without token, got %d", unauthRec.Code)
 	}
 
-	// Missing action should return 400.
 	bad := httptest.NewRequest(http.MethodPost, "/api/desktop/power", bytes.NewBufferString(`{}`))
 	bad.Host = "127.0.0.1:3789"
 	bad.Header.Set("Authorization", "Bearer tok-123")
@@ -183,7 +177,6 @@ func TestDesktopSetupAndPowerRoutes(t *testing.T) {
 		t.Fatalf("expected 400 for missing action, got %d %s", badRec.Code, badRec.Body.String())
 	}
 
-	// Setup on non-linux returns 400 with structured SetupResult.
 	setupReq := httptest.NewRequest(http.MethodPost, "/api/desktop/setup", bytes.NewBufferString(`{"target":"local"}`))
 	setupReq.Host = "127.0.0.1:3789"
 	setupReq.Header.Set("Authorization", "Bearer tok-123")

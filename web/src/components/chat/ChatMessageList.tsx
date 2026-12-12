@@ -99,8 +99,6 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   const liveKey = liveTurn ? liveTurn.turnId || `${activeBot?.id || ''}:live` : '';
   const liveExpanded = Boolean(liveKey && expandedTurns[liveKey]);
 
-  // Track whether the active live turn was expanded so its open state carries
-  // straight into the finalized agent_reply card with zero collapse flicker.
   useEffect(() => {
     const botId = activeBot?.id || '';
     const prev = prevLiveRef.current;
@@ -132,7 +130,6 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   useEffect(() => {
     const carry = pendingCarryoverRef.current;
     if (!carry || carry.botId !== activeBot?.id) return;
-    // Find the newest agent_reply matching sessionId+turn (or appended after prevCount).
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       const m = messages[i];
       if (m.role !== 'agent_reply' || !m.id) continue;

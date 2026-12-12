@@ -9,14 +9,12 @@ import (
 
 const MaxCacheWindowObservationsPerProfile = 1000
 
-// CacheWindowProfile persists learned and/or probed prompt cache TTL bounds for
-// a canonical (harness, provider, model) key.
 type CacheWindowProfile struct {
 	ProfileKey      string  `json:"profileKey"`
 	Harness         string  `json:"harness"`
 	Provider        string  `json:"provider"`
 	Model           string  `json:"model"`
-	Status          string  `json:"status"` // "unknown" | "learning" | "probed" | "unsupported"
+	Status          string  `json:"status"`
 	LowerBoundSec   int     `json:"lowerBoundSec"`
 	UpperBoundSec   int     `json:"upperBoundSec"`
 	EstimatedTTLSec int     `json:"estimatedTtlSec"`
@@ -27,8 +25,6 @@ type CacheWindowProfile struct {
 	UpdatedAt       string  `json:"updatedAt,omitempty"`
 }
 
-// CacheWindowObservation records a single passive or active-probe cache hit/miss
-// measurement for a (harness, provider, model) profile.
 type CacheWindowObservation struct {
 	ID               int64  `json:"id"`
 	ProfileKey       string `json:"profileKey"`
@@ -36,7 +32,7 @@ type CacheWindowObservation struct {
 	Harness          string `json:"harness"`
 	Provider         string `json:"provider"`
 	Model            string `json:"model"`
-	Source           string `json:"source"` // "passive" | "probe"
+	Source           string `json:"source"`
 	IdleSec          int    `json:"idleSec"`
 	Hit              bool   `json:"hit"`
 	ContextTokens    int    `json:"contextTokens"`
@@ -170,8 +166,6 @@ func (s *Store) DeleteCacheWindowProfile(profileKey string) error {
 	return tx.Commit()
 }
 
-// AppendCacheWindowObservation inserts a cache hit/miss observation and prunes
-// older observations for the same profile_key beyond MaxCacheWindowObservationsPerProfile.
 func (s *Store) AppendCacheWindowObservation(obs CacheWindowObservation) (CacheWindowObservation, error) {
 	obs.ProfileKey = strings.TrimSpace(obs.ProfileKey)
 	if obs.ProfileKey == "" {
@@ -227,8 +221,6 @@ func (s *Store) AppendCacheWindowObservation(obs CacheWindowObservation) (CacheW
 	return obs, nil
 }
 
-// ListCacheWindowObservations returns up to limit observations for profileKey,
-// newest first. If limit <= 0, up to MaxCacheWindowObservationsPerProfile rows are returned.
 func (s *Store) ListCacheWindowObservations(profileKey string, limit int) ([]CacheWindowObservation, error) {
 	profileKey = strings.TrimSpace(profileKey)
 	if profileKey == "" {

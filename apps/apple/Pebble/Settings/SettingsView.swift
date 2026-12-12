@@ -62,8 +62,6 @@ struct SettingsView: View {
             }
             if (tab == .models || tab == .context) && hub.isConnected {
                 ToolbarItem(placement: .confirmationAction) {
-                    // Keep the same Button while saving so the toolbar item keeps its
-                    // size and capsule; the spinner overlays the hidden title.
                     Button {
                         guard !saving else { return }
                         Task {

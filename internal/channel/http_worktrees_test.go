@@ -99,7 +99,6 @@ func TestHTTPWorktreesAndStructured409Conflicts(t *testing.T) {
 		return rec
 	}
 
-	// 1. Create a Ripple with a worktree worker that modifies shared.txt.
 	crRec := doReq(http.MethodPost, "/api/bots/alpha/ripples", "master-secret", `{"title":"Conflict Test","goal":"Test diff, 409 retire, 409 land","openStage":false}`)
 	if crRec.Code != http.StatusCreated {
 		t.Fatalf("create ripple = %d %s", crRec.Code, crRec.Body.String())
@@ -124,13 +123,11 @@ func TestHTTPWorktreesAndStructured409Conflicts(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 
-	// GET /api/ripples/{id}/members/editor/diff -> 200 with shared.txt.
 	diffRec := doReq(http.MethodGet, "/api/ripples/"+rip.ID+"/members/editor/diff", "master-secret", "")
 	if diffRec.Code != http.StatusOK || !strings.Contains(diffRec.Body.String(), "shared.txt") {
 		t.Fatalf("GET member diff = %d %s", diffRec.Code, diffRec.Body.String())
 	}
 
-	// POST /api/ripples/{id}/members/editor/retire (force=false) -> 409 worktree_unlanded_changes.
 	retireRec := doReq(http.MethodPost, "/api/ripples/"+rip.ID+"/members/editor/retire", "master-secret", `{"force":false}`)
 	if retireRec.Code != http.StatusConflict {
 		t.Fatalf("retire unlanded = %d %s, want 409", retireRec.Code, retireRec.Body.String())
@@ -146,7 +143,6 @@ func TestHTTPWorktreesAndStructured409Conflicts(t *testing.T) {
 		t.Fatalf("unexpected 409 retire payload: %s", retireRec.Body.String())
 	}
 
-	// Modify shared.txt in main alphaWS to create a genuine land conflict -> 409 land_conflict on both task & ripple land.
 	if err := os.WriteFile(filepath.Join(alphaWS, "shared.txt"), []byte("main-diverged\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +155,6 @@ func TestHTTPWorktreesAndStructured409Conflicts(t *testing.T) {
 		t.Fatalf("expected 409 land_conflict on ripple land, got %d %s", landRipRec.Code, landRipRec.Body.String())
 	}
 
-	// 2. Spawn dirty & clean completed worktree tasks + create an orphan pebble/ branch for /api/worktrees testing.
 	dirtySpawn := doReq(http.MethodPost, "/api/bots/alpha/tasks", "master-secret", `{"prompt":"write-dirty","isolation":"worktree","delivery":"silent"}`)
 	var dirtyTask state.BotTask
 	_ = json.Unmarshal(dirtySpawn.Body.Bytes(), &dirtyTask)
@@ -174,7 +169,6 @@ func TestHTTPWorktreesAndStructured409Conflicts(t *testing.T) {
 		t.Fatalf("create orphan branch: %v %s", err, string(out))
 	}
 
-	// GET /api/worktrees -> lists alpha & beta worktrees plus orphan branch.
 	listRec := doReq(http.MethodGet, "/api/worktrees", "master-secret", "")
 	if listRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/worktrees = %d %s", listRec.Code, listRec.Body.String())
@@ -197,7 +191,6 @@ func TestHTTPWorktreesAndStructured409Conflicts(t *testing.T) {
 		t.Fatalf("expected dirtyTask and orphan:branch:...:pebble/orphan-test in worktrees list, got %+v", listDoc.Worktrees)
 	}
 
-	// Scoped coordinator alpha can list only alpha worktrees and cannot remove beta's worktree or prune globally.
 	alphaTok := h.GetOrIssueBotToken("alpha")
 	alphaListRec := doReq(http.MethodGet, "/api/worktrees", alphaTok, "")
 	if alphaListRec.Code != http.StatusOK || strings.Contains(alphaListRec.Body.String(), betaTask.ID) || !strings.Contains(alphaListRec.Body.String(), dirtyTask.ID) {
@@ -210,7 +203,6 @@ func TestHTTPWorktreesAndStructured409Conflicts(t *testing.T) {
 		t.Fatalf("alpha prune beta = %d, want 403", rec.Code)
 	}
 
-	// DELETE dirty worktree without force -> 409 worktree_dirty; with ?force=1 -> 200.
 	delDirtyRec := doReq(http.MethodDelete, "/api/worktrees/"+dirtyTask.ID, alphaTok, "")
 	if delDirtyRec.Code != http.StatusConflict || !strings.Contains(delDirtyRec.Body.String(), `"code":"worktree_dirty"`) {
 		t.Fatalf("DELETE dirty without force = %d %s, want 409 worktree_dirty", delDirtyRec.Code, delDirtyRec.Body.String())
@@ -220,18 +212,15 @@ func TestHTTPWorktreesAndStructured409Conflicts(t *testing.T) {
 		t.Fatalf("DELETE dirty with force = %d %s, want 200", delDirtyForceRec.Code, delDirtyForceRec.Body.String())
 	}
 
-	// DELETE slash-containing orphan branch ID via wildcard /api/worktrees/{id...} -> 200.
 	delOrphanRec := doReq(http.MethodDelete, "/api/worktrees/"+orphanBranchID, "master-secret", "")
 	if delOrphanRec.Code != http.StatusOK {
 		t.Fatalf("DELETE orphan branch %q = %d %s, want 200", orphanBranchID, delOrphanRec.Code, delOrphanRec.Body.String())
 	}
 
-	// DELETE non-existent worktree -> 404.
 	if rec := doReq(http.MethodDelete, "/api/worktrees/does-not-exist", "master-secret", ""); rec.Code != http.StatusNotFound {
 		t.Fatalf("DELETE missing worktree = %d %s, want 404", rec.Code, rec.Body.String())
 	}
 
-	// POST /api/worktrees/prune (dryRun then real) cleans beta's clean completed worktree.
 	dryPrune := doReq(http.MethodPost, "/api/worktrees/prune", "master-secret", `{"botId":"beta","dryRun":true}`)
 	if dryPrune.Code != http.StatusOK || !strings.Contains(dryPrune.Body.String(), betaTask.ID) {
 		t.Fatalf("dry-run prune = %d %s", dryPrune.Code, dryPrune.Body.String())

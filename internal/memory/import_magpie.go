@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-// ImportFromMagpie migrates Magpie Memory markdown files (~/.config/magpie/memory/m_*.md) directly
-// into Pebble's file-first Markdown SoT with idempotent deduplication and SecretGuard validation.
 func (s *Store) ImportFromMagpie(ctx context.Context, opts ImportOpts) (*ImportResult, error) {
 	if s == nil {
 		return nil, fmt.Errorf("%w: store is nil", ErrInvalidRequest)
@@ -47,7 +45,6 @@ func (s *Store) ImportFromMagpie(ctx context.Context, opts ImportOpts) (*ImportR
 		return res, err
 	}
 
-	// Ensure our SQLite index is current before checking idempotent duplicates.
 	if _, err := s.SyncFromDisk(ctx); err != nil {
 		return res, err
 	}
@@ -145,8 +142,6 @@ func (s *Store) ImportFromMagpie(ctx context.Context, opts ImportOpts) (*ImportR
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", name, dirErr))
 			continue
 		}
-		// Use an 8-hex hash of the full original ID so CJK titles (which slugify to "note")
-		// with shared prefixes (e.g. m_20261201_0001 vs m_20261201_0002) never collide on filename.
 		fileHash := sha256Hex([]byte(origID))[:8]
 		fileName := fmt.Sprintf("%s-%s.md", Slugify(title), fileHash)
 		absPath := filepath.Join(targetDir, "items", fileName)

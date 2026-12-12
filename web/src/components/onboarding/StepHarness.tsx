@@ -67,8 +67,6 @@ export const StepHarness: React.FC<StepHarnessProps> = ({
     };
   }, []);
 
-  // Pre-fetch model lists for all installed harnesses in the background so switching
-  // harnesses and clicking the Default model picker is instant.
   useEffect(() => {
     const installed = harnesses.filter((h) => h.installed);
     for (const h of installed) {

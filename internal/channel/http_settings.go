@@ -44,12 +44,8 @@ type settingsBody struct {
 	ShowContextStats      *bool                        `json:"showContextStats,omitempty"`
 }
 
-// DesktopResetFunc is registered by the native desktop host (bot-hub-desktop)
-// so the onboarding wizard can navigate back to the mode selector page.
 var DesktopResetFunc func()
 
-// OnAPITokenChanged is registered by the native desktop host so local-mode
-// clients immediately receive newly generated or rotated API tokens.
 var OnAPITokenChanged func(token string)
 
 func (s *HTTPServer) handleDesktopReset(w http.ResponseWriter, r *http.Request) {

@@ -50,8 +50,8 @@ type OutboundAttachment struct {
 }
 
 const (
-	maxOutboundImageBytes = 20 << 20 // 20 MiB
-	maxOutboundFileBytes  = 50 << 20 // 50 MiB
+	maxOutboundImageBytes = 20 << 20
+	maxOutboundFileBytes  = 50 << 20
 )
 
 var (
@@ -118,7 +118,6 @@ func resolveOutboundAttachmentPath(botWorkspace, rawPath string) (string, error)
 		sharedReal = s
 	}
 
-	// Reject any absolute path whose lexical components under ws already contain sensitive segments.
 	if lexRel, rerr := filepath.Rel(filepath.Clean(ws), filepath.Clean(p)); rerr == nil && lexRel != "." && !strings.HasPrefix(lexRel, "..") {
 		if isSensitiveWorkspaceRelPath(filepath.ToSlash(lexRel)) {
 			return "", ErrWorkspacePathBlocked
@@ -316,8 +315,6 @@ func sanitizeUploadFilename(name string) string {
 	return out
 }
 
-// SaveInboundAttachment stores a user-uploaded file in mediaDir and copies it
-// into the bot's .uploads/ directory so the harness can read it directly.
 func (h *Hub) SaveInboundAttachment(botID, filename string, raw []byte) (InboundAttachment, error) {
 	bot, ok := h.GetBot(botID)
 	if !ok {

@@ -1,11 +1,3 @@
-/**
- * Pebble Remote Desktop v2 wire framing, CodecConfig parser, unified 9-state
- * session FSM, transport fallback ladder, and structured error i18n mapping.
- *
- * Self-contained pure TypeScript (no runtime imports, no TS enums) so it runs
- * directly under both Vite/TypeScript and Node native test runner (`node --test`).
- */
-
 export const DESKTOP_V2_VERSION = 0x02;
 export const DESKTOP_V2_HEADER_SIZE = 36;
 
@@ -35,7 +27,6 @@ export const DesktopV2Flag = {
   IdleHeartbeat: 0x10,
 } as const;
 
-/** Unified cross-client timer & retry constants (docs/remote-desktop-v2.md §6.1). */
 export const WS_CONNECT_TIMEOUT_MS = 5_000;
 export const FIRST_FRAME_WATCHDOG_MS = 4_000;
 export const PING_INTERVAL_MS = 5_000;
@@ -91,7 +82,6 @@ export interface DesktopV2Header {
 
 export interface DesktopV2Packet {
   header: DesktopV2Header;
-  /** Zero-copy view into the payload bytes following the 36-byte header. */
   payload: Uint8Array;
 }
 
@@ -102,9 +92,7 @@ export interface DesktopV2ParamSet {
 
 export interface DesktopV2CodecConfig {
   codecStr: string;
-  /** Owned copy of ISO BMFF avcC / hvcC bytes (length 0 when absent). */
   description: Uint8Array;
-  /** Convenience field for WebCodecs VideoDecoderConfig.description (undefined when descLen == 0). */
   avcCOrHvcC?: Uint8Array;
   paramSets: DesktopV2ParamSet[];
 }
@@ -180,10 +168,6 @@ function toUint8Array(input: ArrayBuffer | Uint8Array): Uint8Array {
   return input instanceof Uint8Array ? input : new Uint8Array(input);
 }
 
-/**
- * Parses the fixed 36-byte big-endian Desktop v2 header (docs/remote-desktop-v2.md §4.1).
- * When `validateTotalLength` is true (default), strictly verifies `bytes.byteLength === 36 + payloadLen`.
- */
 export function parseDesktopV2Header(
   input: ArrayBuffer | Uint8Array,
   validateTotalLength = true
@@ -292,10 +276,6 @@ export function parseDesktopV2Header(
   };
 }
 
-/**
- * Parses a complete Desktop v2 binary WebSocket message into its 36-byte header
- * and zero-copy payload subarray.
- */
 export function parseDesktopV2Packet(input: ArrayBuffer | Uint8Array): DesktopV2Packet {
   const bytes = toUint8Array(input);
   const header = parseDesktopV2Header(bytes, true);
@@ -309,9 +289,6 @@ export function parseDesktopV2Packet(input: ArrayBuffer | Uint8Array): DesktopV2
   return { header, payload };
 }
 
-/**
- * Parses a `msgType = 0x01` (`CodecConfig`) payload (docs/remote-desktop-v2.md §4.2).
- */
 export function parseDesktopV2CodecConfig(input: ArrayBuffer | Uint8Array): DesktopV2CodecConfig {
   const bytes = toUint8Array(input);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -389,10 +366,6 @@ export function parseDesktopV2CodecConfig(input: ArrayBuffer | Uint8Array): Desk
   };
 }
 
-/**
- * Validates that a `VideoFrame` payload consists of one or more complete
- * 4-byte big-endian length-prefixed AVCC/HVCC NALUs with no truncation or trailing bytes.
- */
 export function validateAvccAccessUnit(input: ArrayBuffer | Uint8Array): boolean {
   const bytes = toUint8Array(input);
   if (bytes.byteLength < 5) return false;
@@ -410,7 +383,6 @@ export function validateAvccAccessUnit(input: ArrayBuffer | Uint8Array): boolean
   return count > 0 && off === bytes.byteLength;
 }
 
-/** Encodes a `CodecConfig` payload into the exact v2 wire format. */
 export function encodeDesktopV2CodecConfig(cfg: {
   codecStr: string;
   description?: Uint8Array;
@@ -446,7 +418,6 @@ export function encodeDesktopV2CodecConfig(cfg: {
   return out;
 }
 
-/** Encodes a 36-byte Desktop v2 header + payload into a single binary buffer. */
 export function encodeDesktopV2Packet(
   header: Omit<DesktopV2Header, 'ver' | 'payloadLen' | 'ptsUsBigInt' | 'reserved'> & {
     ver?: number;
@@ -483,9 +454,6 @@ export function codecByteToName(codec: number): DesktopActiveCodec {
   return '';
 }
 
-/**
- * Exact 13 structured error codes from docs/remote-desktop-v2.md Table 4.4.
- */
 export const DESKTOP_ERROR_I18N_KEYS: Readonly<Record<string, string>> = {
   screen_recording_denied: 'deskScreenRecordingDenied',
   accessibility_denied: 'deskAccessibilityDenied',
@@ -537,10 +505,6 @@ export interface LocalTargetContext {
   targets?: readonly LocalTargetCandidate[];
 }
 
-/**
- * Unified canonical local-target detection (docs/remote-desktop-v2.md §6.1).
- * Recognizes `host:<selfHostId>` and `host:<selfHostId>:virtual:*` as local.
- */
 export function isLocalDesktopTarget(
   target: string,
   ctx?: LocalTargetContext
@@ -584,13 +548,6 @@ export interface TransportLadderOptions {
   clientHwHevc: boolean;
 }
 
-/**
- * Builds the ordered fallback ladder matching docs/remote-desktop-v2.md §6.1:
- * - v2 local:  v2-hevc (optional) -> v2-h264 (if WebCodecs) -> v2-jpeg -> degraded_polling
- * - v2 remote: v2-jpeg -> degraded_polling
- * - v1 local:  v1-hevc (optional) -> v1-h264 (if WebCodecs & WS) -> degraded_polling
- * - v1 remote: degraded_polling
- */
 export function buildTransportLadder(opts: TransportLadderOptions): DesktopTransportTier[] {
   const tiers: DesktopTransportTier[] = [];
   if (opts.supportsV2) {
@@ -620,9 +577,6 @@ export function buildTransportLadder(opts: TransportLadderOptions): DesktopTrans
   return tiers;
 }
 
-/**
- * Computes reconnect backoff delay from [500, 1000, 2000, 4000, 8000]ms with ±20% jitter.
- */
 export function computeReconnectDelayMs(
   backoffIndex: number,
   randomFn: () => number = Math.random
@@ -694,7 +648,6 @@ export type DesktopSessionEvent =
 export interface DesktopFSMTransition {
   snapshot: DesktopSessionSnapshot;
   changed: boolean;
-  /** Suggested action for the runtime controller to execute. */
   effect:
     | 'none'
     | 'start_attempt'
@@ -705,11 +658,6 @@ export interface DesktopFSMTransition {
   reconnectDelayMs?: number;
 }
 
-/**
- * Pure, deterministic 9-state DesktopSessionState FSM matching docs/remote-desktop-v2.md §6.1.
- * Every asynchronous event carries `attemptId` so stale callbacks from closed sockets/decoders
- * cannot corrupt state or trigger double step-downs.
- */
 export class DesktopSessionFSM {
   private snap: DesktopSessionSnapshot;
   private randomFn: () => number;
@@ -1188,7 +1136,6 @@ export class DesktopSessionFSM {
       };
     }
 
-    // connecting or waiting_first_frame -> immediately step down to next tier
     return this.stepDownTier(code, error, this.snap.reconnectAttempt);
   }
 

@@ -162,10 +162,6 @@ export function useHubEvents(opts: UseHubEventsOpts) {
       if (optsRef.current.sseOnlineRef) optsRef.current.sseOnlineRef.current = false;
       if (optsRef.current.sseGenRef) optsRef.current.sseGenRef.current += 1;
       optsRef.current.invalidateSyncedBots?.();
-      // Do not append a fixed ?since= cursor to the EventSource URL: the server
-      // prioritizes ?since= over Last-Event-ID, which would pin every browser
-      // reconnect to the initial cursor forever. Native EventSource tracks and
-      // sends Last-Event-ID automatically across reconnects.
       const es = new EventSource(withProtocolQuery('/api/events'));
       optsRef.current.esRef.current = es;
       let openedCount = 0;

@@ -1,7 +1,5 @@
 import Foundation
 
-// 与 web/src/types.ts 对齐；服务端字段可能缺省，统一用可选值宽松解码。
-
 enum ClientProtocol {
     static let current = 2
 }
@@ -290,7 +288,6 @@ struct LiveTurnStep: Codable, Hashable, Identifiable {
     }
 }
 
-/// Bot 当前正在执行的一轮：由 SSE tool_use / turn_chunk / bot_status.liveTurn 合并而来，仅存内存。
 struct LiveTurn: Codable, Hashable {
     var turnId: String
     var sessionId: String?
@@ -1075,7 +1072,6 @@ struct RoutineFormDraft {
     }
 }
 
-// 接口外层包装
 struct BotsResp: Decodable {
     var bots: [BotStatus]?
     var server: ServerInfo?
@@ -1631,7 +1627,7 @@ struct WorkspaceFileContent: Decodable {
     var size: Int64
     var modTime: String
     var mimeType: String
-    var kind: String // text | markdown | image | binary
+    var kind: String
     var content: String?
     var truncated: Bool?
 }
@@ -1849,8 +1845,6 @@ struct CacheProbeCancelResp: Decodable {
 struct CacheProfileDeleteResp: Decodable {
     var deleted: Bool?
 }
-
-// MARK: - Project Git History Sync
 
 struct ProjectRelay: Codable, Hashable {
     var mode: String?

@@ -15,18 +15,17 @@ var (
 	detectHarnessAuthFunc = harness.DetectHarnessAuthCached
 )
 
-// HarnessInfo describes one available harness.
 type HarnessInfo struct {
-	ID             string                         `json:"id"`
-	Label          string                         `json:"label"`
-	DefaultModel   string                         `json:"defaultModel"`
-	Installed      bool                           `json:"installed"`
-	BinaryPath     string                         `json:"binaryPath,omitempty"`
-	AuthStatus     string                         `json:"authStatus,omitempty"` // "ready" | "needs_login" | "unknown"
-	AuthDetail     string                         `json:"authDetail,omitempty"`
-	RequiresLogin  bool                           `json:"requiresLogin,omitempty"`
-	CanAutoInstall bool                           `json:"canAutoInstall,omitempty"`
-	Category        string                         `json:"category,omitempty"` // "recommended" | "advanced"
+	ID              string                         `json:"id"`
+	Label           string                         `json:"label"`
+	DefaultModel    string                         `json:"defaultModel"`
+	Installed       bool                           `json:"installed"`
+	BinaryPath      string                         `json:"binaryPath,omitempty"`
+	AuthStatus      string                         `json:"authStatus,omitempty"`
+	AuthDetail      string                         `json:"authDetail,omitempty"`
+	RequiresLogin   bool                           `json:"requiresLogin,omitempty"`
+	CanAutoInstall  bool                           `json:"canAutoInstall,omitempty"`
+	Category        string                         `json:"category,omitempty"`
 	Summary         string                         `json:"summary,omitempty"`
 	Permissions     harness.PermissionCapabilities `json:"permissions"`
 	SupportsCompact bool                           `json:"supportsCompact"`
@@ -80,7 +79,6 @@ func (h *Hub) isHarnessBusy(kind string) bool {
 	return false
 }
 
-// HarnessKinds returns the registered harness IDs without running external CLI checks.
 func (h *Hub) HarnessKinds() []string {
 	var kinds []string
 	for _, r := range h.registry.All() {
@@ -89,8 +87,6 @@ func (h *Hub) HarnessKinds() []string {
 	return kinds
 }
 
-// Harnesses lists the registered harnesses with their configured default models
-// and live installation/authentication status.
 func (h *Hub) Harnesses(ctx context.Context) []HarnessInfo {
 	h.lanesMu.RLock()
 	var out []HarnessInfo
@@ -102,14 +98,14 @@ func (h *Hub) Harnesses(ctx context.Context) []HarnessInfo {
 			authStatus = "ready"
 		}
 		out = append(out, HarnessInfo{
-			ID:             r.Kind(),
-			Label:          r.Label(),
-			DefaultModel:   h.cfg.DefaultModelFor(r.Kind()),
-			Installed:      installed,
-			BinaryPath:     binPath,
-			AuthStatus:     authStatus,
-			RequiresLogin:  meta.RequiresLogin,
-			CanAutoInstall: meta.CanAutoInstall,
+			ID:              r.Kind(),
+			Label:           r.Label(),
+			DefaultModel:    h.cfg.DefaultModelFor(r.Kind()),
+			Installed:       installed,
+			BinaryPath:      binPath,
+			AuthStatus:      authStatus,
+			RequiresLogin:   meta.RequiresLogin,
+			CanAutoInstall:  meta.CanAutoInstall,
 			Category:        meta.Category,
 			Summary:         meta.Summary,
 			Permissions:     harness.CapabilitiesOf(r),
@@ -133,7 +129,6 @@ func (h *Hub) Harnesses(ctx context.Context) []HarnessInfo {
 	return out
 }
 
-// Models lists the available models reported by the harness's own CLI/runtime.
 func (h *Hub) Models(ctx context.Context, kind string) ([]string, error) {
 	r, err := h.registry.Get(kind)
 	if err != nil {
@@ -142,8 +137,6 @@ func (h *Hub) Models(ctx context.Context, kind string) ([]string, error) {
 	return r.Models(ctx)
 }
 
-// ModelDisplayNames returns optional human-readable display names for a
-// harness's models when exposed by the underlying runtime.
 func (h *Hub) ModelDisplayNames(ctx context.Context, kind string) map[string]string {
 	r, err := h.registry.Get(kind)
 	if err != nil {
@@ -156,8 +149,6 @@ func (h *Hub) ModelDisplayNames(ctx context.Context, kind string) map[string]str
 	return nl.ModelDisplayNames(ctx)
 }
 
-// WarmModelsCache pre-populates model lists for installed harnesses in parallel
-// so slow CLIs are ready before Settings opens.
 func (h *Hub) WarmModelsCache(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, r := range h.registry.All() {
@@ -174,7 +165,6 @@ func (h *Hub) WarmModelsCache(ctx context.Context) {
 	wg.Wait()
 }
 
-// ValidateHarnessKey reports whether kind is a registered harness ID.
 func (h *Hub) ValidateHarnessKey(kind string) error {
 	kind = strings.TrimSpace(kind)
 	if kind == "" {
@@ -184,7 +174,6 @@ func (h *Hub) ValidateHarnessKey(kind string) error {
 	return err
 }
 
-// HarnessSupportsCompact reports whether kind is registered and supports explicit /compact.
 func (h *Hub) HarnessSupportsCompact(kind string) bool {
 	kind = strings.ToLower(strings.TrimSpace(kind))
 	if kind == "" {
@@ -197,8 +186,6 @@ func (h *Hub) HarnessSupportsCompact(kind string) bool {
 	return harness.SupportsCompact(r)
 }
 
-// ValidateAutoCompactHarnesses checks that every non-empty harness listed for
-// hub-driven auto-compact is registered and declares compact support.
 func (h *Hub) ValidateAutoCompactHarnesses(harnesses []string) error {
 	for _, raw := range harnesses {
 		norm := strings.ToLower(strings.TrimSpace(raw))
@@ -216,7 +203,6 @@ func (h *Hub) ValidateAutoCompactHarnesses(harnesses []string) error {
 	return nil
 }
 
-// ValidateHarnessInstalled checks that kind is registered and installed on the host.
 func (h *Hub) ValidateHarnessInstalled(kind string) error {
 	kind = strings.TrimSpace(kind)
 	if _, err := h.registry.Get(kind); err != nil {
@@ -229,15 +215,12 @@ func (h *Hub) ValidateHarnessInstalled(kind string) error {
 	return nil
 }
 
-// SetHarnessDetectorForTest overrides harness installation detection in tests
-// and returns a restore function.
 func SetHarnessDetectorForTest(fn func(string) (bool, string)) func() {
 	prev := detectHarnessFunc
 	detectHarnessFunc = fn
 	return func() { detectHarnessFunc = prev }
 }
 
-// ValidateHarnessReady checks that kind is registered, installed, and authenticated.
 func (h *Hub) ValidateHarnessReady(ctx context.Context, kind string) error {
 	kind = strings.TrimSpace(kind)
 	if err := h.ValidateHarnessInstalled(kind); err != nil {
@@ -253,8 +236,6 @@ func (h *Hub) ValidateHarnessReady(ctx context.Context, kind string) error {
 	return nil
 }
 
-// ValidateModelForHarness checks model syntax and, when the harness exposes a
-// non-empty model catalog, verifies exact membership.
 func (h *Hub) ValidateModelForHarness(ctx context.Context, kind, model string) error {
 	model = strings.TrimSpace(model)
 	if err := config.ValidateModelID(model); err != nil {
@@ -293,8 +274,6 @@ func (h *Hub) ValidateModelForHarness(ctx context.Context, kind, model string) e
 	return nil
 }
 
-// ValidateGlobalDefaultModel checks that defaultModel applies to defaultHarness
-// and passes ValidateModelForHarness for the resolved model ID.
 func (h *Hub) ValidateGlobalDefaultModel(ctx context.Context, defaultHarness, defaultModel string) error {
 	defaultModel = strings.TrimSpace(defaultModel)
 	if err := config.ValidateModelID(defaultModel); err != nil {
@@ -314,8 +293,6 @@ func (h *Hub) ValidateGlobalDefaultModel(ctx context.Context, defaultHarness, de
 	return h.ValidateModelForHarness(ctx, defaultHarness, effective)
 }
 
-// PreviewDefaultModelsImpact returns the IDs of bots inheriting the hub default
-// whose effective resolved model would change under nextDefaultModel/nextPerHarness.
 func (h *Hub) PreviewDefaultModelsImpact(nextDefaultModel string, nextPerHarness map[string]string) []string {
 	tmpCfg := &config.HubConfig{
 		DefaultModel:  strings.TrimSpace(nextDefaultModel),

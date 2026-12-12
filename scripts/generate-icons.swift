@@ -125,7 +125,6 @@ func makeBitmapContext(size: Int) -> (NSBitmapImageRep, CGContext) {
     ctx.setAllowsAntialiasing(true)
     ctx.setShouldAntialias(true)
     ctx.interpolationQuality = .high
-    // Flip to y-down SVG coordinate space
     ctx.translateBy(x: 0, y: CGFloat(size))
     ctx.scaleBy(x: 1, y: -1)
     return (rep, ctx)
@@ -173,7 +172,6 @@ func drawBot(ctx: CGContext, canvasSize: CGFloat, heroFraction: CGFloat, variant
 
     let bodyPath = PebbleSpec.bodyCGPath()
 
-    // Soft ground shadow under bot
     if withShadow {
         ctx.saveGState()
         ctx.translateBy(x: 50, y: 52.8)
@@ -195,7 +193,6 @@ func drawBot(ctx: CGContext, canvasSize: CGFloat, heroFraction: CGFloat, variant
         ctx.restoreGState()
     }
 
-    // Bot body
     ctx.saveGState()
     ctx.translateBy(x: 50, y: 50)
     ctx.rotate(by: PebbleSpec.bodyRotDeg * .pi / 180.0)
@@ -235,7 +232,6 @@ func drawBot(ctx: CGContext, canvasSize: CGFloat, heroFraction: CGFloat, variant
     }
     ctx.restoreGState()
 
-    // Eyes
     let eyeCxs = [PebbleSpec.eyeEx - PebbleSpec.eyeGap / 2.0, PebbleSpec.eyeEx + PebbleSpec.eyeGap / 2.0]
     let w = PebbleSpec.eyeW * 2.0
     let h = PebbleSpec.eyeH * 2.0
@@ -311,14 +307,12 @@ func renderFullBleedIcon(size: Int, variant: Variant, heroFraction: CGFloat = 0.
 func renderMacOSSquircleIcon(size: Int) -> NSBitmapImageRep {
     let (rep, ctx) = makeBitmapContext(size: size)
     let s = CGFloat(size)
-    // Apple HIG macOS squircle metrics: 824x824 card in 1024x1024 canvas, corner radius ~185
     let cardSize = s * (824.0 / 1024.0)
     let cardPad = (s - cardSize) / 2.0
     let cornerR = cardSize * (185.0 / 824.0)
     let cardRect = CGRect(x: cardPad, y: cardPad, width: cardSize, height: cardSize)
     let cardPath = CGPath(roundedRect: cardRect, cornerWidth: cornerR, cornerHeight: cornerR, transform: nil)
 
-    // Subtle dock drop shadow
     ctx.saveGState()
     ctx.setShadow(
         offset: CGSize(width: 0, height: -s * (10.0 / 1024.0)),
@@ -330,7 +324,6 @@ func renderMacOSSquircleIcon(size: Int) -> NSBitmapImageRep {
     ctx.fillPath()
     ctx.restoreGState()
 
-    // Clip to squircle and draw ceramic background + celadon bot
     ctx.saveGState()
     ctx.addPath(cardPath)
     ctx.clip()
@@ -340,7 +333,6 @@ func renderMacOSSquircleIcon(size: Int) -> NSBitmapImageRep {
     drawBot(ctx: ctx, canvasSize: cardSize, heroFraction: 0.82, variant: .light, withShadow: true)
     ctx.restoreGState()
 
-    // Crisp subtle inner edge highlight
     ctx.saveGState()
     ctx.addPath(cardPath)
     ctx.setStrokeColor(RGB(hex: 0x171717, alpha: 0.08).cgColor)
@@ -383,7 +375,6 @@ func renderMenuBarIcon(size: Int, bodyFraction: CGFloat, template: Bool) -> NSBi
     ctx.scaleBy(x: scale, y: scale)
     ctx.translateBy(x: -bbox.midX, y: -bbox.midY)
 
-    // Body
     ctx.saveGState()
     ctx.addPath(rotatedBody)
     ctx.clip()
@@ -401,7 +392,6 @@ func renderMenuBarIcon(size: Int, bodyFraction: CGFloat, template: Bool) -> NSBi
     }
     ctx.restoreGState()
 
-    // Optically compensated eyes
     let eyeCxs = [
         MenuBarPebbleSpec.eyeEx - MenuBarPebbleSpec.eyeGap / 2.0,
         MenuBarPebbleSpec.eyeEx + MenuBarPebbleSpec.eyeGap / 2.0,
@@ -483,7 +473,6 @@ func generateMenuBarAssets(root: String) throws {
     try savePNG(renderMenuBarIcon(size: 64, bodyFraction: 0.86, template: false), to: "\(desktopAssetsDir)/tray_color.png")
 }
 
-// MARK: - Paths
 let root = FileManager.default.currentDirectoryPath
 let menubarOnly = CommandLine.arguments.contains("--menubar-only")
 
@@ -497,12 +486,10 @@ let androidDrawableDir = "\(root)/apps/android/app/src/main/res/drawable-nodpi"
 let webPublicDir = "\(root)/web/public"
 let macIconsetDir = "/tmp/pebble-AppIcon.iconset"
 
-// 1. Apple AppIcon.appiconset
 try savePNG(renderFullBleedIcon(size: 1024, variant: .light), to: "\(appleIconDir)/icon.png")
 try savePNG(renderFullBleedIcon(size: 1024, variant: .dark), to: "\(appleIconDir)/icon-dark.png")
 try savePNG(renderFullBleedIcon(size: 1024, variant: .tinted), to: "\(appleIconDir)/icon-tinted.png")
 
-// 2. macOS iconset
 try? FileManager.default.removeItem(atPath: macIconsetDir)
 for (pt, scale, name) in [
     (16, 1, "icon_16x16.png"),
@@ -519,7 +506,6 @@ for (pt, scale, name) in [
     try savePNG(renderMacOSSquircleIcon(size: pt * scale), to: "\(macIconsetDir)/\(name)")
 }
 
-// 3. Web public icons + SVG favicon
 try savePNG(renderFullBleedIcon(size: 180, variant: .light), to: "\(webPublicDir)/apple-touch-icon.png")
 try savePNG(renderFullBleedIcon(size: 64, variant: .light), to: "\(webPublicDir)/favicon.png")
 
@@ -557,7 +543,6 @@ let svg = """
 try FileManager.default.createDirectory(atPath: webPublicDir, withIntermediateDirectories: true)
 try svg.write(toFile: "\(webPublicDir)/favicon.svg", atomically: true, encoding: .utf8)
 
-// 4. Android adaptive icon background (1024x1024 pure white)
 try savePNG(renderBackgroundOnly(size: 1024, dark: false), to: "\(androidDrawableDir)/ic_launcher_background_img.png")
 
 print("Generated PNG/SVG assets successfully. pathD=\(pathD)")

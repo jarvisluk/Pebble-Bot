@@ -19,8 +19,6 @@ import androidx.compose.ui.unit.sp
 import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebblePalette
 
-// MARK: - Single-Pass Inline Tokenizer
-
 private val safeInlineTags = setOf("sup", "sub", "u", "s", "del", "b", "strong", "i", "em", "code", "kbd", "mark")
 private val safeTagRegex = Regex("^<(sup|sub|u|s|del|b|strong|i|em|code|kbd|mark)>([\\s\\S]*?)</\\1>", RegexOption.IGNORE_CASE)
 private val safeAnchorRegex = Regex("^<a\\s+[^>]*href\\s*=\\s*[\"']([^\"'>\\s]+)[\"'][^>]*>([\\s\\S]*?)</a>", RegexOption.IGNORE_CASE)
@@ -180,7 +178,6 @@ internal fun buildInlineMarkdown(
         while (i < n) {
             val ch = cleaned[i]
 
-            // 1. Inline \(...\) math
             if (ch == '\\' && i + 1 < n && cleaned[i + 1] == '(') {
                 val closeIdx = cleaned.indexOf("\\)", i + 2)
                 if (closeIdx > i + 2 && !cleaned.substring(i + 2, closeIdx).contains('\n')) {
@@ -194,14 +191,12 @@ internal fun buildInlineMarkdown(
                 }
             }
 
-            // 2. Backslash escape
             if (ch == '\\' && i + 1 < n && cleaned[i + 1] in escapableChars) {
                 plainBuf.append(cleaned[i + 1])
                 i += 2
                 continue
             }
 
-            // 3. Inline code (`...` or ``...``)
             if (ch == '`') {
                 var ticks = 0
                 while (i + ticks < n && cleaned[i + ticks] == '`') ticks += 1
@@ -220,7 +215,6 @@ internal fun buildInlineMarkdown(
                 }
             }
 
-            // 4. <br> / safe HTML / <a href> / <https://...>
             if (ch == '<') {
                 val tail = cleaned.substring(i)
                 val br = brTagRegex.find(tail)
@@ -299,7 +293,6 @@ internal fun buildInlineMarkdown(
                 }
             }
 
-            // 5. Inline image ![alt](url)
             if (ch == '!' && i + 1 < n && cleaned[i + 1] == '[') {
                 val closeB = findSingleChar(cleaned, i + 2, ']')
                 if (closeB != null && closeB + 1 < n && cleaned[closeB + 1] == '(') {
@@ -327,7 +320,6 @@ internal fun buildInlineMarkdown(
                 }
             }
 
-            // 6. Footnote ref [^id]
             if (ch == '[' && i + 1 < n && cleaned[i + 1] == '^') {
                 val fnM = footnoteRefRegex.find(cleaned.substring(i))
                 if (fnM != null) {
@@ -345,7 +337,6 @@ internal fun buildInlineMarkdown(
                 }
             }
 
-            // 7. Link [label](url)
             if (ch == '[') {
                 val closeB = findSingleChar(cleaned, i + 1, ']')
                 if (closeB != null && closeB + 1 < n && cleaned[closeB + 1] == '(') {
@@ -376,7 +367,6 @@ internal fun buildInlineMarkdown(
                 }
             }
 
-            // 8. Inline math $...$ (avoid currency like $100 - $200)
             if (ch == '$' && (i == 0 || cleaned[i - 1] != '$') && i + 1 < n && cleaned[i + 1] != '$' && !cleaned[i + 1].isWhitespace()) {
                 var end: Int? = null
                 var j = i + 1
@@ -407,7 +397,6 @@ internal fun buildInlineMarkdown(
                 }
             }
 
-            // 9. Bold + Italic *** or ___
             if (i + 2 < n && ((cleaned[i] == '*' && cleaned[i + 1] == '*' && cleaned[i + 2] == '*') ||
                     (cleaned[i] == '_' && cleaned[i + 1] == '_' && cleaned[i + 2] == '_')) &&
                 i + 3 < n && !cleaned[i + 3].isWhitespace()
@@ -425,7 +414,6 @@ internal fun buildInlineMarkdown(
                 }
             }
 
-            // 10. Bold ** or __
             if (i + 1 < n && ((cleaned[i] == '*' && cleaned[i + 1] == '*') || (cleaned[i] == '_' && cleaned[i + 1] == '_')) &&
                 i + 2 < n && !cleaned[i + 2].isWhitespace()
             ) {
@@ -442,7 +430,6 @@ internal fun buildInlineMarkdown(
                 }
             }
 
-            // 11. Strikethrough ~~
             if (i + 1 < n && cleaned[i] == '~' && cleaned[i + 1] == '~' && i + 2 < n && !cleaned[i + 2].isWhitespace()) {
                 val end = findClosingDelim(cleaned, i + 2, '~', 2, false)
                 if (end != null) {
@@ -453,7 +440,6 @@ internal fun buildInlineMarkdown(
                 }
             }
 
-            // 12. Italic * or _
             if ((ch == '*' || ch == '_') && i + 1 < n && !cleaned[i + 1].isWhitespace() && cleaned[i + 1] != ch) {
                 val isUnder = ch == '_'
                 if (!isUnder || !isWordChar(if (i > 0) cleaned[i - 1] else null)) {
@@ -467,7 +453,6 @@ internal fun buildInlineMarkdown(
                 }
             }
 
-            // 13. Bare URL
             if (ch == 'h' && (i == 0 || cleaned[i - 1].isWhitespace() || cleaned[i - 1] == '(')) {
                 val m = bareUrlRegex.find(cleaned.substring(i))
                 if (m != null) {

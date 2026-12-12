@@ -27,18 +27,15 @@ func waitForCondition(t *testing.T, timeout time.Duration, fn func() bool, desc 
 
 func TestEffectiveContextWindowTokens(t *testing.T) {
 	t.Parallel()
-	// Default is 300K even when model reports a 1M hard context limit.
 	if got := effectiveContextWindowTokens(nil, 1000000); got != 300000 {
 		t.Fatalf("default on 1M model = %d, want 300000", got)
 	}
 	if got := effectiveContextWindowTokens(nil, 0); got != 300000 {
 		t.Fatalf("default on unknown model = %d, want 300000", got)
 	}
-	// Smaller hard model limit (e.g. 200K) caps the default ceiling downward.
 	if got := effectiveContextWindowTokens(nil, 200000); got != 200000 {
 		t.Fatalf("default on 200K model = %d, want 200000", got)
 	}
-	// Explicit user override always wins.
 	explicit := &config.SessionContextConfig{ContextWindowTokens: 500000}
 	if got := effectiveContextWindowTokens(explicit, 200000); got != 500000 {
 		t.Fatalf("explicit 500K override = %d, want 500000", got)
@@ -78,7 +75,7 @@ func TestAutoCompactQueuesSilentlyAndEmitsDivider(t *testing.T) {
 	sc := &config.SessionContextConfig{
 		AutoCompact:             boolPtrAC(true),
 		ContextWindowTokens:     300000,
-		AutoCompactThresholdPct: 75, // 225K
+		AutoCompactThresholdPct: 75,
 		AutoCompactHarnesses:    []string{"agy"},
 	}
 	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{
@@ -94,7 +91,6 @@ func TestAutoCompactQueuesSilentlyAndEmitsDivider(t *testing.T) {
 		t.Fatalf("unexpected turn 1 text: %q", res.Text)
 	}
 
-	// Wait for the queued post-turn /compact job to finish.
 	waitForCondition(t, 3*time.Second, func() bool {
 		return len(th.getCalls()) >= 2 && func() bool {
 			sts, _ := h.Status("coder")
@@ -113,8 +109,6 @@ func TestAutoCompactQueuesSilentlyAndEmitsDivider(t *testing.T) {
 		t.Fatalf("expected /compact to target same runtime session, got %q", calls[1].SessionID)
 	}
 
-	// Inspect chat messages: user message + collapsed agent_reply (since no message_user was called) + ONE auto_compact divider.
-	// Neither a fake "/compact" user bubble nor the raw compact output should exist in visible chat.
 	msgs, err := h.Messages("coder", 50)
 	if err != nil {
 		t.Fatalf("Messages failed: %v", err)
@@ -151,7 +145,6 @@ func TestAutoCompactQueuesSilentlyAndEmitsDivider(t *testing.T) {
 		t.Fatalf("unexpected auto_compact divider rotation payload: %+v", divider.Rotation)
 	}
 
-	// Verify session state: TurnCount remains 1, LastContextTokens updated to 48000, ContextWindowTokens = 300000.
 	sts, err := h.Status("coder")
 	if err != nil || len(sts) != 1 || sts[0].Session == nil {
 		t.Fatalf("Status failed: %v %+v", err, sts)
@@ -177,7 +170,6 @@ func TestAutoCompactBackfillsDividerOnNextNormalTurn(t *testing.T) {
 				usage:    harness.Usage{ContextUsedTokens: 240000, ContextWindowTokens: 1000000},
 			},
 			{
-				// /compact reports zero usage -> afterTokens unknown until next normal turn.
 				provider: "antigravity",
 				model:    "gemini-3-pro",
 				text:     "compacted",
@@ -230,7 +222,6 @@ func TestAutoCompactBackfillsDividerOnNextNormalTurn(t *testing.T) {
 		}()
 	}, "auto_compact with zero usage")
 
-	// Before turn 2, divider has ActualFirstTurnContextTokens == 0.
 	msgs, _ := h.Messages("coder", 20)
 	var foundPending bool
 	for _, m := range msgs {
@@ -245,7 +236,6 @@ func TestAutoCompactBackfillsDividerOnNextNormalTurn(t *testing.T) {
 		t.Fatalf("missing pending auto_compact divider: %+v", msgs)
 	}
 
-	// Next normal turn reports 52K -> backfills divider & broadcasts message_updated.
 	if _, err := h.HandleInput(context.Background(), "coder", "follow up", SendOptions{Source: "web"}); err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +265,6 @@ func TestAutoCompactBackfillsDividerOnNextNormalTurn(t *testing.T) {
 
 func TestAutoCompactGuardrailsAndErrorBackoff(t *testing.T) {
 	t.Parallel()
-	// 1. Default OFF: never triggers even at 90% usage.
 	thOff := &cacheTestHarness{
 		kind: "agy",
 		nextSpecs: []cacheTestTurnSpec{
@@ -294,7 +283,6 @@ func TestAutoCompactGuardrailsAndErrorBackoff(t *testing.T) {
 		t.Fatalf("autoCompact default OFF must not queue /compact, got %d calls", len(thOff.getCalls()))
 	}
 
-	// 2. Non-matching harness (claude when targets=["agy"]): never triggers.
 	thClaude := &cacheTestHarness{
 		kind: "claude",
 		nextSpecs: []cacheTestTurnSpec{
@@ -313,7 +301,6 @@ func TestAutoCompactGuardrailsAndErrorBackoff(t *testing.T) {
 		t.Fatalf("non-target harness must not queue /compact, got %d calls", len(thClaude.getCalls()))
 	}
 
-	// 3. Error on /compact: no error bubble in chat, session intact, backed off on next turn.
 	thErr := &cacheTestHarness{
 		kind: "agy",
 		nextSpecs: []cacheTestTurnSpec{
@@ -337,7 +324,6 @@ func TestAutoCompactGuardrailsAndErrorBackoff(t *testing.T) {
 		}()
 	}, "failed auto_compact completion")
 
-	// Verify no error message leaked into visible chat.
 	msgs, _ := hErr.Messages("coder", 20)
 	for _, m := range msgs {
 		if m.Role == "error" || m.Role == "context_rotation" {
@@ -345,7 +331,6 @@ func TestAutoCompactGuardrailsAndErrorBackoff(t *testing.T) {
 		}
 	}
 
-	// Next turn stays above threshold, but cooldown/backoff prevents immediate retry loop.
 	if _, err := hErr.HandleInput(context.Background(), "coder", "second", SendOptions{Source: "web"}); err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +357,6 @@ func TestAutoCompactZeroAfterTokensClearsContextAndCacheAndBackfillsDB(t *testin
 				},
 			},
 			{
-				// Summarizer reports its own InputTokens/LastStep, NOT ContextUsedTokens!
 				provider: "antigravity",
 				model:    "gemini-3-pro",
 				text:     "compacted",
@@ -418,8 +402,6 @@ func TestAutoCompactZeroAfterTokensClearsContextAndCacheAndBackfillsDB(t *testin
 		}()
 	}, "auto_compact with summarizer usage")
 
-	// After /compact with ContextUsedTokens == 0, LastContextTokens must be cleared to 0
-	// (NOT 190000 summarizer tokens, NOT stale 240000) and LastCacheTouchAt must be cleared.
 	rec, ok := store.Get("coder")
 	if !ok {
 		t.Fatal("missing session record")
@@ -431,7 +413,6 @@ func TestAutoCompactZeroAfterTokensClearsContextAndCacheAndBackfillsDB(t *testin
 		t.Fatalf("expected LastCacheTouchAt cleared after successful /compact, got %q", rec.LastCacheTouchAt)
 	}
 
-	// Next normal turn backfills BOTH messages.rotation_json AND context_rotations atomically.
 	if _, err := h.HandleInput(context.Background(), "coder", "next", SendOptions{Source: "web"}); err != nil {
 		t.Fatal(err)
 	}
@@ -446,11 +427,9 @@ func TestAutoCompactZeroAfterTokensClearsContextAndCacheAndBackfillsDB(t *testin
 	if rot.Reason != "auto_compact" || rot.ActualFirstTurnContextTokens != 45000 || rot.SavedTokens != 195000 || rot.CompletedAt == "" {
 		t.Fatalf("expected context_rotations backfilled atomically, got %+v", rot)
 	}
-	// EmpiricalColdStartBaseTokens must ignore auto_compact rows.
 	if base := store.EmpiricalColdStartBaseTokens("coder", "agy"); base != 0 {
 		t.Fatalf("EmpiricalColdStartBaseTokens must exclude auto_compact rows, got %d", base)
 	}
-	// Passive cache learning must NOT record a bogus miss right after compaction.
 	if stats.CacheEvalCount != 0 {
 		t.Fatalf("expected 0 passive cache evaluations after compaction cleared LastCacheTouchAt, got %d", stats.CacheEvalCount)
 	}
@@ -473,11 +452,9 @@ func TestAutoCompactFailurePreservesCacheTouchAndManualCompactClearsIt(t *testin
 				},
 			},
 			{
-				// Auto-compact fails: LastCacheTouchAt must remain intact!
 				err: errors.New("temporary compact failure"),
 			},
 			{
-				// Manual /compact succeeds with summarizer tokens only: clears LastContextTokens and LastCacheTouchAt.
 				provider: "antigravity",
 				model:    "gemini-3-pro",
 				text:     "Session context compacted.",
@@ -489,7 +466,6 @@ func TestAutoCompactFailurePreservesCacheTouchAndManualCompactClearsIt(t *testin
 				},
 			},
 			{
-				// Next normal turn after manual /compact must NOT record a passive cache observation.
 				provider: "antigravity",
 				model:    "gemini-3-pro",
 				text:     "turn 2",
@@ -597,7 +573,6 @@ func TestAutoCompactMidFlightResetSkipsCompletionSideEffects(t *testing.T) {
 		t.Fatal("timed out waiting for auto_compact to start")
 	}
 
-	// Simulate /reset bumping sessionGen and archiving the session while /compact is in flight.
 	lane := h.lanes["coder"]
 	lane.sessionGen.Add(1)
 	if _, _, err := store.Reset("coder"); err != nil {
@@ -653,7 +628,6 @@ func TestAutoCompactSkipsAndRejectsUnsupportedHarness(t *testing.T) {
 		t.Fatal("expected UpdateBot to reject unsupported compact harness dsh")
 	}
 
-	// Even if legacy config already listed dsh, runtime must not queue /compact.
 	if _, err := h.HandleInput(context.Background(), "coder", "hi", SendOptions{Source: "web"}); err != nil {
 		t.Fatal(err)
 	}

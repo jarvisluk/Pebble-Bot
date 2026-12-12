@@ -160,7 +160,6 @@ func TestConnectProxyEnforcesLoopbackHost(t *testing.T) {
 		return resp.StatusCode, string(body)
 	}
 
-	// Non-loopback Host headers (DNS rebinding) MUST be rejected with 403 without hitting upstream.
 	for _, badHost := range []string{
 		"evil.example",
 		"evil.example:" + port,
@@ -177,7 +176,6 @@ func TestConnectProxyEnforcesLoopbackHost(t *testing.T) {
 		t.Fatalf("upstream received %d hits from rejected non-loopback hosts, want 0", got)
 	}
 
-	// Valid loopback Host headers MUST be proxied to upstream.
 	for _, goodHost := range []string{
 		"127.0.0.1:" + port,
 		"localhost:" + port,
@@ -230,7 +228,6 @@ func TestRunMCPContextAndSignalCancellation(t *testing.T) {
 			done <- runMCPWithContext(ctx, nil, t.TempDir(), pr, outW, &errBuf)
 		}()
 
-		// Send a ping request to prove the server loop is live, then leave stdin open and cancel.
 		if _, err := io.WriteString(pw, `{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n"); err != nil {
 			t.Fatalf("write ping: %v", err)
 		}
@@ -279,7 +276,6 @@ func TestRunMCPContextAndSignalCancellation(t *testing.T) {
 			}
 		}()
 
-		// Confirm runMCP is actively reading from stdin before sending SIGTERM.
 		if _, err := io.WriteString(stdin, `{"jsonrpc":"2.0","id":9,"method":"ping"}`+"\n"); err != nil {
 			t.Fatalf("write ping to helper: %v", err)
 		}

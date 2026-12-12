@@ -285,7 +285,6 @@ fun DevicesMatrixCard(
                             }
                         }
 
-                        // Horizontal-tangent cubic Bézier curves connecting active host to nodes
                         Box(
                             modifier = Modifier
                                 .width(52.dp)
@@ -360,7 +359,6 @@ fun DevicesMatrixCard(
                         }
                     }
                 } else {
-                    // Narrow layout: stacked columns
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
                             text = store.t("matrixBotHosts"),
@@ -415,7 +413,6 @@ fun DevicesMatrixCard(
                 }
             }
 
-            // Quiet bottom mobile access bar
             CardDivider()
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -442,7 +439,6 @@ fun DevicesMatrixCard(
         }
     }
 
-    // Host detail sheet
     selectedHost?.let { host ->
         val active = isHostActive(host, activeHostId)
         ModalBottomSheet(
@@ -520,7 +516,6 @@ fun DevicesMatrixCard(
         }
     }
 
-    // Node detail sheet
     selectedNode?.let { node ->
         ModalBottomSheet(
             onDismissRequest = { selectedNode = null },
@@ -570,7 +565,6 @@ fun DevicesMatrixCard(
         }
     }
 
-    // Sync conflicts resolution sheet
     if (showConflicts) {
         ModalBottomSheet(
             onDismissRequest = { showConflicts = false },

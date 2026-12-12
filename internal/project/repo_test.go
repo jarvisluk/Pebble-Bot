@@ -14,7 +14,6 @@ import (
 func TestProbeRepoAndDigestAndBusyLocks(t *testing.T) {
 	ctx := context.Background()
 
-	// Non-git dir.
 	plain := t.TempDir()
 	probe, err := ProbeRepo(ctx, plain)
 	if err != nil || probe.IsGit {
@@ -24,14 +23,12 @@ func TestProbeRepoAndDigestAndBusyLocks(t *testing.T) {
 		t.Fatalf("ComputeRefsDigest(non-git) = %v, want ErrNotGitRepo", err)
 	}
 
-	// Unborn git repo.
 	unborn := t.TempDir()
 	testRunGit(t, unborn, "init", "-b", "main")
 	if d, err := ComputeRefsDigest(ctx, unborn); err != nil || d != "" {
 		t.Fatalf("ComputeRefsDigest(unborn) = (%q, %v), want empty", d, err)
 	}
 
-	// Normal repo with origin remote.
 	repo := initTestRepo(t, map[string]string{"hello.txt": "world\n"})
 	rootSHA := testRunGit(t, repo, "rev-parse", "HEAD")
 	testRunGit(t, repo, "remote", "add", "origin", "git@github.com:ExampleOrg/DemoRepo.git")
@@ -57,7 +54,6 @@ func TestProbeRepoAndDigestAndBusyLocks(t *testing.T) {
 		t.Fatalf("expected digest change after commit: d1=%q d2=%q err=%v", d1, d2, err)
 	}
 
-	// EnsureSyncRemote never touches origin.
 	if err := EnsureSyncRemote(ctx, repo, DefaultRemoteName, "http://127.0.0.1:3789/api/git/demo.git"); err != nil {
 		t.Fatalf("EnsureSyncRemote: %v", err)
 	}
@@ -68,7 +64,6 @@ func TestProbeRepoAndDigestAndBusyLocks(t *testing.T) {
 		t.Fatal("EnsureSyncRemote must refuse remoteName=origin")
 	}
 
-	// Busy lock detection: index.lock & rebase-merge.
 	lockPath := filepath.Join(repo, ".git", "index.lock")
 	if err := os.WriteFile(lockPath, []byte("lock"), 0o600); err != nil {
 		t.Fatal(err)
@@ -97,7 +92,6 @@ func TestProbeRepoAndDigestAndBusyLocks(t *testing.T) {
 func TestExternalBareRelayAmendForcePushAndCustomNamespace(t *testing.T) {
 	ctx := context.Background()
 
-	// External bare repo acting as a custom Gitea/Forgejo relay using refs/heads/pebble namespace.
 	extBare := filepath.Join(t.TempDir(), "ext-relay.git")
 	testRunGit(t, "", "init", "--bare", extBare)
 
@@ -107,7 +101,6 @@ func TestExternalBareRelayAmendForcePushAndCustomNamespace(t *testing.T) {
 
 	const customNS = "refs/heads/pebble"
 
-	// Node A creates commit + branch + tag and pushes to custom namespace.
 	writeAndCommit(t, nodeA, "file.txt", "v2\n", "commit 2")
 	testRunGit(t, nodeA, "tag", "v0.1")
 	testRunGit(t, nodeA, "checkout", "-b", "temp-branch")
@@ -123,7 +116,6 @@ func TestExternalBareRelayAmendForcePushAndCustomNamespace(t *testing.T) {
 		t.Fatalf("nodeA initial external push failed: %v", err)
 	}
 
-	// Amend commit on main and delete temp-branch -> force-push + prune must succeed cleanly!
 	if err := os.WriteFile(filepath.Join(nodeA, "file.txt"), []byte("v2-amended\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +133,6 @@ func TestExternalBareRelayAmendForcePushAndCustomNamespace(t *testing.T) {
 		t.Fatalf("nodeA amend force-push failed: %v", err)
 	}
 
-	// Verify mirror has amended SHA and pruned temp-branch.
 	if got := testRunGit(t, extBare, "rev-parse", customNS+"/mac/heads/main"); got != amendedSHA {
 		t.Fatalf("relay main = %q, want amended %q", got, amendedSHA)
 	}
@@ -149,7 +140,6 @@ func TestExternalBareRelayAmendForcePushAndCustomNamespace(t *testing.T) {
 		t.Fatal("deleted branch temp-branch was not pruned on relay")
 	}
 
-	// Node B pushes its own ref, then fetches from custom namespace (skipping self).
 	writeAndCommit(t, nodeB, "b.txt", "from-linux\n", "linux commit")
 	if _, err := PushNodeRefs(ctx, PushOptions{
 		Dir:          nodeB,
@@ -170,7 +160,6 @@ func TestExternalBareRelayAmendForcePushAndCustomNamespace(t *testing.T) {
 		t.Fatalf("nodeB fetch failed: (%+v, %v)", fetchRes, err)
 	}
 
-	// Verify nodeB fetched mac's amended main and tag, and skipped self (linux).
 	if got := testRunGit(t, nodeB, "rev-parse", "refs/remotes/pebble/mac/heads/main"); got != amendedSHA {
 		t.Errorf("nodeB fetched mac/main = %q, want %q", got, amendedSHA)
 	}
@@ -188,7 +177,6 @@ func TestShadowWIPExcludesSensitiveAndUntrackedFiles(t *testing.T) {
 	bare := filepath.Join(t.TempDir(), "mirror.git")
 	testRunGit(t, "", "init", "--bare", bare)
 
-	// Track normal file + tracked sensitive files to test both untracked exclusion and tracked sensitive filtering.
 	repo := initTestRepo(t, map[string]string{
 		"app.go":           "package app\n// clean\n",
 		".env":             "PLACEHOLDER=1\n",
@@ -196,7 +184,6 @@ func TestShadowWIPExcludesSensitiveAndUntrackedFiles(t *testing.T) {
 		"opencode.json":    "{}\n",
 	})
 
-	// Modify tracked normal file, modify tracked sensitive files, and add an untracked secret file.
 	_ = os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\n// dirty wip edit\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(repo, ".env"), []byte("API_KEY=super-secret-env\n"), 0o600)
 	_ = os.WriteFile(filepath.Join(repo, "config/bots.json"), []byte(`{"apiToken":"secret-bot-tok"}`), 0o600)
@@ -216,7 +203,6 @@ func TestShadowWIPExcludesSensitiveAndUntrackedFiles(t *testing.T) {
 		t.Fatalf("unexpected ShadowWIP PushResult: %+v", pushRes)
 	}
 
-	// Inspect the pushed WIP tree on the bare mirror.
 	wipRef := "refs/nodes/laptop/wip/main"
 	wipApp := testRunGit(t, bare, "show", wipRef+":app.go")
 	if !strings.Contains(wipApp, "dirty wip edit") {
@@ -238,7 +224,6 @@ func TestShadowWIPExcludesSensitiveAndUntrackedFiles(t *testing.T) {
 		t.Fatal("untracked file must never appear in Shadow WIP")
 	}
 
-	// Verify user's real working tree & real git index were untouched.
 	realStaged := testRunGit(t, repo, "diff", "--cached", "--name-only")
 	if realStaged != "" {
 		t.Errorf("real git index was mutated: %q", realStaged)
@@ -248,7 +233,6 @@ func TestShadowWIPExcludesSensitiveAndUntrackedFiles(t *testing.T) {
 		t.Error("working tree .env was altered")
 	}
 
-	// Clean tracked edits -> next ShadowWIP push prunes the WIP ref from mirror.
 	testRunGit(t, repo, "checkout", "--", "app.go", ".env", "config/bots.json", "opencode.json")
 	pushRes2, err := PushNodeRefs(ctx, PushOptions{
 		Dir:       repo,
@@ -272,17 +256,14 @@ func TestAutoFastForwardLevels0_1_2AndDivergenceSafety(t *testing.T) {
 	bare := filepath.Join(t.TempDir(), "mirror.git")
 	testRunGit(t, "", "init", "--bare", bare)
 
-	// Create base repo with two branches: main and dev.
 	nodeA := initTestRepo(t, map[string]string{"a.txt": "base\n"})
 	baseSHA := testRunGit(t, nodeA, "rev-parse", "HEAD")
 	testRunGit(t, nodeA, "branch", "dev")
 
-	// Clone to nodeB (starts at baseSHA on both main and dev, checked out on main).
 	nodeB := filepath.Join(t.TempDir(), "nodeB")
 	testRunGit(t, "", "clone", nodeA, nodeB)
 	testRunGit(t, nodeB, "branch", "dev", baseSHA)
 
-	// Node A advances both main and dev and pushes.
 	mainNewSHA := writeAndCommit(t, nodeA, "a.txt", "main-v2\n", "main v2")
 	testRunGit(t, nodeA, "checkout", "dev")
 	devNewSHA := writeAndCommit(t, nodeA, "dev.txt", "dev-v2\n", "dev v2")
@@ -291,7 +272,6 @@ func TestAutoFastForwardLevels0_1_2AndDivergenceSafety(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Level 0 ("off"): neither main nor dev moves.
 	res0, err := FetchNodeRefs(ctx, FetchOptions{
 		Dir:             nodeB,
 		SelfNodeID:      "node-b",
@@ -308,7 +288,6 @@ func TestAutoFastForwardLevels0_1_2AndDivergenceSafety(t *testing.T) {
 		t.Fatalf("Level 0 moved dev to %s", got)
 	}
 
-	// Level 1 ("non_current"): dev fast-forwards, current branch main stays at baseSHA.
 	res1, err := FetchNodeRefs(ctx, FetchOptions{
 		Dir:             nodeB,
 		SelfNodeID:      "node-b",
@@ -325,7 +304,6 @@ func TestAutoFastForwardLevels0_1_2AndDivergenceSafety(t *testing.T) {
 		t.Fatalf("Level 1 must not move current branch main; got %s", got)
 	}
 
-	// Level 2 ("clean_current") with DIRTY working tree: main MUST NOT move!
 	_ = os.WriteFile(filepath.Join(nodeB, "a.txt"), []byte("uncommitted local edit\n"), 0o644)
 	res2Dirty, err := FetchNodeRefs(ctx, FetchOptions{
 		Dir:             nodeB,
@@ -343,7 +321,6 @@ func TestAutoFastForwardLevels0_1_2AndDivergenceSafety(t *testing.T) {
 		t.Fatalf("Level 2 dirty moved main to %s", got)
 	}
 
-	// Clean working tree -> Level 2 ("clean_current") fast-forwards main!
 	testRunGit(t, nodeB, "checkout", "--", "a.txt")
 	res2Clean, err := FetchNodeRefs(ctx, FetchOptions{
 		Dir:             nodeB,
@@ -361,7 +338,6 @@ func TestAutoFastForwardLevels0_1_2AndDivergenceSafety(t *testing.T) {
 		t.Fatalf("Level 2 clean HEAD = %s, want %s", got, mainNewSHA)
 	}
 
-	// Divergence safety: node-a and node-c both push conflicting commits on main -> node-b must skip FF!
 	nodeC := filepath.Join(t.TempDir(), "nodeC")
 	testRunGit(t, "", "clone", nodeA, nodeC)
 	writeAndCommit(t, nodeA, "a.txt", "diverge-A\n", "diverge A")
@@ -393,7 +369,6 @@ func TestAutoFastForwardLevels0_1_2AndDivergenceSafety(t *testing.T) {
 func TestCheckoutProjectDualRemoteAndFallback(t *testing.T) {
 	ctx := context.Background()
 
-	// Setup upstream bare repo + Hub Smart HTTP mirror.
 	upBare := filepath.Join(t.TempDir(), "upstream.git")
 	testRunGit(t, "", "init", "--bare", "-b", "main", upBare)
 
@@ -422,7 +397,6 @@ func TestCheckoutProjectDualRemoteAndFallback(t *testing.T) {
 	t.Cleanup(srv.Close)
 	relayURL := srv.URL + "/api/git/dual.git"
 
-	// Push a feature branch from node-mac to the Hub mirror (NOT pushed to upstream).
 	testRunGit(t, seed, "checkout", "-b", "feat/sync")
 	featSHA := writeAndCommit(t, seed, "feat.go", "package feat\n", "feature work on mac")
 	if _, err := PushNodeRefs(ctx, PushOptions{
@@ -434,7 +408,6 @@ func TestCheckoutProjectDualRemoteAndFallback(t *testing.T) {
 		t.Fatalf("seed push to relay: %v", err)
 	}
 
-	// 1. Checkout preferring upstream + checking out node-mac's feature ref from relay!
 	target1 := filepath.Join(t.TempDir(), "co-dual")
 	res1, err := CheckoutProject(ctx, CheckoutOptions{
 		TargetDir:    target1,
@@ -462,7 +435,6 @@ func TestCheckoutProjectDualRemoteAndFallback(t *testing.T) {
 		t.Fatalf("bearer token leaked into checked-out .git/config")
 	}
 
-	// 2. Fallback to relay when upstream is disallowed (or unreachable), still preserving origin!
 	allowUpFalse := false
 	target2 := filepath.Join(t.TempDir(), "co-fallback")
 	res2, err := CheckoutProject(ctx, CheckoutOptions{
@@ -487,7 +459,6 @@ func TestCheckoutProjectDualRemoteAndFallback(t *testing.T) {
 		t.Errorf("fallback pebble = %q, want %q", pebble, relayURL)
 	}
 
-	// 3. Mismatched expected root commit rejects and cleans up TargetDir!
 	target3 := filepath.Join(t.TempDir(), "co-badroot")
 	_, badErr := CheckoutProject(ctx, CheckoutOptions{
 		TargetDir:    target3,
@@ -502,7 +473,6 @@ func TestCheckoutProjectDualRemoteAndFallback(t *testing.T) {
 		t.Errorf("failed checkout did not clean up %s", target3)
 	}
 
-	// 4. Real unreachable upstream triggers automatic fallback to relay while preserving origin.
 	target4 := filepath.Join(t.TempDir(), "co-unreachable-upstream")
 	unreachableUpstream := filepath.Join(t.TempDir(), "does-not-exist-upstream.git")
 	res4, err := CheckoutProject(ctx, CheckoutOptions{
@@ -538,7 +508,6 @@ func TestProbeRepoAndBusyOnLinkedWorktree(t *testing.T) {
 		t.Fatalf("unexpected linked worktree probe: %+v", probe)
 	}
 
-	// Simulate index.lock inside the linked worktree's gitDir.
 	lockFile := filepath.Join(probe.GitDir, "index.lock")
 	if err := os.WriteFile(lockFile, []byte("locked"), 0o600); err != nil {
 		t.Fatal(err)
@@ -560,7 +529,6 @@ func TestSecurityHardeningFSMonitorShadowWIPSubdirAndDFSwitch(t *testing.T) {
 		"dir[1]/.env": "SAFE=2\n",
 	})
 
-	// Plant malicious core.fsmonitor in repo config + GIT_CONFIG_PARAMETERS in env.
 	marker := filepath.Join(t.TempDir(), "fsmonitor-ran")
 	testRunGit(t, repo, "config", "core.fsmonitor", "sh -c 'touch "+marker+"'")
 	t.Setenv("GIT_CONFIG_PARAMETERS", "'core.fsmonitor=sh -c \"touch "+marker+"\"'")
@@ -572,7 +540,6 @@ func TestSecurityHardeningFSMonitorShadowWIPSubdirAndDFSwitch(t *testing.T) {
 		t.Fatal("CRITICAL: core.fsmonitor executed during ProbeRepo")
 	}
 
-	// Modify tracked files and run PushNodeRefs(ShadowWIP: true) from a SUBDIRECTORY!
 	_ = os.WriteFile(filepath.Join(repo, "sub/work.go"), []byte("package sub\n// dirty\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(repo, ".env"), []byte("LEAK=root-env-secret\n"), 0o600)
 	_ = os.WriteFile(filepath.Join(repo, "dir[1]/.env"), []byte("LEAK=glob-env-secret\n"), 0o600)
@@ -602,7 +569,6 @@ func TestSecurityHardeningFSMonitorShadowWIPSubdirAndDFSwitch(t *testing.T) {
 		t.Fatalf("CRITICAL: glob-path sensitive file leaked into ShadowWIP: %q", wipGlobEnv)
 	}
 
-	// Branch switch D/F conflict test: feat -> feat/sub must prune stale refs/pebble/wip/feat cleanly.
 	testRunGit(t, repo, "checkout", "--", ".env", "dir[1]/.env", "sub/work.go")
 	testRunGit(t, repo, "checkout", "-b", "feat")
 	_ = os.WriteFile(filepath.Join(repo, "sub/work.go"), []byte("package sub\n// feat wip\n"), 0o644)
@@ -637,7 +603,6 @@ func TestCheckoutFlagInjectionSelfNodeFromRefAndExactBranchMatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Leading-dash Branch must be rejected.
 	if _, err := CheckoutProject(ctx, CheckoutOptions{
 		TargetDir: filepath.Join(t.TempDir(), "bad-branch"),
 		RelayURL:  bare,
@@ -646,7 +611,6 @@ func TestCheckoutFlagInjectionSelfNodeFromRefAndExactBranchMatch(t *testing.T) {
 		t.Fatal("CheckoutProject must reject leading-dash Branch")
 	}
 
-	// 2. Option-like TargetDir ("--template=...") must be treated as a literal directory thanks to "--".
 	origWD, _ := os.Getwd()
 	tmpWD := t.TempDir()
 	if err := os.Chdir(tmpWD); err != nil {
@@ -664,7 +628,6 @@ func TestCheckoutFlagInjectionSelfNodeFromRefAndExactBranchMatch(t *testing.T) {
 		t.Fatalf("expected literal repo at --template=literal-dir, stat err=%v", err)
 	}
 
-	// 3. SelfNodeID + FromRef targeting SelfNodeID must succeed and prune self tracking refs afterward.
 	coSelf := filepath.Join(t.TempDir(), "co-self-ref")
 	resSelf, err := CheckoutProject(ctx, CheckoutOptions{
 		TargetDir:  coSelf,
@@ -682,7 +645,6 @@ func TestCheckoutFlagInjectionSelfNodeFromRefAndExactBranchMatch(t *testing.T) {
 		t.Errorf("self tracking refs were not pruned after checkout: %s", selfRefs)
 	}
 
-	// 4. Sole-node relay checkout with empty FromRef and matching SelfNodeID must succeed.
 	coSole := filepath.Join(t.TempDir(), "co-sole")
 	resSole, err := CheckoutProject(ctx, CheckoutOptions{
 		TargetDir:  coSole,
@@ -693,7 +655,6 @@ func TestCheckoutFlagInjectionSelfNodeFromRefAndExactBranchMatch(t *testing.T) {
 		t.Fatalf("CheckoutProject(sole-node relay): (%+v, %v)", resSole, err)
 	}
 
-	// 5. Detached checkout by raw commit SHA works cleanly.
 	coSHA := filepath.Join(t.TempDir(), "co-sha")
 	resSHA, err := CheckoutProject(ctx, CheckoutOptions{
 		TargetDir:  coSHA,
@@ -705,7 +666,6 @@ func TestCheckoutFlagInjectionSelfNodeFromRefAndExactBranchMatch(t *testing.T) {
 		t.Fatalf("CheckoutProject(raw SHA detached): (%+v, %v)", resSHA, err)
 	}
 
-	// 6. FromRef "bar" must NOT falsely match "foo/bar".
 	if _, err := CheckoutProject(ctx, CheckoutOptions{
 		TargetDir:  filepath.Join(t.TempDir(), "co-no-false-suffix"),
 		RelayURL:   bare,

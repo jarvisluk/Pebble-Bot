@@ -17,8 +17,6 @@ import (
 
 const approvalTurnMinTimeoutSec = 900
 
-// EffectivePermissionMode resolves the permission mode for a single turn,
-// preferring RunOptions.PermissionMode over BotConfig.EffectivePermissionMode().
 func EffectivePermissionMode(opts RunOptions) string {
 	if pm, err := config.NormalizePermissionMode(opts.PermissionMode); err == nil && pm != "" {
 		return pm
@@ -26,7 +24,6 @@ func EffectivePermissionMode(opts RunOptions) string {
 	return opts.Bot.EffectivePermissionMode()
 }
 
-// SupportsMode reports whether caps includes mode.
 func (c PermissionCapabilities) SupportsMode(mode string) bool {
 	for _, m := range c.Modes {
 		if m == mode {
@@ -36,8 +33,6 @@ func (c PermissionCapabilities) SupportsMode(mode string) bool {
 	return false
 }
 
-// StandardPermissionOptions builds the default option set when a harness does
-// not supply protocol-specific options.
 func StandardPermissionOptions(allowAlways bool) []PermissionOption {
 	opts := []PermissionOption{
 		{ID: "allow_once", Kind: "allow_once", Label: "Allow once"},
@@ -49,9 +44,6 @@ func StandardPermissionOptions(allowAlways bool) []PermissionOption {
 	return opts
 }
 
-// withTurnTimeout returns a turn context that gives interactive approval or
-// question turns enough room so waiting for user input does not trip the
-// default 300s timeout.
 func withTurnTimeout(ctx context.Context, timeoutSec int, opts RunOptions) (context.Context, context.CancelFunc) {
 	if timeoutSec <= 0 {
 		return ctx, func() {}
@@ -68,10 +60,6 @@ func isTransientPoolEnvKey(key string) bool {
 	return key == "PEBBLE_HOP"
 }
 
-// poolEnvDigest computes a deterministic SHA-256 digest of the process-affecting
-// environment maps (Bot.Env, ExtraEnv excluding per-turn PEBBLE_HOP, and MCPEnv)
-// so pooled harness processes are restarted whenever scoped tokens, MCP roles,
-// browser settings, or bot env vars change.
 func poolEnvDigest(opts RunOptions) string {
 	h := sha256.New()
 	writeMap := func(tag string, m map[string]string, skipTransient bool) {
@@ -108,8 +96,6 @@ func poolEnvDigest(opts RunOptions) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// ResolveApprovalDecision evaluates mode policies first and only blocks on
-// opts.OnPermission when interactive user approval is actually required.
 func ResolveApprovalDecision(ctx context.Context, opts RunOptions, req PermissionRequest) PermissionResponse {
 	mode := EffectivePermissionMode(opts)
 	if req.Kind == "" {
@@ -166,8 +152,6 @@ func ResolveApprovalDecision(ctx context.Context, opts RunOptions, req Permissio
 	}
 }
 
-// NormalizeToolKind maps protocol-level kind/action strings and tool names into
-// canonical UI categories ("shell", "write", "read", "mcp", "network", "other").
 func NormalizeToolKind(rawKind, toolName string) string {
 	k := strings.ToLower(strings.TrimSpace(rawKind))
 	switch k {
@@ -185,7 +169,6 @@ func NormalizeToolKind(rawKind, toolName string) string {
 	return ClassifyToolKind(toolName)
 }
 
-// ClassifyToolKind infers a canonical category from a tool name.
 func ClassifyToolKind(toolName string) string {
 	n := strings.ToLower(strings.TrimSpace(toolName))
 	if n == "" {
@@ -218,7 +201,6 @@ func ClassifyToolKind(toolName string) string {
 	}
 }
 
-// IsReadOnlyTool reports whether the tool/kind performs only read-only inspection.
 func IsReadOnlyTool(kind, toolName string) bool {
 	if kind == "" {
 		kind = ClassifyToolKind(toolName)
@@ -262,8 +244,6 @@ func extractInputPaths(input map[string]any) []string {
 	return out
 }
 
-// SummarizeToolCall builds a concise human-readable title and primary target
-// preview (command, path, URL, or JSON snippet) from tool inputs.
 func SummarizeToolCall(toolName string, input map[string]any) (title, summary string) {
 	title = strings.TrimSpace(toolName)
 	if title == "" {
@@ -297,8 +277,6 @@ func SummarizeToolCall(toolName string, input map[string]any) (title, summary st
 	return title, ""
 }
 
-// SanitizePermissionInput redacts sensitive fields and bounds large values so
-// approval payloads remain safe and lightweight for SSE and push delivery.
 func SanitizePermissionInput(raw map[string]any) map[string]any {
 	if len(raw) == 0 {
 		return nil

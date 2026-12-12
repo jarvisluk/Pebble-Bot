@@ -16,7 +16,6 @@ func TestDetectHarnessAndPreference(t *testing.T) {
 		extraBinDirsFunc = origExtraDirs
 	})
 
-	// Isolate HOME and AGY_BIN so host machine binaries don't leak.
 	fakeHome := t.TempDir()
 	t.Setenv("HOME", fakeHome)
 	t.Setenv("AGY_BIN", "")
@@ -29,7 +28,6 @@ func TestDetectHarnessAndPreference(t *testing.T) {
 		}
 	}
 
-	// Case 1: None installed.
 	lookPathFunc = func(string) (string, error) {
 		return "", errors.New("not found")
 	}
@@ -42,7 +40,6 @@ func TestDetectHarnessAndPreference(t *testing.T) {
 		t.Fatalf("PreferredInstalledHarness = %q, want empty", got)
 	}
 
-	// Case 2: agy fallback path in ~/.local/bin/agy.
 	localBin := filepath.Join(fakeHome, ".local", "bin")
 	if err := os.MkdirAll(localBin, 0o755); err != nil {
 		t.Fatal(err)
@@ -58,7 +55,6 @@ func TestDetectHarnessAndPreference(t *testing.T) {
 		t.Fatalf("PreferredInstalledHarness = %q, want agy", got)
 	}
 
-	// Case 3: Only claude, pi, and agy installed -> claude preferred.
 	lookPathFunc = func(bin string) (string, error) {
 		switch bin {
 		case "claude":
@@ -76,7 +72,6 @@ func TestDetectHarnessAndPreference(t *testing.T) {
 		t.Fatalf("PreferredInstalledHarness = %q, want claude", got)
 	}
 
-	// Case 4: qoder fallback binary name "qoder" in ~/.qoder/bin/qoder.
 	qoderDir := filepath.Join(fakeHome, ".qoder", "bin")
 	if err := os.MkdirAll(qoderDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -92,7 +87,6 @@ func TestDetectHarnessAndPreference(t *testing.T) {
 		t.Fatalf("PreferredInstalledHarness = %q, want qoder", got)
 	}
 
-	// Case 5: opencode fallback path in ~/.opencode/bin/opencode.
 	ocDir := filepath.Join(fakeHome, ".opencode", "bin")
 	if err := os.MkdirAll(ocDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -132,17 +126,14 @@ func TestDetectHarnessAuth(t *testing.T) {
 		return 1, "not logged in", errors.New("exit 1")
 	}
 
-	// opencode does not require login.
 	if st, _ := DetectHarnessAuth(context.Background(), "opencode"); st != "ready" {
 		t.Fatalf("opencode auth = %q, want ready", st)
 	}
 
-	// codex needs login initially.
 	if st, _ := DetectHarnessAuth(context.Background(), "codex"); st != "needs_login" {
 		t.Fatalf("codex auth = %q, want needs_login", st)
 	}
 
-	// codex becomes ready when ~/.codex/auth.json exists.
 	codexDir := filepath.Join(fakeHome, ".codex")
 	if err := os.MkdirAll(codexDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -154,7 +145,6 @@ func TestDetectHarnessAuth(t *testing.T) {
 		t.Fatalf("codex auth with auth.json = %q, want ready", st)
 	}
 
-	// codebuddy becomes ready when ~/.codebuddy/auth.json exists.
 	if st, _ := DetectHarnessAuth(context.Background(), "codebuddy"); st != "needs_login" {
 		t.Fatalf("codebuddy auth = %q, want needs_login", st)
 	}
@@ -169,7 +159,6 @@ func TestDetectHarnessAuth(t *testing.T) {
 		t.Fatalf("codebuddy auth with auth.json = %q, want ready", st)
 	}
 
-	// claude becomes ready when auth check exits 0.
 	runAuthCheckFunc = func(context.Context, string, ...string) (int, string, error) {
 		return 0, `{"loggedIn":true}`, nil
 	}
@@ -177,7 +166,6 @@ func TestDetectHarnessAuth(t *testing.T) {
 		t.Fatalf("claude auth = %q, want ready", st)
 	}
 
-	// grok needs login initially, then becomes ready when ~/.grok/auth.json exists.
 	if st, _ := DetectHarnessAuth(context.Background(), "grok"); st != "needs_login" {
 		t.Fatalf("grok auth = %q, want needs_login", st)
 	}
@@ -267,19 +255,16 @@ func TestDetectHarnessAuthCachedTimeoutDoesNotCacheNeedsLogin(t *testing.T) {
 		return 0, `{"loggedIn":true}`, nil
 	}
 
-	// 1. Transient timeout returns "unknown" (never "needs_login") and must not be cached.
 	st, _ := DetectHarnessAuthCached(context.Background(), "claude")
 	if st != "unknown" {
 		t.Fatalf("first DetectHarnessAuthCached on timeout = %q, want unknown", st)
 	}
 
-	// 2. Transient cancel also returns "unknown" and must not be cached.
 	st, _ = DetectHarnessAuthCached(context.Background(), "claude")
 	if st != "unknown" {
 		t.Fatalf("second DetectHarnessAuthCached on cancel = %q, want unknown", st)
 	}
 
-	// 3. Subsequent call immediately probes again and observes "ready" (and caches it).
 	st, _ = DetectHarnessAuthCached(context.Background(), "claude")
 	if st != "ready" {
 		t.Fatalf("third DetectHarnessAuthCached after recovery = %q, want ready", st)
@@ -287,7 +272,6 @@ func TestDetectHarnessAuthCachedTimeoutDoesNotCacheNeedsLogin(t *testing.T) {
 	if calls != 3 {
 		t.Fatalf("expected 3 probes (timeout & cancel uncached), got %d", calls)
 	}
-	// 4. Ready result IS cached (no extra probe).
 	st, _ = DetectHarnessAuthCached(context.Background(), "claude")
 	if st != "ready" || calls != 3 {
 		t.Fatalf("expected cached ready without extra probe, got st=%q calls=%d", st, calls)
@@ -319,7 +303,6 @@ func TestDetectHarnessHonorsBinAndConfigDirEnvOverrides(t *testing.T) {
 		t.Fatalf("DetectHarness(claude) with CLAUDE_BIN = (%v, %q), want (true, %q)", ok, p, customBin)
 	}
 
-	// CODEX_HOME override is honored for auth.json detection.
 	customCodexHome := filepath.Join(fakeHome, "alt-codex")
 	if err := os.MkdirAll(customCodexHome, 0o755); err != nil {
 		t.Fatal(err)

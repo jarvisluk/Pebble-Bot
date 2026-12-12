@@ -96,7 +96,6 @@ func TestCLIProjectCommandsAndTaskRippleProjectFlags(t *testing.T) {
 		return out.String(), errBuf.String(), code
 	}
 
-	// list & get (flag and positional)
 	if out, errOut, code := run("project", "list"); code != 0 || !strings.Contains(out, `"pebble-app"`) {
 		t.Fatalf("project list failed: code=%d out=%s err=%s", code, out, errOut)
 	}
@@ -107,7 +106,6 @@ func TestCLIProjectCommandsAndTaskRippleProjectFlags(t *testing.T) {
 		t.Fatalf("project get positional failed: code=%d out=%s err=%s", code, out, errOut)
 	}
 
-	// create, add, and init aliases
 	if _, errOut, code := run(
 		"project", "create",
 		"--id", "pebble-app",
@@ -161,7 +159,6 @@ func TestCLIProjectCommandsAndTaskRippleProjectFlags(t *testing.T) {
 		t.Fatalf("expected remote --attach-path to remain verbatim, got %#v", remoteMount)
 	}
 
-	// update partial patch
 	if _, errOut, code := run("project", "update", "--id", "pebble-app", "--name", "Updated", "--shadow-wip=false", "--auto-ff", "clean_current"); code != 0 {
 		t.Fatalf("project update failed: code=%d err=%s", code, errOut)
 	}
@@ -176,7 +173,6 @@ func TestCLIProjectCommandsAndTaskRippleProjectFlags(t *testing.T) {
 		t.Fatalf("unexpected update sync patch: %#v", patchSync)
 	}
 
-	// delete & remove aliases
 	if _, errOut, code := run("project", "delete", "--id", "pebble-app"); code != 0 {
 		t.Fatalf("project delete failed: code=%d err=%s", code, errOut)
 	}
@@ -187,7 +183,6 @@ func TestCLIProjectCommandsAndTaskRippleProjectFlags(t *testing.T) {
 		t.Fatalf("unexpected delete queries: %#v", deleteQueries)
 	}
 
-	// attach (local relative path vs remote node path)
 	if _, errOut, code := run("project", "attach", "--id", "pebble-app", "--path", "repo-a", "--sync-enabled=false", "--shadow-wip=true"); code != 0 {
 		t.Fatalf("project attach local failed: code=%d err=%s", code, errOut)
 	}
@@ -204,7 +199,6 @@ func TestCLIProjectCommandsAndTaskRippleProjectFlags(t *testing.T) {
 		t.Fatalf("unexpected remote attach payload: %#v", attachPayloads[1])
 	}
 
-	// checkout (default allowUpstream=true, registerWorkspace=true; and --no-upstream --no-register)
 	if _, errOut, code := run("project", "checkout", "--id", "pebble-app", "--node", "linux-box", "--dir", "/srv/pebble-app", "--from-ref", "refs/nodes/macbook/heads/feat/sync", "--branch", "feat/sync", "--workspace-name", "Pebble"); code != 0 {
 		t.Fatalf("project checkout default failed: code=%d err=%s", code, errOut)
 	}
@@ -221,7 +215,6 @@ func TestCLIProjectCommandsAndTaskRippleProjectFlags(t *testing.T) {
 		t.Fatalf("unexpected checkout[1]: %#v", checkoutBodies[1])
 	}
 
-	// sync (default fetchUpstream=true; and explicit nodes + --no-upstream)
 	if _, errOut, code := run("project", "sync", "--id", "pebble-app"); code != 0 {
 		t.Fatalf("project sync default failed: code=%d err=%s", code, errOut)
 	}
@@ -242,7 +235,6 @@ func TestCLIProjectCommandsAndTaskRippleProjectFlags(t *testing.T) {
 		t.Fatalf("unexpected sync nodeIds: %#v", syncBodies[1]["nodeIds"])
 	}
 
-	// status, log, diff
 	if out, errOut, code := run("project", "status", "--id", "pebble-app"); code != 0 || !strings.Contains(out, `"exists": true`) {
 		t.Fatalf("project status failed: code=%d out=%s err=%s", code, out, errOut)
 	}
@@ -259,7 +251,6 @@ func TestCLIProjectCommandsAndTaskRippleProjectFlags(t *testing.T) {
 		t.Fatalf("unexpected project diff query: %q", gotDiffQuery)
 	}
 
-	// task spawn --project --from-ref
 	if out, errOut, code := run("task", "spawn", "--project", "pebble-app", "--from-ref", "refs/nodes/macbook/heads/feat/sync", "--device", "linux-box", "--isolation", "worktree", "--prompt", "resume branch"); code != 0 || !strings.Contains(out, "tsk_sync_1") {
 		t.Fatalf("task spawn with --project/--from-ref failed: code=%d out=%s err=%s", code, out, errOut)
 	}
@@ -267,7 +258,6 @@ func TestCLIProjectCommandsAndTaskRippleProjectFlags(t *testing.T) {
 		t.Fatalf("unexpected task spawn payload: %#v", gotTaskSpawn)
 	}
 
-	// ripple add --project --from-ref
 	if out, errOut, code := run("ripple", "add", "--id", "rpl_sync", "--alias", "worker", "--project", "pebble-app", "--from-ref", "refs/nodes/macbook/heads/feat/sync", "--device", "linux-box", "--isolation", "worktree", "--brief", "finish tests"); code != 0 || !strings.Contains(out, "worker") {
 		t.Fatalf("ripple add with --project/--from-ref failed: code=%d out=%s err=%s", code, out, errOut)
 	}
@@ -287,7 +277,6 @@ func TestCLIProjectComputerUseDeniedAndValidationErrors(t *testing.T) {
 
 	cwd := t.TempDir()
 
-	// 1. computer_use role must deny every project subcommand before making any HTTP call.
 	t.Setenv("PEBBLE_URL", api.URL)
 	t.Setenv("PEBBLE_API_TOKEN", "pbl_s_cu_tok")
 	t.Setenv("PEBBLE_BOT_ID", "cu-worker")
@@ -317,7 +306,6 @@ func TestCLIProjectComputerUseDeniedAndValidationErrors(t *testing.T) {
 		}
 	}
 
-	// 2. CLI argument validation errors under normal role must fail before HTTP calls.
 	t.Setenv("PEBBLE_MCP_ROLE", "")
 	badCases := [][]string{
 		{"project"},

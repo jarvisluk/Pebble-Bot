@@ -61,7 +61,6 @@ func TestTailscaleStatusAndConfigRedaction(t *testing.T) {
 		"bots": [{"id": "a", "name": "A"}]
 	}`)
 
-	// Passive GET /api/tailscale must never leak apiToken or authKey.
 	req := httptest.NewRequest("GET", "/api/tailscale", nil)
 	req.Host = "127.0.0.1:3789"
 	req.Header.Set("Authorization", "Bearer tok-123")
@@ -87,7 +86,6 @@ func TestTailscaleStatusAndConfigRedaction(t *testing.T) {
 		t.Fatalf("expected controlUrl, got %v", got["controlUrl"])
 	}
 
-	// Overwriting env-backed authKey via POST must be rejected.
 	req = httptest.NewRequest("POST", "/api/tailscale", strings.NewReader(`{"authKey":"tskey-other"}`))
 	req.Host = "127.0.0.1:3789"
 	req.Header.Set("Authorization", "Bearer tok-123")
@@ -97,7 +95,6 @@ func TestTailscaleStatusAndConfigRedaction(t *testing.T) {
 		t.Fatalf("expected 400 when overwriting env authKey, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// Logout disables tailscale and preserves env-backed authKey in config.
 	req = httptest.NewRequest("POST", "/api/tailscale", strings.NewReader(`{"logout":true}`))
 	req.Host = "127.0.0.1:3789"
 	req.Header.Set("Authorization", "Bearer tok-123")
@@ -124,7 +121,6 @@ func TestTailscaleTokenChangeCallback(t *testing.T) {
 	}
 	t.Cleanup(func() { OnAPITokenChanged = nil })
 
-	// Explicitly setting a new apiToken via /api/tailscale notifies OnAPITokenChanged.
 	req := httptest.NewRequest("POST", "/api/tailscale", strings.NewReader(`{"apiToken":"custom-ts-tok"}`))
 	req.Host = "127.0.0.1:3789"
 	req.Header.Set("Authorization", "Bearer initial-tok")
@@ -137,7 +133,6 @@ func TestTailscaleTokenChangeCallback(t *testing.T) {
 		t.Fatalf("expected callback [custom-ts-tok], got %v", got)
 	}
 
-	// Resetting token via /api/tailscale also generates a token and notifies callback.
 	req = httptest.NewRequest("POST", "/api/tailscale", strings.NewReader(`{"resetToken":true}`))
 	req.Host = "127.0.0.1:3789"
 	req.Header.Set("Authorization", "Bearer custom-ts-tok")

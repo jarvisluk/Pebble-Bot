@@ -223,7 +223,6 @@ fun NetworkSettingsTab(
         }
     }
 
-    // Section 0: Devices Matrix & Fleet Priority
     if (store.isConnected) {
         DevicesMatrixCard(
             store = store,
@@ -234,7 +233,6 @@ fun NetworkSettingsTab(
         )
     }
 
-    // Section 1: Current Connection
     SectionHeader(store.t("currentMobileConn"))
     SectionCard {
         Column(
@@ -336,7 +334,6 @@ fun NetworkSettingsTab(
         }
     }
 
-    // Section 2: Host Tailcat
     val tcState = store.tailcat?.state ?: "disabled"
     val tcIsOn = tcState == "ready" || tcState == "connecting"
     val hasTok = store.tailcat?.hasToken == true
@@ -532,7 +529,6 @@ fun NetworkSettingsTab(
     }
     SectionFooter(tcFooter)
 
-    // Section 3: Host Tailscale
     val tsState = store.hostTailscale?.state ?: "disabled"
     val tsIsOn = tsState == "running" || tsState == "starting" || tsState == "needs_login"
     val authEnv = store.hostTailscale?.authKeyEnvRef.orEmpty()
@@ -741,7 +737,6 @@ fun NetworkSettingsTab(
     }
     SectionFooter(tsFooter)
 
-    // Section 4: Connected Nodes
     SectionHeader(
         title = store.t("connectedNodes"),
         trailing = {

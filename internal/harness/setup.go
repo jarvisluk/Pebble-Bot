@@ -14,11 +14,10 @@ import (
 	"time"
 )
 
-// SetupTask represents an active or recent install/login background task.
 type SetupTask struct {
 	Target     string   `json:"target"`
-	Kind       string   `json:"kind"`  // "install" | "login"
-	State      string   `json:"state"` // "idle" | "running" | "done" | "error"
+	Kind       string   `json:"kind"`
+	State      string   `json:"state"`
 	Logs       []string `json:"logs,omitempty"`
 	Error      string   `json:"error,omitempty"`
 	LoginURL   string   `json:"loginUrl,omitempty"`
@@ -69,9 +68,6 @@ func defaultOpenBrowser(u string) error {
 	return nil
 }
 
-// drainSetupPipe reads r to EOF splitting on LF or CR while bounding memory per
-// line to maxSetupLineBytes, so long installer/progress lines never trigger a
-// bufio.Scanner ErrTooLong deadlock.
 func drainSetupPipe(r io.Reader, onLine func(string)) {
 	br := bufio.NewReaderSize(r, 16*1024)
 	var (
@@ -181,7 +177,6 @@ func appendTaskLog(key, line string) {
 	if line == "" {
 		return
 	}
-	// Redact potential bearer/api tokens in output.
 	if strings.Contains(strings.ToLower(line), "sk-") || strings.Contains(strings.ToLower(line), "bearer ") {
 		line = "[redacted]"
 	}
@@ -198,7 +193,6 @@ func appendTaskLog(key, line string) {
 	ent.task.UpdatedAt = time.Now().UnixMilli()
 }
 
-// StartInstall launches a whitelisted one-click installation for target.
 func StartInstall(target string) (SetupTask, error) {
 	argv, err := installCommandFunc(target)
 	if err != nil {
@@ -306,7 +300,6 @@ func StartInstall(target string) (SetupTask, error) {
 	return initial, nil
 }
 
-// GetInstallStatus returns the current installation task state for target.
 func GetInstallStatus(target string) SetupTask {
 	key := taskKey(target, "install")
 	setupMu.Lock()
@@ -317,7 +310,6 @@ func GetInstallStatus(target string) SetupTask {
 	return SetupTask{Target: target, Kind: "install", State: "idle"}
 }
 
-// StartLogin launches the CLI login flow for kind and attempts to open the browser URL.
 func StartLogin(kind string) (SetupTask, error) {
 	argv, err := loginCommandForTarget(kind)
 	if err != nil {
@@ -368,8 +360,6 @@ func StartLogin(kind string) (SetupTask, error) {
 	ent.cmd = cmd
 	ent.cancel = cancel
 	ent.done = done
-	// Guard against GetLoginStatus marking this task done while cmd.Start() was in flight
-	// (before ent.cancel/ent.cmd were published).
 	alreadyStopped := setupTasks[key] != ent || ent.task.State != "running"
 	initial := cloneTask(ent.task)
 	setupMu.Unlock()
@@ -449,7 +439,6 @@ func StartLogin(kind string) (SetupTask, error) {
 	return initial, nil
 }
 
-// GetLoginStatus verifies real-time auth status for kind and updates the login task accordingly.
 func GetLoginStatus(ctx context.Context, kind string) SetupTask {
 	key := taskKey(kind, "login")
 	authStatus, authDetail := DetectHarnessAuth(ctx, kind)

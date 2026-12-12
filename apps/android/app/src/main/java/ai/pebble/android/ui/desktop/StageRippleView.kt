@@ -161,7 +161,6 @@ internal fun StageRippleView(
     var landMemberRemoveWorktree by remember(botId, rippleId) { mutableStateOf(true) }
     var forceRetireTarget by remember(botId, rippleId) { mutableStateOf<Pair<String, List<String>>?>(null) }
 
-    // Add Member modal sheet state
     var showAddMember by remember(botId, rippleId) { mutableStateOf(false) }
     var addAlias by remember(botId, rippleId) { mutableStateOf("") }
     var addRole by remember(botId, rippleId) { mutableStateOf("worker") }
@@ -173,7 +172,6 @@ internal fun StageRippleView(
     var addingMember by remember(botId, rippleId) { mutableStateOf(false) }
     var addErr by remember(botId, rippleId) { mutableStateOf("") }
 
-    // Switch Model dialog state
     var switchingMember by remember(botId, rippleId) { mutableStateOf<BotTask?>(null) }
     var switchHarness by remember(botId, rippleId) { mutableStateOf("") }
     var switchModel by remember(botId, rippleId) { mutableStateOf("") }
@@ -181,7 +179,6 @@ internal fun StageRippleView(
     var switchingBusy by remember(botId, rippleId) { mutableStateOf(false) }
     var switchErr by remember(botId, rippleId) { mutableStateOf("") }
 
-    // Graph replay state
     var graphStep by remember(botId, rippleId) { mutableIntStateOf(0) }
     var graphPlaying by remember(botId, rippleId) { mutableStateOf(false) }
 
@@ -343,7 +340,6 @@ internal fun StageRippleView(
             .fillMaxSize()
             .background(pageBg),
     ) {
-        // Header
         val status = ripple?.status ?: "active"
         val (statusFg, statusBg) = rippleStatusColors(status, p)
         val meta = listOfNotNull(
@@ -505,7 +501,6 @@ internal fun StageRippleView(
             }
         }
 
-        // Sub-tab segmented control
         val tabs = listOf(
             RippleSubTab.BOARD to store.t("rippleTabBoard"),
             RippleSubTab.MEMBERS to store.t("rippleTabMembers"),

@@ -6,10 +6,6 @@ import android.content.Intent
 import android.net.Uri
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-/**
- * Validates that an external URL uses strictly the `http` or `https` scheme
- * with a non-empty host before handing it off to OS intent launchers.
- */
 fun validateExternalHttpUrl(rawUrl: String?): String? {
     val trimmed = rawUrl?.trim().orEmpty()
     if (trimmed.isEmpty()) return null

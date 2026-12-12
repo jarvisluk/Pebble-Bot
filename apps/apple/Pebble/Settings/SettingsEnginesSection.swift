@@ -1,8 +1,6 @@
 import SwiftUI
 
 extension SettingsModelsTab {
-    // MARK: Card 2 - Harnesses
-
     @ViewBuilder
     private var recheckHeaderButton: some View {
         Button {

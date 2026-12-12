@@ -23,7 +23,6 @@ func TestWebUICSPAndScopedDesktopViewerAllowed(t *testing.T) {
 	t.Parallel()
 	srv, h := newTestServer(t, `{"http":{"host":"127.0.0.1","port":3789,"apiToken":"master-tok"},"bots":[{"id":"alpha","name":"Alpha"}]}`)
 
-	// R-2: CSP allows https: images, drops script-src 'unsafe-inline', tightens connect-src to 'self'.
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.Host = "127.0.0.1:3789"
 	rec := httptest.NewRecorder()
@@ -42,7 +41,6 @@ func TestWebUICSPAndScopedDesktopViewerAllowed(t *testing.T) {
 		t.Fatalf("expected tightened connect-src 'self', got: %q", csp)
 	}
 
-	// R-3: GET /api/desktop/viewer must be allowed for bot-scoped pbl_s_ tokens.
 	botTok := h.GetOrIssueBotToken("alpha")
 	vReq := httptest.NewRequest(http.MethodGet, "/api/desktop/viewer?botId=alpha", nil)
 	vReq.Host = "127.0.0.1:3789"
@@ -63,7 +61,6 @@ func TestScopedExecOverwritesIsolationFieldsAndComputerUseDeviceBinding(t *testi
 		]
 	}`)
 
-	// Register connected WS node-a and capture the exact RPC call args received by the node.
 	wsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 		if err != nil {
@@ -94,7 +91,7 @@ func TestScopedExecOverwritesIsolationFieldsAndComputerUseDeviceBinding(t *testi
 	if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = conn.Read(ctx) // hello_ack
+	_, _, err = conn.Read(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,8 +120,6 @@ func TestScopedExecOverwritesIsolationFieldsAndComputerUseDeviceBinding(t *testi
 		}
 	}()
 
-	// R-9: Scoped bot trying to spoof PEBBLE_BOT_ID, AGENT_BROWSER_SESSION, AGENT_BROWSER_PROFILE,
-	// browserProfileBotId="..", and desktopSlot="victim-slot" must have ALL fields overwritten/stripped!
 	alphaTok := h.GetOrIssueBotToken("alpha")
 	spoofBody := `{
 		"action":"exec",
@@ -165,7 +160,6 @@ func TestScopedExecOverwritesIsolationFieldsAndComputerUseDeviceBinding(t *testi
 		t.Fatalf("expected overwritten browserProfileBotId=alpha & desktopSlot=slot-alpha, got %#v", got)
 	}
 
-	// R-9: computer_use token bound to node:node-a:virtual:slot-cu pins _default -> node-a and enforces slot-cu.
 	cuTok := h.IssueScopedToken(hub.ScopedTokenClaims{
 		BotID:    "alpha",
 		TaskID:   "tsk-cu",
@@ -201,7 +195,6 @@ func TestDeviceTokenNodeIDBindingAndTailscaleEnvRefRejection(t *testing.T) {
 		"bots":[{"id":"alpha","name":"Alpha"}]
 	}`)
 
-	// R-8: Device token with NodeID="studio-a" passes AllowedNodeID and blocks tok-b from claiming studio-a.
 	reqA := httptest.NewRequest(http.MethodGet, "/api/nodes/ws", nil)
 	reqA.Header.Set("Authorization", "Bearer secret-a")
 	pA, _, ok := srv.authenticateRequest(reqA, true)
@@ -224,7 +217,6 @@ func TestDeviceTokenNodeIDBindingAndTailscaleEnvRefRejection(t *testing.T) {
 		t.Fatalf("expected studio-a in tok-b ForbiddenNodeIDs, got %+v", naB.ForbiddenNodeIDs)
 	}
 
-	// R-13: Tailscale and Tailcat reject literal ${VAR} apiToken/authKey/controlUrl submissions.
 	for _, tc := range []struct{ path, body string }{
 		{"/api/tailcat", `{"apiToken":"${MY_SECRET}"}`},
 		{"/api/tailscale", `{"apiToken":"${MY_SECRET}"}`},
@@ -241,7 +233,6 @@ func TestDeviceTokenNodeIDBindingAndTailscaleEnvRefRejection(t *testing.T) {
 		}
 	}
 
-	// R-13: Tailscale hot update preserves existing on-disk ${VAR} ref in controlUrl.
 	cfgPath := h.Config().ConfigPath
 	rawCfg, err := os.ReadFile(cfgPath)
 	if err != nil {
@@ -310,7 +301,6 @@ func TestSyncPeerPullRoutesThroughHubApplyPortableBundle(t *testing.T) {
 		t.Fatalf("POST /api/sync/peer/pull status = %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// R-10: Hub.ApplyPortableBundle must have started a live lane for synced bot "beta".
 	if _, ok := h.GetBot("beta"); !ok {
 		t.Fatal("expected POST /api/sync/peer/pull to start live lane for synced bot beta via Hub.ApplyPortableBundle")
 	}
@@ -323,7 +313,6 @@ func TestFetchGridThumbFallsBackOnUnsupportedNodeAction(t *testing.T) {
 	t.Parallel()
 	srv, h := newTestServer(t, `{"http":{"host":"127.0.0.1","port":3789,"apiToken":"master-tok"},"bots":[{"id":"alpha","name":"Alpha"}]}`)
 
-	// Minimal valid 1x1 JPEG-like base64 payload (DecodeFrameBytes only base64-decodes).
 	framePayload := `{"jpegBase64":"aGVsbG8="}`
 
 	wsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

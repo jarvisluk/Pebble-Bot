@@ -225,7 +225,6 @@ internal fun MemoryMaintenanceCard(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Native status overview
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -256,7 +255,6 @@ internal fun MemoryMaintenanceCard(
 
             CardDivider()
 
-            // Dream Consolidation
             Text(
                 text = store.t("memDreamSection"),
                 color = p.text,
@@ -301,7 +299,6 @@ internal fun MemoryMaintenanceCard(
                 title = store.t("memDreamModel"),
             )
 
-            // Maintenance actions (Run Dream / Reindex)
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -333,7 +330,6 @@ internal fun MemoryMaintenanceCard(
                 }
             }
 
-            // Recent dreams (if available)
             val recentDreams = status?.recentDreams.orEmpty()
             if (recentDreams.isNotEmpty()) {
                 Row(
@@ -392,7 +388,6 @@ internal fun MemoryMaintenanceCard(
 
             CardDivider()
 
-            // Optional Semantic Embedding settings
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -523,7 +518,6 @@ internal fun MemoryMaintenanceCard(
 
             CardDivider()
 
-            // Collapsed Advanced & Compatibility options
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

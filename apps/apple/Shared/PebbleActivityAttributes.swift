@@ -4,10 +4,10 @@ import Foundation
 
 struct PebbleActivityAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
-        var phase: String            // "running" | "takeover" | "completed" | "error"
+        var phase: String
         var statusText: String
         var stepCount: Int
-        var startedAt: Double        // Unix epoch seconds
+        var startedAt: Double
         var summary: String?
         var takeoverReason: String?
         var activeTaskCount: Int?
@@ -17,7 +17,7 @@ struct PebbleActivityAttributes: ActivityAttributes {
         }
     }
 
-    var kind: String                 // "bot" | "desktop"
+    var kind: String
     var botId: String?
     var botName: String?
     var target: String?

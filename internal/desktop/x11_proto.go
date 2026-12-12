@@ -13,10 +13,6 @@ import (
 	"unicode"
 )
 
-// Pure-Go X11 wire protocol & XTest 2.2 encoding/decoding helpers.
-// Kept platform-independent so wire codecs, Xauthority parsing, and keysym
-// mapping can be unit-tested on any OS (macOS, Linux, Windows).
-
 const (
 	x11OpcodeGetGeometry        = 14
 	x11OpcodeGetInputFocus      = 43
@@ -33,9 +29,9 @@ const (
 )
 
 type x11DisplayTarget struct {
-	Network    string // "unix" or "tcp"
-	Address    string // "/tmp/.X11-unix/X0" or "host:6000"
-	DisplayNum string // "0"
+	Network    string
+	Address    string
+	DisplayNum string
 	ScreenNum  int
 }
 
@@ -198,7 +194,7 @@ func encodeX11SetupRequest(authProto string, authData []byte) []byte {
 	namePad := x11Pad4(nameLen)
 	dataPad := x11Pad4(dataLen)
 	buf := make([]byte, 12+nameLen+namePad+dataLen+dataPad)
-	buf[0] = 'l' // little-endian
+	buf[0] = 'l'
 	binary.LittleEndian.PutUint16(buf[2:4], 11)
 	binary.LittleEndian.PutUint16(buf[4:6], 0)
 	binary.LittleEndian.PutUint16(buf[6:8], uint16(nameLen))
@@ -317,10 +313,9 @@ func encodeXTestFakeInput(xtestOpcode, eventType, detail uint8, root uint32, roo
 	var buf [36]byte
 	buf[0] = xtestOpcode
 	buf[1] = xtestMinorFakeInput
-	binary.LittleEndian.PutUint16(buf[2:4], 9) // 36 / 4
+	binary.LittleEndian.PutUint16(buf[2:4], 9)
 	buf[4] = eventType
 	buf[5] = detail
-	// bytes 8..11: time = CurrentTime (0)
 	binary.LittleEndian.PutUint32(buf[12:16], root)
 	binary.LittleEndian.PutUint16(buf[24:26], uint16(rootX))
 	binary.LittleEndian.PutUint16(buf[26:28], uint16(rootY))
@@ -332,9 +327,6 @@ type x11KeyBinding struct {
 	NeedsShift bool
 }
 
-// buildX11KeysymTable parses a GetKeyboardMapping reply payload into a map of
-// keysym -> (keycode, needsShift). Column 0 (unshifted) takes precedence over
-// column 1 (shifted).
 func buildX11KeysymTable(minKeycode, keysymsPerKeycode uint8, body []byte) map[uint32]x11KeyBinding {
 	out := make(map[uint32]x11KeyBinding, 256)
 	per := int(keysymsPerKeycode)
@@ -356,8 +348,6 @@ func buildX11KeysymTable(minKeycode, keysymsPerKeycode uint8, body []byte) map[u
 				out[col0] = x11KeyBinding{Keycode: kc, NeedsShift: false}
 			}
 		}
-		// Per X11 core protocol §5: if column 1 is NoSymbol and column 0 is a
-		// lowercase ASCII letter, Shift produces its uppercase counterpart.
 		if col1 == 0 && col0 >= 'a' && col0 <= 'z' {
 			col1 = col0 - ('a' - 'A')
 		}
@@ -419,8 +409,6 @@ func isX11ModifierKeysym(sym uint32) bool {
 	}
 }
 
-// resolveX11KeyEvent maps a UnifiedInput key/code/modifiers (including combo
-// strings like "ctrl+c" or "cmd+v") into an X11 keysym plus explicit modifiers.
 func resolveX11KeyEvent(ev UnifiedInput) (sym uint32, mods keyModifiers, ok bool) {
 	mods = keyModifiers{
 		Shift: ev.Shift,
@@ -432,12 +420,10 @@ func resolveX11KeyEvent(ev UnifiedInput) (sym uint32, mods keyModifiers, ok bool
 	rawKey := strings.TrimSpace(ev.Key)
 	rawCode := strings.TrimSpace(ev.Code)
 
-	// Preserve literal space (" ") before TrimSpace strips it.
 	if ev.Key == " " {
 		return 0x0020, mods, true
 	}
 
-	// Parse shortcut combos like "ctrl+shift+c" or "cmd+v".
 	if strings.Contains(rawKey, "+") && len(rawKey) > 1 {
 		parts := strings.Split(rawKey, "+")
 		var keyPart string

@@ -65,7 +65,6 @@ build:
 	go build -trimpath $(GO_TAG_FLAGS) -ldflags="$(GO_LDFLAGS)" -o "$(BIN)" ./cmd/pebble
 	@if [ "$(BIN)" = "bin/pebble" ]; then ln -sf pebble bin/bot-hub; fi
 
-# Desktop app (Wails, cgo): used for Windows/Linux or legacy macOS packaging.
 desktop:
 	go build -trimpath $(GO_TAG_FLAGS) -ldflags="$(GO_LDFLAGS)" -o bin/bot-hub-desktop ./cmd/bot-hub-desktop
 
@@ -96,7 +95,6 @@ APP ?= bin/Pebble.app
 RES_BIN = $(APP)/Contents/Resources/bin
 CODESIGN_IDENTITY ?=
 
-# Native SwiftUI macOS app (PebbleMac target + Go sidecar pebble).
 app:
 	@set -e; \
 	if [ "$(UNIVERSAL)" = "1" ]; then \
@@ -228,7 +226,6 @@ app:
 app-fast:
 	$(MAKE) app APP_CONFIG=Debug
 
-# Fast incremental macOS UI rebuild for local SwiftUI regression (Debug, preserves bundle & unchanged helper binaries).
 app-ui:
 	@set -e; \
 	arch=$$(uname -m); \
@@ -435,7 +432,6 @@ check-native:
 test-web: ensure-web-deps
 	cd web && npm test
 
-# On-demand real remote model regression (opt-in; never run by make test).
 e2e-remote:
 	python3 scripts/e2e/remote_regression.py $(E2E_ARGS)
 

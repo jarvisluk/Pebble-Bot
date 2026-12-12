@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""On-demand Parallels Desktop regression runner for Windows and Linux VMs.
-
-Wakes target VMs on demand, cross-compiles Pebble CLI, Wails desktop shell,
-and Go test binaries from the host workspace, executes isolated checks inside
-each VM (never using port 3789 or host real config/state/workspaces), captures
-desktop/Wails screenshots, cleans up guest temporary files/processes, and
-restores every VM to its original power state (e.g. suspended) on exit.
-"""
 
 from __future__ import annotations
 
@@ -51,8 +43,8 @@ class VMInfo:
     uuid: str
     name: str
     status: str
-    os_family: str  # "windows" | "linux" | "other"
-    arch: str = "arm64"  # "arm64" | "amd64"
+    os_family: str
+    arch: str = "arm64"
     ip_addr: str = ""
     mac_addr: str = ""
     guest_tools: str = ""
@@ -61,7 +53,7 @@ class VMInfo:
 @dataclass
 class CheckResult:
     name: str
-    status: str  # "passed" | "failed" | "skipped"
+    status: str
     detail: str = ""
     artifacts: list[tuple[str, str]] = field(default_factory=list)
 
@@ -229,8 +221,6 @@ def parse_prlctl_status(output: str) -> str:
 
 
 class PrlRunner:
-    """Thin wrapper around subprocess for prlctl/go/ssh to enable clean unit testing."""
-
     def run(
         self,
         cmd: list[str],
@@ -280,8 +270,6 @@ def discover_vm(
 
 
 class ParallelsVMLifecycle:
-    """Context manager that wakes a VM on demand and restores its original state on exit."""
-
     def __init__(
         self,
         runner: PrlRunner,
@@ -1428,7 +1416,6 @@ def main(argv: list[str] | None = None, runner: PrlRunner | None = None) -> int:
         stage_dir = stage_base / run_id
         stage_dir.mkdir(parents=True, exist_ok=True)
 
-    # Ensure SIGTERM raises KeyboardInterrupt so context-manager VM restore always runs.
     prev_term = signal.getsignal(signal.SIGTERM)
 
     def _on_term(_signum: int, _frame: Any) -> None:

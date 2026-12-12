@@ -18,8 +18,6 @@ import (
 
 const maxConcurrentCacheProbes = 2
 
-// ErrTooManyActiveProbes is returned when starting another active probe would
-// exceed maxConcurrentCacheProbes.
 var ErrTooManyActiveProbes = errors.New("too many active cache probes running")
 
 type activeHubProbe struct {
@@ -29,13 +27,12 @@ type activeHubProbe struct {
 	harness string
 }
 
-// CacheProbeJob represents the live status of a manually triggered prompt cache window probe.
 type CacheProbeJob struct {
 	ProfileKey    string `json:"profileKey"`
 	Harness       string `json:"harness"`
 	Provider      string `json:"provider"`
 	Model         string `json:"model"`
-	Phase         string `json:"phase"` // "smoke" | "bracketing" | "binary_search" | "done" | "error" | "cancelled"
+	Phase         string `json:"phase"`
 	Step          int    `json:"step"`
 	LowerBoundSec int    `json:"lowerBoundSec"`
 	UpperBoundSec int    `json:"upperBoundSec"`
@@ -44,13 +41,11 @@ type CacheProbeJob struct {
 	Error         string `json:"error,omitempty"`
 }
 
-// CacheWindowsResponse is returned by GET /api/cache-windows.
 type CacheWindowsResponse struct {
 	Profiles     []state.CacheWindowProfile `json:"profiles"`
 	ActiveProbes []CacheProbeJob            `json:"activeProbes"`
 }
 
-// StartCacheProbeRequest starts an explicit manual active cache-window probe.
 type StartCacheProbeRequest struct {
 	Harness  string `json:"harness"`
 	Provider string `json:"provider,omitempty"`
@@ -224,7 +219,7 @@ func (r *hubProbeRunner) RunProbeTurn(ctx context.Context, in cachewindow.ProbeT
 			meta.sessionDirs[sessID] = workDir
 			meta.sessionIDs[sessID] = struct{}{}
 			meta.mu.Unlock()
-			createdTempDir = false // owned by meta until follow-up or probe cleanup
+			createdTempDir = false
 		} else if meta != nil && createdTempDir {
 			meta.mu.Lock()
 			meta.extraDirs = append(meta.extraDirs, workDir)
@@ -232,7 +227,6 @@ func (r *hubProbeRunner) RunProbeTurn(ctx context.Context, in cachewindow.ProbeT
 			createdTempDir = false
 		}
 	} else {
-		// Follow-up turn completed; clean up this probe pair's runtime session and workspace.
 		r.releaseSession(runner, meta, sessID)
 		if sessID != in.SessionID {
 			r.releaseSession(runner, meta, in.SessionID)
@@ -284,7 +278,6 @@ func (h *Hub) now() time.Time {
 	return time.Now()
 }
 
-// ContextStats returns prompt-cache hit-rate and session rotation telemetry.
 func (h *Hub) ContextStats(botID string, days, limit int) (*state.ContextStatsSummary, error) {
 	if days <= 0 {
 		days = 30
@@ -303,7 +296,6 @@ func (h *Hub) ContextStats(botID string, days, limit int) (*state.ContextStatsSu
 	return h.store.GetContextStats(botID, days, limit)
 }
 
-// ListCacheWindows returns all learned/probed cache window profiles and any currently running manual probes.
 func (h *Hub) ListCacheWindows() (CacheWindowsResponse, error) {
 	resp := CacheWindowsResponse{
 		Profiles:     []state.CacheWindowProfile{},
@@ -329,8 +321,6 @@ func (h *Hub) ListCacheWindows() (CacheWindowsResponse, error) {
 	return resp, nil
 }
 
-// StartCacheWindowProbe starts an explicit manual active probe for the requested target.
-// Active probing NEVER starts automatically; this method is the sole entry point.
 func (h *Hub) StartCacheWindowProbe(req StartCacheProbeRequest) (CacheProbeJob, error) {
 	harnessKind := strings.TrimSpace(req.Harness)
 	provider := strings.TrimSpace(req.Provider)
@@ -375,9 +365,6 @@ func (h *Hub) StartCacheWindowProbe(req StartCacheProbeRequest) (CacheProbeJob, 
 		h.lanesMu.RUnlock()
 	}
 
-	// When no explicit provider was passed, derive canonical provider from bot/CLI
-	// env (e.g. ANTHROPIC_BASE_URL, OPENAI_BASE_URL, Bedrock, Vertex) so probing a
-	// custom-gateway bot never overwrites the official provider's cache profile.
 	if provider == "" {
 		if derived := harness.ProviderFromEnv(harnessKind, botEnv); derived != "" {
 			provider = derived
@@ -465,7 +452,6 @@ func (h *Hub) StartCacheWindowProbe(req StartCacheProbeRequest) (CacheProbeJob, 
 		}
 		phase := mapProbePhase(prog.Phase)
 		if isTerminalProbePhase(phase) {
-			// Terminal event is broadcast after the final profile is persisted in SQLite.
 			return
 		}
 		job := CacheProbeJob{
@@ -519,7 +505,6 @@ func (h *Hub) StartCacheWindowProbe(req StartCacheProbeRequest) (CacheProbeJob, 
 
 		res, runErr := h.cacheProber.StartProbe(probeCtx, target, opts)
 
-		// Persist observations and final profile unless the profile was explicitly deleted while probing.
 		if !runHandle.deleted.Load() && h.store != nil && res != nil {
 			savedObsMu.Lock()
 			already := savedObs
@@ -538,9 +523,6 @@ func (h *Hub) StartCacheWindowProbe(req StartCacheProbeRequest) (CacheProbeJob, 
 			}
 		}
 
-		// Unregister and clean up our own probeRunMeta BEFORE releasing the profileKey
-		// slot so a restarted probe for the same profileKey can never collide with or
-		// have its temp workspaces wiped by this exiting goroutine.
 		cleanupMeta()
 
 		h.probeJobsMu.Lock()
@@ -595,7 +577,6 @@ func (h *Hub) StartCacheWindowProbe(req StartCacheProbeRequest) (CacheProbeJob, 
 	return initialJob, nil
 }
 
-// CancelCacheWindowProbe cancels an in-flight manual probe for profileKey.
 func (h *Hub) CancelCacheWindowProbe(profileKey string) bool {
 	profileKey = strings.TrimSpace(profileKey)
 	if profileKey == "" {
@@ -628,8 +609,6 @@ func (h *Hub) cancelAllCacheProbes() {
 	}
 }
 
-// DeleteCacheWindowProfile cancels any active probe, waits for it to wind down
-// (preventing resurrection on goroutine exit), and removes persisted profile + observations.
 func (h *Hub) DeleteCacheWindowProfile(profileKey string) error {
 	profileKey = strings.TrimSpace(profileKey)
 	if profileKey == "" {

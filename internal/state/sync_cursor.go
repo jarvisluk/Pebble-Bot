@@ -6,7 +6,6 @@ import (
 	"strings"
 )
 
-// SyncMessageRow is the portable row representation of a message in SQLite.
 type SyncMessageRow struct {
 	RowID        int64   `json:"rowId"`
 	MsgUID       string  `json:"msgUid"`
@@ -29,7 +28,6 @@ type SyncMessageRow struct {
 	CreatedAt    string  `json:"createdAt"`
 }
 
-// FormatRoutineRunCursor builds a composite (started_at, id) sync cursor using fixed-width UTC timestamps.
 func FormatRoutineRunCursor(startedAt, id string) string {
 	ts := NormalizeTimestampUTC(startedAt)
 	id = strings.TrimSpace(id)
@@ -42,8 +40,6 @@ func FormatRoutineRunCursor(startedAt, id string) string {
 	return ts + "|" + id
 }
 
-// ParseRoutineRunCursor splits a composite "started_at|id" cursor (or legacy timestamp-only cursor)
-// into a normalized fixed-width UTC timestamp, optional id, and whether the cursor carried an id tie-breaker.
 func ParseRoutineRunCursor(cursor string) (startedAt string, id string, hasID bool) {
 	c := strings.TrimSpace(cursor)
 	if c == "" {
@@ -55,8 +51,6 @@ func ParseRoutineRunCursor(cursor string) (startedAt string, id string, hasID bo
 	return NormalizeTimestampUTC(c), "", false
 }
 
-// CompareRoutineRunCursor compares two routine-run sync cursors chronologically (normalizing legacy
-// variable-width RFC3339Nano strings before comparing) and tie-breaking on id.
 func CompareRoutineRunCursor(a, b string) int {
 	tsA, idA, _ := ParseRoutineRunCursor(a)
 	tsB, idB, _ := ParseRoutineRunCursor(b)
@@ -75,7 +69,6 @@ func CompareRoutineRunCursor(a, b string) int {
 	return 0
 }
 
-// SyncDelta carries cursor-based increments for messages and routine_runs.
 type SyncDelta struct {
 	Messages      []SyncMessageRow `json:"messages,omitempty"`
 	NextMsgCursor int64            `json:"nextMsgCursor"`
@@ -83,7 +76,6 @@ type SyncDelta struct {
 	NextRunCursor string           `json:"nextRunCursor,omitempty"`
 }
 
-// GetMeta reads a string value from the SQLite meta table.
 func (s *Store) GetMeta(key string) string {
 	if s == nil || s.reader() == nil {
 		return ""
@@ -95,7 +87,6 @@ func (s *Store) GetMeta(key string) string {
 	return val
 }
 
-// SetMeta upserts a key/value pair into the SQLite meta table.
 func (s *Store) SetMeta(key, value string) error {
 	if s == nil || s.db == nil {
 		return nil
@@ -120,7 +111,6 @@ func (s *Store) setMetaLocked(key, value string) error {
 	return err
 }
 
-// ExportMessagesSince returns up to limit messages with id > afterRowID ordered ascending.
 func (s *Store) ExportMessagesSince(afterRowID int64, limit int) ([]SyncMessageRow, int64, error) {
 	if s == nil || s.reader() == nil {
 		return nil, afterRowID, nil
@@ -162,7 +152,6 @@ func (s *Store) ExportMessagesSince(afterRowID int64, limit int) ([]SyncMessageR
 	return out, next, rows.Err()
 }
 
-// ImportMessages idempotently inserts synced messages keyed by msg_uid.
 func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 	if s == nil || s.db == nil || len(rows) == 0 {
 		return 0, nil
@@ -217,10 +206,6 @@ func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 	return inserted, nil
 }
 
-// ExportRoutineRunsSince returns up to limit routine runs strictly after afterCursor,
-// ordered ascending by canonical fixed-width UTC (started_at, id).
-// Accepts both composite "started_at|id" cursors and legacy variable-width RFC3339Nano cursors,
-// and safely normalizes any legacy variable-width rows still present in SQLite.
 func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]RoutineRun, string, error) {
 	if s == nil || s.reader() == nil {
 		return nil, afterCursor, nil
@@ -337,8 +322,6 @@ func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]Routine
 	return out, next, nil
 }
 
-// ImportRoutineRuns idempotently inserts synced routine runs, deduplicating by
-// primary key id and optional non-empty slot_key.
 func (s *Store) ImportRoutineRuns(runs []RoutineRun) (int, error) {
 	if s == nil || s.db == nil || len(runs) == 0 {
 		return 0, nil
@@ -395,7 +378,6 @@ func (s *Store) ImportRoutineRuns(runs []RoutineRun) (int, error) {
 	return inserted, nil
 }
 
-// HasRoutineSlotKey reports whether a non-cancelled routine run or task with slotKey already exists.
 func (s *Store) HasRoutineSlotKey(slotKey string) bool {
 	if s == nil || s.reader() == nil || strings.TrimSpace(slotKey) == "" {
 		return false
@@ -408,7 +390,6 @@ func (s *Store) HasRoutineSlotKey(slotKey string) bool {
 	return s.reader().QueryRow(`SELECT 1 FROM bot_tasks WHERE slot_key = ? AND status != 'cancelled' LIMIT 1`, sk).Scan(&dummy) == nil
 }
 
-// RecentMessagesForHandoff returns up to limit recent user/assistant messages for botID in chronological order.
 func (s *Store) RecentMessagesForHandoff(botID string, limit int) ([]SyncMessageRow, error) {
 	if s == nil || s.reader() == nil || strings.TrimSpace(botID) == "" {
 		return nil, nil

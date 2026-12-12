@@ -39,7 +39,6 @@ func TestResolveInputCoordinatesNXNYAndClamping(t *testing.T) {
 	}
 	metricsFn := func(context.Context) DisplayMetrics { return metrics }
 
-	// 1. NX/NY maps onto live logical display bounds (even with negative X origin).
 	nx, ny := 0.5, 0.25
 	ev := resolveInputCoordinates(context.Background(), UnifiedInput{
 		Kind: "click",
@@ -53,7 +52,6 @@ func TestResolveInputCoordinatesNXNYAndClamping(t *testing.T) {
 		t.Fatalf("resolved (x,y) = (%.2f, %.2f), want (-720.00, 325.00)", *ev.X, *ev.Y)
 	}
 
-	// 2. Out-of-range NX/NY is clamped to [0, 1].
 	nx2, ny2 := 1.5, -0.2
 	ev2 := resolveInputCoordinates(context.Background(), UnifiedInput{
 		Kind: "move",
@@ -64,7 +62,6 @@ func TestResolveInputCoordinatesNXNYAndClamping(t *testing.T) {
 		t.Fatalf("clamped NX/NY (x,y) = (%.2f, %.2f), want (0.00, 100.00)", *ev2.X, *ev2.Y)
 	}
 
-	// 3. Raw X/Y is clamped into display logical rect without mutating caller's variables.
 	rawX, rawY := 5000.0, -50.0
 	ev3 := resolveInputCoordinates(context.Background(), UnifiedInput{
 		Kind: "move",

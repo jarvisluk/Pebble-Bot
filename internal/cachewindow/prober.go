@@ -32,34 +32,24 @@ const (
 	firstWaveAnchorCount    = 2
 )
 
-// DefaultAnchorDelaysSec defines the default staged bracketing anchors:
-// Wave 1 (2m, 6m) runs first; Wave 2 (16m, 36m, 66m) only launches if Wave 1 hits,
-// avoiding wasted warmups on standard 5-minute TTL providers.
 var DefaultAnchorDelaysSec = []int{120, 360, 960, 2160, 3960}
 
-// ErrProbeAlreadyRunning is returned when a probe is already in flight for the same ProfileKey.
 var ErrProbeAlreadyRunning = errors.New("probe already running for profile")
 
-// ErrNilProbeRunner is returned when Prober is invoked without a ProbeRunner.
 var ErrNilProbeRunner = errors.New("probe runner is nil")
 
-// ErrProbeMissingSessionID is returned when the warm probe turn does not return a session ID.
 var ErrProbeMissingSessionID = errors.New("probe warm turn did not return a session ID")
 
-// ErrProbeSessionReset is returned when the follow-up turn silently started a new session.
 var ErrProbeSessionReset = errors.New("probe follow-up started a new session instead of resuming")
 
-// ErrProbeAggregatedTelemetry is returned when a probe turn triggered tools and returned aggregated multi-step usage.
 var ErrProbeAggregatedTelemetry = errors.New("probe turn returned multi-step aggregated telemetry")
 
-// ProbeTurnInput is passed to ProbeRunner.RunProbeTurn for both warm and follow-up turns.
 type ProbeTurnInput struct {
 	Target    Target
 	SessionID string
 	Prompt    string
 }
 
-// ProbeTurnOutput contains token telemetry from a single probe turn.
 type ProbeTurnOutput struct {
 	SessionID        string
 	TotalInputTokens int
@@ -69,12 +59,10 @@ type ProbeTurnOutput struct {
 	AggregatedOnly   bool
 }
 
-// ProbeRunner executes probe turns against an underlying harness runtime.
 type ProbeRunner interface {
 	RunProbeTurn(ctx context.Context, in ProbeTurnInput) (ProbeTurnOutput, error)
 }
 
-// ProbeOptions configures an explicit manual active probe run.
 type ProbeOptions struct {
 	SmokeDelaySec    int
 	AnchorsSec       []int
@@ -85,7 +73,6 @@ type ProbeOptions struct {
 	OnProgress       func(ProbeProgress)
 }
 
-// ProbeProgress reports live state transitions during a running active probe.
 type ProbeProgress struct {
 	ProfileKey        string        `json:"profileKey"`
 	Target            Target        `json:"target"`
@@ -100,7 +87,6 @@ type ProbeProgress struct {
 	Message           string        `json:"message,omitempty"`
 }
 
-// ProbeResult holds the observations and resulting Profile from a manual probe run.
 type ProbeResult struct {
 	Target       Target        `json:"target"`
 	Profile      Profile       `json:"profile"`
@@ -114,8 +100,6 @@ type activeProbeEntry struct {
 	progress ProbeProgress
 }
 
-// Prober orchestrates manual-only active prompt cache window probing.
-// Probing never starts automatically; callers must invoke StartProbe explicitly.
 type Prober struct {
 	runner    ProbeRunner
 	NowFunc   func() time.Time
@@ -125,7 +109,6 @@ type Prober struct {
 	active map[string]*activeProbeEntry
 }
 
-// NewProber creates a Prober backed by runner using the system clock.
 func NewProber(runner ProbeRunner) *Prober {
 	return &Prober{
 		runner:    runner,
@@ -135,7 +118,6 @@ func NewProber(runner ProbeRunner) *Prober {
 	}
 }
 
-// CancelProbe cancels an active probe for profileKey if one is running.
 func (p *Prober) CancelProbe(profileKey string) bool {
 	p.mu.Lock()
 	entry, ok := p.active[profileKey]
@@ -147,7 +129,6 @@ func (p *Prober) CancelProbe(profileKey string) bool {
 	return true
 }
 
-// ActiveProbe returns the latest progress snapshot for an in-flight probe.
 func (p *Prober) ActiveProbe(profileKey string) (ProbeProgress, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -158,7 +139,6 @@ func (p *Prober) ActiveProbe(profileKey string) (ProbeProgress, bool) {
 	return cloneProgress(entry.progress), true
 }
 
-// ActiveProbes returns snapshots of all currently running probes.
 func (p *Prober) ActiveProbes() []ProbeProgress {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -172,9 +152,6 @@ func (p *Prober) ActiveProbes() []ProbeProgress {
 	return out
 }
 
-// StartProbe runs the 3-stage active probe algorithm (smoke test, staggered parallel
-// bracketing with early cancellation, and binary search with flake guard) for target.
-// Only one concurrent probe per canonical ProfileKey is allowed.
 func (p *Prober) StartProbe(ctx context.Context, target Target, opts ProbeOptions) (*ProbeResult, error) {
 	if p.runner == nil {
 		return nil, ErrNilProbeRunner
@@ -273,7 +250,6 @@ func (p *Prober) StartProbe(ctx context.Context, target Target, opts ProbeOption
 		}, err
 	}
 
-	// Step 0: Smoke test.
 	emit(ProbePhaseSmoke, 0, 0, 0, nil, StatusUnknown, fmt.Sprintf("running smoke test at %ds", cfg.smokeDelaySec))
 	smokeObs, smokeOut, smokeRatio, err := p.runSingleProbe(probeCtx, target, makeNonce(runID, "smoke", 0), cfg.smokeDelaySec)
 	if err != nil {
@@ -311,10 +287,6 @@ func (p *Prober) StartProbe(ctx context.Context, target Target, opts ProbeOption
 	hi := 0
 	emit(ProbePhaseSmoke, 0, lo, hi, &smokeObs, StatusLearning, fmt.Sprintf("smoke test hit at %ds", cfg.smokeDelaySec))
 
-	// Step 1: Staged parallel bracketing.
-	// Run short anchors first (Wave 1, up to 2 anchors) before launching longer
-	// anchors (Wave 2). Standard 5-minute TTL providers miss at 360s and never
-	// pay cold-start warmup tokens for 16m/36m/66m anchors.
 	anchors := filterAnchors(cfg.anchorsSec, cfg.smokeDelaySec)
 	if len(anchors) > 0 {
 		emit(ProbePhaseBracketing, stepCounter, lo, hi, nil, StatusLearning, fmt.Sprintf("probing %d bracket anchors", len(anchors)))
@@ -389,7 +361,6 @@ func (p *Prober) StartProbe(ctx context.Context, target Target, opts ProbeOption
 					continue
 				}
 
-				// First MISS establishes upper bound; immediately cancel longer anchors in this wave and skip later waves.
 				hi = delaySec
 				bracketFound = true
 				cancelRemaining(i + 1)
@@ -410,7 +381,6 @@ func (p *Prober) StartProbe(ctx context.Context, target Target, opts ProbeOption
 		}
 	}
 
-	// Step 2: Binary search with flake guard.
 	binarySteps := 0
 	retried := make(map[int]bool)
 
@@ -443,7 +413,6 @@ func (p *Prober) StartProbe(ctx context.Context, target Target, opts ProbeOption
 			continue
 		}
 
-		// MISS at midpoint: optionally run one flake-guard confirmation probe.
 		if cfg.enableFlakeGuard && !retried[mid] && (mid-lo) <= (hi-lo)/2 && binarySteps < cfg.maxBinarySteps {
 			retried[mid] = true
 			binarySteps++
@@ -649,9 +618,6 @@ func filterAnchors(anchors []int, minExclusive int) []int {
 	return out
 }
 
-// alignMidpoint picks a step-aligned midpoint strictly inside (lo, hi).
-// It prefers rounding to the nearest step at or below (lo+hi)/2 so flake-guard
-// comparisons against (hi-lo)/2 remain consistent.
 func alignMidpoint(lo, hi, step int) int {
 	raw := (lo + hi) / 2
 	if step <= 1 {

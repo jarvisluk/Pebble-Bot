@@ -105,14 +105,10 @@ test('normalizeBotHex and botColor enforce hex validation and color precedence',
     { id: 'bot-2' },
   ];
 
-  // Override beats stored color
   assert.equal(botColor('bot-0', bots, '#445566'), '#445566');
-  // Invalid override falls through to stored color
   assert.equal(botColor('bot-0', bots, 'bad'), '#112233');
-  // Invalid stored color falls through to bot list index
   assert.equal(botColor('bot-1', bots), BOT_COLORS[1 % BOT_COLORS.length]);
   assert.equal(botColor('bot-2', bots), BOT_COLORS[2 % BOT_COLORS.length]);
-  // Missing bot falls back to deterministic hash bucket
   assert.equal(botColor('ghost', bots), BOT_COLORS[hashStr('ghost') % BOT_COLORS.length]);
   assert.equal(botColor('', []), BOT_COLORS[hashStr('?') % BOT_COLORS.length]);
 });
@@ -199,6 +195,5 @@ test('formatClockTime, countToolCalls, and formatDurationMs handle edge cases', 
   assert.equal(formatDurationMs(12340), '12.3s');
   assert.equal(formatDurationMs(60000), '1m 0s');
   assert.equal(formatDurationMs(95400), '1m 35s');
-  // 119.6s rounds rem from 59.6 -> 60 and rolls over to 2m 0s
   assert.equal(formatDurationMs(119600), '2m 0s');
 });

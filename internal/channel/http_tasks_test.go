@@ -1,11 +1,11 @@
 package channel
 
 import (
-	"bufio"
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/state"
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -126,7 +126,6 @@ func TestHTTPTaskLifecycleAndCoordinatorApproval(t *testing.T) {
 		return rec
 	}
 
-	// 1. POST /api/bots/{id}/tasks -> 201 Created
 	spawnRec := doJSON(http.MethodPost, "/api/bots/ops/tasks", `{"title":"Inspect","prompt":"check logs","delivery":"silent"}`)
 	if spawnRec.Code != http.StatusCreated {
 		t.Fatalf("POST /api/bots/ops/tasks failed: %d %s", spawnRec.Code, spawnRec.Body.String())
@@ -137,7 +136,6 @@ func TestHTTPTaskLifecycleAndCoordinatorApproval(t *testing.T) {
 		t.Fatalf("unexpected spawned task: %+v", spawned)
 	}
 
-	// Poll GET /api/tasks/{taskId} until completed.
 	deadline := time.Now().Add(2 * time.Second)
 	var got state.BotTask
 	for time.Now().Before(deadline) {
@@ -155,19 +153,16 @@ func TestHTTPTaskLifecycleAndCoordinatorApproval(t *testing.T) {
 		t.Fatalf("expected completed task, got %+v", got)
 	}
 
-	// GET /api/tasks/{taskId}/events
 	evRec := doJSON(http.MethodGet, "/api/tasks/"+spawned.ID+"/events", "")
 	if evRec.Code != http.StatusOK || !strings.Contains(evRec.Body.String(), "hello-chunk") || !strings.Contains(evRec.Body.String(), "grep") {
 		t.Fatalf("GET events failed: %d %s", evRec.Code, evRec.Body.String())
 	}
 
-	// GET /api/bots/{id}/tasks
 	listRec := doJSON(http.MethodGet, "/api/bots/ops/tasks?kind=worker", "")
 	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), spawned.ID) {
 		t.Fatalf("GET bot tasks failed: %d %s", listRec.Code, listRec.Body.String())
 	}
 
-	// POST /api/tasks/{taskId}/send
 	sendRec := doJSON(http.MethodPost, "/api/tasks/"+spawned.ID+"/send", `{"message":"follow-up"}`)
 	if sendRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/tasks/{id}/send failed: %d %s", sendRec.Code, sendRec.Body.String())
@@ -184,7 +179,6 @@ func TestHTTPTaskLifecycleAndCoordinatorApproval(t *testing.T) {
 		t.Fatalf("expected follow-up completion, got %+v", got)
 	}
 
-	// POST /api/tasks/{taskId}/cancel
 	cRec := doJSON(http.MethodPost, "/api/bots/ops/tasks", `{"prompt":"block-cancel","delivery":"silent"}`)
 	var cTask state.BotTask
 	_ = json.Unmarshal(cRec.Body.Bytes(), &cTask)
@@ -193,7 +187,6 @@ func TestHTTPTaskLifecycleAndCoordinatorApproval(t *testing.T) {
 		t.Fatalf("POST cancel failed: %d %s", cancelRec.Code, cancelRec.Body.String())
 	}
 
-	// Coordinator approval policy enforcement (403 when disabled, 200 when enabled).
 	aprSpawn := doJSON(http.MethodPost, "/api/bots/ops/tasks", `{"prompt":"wait-approval","delivery":"silent"}`)
 	var aprTask state.BotTask
 	_ = json.Unmarshal(aprSpawn.Body.Bytes(), &aprTask)
@@ -223,7 +216,6 @@ func TestHTTPTaskLifecycleAndCoordinatorApproval(t *testing.T) {
 		t.Fatalf("expected 200 after enabling coordinatorCanApprove, got %d %s", okRec.Code, okRec.Body.String())
 	}
 
-	// Async cross-bot message via POST /api/bots/{id}/message
 	asyncRec := doJSON(http.MethodPost, "/api/bots/helper/message", `{"fromBotId":"ops","message":"ping","async":true}`)
 	if asyncRec.Code != http.StatusAccepted || !strings.Contains(asyncRec.Body.String(), `"async":true`) {
 		t.Fatalf("expected 202 async message response, got %d %s", asyncRec.Code, asyncRec.Body.String())
@@ -254,7 +246,6 @@ func TestSSEMonotonicSeqAndSinceReplay(t *testing.T) {
 	ts := httptest.NewServer(srv.srv.Handler)
 	defer ts.Close()
 
-	// Connect initial SSE client and read at least 1 event with id: <seq>.
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	req1, _ := http.NewRequestWithContext(ctx1, http.MethodGet, ts.URL+"/api/events", nil)
 	resp1, err := http.DefaultClient.Do(req1)
@@ -263,7 +254,6 @@ func TestSSEMonotonicSeqAndSinceReplay(t *testing.T) {
 	}
 	defer resp1.Body.Close()
 
-	// Trigger task creation & completion to produce task_* SSE events.
 	b, _ := json.Marshal(hub.TaskSpawnRequest{Prompt: "sse-1", Delivery: state.TaskDeliverySilent})
 	postResp, err := http.Post(ts.URL+"/api/bots/ops/tasks", "application/json", bytes.NewReader(b))
 	if err != nil {
@@ -276,7 +266,6 @@ func TestSSEMonotonicSeqAndSinceReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Read first non-ready event from stream 1 to capture its seq cursor.
 	sc1 := bufio.NewScanner(resp1.Body)
 	var firstSeq string
 	var curID, curEvent string
@@ -296,7 +285,6 @@ func TestSSEMonotonicSeqAndSinceReplay(t *testing.T) {
 		t.Fatal("expected SSE event with non-empty id: <seq>")
 	}
 
-	// While disconnected, emit another task so events occur after firstSeq.
 	b2, _ := json.Marshal(hub.TaskSpawnRequest{Prompt: "sse-2", Delivery: state.TaskDeliverySilent})
 	postResp2, err := http.Post(ts.URL+"/api/bots/ops/tasks", "application/json", bytes.NewReader(b2))
 	if err != nil {
@@ -309,7 +297,6 @@ func TestSSEMonotonicSeqAndSinceReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Reconnect with ?since=<firstSeq> and verify missed t2 events are replayed!
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel2()
 	req2, _ := http.NewRequestWithContext(ctx2, http.MethodGet, ts.URL+"/api/events?since="+firstSeq, nil)
@@ -484,7 +471,6 @@ func TestHTTPTaskUpdateAndSendWithMedia(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Update task model & permission mode via PATCH /api/tasks/{taskId}.
 	patchRec := doJSON(http.MethodPatch, "/api/tasks/"+tk.ID, `{"model":"model-b","permissionMode":"plan"}`)
 	if patchRec.Code != http.StatusOK {
 		t.Fatalf("PATCH task failed: %d %s", patchRec.Code, patchRec.Body.String())
@@ -497,7 +483,6 @@ func TestHTTPTaskUpdateAndSendWithMedia(t *testing.T) {
 		t.Fatalf("expected model-b / plan, got %+v", updated)
 	}
 
-	// Upload an attachment via /api/bots/ops/attachments.
 	var uploadBody bytes.Buffer
 	boundary := "pebbletestboundary"
 	uploadBody.WriteString("--" + boundary + "\r\n")
@@ -522,7 +507,6 @@ func TestHTTPTaskUpdateAndSendWithMedia(t *testing.T) {
 		t.Fatalf("bad upload response: %s", upRec.Body.String())
 	}
 
-	// Send attachment-only follow-up to the sub-bot.
 	sendRec := doJSON(http.MethodPost, "/api/tasks/"+tk.ID+"/send", `{"message":"","mediaIds":["`+uploaded.Media.ID+`"]}`)
 	if sendRec.Code != http.StatusOK {
 		t.Fatalf("POST send with media failed: %d %s", sendRec.Code, sendRec.Body.String())
@@ -541,7 +525,6 @@ func TestHTTPTaskUpdateAndSendWithMedia(t *testing.T) {
 		t.Fatalf("expected spec.txt attachment passed to harness, got %+v", seenAtts)
 	}
 
-	// Verify TaskEventMessage recorded the media metadata.
 	evRec := doJSON(http.MethodGet, "/api/tasks/"+tk.ID+"/events", "")
 	if evRec.Code != http.StatusOK || !strings.Contains(evRec.Body.String(), `"spec.txt"`) {
 		t.Fatalf("expected media metadata in task events, got %d %s", evRec.Code, evRec.Body.String())
@@ -591,7 +574,6 @@ func TestHTTPSpawnTaskDownwardPermissionClampAndPrivateDeviceToken(t *testing.T)
 		return rec
 	}
 
-	// Create a parent task in "plan" mode and another in "ask" mode.
 	planParentRec := doReq(http.MethodPost, "/api/bots/ops/tasks", "master-secret", `{"prompt":"parent plan","permissionMode":"plan","delivery":"silent"}`)
 	if planParentRec.Code != http.StatusCreated {
 		t.Fatalf("spawn plan parent = %d %s", planParentRec.Code, planParentRec.Body.String())
@@ -603,7 +585,6 @@ func TestHTTPSpawnTaskDownwardPermissionClampAndPrivateDeviceToken(t *testing.T)
 	planWorkerTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops", TaskID: planParent.ID})
 	defer h.RevokeScopedToken(planWorkerTok)
 
-	// Plan worker requesting auto child must be clamped downward to plan.
 	childRec := doReq(http.MethodPost, "/api/bots/ops/tasks", planWorkerTok, `{"prompt":"child attempt","permissionMode":"auto","delivery":"silent"}`)
 	if childRec.Code != http.StatusCreated {
 		t.Fatalf("plan worker spawn child = %d %s", childRec.Code, childRec.Body.String())
@@ -615,7 +596,6 @@ func TestHTTPSpawnTaskDownwardPermissionClampAndPrivateDeviceToken(t *testing.T)
 	}
 	_, _ = h.WaitTask(context.Background(), child.ID)
 
-	// Ask worker requesting auto child must be clamped downward to ask.
 	askParentRec := doReq(http.MethodPost, "/api/bots/ops/tasks", "master-secret", `{"prompt":"parent ask","permissionMode":"ask","delivery":"silent"}`)
 	var askParent state.BotTask
 	_ = json.Unmarshal(askParentRec.Body.Bytes(), &askParent)
@@ -634,7 +614,6 @@ func TestHTTPSpawnTaskDownwardPermissionClampAndPrivateDeviceToken(t *testing.T)
 	}
 	_, _ = h.WaitTask(context.Background(), askChild.ID)
 
-	// Restricted device token (mcp) cannot read/list/spawn tasks for PrivateSessions=true bot.
 	secRec := doReq(http.MethodPost, "/api/bots/secret/tasks", "master-secret", `{"prompt":"secret task","delivery":"silent"}`)
 	var secTask state.BotTask
 	_ = json.Unmarshal(secRec.Body.Bytes(), &secTask)

@@ -32,7 +32,6 @@ func TestStreamlineOutputAndMedia(t *testing.T) {
 		_ = os.MkdirAll(b.Workspace, 0o755)
 	}
 
-	// Minimal valid 1x1 PNG
 	pngBytes := []byte{
 		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
 		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -74,7 +73,6 @@ func TestStreamlineOutputAndMedia(t *testing.T) {
 	h = New(cfg, store, nil, reg)
 	defer h.Close()
 
-	// 1. Explicit send_message renders assistant bubble, while non-identical raw res.Text is kept as collapsible agent_reply.
 	if _, err := h.Send(context.Background(), "alpha", "USE_TOOL", SendOptions{Source: "web"}); err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +89,6 @@ func TestStreamlineOutputAndMedia(t *testing.T) {
 		t.Fatalf("expected path traversal media id rejected")
 	}
 
-	// 1b. Exact duplicate res.Text matching message_user is deduplicated (no redundant agent_reply).
 	if _, err := h.Send(context.Background(), "alpha", "USE_TOOL_DUP", SendOptions{Source: "web"}); err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +97,6 @@ func TestStreamlineOutputAndMedia(t *testing.T) {
 		t.Fatalf("expected duplicate res.Text to be skipped, got %+v", msgs)
 	}
 
-	// 2. Background webhook without send_message stays silent (internal only, no agent_reply).
 	if _, err := h.Send(context.Background(), "alpha", "BG_CHECK", SendOptions{Source: "webhook"}); err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +105,6 @@ func TestStreamlineOutputAndMedia(t *testing.T) {
 		t.Fatalf("expected silent webhook turn (only user/webhook input added), got %d msgs: %+v", len(msgs), msgs)
 	}
 
-	// 3. Direct user turn without send_message stores native res.Text as collapsed agent_reply (not assistant bubble).
 	if _, err := h.Send(context.Background(), "alpha", "DIRECT_CHAT", SendOptions{Source: "web"}); err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +113,6 @@ func TestStreamlineOutputAndMedia(t *testing.T) {
 		t.Fatalf("expected direct turn without message_user to emit agent_reply, got %+v", msgs)
 	}
 
-	// 4. MessageBot records bidirectional bot_out/bot_in on both bots without assistant bubble on beta.
 	if _, err := h.MessageBot(context.Background(), "alpha", "beta", "hello beta", 0); err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +125,6 @@ func TestStreamlineOutputAndMedia(t *testing.T) {
 		t.Fatalf("expected bot_in + bot_out on beta, got %+v err=%v", betaCollab, err)
 	}
 
-	// 5. Outbound file attachment.
 	if err := os.WriteFile(filepath.Join(cfg.Bots[0].Workspace, "report.pdf"), []byte("%PDF-1.4\nhello"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +167,6 @@ func TestSendOutboundMessageBackfillsMeta(t *testing.T) {
 			if _, err := h.SendOutboundMessage(opts.Bot.ID, "final answer", nil); err != nil {
 				return nil, err
 			}
-			// Empty res.Text still triggers metadata backfill on the outbound message.
 			return &harness.TurnResult{
 				DurationMs: 3450,
 				Usage:      harness.Usage{CostUSD: 0.0042, InputTokens: 120, OutputTokens: 30},
@@ -294,7 +286,6 @@ func TestSlashPassthroughCommandsMentionsAndAttachments(t *testing.T) {
 	}, store, msgStore, reg)
 	defer h.Close()
 
-	// Seed an archived session so buildTurnPrompt would normally prepend [System Note: ...] on next turn.
 	if _, err := h.HandleInput(context.Background(), "alpha", "warmup", SendOptions{Source: "web"}); err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +293,6 @@ func TestSlashPassthroughCommandsMentionsAndAttachments(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Slash command prompt must not be prefixed with [System Note: ...]
 	if _, err := h.HandleInput(context.Background(), "alpha", "/compact now", SendOptions{Source: "web"}); err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +300,6 @@ func TestSlashPassthroughCommandsMentionsAndAttachments(t *testing.T) {
 		t.Fatalf("expected slash prompt to pass through verbatim, got %q", gotPrompt)
 	}
 
-	// 2. ListBotCommands merges harness + hub and keeps hub definition for /status
 	cmds, err := h.ListBotCommands(context.Background(), "alpha")
 	if err != nil {
 		t.Fatal(err)
@@ -329,7 +318,6 @@ func TestSlashPassthroughCommandsMentionsAndAttachments(t *testing.T) {
 		t.Fatalf("unexpected commands: %+v", cmds)
 	}
 
-	// 3. ListBotMentions includes beta bot, README.md, _shared/USER.md, skips .git
 	mentions, err := h.ListBotMentions(context.Background(), "alpha", "", 50)
 	if err != nil {
 		t.Fatal(err)
@@ -353,7 +341,6 @@ func TestSlashPassthroughCommandsMentionsAndAttachments(t *testing.T) {
 		t.Fatalf("unexpected mentions: beta=%v readme=%v shared=%v git=%v items=%+v", hasBeta, hasReadme, hasSharedUser, hasGit, mentions)
 	}
 
-	// 4. SaveInboundAttachment + empty text send with MediaIDs
 	att, err := h.SaveInboundAttachment("alpha", "note.txt", []byte("hello world"))
 	if err != nil {
 		t.Fatal(err)
@@ -378,7 +365,6 @@ func TestSlashPassthroughCommandsMentionsAndAttachments(t *testing.T) {
 		t.Fatalf("expected user message to persist attachment media, got %+v", msgs)
 	}
 
-	// 5. @bot shortcut delegates to target bot, while @unknown or @file goes to current bot.
 	resMentionBot, err := h.HandleInput(context.Background(), "alpha", "@beta please check", SendOptions{Source: "web"})
 	if err != nil {
 		t.Fatalf("@beta HandleInput failed: %v", err)
