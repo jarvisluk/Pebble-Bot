@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -481,4 +482,293 @@ func TestBackgroundSourceConsistencyTaskAndRipple(t *testing.T) {
 	if !sawFormalAlert {
 		t.Fatalf("expected explicit send_message assistant bubble on ripple wakeup, got %+v", msgs)
 	}
+}
+
+func TestCloneAttributionOnApprovalsAndQuestions(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	reg := harness.NewRegistry()
+	reg.Register(&questionTestHarness{
+		run: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "ok"}, nil
+		},
+	})
+	bot := config.BotConfig{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "ops"), Harness: "opencode"}
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots:        []config.BotConfig{bot},
+	}
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+
+	rippleClone, err := store.CreateBotTask(state.BotTask{
+		ID:       "tsk_ripple_clone",
+		BotID:    "ops",
+		Kind:     state.TaskKindWorker,
+		Title:    "@parser",
+		Prompt:   "parse logs",
+		Status:   state.TaskStatusRunning,
+		RippleID: "rpl_attr_1",
+		Alias:    "parser",
+		Role:     state.TaskRoleWorker,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	soloTask, err := store.CreateBotTask(state.BotTask{
+		ID:     "tsk_solo_worker",
+		BotID:  "ops",
+		Kind:   state.TaskKindWorker,
+		Title:  "Build Release Bundle",
+		Prompt: "build release",
+		Status: state.TaskStatusRunning,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	subID, evCh := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	drainEvent := func(wantType string) Event {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case ev := <-evCh:
+				if ev.Type == wantType {
+					return ev
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for SSE event %q", wantType)
+			}
+		}
+	}
+
+	// 1. Ripple clone approval hydrates taskAlias, taskTitle, and rippleId.
+	aprDone := make(chan error, 1)
+	go func() {
+		_, aErr := h.RequestApprovalForTask(context.Background(), bot, rippleClone.ID, "local", config.PermissionModeAsk, harness.PermissionRequest{
+			ToolName: "bash",
+			Kind:     "shell",
+			Title:    "Run migration",
+			Summary:  "go test ./...",
+		})
+		aprDone <- aErr
+	}()
+
+	var gotApr PendingApproval
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if items := h.ListApprovals("ops"); len(items) == 1 {
+			gotApr = items[0]
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if gotApr.ID == "" {
+		t.Fatal("expected pending approval for ripple clone")
+	}
+	if gotApr.TaskID != rippleClone.ID || gotApr.TaskAlias != "parser" || gotApr.TaskTitle != "@parser" || gotApr.RippleID != "rpl_attr_1" {
+		t.Fatalf("unexpected ripple clone approval attribution: %+v", gotApr)
+	}
+	rawApr, err := json.Marshal(gotApr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var aprJSON map[string]any
+	if err := json.Unmarshal(rawApr, &aprJSON); err != nil {
+		t.Fatal(err)
+	}
+	if aprJSON["taskAlias"] != "parser" || aprJSON["taskTitle"] != "@parser" || aprJSON["rippleId"] != "rpl_attr_1" {
+		t.Fatalf("unexpected approval JSON attribution: %s", string(rawApr))
+	}
+
+	aprEv := drainEvent("approvals")
+	evPayload, _ := aprEv.Payload.(map[string]any)
+	evItems, _ := evPayload["items"].([]PendingApproval)
+	if len(evItems) != 1 || evItems[0].TaskAlias != "parser" || evItems[0].TaskTitle != "@parser" || evItems[0].RippleID != "rpl_attr_1" {
+		t.Fatalf("expected approvals SSE event with clone attribution, got %+v", aprEv.Payload)
+	}
+
+	taskEvs, err := store.ListBotTaskEvents(rippleClone.ID, 0, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawTaskAttr := false
+	for _, ev := range taskEvs {
+		if ev.EventType == state.TaskEventApproval {
+			if m, ok := ev.Payload.(map[string]any); ok && m["taskAlias"] == "parser" && m["taskTitle"] == "@parser" && m["rippleId"] == "rpl_attr_1" {
+				sawTaskAttr = true
+			}
+		}
+	}
+	if !sawTaskAttr {
+		t.Fatalf("expected task waiting_approval event to carry clone attribution, got %+v", taskEvs)
+	}
+
+	if _, err := h.ReplyApproval(gotApr.ID, "allow_once", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-aprDone; err != nil {
+		t.Fatalf("RequestApprovalForTask failed: %v", err)
+	}
+
+	// 2. Ripple clone question hydrates taskAlias, taskTitle, and rippleId.
+	qDone := make(chan error, 1)
+	go func() {
+		_, qErr := h.AskQuestionForTask(context.Background(), bot, rippleClone.ID, "local", harness.QuestionRequest{
+			Title:  "Pick target branch",
+			Fields: []harness.QuestionField{{Key: "branch", Title: "Branch", Type: "string"}},
+		})
+		qDone <- qErr
+	}()
+
+	var gotQ PendingQuestion
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if items := h.ListQuestions("ops"); len(items) == 1 {
+			gotQ = items[0]
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if gotQ.ID == "" {
+		t.Fatal("expected pending question for ripple clone")
+	}
+	if gotQ.TaskID != rippleClone.ID || gotQ.TaskAlias != "parser" || gotQ.TaskTitle != "@parser" || gotQ.RippleID != "rpl_attr_1" {
+		t.Fatalf("unexpected ripple clone question attribution: %+v", gotQ)
+	}
+	rawQ, err := json.Marshal(gotQ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var qJSON map[string]any
+	if err := json.Unmarshal(rawQ, &qJSON); err != nil {
+		t.Fatal(err)
+	}
+	if qJSON["taskAlias"] != "parser" || qJSON["taskTitle"] != "@parser" || qJSON["rippleId"] != "rpl_attr_1" {
+		t.Fatalf("unexpected question JSON attribution: %s", string(rawQ))
+	}
+
+	qEv := drainEvent("questions")
+	qPayload, _ := qEv.Payload.(map[string]any)
+	qItems, _ := qPayload["items"].([]PendingQuestion)
+	if len(qItems) != 1 || qItems[0].TaskAlias != "parser" || qItems[0].TaskTitle != "@parser" || qItems[0].RippleID != "rpl_attr_1" {
+		t.Fatalf("expected questions SSE event with clone attribution, got %+v", qEv.Payload)
+	}
+
+	if _, err := h.AnswerQuestion(gotQ.ID, map[string]any{"branch": "main"}, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-qDone; err != nil {
+		t.Fatalf("AskQuestionForTask failed: %v", err)
+	}
+
+	// 3. Standalone non-ripple worker task populates TaskTitle and omits empty TaskAlias/RippleID.
+	soloDone := make(chan error, 1)
+	go func() {
+		_, sErr := h.RequestApprovalForTask(context.Background(), bot, soloTask.ID, "", config.PermissionModeAsk, harness.PermissionRequest{
+			ToolName: "write",
+			Title:    "Write manifest",
+		})
+		soloDone <- sErr
+	}()
+
+	var soloApr PendingApproval
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if items := h.ListApprovals("ops"); len(items) == 1 {
+			soloApr = items[0]
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if soloApr.TaskID != soloTask.ID || soloApr.TaskTitle != "Build Release Bundle" || soloApr.TaskAlias != "" || soloApr.RippleID != "" {
+		t.Fatalf("unexpected standalone task approval attribution: %+v", soloApr)
+	}
+	rawSolo, _ := json.Marshal(soloApr)
+	var soloJSON map[string]any
+	_ = json.Unmarshal(rawSolo, &soloJSON)
+	if soloJSON["taskTitle"] != "Build Release Bundle" {
+		t.Fatalf("expected taskTitle in standalone JSON: %s", string(rawSolo))
+	}
+	if _, hasAlias := soloJSON["taskAlias"]; hasAlias {
+		t.Fatalf("expected empty taskAlias omitted from JSON: %s", string(rawSolo))
+	}
+	if _, hasRipple := soloJSON["rippleId"]; hasRipple {
+		t.Fatalf("expected empty rippleId omitted from JSON: %s", string(rawSolo))
+	}
+	if _, err := h.ReplyApproval(soloApr.ID, "allow_once", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-soloDone; err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Main-bot (non-task) prompt leaves all task attribution fields empty and omitted in JSON.
+	mainDone := make(chan error, 1)
+	go func() {
+		_, mErr := h.AskQuestion(context.Background(), bot, harness.QuestionRequest{
+			Title:  "Main bot confirm",
+			Fields: []harness.QuestionField{{Key: "ok", Title: "OK", Type: "boolean"}},
+		})
+		mainDone <- mErr
+	}()
+	var mainQ PendingQuestion
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if items := h.ListQuestions("ops"); len(items) == 1 {
+			mainQ = items[0]
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	rawMain, _ := json.Marshal(mainQ)
+	var mainJSON map[string]any
+	_ = json.Unmarshal(rawMain, &mainJSON)
+	for _, k := range []string{"taskId", "taskAlias", "taskTitle", "rippleId"} {
+		if _, exists := mainJSON[k]; exists {
+			t.Fatalf("expected main-bot question JSON to omit %q, got %s", k, string(rawMain))
+		}
+	}
+	if _, err := h.AnswerQuestion(mainQ.ID, map[string]any{"ok": true}, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-mainDone; err != nil {
+		t.Fatal(err)
+	}
+
+	// 5. Missing/unknown taskID degrades gracefully without error or panic.
+	missingCtx, missingCancel := context.WithCancel(context.Background())
+	missingDone := make(chan error, 1)
+	go func() {
+		_, mErr := h.RequestApprovalForTask(missingCtx, bot, "tsk_does_not_exist", "", config.PermissionModeAsk, harness.PermissionRequest{
+			ToolName: "bash",
+		})
+		missingDone <- mErr
+	}()
+	var missingApr PendingApproval
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if items := h.ListApprovals("ops"); len(items) == 1 {
+			missingApr = items[0]
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if missingApr.TaskID != "tsk_does_not_exist" || missingApr.TaskAlias != "" || missingApr.TaskTitle != "" || missingApr.RippleID != "" {
+		missingCancel()
+		t.Fatalf("expected empty attribution for missing taskID, got %+v", missingApr)
+	}
+	missingCancel()
+	<-missingDone
 }

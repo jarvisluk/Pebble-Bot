@@ -14,12 +14,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
 const (
-	maxRipplePingPongHop = 12
-	defaultWatchdogTick  = 15 * time.Second
+	maxRipplePingPongHop                 = 12
+	defaultWatchdogTick                  = 15 * time.Second
+	defaultRippleCoordWakeCoalesceWindow = 150 * time.Millisecond
 )
 
 var ErrUnlandedWorktreeChanges = errors.New("worktree has unlanded changes")
@@ -652,6 +654,7 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 	doCleanup := req.CleanupWorktrees || req.ForceCleanupWorktrees
 
 	if closing {
+		h.cancelRippleCoordWake(r.ID)
 		members, _ := h.store.ListRippleMembers(r.ID)
 		now := time.Now().UTC().Format(time.RFC3339Nano)
 		for _, m := range members {
@@ -1481,14 +1484,273 @@ func (h *Hub) buildRippleUnreadDigestForMember(r state.Ripple, afterSeq, upToSeq
 	return strings.Join(lines, "\n\n"), deliveredSeq
 }
 
-func (h *Hub) wakeRippleCoordinator(r state.Ripple, latest state.RipplePost) {
-	if h.IsDraining() {
+type pendingCoordWake struct {
+	ripple     state.Ripple
+	latestSeq  int64
+	cancelCh   chan struct{}
+	cancelOnce sync.Once
+}
+
+func (w *pendingCoordWake) cancel() {
+	if w != nil {
+		w.cancelOnce.Do(func() {
+			close(w.cancelCh)
+		})
+	}
+}
+
+type rippleCoordWakeRegistry struct {
+	mu      sync.Mutex
+	pending map[string]*pendingCoordWake
+	flushMu sync.Mutex
+	window  time.Duration
+}
+
+var (
+	rippleCoordCoalescersMu sync.Mutex
+	rippleCoordCoalescers   = make(map[*Hub]*rippleCoordWakeRegistry)
+)
+
+func (h *Hub) rippleCoordWakeReg(create bool) *rippleCoordWakeRegistry {
+	if h == nil {
+		return nil
+	}
+	rippleCoordCoalescersMu.Lock()
+	defer rippleCoordCoalescersMu.Unlock()
+	reg, ok := rippleCoordCoalescers[h]
+	if !ok && create {
+		reg = &rippleCoordWakeRegistry{
+			pending: make(map[string]*pendingCoordWake),
+		}
+		rippleCoordCoalescers[h] = reg
+	}
+	return reg
+}
+
+func (h *Hub) setRippleCoordWakeWindow(d time.Duration) {
+	if h == nil {
 		return
 	}
-	if fresh, found, ferr := h.store.GetRipple(r.ID); ferr == nil && found && fresh.CoordinatorReadSeq > r.CoordinatorReadSeq {
-		r.CoordinatorReadSeq = fresh.CoordinatorReadSeq
+	reg := h.rippleCoordWakeReg(true)
+	reg.mu.Lock()
+	reg.window = d
+	reg.mu.Unlock()
+}
+
+func (h *Hub) maybePruneRippleCoordWakeRegistry(reg *rippleCoordWakeRegistry) {
+	if h == nil || reg == nil {
+		return
 	}
-	digest, deliveredSeq := h.buildRippleUnreadDigestForMember(r, r.CoordinatorReadSeq, latest.Seq, "")
+	rippleCoordCoalescersMu.Lock()
+	defer rippleCoordCoalescersMu.Unlock()
+	if rippleCoordCoalescers[h] != reg {
+		return
+	}
+	reg.mu.Lock()
+	empty := len(reg.pending) == 0 && (reg.window == 0 || h.isClosed())
+	reg.mu.Unlock()
+	if empty {
+		delete(rippleCoordCoalescers, h)
+	}
+}
+
+func (h *Hub) cleanupRippleCoordWakeRegistry() {
+	if h == nil {
+		return
+	}
+	rippleCoordCoalescersMu.Lock()
+	reg := rippleCoordCoalescers[h]
+	delete(rippleCoordCoalescers, h)
+	rippleCoordCoalescersMu.Unlock()
+	if reg == nil {
+		return
+	}
+	reg.mu.Lock()
+	for id, wake := range reg.pending {
+		wake.cancel()
+		delete(reg.pending, id)
+	}
+	reg.mu.Unlock()
+}
+
+func (h *Hub) cancelRippleCoordWake(rippleID string) {
+	rippleID = strings.TrimSpace(rippleID)
+	if h == nil || rippleID == "" {
+		return
+	}
+	reg := h.rippleCoordWakeReg(false)
+	if reg == nil {
+		return
+	}
+	reg.mu.Lock()
+	if wake, ok := reg.pending[rippleID]; ok {
+		wake.cancel()
+		delete(reg.pending, rippleID)
+	}
+	reg.mu.Unlock()
+	h.maybePruneRippleCoordWakeRegistry(reg)
+}
+
+func (h *Hub) isBotLaneBusyOrQueued(botID string) bool {
+	if h == nil || strings.TrimSpace(botID) == "" {
+		return false
+	}
+	h.lanesMu.RLock()
+	lane := h.lanes[botID]
+	h.lanesMu.RUnlock()
+	if lane == nil {
+		return false
+	}
+	return lane.busy.Load() || lane.queued.Load() > 0
+}
+
+func (h *Hub) wakeRippleCoordinator(r state.Ripple, latest state.RipplePost) {
+	if h == nil || h.isClosed() || h.IsDraining() || h.store == nil {
+		return
+	}
+	if strings.TrimSpace(r.ID) == "" {
+		return
+	}
+	if h.bgCtx == nil {
+		h.flushRippleCoordinatorWake(r, latest.Seq)
+		return
+	}
+
+	reg := h.rippleCoordWakeReg(true)
+	reg.mu.Lock()
+	if existing, ok := reg.pending[r.ID]; ok {
+		if latest.Seq > existing.latestSeq {
+			existing.latestSeq = latest.Seq
+		}
+		if r.CoordinatorReadSeq > existing.ripple.CoordinatorReadSeq {
+			existing.ripple.CoordinatorReadSeq = r.CoordinatorReadSeq
+		}
+		if strings.TrimSpace(r.BotID) != "" {
+			existing.ripple.BotID = r.BotID
+		}
+		if strings.TrimSpace(r.Title) != "" {
+			existing.ripple.Title = r.Title
+		}
+		reg.mu.Unlock()
+		return
+	}
+	wake := &pendingCoordWake{
+		ripple:    r,
+		latestSeq: latest.Seq,
+		cancelCh:  make(chan struct{}),
+	}
+	reg.pending[r.ID] = wake
+	delay := reg.window
+	if delay <= 0 {
+		delay = defaultRippleCoordWakeCoalesceWindow
+	}
+	reg.mu.Unlock()
+
+	if !h.GoBackground(func() {
+		h.runPendingCoordWake(reg, r.ID, wake, delay)
+	}) {
+		reg.mu.Lock()
+		if reg.pending[r.ID] == wake {
+			delete(reg.pending, r.ID)
+		}
+		reg.mu.Unlock()
+		wake.cancel()
+		h.maybePruneRippleCoordWakeRegistry(reg)
+	}
+}
+
+func (h *Hub) runPendingCoordWake(reg *rippleCoordWakeRegistry, rippleID string, wake *pendingCoordWake, delay time.Duration) {
+	defer h.maybePruneRippleCoordWakeRegistry(reg)
+
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-h.bgCtx.Done():
+			reg.mu.Lock()
+			if reg.pending[rippleID] == wake {
+				delete(reg.pending, rippleID)
+			}
+			reg.mu.Unlock()
+			return
+		case <-wake.cancelCh:
+			reg.mu.Lock()
+			if reg.pending[rippleID] == wake {
+				delete(reg.pending, rippleID)
+			}
+			reg.mu.Unlock()
+			return
+		case <-timer.C:
+		}
+
+		if h.isClosed() || h.IsDraining() {
+			reg.mu.Lock()
+			if reg.pending[rippleID] == wake {
+				delete(reg.pending, rippleID)
+			}
+			reg.mu.Unlock()
+			return
+		}
+
+		reg.mu.Lock()
+		if reg.pending[rippleID] != wake {
+			reg.mu.Unlock()
+			return
+		}
+		botID := wake.ripple.BotID
+		reg.mu.Unlock()
+
+		// While the coordinator's bot lane is busy or has queued turns, keep coalescing
+		// additional @coordinator / alert posts into the same pending flush.
+		if h.isBotLaneBusyOrQueued(botID) {
+			timer.Reset(delay)
+			continue
+		}
+
+		reg.mu.Lock()
+		if reg.pending[rippleID] != wake {
+			reg.mu.Unlock()
+			return
+		}
+		r := wake.ripple
+		targetSeq := wake.latestSeq
+		delete(reg.pending, rippleID)
+		reg.mu.Unlock()
+
+		reg.flushMu.Lock()
+		h.flushRippleCoordinatorWake(r, targetSeq)
+		reg.flushMu.Unlock()
+		return
+	}
+}
+
+func (h *Hub) flushRippleCoordinatorWake(r state.Ripple, latestSeq int64) {
+	if h == nil || h.isClosed() || h.IsDraining() || h.store == nil {
+		return
+	}
+	if fresh, found, ferr := h.store.GetRipple(r.ID); ferr == nil && found {
+		if state.IsRippleTerminalStatus(fresh.Status) {
+			return
+		}
+		if fresh.CoordinatorReadSeq > r.CoordinatorReadSeq {
+			r.CoordinatorReadSeq = fresh.CoordinatorReadSeq
+		}
+		if strings.TrimSpace(fresh.Title) != "" {
+			r.Title = fresh.Title
+		}
+	}
+	upToSeq := latestSeq
+	if head, err := h.store.LatestRipplePost(r.ID); err == nil && head != nil && head.Seq > upToSeq {
+		upToSeq = head.Seq
+	}
+	if upToSeq > 0 && r.CoordinatorReadSeq >= upToSeq {
+		return
+	}
+	digest, deliveredSeq := h.buildRippleUnreadDigestForMember(r, r.CoordinatorReadSeq, upToSeq, "")
+	if upToSeq > 0 && deliveredSeq == 0 {
+		return
+	}
 	coordinatorPrompt := fmt.Sprintf(
 		"%s\n\n[Coordinator Reminder: You are coordinating Ripple %s (%s). Review board updates, inspect diffs (`pebble ripple diff --id %s --alias <worker>`), delegate follow-ups or verification on the board (`pebble ripple post --id %s --body \"...\"`), land verified worktrees (`pebble ripple land --id %s --alias <worker> --remove-worktree`), and close the Ripple (`pebble ripple close --id %s --cleanup-worktrees`) before reporting to the user via `send_message`.]",
 		digest, r.ID, r.Title, r.ID, r.ID, r.ID, r.ID,
@@ -1965,6 +2227,7 @@ func (h *Hub) startRippleWatchdog() {
 	h.bgWG.Add(1)
 	go func() {
 		defer h.bgWG.Done()
+		defer h.cleanupRippleCoordWakeRegistry()
 		ticker := time.NewTicker(defaultWatchdogTick)
 		defer ticker.Stop()
 		for {
@@ -2081,6 +2344,7 @@ func (h *Hub) cleanupBotRipplesAndWorktrees(botID, botWorkspace string) {
 					_ = h.store.UpdateRipple(r)
 				}
 			}
+			h.cancelRippleCoordWake(r.ID)
 			h.rippleMu.Lock()
 			delete(h.rippleStallNotified, r.ID)
 			h.rippleMu.Unlock()
