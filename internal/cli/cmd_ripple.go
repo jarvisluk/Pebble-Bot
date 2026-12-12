@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"strings"
@@ -26,7 +27,11 @@ func runRippleCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 		goal := fs.String("goal", "", "Ripple goal description")
 		goalFile := fs.String("goal-file", "", "path to file containing goal")
 		workdir := fs.String("workdir", "", "project working directory for this Ripple")
-		targetBranch := fs.String("target-branch", "", "integration git branch for landing member worktrees without touching the main working tree")
+		device := fs.String("device", "", "optional target device ID (default local, or inherited from bot project focus)")
+		projectID := fs.String("project", "", "optional synced project ID")
+		workspaceID := fs.String("workspace-id", "", "optional workspace ID on the target device")
+		targetBranch := fs.String("target-branch", "", "integration git branch for landing member worktrees (auto-generated as pebble/<slug>-<id> on git repos unless --land-to-main is set)")
+		landToMain := fs.Bool("land-to-main", false, "land verified worker edits onto the main checkout instead of auto-creating an integration branch")
 		setupCmd := fs.String("setup-cmd", "", "optional shell command to bootstrap fresh member worktrees")
 		maxTurns := fs.Int("max-turns", 0, "optional max turns budget across members")
 		stallSec := fs.Int("stall-sec", 0, "optional idle watchdog threshold in seconds")
@@ -52,7 +57,11 @@ func runRippleCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 			Title:           *title,
 			Goal:            gText,
 			Workdir:         *workdir,
+			DeviceID:        *device,
+			ProjectID:       *projectID,
+			WorkspaceID:     *workspaceID,
 			TargetBranch:    *targetBranch,
+			LandToMain:      *landToMain,
 			SetupCmd:        *setupCmd,
 			MaxTurns:        *maxTurns,
 			StallTimeoutSec: *stallSec,
@@ -112,8 +121,10 @@ func runRippleCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 		fs.Var(&slices, "slice", "per-member slice task (repeatable; spawns <alias>-1..<alias>-K)")
 		harnessName := fs.String("harness", "", "optional harness override")
 		model := fs.String("model", "", "optional model override")
-		isolation := fs.String("isolation", "", "workspace isolation (current|worktree|temp_dir)")
-		noDirty := fs.Bool("no-dirty", false, "do not copy uncommitted main workspace changes into worktree")
+		isolation := fs.String("isolation", "", "workspace isolation (current|worktree|temp_dir; workers default to worktree on git repos)")
+		includeDirtyFlag := fs.Bool("include-dirty", false, "copy uncommitted main workspace changes into worker worktree (default false: starts from clean HEAD)")
+		noDirty := fs.Bool("no-dirty", false, "do not copy uncommitted main workspace changes into worktree (default behavior)")
+		branch := fs.String("branch", "", "optional custom Git branch name for a single worker worktree")
 		workdir := fs.String("workdir", "", "optional working directory")
 		setupCmd := fs.String("setup-cmd", "", "optional shell command to bootstrap fresh worktrees")
 		device := fs.String("device", "", "optional target device ID (default local)")
@@ -140,6 +151,13 @@ func runRippleCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 		if *noDirty {
 			v := false
 			includeDirty = &v
+		} else {
+			fs.Visit(func(f *flag.Flag) {
+				if f.Name == "include-dirty" {
+					v := *includeDirtyFlag
+					includeDirty = &v
+				}
+			})
 		}
 		c := resolveClient(co, cwd)
 		body, err := c.AddRippleMembers(ctx, pebbleapi.RippleAddMembersRequest{
@@ -159,6 +177,7 @@ func runRippleCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 			WorkspaceID:    *workspaceID,
 			ProjectID:      *projectID,
 			FromRef:        *fromRef,
+			Branch:         *branch,
 			PermissionMode: *permMode,
 			ForkFrom:       *forkFrom,
 			TimeoutSec:     *timeout,

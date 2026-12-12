@@ -212,7 +212,7 @@ func (h *OpenCodeHarness) needsIsolatedServer(opts RunOptions) bool {
 	if h.external != "" {
 		return false
 	}
-	return opts.Ephemeral || opts.NoPool || opts.SkipWorkspaceWrites || isExternalWorkspace(opts)
+	return opts.Ephemeral || opts.NoPool || opts.SkipWorkspaceWrites || isExternalWorkspace(opts) || strings.TrimSpace(opts.SystemPromptAppend) != ""
 }
 
 func opencodeTaskIDFromOpts(opts RunOptions) string {

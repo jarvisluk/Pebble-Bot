@@ -130,6 +130,10 @@ type AgentStartRequest struct {
 	SessionID          string             `json:"sessionId,omitempty"`
 	Workdir            string             `json:"workdir,omitempty"`
 	WorkspaceID        string             `json:"workspaceId,omitempty"`
+	Isolation          string             `json:"isolation,omitempty"`
+	WorktreePath       string             `json:"worktreePath,omitempty"`
+	WorktreeBranch     string             `json:"worktreeBranch,omitempty"`
+	BaseRef            string             `json:"baseRef,omitempty"`
 	Prompt             string             `json:"prompt"`
 	ContextSummary     string             `json:"contextSummary,omitempty"`
 	SystemPromptAppend string             `json:"systemPromptAppend,omitempty"`
@@ -173,9 +177,10 @@ type AgentEvent struct {
 	Text        string         `json:"text,omitempty"`
 	SessionID   string         `json:"sessionId,omitempty"`
 	Tools       []string       `json:"tools,omitempty"`
-	DurationMs  int64          `json:"durationMs,omitempty"`
-	Usage       *harness.Usage `json:"usage,omitempty"`
-	Error       string         `json:"error,omitempty"`
+	DurationMs    int64          `json:"durationMs,omitempty"`
+	Usage         *harness.Usage `json:"usage,omitempty"`
+	CheckpointRef string         `json:"checkpointRef,omitempty"`
+	Error         string         `json:"error,omitempty"`
 }
 
 type AgentApprovalRequest struct {
@@ -536,7 +541,7 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 		OK:              true,
 		NodeID:          nodeID,
 		ProtocolVersion: protocol.CurrentProtocol,
-		Capabilities:    protocol.NormalizeCapabilities([]string{protocol.CapNodeWS, protocol.CapNodeAgentExec, protocol.CapNodeWorkspaces, protocol.CapNodeProjectSync}),
+		Capabilities:    protocol.NormalizeCapabilities([]string{protocol.CapNodeWS, protocol.CapNodeAgentExec, protocol.CapNodeWorkspaces, protocol.CapNodeProjectSync, protocol.CapNodeWorktrees}),
 		GracePeriodSec:  graceSec,
 	}); err != nil {
 		r.requeuePendingPromptFrames(nodeID, pendingPrompts)

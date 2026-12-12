@@ -21,6 +21,7 @@ interface NetworkTabProps {
   onToast: (msg: string) => void;
   onConfirm: (opts: ConfirmOptions) => void;
   onOpenDesktopTarget: (target: string) => void;
+  onClusterJoined?: () => Promise<void> | void;
 }
 
 export const NetworkTab: React.FC<NetworkTabProps> = ({
@@ -31,6 +32,7 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
   onToast,
   onConfirm,
   onOpenDesktopTarget,
+  onClusterJoined,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
 
@@ -301,6 +303,7 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
         onToast={onToast}
         onConfirm={onConfirm}
         onOpenDesktopTarget={onOpenDesktopTarget}
+        onClusterJoined={onClusterJoined}
       />
       {localNode && (
         <section className="set-card" id="localNodeBox">

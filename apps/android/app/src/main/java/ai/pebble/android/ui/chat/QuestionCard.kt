@@ -32,7 +32,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.PendingQuestion
 import ai.pebble.android.data.QuestionField
@@ -141,6 +140,7 @@ fun QuestionCardView(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
                     text = question.title?.takeIf { it.isNotEmpty() } ?: store.t("questionTitle"),
@@ -157,6 +157,15 @@ fun QuestionCardView(
                     bg = p.s1,
                     fg = p.busy,
                 )
+            }
+
+            cloneAttributionBadgeText(
+                taskAlias = question.taskAlias,
+                taskTitle = question.taskTitle,
+                taskId = question.taskId,
+                translate = store::t,
+            )?.let { badge ->
+                CloneAttributionPill(text = badge)
             }
 
             question.fields.forEach { f ->

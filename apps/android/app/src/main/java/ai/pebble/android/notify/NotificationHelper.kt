@@ -110,6 +110,7 @@ object NotificationHelper {
         botName: String,
         statusText: String,
         stepCount: Int,
+        showInterruptAction: Boolean = true,
         botAvatar: String? = null,
         botColor: String? = null,
         botIndex: Int = -1,
@@ -134,6 +135,10 @@ object NotificationHelper {
             .setProgress(0, 0, true)
             .setContentIntent(openIntent)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+        if (showInterruptAction) {
+            val interruptIntent = interruptBotPendingIntent(context, botId, "int:$botId".hashCode())
+            builder.addAction(0, L.t("notifInterrupt"), interruptIntent)
+        }
         if (recentTrail.isNotEmpty()) {
             val recentLine = L.t("notifRecentTools", mapOf("tools" to recentTrail))
             builder.setStyle(NotificationCompat.BigTextStyle().bigText("$statusText\n$recentLine"))

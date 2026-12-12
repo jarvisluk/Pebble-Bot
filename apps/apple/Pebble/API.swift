@@ -14,6 +14,8 @@ struct HubError: LocalizedError, Equatable {
     var conflicts: [String]? = nil
     var files: [String]? = nil
     var branch: String? = nil
+    var ownerClientId: String? = nil
+    var ownerClientName: String? = nil
     var isUnsupportedCapability: Bool {
         status == 404 || status == 405 || status == 501 || code == "capability_unsupported"
     }
@@ -39,6 +41,10 @@ struct HubError: LocalizedError, Equatable {
             .filter { !$0.isEmpty }
         let rawBranch = (obj?["branch"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let branch = (rawBranch?.isEmpty == false) ? rawBranch : nil
+        let rawOwnerId = (obj?["ownerClientId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ownerClientId = (rawOwnerId?.isEmpty == false) ? rawOwnerId : nil
+        let rawOwnerName = (obj?["ownerClientName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ownerClientName = (rawOwnerName?.isEmpty == false) ? rawOwnerName : nil
         let effectiveCode: String = {
             if !rawCode.isEmpty { return rawCode }
             if status == 409, let conflicts, !conflicts.isEmpty {
@@ -52,13 +58,21 @@ struct HubError: LocalizedError, Equatable {
             code: effectiveCode,
             conflicts: (conflicts?.isEmpty == false) ? conflicts : nil,
             files: (files?.isEmpty == false) ? files : nil,
-            branch: branch
+            branch: branch,
+            ownerClientId: ownerClientId,
+            ownerClientName: ownerClientName
         )
     }
 }
 
 func errText(_ error: Error, _ fallback: String) -> String {
     if let e = error as? HubError {
+        if e.code == "control_held" {
+            if let owner = e.ownerClientName?.trimmingCharacters(in: .whitespacesAndNewlines), !owner.isEmpty {
+                return L.t("deskControlHeldBy", ["name": owner])
+            }
+            return L.t("deskControlHeld")
+        }
         if !e.code.isEmpty, let i18nKey = DesktopV2ErrorMapper.i18nKey(for: e.code) {
             let localized = L.t(i18nKey)
             if localized != i18nKey { return localized }
@@ -438,12 +452,7 @@ struct APIClient {
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }
         if !(200..<300).contains(code) {
-            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            throw HubError(
-                message: (obj?["error"] as? String) ?? "HTTP \(code)",
-                status: code,
-                code: (obj?["code"] as? String) ?? ""
-            )
+            throw HubError.fromHTTPResponse(status: code, data: data)
         }
         return data
     }
@@ -518,6 +527,14 @@ struct APIClient {
         comps.queryItems = items
         let qs = comps.percentEncodedQuery.map { "?\($0)" } ?? ""
         return try await call("/api/projects/\(enc(id))/diff\(qs)", timeout: 90)
+    }
+
+    func previewClusterJoin(_ request: ClusterJoinPreviewRequest) async throws -> ClusterJoinPreviewResponse {
+        try await callEncodable("/api/cluster/join/preview", method: "POST", body: request, timeout: 45)
+    }
+
+    func executeClusterJoin(_ request: ClusterJoinRequest) async throws -> ClusterJoinResponse {
+        try await callEncodable("/api/cluster/join", method: "POST", body: request, timeout: 120)
     }
 }
 

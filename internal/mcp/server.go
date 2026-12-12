@@ -874,14 +874,26 @@ func toolDefinitions() []map[string]any {
 						"type":        "string",
 						"description": "Optional authorized workspace ID on a remote device node.",
 					},
+					"projectId": map[string]any{
+						"type":        "string",
+						"description": "Optional synced project ID.",
+					},
+					"fromRef": map[string]any{
+						"type":        "string",
+						"description": "Optional starting Git ref for worktree handoff (e.g. refs/nodes/<node>/heads/<branch>).",
+					},
+					"branch": map[string]any{
+						"type":        "string",
+						"description": "Optional custom Git branch name for isolated worktree (defaults to pebble/<slug>-<id>).",
+					},
 					"isolation": map[string]any{
 						"type":        "string",
 						"enum":        []string{"current", "worktree", "temp_dir"},
-						"description": "Optional code isolation mode for local worker tasks (current, worktree, or temp_dir).",
+						"description": "Optional code isolation mode for local or remote worker tasks (current, worktree, or temp_dir; external Git repos default to worktree).",
 					},
 					"includeDirty": map[string]any{
 						"type":        "boolean",
-						"description": "Optional. Copy uncommitted main workspace changes into a fresh worktree (default true).",
+						"description": "Optional. Copy uncommitted main workspace changes into a fresh worktree (default false: starts from clean HEAD).",
 					},
 					"setupCmd": map[string]any{
 						"type":        "string",
@@ -1029,7 +1041,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "task_land",
-			"description": "Apply a BotTask's isolated worktree changes into its target branch or main workspace with conflict checking.",
+			"description": "Land a BotTask's isolated worktree changes (by default commits onto the task's preserved branch or Ripple integration branch without dirtying the project root; set landToMain=true to apply onto the main checkout).",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1039,7 +1051,15 @@ func toolDefinitions() []map[string]any {
 					},
 					"removeWorktree": map[string]any{
 						"type":        "boolean",
-						"description": "Remove the isolated worktree and branch after landing cleanly (default false; set true when no follow-up turns are needed).",
+						"description": "Remove the temporary worktree directory after landing cleanly (default false; preserves the delivered branch on standalone tasks).",
+					},
+					"landToMain": map[string]any{
+						"type":        "boolean",
+						"description": "Apply standalone task changes onto the main project checkout instead of committing on the task's preserved branch (default false).",
+					},
+					"commitMessage": map[string]any{
+						"type":        "string",
+						"description": "Optional commit message when committing changes onto the task or target branch.",
 					},
 				},
 				"required": []string{"taskId"},
@@ -1127,7 +1147,11 @@ func toolDefinitions() []map[string]any {
 					"title":           map[string]any{"type": "string", "description": "Short descriptive title for the Ripple (required if goal is omitted)."},
 					"goal":            map[string]any{"type": "string", "description": "Overall goal and acceptance criteria (required if title is omitted)."},
 					"workdir":         map[string]any{"type": "string", "description": "Optional project working directory inherited by members."},
-					"targetBranch":    map[string]any{"type": "string", "description": "Optional integration git branch for landing member worktrees without touching the main working tree."},
+					"deviceId":        map[string]any{"type": "string", "description": "Optional execution device ID inherited by members (default local, or inherited from bot projectTarget)."},
+					"projectId":       map[string]any{"type": "string", "description": "Optional synced project ID inherited by members."},
+					"workspaceId":     map[string]any{"type": "string", "description": "Optional workspace ID on the target device inherited by members."},
+					"targetBranch":    map[string]any{"type": "string", "description": "Optional integration git branch for landing member worktrees (auto-created as pebble/<slug>-<id> on local and remote git repos unless landToMain=true)."},
+					"landToMain":      map[string]any{"type": "boolean", "description": "Land verified worker edits directly onto the main checkout instead of auto-creating an integration branch (default false)."},
 					"setupCmd":        map[string]any{"type": "string", "description": "Optional shell command to bootstrap newly created member worktrees."},
 					"maxTurns":        map[string]any{"type": "integer", "description": "Optional total turn budget across members (default 80)."},
 					"stallTimeoutSec": map[string]any{"type": "integer", "description": "Optional stall watchdog threshold in seconds (default 60)."},
@@ -1190,11 +1214,14 @@ func toolDefinitions() []map[string]any {
 					"harness":        map[string]any{"type": "string"},
 					"model":          map[string]any{"type": "string"},
 					"isolation":      map[string]any{"type": "string", "enum": []string{"current", "worktree", "temp_dir"}},
-					"includeDirty":   map[string]any{"type": "boolean"},
+					"includeDirty":   map[string]any{"type": "boolean", "description": "Copy uncommitted main workspace changes into worker worktree (default false: starts from clean HEAD)."},
 					"workdir":        map[string]any{"type": "string"},
 					"setupCmd":       map[string]any{"type": "string", "description": "Optional shell command to bootstrap fresh worktrees (defaults to Ripple setupCmd)."},
 					"deviceId":       map[string]any{"type": "string"},
 					"workspaceId":    map[string]any{"type": "string"},
+					"projectId":      map[string]any{"type": "string", "description": "Optional synced project ID."},
+					"fromRef":        map[string]any{"type": "string", "description": "Optional starting Git ref for worktree handoff."},
+					"branch":         map[string]any{"type": "string", "description": "Optional custom Git branch name for a single worker worktree."},
 					"permissionMode": map[string]any{"type": "string", "enum": []string{"auto", "ask", "plan"}},
 					"forkFrom":       map[string]any{"type": "string"},
 					"timeoutSec":     map[string]any{"type": "integer"},
@@ -1618,6 +1645,9 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Kind           string   `json:"kind"`
 			DeviceID       string   `json:"deviceId"`
 			WorkspaceID    string   `json:"workspaceId"`
+			ProjectID      string   `json:"projectId"`
+			FromRef        string   `json:"fromRef"`
+			Branch         string   `json:"branch"`
 			Isolation      string   `json:"isolation"`
 			IncludeDirty   *bool    `json:"includeDirty"`
 			SetupCmd       string   `json:"setupCmd"`
@@ -1640,6 +1670,9 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Kind:           args.Kind,
 			DeviceID:       args.DeviceID,
 			WorkspaceID:    args.WorkspaceID,
+			ProjectID:      args.ProjectID,
+			FromRef:        args.FromRef,
+			Branch:         args.Branch,
 			Isolation:      args.Isolation,
 			IncludeDirty:   args.IncludeDirty,
 			SetupCmd:       args.SetupCmd,
@@ -1753,11 +1786,17 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		var args struct {
 			TaskID         string `json:"taskId"`
 			RemoveWorktree bool   `json:"removeWorktree"`
+			LandToMain     bool   `json:"landToMain"`
+			CommitMessage  string `json:"commitMessage"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return "taskId is required", true
 		}
-		body, err := s.client.TaskLand(ctx, args.TaskID, args.RemoveWorktree)
+		body, err := s.client.TaskLandWithOptions(ctx, args.TaskID, pebbleapi.TaskLandOptions{
+			RemoveWorktree: args.RemoveWorktree,
+			LandToMain:     args.LandToMain,
+			CommitMessage:  args.CommitMessage,
+		})
 		if err != nil {
 			return formatToolError(err), true
 		}
@@ -1831,7 +1870,11 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Title           string `json:"title"`
 			Goal            string `json:"goal"`
 			Workdir         string `json:"workdir"`
+			DeviceID        string `json:"deviceId"`
+			ProjectID       string `json:"projectId"`
+			WorkspaceID     string `json:"workspaceId"`
 			TargetBranch    string `json:"targetBranch"`
+			LandToMain      bool   `json:"landToMain"`
 			SetupCmd        string `json:"setupCmd"`
 			MaxTurns        int    `json:"maxTurns"`
 			StallTimeoutSec int    `json:"stallTimeoutSec"`
@@ -1848,7 +1891,11 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Title:           args.Title,
 			Goal:            args.Goal,
 			Workdir:         args.Workdir,
+			DeviceID:        args.DeviceID,
+			ProjectID:       args.ProjectID,
+			WorkspaceID:     args.WorkspaceID,
 			TargetBranch:    args.TargetBranch,
+			LandToMain:      args.LandToMain,
 			SetupCmd:        args.SetupCmd,
 			MaxTurns:        args.MaxTurns,
 			StallTimeoutSec: args.StallTimeoutSec,
@@ -1944,6 +1991,9 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			SetupCmd       string   `json:"setupCmd"`
 			DeviceID       string   `json:"deviceId"`
 			WorkspaceID    string   `json:"workspaceId"`
+			ProjectID      string   `json:"projectId"`
+			FromRef        string   `json:"fromRef"`
+			Branch         string   `json:"branch"`
 			PermissionMode string   `json:"permissionMode"`
 			ForkFrom       string   `json:"forkFrom"`
 			TimeoutSec     int      `json:"timeoutSec"`
@@ -1966,6 +2016,9 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			SetupCmd:       args.SetupCmd,
 			DeviceID:       args.DeviceID,
 			WorkspaceID:    args.WorkspaceID,
+			ProjectID:      args.ProjectID,
+			FromRef:        args.FromRef,
+			Branch:         args.Branch,
 			PermissionMode: args.PermissionMode,
 			ForkFrom:       args.ForkFrom,
 			TimeoutSec:     args.TimeoutSec,

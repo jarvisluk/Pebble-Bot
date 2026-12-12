@@ -329,6 +329,36 @@ func readPlatformInstructions(path string) string {
 	return strings.TrimSpace(string(raw))
 }
 
+// prependFirstTurnSystemPrompt injects opts.SystemPromptAppend into opts.Prompt
+// on the first turn of a session for harnesses without a dedicated system-prompt
+// append flag or instruction-file channel.
+func prependFirstTurnSystemPrompt(opts RunOptions) RunOptions {
+	if opts.isTextOnly() {
+		return opts
+	}
+	if !opts.Ephemeral && strings.TrimSpace(opts.SessionID) != "" {
+		return opts
+	}
+	if _, _, isSlash := ParseSlashCommand(opts.Prompt); isSlash {
+		return opts
+	}
+	inst := strings.TrimSpace(opts.SystemPromptAppend)
+	if inst == "" {
+		return opts
+	}
+	const prefix = "[Pebble Platform Instructions]\n"
+	const suffix = "\n[/Pebble Platform Instructions]"
+	if strings.Contains(opts.Prompt, prefix) {
+		return opts
+	}
+	if strings.TrimSpace(opts.Prompt) == "" {
+		opts.Prompt = prefix + inst + suffix
+	} else {
+		opts.Prompt = prefix + inst + suffix + "\n\n" + opts.Prompt
+	}
+	return opts
+}
+
 func splitProviderModel(raw string) (provider, model string) {
 	s := strings.TrimSpace(raw)
 	if s == "" {

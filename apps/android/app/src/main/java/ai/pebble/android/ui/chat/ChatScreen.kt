@@ -1,5 +1,21 @@
 package ai.pebble.android.ui.chat
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import ai.pebble.android.data.HistoryHit
+import kotlinx.coroutines.CancellationException
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -123,6 +139,69 @@ fun ChatScreen(
         entries
     }
 
+    val haptic = LocalHapticFeedback.current
+    val focusManager = LocalFocusManager.current
+
+    // In-chat search.
+    var searchActive by remember(botId) { mutableStateOf(false) }
+    var searchQuery by remember(botId) { mutableStateOf("") }
+    var searchStatus by remember(botId) { mutableStateOf<ChatSearchStatus>(ChatSearchStatus.Idle) }
+    var searchRawHits by remember(botId) { mutableStateOf<List<HistoryHit>>(emptyList()) }
+    var searchCurrent by remember(botId) { mutableIntStateOf(-1) }
+    var searchListVisible by remember(botId) { mutableStateOf(true) }
+    var flashEntryId by remember(botId) { mutableStateOf<String?>(null) }
+    val flashAlpha = remember(botId) { Animatable(0f) }
+    val entryIndexById = remember(timelineEntries) { timelineIndexByMessageId(timelineEntries) }
+    val searchHits = remember(searchRawHits, entryIndexById) { annotateHits(searchRawHits, entryIndexById) }
+    val searchPosition = remember(searchHits, searchCurrent) { hitPosition(searchHits, searchCurrent) }
+
+    LaunchedEffect(botId, searchActive, searchQuery) {
+        val q = searchQuery.trim()
+        searchCurrent = -1
+        if (!searchActive || q.isEmpty()) {
+            searchRawHits = emptyList()
+            searchStatus = ChatSearchStatus.Idle
+            return@LaunchedEffect
+        }
+        searchStatus = ChatSearchStatus.Loading
+        delay(CHAT_SEARCH_DEBOUNCE_MS)
+        try {
+            val hits = store.searchHistory(botId, q)
+            searchRawHits = hits
+            searchStatus = ChatSearchStatus.Done
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            searchRawHits = emptyList()
+            searchStatus = ChatSearchStatus.Failed
+        }
+    }
+
+    // Jump to latest.
+    val entryIndexByKey = remember(timelineEntries) {
+        HashMap<String, Int>(timelineEntries.size * 2).apply { timelineEntries.forEachIndexed { i, e -> put(e.id, i) } }
+    }
+    val lastEntryIndex = timelineEntries.lastIndex
+    val entriesBelow by remember(listState, entryIndexByKey, lastEntryIndex) {
+        derivedStateOf {
+            entriesBelowViewport(
+                visibleKeys = listState.layoutInfo.visibleItemsInfo.map { it.key },
+                entryIndexByKey = entryIndexByKey,
+                lastEntryIndex = lastEntryIndex,
+            )
+        }
+    }
+    var newBaseline by remember(botId) { mutableStateOf<Set<String>?>(null) }
+    val awayFromLatest = entriesBelow > 0
+    LaunchedEffect(botId, awayFromLatest) {
+        newBaseline = if (awayFromLatest) {
+            store.msgs[botId].orEmpty().mapNotNullTo(HashSet()) { it.id.takeIf(String::isNotEmpty) }
+        } else {
+            null
+        }
+    }
+    val newCount = if (awayFromLatest) countNewSince(newBaseline, messages) else 0
+
     LaunchedEffect(botId) {
         store.setActiveChat(botId)
         runCatching { store.loadMessages(botId) }
@@ -160,6 +239,7 @@ fun ChatScreen(
         botApprovals.size,
         botQuestions.size,
         bot?.isBusy,
+        bot?.queued,
         scrollRequest?.seq,
         userSendSeq,
     ) {
@@ -313,6 +393,75 @@ fun ChatScreen(
         }
     }
 
+    fun closeSearch() {
+        searchActive = false
+        searchQuery = ""
+        searchRawHits = emptyList()
+        searchStatus = ChatSearchStatus.Idle
+        searchCurrent = -1
+        searchListVisible = true
+        flashEntryId = null
+        scope.launch { flashAlpha.snapTo(0f) }
+        focusManager.clearFocus()
+    }
+
+    fun jumpToHit(i: Int) {
+        val target = searchHits.getOrNull(i) ?: return
+        val entryIdx = target.entryIndex ?: return
+        val entry = timelineEntries.getOrNull(entryIdx) ?: return
+        searchCurrent = i
+        searchListVisible = false
+        focusManager.clearFocus()
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        val live = if (bot?.compacting == true) null else store.liveTurns[botId]
+        val liveIdx = live?.let {
+            findLiveTurnInsertIndex(
+                entries = timelineEntries,
+                sessionId = it.sessionId,
+                turn = it.turn,
+                queuedCount = (bot?.queued ?: 0).coerceAtLeast(0),
+                liveStartedAtMs = it.startedAt,
+            )
+        }
+        val lazyIdx = lazyIndexForEntry(entryIdx, liveIdx, timelineEntries.size)
+        scope.launch {
+            var expanded = false
+            if (entry is TimelineEntry.Message && entry.msg.role == "agent_reply" && store.expandedReplyKeys[entry.msg.id] != true) {
+                store.expandedReplyKeys[entry.msg.id] = true
+                expanded = true
+            }
+            flashEntryId = entry.id
+            flashAlpha.snapTo(0f)
+            runCatching { listState.animateScrollToItem(lazyIdx) }
+            if (expanded) delay(260) else withFrameNanos { }
+            val info = listState.layoutInfo
+            info.visibleItemsInfo.firstOrNull { it.index == lazyIdx }?.let { item ->
+                val visibleEnd = info.viewportEndOffset - composerHeightPx
+                val center = (info.viewportStartOffset + visibleEnd) / 2
+                val delta = (item.offset + item.size / 2) - center
+                if (delta != 0) runCatching { listState.animateScrollBy(delta.toFloat()) }
+            }
+            flashAlpha.snapTo(1f)
+            flashAlpha.animateTo(0f, tween(durationMillis = 1600, easing = LinearEasing))
+        }
+    }
+
+    fun stepSearch(older: Boolean) {
+        val next = stepHit(searchHits, searchCurrent, older)
+        if (next >= 0) jumpToHit(next)
+    }
+
+    fun jumpToLatest() {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        newBaseline = null
+        scope.launch {
+            val last = listState.layoutInfo.totalItemsCount - 1
+            if (last >= 0) runCatching { listState.animateScrollToItem(last) }
+        }
+    }
+
+    BackHandler(enabled = searchActive) { closeSearch() }
+
     previewMedia?.let { media ->
         MediaPreviewDialog(store = store, media = media, onDismiss = { previewMedia = null })
     }
@@ -342,7 +491,23 @@ fun ChatScreen(
             .background(if (inDesktopSidebar) p.card else p.page)
             .then(if (!inDesktopSidebar) Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection) else Modifier),
     ) {
-        ChatTopBar(
+        if (searchActive && !inDesktopSidebar) {
+            ChatSearchTopBar(
+                store = store,
+                query = searchQuery,
+                onQueryChange = {
+                    searchQuery = it
+                    searchListVisible = true
+                },
+                position = if (searchStatus == ChatSearchStatus.Done && searchHits.isNotEmpty()) searchPosition else null,
+                canStep = searchPosition.total > 0,
+                onOlder = { stepSearch(older = true) },
+                onNewer = { stepSearch(older = false) },
+                onSubmit = { stepSearch(older = true) },
+                onFieldFocused = { searchListVisible = true },
+                onClose = ::closeSearch,
+            )
+        } else ChatTopBar(
             store = store,
             botId = botId,
             bot = bot,
@@ -359,6 +524,7 @@ fun ChatScreen(
             onSelectBot = onSelectBot,
             onCloseSidebar = onCloseSidebar,
             scrollBehavior = if (inDesktopSidebar) null else topBarScrollBehavior,
+            onOpenSearch = if (inDesktopSidebar) null else ({ searchActive = true; searchListVisible = true }),
         )
 
         ChatStatusBanners(
@@ -425,6 +591,8 @@ fun ChatScreen(
                 onCollabClick = { if (it.isNotEmpty()) collabPeerId = it },
                 onPreviewMedia = { previewMedia = it },
                 onOpenStageRef = { ref -> onOpenStageRef(botId, ref) },
+                highlightEntryId = flashEntryId,
+                highlightAlpha = { flashAlpha.value },
                 bottomContentPadding = bottomPad,
                 onLayoutSettled = { layoutSettledSeq += 1 },
             )
@@ -516,6 +684,32 @@ fun ChatScreen(
                     }
                 },
             )
+
+            val searchOverlayVisible = searchActive && searchListVisible && searchQuery.isNotBlank()
+            JumpToLatestButton(
+                store = store,
+                visible = didInitialScroll && !searchOverlayVisible && shouldShowJumpToLatest(entriesBelow, newCount),
+                count = newCount,
+                onClick = ::jumpToLatest,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(
+                        end = chatHorizontalPadding(compact = compact, inDesktopSidebar = inDesktopSidebar),
+                        bottom = with(density) { composerHeightPx.toDp() } + 4.dp,
+                    ),
+            )
+
+            if (searchOverlayVisible) {
+                ChatSearchResults(
+                    store = store,
+                    botName = botName,
+                    query = searchQuery.trim(),
+                    status = searchStatus,
+                    hits = searchHits,
+                    current = searchCurrent,
+                    onSelect = ::jumpToHit,
+                )
+            }
 
             ChatDropOverlay(
                 visible = dragTargeted,

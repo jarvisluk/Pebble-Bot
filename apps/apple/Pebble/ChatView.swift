@@ -22,6 +22,31 @@ struct ChatView: View {
     @State private var isPinnedToBottom = true
     @State private var userSendSeq = 0
     @State private var cachedLiveInterim: (turnId: String, sessionId: String?, turn: Int?, kind: String, text: String, plan: LiveTurnPlan?, lastTool: String, prevCount: Int)? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var searchQuery = ""
+    @State private var searchPresented = false
+    @State private var searchHits: [ChatHistoryHit] = []
+    @State private var searchPhase: ChatSearchPhase = .idle
+    @State private var searchCurrent = -1
+    @State private var searchResultsVisible = true
+    @State private var searchJump: SearchJump?
+    @State private var searchFeedbackSeq = 0
+    @State private var flashEntryId: String?
+    @State private var flashVisible = false
+    @State private var flashSeq = 0
+    @State private var awayFromBottom = false
+    @State private var newSinceBaseline: Set<String>?
+    @State private var jumpLatestFeedbackSeq = 0
+
+    private struct SearchJump: Equatable {
+        let seq: Int
+        let entryId: String
+    }
+
+    private struct SearchKey: Equatable {
+        let botId: String
+        let query: String
+    }
 
     private struct TimelineRow: Identifiable {
         let entry: TimelineEntry
@@ -80,24 +105,17 @@ struct ChatView: View {
     }
 
     private func liveTurnInsertIndex(in entries: [TimelineEntry]) -> Int {
-        guard bot?.isCompacting != true,
-              let live = hub.liveTurns[botId],
-              let liveTurnNum = live.turn,
-              liveTurnNum > 0 else {
-            return entries.count
-        }
-        let targetSession = live.sessionId ?? ""
-        var idx = entries.count
-        while idx > 0 {
-            guard case let .message(m) = entries[idx - 1],
-                  m.role == "assistant" || m.role == "stage",
-                  (m.turn ?? 0) == liveTurnNum,
-                  targetSession.isEmpty || (m.sessionId ?? "") == targetSession else {
-                break
-            }
-            idx -= 1
-        }
-        return idx
+        findLiveTurnInsertIndex(
+            count: entries.count,
+            messageAt: { idx in
+                if case let .message(m) = entries[idx] { return m }
+                return nil
+            },
+            live: hub.liveTurns[botId],
+            isBusy: (bot?.isBusy ?? false) || departingInterim != nil,
+            queuedCount: bot?.queued ?? 0,
+            isCompacting: bot?.isCompacting == true
+        )
     }
 
     private var timelineEntries: [TimelineEntry] {
@@ -171,6 +189,16 @@ struct ChatView: View {
                 }
             }
             topBanners(pal)
+            if searchActive {
+                ChatSearchNavBar(
+                    phase: searchPhase,
+                    hasHits: !searchHits.isEmpty,
+                    position: ChatSearchLogic.position(searchHits, loaded: searchLoadedIds, current: searchCurrent),
+                    resultsVisible: searchResultsVisible,
+                    onToggleResults: { searchResultsVisible.toggle() },
+                    onStep: stepSearch
+                )
+            }
             thread(pal)
                 .hubSafeAreaBar(edge: .bottom, fadeColor: inDesktopSidebar ? p.card : p.page) {
                     VStack(spacing: 0) {
@@ -186,6 +214,25 @@ struct ChatView: View {
                                 }
                             )
                         }
+                        if let queued = bot?.queued, queued > 0 {
+                            HStack(spacing: 5) {
+                                Image(systemName: "clock")
+                                    .font(AppFont.font(.caption, weight: .medium))
+                                    .foregroundStyle(p.mute)
+                                Text(hub.t("botQueuedCount", ["n": queued]))
+                                    .font(AppFont.font(.caption, weight: .medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(p.text2)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(inDesktopSidebar ? p.s2 : p.s1, in: Capsule())
+                            .frame(maxWidth: ChatThreadMetrics.maxContentWidth, alignment: .leading)
+                            .padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar))
+                            .padding(.top, 4)
+                            .frame(maxWidth: .infinity)
+                            .accessibilityIdentifier("chat.queuedCount")
+                        }
                         ChatComposerView(
                             botId: botId,
                             name: name,
@@ -198,11 +245,35 @@ struct ChatView: View {
                             onWillSend: {
                                 isPinnedToBottom = true
                                 userSendSeq += 1
+                                if awayFromBottom { newSinceBaseline = Set(list.map(\.id)) }
                             }
                         )
                     }
                 }
+                .overlay {
+                    if searchActive && searchResultsVisible {
+                        ChatSearchResultsList(
+                            hits: searchHits,
+                            loaded: searchLoadedIds,
+                            current: searchCurrent,
+                            query: searchQuery,
+                            phase: searchPhase,
+                            senderName: searchSenderName,
+                            onSelect: jumpToSearchHit
+                        )
+                    }
+                }
         }
+            .task(id: SearchKey(botId: botId, query: inDesktopSidebar ? "" : ChatSearchLogic.normalizedQuery(searchQuery))) {
+                await runSearch()
+            }
+            .sensoryFeedback(.selection, trigger: searchFeedbackSeq)
+            .sensoryFeedback(.impact(weight: .light), trigger: jumpLatestFeedbackSeq)
+            .onChange(of: botId) { _, _ in
+                resetSearch()
+                awayFromBottom = false
+                newSinceBaseline = nil
+            }
             .task(id: botId) {
                 commands = []
                 if let list = try? await hub.fetchCommands(botId), !Task.isCancelled {
@@ -259,6 +330,12 @@ struct ChatView: View {
             base
                 .navigationTitle("")
                 .inlineNavTitle()
+                .searchable(
+                    text: $searchQuery,
+                    isPresented: $searchPresented,
+                    placement: .hubChatSearch(compact: compact),
+                    prompt: Text(hub.t("chatSearchPh"))
+                )
                 .toolbar {
                     ToolbarItem(placement: .principal) {
                         Button {
@@ -304,6 +381,11 @@ struct ChatView: View {
                                 }
                             }
                             Menu {
+                                Button {
+                                    searchPresented = true
+                                } label: {
+                                    Label(hub.t("chatSearch"), systemImage: "magnifyingglass")
+                                }
                                 Button {
                                     openBotDesktop()
                                 } label: {
@@ -499,9 +581,12 @@ struct ChatView: View {
                     .padding(.vertical, 12)
                     .frame(maxWidth: .infinity)
                 }
-                .defaultScrollAnchor(.bottom)
+                .hubChatScrollAnchor()
                 .hubChatTopScrollEdge()
                 .scrollDismissesKeyboard(.interactively)
+                .hubOnScrollAwayFromBottom { zone in
+                    setAwayFromBottom(ChatSearchLogic.nextAwayFromBottom(current: awayFromBottom, zone: zone))
+                }
                 .hubChatScrollObserver(
                     onPinChanged: { pinned in
                         isPinnedToBottom = pinned
@@ -512,6 +597,25 @@ struct ChatView: View {
                         }
                     }
                 )
+                .overlay(alignment: .bottom) {
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        if awayFromBottom {
+                            ChatJumpToLatestButton(newCount: newMessageCount) {
+                                jumpToLatest(proxy: proxy)
+                            }
+                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.85)))
+                        }
+                    }
+                    .frame(maxWidth: ChatThreadMetrics.maxContentWidth)
+                    .padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar))
+                    .padding(.bottom, 10)
+                    .frame(maxWidth: .infinity)
+                }
+                .onChange(of: searchJump) { _, jump in
+                    guard let jump else { return }
+                    scrollToSearchTarget(jump.entryId, proxy: proxy)
+                }
                 .onAppear {
                     applyPendingChatScroll(proxy: proxy)
                 }
@@ -611,6 +715,16 @@ struct ChatView: View {
                 }
             }
             .padding(.top, row.switchedSide ? 6 : 0)
+            .background {
+                if flashEntryId == row.entry.id {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(p.sel)
+                        .padding(.horizontal, -8)
+                        .padding(.vertical, -3)
+                        .opacity(flashVisible ? 1 : 0)
+                        .allowsHitTesting(false)
+                }
+            }
         }
     }
 
@@ -784,4 +898,161 @@ struct ChatView: View {
         }
         .frame(maxWidth: .infinity)
     }
+
+    // MARK: - In-chat search
+
+    private var searchActive: Bool {
+        !inDesktopSidebar && !ChatSearchLogic.normalizedQuery(searchQuery).isEmpty
+    }
+
+    private var searchLoadedIds: Set<String> { ChatSearchLogic.loadedIds(list) }
+
+    private func searchSenderName(_ hit: ChatHistoryHit) -> String {
+        switch ChatSearchLogic.sender(role: hit.role, from: hit.from, to: hit.to) {
+        case .you:
+            return hub.t("chatSearchYou")
+        case .bot:
+            return name
+        case let .peer(peerId):
+            return hub.bots.first { $0.id == peerId }?.displayName ?? peerId
+        }
+    }
+
+    private func runSearch() async {
+        let q = inDesktopSidebar ? "" : ChatSearchLogic.normalizedQuery(searchQuery)
+        guard !q.isEmpty else {
+            searchHits = []
+            searchPhase = .idle
+            searchCurrent = -1
+            searchResultsVisible = true
+            flashEntryId = nil
+            return
+        }
+        searchPhase = .loading
+        searchResultsVisible = true
+        try? await Task.sleep(for: .milliseconds(ChatSearchLogic.debounceMilliseconds))
+        guard !Task.isCancelled else { return }
+        do {
+            let hits = try await hub.searchChatHistory(botId, query: q)
+            guard !Task.isCancelled, ChatSearchLogic.normalizedQuery(searchQuery) == q else { return }
+            searchHits = hits
+            searchCurrent = -1
+            searchPhase = .done
+        } catch {
+            guard !Task.isCancelled, ChatSearchLogic.normalizedQuery(searchQuery) == q else { return }
+            searchHits = []
+            searchCurrent = -1
+            searchPhase = .failed
+        }
+    }
+
+    private func resetSearch() {
+        searchQuery = ""
+        searchPresented = false
+        searchHits = []
+        searchPhase = .idle
+        searchCurrent = -1
+        searchResultsVisible = true
+        flashEntryId = nil
+    }
+
+    private func stepSearch(_ direction: ChatSearchLogic.Direction) {
+        let next = ChatSearchLogic.step(searchHits, loaded: searchLoadedIds, current: searchCurrent, direction: direction)
+        if next >= 0 { jumpToSearchHit(next) }
+    }
+
+    private func jumpToSearchHit(_ i: Int) {
+        guard searchHits.indices.contains(i) else { return }
+        let messageId = searchHits[i].messageId
+        guard searchLoadedIds.contains(messageId) else { return }
+        searchCurrent = i
+        searchResultsVisible = false
+        hubDismissKeyboard()
+        searchFeedbackSeq += 1
+        let entryId = timelineEntryId(forMessage: messageId)
+        let needsExpand = list.contains(where: { $0.id == messageId && $0.role == "agent_reply" })
+            && !hub.expandedAgentReplyIds.contains(messageId)
+        guard needsExpand else {
+            searchJump = SearchJump(seq: (searchJump?.seq ?? 0) + 1, entryId: entryId)
+            return
+        }
+        // 先展开折叠的回复卡，等布局落定后再滚动；同一帧内展开 + 滚动会被高度变化打断。
+        hub.expandedAgentReplyIds.insert(messageId)
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(120))
+            searchJump = SearchJump(seq: (searchJump?.seq ?? 0) + 1, entryId: entryId)
+        }
+    }
+
+    /// 被合并进协作 chip 的消息映射到 chip 本身，其余消息就是自身的行。
+    private func timelineEntryId(forMessage messageId: String) -> String {
+        for entry in timelineEntries {
+            if case let .collab(eid, _, items, _) = entry, items.contains(where: { $0.id == messageId }) {
+                return eid
+            }
+        }
+        return messageId
+    }
+
+    private func scrollToSearchTarget(_ entryId: String, proxy: ScrollViewProxy) {
+        scrollBottomTask?.cancel()
+        scrollBottomTask = nil
+        isPinnedToBottom = false
+        Task { @MainActor in
+            proxy.scrollTo(entryId, anchor: .center)
+            // 懒加载行与展开后的回复卡高度稳定后再校正一次，保证目标居中。
+            try? await Task.sleep(for: .milliseconds(200))
+            proxy.scrollTo(entryId, anchor: .center)
+            flashRow(entryId)
+        }
+    }
+
+    private func flashRow(_ entryId: String) {
+        flashSeq += 1
+        let seq = flashSeq
+        flashEntryId = entryId
+        flashVisible = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard flashSeq == seq else { return }
+            withAnimation(.easeOut(duration: 1.4)) { flashVisible = false }
+            try? await Task.sleep(for: .milliseconds(1500))
+            if flashSeq == seq { flashEntryId = nil }
+        }
+    }
+
+    // MARK: - Jump to latest
+
+    private var newMessageCount: Int {
+        ChatSearchLogic.newMessageCount(baseline: newSinceBaseline, messages: list)
+    }
+
+    private func setAwayFromBottom(_ away: Bool) {
+        guard away != awayFromBottom else { return }
+        newSinceBaseline = away ? Set(list.map(\.id)) : nil
+        if reduceMotion {
+            awayFromBottom = away
+        } else {
+            withAnimation(.easeOut(duration: 0.15)) { awayFromBottom = away }
+        }
+    }
+
+    private func jumpToLatest(proxy: ScrollViewProxy) {
+        scrollBottomTask?.cancel()
+        scrollBottomTask = nil
+        isPinnedToBottom = true
+        jumpLatestFeedbackSeq += 1
+        let seq = jumpLatestFeedbackSeq
+        let targetBot = botId
+        newSinceBaseline = Set(list.map(\.id))
+        proxy.scrollTo("bottom", anchor: .bottom)
+        // LazyVStack 从远处跳回底部时首帧只能估算未实例化气泡高度，落定后再校一次贴底。
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(220))
+            guard botId == targetBot, jumpLatestFeedbackSeq == seq else { return }
+            proxy.scrollTo("bottom", anchor: .bottom)
+        }
+    }
 }
+
+extension ChatMessage: ChatSearchMessage {}

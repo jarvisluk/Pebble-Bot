@@ -159,7 +159,7 @@ func usageText() string {
   pebble worktree <list|prune|remove> [flags]                    Inspect and garbage-collect isolated task/Ripple worktrees
   pebble memory   <search|list|get|save|forget|status|dream|reindex|import-magpie|embed> [flags] Manage native Pebble memories
   pebble node     <list|exec|file> [flags]                       List or invoke remote computer nodes
-  pebble project  <list|get|create|update|delete|attach|checkout|sync|status|log|diff> [flags] Manage and inspect cross-node synced Git projects
+  pebble project  <list|get|create|update|delete|attach|checkout|sync|status|log|diff|context> [flags] Manage and inspect cross-node synced Git projects & context
   pebble desktop  <task|takeover|setup|power|targets|focus> [flags] Delegate desktop GUI tasks, inspect viewer focus/targets, setup, or power
   pebble health   [--only-issues] [--json] [--stuck-sec N] [--no-harnesses] Check fleet health (harnesses, stuck lanes/tasks, routine/watch errors)
   pebble update   [check|apply|cancel|status|auto|channel|proxy] [flags] Check, apply (graceful drain + restart), and configure updates

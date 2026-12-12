@@ -242,6 +242,13 @@ extension HubStore {
         return resp.items ?? []
     }
 
+    func searchChatHistory(_ botId: String, query: String) async throws -> [ChatHistoryHit] {
+        let resp: ChatHistorySearchResp = try await callAPI(
+            "/api/bots/\(enc(botId))/history?query=\(enc(query))&limit=\(ChatSearchLogic.limit)&maxChars=\(ChatSearchLogic.maxChars)"
+        )
+        return resp.hits ?? []
+    }
+
     func uploadAttachment(_ botId: String, data: Data, filename: String, mimeType: String) async throws -> InboundAttachmentResponse {
         try await performAPI { try await $0.uploadAttachment("/api/bots/\(enc(botId))/attachments", data: data, filename: filename, mimeType: mimeType) }
     }
@@ -253,13 +260,15 @@ extension HubStore {
         }
         let d: TextResp = try await callAPI("/api/bots/\(enc(botId))/message", method: "POST", body: body, timeout: 3600)
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if (["/bots", "/status", "/reset", "/mode"].contains(trimmed) || trimmed.hasPrefix("/mode ")),
+        if (["/bots", "/status", "/reset", "/mode", "/project"].contains(trimmed)
+            || trimmed.hasPrefix("/mode ")
+            || trimmed.hasPrefix("/project ")),
            let out = d.text, !out.isEmpty {
             pushIncoming(botId, ChatMessage(id: "cmd_\(Int(Date().timeIntervalSince1970 * 1000))", botId: botId,
                                             role: "system", from: "command", text: out,
                                             createdAt: ISO8601DateFormatter().string(from: Date())))
         }
-        if trimmed == "/reset" || trimmed.hasPrefix("/mode ") { try await refreshBots() }
+        if trimmed == "/reset" || trimmed.hasPrefix("/mode ") || trimmed.hasPrefix("/project ") { try await refreshBots() }
     }
 
     func interruptBot(_ botId: String) async throws -> Bool {
@@ -287,9 +296,13 @@ extension HubStore {
         _ botId: String,
         _ body: [String: Any],
         sessionContext: SessionContextConfig? = nil,
-        clearSessionContext: Bool = false
+        clearSessionContext: Bool = false,
+        allowedProjects: [String]? = nil
     ) async throws -> BotStatus {
         var payload = body
+        if let allowedProjects {
+            payload["allowedProjects"] = allowedProjects
+        }
         if clearSessionContext {
             payload["clearSessionContext"] = true
         } else if let sc = sessionContext {
@@ -374,7 +387,8 @@ extension HubStore {
         }
         tasks[task.botId] = list
         syncTaskLiveState(task)
-        LiveActivityManager.shared.handleTasks(botId: task.botId, tasks: list)
+        let botName = bots.first(where: { $0.id == task.botId })?.displayName
+        LiveActivityManager.shared.handleTasks(botId: task.botId, tasks: list, botName: botName)
     }
 
     @discardableResult
@@ -396,7 +410,8 @@ extension HubStore {
         if isUnfiltered, taskLoadSeq[botId] == seq, !Task.isCancelled {
             tasks[botId] = list
             for tk in list { syncTaskLiveState(tk) }
-            LiveActivityManager.shared.handleTasks(botId: botId, tasks: list)
+            let botName = bots.first(where: { $0.id == botId })?.displayName
+            LiveActivityManager.shared.handleTasks(botId: botId, tasks: list, botName: botName)
         }
         return list
     }

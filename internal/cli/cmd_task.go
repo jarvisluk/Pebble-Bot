@@ -77,8 +77,9 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 		workspaceID := fs.String("workspace-id", "", "optional authorized workspace ID on a remote node")
 		projectID := fs.String("project", "", "optional synced project ID")
 		fromRef := fs.String("from-ref", "", "optional starting Git ref for worktree handoff (e.g. refs/nodes/<node>/heads/<branch>)")
-		isolation := fs.String("isolation", "", "optional code isolation mode (current|worktree|temp_dir)")
-		includeDirty := fs.Bool("include-dirty", true, "copy uncommitted main workspace changes into isolated worktree (default true)")
+		branch := fs.String("branch", "", "optional custom Git branch name for isolated worktree (defaults to pebble/<slug>-<id>)")
+		isolation := fs.String("isolation", "", "optional code isolation mode (current|worktree|temp_dir; external Git repos default to worktree)")
+		includeDirty := fs.Bool("include-dirty", false, "copy uncommitted main workspace changes into isolated worktree (default false: starts from clean HEAD)")
 		setupCmd := fs.String("setup-cmd", "", "optional shell command to bootstrap a fresh isolated worktree")
 		harnessName := fs.String("harness", "", "optional harness override")
 		model := fs.String("model", "", "optional model override")
@@ -134,6 +135,7 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 			WorkspaceID:    *workspaceID,
 			ProjectID:      *projectID,
 			FromRef:        *fromRef,
+			Branch:         *branch,
 			Isolation:      *isolation,
 			IncludeDirty:   includeDirtyPtr,
 			SetupCmd:       *setupCmd,
@@ -313,7 +315,9 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 	case "land":
 		fs := newSubFlagSet("task land", stderr, &co)
 		id := fs.String("id", "", "task ID")
-		removeWorktree := fs.Bool("remove-worktree", false, "remove the isolated worktree and branch after landing cleanly (recommended when no further turns are needed)")
+		removeWorktree := fs.Bool("remove-worktree", false, "remove the temporary worktree directory after landing cleanly (preserves the delivered branch on standalone tasks)")
+		landToMain := fs.Bool("land-to-main", false, "apply changes onto the main project checkout instead of committing onto the task's preserved branch")
+		commitMessage := fs.String("commit-message", "", "optional commit message when committing changes on the task/target branch")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -328,7 +332,11 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 		if tid == "" {
 			return errors.New("--id is required")
 		}
-		body, err := c.TaskLand(ctx, tid, *removeWorktree)
+		body, err := c.TaskLandWithOptions(ctx, tid, pebbleapi.TaskLandOptions{
+			RemoveWorktree: *removeWorktree,
+			LandToMain:     *landToMain,
+			CommitMessage:  *commitMessage,
+		})
 		if err != nil {
 			return err
 		}

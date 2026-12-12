@@ -27,11 +27,12 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import ai.pebble.android.ui.theme.ScrollEdgeDivider
+import ai.pebble.android.ui.theme.pebbleFieldColors
 import ai.pebble.android.ui.theme.pebbleTopAppBarColors
 import ai.pebble.android.ui.theme.scaledIconDp
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Badge
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -40,6 +41,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -67,7 +69,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -187,49 +188,46 @@ fun BotListScreen(
 
     @Composable
     fun SearchBarField(modifier: Modifier = Modifier) {
-        Surface(
-            color = p.s1,
-            shape = CircleShape,
-            modifier = modifier.heightIn(min = 44.dp),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = {
+                Text(
+                    text = store.t("searchBot"),
+                    color = p.mute,
+                    fontSize = PebbleFont.secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            leadingIcon = {
                 Icon(
                     painter = painterResource(PebbleIcons.Search),
                     contentDescription = null,
                     tint = p.mute,
-                    modifier = Modifier.size(scaledIconDp(17.dp)),
+                    modifier = Modifier.size(scaledIconDp(18.dp)),
                 )
-                Box(modifier = Modifier.weight(1f)) {
-                    if (query.isEmpty()) {
-                        Text(store.t("searchBot"), color = p.mute, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            },
+            trailingIcon = if (query.isNotEmpty()) {
+                {
+                    IconButton(onClick = { query = "" }) {
+                        Icon(
+                            painter = painterResource(PebbleIcons.Close),
+                            contentDescription = store.t("clear"),
+                            tint = p.mute,
+                            modifier = Modifier.size(scaledIconDp(16.dp)),
+                        )
                     }
-                    BasicTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        singleLine = true,
-                        textStyle = TextStyle(color = p.text, fontSize = PebbleFont.secondary),
-                        cursorBrush = SolidColor(p.accent),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
                 }
-                if (query.isNotEmpty()) {
-                    Icon(
-                        painter = painterResource(PebbleIcons.Close),
-                        contentDescription = store.t("clear"),
-                        tint = p.mute,
-                        modifier = Modifier
-                            .size(scaledIconDp(18.dp))
-                            .clickable { query = "" },
-                    )
-                }
-            }
-        }
+            } else {
+                null
+            },
+            singleLine = true,
+            textStyle = TextStyle(color = p.text, fontSize = PebbleFont.secondary),
+            shape = CircleShape,
+            colors = pebbleFieldColors(),
+            modifier = modifier.fillMaxWidth(),
+        )
     }
 
     @Composable
@@ -999,16 +997,12 @@ private fun BotListRow(
                         }
                     }
                     if (unreadCount > 0) {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(p.lilac)
-                                .padding(horizontal = 7.dp, vertical = 2.dp),
-                            contentAlignment = Alignment.Center,
+                        Badge(
+                            containerColor = p.lilac,
+                            contentColor = p.lilacInk,
                         ) {
                             Text(
                                 text = "$unreadCount",
-                                color = p.lilacInk,
                                 fontSize = PebbleFont.caption,
                                 fontWeight = FontWeight.Bold,
                             )

@@ -46,6 +46,7 @@ object DesktopV2Protocol {
     const val ERR_UNSUPPORTED_SLOT = "unsupported_slot"
     const val ERR_PEER_VIEW_DISABLED = "peer_view_disabled"
     const val ERR_PEER_CONTROL_DISABLED = "peer_control_disabled"
+    const val ERR_CONTROL_HELD = "control_held"
 
     private val ERROR_I18N_MAP: Map<String, String> = mapOf(
         ERR_SCREEN_RECORDING_DENIED to "deskScreenRecordingDenied",
@@ -61,6 +62,7 @@ object DesktopV2Protocol {
         ERR_UNSUPPORTED_SLOT to "deskUnsupportedSlot",
         ERR_PEER_VIEW_DISABLED to "deskPeerViewDisabled",
         ERR_PEER_CONTROL_DISABLED to "deskPeerControlDisabled",
+        ERR_CONTROL_HELD to "deskControlHeld",
     )
 
     private val TERMINAL_SESSION_CODES: Set<String> = setOf(
@@ -78,7 +80,17 @@ object DesktopV2Protocol {
         code: String,
         rawError: String,
         translate: (String) -> String,
+        ownerClientName: String = "",
+        translateWithVars: ((String, Map<String, Any>) -> String)? = null,
     ): String {
+        val normalized = code.trim().lowercase()
+        if (normalized == ERR_CONTROL_HELD) {
+            val cleanOwner = ownerClientName.trim()
+            if (cleanOwner.isNotEmpty() && translateWithVars != null) {
+                return translateWithVars("deskControlHeldBy", mapOf("name" to cleanOwner))
+            }
+            return translate("deskControlHeld")
+        }
         val key = errorI18nKey(code)
         if (key != null) return translate(key)
         return rawError.trim().ifEmpty { translate("connFailed") }

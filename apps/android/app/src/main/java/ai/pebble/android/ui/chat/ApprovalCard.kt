@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -55,6 +56,46 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 
 private val approvalPrettyJson = Json { prettyPrint = true }
+
+internal fun cloneAttributionBadgeText(
+    taskAlias: String?,
+    taskTitle: String?,
+    taskId: String?,
+    translate: (String, Map<String, Any>) -> String,
+): String? {
+    val alias = taskAlias?.trim()?.removePrefix("@")?.trim().orEmpty()
+    if (alias.isNotEmpty()) {
+        return translate("cloneFromBadge", mapOf("name" to alias))
+    }
+    val source = taskTitle?.trim().orEmpty().ifEmpty { taskId?.trim().orEmpty() }
+    if (source.isNotEmpty()) {
+        return translate("cloneSourceBadge", mapOf("name" to source))
+    }
+    return null
+}
+
+@Composable
+internal fun CloneAttributionPill(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalPalette.current
+    Surface(
+        modifier = modifier,
+        color = p.s1,
+        shape = CircleShape,
+    ) {
+        Text(
+            text = text,
+            color = p.text2,
+            fontSize = PebbleFont.caption,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+        )
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -149,6 +190,15 @@ fun ApprovalCardView(
                     bg = p.busy.copy(alpha = 0.16f),
                     fg = p.busy,
                 )
+            }
+
+            cloneAttributionBadgeText(
+                taskAlias = approval.taskAlias,
+                taskTitle = approval.taskTitle,
+                taskId = approval.taskId,
+                translate = store::t,
+            )?.let { badge ->
+                CloneAttributionPill(text = badge)
             }
 
             val title = approval.title.orEmpty().trim()

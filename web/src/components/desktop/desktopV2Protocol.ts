@@ -468,6 +468,7 @@ export const DESKTOP_ERROR_I18N_KEYS: Readonly<Record<string, string>> = {
   unsupported_slot: 'deskUnsupportedSlot',
   peer_view_disabled: 'deskPeerViewDisabled',
   peer_control_disabled: 'deskPeerControlDisabled',
+  control_held: 'deskControlHeld',
 };
 
 export function desktopErrorCodeToI18nKey(code?: string | null): string | null {

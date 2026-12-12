@@ -136,10 +136,12 @@ struct HubMenuPicker<Selection: Hashable>: View {
     }
 
     var body: some View {
-        LabeledContent(title) {
+        LabeledContent {
             if disabled || options.isEmpty {
                 Text(currentLabel)
                     .foregroundStyle(p.mute)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             } else {
                 Menu {
                     ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
@@ -159,18 +161,28 @@ struct HubMenuPicker<Selection: Hashable>: View {
                         + Text(Image(systemName: "chevron.up.chevron.down"))
                             .font(AppFont.font(.caption, weight: .medium))
                             .foregroundStyle(p.mute))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                 }
                 .buttonStyle(.plain)
                 .hubBorderlessMenu()
                 .menuIndicator(.hidden)
-                .fixedSize()
+                .fixedSize(horizontal: false, vertical: true)
             }
+        } label: {
+            Text(title)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(1)
         }
     }
 }
 
 struct HubSheetScaffold<Content: View>: View {
     @Environment(\.palette) private var p
+    #if !os(iOS)
+    @Environment(\.controlActiveState) private var controlActiveState
+    #endif
     var title: String
     var closeTitle: String = L.t("close")
     var onClose: (() -> Void)? = nil
@@ -210,17 +222,22 @@ struct HubSheetScaffold<Content: View>: View {
                     }
                     Spacer()
                     if let actionTitle, let onAction {
+                        let isDisabled = actionDisabled || loading
                         Button(action: onAction) {
                             HubLoadingLabel(loading: loading) {
                                 Text(actionTitle)
-                                    .foregroundStyle(actionDisabled ? p.mute : p.card)
+                                    .foregroundStyle(
+                                        isDisabled
+                                            ? p.mute
+                                            : (controlActiveState == .inactive ? p.text : p.card)
+                                    )
                             }
                         }
                         .buttonStyle(.borderedProminent)
                         .buttonBorderShape(.capsule)
                         .controlSize(.regular)
                         .tint(p.accent)
-                        .disabled(actionDisabled || loading)
+                        .disabled(isDisabled)
                         .accessibilityIdentifier(actionIdentifier ?? "")
                     }
                 }

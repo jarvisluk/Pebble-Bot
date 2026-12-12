@@ -43,6 +43,8 @@ class HubException(
     val conflicts: List<String> = emptyList(),
     val files: List<String> = emptyList(),
     val branch: String? = null,
+    val ownerClientId: String = "",
+    val ownerClientName: String = "",
 ) : Exception(message) {
     val isUnsupportedCapability: Boolean
         get() = status == 404 || status == 405 || status == 501 || code == "capability_unsupported"
@@ -54,6 +56,8 @@ internal data class ParsedHubError(
     val conflicts: List<String> = emptyList(),
     val files: List<String> = emptyList(),
     val branch: String? = null,
+    val ownerClientId: String = "",
+    val ownerClientName: String = "",
 )
 
 internal fun parseHubErrorDetails(bytes: ByteArray): ParsedHubError = runCatching {
@@ -63,12 +67,16 @@ internal fun parseHubErrorDetails(bytes: ByteArray): ParsedHubError = runCatchin
     val conflicts = obj["conflicts"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty()
     val files = obj["files"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty()
     val branch = obj["branch"]?.asDisplayString()?.trim()?.takeIf { it.isNotEmpty() }
+    val ownerClientId = obj["ownerClientId"]?.asDisplayString()?.trim().orEmpty()
+    val ownerClientName = obj["ownerClientName"]?.asDisplayString()?.trim().orEmpty()
     ParsedHubError(
         message = msg,
         code = code,
         conflicts = conflicts,
         files = files,
         branch = branch,
+        ownerClientId = ownerClientId,
+        ownerClientName = ownerClientName,
     )
 }.getOrDefault(ParsedHubError())
 
@@ -466,6 +474,8 @@ class ApiClient(
                         conflicts = details.conflicts,
                         files = details.files,
                         branch = details.branch,
+                        ownerClientId = details.ownerClientId,
+                        ownerClientName = details.ownerClientName,
                     )
                 }
                 bytes
@@ -713,6 +723,21 @@ class ApiClient(
         if (maxBytes != null && maxBytes > 0) params.add("maxBytes=$maxBytes")
         return call("/api/projects/${encodeURIComponent(id)}/diff?${params.joinToString("&")}")
     }
+
+    suspend fun createBot(req: CreateBotRequest): BotStatus =
+        call("/api/bots", method = "POST", body = req.toBodyMap())
+
+    suspend fun updateBot(botId: String, update: BotUpdate): BotStatus =
+        call("/api/bots/${encodeURIComponent(botId)}", method = "PATCH", body = update.toBodyMap())
+
+    suspend fun getClusterManifest(): ClusterManifest =
+        call("/api/cluster/manifest")
+
+    suspend fun previewClusterJoin(req: ClusterJoinPreviewRequest): ClusterJoinPreviewResponse =
+        call("/api/cluster/join/preview", method = "POST", body = req.toBodyMap(), longTimeout = true)
+
+    suspend fun joinCluster(req: ClusterJoinRequest): ClusterJoinResponse =
+        call("/api/cluster/join", method = "POST", body = req.toBodyMap(), longTimeout = true)
 
 }
 

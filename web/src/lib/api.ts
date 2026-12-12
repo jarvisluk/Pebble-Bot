@@ -1,12 +1,19 @@
 import type {
   AttachProjectRequest,
+  BotStatus,
   BotTask,
   BotTaskEvent,
+  BotUpdate,
   CacheProbeJob,
   CacheWindowsResponse,
   ChatMessage,
   CheckoutProjectRequest,
+  ClusterJoinPreviewRequest,
+  ClusterJoinPreviewResponse,
+  ClusterJoinRequest,
+  ClusterJoinResponse,
   ContextStatsSummary,
+  CreateBotRequest,
   CreateProjectRequest,
   MentionCandidate,
   MessageMedia,
@@ -766,4 +773,36 @@ export async function fetchProjectDiff(
   return api<ProjectDiffResult>(
     `/api/projects/${encodeURIComponent(projectId)}/diff?${qs.toString()}`
   );
+}
+
+export async function createBot(req: CreateBotRequest): Promise<BotStatus> {
+  return api<BotStatus>('/api/bots', {
+    method: 'POST',
+    body: req,
+  });
+}
+
+export async function updateBot(botId: string, patch: BotUpdate): Promise<BotStatus> {
+  return api<BotStatus>(`/api/bots/${encodeURIComponent(botId)}`, {
+    method: 'PATCH',
+    body: patch,
+  });
+}
+
+export async function previewClusterJoin(
+  req: ClusterJoinPreviewRequest
+): Promise<ClusterJoinPreviewResponse> {
+  return api<ClusterJoinPreviewResponse>('/api/cluster/join/preview', {
+    method: 'POST',
+    body: req,
+  });
+}
+
+export async function executeClusterJoin(
+  req: ClusterJoinRequest
+): Promise<ClusterJoinResponse> {
+  return api<ClusterJoinResponse>('/api/cluster/join', {
+    method: 'POST',
+    body: req,
+  });
 }

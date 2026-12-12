@@ -26,6 +26,7 @@ type BotStatus struct {
 	ModelInherited        bool                         `json:"modelInherited"`
 	PrivateSessions       bool                         `json:"privateSessions,omitempty"`
 	DesktopTarget         string                       `json:"desktopTarget,omitempty"`
+	ProjectTarget         string                       `json:"projectTarget,omitempty"`
 	BrowserMode           string                       `json:"browserMode,omitempty"`
 	PermissionMode        string                       `json:"permissionMode,omitempty"`
 	CoordinatorCanApprove *bool                        `json:"coordinatorCanApprove,omitempty"`
@@ -55,6 +56,7 @@ type CreateBotRequest struct {
 	Instructions          string `json:"instructions,omitempty"`
 	PrivateSessions       bool   `json:"privateSessions,omitempty"`
 	DesktopTarget         string `json:"desktopTarget,omitempty"`
+	ProjectTarget         string `json:"projectTarget,omitempty"`
 	BrowserMode           string `json:"browserMode,omitempty"`
 	PermissionMode        string   `json:"permissionMode,omitempty"`
 	CoordinatorCanApprove *bool    `json:"coordinatorCanApprove,omitempty"`
@@ -71,6 +73,7 @@ type BotUpdate struct {
 	Instructions          *string                      `json:"instructions,omitempty"`
 	PrivateSessions       *bool                        `json:"privateSessions,omitempty"`
 	DesktopTarget         *string                      `json:"desktopTarget,omitempty"`
+	ProjectTarget         *string                      `json:"projectTarget,omitempty"`
 	BrowserMode           *string                      `json:"browserMode,omitempty"`
 	PermissionMode        *string                      `json:"permissionMode,omitempty"`
 	CoordinatorCanApprove *bool                        `json:"coordinatorCanApprove,omitempty"`
@@ -348,6 +351,7 @@ func (h *Hub) buildBotStatus(snap botLaneSnapshot) BotStatus {
 		ModelInherited:        snap.bot.ModelInherited,
 		PrivateSessions:       snap.bot.PrivateSessions,
 		DesktopTarget:         snap.bot.DesktopTarget,
+		ProjectTarget:         snap.bot.ProjectTarget,
 		BrowserMode:           snap.bot.BrowserMode,
 		PermissionMode:        snap.bot.EffectivePermissionMode(),
 		CoordinatorCanApprove: snap.bot.CoordinatorCanApprove,
@@ -434,6 +438,17 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 		return nil, err
 	}
 	req.DesktopTarget = dt
+	pt, err := config.NormalizeProjectTarget(req.ProjectTarget)
+	if err != nil {
+		return nil, err
+	}
+	if pt != "" {
+		projID, _ := config.ParseProjectTarget(pt)
+		if !h.ProjectExists(projID) {
+			return nil, fmt.Errorf("project %q not found: %w", projID, ErrProjectNotFound)
+		}
+	}
+	req.ProjectTarget = pt
 	bm, err := config.NormalizeBrowserMode(req.BrowserMode)
 	if err != nil {
 		return nil, err
@@ -479,6 +494,7 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 		Harness:               req.Harness,
 		PrivateSessions:       req.PrivateSessions,
 		DesktopTarget:         req.DesktopTarget,
+		ProjectTarget:         req.ProjectTarget,
 		BrowserMode:           req.BrowserMode,
 		PermissionMode:        req.PermissionMode,
 		CoordinatorCanApprove: req.CoordinatorCanApprove,
@@ -561,6 +577,19 @@ func (h *Hub) normalizeBotUpdate(upd *BotUpdate) error {
 			return err
 		}
 		*upd.DesktopTarget = dt
+	}
+	if upd.ProjectTarget != nil {
+		pt, err := config.NormalizeProjectTarget(*upd.ProjectTarget)
+		if err != nil {
+			return err
+		}
+		if pt != "" {
+			projID, _ := config.ParseProjectTarget(pt)
+			if !h.ProjectExists(projID) {
+				return fmt.Errorf("project %q not found: %w", projID, ErrProjectNotFound)
+			}
+		}
+		*upd.ProjectTarget = pt
 	}
 	if upd.BrowserMode != nil {
 		bm, err := config.NormalizeBrowserMode(*upd.BrowserMode)
@@ -734,6 +763,9 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 	if upd.DesktopTarget != nil {
 		bot.DesktopTarget = *upd.DesktopTarget
 	}
+	if upd.ProjectTarget != nil {
+		bot.ProjectTarget = *upd.ProjectTarget
+	}
 	if upd.BrowserMode != nil {
 		bot.BrowserMode = *upd.BrowserMode
 	}
@@ -790,6 +822,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 				rb.Avatar, rb.Color = bot.Avatar, bot.Color
 				rb.PrivateSessions = bot.PrivateSessions
 				rb.DesktopTarget = bot.DesktopTarget
+				rb.ProjectTarget = bot.ProjectTarget
 				rb.BrowserMode = bot.BrowserMode
 				if upd.CoordinatorCanApprove != nil {
 					rb.CoordinatorCanApprove = bot.CoordinatorCanApprove

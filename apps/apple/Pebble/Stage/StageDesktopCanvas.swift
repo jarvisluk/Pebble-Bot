@@ -403,10 +403,24 @@ struct StageDesktopCanvas: View {
             && coordinator.fsm.state != .blockedPermission
     }
 
+    private func localizedControlHeldText(ownerName: String? = nil) -> String {
+        let explicit = (ownerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let fromClient = controlClient.lastInputErrorOwnerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fromScreen = (controlClient.screenState?.ownerClientName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let effective = !explicit.isEmpty ? explicit : (!fromClient.isEmpty ? fromClient : fromScreen)
+        if !effective.isEmpty {
+            return hub.t("deskControlHeldBy", ["name": effective])
+        }
+        return hub.t("deskControlHeld")
+    }
+
     private var transientInputToastText: String {
         let code = controlClient.lastInputErrorCode
         if code == "accessibility_denied" || code == "screen_recording_denied" {
             return ""
+        }
+        if code == "control_held" {
+            return localizedControlHeldText()
         }
         if !code.isEmpty, let key = DesktopV2ErrorMapper.i18nKey(for: code) {
             return hub.t(key)
@@ -838,6 +852,9 @@ struct StageDesktopCanvas: View {
 
     private func localizedErrorText() -> String {
         let code = coordinator.fsm.lastErrorCode
+        if code == "control_held" {
+            return localizedControlHeldText()
+        }
         if !code.isEmpty, let key = DesktopV2ErrorMapper.i18nKey(for: code) {
             return hub.t(key)
         }
@@ -1049,6 +1066,13 @@ struct StageDesktopCanvas: View {
         b["target"] = target
         Task {
             do { try await hub.sendDesktopInput(b) } catch {
+                if let hubErr = error as? HubError, !hubErr.code.isEmpty {
+                    controlClient.recordInputError(
+                        code: hubErr.code,
+                        message: hubErr.message,
+                        ownerName: hubErr.ownerClientName ?? ""
+                    )
+                }
                 self.error = errText(error, hub.t("opFailed"))
             }
         }

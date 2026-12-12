@@ -145,11 +145,29 @@ fun BotDetailScreen(
     val viewerClientId = remember { "android-side-${java.util.UUID.randomUUID().toString().take(8)}" }
     var editingRoutine by remember(botId) { mutableStateOf<RoutineItem?>(null) }
     var creatingRoutine by remember(botId) { mutableStateOf(false) }
+    var savingAllowedProjects by remember(botId) { mutableStateOf(false) }
+
+    val detailBotForProjects = store.bots.firstOrNull { it.id == botId }
+    val serverAllowedProjects = remember(detailBotForProjects?.allowedProjects) {
+        detailBotForProjects?.allowedProjects.orEmpty()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+    }
+    var restrictProjects by remember(botId) { mutableStateOf(serverAllowedProjects.isNotEmpty()) }
+    LaunchedEffect(serverAllowedProjects) {
+        if (serverAllowedProjects.isNotEmpty()) {
+            restrictProjects = true
+        }
+    }
 
     LaunchedEffect(botId) {
         runCatching { store.refreshDesktopTargets() }
         runCatching { store.fetchBotTasks(botId) }
         runCatching { store.fetchRoutines(botId) }
+        if (store.supports("projects")) {
+            runCatching { store.refreshProjects() }
+        }
     }
 
     if (creatingRoutine || editingRoutine != null) {
@@ -508,6 +526,50 @@ fun BotDetailScreen(
                 onSelectTask = onOpenTask,
                 onError = { err = it },
             )
+
+            if (store.isConnected && store.supports("projects")) {
+                fun persistAllowedProjects(nextList: List<String>) {
+                    if (savingAllowedProjects) return
+                    err = ""
+                    savingAllowedProjects = true
+                    scope.launch {
+                        try {
+                            store.updateBotAllowedProjects(botId, nextList)
+                        } catch (e: Throwable) {
+                            err = errText(e, store.t("saveFailed"))
+                        } finally {
+                            savingAllowedProjects = false
+                        }
+                    }
+                }
+
+                BotAllowedProjectsSection(
+                    store = store,
+                    restricted = restrictProjects,
+                    selectedProjectIds = serverAllowedProjects,
+                    saving = savingAllowedProjects,
+                    onToggleUnrestricted = { unrestricted ->
+                        if (unrestricted) {
+                            restrictProjects = false
+                            if (serverAllowedProjects.isNotEmpty()) {
+                                persistAllowedProjects(emptyList())
+                            }
+                        } else {
+                            restrictProjects = true
+                        }
+                    },
+                    onToggleProject = { projectId, checked ->
+                        val nextSet = if (checked) {
+                            serverAllowedProjects + projectId
+                        } else {
+                            serverAllowedProjects - projectId
+                        }
+                        val ordered = store.projects.map { it.config.id }.filter { it in nextSet } +
+                            nextSet.filter { id -> store.projects.none { it.config.id == id } }.sorted()
+                        persistAllowedProjects(ordered)
+                    },
+                )
+            }
 
             Spacer(Modifier.height(16.dp))
         }

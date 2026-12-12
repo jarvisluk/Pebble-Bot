@@ -31,8 +31,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -1163,25 +1161,4 @@ fun GlobalModelInputWithMenu(
             onSelect = { onValueChange(it) },
         )
     }
-}
-
-@Composable
-internal fun PebbleSwitch(
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    enabled: Boolean = true,
-) {
-    val p = LocalPalette.current
-    Switch(
-        checked = checked,
-        onCheckedChange = onCheckedChange,
-        enabled = enabled,
-        colors = SwitchDefaults.colors(
-            checkedThumbColor = Color.White,
-            checkedTrackColor = p.sageInk,
-            uncheckedThumbColor = Color.White,
-            uncheckedTrackColor = p.s3,
-            uncheckedBorderColor = Color.Transparent,
-        ),
-    )
 }

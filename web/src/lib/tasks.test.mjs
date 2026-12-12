@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   activeTasksForStrip,
+  formatCloneAttributionLabel,
   isTaskActive,
   isTaskTerminal,
   isTaskWaiting,
@@ -12,6 +13,7 @@ import {
   tasksForStageLauncher,
   upsertTaskList,
 } from './tasks.ts';
+import { translate } from './i18n.ts';
 
 test('activeTasksForStrip returns only active tasks and yields empty when idle', () => {
   const list = [
@@ -144,4 +146,27 @@ test('taskDisplayTitle, resolveRemoteDeviceName, and upsertTaskList behave deter
       ['t2', 'running'],
     ]
   );
+});
+
+test('formatCloneAttributionLabel prefers taskAlias, falls back to taskTitle then taskId', () => {
+  const tEn = (k, vars) => translate('en', k, vars);
+  const tZh = (k, vars) => translate('zh-CN', k, vars);
+
+  assert.equal(
+    formatCloneAttributionLabel({ taskAlias: 'worker-1', taskTitle: 'Refactor API', taskId: 'tsk_1' }, tEn),
+    'From @worker-1'
+  );
+  assert.equal(
+    formatCloneAttributionLabel({ taskAlias: 'worker-1', taskTitle: 'Refactor API', taskId: 'tsk_1' }, tZh),
+    '来自 @worker-1'
+  );
+  assert.equal(
+    formatCloneAttributionLabel({ taskTitle: 'Refactor API', taskId: 'tsk_1' }, tEn),
+    'Sub-bot: Refactor API'
+  );
+  assert.equal(
+    formatCloneAttributionLabel({ taskId: 'tsk_42' }, tEn),
+    'Sub-bot: tsk_42'
+  );
+  assert.equal(formatCloneAttributionLabel({}, tEn), null);
 });

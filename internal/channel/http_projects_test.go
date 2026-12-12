@@ -331,6 +331,9 @@ func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
 		{http.MethodGet, "/api/projects/alpha/status", nil, http.StatusOK},
 		{http.MethodGet, "/api/projects/alpha/log?ref=refs/nodes/node-a/heads/main", nil, http.StatusOK},
 		{http.MethodGet, "/api/projects/alpha/diff?from=refs/nodes/hub-local/heads/main&to=refs/nodes/node-a/heads/main", nil, http.StatusOK},
+		{http.MethodGet, "/api/projects/alpha/context", nil, http.StatusOK},
+		{http.MethodGet, "/api/projects/alpha/context?format=markdown", nil, http.StatusOK},
+		{http.MethodGet, "/api/project-context?node=node-b&workspaceId=ws-b", nil, http.StatusOK},
 		{http.MethodPost, "/api/projects/alpha/sync", map[string]any{"direction": "fetch", "fetchUpstream": false}, http.StatusOK},
 		{http.MethodPost, "/api/projects", map[string]any{"id": "coord-safe-proj", "name": "Coord Safe"}, http.StatusCreated},
 		{http.MethodPost, "/api/projects/alpha/attach", map[string]any{"path": localRepo}, http.StatusOK},
@@ -341,6 +344,7 @@ func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
 		{http.MethodPost, "/api/nodes/node-b/call", map[string]any{"action": "project_attach", "args": map[string]any{"projectId": "alpha", "path": repoB}}, http.StatusForbidden},
 		{http.MethodPost, "/api/nodes/node-b/call", map[string]any{"action": "project_checkout", "args": map[string]any{"projectId": "alpha", "targetDir": filepath.Join(tmp, "co2")}}, http.StatusForbidden},
 		{http.MethodPost, "/api/nodes/node-b/call", map[string]any{"action": "project_probe", "args": map[string]any{"workspaceId": "ws-b"}}, http.StatusOK},
+		{http.MethodPost, "/api/nodes/node-b/call", map[string]any{"action": "project_context", "args": map[string]any{"workspaceId": "ws-b"}}, http.StatusOK},
 	} {
 		r, b := doProjectReq(t, ts, tc.method, tc.path, botTok, tc.body)
 		if r.StatusCode != tc.want {
@@ -384,9 +388,12 @@ func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
 		{http.MethodGet, "/api/projects", nil},
 		{http.MethodGet, "/api/projects/alpha", nil},
 		{http.MethodGet, "/api/projects/alpha/status", nil},
+		{http.MethodGet, "/api/projects/alpha/context", nil},
+		{http.MethodGet, "/api/project-context?node=node-b&workspaceId=ws-b", nil},
 		{http.MethodPost, "/api/projects/alpha/sync", map[string]any{}},
 		{http.MethodGet, "/api/git/alpha.git/info/refs?service=git-upload-pack", nil},
 		{http.MethodPost, "/api/nodes/node-b/call", map[string]any{"action": "project_probe", "args": map[string]any{"workspaceId": "ws-b"}}},
+		{http.MethodPost, "/api/nodes/node-b/call", map[string]any{"action": "project_context", "args": map[string]any{"workspaceId": "ws-b"}}},
 		{http.MethodPost, "/api/nodes/node-b/call", map[string]any{"action": "project_sync", "args": map[string]any{"projectId": "alpha"}}},
 	} {
 		r, b := doProjectReq(t, ts, tc.method, tc.path, cuTok, tc.body)
@@ -455,7 +462,7 @@ func TestHTTPProjectsReviewRegressions(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 
-	for _, action := range []string{"project_probe", "project_sync", "project_attach", "project_checkout"} {
+	for _, action := range []string{"project_probe", "project_context", "project_sync", "project_attach", "project_checkout"} {
 		r, b := doProjectReq(t, ts, http.MethodPost, "/api/nodes/node-b/call", "dev-token-wild", map[string]any{
 			"action": action,
 			"args":   map[string]any{"projectId": "secproj", "workspaceId": "ws-b"},

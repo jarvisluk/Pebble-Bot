@@ -20,6 +20,7 @@ type PortableBotConfig struct {
 	Avatar           string           `json:"avatar,omitempty"`
 	Color            string           `json:"color,omitempty"`
 	PrivateSessions  bool             `json:"privateSessions,omitempty"`
+	ProjectTarget    string           `json:"projectTarget,omitempty"`
 	AllowedProjects  []string         `json:"allowedProjects,omitempty"`
 	Schedules        []ScheduleConfig `json:"schedules,omitempty"`
 	Deleted          bool             `json:"deleted,omitempty"`
@@ -253,6 +254,7 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 			Avatar:           b.Avatar,
 			Color:            b.Color,
 			PrivateSessions:  b.PrivateSessions,
+			ProjectTarget:    b.ProjectTarget,
 			AllowedProjects:  SanitizePortableAllowedProjects(b.AllowedProjects),
 			Schedules:        scheds,
 			DeletedSchedules: delScheds,
@@ -486,6 +488,10 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			name = id
 		}
 
+		projTarget, ptErr := NormalizeProjectTarget(pb.ProjectTarget)
+		if ptErr != nil {
+			projTarget = ""
+		}
 		remoteAllowed := SanitizePortableAllowedProjects(pb.AllowedProjects)
 
 		if idx, exists := byID[id]; exists {
@@ -502,6 +508,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			nextAvatar := pb.Avatar
 			nextColor := pb.Color
 			nextPrivate := pb.PrivateSessions
+			nextProjTarget := projTarget
 			nextAllowed := remoteAllowed
 			if mergeMode {
 				if strings.TrimSpace(cur.Name) != "" {
@@ -517,6 +524,9 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 					nextColor = cur.Color
 				}
 				nextPrivate = cur.PrivateSessions || pb.PrivateSessions
+				if strings.TrimSpace(cur.ProjectTarget) != "" {
+					nextProjTarget = cur.ProjectTarget
+				}
 				nextAllowed = mergePortableAllowedProjects(curAllowed, remoteAllowed)
 			}
 			if cur.Name != nextName ||
@@ -524,6 +534,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 				cur.Avatar != nextAvatar ||
 				cur.Color != nextColor ||
 				cur.PrivateSessions != nextPrivate ||
+				cur.ProjectTarget != nextProjTarget ||
 				!slices.Equal(curAllowed, nextAllowed) ||
 				!reflect.DeepEqual(cur.Schedules, mergedScheds) {
 				cur.Name = nextName
@@ -531,6 +542,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 				cur.Avatar = nextAvatar
 				cur.Color = nextColor
 				cur.PrivateSessions = nextPrivate
+				cur.ProjectTarget = nextProjTarget
 				cur.AllowedProjects = CloneAllowedProjects(nextAllowed)
 				cur.Schedules = mergedScheds
 				cfg.Bots[idx] = cur
@@ -565,6 +577,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			Model:           defModel,
 			ModelInherited:  defModel != "",
 			PrivateSessions: pb.PrivateSessions,
+			ProjectTarget:   projTarget,
 			AllowedProjects: CloneAllowedProjects(remoteAllowed),
 			Schedules:       scheds,
 		}
@@ -640,6 +653,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 				cur.Avatar = resolved.Avatar
 				cur.Color = resolved.Color
 				cur.PrivateSessions = resolved.PrivateSessions
+				cur.ProjectTarget = resolved.ProjectTarget
 				cur.AllowedProjects = CloneAllowedProjects(resolved.AllowedProjects)
 				cur.Schedules = mergeSchedulesWithTombstones(cur.Schedules, appliedPB.Schedules, appliedPB.DeletedSchedules, localMeta, appliedPB.UpdatedAt, forceRemote)
 				raw.Bots[idx] = cur
@@ -653,6 +667,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 					Color:           resolved.Color,
 					Workspace:       "./workspaces/" + id,
 					PrivateSessions: resolved.PrivateSessions,
+					ProjectTarget:   resolved.ProjectTarget,
 					AllowedProjects: CloneAllowedProjects(resolved.AllowedProjects),
 					Schedules:       mergeSchedulesWithTombstones(nil, appliedPB.Schedules, appliedPB.DeletedSchedules, localMeta, appliedPB.UpdatedAt, forceRemote),
 				})

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
@@ -89,6 +91,7 @@ fun DevicesMatrixCard(
     var selectedHost by remember { mutableStateOf<ClusterHostView?>(null) }
     var selectedNode by remember { mutableStateOf<NodeInfo?>(null) }
     var showConflicts by remember { mutableStateOf(false) }
+    var showJoinWizard by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var pendingAuthAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
@@ -106,7 +109,7 @@ fun DevicesMatrixCard(
         val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         @Suppress("DEPRECATION")
         val intent = if (km != null && km.isDeviceSecure) {
-            km.createConfirmDeviceCredentialIntent(store.t("devicesMatrixTitle"), reason)
+            km.createConfirmDeviceCredentialIntent(store.t("devicesCardTitle"), reason)
         } else {
             null
         }
@@ -161,7 +164,7 @@ fun DevicesMatrixCard(
     }
 
     SectionHeader(
-        title = store.t("devicesMatrixTitle"),
+        title = store.t("devicesCardTitle"),
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (conflictCount > 0) {
@@ -174,7 +177,7 @@ fun DevicesMatrixCard(
                         },
                     ) {
                         Text(
-                            text = store.t("syncConflictCount", mapOf("n" to conflictCount)),
+                            text = store.t("devicesConflictBanner", mapOf("n" to conflictCount)),
                             color = p.pinkInk,
                             fontSize = PebbleFont.caption,
                             fontWeight = FontWeight.SemiBold,
@@ -191,7 +194,7 @@ fun DevicesMatrixCard(
                                 store.syncClusterNow()
                                 store.refreshClusterStatus()
                                 store.refreshSyncConflicts(diff = false)
-                                onSaved(store.t("syncTriggered"))
+                                onSaved(store.t("devicesSyncDone"))
                             }.onFailure { onError(errText(it, store.t("opFailed"))) }
                             busy = false
                         }
@@ -200,7 +203,7 @@ fun DevicesMatrixCard(
                 ) {
                     Icon(
                         painter = painterResource(PebbleIcons.Refresh),
-                        contentDescription = store.t("syncNow"),
+                        contentDescription = store.t("devicesSyncNow"),
                         tint = p.text2,
                         modifier = Modifier.size(18.dp),
                     )
@@ -226,7 +229,7 @@ fun DevicesMatrixCard(
                 ) {
                     Icon(painterResource(PebbleIcons.Warning), contentDescription = null, tint = p.busy, modifier = Modifier.size(16.dp))
                     Text(
-                        text = store.t("clusterOfflineBanner"),
+                        text = store.t("devicesRunningOffline"),
                         color = p.text2,
                         fontSize = PebbleFont.caption,
                         modifier = Modifier.weight(1f),
@@ -253,7 +256,7 @@ fun DevicesMatrixCard(
                             verticalArrangement = Arrangement.spacedBy(rowGapDp),
                         ) {
                             Text(
-                                text = store.t("matrixBotHosts"),
+                                text = store.t("devicesBotHosts"),
                                 color = p.mute,
                                 fontSize = PebbleFont.caption,
                                 fontWeight = FontWeight.SemiBold,
@@ -327,7 +330,7 @@ fun DevicesMatrixCard(
                             verticalArrangement = Arrangement.spacedBy(rowGapDp),
                         ) {
                             Text(
-                                text = store.t("matrixOtherDevices"),
+                                text = store.t("devicesOtherNodes"),
                                 color = p.mute,
                                 fontSize = PebbleFont.caption,
                                 fontWeight = FontWeight.SemiBold,
@@ -341,7 +344,7 @@ fun DevicesMatrixCard(
                                         .padding(12.dp),
                                 ) {
                                     Text(
-                                        text = store.t("noRemoteNodes"),
+                                        text = store.t("devicesNoOtherNodes"),
                                         color = p.mute,
                                         fontSize = PebbleFont.caption,
                                     )
@@ -361,7 +364,7 @@ fun DevicesMatrixCard(
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = store.t("matrixBotHosts"),
+                            text = store.t("devicesBotHosts"),
                             color = p.mute,
                             fontSize = PebbleFont.caption,
                             fontWeight = FontWeight.SemiBold,
@@ -395,7 +398,7 @@ fun DevicesMatrixCard(
                         if (nodes.isNotEmpty()) {
                             CardDivider()
                             Text(
-                                text = store.t("matrixOtherDevices"),
+                                text = store.t("devicesOtherNodes"),
                                 color = p.mute,
                                 fontSize = PebbleFont.caption,
                                 fontWeight = FontWeight.SemiBold,
@@ -421,7 +424,7 @@ fun DevicesMatrixCard(
             ) {
                 Icon(painterResource(PebbleIcons.Devices), contentDescription = null, tint = p.mute, modifier = Modifier.size(16.dp))
                 Text(
-                    text = store.t("matrixMobileAccess"),
+                    text = store.t("devicesMobileEntries"),
                     color = p.text2,
                     fontSize = PebbleFont.caption,
                     fontWeight = FontWeight.Medium,
@@ -435,6 +438,26 @@ fun DevicesMatrixCard(
                     else -> store.t("httpLan")
                 }
                 TagPill(routeText, p.s1, p.text2)
+            }
+
+            CardDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilledTonalButton(
+                    onClick = { showJoinWizard = true },
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        text = store.t("clusterJoinBtn"),
+                        color = p.text,
+                        fontSize = PebbleFont.secondary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
         }
     }
@@ -462,9 +485,9 @@ fun DevicesMatrixCard(
                     )
                     TagPill("#${host.rank}", p.s1, p.text2)
                     TagPill(
-                        text = if (active) store.t("clusterRoleActive") else store.t("clusterRoleStandby"),
-                        bg = if (active) p.sage else p.s1,
-                        fg = if (active) p.sageInk else p.text2,
+                        text = if (!host.online) store.t("devicesOfflineHost") else if (active) store.t("devicesActiveHost") else store.t("devicesStandbyHost"),
+                        bg = if (active && host.online) p.sage else p.s1,
+                        fg = if (active && host.online) p.sageInk else p.text2,
                     )
                 }
 
@@ -482,24 +505,25 @@ fun DevicesMatrixCard(
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
                     ) {
-                        Text(store.t("openScreen"), fontSize = PebbleFont.secondary)
+                        Text(store.t("devicesOpenDesktop"), fontSize = PebbleFont.secondary)
                     }
                     if (!host.isSelf && hosts.size > 1) {
                         OutlinedButton(
                             onClick = {
                                 val hid = host.hostId
+                                val hostLabel = host.name.ifBlank { host.hostId }
                                 onConfirm(
                                     ConfirmItem(
-                                        title = store.t("removeHostTitle"),
-                                        message = store.t("removeHostDesc"),
+                                        title = store.t("devicesRemoveHostConfirmTitle", mapOf("name" to hostLabel)),
+                                        message = store.t("devicesRemoveHostConfirmDesc"),
                                     ) {
-                                        requireLocalAuthThen(store.t("removeHostDesc")) {
+                                        requireLocalAuthThen(store.t("devicesRemoveAuthReason")) {
                                             scope.launch {
                                                 runCatching {
                                                     store.removeClusterHost(hid, confirmLocalAuth = true)
                                                     store.refreshClusterStatus()
                                                     selectedHost = null
-                                                    onSaved(store.t("hostRemoved"))
+                                                    onSaved(store.t("devicesRemoved"))
                                                 }.onFailure { onError(errText(it, store.t("opFailed"))) }
                                             }
                                         }
@@ -507,7 +531,7 @@ fun DevicesMatrixCard(
                                 )
                             },
                         ) {
-                            Text(store.t("removeHost"), color = p.danger, fontSize = PebbleFont.secondary)
+                            Text(store.t("devicesRemoveHost"), color = p.danger, fontSize = PebbleFont.secondary)
                         }
                     }
                 }
@@ -557,7 +581,7 @@ fun DevicesMatrixCard(
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
                     ) {
-                        Text(store.t("openScreen"), fontSize = PebbleFont.secondary)
+                        Text(store.t("devicesOpenDesktop"), fontSize = PebbleFont.secondary)
                     }
                 }
                 Spacer(Modifier.height(16.dp))
@@ -579,13 +603,13 @@ fun DevicesMatrixCard(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = store.t("syncConflictsTitle"),
+                    text = store.t("devicesConflictTitle"),
                     color = p.text,
                     fontSize = PebbleFont.title,
                     fontWeight = FontWeight.Bold,
                 )
                 if (store.syncConflicts.isEmpty()) {
-                    Text(store.t("syncNoConflicts"), color = p.text2, fontSize = PebbleFont.body)
+                    Text(store.t("devicesNoConflicts"), color = p.text2, fontSize = PebbleFont.body)
                 } else {
                     store.syncConflicts.forEach { item ->
                         ConflictItemCard(
@@ -597,7 +621,7 @@ fun DevicesMatrixCard(
                                         store.resolveSyncConflict(item.conflictId, action)
                                         store.refreshSyncConflicts(diff = true)
                                         store.refreshClusterStatus()
-                                        onSaved(store.t("syncConflictResolved"))
+                                        onSaved(store.t("devicesConflictResolved"))
                                     }.onFailure { onError(errText(it, store.t("opFailed"))) }
                                 }
                             },
@@ -606,6 +630,23 @@ fun DevicesMatrixCard(
                 }
                 Spacer(Modifier.height(16.dp))
             }
+        }
+    }
+
+    if (showJoinWizard) {
+        ModalBottomSheet(
+            onDismissRequest = { showJoinWizard = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = p.page,
+        ) {
+            ClusterJoinWizardSheet(
+                store = store,
+                onDismiss = { showJoinWizard = false },
+                onJoined = { msg ->
+                    showJoinWizard = false
+                    onSaved(msg)
+                },
+            )
         }
     }
 }
@@ -663,8 +704,8 @@ private fun HostMatrixPill(
                 )
             }
             Text(
-                text = if (isActive) store.t("clusterRoleActive") else store.t("clusterRoleStandby"),
-                color = if (isActive) p.sageInk else p.mute,
+                text = if (!host.online) store.t("devicesOfflineHost") else if (isActive) store.t("devicesActiveHost") else store.t("devicesStandbyHost"),
+                color = if (isActive && host.online) p.sageInk else p.mute,
                 fontSize = PebbleFont.caption,
             )
         }
@@ -722,7 +763,7 @@ private fun NodeMatrixPill(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = if (hasActiveTask) store.t("running") else store.t(if (on) "online" else "offline"),
+                text = if (hasActiveTask) store.t("taskStatus_running") else store.t(if (on) "online" else "offline"),
                 color = if (hasActiveTask) p.sageInk else p.mute,
                 fontSize = PebbleFont.caption,
             )
@@ -768,19 +809,19 @@ private fun ConflictItemCard(
                 onClick = { onResolve("keep_local") },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
             ) {
-                Text(store.t("syncKeepLocal"), fontSize = PebbleFont.caption, color = p.text)
+                Text(store.t("devicesKeepLocal"), fontSize = PebbleFont.caption, color = p.text)
             }
             OutlinedButton(
                 onClick = { onResolve("keep_conflict") },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
             ) {
-                Text(store.t("syncKeepRemote"), fontSize = PebbleFont.caption, color = p.text)
+                Text(store.t("devicesKeepConflict"), fontSize = PebbleFont.caption, color = p.text)
             }
             OutlinedButton(
                 onClick = { onResolve("keep_both") },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
             ) {
-                Text(store.t("syncKeepBoth"), fontSize = PebbleFont.caption, color = p.text)
+                Text(store.t("devicesKeepBoth"), fontSize = PebbleFont.caption, color = p.text)
             }
         }
     }

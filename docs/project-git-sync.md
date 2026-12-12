@@ -316,14 +316,15 @@ pebble project sync     --id <projectId> [--node <nodeId>] [--direction both|pus
 pebble project status   --id <projectId>
 pebble project log      --id <projectId> --ref <ref> [--limit 20]
 pebble project diff     --id <projectId> --from <ref> --to <ref> [--max-bytes 2097152]
+pebble project context  [--id <projectId>] [--node <nodeId>] [--workspace-id <wsId>] [--path <dir>] [--ref <ref>] [--max-chars N] [--format markdown|json]
 ```
 
 ### 5.2 `pebble task spawn` & `pebble ripple add` Extensions
 
-- `pebble task spawn`: add `--project <projectId>` and `--from-ref <ref>` flags (`TaskSpawnRequest.ProjectID`, `TaskSpawnRequest.FromRef`).
-- `pebble ripple add`: add `--project <projectId>` and `--from-ref <ref>` flags (`RippleAddMembersRequest.ProjectID`, `RippleAddMembersRequest.FromRef`).
+- `pebble task spawn`: `--project <projectId>`, `--from-ref <ref>`, `--branch <name>`, and `--include-dirty` (default `false` — clean `HEAD`) flags (`TaskSpawnRequest.ProjectID`, `FromRef`, `Branch`, `IncludeDirty`). External Git repositories on both `local` and remote nodes auto-default to isolated `worktree` mode with readable `pebble/<slug>-<id>` branches; default `pebble task land` commits onto the task's preserved branch (leaving the project root untouched unless `--land-to-main` is explicitly passed) and triggers best-effort mirror push.
+- `pebble ripple start` / `pebble ripple add`: on both `local` and remote Git repositories, `ripple start` auto-creates a readable `pebble/<slug>-<id>` integration branch + target worktree (unless `--target-branch` or `--land-to-main` is passed), and `ripple add` runs workers in isolated worktrees starting from clean `HEAD` (supporting `--project`, `--from-ref`, `--branch`, `--include-dirty`).
 - When `--project` and/or `--from-ref` are specified:
-  - Hub resolves the mounted workspace on the target device (`local` or remote `deviceId`), runs a quick fetch on the target repo if `fromRef` is not yet resolved locally, and starts the isolated `worktree` from the resolved commit SHA (`refs/remotes/pebble/<node>/heads/<branch>` or `refs/remotes/pebble-upstream/heads/<branch>`).
+  - Hub resolves the mounted workspace on the target device (`local` or remote `deviceId`), runs a quick fetch on the target repo if `fromRef` is not yet resolved locally, and starts the isolated `worktree` natively on that device from the resolved commit SHA (`refs/remotes/pebble/<node>/heads/<branch>` or `refs/remotes/pebble-upstream/heads/<branch>`).
 - `doc_sync_test.go` checklist: add `"project"` to `APICommandGroups()` and document `pebble project` in `internal/cli/cli.go` `usageText()`, `internal/config/workspace.go` `PlatformInstructionsText()`, and `internal/config/skills/pebble-setup/SKILL.md`.
 
 ### 5.3 `pebbleapi` Capabilities (`internal/pebbleapi/policy.go`)
@@ -346,6 +347,7 @@ pebble project diff     --id <projectId> --from <ref> --to <ref> [--max-bytes 20
 | `GET /api/git/{id}.git/info/refs?service=git-upload-pack`, `POST .../git-upload-pack` | Allow | **Allow** (scopes `node`, `nodes`, `node:ws`, `node:agent`, `agent`, `*`) | **Deny (403)** | **Deny (403)** |
 | `GET /api/git/{id}.git/info/refs?service=git-receive-pack`, `POST .../git-receive-pack` | Allow (all non-`refs/upstream/*` refs) | **Allow ONLY** `<refNamespace>/<boundNodeID>/*` (403 if unbound or out-of-namespace; NEVER `refs/upstream/*`) | **Deny (403)** | **Deny (403)** |
 | `POST /api/nodes/{id}/call` with `project_*` | Allow (requires node `PermFiles`) | Deny | **Allow `project_probe` / `project_sync` only**; deny `project_attach` / `project_checkout` | **Deny (403)** |
+| `POST /api/nodes/{id}/call` with `worktree_*` | Allow (internal Hub RPC; requires node `PermAgent`) | **Deny (403)** | **Deny (403)** (must use `/api/tasks/*`, `/api/ripples/*`, `/api/worktrees/*`) | **Deny (403)** |
 
 ### Credential Hygiene Checklist
 1. Never persist bearer tokens, PATs, or passwords into `.git/config`, bare mirror configs, `bots.json`, or `portable.json`.

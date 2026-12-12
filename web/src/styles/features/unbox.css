@@ -41,11 +41,32 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    flex-wrap: wrap;
   }
   .q-title {
     font-size: var(--fs-md);
     font-weight: 700;
     color: var(--text);
+  }
+  .q-hd-badges {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    flex: none;
+    max-width: 100%;
+  }
+  .clone-origin-badge {
+    font-size: var(--fs-xs);
+    font-weight: 600;
+    color: var(--text-2);
+    background: var(--s1);
+    padding: 2px 8px;
+    border-radius: 999px;
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .q-badge {
     font-size: var(--fs-xs);

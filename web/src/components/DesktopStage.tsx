@@ -461,6 +461,12 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
 
   const transientInputErrorText = transientInputError
     ? (() => {
+        if (transientInputError.code === 'control_held') {
+          const holder =
+            transientInputError.ownerClientName?.trim() ||
+            (screen?.owner === 'human' ? screen.ownerClientName?.trim() : '');
+          return holder ? t('deskControlHeldBy', { name: holder }) : t('deskControlHeld');
+        }
         const key = desktopErrorCodeToI18nKey(transientInputError.code);
         return key ? t(key) : transientInputError.message || t('deskConnectFailed');
       })()
@@ -707,7 +713,13 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
                 <dt>{t('deskResolution')}</dt>
                 <dd id="ddRes">{effectiveRes}</dd>
                 <dt>{t('deskLockState')}</dt>
-                <dd id="ddLock">{screen?.owner === 'human' ? t('deskHumanCtrl') : t('idle')}</dd>
+                <dd id="ddLock">
+                  {screen?.owner === 'human'
+                    ? screen.ownerClientName?.trim()
+                      ? t('deskControlHeldBy', { name: screen.ownerClientName.trim() })
+                      : t('deskHumanCtrl')
+                    : t('idle')}
+                </dd>
                 {hostStatus?.virtual && (
                   <>
                     <dt>{t('deskPowerState')}</dt>

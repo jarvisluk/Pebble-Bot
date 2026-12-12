@@ -76,6 +76,7 @@ const (
 	CapNodeAgentExec          = "node.agent_exec"
 	CapNodeWorkspaces         = "node.workspaces"
 	CapNodeProjectSync        = "node.project_sync"
+	CapNodeWorktrees          = "node.worktrees"
 )
 
 const (
