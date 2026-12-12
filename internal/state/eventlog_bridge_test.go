@@ -226,3 +226,39 @@ func TestStoreOpenEventLogInMemory(t *testing.T) {
 		t.Fatalf("AppendAndRecordMessage :memory:: %v", err)
 	}
 }
+
+func TestEventLogBridgeTaskEventSelfReplayNoDuplicate(t *testing.T) {
+	ctx := context.Background()
+	st, err := NewStore(filepath.Join(t.TempDir(), "hub.db"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer st.Close()
+
+	bridge, err := st.OpenEventLog(WithEventLogOriginHost("host-self"))
+	if err != nil {
+		t.Fatalf("OpenEventLog: %v", err)
+	}
+	defer bridge.Close()
+
+	if _, _, err := bridge.AppendAndRecordTaskEvent(ctx, "tsk_self_1", "assistant", TaskEventStatus, map[string]any{
+		"status": TaskStatusRunning,
+	}); err != nil {
+		t.Fatalf("AppendAndRecordTaskEvent: %v", err)
+	}
+
+	res, err := bridge.ReplayTaskEvents(ctx, "tsk_self_1", eventlog.HLC{}, 0)
+	if err != nil {
+		t.Fatalf("ReplayTaskEvents self: %v", err)
+	}
+	if res.EventsRead != 1 || res.Imported != 0 {
+		t.Fatalf("expected EventsRead=1 Imported=0 on self-replay, got %+v", res)
+	}
+	evs, err := st.ListBotTaskEvents("tsk_self_1", 0, 10)
+	if err != nil {
+		t.Fatalf("ListBotTaskEvents: %v", err)
+	}
+	if len(evs) != 1 {
+		t.Fatalf("expected exactly 1 bot_task_events row after self-replay, got %d", len(evs))
+	}
+}

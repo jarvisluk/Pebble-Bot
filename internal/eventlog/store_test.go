@@ -1,10 +1,12 @@
 package eventlog
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -167,28 +169,44 @@ func TestQueryStreamStrictHLCOrderNeverInsertionOrder(t *testing.T) {
 	privA := newTestKey(t)
 	privB := newTestKey(t)
 
+	// Order keys deterministically so pubLow < pubHigh.
+	if bytes.Compare(privA.Public().(ed25519.PublicKey), privB.Public().(ed25519.PublicKey)) > 0 {
+		privA, privB = privB, privA
+	}
+
 	logA := openTestLog(t, privA, WithClockNowFunc(func() time.Time { return base }))
 
-	// Create events at different HLC times, plus an exact (hlc_ms, hlc_seq) tie between A and B.
+	// Create events at different HLC times, plus an adversarial exact (hlc_ms, hlc_seq)
+	// tie where AuthorPeer(eMidLow) < AuthorPeer(eMidHigh) while EventID(eMidHigh) < EventID(eMidLow).
 	eLate, err := SignEvent(privA, "chat:room", HLC{PhysicalMs: base.UnixMilli() + 300, Logical: 0}, "msg.appended", []byte("late"))
 	if err != nil {
 		t.Fatalf("sign eLate: %v", err)
 	}
-	eMidA, err := SignEvent(privA, "chat:room", HLC{PhysicalMs: base.UnixMilli() + 200, Logical: 0}, "msg.appended", []byte("midA"))
+	eMidLow, err := SignEvent(privA, "chat:room", HLC{PhysicalMs: base.UnixMilli() + 200, Logical: 0}, "msg.appended", []byte("midLow"))
 	if err != nil {
-		t.Fatalf("sign eMidA: %v", err)
+		t.Fatalf("sign eMidLow: %v", err)
 	}
-	eMidB, err := SignEvent(privB, "chat:room", HLC{PhysicalMs: base.UnixMilli() + 200, Logical: 0}, "msg.appended", []byte("midB"))
-	if err != nil {
-		t.Fatalf("sign eMidB: %v", err)
+	var eMidHigh Event
+	for attempt := 0; attempt < 256; attempt++ {
+		cand, err := SignEvent(privB, "chat:room", HLC{PhysicalMs: base.UnixMilli() + 200, Logical: 0}, "msg.appended", []byte(fmt.Sprintf("midHigh-%d", attempt)))
+		if err != nil {
+			t.Fatalf("sign eMidHigh: %v", err)
+		}
+		if bytes.Compare(cand.ID[:], eMidLow.ID[:]) < 0 {
+			eMidHigh = cand
+			break
+		}
+	}
+	if eMidHigh.ID == [32]byte{} {
+		t.Fatal("failed to construct adversarial event_id inversion for HLC tie test")
 	}
 	eEarly, err := SignEvent(privB, "chat:room", HLC{PhysicalMs: base.UnixMilli() + 100, Logical: 0}, "msg.appended", []byte("early"))
 	if err != nil {
 		t.Fatalf("sign eEarly: %v", err)
 	}
 
-	// Deliberately insert in reverse chronological order: late -> midB -> midA -> early.
-	for _, ev := range []Event{eLate, eMidB, eMidA, eEarly} {
+	// Deliberately insert in reverse order: late -> midHigh -> midLow -> early.
+	for _, ev := range []Event{eLate, eMidHigh, eMidLow, eEarly} {
 		if _, err := logA.Append(ctx, ev); err != nil {
 			t.Fatalf("Append %s: %v", string(ev.Payload), err)
 		}
@@ -198,18 +216,60 @@ func TestQueryStreamStrictHLCOrderNeverInsertionOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("QueryStream: %v", err)
 	}
-	if len(got) != 4 {
-		t.Fatalf("expected 4 events, got %d", len(got))
+	wantOrder := []Event{eEarly, eMidLow, eMidHigh, eLate}
+	if len(got) != len(wantOrder) {
+		t.Fatalf("expected %d events, got %d", len(wantOrder), len(got))
 	}
-	if got[0].ID != eEarly.ID {
-		t.Fatalf("first event should be eEarly, got %s", string(got[0].Payload))
+	for i := range wantOrder {
+		if got[i].ID != wantOrder[i].ID {
+			t.Fatalf("order[%d] mismatch: got %q want %q", i, string(got[i].Payload), string(wantOrder[i].Payload))
+		}
 	}
-	if got[3].ID != eLate.ID {
-		t.Fatalf("last event should be eLate, got %s", string(got[3].Payload))
+
+	// Paginate QueryStream with limit=1 using afterHLC = last.HLC; adversarial tie must NOT skip eMidLow!
+	var hlcPaged []Event
+	var afterHLC HLC
+	for {
+		batch, err := logA.QueryStream(ctx, "chat:room", afterHLC, 1)
+		if err != nil {
+			t.Fatalf("QueryStream paged: %v", err)
+		}
+		if len(batch) == 0 {
+			break
+		}
+		hlcPaged = append(hlcPaged, batch...)
+		afterHLC = batch[len(batch)-1].HLC
 	}
-	// Verify tie-breaking strictly by event_id ascending for equal (hlc_ms, hlc_seq).
-	if string(got[1].ID[:]) >= string(got[2].ID[:]) {
-		t.Fatalf("expected tie ordered by event_id ASC: %x vs %x", got[1].ID[:4], got[2].ID[:4])
+	if len(hlcPaged) != len(wantOrder) {
+		t.Fatalf("QueryStream HLC-paged count=%d, want %d", len(hlcPaged), len(wantOrder))
+	}
+	for i := range wantOrder {
+		if hlcPaged[i].ID != wantOrder[i].ID {
+			t.Fatalf("QueryStream HLC-paged[%d] mismatch: got %q want %q", i, string(hlcPaged[i].Payload), string(wantOrder[i].Payload))
+		}
+	}
+
+	// Paginate QueryAll with limit=1 using afterHLC = last.HLC; adversarial tie must NOT skip eMidLow!
+	var allPaged []Event
+	afterHLC = HLC{}
+	for {
+		batch, err := logA.QueryAll(ctx, afterHLC, 1)
+		if err != nil {
+			t.Fatalf("QueryAll paged: %v", err)
+		}
+		if len(batch) == 0 {
+			break
+		}
+		allPaged = append(allPaged, batch...)
+		afterHLC = batch[len(batch)-1].HLC
+	}
+	if len(allPaged) != len(wantOrder) {
+		t.Fatalf("QueryAll HLC-paged count=%d, want %d", len(allPaged), len(wantOrder))
+	}
+	for i := range wantOrder {
+		if allPaged[i].ID != wantOrder[i].ID {
+			t.Fatalf("QueryAll HLC-paged[%d] mismatch: got %q want %q", i, string(allPaged[i].Payload), string(wantOrder[i].Payload))
+		}
 	}
 
 	// Verify exact keyset pagination via QueryStreamAfterCursor never skips tied events.

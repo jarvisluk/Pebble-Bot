@@ -76,24 +76,26 @@ type Event struct {
 	Sig        []byte   `json:"sig"`
 }
 
-// StreamCursor identifies an exact event position in (hlc_ms, hlc_seq, event_id) order.
+// StreamCursor identifies an exact event position in (hlc_ms, hlc_seq, author_peer, event_id) order.
 type StreamCursor struct {
-	HLCMs   int64
-	HLCSeq  uint32
-	EventID [32]byte
+	HLCMs      int64
+	HLCSeq     uint32
+	AuthorPeer [32]byte
+	EventID    [32]byte
 }
 
 // IsZero reports whether the cursor is unset.
 func (c StreamCursor) IsZero() bool {
-	return c.HLCMs == 0 && c.HLCSeq == 0 && c.EventID == [32]byte{}
+	return c.HLCMs == 0 && c.HLCSeq == 0 && c.AuthorPeer == [32]byte{} && c.EventID == [32]byte{}
 }
 
 // Cursor returns the exact StreamCursor for this event.
 func (e Event) Cursor() StreamCursor {
 	return StreamCursor{
-		HLCMs:   e.HLC.PhysicalMs,
-		HLCSeq:  e.HLC.Logical,
-		EventID: e.ID,
+		HLCMs:      e.HLC.PhysicalMs,
+		HLCSeq:     e.HLC.Logical,
+		AuthorPeer: e.AuthorPeer,
+		EventID:    e.ID,
 	}
 }
 
@@ -242,8 +244,8 @@ CREATE TABLE IF NOT EXISTS events (
   payload     BLOB NOT NULL,
   sig         BLOB NOT NULL
 ) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS idx_events_hlc ON events(hlc_ms, hlc_seq, event_id);
-CREATE INDEX IF NOT EXISTS idx_events_stream_hlc ON events(stream_id, hlc_ms, hlc_seq, event_id);
+CREATE INDEX IF NOT EXISTS idx_events_hlc ON events(hlc_ms, hlc_seq, author_peer, event_id);
+CREATE INDEX IF NOT EXISTS idx_events_stream_hlc ON events(stream_id, hlc_ms, hlc_seq, author_peer, event_id);
 
 CREATE TABLE IF NOT EXISTS blobs (
   hash       BLOB PRIMARY KEY,
@@ -820,7 +822,8 @@ func (l *Log) GetEvent(ctx context.Context, id [32]byte) (Event, bool, error) {
 	return ev, true, nil
 }
 
-// QueryStream returns events for streamID strictly ordered by (hlc_ms, hlc_seq, event_id).
+// QueryStream returns events for streamID strictly ordered by total HLC order
+// (hlc_ms, hlc_seq, author_peer, event_id).
 // When afterHLC is non-zero, only events strictly after afterHLC are returned.
 // A non-positive limit returns all matching events.
 func (l *Log) QueryStream(ctx context.Context, streamID string, afterHLC HLC, limit int) ([]Event, error) {
@@ -836,7 +839,7 @@ func (l *Log) QueryStream(ctx context.Context, streamID string, afterHLC HLC, li
 			SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig
 			FROM events
 			WHERE stream_id = ?
-			ORDER BY hlc_ms ASC, hlc_seq ASC, event_id ASC
+			ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC
 		`
 		args = append(args, streamID)
 	} else if afterHLC.Peer == [32]byte{} {
@@ -845,7 +848,7 @@ func (l *Log) QueryStream(ctx context.Context, streamID string, afterHLC HLC, li
 			FROM events
 			WHERE stream_id = ?
 			  AND (hlc_ms > ? OR (hlc_ms = ? AND hlc_seq > ?))
-			ORDER BY hlc_ms ASC, hlc_seq ASC, event_id ASC
+			ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC
 		`
 		args = append(args, streamID, afterHLC.PhysicalMs, afterHLC.PhysicalMs, afterHLC.Logical)
 	} else {
@@ -854,7 +857,7 @@ func (l *Log) QueryStream(ctx context.Context, streamID string, afterHLC HLC, li
 			FROM events
 			WHERE stream_id = ?
 			  AND (hlc_ms > ? OR (hlc_ms = ? AND hlc_seq > ?) OR (hlc_ms = ? AND hlc_seq = ? AND author_peer > ?))
-			ORDER BY hlc_ms ASC, hlc_seq ASC, event_id ASC
+			ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC
 		`
 		args = append(args, streamID, afterHLC.PhysicalMs, afterHLC.PhysicalMs, afterHLC.Logical, afterHLC.PhysicalMs, afterHLC.Logical, afterHLC.Peer[:])
 	}
@@ -881,7 +884,7 @@ func (l *Log) QueryStream(ctx context.Context, streamID string, afterHLC HLC, li
 }
 
 // QueryStreamAfterCursor performs exact keyset pagination over streamID in
-// (hlc_ms, hlc_seq, event_id) order without ever missing events on HLC ties.
+// (hlc_ms, hlc_seq, author_peer, event_id) order without ever missing events on ties.
 func (l *Log) QueryStreamAfterCursor(ctx context.Context, streamID string, after StreamCursor, limit int) ([]Event, error) {
 	if err := l.ensureOpen(); err != nil {
 		return nil, err
@@ -893,10 +896,21 @@ func (l *Log) QueryStreamAfterCursor(ctx context.Context, streamID string, after
 		SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig
 		FROM events
 		WHERE stream_id = ?
-		  AND (hlc_ms > ? OR (hlc_ms = ? AND hlc_seq > ?) OR (hlc_ms = ? AND hlc_seq = ? AND event_id > ?))
-		ORDER BY hlc_ms ASC, hlc_seq ASC, event_id ASC
+		  AND (
+		    hlc_ms > ?
+		    OR (hlc_ms = ? AND hlc_seq > ?)
+		    OR (hlc_ms = ? AND hlc_seq = ? AND author_peer > ?)
+		    OR (hlc_ms = ? AND hlc_seq = ? AND author_peer = ? AND event_id > ?)
+		  )
+		ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC
 	`
-	args := []any{streamID, after.HLCMs, after.HLCMs, after.HLCSeq, after.HLCMs, after.HLCSeq, after.EventID[:]}
+	args := []any{
+		streamID,
+		after.HLCMs,
+		after.HLCMs, after.HLCSeq,
+		after.HLCMs, after.HLCSeq, after.AuthorPeer[:],
+		after.HLCMs, after.HLCSeq, after.AuthorPeer[:], after.EventID[:],
+	}
 	if limit > 0 {
 		query += ` LIMIT ?`
 		args = append(args, limit)
@@ -919,7 +933,8 @@ func (l *Log) QueryStreamAfterCursor(ctx context.Context, streamID string, after
 	return out, rows.Err()
 }
 
-// QueryAll returns events across all streams strictly ordered by (hlc_ms, hlc_seq, event_id).
+// QueryAll returns events across all streams strictly ordered by total HLC order
+// (hlc_ms, hlc_seq, author_peer, event_id).
 func (l *Log) QueryAll(ctx context.Context, afterHLC HLC, limit int) ([]Event, error) {
 	if err := l.ensureOpen(); err != nil {
 		return nil, err
@@ -932,14 +947,14 @@ func (l *Log) QueryAll(ctx context.Context, afterHLC HLC, limit int) ([]Event, e
 		query = `
 			SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig
 			FROM events
-			ORDER BY hlc_ms ASC, hlc_seq ASC, event_id ASC
+			ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC
 		`
 	} else if afterHLC.Peer == [32]byte{} {
 		query = `
 			SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig
 			FROM events
 			WHERE hlc_ms > ? OR (hlc_ms = ? AND hlc_seq > ?)
-			ORDER BY hlc_ms ASC, hlc_seq ASC, event_id ASC
+			ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC
 		`
 		args = append(args, afterHLC.PhysicalMs, afterHLC.PhysicalMs, afterHLC.Logical)
 	} else {
@@ -947,7 +962,7 @@ func (l *Log) QueryAll(ctx context.Context, afterHLC HLC, limit int) ([]Event, e
 			SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig
 			FROM events
 			WHERE hlc_ms > ? OR (hlc_ms = ? AND hlc_seq > ?) OR (hlc_ms = ? AND hlc_seq = ? AND author_peer > ?)
-			ORDER BY hlc_ms ASC, hlc_seq ASC, event_id ASC
+			ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC
 		`
 		args = append(args, afterHLC.PhysicalMs, afterHLC.PhysicalMs, afterHLC.Logical, afterHLC.PhysicalMs, afterHLC.Logical, afterHLC.Peer[:])
 	}

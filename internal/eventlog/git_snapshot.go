@@ -61,6 +61,18 @@ func isValidGitSHA(s string) bool {
 	return true
 }
 
+func safeGitArgs(args ...string) []string {
+	full := make([]string, 0, len(args)+8)
+	full = append(full,
+		"-c", "core.quotepath=false",
+		"-c", "core.hooksPath="+os.DevNull,
+		"-c", "core.fsmonitor=false",
+		"-c", "protocol.ext.allow=never",
+	)
+	full = append(full, args...)
+	return full
+}
+
 func sanitizeGitEnv(extra ...string) []string {
 	drop := map[string]bool{
 		"GIT_DIR":                          true,
@@ -69,21 +81,26 @@ func sanitizeGitEnv(extra ...string) []string {
 		"GIT_OBJECT_DIRECTORY":             true,
 		"GIT_ALTERNATE_OBJECT_DIRECTORIES": true,
 		"GIT_COMMON_DIR":                   true,
+		"GIT_TERMINAL_PROMPT":              true,
+		"GIT_CONFIG_COUNT":                 true,
+		"GIT_CONFIG_PARAMETERS":            true,
+		"GIT_EXTERNAL_DIFF":                true,
 	}
 	base := os.Environ()
-	out := make([]string, 0, len(base)+len(extra))
+	out := make([]string, 0, len(base)+len(extra)+1)
 	for _, kv := range base {
 		k, _, ok := strings.Cut(kv, "=")
-		if ok && drop[k] {
+		if ok && (drop[k] || strings.HasPrefix(k, "GIT_CONFIG_KEY_") || strings.HasPrefix(k, "GIT_CONFIG_VALUE_")) {
 			continue
 		}
 		out = append(out, kv)
 	}
+	out = append(out, "GIT_TERMINAL_PROMPT=0")
 	return append(out, extra...)
 }
 
 func runGit(ctx context.Context, dir string, env []string, stdin io.Reader, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := exec.CommandContext(ctx, "git", safeGitArgs(args...)...)
 	cmd.Dir = dir
 	if env != nil {
 		cmd.Env = env
@@ -294,13 +311,13 @@ func ExportGitPack(ctx context.Context, repoDir, commitSHA, baseCommit string, w
 	}
 
 	env := sanitizeGitEnv()
-	revList := exec.CommandContext(ctx, "git", "rev-list", "--objects", revRange)
+	revList := exec.CommandContext(ctx, "git", safeGitArgs("rev-list", "--objects", revRange)...)
 	revList.Dir = topLevel
 	revList.Env = env
 	var revStderr bytes.Buffer
 	revList.Stderr = &revStderr
 
-	packObj := exec.CommandContext(ctx, "git", "pack-objects", "--stdout", "--quiet")
+	packObj := exec.CommandContext(ctx, "git", safeGitArgs("pack-objects", "--stdout", "--quiet")...)
 	packObj.Dir = topLevel
 	packObj.Env = env
 	packObj.Stdout = w

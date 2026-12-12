@@ -481,8 +481,9 @@ func (b *EventLogBridge) RecordTaskEvent(ctx context.Context, ev BotTaskEvent, o
 	return b.log.AppendLocal(ctx, TaskStreamID(taskID), EventKindTaskEvent, payload)
 }
 
-// AppendAndRecordTaskEvent persists a task event to state.Store and appends a
-// corresponding signed task.event to the co-located event log.
+// AppendAndRecordTaskEvent persists a task event to state.Store, appends a
+// corresponding signed task.event to the co-located event log, and marks the
+// local dedup marker so subsequent ReplayTaskEvents calls never duplicate it.
 func (b *EventLogBridge) AppendAndRecordTaskEvent(ctx context.Context, taskID, botID, eventType string, payload any) (BotTaskEvent, eventlog.Event, error) {
 	if b == nil || b.store == nil || b.log == nil {
 		return BotTaskEvent{}, eventlog.Event{}, errors.New("eventlog bridge unavailable")
@@ -494,6 +495,9 @@ func (b *EventLogBridge) AppendAndRecordTaskEvent(ctx context.Context, taskID, b
 	ev, err := b.RecordTaskEvent(ctx, saved, b.originHost)
 	if err != nil {
 		return saved, eventlog.Event{}, err
+	}
+	if _, err := b.store.db.ExecContext(ctx, `INSERT OR IGNORE INTO meta(key, value) VALUES (?, ?)`, taskEventMetaPrefix+ev.IDHex(), b.originHost); err != nil {
+		return saved, ev, fmt.Errorf("record task event dedup marker: %w", err)
 	}
 	return saved, ev, nil
 }

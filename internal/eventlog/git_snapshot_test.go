@@ -251,3 +251,72 @@ func TestAnonymousGitSnapshotUnbornHead(t *testing.T) {
 		t.Fatalf("restored unborn file mismatch: got %q err=%v", string(got), err)
 	}
 }
+
+func TestRestoreGitPackBlocksPostCheckoutHook(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell hook test")
+	}
+	ctx := context.Background()
+	srcRepo := t.TempDir()
+	baseSHA := initTestGitRepo(t, srcRepo)
+
+	if err := os.WriteFile(filepath.Join(srcRepo, "feature.txt"), []byte("hook-safety\n"), 0o644); err != nil {
+		t.Fatalf("write feature.txt: %v", err)
+	}
+	snap, err := CreateGitSnapshot(ctx, srcRepo, "snapshot with feature")
+	if err != nil {
+		t.Fatalf("CreateGitSnapshot: %v", err)
+	}
+
+	var fullPack bytes.Buffer
+	if err := ExportGitPack(ctx, srcRepo, snap.CommitSHA, "", &fullPack); err != nil {
+		t.Fatalf("ExportGitPack full: %v", err)
+	}
+	var incPack bytes.Buffer
+	if err := ExportGitPack(ctx, srcRepo, snap.CommitSHA, baseSHA, &incPack); err != nil {
+		t.Fatalf("ExportGitPack incremental: %v", err)
+	}
+
+	installPostCheckoutHook := func(repoDir, markerPath string) {
+		t.Helper()
+		hookDir := filepath.Join(repoDir, ".git", "hooks")
+		if err := os.MkdirAll(hookDir, 0o755); err != nil {
+			t.Fatalf("mkdir hooks: %v", err)
+		}
+		script := "#!/bin/sh\necho pwned > " + markerPath + "\n"
+		if err := os.WriteFile(filepath.Join(hookDir, "post-checkout"), []byte(script), 0o755); err != nil {
+			t.Fatalf("write post-checkout hook: %v", err)
+		}
+	}
+
+	// 1. RestoreGitPackToDir into an existing repo with an executable post-checkout hook.
+	dirTarget := t.TempDir()
+	if _, err := runGit(ctx, dirTarget, nil, nil, "init", "--quiet"); err != nil {
+		t.Fatalf("git init dirTarget: %v", err)
+	}
+	markerDir := filepath.Join(t.TempDir(), "dir-hook-ran")
+	installPostCheckoutHook(dirTarget, markerDir)
+
+	if _, err := RestoreGitPackToDir(ctx, bytes.NewReader(fullPack.Bytes()), dirTarget); err != nil {
+		t.Fatalf("RestoreGitPackToDir: %v", err)
+	}
+	if _, err := os.Stat(markerDir); !os.IsNotExist(err) {
+		t.Fatal("post-checkout hook executed during RestoreGitPackToDir")
+	}
+
+	// 2. RestoreGitPackToWorktree into a cloned repo with an executable post-checkout hook.
+	cloneRepo := filepath.Join(t.TempDir(), "clone")
+	if _, err := runGit(ctx, filepath.Dir(cloneRepo), nil, nil, "clone", "--quiet", srcRepo, cloneRepo); err != nil {
+		t.Fatalf("git clone: %v", err)
+	}
+	markerWT := filepath.Join(t.TempDir(), "wt-hook-ran")
+	installPostCheckoutHook(cloneRepo, markerWT)
+
+	wtTarget := filepath.Join(t.TempDir(), "wt-out")
+	if _, err := RestoreGitPackToWorktree(ctx, cloneRepo, bytes.NewReader(incPack.Bytes()), wtTarget); err != nil {
+		t.Fatalf("RestoreGitPackToWorktree: %v", err)
+	}
+	if _, err := os.Stat(markerWT); !os.IsNotExist(err) {
+		t.Fatal("post-checkout hook executed during RestoreGitPackToWorktree")
+	}
+}
