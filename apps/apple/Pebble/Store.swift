@@ -61,7 +61,13 @@ final class HubStore {
     var isTailscale = false
     var online = false
 
-    var bots: [BotStatus] = []
+    var bots: [BotStatus] = [] {
+        didSet {
+            #if os(iOS)
+            syncNotificationBotCache()
+            #endif
+        }
+    }
     var msgs: [String: [ChatMessage]] = [:]
     var last: [String: ChatMessage] = [:]
     var unread: [String: Int] = [:]
@@ -133,6 +139,25 @@ final class HubStore {
     @ObservationIgnored var messageUpdatedVer: [String: Int] = [:]
     @ObservationIgnored var sseGen: Int = 0
     @ObservationIgnored var persistCacheTasks: [String: Task<Void, Never>] = [:]
+    #if os(iOS)
+    @ObservationIgnored private var lastCachedNotificationProfiles: [PebbleNotificationBotProfile] = []
+
+    private func syncNotificationBotCache() {
+        guard !ephemeralPrefs else { return }
+        let profiles = bots.enumerated().map { idx, bot in
+            PebbleNotificationBotProfile(
+                id: bot.id,
+                name: bot.displayName,
+                avatar: normalizeBotAvatar(bot.avatar),
+                color: botColorHex(bot.id, idx, custom: bot.color),
+                index: idx
+            )
+        }
+        guard profiles != lastCachedNotificationProfiles else { return }
+        lastCachedNotificationProfiles = profiles
+        PebbleNotificationBotCache.save(profiles)
+    }
+    #endif
 
     private static let explicitOptInCaps: Set<String> = [
         "desktop.v2",

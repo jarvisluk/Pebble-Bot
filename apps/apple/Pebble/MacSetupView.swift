@@ -34,7 +34,7 @@ struct MacSetupView: View {
                     Spacer(minLength: 16)
 
                     VStack(spacing: 12) {
-                        BotAvatar(id: "assistant", size: 96, color: pebbleColor, busy: isStarting)
+                        BotAvatar(id: "assistant", size: 96, color: pebbleColor, busy: isStarting, interactive: true)
                         Text("Pebble")
                             .font(AppFont.font(.hero, weight: .bold))
                             .foregroundStyle(p.text)

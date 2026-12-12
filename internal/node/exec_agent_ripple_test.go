@@ -27,12 +27,13 @@ func TestRemoteAgentRippleEnvAllowlistAndMCPPropagation(t *testing.T) {
 	defer agent.Close()
 
 	agent.handleAgentStart(AgentStartRequest{
-		TaskID:    "task-rip-1",
-		BotID:     "bot-r",
-		Harness:   "fake",
-		Prompt:    "execute ripple slice",
-		Workdir:   t.TempDir(),
-		MCPHubURL: "http://127.0.0.1:3789",
+		TaskID:             "task-rip-1",
+		BotID:              "bot-r",
+		Harness:            "fake",
+		Prompt:             "execute ripple slice",
+		SystemPromptAppend: "# Pebble Ripple Member Guide",
+		Workdir:            t.TempDir(),
+		MCPHubURL:          "http://127.0.0.1:3789",
 		ExtraEnv: map[string]string{
 			"PEBBLE_API_TOKEN":    "pbl_s_rip_tok",
 			"PEBBLE_RIPPLE_ID":    "rip-42",
@@ -85,6 +86,9 @@ func TestRemoteAgentRippleEnvAllowlistAndMCPPropagation(t *testing.T) {
 	if _, leaked := turn1.ExtraEnv["LD_PRELOAD"]; leaked {
 		t.Fatalf("Turn 1 leaked LD_PRELOAD: %v", turn1.ExtraEnv)
 	}
+	if turn1.SystemPromptAppend != "# Pebble Ripple Member Guide" {
+		t.Fatalf("Turn 1 SystemPromptAppend = %q, want # Pebble Ripple Member Guide", turn1.SystemPromptAppend)
+	}
 
 	turn2 := calls[1]
 	if turn2.MCPEnv["PEBBLE_RIPPLE_ID"] != "rip-42" ||
@@ -92,6 +96,9 @@ func TestRemoteAgentRippleEnvAllowlistAndMCPPropagation(t *testing.T) {
 		turn2.MCPEnv["PEBBLE_RIPPLE_ROLE"] != "verifier" ||
 		turn2.MCPEnv["PEBBLE_TASK_KIND"] != "ripple" {
 		t.Fatalf("Turn 2 MCPEnv missing refreshed ripple keys: %+v", turn2.MCPEnv)
+	}
+	if turn2.SystemPromptAppend != "# Pebble Ripple Member Guide" {
+		t.Fatalf("Turn 2 SystemPromptAppend = %q, want # Pebble Ripple Member Guide", turn2.SystemPromptAppend)
 	}
 }
 

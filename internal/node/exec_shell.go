@@ -20,12 +20,27 @@ func (a *Agent) execShell(ctx context.Context, raw json.RawMessage) Result {
 	var args struct {
 		Command             string            `json:"command"`
 		Cwd                 string            `json:"cwd"`
+		Workdir             string            `json:"workdir"`
 		Env                 map[string]string `json:"env"`
 		DesktopSlot         string            `json:"desktopSlot"`
 		BrowserProfileBotID string            `json:"browserProfileBotId"`
 	}
 	if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Command) == "" {
 		return Result{OK: false, Error: "command is required"}
+	}
+	rawCwd := strings.TrimSpace(args.Cwd)
+	if rawCwd == "" {
+		rawCwd = strings.TrimSpace(args.Workdir)
+	}
+	var resolvedCwd string
+	if rawCwd != "" {
+		validCwd, err := a.validateWorkspacePath(rawCwd)
+		if err != nil {
+			return Result{OK: false, Error: err.Error()}
+		}
+		resolvedCwd = validCwd
+	} else {
+		resolvedCwd = a.defaultAuthorizedExecDir()
 	}
 	var c *exec.Cmd
 	if runtime.GOOS == "windows" {
@@ -40,8 +55,8 @@ func (a *Agent) execShell(ctx context.Context, raw json.RawMessage) Result {
 		}
 		c = exec.CommandContext(ctx, shell, "-lc", args.Command)
 	}
-	if cwd := expandHome(args.Cwd, a.homeDir); cwd != "" {
-		c.Dir = cwd
+	if resolvedCwd != "" {
+		c.Dir = resolvedCwd
 	}
 	extraEnvMap := make(map[string]string)
 	if runtime.GOOS == "linux" {
@@ -114,7 +129,10 @@ func (a *Agent) fileRead(raw json.RawMessage) Result {
 	if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Path) == "" {
 		return Result{OK: false, Error: "path is required"}
 	}
-	p := expandHome(args.Path, a.homeDir)
+	p, err := a.validateWorkspacePath(args.Path)
+	if err != nil {
+		return Result{OK: false, Error: err.Error()}
+	}
 	capBytes := args.MaxBytes
 	if capBytes <= 0 {
 		capBytes = defaultFileReadCap
@@ -151,7 +169,10 @@ func (a *Agent) fileWrite(raw json.RawMessage) Result {
 	if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Path) == "" {
 		return Result{OK: false, Error: "path is required"}
 	}
-	p := expandHome(args.Path, a.homeDir)
+	p, err := a.validateWorkspacePath(args.Path)
+	if err != nil {
+		return Result{OK: false, Error: err.Error()}
+	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return Result{OK: false, Error: err.Error()}
 	}
@@ -183,7 +204,10 @@ func (a *Agent) fileList(raw json.RawMessage) Result {
 	if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Path) == "" {
 		return Result{OK: false, Error: "path is required"}
 	}
-	p := expandHome(args.Path, a.homeDir)
+	p, err := a.validateWorkspacePath(args.Path)
+	if err != nil {
+		return Result{OK: false, Error: err.Error()}
+	}
 	entries, err := os.ReadDir(p)
 	if err != nil {
 		return Result{OK: false, Error: err.Error()}
@@ -241,6 +265,125 @@ func expandHome(p, home string) string {
 		return filepath.Join(home, p[2:])
 	}
 	return p
+}
+
+func nodeScratchRootDir() string {
+	base, err := os.UserCacheDir()
+	if err != nil || strings.TrimSpace(base) == "" {
+		base = os.TempDir()
+	}
+	return filepath.Join(base, "pebble-node")
+}
+
+// resolvePathFollowingSymlinks resolves p to a clean absolute path while
+// following both existing symlinks and dangling symlinks (whose target does
+// not yet exist) so callers cannot escape an authorized workspace root.
+func resolvePathFollowingSymlinks(p string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	cur := filepath.Clean(abs)
+	var suffix []string
+	const maxSymlinkHops = 40
+	hops := 0
+
+	for {
+		if resolved, rerr := filepath.EvalSymlinks(cur); rerr == nil {
+			for i := len(suffix) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, suffix[i])
+			}
+			return filepath.Clean(resolved), nil
+		}
+		if fi, lerr := os.Lstat(cur); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			hops++
+			if hops > maxSymlinkHops {
+				return "", fmt.Errorf("too many symlink levels resolving %q", p)
+			}
+			target, rerr := os.Readlink(cur)
+			if rerr != nil {
+				return "", rerr
+			}
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(filepath.Dir(cur), target)
+			}
+			for i := len(suffix) - 1; i >= 0; i-- {
+				target = filepath.Join(target, suffix[i])
+			}
+			suffix = nil
+			cur = filepath.Clean(target)
+			continue
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			for i := len(suffix) - 1; i >= 0; i-- {
+				cur = filepath.Join(cur, suffix[i])
+			}
+			return filepath.Clean(cur), nil
+		}
+		suffix = append(suffix, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func pathWithinAuthorizedRoot(root, candidate string) bool {
+	realRoot, err1 := resolvePathFollowingSymlinks(root)
+	realCand, err2 := resolvePathFollowingSymlinks(candidate)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	rel, err := filepath.Rel(realRoot, realCand)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func (a *Agent) validateWorkspacePath(rawPath string) (string, error) {
+	p := expandHome(rawPath, a.homeDir)
+	if p == "" {
+		return "", errors.New("path is required")
+	}
+	workspaces := a.snapshotWorkspaces()
+	if len(workspaces) == 0 {
+		return p, nil
+	}
+	cleaned := filepath.Clean(p)
+	if !filepath.IsAbs(cleaned) {
+		abs, err := filepath.Abs(cleaned)
+		if err != nil {
+			return "", fmt.Errorf("invalid path %q: %w", rawPath, err)
+		}
+		cleaned = filepath.Clean(abs)
+	}
+	for _, ws := range workspaces {
+		if strings.TrimSpace(ws.Path) != "" && pathWithinAuthorizedRoot(ws.Path, cleaned) {
+			return cleaned, nil
+		}
+	}
+	if scratchRoot := nodeScratchRootDir(); scratchRoot != "" && pathWithinAuthorizedRoot(scratchRoot, cleaned) {
+		return cleaned, nil
+	}
+	return "", fmt.Errorf("path %q is outside authorized workspaces", rawPath)
+}
+
+func (a *Agent) defaultAuthorizedExecDir() string {
+	workspaces := a.snapshotWorkspaces()
+	if len(workspaces) == 0 {
+		return ""
+	}
+	for _, ws := range workspaces {
+		if strings.TrimSpace(ws.Path) == "" {
+			continue
+		}
+		if info, err := os.Stat(ws.Path); err == nil && info.IsDir() {
+			return ws.Path
+		}
+	}
+	if dir, err := nodeScratchParentDir("exec"); err == nil {
+		return dir
+	}
+	return ""
 }
 
 type limitedBuffer struct {

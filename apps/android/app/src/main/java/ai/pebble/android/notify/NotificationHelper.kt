@@ -19,7 +19,9 @@ import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.Person
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.IconCompat
 import ai.pebble.android.PebbleApplication
 import ai.pebble.android.R
 import ai.pebble.android.i18n.L
@@ -108,9 +110,9 @@ object NotificationHelper {
         botName: String,
         statusText: String,
         stepCount: Int,
-        botIndex: Int = -1,
         botAvatar: String? = null,
         botColor: String? = null,
+        botIndex: Int = -1,
         startedAtMs: Long = 0L,
         recentTools: List<String> = emptyList(),
     ) {
@@ -119,9 +121,11 @@ object NotificationHelper {
         val title = botName.ifBlank { botId }
         val openIntent = deepLinkPendingIntent(context, "pebble://bot/${Uri.encode(botId)}", botId.hashCode())
         val recentTrail = formatRecentToolsTrail(recentTools, statusText)
+        val avatarBitmap = BotNotificationAvatar.render(botId, avatar = botAvatar, color = botColor, index = botIndex)
+            ?: renderBotAvatarBitmap(botId, botIndex, botAvatar, botColor)
         val builder = NotificationCompat.Builder(context, CHANNEL_ACTIVITY)
             .setSmallIcon(R.drawable.ic_stat_pebble)
-            .setLargeIcon(renderBotAvatarBitmap(botId, botIndex, botAvatar, botColor))
+            .setLargeIcon(avatarBitmap)
             .setColor(botAccentColorInt(botId, botIndex, botColor))
             .setContentTitle(title)
             .setContentText(statusText)
@@ -150,25 +154,32 @@ object NotificationHelper {
         botName: String,
         summary: String,
         notify: Boolean,
-        botIndex: Int = -1,
         botAvatar: String? = null,
         botColor: String? = null,
+        botIndex: Int = -1,
     ) {
         val mgr = NotificationManagerCompat.from(context)
         mgr.cancel(botNotificationId(botId))
         if (!notify || !hasNotificationPermission(context)) return
         ensureChannels(context)
         val title = botName.ifBlank { botId }
+        val text = summary.ifBlank { L.t("notifTaskDone") }
         val openIntent = deepLinkPendingIntent(context, "pebble://bot/${Uri.encode(botId)}", "done:$botId".hashCode())
+        val avatarBitmap = BotNotificationAvatar.render(botId, avatar = botAvatar, color = botColor, index = botIndex)
+            ?: renderBotAvatarBitmap(botId, botIndex, botAvatar, botColor)
         val builder = NotificationCompat.Builder(context, CHANNEL_ALERTS)
             .setSmallIcon(R.drawable.ic_stat_pebble)
-            .setLargeIcon(renderBotAvatarBitmap(botId, botIndex, botAvatar, botColor))
+            .setLargeIcon(avatarBitmap)
             .setColor(botAccentColorInt(botId, botIndex, botColor))
             .setContentTitle(title)
-            .setContentText(summary.ifBlank { L.t("notifTaskDone") })
+            .setContentText(text)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(true)
             .setContentIntent(openIntent)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .apply {
+                applyBotMessagingStyle(this, botId = botId, senderName = title, body = text, avatarBitmap = avatarBitmap)
+            }
         mgr.notify(botDoneNotificationId(botId), builder.build())
     }
 
@@ -178,9 +189,11 @@ object NotificationHelper {
         botId: String,
         title: String,
         body: String,
-        botIndex: Int = -1,
+        botName: String? = null,
         botAvatar: String? = null,
         botColor: String? = null,
+        botIndex: Int = -1,
+        subtitle: String? = null,
     ) {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
@@ -189,19 +202,43 @@ object NotificationHelper {
             "pebble://bot/${Uri.encode(botId)}",
             "msg:$id".hashCode(),
         )
+        val senderName = botName?.trim().orEmpty().ifEmpty { title.ifBlank { botId } }
+        val messageText = body.ifBlank { L.t("newMessage") }
+        val avatarBitmap = BotNotificationAvatar.render(botId, avatar = botAvatar, color = botColor, index = botIndex)
+            ?: renderBotAvatarBitmap(botId, botIndex, botAvatar, botColor)
         val builder = NotificationCompat.Builder(context, CHANNEL_ALERTS)
             .setSmallIcon(R.drawable.ic_stat_pebble)
-            .setLargeIcon(renderBotAvatarBitmap(botId, botIndex, botAvatar, botColor))
+            .setLargeIcon(avatarBitmap)
             .setColor(botAccentColorInt(botId, botIndex, botColor))
-            .setContentTitle(title.ifBlank { botId })
-            .setContentText(body.ifBlank { L.t("newMessage") })
+            .setContentTitle(title.ifBlank { senderName })
+            .setContentText(messageText)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(true)
             .setContentIntent(openIntent)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .apply {
+                applyBotMessagingStyle(
+                    builder = this,
+                    botId = botId,
+                    senderName = senderName,
+                    body = messageText,
+                    avatarBitmap = avatarBitmap,
+                    conversationTitle = subtitle?.trim().takeIf { !it.isNullOrEmpty() },
+                )
+            }
         NotificationManagerCompat.from(context).notify(botMessageNotificationId(id), builder.build())
     }
 
-    fun showTakeoverAlert(context: Context, id: String, reason: String, target: String) {
+    fun showTakeoverAlert(
+        context: Context,
+        id: String,
+        reason: String,
+        target: String,
+        botId: String? = null,
+        botAvatar: String? = null,
+        botColor: String? = null,
+        botIndex: Int = -1,
+    ) {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
         val resolvedTarget = target.ifBlank { "local" }
@@ -210,6 +247,9 @@ object NotificationHelper {
             "pebble://desktop?target=${Uri.encode(resolvedTarget)}",
             "tk:$id".hashCode(),
         )
+        val avatarBitmap = botId?.takeIf { it.isNotBlank() }?.let {
+            BotNotificationAvatar.render(it, avatar = botAvatar, color = botColor, index = botIndex)
+        }
         val builder = NotificationCompat.Builder(context, CHANNEL_ALERTS)
             .setSmallIcon(R.drawable.ic_stat_pebble)
             .setLargeIcon(renderPebbleBrandBitmap())
@@ -220,6 +260,7 @@ object NotificationHelper {
             .setOngoing(true)
             .setContentIntent(openIntent)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .apply { if (avatarBitmap != null) setLargeIcon(avatarBitmap) }
         NotificationManagerCompat.from(context).notify(takeoverNotificationId(id), builder.build())
     }
 
@@ -233,9 +274,9 @@ object NotificationHelper {
         botId: String,
         botName: String,
         summary: String,
-        botIndex: Int = -1,
         botAvatar: String? = null,
         botColor: String? = null,
+        botIndex: Int = -1,
     ) {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
@@ -245,12 +286,11 @@ object NotificationHelper {
             "pebble://bot/${Uri.encode(botId)}",
             "apr:$id".hashCode(),
         )
+        val avatarBitmap = BotNotificationAvatar.render(botId, avatar = botAvatar, color = botColor, index = botIndex)
+            ?: if (botId.isNotBlank()) renderBotAvatarBitmap(botId, botIndex, botAvatar, botColor) else renderPebbleBrandBitmap()
         val builder = NotificationCompat.Builder(context, CHANNEL_ALERTS)
             .setSmallIcon(R.drawable.ic_stat_pebble)
-            .setLargeIcon(
-                if (botId.isNotBlank()) renderBotAvatarBitmap(botId, botIndex, botAvatar, botColor)
-                else renderPebbleBrandBitmap()
-            )
+            .setLargeIcon(avatarBitmap)
             .setColor(BUSY_COLOR_INT)
             .setContentTitle(L.t("notifApprovalTitle", mapOf("name" to name)))
             .setContentText(summary.ifBlank { L.t("notifApprovalBody") })
@@ -258,6 +298,34 @@ object NotificationHelper {
             .setContentIntent(openIntent)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
         NotificationManagerCompat.from(context).notify(approvalNotificationId(id), builder.build())
+    }
+
+    private fun applyBotMessagingStyle(
+        builder: NotificationCompat.Builder,
+        botId: String,
+        senderName: String,
+        body: String,
+        avatarBitmap: android.graphics.Bitmap?,
+        conversationTitle: String? = null,
+    ) {
+        val mePerson = Person.Builder()
+            .setKey("user:self")
+            .setName(L.t("rippleAuthorUser"))
+            .build()
+        val botPersonBuilder = Person.Builder()
+            .setKey("bot:$botId")
+            .setName(senderName)
+            .setBot(true)
+        if (avatarBitmap != null) {
+            botPersonBuilder.setIcon(IconCompat.createWithBitmap(avatarBitmap))
+        }
+        val style = NotificationCompat.MessagingStyle(mePerson)
+            .addMessage(body, System.currentTimeMillis(), botPersonBuilder.build())
+        if (!conversationTitle.isNullOrBlank()) {
+            style.setConversationTitle("$senderName · $conversationTitle")
+            style.setGroupConversation(true)
+        }
+        builder.setStyle(style)
     }
 
     fun cancelApprovalAlert(context: Context, id: String) {

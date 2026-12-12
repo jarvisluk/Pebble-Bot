@@ -3,6 +3,7 @@ package state
 import (
 	"database/sql"
 	"errors"
+	"sort"
 	"strings"
 	"time"
 )
@@ -230,7 +231,7 @@ func (s *Store) ClearSessionHarnessRuntime(sessionID, harness string) error {
 }
 
 func (s *Store) EnsureActiveSession(botID, harness, model string) (SessionRecord, error) {
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := formatFixedUTC(time.Now())
 
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -315,7 +316,7 @@ func (s *Store) ArchivedCount(botID string) int {
 }
 
 func (s *Store) RecordTurn(botID, runtimeSessionID string, costUSD float64) (SessionRecord, error) {
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := formatFixedUTC(time.Now())
 
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -390,9 +391,9 @@ func (s *Store) RecordTurn(botID, runtimeSessionID string, costUSD float64) (Ses
 }
 
 func (s *Store) RecordTurnDetail(sessionID string, upd TurnRecordUpdate) (SessionRecord, error) {
-	now := strings.TrimSpace(upd.TouchAt)
+	now := NormalizeTimestampUTC(upd.TouchAt)
 	if now == "" {
-		now = time.Now().UTC().Format(time.RFC3339)
+		now = formatFixedUTC(time.Now())
 	}
 
 	tx, err := s.db.Begin()
@@ -505,7 +506,7 @@ func (s *Store) ArchiveActive(botID, status, lastError, handoffNote string) (Ses
 	if status == "" || status == "active" {
 		status = "reset"
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := formatFixedUTC(time.Now())
 
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -554,7 +555,7 @@ func (s *Store) ArchiveSessionByID(sessionID, status, lastError, handoffNote str
 	if status == "" || status == "active" {
 		status = "reset"
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := formatFixedUTC(time.Now())
 
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -596,4 +597,361 @@ func (s *Store) ArchiveSessionByID(sessionID, status, lastError, handoffNote str
 
 func (s *Store) Reset(botID string) (SessionRecord, bool, error) {
 	return s.ArchiveActive(botID, "reset", "", "")
+}
+
+// SyncSessionRow carries ONLY logical session metadata for cross-host sync.
+// Host-local harness runtime handles (runtime_session_id) are intentionally excluded.
+type SyncSessionRow struct {
+	ID           string  `json:"id"`
+	BotID        string  `json:"botId"`
+	Title        string  `json:"title,omitempty"`
+	Status       string  `json:"status,omitempty"`
+	HandoffNote  string  `json:"handoffNote,omitempty"`
+	LastError    string  `json:"lastError,omitempty"`
+	CreatedAt    string  `json:"createdAt"`
+	LastActiveAt string  `json:"lastActiveAt"`
+	EndedAt      string  `json:"endedAt,omitempty"`
+	TurnCount    int     `json:"turnCount,omitempty"`
+	CostUSD      float64 `json:"costUsd,omitempty"`
+	Harness      string  `json:"harness,omitempty"`
+	Model        string  `json:"model,omitempty"`
+}
+
+func FormatSessionSyncCursor(ts, id string) string {
+	return FormatRoutineRunCursor(ts, id)
+}
+
+func ParseSessionSyncCursor(cursor string) (ts string, id string, hasID bool) {
+	return ParseRoutineRunCursor(cursor)
+}
+
+func CompareSessionSyncCursor(a, b string) int {
+	return CompareRoutineRunCursor(a, b)
+}
+
+func sessionSyncWatermarkTS(row SyncSessionRow) string {
+	best := NormalizeTimestampUTC(row.CreatedAt)
+	if la := NormalizeTimestampUTC(row.LastActiveAt); la > best {
+		best = la
+	}
+	if ea := NormalizeTimestampUTC(row.EndedAt); ea > best {
+		best = ea
+	}
+	return best
+}
+
+func (s *Store) ExportSessionsSince(afterCursor string, limit int) ([]SyncSessionRow, string, error) {
+	if s == nil || s.reader() == nil {
+		return nil, afterCursor, nil
+	}
+	if limit <= 0 || limit > 1000 {
+		limit = 500
+	}
+	afterTS, afterID, hasID := ParseSessionSyncCursor(afterCursor)
+
+	rows, err := s.reader().Query(`
+		SELECT id, bot_id, title, status, handoff_note, last_error,
+		       created_at, last_active_at, ended_at, turn_count, total_cost_usd,
+		       harness, model
+		FROM sessions
+	`)
+	if err != nil {
+		return nil, afterCursor, err
+	}
+	defer rows.Close()
+
+	type stamped struct {
+		row SyncSessionRow
+		ts  string
+	}
+	var matched []stamped
+	for rows.Next() {
+		var r SyncSessionRow
+		if err := rows.Scan(
+			&r.ID, &r.BotID, &r.Title, &r.Status, &r.HandoffNote, &r.LastError,
+			&r.CreatedAt, &r.LastActiveAt, &r.EndedAt, &r.TurnCount, &r.CostUSD,
+			&r.Harness, &r.Model,
+		); err != nil {
+			return nil, afterCursor, err
+		}
+		r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt)
+		r.LastActiveAt = NormalizeTimestampUTC(r.LastActiveAt)
+		r.EndedAt = NormalizeTimestampUTC(r.EndedAt)
+		ts := sessionSyncWatermarkTS(r)
+		if afterTS != "" {
+			if hasID {
+				if ts < afterTS || (ts == afterTS && r.ID <= afterID) {
+					continue
+				}
+			} else if ts <= afterTS {
+				continue
+			}
+		}
+		matched = append(matched, stamped{row: r, ts: ts})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, afterCursor, err
+	}
+
+	sort.Slice(matched, func(i, j int) bool {
+		if matched[i].ts != matched[j].ts {
+			return matched[i].ts < matched[j].ts
+		}
+		return matched[i].row.ID < matched[j].row.ID
+	})
+	if len(matched) > limit {
+		matched = matched[:limit]
+	}
+	out := make([]SyncSessionRow, len(matched))
+	next := afterCursor
+	for i, m := range matched {
+		out[i] = m.row
+	}
+	if len(matched) > 0 {
+		last := matched[len(matched)-1]
+		next = FormatSessionSyncCursor(last.ts, last.row.ID)
+	}
+	return out, next, nil
+}
+
+func (s *Store) ExportSessionsByIDs(ids []string) ([]SyncSessionRow, error) {
+	if s == nil || s.reader() == nil || len(ids) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(ids))
+	args := make([]any, 0, len(ids))
+	placeholders := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		args = append(args, id)
+		placeholders = append(placeholders, "?")
+	}
+	if len(args) == 0 {
+		return nil, nil
+	}
+	rows, err := s.reader().Query(`
+		SELECT id, bot_id, title, status, handoff_note, last_error,
+		       created_at, last_active_at, ended_at, turn_count, total_cost_usd,
+		       harness, model
+		FROM sessions
+		WHERE id IN (`+strings.Join(placeholders, ",")+`)
+	`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []SyncSessionRow
+	for rows.Next() {
+		var r SyncSessionRow
+		if err := rows.Scan(
+			&r.ID, &r.BotID, &r.Title, &r.Status, &r.HandoffNote, &r.LastError,
+			&r.CreatedAt, &r.LastActiveAt, &r.EndedAt, &r.TurnCount, &r.CostUSD,
+			&r.Harness, &r.Model,
+		); err != nil {
+			return nil, err
+		}
+		r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt)
+		r.LastActiveAt = NormalizeTimestampUTC(r.LastActiveAt)
+		r.EndedAt = NormalizeTimestampUTC(r.EndedAt)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ImportSessions inserts or merges logical session metadata without ever setting
+// or overwriting host-local runtime_session_id values.
+func (s *Store) ImportSessions(rows []SyncSessionRow) (int, error) {
+	if s == nil || s.db == nil || len(rows) == 0 {
+		return 0, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	selStmt, err := tx.Prepare(`
+		SELECT runtime_session_id, harness, model, status, title, last_error,
+		       handoff_note, turn_count, total_cost_usd, created_at, last_active_at, ended_at
+		FROM sessions
+		WHERE id = ?
+		LIMIT 1
+	`)
+	if err != nil {
+		return 0, err
+	}
+	defer selStmt.Close()
+
+	insStmt, err := tx.Prepare(`
+		INSERT OR IGNORE INTO sessions(
+			id, bot_id, runtime_session_id, harness, model, status, title,
+			last_error, handoff_note, turn_count, total_cost_usd, last_input_tokens,
+			created_at, last_active_at, ended_at
+		) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+	`)
+	if err != nil {
+		return 0, err
+	}
+	defer insStmt.Close()
+
+	updStmt, err := tx.Prepare(`
+		UPDATE sessions
+		SET harness = ?, model = ?, status = ?, title = ?, last_error = ?,
+		    handoff_note = ?, turn_count = ?, total_cost_usd = ?,
+		    created_at = ?, last_active_at = ?, ended_at = ?
+		WHERE id = ?
+	`)
+	if err != nil {
+		return 0, err
+	}
+	defer updStmt.Close()
+
+	now := formatFixedUTC(time.Now())
+	applied := 0
+	for _, r := range rows {
+		id := strings.TrimSpace(r.ID)
+		botID := strings.TrimSpace(r.BotID)
+		if id == "" || botID == "" {
+			continue
+		}
+		rStatus := strings.TrimSpace(r.Status)
+		if rStatus == "" {
+			rStatus = "active"
+		}
+		rCreated := NormalizeTimestampUTC(r.CreatedAt)
+		if rCreated == "" {
+			rCreated = now
+		}
+		rLast := NormalizeTimestampUTC(r.LastActiveAt)
+		if rLast == "" {
+			rLast = rCreated
+		}
+		rEnded := NormalizeTimestampUTC(r.EndedAt)
+		rTurns := max(0, r.TurnCount)
+		rCost := roundCost(max(0, r.CostUSD))
+		rHarness := strings.TrimSpace(r.Harness)
+		rModel := strings.TrimSpace(r.Model)
+
+		var (
+			lRuntime, lHarness, lModel, lStatus, lTitle, lLastErr, lHandoff string
+			lTurns                                                          int
+			lCost                                                           float64
+			lCreatedRaw, lLastRaw, lEndedRaw                                string
+		)
+		scanErr := selStmt.QueryRow(id).Scan(
+			&lRuntime, &lHarness, &lModel, &lStatus, &lTitle, &lLastErr,
+			&lHandoff, &lTurns, &lCost, &lCreatedRaw, &lLastRaw, &lEndedRaw,
+		)
+		if errors.Is(scanErr, sql.ErrNoRows) {
+			res, err := insStmt.Exec(
+				id, botID, rHarness, rModel, rStatus, r.Title,
+				r.LastError, r.HandoffNote, rTurns, rCost,
+				rCreated, rLast, rEnded,
+			)
+			if err != nil {
+				return 0, err
+			}
+			if n, err := res.RowsAffected(); err == nil && n > 0 {
+				applied += int(n)
+			}
+			continue
+		}
+		if scanErr != nil {
+			return 0, scanErr
+		}
+
+		lCreated := NormalizeTimestampUTC(lCreatedRaw)
+		lLast := NormalizeTimestampUTC(lLastRaw)
+		lEnded := NormalizeTimestampUTC(lEndedRaw)
+
+		nextCreated := lCreated
+		if nextCreated == "" || (rCreated != "" && rCreated < nextCreated) {
+			nextCreated = rCreated
+		}
+		nextLast := lLast
+		remoteNewer := rLast > lLast
+		if remoteNewer {
+			nextLast = rLast
+		}
+
+		nextStatus := lStatus
+		nextEnded := lEnded
+		if lStatus == "active" && rStatus != "active" {
+			remoteArchiveTS := rEnded
+			if remoteArchiveTS == "" {
+				remoteArchiveTS = rLast
+			}
+			if remoteArchiveTS >= lLast {
+				nextStatus = rStatus
+				if rEnded != "" {
+					nextEnded = rEnded
+				} else {
+					nextEnded = nextLast
+				}
+			}
+		} else if lStatus != "active" && lEnded == "" && rEnded != "" {
+			nextEnded = rEnded
+		}
+
+		nextTitle := lTitle
+		if r.Title != "" && (lTitle == "" || remoteNewer) {
+			nextTitle = r.Title
+		}
+		nextHandoff := lHandoff
+		if r.HandoffNote != "" && (lHandoff == "" || remoteNewer || (lStatus == "active" && nextStatus != "active")) {
+			nextHandoff = r.HandoffNote
+		}
+		nextLastErr := lLastErr
+		if r.LastError != "" && (lLastErr == "" || remoteNewer) {
+			nextLastErr = r.LastError
+		}
+
+		nextTurns := max(lTurns, rTurns)
+		nextCost := roundCost(max(lCost, rCost))
+
+		// Preserve host-local harness/model when a host-local runtime_session_id is bound.
+		nextHarness := lHarness
+		nextModel := lModel
+		if strings.TrimSpace(lRuntime) == "" {
+			if rHarness != "" && (lHarness == "" || remoteNewer) {
+				nextHarness = rHarness
+			}
+			if rModel != "" && (lModel == "" || remoteNewer) {
+				nextModel = rModel
+			}
+		}
+
+		if nextHarness == lHarness &&
+			nextModel == lModel &&
+			nextStatus == lStatus &&
+			nextTitle == lTitle &&
+			nextLastErr == lLastErr &&
+			nextHandoff == lHandoff &&
+			nextTurns == lTurns &&
+			nextCost == roundCost(lCost) &&
+			nextCreated == lCreatedRaw &&
+			nextLast == lLastRaw &&
+			nextEnded == lEndedRaw {
+			continue
+		}
+
+		if _, err := updStmt.Exec(
+			nextHarness, nextModel, nextStatus, nextTitle, nextLastErr,
+			nextHandoff, nextTurns, nextCost,
+			nextCreated, nextLast, nextEnded, id,
+		); err != nil {
+			return 0, err
+		}
+		applied++
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return applied, nil
 }

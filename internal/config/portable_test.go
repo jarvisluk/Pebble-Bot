@@ -1,10 +1,14 @@
 package config
 
 import (
+	"bot-hub/internal/project"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestExportAndApplyPortablePreservesLocalRuntime(t *testing.T) {
@@ -206,5 +210,381 @@ func TestExportAndApplyPortableStripsAndPreservesWebhookSecret(t *testing.T) {
 	}
 	if strings.Contains(disk, "remote-overwrite-attempt") || strings.Contains(disk, "remote-injected-secret") || strings.Contains(disk, "super-secret-value") {
 		t.Fatalf("plaintext/remote webhook secrets leaked to disk:\n%s", disk)
+	}
+}
+
+func TestExportPortablePopulatesMetadataAndTombstones(t *testing.T) {
+	t.Parallel()
+	fixedNow := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	cfg := &HubConfig{
+		Bots: []BotConfig{
+			{
+				ID:   "assistant",
+				Name: "Assistant",
+				Schedules: []ScheduleConfig{
+					{ID: "keep-job", Name: "Keep", EveryMinutes: 15, Prompt: "hi"},
+				},
+			},
+		},
+	}
+
+	plain := ExportPortable(cfg, "host-a")
+	if len(plain.Bots) != 1 || plain.Bots[0].UpdatedAt == "" || plain.Bots[0].UpdatedBy != "host-a" {
+		t.Fatalf("expected UpdatedAt and UpdatedBy populated on ExportPortable, got %+v", plain.Bots)
+	}
+
+	withMeta := ExportPortableWithOptions(cfg, "host-a", PortableExportOptions{
+		Now: fixedNow,
+		BotMeta: map[string]PortableBotMeta{
+			"assistant": {
+				UpdatedAt:        "2026-12-12T09:30:00Z",
+				UpdatedBy:        "host-a",
+				DeletedSchedules: []string{"removed-job", "keep-job"},
+			},
+			"retired": {
+				UpdatedAt: "2026-12-12T09:45:00Z",
+				UpdatedBy: "host-a",
+				Deleted:   true,
+			},
+		},
+	})
+	if len(withMeta.Bots) != 2 {
+		t.Fatalf("expected 1 active bot + 1 tombstone, got %+v", withMeta.Bots)
+	}
+	if withMeta.Bots[0].UpdatedAt != "2026-12-12T09:30:00Z" || len(withMeta.Bots[0].DeletedSchedules) != 1 || withMeta.Bots[0].DeletedSchedules[0] != "removed-job" {
+		t.Fatalf("unexpected active bot metadata/deletedSchedules: %+v", withMeta.Bots[0])
+	}
+	if !withMeta.Bots[1].Deleted || withMeta.Bots[1].ID != "retired" || withMeta.Bots[1].UpdatedAt != "2026-12-12T09:45:00Z" {
+		t.Fatalf("unexpected bot tombstone: %+v", withMeta.Bots[1])
+	}
+}
+
+func TestApplyPortableRespectsUpdatedAtAndTombstones(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config", "bots.json")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{
+  "bots": [
+    {
+      "id": "assistant",
+      "name": "Newer Local Name",
+      "description": "Local fresh edit",
+      "schedules": [
+        { "id": "s-keep", "name": "Keep", "everyMinutes": 10, "prompt": "local" }
+      ]
+    }
+  ]
+}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	localCfg, _, err := Load(tmp, cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	staleRemote := PortableBundle{
+		Version:    1,
+		SourceHost: "host-b",
+		Bots: []PortableBotConfig{
+			{
+				ID:          "assistant",
+				Name:        "Stale Remote Name",
+				Description: "Old remote edit",
+				UpdatedAt:   "2026-12-12T08:00:00Z",
+				UpdatedBy:   "host-b",
+			},
+			{
+				ID:        "deleted-bot",
+				Name:      "Zombie Bot",
+				UpdatedAt: "2026-12-12T08:00:00Z",
+				UpdatedBy: "host-b",
+			},
+		},
+	}
+
+	res, err := ApplyPortableWithOptions(localCfg, staleRemote, PortableApplyOptions{
+		LocalBotMeta: map[string]PortableBotMeta{
+			"assistant": {
+				UpdatedAt: "2026-12-12T09:00:00Z",
+				UpdatedBy: "host-a",
+			},
+			"deleted-bot": {
+				UpdatedAt: "2026-12-12T09:00:00Z",
+				UpdatedBy: "host-a",
+				Deleted:   true,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Changed || len(res.SkippedBots) != 2 {
+		t.Fatalf("expected stale overwrite and zombie resurrection skipped, got %+v", res)
+	}
+	if len(localCfg.Bots) != 1 || localCfg.Bots[0].Name != "Newer Local Name" {
+		t.Fatalf("local bot was corrupted by stale remote: %+v", localCfg.Bots)
+	}
+
+	// Schedule deletion tombstone prevents resurrection when remote is not newer.
+	schedResurrection := PortableBundle{
+		Version: 1,
+		Bots: []PortableBotConfig{
+			{
+				ID:        "assistant",
+				Name:      "Updated Name",
+				UpdatedAt: "2026-12-12T09:30:00Z",
+				Schedules: []ScheduleConfig{
+					{ID: "s-keep", Name: "Keep", EveryMinutes: 10, Prompt: "updated"},
+					{ID: "s-deleted", Name: "Zombie Schedule", EveryMinutes: 5, Prompt: "zombie"},
+				},
+			},
+		},
+	}
+	res2, err := ApplyPortableWithOptions(localCfg, schedResurrection, PortableApplyOptions{
+		LocalBotMeta: map[string]PortableBotMeta{
+			"assistant": {
+				UpdatedAt: "2026-12-12T09:00:00Z",
+				DeletedScheduleAt: map[string]string{
+					"s-deleted": "2026-12-12T10:00:00Z",
+				},
+			},
+		},
+	})
+	if err != nil || !res2.Changed {
+		t.Fatalf("expected non-tombstoned updates applied, got res=%+v err=%v", res2, err)
+	}
+	if len(localCfg.Bots[0].Schedules) != 1 || localCfg.Bots[0].Schedules[0].ID != "s-keep" {
+		t.Fatalf("tombstoned schedule resurrected: %+v", localCfg.Bots[0].Schedules)
+	}
+}
+
+func TestApplyPortableRefusesDifferentRootCommitProjectMerge(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config", "bots.json")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{
+  "bots": [{"id":"assistant","name":"Assistant"}],
+  "projects": [
+    {
+      "id": "app",
+      "name": "Local App Repo",
+      "rootCommit": "1111111111111111111111111111111111111111",
+      "defaultBranch": "main"
+    },
+    {
+      "id": "shared",
+      "name": "Shared Local",
+      "rootCommit": "2222222222222222222222222222222222222222",
+      "defaultBranch": "main"
+    }
+  ]
+}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	localCfg, _, err := Load(tmp, cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	remote := PortableBundle{
+		Version: 1,
+		Projects: []project.ProjectConfig{
+			{
+				ID:            "app",
+				Name:          "Completely Different Repo",
+				RootCommit:    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				DefaultBranch: "develop",
+			},
+			{
+				ID:            "shared",
+				Name:          "Shared Remote Updated",
+				RootCommit:    "2222222222222222222222222222222222222222",
+				DefaultBranch: "main",
+			},
+		},
+	}
+
+	res, err := ApplyPortableWithOptions(localCfg, remote, PortableApplyOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.ProjectCollisions) != 1 || res.ProjectCollisions[0].ProjectID != "app" || res.ProjectCollisions[0].Reason != "root_commit_mismatch" {
+		t.Fatalf("expected project rootCommit collision reported for app, got %+v", res.ProjectCollisions)
+	}
+	if localCfg.Projects[0].Name != "Local App Repo" || localCfg.Projects[0].RootCommit != "1111111111111111111111111111111111111111" {
+		t.Fatalf("colliding local project was overwritten: %+v", localCfg.Projects[0])
+	}
+	if localCfg.Projects[1].Name != "Shared Remote Updated" {
+		t.Fatalf("expected matching rootCommit project to merge, got %+v", localCfg.Projects[1])
+	}
+	diskBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(diskBytes), "Completely Different Repo") || !strings.Contains(string(diskBytes), "Local App Repo") {
+		t.Fatalf("colliding remote project leaked to disk:\n%s", string(diskBytes))
+	}
+}
+
+func TestExportAndApplyPortableSyncsAllowedProjects(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config", "bots.json")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{
+  "defaultHarness": "claude",
+  "bots": [
+    {
+      "id": "assistant",
+      "name": "Assistant",
+      "workspace": "./workspaces/assistant",
+      "allowedProjects": ["proj-local"],
+      "env": { "SECRET_KEY": "${MY_SECRET}" }
+    },
+    {
+      "id": "merged-bot",
+      "name": "Merged Bot",
+      "workspace": "./workspaces/merged-bot",
+      "allowedProjects": ["proj-a"]
+    }
+  ]
+}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	localCfg, _, err := Load(tmp, cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if d1, d2 := PortableBotDigest(BotConfig{ID: "assistant", Name: "Assistant", AllowedProjects: []string{"proj-a"}}),
+		PortableBotDigest(BotConfig{ID: "assistant", Name: "Assistant", AllowedProjects: []string{"proj-b"}}); d1 == d2 {
+		t.Fatalf("expected PortableBotDigest to differ when AllowedProjects changes (both=%q)", d1)
+	}
+
+	remoteCfg := &HubConfig{
+		Bots: []BotConfig{
+			{
+				ID:              "assistant",
+				Name:            "Assistant",
+				AllowedProjects: []string{" proj-remote ", "proj-shared", "proj-remote", "../invalid"},
+			},
+			{
+				ID:              "merged-bot",
+				Name:            "Merged Bot Remote",
+				AllowedProjects: []string{"proj-b", "proj-a"},
+			},
+			{
+				ID:              "scoped-new",
+				Name:            "Scoped New",
+				AllowedProjects: []string{"proj-only"},
+			},
+		},
+	}
+
+	bundle := ExportPortable(remoteCfg, "mac-mini")
+	if len(bundle.Bots) != 3 {
+		t.Fatalf("expected 3 exported bots, got %d", len(bundle.Bots))
+	}
+	if !slices.Equal(bundle.Bots[0].AllowedProjects, []string{"proj-remote", "proj-shared"}) {
+		t.Fatalf("unexpected exported AllowedProjects for assistant: %v", bundle.Bots[0].AllowedProjects)
+	}
+	if !slices.Equal(bundle.Bots[2].AllowedProjects, []string{"proj-only"}) {
+		t.Fatalf("unexpected exported AllowedProjects for scoped-new: %v", bundle.Bots[2].AllowedProjects)
+	}
+
+	// Verify JSON serialization uses allowedProjects and omits empty allowlists.
+	bundleJSON, err := json.Marshal(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(bundleJSON), `"allowedProjects":["proj-remote","proj-shared"]`) {
+		t.Fatalf("expected allowedProjects in exported portable JSON:\n%s", string(bundleJSON))
+	}
+
+	res, err := ApplyPortableWithOptions(localCfg, bundle, PortableApplyOptions{
+		MergeBots: map[string]bool{"merged-bot": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Changed || !slices.Equal(res.Added, []string{"scoped-new"}) || len(res.Updated) != 2 {
+		t.Fatalf("unexpected apply result: %+v", res)
+	}
+
+	botsByID := make(map[string]BotConfig, len(localCfg.Bots))
+	for _, b := range localCfg.Bots {
+		botsByID[b.ID] = b
+	}
+	if !slices.Equal(botsByID["assistant"].AllowedProjects, []string{"proj-remote", "proj-shared"}) {
+		t.Fatalf("assistant AllowedProjects = %v, want [proj-remote proj-shared]", botsByID["assistant"].AllowedProjects)
+	}
+	if !slices.Equal(botsByID["merged-bot"].AllowedProjects, []string{"proj-a", "proj-b"}) {
+		t.Fatalf("merged-bot AllowedProjects = %v, want [proj-a proj-b]", botsByID["merged-bot"].AllowedProjects)
+	}
+	if !slices.Equal(botsByID["scoped-new"].AllowedProjects, []string{"proj-only"}) {
+		t.Fatalf("scoped-new AllowedProjects = %v, want [proj-only]", botsByID["scoped-new"].AllowedProjects)
+	}
+
+	// Reload from disk and verify UpdateRaw persisted AllowedProjects without expanding env placeholders.
+	diskBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(diskBytes), "${MY_SECRET}") {
+		t.Fatalf("expected ${MY_SECRET} placeholder preserved on disk:\n%s", string(diskBytes))
+	}
+	reloaded, _, err := Load(tmp, cfgPath)
+	if err != nil {
+		t.Fatalf("reload config after ApplyPortable: %v", err)
+	}
+	reloadedByID := make(map[string]BotConfig, len(reloaded.Bots))
+	for _, b := range reloaded.Bots {
+		reloadedByID[b.ID] = b
+	}
+	if !slices.Equal(reloadedByID["assistant"].AllowedProjects, []string{"proj-remote", "proj-shared"}) ||
+		!slices.Equal(reloadedByID["merged-bot"].AllowedProjects, []string{"proj-a", "proj-b"}) ||
+		!slices.Equal(reloadedByID["scoped-new"].AllowedProjects, []string{"proj-only"}) {
+		t.Fatalf("reloaded AllowedProjects mismatch: assistant=%v merged=%v new=%v",
+			reloadedByID["assistant"].AllowedProjects,
+			reloadedByID["merged-bot"].AllowedProjects,
+			reloadedByID["scoped-new"].AllowedProjects)
+	}
+
+	// Clearing AllowedProjects on a newer remote bundle propagates and clears local restriction on disk.
+	clearBundle := PortableBundle{
+		Version: 1,
+		Bots: []PortableBotConfig{
+			{
+				ID:        "assistant",
+				Name:      "Assistant",
+				UpdatedAt: "2026-12-13T00:00:00Z",
+			},
+		},
+	}
+	changed, _, updated, err := ApplyPortable(localCfg, clearBundle)
+	if err != nil || !changed || !slices.Equal(updated, []string{"assistant"}) {
+		t.Fatalf("expected clearing AllowedProjects to update assistant, got changed=%v updated=%v err=%v", changed, updated, err)
+	}
+	if len(localCfg.Bots[0].AllowedProjects) != 0 {
+		t.Fatalf("expected assistant AllowedProjects cleared in memory, got %v", localCfg.Bots[0].AllowedProjects)
+	}
+	reloadedAfterClear, _, err := Load(tmp, cfgPath)
+	if err != nil {
+		t.Fatalf("reload config after clearing AllowedProjects: %v", err)
+	}
+	if len(reloadedAfterClear.Bots[0].AllowedProjects) != 0 {
+		t.Fatalf("expected assistant AllowedProjects cleared on disk, got %v", reloadedAfterClear.Bots[0].AllowedProjects)
 	}
 }

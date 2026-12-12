@@ -4,8 +4,16 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
+
+const messageSelectColsNoTS = `
+  msg_uid, session_id, bot_id, turn, role, sender, recipient,
+  text, media_json, stage_json, tools_json, duration_ms, cost_usd,
+  input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+  context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host
+`
 
 const messageSelectCols = `
   msg_uid, session_id, bot_id, turn, role, sender, recipient,
@@ -13,6 +21,13 @@ const messageSelectCols = `
   input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
   context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host, created_at
 `
+
+const messageNormCreatedAtSQL = `CASE
+  WHEN LENGTH(created_at) = 30 AND SUBSTR(created_at, 20, 1) = '.' AND SUBSTR(created_at, 30, 1) = 'Z' THEN created_at
+  WHEN LENGTH(created_at) = 20 AND SUBSTR(created_at, 20, 1) = 'Z' THEN SUBSTR(created_at, 1, 19) || '.000000000Z'
+  WHEN LENGTH(created_at) > 20 AND SUBSTR(created_at, 20, 1) = '.' AND SUBSTR(created_at, -1, 1) = 'Z' THEN SUBSTR(RTRIM(created_at, 'Z') || '000000000', 1, 29) || 'Z'
+  ELSE COALESCE(SUBSTR(RTRIM(strftime('%Y-%m-%dT%H:%M:%fZ', created_at), 'Z') || '000000000', 1, 29) || 'Z', created_at)
+END`
 
 type MessageTurnMeta struct {
 	Tools            []string
@@ -30,8 +45,10 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 	if msg.ID == "" {
 		msg.ID = s.newMessageUID()
 	}
-	if msg.CreatedAt == "" {
+	if strings.TrimSpace(msg.CreatedAt) == "" {
 		msg.CreatedAt = formatFixedUTC(time.Now())
+	} else {
+		msg.CreatedAt = NormalizeTimestampUTC(msg.CreatedAt)
 	}
 	mediaJSON := "[]"
 	if len(msg.Media) > 0 {
@@ -259,9 +276,15 @@ func (s *Store) RecentContextMessagesBefore(botID string, limit int, beforeMsgUI
 	if limit <= 0 {
 		return []ChatMessage{}, nil
 	}
-	var beforeRowID int64
+	var (
+		beforeRowID     int64
+		beforeCreatedAt string
+	)
 	if beforeMsgUID != "" {
-		_ = s.reader().QueryRow(`SELECT id FROM messages WHERE msg_uid = ? LIMIT 1`, beforeMsgUID).Scan(&beforeRowID)
+		_ = s.reader().QueryRow(
+			`SELECT id, `+messageNormCreatedAtSQL+` FROM messages WHERE msg_uid = ? LIMIT 1`,
+			beforeMsgUID,
+		).Scan(&beforeRowID, &beforeCreatedAt)
 	}
 
 	var (
@@ -273,31 +296,37 @@ func (s *Store) RecentContextMessagesBefore(botID string, limit int, beforeMsgUI
 			SELECT `+messageSelectCols+`
 			FROM (
 				SELECT `+messageSelectCols+`, id AS _row_id
-				FROM messages
-				WHERE bot_id = ?
-				  AND id < ?
-				  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
-				  AND sender NOT LIKE 'routine:%'
-				  AND TRIM(text) != ''
-				ORDER BY id DESC
+				FROM (
+					SELECT id, `+messageSelectColsNoTS+`, `+messageNormCreatedAtSQL+` AS created_at
+					FROM messages
+					WHERE bot_id = ?
+					  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
+					  AND sender NOT LIKE 'routine:%'
+					  AND TRIM(text) != ''
+				) norm
+				WHERE created_at < ? OR (created_at = ? AND id < ?)
+				ORDER BY created_at DESC, id DESC
 				LIMIT ?
 			) sub
-			ORDER BY _row_id ASC
-		`, botID, beforeRowID, limit)
+			ORDER BY created_at ASC, _row_id ASC
+		`, botID, beforeCreatedAt, beforeCreatedAt, beforeRowID, limit)
 	} else {
 		rows, err = s.reader().Query(`
 			SELECT `+messageSelectCols+`
 			FROM (
 				SELECT `+messageSelectCols+`, id AS _row_id
-				FROM messages
-				WHERE bot_id = ?
-				  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
-				  AND sender NOT LIKE 'routine:%'
-				  AND TRIM(text) != ''
-				ORDER BY id DESC
+				FROM (
+					SELECT id, `+messageSelectColsNoTS+`, `+messageNormCreatedAtSQL+` AS created_at
+					FROM messages
+					WHERE bot_id = ?
+					  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
+					  AND sender NOT LIKE 'routine:%'
+					  AND TRIM(text) != ''
+				) norm
+				ORDER BY created_at DESC, id DESC
 				LIMIT ?
 			) sub
-			ORDER BY _row_id ASC
+			ORDER BY created_at ASC, _row_id ASC
 		`, botID, limit)
 	}
 	if err != nil {
@@ -324,12 +353,15 @@ func (s *Store) ListMessages(botID string, limit int) ([]ChatMessage, error) {
 		SELECT `+messageSelectCols+`
 		FROM (
 			SELECT `+messageSelectCols+`, id AS _row_id
-			FROM messages
-			WHERE bot_id = ? AND role != 'internal'
-			ORDER BY id DESC
+			FROM (
+				SELECT id, `+messageSelectColsNoTS+`, `+messageNormCreatedAtSQL+` AS created_at
+				FROM messages
+				WHERE bot_id = ? AND role != 'internal'
+			) norm
+			ORDER BY created_at DESC, id DESC
 			LIMIT ?
 		) sub
-		ORDER BY _row_id ASC
+		ORDER BY created_at ASC, _row_id ASC
 	`, botID, limit)
 	if err != nil {
 		return nil, err
@@ -380,12 +412,15 @@ func (s *Store) ListCollabMessages(botID, peerID string, limit int) ([]ChatMessa
 		SELECT `+messageSelectCols+`
 		FROM (
 			SELECT `+messageSelectCols+`, id AS _row_id
-			FROM messages
-			WHERE bot_id = ? AND role IN ('bot_out', 'bot_in') AND (sender = ? OR recipient = ?)
-			ORDER BY id DESC
+			FROM (
+				SELECT id, `+messageSelectColsNoTS+`, `+messageNormCreatedAtSQL+` AS created_at
+				FROM messages
+				WHERE bot_id = ? AND role IN ('bot_out', 'bot_in') AND (sender = ? OR recipient = ?)
+			) norm
+			ORDER BY created_at DESC, id DESC
 			LIMIT ?
 		) sub
-		ORDER BY _row_id ASC
+		ORDER BY created_at ASC, _row_id ASC
 	`, botID, peerTag, peerTag, limit)
 	if err != nil {
 		return nil, err

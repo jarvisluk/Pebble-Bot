@@ -164,7 +164,7 @@ func TestSetDefaultModelsBroadcastsPreviewAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected switching c to claude with inherit-model to pass: %v", err)
 	}
-	if !preview.DryRun || !preview.Valid || !preview.HarnessChanged || !preview.SessionWillArchive || !preview.ModelInherited || preview.Model != "sonnet" {
+	if !preview.DryRun || !preview.Valid || !preview.HarnessChanged || preview.SessionWillArchive || !preview.ModelInherited || preview.Model != "sonnet" {
 		t.Fatalf("unexpected bot update preview: %+v", preview)
 	}
 

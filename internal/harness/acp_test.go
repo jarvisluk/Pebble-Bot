@@ -1062,3 +1062,344 @@ func TestACPTurnAccumulatorThoughtAndPlan(t *testing.T) {
 		t.Fatalf("plans = %+v, want Done=1 Total=3 Current=Register module", plans)
 	}
 }
+
+func TestACPHarnessTurn1InstructionsAndIsolation(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	dir := t.TempDir()
+	platPath := filepath.Join(dir, "PEBBLE.md")
+	if err := os.WriteFile(platPath, []byte("# Main Platform Guide\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	promptLog := filepath.Join(dir, "prompts.log")
+	script := filepath.Join(dir, "mock-acp-inst")
+	body := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"acp-inst-1"}}\n' "$id"
+      ;;
+    *'"method":"session/resume"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"acp-inst-1"}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '%s\n' "$line" >> "` + promptLog + `"
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	h := NewACPHarness(ACPOptions{
+		Kind:      "codebuddy",
+		Label:     "CodeBuddy",
+		Binaries:  []string{script},
+		EnvPrefix: "CB_INST_TEST",
+	})
+	defer h.Close()
+
+	bot := config.BotConfig{ID: "b-inst", Workspace: dir}
+
+	// Turn 1 with SystemPromptAppend injects SystemPromptAppend only (not PlatformInstructionsPath).
+	res1, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:                      bot,
+		Prompt:                   "worker turn 1",
+		SystemPromptAppend:       "# Pebble Sub-bot Worker Guide",
+		PlatformInstructionsPath: platPath,
+	})
+	if err != nil {
+		t.Fatalf("turn 1: %v", err)
+	}
+
+	// Turn 2 on same session must NOT duplicate instructions.
+	if _, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:                      bot,
+		SessionID:                res1.SessionID,
+		Prompt:                   "worker turn 2",
+		SystemPromptAppend:       "# Pebble Sub-bot Worker Guide",
+		PlatformInstructionsPath: platPath,
+	}); err != nil {
+		t.Fatalf("turn 2: %v", err)
+	}
+
+	// Fresh main-bot turn falls back to PlatformInstructionsPath when SystemPromptAppend is empty.
+	if _, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:                      bot,
+		Prompt:                   "main turn 1",
+		PlatformInstructionsPath: platPath,
+	}); err != nil {
+		t.Fatalf("main turn 1: %v", err)
+	}
+
+	// TextOnly turn must NOT inject instructions.
+	if _, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:                      bot,
+		Prompt:                   "text only",
+		TextOnly:                 true,
+		SystemPromptAppend:       "MUST_NOT_INJECT",
+		PlatformInstructionsPath: platPath,
+	}); err != nil {
+		t.Fatalf("text only: %v", err)
+	}
+
+	// computer_use turn must NOT inherit PlatformInstructionsPath.
+	if _, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:                      bot,
+		Prompt:                   "cu task",
+		Ephemeral:                true,
+		PlatformInstructionsPath: platPath,
+		MCPEnv:                   map[string]string{"PEBBLE_MCP_ROLE": "computer_use"},
+	}); err != nil {
+		t.Fatalf("computer_use: %v", err)
+	}
+
+	raw, err := os.ReadFile(promptLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 5 {
+		t.Fatalf("expected 5 session/prompt calls, got %d:\n%s", len(lines), raw)
+	}
+	if !strings.Contains(lines[0], "[Pebble Platform Instructions]") || !strings.Contains(lines[0], "# Pebble Sub-bot Worker Guide") || strings.Contains(lines[0], "Main Platform Guide") {
+		t.Fatalf("turn 1 should inject SystemPromptAppend only:\n%s", lines[0])
+	}
+	if strings.Contains(lines[1], "[Pebble Platform Instructions]") {
+		t.Fatalf("turn 2 duplicated instructions:\n%s", lines[1])
+	}
+	if !strings.Contains(lines[2], "[Pebble Platform Instructions]") || !strings.Contains(lines[2], "# Main Platform Guide") {
+		t.Fatalf("main turn 1 missing PlatformInstructionsPath fallback:\n%s", lines[2])
+	}
+	if strings.Contains(lines[3], "MUST_NOT_INJECT") || strings.Contains(lines[3], "Main Platform Guide") {
+		t.Fatalf("TextOnly turn leaked instructions:\n%s", lines[3])
+	}
+	if strings.Contains(lines[4], "Main Platform Guide") {
+		t.Fatalf("computer_use turn leaked PlatformInstructionsPath:\n%s", lines[4])
+	}
+}
+
+func TestACPHarnessBestEffortModelSwitching(t *testing.T) {
+	t.Parallel()
+
+	t.Run("uses session/set_model when models advertised and caches applied model", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		dir := t.TempDir()
+		rpcLog := filepath.Join(dir, "rpc.log")
+		script := filepath.Join(dir, "mock-acp-models")
+		body := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"acp-m1","models":{"currentModelId":"deepseek-v3","availableModels":[{"modelId":"deepseek-v3"},{"modelId":"deepseek-r1"}]}}}\n' "$id"
+      ;;
+    *'"method":"session/set_model"'*)
+      printf 'SET_MODEL:%s\n' "$line" >> "` + rpcLog + `"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		h := NewACPHarness(ACPOptions{Kind: "codebuddy", Label: "CodeBuddy", Binaries: []string{script}, EnvPrefix: "CB_M1_TEST"})
+		defer h.Close()
+
+		// Turn 1: switch from currentModelId=deepseek-v3 to deepseek-r1.
+		res1, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:    config.BotConfig{ID: "b1", Workspace: dir, Model: "deepseek-r1"},
+			Prompt: "turn 1",
+		})
+		if err != nil {
+			t.Fatalf("turn 1: %v", err)
+		}
+		if res1.Model != "deepseek-r1" {
+			t.Fatalf("res1.Model = %q, want deepseek-r1", res1.Model)
+		}
+
+		// Turn 2: same model must not resend session/set_model.
+		if _, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:       config.BotConfig{ID: "b1", Workspace: dir, Model: "deepseek-r1"},
+			SessionID: res1.SessionID,
+			Prompt:    "turn 2",
+		}); err != nil {
+			t.Fatalf("turn 2: %v", err)
+		}
+
+		// Turn 3: switching back to deepseek-v3 sends session/set_model once more.
+		res3, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:       config.BotConfig{ID: "b1", Workspace: dir, Model: "deepseek-v3"},
+			SessionID: res1.SessionID,
+			Prompt:    "turn 3",
+		})
+		if err != nil {
+			t.Fatalf("turn 3: %v", err)
+		}
+		if res3.Model != "deepseek-v3" {
+			t.Fatalf("res3.Model = %q, want deepseek-v3", res3.Model)
+		}
+
+		raw, _ := os.ReadFile(rpcLog)
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("expected exactly 2 set_model calls (r1 then v3), got %d:\n%s", len(lines), raw)
+		}
+		if !strings.Contains(lines[0], `"modelId":"deepseek-r1"`) || !strings.Contains(lines[1], `"modelId":"deepseek-v3"`) {
+			t.Fatalf("unexpected set_model sequence:\n%s", raw)
+		}
+	})
+
+	t.Run("uses session/set_config_option when configOptions advertises model", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		dir := t.TempDir()
+		rpcLog := filepath.Join(dir, "rpc.log")
+		script := filepath.Join(dir, "mock-acp-cfgopt")
+		body := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"acp-c1","configOptions":[{"id":"model","category":"model","currentValue":"auto"}]}}\n' "$id"
+      ;;
+    *'"method":"session/set_config_option"'*)
+      printf 'SET_CFG:%s\n' "$line" >> "` + rpcLog + `"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"cfg-ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		h := NewACPHarness(ACPOptions{Kind: "qoder", Label: "Qoder", Binaries: []string{script}, EnvPrefix: "QD_CFG_TEST"})
+		defer h.Close()
+
+		res, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:    config.BotConfig{ID: "b1", Workspace: dir, Model: "qwen3-coder-plus"},
+			Prompt: "hi",
+		})
+		if err != nil {
+			t.Fatalf("RunTurn failed: %v", err)
+		}
+		if res.Text != "cfg-ok" || res.Model != "qwen3-coder-plus" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		raw, _ := os.ReadFile(rpcLog)
+		if !strings.Contains(string(raw), `"configId":"model"`) || !strings.Contains(string(raw), `"value":"qwen3-coder-plus"`) {
+			t.Fatalf("expected set_config_option for model, got:\n%s", raw)
+		}
+	})
+
+	t.Run("fails open gracefully when model selection is unadvertised or rejected", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		dir := t.TempDir()
+		rpcLog := filepath.Join(dir, "rpc-failopen.log")
+		scriptUnadv := filepath.Join(dir, "mock-acp-unadv")
+		bodyUnadv := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"acp-u1"}}\n' "$id"
+      ;;
+    *'"method":"session/set_model"'*|*'"method":"session/set_config_option"'*)
+      printf 'UNEXPECTED:%s\n' "$line" >> "` + rpcLog + `"
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"Method not found"}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"unadv-ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+		if err := os.WriteFile(scriptUnadv, []byte(bodyUnadv), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		h1 := NewACPHarness(ACPOptions{Kind: "grok", Label: "Grok", Binaries: []string{scriptUnadv}, EnvPrefix: "GK_UNADV_TEST"})
+		defer h1.Close()
+
+		res1, err := h1.RunTurn(context.Background(), RunOptions{
+			Bot:    config.BotConfig{ID: "b1", Workspace: dir, Model: "grok-4"},
+			Prompt: "hi",
+		})
+		if err != nil || res1.Text != "unadv-ok" {
+			t.Fatalf("unadvertised model turn failed: res=%+v err=%v", res1, err)
+		}
+		if raw, _ := os.ReadFile(rpcLog); strings.Contains(string(raw), "UNEXPECTED:") {
+			t.Fatalf("must not call set_model/set_config_option when unadvertised:\n%s", raw)
+		}
+
+		scriptErr := filepath.Join(dir, "mock-acp-merr")
+		bodyErr := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"acp-e1","models":{"currentModelId":"default-m"}}}\n' "$id"
+      ;;
+    *'"method":"session/set_model"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"Method not found"}}\n' "$id"
+      ;;
+    *'"method":"session/set_config_option"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"Method not found"}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"fallback-ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+		if err := os.WriteFile(scriptErr, []byte(bodyErr), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		h2 := NewACPHarness(ACPOptions{Kind: "trae", Label: "Trae", Binaries: []string{scriptErr}, EnvPrefix: "TR_ERR_TEST"})
+		defer h2.Close()
+
+		res2, err := h2.RunTurn(context.Background(), RunOptions{
+			Bot:    config.BotConfig{ID: "b2", Workspace: dir, Model: "custom-model"},
+			Prompt: "hi",
+		})
+		if err != nil || res2.Text != "fallback-ok" {
+			t.Fatalf("rejected set_model must fail open gracefully, got res=%+v err=%v", res2, err)
+		}
+		if res2.Model != "default-m" {
+			t.Fatalf("expected res2.Model to retain server currentModelId=default-m, got %q", res2.Model)
+		}
+	})
+}

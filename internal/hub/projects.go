@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
+	"bot-hub/internal/state"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 var (
@@ -2893,4 +2895,287 @@ func resolveTaskFromRef(ctx context.Context, repoRoot, fromRef, refNamespace str
 		Code:    project.ErrCodeInvalidRef,
 		Message: fmt.Sprintf("fromRef %q could not be resolved in %q", ref, repoRoot),
 	}
+}
+
+const (
+	projectsContextOpenTag     = `<pebble_projects_context kind="reference-data">`
+	projectsContextCloseTag    = `</pebble_projects_context>`
+	maxBotProjectsContextChars = 3000
+)
+
+func isActiveOrWaitingTaskStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case state.TaskStatusQueued,
+		state.TaskStatusRunning,
+		state.TaskStatusWaiting,
+		state.TaskStatusPausedQuota,
+		state.TaskStatusWaitingApproval,
+		state.TaskStatusWaitingQuestion,
+		state.TaskStatusWaitingTakeover:
+		return true
+	default:
+		return false
+	}
+}
+
+func formatBoundedProjectsContext(body string, maxChars int) string {
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return ""
+	}
+	if maxChars <= 0 {
+		maxChars = maxBotProjectsContextChars
+	}
+	wrapperOverhead := utf8.RuneCountInString(projectsContextOpenTag) + utf8.RuneCountInString(projectsContextCloseTag) + 2
+	maxBody := maxChars - wrapperOverhead
+	if maxBody <= 0 {
+		return projectsContextOpenTag + "\n" + projectsContextCloseTag
+	}
+	if utf8.RuneCountInString(body) > maxBody {
+		const truncNote = "\n... [truncated; run `pebble project list` or `pebble worktree list` for full list]"
+		noteRunes := utf8.RuneCountInString(truncNote)
+		if maxBody > noteRunes {
+			r := []rune(body)
+			cut := string(r[:maxBody-noteRunes])
+			if idx := strings.LastIndex(cut, "\n"); idx > 0 {
+				cut = cut[:idx]
+			}
+			body = strings.TrimRight(cut, "\n") + truncNote
+		} else {
+			body = string([]rune(body)[:maxBody])
+		}
+	}
+	return projectsContextOpenTag + "\n" + body + "\n" + projectsContextCloseTag
+}
+
+// BuildBotProjectsContext constructs a compact, deterministic reference block of
+// projects accessible to botID and any active/waiting managed worktrees owned by
+// botID. Returns "" when neither exists so users without projects incur zero
+// prompt token overhead.
+func (h *Hub) BuildBotProjectsContext(botID string) string {
+	if h == nil {
+		return ""
+	}
+	botID = strings.TrimSpace(botID)
+	var (
+		bot    config.BotConfig
+		hasBot bool
+	)
+	if botID != "" {
+		bot, hasBot = h.GetBot(botID)
+	}
+
+	cfgs := h.snapshotProjectConfigs()
+	accessible := make([]project.ProjectConfig, 0, len(cfgs))
+	for _, p := range cfgs {
+		if hasBot && !bot.CanAccessProject(p.ID) {
+			continue
+		}
+		accessible = append(accessible, p)
+	}
+	sort.Slice(accessible, func(i, j int) bool {
+		return accessible[i].ID < accessible[j].ID
+	})
+
+	var tasksWithWT []state.BotTask
+	if h.store != nil && botID != "" {
+		if list, err := h.store.ListBotTasksWithWorktree(botID); err == nil {
+			for _, t := range list {
+				if isActiveOrWaitingTaskStatus(t.Status) && strings.TrimSpace(t.WorktreePath) != "" {
+					tasksWithWT = append(tasksWithWT, t)
+				}
+			}
+		}
+	}
+
+	if len(accessible) == 0 && len(tasksWithWT) == 0 {
+		return ""
+	}
+
+	probeCtx, probeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer probeCancel()
+
+	type activeWorktreeItem struct {
+		TaskID       string
+		Alias        string
+		Status       string
+		ProjectID    string
+		Branch       string
+		WorktreePath string
+	}
+	activeWorktrees := make([]activeWorktreeItem, 0, len(tasksWithWT))
+	for _, t := range tasksWithWT {
+		wtPath := strings.TrimSpace(t.WorktreePath)
+		projID := ""
+		if proj, _, ok := h.resolveProjectForMount(t.DeviceID, t.WorkspaceID, t.Workdir); ok {
+			projID = proj.ID
+		} else if h.isLocalNodeTarget(t.DeviceID) {
+			if mainRoot, ok := gitMainRepoRoot(probeCtx, wtPath); ok {
+				if proj, _, ok := h.resolveProjectForMount(t.DeviceID, t.WorkspaceID, mainRoot); ok {
+					projID = proj.ID
+				}
+			}
+		}
+		if hasBot && projID != "" && !bot.CanAccessProject(projID) {
+			continue
+		}
+		activeWorktrees = append(activeWorktrees, activeWorktreeItem{
+			TaskID:       strings.TrimSpace(t.ID),
+			Alias:        strings.TrimSpace(t.Alias),
+			Status:       strings.TrimSpace(t.Status),
+			ProjectID:    projID,
+			Branch:       strings.TrimSpace(t.WorktreeBranch),
+			WorktreePath: wtPath,
+		})
+	}
+	sort.Slice(activeWorktrees, func(i, j int) bool {
+		if activeWorktrees[i].ProjectID != activeWorktrees[j].ProjectID {
+			return activeWorktrees[i].ProjectID < activeWorktrees[j].ProjectID
+		}
+		if activeWorktrees[i].Alias != activeWorktrees[j].Alias {
+			return activeWorktrees[i].Alias < activeWorktrees[j].Alias
+		}
+		return activeWorktrees[i].TaskID < activeWorktrees[j].TaskID
+	})
+
+	if len(accessible) == 0 && len(activeWorktrees) == 0 {
+		return ""
+	}
+
+	var sections []string
+
+	if len(accessible) > 0 {
+		localID := h.localProjectNodeID()
+		localWorkspaces := h.snapshotLocalWorkspaces()
+		var onlineNodes []node.NodeInfo
+		if h.nodes != nil {
+			for _, n := range h.nodes.List() {
+				if n.Connected {
+					onlineNodes = append(onlineNodes, n)
+				}
+			}
+			sort.Slice(onlineNodes, func(i, j int) bool {
+				return onlineNodes[i].ID < onlineNodes[j].ID
+			})
+		}
+
+		lines := make([]string, 0, len(accessible)*2+1)
+		lines = append(lines, "## Projects")
+		for _, proj := range accessible {
+			header := "- " + proj.ID
+			var meta []string
+			if name := strings.TrimSpace(proj.Name); name != "" && name != proj.ID {
+				meta = append(meta, fmt.Sprintf("name=%q", name))
+			}
+			if defBranch := strings.TrimSpace(proj.DefaultBranch); defBranch != "" {
+				meta = append(meta, "defaultBranch="+defBranch)
+			}
+			if len(meta) > 0 {
+				header += " (" + strings.Join(meta, ", ") + ")"
+			}
+			lines = append(lines, header)
+
+			type mountSummary struct {
+				isLocal     bool
+				nodeID      string
+				workspaceID string
+				path        string
+				branch      string
+				dirty       bool
+			}
+			var mounts []mountSummary
+			for _, ws := range localWorkspaces {
+				if strings.TrimSpace(ws.ProjectID) != proj.ID {
+					continue
+				}
+				_, _, branch, dirty := h.getMountRuntime(proj.ID, localID, ws.Path)
+				if probe, err := project.ProbeRepo(probeCtx, ws.Path); err == nil && probe != nil && probe.IsGit {
+					branch = probe.CurrentBranch
+					dirty = probe.Dirty
+				}
+				if branch == "" {
+					branch = strings.TrimSpace(ws.DefaultBranch)
+				}
+				mounts = append(mounts, mountSummary{
+					isLocal:     true,
+					nodeID:      localID,
+					workspaceID: ws.ID,
+					path:        ws.Path,
+					branch:      branch,
+					dirty:       dirty,
+				})
+			}
+			for _, n := range onlineNodes {
+				for _, ws := range n.Workspaces {
+					if strings.TrimSpace(ws.ProjectID) != proj.ID {
+						continue
+					}
+					_, _, branch, dirty := h.getMountRuntime(proj.ID, n.ID, ws.Path)
+					if branch == "" {
+						branch = strings.TrimSpace(ws.DefaultBranch)
+					}
+					mounts = append(mounts, mountSummary{
+						isLocal:     false,
+						nodeID:      n.ID,
+						workspaceID: ws.ID,
+						path:        ws.Path,
+						branch:      branch,
+						dirty:       dirty,
+					})
+				}
+			}
+			sort.Slice(mounts, func(i, j int) bool {
+				if mounts[i].isLocal != mounts[j].isLocal {
+					return mounts[i].isLocal
+				}
+				if mounts[i].nodeID != mounts[j].nodeID {
+					return mounts[i].nodeID < mounts[j].nodeID
+				}
+				if mounts[i].workspaceID != mounts[j].workspaceID {
+					return mounts[i].workspaceID < mounts[j].workspaceID
+				}
+				return mounts[i].path < mounts[j].path
+			})
+			for _, m := range mounts {
+				locality := "online"
+				if m.isLocal {
+					locality = "local"
+				}
+				branch := m.branch
+				if branch == "" {
+					branch = "unknown"
+				}
+				lines = append(lines, fmt.Sprintf(
+					"  - node=%s [%s] path=%s branch=%s dirty=%t",
+					m.nodeID, locality, m.path, branch, m.dirty,
+				))
+			}
+		}
+		sections = append(sections, strings.Join(lines, "\n"))
+	}
+
+	if len(activeWorktrees) > 0 {
+		lines := make([]string, 0, len(activeWorktrees)+1)
+		lines = append(lines, "## Active Worktrees")
+		for _, wt := range activeWorktrees {
+			parts := []string{"task=" + wt.TaskID}
+			if wt.Alias != "" {
+				parts = append(parts, "alias="+wt.Alias)
+			}
+			if wt.Status != "" {
+				parts = append(parts, "status="+wt.Status)
+			}
+			if wt.ProjectID != "" {
+				parts = append(parts, "project="+wt.ProjectID)
+			}
+			if wt.Branch != "" {
+				parts = append(parts, "branch="+wt.Branch)
+			}
+			parts = append(parts, "path="+wt.WorktreePath)
+			lines = append(lines, "- "+strings.Join(parts, " "))
+		}
+		sections = append(sections, strings.Join(lines, "\n"))
+	}
+
+	return formatBoundedProjectsContext(strings.Join(sections, "\n\n"), maxBotProjectsContextChars)
 }

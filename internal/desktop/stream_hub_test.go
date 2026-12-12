@@ -168,6 +168,51 @@ func TestCoordinatorControlClaimYieldAndNonEmptyResolve(t *testing.T) {
 	coord.CancelTakeoversByBot("ops")
 }
 
+func TestCoordinatorAllowManualInputAndAutoHeartbeat(t *testing.T) {
+	t.Parallel()
+	coord := NewCoordinator(nil, nil)
+	coord.SetControlLeaseTTL(90 * time.Millisecond)
+
+	// No active manual lease: any caller (including unidentified) is allowed.
+	if err := coord.AllowManualInput("local", ""); err != nil {
+		t.Fatalf("AllowManualInput without lease (empty client) = %v, want nil", err)
+	}
+	if err := coord.AllowManualInput("local", "client-a"); err != nil {
+		t.Fatalf("AllowManualInput without lease (client-a) = %v, want nil", err)
+	}
+
+	if _, err := coord.ClaimControl("local", "client-a", "MacBook", false); err != nil {
+		t.Fatalf("ClaimControl(client-a): %v", err)
+	}
+
+	// Non-owner and unidentified callers are blocked with ErrControlHeld.
+	var held *ErrControlHeld
+	if err := coord.AllowManualInput("local", "client-b"); !errors.As(err, &held) || held.OwnerClientID != "client-a" || held.OwnerClientName != "MacBook" {
+		t.Fatalf("expected ErrControlHeld(client-a) for client-b, got %v", err)
+	}
+	held = nil
+	if err := coord.AllowManualInput("local", ""); !errors.As(err, &held) || held.OwnerClientID != "client-a" {
+		t.Fatalf("expected ErrControlHeld(client-a) for empty clientId, got %v", err)
+	}
+
+	// Lease owner is allowed and automatically refreshes the lease past the original 90ms TTL.
+	for i := 0; i < 4; i++ {
+		time.Sleep(40 * time.Millisecond)
+		if err := coord.AllowManualInput("local", "client-a"); err != nil {
+			t.Fatalf("AllowManualInput(client-a) refresh #%d failed: %v", i, err)
+		}
+	}
+	if st := coord.ScreenState("local"); st.Owner != OwnerHumanManual || st.OwnerClientID != "client-a" {
+		t.Fatalf("expected client-a lease kept alive via AllowManualInput heartbeat, got %+v", st)
+	}
+
+	// After release, other callers are allowed again.
+	coord.ReleaseControl("local", "client-a")
+	if err := coord.AllowManualInput("local", "client-b"); err != nil {
+		t.Fatalf("AllowManualInput(client-b) after release = %v, want nil", err)
+	}
+}
+
 func TestCanonicalTargetGrammarAndInputSession(t *testing.T) {
 	t.Parallel()
 	spec := ParseTarget("host:host_macmini")

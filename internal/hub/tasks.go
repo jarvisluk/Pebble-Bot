@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 type TaskSpawnRequest struct {
@@ -1608,6 +1609,21 @@ func (h *Hub) cancelTasksByBot(botID string) int {
 	return len(ids)
 }
 
+func (h *Hub) cancelDesktopTasksByBot(botID string) int {
+	h.tasksMu.Lock()
+	var ids []string
+	for id, run := range h.taskRuns {
+		if run.botID == botID && run.kind == state.TaskKindDesktop {
+			ids = append(ids, id)
+		}
+	}
+	h.tasksMu.Unlock()
+	for _, id := range ids {
+		_, _ = h.CancelTask(id)
+	}
+	return len(ids)
+}
+
 func (h *Hub) setTaskWaitingState(taskID, botID, waitingStatus, eventType string, payload any) {
 	if h.store == nil || taskID == "" {
 		return
@@ -1772,13 +1788,14 @@ func (h *Hub) waitForTaskDependencies(ctx context.Context, task state.BotTask) e
 	return nil
 }
 
-func (h *Hub) coalesceTaskDeliveries(task state.BotTask, claimed []state.AgentDelivery) (prompt string, attachments []harness.Attachment, maxRippleBoardSeq int64, excludeEventSeqs map[int64]bool) {
+func (h *Hub) coalesceTaskDeliveries(task state.BotTask, claimed []state.AgentDelivery) (prompt string, attachments []harness.Attachment, deliveredRippleSeq int64, excludeEventSeqs map[int64]bool) {
 	if len(claimed) == 0 {
 		return "", nil, 0, nil
 	}
 	var (
 		rippleID          = strings.TrimSpace(task.RippleID)
 		minRippleBoardSeq int64
+		maxRippleBoardSeq int64
 		followUpTexts     []string
 	)
 	for _, d := range claimed {
@@ -1815,8 +1832,12 @@ func (h *Hub) coalesceTaskDeliveries(task state.BotTask, claimed []state.AgentDe
 			if minRippleBoardSeq > 0 && afterSeq >= minRippleBoardSeq {
 				afterSeq = minRippleBoardSeq - 1
 			}
-			if digest := h.buildRippleUnreadDigestForMember(r, afterSeq, maxRippleBoardSeq, task.ID); strings.TrimSpace(digest) != "" {
+			digest, seq := h.buildRippleUnreadDigestForMember(r, afterSeq, maxRippleBoardSeq, task.ID)
+			if strings.TrimSpace(digest) != "" {
 				parts = append(parts, digest)
+			}
+			if seq > deliveredRippleSeq {
+				deliveredRippleSeq = seq
 			}
 		}
 	}
@@ -1830,7 +1851,7 @@ func (h *Hub) coalesceTaskDeliveries(task state.BotTask, claimed []state.AgentDe
 		}
 		parts = append(parts, strings.Join(lines, "\n\n"))
 	}
-	return strings.Join(parts, "\n\n"), attachments, maxRippleBoardSeq, excludeEventSeqs
+	return strings.Join(parts, "\n\n"), attachments, deliveredRippleSeq, excludeEventSeqs
 }
 
 func (h *Hub) resolveTaskHarness(task state.BotTask) string {
@@ -2137,9 +2158,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 	}
 	for {
 		var (
-			claimed           []state.AgentDelivery
-			maxRippleBoardSeq int64
-			excludeEventSeqs  map[int64]bool
+			claimed            []state.AgentDelivery
+			deliveredRippleSeq int64
+			excludeEventSeqs   map[int64]bool
 		)
 
 		h.tasksMu.Lock()
@@ -2249,7 +2270,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		}
 
 		if len(claimed) > 0 {
-			prompt, turnAttachments, maxRippleBoardSeq, excludeEventSeqs = h.coalesceTaskDeliveries(task, claimed)
+			prompt, turnAttachments, deliveredRippleSeq, excludeEventSeqs = h.coalesceTaskDeliveries(task, claimed)
 			if strings.TrimSpace(prompt) == "" && len(turnAttachments) == 0 {
 				_, _ = h.store.AckDeliveriesByDispatch(state.DeliveryTargetTask, task.ID, dispatchSeq)
 				prompt = ""
@@ -2433,8 +2454,8 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			task.ReplyToBotID = curAfter.ReplyToBotID
 			task.ReplyDelivery = curAfter.ReplyDelivery
 		}
-		if maxRippleBoardSeq > task.LastReadSeq {
-			task.LastReadSeq = maxRippleBoardSeq
+		if deliveredRippleSeq > task.LastReadSeq {
+			task.LastReadSeq = deliveredRippleSeq
 		}
 		updated, uErr = h.store.UpdateBotTaskFenced(task, dispatchSeq)
 		h.tasksMu.Unlock()
@@ -3104,6 +3125,23 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	return res, err
 }
 
+const maxWakeOutputRunes = 2000
+
+func boundWakeOutput(text, taskID string) string {
+	trimmed := strings.TrimSpace(text)
+	total := utf8.RuneCountInString(trimmed)
+	if total <= maxWakeOutputRunes {
+		return trimmed
+	}
+	return fmt.Sprintf(
+		"%s\n[Output truncated to %d of %d chars; use `pebble task read %s` (`task_read`) or `recall_session` to inspect full output.]",
+		truncateRunes(trimmed, maxWakeOutputRunes),
+		maxWakeOutputRunes,
+		total,
+		taskID,
+	)
+}
+
 func (h *Hub) deliverTaskBotReply(task state.BotTask, hop int) {
 	replyBotID := strings.TrimSpace(task.ReplyToBotID)
 	if replyBotID == "" {
@@ -3132,7 +3170,7 @@ func (h *Hub) deliverTaskBotReply(task state.BotTask, hop int) {
 	}
 	if replyDelivery == state.TaskReplyDeliveryWake {
 		if hop < MaxBotHopDepth && !h.IsDraining() && !h.isClosed() {
-			wakePrompt := fmt.Sprintf("[Async reply from bot:%s (task=%s)]\n%s", task.BotID, task.ID, replyText)
+			wakePrompt := fmt.Sprintf("[Async reply from bot:%s (task=%s)]\n%s", task.BotID, task.ID, boundWakeOutput(replyText, task.ID))
 			if msgID, err := h.SendAsync(replyBotID, wakePrompt, SendOptions{
 				Source:    "bot_reply:" + task.ID,
 				FromBotID: task.BotID,
@@ -3216,14 +3254,14 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 	case state.TaskDeliveryWake:
 		var summary string
 		if task.Status == state.TaskStatusCompleted {
-			body := strings.TrimSpace(task.Output)
+			body := boundWakeOutput(task.Output, task.ID)
 			if body == "" {
 				body = "(no output)"
 			}
 			summary = fmt.Sprintf("[Task completed: %s (id=%s, kind=%s)]\n%s", label, task.ID, task.Kind, body)
 		} else {
-			summary = fmt.Sprintf("[Task failed: %s (id=%s, kind=%s)]\nError: %s", label, task.ID, task.Kind, task.Error)
-			if body := strings.TrimSpace(task.Output); body != "" {
+			summary = fmt.Sprintf("[Task failed: %s (id=%s, kind=%s)]\nError: %s", label, task.ID, task.Kind, boundWakeOutput(task.Error, task.ID))
+			if body := boundWakeOutput(task.Output, task.ID); body != "" {
 				summary += "\nOutput:\n" + body
 			}
 		}

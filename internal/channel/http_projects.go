@@ -30,6 +30,18 @@ func (s *HTTPServer) requireProjectAdmin(w http.ResponseWriter, r *http.Request)
 	return true
 }
 
+func (s *HTTPServer) requireProjectAccess(w http.ResponseWriter, r *http.Request, projectID string) bool {
+	p := authPrincipalFromRequest(r)
+	if !p.canAccessProject(projectID) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "bot is not permitted to access this project",
+			"code":  "project_forbidden",
+		})
+		return false
+	}
+	return true
+}
+
 func (s *HTTPServer) handleListProjects(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -39,6 +51,15 @@ func (s *HTTPServer) handleListProjects(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		writeHubErr(w, err)
 		return
+	}
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && len(p.AllowedProjects) > 0 {
+		filtered := make([]hub.ProjectView, 0, len(list))
+		for _, item := range list {
+			if p.canAccessProject(item.Config.ID) {
+				filtered = append(filtered, item)
+			}
+		}
+		list = filtered
 	}
 	if list == nil {
 		list = []hub.ProjectView{}
@@ -73,6 +94,9 @@ func (s *HTTPServer) handleGetProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
+	if !s.requireProjectAccess(w, r, id) {
+		return
+	}
 	view, err := s.hub.GetProject(r.Context(), id)
 	if err != nil {
 		writeHubErr(w, err)
@@ -174,6 +198,9 @@ func (s *HTTPServer) handleSyncProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
+	if !s.requireProjectAccess(w, r, id) {
+		return
+	}
 	var req hub.ProjectSyncRequest
 	if r.Body != nil {
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
@@ -195,6 +222,9 @@ func (s *HTTPServer) handleProjectStatus(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
+	if !s.requireProjectAccess(w, r, id) {
+		return
+	}
 	st, err := s.hub.GetProjectStatus(r.Context(), id)
 	if err != nil {
 		writeHubErr(w, err)
@@ -209,6 +239,9 @@ func (s *HTTPServer) handleProjectLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
+	if !s.requireProjectAccess(w, r, id) {
+		return
+	}
 	ref := strings.TrimSpace(r.URL.Query().Get("ref"))
 	limit := project.DefaultLogLimit
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
@@ -240,6 +273,9 @@ func (s *HTTPServer) handleProjectDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
+	if !s.requireProjectAccess(w, r, id) {
+		return
+	}
 	fromRef := strings.TrimSpace(r.URL.Query().Get("from"))
 	toRef := strings.TrimSpace(r.URL.Query().Get("to"))
 	if fromRef == "" || toRef == "" {

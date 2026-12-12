@@ -1902,3 +1902,124 @@ func TestOpenCodeExternalServerIsolationBoundary(t *testing.T) {
 		t.Fatalf("expected empty MCP servers in TextOnly isolated opencode config, got:\n%s", raw)
 	}
 }
+
+func TestOpenCodeIsolatedSubtaskSystemPromptAppendStripsParentPEBBLE(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	cfgWS := filepath.Join(tmp, "bot-home")
+	worktreeWS := filepath.Join(tmp, "worktree-1")
+	if err := os.MkdirAll(cfgWS, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(worktreeWS, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	platPath := filepath.Join(tmp, "PEBBLE.md")
+	if err := os.WriteFile(platPath, []byte("# Pebble Platform Guide\nYou are always the Coordinator.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	homeOC := `{"$schema":"https://opencode.ai/config.json","instructions":["_shared/PEBBLE.md","parent-extra.md"],"mcp":{"servers":{"pebble":{"type":"local","command":["pebble","mcp"],"environment":{"PEBBLE_API_TOKEN":"parent-token"}},"github":{"type":"local","command":["gh-mcp"]}}}}`
+	if err := os.WriteFile(filepath.Join(cfgWS, "opencode.json"), []byte(homeOC), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	h := NewOpenCodeHarness("http://127.0.0.1:9999")
+	defer h.Close()
+
+	subPrompt := "# Pebble Sub-bot Worker Guide\n- Execute only the assigned slice."
+	subOpts := RunOptions{
+		Bot:                      config.BotConfig{ID: "b1", Workspace: worktreeWS},
+		ConfigWorkspace:          cfgWS,
+		PlatformInstructionsPath: platPath,
+		SystemPromptAppend:       subPrompt,
+		MCPCommand:               []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "b1"},
+		MCPEnv:                   map[string]string{"PEBBLE_API_TOKEN": "pbl_s_sub", "PEBBLE_TASK_ID": "tsk_sub_1"},
+		ExtraEnv:                 map[string]string{"PEBBLE_TASK_ID": "tsk_sub_1"},
+	}
+	if !h.requiresStrictIsolation(subOpts) || !h.needsIsolatedServer(subOpts) {
+		t.Fatal("expected subtask with SystemPromptAppend/PEBBLE_TASK_ID to require strict isolation")
+	}
+	if !h.requiresStrictIsolation(RunOptions{Bot: config.BotConfig{ID: "b1", Workspace: cfgWS}, SystemPromptAppend: subPrompt}) {
+		t.Fatal("expected SystemPromptAppend alone to require strict isolation")
+	}
+	if !h.requiresStrictIsolation(RunOptions{Bot: config.BotConfig{ID: "b1", Workspace: cfgWS}, MCPEnv: map[string]string{"PEBBLE_TASK_ID": "tsk_mcp"}}) {
+		t.Fatal("expected MCPEnv PEBBLE_TASK_ID to require strict isolation")
+	}
+
+	isoDir, _, cfgJSON, err := buildIsolatedOpenCodeConfig(subOpts)
+	if err != nil {
+		t.Fatalf("buildIsolatedOpenCodeConfig subtask failed: %v", err)
+	}
+	defer os.RemoveAll(isoDir)
+
+	var doc struct {
+		Instructions []string `json:"instructions"`
+		MCP          struct {
+			Servers map[string]map[string]any `json:"servers"`
+		} `json:"mcp"`
+	}
+	if err := json.Unmarshal(cfgJSON, &doc); err != nil {
+		t.Fatalf("unmarshal subtask opencode.json: %v\n%s", err, cfgJSON)
+	}
+	if len(doc.Instructions) != 1 {
+		t.Fatalf("expected exactly 1 isolated instruction file, got %+v", doc.Instructions)
+	}
+	wantInstrPath := filepath.Join(isoDir, "instructions.md")
+	if doc.Instructions[0] != wantInstrPath {
+		t.Fatalf("instructions[0] = %q, want %q", doc.Instructions[0], wantInstrPath)
+	}
+	instrRaw, err := os.ReadFile(wantInstrPath)
+	if err != nil {
+		t.Fatalf("read isolated instructions.md: %v", err)
+	}
+	if strings.TrimSpace(string(instrRaw)) != subPrompt {
+		t.Fatalf("instructions.md content = %q, want %q", string(instrRaw), subPrompt)
+	}
+	if strings.Contains(string(cfgJSON), "PEBBLE.md") || strings.Contains(string(cfgJSON), "parent-extra.md") {
+		t.Fatalf("subtask opencode.json must strip parent instructions, got:\n%s", cfgJSON)
+	}
+	if doc.MCP.Servers["github"] == nil || doc.MCP.Servers["pebble"] == nil {
+		t.Fatalf("expected non-pebble MCP servers preserved alongside scoped pebble server: %s", cfgJSON)
+	}
+
+	// Subtask with PEBBLE_TASK_ID and empty SystemPromptAppend must still strip parent PEBBLE.md.
+	isoDir2, _, cfgJSON2, err := buildIsolatedOpenCodeConfig(RunOptions{
+		Bot:                      config.BotConfig{ID: "b1", Workspace: worktreeWS},
+		ConfigWorkspace:          cfgWS,
+		PlatformInstructionsPath: platPath,
+		MCPEnv:                   map[string]string{"PEBBLE_TASK_ID": "tsk_no_prompt"},
+	})
+	if err != nil {
+		t.Fatalf("buildIsolatedOpenCodeConfig task-only failed: %v", err)
+	}
+	defer os.RemoveAll(isoDir2)
+	var doc2 struct {
+		Instructions []string `json:"instructions"`
+	}
+	if err := json.Unmarshal(cfgJSON2, &doc2); err != nil {
+		t.Fatal(err)
+	}
+	if doc2.Instructions == nil || len(doc2.Instructions) != 0 {
+		t.Fatalf("expected explicit empty instructions array for task without SystemPromptAppend, got %#v (%s)", doc2.Instructions, cfgJSON2)
+	}
+	if strings.Contains(string(cfgJSON2), "PEBBLE.md") || strings.Contains(string(cfgJSON2), "parent-extra.md") {
+		t.Fatalf("task-only opencode.json leaked parent instructions:\n%s", cfgJSON2)
+	}
+
+	// TextOnly mode must never write or attach SystemPromptAppend.
+	isoDir3, _, cfgJSON3, err := buildIsolatedOpenCodeConfig(RunOptions{
+		Bot:                config.BotConfig{ID: "b1", Workspace: cfgWS},
+		TextOnly:           true,
+		SystemPromptAppend: "MUST_NOT_WRITE",
+	})
+	if err != nil {
+		t.Fatalf("buildIsolatedOpenCodeConfig textOnly failed: %v", err)
+	}
+	defer os.RemoveAll(isoDir3)
+	if _, statErr := os.Stat(filepath.Join(isoDir3, "instructions.md")); !os.IsNotExist(statErr) {
+		t.Fatalf("TextOnly mode must not write instructions.md, stat err=%v", statErr)
+	}
+	if strings.Contains(string(cfgJSON3), "instructions.md") {
+		t.Fatalf("TextOnly opencode.json unexpectedly referenced instructions.md:\n%s", cfgJSON3)
+	}
+}

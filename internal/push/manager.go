@@ -7,10 +7,66 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 )
+
+var botPaletteColors = []string{
+	"#d9774b",
+	"#e0a23a",
+	"#7fa14a",
+	"#7aaa98",
+	"#5b8bb5",
+	"#9a7bc0",
+	"#c4605e",
+}
+
+func fnv1aUTF16(s string) uint32 {
+	var h uint32 = 2166136261
+	for _, u := range utf16.Encode([]rune(s)) {
+		h = (h ^ uint32(u)) * 16777619
+	}
+	return h
+}
+
+func normalizeBotColorHex(raw string) string {
+	clean := strings.ToLower(strings.TrimSpace(raw))
+	if len(clean) != 7 || clean[0] != '#' {
+		return ""
+	}
+	for i := 1; i < 7; i++ {
+		c := clean[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return ""
+		}
+	}
+	return clean
+}
+
+func resolveBotColorHex(botID string, index int, custom string) string {
+	if hexColor := normalizeBotColorHex(custom); hexColor != "" {
+		return hexColor
+	}
+	if index >= 0 {
+		return botPaletteColors[index%len(botPaletteColors)]
+	}
+	seed := strings.TrimSpace(botID)
+	if seed == "" {
+		seed = "?"
+	}
+	return botPaletteColors[int(fnv1aUTF16(seed)%uint32(len(botPaletteColors)))]
+}
+
+func normalizeBotAvatarForPush(raw string) string {
+	av, err := config.NormalizeBotAvatar(raw)
+	if err != nil || av == "" {
+		return "blob"
+	}
+	return av
+}
 
 const (
 	toolThrottleInterval = 3 * time.Second
@@ -28,6 +84,7 @@ type botRunState struct {
 	RecentTools []string
 	LastPushAt  time.Time
 	Queued      int
+	MainBusy    bool
 	Busy        bool
 }
 
@@ -57,10 +114,11 @@ func cloneStrings(in []string) []string {
 	return out
 }
 
-type botIdentity struct {
-	Name   string
-	Avatar string
-	Color  string
+type activeCloneInfo struct {
+	TaskID   string
+	Alias    string
+	Title    string
+	LastTool string
 }
 
 type Manager struct {
@@ -69,12 +127,15 @@ type Manager struct {
 
 	mu                 sync.Mutex
 	botRuns            map[string]*botRunState
+	activeClones       map[string]map[string]*activeCloneInfo
 	activeTakeover     map[string]string
 	knownQuestions     map[string]bool
 	knownApprovals     map[string]bool
 	activeApprovalBots map[string]bool
 	botNames           map[string]string
-	botIdentities      map[string]botIdentity
+	nowFunc            func() time.Time
+	botProfiles        map[string]BotProfile
+	botLookup          BotLookupFunc
 	eventCh            chan rawEvent
 	stopCh             chan struct{}
 	stopOnce           sync.Once
@@ -108,7 +169,30 @@ func NewManager(cfg *config.HubConfig, store *state.Store) *Manager {
 			sender = relay
 		}
 	}
-	return NewManagerWithSender(store, sender)
+	m := NewManagerWithSender(store, sender)
+	if cfg != nil && len(cfg.Bots) > 0 {
+		m.mu.Lock()
+		for i, b := range cfg.Bots {
+			id := strings.TrimSpace(b.ID)
+			if id == "" {
+				continue
+			}
+			name := strings.TrimSpace(b.Name)
+			if name == "" {
+				name = id
+			}
+			m.botNames[id] = name
+			m.botProfiles[id] = BotProfile{
+				ID:     id,
+				Name:   name,
+				Avatar: b.Avatar,
+				Color:  b.Color,
+				Index:  i,
+			}
+		}
+		m.mu.Unlock()
+	}
+	return m
 }
 
 func NewManagerWithSender(store *state.Store, sender Sender) *Manager {
@@ -117,12 +201,13 @@ func NewManagerWithSender(store *state.Store, sender Sender) *Manager {
 		store:              store,
 		sender:             sender,
 		botRuns:            make(map[string]*botRunState),
+		activeClones:       make(map[string]map[string]*activeCloneInfo),
 		activeTakeover:     make(map[string]string),
 		knownQuestions:     make(map[string]bool),
 		knownApprovals:     make(map[string]bool),
 		activeApprovalBots: make(map[string]bool),
 		botNames:           make(map[string]string),
-		botIdentities:      make(map[string]botIdentity),
+		botProfiles:        make(map[string]BotProfile),
 		eventCh:            make(chan rawEvent, eventQueueSize),
 		stopCh:             make(chan struct{}),
 		ctx:                ctx,
@@ -133,6 +218,55 @@ func NewManagerWithSender(store *state.Store, sender Sender) *Manager {
 		go m.worker()
 	}
 	return m
+}
+
+func (m *Manager) SetBotLookup(fn BotLookupFunc) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.botLookup = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) resolveBotProfile(botID, fallbackName string) BotProfile {
+	cleanID := strings.TrimSpace(botID)
+	if cleanID == "" {
+		return BotProfile{Index: -1}
+	}
+
+	m.mu.Lock()
+	lookup := m.botLookup
+	cached, hasCached := m.botProfiles[cleanID]
+	cachedName := m.botNames[cleanID]
+	m.mu.Unlock()
+
+	prof := BotProfile{ID: cleanID, Index: -1}
+	if lookup != nil {
+		if live, ok := lookup(cleanID); ok {
+			prof = live
+			if prof.ID == "" {
+				prof.ID = cleanID
+			}
+		} else if hasCached {
+			prof = cached
+		}
+	} else if hasCached {
+		prof = cached
+	}
+
+	if strings.TrimSpace(prof.Name) == "" {
+		if strings.TrimSpace(cachedName) != "" {
+			prof.Name = strings.TrimSpace(cachedName)
+		} else if strings.TrimSpace(fallbackName) != "" {
+			prof.Name = strings.TrimSpace(fallbackName)
+		} else {
+			prof.Name = cleanID
+		}
+	}
+	prof.Avatar = normalizeBotAvatarForPush(prof.Avatar)
+	prof.Color = resolveBotColorHex(cleanID, prof.Index, prof.Color)
+	return prof
 }
 
 func (m *Manager) parentContext() context.Context {
@@ -204,12 +338,27 @@ func (m *Manager) worker() {
 	}
 }
 
+func (m *Manager) now() time.Time {
+	if m != nil && m.nowFunc != nil {
+		return m.nowFunc()
+	}
+	return time.Now()
+}
+
 func (m *Manager) processEvent(evt rawEvent) {
 	switch evt.Type {
 	case "bot_status":
 		m.handleBotStatus(evt.BotID, evt.Payload)
+	case "bot_created":
+		m.handleBotCreated(evt.BotID, evt.Payload)
+	case "bot_deleted":
+		m.handleBotDeleted(evt.BotID, evt.Payload)
 	case "tool_use":
 		m.handleToolUse(evt.BotID, evt.Payload)
+	case "task_created", "task_updated", "task_completed":
+		m.handleTaskLifecycle(evt.Type, evt.BotID, evt.Payload)
+	case "task_tool_use":
+		m.handleTaskToolUse(evt.BotID, evt.Payload)
 	case "message":
 		m.handleMessage(evt.BotID, evt.Payload)
 	case "takeover":
@@ -221,6 +370,131 @@ func (m *Manager) processEvent(evt rawEvent) {
 	case "routine_run":
 		m.handleRoutineRun(evt.BotID, evt.Payload)
 	}
+}
+
+func isActiveCloneStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case state.TaskStatusQueued,
+		state.TaskStatusRunning,
+		state.TaskStatusWaitingApproval,
+		state.TaskStatusWaitingQuestion,
+		state.TaskStatusWaitingTakeover:
+		return true
+	default:
+		return false
+	}
+}
+
+func cloneDisplayName(info *activeCloneInfo) string {
+	if info == nil {
+		return ""
+	}
+	if alias := strings.TrimPrefix(strings.TrimSpace(info.Alias), "@"); alias != "" {
+		return "@" + compactPreview(alias, 24)
+	}
+	if title := compactPreview(info.Title, 32); title != "" {
+		return title
+	}
+	return ""
+}
+
+func formatActiveClonesStatus(clones map[string]*activeCloneInfo, activeTaskID, latestTool string) string {
+	n := len(clones)
+	if n <= 0 {
+		return "Running"
+	}
+	if latestTool != "" {
+		label := cloneDisplayName(clones[activeTaskID])
+		if n == 1 {
+			if label != "" {
+				return compactPreview(fmt.Sprintf("%s: Running %s", label, latestTool), 64)
+			}
+			return compactPreview(fmt.Sprintf("Running %s", latestTool), 64)
+		}
+		if label != "" {
+			return compactPreview(fmt.Sprintf("%d sub-bots · %s: %s", n, label, latestTool), 64)
+		}
+		return compactPreview(fmt.Sprintf("%d sub-bots · Running %s", n, latestTool), 64)
+	}
+	if n == 1 {
+		var only *activeCloneInfo
+		for _, info := range clones {
+			only = info
+			break
+		}
+		if only != nil && only.LastTool != "" {
+			return formatActiveClonesStatus(clones, only.TaskID, only.LastTool)
+		}
+		if label := cloneDisplayName(only); label != "" {
+			return compactPreview(fmt.Sprintf("1 sub-bot working (%s)", label), 64)
+		}
+		return "1 sub-bot working"
+	}
+	return fmt.Sprintf("%d sub-bots working", n)
+}
+
+func (m *Manager) handleBotCreated(botID string, payload any) {
+	var st struct {
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+		Avatar string `json:"avatar"`
+		Color  string `json:"color"`
+	}
+	if !decodePayload(payload, &st) {
+		return
+	}
+	if botID == "" {
+		botID = st.ID
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return
+	}
+	name := strings.TrimSpace(st.Name)
+	if name == "" {
+		name = botID
+	}
+	m.mu.Lock()
+	m.botNames[botID] = name
+	prev, ok := m.botProfiles[botID]
+	idx := -1
+	if ok {
+		idx = prev.Index
+	}
+	m.botProfiles[botID] = BotProfile{
+		ID:     botID,
+		Name:   name,
+		Avatar: st.Avatar,
+		Color:  st.Color,
+		Index:  idx,
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) handleBotDeleted(botID string, payload any) {
+	if botID == "" {
+		var p struct {
+			ID    string `json:"id"`
+			BotID string `json:"botId"`
+		}
+		if decodePayload(payload, &p) {
+			if p.ID != "" {
+				botID = p.ID
+			} else {
+				botID = p.BotID
+			}
+		}
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return
+	}
+	m.mu.Lock()
+	delete(m.botNames, botID)
+	delete(m.botProfiles, botID)
+	delete(m.botRuns, botID)
+	delete(m.activeClones, botID)
+	m.mu.Unlock()
 }
 
 func (m *Manager) handleBotStatus(botID string, payload any) {
@@ -248,24 +522,26 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 	if name == "" {
 		name = botID
 	}
-	avatar := strings.TrimSpace(st.Avatar)
-	color := strings.TrimSpace(st.Color)
 	queued := st.Queued
 	if queued < 0 {
 		queued = 0
 	}
 	busy := st.Busy || st.IsBusy || st.Running || strings.EqualFold(st.Status, "busy") || strings.EqualFold(st.Status, "running")
 
-	now := time.Now()
+	now := m.now()
 	m.mu.Lock()
 	m.botNames[botID] = name
-	if m.botIdentities == nil {
-		m.botIdentities = make(map[string]botIdentity)
+	prev, hadPrev := m.botProfiles[botID]
+	idx := -1
+	if hadPrev {
+		idx = prev.Index
 	}
-	m.botIdentities[botID] = botIdentity{
+	m.botProfiles[botID] = BotProfile{
+		ID:     botID,
 		Name:   name,
-		Avatar: avatar,
-		Color:  color,
+		Avatar: st.Avatar,
+		Color:  st.Color,
+		Index:  idx,
 	}
 	run, exists := m.botRuns[botID]
 	if busy {
@@ -277,6 +553,7 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 				StepCount:  0,
 				LastPushAt: now,
 				Queued:     queued,
+				MainBusy:   true,
 				Busy:       true,
 			}
 			m.botRuns[botID] = run
@@ -290,14 +567,29 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 			}, "")
 			return
 		}
+		wasMainBusy := run.MainBusy
 		run.BotName = name
 		queuedChanged := run.Queued != queued
 		run.Queued = queued
+		run.MainBusy = true
 		inApproval := m.activeApprovalBots[botID]
 		startedAt := run.StartedAt
 		steps := run.StepCount
 		lastTool := run.LastTool
 		recentTools := cloneStrings(run.RecentTools)
+		if !wasMainBusy && !inApproval {
+			run.LastPushAt = now
+			m.mu.Unlock()
+			m.pushBotActivity("bot:"+botID, botID, name, "update", LiveActivityContentState{
+				Phase:       "running",
+				StatusText:  "Thinking…",
+				StepCount:   steps,
+				StartedAt:   float64(startedAt.UnixMilli()) / 1000.0,
+				QueuedCount: queued,
+				RecentTools: recentTools,
+			}, "")
+			return
+		}
 		m.mu.Unlock()
 		if queuedChanged && !inApproval {
 			statusText := "Thinking…"
@@ -317,6 +609,28 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 	}
 
 	if exists && run.Busy {
+		wasMainBusy := run.MainBusy
+		run.BotName = name
+		run.MainBusy = false
+		clones := m.activeClones[botID]
+		if len(clones) > 0 {
+			if wasMainBusy && !m.activeApprovalBots[botID] {
+				statusText := formatActiveClonesStatus(clones, "", "")
+				run.LastPushAt = now
+				startedAt := run.StartedAt
+				steps := run.StepCount
+				m.mu.Unlock()
+				m.pushBotActivity("bot:"+botID, botID, name, "update", LiveActivityContentState{
+					Phase:      "running",
+					StatusText: statusText,
+					StepCount:  steps,
+					StartedAt:  float64(startedAt.UnixMilli()) / 1000.0,
+				}, "")
+				return
+			}
+			m.mu.Unlock()
+			return
+		}
 		run.Busy = false
 		run.Queued = 0
 		run.RecentTools = nil
@@ -333,6 +647,251 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 		return
 	}
 	m.mu.Unlock()
+}
+
+func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
+	var t struct {
+		ID     string `json:"id"`
+		TaskID string `json:"taskId"`
+		BotID  string `json:"botId"`
+		Status string `json:"status"`
+		Alias  string `json:"alias"`
+		Title  string `json:"title"`
+	}
+	if !decodePayload(payload, &t) {
+		return
+	}
+	taskID := strings.TrimSpace(t.ID)
+	if taskID == "" {
+		taskID = strings.TrimSpace(t.TaskID)
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		botID = strings.TrimSpace(t.BotID)
+	}
+	if botID == "" || taskID == "" {
+		return
+	}
+
+	active := false
+	if evtType != "task_completed" {
+		status := strings.ToLower(strings.TrimSpace(t.Status))
+		if status == "" && evtType == "task_created" {
+			status = state.TaskStatusQueued
+		}
+		active = isActiveCloneStatus(status)
+	}
+
+	now := m.now()
+	m.mu.Lock()
+	if m.activeClones == nil {
+		m.activeClones = make(map[string]map[string]*activeCloneInfo)
+	}
+	name := m.botNames[botID]
+	if name == "" {
+		name = botID
+	}
+
+	clones := m.activeClones[botID]
+	prevCount := len(clones)
+
+	if active {
+		if clones == nil {
+			clones = make(map[string]*activeCloneInfo)
+			m.activeClones[botID] = clones
+		}
+		info, ok := clones[taskID]
+		if !ok {
+			info = &activeCloneInfo{TaskID: taskID}
+			clones[taskID] = info
+		}
+		if alias := strings.TrimSpace(t.Alias); alias != "" {
+			info.Alias = alias
+		}
+		if title := strings.TrimSpace(t.Title); title != "" {
+			info.Title = title
+		}
+		newCount := len(clones)
+
+		run, exists := m.botRuns[botID]
+		if !exists || !run.Busy {
+			statusText := formatActiveClonesStatus(clones, "", "")
+			run = &botRunState{
+				BotID:      botID,
+				BotName:    name,
+				StartedAt:  now,
+				StepCount:  0,
+				LastPushAt: now,
+				MainBusy:   false,
+				Busy:       true,
+			}
+			m.botRuns[botID] = run
+			m.mu.Unlock()
+			m.pushBotActivity("bot:"+botID, botID, name, "start", LiveActivityContentState{
+				Phase:      "running",
+				StatusText: statusText,
+				StepCount:  0,
+				StartedAt:  float64(now.UnixMilli()) / 1000.0,
+			}, "")
+			return
+		}
+		if !run.MainBusy && newCount != prevCount && !m.activeApprovalBots[botID] {
+			statusText := formatActiveClonesStatus(clones, "", "")
+			run.LastPushAt = now
+			startedAt := run.StartedAt
+			steps := run.StepCount
+			m.mu.Unlock()
+			m.pushBotActivity("bot:"+botID, botID, name, "update", LiveActivityContentState{
+				Phase:      "running",
+				StatusText: statusText,
+				StepCount:  steps,
+				StartedAt:  float64(startedAt.UnixMilli()) / 1000.0,
+			}, "")
+			return
+		}
+		m.mu.Unlock()
+		return
+	}
+
+	if clones == nil {
+		m.mu.Unlock()
+		return
+	}
+	if _, existed := clones[taskID]; !existed {
+		m.mu.Unlock()
+		return
+	}
+	delete(clones, taskID)
+	remaining := len(clones)
+	if remaining == 0 {
+		delete(m.activeClones, botID)
+	}
+
+	run, exists := m.botRuns[botID]
+	if !exists || !run.Busy || run.MainBusy {
+		m.mu.Unlock()
+		return
+	}
+	if remaining == 0 {
+		run.Busy = false
+		run.Queued = 0
+		run.RecentTools = nil
+		startedAt := run.StartedAt
+		steps := run.StepCount
+		m.mu.Unlock()
+		m.pushBotActivity("bot:"+botID, botID, name, "end", LiveActivityContentState{
+			Phase:      "completed",
+			StatusText: "Completed",
+			StepCount:  steps,
+			StartedAt:  float64(startedAt.UnixMilli()) / 1000.0,
+			Summary:    "Task completed",
+		}, "")
+		return
+	}
+	if !m.activeApprovalBots[botID] {
+		statusText := formatActiveClonesStatus(clones, "", "")
+		run.LastPushAt = now
+		startedAt := run.StartedAt
+		steps := run.StepCount
+		m.mu.Unlock()
+		m.pushBotActivity("bot:"+botID, botID, name, "update", LiveActivityContentState{
+			Phase:      "running",
+			StatusText: statusText,
+			StepCount:  steps,
+			StartedAt:  float64(startedAt.UnixMilli()) / 1000.0,
+		}, "")
+		return
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) handleTaskToolUse(botID string, payload any) {
+	var p struct {
+		BotID     string `json:"botId"`
+		TaskID    string `json:"taskId"`
+		Tool      string `json:"tool"`
+		Alias     string `json:"alias"`
+		TaskAlias string `json:"taskAlias"`
+		Title     string `json:"title"`
+	}
+	if !decodePayload(payload, &p) {
+		return
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		botID = strings.TrimSpace(p.BotID)
+	}
+	taskID := strings.TrimSpace(p.TaskID)
+	toolName := compactPreview(p.Tool, 64)
+	if botID == "" || toolName == "" {
+		return
+	}
+	now := m.now()
+
+	m.mu.Lock()
+	clones := m.activeClones[botID]
+	if len(clones) == 0 {
+		m.mu.Unlock()
+		return
+	}
+	if taskID != "" {
+		info, ok := clones[taskID]
+		if !ok {
+			m.mu.Unlock()
+			return
+		}
+		info.LastTool = toolName
+		if info.Alias == "" {
+			if alias := strings.TrimSpace(p.Alias); alias != "" {
+				info.Alias = alias
+			} else if alias := strings.TrimSpace(p.TaskAlias); alias != "" {
+				info.Alias = alias
+			}
+		}
+		if info.Title == "" && strings.TrimSpace(p.Title) != "" {
+			info.Title = strings.TrimSpace(p.Title)
+		}
+	}
+	name := m.botNames[botID]
+	if name == "" {
+		name = botID
+	}
+	run, exists := m.botRuns[botID]
+	if !exists || !run.Busy {
+		run = &botRunState{
+			BotID:     botID,
+			BotName:   name,
+			StartedAt: now,
+			MainBusy:  false,
+			Busy:      true,
+		}
+		m.botRuns[botID] = run
+	}
+	run.StepCount++
+	run.LastTool = toolName
+	run.RecentTools = appendRecentTool(run.RecentTools, toolName)
+	if run.MainBusy || m.activeApprovalBots[botID] {
+		m.mu.Unlock()
+		return
+	}
+	if now.Sub(run.LastPushAt) < toolThrottleInterval {
+		m.mu.Unlock()
+		return
+	}
+	run.LastPushAt = now
+	startedAt := run.StartedAt
+	steps := run.StepCount
+	recentTools := cloneStrings(run.RecentTools)
+	statusText := formatActiveClonesStatus(clones, taskID, toolName)
+	m.mu.Unlock()
+
+	m.pushBotActivity("bot:"+botID, botID, name, "update", LiveActivityContentState{
+		Phase:       "running",
+		StatusText:  statusText,
+		StepCount:   steps,
+		StartedAt:   float64(startedAt.UnixMilli()) / 1000.0,
+		RecentTools: recentTools,
+	}, "")
 }
 
 func (m *Manager) handleToolUse(botID string, payload any) {
@@ -353,7 +912,7 @@ func (m *Manager) handleToolUse(botID string, payload any) {
 	if toolName == "" {
 		return
 	}
-	now := time.Now()
+	now := m.now()
 
 	m.mu.Lock()
 	name := m.botNames[botID]
@@ -366,9 +925,12 @@ func (m *Manager) handleToolUse(botID string, payload any) {
 			BotID:     botID,
 			BotName:   name,
 			StartedAt: now,
+			MainBusy:  true,
 			Busy:      true,
 		}
 		m.botRuns[botID] = run
+	} else {
+		run.MainBusy = true
 	}
 	run.StepCount++
 	run.LastTool = toolName
@@ -411,17 +973,15 @@ func (m *Manager) handleMessage(botID string, payload any) {
 		return
 	}
 
+	now := m.now()
 	m.mu.Lock()
-	name := m.botNames[botID]
-	if name == "" {
-		name = botID
-	}
 	run := m.botRuns[botID]
 	var dur time.Duration
 	if run != nil {
-		dur = time.Since(run.StartedAt)
+		dur = now.Sub(run.StartedAt)
 	}
 	m.mu.Unlock()
+	name := m.resolveBotProfile(botID, "").Name
 
 	from := strings.ToLower(strings.TrimSpace(msg.From))
 	isAutomatedReceipt := strings.HasPrefix(from, "routine:") ||
@@ -438,7 +998,7 @@ func (m *Manager) handleMessage(botID string, payload any) {
 	m.pushAlert(APSAlert{
 		Title: name,
 		Body:  preview,
-	}, "active", "bot-"+botID, "pebble://bot/"+botID, botID, "", "bot_message")
+	}, "active", "bot-"+botID, "pebble://bot/"+url.PathEscape(botID), botID, "", "bot_message")
 }
 
 func (m *Manager) handleRoutineRun(botID string, payload any) {
@@ -458,12 +1018,7 @@ func (m *Manager) handleRoutineRun(botID string, payload any) {
 	if botID == "" || !strings.EqualFold(strings.TrimSpace(run.Status), "error") {
 		return
 	}
-	m.mu.Lock()
-	name := m.botNames[botID]
-	if name == "" {
-		name = botID
-	}
-	m.mu.Unlock()
+	name := m.resolveBotProfile(botID, "").Name
 
 	rtName := strings.TrimSpace(run.RoutineName)
 	if rtName == "" {
@@ -485,5 +1040,5 @@ func (m *Manager) handleRoutineRun(botID string, payload any) {
 	m.pushAlert(APSAlert{
 		Title: title,
 		Body:  body,
-	}, "active", collapse, "pebble://bot/"+botID, botID, "", "routine_error")
+	}, "active", collapse, "pebble://bot/"+url.PathEscape(botID), botID, "", "routine_error")
 }

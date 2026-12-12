@@ -267,8 +267,14 @@ func TestRemoteBotTaskLifecycleApprovalsFollowUpAndCancel(t *testing.T) {
 	mu.Lock()
 	firstOpts := seenOpts[0]
 	mu.Unlock()
-	if !strings.Contains(firstOpts.Prompt, "Ops specialist for remote builds") || !strings.Contains(firstOpts.Prompt, "Prefer concise outputs") {
-		t.Fatalf("expected ContextSummary in remote prompt, got:\n%s", firstOpts.Prompt)
+	if strings.Contains(firstOpts.Prompt, "Ops specialist for remote builds") {
+		t.Fatalf("remote worker prompt must not leak parent AGENTS.md, got:\n%s", firstOpts.Prompt)
+	}
+	if !strings.Contains(firstOpts.Prompt, "Prefer concise outputs") {
+		t.Fatalf("expected non-private USER.md in remote ContextSummary, got:\n%s", firstOpts.Prompt)
+	}
+	if !strings.Contains(firstOpts.SystemPromptAppend, "# Pebble Sub-bot Worker Guide") || strings.Contains(firstOpts.SystemPromptAppend, "always the Coordinator") {
+		t.Fatalf("expected subtaskPlatformInstructions in remote SystemPromptAppend, got %q", firstOpts.SystemPromptAppend)
 	}
 	if firstOpts.ExtraEnv["PEBBLE_URL"] != "http://127.0.0.1:3799" {
 		t.Fatalf("expected MCPHubURL propagated to remote PEBBLE_URL, got %v", firstOpts.ExtraEnv)
@@ -836,6 +842,16 @@ func TestSubtaskIsolationEnvBrowserSessionPromptsAndRemoteRipple(t *testing.T) {
 	}, "remote-rpl-node connected")
 	time.Sleep(25 * time.Millisecond)
 
+	if err := os.WriteFile(filepath.Join(h.cfg.Bots[0].Workspace, "AGENTS.md"), []byte("Parent Coordinator Persona Must Not Leak"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(h.cfg.SharedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.cfg.SharedDir, "USER.md"), []byte("Shared User Prefs"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	remTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
 		BotID:    "ops",
 		Kind:     state.TaskKindWorker,
@@ -860,6 +876,12 @@ func TestSubtaskIsolationEnvBrowserSessionPromptsAndRemoteRipple(t *testing.T) {
 	if !gotRem.SkipWorkspaceWrites {
 		t.Fatal("expected SkipWorkspaceWrites=true on remote ripple worker")
 	}
+	if strings.Contains(gotRem.Prompt, "Parent Coordinator Persona Must Not Leak") {
+		t.Fatalf("remote ripple worker leaked parent AGENTS.md:\n%s", gotRem.Prompt)
+	}
+	if !strings.Contains(gotRem.SystemPromptAppend, "# Pebble Ripple Member Guide") {
+		t.Fatalf("expected remote ripple worker SystemPromptAppend to contain Ripple Member Guide, got %q", gotRem.SystemPromptAppend)
+	}
 	for k, want := range map[string]string{
 		"PEBBLE_TASK_KIND":    state.TaskKindWorker,
 		"PEBBLE_DEVICE_ID":    "remote-rpl-node",
@@ -876,5 +898,19 @@ func TestSubtaskIsolationEnvBrowserSessionPromptsAndRemoteRipple(t *testing.T) {
 	}
 	if gotRem.ExtraEnv["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] != "1" {
 		t.Fatalf("expected remote CLAUDE_CODE_DISABLE_AUTO_MEMORY=1, got %+v", gotRem.ExtraEnv)
+	}
+
+	// Verify buildRemoteContextSummary never leaks parent AGENTS.md/Description and skips USER.md for private/computer_use bots.
+	nonPrivateBot := config.BotConfig{Workspace: h.cfg.Bots[0].Workspace, Description: "Secret Bot Description"}
+	if got := h.buildRemoteContextSummary(nonPrivateBot, false); strings.Contains(got, "Parent Coordinator Persona") || strings.Contains(got, "Secret Bot Description") || !strings.Contains(got, "Shared User Prefs") {
+		t.Fatalf("unexpected non-private buildRemoteContextSummary: %q", got)
+	}
+	privateBot := nonPrivateBot
+	privateBot.PrivateSessions = true
+	if got := h.buildRemoteContextSummary(privateBot, false); got != "" {
+		t.Fatalf("expected empty buildRemoteContextSummary for PrivateSessions bot, got %q", got)
+	}
+	if got := h.buildRemoteContextSummary(nonPrivateBot, true); got != "" {
+		t.Fatalf("expected empty buildRemoteContextSummary for computer_use worker, got %q", got)
 	}
 }

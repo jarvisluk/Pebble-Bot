@@ -90,6 +90,7 @@ func TestRunDesktopTaskOverrideGuardAndInterrupt(t *testing.T) {
 	}
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
+	h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return time.Minute, true })
 
 	type taskOut struct {
 		res *harness.TurnResult
@@ -203,6 +204,7 @@ func TestRunDesktopTaskBrowserModeAndIsolation(t *testing.T) {
 	}
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
+	h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return time.Minute, true })
 
 	closedCh := make(chan string, 4)
 	h.closeBrowserSessionFn = func(sess string) {
@@ -378,6 +380,7 @@ func TestRunDesktopTaskRemoteBrowserSessionIsolation(t *testing.T) {
 	}
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
+	h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return time.Minute, true })
 
 	var localCloseCount atomic.Int32
 	h.closeBrowserSessionFn = func(string) {
@@ -486,6 +489,7 @@ func TestRunDesktopTaskBindsRealTaskIDAndSafeWorkdirCleanup(t *testing.T) {
 	}
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
+	h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return time.Minute, true })
 
 	runCtx, cancelRun := context.WithCancel(context.Background())
 	runDone := make(chan error, 1)
@@ -558,4 +562,325 @@ func TestRunDesktopTaskBindsRealTaskIDAndSafeWorkdirCleanup(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	t.Fatalf("expected cuWorkdir %q to be deleted after exiting harness finished", cuDir)
+}
+
+func TestRunDesktopTaskWaitHumanYieldBlocksUntilRelease(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deskH := &desktopWorkerFakeHarness{
+		kind:    "opencode",
+		started: make(chan struct{}),
+	}
+	modeAwareH := &modeAwareFakeHarness{inner: deskH}
+	reg := harness.NewRegistry()
+	reg.Register(modeAwareH)
+
+	cfg := &config.HubConfig{
+		ProjectRoot:    tmp,
+		SharedDir:      filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:      filepath.Join(tmp, "sessions.json"),
+		DesktopHarness: "opencode",
+		DesktopModel:   "anthropic/claude-haiku-4-5",
+		Bots: []config.BotConfig{
+			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"},
+		},
+	}
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+	h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return time.Minute, true })
+	h.Desktop().SetControlLeaseTTL(5 * time.Second)
+	h.closeBrowserSessionFn = func(string) {}
+
+	if _, err := h.Desktop().ClaimControl("local", "viewer-1", "MacBook", false); err != nil {
+		t.Fatalf("ClaimControl: %v", err)
+	}
+
+	// Browser mode must NOT be blocked by a manual screen lease.
+	browserRes, err := h.RunDesktopTask(context.Background(), DesktopTaskRequest{
+		BotID:  "ops",
+		Target: "local",
+		Mode:   DesktopTaskModeBrowser,
+		Goal:   "scrape status",
+	})
+	if err != nil || browserRes.Text != "extracted pricing" {
+		t.Fatalf("expected browser mode to bypass WaitHumanYield, res=%+v err=%v", browserRes, err)
+	}
+
+	// Desktop mode MUST block until human releases the manual control lease.
+	type taskOut struct {
+		res *harness.TurnResult
+		err error
+	}
+	done := make(chan taskOut, 1)
+	go func() {
+		res, rerr := h.RunDesktopTask(context.Background(), DesktopTaskRequest{
+			BotID:  "ops",
+			Target: "local",
+			Mode:   DesktopTaskModeDesktop,
+			Goal:   "click button",
+		})
+		done <- taskOut{res, rerr}
+	}()
+
+	select {
+	case <-deskH.started:
+		t.Fatal("desktop AI task started while remote human viewer still held OwnerHumanManual lease")
+	case <-time.After(80 * time.Millisecond):
+	}
+	if active := h.ActiveDesktopTaskBot("local"); active != "" {
+		t.Fatalf("expected active desktop lock not acquired while yielding to human, got %q", active)
+	}
+
+	h.Desktop().ReleaseControl("local", "viewer-1")
+
+	select {
+	case out := <-done:
+		if out.err != nil || out.res == nil || out.res.Text != "clicked submit" {
+			t.Fatalf("desktop task after ReleaseControl failed: res=%+v err=%v", out.res, out.err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("desktop task did not unblock after human released control lease")
+	}
+
+	// Context cancellation while waiting on human lease must abort cleanly without starting worker.
+	if _, err := h.Desktop().ClaimControl("local", "viewer-2", "iPad", false); err != nil {
+		t.Fatalf("ClaimControl viewer-2: %v", err)
+	}
+	defer h.Desktop().ReleaseControl("local", "viewer-2")
+
+	cancelCtx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	if _, err := h.RunDesktopTask(cancelCtx, DesktopTaskRequest{
+		BotID:  "ops",
+		Target: "local",
+		Mode:   DesktopTaskModeDesktop,
+		Goal:   "should cancel while human holds screen",
+	}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded while human holds lease, got %v", err)
+	}
+	if active := h.ActiveDesktopTaskBot("local"); active != "" {
+		t.Fatalf("expected no leaked desktop lock after cancelled wait, got %q", active)
+	}
+}
+
+func TestRunDesktopTaskPhysicalUserIdleGate(t *testing.T) {
+	prevMin := desktopPhysicalIdleMinNs.Swap(int64(200 * time.Millisecond))
+	prevPoll := desktopPhysicalIdlePollNs.Swap(int64(15 * time.Millisecond))
+	t.Cleanup(func() {
+		desktopPhysicalIdleMinNs.Store(prevMin)
+		desktopPhysicalIdlePollNs.Store(prevPoll)
+	})
+
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deskH := &desktopWorkerFakeHarness{
+		kind:    "opencode",
+		started: make(chan struct{}),
+	}
+	reg := harness.NewRegistry()
+	reg.Register(deskH)
+
+	cfg := &config.HubConfig{
+		ProjectRoot:    tmp,
+		SharedDir:      filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:      filepath.Join(tmp, "sessions.json"),
+		DesktopHarness: "opencode",
+		DesktopModel:   "anthropic/claude-haiku-4-5",
+		Bots: []config.BotConfig{
+			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"},
+		},
+	}
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+
+	var idleNs atomic.Int64
+	idleNs.Store(int64(20 * time.Millisecond))
+	h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) {
+		return time.Duration(idleNs.Load()), true
+	})
+
+	done := make(chan error, 1)
+	go func() {
+		_, rerr := h.RunDesktopTask(context.Background(), DesktopTaskRequest{
+			BotID:  "ops",
+			Target: "local",
+			Mode:   DesktopTaskModeDesktop,
+			Goal:   "open Finder",
+		})
+		done <- rerr
+	}()
+
+	select {
+	case <-deskH.started:
+		t.Fatal("desktop AI task grabbed physical desktop while local HID user was active")
+	case <-time.After(70 * time.Millisecond):
+	}
+
+	idleNs.Store(int64(500 * time.Millisecond))
+	select {
+	case rerr := <-done:
+		if rerr != nil {
+			t.Fatalf("RunDesktopTask failed after physical user became idle: %v", rerr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("RunDesktopTask did not proceed after physical user became idle")
+	}
+
+	// Active physical user + tight ctx timeout aborts cleanly.
+	idleNs.Store(int64(10 * time.Millisecond))
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	if _, err := h.RunDesktopTask(ctx, DesktopTaskRequest{
+		BotID:  "ops",
+		Target: "local",
+		Mode:   DesktopTaskModeDesktop,
+		Goal:   "should wait out",
+	}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded while physical user active, got %v", err)
+	}
+}
+
+func TestRunDesktopTaskAsyncNonBlockingAndCleanup(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deskH := &desktopWorkerFakeHarness{
+		kind:    "opencode",
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	reg := harness.NewRegistry()
+	reg.Register(deskH)
+
+	cfg := &config.HubConfig{
+		ProjectRoot:    tmp,
+		SharedDir:      filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:      filepath.Join(tmp, "sessions.json"),
+		DesktopHarness: "opencode",
+		DesktopModel:   "anthropic/claude-haiku-4-5",
+		Bots: []config.BotConfig{
+			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"},
+		},
+	}
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+	h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return time.Minute, true })
+
+	closedSessions := make(chan string, 2)
+	h.closeBrowserSessionFn = func(sess string) {
+		closedSessions <- sess
+	}
+
+	start := time.Now()
+	res, err := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{
+		BotID:  "ops",
+		Target: "local",
+		Mode:   DesktopTaskModeDesktop,
+		Goal:   "export quarterly report",
+		Async:  true,
+	})
+	if err != nil {
+		t.Fatalf("RunDesktopTaskResult(async=true) failed: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("async desktop_task blocked for %v", elapsed)
+	}
+	if !res.Async || res.TaskID == "" || res.Status == "" || res.Target != "local" || res.Mode != DesktopTaskModeDesktop || res.Message == "" {
+		t.Fatalf("unexpected async desktop task result: %+v", res)
+	}
+
+	select {
+	case <-deskH.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("async desktop worker did not start")
+	}
+
+	if active := h.ActiveDesktopTaskBot("local"); active != "ops" {
+		t.Fatalf("expected active desktop lock held by ops during async task, got %q", active)
+	}
+	if st := h.Desktop().ScreenState("local"); st.Owner != desktop.OwnerAI || st.TaskID != res.TaskID {
+		t.Fatalf("expected OwnerAI with taskID=%q during async task, got %+v", res.TaskID, st)
+	}
+	if _, err := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{
+		BotID:  "ops",
+		Target: "local",
+		Goal:   "conflicting task",
+		Async:  true,
+	}); !errors.Is(err, ErrDesktopTaskBusy) {
+		t.Fatalf("expected ErrDesktopTaskBusy while async desktop task holds screen, got %v", err)
+	}
+
+	deskH.mu.Lock()
+	cuDir := deskH.calls[0].Bot.Workspace
+	deskH.mu.Unlock()
+	if _, statErr := os.Stat(cuDir); statErr != nil {
+		t.Fatalf("expected cuWorkdir %q to exist while async worker runs, got %v", cuDir, statErr)
+	}
+
+	close(deskH.release)
+
+	finished, err := h.WaitTask(context.Background(), res.TaskID)
+	if err != nil {
+		t.Fatalf("WaitTask(%s) failed: %v", res.TaskID, err)
+	}
+	if finished.Status != state.TaskStatusCompleted || finished.Output != "clicked submit" {
+		t.Fatalf("unexpected finished async task: %+v", finished)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if h.ActiveDesktopTaskBot("local") == "" && h.Desktop().ScreenState("local").Owner == desktop.OwnerIdle {
+			if _, statErr := os.Stat(cuDir); os.IsNotExist(statErr) {
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if active := h.ActiveDesktopTaskBot("local"); active != "" {
+		t.Fatalf("expected active desktop lock released after async completion, got %q", active)
+	}
+	if st := h.Desktop().ScreenState("local"); st.Owner != desktop.OwnerIdle {
+		t.Fatalf("expected OwnerIdle after async completion, got %+v", st)
+	}
+	if _, statErr := os.Stat(cuDir); !os.IsNotExist(statErr) {
+		t.Fatalf("expected cuWorkdir %q removed after async completion", cuDir)
+	}
+
+	// Async browser mode must return immediately and close its per-task browser session after completion.
+	deskH.mu.Lock()
+	deskH.started = nil
+	deskH.release = nil
+	deskH.mu.Unlock()
+
+	bRes, err := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{
+		BotID:  "ops",
+		Target: "local",
+		Mode:   DesktopTaskModeBrowser,
+		Goal:   "background page check",
+		Async:  true,
+	})
+	if err != nil || !bRes.Async || bRes.TaskID == "" || bRes.Mode != DesktopTaskModeBrowser {
+		t.Fatalf("async browser task failed: res=%+v err=%v", bRes, err)
+	}
+	if _, err := h.WaitTask(context.Background(), bRes.TaskID); err != nil {
+		t.Fatalf("WaitTask(browser %s): %v", bRes.TaskID, err)
+	}
+	select {
+	case sess := <-closedSessions:
+		if !strings.HasPrefix(sess, "bot-ops-") {
+			t.Fatalf("unexpected closed browser session: %q", sess)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected async browser session to be closed after completion")
+	}
 }

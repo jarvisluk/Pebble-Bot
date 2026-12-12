@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -11,9 +12,11 @@ import (
 func (m *Manager) handleTakeover(payload any) {
 	var p struct {
 		Items []struct {
-			ID     string `json:"id"`
-			Target string `json:"target"`
-			Reason string `json:"reason"`
+			ID      string `json:"id"`
+			Target  string `json:"target"`
+			BotID   string `json:"botId"`
+			BotName string `json:"botName"`
+			Reason  string `json:"reason"`
 		} `json:"items"`
 	}
 	if !decodePayload(payload, &p) {
@@ -38,12 +41,13 @@ func (m *Manager) handleTakeover(payload any) {
 			if reason == "" {
 				reason = "Manual action required"
 			}
-			deepLink := "pebble://desktop?target=" + target
+			deepLink := "pebble://desktop?target=" + url.QueryEscape(target)
+			botID := strings.TrimSpace(item.BotID)
 			m.pushAlert(APSAlert{
 				Title:    "Remote desktop takeover needed",
 				Subtitle: compactPreview(target, 64),
 				Body:     reason,
-			}, "time-sensitive", "takeover-"+target, deepLink, "", target, "takeover")
+			}, "time-sensitive", "takeover-"+target, deepLink, botID, target, "takeover")
 
 			now := time.Now()
 			m.pushDesktopActivity("desktop:"+target, target, "start", LiveActivityContentState{
@@ -95,17 +99,11 @@ func (m *Manager) handleQuestions(payload any) {
 		m.mu.Lock()
 		seen := m.knownQuestions[item.ID]
 		m.knownQuestions[item.ID] = true
-		name := m.botNames[item.BotID]
 		m.mu.Unlock()
 		if seen {
 			continue
 		}
-		if name == "" {
-			name = strings.TrimSpace(item.BotName)
-		}
-		if name == "" {
-			name = item.BotID
-		}
+		name := m.resolveBotProfile(item.BotID, item.BotName).Name
 		if name == "" {
 			name = "Bot"
 		}
@@ -119,7 +117,7 @@ func (m *Manager) handleQuestions(payload any) {
 		m.pushAlert(APSAlert{
 			Title: name + " is waiting for a reply",
 			Body:  body,
-		}, "active", "question-"+item.BotID, "pebble://bot/"+item.BotID, item.BotID, "", "question")
+		}, "active", "question-"+item.BotID, "pebble://bot/"+url.PathEscape(item.BotID), item.BotID, "", "question")
 	}
 
 	m.mu.Lock()
@@ -156,7 +154,6 @@ func (m *Manager) handleApprovals(payload any) {
 		m.mu.Lock()
 		seen := m.knownApprovals[item.ID]
 		m.knownApprovals[item.ID] = true
-		name := m.botNames[item.BotID]
 		run := m.botRuns[item.BotID]
 		var startedAt time.Time
 		var steps int
@@ -172,12 +169,7 @@ func (m *Manager) handleApprovals(payload any) {
 		if seen {
 			continue
 		}
-		if name == "" {
-			name = strings.TrimSpace(item.BotName)
-		}
-		if name == "" {
-			name = item.BotID
-		}
+		name := m.resolveBotProfile(item.BotID, item.BotName).Name
 		if name == "" {
 			name = "Bot"
 		}
@@ -201,7 +193,7 @@ func (m *Manager) handleApprovals(payload any) {
 		m.pushAlert(APSAlert{
 			Title: name + " needs approval",
 			Body:  body,
-		}, "time-sensitive", "approval-"+item.BotID, "pebble://bot/"+item.BotID, item.BotID, "", "approval")
+		}, "time-sensitive", "approval-"+item.BotID, "pebble://bot/"+url.PathEscape(item.BotID), item.BotID, "", "approval")
 
 		if item.BotID != "" {
 			if startedAt.IsZero() {
@@ -309,6 +301,15 @@ func (m *Manager) pushAlert(alert APSAlert, level, collapseID, deepLink, botID, 
 		Target:   target,
 		Kind:     kind,
 	}
+	if cleanBotID := strings.TrimSpace(botID); cleanBotID != "" {
+		prof := m.resolveBotProfile(cleanBotID, "")
+		payload.APS.MutableContent = 1
+		payload.APS.ThreadID = "bot-" + cleanBotID
+		payload.BotID = cleanBotID
+		payload.BotName = prof.Name
+		payload.BotAvatar = prof.Avatar
+		payload.BotColor = prof.Color
+	}
 	for _, d := range devices {
 		if parentCtx.Err() != nil {
 			return
@@ -335,15 +336,17 @@ func (m *Manager) pushAlert(alert APSAlert, level, collapseID, deepLink, botID, 
 }
 
 func (m *Manager) pushBotActivity(activityKey, botID, botName, event string, stateVal LiveActivityContentState, _ string) {
-	m.mu.Lock()
-	ident := m.botIdentities[botID]
-	m.mu.Unlock()
+	prof := m.resolveBotProfile(botID, botName)
+	resolvedName := strings.TrimSpace(botName)
+	if resolvedName == "" {
+		resolvedName = prof.Name
+	}
 	m.pushLiveActivity(activityKey, LiveActivityAttributes{
 		Kind:      "bot",
 		BotID:     botID,
-		BotName:   botName,
-		BotAvatar: ident.Avatar,
-		BotColor:  ident.Color,
+		BotName:   resolvedName,
+		BotAvatar: prof.Avatar,
+		BotColor:  prof.Color,
 	}, event, stateVal)
 }
 

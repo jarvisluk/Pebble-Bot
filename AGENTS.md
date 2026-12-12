@@ -5,6 +5,7 @@
 ## 行事规则
 
 - **最简实现**：只解决当前明确提出的问题，不为假想需求增加抽象、配置或额外依赖；外部工具已具备的通用能力直接复用其原生 CLI，不在项目内重复自建。
+- **禁止空壳配置与假状态机**：新增的配置项、协议清单或安全/互斥原语（如 `AutoSync`/`IntervalSec`、`ClusterManifest`、`WaitHumanYield`/`ClaimControl`）必须在同一次改动中接入真实生产执行链路并补齐集成或行为测试，禁止留下未被调用的悬空字段或仅被单测覆盖的空壳状态机。
 - **规范与样例先行**：调整视觉方向前先更新 `DESIGN.md` 再改代码；当需求是「样例 / 方案 / 看看效果」时，仅在临时目录制作独立预览，确认后再修改仓库文件。
 - **按改动面多端一致**：仅当改动影响对外能力、接口协议或客户端 UI/布局/视觉结构时，同步检查并更新仓库内受影响的客户端（`web/`、`apps/apple`、`apps/android`），避免单端遗漏。纯后端、构建脚本或零布局/样式变动的单端底层改动（网络、隧道、存储、性能或编译优化等）不触发跨端同步。
 - **同类问题顺带审计**：发现并修复缺陷、体验或规范问题时，顺带排查同一模式或同根因在其他位置（涉及 UI、协议或对外能力时涵盖所有端）是否同样存在；同属当前改动面且改动直接可控时一并处理，若波及面较大或超出当前任务边界，则在回复中列出已排查到的类似点或主动提出定向全量审查的建议，避免只修单点而遗留成片同类问题。
@@ -19,7 +20,7 @@
 | 改动范围 | 必做验证 | 明确免除项 | 需阅读的 Reference |
 |---|---|---|---|
 | **纯文档 / 规则**（`*.md`） | 核对引用路径、链接与命令准确性 | 不编包、不跑单测、不做视觉回归 | — |
-| **Go 后端 / 协议 / 性能优化 / 构建脚本**（`cmd/`、`internal/`、`Makefile`、`scripts/`） | 受影响模块的 `make build && make test`、benchmark 或隔离性能对比（避开 `3789`） | **不做视觉回归、不截屏、不启模拟器** | `docs/rules/local-dev-and-release.md` |
+| **Go 后端 / 协议 / 性能优化 / 构建脚本**（`cmd/`、`internal/`、`Makefile`、`scripts/`） | 受影响模块的 `make build && make test`、`make check-arch`、`make check-i18n`、benchmark 或隔离性能对比（避开 `3789`） | **不做视觉回归、不截屏、不启模拟器** | `docs/rules/local-dev-and-release.md`；按命中包按需加读 `docs/rules/orchestration-and-context.md`、`docs/rules/distributed-and-desktop.md` |
 | **Web 前端 UI / 交互**（`web/`） | `make web && make build`；仅对改动涉及的页面/状态做浅/深色 + 宽/窄屏截图并输出画廊报告（仅改 legacy Wails 壳层时加测 Wails 窗口） | 未改动页面不截屏；不强制启动 Android / iOS 模拟器 | `docs/rules/visual-regression.md`、`docs/rules/local-dev-and-release.md` |
 | **原生客户端非 UI 底层改动**（`apps/apple`、`apps/android` 纯网络/隧道/存储/性能/编译优化，零布局与样式变动） | 仅跑受影响端的编译、单测与对应能力验证 | **不做视觉回归、不截屏、不强绑另一端同步** | `docs/rules/local-dev-and-release.md` |
 | **原生客户端 UI / 布局 / 视觉 / 导航**（`apps/apple`、`apps/android`） | Apple & Android 双端同步更新 + 提交前静态门禁（`make check-native`、`make check-i18n` / `make test`）+ 改动部分实机截图自审并输出画廊报告 | 未改动页面不截屏 | `docs/rules/native-clients.md`、`docs/rules/visual-regression.md`、`docs/rules/local-dev-and-release.md` |
@@ -27,6 +28,8 @@
 
 ## 按需参考文档（Reference）
 
+- [编排、Harness 契约与上下文隔离规范](docs/rules/orchestration-and-context.md)：**仅修改 `internal/hub/`、`internal/harness/`、`internal/mcp/`、`internal/config/`、`internal/pebbleapi/`、`internal/project/` 时阅读**（Harness 能力契约、Bot 身份隔离与反自我设限、跨 Agent 交接 Token 预算与游标安全、本体与分身边界及 IM 纯净性、多项目与权限最小化、`make check-arch` 门禁）。
+- [跨机同步、远程桌面与包体依赖规范](docs/rules/distributed-and-desktop.md)：**仅修改 `internal/syncer/`、`internal/cluster/`、`internal/state/`、`internal/tunnel/`、`internal/desktop/`、`internal/node/` 时阅读**（跨机消息时序与媒体单源路径、配置/实体合并 tombstone 与 `OriginHost`、远程桌面非侵入优先级与租约强制校验、内网依赖与移动端包体纪律、`make check-arch` 门禁）。
 - [原生客户端开发规范与静态门禁](docs/rules/native-clients.md)：**仅修改 `apps/apple` 或 `apps/android` 时阅读**（双端同步范围、6 档字号、优先原生写法、Apple 三端单源与原语白名单、提交前 `make check-native` 静态门禁）。
 - [UI 改动截图报告与多端视觉回归手册](docs/rules/visual-regression.md)：**仅涉及 `web/` 或原生客户端 UI/布局/视觉/交互改动时阅读**（按改动范围截屏原则、常见页面核对参考、macOS/iOS/iPadOS/Android/Web 驱动命令、Artifact 画廊报告格式与先逐张 `read_file` 自审要求）。
 - [构建入口、隔离联调与合入 main 换包规范](docs/rules/local-dev-and-release.md)：**构建特定端、启动隔离服务或合并 `main` 换包重装时阅读**。

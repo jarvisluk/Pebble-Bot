@@ -2,6 +2,9 @@ package scheduler
 
 import (
 	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -357,5 +360,75 @@ func TestEveryMinutesDoesNotSuppressDailyAtAndCancelledRunDoesNotPoisonSlotKey(t
 	firedAt, ok := sleepUntilScheduled(context.Background(), target, mockNow)
 	if !ok || firedAt.Before(target) {
 		t.Fatalf("expected sleepUntilScheduled to wait past target after NTP backward step, ok=%v firedAt=%v target=%v", ok, firedAt, target)
+	}
+}
+
+func TestTailscaleFailoverProbeWithDialerAndFallback(t *testing.T) {
+	t.Parallel()
+
+	var healthy atomic.Bool
+	healthy.Store(true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" && healthy.Load() {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	// 1. Direct fallback without injected dialer: tailscale://<host:port>#token=...
+	directLink := "tailscale://" + srv.Listener.Addr().String() + "#token=secret-tok"
+	if !probeHealthz(context.Background(), directLink) {
+		t.Fatalf("expected probeHealthz fallback to succeed for %q", directLink)
+	}
+	if probeHealthz(context.Background(), "tailscale://") {
+		t.Fatal("expected invalid tailscale:// link to fail probe")
+	}
+
+	// 2. Scheduler with injected Tailscale dialer routing virtual MagicDNS hostname to srv.
+	h := newTestFailoverHub(t, "standby", 60)
+	h.Config().Sync.Priority = 20
+	h.Config().Sync.Peers = []config.SyncPeerConfig{
+		{ID: "mac-mini", URL: "tailscale://mac-mini.tail123.ts.net:3789#token=secret", Priority: 10},
+	}
+	s := New(h)
+	var dialedAddr atomic.Value
+	s.SetTailscaleDialer(func(ctx context.Context, addr string) (net.Conn, error) {
+		dialedAddr.Store(addr)
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", srv.Listener.Addr().String())
+	})
+
+	now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	s.nowFn = func() time.Time { return now }
+
+	anyAlive, _, hasTargets := s.probeHigherPeersOnce(context.Background())
+	if !hasTargets || !anyAlive {
+		t.Fatalf("expected tailscale primary probe alive, got anyAlive=%v hasTargets=%v", anyAlive, hasTargets)
+	}
+	if got, _ := dialedAddr.Load().(string); got != "mac-mini.tail123.ts.net:3789" {
+		t.Fatalf("expected injected tailscale dialer target mac-mini.tail123.ts.net:3789, got %q", got)
+	}
+
+	// Standby must NOT fail over while tailscale primary is healthy.
+	sched := config.ScheduleConfig{
+		ID:             "ts-check",
+		Name:           "TS Check",
+		EveryMinutes:   5,
+		Prompt:         "check",
+		FailoverPolicy: config.RoutineFailoverAuto,
+	}
+	if run, err := s.executeWithSlot(context.Background(), "ops", sched, "schedule", "", now); err != nil || run != nil {
+		t.Fatalf("expected standby to defer to healthy tailscale primary, got run=%+v err=%v", run, err)
+	}
+
+	// When tailscale primary becomes unhealthy past failover timeout, standby takes over.
+	healthy.Store(false)
+	_, _, _ = s.probeHigherPeersOnce(context.Background())
+	now = now.Add(65 * time.Second)
+	if run, err := s.executeWithSlot(context.Background(), "ops", sched, "schedule", "", now); err != nil || run == nil {
+		t.Fatalf("expected standby failover after tailscale primary down >60s, got run=%+v err=%v", run, err)
 	}
 }

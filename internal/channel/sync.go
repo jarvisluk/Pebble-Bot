@@ -65,7 +65,7 @@ func (s *HTTPServer) handleSyncPortablePost(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid portable bundle json"})
 		return
 	}
-	changed, added, updated, cfgSnap, err := s.hub.ApplyPortableBundle(bundle)
+	res, cfgSnap, err := s.hub.ApplyPortableBundleWithOptions(bundle, config.PortableApplyOptions{})
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -74,12 +74,22 @@ func (s *HTTPServer) handleSyncPortablePost(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"ok":      true,
-		"changed": changed,
-		"added":   added,
-		"updated": updated,
-	})
+		"changed": res.Changed,
+		"added":   res.Added,
+		"updated": res.Updated,
+	}
+	if len(res.Deleted) > 0 {
+		resp["deleted"] = res.Deleted
+	}
+	if len(res.SkippedBots) > 0 {
+		resp["skippedBots"] = res.SkippedBots
+	}
+	if len(res.ProjectCollisions) > 0 {
+		resp["projectCollisions"] = res.ProjectCollisions
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *HTTPServer) handleSyncManifest(w http.ResponseWriter, r *http.Request) {
@@ -241,6 +251,9 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	afterRunAt := strings.TrimSpace(r.URL.Query().Get("afterRunAt"))
+	hasSessionParam := r.URL.Query().Has("afterSessionAt")
+	afterSessionAt := strings.TrimSpace(r.URL.Query().Get("afterSessionAt"))
+	excludeOrigin := strings.TrimSpace(r.URL.Query().Get("excludeOrigin"))
 	limit := 500
 	if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
 		if n, err := strconv.Atoi(rawLim); err == nil && n > 0 && n <= 1000 {
@@ -249,7 +262,7 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 	}
 
 	store := s.hub.Store()
-	msgs, nextMsg, err := store.ExportMessagesSince(afterMsgID, limit)
+	msgs, nextMsg, err := store.ExportMessagesSinceExcludingOrigin(afterMsgID, limit, excludeOrigin)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -259,11 +272,44 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	var (
+		sessions    []state.SyncSessionRow
+		nextSession string
+	)
+	if hasSessionParam || afterMsgID == 0 {
+		sessions, nextSession, err = store.ExportSessionsSince(afterSessionAt, limit)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	if len(msgs) > 0 {
+		haveSess := make(map[string]bool, len(sessions))
+		for _, sess := range sessions {
+			haveSess[sess.ID] = true
+		}
+		var missingIDs []string
+		for _, m := range msgs {
+			sid := strings.TrimSpace(m.SessionID)
+			if sid != "" && !haveSess[sid] {
+				haveSess[sid] = true
+				missingIDs = append(missingIDs, sid)
+			}
+		}
+		if len(missingIDs) > 0 {
+			if extra, serr := store.ExportSessionsByIDs(missingIDs); serr == nil && len(extra) > 0 {
+				sessions = append(sessions, extra...)
+			}
+		}
+	}
+
 	writeJSON(w, http.StatusOK, state.SyncDelta{
-		Messages:      msgs,
-		NextMsgCursor: nextMsg,
-		RoutineRuns:   runs,
-		NextRunCursor: nextRun,
+		Messages:          msgs,
+		NextMsgCursor:     nextMsg,
+		RoutineRuns:       runs,
+		NextRunCursor:     nextRun,
+		Sessions:          sessions,
+		NextSessionCursor: nextSession,
 	})
 }
 
@@ -278,6 +324,11 @@ func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	store := s.hub.Store()
+	sessIns, err := store.ImportSessions(delta.Sessions)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
 	msgIns, err := store.ImportMessages(delta.Messages)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -288,13 +339,14 @@ func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	if msgIns > 0 || runIns > 0 {
+	if msgIns > 0 || runIns > 0 || sessIns > 0 {
 		s.hub.InvalidateBotStatusCache("")
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                  true,
 		"messagesInserted":    msgIns,
 		"routineRunsInserted": runIns,
+		"sessionsSynced":      sessIns,
 	})
 }
 
@@ -377,7 +429,7 @@ func (s *HTTPServer) handleSyncPeer(w http.ResponseWriter, r *http.Request, pull
 	}
 
 	cli := &http.Client{Timeout: 30 * time.Second}
-	if strings.HasPrefix(peerURL, "tailcat://") {
+	if strings.HasPrefix(strings.ToLower(peerURL), "tailcat://") {
 		link, linkTok := tunnel.ExtractTokenFromLink(peerURL)
 		if peerToken == "" {
 			peerToken = linkTok
@@ -395,6 +447,34 @@ func (s *HTTPServer) handleSyncPeer(w http.ResponseWriter, r *http.Request, pull
 			},
 		}
 		peerURL = "http://tailcat.local"
+	} else if strings.HasPrefix(strings.ToLower(peerURL), "tailscale://") {
+		cleanLink, linkTok := tunnel.ExtractTokenFromLink(peerURL)
+		if peerToken == "" {
+			peerToken = linkTok
+		}
+		addr, err := tunnel.ParseTailscaleLink(cleanLink)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		tr := &http.Transport{
+			DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) {
+				s.tailscale.mu.Lock()
+				n := s.tailscale.node
+				s.tailscale.mu.Unlock()
+				if n != nil {
+					return n.Dial(dctx, addr)
+				}
+				var d net.Dialer
+				return d.DialContext(dctx, "tcp", addr)
+			},
+		}
+		defer tr.CloseIdleConnections()
+		cli = &http.Client{
+			Timeout:   30 * time.Second,
+			Transport: tr,
+		}
+		peerURL = "http://" + addr
 	}
 	if peerToken == "" {
 		cli.Transport = stripAuthTransport{base: cli.Transport}
@@ -430,4 +510,174 @@ func (s *HTTPServer) mountWebDAVIfEnabled(mux *http.ServeMux) {
 	dav := syncer.NewWebDAVHandlerWithPrefix(wsRoot, prefix, cfg.Sync.WebDAVReadOnly())
 	mux.Handle(prefix+"/", http.StripPrefix(prefix, dav))
 	mux.Handle(prefix, http.StripPrefix(prefix, dav))
+}
+
+const (
+	defaultAutoSyncInterval = 60 * time.Second
+	minAutoSyncInterval     = 10 * time.Second
+)
+
+func effectiveAutoSyncInterval(intervalSec int) time.Duration {
+	if intervalSec <= 0 {
+		return defaultAutoSyncInterval
+	}
+	d := time.Duration(intervalSec) * time.Second
+	if d < minAutoSyncInterval {
+		return minAutoSyncInterval
+	}
+	return d
+}
+
+func (s *HTTPServer) autoSyncInterval() time.Duration {
+	s.autoSyncMu.Lock()
+	override := s.autoSyncIntervalOverride
+	s.autoSyncMu.Unlock()
+	if override > 0 {
+		return override
+	}
+	if s.hub == nil {
+		return defaultAutoSyncInterval
+	}
+	_, intervalSec := s.hub.SyncAutoConfig()
+	return effectiveAutoSyncInterval(intervalSec)
+}
+
+func (s *HTTPServer) ensureAutoSyncLoop() bool {
+	if s.hub == nil {
+		return false
+	}
+	enabled, _ := s.hub.SyncAutoConfig()
+	if !enabled || len(s.configuredPeerHosts()) == 0 {
+		return false
+	}
+	ctx := s.serverBaseContext()
+	if ctx.Err() != nil {
+		return false
+	}
+	s.autoSyncMu.Lock()
+	if s.autoSyncRunning {
+		s.autoSyncMu.Unlock()
+		return true
+	}
+	s.autoSyncRunning = true
+	s.bgWG.Add(1)
+	s.autoSyncMu.Unlock()
+
+	go s.runAutoSyncLoop(ctx)
+	return true
+}
+
+func (s *HTTPServer) runAutoSyncLoop(ctx context.Context) {
+	defer func() {
+		s.autoSyncMu.Lock()
+		s.autoSyncRunning = false
+		s.autoSyncMu.Unlock()
+		s.bgWG.Done()
+	}()
+	if ctx == nil {
+		return
+	}
+	for {
+		interval := s.autoSyncInterval()
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		if s.hub == nil {
+			continue
+		}
+		enabled, _ := s.hub.SyncAutoConfig()
+		if !enabled || len(s.configuredPeerHosts()) == 0 {
+			continue
+		}
+		s.runAutoSyncCycle(ctx)
+	}
+}
+
+func (s *HTTPServer) runAutoSyncCycle(ctx context.Context) int {
+	if ctx == nil || ctx.Err() != nil {
+		return 0
+	}
+	if !s.autoSyncInFlight.CompareAndSwap(false, true) {
+		return 0
+	}
+	defer s.autoSyncInFlight.Store(false)
+
+	_, syncedPeers, _, _, _ := s.syncConfiguredPeers(ctx, "both")
+	return syncedPeers
+}
+
+type statusCaptureWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusCaptureWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusCaptureWriter) Write(p []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *statusCaptureWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (s *HTTPServer) handleCreateBotWithMeta(w http.ResponseWriter, r *http.Request) {
+	cw := &statusCaptureWriter{ResponseWriter: w}
+	s.handleCreateBot(cw, r)
+	if cw.status >= 200 && cw.status < 300 && s.hub != nil {
+		s.hub.SyncPortableMetaSnapshot()
+	}
+}
+
+func (s *HTTPServer) handleUpdateBotWithMeta(w http.ResponseWriter, r *http.Request) {
+	cw := &statusCaptureWriter{ResponseWriter: w}
+	s.handleUpdateBot(cw, r)
+	if cw.status >= 200 && cw.status < 300 && s.hub != nil {
+		s.hub.SyncPortableMetaSnapshot()
+	}
+}
+
+func (s *HTTPServer) handleDeleteBotWithTombstone(w http.ResponseWriter, r *http.Request) {
+	botID := strings.TrimSpace(r.PathValue("id"))
+	cw := &statusCaptureWriter{ResponseWriter: w}
+	s.handleDeleteBot(cw, r)
+	if cw.status >= 200 && cw.status < 300 && s.hub != nil && botID != "" {
+		s.hub.RecordBotDeletionTombstone(botID)
+	}
+}
+
+func (s *HTTPServer) handleCreateRoutineWithMeta(w http.ResponseWriter, r *http.Request) {
+	cw := &statusCaptureWriter{ResponseWriter: w}
+	s.handleCreateRoutine(cw, r)
+	if cw.status >= 200 && cw.status < 300 && s.hub != nil {
+		s.hub.SyncPortableMetaSnapshot()
+	}
+}
+
+func (s *HTTPServer) handleUpdateRoutineWithMeta(w http.ResponseWriter, r *http.Request) {
+	cw := &statusCaptureWriter{ResponseWriter: w}
+	s.handleUpdateRoutine(cw, r)
+	if cw.status >= 200 && cw.status < 300 && s.hub != nil {
+		s.hub.SyncPortableMetaSnapshot()
+	}
+}
+
+func (s *HTTPServer) handleDeleteRoutineWithTombstone(w http.ResponseWriter, r *http.Request) {
+	botID := strings.TrimSpace(r.PathValue("id"))
+	routineID := strings.TrimSpace(r.PathValue("routineId"))
+	cw := &statusCaptureWriter{ResponseWriter: w}
+	s.handleDeleteRoutine(cw, r)
+	if cw.status >= 200 && cw.status < 300 && s.hub != nil && botID != "" && routineID != "" {
+		s.hub.RecordScheduleDeletionTombstone(botID, routineID)
+	}
 }

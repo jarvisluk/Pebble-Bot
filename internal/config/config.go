@@ -155,9 +155,68 @@ type BotConfig struct {
 	DesktopTarget         string                `json:"desktopTarget,omitempty"`
 	BrowserMode           string                `json:"browserMode,omitempty"`
 	CoordinatorCanApprove *bool                 `json:"coordinatorCanApprove,omitempty"`
+	AllowedProjects       []string              `json:"allowedProjects,omitempty"`
 	SessionContext        *SessionContextConfig `json:"sessionContext,omitempty"`
 	Env                   map[string]string     `json:"env,omitempty"`
 	Schedules             []ScheduleConfig      `json:"schedules,omitempty"`
+}
+
+func NormalizeAllowedProjects(in []string) ([]string, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if err := project.ValidateProjectID(id); err != nil {
+			return nil, err
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+func CloneAllowedProjects(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
+}
+
+func AllowedProjectsPermit(allowlist []string, projectID string) bool {
+	if len(allowlist) == 0 {
+		return true
+	}
+	target := strings.TrimSpace(projectID)
+	hasConstraint := false
+	for _, raw := range allowlist {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		hasConstraint = true
+		if target != "" && id == target {
+			return true
+		}
+	}
+	return !hasConstraint
+}
+
+func (b BotConfig) CanAccessProject(projectID string) bool {
+	return AllowedProjectsPermit(b.AllowedProjects, projectID)
 }
 
 func (b BotConfig) EffectiveSessionContext(hubCfg *HubConfig) *SessionContextConfig {

@@ -30,6 +30,7 @@ const (
 	v2ControlMonitorInterval = 3 * time.Second
 	v2InputDiscreteQueueCap  = 64
 	v2InputSendTimeout       = 4 * time.Second
+	errCodeControlHeld       = "control_held"
 )
 
 type desktopV2LocalHooks struct {
@@ -104,6 +105,10 @@ func mapDesktopErrorCode(err error) string {
 	if desktop.IsCaptureInterruptedError(err) {
 		return ErrCodeCaptureInterrupted
 	}
+	var held *desktop.ErrControlHeld
+	if errors.As(err, &held) {
+		return errCodeControlHeld
+	}
 	var pe *peerHTTPError
 	if errors.As(err, &pe) && strings.TrimSpace(pe.Code) != "" {
 		return strings.TrimSpace(pe.Code)
@@ -113,6 +118,8 @@ func mapDesktopErrorCode(err error) string {
 	}
 	msg := strings.ToLower(err.Error())
 	switch {
+	case strings.Contains(msg, errCodeControlHeld):
+		return errCodeControlHeld
 	case strings.Contains(msg, ErrCodePeerViewDisabled):
 		return ErrCodePeerViewDisabled
 	case strings.Contains(msg, ErrCodePeerControlDisabled):
@@ -622,16 +629,17 @@ func (s *HTTPServer) handleDesktopV2ControlWS(w http.ResponseWriter, r *http.Req
 	spec := desktop.ParseTarget(target)
 	selfHostID := s.selfHostID()
 	canonicalTarget := desktop.CanonicalTarget(target, selfHostID)
+	clientID := desktopClientIDFromRequest(r, "")
 
 	if spec.IsLocalFor(selfHostID) {
-		s.serveLocalDesktopV2ControlWS(ctx, conn, target, canonicalTarget, spec.VirtualSlot, false)
+		s.serveLocalDesktopV2ControlWS(ctx, conn, target, canonicalTarget, spec.VirtualSlot, false, clientID)
 		return
 	}
 	if spec.IsPeerHost(selfHostID) {
-		s.servePeerDesktopV2ControlWS(ctx, conn, target, canonicalTarget, spec)
+		s.servePeerDesktopV2ControlWS(ctx, conn, target, canonicalTarget, spec, clientID)
 		return
 	}
-	s.serveNodeDesktopV2ControlWS(ctx, conn, target, canonicalTarget, spec)
+	s.serveNodeDesktopV2ControlWS(ctx, conn, target, canonicalTarget, spec, clientID)
 }
 
 func (s *HTTPServer) handlePeerDesktopV2ControlWS(w http.ResponseWriter, r *http.Request) {
@@ -685,7 +693,13 @@ func (s *HTTPServer) handlePeerDesktopV2ControlWS(w http.ResponseWriter, r *http
 		target = "virtual:" + slot
 	}
 	canonicalTarget := desktop.CanonicalTarget(target, selfHostID)
-	s.serveLocalDesktopV2ControlWS(ctx, conn, target, canonicalTarget, slot, true)
+	clientID := desktopClientIDFromRequest(r, "")
+	s.serveLocalDesktopV2ControlWS(ctx, conn, target, canonicalTarget, slot, true, clientID)
+}
+
+type v2ControlClientEnvelope struct {
+	V2ControlClientMsg
+	ClientID string `json:"clientId,omitempty"`
 }
 
 func (s *HTTPServer) serveLocalDesktopV2ControlWS(
@@ -695,7 +709,25 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(
 	canonicalTarget string,
 	slot string,
 	peerMode bool,
+	clientID string,
 ) {
+	coordTarget := s.normalizeCoordTarget(target)
+	var clientIDMu sync.RWMutex
+	activeClientID := strings.TrimSpace(clientID)
+	getClientID := func() string {
+		clientIDMu.RLock()
+		defer clientIDMu.RUnlock()
+		return activeClientID
+	}
+	resolveClientID := func(msgClientID string) string {
+		if id := strings.TrimSpace(msgClientID); id != "" {
+			clientIDMu.Lock()
+			activeClientID = id
+			clientIDMu.Unlock()
+			return id
+		}
+		return getClientID()
+	}
 	var writeMu sync.Mutex
 	writeJSONMsg := func(v any) error {
 		b, err := json.Marshal(v)
@@ -730,7 +762,7 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(
 		targetState = string(vst.PowerState)
 	}
 	inputEnabled := eng.StreamInputEnabled() && (!peerMode || s.peerDesktopControlAllowed())
-	screenState := v2ScreenStateFromCoord(s.desktopCoord().ScreenState(target), target)
+	screenState := v2ScreenStateFromCoord(s.desktopCoord().ScreenState(coordTarget), target)
 
 	var metricsMu sync.RWMutex
 	curMetrics := metrics
@@ -797,7 +829,7 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(
 					Accessibility:   nextPerms.Accessibility,
 				})
 			}
-			nextScreen := v2ScreenStateFromCoord(s.desktopCoord().ScreenState(target), target)
+			nextScreen := v2ScreenStateFromCoord(s.desktopCoord().ScreenState(coordTarget), target)
 			if nextScreen != lastScreen {
 				lastScreen = nextScreen
 				_ = writeJSONMsg(V2ScreenStateMsg{
@@ -814,6 +846,9 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(
 		func(ictx context.Context, ev desktop.UnifiedInput) error {
 			if peerMode && !s.peerDesktopControlAllowed() {
 				return errors.New(ErrCodePeerControlDisabled)
+			}
+			if err := s.desktopCoord().AllowManualInput(coordTarget, getClientID()); err != nil {
+				return err
 			}
 			return s.localSendInputV2(ictx, eng, slot, ev)
 		},
@@ -845,7 +880,7 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(
 		if rerr != nil {
 			return
 		}
-		var msg V2ControlClientMsg
+		var msg v2ControlClientEnvelope
 		if json.Unmarshal(data, &msg) != nil {
 			continue
 		}
@@ -875,6 +910,21 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(
 					OK:    false,
 					Code:  ErrCodePeerControlDisabled,
 					Error: V2ErrorMessage(ErrCodePeerControlDisabled),
+				})
+				continue
+			}
+			effectiveClientID := resolveClientID(msg.ClientID)
+			if err := s.desktopCoord().AllowManualInput(coordTarget, effectiveClientID); err != nil {
+				code := mapDesktopErrorCode(err)
+				if code == "" {
+					code = errCodeControlHeld
+				}
+				_ = writeJSONMsg(V2InputAckMsg{
+					Type:  "input_ack",
+					ID:    msg.ID,
+					OK:    false,
+					Code:  code,
+					Error: v2ErrorDetail(code, err),
 				})
 				continue
 			}
@@ -941,6 +991,21 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(
 				})
 				continue
 			}
+			effectiveClientID := resolveClientID(msg.ClientID)
+			if err := s.desktopCoord().AllowManualInput(coordTarget, effectiveClientID); err != nil {
+				code := mapDesktopErrorCode(err)
+				if code == "" {
+					code = errCodeControlHeld
+				}
+				_ = writeJSONMsg(V2ClipboardDataMsg{
+					Type:  "clipboard_data",
+					ID:    msg.ID,
+					OK:    false,
+					Code:  code,
+					Error: v2ErrorDetail(code, err),
+				})
+				continue
+			}
 			if len(msg.Text) > v2MaxClipboardBytes {
 				_ = writeJSONMsg(V2ClipboardDataMsg{
 					Type:  "clipboard_data",
@@ -987,12 +1052,17 @@ func (s *HTTPServer) servePeerDesktopV2ControlWS(
 	target string,
 	canonicalTarget string,
 	spec desktop.TargetSpec,
+	clientID string,
 ) {
 	endpoint := "/api/peer/desktop/v2/control/ws"
 	if spec.VirtualSlot != "" {
 		endpoint += "?slot=" + url.QueryEscape(spec.VirtualSlot)
 	}
-	peerConn, resp, cleanup, err := s.dialPeerWebSocket(ctx, spec.HostID, endpoint, nil)
+	var extraHeaders http.Header
+	if id := strings.TrimSpace(clientID); id != "" {
+		extraHeaders = http.Header{"X-Pebble-Client-Id": []string{id}}
+	}
+	peerConn, resp, cleanup, err := s.dialPeerWebSocket(ctx, spec.HostID, endpoint, extraHeaders)
 	if err == nil {
 		defer cleanup()
 		defer peerConn.CloseNow()
@@ -1024,7 +1094,7 @@ func (s *HTTPServer) servePeerDesktopV2ControlWS(
 	}
 
 	if resp != nil && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusNotImplemented) {
-		s.serveLegacyPeerDesktopV2ControlWS(ctx, conn, target, canonicalTarget, spec, writeJSONMsg)
+		s.serveLegacyPeerDesktopV2ControlWS(ctx, conn, target, canonicalTarget, spec, clientID, writeJSONMsg)
 		return
 	}
 
@@ -1035,7 +1105,7 @@ func (s *HTTPServer) servePeerDesktopV2ControlWS(
 		TargetState:     "offline",
 		InputEnabled:    false,
 		Permissions:     V2PermissionsState{ScreenRecording: "unsupported", Accessibility: "unsupported"},
-		Screen:          v2ScreenStateFromCoord(s.desktopCoord().ScreenState(target), target),
+		Screen:          v2ScreenStateFromCoord(s.desktopCoord().ScreenState(s.normalizeCoordTarget(target)), target),
 	})
 	_ = writeJSONMsg(V2TargetStateMsg{
 		Type:   "target_state",
@@ -1054,8 +1124,26 @@ func (s *HTTPServer) serveLegacyPeerDesktopV2ControlWS(
 	target string,
 	canonicalTarget string,
 	spec desktop.TargetSpec,
+	clientID string,
 	writeJSONMsg func(any) error,
 ) {
+	coordTarget := s.normalizeCoordTarget(target)
+	var clientIDMu sync.RWMutex
+	activeClientID := strings.TrimSpace(clientID)
+	getClientID := func() string {
+		clientIDMu.RLock()
+		defer clientIDMu.RUnlock()
+		return activeClientID
+	}
+	resolveClientID := func(msgClientID string) string {
+		if id := strings.TrimSpace(msgClientID); id != "" {
+			clientIDMu.Lock()
+			activeClientID = id
+			clientIDMu.Unlock()
+			return id
+		}
+		return getClientID()
+	}
 	q := ""
 	if spec.VirtualSlot != "" {
 		q = "?slot=" + url.QueryEscape(spec.VirtualSlot)
@@ -1101,7 +1189,7 @@ func (s *HTTPServer) serveLegacyPeerDesktopV2ControlWS(
 		DisplayMetrics:  metrics,
 		InputEnabled:    peerState.AllowPeerControl,
 		Permissions:     permissionsFromHostStatus(peerState.Status),
-		Screen:          v2ScreenStateFromCoord(s.desktopCoord().ScreenState(target), target),
+		Screen:          v2ScreenStateFromCoord(s.desktopCoord().ScreenState(s.normalizeCoordTarget(target)), target),
 	}); err != nil {
 		return
 	}
@@ -1109,6 +1197,9 @@ func (s *HTTPServer) serveLegacyPeerDesktopV2ControlWS(
 	dispatcher := newInputDispatcher(
 		ctx,
 		func(ictx context.Context, ev desktop.UnifiedInput) error {
+			if err := s.desktopCoord().AllowManualInput(coordTarget, getClientID()); err != nil {
+				return err
+			}
 			return s.callPeerDesktopJSON(ictx, spec.HostID, http.MethodPost, "/api/peer/desktop/input", withSlotInput(ev, spec.VirtualSlot), nil)
 		},
 		func(id uint64, isMove bool, err error) {
@@ -1139,7 +1230,7 @@ func (s *HTTPServer) serveLegacyPeerDesktopV2ControlWS(
 		if rerr != nil {
 			return
 		}
-		var msg V2ControlClientMsg
+		var msg v2ControlClientEnvelope
 		if json.Unmarshal(data, &msg) != nil {
 			continue
 		}
@@ -1150,6 +1241,20 @@ func (s *HTTPServer) serveLegacyPeerDesktopV2ControlWS(
 			dispatcher.EnqueueBlur()
 		case "input":
 			if msg.Event == nil {
+				continue
+			}
+			if err := s.desktopCoord().AllowManualInput(coordTarget, resolveClientID(msg.ClientID)); err != nil {
+				code := mapDesktopErrorCode(err)
+				if code == "" {
+					code = errCodeControlHeld
+				}
+				_ = writeJSONMsg(V2InputAckMsg{
+					Type:  "input_ack",
+					ID:    msg.ID,
+					OK:    false,
+					Code:  code,
+					Error: v2ErrorDetail(code, err),
+				})
 				continue
 			}
 			ev := v2EventToUnified(*msg.Event, metrics)
@@ -1179,7 +1284,25 @@ func (s *HTTPServer) serveNodeDesktopV2ControlWS(
 	target string,
 	canonicalTarget string,
 	spec desktop.TargetSpec,
+	clientID string,
 ) {
+	coordTarget := s.normalizeCoordTarget(target)
+	var clientIDMu sync.RWMutex
+	activeClientID := strings.TrimSpace(clientID)
+	getClientID := func() string {
+		clientIDMu.RLock()
+		defer clientIDMu.RUnlock()
+		return activeClientID
+	}
+	resolveClientID := func(msgClientID string) string {
+		if id := strings.TrimSpace(msgClientID); id != "" {
+			clientIDMu.Lock()
+			activeClientID = id
+			clientIDMu.Unlock()
+			return id
+		}
+		return getClientID()
+	}
 	var writeMu sync.Mutex
 	writeJSONMsg := func(v any) error {
 		b, merr := json.Marshal(v)
@@ -1239,7 +1362,7 @@ func (s *HTTPServer) serveNodeDesktopV2ControlWS(
 		DisplayMetrics:  metrics,
 		InputEnabled:    online,
 		Permissions:     perms,
-		Screen:          v2ScreenStateFromCoord(s.desktopCoord().ScreenState(target), target),
+		Screen:          v2ScreenStateFromCoord(s.desktopCoord().ScreenState(s.normalizeCoordTarget(target)), target),
 	}); err != nil {
 		return
 	}
@@ -1247,6 +1370,9 @@ func (s *HTTPServer) serveNodeDesktopV2ControlWS(
 	dispatcher := newInputDispatcher(
 		ctx,
 		func(ictx context.Context, ev desktop.UnifiedInput) error {
+			if err := s.desktopCoord().AllowManualInput(coordTarget, getClientID()); err != nil {
+				return err
+			}
 			return s.callRemoteDesktop(ictx, spec.NodeID, "desktop_input", withSlotInput(ev, spec.VirtualSlot), v2InputSendTimeout, nil)
 		},
 		func(id uint64, isMove bool, err error) {
@@ -1277,7 +1403,7 @@ func (s *HTTPServer) serveNodeDesktopV2ControlWS(
 		if rerr != nil {
 			return
 		}
-		var msg V2ControlClientMsg
+		var msg v2ControlClientEnvelope
 		if json.Unmarshal(data, &msg) != nil {
 			continue
 		}
@@ -1288,6 +1414,20 @@ func (s *HTTPServer) serveNodeDesktopV2ControlWS(
 			dispatcher.EnqueueBlur()
 		case "input":
 			if msg.Event == nil {
+				continue
+			}
+			if err := s.desktopCoord().AllowManualInput(coordTarget, resolveClientID(msg.ClientID)); err != nil {
+				code := mapDesktopErrorCode(err)
+				if code == "" {
+					code = errCodeControlHeld
+				}
+				_ = writeJSONMsg(V2InputAckMsg{
+					Type:  "input_ack",
+					ID:    msg.ID,
+					OK:    false,
+					Code:  code,
+					Error: v2ErrorDetail(code, err),
+				})
 				continue
 			}
 			ev := v2EventToUnified(*msg.Event, metrics)

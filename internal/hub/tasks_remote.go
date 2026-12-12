@@ -9,8 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -213,24 +211,16 @@ func (h *Hub) markRemoteBridgeIdle(taskID string) {
 	}
 }
 
-func (h *Hub) buildRemoteContextSummary(bot config.BotConfig) string {
-	var parts []string
-	if bot.Workspace != "" {
-		if raw, err := os.ReadFile(filepath.Join(bot.Workspace, "AGENTS.md")); err == nil {
-			if txt := truncateRunesSummary(string(raw), 1500); txt != "" {
-				parts = append(parts, "Bot Role (AGENTS.md):\n"+txt)
-			}
-		}
-	}
-	if len(parts) == 0 {
-		if desc := strings.TrimSpace(bot.Description); desc != "" {
-			parts = append(parts, "Bot Role:\n"+desc)
-		}
+func (h *Hub) buildRemoteContextSummary(bot config.BotConfig, isComputerUse bool) string {
+	// Never prepend parent bot AGENTS.md or Description into scoped remote worker/Ripple tasks;
+	// keep only non-private shared user preferences when appropriate.
+	if isComputerUse || bot.PrivateSessions {
+		return ""
 	}
 	if userMD := truncateRunesSummary(h.SharedUserMD(), 1000); userMD != "" {
-		parts = append(parts, "User Preferences (_shared/USER.md):\n"+userMD)
+		return "User Preferences (_shared/USER.md):\n" + userMD
 	}
-	return strings.Join(parts, "\n\n")
+	return ""
 }
 
 func truncateRunesSummary(s string, max int) string {
@@ -304,9 +294,15 @@ func (h *Hub) executeRemoteBotTaskTurn(
 	}
 
 	var dispatchErr error
+	isComputerUse := strings.EqualFold(strings.TrimSpace(req.MCPRole), "computer_use") ||
+		strings.EqualFold(strings.TrimSpace(extraEnv["PEBBLE_MCP_ROLE"]), "computer_use")
+	var sysPromptAppend string
+	if !isComputerUse && task != nil {
+		sysPromptAppend = subtaskPlatformInstructions(*task)
+	}
 	contextSummary := ""
 	if !isFollowUp && strings.TrimSpace(task.RuntimeSessionID) == "" {
-		contextSummary = h.buildRemoteContextSummary(bot)
+		contextSummary = h.buildRemoteContextSummary(bot, isComputerUse)
 		if pid := strings.TrimSpace(req.ProjectID); pid != "" {
 			projNote := fmt.Sprintf("Synced Project: %s", pid)
 			if ref := strings.TrimSpace(req.FromRef); ref != "" {
@@ -321,22 +317,23 @@ func (h *Hub) executeRemoteBotTaskTurn(
 	}
 	startRemote := func() error {
 		return h.nodes.StartAgentTask(turnCtx, task.DeviceID, node.AgentStartRequest{
-			TaskID:         task.ID,
-			DispatchSeq:    dispatchSeq,
-			BotID:          bot.ID,
-			BotName:        bot.Name,
-			Harness:        bot.Harness,
-			Model:          bot.Model,
-			Agent:          bot.Agent,
-			PermissionMode: permMode,
-			SessionID:      task.RuntimeSessionID,
-			Workdir:        task.Workdir,
-			WorkspaceID:    task.WorkspaceID,
-			Prompt:         prompt,
-			ContextSummary: contextSummary,
-			MCPHubURL:      hubURL,
-			TimeoutSec:     bot.TimeoutSec,
-			ExtraEnv:       extraEnv,
+			TaskID:             task.ID,
+			DispatchSeq:        dispatchSeq,
+			BotID:              bot.ID,
+			BotName:            bot.Name,
+			Harness:            bot.Harness,
+			Model:              bot.Model,
+			Agent:              bot.Agent,
+			PermissionMode:     permMode,
+			SessionID:          task.RuntimeSessionID,
+			Workdir:            task.Workdir,
+			WorkspaceID:        task.WorkspaceID,
+			Prompt:             prompt,
+			ContextSummary:     contextSummary,
+			SystemPromptAppend: sysPromptAppend,
+			MCPHubURL:          hubURL,
+			TimeoutSec:         bot.TimeoutSec,
+			ExtraEnv:           extraEnv,
 		}, callbacks)
 	}
 	if isFollowUp && existed && bridge.hasStartedOnNode() {

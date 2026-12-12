@@ -39,17 +39,20 @@ type Manifest struct {
 
 func ShouldSyncPath(relPath string) bool {
 	p := strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/")
-	if p == "" || strings.HasPrefix(p, "/") {
+	if p == "" || strings.HasPrefix(p, "/") || strings.ContainsRune(p, 0) {
 		return false
 	}
 	clean := path.Clean(p)
 	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.Contains(clean, "/../") {
 		return false
 	}
-	if clean != "workspaces" && !strings.HasPrefix(clean, "workspaces/") && !strings.HasPrefix(clean, "media/") {
+	mediaPrefix := config.DefaultMediaRelDir + "/"
+	isWorkspace := strings.HasPrefix(clean, "workspaces/")
+	isMedia := strings.HasPrefix(clean, mediaPrefix)
+	if !isWorkspace && !isMedia {
 		return false
 	}
-	if clean == "workspaces" || clean == "media" {
+	if clean == "workspaces" || clean == config.DefaultMediaRelDir {
 		return false
 	}
 
@@ -65,7 +68,7 @@ func ShouldSyncPath(relPath string) bool {
 		if lowerSeg == ".env" || strings.HasPrefix(lowerSeg, ".env.") {
 			return false
 		}
-		if i == 2 && lowerSeg == "_shared" && !strings.EqualFold(parts[1], "_shared") {
+		if isWorkspace && i == 2 && lowerSeg == "_shared" && !strings.EqualFold(parts[1], "_shared") {
 			return false
 		}
 	}
@@ -108,12 +111,15 @@ func BuildManifest(projectRoot, hostID string, includeMedia bool) (*Manifest, er
 	}
 	roots := []string{"workspaces"}
 	if includeMedia {
-		roots = append(roots, "media")
+		roots = append(roots, config.DefaultMediaRelDir)
 	}
 
 	var files []FileEntry
 	for _, r := range roots {
-		absRoot := filepath.Join(projectRoot, r)
+		absRoot, err := rejectSymlinkComponents(projectRoot, r)
+		if err != nil {
+			continue
+		}
 		info, err := os.Stat(absRoot)
 		if err != nil || !info.IsDir() {
 			continue
@@ -221,7 +227,7 @@ func BuildManifestWithStore(projectRoot, hostID string, store *state.Store, incl
 		if !ShouldSyncPath(rec.Path) {
 			continue
 		}
-		if !includeMedia && strings.HasPrefix(rec.Path, "media/") {
+		if !includeMedia && strings.HasPrefix(rec.Path, config.DefaultMediaRelDir+"/") {
 			continue
 		}
 		absPath := filepath.Join(projectRoot, filepath.FromSlash(rec.Path))

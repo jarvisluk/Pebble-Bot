@@ -29,6 +29,7 @@ type BotStatus struct {
 	BrowserMode           string                       `json:"browserMode,omitempty"`
 	PermissionMode        string                       `json:"permissionMode,omitempty"`
 	CoordinatorCanApprove *bool                        `json:"coordinatorCanApprove,omitempty"`
+	AllowedProjects       []string                     `json:"allowedProjects,omitempty"`
 	SessionContext        *config.SessionContextConfig `json:"sessionContext,omitempty"`
 	ArchivedSessions      int                          `json:"archivedSessions,omitempty"`
 	Busy                  bool                         `json:"busy"`
@@ -55,8 +56,9 @@ type CreateBotRequest struct {
 	PrivateSessions       bool   `json:"privateSessions,omitempty"`
 	DesktopTarget         string `json:"desktopTarget,omitempty"`
 	BrowserMode           string `json:"browserMode,omitempty"`
-	PermissionMode        string `json:"permissionMode,omitempty"`
-	CoordinatorCanApprove *bool  `json:"coordinatorCanApprove,omitempty"`
+	PermissionMode        string   `json:"permissionMode,omitempty"`
+	CoordinatorCanApprove *bool    `json:"coordinatorCanApprove,omitempty"`
+	AllowedProjects       []string `json:"allowedProjects,omitempty"`
 }
 
 type BotUpdate struct {
@@ -72,6 +74,7 @@ type BotUpdate struct {
 	BrowserMode           *string                      `json:"browserMode,omitempty"`
 	PermissionMode        *string                      `json:"permissionMode,omitempty"`
 	CoordinatorCanApprove *bool                        `json:"coordinatorCanApprove,omitempty"`
+	AllowedProjects       []string                     `json:"allowedProjects,omitzero"`
 	SessionContext        *config.SessionContextConfig `json:"sessionContext,omitempty"`
 	ClearSessionContext   bool                         `json:"clearSessionContext,omitempty"`
 }
@@ -97,7 +100,9 @@ func (h *Hub) Bots() []config.BotConfig {
 	defer h.lanesMu.RUnlock()
 	out := make([]config.BotConfig, 0, len(h.order))
 	for _, id := range h.order {
-		out = append(out, h.lanes[id].bot)
+		cp := h.lanes[id].bot
+		cp.AllowedProjects = config.CloneAllowedProjects(cp.AllowedProjects)
+		out = append(out, cp)
 	}
 	return out
 }
@@ -109,7 +114,9 @@ func (h *Hub) GetBot(botID string) (config.BotConfig, bool) {
 	if !ok {
 		return config.BotConfig{}, false
 	}
-	return lane.bot, true
+	cp := lane.bot
+	cp.AllowedProjects = config.CloneAllowedProjects(cp.AllowedProjects)
+	return cp, true
 }
 
 type botStatusStats struct {
@@ -300,6 +307,7 @@ func (h *Hub) snapshotLaneLocked(lane *botLane) botLaneSnapshot {
 		v := *lane.bot.CoordinatorCanApprove
 		botCopy.CoordinatorCanApprove = &v
 	}
+	botCopy.AllowedProjects = config.CloneAllowedProjects(lane.bot.AllowedProjects)
 	botCopy.SessionContext = cloneSessionContextConfig(lane.bot.SessionContext)
 	return botLaneSnapshot{
 		bot:         botCopy,
@@ -343,6 +351,7 @@ func (h *Hub) buildBotStatus(snap botLaneSnapshot) BotStatus {
 		BrowserMode:           snap.bot.BrowserMode,
 		PermissionMode:        snap.bot.EffectivePermissionMode(),
 		CoordinatorCanApprove: snap.bot.CoordinatorCanApprove,
+		AllowedProjects:       config.CloneAllowedProjects(snap.bot.AllowedProjects),
 		SessionContext:        snap.bot.SessionContext,
 		ArchivedSessions:      archivedCount,
 		Busy:                  snap.busy,
@@ -438,6 +447,11 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 		return nil, fmt.Errorf("harness %q does not support permission mode %q", req.Harness, pm)
 	}
 	req.PermissionMode = pm
+	allowedProjects, err := config.NormalizeAllowedProjects(req.AllowedProjects)
+	if err != nil {
+		return nil, err
+	}
+	req.AllowedProjects = allowedProjects
 	req.Instructions = strings.TrimSpace(req.Instructions)
 
 	if err := config.ValidateBotID(req.ID); err != nil {
@@ -468,6 +482,7 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 		BrowserMode:           req.BrowserMode,
 		PermissionMode:        req.PermissionMode,
 		CoordinatorCanApprove: req.CoordinatorCanApprove,
+		AllowedProjects:       config.CloneAllowedProjects(req.AllowedProjects),
 	}
 	config.NormalizeBot(&bot, h.cfg)
 	if !harness.CapabilitiesOf(runner).SupportsMode(bot.EffectivePermissionMode()) {
@@ -567,6 +582,17 @@ func (h *Hub) normalizeBotUpdate(upd *BotUpdate) error {
 			return err
 		}
 	}
+	if upd.AllowedProjects != nil {
+		norm, err := config.NormalizeAllowedProjects(upd.AllowedProjects)
+		if err != nil {
+			return err
+		}
+		if norm == nil {
+			upd.AllowedProjects = []string{}
+		} else {
+			upd.AllowedProjects = norm
+		}
+	}
 	if upd.SessionContext != nil {
 		if err := config.ValidateSessionContextConfig(upd.SessionContext); err != nil {
 			return err
@@ -586,6 +612,9 @@ func (h *Hub) ValidateCreateBot(ctx context.Context, req CreateBotRequest, stric
 	}
 	model := strings.TrimSpace(req.Model)
 	if err := config.ValidateModelID(model); err != nil {
+		return err
+	}
+	if _, err := config.NormalizeAllowedProjects(req.AllowedProjects); err != nil {
 		return err
 	}
 	targetHarness := strings.TrimSpace(req.Harness)
@@ -661,7 +690,7 @@ func (h *Hub) ValidateBotUpdate(ctx context.Context, botID string, upd BotUpdate
 		Model:              nextModel,
 		ModelInherited:     nextInherited,
 		HarnessChanged:     harnessChanged,
-		SessionWillArchive: harnessChanged,
+		SessionWillArchive: false,
 	}, nil
 }
 
@@ -711,6 +740,13 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		v := *upd.CoordinatorCanApprove
 		bot.CoordinatorCanApprove = &v
 	}
+	if upd.AllowedProjects != nil {
+		if len(upd.AllowedProjects) == 0 {
+			bot.AllowedProjects = nil
+		} else {
+			bot.AllowedProjects = config.CloneAllowedProjects(upd.AllowedProjects)
+		}
+	}
 	if upd.ClearSessionContext {
 		bot.SessionContext = nil
 	} else if upd.SessionContext != nil {
@@ -755,6 +791,9 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 				rb.BrowserMode = bot.BrowserMode
 				if upd.CoordinatorCanApprove != nil {
 					rb.CoordinatorCanApprove = bot.CoordinatorCanApprove
+				}
+				if upd.AllowedProjects != nil {
+					rb.AllowedProjects = config.CloneAllowedProjects(bot.AllowedProjects)
 				}
 				if upd.ClearSessionContext || upd.SessionContext != nil {
 					rb.SessionContext = cloneSessionContextConfig(bot.SessionContext)

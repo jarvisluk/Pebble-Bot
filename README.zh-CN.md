@@ -17,7 +17,7 @@
 </p>
 
 - **以 Bot 为中心的本机多 Agent 编排。** 严格落实 `1 Bot = 1 Workspace = 1 Session`：每个 Bot 拥有独立目录、`AGENTS.md` 职责规范、串行执行队列与持久会话，互不串味。
-- **直接复用已有的 Agent 运行时与订阅。** 原生驱动本机 **OpenCode**、**Claude Code**、**Pi**、**Codex**、**Grok**、**Agy** 与 **DeepSeek Harness (`dsh`)**，直接使用各 CLI 自身的账号订阅、API Key 与原生模型配置。
+- **直接复用已有的 Agent 运行时与订阅。** 原生驱动本机 **OpenCode**（`opencode`）、**Claude Code**（`claude`）、**Codex**（`codex`）、**Pi**（`pi`）、**DeepSeek Harness**（`dsh`）、**Antigravity CLI**（`agy`）、**CodeBuddy CLI**（`codebuddy`）、**Qoder CLI**（`qoder`）、**Trae CLI**（`trae`）与 **Grok CLI**（`grok`），直接使用各 CLI 自身的账号订阅、API Key 与原生模型配置。
 - **数据留在自己机器上，跨设备随时可达。** 单个 Go 二进制内嵌 Web UI、原生桌面/移动客户端协议、定时唤醒、远端节点执行与 **Tailcat** 点对点加密隧道——无需公网 IP、无需 Tailscale 账号即可跨设备连接。
 
 ## 核心特性
@@ -109,7 +109,7 @@ pebble/
   </tr>
 </table>
 
-<p><b>MCP 工具集与角色策略：</b>默认（<code>PEBBLE_MCP_TOOLSET=core</code>）在 <code>tools/list</code> 中仅暴露上述 10 个核心运行时原语；设置 <code>PEBBLE_MCP_TOOLSET=full</code>（或 <code>pebble mcp --toolset full</code>）可展开全部 18 个工具（补充 <code>forget_memory</code>、<code>node_exec</code>、<code>node_file</code>、<code>task_spawn</code>、<code>task_status</code>、<code>task_read</code>、<code>task_send</code>、<code>task_cancel</code>，以及开启 <code>PEBBLE_COORDINATOR_CAN_APPROVE=1</code> 时的 <code>task_approve</code>）。在 <code>PEBBLE_MCP_ROLE=computer_use</code> 桌面执行角色下，MCP 与 CLI 均强制收敛为严格白名单（MCP 仅开放 <code>node_exec</code>、<code>node_file</code>、<code>request_takeover</code>；CLI 仅开放 <code>node exec</code>、<code>node file</code>、<code>desktop takeover</code>）。</p>
+<p><b>MCP 工具集与角色策略：</b>默认（<code>PEBBLE_MCP_TOOLSET=core</code>）在 <code>tools/list</code> 中仅暴露上述 10 个核心运行时原语；设置 <code>PEBBLE_MCP_TOOLSET=full</code>（或 <code>pebble mcp --toolset full</code>）可展开全部 31 个无条件工具（开启 <code>PEBBLE_COORDINATOR_CAN_APPROVE=1</code> 时为 32 个），补充 <code>forget_memory</code>、<code>node_exec</code>、<code>node_file</code>、<code>task_spawn</code>、<code>task_status</code>、<code>task_read</code>、<code>task_send</code>、<code>task_cancel</code>、<code>task_diff</code>、<code>task_land</code>、<code>task_rollback</code>、<code>task_update</code>、<code>ripple_start</code>、<code>ripple_status</code>、<code>ripple_add</code>、<code>ripple_post</code>、<code>ripple_read</code>、<code>ripple_model</code>、<code>ripple_land</code>、<code>ripple_retire</code>、<code>ripple_close</code> 以及条件暴露的 <code>task_approve</code>。在 <code>PEBBLE_MCP_ROLE=computer_use</code> 桌面执行角色下，MCP 与 CLI 均强制收敛为严格白名单（MCP 仅开放 <code>node_exec</code>、<code>node_file</code>、<code>request_takeover</code>；CLI 仅开放 <code>node exec</code>、<code>node file</code>、<code>desktop takeover</code>）。</p>
 
 <p><b>全量 <code>pebble</code> CLI 超集</b>（按参数、环境变量、<code>.pebble/context.json</code> 与兼容 MCP 配置自动识别当前 Bot 上下文，输出 JSON）：<code>pebble bot list|get|create|update|delete|message|send</code>、<code>pebble settings get|models|set</code>、<code>pebble session list|search|recall|rotate</code>、<code>pebble cache list|probe|cancel|delete</code>、<code>pebble memory search|list|get|save|forget|status|dream|reindex|embed</code>、<code>pebble stage open</code>、<code>pebble task list|get|spawn|read|send|cancel|approve|diff|rollback|land</code>、<code>pebble ripple start|list|status|add|post|read|model|land|retire|close</code>、<code>pebble routine list|upsert|delete|run</code>、<code>pebble node list|exec|file</code>、<code>pebble desktop focus|targets|task|takeover|setup|power</code>。</p>
 
@@ -133,12 +133,17 @@ pebble/
   <tr>
     <td><code>opencode</code></td>
     <td>OpenCode（默认）</td>
-    <td>托管单个常驻 <code>opencode serve</code>（或连接外部实例），通过 HTTP + 共享 SSE 事件流驱动多会话，工作区自动写入 <code>opencode.json</code>。</td>
+    <td>托管单个常驻 <code>opencode serve</code>（或按隔离任务独立拉起 / 连接外部实例），通过 HTTP + SSE 驱动多会话并注入受限 <code>opencode.json</code> 与指令。</td>
   </tr>
   <tr>
     <td><code>claude</code></td>
     <td>Claude Code</td>
-    <td>每个 Bot 维持常驻 <code>claude -p --input-format stream-json</code> 进程，自动桥接 <code>CLAUDE.md</code> → <code>@AGENTS.md</code> 并按进程注入 MCP。</td>
+    <td>每个 Bot 维持常驻 <code>claude -p --input-format stream-json</code> 进程，自动桥接 <code>CLAUDE.md</code> → <code>@AGENTS.md</code> 并按进程注入 MCP 与系统提示词。</td>
+  </tr>
+  <tr>
+    <td><code>codex</code></td>
+    <td>Codex</td>
+    <td>每个 Bot 池化复用 <code>codex app-server --stdio</code> JSON-RPC 2.0 进程（支持 <code>codex exec --json</code> 回退），支持交互式审批、提问与上下文压缩。</td>
   </tr>
   <tr>
     <td><code>pi</code></td>
@@ -149,6 +154,31 @@ pebble/
     <td><code>dsh</code></td>
     <td>DeepSeek Harness</td>
     <td>复用单个常驻 <code>dsh --profile acp</code> 进程（Agent Client Protocol over stdio），每个 Bot 对应一个独立 ACP Session。</td>
+  </tr>
+  <tr>
+    <td><code>agy</code></td>
+    <td>Antigravity CLI</td>
+    <td>通过 <code>agy acp</code> JSON-RPC stdio 驱动（支持旧版 stream-json 回退），支持交互审批、模型切换与工作区规则/MCP 同步。</td>
+  </tr>
+  <tr>
+    <td><code>codebuddy</code></td>
+    <td>CodeBuddy CLI</td>
+    <td>通过 <code>codebuddy --acp</code> 接入 ACP stdio 协议，支持会话池、受限 MCP、首轮指令注入与尽力模型切换。</td>
+  </tr>
+  <tr>
+    <td><code>qoder</code></td>
+    <td>Qoder CLI</td>
+    <td>通过 <code>qoderclicn acp</code> / <code>qoder acp</code> 接入 ACP stdio 协议，支持会话池、受限 MCP、首轮指令注入与尽力模型切换。</td>
+  </tr>
+  <tr>
+    <td><code>trae</code></td>
+    <td>Trae CLI</td>
+    <td>通过 <code>traecli acp serve</code> 接入 ACP stdio 协议，支持会话池、受限 MCP、首轮指令注入与尽力模型切换。</td>
+  </tr>
+  <tr>
+    <td><code>grok</code></td>
+    <td>Grok CLI</td>
+    <td>通过 <code>grok agent stdio</code> 接入 ACP stdio 协议，支持会话池、受限 MCP、首轮指令注入与尽力模型切换。</td>
   </tr>
 </table>
 
@@ -203,7 +233,7 @@ Bot 不必只在浏览器标签页里被动等待输入。通过内置调度器�
 
 ## 快速开始
 
-开始前请确保本机已安装 **Go** 以及至少一种受支持的 Agent CLI（默认使用 `opencode`，也可使用 `claude`、`pi` 或 `dsh`）。
+开始前请确保本机已安装 **Go** 以及至少一种受支持的 Agent CLI（默认使用 `opencode`，也可使用 `claude`、`codex`、`pi`、`dsh`、`agy`、`codebuddy`、`qoder`、`trae`、`grok`）。
 
 ### 方式一：命令行与常驻服务
 
@@ -325,6 +355,6 @@ macOS 桌面端采用「系统 `PATH` 优先、App 内置 `Contents/Resources/bi
 
 `Pebble` 站在以下优秀开源项目与工具之上构建：
 
-- **[OpenCode](https://opencode.ai)**、**Claude Code**、**Pi** 与 **DeepSeek Harness**：提供强大的本地 Agent Loop 与工具执行能力。
+- **[OpenCode](https://opencode.ai)**、**Claude Code**、**Codex**、**Pi**、**DeepSeek Harness**、**Antigravity CLI**、**CodeBuddy CLI**、**Qoder CLI**、**Trae CLI** 与 **Grok CLI**：提供强大的本地 Agent Loop 与工具执行能力。
 - **[Tailcat](https://github.com/tailscale/tailcat)**：提供无需账号体系的 WireGuard + DERP 点对点加密隧道。
 - **[Wails](https://wails.io)**：驱动轻量的跨平台原生桌面窗口与系统菜单栏集成。

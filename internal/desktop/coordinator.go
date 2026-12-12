@@ -18,9 +18,46 @@ const (
 	OwnerHuman       = "human"
 	OwnerHumanManual = "human_manual"
 
-	defaultControlLeaseTTL = 15 * time.Second
-	defaultViewerFocusTTL  = 2 * time.Minute
+	defaultControlLeaseTTL      = 15 * time.Second
+	defaultViewerFocusTTL       = 2 * time.Minute
+	DefaultPhysicalUserIdleMin  = 5 * time.Second
+	DefaultPhysicalUserIdlePoll = 250 * time.Millisecond
 )
+
+var (
+	physicalIdleMu   sync.RWMutex
+	physicalIdleFunc = nativePhysicalUserIdleDuration
+)
+
+// PhysicalUserIdleDuration returns the elapsed time since the host's last
+// physical keyboard or mouse HID event and whether detection is supported.
+func PhysicalUserIdleDuration() (time.Duration, bool) {
+	physicalIdleMu.RLock()
+	fn := physicalIdleFunc
+	physicalIdleMu.RUnlock()
+	if fn == nil {
+		return 0, false
+	}
+	return fn()
+}
+
+// SetPhysicalIdleFunc overrides the package-level physical HID idle detector
+// (primarily for deterministic tests) and returns a restore callback.
+func SetPhysicalIdleFunc(fn func() (time.Duration, bool)) func() {
+	physicalIdleMu.Lock()
+	prev := physicalIdleFunc
+	if fn == nil {
+		physicalIdleFunc = nativePhysicalUserIdleDuration
+	} else {
+		physicalIdleFunc = fn
+	}
+	physicalIdleMu.Unlock()
+	return func() {
+		physicalIdleMu.Lock()
+		physicalIdleFunc = prev
+		physicalIdleMu.Unlock()
+	}
+}
 
 type ViewerFocus struct {
 	Mode      string   `json:"mode"`
@@ -108,6 +145,7 @@ type Coordinator struct {
 	onScreenChange   func(ScreenState)
 	onTakeoverChange func([]TakeoverRequest)
 	onControlRelease func(target string)
+	physicalIdleFn   func() (time.Duration, bool)
 }
 
 func NewCoordinator(
@@ -130,6 +168,69 @@ func (c *Coordinator) SetControlReleaseHook(fn func(target string)) {
 	c.mu.Lock()
 	c.onControlRelease = fn
 	c.mu.Unlock()
+}
+
+// SetPhysicalIdleFunc sets a per-coordinator physical HID idle probe override.
+// Passing nil falls back to the package-level PhysicalUserIdleDuration probe.
+func (c *Coordinator) SetPhysicalIdleFunc(fn func() (time.Duration, bool)) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.physicalIdleFn = fn
+	c.mu.Unlock()
+}
+
+func (c *Coordinator) physicalUserIdleDuration() (time.Duration, bool) {
+	if c != nil {
+		c.mu.Lock()
+		fn := c.physicalIdleFn
+		c.mu.Unlock()
+		if fn != nil {
+			return fn()
+		}
+	}
+	return PhysicalUserIdleDuration()
+}
+
+// WaitPhysicalUserIdle waits until the local physical keyboard/mouse HID user
+// has been idle for at least minIdle, or returns immediately when HID idle
+// detection is unsupported or minIdle <= 0.
+func (c *Coordinator) WaitPhysicalUserIdle(ctx context.Context, minIdle, pollInterval time.Duration) error {
+	if minIdle <= 0 {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if pollInterval <= 0 {
+		pollInterval = DefaultPhysicalUserIdlePoll
+	}
+	for {
+		idle, supported := c.physicalUserIdleDuration()
+		if !supported || idle >= minIdle {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		wait := pollInterval
+		if rem := minIdle - idle; rem > 0 && rem < wait {
+			wait = rem
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			return ctx.Err()
+		}
+	}
 }
 
 func (c *Coordinator) SetControlLeaseTTL(d time.Duration) {
@@ -408,15 +509,7 @@ func (c *Coordinator) ClaimControl(target, clientID, clientName string, force bo
 	return st, nil
 }
 
-func (c *Coordinator) HeartbeatControl(target, clientID string) bool {
-	t := NormalizeTarget(target)
-	clientID = strings.TrimSpace(clientID)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	ml := c.manualLeases[t]
-	if ml == nil || (clientID != "" && ml.clientID != clientID) {
-		return false
-	}
+func (c *Coordinator) refreshManualLeaseLocked(ml *manualLease) {
 	ttl := c.controlTTL
 	if ttl <= 0 {
 		ttl = defaultControlLeaseTTL
@@ -425,7 +518,49 @@ func (c *Coordinator) HeartbeatControl(target, clientID string) bool {
 	if ml.timer != nil {
 		ml.timer.Reset(ttl)
 	}
+}
+
+func (c *Coordinator) HeartbeatControl(target, clientID string) bool {
+	if c == nil {
+		return false
+	}
+	t := NormalizeTarget(target)
+	clientID = strings.TrimSpace(clientID)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ml := c.manualLeases[t]
+	if ml == nil || (clientID != "" && ml.clientID != clientID) {
+		return false
+	}
+	c.refreshManualLeaseLocked(ml)
 	return true
+}
+
+// AllowManualInput enforces an active OwnerHumanManual lease on target.
+// If no manual lease is active, input is allowed. If clientID matches the
+// current lease owner, the lease is refreshed via heartbeat and input is
+// allowed. Otherwise *ErrControlHeld is returned.
+func (c *Coordinator) AllowManualInput(target, clientID string) error {
+	if c == nil {
+		return nil
+	}
+	t := NormalizeTarget(target)
+	clientID = strings.TrimSpace(clientID)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ml := c.manualLeases[t]
+	if ml == nil {
+		return nil
+	}
+	if clientID != "" && ml.clientID == clientID {
+		c.refreshManualLeaseLocked(ml)
+		return nil
+	}
+	return &ErrControlHeld{
+		Target:          t,
+		OwnerClientID:   ml.clientID,
+		OwnerClientName: ml.clientName,
+	}
 }
 
 func (c *Coordinator) ReleaseControl(target, clientID string) ScreenState {
@@ -462,7 +597,7 @@ func (c *Coordinator) ReleaseControl(target, clientID string) ScreenState {
 func (c *Coordinator) expireManualLease(t string, expected *manualLease) {
 	c.mu.Lock()
 	cur := c.manualLeases[t]
-	if cur != expected {
+	if cur != expected || time.Now().Before(cur.expiresAt) {
 		c.mu.Unlock()
 		return
 	}
@@ -484,6 +619,12 @@ func (c *Coordinator) expireManualLease(t string, expected *manualLease) {
 }
 
 func (c *Coordinator) WaitHumanYield(ctx context.Context, target string) error {
+	if c == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	t := NormalizeTarget(target)
 	for {
 		c.mu.Lock()
