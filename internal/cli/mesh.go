@@ -277,7 +277,7 @@ func runMeshPing(ctx context.Context, args []string, cwd string, stdout, stderr 
 
 	node, err := mesh.NewNode(mesh.NodeConfig{
 		Identity:   id,
-		ListenAddr: "127.0.0.1:0",
+		ListenAddr: ":0",
 		Relay:      relay,
 	})
 	if err != nil {

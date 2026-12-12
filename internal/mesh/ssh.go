@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -269,27 +270,37 @@ func (s *SSHServer) HandleStream(ctx context.Context, peer PeerID, stream io.Rea
 func (s *SSHServer) ActiveSessions(peer PeerID) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	seen := make(map[string]struct{})
 	var ids []string
 	for k, ps := range s.sessions {
 		if k.peer == peer && !ps.isExited() {
-			ids = append(ids, k.id)
+			if _, ok := seen[k.id]; !ok {
+				seen[k.id] = struct{}{}
+				ids = append(ids, k.id)
+			}
 		}
 	}
 	sort.Strings(ids)
 	return ids
 }
 
-// CloseSession terminates and removes a persistent shell session owned by peer.
+// CloseSession terminates and removes all persistent shell sessions owned by peer with sessionID.
 func (s *SSHServer) CloseSession(peer PeerID, sessionID string) error {
-	key := persistentSessionKey{peer: peer, id: sessionID}
 	s.mu.Lock()
-	ps := s.sessions[key]
-	delete(s.sessions, key)
+	var matched []*persistentSession
+	for k, ps := range s.sessions {
+		if k.peer == peer && k.id == sessionID {
+			matched = append(matched, ps)
+			delete(s.sessions, k)
+		}
+	}
 	s.mu.Unlock()
-	if ps == nil {
+	if len(matched) == 0 {
 		return os.ErrNotExist
 	}
-	ps.terminate()
+	for _, ps := range matched {
+		ps.terminate()
+	}
 	return nil
 }
 
@@ -333,10 +344,12 @@ func (s *SSHServer) handleSessionChannel(
 	defer func() { _ = ch.Close() }()
 
 	var (
-		ptyCfg    ptyConfig
-		sessionID = strings.TrimSpace(initialReq.SessionID)
-		clientEnv = make(map[string]string)
-		started   bool
+		ptyCfg       ptyConfig
+		activePolicy = policy
+		activeReq    = initialReq
+		sessionID    = strings.TrimSpace(initialReq.SessionID)
+		clientEnv    = make(map[string]string)
+		started      bool
 	)
 
 	var (
@@ -390,15 +403,36 @@ func (s *SSHServer) handleSessionChannel(
 
 			case "env":
 				k, v, ok := parseEnvReq(req.Payload)
-				if ok && !started {
-					if k == EnvSSHSessionID {
-						sessionID = strings.TrimSpace(v)
-					} else if isSafeClientEnvKey(k) {
-						clientEnv[k] = v
+				accepted := ok && !started
+				if accepted {
+					switch k {
+					case EnvSSHSessionID, EnvSSHWorkspace:
+						nextReq := activeReq
+						if k == EnvSSHSessionID {
+							nextReq.SessionID = strings.TrimSpace(v)
+						} else {
+							nextReq.Workspace = strings.TrimSpace(v)
+						}
+						if nextReq != activeReq {
+							pol, aerr := s.authorize(peer, nextReq)
+							if aerr != nil {
+								accepted = false
+							} else if vpol, verr := validateSSHPolicy(pol); verr != nil {
+								accepted = false
+							} else {
+								activeReq = nextReq
+								activePolicy = vpol
+								sessionID = nextReq.SessionID
+							}
+						}
+					default:
+						if isSafeClientEnvKey(k) {
+							clientEnv[k] = v
+						}
 					}
 				}
 				if req.WantReply {
-					_ = req.Reply(ok && !started, nil)
+					_ = req.Reply(accepted, nil)
 				}
 
 			case "signal":
@@ -420,7 +454,7 @@ func (s *SSHServer) handleSessionChannel(
 
 			case "exec":
 				cmdStr, ok := parseSingleString(req.Payload)
-				if !ok || started || !policy.AllowExec {
+				if !ok || started || !activePolicy.AllowExec {
 					if req.WantReply {
 						_ = req.Reply(false, nil)
 					}
@@ -432,8 +466,9 @@ func (s *SSHServer) handleSessionChannel(
 				}
 				capturedPTY := ptyCfg
 				capturedEnv := copyStringMap(clientEnv)
+				capturedPolicy := activePolicy
 				startCh <- func() {
-					code := s.runExec(ctx, policy, cmdStr, capturedPTY, capturedEnv, ch, func(cmd *exec.Cmd, p *os.File) {
+					code := s.runExec(ctx, capturedPolicy, cmdStr, capturedPTY, capturedEnv, ch, func(cmd *exec.Cmd, p *os.File) {
 						procMu.Lock()
 						activeCmd = cmd
 						activePTY = p
@@ -443,7 +478,7 @@ func (s *SSHServer) handleSessionChannel(
 				}
 
 			case "shell":
-				if started || !policy.AllowShell {
+				if started || !activePolicy.AllowShell {
 					if req.WantReply {
 						_ = req.Reply(false, nil)
 					}
@@ -456,9 +491,10 @@ func (s *SSHServer) handleSessionChannel(
 				capturedPTY := ptyCfg
 				capturedEnv := copyStringMap(clientEnv)
 				capturedSID := sessionID
+				capturedPolicy := activePolicy
 				startCh <- func() {
 					if capturedSID != "" {
-						code, exited := s.runPersistentShell(ctx, peer, policy, capturedSID, capturedPTY, capturedEnv, ch, func(ps *persistentSession) {
+						code, exited := s.runPersistentShell(ctx, peer, capturedPolicy, capturedSID, capturedPTY, capturedEnv, ch, func(ps *persistentSession) {
 							procMu.Lock()
 							activePS = ps
 							procMu.Unlock()
@@ -467,7 +503,7 @@ func (s *SSHServer) handleSessionChannel(
 							sendExitStatus(ch, code)
 						}
 					} else {
-						code := s.runEphemeralShell(ctx, policy, capturedPTY, capturedEnv, ch, func(cmd *exec.Cmd, p *os.File) {
+						code := s.runEphemeralShell(ctx, capturedPolicy, capturedPTY, capturedEnv, ch, func(cmd *exec.Cmd, p *os.File) {
 							procMu.Lock()
 							activeCmd = cmd
 							activePTY = p
@@ -479,7 +515,7 @@ func (s *SSHServer) handleSessionChannel(
 
 			case "subsystem":
 				subName, ok := parseSingleString(req.Payload)
-				if !ok || started || subName != "sftp" || !policy.AllowSFTP {
+				if !ok || started || subName != "sftp" || !activePolicy.AllowSFTP {
 					if req.WantReply {
 						_ = req.Reply(false, nil)
 					}
@@ -489,8 +525,9 @@ func (s *SSHServer) handleSessionChannel(
 				if req.WantReply {
 					_ = req.Reply(true, nil)
 				}
+				capturedPolicy := activePolicy
 				startCh <- func() {
-					handlers := newScopedSFTPHandlers(policy.realRoot, policy.ReadOnlySFTP)
+					handlers := newScopedSFTPHandlers(capturedPolicy.realRoot, capturedPolicy.ReadOnlySFTP)
 					srv := sftp.NewRequestServer(ch, handlers, sftp.WithStartDirectory("/"))
 					_ = srv.Serve()
 					_ = srv.Close()
@@ -662,8 +699,9 @@ func waitExitCode(cmd *exec.Cmd) uint32 {
 }
 
 type persistentSessionKey struct {
-	peer PeerID
-	id   string
+	peer     PeerID
+	realRoot string
+	id       string
 }
 
 type attachedClient struct {
@@ -824,7 +862,7 @@ func (s *SSHServer) getOrCreatePersistentSession(
 	ptyCfg ptyConfig,
 	clientEnv map[string]string,
 ) (*persistentSession, error) {
-	key := persistentSessionKey{peer: peer, id: sessionID}
+	key := persistentSessionKey{peer: peer, realRoot: policy.realRoot, id: sessionID}
 
 	s.mu.Lock()
 	if s.closed {
@@ -1495,8 +1533,45 @@ func isSubpath(root, candidate string) bool {
 	return strings.HasPrefix(candidate, root+sep)
 }
 
+func encodeSSHUserMetadata(user, sessionID, workspace string) string {
+	u := strings.TrimSpace(user)
+	if u == "" {
+		u = "pebble"
+	}
+	sid := strings.TrimSpace(sessionID)
+	ws := strings.TrimSpace(workspace)
+	if sid == "" && ws == "" {
+		return u
+	}
+	q := url.Values{}
+	if sid != "" {
+		q.Set("session", sid)
+	}
+	if ws != "" {
+		q.Set("workspace", ws)
+	}
+	return u + "?" + q.Encode()
+}
+
 func parseSSHUserMetadata(raw string) SSHAuthReq {
 	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return SSHAuthReq{User: "pebble"}
+	}
+	if idx := strings.IndexByte(raw, '?'); idx >= 0 {
+		u := strings.TrimSpace(raw[:idx])
+		if u == "" {
+			u = "pebble"
+		}
+		q, err := url.ParseQuery(raw[idx+1:])
+		if err == nil {
+			return SSHAuthReq{
+				User:      u,
+				SessionID: strings.TrimSpace(q.Get("session")),
+				Workspace: strings.TrimSpace(q.Get("workspace")),
+			}
+		}
+	}
 	req := SSHAuthReq{User: raw}
 	if strings.HasPrefix(raw, "session:") {
 		req.SessionID = strings.TrimSpace(strings.TrimPrefix(raw, "session:"))

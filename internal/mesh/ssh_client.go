@@ -20,6 +20,7 @@ import (
 type SSHDialOptions struct {
 	User      string
 	SessionID string
+	Workspace string
 	Timeout   time.Duration
 }
 
@@ -81,14 +82,7 @@ func DialSSH(ctx context.Context, node *Node, peer PeerID, opts SSHDialOptions) 
 	}
 	conn := asNetConn(stream, peer)
 
-	user := strings.TrimSpace(opts.User)
-	if user == "" {
-		if sid := strings.TrimSpace(opts.SessionID); sid != "" {
-			user = "session:" + sid
-		} else {
-			user = "pebble"
-		}
-	}
+	user := encodeSSHUserMetadata(opts.User, opts.SessionID, opts.Workspace)
 
 	expectedPub := peer.PublicKey()
 	cfg := &ssh.ClientConfig{
@@ -212,11 +206,21 @@ func (c *SSHClient) OpenSFTP(opts ...sftp.ClientOption) (*sftp.Client, error) {
 
 // ShellSession is a live remote interactive or persistent shell handle.
 type ShellSession struct {
-	session *ssh.Session
-	stdin   io.WriteCloser
-	stdout  io.Reader
-	stderr  io.Reader
-	once    sync.Once
+	session   *ssh.Session
+	stdin     io.WriteCloser
+	stdout    io.Reader
+	stderr    io.Reader
+	done      chan struct{}
+	stopOnce  sync.Once
+	closeOnce sync.Once
+}
+
+func (s *ShellSession) stopWatcher() {
+	s.stopOnce.Do(func() {
+		if s.done != nil {
+			close(s.done)
+		}
+	})
 }
 
 // Stdin returns the write end feeding input to the remote shell.
@@ -238,13 +242,15 @@ func (s *ShellSession) Resize(width, height int) error {
 
 // Wait blocks until the remote shell exits (or detaches).
 func (s *ShellSession) Wait() error {
+	defer s.stopWatcher()
 	return s.session.Wait()
 }
 
 // Close closes the SSH session channel (detaching without killing persistent shells).
 func (s *ShellSession) Close() error {
 	var err error
-	s.once.Do(func() {
+	s.closeOnce.Do(func() {
+		s.stopWatcher()
 		if s.stdin != nil {
 			_ = s.stdin.Close()
 		}
@@ -321,12 +327,16 @@ func (c *SSHClient) OpenShell(ctx context.Context, opts ShellOptions) (*ShellSes
 		stdin:   stdinPipe,
 		stdout:  stdoutPipe,
 		stderr:  stderrPipe,
+		done:    make(chan struct{}),
 	}
 
 	if ctx != nil {
 		go func() {
-			<-ctx.Done()
-			_ = sh.Close()
+			select {
+			case <-ctx.Done():
+				_ = sh.Close()
+			case <-sh.done:
+			}
 		}()
 	}
 

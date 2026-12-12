@@ -432,6 +432,164 @@ func TestPersistentShellSurvivesQUICDropAndReconnect(t *testing.T) {
 	}
 }
 
+func TestSSHSessionIDForwardingReauthAndWorkspaceIsolation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	wsA, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("EvalSymlinks wsA: %v", err)
+	}
+	wsB, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("EvalSymlinks wsB: %v", err)
+	}
+
+	serverNode, err := NewNode(NodeConfig{ListenAddr: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatalf("server node: %v", err)
+	}
+	defer func() { _ = serverNode.Close() }()
+
+	clientNode, err := NewNode(NodeConfig{ListenAddr: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatalf("client node: %v", err)
+	}
+	defer func() { _ = clientNode.Close() }()
+	clientNode.AddPeer(serverNode.PeerID(), serverNode.LocalAddr().String())
+
+	var (
+		authMu    sync.Mutex
+		authReqs  []SSHAuthReq
+		grantRoot = wsA
+	)
+	sshSrv, err := NewSSHServer(serverNode.Identity(), func(_ PeerID, req SSHAuthReq) (SSHPolicy, error) {
+		authMu.Lock()
+		authReqs = append(authReqs, req)
+		root := grantRoot
+		authMu.Unlock()
+		if req.SessionID == "forbidden-sess" {
+			return SSHPolicy{}, errors.New("session id forbidden by policy")
+		}
+		if req.Workspace == "ws-b" {
+			root = wsB
+		} else if req.Workspace == "ws-a" {
+			root = wsA
+		}
+		return SSHPolicy{
+			AllowedRoot:    root,
+			WorkDir:        root,
+			AllowShell:     true,
+			Shell:          "/bin/sh",
+			MaxSessionIdle: 5 * time.Minute,
+		}, nil
+	})
+	if err != nil {
+		t.Fatalf("NewSSHServer: %v", err)
+	}
+	defer func() { _ = sshSrv.Close() }()
+	sshSrv.AttachToNode(serverNode)
+
+	// 1. DialSSH with BOTH explicit User and SessionID (+ Workspace) forwards all fields to AuthorizeSSH.
+	sshA, err := DialSSH(ctx, clientNode, serverNode.PeerID(), SSHDialOptions{
+		User:      "alice",
+		SessionID: "shared-id",
+		Workspace: "ws-a",
+	})
+	if err != nil {
+		t.Fatalf("DialSSH ws-a: %v", err)
+	}
+	authMu.Lock()
+	if len(authReqs) == 0 {
+		authMu.Unlock()
+		t.Fatal("AuthorizeSSH was not invoked")
+	}
+	firstReq := authReqs[len(authReqs)-1]
+	authMu.Unlock()
+	if firstReq.User != "alice" || firstReq.SessionID != "shared-id" || firstReq.Workspace != "ws-a" {
+		t.Fatalf("AuthorizeSSH got %+v, want {User:alice SessionID:shared-id Workspace:ws-a}", firstReq)
+	}
+
+	// Create persistent session "shared-id" in Workspace A using context.Background() to verify watcher cleanup too.
+	shA, err := sshA.OpenShell(context.Background(), ShellOptions{
+		SessionID: "shared-id",
+		PTY:       false,
+	})
+	if err != nil {
+		_ = sshA.Close()
+		t.Fatalf("OpenShell ws-a: %v", err)
+	}
+	if _, err := io.WriteString(shA.Stdin(), "export WS_MARK=from_A\npwd\necho A_READY\n"); err != nil {
+		t.Fatalf("write shA: %v", err)
+	}
+	outA, err := readUntilSubstrings(shA.Stdout(), []string{wsA, "A_READY"}, 5*time.Second)
+	if err != nil {
+		t.Fatalf("read shA (%v): %q", err, outA)
+	}
+	_ = shA.Close()
+	select {
+	case <-shA.done:
+	case <-time.After(time.Second):
+		t.Fatal("ShellSession.done was not closed by Close() (watcher goroutine leak)")
+	}
+	_ = sshA.Close()
+
+	// 2. Same peer reattaching "shared-id" under Workspace B MUST be isolated from Workspace A's shell.
+	authMu.Lock()
+	grantRoot = wsB
+	authMu.Unlock()
+
+	sshB, err := DialSSH(ctx, clientNode, serverNode.PeerID(), SSHDialOptions{
+		User:      "alice",
+		SessionID: "shared-id",
+		Workspace: "ws-b",
+	})
+	if err != nil {
+		t.Fatalf("DialSSH ws-b: %v", err)
+	}
+	defer func() { _ = sshB.Close() }()
+
+	shB, err := sshB.OpenShell(ctx, ShellOptions{
+		SessionID: "shared-id",
+		PTY:       false,
+	})
+	if err != nil {
+		t.Fatalf("OpenShell ws-b: %v", err)
+	}
+	if _, err := io.WriteString(shB.Stdin(), "pwd\necho MARK=${WS_MARK:-none}\nexit\n"); err != nil {
+		t.Fatalf("write shB: %v", err)
+	}
+	outB, err := readUntilSubstrings(shB.Stdout(), []string{wsB, "MARK=none"}, 5*time.Second)
+	if err != nil {
+		t.Fatalf("read shB (%v): %q", err, outB)
+	}
+	if strings.Contains(outB, "from_A") {
+		t.Fatalf("cross-workspace persistent session leak! Workspace B shell saw Workspace A state: %q", outB)
+	}
+	_ = shB.Wait()
+	_ = shB.Close()
+
+	// 3. Attempting to switch to a forbidden SessionID via SSH env re-runs AuthorizeSSH and is rejected.
+	sshPlain, err := DialSSH(ctx, clientNode, serverNode.PeerID(), SSHDialOptions{User: "alice"})
+	if err != nil {
+		t.Fatalf("DialSSH plain: %v", err)
+	}
+	defer func() { _ = sshPlain.Close() }()
+
+	if shForbidden, err := sshPlain.OpenShell(ctx, ShellOptions{SessionID: "forbidden-sess", PTY: false}); err == nil {
+		_ = shForbidden.Close()
+		t.Fatal("expected env switch to forbidden-sess to be rejected by AuthorizeSSH")
+	}
+
+	// Clean up Workspace A's still-detached persistent session.
+	if err := sshSrv.CloseSession(clientNode.PeerID(), "shared-id"); err != nil {
+		t.Fatalf("CloseSession: %v", err)
+	}
+}
+
 func waitForOutputSubstring(r io.Reader, want string, timeout time.Duration) error {
 	_, err := readUntilSubstrings(r, []string{want}, timeout)
 	return err
