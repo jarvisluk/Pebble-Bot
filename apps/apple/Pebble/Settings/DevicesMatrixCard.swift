@@ -259,7 +259,10 @@ struct DevicesMatrixCard: View {
                                     if isActiveUpdateState(host.updateState) {
                                         return [verTag, hub.t("devicesUpdatingState")].filter { !$0.isEmpty }.joined(separator: " · ")
                                     }
-                                    return [baseRole, verTag, host.compatStatus == "outdated" ? compatTxt : ""]
+                                    let tierTag = (host.priorityTier?.isEmpty == false)
+                                        ? hub.t(NodePriorityTiers.labelKey(host.priorityTier))
+                                        : ""
+                                    return [baseRole, tierTag, verTag, host.compatStatus == "outdated" ? compatTxt : ""]
                                         .filter { !$0.isEmpty }
                                         .joined(separator: " · ")
                                 }()
@@ -356,7 +359,8 @@ struct DevicesMatrixCard: View {
                                         return [verTag, hub.t("devicesUpdatingState")].filter { !$0.isEmpty }.joined(separator: " · ")
                                     }
                                     let plat = [node.os, node.arch].compactMap { $0 }.joined(separator: " · ")
-                                    return [plat, verTag, node.compatStatus == "outdated" ? hub.t("devicesCompatOutdated") : ""]
+                                    let rttTag = (node.rttMs ?? 0) > 0 ? "\(node.rttMs!)ms" : ""
+                                    return [plat, rttTag, verTag, node.compatStatus == "outdated" ? hub.t("devicesCompatOutdated") : ""]
                                         .filter { !$0.isEmpty }
                                         .joined(separator: " · ")
                                 }()
@@ -366,6 +370,14 @@ struct DevicesMatrixCard: View {
                                     .lineLimit(1)
                             }
                             Spacer(minLength: 4)
+                            if node.online || (node.priorityTier?.isEmpty == false) {
+                                let tier = NodePriorityTiers.normalize(node.priorityTier)
+                                Tag(
+                                    text: hub.t(NodePriorityTiers.labelKey(tier)),
+                                    bg: tier == "primary" ? p.lilac : p.card,
+                                    fg: tier == "primary" ? p.lilacInk : p.text2
+                                )
+                            }
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
@@ -408,152 +420,187 @@ struct DevicesMatrixCard: View {
     }
 
     private func hostDetailSheet(_ host: ClusterHostView) -> some View {
-        HubSheetScaffold(title: host.name, onClose: { selectedHost = nil }) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(hub.t("devicesRoleAndPriority"))
-                            .font(AppFont.font(.caption, weight: .semibold))
-                            .foregroundStyle(p.mute)
-                        Text(hub.t("devicesPriorityRank", ["rank": "\(host.rank)"]))
-                            .font(AppFont.font(.body))
-                            .foregroundStyle(p.text)
+        let currentHost = status?.hosts.first(where: { $0.hostId == host.hostId }) ?? host
+        let tier = NodePriorityTiers.normalize(currentHost.priorityTier ?? (currentHost.isSelf ? hub.settings?.node?.priorityTier : nil))
+        let priorityOptions = NodePriorityTiers.ordered.map { ($0, hub.t(NodePriorityTiers.labelKey($0))) }
+        let selfHost = status?.hosts.first(where: { $0.isSelf })
+        let selfVer = (status?.version?.isEmpty == false ? status?.version : selfHost?.version) ?? ""
+        let selfCanUpdate = selfHost?.selfBundleSupported ?? hub.updateStatus?.selfUpdateSupported ?? false
+        let canPullFromPeer = !currentHost.isSelf
+            && currentHost.online
+            && selfCanUpdate
+            && (currentHost.version?.isEmpty == false)
+            && !selfVer.isEmpty
+            && isSemVerNewer(currentHost.version!, than: selfVer)
+
+        return HubSheetScaffold(title: currentHost.name, onClose: { selectedHost = nil }) {
+            Form {
+                Section {
+                    LabeledContent(hub.t("devicesRoleAndPriority"), value: hub.t("devicesPriorityRank", ["rank": "\(currentHost.rank)"]))
+
+                    if currentHost.isSelf {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HubMenuPicker(
+                                title: hub.t("nodePriorityLabel"),
+                                selection: Binding(
+                                    get: { tier },
+                                    set: { next in
+                                        guard next != tier else { return }
+                                        Task { await updateHostPriority(currentHost, tier: next) }
+                                    }
+                                ),
+                                options: priorityOptions,
+                                disabled: busy
+                            )
+                            Text(hub.t(NodePriorityTiers.descKey(tier)))
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.mute)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else if currentHost.priorityTier?.isEmpty == false {
+                        LabeledContent(hub.t("nodePriorityLabel"), value: hub.t(NodePriorityTiers.labelKey(currentHost.priorityTier)))
                     }
 
-                    if (host.version?.isEmpty == false) || host.compatStatus == "incompatible" || isActiveUpdateState(host.updateState) {
-                        let verTag = (host.version?.isEmpty == false) ? "v\(host.version!)" : ""
-                        let extra = isActiveUpdateState(host.updateState)
+                    if (currentHost.version?.isEmpty == false) || currentHost.compatStatus == "incompatible" || isActiveUpdateState(currentHost.updateState) {
+                        let verTag = (currentHost.version?.isEmpty == false) ? "v\(currentHost.version!)" : ""
+                        let extra = isActiveUpdateState(currentHost.updateState)
                             ? hub.t("devicesUpdatingState")
                             : compatSummaryText(
-                                compatStatus: host.compatStatus,
-                                compatReason: host.compatReason,
-                                requiredVersion: host.requiredVersion,
+                                compatStatus: currentHost.compatStatus,
+                                compatReason: currentHost.compatReason,
+                                requiredVersion: currentHost.requiredVersion,
                                 fallbackMin: status?.minPeerVersion
                             )
                         let verLine = [verTag, extra].filter { !$0.isEmpty }.joined(separator: " · ")
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(hub.t("devicesVersion"))
-                                .font(AppFont.font(.caption, weight: .semibold))
-                                .foregroundStyle(p.mute)
+                        LabeledContent(hub.t("devicesVersion")) {
                             Text(verLine.isEmpty ? "—" : verLine)
-                                .font(AppFont.font(.body))
-                                .foregroundStyle(host.compatStatus == "incompatible" ? p.danger : p.text)
+                                .foregroundStyle(currentHost.compatStatus == "incompatible" ? p.danger : p.mute)
                         }
                     }
+                }
 
+                Section {
                     if let st = status, st.hosts.count > 1,
-                       let idx = st.hosts.firstIndex(where: { $0.hostId == host.hostId })
-                    {
+                       let idx = st.hosts.firstIndex(where: { $0.hostId == currentHost.hostId }) {
                         HStack(spacing: 8) {
                             Button(hub.t("devicesMoveUp")) {
-                                Task { await moveHost(host.hostId, delta: -1) }
+                                Task { await moveHost(currentHost.hostId, delta: -1) }
                             }
                             .buttonStyle(.bordered)
                             .disabled(busy || idx == 0)
 
                             Button(hub.t("devicesMoveDown")) {
-                                Task { await moveHost(host.hostId, delta: 1) }
+                                Task { await moveHost(currentHost.hostId, delta: 1) }
                             }
                             .buttonStyle(.bordered)
                             .disabled(busy || idx == st.hosts.count - 1)
                         }
                     }
 
-                    let selfHost = status?.hosts.first(where: { $0.isSelf })
-                    let selfVer = (status?.version?.isEmpty == false ? status?.version : selfHost?.version) ?? ""
-                    let selfCanUpdate = selfHost?.selfBundleSupported ?? hub.updateStatus?.selfUpdateSupported ?? false
-                    let canPullFromPeer = !host.isSelf
-                        && host.online
-                        && selfCanUpdate
-                        && (host.version?.isEmpty == false)
-                        && !selfVer.isEmpty
-                        && isSemVerNewer(host.version!, than: selfVer)
-
                     HStack(spacing: 10) {
                         Button(hub.t("devicesOpenDesktop")) {
-                            let target = host.isSelf ? "local" : "host:\(host.hostId)"
+                            let target = currentHost.isSelf ? "local" : "host:\(currentHost.hostId)"
                             selectedHost = nil
                             router.openDesktop(target)
                         }
                         .buttonStyle(.borderedProminent)
 
-                        if canPullFromPeer, let peerVer = host.version {
+                        if canPullFromPeer, let peerVer = currentHost.version {
                             Button(hub.t("devicesPullUpdateFromPeer", ["version": peerVer])) {
-                                Task { await pullUpdateFromHost(host) }
+                                Task { await pullUpdateFromHost(currentHost) }
                             }
                             .buttonStyle(.bordered)
                             .disabled(busy)
                         }
 
-                        if !host.isSelf {
+                        if !currentHost.isSelf {
                             Button(hub.t("devicesRemoveHost"), role: .destructive) {
-                                Task { await authenticateAndRemoveHost(host) }
+                                Task { await authenticateAndRemoveHost(currentHost) }
                             }
                             .buttonStyle(.bordered)
                             .disabled(busy)
                         }
                     }
                 }
-                .padding(16)
             }
+            .hubForm()
         }
     }
 
     private func nodeDetailSheet(_ node: ClusterNodeView) -> some View {
-        HubSheetScaffold(title: node.displayName, onClose: { selectedNode = nil }) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if (node.version?.isEmpty == false) || node.compatStatus == "incompatible" || isActiveUpdateState(node.updateState) {
-                        let verTag = (node.version?.isEmpty == false) ? "v\(node.version!)" : ""
+        let currentNode = status?.nodes.first(where: { $0.id == node.id }) ?? node
+        let tier = NodePriorityTiers.normalize(currentNode.priorityTier)
+        let priorityOptions = NodePriorityTiers.ordered.map { ($0, hub.t(NodePriorityTiers.labelKey($0))) }
+
+        return HubSheetScaffold(title: currentNode.displayName, onClose: { selectedNode = nil }) {
+            Form {
+                Section {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HubMenuPicker(
+                            title: hub.t("nodePriorityLabel"),
+                            selection: Binding(
+                                get: { tier },
+                                set: { next in
+                                    guard next != tier else { return }
+                                    Task { await updateNodePriority(currentNode, tier: next) }
+                                }
+                            ),
+                            options: priorityOptions,
+                            disabled: busy
+                        )
+                        Text(hub.t(NodePriorityTiers.descKey(tier)))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if (currentNode.version?.isEmpty == false) || currentNode.compatStatus == "incompatible" || isActiveUpdateState(currentNode.updateState) {
+                        let verTag = (currentNode.version?.isEmpty == false) ? "v\(currentNode.version!)" : ""
                         let extra: String = {
-                            if isActiveUpdateState(node.updateState) {
+                            if isActiveUpdateState(currentNode.updateState) {
                                 return hub.t("devicesUpdatingState")
                             }
-                            if node.compatStatus == "incompatible" {
-                                let minVer = (node.requiredVersion?.isEmpty == false ? node.requiredVersion! : (status?.minNodeVersion ?? ""))
+                            if currentNode.compatStatus == "incompatible" {
+                                let minVer = (currentNode.requiredVersion?.isEmpty == false ? currentNode.requiredVersion! : (status?.minNodeVersion ?? ""))
                                 return hub.t("devicesCompatIncompatiblePeer", ["min": minVer])
                             }
-                            if node.compatStatus == "outdated" {
+                            if currentNode.compatStatus == "outdated" {
                                 return hub.t("devicesCompatOutdated")
                             }
                             return ""
                         }()
                         let verLine = [verTag, extra].filter { !$0.isEmpty }.joined(separator: " · ")
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(hub.t("devicesVersion"))
-                                .font(AppFont.font(.caption, weight: .semibold))
-                                .foregroundStyle(p.mute)
+                        LabeledContent(hub.t("devicesVersion")) {
                             Text(verLine.isEmpty ? "—" : verLine)
-                                .font(AppFont.font(.body))
-                                .foregroundStyle(node.compatStatus == "incompatible" ? p.danger : p.text)
+                                .foregroundStyle(currentNode.compatStatus == "incompatible" ? p.danger : p.mute)
                         }
                     }
-                    if let perms = node.permissions, !perms.isEmpty {
+
+                    if let perms = currentNode.permissions, !perms.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(hub.t("devicesPermissions"))
                                 .font(AppFont.font(.caption, weight: .semibold))
                                 .foregroundStyle(p.mute)
-                            HStack(spacing: 6) {
+                            FlowLayout(spacing: 6) {
                                 ForEach(perms, id: \.self) { perm in
-                                    Text(perm)
-                                        .font(AppFont.font(.caption))
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 4)
-                                        .background(p.s1, in: Capsule())
+                                    Tag(text: perm, bg: p.s1, fg: p.text2)
                                 }
                             }
                         }
                     }
-                    if node.online && node.compatStatus != "incompatible" && (node.permissions ?? []).contains("desktop") {
+                }
+
+                if currentNode.online && currentNode.compatStatus != "incompatible" && (currentNode.permissions ?? []).contains("desktop") {
+                    Section {
                         Button(hub.t("devicesOpenDesktop")) {
                             selectedNode = nil
-                            router.openDesktop(node.id)
+                            router.openDesktop(currentNode.id)
                         }
                         .buttonStyle(.borderedProminent)
                     }
                 }
-                .padding(16)
             }
+            .hubForm()
         }
     }
 
@@ -700,6 +747,34 @@ struct DevicesMatrixCard: View {
             saved = hub.t("devicesConflictResolved")
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+
+    private func updateHostPriority(_ host: ClusterHostView, tier: String) async {
+        busy = true
+        defer { busy = false }
+        do {
+            _ = try await hub.saveLocalNodePriority(tier: tier)
+            await refresh()
+            if let updated = status?.hosts.first(where: { $0.hostId == host.hostId }) {
+                selectedHost = updated
+            }
+        } catch {
+            self.error = errText(error, hub.t("saveFailed"))
+        }
+    }
+
+    private func updateNodePriority(_ node: ClusterNodeView, tier: String) async {
+        busy = true
+        defer { busy = false }
+        do {
+            try await hub.updateNodePriority(nodeId: node.id, priorityTier: tier)
+            await refresh()
+            if let updated = status?.nodes.first(where: { $0.id == node.id }) {
+                selectedNode = updated
+            }
+        } catch {
+            self.error = errText(error, hub.t("saveFailed"))
         }
     }
 }

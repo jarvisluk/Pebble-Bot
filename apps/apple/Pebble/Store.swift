@@ -73,6 +73,7 @@ final class HubStore {
     var unread: [String: Int] = [:]
     var tools: [String: String] = [:]
     var settings: SettingsData?
+    var meshStatus: MeshStatus? = nil
     var localEmbedStatus: LocalEmbedStatus? = nil
     var cacheWindowProfiles: [CacheWindowProfile] = []
     var activeCacheProbes: [CacheProbeJob] = []

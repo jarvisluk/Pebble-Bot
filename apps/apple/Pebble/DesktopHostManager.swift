@@ -18,6 +18,8 @@ struct DesktopHostSnapshot: Codable, Equatable {
     var nodeError: String = ""
     var nodeId: String = ""
     var nodeName: String = ""
+    var localNodePriorityTier: String? = nil
+    var localNodePriorityWeight: Int? = nil
     var hostId: String? = nil
     var nodePerms: [String] = []
     var canFailover: Bool = false
@@ -304,9 +306,23 @@ final class DesktopHostManager {
         }
     }
 
-    func setLocalNode(enabled: Bool) async {
+    func setLocalNode(enabled: Bool? = nil, priorityTier: String? = nil, priorityWeight: Int? = nil) async {
+        var body: [String: Any] = [:]
+        if let enabled {
+            body["enabled"] = enabled
+        }
+        if let priorityTier {
+            let norm = NodePriorityTiers.normalize(priorityTier)
+            body["priorityTier"] = norm
+            body["localNodePriorityTier"] = norm
+        }
+        if let priorityWeight {
+            body["priorityWeight"] = priorityWeight
+            body["localNodePriorityWeight"] = priorityWeight
+        }
+        guard !body.isEmpty else { return }
         do {
-            _ = try await controlRequest("/control/local-node", method: "POST", body: ["enabled": enabled])
+            _ = try await controlRequest("/control/local-node", method: "POST", body: body)
             await refreshStatus()
         } catch {
             daemonError = error.localizedDescription

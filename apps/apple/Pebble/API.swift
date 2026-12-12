@@ -546,6 +546,21 @@ struct APIClient {
     func executeClusterJoin(_ request: ClusterJoinRequest) async throws -> ClusterJoinResponse {
         try await callEncodable("/api/cluster/join", method: "POST", body: request, timeout: 120)
     }
+
+    func fetchMeshStatus() async throws -> MeshStatus {
+        try await call("/api/mesh/status")
+    }
+
+    func patchNodePriority(id: String, priorityTier: String?, priorityWeight: Int? = nil) async throws -> Data {
+        var body: [String: Any] = [:]
+        if let priorityTier {
+            body["priorityTier"] = NodePriorityTiers.normalize(priorityTier)
+        }
+        if let priorityWeight {
+            body["priorityWeight"] = priorityWeight
+        }
+        return try await raw("/api/nodes/\(enc(id))", method: "PATCH", body: body)
+    }
 }
 
 final class EventStream {
