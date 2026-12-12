@@ -23,6 +23,7 @@ import (
 	"bot-hub/internal/project"
 	"bot-hub/internal/state"
 	"bot-hub/internal/syncer"
+	"bot-hub/internal/tunnel"
 )
 
 type clusterHostView struct {
@@ -523,6 +524,57 @@ func (s *HTTPServer) handleSyncConflictResolve(w http.ResponseWriter, r *http.Re
 
 const clusterManifestMetaKey = "cluster_manifest_v1"
 
+func sanitizePeerPublicURL(raw string) string {
+	clean, _ := tunnel.ExtractTokenFromLink(raw)
+	clean = strings.TrimSpace(clean)
+	if clean == "" {
+		return ""
+	}
+	if u, err := url.Parse(clean); err == nil && u.Scheme != "" {
+		u.User = nil
+		u.Fragment = ""
+		u.RawFragment = ""
+		if u.RawQuery != "" {
+			q := u.Query()
+			removed := false
+			for k := range q {
+				switch strings.ToLower(strings.TrimSpace(k)) {
+				case "token", "access_token", "api_token", "apitoken", "secret":
+					q.Del(k)
+					removed = true
+				}
+			}
+			if removed {
+				u.RawQuery = q.Encode()
+			}
+		}
+		clean = u.String()
+	} else if idx := strings.IndexByte(clean, '#'); idx >= 0 {
+		clean = clean[:idx]
+	}
+	return strings.TrimRight(strings.TrimSpace(clean), "/")
+}
+
+func splitPeerURLAndToken(rawURL, explicitToken string) (cleanURL, token string) {
+	clean, linkTok := tunnel.ExtractTokenFromLink(rawURL)
+	token = strings.TrimSpace(explicitToken)
+	if token == "" {
+		token = strings.TrimSpace(linkTok)
+	}
+	if token == "" {
+		if u, err := url.Parse(strings.TrimSpace(clean)); err == nil && u.Scheme != "" && u.RawQuery != "" {
+			q := u.Query()
+			for k, vals := range q {
+				if strings.EqualFold(strings.TrimSpace(k), "token") && len(vals) > 0 && strings.TrimSpace(vals[0]) != "" {
+					token = strings.TrimSpace(vals[0])
+					break
+				}
+			}
+		}
+	}
+	return sanitizePeerPublicURL(rawURL), token
+}
+
 func (s *HTTPServer) clusterIdentityPath() string {
 	if s.hub != nil && s.hub.Config() != nil {
 		cfg := s.hub.Config()
@@ -622,7 +674,7 @@ func (s *HTTPServer) syncClusterManifest(adoptClusterID string, extraHost *clust
 			HostID:   pid,
 			Name:     label,
 			Priority: p.Priority,
-			URL:      strings.TrimRight(strings.TrimSpace(p.URL), "/"),
+			URL:      sanitizePeerPublicURL(p.URL),
 		}
 		if prev, ok := prevHostsByID[pid]; ok {
 			entry.OS = prev.OS
@@ -643,8 +695,8 @@ func (s *HTTPServer) syncClusterManifest(adoptClusterID string, extraHost *clust
 			if extraHost.PubKey != "" {
 				entry.PubKey = extraHost.PubKey
 			}
-			if extraHost.URL != "" {
-				entry.URL = extraHost.URL
+			if cleanExtraURL := sanitizePeerPublicURL(extraHost.URL); cleanExtraURL != "" {
+				entry.URL = cleanExtraURL
 			}
 		}
 		nextHosts = append(nextHosts, entry)
@@ -654,6 +706,7 @@ func (s *HTTPServer) syncClusterManifest(adoptClusterID string, extraHost *clust
 		if ehID != "" && !seen[ehID] {
 			seen[ehID] = true
 			cp := *extraHost
+			cp.URL = sanitizePeerPublicURL(cp.URL)
 			if cp.Priority <= 0 {
 				cp.Priority = 20
 			}
@@ -873,11 +926,12 @@ func (s *HTTPServer) handleClusterJoinPreview(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "peerUrl is required"})
 		return
 	}
+	cleanPeerURL, peerTok := splitPeerURLAndToken(peerURL, body.PeerToken)
 	peerCfg := config.SyncPeerConfig{
 		ID:    strings.TrimSpace(body.PeerID),
 		Label: strings.TrimSpace(body.PeerLabel),
-		URL:   peerURL,
-		Token: strings.TrimSpace(body.PeerToken),
+		URL:   cleanPeerURL,
+		Token: peerTok,
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
@@ -891,7 +945,7 @@ func (s *HTTPServer) handleClusterJoinPreview(w http.ResponseWriter, r *http.Req
 
 	localCfg := s.hub.ConfigSnapshotForJoin()
 	plan := syncer.BuildJoinMergePlan(localCfg, bundle, s.selfHostID())
-	remoteHostID := derivePeerHostID(body.PeerID, bundle.SourceHost, peerURL, remoteManifest)
+	remoteHostID := derivePeerHostID(body.PeerID, bundle.SourceHost, cleanPeerURL, remoteManifest)
 	if plan.RemoteHostID == "" {
 		plan.RemoteHostID = remoteHostID
 	}
@@ -942,11 +996,12 @@ func (s *HTTPServer) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "peerUrl is required"})
 		return
 	}
+	cleanPeerURL, peerTok := splitPeerURLAndToken(peerURL, body.PeerToken)
 	peerCfg := config.SyncPeerConfig{
 		ID:       strings.TrimSpace(body.PeerID),
 		Label:    strings.TrimSpace(body.PeerLabel),
-		URL:      peerURL,
-		Token:    strings.TrimSpace(body.PeerToken),
+		URL:      cleanPeerURL,
+		Token:    peerTok,
 		Priority: body.Priority,
 	}
 
@@ -1112,7 +1167,7 @@ func (s *HTTPServer) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	remoteHostID := derivePeerHostID(body.PeerID, remoteBundle.SourceHost, peerURL, remoteManifest)
+	remoteHostID := derivePeerHostID(body.PeerID, remoteBundle.SourceHost, cleanPeerURL, remoteManifest)
 	peerCfg.ID = remoteHostID
 	if peerCfg.Label == "" {
 		peerCfg.Label = remoteHostID
@@ -1161,7 +1216,7 @@ func (s *HTTPServer) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 		for i := range remoteManifest.Hosts {
 			if remoteManifest.Hosts[i].HostID == remoteHostID {
 				cp := remoteManifest.Hosts[i]
-				cp.URL = strings.TrimRight(peerURL, "/")
+				cp.URL = sanitizePeerPublicURL(cleanPeerURL)
 				extraHost = &cp
 				break
 			}
@@ -1190,9 +1245,13 @@ func (s *HTTPServer) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	peerResp := peerCfg
+	peerResp.Token = ""
+	peerResp.URL = sanitizePeerPublicURL(peerCfg.URL)
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
-		"peer":     peerCfg,
+		"peer":     peerResp,
 		"plan":     plan,
 		"applied":  applyRes,
 		"pull":     pullSum,

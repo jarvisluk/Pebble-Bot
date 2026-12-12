@@ -178,7 +178,7 @@ func (s *Syncer) Status() SyncStatus {
 		LastError:        s.lastError,
 	}
 	if s.cfg.Sync != nil {
-		st.PeerURL = s.cfg.Sync.PeerURL
+		st.PeerURL = sanitizePublicPeerURL(s.cfg.Sync.PeerURL)
 		if s.cfg.Sync.WebDAV != nil && s.cfg.Sync.WebDAV.Enabled {
 			st.WebDAVPrefix = s.cfg.Sync.WebDAV.EffectivePrefix()
 		}
@@ -302,7 +302,7 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 
 	summary := SyncSummary{
 		Direction:         "pull",
-		PeerURL:           base,
+		PeerURL:           sanitizePublicPeerURL(base),
 		PortableBots:      len(bundle.Bots),
 		ConfigChanged:     changed,
 		FilesChecked:      len(remoteManifest.Files),
@@ -396,7 +396,7 @@ func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseUR
 
 	summary := SyncSummary{
 		Direction:         "push",
-		PeerURL:           base,
+		PeerURL:           sanitizePublicPeerURL(base),
 		PortableBots:      len(bundle.Bots),
 		ConfigChanged:     applyResp.Changed,
 		FilesChecked:      len(localManifest.Files),
@@ -454,20 +454,12 @@ func (s *Syncer) pullDelta(ctx context.Context, cli *http.Client, base, tok, pee
 			}
 			return totalMsgs, totalRuns, totalSessions, err
 		}
-		if delta.NextMsgCursor > afterMsgID {
-			afterMsgID = delta.NextMsgCursor
-			_ = store.SetMeta(msgKey, strconv.FormatInt(afterMsgID, 10))
-		}
 		if len(delta.Sessions) > 0 {
 			ins, err := store.ImportSessions(delta.Sessions)
 			if err != nil {
 				return totalMsgs, totalRuns, totalSessions, err
 			}
 			totalSessions += ins
-			if delta.NextSessionCursor != "" && state.CompareSessionSyncCursor(delta.NextSessionCursor, afterSessionAt) > 0 {
-				afterSessionAt = delta.NextSessionCursor
-				_ = store.SetMeta(sessKey, afterSessionAt)
-			}
 		}
 		if len(delta.Messages) > 0 {
 			ins, err := store.ImportMessages(delta.Messages)
@@ -476,16 +468,24 @@ func (s *Syncer) pullDelta(ctx context.Context, cli *http.Client, base, tok, pee
 			}
 			totalMsgs += ins
 		}
+		if delta.NextSessionCursor != "" && state.CompareSessionSyncCursor(delta.NextSessionCursor, afterSessionAt) > 0 {
+			afterSessionAt = delta.NextSessionCursor
+			_ = store.SetMeta(sessKey, afterSessionAt)
+		}
+		if delta.NextMsgCursor > afterMsgID {
+			afterMsgID = delta.NextMsgCursor
+			_ = store.SetMeta(msgKey, strconv.FormatInt(afterMsgID, 10))
+		}
 		if len(delta.RoutineRuns) > 0 {
 			ins, err := store.ImportRoutineRuns(delta.RoutineRuns)
 			if err != nil {
 				return totalMsgs, totalRuns, totalSessions, err
 			}
 			totalRuns += ins
-			if delta.NextRunCursor != "" && state.CompareRoutineRunCursor(delta.NextRunCursor, afterRunAt) > 0 {
-				afterRunAt = delta.NextRunCursor
-				_ = store.SetMeta(runKey, afterRunAt)
-			}
+		}
+		if delta.NextRunCursor != "" && state.CompareRoutineRunCursor(delta.NextRunCursor, afterRunAt) > 0 {
+			afterRunAt = delta.NextRunCursor
+			_ = store.SetMeta(runKey, afterRunAt)
 		}
 		if len(delta.Messages) == 0 && len(delta.RoutineRuns) == 0 && len(delta.Sessions) == 0 {
 			break
@@ -603,6 +603,36 @@ func (s *Syncer) pushDelta(ctx context.Context, cli *http.Client, base, tok, pee
 		}
 	}
 	return totalMsgs, totalRuns, totalSessions, nil
+}
+
+func sanitizePublicPeerURL(raw string) string {
+	clean := strings.TrimSpace(raw)
+	if clean == "" {
+		return ""
+	}
+	if u, err := url.Parse(clean); err == nil && u.Scheme != "" {
+		u.User = nil
+		u.Fragment = ""
+		u.RawFragment = ""
+		if u.RawQuery != "" {
+			q := u.Query()
+			removed := false
+			for k := range q {
+				switch strings.ToLower(strings.TrimSpace(k)) {
+				case "token", "access_token", "api_token", "apitoken", "secret":
+					q.Del(k)
+					removed = true
+				}
+			}
+			if removed {
+				u.RawQuery = q.Encode()
+			}
+		}
+		clean = u.String()
+	} else if idx := strings.IndexByte(clean, '#'); idx >= 0 {
+		clean = clean[:idx]
+	}
+	return strings.TrimRight(strings.TrimSpace(clean), "/")
 }
 
 func normalizeOriginHost(scheme, host string) string {

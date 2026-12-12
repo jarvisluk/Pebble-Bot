@@ -276,6 +276,19 @@ func TestClusterManifestIdentityJoinPreviewAndBidirectionalJoin(t *testing.T) {
 	if !joinResp.OK || joinResp.Peer.ID != "mac-mini" {
 		t.Fatalf("unexpected join response: %+v", joinResp)
 	}
+	if joinResp.Peer.Token != "" {
+		t.Fatalf("expected redacted peer token in join response, got %q", joinResp.Peer.Token)
+	}
+	if strings.Contains(joinRec.Body.String(), "tok-a") {
+		t.Fatalf("join response leaked plaintext peer token: %s", joinRec.Body.String())
+	}
+	mBRec := doAdminJSON(t, srvB.srv.Handler, http.MethodGet, "/api/cluster/manifest", "tok-b", "")
+	if mBRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/cluster/manifest on B = %d: %s", mBRec.Code, mBRec.Body.String())
+	}
+	if strings.Contains(mBRec.Body.String(), "tok-a") {
+		t.Fatalf("cluster manifest leaked plaintext peer token: %s", mBRec.Body.String())
+	}
 	if err := joinResp.Manifest.VerifyRootSignature(""); err != nil {
 		t.Fatalf("joined manifest signature invalid: %v", err)
 	}
@@ -457,5 +470,108 @@ func TestSyncNowDirectionsAndDeletionTombstonesNoResurrection(t *testing.T) {
 	}
 	if !foundPushed {
 		t.Fatalf("expected pushed message with OriginHost=host-b on Host A, got %+v", msgsA)
+	}
+}
+
+func TestClusterJoinAndManifestRedactPeerTokens(t *testing.T) {
+	t.Parallel()
+
+	const (
+		peerSecret  = "super-secret-peer-tok-991"
+		querySecret = "query-secret-tok-882"
+		tsSecret    = "tailscale-secret-tok-773"
+	)
+
+	srvA, hubA := newTestServer(t, `{
+		"http":{"apiToken":"`+peerSecret+`"},
+		"sync":{"priority":10},
+		"bots":[{"id":"assistant","name":"Host A Assistant"}]
+	}`)
+	t.Cleanup(func() { _ = srvA.Shutdown(context.Background()) })
+	_ = hubA.Store().SetMeta("sync_host_id", "host-a")
+
+	tsA := httptest.NewServer(srvA.srv.Handler)
+	t.Cleanup(tsA.Close)
+
+	srvB, hubB := newTestServer(t, `{
+		"http":{"apiToken":"tok-local-b"},
+		"sync":{
+			"priority":20,
+			"autoSync":false,
+			"peers":[
+				{"id":"peer-tc","label":"Peer TC","url":"tailcat://connect/tc123?port=3789&token=`+querySecret+`#token=`+peerSecret+`","token":"`+peerSecret+`","priority":30},
+				{"id":"peer-ts","label":"Peer TS","url":"tailscale://peer-ts.ts.net:3789#token=`+tsSecret+`","token":"`+tsSecret+`","priority":40}
+			]
+		},
+		"bots":[{"id":"assistant","name":"Host B Assistant"}]
+	}`)
+	t.Cleanup(func() { _ = srvB.Shutdown(context.Background()) })
+	_ = hubB.Store().SetMeta("sync_host_id", "host-b")
+
+	// 1. Pre-existing peers with embedded #token= and ?token= MUST be scrubbed in GET /api/cluster/manifest.
+	mBefore := doAdminJSON(t, srvB.srv.Handler, http.MethodGet, "/api/cluster/manifest", "tok-local-b", "")
+	if mBefore.Code != http.StatusOK {
+		t.Fatalf("GET /api/cluster/manifest = %d: %s", mBefore.Code, mBefore.Body.String())
+	}
+	rawBefore := mBefore.Body.String()
+	for _, secret := range []string{peerSecret, querySecret, tsSecret} {
+		if strings.Contains(rawBefore, secret) {
+			t.Fatalf("GET /api/cluster/manifest leaked secret %q: %s", secret, rawBefore)
+		}
+	}
+	var manifestBefore cluster.ClusterManifest
+	if err := json.Unmarshal(mBefore.Body.Bytes(), &manifestBefore); err != nil {
+		t.Fatal(err)
+	}
+	urlsByID := map[string]string{}
+	for _, h := range manifestBefore.Hosts {
+		urlsByID[h.HostID] = h.URL
+	}
+	if urlsByID["peer-tc"] != "tailcat://connect/tc123?port=3789" {
+		t.Fatalf("expected sanitized tailcat URL preserving port, got %q", urlsByID["peer-tc"])
+	}
+	if urlsByID["peer-ts"] != "tailscale://peer-ts.ts.net:3789" {
+		t.Fatalf("expected sanitized tailscale URL, got %q", urlsByID["peer-ts"])
+	}
+
+	// 2. Join Host A using an URL containing embedded ?token= and #token= (and explicit peerToken).
+	joinURL := tsA.URL + "/?token=" + querySecret + "#token=" + peerSecret
+	joinBody := `{
+		"peerUrl":"` + joinURL + `",
+		"peerToken":"` + peerSecret + `",
+		"botResolutions":{"assistant":"keep_remote"}
+	}`
+	joinRec := doAdminJSON(t, srvB.srv.Handler, http.MethodPost, "/api/cluster/join", "tok-local-b", joinBody)
+	if joinRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/cluster/join = %d: %s", joinRec.Code, joinRec.Body.String())
+	}
+	rawJoin := joinRec.Body.String()
+	for _, secret := range []string{peerSecret, querySecret, tsSecret} {
+		if strings.Contains(rawJoin, secret) {
+			t.Fatalf("POST /api/cluster/join response leaked secret %q: %s", secret, rawJoin)
+		}
+	}
+	var joinResp struct {
+		OK       bool                    `json:"ok"`
+		Peer     config.SyncPeerConfig   `json:"peer"`
+		Manifest cluster.ClusterManifest `json:"manifest"`
+	}
+	if err := json.Unmarshal(joinRec.Body.Bytes(), &joinResp); err != nil {
+		t.Fatal(err)
+	}
+	if !joinResp.OK || joinResp.Peer.Token != "" || joinResp.Peer.URL != tsA.URL {
+		t.Fatalf("expected redacted clean peer in join response, got %+v", joinResp.Peer)
+	}
+
+	// 3. Subsequent GET /api/cluster/manifest must also contain clean URLs and zero secrets.
+	mAfter := doAdminJSON(t, srvB.srv.Handler, http.MethodGet, "/api/cluster/manifest", "tok-local-b", "")
+	if mAfter.Code != http.StatusOK {
+		t.Fatalf("GET /api/cluster/manifest after join = %d: %s", mAfter.Code, mAfter.Body.String())
+	}
+	rawAfter := mAfter.Body.String()
+	for _, secret := range []string{peerSecret, querySecret, tsSecret} {
+		if strings.Contains(rawAfter, secret) {
+			t.Fatalf("GET /api/cluster/manifest after join leaked secret %q: %s", secret, rawAfter)
+		}
 	}
 }

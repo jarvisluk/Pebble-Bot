@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -826,5 +827,154 @@ func TestBidirectionalEchoPreventionAndLogicalSessionSync(t *testing.T) {
 	gotSessA, _ := aStore.GetSessionByID(sessA.ID)
 	if gotSessA.RuntimeSessionID != "rt_hostA_only" {
 		t.Fatalf("host A runtime_session_id corrupted after sync: %+v", gotSessA)
+	}
+}
+
+func TestPullDeltaDoesNotAdvanceCursorOnImportFailureAndAdvancesOnEchoOnly(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "state.db")
+	store, err := state.NewStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	_ = store.SetMeta("sync_host_id", "host-b")
+
+	cfg := &config.HubConfig{
+		ProjectRoot: dir,
+		SharedDir:   filepath.Join(dir, "workspaces", "_shared"),
+		Bots:        []config.BotConfig{{ID: "assistant", Name: "Assistant", Workspace: filepath.Join(dir, "workspaces", "assistant")}},
+		Sync: &config.SyncConfig{
+			PeerURL: "tailscale://host-a.ts.net:3789#token=secret-status-tok",
+		},
+	}
+
+	echoOnly := false
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/sync/portable", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(config.ExportPortable(cfg, "host-a"))
+	})
+	mux.HandleFunc("GET /api/sync/manifest", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(Manifest{
+			HostID: "host-a",
+			Files:  []FileEntry{},
+		})
+	})
+	mux.HandleFunc("GET /api/sync/delta", func(w http.ResponseWriter, _ *http.Request) {
+		if echoOnly {
+			_ = json.NewEncoder(w).Encode(state.SyncDelta{
+				Messages:      nil,
+				NextMsgCursor: 25,
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(state.SyncDelta{
+			Sessions: []state.SyncSessionRow{{
+				ID:           "sess_pull_1",
+				BotID:        "assistant",
+				Title:        "Pull retry test",
+				Status:       "active",
+				CreatedAt:    "2026-12-12T10:00:00.000000000Z",
+				LastActiveAt: "2026-12-12T10:00:00.000000000Z",
+			}},
+			NextSessionCursor: state.FormatSessionSyncCursor("2026-12-12T10:00:00.000000000Z", "sess_pull_1"),
+			Messages: []state.SyncMessageRow{{
+				RowID:      10,
+				MsgUID:     "msg_pull_1",
+				SessionID:  "sess_pull_1",
+				BotID:      "assistant",
+				Turn:       1,
+				Role:       "user",
+				Text:       "must not be skipped on retry",
+				OriginHost: "host-a",
+				CreatedAt:  "2026-12-12T10:00:01Z",
+			}},
+			NextMsgCursor: 10,
+		})
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	svc := NewWithStore(cfg, store)
+
+	// Verify SyncStatus sanitizes embedded PeerURL token.
+	st := svc.Status()
+	if strings.Contains(st.PeerURL, "secret-status-tok") || st.PeerURL != "tailscale://host-a.ts.net:3789" {
+		t.Fatalf("expected sanitized PeerURL in Status(), got %q", st.PeerURL)
+	}
+
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rawDB.Close()
+
+	// 1. Failing ImportSessions must NOT advance msg or session pull cursors.
+	if _, err := rawDB.Exec(`
+		CREATE TRIGGER fail_session_import BEFORE INSERT ON sessions
+		BEGIN SELECT RAISE(ABORT, 'simulated_session_import_failure'); END;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PullFromPeer(context.Background(), srv.Client(), srv.URL, ""); err == nil {
+		t.Fatal("expected PullFromPeer error when ImportSessions fails")
+	}
+	if cur := store.GetMeta("sync_cursor:pull_msg:host-a"); cur != "" {
+		t.Fatalf("pull message cursor advanced despite ImportSessions failure: %q", cur)
+	}
+	if cur := store.GetMeta("sync_cursor:pull_session:host-a"); cur != "" {
+		t.Fatalf("pull session cursor advanced despite ImportSessions failure: %q", cur)
+	}
+	if _, err := rawDB.Exec(`DROP TRIGGER fail_session_import`); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Failing ImportMessages must NOT advance pull message cursor.
+	if _, err := rawDB.Exec(`
+		CREATE TRIGGER fail_msg_import BEFORE INSERT ON messages
+		BEGIN SELECT RAISE(ABORT, 'simulated_msg_import_failure'); END;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PullFromPeer(context.Background(), srv.Client(), srv.URL, ""); err == nil {
+		t.Fatal("expected PullFromPeer error when ImportMessages fails")
+	}
+	if cur := store.GetMeta("sync_cursor:pull_msg:host-a"); cur != "" {
+		t.Fatalf("pull message cursor advanced despite ImportMessages failure: %q", cur)
+	}
+	if _, err := rawDB.Exec(`DROP TRIGGER fail_msg_import`); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Retry succeeds and imports the message without skipping it, then advances cursors.
+	sum, err := svc.PullFromPeer(context.Background(), srv.Client(), srv.URL, "")
+	if err != nil {
+		t.Fatalf("retry PullFromPeer failed: %v", err)
+	}
+	if sum.MessagesSynced != 1 {
+		t.Fatalf("expected 1 message imported on retry, got %+v", sum)
+	}
+	if cur := store.GetMeta("sync_cursor:pull_msg:host-a"); cur != "10" {
+		t.Fatalf("expected pull message cursor=10 after successful import, got %q", cur)
+	}
+	msgs, err := store.ListMessages("assistant", 10)
+	if err != nil || len(msgs) != 1 || msgs[0].ID != "msg_pull_1" {
+		t.Fatalf("expected msg_pull_1 imported on retry, got %+v err=%v", msgs, err)
+	}
+
+	// 4. Echo-only batch (len(Messages)==0 && NextMsgCursor > afterMsgID) still advances cursor cleanly.
+	echoOnly = true
+	sumEcho, err := svc.PullFromPeer(context.Background(), srv.Client(), srv.URL, "")
+	if err != nil {
+		t.Fatalf("echo-only PullFromPeer failed: %v", err)
+	}
+	if sumEcho.MessagesSynced != 0 {
+		t.Fatalf("expected 0 messages synced on echo-only batch, got %+v", sumEcho)
+	}
+	if cur := store.GetMeta("sync_cursor:pull_msg:host-a"); cur != "25" {
+		t.Fatalf("expected pull message cursor=25 after echo-only batch, got %q", cur)
 	}
 }
