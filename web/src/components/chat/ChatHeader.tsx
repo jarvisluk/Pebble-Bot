@@ -27,6 +27,8 @@ interface ChatHeaderProps {
   onOpenDetail: () => void;
   onSelectBot?: (id: string) => void;
   onCloseDesktopChat?: () => void;
+  searchOpen?: boolean;
+  onToggleSearch?: () => void;
 }
 
 export const ChatHeader: React.FC<ChatHeaderProps> = ({
@@ -47,6 +49,8 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
   onOpenDetail,
   onSelectBot,
   onCloseDesktopChat,
+  searchOpen = false,
+  onToggleSearch,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const uid = useId();
@@ -108,6 +112,23 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
           </button>
         ) : (
           <>
+            {onToggleSearch && (
+              <button
+                id="chatSearchBtn"
+                type="button"
+                className={`ghost${searchOpen ? ' active' : ''}`}
+                aria-label={t('chatSearch')}
+                aria-pressed={searchOpen}
+                title={t('chatSearch')}
+                disabled={!activeBot}
+                onClick={onToggleSearch}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round">
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="m20 20-3.5-3.5" />
+                </svg>
+              </button>
+            )}
             {onOpenStage && (
               <button
                 id="stageBtn"

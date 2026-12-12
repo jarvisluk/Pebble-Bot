@@ -668,6 +668,7 @@ class PebbleStore(context: Context) {
     suspend fun fetchMediaBytes(path: String) : ByteArray = fetchMediaBytesImpl(path)
     suspend fun fetchCommands(botId: String) : List<SlashCommandItem> = fetchCommandsImpl(botId)
     suspend fun fetchMentions(botId: String, query: String) : List<MentionCandidate> = fetchMentionsImpl(botId, query)
+    suspend fun searchHistory(botId: String, query: String) : List<HistoryHit> = searchHistoryImpl(botId, query)
     suspend fun uploadAttachment(
         botId: String,
         bytes: ByteArray,

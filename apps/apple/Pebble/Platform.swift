@@ -1486,6 +1486,54 @@ extension View {
     }
 }
 
+extension SearchFieldPlacement {
+    /// 对话内搜索：手机窄屏放进导航栏抽屉（入口由「更多」菜单唤起，不占常驻顶栏按钮位），宽屏与 macOS 用系统顶栏搜索框。
+    static func hubChatSearch(compact: Bool) -> SearchFieldPlacement {
+        #if os(iOS)
+        return compact ? .navigationBarDrawer(displayMode: .automatic) : .toolbar
+        #else
+        return .toolbar
+        #endif
+    }
+}
+
+extension View {
+    /// 对话滚动锚点：仅在首次加载与内容不足一屏时锚定底部，不在 `body` 中动态切换 `.sizeChanges`，
+    /// 避免与 `LazyVStack` 估算行高和 `onScrollGeometryChange` 形成布局循环。
+    @ViewBuilder
+    func hubChatScrollAnchor() -> some View {
+        if #available(iOS 18.0, macOS 15.0, *) {
+            self.defaultScrollAnchor(.bottom, for: .initialOffset)
+        } else {
+            self.defaultScrollAnchor(.bottom)
+        }
+    }
+
+    /// 回报滚动位置分区（`.nearBottom` / `.middle` / `.far`），带滞回防抖动；iOS 17 / macOS 14 无滚动几何 API 时不触发。
+    @ViewBuilder
+    func hubOnScrollAwayFromBottom(_ action: @escaping (ChatSearchLogic.ScrollZone) -> Void) -> some View {
+        if #available(iOS 18.0, macOS 15.0, *) {
+            self.onScrollGeometryChange(for: ChatSearchLogic.ScrollZone.self) { g in
+                // contentOffset.y 贴底时 = contentSize + insets.bottom - containerSize
+                let distance = g.contentSize.height + g.contentInsets.bottom - g.containerSize.height - g.contentOffset.y
+                return ChatSearchLogic.scrollZone(distance: Double(distance), viewport: Double(g.containerSize.height))
+            } action: { _, zone in
+                action(zone)
+            }
+        } else {
+            self
+        }
+    }
+}
+
+/// 收起软键盘但保留当前搜索状态（macOS 无软键盘，不改变焦点）。
+@MainActor
+func hubDismissKeyboard() {
+    #if os(iOS)
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    #endif
+}
+
 extension Notification.Name {
     static let hubFocusSearch = Notification.Name("pebble.focusSearch")
     static let hubOpenSettings = Notification.Name("pebble.openSettings")

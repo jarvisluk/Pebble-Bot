@@ -55,6 +55,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
@@ -131,6 +132,7 @@ internal fun BoxScope.ChatComposer(
     onCustomUpdateRuntime: (suspend (Map<String, Any?>) -> Unit)? = null,
     onPasteUris: ((List<Uri>) -> Unit)? = null,
     showContextRing: Boolean = true,
+    onHeightChanged: ((Int) -> Unit)? = null,
 ) {
     val p = LocalPalette.current
     val context = LocalContext.current
@@ -217,6 +219,7 @@ internal fun BoxScope.ChatComposer(
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
+            .then(if (onHeightChanged != null) Modifier.onSizeChanged { onHeightChanged(it.height) } else Modifier)
             .then(
                 if (inDesktopSidebar) {
                     Modifier.background(p.card)

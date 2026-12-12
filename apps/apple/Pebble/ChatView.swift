@@ -19,6 +19,32 @@ struct ChatView: View {
     @State private var departingInterim: DepartingInterimSnapshot? = nil
     @State private var heldFinalMsgId: String? = nil
     @State private var cachedLiveInterim: (turnId: String, sessionId: String?, turn: Int?, kind: String, text: String, plan: LiveTurnPlan?, lastTool: String, prevCount: Int)? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var searchQuery = ""
+    @State private var searchPresented = false
+    @State private var searchHits: [ChatHistoryHit] = []
+    @State private var searchPhase: ChatSearchPhase = .idle
+    @State private var searchCurrent = -1
+    @State private var searchResultsVisible = true
+    @State private var searchJump: SearchJump?
+    @State private var searchFeedbackSeq = 0
+    @State private var flashEntryId: String?
+    @State private var flashVisible = false
+    @State private var flashSeq = 0
+    @State private var awayFromBottom = false
+    @State private var newSinceBaseline: Set<String>?
+    @State private var jumpLatestFeedbackSeq = 0
+    @State private var followUntil = Date.distantPast
+
+    private struct SearchJump: Equatable {
+        let seq: Int
+        let entryId: String
+    }
+
+    private struct SearchKey: Equatable {
+        let botId: String
+        let query: String
+    }
 
     private struct CollabTarget: Identifiable {
         let id: String
@@ -161,6 +187,16 @@ struct ChatView: View {
                 }
             }
             topBanners(pal)
+            if searchActive {
+                ChatSearchNavBar(
+                    phase: searchPhase,
+                    hasHits: !searchHits.isEmpty,
+                    position: ChatSearchLogic.position(searchHits, loaded: searchLoadedIds, current: searchCurrent),
+                    resultsVisible: searchResultsVisible,
+                    onToggleResults: { searchResultsVisible.toggle() },
+                    onStep: stepSearch
+                )
+            }
             thread(pal)
                 .hubSafeAreaBar(edge: .bottom, fadeColor: inDesktopSidebar ? p.card : p.page) {
                     VStack(spacing: 0) {
@@ -188,7 +224,30 @@ struct ChatView: View {
                         )
                     }
                 }
+                .overlay {
+                    if searchActive && searchResultsVisible {
+                        ChatSearchResultsList(
+                            hits: searchHits,
+                            loaded: searchLoadedIds,
+                            current: searchCurrent,
+                            query: searchQuery,
+                            phase: searchPhase,
+                            senderName: searchSenderName,
+                            onSelect: jumpToSearchHit
+                        )
+                    }
+                }
         }
+            .task(id: SearchKey(botId: botId, query: inDesktopSidebar ? "" : ChatSearchLogic.normalizedQuery(searchQuery))) {
+                await runSearch()
+            }
+            .sensoryFeedback(.selection, trigger: searchFeedbackSeq)
+            .sensoryFeedback(.impact(weight: .light), trigger: jumpLatestFeedbackSeq)
+            .onChange(of: botId) { _, _ in
+                resetSearch()
+                awayFromBottom = false
+                newSinceBaseline = nil
+            }
             .task(id: botId) {
                 commands = []
                 if let list = try? await hub.fetchCommands(botId), !Task.isCancelled {
@@ -245,6 +304,12 @@ struct ChatView: View {
             base
                 .navigationTitle("")
                 .inlineNavTitle()
+                .searchable(
+                    text: $searchQuery,
+                    isPresented: $searchPresented,
+                    placement: .hubChatSearch(compact: compact),
+                    prompt: Text(hub.t("chatSearchPh"))
+                )
                 .toolbar {
                     ToolbarItem(placement: .principal) {
                         Button {
@@ -290,6 +355,11 @@ struct ChatView: View {
                                 }
                             }
                             Menu {
+                                Button {
+                                    searchPresented = true
+                                } label: {
+                                    Label(hub.t("chatSearch"), systemImage: "magnifyingglass")
+                                }
                                 Button {
                                     openBotDesktop()
                                 } label: {
@@ -427,51 +497,64 @@ struct ChatView: View {
                         let entries = timelineEntries
                         let liveIdx = liveTurnInsertIndex(in: entries)
                         ForEach(Array(entries.enumerated()), id: \.element.id) { i, entry in
-                            if i == liveIdx && liveIdx < entries.count {
-                                liveTurnSection
-                            }
-                            let prevEntry = i > 0 ? entries[i - 1] : nil
-                            let stampVisible = showStamp(entry.createdAt, prevEntry?.createdAt)
-                            let switchedSide: Bool = {
-                                guard !stampVisible, let prevEntry else { return false }
-                                let a = entrySide(prevEntry)
-                                let b = entrySide(entry)
-                                return a != .neutral && b != .neutral && a != b
-                            }()
-                            if stampVisible {
-                                Text(formatStamp(entry.createdAt)).font(AppFont.font(.caption)).foregroundStyle(p.mute)
-                                    .frame(maxWidth: .infinity).padding(.top, 6).padding(.bottom, 2)
-                            }
-                            Group {
-                                switch entry {
-                                case let .collab(_, peerId, items, _):
-                                    let peerIdx = hub.bots.firstIndex { $0.id == peerId } ?? -1
-                                    let peerBot = peerIdx >= 0 ? hub.bots[peerIdx] : nil
-                                    let peerName = peerBot?.displayName ?? peerId
-                                    let peerCollab = p.botCollab(peerId, max(0, peerIdx), custom: peerBot?.color)
-                                    Button {
-                                        if !peerId.isEmpty { collabPeer = CollabTarget(id: peerId) }
-                                    } label: {
-                                        HStack(spacing: 8) {
-                                            BotAvatar(id: peerId, size: 16, index: peerIdx, avatar: peerBot?.avatar, color: peerBot?.color)
-                                            Text("\(hub.t("collabWith", ["peer": peerName])) · \(hub.t("collabCount", ["count": "\(items.count)"]))")
-                                                .font(AppFont.font(.caption, weight: .semibold))
-                                                .foregroundStyle(peerCollab.ink)
-                                            Image(systemName: "chevron.right")
-                                                .font(AppFont.font(.caption, weight: .semibold))
-                                                .foregroundStyle(peerCollab.ink.opacity(0.75))
+                            // 每个元素收成单一视图，保证 LazyVStack 能按 id 滚动到尚未实例化的远端行。
+                            VStack(alignment: .leading, spacing: 6) {
+                                if i == liveIdx && liveIdx < entries.count {
+                                    liveTurnSection
+                                }
+                                let prevEntry = i > 0 ? entries[i - 1] : nil
+                                let stampVisible = showStamp(entry.createdAt, prevEntry?.createdAt)
+                                let switchedSide: Bool = {
+                                    guard !stampVisible, let prevEntry else { return false }
+                                    let a = entrySide(prevEntry)
+                                    let b = entrySide(entry)
+                                    return a != .neutral && b != .neutral && a != b
+                                }()
+                                if stampVisible {
+                                    Text(formatStamp(entry.createdAt)).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                                        .frame(maxWidth: .infinity).padding(.top, 6).padding(.bottom, 2)
+                                }
+                                Group {
+                                    switch entry {
+                                    case let .collab(_, peerId, items, _):
+                                        let peerIdx = hub.bots.firstIndex { $0.id == peerId } ?? -1
+                                        let peerBot = peerIdx >= 0 ? hub.bots[peerIdx] : nil
+                                        let peerName = peerBot?.displayName ?? peerId
+                                        let peerCollab = p.botCollab(peerId, max(0, peerIdx), custom: peerBot?.color)
+                                        Button {
+                                            if !peerId.isEmpty { collabPeer = CollabTarget(id: peerId) }
+                                        } label: {
+                                            HStack(spacing: 8) {
+                                                BotAvatar(id: peerId, size: 16, index: peerIdx, avatar: peerBot?.avatar, color: peerBot?.color)
+                                                Text("\(hub.t("collabWith", ["peer": peerName])) · \(hub.t("collabCount", ["count": "\(items.count)"]))")
+                                                    .font(AppFont.font(.caption, weight: .semibold))
+                                                    .foregroundStyle(peerCollab.ink)
+                                                Image(systemName: "chevron.right")
+                                                    .font(AppFont.font(.caption, weight: .semibold))
+                                                    .foregroundStyle(peerCollab.ink.opacity(0.75))
+                                            }
+                                            .padding(.horizontal, 12).padding(.vertical, 7)
+                                            .background(peerCollab.bg, in: Capsule())
                                         }
-                                        .padding(.horizontal, 12).padding(.vertical, 7)
-                                        .background(peerCollab.bg, in: Capsule())
+                                        .buttonStyle(PressStyle())
+                                    case let .message(m):
+                                        if !(m.role == "assistant" && heldFinalMsgId == m.id && departingInterim != nil) {
+                                            MessageBubble(msg: m, soft: pal.soft, botId: botId, inSidebar: inDesktopSidebar, onPreviewMedia: { previewMedia = $0 })
+                                        }
                                     }
-                                    .buttonStyle(PressStyle())
-                                case let .message(m):
-                                    if !(m.role == "assistant" && heldFinalMsgId == m.id && departingInterim != nil) {
-                                        MessageBubble(msg: m, soft: pal.soft, botId: botId, inSidebar: inDesktopSidebar, onPreviewMedia: { previewMedia = $0 })
+                                }
+                                .padding(.top, switchedSide ? 6 : 0)
+                                .background {
+                                    if flashEntryId == entry.id {
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .fill(p.sel)
+                                            .padding(.horizontal, -8)
+                                            .padding(.vertical, -3)
+                                            .opacity(flashVisible ? 1 : 0)
+                                            .allowsHitTesting(false)
                                     }
                                 }
                             }
-                            .padding(.top, switchedSide ? 6 : 0)
                         }
                         if liveIdx >= entries.count {
                             liveTurnSection
@@ -490,9 +573,31 @@ struct ChatView: View {
                     .padding(.vertical, 12)
                     .frame(maxWidth: .infinity)
                 }
-                .defaultScrollAnchor(.bottom)
+                .hubChatScrollAnchor()
                 .hubChatTopScrollEdge()
                 .scrollDismissesKeyboard(.interactively)
+                .hubOnScrollAwayFromBottom { zone in
+                    setAwayFromBottom(ChatSearchLogic.nextAwayFromBottom(current: awayFromBottom, zone: zone))
+                }
+                .overlay(alignment: .bottom) {
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        if awayFromBottom {
+                            ChatJumpToLatestButton(newCount: newMessageCount) {
+                                jumpToLatest(proxy: proxy)
+                            }
+                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.85)))
+                        }
+                    }
+                    .frame(maxWidth: ChatThreadMetrics.maxContentWidth)
+                    .padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar))
+                    .padding(.bottom, 10)
+                    .frame(maxWidth: .infinity)
+                }
+                .onChange(of: searchJump) { _, jump in
+                    guard let jump else { return }
+                    scrollToSearchTarget(jump.entryId, proxy: proxy)
+                }
                 .onAppear {
                     applyPendingChatScroll(proxy: proxy)
                 }
@@ -503,13 +608,18 @@ struct ChatView: View {
                     if let req = router.pendingChatScroll, req.botId == botId {
                         applyPendingChatScroll(proxy: proxy)
                     } else {
-                        withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                        followBottom(proxy)
                     }
+                }
+                .onChange(of: hub.localSendSeq[botId]) { _, _ in
+                    followUntil = Date().addingTimeInterval(3)
+                    newSinceBaseline = awayFromBottom ? Set(list.map(\.id)) : nil
+                    withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
                 }
                 .onChange(of: botApprovals.count) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
                 .onChange(of: botQuestions.count) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
-                .onChange(of: bot?.isBusy) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
-                .onChange(of: bot?.isCompacting) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
+                .onChange(of: bot?.isBusy) { _, _ in followBottom(proxy) }
+                .onChange(of: bot?.isCompacting) { _, _ in followBottom(proxy) }
                 .onChange(of: hub.liveTurns[botId]) { oldLive, nextLive in
                     handleLiveTurnChange(oldLive: oldLive, nextLive: nextLive, proxy: proxy)
                 }
@@ -585,9 +695,13 @@ struct ChatView: View {
                 prevCount: prevCount
             )
             if oldLive?.turnId != nextLive.turnId || oldLive?.segmentSeq != nextLive.segmentSeq || oldLive?.steps?.count != nextLive.steps?.count {
-                withAnimation(.easeOut(duration: 0.16)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                if shouldFollowBottom {
+                    withAnimation(.easeOut(duration: 0.16)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
             } else if oldLive?.text != nextLive.text || oldLive?.interimText != nextLive.interimText {
-                proxy.scrollTo("bottom", anchor: .bottom)
+                if shouldFollowBottom {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
             }
             return
         }
@@ -665,4 +779,164 @@ struct ChatView: View {
         }
         .frame(maxWidth: .infinity)
     }
+
+    // MARK: - In-chat search
+
+    private var searchActive: Bool {
+        !inDesktopSidebar && !ChatSearchLogic.normalizedQuery(searchQuery).isEmpty
+    }
+
+    private var searchLoadedIds: Set<String> { ChatSearchLogic.loadedIds(list) }
+
+    private func searchSenderName(_ hit: ChatHistoryHit) -> String {
+        switch ChatSearchLogic.sender(role: hit.role, from: hit.from, to: hit.to) {
+        case .you:
+            return hub.t("chatSearchYou")
+        case .bot:
+            return name
+        case let .peer(peerId):
+            return hub.bots.first { $0.id == peerId }?.displayName ?? peerId
+        }
+    }
+
+    private func runSearch() async {
+        let q = inDesktopSidebar ? "" : ChatSearchLogic.normalizedQuery(searchQuery)
+        guard !q.isEmpty else {
+            searchHits = []
+            searchPhase = .idle
+            searchCurrent = -1
+            searchResultsVisible = true
+            flashEntryId = nil
+            return
+        }
+        searchPhase = .loading
+        searchResultsVisible = true
+        try? await Task.sleep(for: .milliseconds(ChatSearchLogic.debounceMilliseconds))
+        guard !Task.isCancelled else { return }
+        do {
+            let hits = try await hub.searchChatHistory(botId, query: q)
+            guard !Task.isCancelled, ChatSearchLogic.normalizedQuery(searchQuery) == q else { return }
+            searchHits = hits
+            searchCurrent = -1
+            searchPhase = .done
+        } catch {
+            guard !Task.isCancelled, ChatSearchLogic.normalizedQuery(searchQuery) == q else { return }
+            searchHits = []
+            searchCurrent = -1
+            searchPhase = .failed
+        }
+    }
+
+    private func resetSearch() {
+        searchQuery = ""
+        searchPresented = false
+        searchHits = []
+        searchPhase = .idle
+        searchCurrent = -1
+        searchResultsVisible = true
+        flashEntryId = nil
+    }
+
+    private func stepSearch(_ direction: ChatSearchLogic.Direction) {
+        let next = ChatSearchLogic.step(searchHits, loaded: searchLoadedIds, current: searchCurrent, direction: direction)
+        if next >= 0 { jumpToSearchHit(next) }
+    }
+
+    private func jumpToSearchHit(_ i: Int) {
+        guard searchHits.indices.contains(i) else { return }
+        let messageId = searchHits[i].messageId
+        guard searchLoadedIds.contains(messageId) else { return }
+        searchCurrent = i
+        searchResultsVisible = false
+        hubDismissKeyboard()
+        searchFeedbackSeq += 1
+        let entryId = timelineEntryId(forMessage: messageId)
+        let needsExpand = list.contains(where: { $0.id == messageId && $0.role == "agent_reply" })
+            && !hub.expandedAgentReplyIds.contains(messageId)
+        guard needsExpand else {
+            searchJump = SearchJump(seq: (searchJump?.seq ?? 0) + 1, entryId: entryId)
+            return
+        }
+        // 先展开折叠的回复卡，等布局落定后再滚动；同一帧内展开 + 滚动会被高度变化打断。
+        hub.expandedAgentReplyIds.insert(messageId)
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(120))
+            searchJump = SearchJump(seq: (searchJump?.seq ?? 0) + 1, entryId: entryId)
+        }
+    }
+
+    /// 被合并进协作 chip 的消息映射到 chip 本身，其余消息就是自身的行。
+    private func timelineEntryId(forMessage messageId: String) -> String {
+        for entry in timelineEntries {
+            if case let .collab(eid, _, items, _) = entry, items.contains(where: { $0.id == messageId }) {
+                return eid
+            }
+        }
+        return messageId
+    }
+
+    private func scrollToSearchTarget(_ entryId: String, proxy: ScrollViewProxy) {
+        Task { @MainActor in
+            proxy.scrollTo(entryId, anchor: .center)
+            // 懒加载行与展开后的回复卡高度稳定后再校正一次，保证目标居中。
+            try? await Task.sleep(for: .milliseconds(200))
+            proxy.scrollTo(entryId, anchor: .center)
+            flashRow(entryId)
+        }
+    }
+
+    private func flashRow(_ entryId: String) {
+        flashSeq += 1
+        let seq = flashSeq
+        flashEntryId = entryId
+        flashVisible = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard flashSeq == seq else { return }
+            withAnimation(.easeOut(duration: 1.4)) { flashVisible = false }
+            try? await Task.sleep(for: .milliseconds(1500))
+            if flashSeq == seq { flashEntryId = nil }
+        }
+    }
+
+    // MARK: - Jump to latest
+
+    private var newMessageCount: Int {
+        ChatSearchLogic.newMessageCount(baseline: newSinceBaseline, messages: list)
+    }
+
+    private func setAwayFromBottom(_ away: Bool) {
+        guard away != awayFromBottom else { return }
+        newSinceBaseline = away ? Set(list.map(\.id)) : nil
+        if reduceMotion {
+            awayFromBottom = away
+        } else {
+            withAnimation(.easeOut(duration: 0.15)) { awayFromBottom = away }
+        }
+    }
+
+    private func jumpToLatest(proxy: ScrollViewProxy) {
+        jumpLatestFeedbackSeq += 1
+        let seq = jumpLatestFeedbackSeq
+        let targetBot = botId
+        newSinceBaseline = Set(list.map(\.id))
+        proxy.scrollTo("bottom", anchor: .bottom)
+        // LazyVStack 从远处跳回底部时首帧只能估算未实例化气泡高度，落定后再校一次贴底。
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(220))
+            guard botId == targetBot, jumpLatestFeedbackSeq == seq else { return }
+            proxy.scrollTo("bottom", anchor: .bottom)
+        }
+    }
+
+    private var shouldFollowBottom: Bool {
+        ChatSearchLogic.shouldAutoFollow(awayFromBottom: awayFromBottom, forced: Date() < followUntil)
+    }
+
+    private func followBottom(_ proxy: ScrollViewProxy) {
+        guard shouldFollowBottom else { return }
+        withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+    }
 }
+
+extension ChatMessage: ChatSearchMessage {}

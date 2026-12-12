@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   ActiveDesktopTarget,
   BotStatus,
@@ -19,6 +19,7 @@ import type {
 } from '../types';
 import { uploadBotAttachment } from '../lib/api';
 import { orderMessagesForDisplay } from '../lib/chatTimeline';
+import { countNewSince } from '../lib/chatSearch';
 import { clampPermissionMode, resolveHarnessPermissionModes } from '../lib/composerModel';
 import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../lib/contextStats';
 import type { HashRouteScrollRequest } from '../lib/hashRoute';
@@ -39,6 +40,7 @@ import { ChatComposer } from './chat/ChatComposer';
 import type { BotRuntimePatch } from './chat/ChatSettingsPopover';
 import { ChatHeader } from './chat/ChatHeader';
 import { ChatMessageList, type TimelineEntry } from './chat/ChatMessageList';
+import { ChatSearchBar } from './chat/ChatSearchBar';
 import { TaskStrip } from './chat/TaskStrip';
 import { isImageMedia, formatFileSize, MessageAttachments } from './chat/MessageAttachments';
 import { useChatAutocomplete } from './chat/useChatAutocomplete';
@@ -201,6 +203,30 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const activeBotIdRef = useRef<string | undefined>(activeBot?.id);
   const prevScrolledBotIdRef = useRef<string | undefined>(undefined);
   const mountedRef = useRef(true);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [jumpRequest, setJumpRequest] = useState<{ id: string; seq: number } | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const [awayFromBottom, setAwayFromBottom] = useState(false);
+  const awayBaselineRef = useRef<Set<string> | null>(null);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const canSearch = !inDesktopSidebar && Boolean(activeBot);
+
+  const openSearch = useCallback(() => {
+    setSearchOpen(true);
+    window.requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    });
+  }, []);
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false);
+    setSearchQuery('');
+  }, []);
+  const jumpToMessage = useCallback((id: string) => {
+    setJumpRequest((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
 
   attachmentsRef.current = attachments;
   activeBotIdRef.current = activeBot?.id;
@@ -230,7 +256,61 @@ export const ChatView: React.FC<ChatViewProps> = ({
       });
       return [];
     });
+    setSearchOpen(false);
+    setSearchQuery('');
+    setJumpRequest(null);
+    setAwayFromBottom(false);
+    awayBaselineRef.current = null;
   }, [activeBot?.id]);
+
+  useEffect(() => {
+    if (hidden || !canSearch || deskOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'f') return;
+      if (document.querySelector('.dlg-wrap.open, .img-lightbox, .panel.open')) return;
+      e.preventDefault();
+      openSearch();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [hidden, canSearch, deskOpen, openSearch]);
+
+  useEffect(() => {
+    const sc = scrollRef.current;
+    if (!sc) return;
+    const onScroll = () => {
+      const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+      const farThreshold = Math.max(240, sc.clientHeight * 0.8);
+      if (dist > farThreshold) {
+        if (!awayBaselineRef.current) {
+          awayBaselineRef.current = new Set(messagesRef.current.map((m) => m.id));
+          setAwayFromBottom(true);
+        }
+      } else if (dist < 160 && awayBaselineRef.current) {
+        awayBaselineRef.current = null;
+        setAwayFromBottom(false);
+      }
+    };
+    sc.addEventListener('scroll', onScroll, { passive: true });
+    return () => sc.removeEventListener('scroll', onScroll);
+  }, []);
+
+  const newSinceAway = useMemo(
+    () => (awayFromBottom ? countNewSince(awayBaselineRef.current, messages) : 0),
+    [awayFromBottom, messages]
+  );
+
+  const jumpToLatest = () => {
+    const sc = scrollRef.current;
+    if (!sc) return;
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const far = sc.scrollHeight - sc.scrollTop - sc.clientHeight > sc.clientHeight * 3;
+    if (typeof sc.scrollTo === 'function') {
+      sc.scrollTo({ top: sc.scrollHeight, behavior: reduce || far ? 'auto' : 'smooth' });
+    } else {
+      sc.scrollTop = sc.scrollHeight;
+    }
+  };
 
   useEffect(() => {
     const clearDrag = () => {
@@ -624,7 +704,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
         onOpenDetail={onOpenDetail}
         onSelectBot={onSelectBot}
         onCloseDesktopChat={onCloseDesktopChat}
+        searchOpen={searchOpen}
+        onToggleSearch={canSearch ? (searchOpen ? closeSearch : openSearch) : undefined}
       />
+
+      {canSearch && searchOpen && activeBot && (
+        <ChatSearchBar
+          lang={lang}
+          bots={bots}
+          activeBot={activeBot}
+          messages={messages}
+          inputRef={searchInputRef}
+          onQueryChange={setSearchQuery}
+          onJump={jumpToMessage}
+          onClose={closeSearch}
+        />
+      )}
 
       <div className="main-split">
         <div
@@ -678,7 +773,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onPreviewImage={setPreviewImg}
             onReplyApproval={onReplyApproval}
             onReplyQuestion={onReplyQuestion}
+            jumpRequest={jumpRequest}
+            searchQuery={searchOpen ? searchQuery : ''}
           />
+
+          {awayFromBottom && activeBot && (
+            <button
+              type="button"
+              className="jump-latest"
+              aria-label={newSinceAway > 0 ? t('jumpToLatestNew', { count: newSinceAway }) : t('jumpToLatest')}
+              title={t('jumpToLatest')}
+              onClick={jumpToLatest}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M12 5v14M6 13l6 6 6-6" />
+              </svg>
+              {newSinceAway > 0 && (
+                <span className="jump-latest-badge">{newSinceAway > 99 ? '99+' : newSinceAway}</span>
+              )}
+            </button>
+          )}
 
           <ChatComposer
             topDock={
