@@ -689,6 +689,31 @@ struct HubLoadingLabel<Label: View>: View {
     }
 }
 
+private struct HubProminentForegroundModifier: ViewModifier {
+    @Environment(\.palette) private var p
+    @Environment(\.isEnabled) private var isEnabled
+    #if os(macOS)
+    @Environment(\.controlActiveState) private var controlActiveState
+    #endif
+    var disabled: Bool = false
+
+    func body(content: Content) -> some View {
+        let off = disabled || !isEnabled
+        #if os(macOS)
+        let fg: Color = off ? p.mute : (controlActiveState == .inactive ? p.text : p.card)
+        #else
+        let fg: Color = off ? p.mute : p.card
+        #endif
+        content.foregroundStyle(fg)
+    }
+}
+
+extension View {
+    func hubProminentForeground(disabled: Bool = false) -> some View {
+        modifier(HubProminentForegroundModifier(disabled: disabled))
+    }
+}
+
 struct HubPrimaryButtonStyle: ButtonStyle {
     @Environment(\.palette) private var p
     @Environment(\.isEnabled) private var isEnabled

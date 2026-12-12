@@ -410,11 +410,13 @@ struct BotTasksSection: View {
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             .background(cardFill, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
-        .task(id: "\(botId)-\(isActive)") {
-            guard isActive else { return }
+        .onChange(of: botId) { _, _ in
             showAll = false
+        }
+        .task(id: "\(botId)-\(isActive)-\(hub.isConnected)") {
+            guard isActive, hub.isConnected else { return }
             try? await Task.sleep(for: .milliseconds(280))
-            guard !Task.isCancelled, isActive else { return }
+            guard !Task.isCancelled, isActive, hub.isConnected else { return }
             await reload()
         }
     }

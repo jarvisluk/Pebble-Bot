@@ -298,21 +298,32 @@ func (a *Agent) buildHelloPayload(ctx context.Context) WSHelloPayload {
 		harnesses = a.probeLocalHarnesses(ctx)
 	}
 	workspaces := a.snapshotWorkspaces()
+	a.mu.Lock()
+	updSt := a.updateState
+	a.mu.Unlock()
+	target := a.nodeInstallTarget()
+	ver := strings.TrimSpace(a.versionOverride)
+	if ver == "" {
+		ver = protocol.AppVersion
+	}
 	return WSHelloPayload{
-		ID:                a.nodeID,
-		Name:              name,
-		OS:                runtime.GOOS,
-		Arch:              runtime.GOARCH,
-		Hostname:          a.hostname,
-		HomeDir:           a.homeDir,
-		Permissions:       perms,
-		ProtocolVersion:   protocol.CurrentProtocol,
-		Capabilities:      a.capabilities(),
-		Version:           protocol.AppVersion,
-		Harnesses:         harnesses,
-		Workspaces:        workspaces,
-		MaxPermissionMode: a.snapshotMaxPermissionMode(),
-		ActiveTaskIDs:     a.activeTaskIDs(),
+		ID:                  a.nodeID,
+		Name:                name,
+		OS:                  runtime.GOOS,
+		Arch:                runtime.GOARCH,
+		Hostname:            a.hostname,
+		HomeDir:             a.homeDir,
+		Permissions:         perms,
+		ProtocolVersion:     protocol.CurrentProtocol,
+		Capabilities:        a.capabilities(),
+		Version:             ver,
+		InstallKind:         target.Kind,
+		SelfUpdateSupported: target.Supported,
+		UpdateState:         updSt,
+		Harnesses:           harnesses,
+		Workspaces:          workspaces,
+		MaxPermissionMode:   a.snapshotMaxPermissionMode(),
+		ActiveTaskIDs:       a.activeTaskIDs(),
 	}
 }
 

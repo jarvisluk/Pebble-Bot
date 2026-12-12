@@ -18,6 +18,7 @@ struct DesktopHostSnapshot: Codable, Equatable {
     var nodeError: String = ""
     var nodeId: String = ""
     var nodeName: String = ""
+    var hostId: String? = nil
     var nodePerms: [String] = []
     var canFailover: Bool = false
     var canFailback: Bool = false
@@ -260,6 +261,7 @@ final class DesktopHostManager {
         guard let data = try? await controlRequest("/control/status"),
               let snap = try? JSONDecoder().decode(DesktopHostSnapshot.self, from: data) else { return }
         snapshot = snap
+        PlatformDesktopIdentityStore.shared.update(hostId: snap.hostId ?? "", nodeId: snap.nodeId)
     }
 
     func startLocal() async {
@@ -411,6 +413,7 @@ final class DesktopHostManager {
                                let snap = try? JSONDecoder().decode(DesktopHostSnapshot.self, from: data) {
                                 await MainActor.run { [weak self] in
                                     self?.snapshot = snap
+                                    PlatformDesktopIdentityStore.shared.update(hostId: snap.hostId ?? "", nodeId: snap.nodeId)
                                 }
                             } else if event == "open_url", let data = joined.data(using: .utf8),
                                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: String],

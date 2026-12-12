@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -20,13 +21,29 @@ import (
 )
 
 func (s *HTTPServer) nodes() *node.Registry {
+	var reg *node.Registry
 	if s.hub != nil && s.hub.Nodes() != nil {
-		return s.hub.Nodes()
+		reg = s.hub.Nodes()
+	} else {
+		s.nodesOnce.Do(func() {
+			s.fallbackNodes = node.NewRegistry(nil)
+		})
+		reg = s.fallbackNodes
 	}
-	s.nodesOnce.Do(func() {
-		s.fallbackNodes = node.NewRegistry(nil)
+	reg.SetUpdateOfferProvider(func() node.NodeUpdateOffer {
+		mgr := s.updateManager()
+		target := mgr.InstallTarget()
+		return node.NodeUpdateOffer{
+			Version:             mgr.CurrentVersion(),
+			Commit:              protocol.BuildCommit,
+			OS:                  runtime.GOOS,
+			Arch:                runtime.GOARCH,
+			InstallKind:         target.Kind,
+			MinNodeVersion:      protocol.MinNodeVersion,
+			SelfBundleAvailable: target.Supported,
+		}
 	})
-	return s.fallbackNodes
+	return reg
 }
 
 func (s *HTTPServer) handleNodes(w http.ResponseWriter, _ *http.Request) {
@@ -374,6 +391,11 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 	}
 	res, resolvedID, err := s.nodes().Call(r.Context(), nodeID, req.Action, callArgs, timeout)
 	if err != nil {
+		var ue *protocol.UpgradeError
+		if errors.As(err, &ue) && ue != nil {
+			writeJSON(w, http.StatusUpgradeRequired, protocol.WriteErrorPayload(err))
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}

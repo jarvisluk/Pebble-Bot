@@ -349,7 +349,7 @@ enum DesktopV2ConformanceTests {
     }
 
     private static func runErrorMapperAndTargetResolverTests() {
-        let expected13: [(String, String)] = [
+        let expected14: [(String, String)] = [
             ("screen_recording_denied", "deskScreenRecordingDenied"),
             ("accessibility_denied", "deskAccessibilityDenied"),
             ("capture_stalled", "deskCaptureStalled"),
@@ -363,9 +363,10 @@ enum DesktopV2ConformanceTests {
             ("unsupported_slot", "deskUnsupportedSlot"),
             ("peer_view_disabled", "deskPeerViewDisabled"),
             ("peer_control_disabled", "deskPeerControlDisabled"),
+            ("self_control_blocked", "deskSelfControlBlocked"),
         ]
-        expectEqual(DesktopV2ErrorMapper.allErrorCodes.count, 13, "all 13 error codes defined")
-        for (code, key) in expected13 {
+        expectEqual(DesktopV2ErrorMapper.allErrorCodes.count, 14, "all 14 error codes defined")
+        for (code, key) in expected14 {
             expectEqual(DesktopV2ErrorMapper.i18nKey(for: code), key, "error code mapping: \(code)")
         }
 
@@ -382,6 +383,79 @@ enum DesktopV2ConformanceTests {
             DesktopTargetResolver.isLocal(target: "host:mac-1", targets: explicitRemote, selfHostId: "mac-1"),
             false,
             "explicit target descriptor local=false takes precedence"
+        )
+
+        expectTrue(DesktopTargetResolver.isVirtual("virtual:1"), "virtual:1 is virtual")
+        expectTrue(DesktopTargetResolver.isVirtual("host:mac-1:virtual:2"), "host virtual slot is virtual")
+        expectEqual(DesktopTargetResolver.isVirtual("local"), false, "local is physical")
+        expectTrue(DesktopTargetResolver.isLoopbackURL("http://127.0.0.1:3789"), "127.0.0.1 is loopback")
+        expectTrue(DesktopTargetResolver.isLoopbackURL("http://localhost:3789"), "localhost is loopback")
+        expectEqual(DesktopTargetResolver.isLoopbackURL("http://192.168.1.50:3789"), false, "LAN IP is not loopback")
+
+        expectTrue(
+            DesktopTargetResolver.isSelfControl(
+                target: "local",
+                selfHostId: "mac-1",
+                canHostLocalDesktop: true,
+                managedLocal: true
+            ),
+            "macOS local managed desktop is selfControl"
+        )
+        expectEqual(
+            DesktopTargetResolver.isSelfControl(
+                target: "local",
+                selfHostId: "mac-1",
+                canHostLocalDesktop: false,
+                managedLocal: false,
+                baseURL: "http://127.0.0.1:3789"
+            ),
+            false,
+            "iOS client viewing local desktop is not selfControl"
+        )
+        expectEqual(
+            DesktopTargetResolver.isSelfControl(
+                target: "virtual:1",
+                selfHostId: "mac-1",
+                canHostLocalDesktop: true,
+                managedLocal: true
+            ),
+            false,
+            "virtual screen slot is never selfControl"
+        )
+        expectTrue(
+            DesktopTargetResolver.isSelfControl(
+                target: "node-macbook",
+                selfHostId: "mac-mini",
+                canHostLocalDesktop: true,
+                managedLocal: false,
+                baseURL: "http://100.64.0.2:3789",
+                localClientNodeId: "node-macbook"
+            ),
+            "macOS remote mode targeting own node is selfControl"
+        )
+        expectTrue(
+            DesktopTargetResolver.isSelfControl(
+                target: "host:macbook-pro",
+                selfHostId: "mac-mini",
+                canHostLocalDesktop: true,
+                managedLocal: false,
+                baseURL: "http://100.64.0.2:3789",
+                localClientHostId: "macbook-pro"
+            ),
+            "macOS remote mode targeting own peer host is selfControl"
+        )
+        expectEqual(
+            DesktopTargetResolver.isSelfControl(
+                target: "local",
+                selfHostId: "mac-mini",
+                canHostLocalDesktop: true,
+                managedLocal: false,
+                baseURL: "http://100.64.0.2:3789",
+                localClientHostId: "macbook-pro",
+                localClientNodeId: "node-macbook"
+            ),
+            false,
+            "macOS remote mode targeting remote hub local screen is not selfControl"
         )
     }
 

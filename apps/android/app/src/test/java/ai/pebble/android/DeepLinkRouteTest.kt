@@ -430,6 +430,8 @@ class DeepLinkRouteTest {
             "models" to SettingsTab.MODELS,
             "context" to SettingsTab.CONTEXT,
             "memory" to SettingsTab.MEMORY,
+            "routines" to SettingsTab.ROUTINES,
+            "ROUTINES" to SettingsTab.ROUTINES,
             "desktop" to SettingsTab.DESKTOP,
             "projects" to SettingsTab.PROJECTS,
             "PROJECTS" to SettingsTab.PROJECTS,

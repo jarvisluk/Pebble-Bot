@@ -72,6 +72,7 @@ struct SettingsGeneralTab: View {
         let latest = st?.latest
         let checkedStr = formattedCheckedAt(st?.checkedAt)
         let autoCheck = st?.config.autoCheck ?? true
+        let autoFollowPeers = st?.config.autoFollowPeers ?? true
         let interval = st?.config.interval ?? "6h"
         let channel = st?.config.channel ?? "stable"
 
@@ -182,6 +183,12 @@ struct SettingsGeneralTab: View {
                 ))
                 .tint(p.sageInk)
 
+                Toggle(hub.t("updateAutoFollowPeers"), isOn: Binding(
+                    get: { autoFollowPeers },
+                    set: { next in Task { await hub.saveUpdateConfig(autoFollowPeers: next) } }
+                ))
+                .tint(p.sageInk)
+
                 if autoCheck {
                     HubMenuPicker(
                         title: hub.t("updateInterval"),
@@ -224,6 +231,9 @@ struct SettingsGeneralTab: View {
         }
         switch st.state {
         case "downloading":
+            if let peer = st.sourcePeer, !peer.isEmpty {
+                return hub.t("updateDownloadingFromPeer", ["version": ver, "peer": peer, "progress": st.progress ?? 0])
+            }
             return hub.t("updateDownloading", ["version": ver, "progress": st.progress ?? 0])
         case "verifying":
             return hub.t("updateVerifying", ["version": ver])
@@ -250,6 +260,8 @@ struct SettingsGeneralTab: View {
         case "self_update_unsupported": return hub.t("updateErrUnsupported")
         case "not_writable": return hub.t("updateErrNotWritable")
         case "asset_not_found": return hub.t("updateErrAssetNotFound")
+        case "bundle_incompatible": return hub.t("updateErrBundleIncompatible")
+        case "peer_unavailable": return hub.t("updateErrPeerUnavailable")
         case "checksum_mismatch": return hub.t("updateErrChecksum")
         case "verify_failed": return hub.t("updateErrVerify")
         case "drain_timeout": return hub.t("updateErrDrainTimeout")

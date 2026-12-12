@@ -202,7 +202,7 @@ struct RoutinesSection: View {
     }
 }
 
-private struct RoutineRunsSheet: View {
+struct RoutineRunsSheet: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
     @Environment(\.dismiss) private var dismiss

@@ -125,15 +125,15 @@ struct BotDetailView: View {
                 }
             }
         }
-        .task(id: "\(botId)-\(isPresented)") {
-            guard isPresented else { return }
+        .onChange(of: botId) { _, _ in
             selectedPreviewTarget = nil
+        }
+        .task(id: "\(botId)-\(isPresented)-\(hub.isConnected)") {
+            guard isPresented, hub.isConnected else { return }
             // 让原生 inspector 滑入动画先平滑落定，避免首帧并发网络与重绘抢占主线程。
             try? await Task.sleep(for: .milliseconds(280))
-            guard !Task.isCancelled, isPresented else { return }
-            if hub.isConnected {
-                _ = try? await hub.refreshDesktopTargets()
-            }
+            guard !Task.isCancelled, isPresented, hub.isConnected else { return }
+            _ = try? await hub.refreshDesktopTargets()
             _ = try? await hub.fetchRoutines(botId)
         }
         .task(id: "\(botId)-\(isPresented)-\(hub.isConnected)-\(windowVisible)-\(effectiveTarget)-viewer") {

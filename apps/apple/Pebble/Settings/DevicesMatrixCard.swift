@@ -100,15 +100,50 @@ struct DevicesMatrixCard: View {
         }
     }
 
+    private func isActiveUpdateState(_ state: String?) -> Bool {
+        guard let s = state else { return false }
+        return s == "downloading" || s == "verifying" || s == "waiting_idle" || s == "draining" || s == "restarting"
+    }
+
+    private func compatSummaryText(
+        compatStatus: String?,
+        compatReason: String?,
+        requiredVersion: String?,
+        fallbackMin: String?
+    ) -> String {
+        if compatStatus == "incompatible" {
+            let minVer = (requiredVersion?.isEmpty == false ? requiredVersion! : (fallbackMin ?? ""))
+            if compatReason == "local_version_too_old" {
+                return hub.t("devicesCompatIncompatibleLocal", ["min": minVer])
+            }
+            return hub.t("devicesCompatIncompatiblePeer", ["min": minVer])
+        }
+        if compatStatus == "outdated" {
+            return hub.t("devicesCompatOutdated")
+        }
+        return ""
+    }
+
     @ViewBuilder
     private func stateNoteView(_ st: ClusterStatus) -> some View {
         let unresolved = conflicts.filter { $0.status != "resolved" }
-        if st.offline == true || !unresolved.isEmpty {
+        let incompatibleCount =
+            st.hosts.filter { $0.compatStatus == "incompatible" }.count +
+            st.nodes.filter { $0.compatStatus == "incompatible" }.count
+        if st.offline == true || !unresolved.isEmpty || incompatibleCount > 0 {
             VStack(alignment: .leading, spacing: 8) {
                 if st.offline == true {
                     HStack(spacing: 8) {
                         Circle().fill(p.busy).frame(width: 7, height: 7)
                         Text(hub.t("devicesRunningOffline"))
+                            .font(AppFont.font(.secondary))
+                            .foregroundStyle(p.text)
+                    }
+                }
+                if incompatibleCount > 0 {
+                    HStack(spacing: 8) {
+                        Circle().fill(p.danger).frame(width: 7, height: 7)
+                        Text(hub.t("devicesCompatBanner", ["n": "\(incompatibleCount)"]))
                             .font(AppFont.font(.secondary))
                             .foregroundStyle(p.text)
                     }
@@ -209,9 +244,28 @@ struct DevicesMatrixCard: View {
                                     .font(AppFont.font(.body, weight: .semibold))
                                     .foregroundStyle(p.text)
                                     .lineLimit(1)
-                                Text(!host.online ? hub.t("devicesOfflineHost") : (isActive ? hub.t("devicesActiveHost") : hub.t("devicesStandbyHost")))
+                                let baseRole = !host.online ? hub.t("devicesOfflineHost") : (isActive ? hub.t("devicesActiveHost") : hub.t("devicesStandbyHost"))
+                                let verTag = (host.version?.isEmpty == false) ? "v\(host.version!)" : ""
+                                let compatTxt = compatSummaryText(
+                                    compatStatus: host.compatStatus,
+                                    compatReason: host.compatReason,
+                                    requiredVersion: host.requiredVersion,
+                                    fallbackMin: st.minPeerVersion
+                                )
+                                let hostSub: String = {
+                                    if host.compatStatus == "incompatible" {
+                                        return [verTag, compatTxt].filter { !$0.isEmpty }.joined(separator: " · ")
+                                    }
+                                    if isActiveUpdateState(host.updateState) {
+                                        return [verTag, hub.t("devicesUpdatingState")].filter { !$0.isEmpty }.joined(separator: " · ")
+                                    }
+                                    return [baseRole, verTag, host.compatStatus == "outdated" ? compatTxt : ""]
+                                        .filter { !$0.isEmpty }
+                                        .joined(separator: " · ")
+                                }()
+                                Text(hostSub)
                                     .font(AppFont.font(.caption))
-                                    .foregroundStyle(p.mute)
+                                    .foregroundStyle(host.compatStatus == "incompatible" ? p.danger : p.mute)
                                     .lineLimit(1)
                             }
                             Spacer(minLength: 4)
@@ -287,9 +341,28 @@ struct DevicesMatrixCard: View {
                                     .font(AppFont.font(.body, weight: .semibold))
                                     .foregroundStyle(p.text)
                                     .lineLimit(1)
-                                Text(node.online ? ([node.os, node.arch].compactMap { $0 }.joined(separator: " · ")) : hub.t("devicesOfflineHost"))
+                                let verTag = (node.version?.isEmpty == false) ? "v\(node.version!)" : ""
+                                let nodeSub: String = {
+                                    if !node.online {
+                                        return hub.t("devicesOfflineHost")
+                                    }
+                                    if node.compatStatus == "incompatible" {
+                                        let minVer = (node.requiredVersion?.isEmpty == false ? node.requiredVersion! : (st.minNodeVersion ?? ""))
+                                        return [verTag, hub.t("devicesCompatIncompatiblePeer", ["min": minVer])]
+                                            .filter { !$0.isEmpty }
+                                            .joined(separator: " · ")
+                                    }
+                                    if isActiveUpdateState(node.updateState) {
+                                        return [verTag, hub.t("devicesUpdatingState")].filter { !$0.isEmpty }.joined(separator: " · ")
+                                    }
+                                    let plat = [node.os, node.arch].compactMap { $0 }.joined(separator: " · ")
+                                    return [plat, verTag, node.compatStatus == "outdated" ? hub.t("devicesCompatOutdated") : ""]
+                                        .filter { !$0.isEmpty }
+                                        .joined(separator: " · ")
+                                }()
+                                Text(nodeSub)
                                     .font(AppFont.font(.caption))
-                                    .foregroundStyle(p.mute)
+                                    .foregroundStyle(node.compatStatus == "incompatible" ? p.danger : p.mute)
                                     .lineLimit(1)
                             }
                             Spacer(minLength: 4)
@@ -347,6 +420,27 @@ struct DevicesMatrixCard: View {
                             .foregroundStyle(p.text)
                     }
 
+                    if (host.version?.isEmpty == false) || host.compatStatus == "incompatible" || isActiveUpdateState(host.updateState) {
+                        let verTag = (host.version?.isEmpty == false) ? "v\(host.version!)" : ""
+                        let extra = isActiveUpdateState(host.updateState)
+                            ? hub.t("devicesUpdatingState")
+                            : compatSummaryText(
+                                compatStatus: host.compatStatus,
+                                compatReason: host.compatReason,
+                                requiredVersion: host.requiredVersion,
+                                fallbackMin: status?.minPeerVersion
+                            )
+                        let verLine = [verTag, extra].filter { !$0.isEmpty }.joined(separator: " · ")
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(hub.t("devicesVersion"))
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .foregroundStyle(p.mute)
+                            Text(verLine.isEmpty ? "—" : verLine)
+                                .font(AppFont.font(.body))
+                                .foregroundStyle(host.compatStatus == "incompatible" ? p.danger : p.text)
+                        }
+                    }
+
                     if let st = status, st.hosts.count > 1,
                        let idx = st.hosts.firstIndex(where: { $0.hostId == host.hostId })
                     {
@@ -365,6 +459,16 @@ struct DevicesMatrixCard: View {
                         }
                     }
 
+                    let selfHost = status?.hosts.first(where: { $0.isSelf })
+                    let selfVer = (status?.version?.isEmpty == false ? status?.version : selfHost?.version) ?? ""
+                    let selfCanUpdate = selfHost?.selfBundleSupported ?? hub.updateStatus?.selfUpdateSupported ?? false
+                    let canPullFromPeer = !host.isSelf
+                        && host.online
+                        && selfCanUpdate
+                        && (host.version?.isEmpty == false)
+                        && !selfVer.isEmpty
+                        && isSemVerNewer(host.version!, than: selfVer)
+
                     HStack(spacing: 10) {
                         Button(hub.t("devicesOpenDesktop")) {
                             let target = host.isSelf ? "local" : "host:\(host.hostId)"
@@ -372,6 +476,14 @@ struct DevicesMatrixCard: View {
                             router.openDesktop(target)
                         }
                         .buttonStyle(.borderedProminent)
+
+                        if canPullFromPeer, let peerVer = host.version {
+                            Button(hub.t("devicesPullUpdateFromPeer", ["version": peerVer])) {
+                                Task { await pullUpdateFromHost(host) }
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(busy)
+                        }
 
                         if !host.isSelf {
                             Button(hub.t("devicesRemoveHost"), role: .destructive) {
@@ -391,6 +503,31 @@ struct DevicesMatrixCard: View {
         HubSheetScaffold(title: node.displayName, onClose: { selectedNode = nil }) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    if (node.version?.isEmpty == false) || node.compatStatus == "incompatible" || isActiveUpdateState(node.updateState) {
+                        let verTag = (node.version?.isEmpty == false) ? "v\(node.version!)" : ""
+                        let extra: String = {
+                            if isActiveUpdateState(node.updateState) {
+                                return hub.t("devicesUpdatingState")
+                            }
+                            if node.compatStatus == "incompatible" {
+                                let minVer = (node.requiredVersion?.isEmpty == false ? node.requiredVersion! : (status?.minNodeVersion ?? ""))
+                                return hub.t("devicesCompatIncompatiblePeer", ["min": minVer])
+                            }
+                            if node.compatStatus == "outdated" {
+                                return hub.t("devicesCompatOutdated")
+                            }
+                            return ""
+                        }()
+                        let verLine = [verTag, extra].filter { !$0.isEmpty }.joined(separator: " · ")
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(hub.t("devicesVersion"))
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .foregroundStyle(p.mute)
+                            Text(verLine.isEmpty ? "—" : verLine)
+                                .font(AppFont.font(.body))
+                                .foregroundStyle(node.compatStatus == "incompatible" ? p.danger : p.text)
+                        }
+                    }
                     if let perms = node.permissions, !perms.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(hub.t("devicesPermissions"))
@@ -407,7 +544,7 @@ struct DevicesMatrixCard: View {
                             }
                         }
                     }
-                    if node.online && (node.permissions ?? []).contains("desktop") {
+                    if node.online && node.compatStatus != "incompatible" && (node.permissions ?? []).contains("desktop") {
                         Button(hub.t("devicesOpenDesktop")) {
                             selectedNode = nil
                             router.openDesktop(node.id)
@@ -537,6 +674,21 @@ struct DevicesMatrixCard: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    private func pullUpdateFromHost(_ host: ClusterHostView) async {
+        busy = true
+        defer { busy = false }
+        await hub.applyUpdate(fromPeer: host.hostId)
+        if let st = hub.updateStatus, st.state == "error" {
+            self.error = st.error ?? hub.t("updateErrApply")
+            return
+        }
+        saved = hub.t("devicesPullUpdateStarted", [
+            "version": host.version ?? "",
+            "host": host.name,
+        ])
+        await refresh()
     }
 
     private func resolveConflict(_ id: String, action: String) async {

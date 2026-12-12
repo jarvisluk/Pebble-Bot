@@ -21,6 +21,7 @@ import { MemoryTab } from './MemoryTab';
 import { ModelsTab } from './ModelsTab';
 import { NetworkTab } from './NetworkTab';
 import { ProjectsTab } from './ProjectsTab';
+import { RoutinesTab } from './RoutinesTab';
 import type { CacheProbeEvent } from './CacheWindowsCard';
 
 interface SettingsViewProps {
@@ -42,6 +43,7 @@ interface SettingsViewProps {
   nodesFromEvents: NodeInfo[] | null;
   clusterRefreshSeq?: number;
   projectRefreshSeq?: number;
+  routineRefreshSeq?: number;
   cacheProbeEvent: CacheProbeEvent | null;
   localEmbedEvent: LocalEmbedStatusEvent | null;
   lang: ResolvedLang;
@@ -53,7 +55,7 @@ interface SettingsViewProps {
   onCheckUpdates: () => Promise<void>;
   onApplyUpdate: () => Promise<void>;
   onCancelUpdate: () => Promise<void>;
-  onSaveUpdateConfig: (patch: { autoCheck?: boolean; interval?: string; channel?: string }) => Promise<void>;
+  onSaveUpdateConfig: (patch: { autoCheck?: boolean; autoFollowPeers?: boolean; interval?: string; channel?: string }) => Promise<void>;
   onToast: (msg: string) => void;
   onConfirm: (opts: ConfirmOptions) => void;
   onSettingsUpdated: (s: SettingsData) => void;
@@ -62,6 +64,7 @@ interface SettingsViewProps {
   onLoadModels: (harness: string, force?: boolean) => Promise<string[]>;
   onResetModels: () => void;
   onOpenDesktopTarget: (target: string) => void;
+  onInspectTask?: (botId: string, taskId: string) => void;
   onClusterJoined?: () => Promise<void> | void;
   onReopenUnbox: () => void;
   onDirtyChange?: (dirty: boolean) => void;
@@ -88,6 +91,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   nodesFromEvents,
   clusterRefreshSeq = 0,
   projectRefreshSeq = 0,
+  routineRefreshSeq = 0,
   cacheProbeEvent,
   localEmbedEvent,
   lang,
@@ -108,6 +112,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onLoadModels,
   onResetModels,
   onOpenDesktopTarget,
+  onInspectTask,
   onClusterJoined,
   onReopenUnbox,
   onDirtyChange,
@@ -183,17 +188,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const titleKey =
     tab === 'projects'
       ? 'tabProjects'
-      : tab === 'remote'
-        ? 'tabRemote'
-        : tab === 'desktop'
-          ? 'tabDesktop'
-          : tab === 'memory'
-            ? 'tabMemory'
-            : tab === 'context'
-              ? 'tabContext'
-              : tab === 'general'
-                ? 'tabGeneral'
-                : 'tabModels';
+      : tab === 'routines'
+        ? 'tabRoutines'
+        : tab === 'remote'
+          ? 'tabRemote'
+          : tab === 'desktop'
+            ? 'tabDesktop'
+            : tab === 'memory'
+              ? 'tabMemory'
+              : tab === 'context'
+                ? 'tabContext'
+                : tab === 'general'
+                  ? 'tabGeneral'
+                  : 'tabModels';
 
   const activePane = !hidden;
 
@@ -312,6 +319,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onDirtyChange={setMemoryDirty}
               saveRef={memorySaveRef}
               resetRef={memoryResetRef}
+            />
+          )}
+          {tab === 'routines' && (
+            <RoutinesTab
+              active={activePane}
+              bots={bots}
+              routineRefreshSeq={routineRefreshSeq}
+              lang={lang}
+              onToast={onToast}
+              onConfirm={onConfirm}
+              onInspectTask={onInspectTask}
             />
           )}
           {tab === 'desktop' && (

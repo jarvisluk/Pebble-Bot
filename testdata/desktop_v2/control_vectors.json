@@ -521,6 +521,13 @@
       "i18nKey": "deskPeerControlDisabled",
       "retryable": false,
       "defaultEnglishMessage": "Peer desktop control is disabled on this host."
+    },
+    {
+      "code": "self_control_blocked",
+      "producer": "server",
+      "i18nKey": "deskSelfControlBlocked",
+      "retryable": false,
+      "defaultEnglishMessage": "This screen controls this device. Direct display is blocked to prevent a mouse lockup loop."
     }
   ]
 }

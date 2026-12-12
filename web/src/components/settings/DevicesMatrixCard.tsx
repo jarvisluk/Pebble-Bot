@@ -8,9 +8,69 @@ import type {
   ResolvedLang,
   SyncConflictDetail,
 } from '../../types';
-import { api } from '../../lib/api';
+import { api, applyUpdate } from '../../lib/api';
 import { translate } from '../../lib/i18n';
 import { ClusterJoinModal } from './ClusterJoinModal';
+
+function isSemVerNewer(candidate?: string, current?: string): boolean {
+  const parse = (raw?: string): [number, number, number, string[]] | null => {
+    let s = (raw || '').trim();
+    if (s.startsWith('v') || s.startsWith('V')) s = s.slice(1);
+    if (!s) return null;
+    const plus = s.indexOf('+');
+    if (plus >= 0) s = s.slice(0, plus);
+    let core = s;
+    let pre: string[] = [];
+    const dash = s.indexOf('-');
+    if (dash >= 0) {
+      core = s.slice(0, dash);
+      const p = s.slice(dash + 1);
+      if (!p) return null;
+      pre = p.split('.');
+      if (pre.some((part) => !part)) return null;
+    }
+    const nums = core.split('.');
+    if (nums.length !== 3) return null;
+    const maj = Number(nums[0]);
+    const min = Number(nums[1]);
+    const pat = Number(nums[2]);
+    if (!Number.isInteger(maj) || !Number.isInteger(min) || !Number.isInteger(pat) || maj < 0 || min < 0 || pat < 0) {
+      return null;
+    }
+    return [maj, min, pat, pre];
+  };
+  const a = parse(candidate);
+  const b = parse(current);
+  if (!a || !b) return false;
+  if (a[0] !== b[0]) return a[0] > b[0];
+  if (a[1] !== b[1]) return a[1] > b[1];
+  if (a[2] !== b[2]) return a[2] > b[2];
+  if (a[3].length === 0 && b[3].length === 0) return false;
+  if ((a[3].length === 0) !== (b[3].length === 0)) return a[3].length === 0;
+  const limit = Math.min(a[3].length, b[3].length);
+  for (let i = 0; i < limit; i++) {
+    const ai = a[3][i];
+    const bi = b[3][i];
+    if (ai === bi) continue;
+    const an = /^\d+$/.test(ai) ? Number(ai) : null;
+    const bn = /^\d+$/.test(bi) ? Number(bi) : null;
+    if (an !== null && bn !== null) return an > bn;
+    if (an !== null && bn === null) return false;
+    if (an === null && bn !== null) return true;
+    return ai > bi;
+  }
+  return a[3].length > b[3].length;
+}
+
+function isActiveUpdateState(state?: string): boolean {
+  return (
+    state === 'downloading' ||
+    state === 'verifying' ||
+    state === 'waiting_idle' ||
+    state === 'draining' ||
+    state === 'restarting'
+  );
+}
 
 interface DevicesMatrixCardProps {
   active: boolean;
@@ -286,13 +346,56 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
     }
   };
 
+  const pullUpdateFromHost = async (host: ClusterHostView) => {
+    setBusy(true);
+    try {
+      await applyUpdate({ fromPeer: host.hostId });
+      onToast(
+        t('devicesPullUpdateStarted', {
+          version: host.version || '',
+          host: host.name || host.hostId,
+        })
+      );
+      await refresh();
+    } catch (err) {
+      if (err instanceof Error && err.message !== 'unauthorized') {
+        onToast(err.message);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (!status) return null;
 
   const activeHostObj =
     status.hosts.find((h) => h.hostId === status.activeHostId) || status.hosts[0];
+  const selfHostObj = status.hosts.find((h) => h.isSelf);
+  const selfVersion = status.version || selfHostObj?.version || '';
+  const selfCanUpdate = Boolean(selfHostObj?.selfBundleSupported);
   const hasPeers = status.hosts.length > 1;
   const unresolvedCount = conflicts.filter((c) => c.status !== 'resolved').length;
-  const showStateBanner = Boolean(status.offline || unresolvedCount > 0);
+  const incompatibleCount =
+    status.hosts.filter((h) => h.compatStatus === 'incompatible').length +
+    status.nodes.filter((n) => n.compatStatus === 'incompatible').length;
+  const showStateBanner = Boolean(status.offline || unresolvedCount > 0 || incompatibleCount > 0);
+
+  const compatSummaryText = (
+    compatStatus?: string,
+    compatReason?: string,
+    requiredVersion?: string
+  ): string => {
+    if (compatStatus === 'incompatible') {
+      const min = requiredVersion || status.minPeerVersion || '';
+      return compatReason === 'local_version_too_old'
+        ? t('devicesCompatIncompatibleLocal', { min })
+        : t('devicesCompatIncompatiblePeer', { min });
+    }
+    if (compatStatus === 'outdated') {
+      return t('devicesCompatOutdated');
+    }
+    return '';
+  };
 
   return (
     <>
@@ -328,6 +431,12 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
               <div className="dev-state-row">
                 <span className="dev-state-dot busy" />
                 <span>{t('devicesRunningOffline')}</span>
+              </div>
+            )}
+            {incompatibleCount > 0 && (
+              <div className="dev-state-row">
+                <span className="dev-state-dot bad" />
+                <span>{t('devicesCompatBanner', { n: incompatibleCount })}</span>
               </div>
             )}
             {unresolvedCount > 0 && (
@@ -372,11 +481,25 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
               {status.hosts.map((host, idx) => {
                 const isActive = host.hostId === status.activeHostId;
                 const isSel = selected?.kind === 'host' && selected.host.hostId === host.hostId;
-                const subText = !host.online
+                const baseRoleText = !host.online
                   ? t('devicesOfflineHost')
                   : isActive
                     ? t('devicesActiveHost')
                     : t('devicesStandbyHost');
+                const verTag = host.version ? `v${host.version}` : '';
+                const hostCompatText = compatSummaryText(
+                  host.compatStatus,
+                  host.compatReason,
+                  host.requiredVersion
+                );
+                const subText =
+                  host.compatStatus === 'incompatible'
+                    ? [verTag, hostCompatText].filter(Boolean).join(' · ')
+                    : isActiveUpdateState(host.updateState)
+                      ? [verTag, t('devicesUpdatingState')].filter(Boolean).join(' · ')
+                      : [baseRoleText, verTag, host.compatStatus === 'outdated' ? hostCompatText : '']
+                          .filter(Boolean)
+                          .join(' · ');
                 return (
                   <div
                     key={host.hostId}
@@ -393,7 +516,7 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
                       <span className="dev-chip-rank">#{host.rank}</span>
                       <span className="dev-chip-txt">
                         <span className="dev-chip-name">{host.name}</span>
-                        <span className="dev-chip-sub">{subText}</span>
+                        <span className={`dev-chip-sub${host.compatStatus === 'incompatible' ? ' bad' : ''}`}>{subText}</span>
                       </span>
                       {isActive && <span className="dev-chip-port" aria-hidden="true" />}
                     </button>
@@ -435,6 +558,27 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
               ) : (
                 status.nodes.map((node) => {
                   const isSel = selected?.kind === 'node' && selected.node.id === node.id;
+                  const verTag = node.version ? `v${node.version}` : '';
+                  const nodeSub = !node.online
+                    ? t('devicesOfflineHost')
+                    : node.compatStatus === 'incompatible'
+                      ? [
+                          verTag,
+                          t('devicesCompatIncompatiblePeer', {
+                            min: node.requiredVersion || status.minNodeVersion || '',
+                          }),
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                      : isActiveUpdateState(node.updateState)
+                        ? [verTag, t('devicesUpdatingState')].filter(Boolean).join(' · ')
+                        : [
+                            [node.os, node.arch].filter(Boolean).join(' · ') || t('nodeConnected'),
+                            verTag,
+                            node.compatStatus === 'outdated' ? t('devicesCompatOutdated') : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ');
                   return (
                     <div
                       key={node.id}
@@ -450,11 +594,7 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
                       >
                         <span className="dev-chip-txt">
                           <span className="dev-chip-name">{node.name || node.id}</span>
-                          <span className="dev-chip-sub">
-                            {node.online
-                              ? [node.os, node.arch].filter(Boolean).join(' · ') || t('nodeConnected')
-                              : t('devicesOfflineHost')}
-                          </span>
+                          <span className={`dev-chip-sub${node.compatStatus === 'incompatible' ? ' bad' : ''}`}>{nodeSub}</span>
                         </span>
                       </button>
                     </div>
@@ -522,6 +662,25 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
                               : t('devicesStandbyHost')}
                         </div>
                       </div>
+                      {(selected.host.version || selected.host.compatStatus === 'incompatible' || isActiveUpdateState(selected.host.updateState)) && (
+                        <div className="dev-drawer-sec">
+                          <div className="dev-drawer-lbl">{t('devicesVersion')}</div>
+                          <div className="dev-drawer-val">
+                            {[
+                              selected.host.version ? `v${selected.host.version}` : '',
+                              isActiveUpdateState(selected.host.updateState)
+                                ? t('devicesUpdatingState')
+                                : compatSummaryText(
+                                    selected.host.compatStatus,
+                                    selected.host.compatReason,
+                                    selected.host.requiredVersion
+                                  ),
+                            ]
+                              .filter(Boolean)
+                              .join(' · ') || '—'}
+                          </div>
+                        </div>
+                      )}
                       <div className="dev-drawer-sec">
                         <div className="dev-drawer-lbl">{t('devicesPeerControl')}</div>
                         <div className="dev-drawer-val">
@@ -540,6 +699,20 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
                         >
                           {t('devicesOpenDesktop')}
                         </button>
+                        {!selected.host.isSelf &&
+                          selected.host.online &&
+                          selfCanUpdate &&
+                          selected.host.version &&
+                          isSemVerNewer(selected.host.version, selfVersion) && (
+                            <button
+                              type="button"
+                              className="btn"
+                              disabled={busy}
+                              onClick={() => void pullUpdateFromHost(selected.host)}
+                            >
+                              {t('devicesPullUpdateFromPeer', { version: selected.host.version })}
+                            </button>
+                          )}
                         {!selected.host.isSelf && (
                           <button
                             type="button"
@@ -554,6 +727,27 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
                     </>
                   ) : (
                     <>
+                      {(selected.node.version || selected.node.compatStatus === 'incompatible' || isActiveUpdateState(selected.node.updateState)) && (
+                        <div className="dev-drawer-sec">
+                          <div className="dev-drawer-lbl">{t('devicesVersion')}</div>
+                          <div className="dev-drawer-val">
+                            {[
+                              selected.node.version ? `v${selected.node.version}` : '',
+                              isActiveUpdateState(selected.node.updateState)
+                                ? t('devicesUpdatingState')
+                                : selected.node.compatStatus === 'incompatible'
+                                  ? t('devicesCompatIncompatiblePeer', {
+                                      min: selected.node.requiredVersion || status.minNodeVersion || '',
+                                    })
+                                  : selected.node.compatStatus === 'outdated'
+                                    ? t('devicesCompatOutdated')
+                                    : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ') || '—'}
+                          </div>
+                        </div>
+                      )}
                       <div className="dev-drawer-sec">
                         <div className="dev-drawer-lbl">{t('devicesPermissions')}</div>
                         <div className="dev-drawer-pills">
@@ -574,21 +768,23 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
                           ))}
                         </div>
                       )}
-                      {selected.node.online && (selected.node.permissions || []).includes('desktop') && (
-                        <div className="dev-drawer-acts">
-                          <button
-                            type="button"
-                            className="btn go"
-                            onClick={() => {
-                              const target = selected.node.id;
-                              setSelectedKey(null);
-                              onOpenDesktopTarget(target);
-                            }}
-                          >
-                            {t('devicesOpenDesktop')}
-                          </button>
-                        </div>
-                      )}
+                      {selected.node.online &&
+                        selected.node.compatStatus !== 'incompatible' &&
+                        (selected.node.permissions || []).includes('desktop') && (
+                          <div className="dev-drawer-acts">
+                            <button
+                              type="button"
+                              className="btn go"
+                              onClick={() => {
+                                const target = selected.node.id;
+                                setSelectedKey(null);
+                                onOpenDesktopTarget(target);
+                              }}
+                            >
+                              {t('devicesOpenDesktop')}
+                            </button>
+                          </div>
+                        )}
                     </>
                   )}
                 </div>

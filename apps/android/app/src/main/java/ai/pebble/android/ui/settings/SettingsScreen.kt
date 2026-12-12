@@ -62,7 +62,7 @@ import kotlinx.coroutines.launch
 
 enum class SettingsGroup(val titleKey: String, val tabs: List<SettingsTab>) {
     APP("settingsGroupApp", listOf(SettingsTab.GENERAL)),
-    HOST("settingsGroupHost", listOf(SettingsTab.MODELS, SettingsTab.CONTEXT, SettingsTab.MEMORY, SettingsTab.DESKTOP, SettingsTab.PROJECTS, SettingsTab.REMOTE)),
+    HOST("settingsGroupHost", listOf(SettingsTab.MODELS, SettingsTab.CONTEXT, SettingsTab.MEMORY, SettingsTab.ROUTINES, SettingsTab.DESKTOP, SettingsTab.PROJECTS, SettingsTab.REMOTE)),
 }
 
 enum class SettingsTab(val titleKey: String, @DrawableRes val icon: Int) {
@@ -70,6 +70,7 @@ enum class SettingsTab(val titleKey: String, @DrawableRes val icon: Int) {
     MODELS("tabModels", PebbleIcons.Memory),
     CONTEXT("tabContext", PebbleIcons.Tune),
     MEMORY("tabMemory", PebbleIcons.Psychology),
+    ROUTINES("tabRoutines", PebbleIcons.Schedule),
     DESKTOP("tabDesktop", PebbleIcons.DesktopWindows),
     PROJECTS("tabProjects", PebbleIcons.FolderShared),
     REMOTE("tabRemote", PebbleIcons.Devices),
@@ -440,6 +441,13 @@ fun SettingsDetailScreen(
                             onConfirm = { confirm = it },
                         )
                         SettingsTab.MEMORY -> MemorySettingsTab(
+                            store = store,
+                            router = router,
+                            onError = { error = it },
+                            onSaved = { saved = it },
+                            onConfirm = { confirm = it },
+                        )
+                        SettingsTab.ROUTINES -> RoutinesSettingsTab(
                             store = store,
                             router = router,
                             onError = { error = it },

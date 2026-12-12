@@ -26,6 +26,7 @@ import { translate } from '../lib/i18n';
 import {
   desktopErrorCodeToI18nKey,
   desktopStateToI18nKey,
+  isSelfControlDesktopTarget,
 } from './desktop/desktopV2Protocol';
 import { useDesktopControl } from './desktop/useDesktopControl';
 import { useDesktopInput } from './desktop/useDesktopInput';
@@ -49,6 +50,7 @@ interface DesktopStageProps {
   supportsWS?: boolean;
   supportsHEVC?: boolean;
   selfHostId?: string;
+  clientSameHost?: boolean;
   onUnsupportedCap?: (cap: string) => void;
   onFullscreenModeChange?: (mode: DesktopFullscreenMode) => void;
   onChangeTarget: (target: string) => void;
@@ -78,6 +80,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   supportsWS = true,
   supportsHEVC = true,
   selfHostId = '',
+  clientSameHost,
   onUnsupportedCap,
   onFullscreenModeChange,
   onChangeTarget,
@@ -108,6 +111,8 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   const [setupErr, setSetupErr] = useState('');
   const [installCmdHint, setInstallCmdHint] = useState('');
   const [supportsDisplayFs, setSupportsDisplayFs] = useState(false);
+  const [viewOnlyDialogOpen, setViewOnlyDialogOpen] = useState(false);
+  const [serverFlaggedSelfControl, setServerFlaggedSelfControl] = useState(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -153,8 +158,35 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     setSelectedWindowId('');
     selectedWindowIdRef.current = '';
     setSetupErr('');
+    setViewOnlyDialogOpen(false);
+    setServerFlaggedSelfControl(false);
     frameRef.current = null;
   }, [target]);
+
+  useEffect(() => {
+    if (!open) {
+      setViewOnlyDialogOpen(false);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!viewOnlyDialogOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setViewOnlyDialogOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [viewOnlyDialogOpen]);
+
+  const isSelfControlTarget =
+    serverFlaggedSelfControl ||
+    isSelfControlDesktopTarget(target, {
+      selfHostId,
+      clientSameHost,
+      targets,
+    });
 
   useEffect(() => {
     if (liveScreen && open && liveScreen.target === target) {
@@ -250,6 +282,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     mode,
     modeRef,
     stopStreams,
+    refreshTargets,
     refreshWindows,
     startStream,
     manualRetry,
@@ -267,6 +300,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     supportsWS,
     supportsHEVC,
     selfHostId,
+    viewOnly: isSelfControlTarget,
     openRef,
     targetRef,
     selectedWindowIdRef,
@@ -317,6 +351,20 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     return () => window.clearTimeout(timer);
   }, [control.inputError, control.clearInputError]);
 
+  useEffect(() => {
+    if (control.selfControl || session.errorCode === 'self_control_blocked') {
+      setServerFlaggedSelfControl(true);
+    }
+  }, [control.selfControl, session.errorCode]);
+
+  const inputReadOnly = isSelfControlTarget || !control.inputEnabled;
+
+  useEffect(() => {
+    if (inputReadOnly && typePopOpen) {
+      setTypePopOpen(false);
+    }
+  }, [inputReadOnly, typePopOpen]);
+
   const { sendInput, mediaHandlers } = useDesktopInput({
     mode,
     openRef,
@@ -334,8 +382,20 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     wheelAccRef,
     wheelTimerRef,
     control,
-    isV2ControlActive: control.connected,
+    isV2ControlActive: control.connected && !inputReadOnly,
+    readOnly: inputReadOnly,
   });
+
+  const otherTargets = targets.filter(
+    (tr) =>
+      tr.id !== target &&
+      !isSelfControlDesktopTarget(tr.id, {
+        selfHostId,
+        clientSameHost,
+        targets,
+      })
+  );
+  const firstOtherTarget = otherTargets[0] || null;
 
   const activeTakeover = takeovers.find((to) => to.target === target) || null;
   const effectiveRtt = rtt || control.controlRttMs;
@@ -372,12 +432,13 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
           : 'd-dot';
 
   const statusLabel = (() => {
+    const prefix = isSelfControlTarget ? `${t('deskSelfControlViewOnlyBadge')} · ` : '';
     switch (session.state) {
       case 'streaming':
-        return `${codecBadge} · ${fps || 0} fps`;
+        return `${prefix}${codecBadge} · ${fps || 0} fps`;
       case 'degraded_polling':
         return hasRenderedFrame
-          ? t('deskFrameModeLabel', { fps: fps || 0 })
+          ? `${prefix}${t('deskFrameModeLabel', { fps: fps || 0 })}`
           : t('deskConnectingShort');
       case 'reconnecting':
         return t('deskStateReconnecting');
@@ -447,11 +508,13 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   })();
 
   const showAccessibilityBanner =
+    !isSelfControlTarget &&
     (control.accessibilityDenied || hostStatus?.accessibility === 'denied') &&
     !control.accessibilityDismissed &&
     session.state !== 'blocked_permission';
 
   const transientInputError =
+    !isSelfControlTarget &&
     control.inputError &&
     control.inputError.code !== 'accessibility_denied' &&
     control.inputError.code !== 'screen_recording_denied' &&
@@ -524,11 +587,23 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
           <canvas
             ref={canvasRef}
             id="deskCanvas"
-            className={`desk-media${showDimmedCanvas ? ' dimmed' : ''}`}
-            tabIndex={0}
+            className={`desk-media${showDimmedCanvas ? ' dimmed' : ''}${inputReadOnly ? ' readonly' : ''}`}
+            tabIndex={inputReadOnly ? -1 : 0}
             data-desk-stage=""
             hidden={isWebRtcActive}
-            {...mediaHandlers}
+            {...(inputReadOnly
+              ? {
+                  onClick: () => {
+                    if (isSelfControlTarget) setViewOnlyDialogOpen(true);
+                  },
+                  onContextMenu: (e) => {
+                    if (isSelfControlTarget) {
+                      e.preventDefault();
+                      setViewOnlyDialogOpen(true);
+                    }
+                  },
+                }
+              : mediaHandlers)}
           />
         </div>
 
@@ -665,11 +740,19 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
                     onChangeTarget(e.target.value);
                   }}
                 >
-                  {targets.map((tr) => (
-                    <option key={tr.id} value={tr.id}>
-                      {tr.id === 'local' ? t('localDesktopName') : tr.name}
-                    </option>
-                  ))}
+                  {targets.map((tr) => {
+                    const baseLabel = tr.id === 'local' ? t('localDesktopName') : tr.name;
+                    const isSelfOpt = isSelfControlDesktopTarget(tr.id, {
+                      selfHostId,
+                      clientSameHost,
+                      targets,
+                    });
+                    return (
+                      <option key={tr.id} value={tr.id}>
+                        {isSelfOpt ? `${baseLabel} (${t('deskSelfControlViewOnlyBadge')})` : baseLabel}
+                      </option>
+                    );
+                  })}
                   {target && !targets.some((tr) => tr.id === target) && (
                     <option key={target} value={target}>
                       {target}
@@ -900,21 +983,23 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
             </button>
           </div>
           <div className="d-tools">
-            <button
-              type="button"
-              id="deskTypeBtn"
-              className={`d-btn${typePopOpen ? ' on' : ''}`}
-              title={t('textInput')}
-              onClick={() => {
-                setTypePopOpen((v) => {
-                  const next = !v;
-                  if (next) setTimeout(() => typeInRef.current?.focus(), 0);
-                  return next;
-                });
-              }}
-            >
-              Aa
-            </button>
+            {!inputReadOnly && (
+              <button
+                type="button"
+                id="deskTypeBtn"
+                className={`d-btn${typePopOpen ? ' on' : ''}`}
+                title={t('textInput')}
+                onClick={() => {
+                  setTypePopOpen((v) => {
+                    const next = !v;
+                    if (next) setTimeout(() => typeInRef.current?.focus(), 0);
+                    return next;
+                  });
+                }}
+              >
+                Aa
+              </button>
+            )}
             <button
               type="button"
               id="deskZoomBtn"
@@ -1033,6 +1118,55 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
           </div>
         </div>
       </div>
+
+      {viewOnlyDialogOpen && (
+        <div
+          id="deskViewOnlyDlg"
+          className="dlg-wrap open"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="deskViewOnlyTitle"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setViewOnlyDialogOpen(false);
+          }}
+        >
+          <div className="dlg sm">
+            <div className="dlg-h">
+              <div>
+                <h3 id="deskViewOnlyTitle">{t('deskSelfControlTitle')}</h3>
+              </div>
+            </div>
+            <div className="dlg-b">
+              <p id="deskViewOnlyText">{t('deskSelfControlDesc')}</p>
+            </div>
+            <div className="dlg-f">
+              {firstOtherTarget && (
+                <button
+                  type="button"
+                  id="deskSelfSwitchBtn"
+                  className="btn"
+                  onClick={() => {
+                    setViewOnlyDialogOpen(false);
+                    onChangeTarget(firstOtherTarget.id);
+                  }}
+                >
+                  {t('deskSelfControlSwitchBtn', {
+                    name: firstOtherTarget.name || firstOtherTarget.id,
+                  })}
+                </button>
+              )}
+              <button
+                type="button"
+                id="deskViewOnlyOkBtn"
+                className="btn go"
+                onClick={() => setViewOnlyDialogOpen(false)}
+              >
+                {t('deskSelfControlGotIt')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 };

@@ -654,6 +654,38 @@
   color: var(--mute);
   font-size: var(--fs-sm);
 }
+.stage-grid-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-bottom: 10px;
+  flex: none;
+}
+.stage-grid-self-note {
+  font-size: var(--fs-xs);
+  color: var(--mute);
+}
+.stage-grid-self-toggle {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: var(--s1);
+  color: var(--text2);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  border: 1px solid var(--line);
+  transition: background var(--dur-fast), color var(--dur-fast);
+}
+.stage-grid-self-toggle:hover {
+  background: var(--s2);
+  color: var(--text);
+}
+.stage-tile-self-badge {
+  font-size: var(--fs-xs);
+  color: var(--stage-mute);
+  flex: none;
+}
 
 .stage-screen-grid {
   width: 100%;
@@ -811,6 +843,7 @@
   background: var(--sage-ink);
 }
 .dev-state-dot.busy { background: var(--busy); }
+.dev-state-dot.bad { background: var(--danger); }
 
 .dev-matrix-stage {
   position: relative;
@@ -920,6 +953,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.dev-chip-sub.bad { color: var(--danger); }
 .dev-chip-port {
   width: 7px;
   height: 7px;

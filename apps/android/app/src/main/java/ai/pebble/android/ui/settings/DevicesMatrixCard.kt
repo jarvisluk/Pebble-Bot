@@ -150,7 +150,11 @@ fun DevicesMatrixCard(
     }
     val nodes = store.nodes
     val conflictCount = maxOf(cluster?.conflicts?.count { it.status == "unresolved" } ?: 0, store.syncConflicts.size)
+    val incompatibleCount = hosts.count { it.compatStatus == "incompatible" } + nodes.count { it.compatStatus == "incompatible" }
     val offlineMode = cluster?.offline == true || cluster?.roleState == "offline_local"
+    val selfHost = hosts.firstOrNull { it.isSelf }
+    val selfVersion = cluster?.version?.takeIf { it.isNotBlank() } ?: selfHost?.version.orEmpty()
+    val selfCanUpdate = selfHost?.selfBundleSupported ?: (store.updateStatus?.selfUpdateSupported == true)
 
     val activeTaskNodeIds = remember(store.tasks) {
         store.tasks.values.flatten()
@@ -231,6 +235,25 @@ fun DevicesMatrixCard(
                     Text(
                         text = store.t("devicesRunningOffline"),
                         color = p.text2,
+                        fontSize = PebbleFont.caption,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            if (incompatibleCount > 0) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(p.s1)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(painterResource(PebbleIcons.Warning), contentDescription = null, tint = p.danger, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = store.t("devicesCompatBanner", mapOf("n" to incompatibleCount)),
+                        color = p.danger,
                         fontSize = PebbleFont.caption,
                         modifier = Modifier.weight(1f),
                     )
@@ -496,6 +519,37 @@ fun DevicesMatrixCard(
                     Text(meta, color = p.text2, fontSize = PebbleFont.secondary, fontFamily = MonoFont)
                 }
 
+                val verTag = host.version?.takeIf { it.isNotBlank() }?.let { "v$it" }.orEmpty()
+                val hostExtra = when {
+                    isActiveUpdateState(host.updateState) -> store.t("devicesUpdatingState")
+                    host.compatStatus == "incompatible" -> {
+                        val minVer = host.requiredVersion?.takeIf { it.isNotBlank() } ?: cluster?.minPeerVersion.orEmpty()
+                        if (host.compatReason == "local_version_too_old") {
+                            store.t("devicesCompatIncompatibleLocal", mapOf("min" to minVer))
+                        } else {
+                            store.t("devicesCompatIncompatiblePeer", mapOf("min" to minVer))
+                        }
+                    }
+                    host.compatStatus == "outdated" -> store.t("devicesCompatOutdated")
+                    else -> ""
+                }
+                val verLine = listOf(verTag, hostExtra).filter { it.isNotBlank() }.joinToString(" · ")
+                if (verLine.isNotEmpty()) {
+                    Text(
+                        text = "${store.t("devicesVersion")}: $verLine",
+                        color = if (host.compatStatus == "incompatible") p.danger else p.text2,
+                        fontSize = PebbleFont.secondary,
+                    )
+                }
+
+                val peerVer = host.version?.trim().orEmpty()
+                val canPullFromPeer = !host.isSelf &&
+                    host.online &&
+                    selfCanUpdate &&
+                    peerVer.isNotEmpty() &&
+                    selfVersion.isNotEmpty() &&
+                    PebbleStore.isSemVerNewer(peerVer, selfVersion)
+
                 val targetId = if (host.isSelf) "local" else "host:${host.hostId}"
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
@@ -506,6 +560,36 @@ fun DevicesMatrixCard(
                         colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
                     ) {
                         Text(store.t("devicesOpenDesktop"), fontSize = PebbleFont.secondary)
+                    }
+                    if (canPullFromPeer) {
+                        OutlinedButton(
+                            enabled = !busy,
+                            onClick = {
+                                busy = true
+                                scope.launch {
+                                    store.applyUpdate(fromPeer = host.hostId)
+                                    val st = store.updateStatus
+                                    if (st?.state == "error") {
+                                        onError(st.error?.takeIf { it.isNotBlank() } ?: store.t("updateErrApply"))
+                                    } else {
+                                        onSaved(
+                                            store.t(
+                                                "devicesPullUpdateStarted",
+                                                mapOf("version" to peerVer, "host" to host.name.ifBlank { host.hostId }),
+                                            ),
+                                        )
+                                        runCatching { store.refreshClusterStatus() }
+                                    }
+                                    busy = false
+                                }
+                            },
+                        ) {
+                            Text(
+                                text = store.t("devicesPullUpdateFromPeer", mapOf("version" to peerVer)),
+                                color = p.text,
+                                fontSize = PebbleFont.secondary,
+                            )
+                        }
                     }
                     if (!host.isSelf && hosts.size > 1) {
                         OutlinedButton(
@@ -573,7 +657,25 @@ fun DevicesMatrixCard(
                     fontSize = PebbleFont.secondary,
                     fontFamily = MonoFont,
                 )
-                if (node.connected == true && node.permissions.orEmpty().contains("desktop")) {
+                val nodeVerTag = node.version?.takeIf { it.isNotBlank() }?.let { "v$it" }.orEmpty()
+                val nodeExtra = when {
+                    isActiveUpdateState(node.updateState) -> store.t("devicesUpdatingState")
+                    node.compatStatus == "incompatible" -> {
+                        val minVer = node.requiredVersion?.takeIf { it.isNotBlank() } ?: cluster?.minNodeVersion.orEmpty()
+                        store.t("devicesCompatIncompatiblePeer", mapOf("min" to minVer))
+                    }
+                    node.compatStatus == "outdated" -> store.t("devicesCompatOutdated")
+                    else -> ""
+                }
+                val nodeVerLine = listOf(nodeVerTag, nodeExtra).filter { it.isNotBlank() }.joinToString(" · ")
+                if (nodeVerLine.isNotEmpty()) {
+                    Text(
+                        text = "${store.t("devicesVersion")}: $nodeVerLine",
+                        color = if (node.compatStatus == "incompatible") p.danger else p.text2,
+                        fontSize = PebbleFont.secondary,
+                    )
+                }
+                if (node.connected == true && node.compatStatus != "incompatible" && node.permissions.orEmpty().contains("desktop")) {
                     Button(
                         onClick = {
                             selectedNode = null
@@ -656,6 +758,13 @@ private fun isHostActive(host: ClusterHostView, activeHostId: String): Boolean {
     return host.roleState == "active" || host.roleState == "standalone" || host.roleState == "offline_local"
 }
 
+private fun isActiveUpdateState(state: String?): Boolean =
+    state == "downloading" ||
+        state == "verifying" ||
+        state == "waiting_idle" ||
+        state == "draining" ||
+        state == "restarting"
+
 @Composable
 private fun HostMatrixPill(
     store: PebbleStore,
@@ -703,10 +812,35 @@ private fun HostMatrixPill(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            val baseRole = if (!host.online) store.t("devicesOfflineHost") else if (isActive) store.t("devicesActiveHost") else store.t("devicesStandbyHost")
+            val verTag = host.version?.takeIf { it.isNotBlank() }?.let { "v$it" }.orEmpty()
+            val subLine = when {
+                host.compatStatus == "incompatible" -> {
+                    val minVer = host.requiredVersion.orEmpty()
+                    val msg = if (host.compatReason == "local_version_too_old") {
+                        store.t("devicesCompatIncompatibleLocal", mapOf("min" to minVer))
+                    } else {
+                        store.t("devicesCompatIncompatiblePeer", mapOf("min" to minVer))
+                    }
+                    listOf(verTag, msg).filter { it.isNotBlank() }.joinToString(" · ")
+                }
+                isActiveUpdateState(host.updateState) -> listOf(verTag, store.t("devicesUpdatingState")).filter { it.isNotBlank() }.joinToString(" · ")
+                else -> listOf(
+                    baseRole,
+                    verTag,
+                    if (host.compatStatus == "outdated") store.t("devicesCompatOutdated") else "",
+                ).filter { it.isNotBlank() }.joinToString(" · ")
+            }
             Text(
-                text = if (!host.online) store.t("devicesOfflineHost") else if (isActive) store.t("devicesActiveHost") else store.t("devicesStandbyHost"),
-                color = if (isActive && host.online) p.sageInk else p.mute,
+                text = subLine,
+                color = when {
+                    host.compatStatus == "incompatible" -> p.danger
+                    isActive && host.online -> p.sageInk
+                    else -> p.mute
+                },
                 fontSize = PebbleFont.caption,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         if (canMoveUp || canMoveDown) {
@@ -762,10 +896,30 @@ private fun NodeMatrixPill(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            val verTag = node.version?.takeIf { it.isNotBlank() }?.let { "v$it" }.orEmpty()
+            val nodeSub = when {
+                !on -> store.t("offline")
+                node.compatStatus == "incompatible" -> listOf(
+                    verTag,
+                    store.t("devicesCompatIncompatiblePeer", mapOf("min" to node.requiredVersion.orEmpty())),
+                ).filter { it.isNotBlank() }.joinToString(" · ")
+                isActiveUpdateState(node.updateState) -> listOf(verTag, store.t("devicesUpdatingState")).filter { it.isNotBlank() }.joinToString(" · ")
+                else -> listOf(
+                    if (hasActiveTask) store.t("taskStatus_running") else store.t("online"),
+                    verTag,
+                    if (node.compatStatus == "outdated") store.t("devicesCompatOutdated") else "",
+                ).filter { it.isNotBlank() }.joinToString(" · ")
+            }
             Text(
-                text = if (hasActiveTask) store.t("taskStatus_running") else store.t(if (on) "online" else "offline"),
-                color = if (hasActiveTask) p.sageInk else p.mute,
+                text = nodeSub,
+                color = when {
+                    node.compatStatus == "incompatible" -> p.danger
+                    hasActiveTask -> p.sageInk
+                    else -> p.mute
+                },
                 fontSize = PebbleFont.caption,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

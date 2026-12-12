@@ -290,6 +290,7 @@ enum DesktopV2ErrorMapper {
         "unsupported_slot": "deskUnsupportedSlot",
         "peer_view_disabled": "deskPeerViewDisabled",
         "peer_control_disabled": "deskPeerControlDisabled",
+        "self_control_blocked": "deskSelfControlBlocked",
     ]
 
     static func i18nKey(for code: String) -> String? {
@@ -322,7 +323,7 @@ enum DesktopV2ErrorMapper {
 
     static func isTerminalTargetError(_ code: String) -> Bool {
         switch code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "target_offline", "peer_view_disabled", "unsupported_slot", "too_many_viewers":
+        case "target_offline", "peer_view_disabled", "unsupported_slot", "too_many_viewers", "self_control_blocked":
             return true
         default:
             return false
@@ -334,9 +335,26 @@ struct DesktopTargetDescriptor: Equatable, Sendable {
     var id: String
     var canonicalId: String?
     var local: Bool?
+    var virtual: Bool? = nil
+    var selfControl: Bool? = nil
 }
 
 enum DesktopTargetResolver {
+    static func isVirtual(_ target: String) -> Bool {
+        let lower = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.hasPrefix("virtual:") || lower.contains(":virtual:")
+    }
+
+    static func isLoopbackURL(_ rawURL: String) -> Bool {
+        guard let comps = URLComponents(string: rawURL.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let host = comps.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !host.isEmpty else {
+            return false
+        }
+        let clean = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        return clean == "localhost" || clean == "::1" || clean == "127.0.0.1" || clean.hasPrefix("127.")
+    }
+
     static func isLocal(
         target: String,
         targets: [DesktopTargetDescriptor] = [],
@@ -361,6 +379,64 @@ enum DesktopTargetResolver {
             }
         }
         return false
+    }
+
+    static func isSelfControl(
+        target: String,
+        targets: [DesktopTargetDescriptor] = [],
+        selfHostId: String = "",
+        clusterActiveHostId: String = "",
+        canHostLocalDesktop: Bool,
+        clientSameHost: Bool? = nil,
+        managedLocal: Bool = false,
+        baseURL: String = "",
+        localClientHostId: String = "",
+        localClientNodeId: String = ""
+    ) -> Bool {
+        let clean = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isVirtual(clean) {
+            return false
+        }
+        let matched = clean.isEmpty ? nil : targets.first(where: { $0.id == clean || $0.canonicalId == clean })
+        if matched?.virtual == true {
+            return false
+        }
+        if let explicit = matched?.selfControl {
+            return explicit
+        }
+        guard canHostLocalDesktop else {
+            return false
+        }
+        let cleanClientHost = localClientHostId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanClientHost.isEmpty {
+            let hostTarget = "host:\(cleanClientHost)"
+            if clean.caseInsensitiveCompare(hostTarget) == .orderedSame
+                || (matched?.canonicalId?.caseInsensitiveCompare(hostTarget) == .orderedSame) {
+                return true
+            }
+        }
+        let cleanClientNode = localClientNodeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanClientNode.isEmpty {
+            let nodeTarget = "node:\(cleanClientNode)"
+            if clean.caseInsensitiveCompare(cleanClientNode) == .orderedSame
+                || clean.caseInsensitiveCompare(nodeTarget) == .orderedSame
+                || (matched?.canonicalId?.caseInsensitiveCompare(nodeTarget) == .orderedSame) {
+                return true
+            }
+        }
+        let isLocal = isLocal(
+            target: clean,
+            targets: targets,
+            selfHostId: selfHostId,
+            clusterActiveHostId: clusterActiveHostId
+        )
+        guard isLocal else {
+            return false
+        }
+        if let clientSameHost {
+            return clientSameHost
+        }
+        return managedLocal || isLoopbackURL(baseURL)
     }
 }
 

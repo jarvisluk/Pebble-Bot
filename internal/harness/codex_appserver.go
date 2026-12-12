@@ -137,8 +137,7 @@ func (p *codexAppProc) initialize(ctx context.Context, timeout time.Duration) er
 }
 
 func (p *codexAppProc) openThread(ctx context.Context, opts RunOptions, ephemeral bool) error {
-	sessCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
+	const codexSessionOpenTimeout = 60 * time.Second
 
 	bot := opts.Bot
 	mode := EffectivePermissionMode(opts)
@@ -165,7 +164,9 @@ func (p *codexAppProc) openThread(ctx context.Context, opts RunOptions, ephemera
 		if model != "" {
 			params["model"] = model
 		}
-		res, err = p.call(sessCtx, "thread/resume", params, nil)
+		resumeCtx, resumeCancel := context.WithTimeout(ctx, codexSessionOpenTimeout)
+		res, err = p.call(resumeCtx, "thread/resume", params, nil)
+		resumeCancel()
 		if err != nil {
 			log.Printf("[codex] thread/resume %s failed, starting new thread: %v", opts.SessionID, err)
 			res = nil
@@ -183,8 +184,13 @@ func (p *codexAppProc) openThread(ctx context.Context, opts RunOptions, ephemera
 		if model != "" {
 			params["model"] = model
 		}
-		res, err = p.call(sessCtx, "thread/start", params, nil)
+		startCtx, startCancel := context.WithTimeout(ctx, codexSessionOpenTimeout)
+		res, err = p.call(startCtx, "thread/start", params, nil)
+		startCancel()
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				return formatACPTimeoutError("codex app-server", "thread/start", codexSessionOpenTimeout, p.stderr.String(), err)
+			}
 			return fmt.Errorf("codex thread/start: %w", err)
 		}
 		p.needsInstructions = true

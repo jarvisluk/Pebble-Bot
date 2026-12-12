@@ -377,25 +377,28 @@ func RunDaemon(ctx context.Context, opts DaemonOptions) error {
 		pendingRestart *update.RestartRequest
 		cs             *controlServer
 	)
+	triggerUpdateRestart := func(req update.RestartRequest) {
+		restartMu.Lock()
+		cp := req
+		pendingRestart = &cp
+		restartMu.Unlock()
+		if cs != nil && req.Kind == update.InstallKindMacOSApp {
+			cs.broadcast("update_restart", map[string]any{"version": req.NewVersion})
+			time.Sleep(100 * time.Millisecond)
+		}
+		cancel()
+	}
+
 	serveLocal := opts.ServeLocal
 	if opts.ServeLocalWithRestart != nil {
 		serveLocal = func(sctx context.Context, dir string) error {
-			return opts.ServeLocalWithRestart(sctx, dir, func(req update.RestartRequest) {
-				restartMu.Lock()
-				cp := req
-				pendingRestart = &cp
-				restartMu.Unlock()
-				if cs != nil && req.Kind == update.InstallKindMacOSApp {
-					cs.broadcast("update_restart", map[string]any{"version": req.NewVersion})
-					time.Sleep(100 * time.Millisecond)
-				}
-				cancel()
-			})
+			return opts.ServeLocalWithRestart(sctx, dir, triggerUpdateRestart)
 		}
 	}
 
 	host := New(dir, Hooks{
-		ServeLocal: serveLocal,
+		ServeLocal:      serveLocal,
+		OnUpdateRestart: triggerUpdateRestart,
 		OnChange: func(snap Snapshot) {
 			if cs != nil {
 				cs.broadcast("status", snap)

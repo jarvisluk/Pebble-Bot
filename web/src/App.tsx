@@ -288,7 +288,7 @@ export default function App() {
   }, [markCapUnsupported, showToast]);
 
   const handleSaveUpdateConfig = useCallback(
-    async (patch: { autoCheck?: boolean; interval?: string; channel?: string }) => {
+    async (patch: { autoCheck?: boolean; autoFollowPeers?: boolean; interval?: string; channel?: string }) => {
       try {
         const st = await saveUpdateConfig(patch);
         setUpdateStatus(st);
@@ -1401,6 +1401,7 @@ export default function App() {
             nodesFromEvents={nodesFromEvents}
             clusterRefreshSeq={clusterRefreshSeq}
             projectRefreshSeq={projectRefreshSeq}
+            routineRefreshSeq={routineRefreshSeq}
             cacheProbeEvent={cacheProbeEvent}
             localEmbedEvent={localEmbedEvent}
             lang={lang}
@@ -1431,6 +1432,11 @@ export default function App() {
                 setDeskTarget(resolved);
                 openStageShell();
               }
+            }}
+            onInspectTask={(botId, taskId) => {
+              setView('chat');
+              if (botId && botId !== activeBotId) void selectBot(botId);
+              openTaskInStage(botId, taskId);
             }}
             onClusterJoined={async () => {
               setClusterRefreshSeq((n) => n + 1);
@@ -1501,6 +1507,7 @@ export default function App() {
         supportsWS={hasServerCap('desktop.ws_h264')}
         supportsHEVC={hasServerCap('desktop.ws_hevc')}
         selfHostId={serverInfo?.hostId || ''}
+        clientSameHost={serverInfo?.clientSameHost}
         onUnsupportedCap={markCapUnsupported}
         setDeskOpen={setDeskOpen}
         setDeskChatOpen={setDeskChatOpen}

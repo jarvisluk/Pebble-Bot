@@ -335,7 +335,11 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             val bid = p["botId"]?.asDisplayString() ?: return
             scope.launch {
                 runCatching { ApiClient(url, tok).call<RoutinesResp>("/api/bots/${encodeURIComponent(bid)}/routines") }
-                    .getOrNull()?.routines?.let { if (seq == connSeq) routines[bid] = it }
+                    .getOrNull()?.routines?.let { list ->
+                        if (seq == connSeq) {
+                            routines[bid] = list.map { item -> if (item.botId.isNullOrBlank()) item.copy(botId = bid) else item }
+                        }
+                    }
             }
         }
         "task_created" -> {

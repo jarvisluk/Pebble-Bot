@@ -710,6 +710,8 @@ func TestMediaDirSingleSource(t *testing.T) {
 		"state/hub.db-wal",
 		"state/tailcat-identity.json",
 		"state/mirrors/repo.git/HEAD",
+		"state/self-app.zip",
+		"state/update.json",
 		"state/media/.env",
 		"state/media/../hub.db",
 	} {

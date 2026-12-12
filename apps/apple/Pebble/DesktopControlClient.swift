@@ -31,6 +31,7 @@ final class DesktopControlClient {
     var targetStateSeq: Int = 0
     var displayMetrics: DesktopDisplayMetrics? = nil
     var inputEnabled: Bool = true
+    var selfControl: Bool = false
     var permissions = DesktopPermissionsState()
     var screenState: ScreenState? = nil
     var accessibilityDenied: Bool = false
@@ -91,6 +92,7 @@ final class DesktopControlClient {
         targetStateError = ""
         displayMetrics = nil
         inputEnabled = true
+        selfControl = false
         permissions = DesktopPermissionsState()
         screenState = nil
         accessibilityDenied = false
@@ -118,7 +120,7 @@ final class DesktopControlClient {
 
     @discardableResult
     func sendInput(_ rawEvent: [String: Any]) -> Bool {
-        guard connected, task != nil else { return false }
+        guard connected, task != nil, inputEnabled, !selfControl else { return false }
         let event = Self.normalizeV2Event(rawEvent)
         let kind = (event["kind"] as? String) ?? ""
 
@@ -350,6 +352,9 @@ final class DesktopControlClient {
             }
             if let enabled = obj["inputEnabled"] as? Bool {
                 inputEnabled = enabled
+            }
+            if let sc = obj["selfControl"] as? Bool {
+                selfControl = sc
             }
             if let permsObj = obj["permissions"] as? [String: Any] {
                 applyPermissions(permsObj)

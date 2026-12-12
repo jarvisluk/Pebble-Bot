@@ -16,10 +16,26 @@ import (
 	"time"
 
 	"bot-hub/internal/config"
+	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
 	"bot-hub/internal/syncer"
 	"bot-hub/internal/tunnel"
 )
+
+func (s *HTTPServer) enforcePeerSyncVersion(w http.ResponseWriter, r *http.Request) bool {
+	if r == nil {
+		return true
+	}
+	peerVer := strings.TrimSpace(r.Header.Get(protocol.HeaderVersion))
+	if peerVer == "" {
+		return true
+	}
+	if err := protocol.CheckPeerVersion(peerVer, protocol.MinPeerVersion); err != nil {
+		writeJSON(w, http.StatusUpgradeRequired, protocol.WriteErrorPayload(err))
+		return false
+	}
+	return true
+}
 
 func (s *HTTPServer) syncService() *syncer.Syncer {
 	s.syncOnce.Do(func() {
@@ -46,7 +62,10 @@ func (s *HTTPServer) handleSyncStatus(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.syncService().Status())
 }
 
-func (s *HTTPServer) handleSyncPortableGet(w http.ResponseWriter, _ *http.Request) {
+func (s *HTTPServer) handleSyncPortableGet(w http.ResponseWriter, r *http.Request) {
+	if !s.enforcePeerSyncVersion(w, r) {
+		return
+	}
 	if s.hub == nil || s.hub.Config() == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
@@ -56,6 +75,9 @@ func (s *HTTPServer) handleSyncPortableGet(w http.ResponseWriter, _ *http.Reques
 }
 
 func (s *HTTPServer) handleSyncPortablePost(w http.ResponseWriter, r *http.Request) {
+	if !s.enforcePeerSyncVersion(w, r) {
+		return
+	}
 	if s.hub == nil || s.hub.Config() == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
@@ -93,6 +115,9 @@ func (s *HTTPServer) handleSyncPortablePost(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *HTTPServer) handleSyncManifest(w http.ResponseWriter, r *http.Request) {
+	if !s.enforcePeerSyncVersion(w, r) {
+		return
+	}
 	if s.hub == nil || s.hub.Config() == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
@@ -108,6 +133,9 @@ func (s *HTTPServer) handleSyncManifest(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *HTTPServer) handleSyncFileGet(w http.ResponseWriter, r *http.Request) {
+	if !s.enforcePeerSyncVersion(w, r) {
+		return
+	}
 	if s.hub == nil || s.hub.Config() == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
@@ -136,6 +164,9 @@ func (s *HTTPServer) handleSyncFileGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
+	if !s.enforcePeerSyncVersion(w, r) {
+		return
+	}
 	if s.hub == nil || s.hub.Config() == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
@@ -240,6 +271,9 @@ func (s *HTTPServer) handleSyncGitPull(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) {
+	if !s.enforcePeerSyncVersion(w, r) {
+		return
+	}
 	if s.hub == nil || s.hub.Store() == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "store unavailable"})
 		return
@@ -314,6 +348,9 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request) {
+	if !s.enforcePeerSyncVersion(w, r) {
+		return
+	}
 	if s.hub == nil || s.hub.Store() == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "store unavailable"})
 		return
