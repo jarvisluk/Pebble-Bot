@@ -55,6 +55,7 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
+      already_published: ${{ steps.meta.outputs.already_published }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -63,6 +64,7 @@ jobs:
       - name: Resolve and verify release version
         id: meta
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EVENT_NAME: ${{ github.event_name }}
           INPUT_TAG: ${{ inputs.tag }}
           REF_NAME: ${{ github.ref_name }}
@@ -85,13 +87,23 @@ jobs:
           python3 scripts/version.py check --expect-tag "$TAG"
           VERSION="$(python3 scripts/version.py show --field version)"
           PRERELEASE="$(python3 scripts/version.py show --field prerelease)"
+          ALREADY_PUB="false"
+          if [ "$EVENT_NAME" = "push" ]; then
+            REL_JSON="$(gh release view "$TAG" --json isDraft,assets 2>/dev/null || true)"
+            if [ -n "$REL_JSON" ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); names={a.get("name") for a in d.get("assets",[])}; sys.exit(0 if (not d.get("isDraft") and "SHA256SUMS.txt" in names) else 1)' "$REL_JSON"; then
+              ALREADY_PUB="true"
+              echo "Release $TAG is already published with SHA256SUMS.txt; skipping duplicate CI build."
+            fi
+          fi
           {
             echo "tag=$TAG"
             echo "version=$VERSION"
             echo "prerelease=$PRERELEASE"
+            echo "already_published=$ALREADY_PUB"
           } >> "$GITHUB_OUTPUT"
 
       - name: Generate release notes
+        if: steps.meta.outputs.already_published != 'true'
         env:
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
@@ -104,12 +116,14 @@ jobs:
           cat release-notes.md
 
       - uses: actions/upload-artifact@v4
+        if: steps.meta.outputs.already_published != 'true'
         with:
           name: release-notes
           path: release-notes.md
 
   build-cli-linux:
     needs: prepare
+    if: needs.prepare.outputs.already_published != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -142,6 +156,7 @@ jobs:
 
   build-macos:
     needs: prepare
+    if: needs.prepare.outputs.already_published != 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -337,6 +352,7 @@ jobs:
 
   build-android:
     needs: prepare
+    if: needs.prepare.outputs.already_published != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -416,6 +432,7 @@ jobs:
 
   publish:
     needs: [prepare, build-cli-linux, build-macos, build-android]
+    if: needs.prepare.outputs.already_published != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -460,12 +477,21 @@ jobs:
           set -euo pipefail
           TAG="$RELEASE_TAG"
           DIR="dist/release/$RELEASE_VERSION"
+          IS_LATEST="false"
+          if [ "$IS_DRAFT" != "true" ] && [ "$IS_PRERELEASE" != "true" ]; then
+            TOP_TAG="$(gh release list -L 100 --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName' 2>/dev/null | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
+            if [ -z "$TOP_TAG" ] || [ "$(printf '%s\n%s\n' "$TOP_TAG" "$TAG" | sort -V | tail -n 1)" = "$TAG" ]; then
+              IS_LATEST="true"
+            fi
+          fi
           ARGS=("$TAG" "--title" "$TAG" "--notes-file" "release-notes/release-notes.md")
           if [ "$IS_PRERELEASE" = "true" ]; then
             ARGS+=("--prerelease")
           fi
           if [ "$IS_DRAFT" = "true" ]; then
             ARGS+=("--draft")
+          else
+            ARGS+=("--latest=$IS_LATEST")
           fi
           ASSETS=()
           while IFS= read -r f; do
@@ -474,7 +500,11 @@ jobs:
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber
-            gh release edit "$TAG" --notes-file "release-notes/release-notes.md"
+            EDIT_ARGS=("$TAG" "--notes-file" "release-notes/release-notes.md")
+            if [ "$IS_DRAFT" != "true" ]; then
+              EDIT_ARGS+=("--latest=$IS_LATEST")
+            fi
+            gh release edit "${EDIT_ARGS[@]}"
           else
             gh release create "${ARGS[@]}" "${ASSETS[@]}"
           fi

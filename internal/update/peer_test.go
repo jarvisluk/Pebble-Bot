@@ -327,3 +327,98 @@ func TestAutoFollowPeersDefaultTrueAndFailureCircuitBreaker(t *testing.T) {
 		t.Fatal("expected AutoFollowPeers=false to persist across reloads")
 	}
 }
+
+func TestStartApplyFromPeerAutoFallbackUnpublishedSilentSkip(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix-only self-update test")
+	}
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	localBin := filepath.Join(tmpDir, "pebble")
+	writeFakePebbleBinary(t, localBin, "0.2.0", "base")
+
+	var ghCalls, peerCalls int
+	var mu sync.Mutex
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		ghCalls++
+		mu.Unlock()
+		http.NotFound(w, r)
+	}))
+	defer ghSrv.Close()
+
+	peerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		peerCalls++
+		mu.Unlock()
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":"incompatible platform","code":"bundle_incompatible"}`))
+	}))
+	defer peerSrv.Close()
+
+	mgr := NewManager(Options{
+		StateDir:          filepath.Join(tmpDir, "state"),
+		CurrentVersion:    "0.2.0",
+		WebBase:           ghSrv.URL,
+		AllowPrivateHosts: true,
+		InstallTargetPath: localBin,
+		RestartGrace:      time.Millisecond,
+		OnRestart:         func(RestartRequest) {},
+	})
+
+	fetchFn := func(ctx context.Context, target InstallTarget, destPath string, onProgress func(int)) (BundleMeta, string, error) {
+		return DownloadPeerBundleToFile(ctx, peerSrv.Client(), peerSrv.URL+"/api/update/self-bundle", "", destPath, 0, onProgress)
+	}
+
+	// 1. Auto-triggered fallback for an unpublished version skips silently without entering StateError.
+	st, err := mgr.ApplyFromPeerSync(context.Background(), PeerApplyOptions{
+		PeerID:           "mac-peer",
+		PeerName:         "Mac Peer",
+		Version:          "0.2.1",
+		AutoTriggered:    true,
+		FallbackToGitHub: true,
+		FetchBundle:      fetchFn,
+	})
+	if err != nil {
+		t.Fatalf("expected nil error on silent unpublished auto-skip, got %v", err)
+	}
+	if st.State == StateError || st.Error != "" || st.ErrorCode != "" {
+		t.Fatalf("expected clean idle status after silent skip, got state=%q err=%q code=%q", st.State, st.Error, st.ErrorCode)
+	}
+
+	// 2. Permanent per-version circuit breaker suppresses repeated auto attempts for 0.2.1.
+	_, err = mgr.ApplyFromPeerSync(context.Background(), PeerApplyOptions{
+		PeerID:           "mac-peer",
+		PeerName:         "Mac Peer",
+		Version:          "0.2.1",
+		AutoTriggered:    true,
+		FallbackToGitHub: true,
+		FetchBundle:      fetchFn,
+	})
+	if err != nil {
+		t.Fatalf("second auto attempt should be skipped cleanly, got %v", err)
+	}
+	mu.Lock()
+	gotPeerCalls, gotGHCalls := peerCalls, ghCalls
+	mu.Unlock()
+	if gotPeerCalls != 1 || gotGHCalls != 1 {
+		t.Fatalf("expected exactly 1 peer call and 1 GitHub call before circuit breaker tripped, got peer=%d gh=%d", gotPeerCalls, gotGHCalls)
+	}
+
+	// 3. Manual update still surfaces ErrCodeAssetNotFound as StateError.
+	stManual, err := mgr.ApplyFromPeerSync(context.Background(), PeerApplyOptions{
+		PeerID:           "mac-peer",
+		PeerName:         "Mac Peer",
+		Version:          "0.2.1",
+		AutoTriggered:    false,
+		FallbackToGitHub: true,
+		FetchBundle:      fetchFn,
+	})
+	if ErrorCodeOf(err) != ErrCodeAssetNotFound {
+		t.Fatalf("expected ErrCodeAssetNotFound on manual fallback, got %v", err)
+	}
+	if stManual.State != StateError || stManual.ErrorCode != ErrCodeAssetNotFound {
+		t.Fatalf("expected StateError with asset_not_found on manual fallback, got state=%q code=%q", stManual.State, stManual.ErrorCode)
+	}
+}

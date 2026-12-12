@@ -438,6 +438,20 @@ func (m *Manager) cancelApplyCleanup(id uint64, draining bool) {
 	m.emit(snap)
 }
 
+func (m *Manager) silentAutoSkip(id uint64) {
+	m.mu.Lock()
+	if m.applyID != id {
+		m.mu.Unlock()
+		return
+	}
+	m.restoreIdleStateLocked()
+	m.applyCancel = nil
+	m.applyErr = nil
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+	m.emit(snap)
+}
+
 func (m *Manager) runStagedApply(
 	ctx context.Context,
 	id uint64,
@@ -461,7 +475,7 @@ func (m *Manager) runApply(
 	opts ApplyOptions,
 ) {
 	defer close(done)
-	m.runApplyBody(ctx, id, target, targetVer, targetTag, proxy, opts, nil)
+	m.runApplyBody(ctx, id, target, targetVer, targetTag, proxy, opts, nil, false)
 }
 
 func (m *Manager) runApplyBody(
@@ -471,6 +485,7 @@ func (m *Manager) runApplyBody(
 	targetVer, targetTag, proxy string,
 	opts ApplyOptions,
 	beforeRestart func(context.Context) error,
+	silentAssetNotFound bool,
 ) error {
 	client, cleanupClient, err := m.checker.downloadHTTPClient(proxy)
 	if err != nil {
@@ -487,6 +502,10 @@ func (m *Manager) runApplyBody(
 			m.cancelApplyCleanup(id, false)
 			return ctx.Err()
 		}
+		if silentAssetNotFound && ErrorCodeOf(err) == ErrCodeAssetNotFound {
+			m.silentAutoSkip(id)
+			return err
+		}
 		m.failApply(id, err, false)
 		return err
 	}
@@ -496,6 +515,10 @@ func (m *Manager) runApplyBody(
 		aerr := &CheckError{
 			Code:    ErrCodeAssetNotFound,
 			Message: fmt.Sprintf("no release asset for %s (%s/%s) in %s", target.Kind, runtime.GOOS, runtime.GOARCH, targetTag),
+		}
+		if silentAssetNotFound {
+			m.silentAutoSkip(id)
+			return aerr
 		}
 		m.failApply(id, aerr, false)
 		return aerr

@@ -263,6 +263,9 @@ def compute_bump(
 
     major, minor, patch, pre = state.major, state.minor, state.patch, state.prerelease
 
+    if target == "current":
+        return state.version, (explicit_build if explicit_build is not None else state.build)
+
     if target == "build":
         if explicit_build is None and no_build_inc:
             raise ValueError("Cannot combine 'build' bump with --no-build-inc")
@@ -753,6 +756,27 @@ def plan_release(
     if forced.lower() == "none":
         forced = ""
 
+    if not forced and from_ref:
+        try:
+            tag_maj, tag_min, tag_pat, tag_pre = parse_semver(from_ref)
+            tag_ver = format_semver(tag_maj, tag_min, tag_pat, tag_pre)
+            if compare_semver_str(state.version, tag_ver) > 0:
+                return {
+                    "shouldRelease": True,
+                    "bump": "current",
+                    "reason": "already_bumped",
+                    "currentVersion": state.version,
+                    "currentBuild": state.build,
+                    "nextVersion": state.version,
+                    "nextBuild": state.build,
+                    "nextTag": state.tag,
+                    "fromRef": from_ref,
+                    "toRef": to_ref,
+                    "counts": counts,
+                }
+        except ValueError:
+            pass
+
     if forced:
         bump = forced
         reason = "manual"
@@ -861,7 +885,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_bump = sub.add_parser("bump", help="Bump version.json and sync all files")
     p_bump.add_argument(
         "target",
-        help="patch | minor | major | alpha | beta | rc | build | explicit SemVer",
+        help="patch | minor | major | alpha | beta | rc | build | current | explicit SemVer",
     )
     p_bump.add_argument(
         "--base",

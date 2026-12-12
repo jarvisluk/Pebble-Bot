@@ -69,6 +69,7 @@ class VersionManagerTests(unittest.TestCase):
         self.assertEqual(vm.compute_bump(s0, "minor"), ("0.2.0", 2))
         self.assertEqual(vm.compute_bump(s0, "major"), ("1.0.0", 2))
         self.assertEqual(vm.compute_bump(s0, "build"), ("0.1.0", 2))
+        self.assertEqual(vm.compute_bump(s0, "current"), ("0.1.0", 1))
         self.assertEqual(vm.compute_bump(s0, "alpha"), ("0.2.0-alpha.1", 2))
         self.assertEqual(vm.compute_bump(s0, "rc", base_bump="patch"), ("0.1.1-rc.1", 2))
         self.assertEqual(vm.compute_bump(s0, "v0.3.0-beta.2", explicit_build=10), ("0.3.0-beta.2", 10))
@@ -210,6 +211,18 @@ class VersionManagerTests(unittest.TestCase):
             # After tag, no new commits -> no release
             plan_after = vm.plan_release(root)
             self.assertFalse(plan_after["shouldRelease"])
+
+            # Local monotonic dev bump past last tag -> plan_release reuses current version without double-bumping
+            vm.save_version(root, "0.2.1", 3)
+            vm.sync_all(root, vm.load_version(root))
+            commit("fix(net): local dev fix", "f2.txt")
+            plan_prebumped = vm.plan_release(root)
+            self.assertTrue(plan_prebumped["shouldRelease"])
+            self.assertEqual(plan_prebumped["bump"], "current")
+            self.assertEqual(plan_prebumped["reason"], "already_bumped")
+            self.assertEqual(plan_prebumped["nextVersion"], "0.2.1")
+            self.assertEqual(plan_prebumped["nextBuild"], 3)
+            self.assertEqual(plan_prebumped["nextTag"], "v0.2.1")
 
             # Breaking change on 1.x -> major
             vm.save_version(root, "1.0.0", 10)

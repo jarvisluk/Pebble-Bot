@@ -265,7 +265,7 @@ func (m *Manager) runPeerApply(
 		snap := m.snapshotLocked()
 		m.mu.Unlock()
 		m.emit(snap)
-		if err := m.runApplyBody(ctx, id, target, targetVer, targetTag, proxy, applyOpts, opts.BeforeRestart); err != nil && opts.AutoTriggered && ctx.Err() == nil {
+		if err := m.runApplyBody(ctx, id, target, targetVer, targetTag, proxy, applyOpts, opts.BeforeRestart, opts.AutoTriggered); err != nil && opts.AutoTriggered && ctx.Err() == nil {
 			m.recordPeerAutoFailure(targetVer, err)
 		}
 	}
