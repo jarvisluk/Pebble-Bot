@@ -396,7 +396,7 @@ func (m *MirroredStepLog) mirrorLease(ctx context.Context, lease Lease) error {
 	if m.sink == nil {
 		return nil
 	}
-	raw, err := json.Marshal(leaseEnvelope{Lease: lease, UpdatedAt: time.Now().UTC()})
+	raw, err := json.Marshal(leaseEnvelope{Lease: lease, UpdatedAt: m.now()})
 	if err != nil {
 		return err
 	}

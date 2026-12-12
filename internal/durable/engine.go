@@ -85,9 +85,21 @@ type approvalWaitKey struct {
 	stepSeq uint64
 }
 
+type approvalDelivery struct {
+	decision ApprovalDecision
+	ack      chan error
+}
+
+type approvalWaiter struct {
+	ch   chan approvalDelivery
+	done chan struct{}
+}
+
 type activeTurn struct {
 	lease  Lease
+	ctx    context.Context
 	cancel context.CancelCauseFunc
+	done   chan struct{}
 }
 
 // TaskContext is passed to TaskFunc during RunTask and ResumeTask and provides
@@ -132,7 +144,7 @@ type Engine struct {
 
 	mu              sync.Mutex
 	activeTurns     map[string]*activeTurn
-	approvalWaiters map[approvalWaitKey]chan ApprovalDecision
+	approvalWaiters map[approvalWaitKey]*approvalWaiter
 }
 
 // NewEngine constructs a durable execution Engine backed by store.
@@ -164,7 +176,7 @@ func NewEngine(store StepLog, opts EngineOptions) *Engine {
 		clock:             clk,
 		approvalHandler:   opts.ApprovalHandler,
 		activeTurns:       make(map[string]*activeTurn),
-		approvalWaiters:   make(map[approvalWaitKey]chan ApprovalDecision),
+		approvalWaiters:   make(map[approvalWaitKey]*approvalWaiter),
 	}
 }
 
@@ -330,7 +342,12 @@ func (e *Engine) executeTask(ctx context.Context, taskID string, fn TaskFunc, is
 	}
 
 	turnCtx, cancelTurn := context.WithCancelCause(ctx)
-	turnEntry := &activeTurn{lease: lease, cancel: cancelTurn}
+	turnEntry := &activeTurn{
+		lease:  lease,
+		ctx:    turnCtx,
+		cancel: cancelTurn,
+		done:   make(chan struct{}),
+	}
 	e.registerActiveTurn(taskID, turnEntry)
 
 	hbStop := make(chan struct{})
@@ -383,12 +400,13 @@ func (e *Engine) executeTask(ctx context.Context, taskID string, fn TaskFunc, is
 		close(hbStop)
 		cancelTurn(nil)
 		hbWG.Wait()
-		e.unregisterActiveTurn(taskID, turnEntry)
 		if !isLostLease() {
 			relCtx, relCancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = e.store.ReleaseLease(relCtx, lease)
 			relCancel()
 		}
+		e.unregisterActiveTurn(taskID, turnEntry)
+		close(turnEntry.done)
 	}()
 
 	// Replay AFTER acquiring lease to avoid TOCTOU with any prior epoch holder.
@@ -710,18 +728,35 @@ func (e *Engine) requestApprovalWithHandler(ctx context.Context, taskID string, 
 		}
 	}
 
-	// Register local waiter so SubmitApproval can resolve a live awaiting turn.
+	// Register unbuffered local waiter so SubmitApproval performs a confirmed,
+	// non-dropping handoff or cleanly falls back to durable persistence if this waiter exits.
 	waitKey := approvalWaitKey{taskID: taskID, stepSeq: stepSeq}
-	waitCh := make(chan ApprovalDecision, 1)
+	waiter := &approvalWaiter{
+		ch:   make(chan approvalDelivery),
+		done: make(chan struct{}),
+	}
 	e.mu.Lock()
-	e.approvalWaiters[waitKey] = waitCh
+	e.approvalWaiters[waitKey] = waiter
 	e.mu.Unlock()
+
+	var (
+		deliveryAck chan error
+		ackSent     bool
+	)
+	sendAck := func(ackErr error) {
+		if deliveryAck != nil && !ackSent {
+			ackSent = true
+			deliveryAck <- ackErr
+		}
+	}
 	defer func() {
+		sendAck(errors.New("approval waiter exited before persisting decision"))
 		e.mu.Lock()
-		if e.approvalWaiters[waitKey] == waitCh {
+		if e.approvalWaiters[waitKey] == waiter {
 			delete(e.approvalWaiters, waitKey)
 		}
 		e.mu.Unlock()
+		close(waiter.done)
 	}()
 
 	var dec ApprovalDecision
@@ -743,9 +778,10 @@ func (e *Engine) requestApprovalWithHandler(ctx context.Context, taskID string, 
 				return ApprovalDecision{}, res.err
 			}
 			dec = res.dec
-		case extDec := <-waitCh:
+		case ext := <-waiter.ch:
 			hCancel()
-			dec = extDec
+			dec = ext.decision
+			deliveryAck = ext.ack
 		case <-ctx.Done():
 			hCancel()
 			if errors.Is(context.Cause(ctx), ErrStaleLease) {
@@ -760,8 +796,9 @@ func (e *Engine) requestApprovalWithHandler(ctx context.Context, taskID string, 
 			return ApprovalDecision{}, fmt.Errorf("%w: task %q step %d", ErrApprovalHandlerMissing, taskID, stepSeq)
 		}
 		select {
-		case extDec := <-waitCh:
-			dec = extDec
+		case ext := <-waiter.ch:
+			dec = ext.decision
+			deliveryAck = ext.ack
 		case <-ctx.Done():
 			if errors.Is(context.Cause(ctx), ErrStaleLease) {
 				return ApprovalDecision{}, ErrStaleLease
@@ -786,6 +823,7 @@ func (e *Engine) requestApprovalWithHandler(ctx context.Context, taskID string, 
 
 	decPayload, err := marshalStepPayload(dec)
 	if err != nil {
+		sendAck(err)
 		return ApprovalDecision{}, fmt.Errorf("marshal approval decision: %w", err)
 	}
 	if err := e.store.AppendStep(ctx, StepRecord{
@@ -800,8 +838,10 @@ func (e *Engine) requestApprovalWithHandler(ctx context.Context, taskID string, 
 		Payload:        decPayload,
 		CreatedAt:      e.now(),
 	}); err != nil {
+		sendAck(err)
 		return ApprovalDecision{}, err
 	}
+	sendAck(nil)
 
 	// Transition back to Running now that the approval pause resolved.
 	if err := e.appendStateChange(ctx, taskID, lease, StateRunning, nil, ""); err != nil {
@@ -811,8 +851,9 @@ func (e *Engine) requestApprovalWithHandler(ctx context.Context, taskID string, 
 }
 
 // SubmitApproval delivers an approval decision either to an actively waiting local
-// turn or durably to the StepLog (acquiring a brief epoch-fenced lease) when the
-// task is paused/disconnected while AwaitingApproval.
+// turn (waiting for durable persistence confirmation) or durably to the StepLog
+// (acquiring a brief epoch-fenced lease) when the task is paused/disconnected
+// while AwaitingApproval.
 func (e *Engine) SubmitApproval(ctx context.Context, taskID string, stepSeq uint64, dec ApprovalDecision) error {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
@@ -833,17 +874,46 @@ func (e *Engine) SubmitApproval(ctx context.Context, taskID string, stepSeq uint
 	}
 
 	e.mu.Lock()
-	ch, waiting := e.approvalWaiters[approvalWaitKey{taskID: taskID, stepSeq: stepSeq}]
+	waiter, waiting := e.approvalWaiters[approvalWaitKey{taskID: taskID, stepSeq: stepSeq}]
+	act := e.activeTurns[taskID]
 	e.mu.Unlock()
 	if waiting {
+		ack := make(chan error, 1)
 		select {
-		case ch <- dec:
-			return nil
-		default:
+		case waiter.ch <- approvalDelivery{decision: dec, ack: ack}:
+			select {
+			case err := <-ack:
+				if err == nil {
+					return nil
+				}
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		case <-waiter.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		// Waiter exited without confirming persistence; check if another path
+		// (e.g. inline ApprovalHandler) already persisted the resolution.
+		if snap, err := e.Inspect(ctx, taskID); err == nil {
+			if _, already := snap.Approvals[stepSeq]; already {
+				return nil
+			}
 		}
 	}
 
-	// No active local waiter: acquire an epoch-fenced lease, persist EventApprovalResolved, and release.
+	// If a local turn for taskID is currently unwinding from cancellation, wait
+	// deterministically until its defer ReleaseLease finishes before acquiring.
+	if act != nil && act.ctx != nil && act.ctx.Err() != nil {
+		select {
+		case <-act.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	// No active local waiter persisted the decision: acquire an epoch-fenced
+	// lease, persist EventApprovalResolved, and release.
 	lease, err := e.store.AcquireLease(ctx, taskID, e.ownerPeer, e.leaseTTL)
 	if err != nil {
 		return err

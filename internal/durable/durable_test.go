@@ -75,6 +75,7 @@ func TestStateMachineTransitions(t *testing.T) {
 		{StatePlaced, StateRunning},
 		{StateRunning, StateAwaitingApproval},
 		{StateAwaitingApproval, StateResuming},
+		{StateResuming, StateResuming},
 		{StateResuming, StateRunning},
 		{StateRunning, StateCompleted},
 		{StateRunning, StateFailed},
@@ -911,7 +912,8 @@ func TestEventLogStepStoreAndMirroredStepLog(t *testing.T) {
 
 	t.Run("MirroredStepLog mirrors SQLite commits into EventLogSink", func(t *testing.T) {
 		t.Parallel()
-		sqlStore, err := OpenSQLiteStepStore(":memory:")
+		mirrorClk := newFakeClock(time.Date(2026, 12, 13, 5, 30, 0, 0, time.UTC))
+		sqlStore, err := OpenSQLiteStepStore(":memory:", WithSQLiteClock(mirrorClk.Now))
 		if err != nil {
 			t.Fatalf("OpenSQLiteStepStore: %v", err)
 		}
@@ -919,7 +921,7 @@ func TestEventLogStepStoreAndMirroredStepLog(t *testing.T) {
 
 		sink := newMemEventLogSink()
 		mirrored := NewMirroredStepLog(sqlStore, sink, "")
-		eng := NewEngine(mirrored, EngineOptions{OwnerPeer: "peer-m"})
+		eng := NewEngine(mirrored, EngineOptions{OwnerPeer: "peer-m", Clock: mirrorClk.Now})
 
 		snap, err := eng.RunTask(ctx, "tsk-mirror", func(turnCtx context.Context, tc *TaskContext) (any, error) {
 			if _, err := tc.RunStep(turnCtx, 1, "compute", func(context.Context) (any, error) {
@@ -931,6 +933,29 @@ func TestEventLogStepStoreAndMirroredStepLog(t *testing.T) {
 		})
 		if err != nil || snap.State != StateCompleted {
 			t.Fatalf("RunTask mirrored: snap=%+v err=%v", snap, err)
+		}
+
+		// Verify mirrored lease envelopes used the injected deterministic clock (m.now()).
+		entries, err := sink.ReadStream(ctx, "task:tsk-mirror")
+		if err != nil {
+			t.Fatalf("ReadStream: %v", err)
+		}
+		foundLease := false
+		for _, e := range entries {
+			if e.Kind != EventLogKindLease {
+				continue
+			}
+			var env leaseEnvelope
+			if err := json.Unmarshal(e.Payload, &env); err != nil {
+				t.Fatalf("unmarshal lease envelope: %v", err)
+			}
+			foundLease = true
+			if !env.UpdatedAt.Equal(mirrorClk.Now()) {
+				t.Fatalf("mirrored lease UpdatedAt = %v, want deterministic clock %v", env.UpdatedAt, mirrorClk.Now())
+			}
+		}
+		if !foundLease {
+			t.Fatal("expected mirrored durable.lease entry in EventLogSink")
 		}
 
 		// Verify a second peer reading ONLY from the EventLogSink reconstructs the identical snapshot!
@@ -1066,5 +1091,205 @@ func TestDurableFailureTerminalAndPersistedStepErrorReplay(t *testing.T) {
 	ids, err := store.ListTaskIDs(ctx)
 	if err != nil || len(ids) != 2 || ids[0] != "tsk-fail" || ids[1] != "tsk-caught" {
 		t.Fatalf("ListTaskIDs = %v err=%v, want [tsk-fail tsk-caught]", ids, err)
+	}
+}
+
+func TestDurableCrashDuringStateResumingRecoversCleanly(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "resuming-crash.db")
+	clk := newFakeClock(time.Date(2026, 12, 13, 6, 0, 0, 0, time.UTC))
+
+	store1, err := OpenSQLiteStepStore(dbPath, WithSQLiteClock(clk.Now))
+	if err != nil {
+		t.Fatalf("OpenSQLiteStepStore(1): %v", err)
+	}
+	eng1 := NewEngine(store1, EngineOptions{OwnerPeer: "peer-1", LeaseTTL: 10 * time.Second, Clock: clk.Now})
+
+	if _, err := eng1.CreateTask(ctx, "tsk-resuming-crash", nil); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	// Peer 1 acquires epoch 1, completes step 1, then crashes without releasing.
+	l1, err := store1.AcquireLease(ctx, "tsk-resuming-crash", "peer-1", 10*time.Second)
+	if err != nil || l1.Epoch != 1 {
+		t.Fatalf("AcquireLease(1): %+v err=%v", l1, err)
+	}
+	if err := store1.AppendStep(ctx, StepRecord{
+		TaskID:     "tsk-resuming-crash",
+		EventKind:  EventTaskStateChanged,
+		State:      StateRunning,
+		LeaseEpoch: l1.Epoch,
+		OwnerPeer:  "peer-1",
+	}); err != nil {
+		t.Fatalf("AppendStep(Running): %v", err)
+	}
+	var step1Runs, step2Runs atomic.Int32
+	if _, err := eng1.RunStep(WithLease(ctx, l1), "tsk-resuming-crash", 1, "step1", func(context.Context) (any, error) {
+		step1Runs.Add(1)
+		return "s1-done", nil
+	}); err != nil {
+		t.Fatalf("RunStep(1): %v", err)
+	}
+
+	// Peer 1 lease expires; Peer 2 begins recovery, persists StateResuming (epoch 2),
+	// and crashes BEFORE transitioning to StateRunning!
+	clk.Advance(15 * time.Second)
+	l2, err := store1.AcquireLease(ctx, "tsk-resuming-crash", "peer-2", 10*time.Second)
+	if err != nil || l2.Epoch != 2 {
+		t.Fatalf("AcquireLease(2): %+v err=%v", l2, err)
+	}
+	if err := store1.AppendStep(ctx, StepRecord{
+		TaskID:     "tsk-resuming-crash",
+		EventKind:  EventTaskStateChanged,
+		State:      StateResuming,
+		LeaseEpoch: l2.Epoch,
+		OwnerPeer:  "peer-2",
+	}); err != nil {
+		t.Fatalf("AppendStep(Resuming): %v", err)
+	}
+	if err := store1.Close(); err != nil {
+		t.Fatalf("close store1: %v", err)
+	}
+
+	// Peer 2 lease also expires; Peer 3 opens SQLite and resumes from StateResuming.
+	clk.Advance(15 * time.Second)
+	store3, err := OpenSQLiteStepStore(dbPath, WithSQLiteClock(clk.Now))
+	if err != nil {
+		t.Fatalf("OpenSQLiteStepStore(3): %v", err)
+	}
+	defer store3.Close()
+
+	eng3 := NewEngine(store3, EngineOptions{OwnerPeer: "peer-3", LeaseTTL: 10 * time.Second, Clock: clk.Now})
+	midSnap, err := eng3.Inspect(ctx, "tsk-resuming-crash")
+	if err != nil || midSnap.State != StateResuming {
+		t.Fatalf("expected persisted StateResuming before Peer 3 resume, got snap=%+v err=%v", midSnap, err)
+	}
+
+	finalSnap, err := eng3.ResumeTask(ctx, "tsk-resuming-crash", func(turnCtx context.Context, tc *TaskContext) (any, error) {
+		r1, err := tc.RunStep(turnCtx, 1, "step1", func(context.Context) (any, error) {
+			step1Runs.Add(1)
+			return "dup", nil
+		})
+		if err != nil || !r1.Replayed {
+			return nil, fmt.Errorf("expected step 1 replayed, r1=%+v err=%v", r1, err)
+		}
+		if _, err := tc.RunStep(turnCtx, 2, "step2", func(context.Context) (any, error) {
+			step2Runs.Add(1)
+			return "s2-done", nil
+		}); err != nil {
+			return nil, err
+		}
+		return "recovered-from-resuming", nil
+	})
+	if err != nil {
+		t.Fatalf("ResumeTask from StateResuming failed: %v", err)
+	}
+	if finalSnap.State != StateCompleted || finalSnap.LeaseEpoch != 3 {
+		t.Fatalf("expected StateCompleted at epoch 3, got %+v", finalSnap)
+	}
+	if step1Runs.Load() != 1 || step2Runs.Load() != 1 {
+		t.Fatalf("expected step1=1 step2=1, got %d, %d", step1Runs.Load(), step2Runs.Load())
+	}
+}
+
+func TestDurableSubmitApprovalRaceNeverDropsDecision(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, err := OpenSQLiteStepStore(":memory:")
+	if err != nil {
+		t.Fatalf("OpenSQLiteStepStore: %v", err)
+	}
+	defer store.Close()
+
+	eng := NewEngine(store, EngineOptions{
+		OwnerPeer:         "peer-apr-race",
+		LeaseTTL:          5 * time.Second,
+		HeartbeatInterval: 200 * time.Millisecond,
+	})
+
+	// 1. Live handoff confirms durable persistence before SubmitApproval returns.
+	entered := make(chan struct{})
+	runDone := make(chan error, 1)
+	go func() {
+		_, err := eng.RunTask(ctx, "tsk-live-apr", func(turnCtx context.Context, tc *TaskContext) (any, error) {
+			dec, err := tc.RequestApproval(turnCtx, 2, ApprovalRequest{ID: "apr-live", ToolName: "bash", Summary: "echo hi"})
+			if err != nil {
+				return nil, err
+			}
+			if !dec.Approved {
+				return nil, errors.New("expected approved")
+			}
+			return "ok", nil
+		}, WithApprovalHandler(func(hCtx context.Context, _ string, _ ApprovalRequest) (ApprovalDecision, error) {
+			close(entered)
+			<-hCtx.Done()
+			return ApprovalDecision{}, hCtx.Err()
+		}))
+		runDone <- err
+	}()
+	<-entered
+	if err := eng.SubmitApproval(ctx, "tsk-live-apr", 2, ApprovalDecision{Approved: true, Decision: "allow_once", DecidedBy: "web"}); err != nil {
+		t.Fatalf("live SubmitApproval: %v", err)
+	}
+	// Immediately after SubmitApproval returns nil, EventApprovalResolved MUST already be persisted.
+	liveSnap, err := eng.Inspect(ctx, "tsk-live-apr")
+	if err != nil {
+		t.Fatalf("Inspect live approval: %v", err)
+	}
+	if dec, ok := liveSnap.Approvals[2]; !ok || !dec.Approved {
+		t.Fatalf("expected ApprovalDecision durably persisted before SubmitApproval returned, got %+v", liveSnap.Approvals)
+	}
+	if err := <-runDone; err != nil {
+		t.Fatalf("live RunTask failed: %v", err)
+	}
+
+	// 2. Concurrent race between turn cancel and SubmitApproval must NEVER drop the decision.
+	for i := 0; i < 20; i++ {
+		taskID := fmt.Sprintf("tsk-apr-race-%d", i)
+		waiting := make(chan struct{})
+		turnCtx, cancelTurn := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = eng.RunTask(turnCtx, taskID, func(tCtx context.Context, tc *TaskContext) (any, error) {
+				_, err := tc.RequestApproval(tCtx, 2, ApprovalRequest{ID: "apr-r", ToolName: "bash"})
+				return nil, err
+			}, WithApprovalHandler(func(hCtx context.Context, _ string, _ ApprovalRequest) (ApprovalDecision, error) {
+				close(waiting)
+				<-hCtx.Done()
+				return ApprovalDecision{}, hCtx.Err()
+			}))
+		}()
+		<-waiting
+
+		// Race cancelTurn() and SubmitApproval() concurrently!
+		var wg sync.WaitGroup
+		wg.Add(2)
+		var submitErr error
+		go func() {
+			defer wg.Done()
+			cancelTurn()
+		}()
+		go func() {
+			defer wg.Done()
+			submitErr = eng.SubmitApproval(ctx, taskID, 2, ApprovalDecision{
+				Approved:  true,
+				Decision:  "allow_once",
+				DecidedBy: "mobile",
+			})
+		}()
+		wg.Wait()
+		<-done
+
+		if submitErr != nil {
+			t.Fatalf("iter %d: SubmitApproval failed during cancel race: %v", i, submitErr)
+		}
+		snap, err := eng.Inspect(ctx, taskID)
+		if err != nil {
+			t.Fatalf("iter %d: Inspect: %v", i, err)
+		}
+		if dec, ok := snap.Approvals[2]; !ok || !dec.Approved {
+			t.Fatalf("iter %d: SubmitApproval returned nil but dropped approval decision (approvals=%+v, state=%s)", i, snap.Approvals, snap.State)
+		}
 	}
 }

@@ -93,7 +93,7 @@ func CanTransition(from, to TaskState) bool {
 	case StateAwaitingApproval:
 		return to == StateResuming || to == StateRunning || to == StateCompleted || to == StateFailed || to == StateCancelled
 	case StateResuming:
-		return to == StateRunning || to == StateAwaitingApproval || to == StateCompleted || to == StateFailed || to == StateCancelled
+		return to == StateResuming || to == StateRunning || to == StateAwaitingApproval || to == StateCompleted || to == StateFailed || to == StateCancelled
 	default:
 		return false
 	}
