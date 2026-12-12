@@ -18,7 +18,17 @@ struct ChatView: View {
     @State private var chatDropTargeted = false
     @State private var departingInterim: DepartingInterimSnapshot? = nil
     @State private var heldFinalMsgId: String? = nil
+    @State private var scrollBottomTask: Task<Void, Never>? = nil
+    @State private var isPinnedToBottom = true
+    @State private var userSendSeq = 0
     @State private var cachedLiveInterim: (turnId: String, sessionId: String?, turn: Int?, kind: String, text: String, plan: LiveTurnPlan?, lastTool: String, prevCount: Int)? = nil
+
+    private struct TimelineRow: Identifiable {
+        let entry: TimelineEntry
+        let stampVisible: Bool
+        let switchedSide: Bool
+        var id: String { entry.id }
+    }
 
     private struct CollabTarget: Identifiable {
         let id: String
@@ -196,7 +206,11 @@ struct ChatView: View {
                             pal: pal,
                             commands: commands,
                             pendingDrop: pendingDrop,
-                            sendErr: $sendErr
+                            sendErr: $sendErr,
+                            onWillSend: {
+                                isPinnedToBottom = true
+                                userSendSeq += 1
+                            }
                         )
                     }
                 }
@@ -432,61 +446,44 @@ struct ChatView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.horizontal, 24)
         } else {
+            let entries = timelineEntries.filter { entry in
+                if case let .message(m) = entry,
+                   m.role == "assistant",
+                   heldFinalMsgId == m.id,
+                   departingInterim != nil {
+                    return false
+                }
+                return true
+            }
+            let liveIdx = liveTurnInsertIndex(in: entries)
+            let rows: [TimelineRow] = entries.enumerated().map { i, entry in
+                let prevEntry = i > 0 ? entries[i - 1] : nil
+                let stampVisible = showStamp(entry.createdAt, prevEntry?.createdAt)
+                let switchedSide: Bool = {
+                    guard !stampVisible, let prevEntry else { return false }
+                    let a = entrySide(prevEntry)
+                    let b = entrySide(entry)
+                    return a != .neutral && b != .neutral && a != b
+                }()
+                return TimelineRow(entry: entry, stampVisible: stampVisible, switchedSide: switchedSide)
+            }
+            let splitAt = min(liveIdx, rows.count)
+            let beforeRows = Array(rows[..<splitAt])
+            let afterRows = Array(rows[splitAt...])
+
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 6) {
                         Color.clear.frame(height: 1).id("top")
-                        let entries = timelineEntries
-                        let liveIdx = liveTurnInsertIndex(in: entries)
-                        ForEach(Array(entries.enumerated()), id: \.element.id) { i, entry in
-                            if i == liveIdx && liveIdx < entries.count {
-                                liveTurnSection
-                            }
-                            let prevEntry = i > 0 ? entries[i - 1] : nil
-                            let stampVisible = showStamp(entry.createdAt, prevEntry?.createdAt)
-                            let switchedSide: Bool = {
-                                guard !stampVisible, let prevEntry else { return false }
-                                let a = entrySide(prevEntry)
-                                let b = entrySide(entry)
-                                return a != .neutral && b != .neutral && a != b
-                            }()
-                            if stampVisible {
-                                Text(formatStamp(entry.createdAt)).font(AppFont.font(.caption)).foregroundStyle(p.mute)
-                                    .frame(maxWidth: .infinity).padding(.top, 6).padding(.bottom, 2)
-                            }
-                            Group {
-                                switch entry {
-                                case let .collab(_, peerId, items, _):
-                                    let peerIdx = hub.bots.firstIndex { $0.id == peerId } ?? -1
-                                    let peerBot = peerIdx >= 0 ? hub.bots[peerIdx] : nil
-                                    let peerName = peerBot?.displayName ?? peerId
-                                    let peerCollab = p.botCollab(peerId, max(0, peerIdx), custom: peerBot?.color)
-                                    Button {
-                                        if !peerId.isEmpty { collabPeer = CollabTarget(id: peerId) }
-                                    } label: {
-                                        HStack(spacing: 8) {
-                                            BotAvatar(id: peerId, size: 16, index: peerIdx, avatar: peerBot?.avatar, color: peerBot?.color)
-                                            Text("\(hub.t("collabWith", ["peer": peerName])) · \(hub.t("collabCount", ["count": "\(items.count)"]))")
-                                                .font(AppFont.font(.caption, weight: .semibold))
-                                                .foregroundStyle(peerCollab.ink)
-                                            Image(systemName: "chevron.right")
-                                                .font(AppFont.font(.caption, weight: .semibold))
-                                                .foregroundStyle(peerCollab.ink.opacity(0.75))
-                                        }
-                                        .padding(.horizontal, 12).padding(.vertical, 7)
-                                        .background(peerCollab.bg, in: Capsule())
-                                    }
-                                    .buttonStyle(PressStyle())
-                                case let .message(m):
-                                    if !(m.role == "assistant" && heldFinalMsgId == m.id && departingInterim != nil) {
-                                        MessageBubble(msg: m, soft: pal.soft, botId: botId, inSidebar: inDesktopSidebar, onPreviewMedia: { previewMedia = $0 })
-                                    }
-                                }
-                            }
-                            .padding(.top, switchedSide ? 6 : 0)
+                        ForEach(beforeRows) { row in
+                            timelineRowView(row, pal: pal)
                         }
-                        if liveIdx >= entries.count {
+                        if hasLiveTurnSection {
                             liveTurnSection
+                                .id("live-turn-section")
+                        }
+                        ForEach(afterRows) { row in
+                            timelineRowView(row, pal: pal)
                         }
                         ForEach(botApprovals) { apr in
                             ApprovalCardView(approval: apr, pal: pal)
@@ -495,7 +492,19 @@ struct ChatView: View {
                             QuestionCardView(question: q, pal: pal)
                         }
                         if !sendErr.isEmpty { StatusText(text: sendErr) }
-                        Color.clear.frame(height: 1).id("bottom")
+                        Color.clear
+                            .frame(height: 1)
+                            .id("bottom")
+                            .onAppear {
+                                if #unavailable(iOS 18.0, macOS 15.0) {
+                                    isPinnedToBottom = true
+                                }
+                            }
+                            .onDisappear {
+                                if #unavailable(iOS 18.0, macOS 15.0) {
+                                    isPinnedToBottom = false
+                                }
+                            }
                     }
                     .frame(maxWidth: ChatThreadMetrics.maxContentWidth)
                     .padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar))
@@ -505,31 +514,120 @@ struct ChatView: View {
                 .defaultScrollAnchor(.bottom)
                 .hubChatTopScrollEdge()
                 .scrollDismissesKeyboard(.interactively)
+                .hubChatScrollObserver(
+                    onPinChanged: { pinned in
+                        isPinnedToBottom = pinned
+                    },
+                    onContentHeightChanged: {
+                        if isPinnedToBottom {
+                            requestScrollToBottom(proxy: proxy, animated: false, force: false)
+                        }
+                    }
+                )
                 .onAppear {
                     applyPendingChatScroll(proxy: proxy)
+                }
+                .onDisappear {
+                    scrollBottomTask?.cancel()
+                    scrollBottomTask = nil
                 }
                 .onChange(of: router.pendingChatScroll) { _, _ in
                     applyPendingChatScroll(proxy: proxy)
                 }
-                .onChange(of: list.count) { _, _ in
+                .onChange(of: userSendSeq) { _, _ in
+                    requestScrollToBottom(proxy: proxy, animated: true, force: true, settleAfterAnimation: true)
+                }
+                .onChange(of: list.count) { oldCount, newCount in
                     if let req = router.pendingChatScroll, req.botId == botId {
                         applyPendingChatScroll(proxy: proxy)
                     } else {
-                        withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                        let userMsg = newCount > oldCount && list.last?.role == "user"
+                        if userMsg { isPinnedToBottom = true }
+                        requestScrollToBottom(proxy: proxy, animated: true, force: userMsg, settleAfterAnimation: true)
                     }
                 }
-                .onChange(of: botApprovals.count) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
-                .onChange(of: botQuestions.count) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
-                .onChange(of: bot?.isBusy) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
-                .onChange(of: bot?.isCompacting) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
+                .onChange(of: list.last?.body) { _, _ in
+                    requestScrollToBottom(proxy: proxy, animated: false, force: false)
+                }
+                .onChange(of: botApprovals.count) { _, _ in
+                    requestScrollToBottom(proxy: proxy, animated: true, force: false)
+                }
+                .onChange(of: botQuestions.count) { _, _ in
+                    requestScrollToBottom(proxy: proxy, animated: true, force: false)
+                }
+                .onChange(of: bot?.isBusy) { _, _ in
+                    requestScrollToBottom(proxy: proxy, animated: false, force: false)
+                }
+                .onChange(of: bot?.isCompacting) { _, _ in
+                    requestScrollToBottom(proxy: proxy, animated: true, force: false)
+                }
+                .onChange(of: heldFinalMsgId) { oldVal, newVal in
+                    if oldVal != nil && newVal == nil {
+                        requestScrollToBottom(proxy: proxy, animated: false, force: false)
+                    }
+                }
+                .onChange(of: departingInterim?.id) { oldVal, newVal in
+                    if oldVal != nil && newVal == nil {
+                        requestScrollToBottom(proxy: proxy, animated: false, force: false)
+                    }
+                }
                 .onChange(of: hub.liveTurns[botId]) { oldLive, nextLive in
                     handleLiveTurnChange(oldLive: oldLive, nextLive: nextLive, proxy: proxy)
                 }
                 .onChange(of: botId) { _, _ in
+                    scrollBottomTask?.cancel()
+                    scrollBottomTask = nil
+                    isPinnedToBottom = true
                     resetDepartingInterim()
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func timelineRowView(_ row: TimelineRow, pal: (accent: Color, text: Color, soft: Color)) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if row.stampVisible {
+                Text(formatStamp(row.entry.createdAt))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 6)
+                    .padding(.bottom, 2)
+            }
+            Group {
+                switch row.entry {
+                case let .collab(_, peerId, items, _):
+                    let peerIdx = hub.bots.firstIndex { $0.id == peerId } ?? -1
+                    let peerBot = peerIdx >= 0 ? hub.bots[peerIdx] : nil
+                    let peerName = peerBot?.displayName ?? peerId
+                    let peerCollab = p.botCollab(peerId, max(0, peerIdx), custom: peerBot?.color)
+                    Button {
+                        if !peerId.isEmpty { collabPeer = CollabTarget(id: peerId) }
+                    } label: {
+                        HStack(spacing: 8) {
+                            BotAvatar(id: peerId, size: 16, index: peerIdx, avatar: peerBot?.avatar, color: peerBot?.color)
+                            Text("\(hub.t("collabWith", ["peer": peerName])) · \(hub.t("collabCount", ["count": "\(items.count)"]))")
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .foregroundStyle(peerCollab.ink)
+                            Image(systemName: "chevron.right")
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .foregroundStyle(peerCollab.ink.opacity(0.75))
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(peerCollab.bg, in: Capsule())
+                    }
+                    .buttonStyle(PressStyle())
+                case let .message(m):
+                    MessageBubble(msg: m, soft: pal.soft, botId: botId, inSidebar: inDesktopSidebar, onPreviewMedia: { previewMedia = $0 })
+                }
+            }
+            .padding(.top, row.switchedSide ? 6 : 0)
+        }
+    }
+
+    private var hasLiveTurnSection: Bool {
+        bot?.isCompacting == true || hub.liveTurns[botId] != nil || departingInterim != nil || bot?.isBusy == true
     }
 
     @ViewBuilder
@@ -541,7 +639,7 @@ struct ChatView: View {
                     .font(AppFont.font(.body)).foregroundStyle(p.busy)
             }
             .padding(.vertical, 6)
-        } else if hub.liveTurns[botId] != nil {
+        } else if hub.liveTurns[botId] != nil || (departingInterim == nil && bot?.isBusy == true) {
             LiveTurnCardView(
                 botId: botId,
                 avatarIndex: index,
@@ -562,15 +660,32 @@ struct ChatView: View {
             )
             .id(departing.id)
             .padding(.vertical, 4)
-        } else if bot?.isBusy == true {
-            LiveTurnCardView(
-                botId: botId,
-                avatarIndex: index,
-                avatar: bot?.avatar,
-                avatarColor: bot?.color,
-                inSidebar: inDesktopSidebar
-            )
-            .padding(.vertical, 4)
+        }
+    }
+
+    private func requestScrollToBottom(
+        proxy: ScrollViewProxy,
+        animated: Bool,
+        force: Bool,
+        settleAfterAnimation: Bool = false
+    ) {
+        guard force || isPinnedToBottom else { return }
+        scrollBottomTask?.cancel()
+        scrollBottomTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled, (force || isPinnedToBottom) else { return }
+            if animated {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
+                if settleAfterAnimation {
+                    try? await Task.sleep(for: .milliseconds(220))
+                    guard !Task.isCancelled, (force || isPinnedToBottom) else { return }
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
+            } else {
+                proxy.scrollTo("bottom", anchor: .bottom)
+            }
         }
     }
 
@@ -597,9 +712,9 @@ struct ChatView: View {
                 prevCount: prevCount
             )
             if oldLive?.turnId != nextLive.turnId || oldLive?.segmentSeq != nextLive.segmentSeq || oldLive?.steps?.count != nextLive.steps?.count {
-                withAnimation(.easeOut(duration: 0.16)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                requestScrollToBottom(proxy: proxy, animated: true, force: false)
             } else if oldLive?.text != nextLive.text || oldLive?.interimText != nextLive.interimText {
-                proxy.scrollTo("bottom", anchor: .bottom)
+                requestScrollToBottom(proxy: proxy, animated: false, force: false)
             }
             return
         }
@@ -633,9 +748,13 @@ struct ChatView: View {
     private func applyPendingChatScroll(proxy: ScrollViewProxy) {
         guard let req = router.pendingChatScroll, req.botId == botId, !list.isEmpty else { return }
         router.pendingChatScroll = nil
+        scrollBottomTask?.cancel()
+        scrollBottomTask = nil
+        isPinnedToBottom = (req.position != "top")
         let targetId = req.position == "top" ? "top" : "bottom"
         let anchor: UnitPoint = req.position == "top" ? .top : .bottom
         Task { @MainActor in
+            await Task.yield()
             proxy.scrollTo(targetId, anchor: anchor)
         }
     }
@@ -670,7 +789,7 @@ struct ChatView: View {
 
     private func emptyState(_ pal: (accent: Color, text: Color, soft: Color)) -> some View {
         VStack(spacing: 10) {
-            BotAvatar(id: botId, size: 72, index: index, avatar: bot?.avatar, color: bot?.color)
+            BotAvatar(id: botId, size: 72, index: index, avatar: bot?.avatar, color: bot?.color, interactive: true)
             Text(name).font(AppFont.font(.hero, weight: .bold))
             Text((bot?.description ?? "").isEmpty ? hub.t("emptyChatHint") : bot!.description!)
                 .font(AppFont.font(.secondary)).foregroundStyle(p.text2).multilineTextAlignment(.center)

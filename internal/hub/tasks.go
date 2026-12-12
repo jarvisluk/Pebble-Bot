@@ -3,7 +3,9 @@ package hub
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
+	"bot-hub/internal/project"
 	"bot-hub/internal/state"
+	"bot-hub/internal/worktree"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,6 +30,7 @@ type TaskSpawnRequest struct {
 	WorkspaceID     string                `json:"workspaceId,omitempty"`
 	ProjectID       string                `json:"projectId,omitempty"`
 	FromRef         string                `json:"fromRef,omitempty"`
+	Branch          string                `json:"branch,omitempty"`
 	Isolation       string                `json:"isolation,omitempty"`
 	IncludeDirty    bool                  `json:"includeDirty,omitempty"`
 	SetupCmd        string                `json:"setupCmd,omitempty"`
@@ -334,6 +337,15 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	if err != nil {
 		return nil, err
 	}
+	explicitBranch := strings.TrimSpace(req.Branch)
+	if explicitBranch != "" {
+		if isolation == state.TaskIsolationCurrent || isolation == state.TaskIsolationTempDir {
+			return nil, fmt.Errorf("branch %q requires worktree isolation", explicitBranch)
+		}
+		if isolation == "" {
+			isolation = state.TaskIsolationWorktree
+		}
+	}
 
 	permMode := strings.TrimSpace(req.PermissionMode)
 	if permMode != "" {
@@ -346,15 +358,47 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		permMode = bot.EffectivePermissionMode()
 	}
 
-	deviceID := strings.TrimSpace(req.DeviceID)
+	rawDeviceID := strings.TrimSpace(req.DeviceID)
+	rawProjectID := strings.TrimSpace(req.ProjectID)
+	rawWorkdir := strings.TrimSpace(req.Workdir)
+	rawWorkspaceID := strings.TrimSpace(req.WorkspaceID)
+
+	if kind == state.TaskKindWorker &&
+		rawProjectID == "" &&
+		rawWorkdir == "" &&
+		rawWorkspaceID == "" &&
+		rawDeviceID == "" &&
+		strings.TrimSpace(req.RippleID) == "" &&
+		strings.TrimSpace(req.ReplyToBotID) == "" &&
+		strings.TrimSpace(bot.ProjectTarget) != "" {
+		inheritedProj, inheritedNode := config.ParseProjectTarget(bot.ProjectTarget)
+		if inheritedProj != "" && h.ProjectExists(inheritedProj) {
+			rawProjectID = inheritedProj
+			req.ProjectID = inheritedProj
+			if inheritedNode != "" {
+				rawDeviceID = inheritedNode
+				req.DeviceID = inheritedNode
+			}
+		}
+	}
+
+	if kind == state.TaskKindWorker && rawProjectID != "" && rawDeviceID == "" {
+		autoDev, autoErr := h.resolveProjectAutoDevice(rawProjectID, "")
+		if autoErr != nil {
+			return nil, autoErr
+		}
+		if autoDev != "" {
+			rawDeviceID = autoDev
+			req.DeviceID = autoDev
+		}
+	}
+
+	deviceID := rawDeviceID
 	if deviceID == "" || strings.EqualFold(deviceID, "local") {
 		deviceID = "local"
 	}
 	remote := isRemoteAgentTask(kind, deviceID)
 	if remote {
-		if isolation == state.TaskIsolationWorktree || isolation == state.TaskIsolationTempDir {
-			return nil, fmt.Errorf("isolation %q is not supported for remote device %q", isolation, deviceID)
-		}
 		if _, err := h.validateRemoteAgentNode(deviceID); err != nil {
 			return nil, err
 		}
@@ -395,6 +439,9 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		req.WorkspaceID = resolvedWSID
 		workdir = resolvedWorkdir
 	}
+	isComputerUseReq := strings.EqualFold(strings.TrimSpace(req.MCPRole), "computer_use") || kind == state.TaskKindDesktop
+	hasTargetRepoRef := rawProjectID != "" || rawWorkspaceID != "" || explicitWorkdir
+	autoWorktree := kind == state.TaskKindWorker && !isComputerUseReq && isolation == "" && replyToBotID == "" && hasTargetRepoRef
 	if !remote {
 		if workdir == "" {
 			workdir = bot.Workspace
@@ -404,6 +451,13 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		if callerBotID != "" && explicitWorkdir {
 			if err := h.checkPrivateBotWorkdirAccess(callerBotID, workdir); err != nil {
 				return nil, err
+			}
+		}
+		if autoWorktree {
+			if repoRoot, isGit := worktree.RepoTopLevel(ctx, workdir); isGit {
+				if headSHA, herr := worktree.RunGit(ctx, repoRoot, nil, "rev-parse", "--verify", "HEAD"); herr == nil && headSHA != "" {
+					isolation = state.TaskIsolationWorktree
+				}
 			}
 		}
 	}
@@ -507,7 +561,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		}
 	}
 
-	if err := h.prepareTaskIsolation(ctx, &task, req.IncludeDirty, setupCmd, req.ProjectID, req.FromRef); err != nil {
+	if err := h.prepareTaskIsolation(ctx, &task, autoWorktree, req.IncludeDirty, setupCmd, req.ProjectID, req.FromRef, explicitBranch); err != nil {
 		h.tasksMu.Lock()
 		if cur, ok := h.taskRuns[task.ID]; ok && cur == run {
 			delete(h.taskRuns, task.ID)
@@ -554,14 +608,26 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		}
 		return nil, context.Canceled
 	}
-	if task.WorktreePath != "" || task.WorktreeBranch != "" || task.BaseRef != "" {
-		_ = h.store.UpdateBotTaskWorktree(task.ID, task.WorktreePath, task.WorktreeBranch, task.BaseRef, task.CheckpointRef)
-		if gErr == nil && hasCur {
+	if task.WorktreePath != "" || task.WorktreeBranch != "" || task.BaseRef != "" ||
+		(gErr == nil && hasCur && (task.Isolation != cur.Isolation || task.Workdir != cur.Workdir)) {
+		if gErr == nil && hasCur && (task.Isolation != cur.Isolation || task.Workdir != cur.Workdir) {
+			cur.Isolation = task.Isolation
+			cur.Workdir = task.Workdir
 			cur.WorktreePath = task.WorktreePath
 			cur.WorktreeBranch = task.WorktreeBranch
 			cur.BaseRef = task.BaseRef
 			cur.CheckpointRef = task.CheckpointRef
+			_ = h.store.UpdateBotTask(cur)
 			task = cur
+		} else {
+			_ = h.store.UpdateBotTaskWorktree(task.ID, task.WorktreePath, task.WorktreeBranch, task.BaseRef, task.CheckpointRef)
+			if gErr == nil && hasCur {
+				cur.WorktreePath = task.WorktreePath
+				cur.WorktreeBranch = task.WorktreeBranch
+				cur.BaseRef = task.BaseRef
+				cur.CheckpointRef = task.CheckpointRef
+				task = cur
+			}
 		}
 	}
 	h.tasksMu.Unlock()
@@ -2922,7 +2988,28 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 
 	var sysPromptAppend string
 	if !isComputerUse {
-		sysPromptAppend = subtaskPlatformInstructions(*task)
+		var appendParts []string
+		if plat := strings.TrimSpace(subtaskPlatformInstructions(*task)); plat != "" {
+			appendParts = append(appendParts, plat)
+		}
+		if !inBotWorkspace {
+			origBot := bot
+			origBot.Workspace = origWorkspace
+			if botCtx := strings.TrimSpace(h.buildRemoteContextSummary(origBot, isComputerUse)); botCtx != "" {
+				appendParts = append(appendParts, botCtx)
+			}
+			if task.Isolation != state.TaskIsolationTempDir && strings.TrimSpace(bot.Workspace) != "" {
+				pctxCtx, pctxCancel := context.WithTimeout(ctx, 3*time.Second)
+				pctx, pErr := project.CollectProjectContext(pctxCtx, bot.Workspace, project.ContextOptions{})
+				pctxCancel()
+				if pErr == nil && pctx != nil {
+					if supp := strings.TrimSpace(pctx.FormatSupplementalForHarness(bot.Harness)); supp != "" {
+						appendParts = append(appendParts, supp)
+					}
+				}
+			}
+		}
+		sysPromptAppend = strings.Join(appendParts, "\n\n")
 	}
 
 	skipBotProfile := isComputerUse && strings.TrimSpace(req.ExtraEnv["AGENT_BROWSER_SESSION"]) != ""
@@ -3037,9 +3124,6 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		sessionID, handoffKind, effectivePrompt := h.prepareTaskHarnessTurn(turnCtx, task, bot, prompt, bot.Workspace, excludeEventSeqs)
 		if ephemeral {
 			sessionID = ""
-		}
-		if bot.Harness == "dsh" && sysPromptAppend != "" {
-			effectivePrompt = sysPromptAppend + "\n\n" + effectivePrompt
 		}
 
 		streamer := h.newTaskLiveStreamer(task, "")

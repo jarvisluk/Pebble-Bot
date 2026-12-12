@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   ActiveDesktopTarget,
   BotStatus,
@@ -192,6 +192,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [sendingByBot, setSendingByBot] = useState<Record<string, number>>({});
   const sending = Boolean(activeBot?.id && (sendingByBot[activeBot.id] ?? 0) > 0);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
   const appliedScrollSeqRef = useRef(0);
   const suppressAutoBottomUntilRef = useRef(0);
   const chatColRef = useRef<HTMLDivElement>(null);
@@ -200,6 +201,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const attachmentsRef = useRef<PendingAttachment[]>(attachments);
   const activeBotIdRef = useRef<string | undefined>(activeBot?.id);
   const prevScrolledBotIdRef = useRef<string | undefined>(undefined);
+  const prevLastMsgIdRef = useRef<string | undefined>(undefined);
   const mountedRef = useRef(true);
 
   attachmentsRef.current = attachments;
@@ -319,9 +321,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const sync = () => {
       const h = Math.ceil(el.getBoundingClientRect().height);
       const sc = scrollRef.current;
-      const nearBottom = sc ? sc.scrollHeight - sc.scrollTop - sc.clientHeight < 160 : false;
       col.style.setProperty('--composer-h', `${h}px`);
-      if (h > prevH && nearBottom && sc) {
+      if (h !== prevH && stickToBottomRef.current && sc && Date.now() > suppressAutoBottomUntilRef.current) {
         sc.scrollTop = sc.scrollHeight;
       }
       prevH = h;
@@ -339,6 +340,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     appliedScrollSeqRef.current = scrollRequest.seq;
     suppressAutoBottomUntilRef.current =
       scrollRequest.position === 'top' ? Date.now() + 1000 : 0;
+    stickToBottomRef.current = scrollRequest.position !== 'top';
 
     const rafId = window.requestAnimationFrame(() => {
       const sc = scrollRef.current;
@@ -354,14 +356,41 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [scrollRequest, activeBot?.id, hidden, inDesktopSidebar]);
 
   const liveTurn = activeBot?.id ? liveTurnMap[activeBot.id] : undefined;
+  const handleScrollContainer = useCallback(() => {
+    const sc = scrollRef.current;
+    if (!sc) return;
+    const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+    stickToBottomRef.current = dist < 96;
+  }, []);
+
+  const handleLayoutSettled = useCallback(() => {
+    const sc = scrollRef.current;
+    if (!sc) return;
+    if (stickToBottomRef.current && Date.now() > suppressAutoBottomUntilRef.current) {
+      window.requestAnimationFrame(() => {
+        if (scrollRef.current && stickToBottomRef.current && Date.now() > suppressAutoBottomUntilRef.current) {
+          scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+        }
+      });
+    }
+  }, []);
 
   useEffect(() => {
     const sc = scrollRef.current;
     if (!sc) return;
     const switchedBot = prevScrolledBotIdRef.current !== activeBot?.id;
     prevScrolledBotIdRef.current = activeBot?.id;
-    const nearBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 160;
-    if ((switchedBot || nearBottom) && Date.now() > suppressAutoBottomUntilRef.current) {
+    if (switchedBot) {
+      stickToBottomRef.current = true;
+      prevLastMsgIdRef.current = undefined;
+    }
+    const lastMsg = messages.length > 0 ? messages[messages.length - 1] : undefined;
+    const isNewUserMsg = Boolean(lastMsg && lastMsg.role === 'user' && lastMsg.id !== prevLastMsgIdRef.current);
+    prevLastMsgIdRef.current = lastMsg?.id;
+    if (isNewUserMsg) {
+      stickToBottomRef.current = true;
+    }
+    if ((switchedBot || stickToBottomRef.current) && Date.now() > suppressAutoBottomUntilRef.current) {
       sc.scrollTop = sc.scrollHeight;
     }
     messages.forEach((m) => seenIds.add(m.id));
@@ -374,6 +403,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     activeBot?.compacting,
     toolName,
     liveTurn?.text,
+    liveTurn?.interimText,
+    liveTurn?.segmentSeq,
     liveTurn?.toolCount,
     liveTurn?.steps.length,
     seenIds,
@@ -506,6 +537,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const sendBotId = activeBot.id;
     const sentMediaIds = [...readyMediaIds];
     const sentAttIds = new Set(readyAttachments.map((a) => a.id));
+    stickToBottomRef.current = true;
     setSendingByBot((prev) => ({ ...prev, [sendBotId]: (prev[sendBotId] ?? 0) + 1 }));
     let ok = false;
     try {
@@ -661,6 +693,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
         >
           <ChatMessageList
             scrollRef={scrollRef}
+            onScroll={handleScrollContainer}
+            onLayoutSettled={handleLayoutSettled}
             inDesktopSidebar={inDesktopSidebar}
             bots={bots}
             activeBot={activeBot}

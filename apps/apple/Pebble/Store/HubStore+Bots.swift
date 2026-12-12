@@ -253,13 +253,15 @@ extension HubStore {
         }
         let d: TextResp = try await callAPI("/api/bots/\(enc(botId))/message", method: "POST", body: body, timeout: 3600)
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if (["/bots", "/status", "/reset", "/mode"].contains(trimmed) || trimmed.hasPrefix("/mode ")),
+        if (["/bots", "/status", "/reset", "/mode", "/project"].contains(trimmed)
+            || trimmed.hasPrefix("/mode ")
+            || trimmed.hasPrefix("/project ")),
            let out = d.text, !out.isEmpty {
             pushIncoming(botId, ChatMessage(id: "cmd_\(Int(Date().timeIntervalSince1970 * 1000))", botId: botId,
                                             role: "system", from: "command", text: out,
                                             createdAt: ISO8601DateFormatter().string(from: Date())))
         }
-        if trimmed == "/reset" || trimmed.hasPrefix("/mode ") { try await refreshBots() }
+        if trimmed == "/reset" || trimmed.hasPrefix("/mode ") || trimmed.hasPrefix("/project ") { try await refreshBots() }
     }
 
     func interruptBot(_ botId: String) async throws -> Bool {

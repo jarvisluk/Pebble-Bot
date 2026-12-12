@@ -31,6 +31,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		}
 		defer releaseServer()
 	} else {
+		opts = prependFirstTurnSystemPrompt(opts)
 		srv, err = h.ensure(ctx)
 		if err != nil {
 			return nil, err

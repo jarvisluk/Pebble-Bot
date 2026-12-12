@@ -46,13 +46,31 @@ internal fun PebbleStore.appendTaskToolStep(taskId: String, p: JsonObject) {
     }
 }
 
+private fun recentToolsForTurn(turn: LiveTurn?, fallbackTool: String? = null): List<String> {
+    val out = mutableListOf<String>()
+    fun append(raw: String?) {
+        val t = raw?.trim().orEmpty()
+        if (t.isEmpty()) return
+        val compact = if (t.length > 32) t.take(31) + "…" else t
+        if (out.lastOrNull() != compact) {
+            out.add(compact)
+            if (out.size > 5) out.removeAt(0)
+        }
+    }
+    turn?.steps?.sortedBy { it.seq }?.forEach { append(it.tool) }
+    append(turn?.lastTool)
+    append(fallbackTool)
+    return out
+}
+
 internal fun PebbleStore.syncBotActivityNotification(
     botId: String,
     preferredCloneTaskId: String? = null,
     completedSteps: Int = 0,
 ) {
     if (botId.isBlank()) return
-    val bot = bots.firstOrNull { it.id == botId }
+    val botIdx = bots.indexOfFirst { it.id == botId }
+    val bot = bots.getOrNull(botIdx)
     val botName = bot?.displayName ?: botId
     val plan = cloneActivity.resolveNotificationPlan(
         botId = botId,
@@ -74,6 +92,8 @@ internal fun PebbleStore.syncBotActivityNotification(
     )
     when (plan) {
         is BotActivityNotificationPlan.Update -> {
+            val turn = liveTurns[botId] ?: bot?.liveTurn
+            val startedMs = turn?.startedAt ?: 0L
             NotificationHelper.updateBotActivity(
                 context = appContext,
                 botId = botId,
@@ -81,6 +101,11 @@ internal fun PebbleStore.syncBotActivityNotification(
                 statusText = plan.statusText,
                 stepCount = plan.stepCount,
                 showInterruptAction = plan.showInterruptAction,
+                botAvatar = bot?.avatar,
+                botColor = bot?.color,
+                botIndex = botIdx,
+                startedAtMs = startedMs,
+                recentTools = recentToolsForTurn(turn, if (plan.showInterruptAction) tools[botId] else null),
             )
         }
         is BotActivityNotificationPlan.End -> {
@@ -90,6 +115,9 @@ internal fun PebbleStore.syncBotActivityNotification(
                 botName = botName,
                 summary = plan.summary,
                 notify = activeChat != botId,
+                botAvatar = bot?.avatar,
+                botColor = bot?.color,
+                botIndex = botIdx,
             )
         }
         BotActivityNotificationPlan.Cancel -> {
@@ -218,11 +246,17 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             }
             for (item in list) {
                 if (item.id !in activeTakeoverIds && !inForeground) {
+                    val botIdx = item.botId?.let { bid -> bots.indexOfFirst { it.id == bid } } ?: -1
+                    val botObj = if (botIdx >= 0) bots[botIdx] else null
                     NotificationHelper.showTakeoverAlert(
-                        appContext,
-                        item.id,
-                        item.reason.orEmpty(),
-                        item.target ?: "local",
+                        context = appContext,
+                        id = item.id,
+                        reason = item.reason.orEmpty(),
+                        target = item.target ?: "local",
+                        botId = item.botId,
+                        botAvatar = botObj?.avatar,
+                        botColor = botObj?.color,
+                        botIndex = botIdx,
                     )
                 }
             }
@@ -243,7 +277,9 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             }
             for (item in list) {
                 if (item.id !in activeApprovalIds && (!inForeground || activeChat != item.botId)) {
-                    val bName = item.botName ?: bots.firstOrNull { it.id == item.botId }?.displayName ?: item.botId
+                    val botIdx = bots.indexOfFirst { it.id == item.botId }
+                    val botObj = bots.getOrNull(botIdx)
+                    val bName = item.botName ?: botObj?.displayName ?: item.botId
                     val label = item.toolName.ifBlank { item.title.orEmpty() }
                     val sum = item.summary.orEmpty().trim()
                     val alias = item.taskAlias?.trim()?.removePrefix("@")?.trim().orEmpty()
@@ -256,11 +292,14 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                     val detail = listOf(label, sum).filter { it.isNotEmpty() }.joinToString(": ")
                     val body = listOf(clonePrefix, detail).filter { it.isNotEmpty() }.joinToString(" · ")
                     NotificationHelper.showApprovalAlert(
-                        appContext,
-                        item.id,
-                        item.botId,
-                        bName,
-                        body,
+                        context = appContext,
+                        id = item.id,
+                        botId = item.botId,
+                        botName = bName,
+                        summary = body,
+                        botAvatar = botObj?.avatar,
+                        botColor = botObj?.color,
+                        botIndex = botIdx,
                     )
                 }
             }
@@ -272,9 +311,12 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                 val run = runCatching { HubJson.decodeFromJsonElement<RoutineRun>(p) }.getOrNull()
                 val bid = p["botId"]?.asDisplayString().orEmpty()
                 if (run != null && run.status == "error" && bid.isNotEmpty() && (!inForeground || activeChat != bid)) {
-                    val botName = bots.firstOrNull { it.id == bid }?.displayName ?: bid
+                    val botIdx = bots.indexOfFirst { it.id == bid }
+                    val botObj = bots.getOrNull(botIdx)
+                    val botName = botObj?.displayName ?: bid
                     val rtName = (run.routineName ?: run.routineId).orEmpty().trim()
-                    val title = if (rtName.isEmpty()) botName else "$botName · ${L.t("rtRunErrorTitle", mapOf("name" to rtName))}"
+                    val subtitle = if (rtName.isEmpty()) null else L.t("rtRunErrorTitle", mapOf("name" to rtName))
+                    val title = if (subtitle == null) botName else "$botName · $subtitle"
                     val errBody = plainPreview(run.error.orEmpty().trim()).ifEmpty { L.t("rtStatusError") }
                     NotificationHelper.showBotMessageAlert(
                         context = appContext,
@@ -282,6 +324,11 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                         botId = bid,
                         title = title,
                         body = errBody,
+                        botName = botName,
+                        botAvatar = botObj?.avatar,
+                        botColor = botObj?.color,
+                        botIndex = botIdx,
+                        subtitle = subtitle,
                     )
                 }
             }

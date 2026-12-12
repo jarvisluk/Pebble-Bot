@@ -38,6 +38,7 @@ const (
 	CapNodeFile        Capability = "node.file"
 	CapProjectRead     Capability = "project.read"
 	CapProjectSync     Capability = "project.sync"
+	CapProjectRegister Capability = "project.register"
 	CapProjectAdmin    Capability = "project.admin"
 	CapDesktopRead     Capability = "desktop.read"
 	CapDesktopTask     Capability = "desktop.task"

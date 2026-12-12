@@ -106,6 +106,7 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
   const [editHarness, setEditHarness] = useState('opencode');
   const [editModel, setEditModel] = useState('');
   const [editDesktopTarget, setEditDesktopTarget] = useState('');
+  const [editProjectTarget, setEditProjectTarget] = useState('');
   const [editBrowserMode, setEditBrowserMode] = useState('');
   const [editPermissionMode, setEditPermissionMode] = useState<PermissionMode>('auto');
   const [editRecentMessages, setEditRecentMessages] = useState('');
@@ -159,20 +160,18 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
     } catch {}
   };
 
-  const loadProjectsList = async () => {
+  const loadProjects = async () => {
     try {
       const list = await fetchProjects();
       setProjects(list);
-    } catch {
-      setProjects([]);
-    }
+    } catch {}
   };
 
   useEffect(() => {
     if (!open || !detail) return;
     setAppearanceOpen(false);
     void loadDesktopTargets();
-    void loadProjectsList();
+    void loadProjects();
     if (detail.harness) void onLoadModels(detail.harness);
   }, [open, detail?.id]);
 
@@ -188,6 +187,7 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
     setEditHarness(detail.harness || settings?.defaultHarness || 'opencode');
     setEditModel((detail.modelInherited ? '' : detail.model || '').trim());
     setEditDesktopTarget(detail.desktopTarget || '');
+    setEditProjectTarget(detail.projectTarget || '');
     setEditBrowserMode(detail.browserMode || '');
     setEditPermissionMode(clampPermissionMode(detail.permissionMode || 'auto', ALL_PERMISSION_MODES));
     setEditRecentMessages(
@@ -212,6 +212,7 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
     detail?.model,
     detail?.modelInherited,
     detail?.desktopTarget,
+    detail?.projectTarget,
     detail?.browserMode,
     detail?.permissionMode,
     detail?.sessionContext?.recentMessages,
@@ -260,6 +261,7 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
         editHarness !== origHarness ||
         editModel.trim() !== origModel ||
         (canBindDesktop && editDesktopTarget !== (detail.desktopTarget || '')) ||
+        editProjectTarget !== (detail.projectTarget || '') ||
         (canIsolateBrowser && editBrowserMode !== (detail.browserMode || '')) ||
         editPermissionMode !== origPermissionMode ||
         editRecentMessages.trim() !== origRecentMessages ||
@@ -300,6 +302,7 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
         privateSessions: editPrivate,
       };
       if (canBindDesktop) body.desktopTarget = editDesktopTarget;
+      body.projectTarget = editProjectTarget;
       if (canIsolateBrowser) body.browserMode = editBrowserMode;
       const supportedModes = resolveHarnessPermissionModes(editHarness, settings?.harnesses);
       body.permissionMode = clampPermissionMode(editPermissionMode, supportedModes);
@@ -540,9 +543,11 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
               models={models}
               modelNames={modelNames}
               desktopTargets={desktopTargets}
+              projects={projects}
               editHarness={editHarness}
               editModel={editModel}
               editDesktopTarget={editDesktopTarget}
+              editProjectTarget={editProjectTarget}
               editBrowserMode={editBrowserMode}
               editPermissionMode={editPermissionMode}
               editRecentMessages={editRecentMessages}
@@ -554,6 +559,7 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
               onChangeHarness={setEditHarness}
               onChangeModel={setEditModel}
               onChangeDesktopTarget={setEditDesktopTarget}
+              onChangeProjectTarget={setEditProjectTarget}
               onChangeBrowserMode={setEditBrowserMode}
               onChangePermissionMode={setEditPermissionMode}
               onChangeRecentMessages={setEditRecentMessages}

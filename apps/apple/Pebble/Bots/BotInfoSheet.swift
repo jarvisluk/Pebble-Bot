@@ -19,6 +19,7 @@ struct BotInfoSheet: View {
     @State private var editInst = ""
     @State private var editPrivate = false
     @State private var editDesktopTarget = ""
+    @State private var editProjectTarget = ""
     @State private var editBrowserMode = ""
     @State private var editPermMode = "auto"
     @State private var editRecentMessages = ""
@@ -66,6 +67,7 @@ struct BotInfoSheet: View {
             || editModel.trimmingCharacters(in: .whitespaces) != baseModel
             || editPrivate != (a.privateSessions ?? false)
             || (canBindDesktop && editDesktopTarget != (a.desktopTarget ?? ""))
+            || editProjectTarget != (a.projectTarget ?? "")
             || (canIsolateBrowser && editBrowserMode != (a.browserMode ?? ""))
             || currentEditPerm != activePerm
             || editRecentMessages.trimmingCharacters(in: .whitespacesAndNewlines) != baseRecentMessages
@@ -103,6 +105,32 @@ struct BotInfoSheet: View {
         return opts
     }
 
+    private var projectTargetOptions: [(String, String)] {
+        var opts: [(String, String)] = [
+            ("", hub.t("botProjectTargetNone")),
+        ]
+        var seen: Set<String> = [""]
+        for proj in hub.projects {
+            let pid = proj.config.id
+            let pname = proj.config.displayName
+            if !seen.contains(pid) {
+                seen.insert(pid)
+                opts.append((pid, pname))
+            }
+            for m in proj.mountList {
+                let val = "\(pid)@\(m.nodeId)"
+                if !seen.contains(val) {
+                    seen.insert(val)
+                    opts.append((val, "\(pname) @ \(m.displayNodeName)"))
+                }
+            }
+        }
+        if !editProjectTarget.isEmpty, !seen.contains(editProjectTarget) {
+            opts.append((editProjectTarget, hub.t("botProjectTargetMissing", ["target": editProjectTarget])))
+        }
+        return opts
+    }
+
     private var browserModeOptions: [(String, String)] {
         [
             ("", hub.t("browserModeAuto")),
@@ -118,7 +146,7 @@ struct BotInfoSheet: View {
                 if !err.isEmpty { Section { StatusText(text: err) } }
                 Section {
                     HStack(spacing: 14) {
-                        BotAvatar(id: botId, size: 56, index: index, avatar: editAvatar, color: editColor)
+                        BotAvatar(id: botId, size: 56, index: index, avatar: editAvatar, color: editColor, interactive: true)
                         VStack(alignment: .leading, spacing: 4) {
                             TextField("", text: $editName, prompt: Text(hub.t("botNamePh")))
                                 .labelsHidden()
@@ -210,6 +238,13 @@ struct BotInfoSheet: View {
                                 }
                             }
                             .buttonStyle(.plain)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            HubMenuPicker(title: hub.t("botProjectTarget"), selection: $editProjectTarget, options: projectTargetOptions)
+                            Text(hub.t("botProjectTargetHint"))
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.mute)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         if canBindDesktop {
                             HubMenuPicker(title: hub.t("botDesktopTarget"), selection: $editDesktopTarget, options: desktopTargetOptions)
@@ -327,6 +362,7 @@ struct BotInfoSheet: View {
         editInst = detail?.instructions ?? ""
         editPrivate = src?.privateSessions ?? false
         editDesktopTarget = src?.desktopTarget ?? ""
+        editProjectTarget = src?.projectTarget ?? ""
         editBrowserMode = src?.browserMode ?? ""
         editPermMode = hub.clampPermissionMode(src?.permissionMode, harnessId: src?.harness)
         editRecentMessages = src?.sessionContext?.recentMessages.map(String.init) ?? ""
@@ -357,6 +393,7 @@ struct BotInfoSheet: View {
         editInst = d.instructions ?? ""
         editPrivate = d.privateSessions ?? false
         editDesktopTarget = d.desktopTarget ?? ""
+        editProjectTarget = d.projectTarget ?? ""
         editBrowserMode = d.browserMode ?? ""
         editPermMode = hub.clampPermissionMode(d.permissionMode, harnessId: d.harness)
         editRecentMessages = d.sessionContext?.recentMessages.map(String.init) ?? ""
@@ -412,6 +449,7 @@ struct BotInfoSheet: View {
                     "permissionMode": hub.clampPermissionMode(editPermMode, harnessId: editHarness),
                 ]
                 if canBindDesktop { body["desktopTarget"] = editDesktopTarget }
+                body["projectTarget"] = editProjectTarget
                 if canIsolateBrowser { body["browserMode"] = editBrowserMode }
                 let allowedPatch: [String]? = (effectiveAllowedProjects != originalAllowedProjects)
                     ? effectiveAllowedProjects

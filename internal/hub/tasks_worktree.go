@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bot-hub/internal/state"
+	"bot-hub/internal/worktree"
 	"bytes"
 	"context"
 	"errors"
@@ -67,7 +68,14 @@ type TaskLandResult struct {
 	AppliedFiles    []string `json:"appliedFiles,omitempty"`
 	Conflicts       []string `json:"conflicts,omitempty"`
 	RemovedWorktree bool     `json:"removedWorktree,omitempty"`
+	PreservedBranch bool     `json:"preservedBranch,omitempty"`
 	Error           string   `json:"error,omitempty"`
+}
+
+type TaskLandOptions struct {
+	RemoveWorktree bool   `json:"removeWorktree,omitempty"`
+	LandToMain     bool   `json:"landToMain,omitempty"`
+	CommitMessage  string `json:"commitMessage,omitempty"`
 }
 
 func (h *Hub) stateDir() string {
@@ -545,35 +553,14 @@ func snapshotWorkingTreeRef(ctx context.Context, repoRoot, refName, parentSHA, c
 	return commitSHA, nil
 }
 
-func chooseTaskWorktreeBranch(ctx context.Context, repoRoot string, task state.BotTask) string {
-	seg := sanitizeTaskPathSegment(task.ID)
-	rippleID := strings.TrimSpace(task.RippleID)
-	alias := strings.TrimSpace(task.Alias)
-	if rippleID != "" && alias != "" {
-		shortRipple := sanitizeTaskPathSegment(strings.TrimPrefix(rippleID, "rpl_"))
-		if len(shortRipple) > 8 {
-			shortRipple = strings.TrimLeft(shortRipple[len(shortRipple)-8:], "._-")
-		}
-		if shortRipple == "" {
-			shortRipple = "ripple"
-		}
-		sanitizedAlias := strings.ToLower(sanitizeTaskPathSegment(alias))
-		base := "pebble/" + shortRipple + "-" + sanitizedAlias
-		if _, err := runGit(ctx, repoRoot, nil, "show-ref", "--verify", "--quiet", "refs/heads/"+base); err != nil {
-			return base
-		}
-		suffix := seg
-		if len(suffix) > 8 {
-			suffix = strings.TrimLeft(suffix[len(suffix)-8:], "._-")
-		}
-		if suffix != "" {
-			withSuffix := base + "-" + suffix
-			if _, err := runGit(ctx, repoRoot, nil, "show-ref", "--verify", "--quiet", "refs/heads/"+withSuffix); err != nil {
-				return withSuffix
-			}
-		}
-	}
-	return "pebble/task-" + seg
+func chooseTaskWorktreeBranch(ctx context.Context, repoRoot string, task state.BotTask, explicitBranch string) (string, error) {
+	return worktree.ChooseTaskBranch(ctx, repoRoot, worktree.BranchNameOptions{
+		TaskID:         task.ID,
+		ExplicitBranch: explicitBranch,
+		Title:          task.Title,
+		RippleID:       task.RippleID,
+		Alias:          task.Alias,
+	})
 }
 
 func runWorktreeSetupCmd(ctx context.Context, wtPath, setupCmd string) error {
@@ -610,9 +597,12 @@ func runWorktreeSetupCmd(ctx context.Context, wtPath, setupCmd string) error {
 	return nil
 }
 
-func (h *Hub) prepareTaskIsolation(ctx context.Context, task *state.BotTask, includeDirty bool, setupCmd, projectID, fromRef string) error {
-	if task == nil || isRemoteAgentTask(task.Kind, task.DeviceID) {
+func (h *Hub) prepareTaskIsolation(ctx context.Context, task *state.BotTask, autoWorktree, includeDirty bool, setupCmd, projectID, fromRef, explicitBranch string) error {
+	if task == nil {
 		return nil
+	}
+	if isRemoteAgentTask(task.Kind, task.DeviceID) {
+		return h.prepareRemoteTaskIsolation(ctx, task, autoWorktree, includeDirty, setupCmd, projectID, fromRef, explicitBranch)
 	}
 	seg := sanitizeTaskPathSegment(task.ID)
 	switch task.Isolation {
@@ -643,7 +633,11 @@ func (h *Hub) prepareTaskIsolation(ctx context.Context, task *state.BotTask, inc
 			return err
 		}
 		wtPath := filepath.Join(wtRoot, seg)
-		branch := chooseTaskWorktreeBranch(ctx, mainRepo, *task)
+		branch, berr := chooseTaskWorktreeBranch(ctx, mainRepo, *task, explicitBranch)
+		if berr != nil {
+			unlockRepo()
+			return berr
+		}
 		baseRefName := taskBaseRefName(task.ID)
 		startSHA := headSHA
 
@@ -726,6 +720,10 @@ func (h *Hub) prepareTaskIsolation(ctx context.Context, task *state.BotTask, inc
 }
 
 func (h *Hub) cleanupTaskIsolation(ctx context.Context, task state.BotTask) {
+	if isRemoteAgentTask(task.Kind, task.DeviceID) {
+		_ = h.cleanupRemoteTaskIsolation(ctx, task, false)
+		return
+	}
 	cleanCtx, cancel := detachedGitContext(ctx, taskCleanupTimeout)
 	defer cancel()
 
@@ -829,8 +827,11 @@ func (h *Hub) effectiveTaskExecDir(task state.BotTask, botWorkspace string) stri
 }
 
 func (h *Hub) captureTaskCheckpoint(ctx context.Context, task *state.BotTask) error {
-	if task == nil || isRemoteAgentTask(task.Kind, task.DeviceID) {
+	if task == nil {
 		return nil
+	}
+	if isRemoteAgentTask(task.Kind, task.DeviceID) {
+		return h.captureRemoteTaskCheckpoint(ctx, task)
 	}
 	if task.Isolation != state.TaskIsolationWorktree && task.Isolation != state.TaskIsolationCurrent {
 		return nil
@@ -1081,7 +1082,7 @@ func (h *Hub) GetTaskDiff(ctx context.Context, taskID string) (*TaskDiffResult, 
 		return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
 	}
 	if isRemoteAgentTask(task.Kind, task.DeviceID) {
-		return nil, fmt.Errorf("task diff is not supported for remote device %q", task.DeviceID)
+		return h.getRemoteTaskDiff(ctx, task)
 	}
 
 	res := &TaskDiffResult{
@@ -1279,15 +1280,38 @@ func (h *Hub) RollbackTask(ctx context.Context, taskID string, removeWorktree bo
 	if !ok {
 		return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
 	}
-	if isRemoteAgentTask(task.Kind, task.DeviceID) {
-		return nil, fmt.Errorf("task rollback is not supported for remote device %q", task.DeviceID)
-	}
 	if !state.IsTaskTerminalStatus(task.Status) {
 		return nil, errors.New("cannot rollback active task; cancel it first")
 	}
 
 	rbCtx, rbCancel := detachedGitContext(ctx, 60*time.Second)
 	defer rbCancel()
+
+	if isRemoteAgentTask(task.Kind, task.DeviceID) {
+		res, stateUpd, rerr := h.rollbackRemoteTask(rbCtx, task, removeWorktree)
+		if rerr != nil {
+			return nil, rerr
+		}
+		if err := h.store.UpdateBotTaskWorktree(task.ID, stateUpd.WorktreePath, stateUpd.Branch, stateUpd.BaseRef, stateUpd.CheckpointRef); err != nil {
+			return nil, err
+		}
+		releaseOp()
+		if latest, ok, gerr := h.store.GetBotTask(task.ID); gerr == nil && ok {
+			task = latest
+		}
+		_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
+			"status":          task.Status,
+			"rolledBack":      true,
+			"removedWorktree": res.RemovedWorktree,
+			"ts":              time.Now().UTC().Format(time.RFC3339Nano),
+		})
+		h.broadcast(Event{
+			Type:    "task_updated",
+			BotID:   task.BotID,
+			Payload: task,
+		})
+		return res, nil
+	}
 
 	res := &TaskRollbackResult{
 		TaskID:       task.ID,
@@ -1539,9 +1563,16 @@ func (h *Hub) EnsureRippleTargetWorktree(ctx context.Context, repoRoot, rippleID
 }
 
 func (h *Hub) CleanupRippleTargetWorktree(ctx context.Context, repoRoot, wtPath string) error {
+	return h.CleanupRippleTargetWorktreeForDevice(ctx, "local", "", repoRoot, wtPath, "", false)
+}
+
+func (h *Hub) CleanupRippleTargetWorktreeForDevice(ctx context.Context, deviceID, workspaceID, repoRoot, wtPath, targetBranch string, deleteBranch bool) error {
 	wtPath = strings.TrimSpace(wtPath)
 	if wtPath == "" {
 		return nil
+	}
+	if isRemoteAgentTask(state.TaskKindWorker, deviceID) {
+		return h.cleanupRemoteRippleTargetWorktree(ctx, deviceID, workspaceID, repoRoot, wtPath, targetBranch, deleteBranch)
 	}
 	if !isWithinManagedTaskDir(h.stateDir(), wtPath) {
 		return fmt.Errorf("refusing to remove unmanaged path %q", wtPath)
@@ -1564,6 +1595,9 @@ func (h *Hub) CleanupRippleTargetWorktree(ctx context.Context, repoRoot, wtPath 
 				return rerr
 			}
 			_, _ = runGit(cleanCtx, mainRepo, nil, "worktree", "prune")
+		}
+		if deleteBranch && strings.TrimSpace(targetBranch) != "" {
+			deleteGitBranchForce(cleanCtx, mainRepo, targetBranch)
 		}
 		return nil
 	}
@@ -1637,6 +1671,10 @@ func defaultLandCommitMessage(task state.BotTask, ripple *state.Ripple) string {
 }
 
 func (h *Hub) LandTask(ctx context.Context, taskID string, removeWorktree bool) (*TaskLandResult, error) {
+	return h.LandTaskWithOptions(ctx, taskID, TaskLandOptions{RemoveWorktree: removeWorktree})
+}
+
+func (h *Hub) LandTaskWithOptions(ctx context.Context, taskID string, opts TaskLandOptions) (*TaskLandResult, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
 	}
@@ -1648,18 +1686,31 @@ func (h *Hub) LandTask(ctx context.Context, taskID string, removeWorktree bool) 
 		return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
 	}
 	var targetDir, commitMsg string
+	commitMsg = strings.TrimSpace(opts.CommitMessage)
+	landToMain := opts.LandToMain
 	if strings.TrimSpace(task.RippleID) != "" {
 		if r, rOk, rErr := h.store.GetRipple(task.RippleID); rErr == nil && rOk {
 			if strings.TrimSpace(r.TargetBranch) != "" && strings.TrimSpace(r.TargetWorktreePath) != "" {
 				targetDir = strings.TrimSpace(r.TargetWorktreePath)
-				commitMsg = defaultLandCommitMessage(task, &r)
+				if commitMsg == "" {
+					commitMsg = defaultLandCommitMessage(task, &r)
+				}
+			} else {
+				landToMain = true
 			}
 		}
 	}
-	return h.LandTaskToTarget(ctx, taskID, removeWorktree, targetDir, commitMsg)
+	if commitMsg == "" {
+		commitMsg = defaultLandCommitMessage(task, nil)
+	}
+	return h.landTaskToTargetOpts(ctx, taskID, opts.RemoveWorktree, targetDir, commitMsg, landToMain)
 }
 
 func (h *Hub) LandTaskToTarget(ctx context.Context, taskID string, removeWorktree bool, targetDir, commitMessage string) (*TaskLandResult, error) {
+	return h.landTaskToTargetOpts(ctx, taskID, removeWorktree, targetDir, commitMessage, strings.TrimSpace(targetDir) == "")
+}
+
+func (h *Hub) landTaskToTargetOpts(ctx context.Context, taskID string, removeWorktree bool, targetDir, commitMessage string, landToMain bool) (*TaskLandResult, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
 	}
@@ -1681,9 +1732,6 @@ func (h *Hub) LandTaskToTarget(ctx context.Context, taskID string, removeWorktre
 	if !ok {
 		return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
 	}
-	if isRemoteAgentTask(task.Kind, task.DeviceID) {
-		return nil, fmt.Errorf("task landing is not supported for remote device %q", task.DeviceID)
-	}
 	switch task.Status {
 	case state.TaskStatusWaiting, state.TaskStatusCompleted, state.TaskStatusPausedQuota:
 	default:
@@ -1691,6 +1739,43 @@ func (h *Hub) LandTaskToTarget(ctx context.Context, taskID string, removeWorktre
 	}
 	if task.Isolation != state.TaskIsolationWorktree || strings.TrimSpace(task.WorktreePath) == "" {
 		return nil, errors.New("task does not have an isolated worktree to land")
+	}
+	if isRemoteAgentTask(task.Kind, task.DeviceID) {
+		res, stateUpd, lerr := h.landRemoteTask(ctx, task, removeWorktree, targetDir, commitMessage, landToMain)
+		if stateUpd.CheckpointRef != "" && stateUpd.CheckpointRef != task.CheckpointRef {
+			_ = h.store.UpdateBotTaskCheckpoint(task.ID, stateUpd.CheckpointRef)
+		}
+		if lerr != nil {
+			return res, lerr
+		}
+		if err := h.store.UpdateBotTaskWorktree(task.ID, stateUpd.WorktreePath, stateUpd.Branch, stateUpd.BaseRef, stateUpd.CheckpointRef); err != nil {
+			return nil, err
+		}
+		releaseOp()
+		if removeWorktree && res.Landed && strings.TrimSpace(task.RippleID) != "" {
+			h.completeRippleMemberAfterWorktreeRemoval(task.ID, task.RippleID)
+		}
+		if latest, ok, gerr := h.store.GetBotTask(task.ID); gerr == nil && ok {
+			task = latest
+		}
+		_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
+			"status":          task.Status,
+			"landed":          true,
+			"appliedFiles":    res.AppliedFiles,
+			"targetBranch":    res.TargetBranch,
+			"commitSha":       res.CommitSHA,
+			"removedWorktree": res.RemovedWorktree,
+			"ts":              time.Now().UTC().Format(time.RFC3339Nano),
+		})
+		h.broadcast(Event{
+			Type:    "task_updated",
+			BotID:   task.BotID,
+			Payload: task,
+		})
+		if res.Landed {
+			h.triggerBestEffortProjectPush("", task.DeviceID, task.WorkspaceID, task.Workdir)
+		}
+		return res, nil
 	}
 	if info, statErr := os.Stat(task.WorktreePath); statErr != nil || !info.IsDir() {
 		return nil, fmt.Errorf("isolated worktree directory %q is missing", task.WorktreePath)
@@ -1714,6 +1799,7 @@ func (h *Hub) LandTaskToTarget(ctx context.Context, taskID string, removeWorktre
 
 	targetDir = strings.TrimSpace(targetDir)
 	isTargetBranchMode := targetDir != ""
+	isKeepBranchMode := !isTargetBranchMode && !landToMain
 	destDir := mainRepo
 	var targetBranch string
 	if isTargetBranchMode {
@@ -1725,8 +1811,16 @@ func (h *Hub) LandTaskToTarget(ctx context.Context, taskID string, removeWorktre
 		if b, berr := runGit(ctx, destDir, nil, "symbolic-ref", "--short", "HEAD"); berr == nil {
 			targetBranch = strings.TrimSpace(b)
 		}
+	} else if isKeepBranchMode {
+		destDir = wtRepo
+		targetBranch = strings.TrimSpace(task.WorktreeBranch)
+		if targetBranch == "" {
+			if b, berr := runGit(ctx, wtRepo, nil, "symbolic-ref", "--short", "HEAD"); berr == nil {
+				targetBranch = strings.TrimSpace(b)
+			}
+		}
 	}
-	if evalCleanPath(task.WorktreePath) == evalCleanPath(destDir) {
+	if !isKeepBranchMode && evalCleanPath(task.WorktreePath) == evalCleanPath(destDir) {
 		return nil, errors.New("cannot land worktree onto itself")
 	}
 
@@ -1775,7 +1869,44 @@ func (h *Hub) LandTaskToTarget(ctx context.Context, taskID string, removeWorktre
 		return nil, fmt.Errorf("cannot automatically land submodule/gitlink change (%s)", strings.Join(gitlinks, ", "))
 	}
 
-	if len(files) == 0 {
+	preserveDeliveredBranch := false
+	if isKeepBranchMode {
+		if len(files) == 0 {
+			res.Landed = true
+			res.Clean = true
+			headSHA, _ := runGit(ctx, wtRepo, nil, "rev-parse", "--verify", "HEAD")
+			if headSHA != "" && baseRef != "" && headSHA != baseRef {
+				res.CommitSHA = headSHA
+				preserveDeliveredBranch = true
+			}
+		} else {
+			sha, cerr := commitLandedTargetWorktree(ctx, wtRepo, commitMessage, task)
+			if cerr != nil {
+				unlockRepos()
+				return nil, fmt.Errorf("commit task changes on %s: %w", targetBranch, cerr)
+			}
+			res.CommitSHA = sha
+			res.Landed = true
+			preserveDeliveredBranch = true
+			for _, f := range files {
+				if f.Path != "" {
+					res.AppliedFiles = append(res.AppliedFiles, f.Path)
+				}
+			}
+			if _, uerr := runGit(ctx, canonicalMain, nil, "update-ref", baseRefName, sha); uerr == nil {
+				if strings.HasPrefix(task.BaseRef, "refs/pebble/bases/") {
+					_, _ = runGit(ctx, canonicalMain, nil, "update-ref", "-d", task.BaseRef)
+				}
+				_, _ = runGit(ctx, canonicalMain, nil, "update-ref", "-d", legacyTaskDirtyBaseRefName(task.ID))
+				task.BaseRef = baseRefName
+			}
+		}
+		if preserveDeliveredBranch {
+			res.PreservedBranch = true
+		} else {
+			res.TargetBranch = ""
+		}
+	} else if len(files) == 0 {
 		res.Landed = true
 		res.Clean = true
 	} else {
@@ -1848,13 +1979,15 @@ func (h *Hub) LandTaskToTarget(ctx context.Context, taskID string, removeWorktre
 			}
 			res.RemovedWorktree = true
 		}
-		if task.WorktreeBranch != "" {
+		if task.WorktreeBranch != "" && !preserveDeliveredBranch {
 			deleteGitBranchForce(cleanCtx, canonicalMain, task.WorktreeBranch)
 		}
 		deleteTaskRefs(cleanCtx, canonicalMain, task)
 		cleanCancel()
 		task.WorktreePath = ""
-		task.WorktreeBranch = ""
+		if !preserveDeliveredBranch {
+			task.WorktreeBranch = ""
+		}
 		task.CheckpointRef = ""
 		task.BaseRef = ""
 	}

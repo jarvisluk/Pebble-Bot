@@ -27,6 +27,7 @@ type TaskSpawnRequest struct {
 	WorkspaceID    string
 	ProjectID      string `json:"projectId,omitempty"`
 	FromRef        string `json:"fromRef,omitempty"`
+	Branch         string `json:"branch,omitempty"`
 	Isolation      string
 	IncludeDirty   *bool
 	SetupCmd       string
@@ -142,6 +143,9 @@ func (c *Client) SpawnTask(ctx context.Context, req TaskSpawnRequest) ([]byte, e
 	}
 	if strings.TrimSpace(req.FromRef) != "" {
 		payload["fromRef"] = strings.TrimSpace(req.FromRef)
+	}
+	if strings.TrimSpace(req.Branch) != "" {
+		payload["branch"] = strings.TrimSpace(req.Branch)
 	}
 	if strings.TrimSpace(req.Isolation) != "" {
 		payload["isolation"] = strings.TrimSpace(req.Isolation)
@@ -291,7 +295,17 @@ func (c *Client) TaskRollback(ctx context.Context, taskID string, removeWorktree
 	})
 }
 
+type TaskLandOptions struct {
+	RemoveWorktree bool
+	LandToMain     bool
+	CommitMessage  string
+}
+
 func (c *Client) TaskLand(ctx context.Context, taskID string, removeWorktree bool) ([]byte, error) {
+	return c.TaskLandWithOptions(ctx, taskID, TaskLandOptions{RemoveWorktree: removeWorktree})
+}
+
+func (c *Client) TaskLandWithOptions(ctx context.Context, taskID string, opts TaskLandOptions) ([]byte, error) {
 	if err := c.Check(CapTaskMutate, "task land"); err != nil {
 		return nil, err
 	}
@@ -299,9 +313,16 @@ func (c *Client) TaskLand(ctx context.Context, taskID string, removeWorktree boo
 	if tid == "" {
 		return nil, errors.New("taskId is required")
 	}
-	return c.DoJSON(ctx, http.MethodPost, "/api/tasks/"+url.PathEscape(tid)+"/land", map[string]any{
-		"removeWorktree": removeWorktree,
-	})
+	payload := map[string]any{
+		"removeWorktree": opts.RemoveWorktree,
+	}
+	if opts.LandToMain {
+		payload["landToMain"] = true
+	}
+	if msg := strings.TrimSpace(opts.CommitMessage); msg != "" {
+		payload["commitMessage"] = msg
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/api/tasks/"+url.PathEscape(tid)+"/land", payload)
 }
 
 func (c *Client) TaskUpdate(ctx context.Context, req TaskUpdateRequest) ([]byte, error) {

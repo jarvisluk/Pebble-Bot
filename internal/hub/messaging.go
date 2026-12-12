@@ -405,9 +405,13 @@ func (h *Hub) handleInstantInput(botID, input string, opts SendOptions) (*harnes
 		if modelStr == "" {
 			modelStr = "(opencode default)"
 		}
+		projLine := ""
+		if st.ProjectTarget != "" {
+			projLine = fmt.Sprintf("\nProject: %s", st.ProjectTarget)
+		}
 		text := fmt.Sprintf(
-			"Bot: %s (%s)\nWorkspace: %s\nModel: %s\nSession: %s\nTurns: %d | Cost: $%.4f\nQueue: %s (pending: %d)",
-			st.Name, st.ID, st.Workspace, modelStr, sessID, turns, cost, stateStr, st.Queued,
+			"Bot: %s (%s)\nWorkspace: %s%s\nModel: %s\nSession: %s\nTurns: %d | Cost: $%.4f\nQueue: %s (pending: %d)",
+			st.Name, st.ID, st.Workspace, projLine, modelStr, sessID, turns, cost, stateStr, st.Queued,
 		)
 		return &harness.TurnResult{BotID: botID, SessionID: sessID, Text: text}, true, nil
 
@@ -472,6 +476,105 @@ func (h *Hub) handleInstantInput(botID, input string, opts SendOptions) (*harnes
 			BotID:     botID,
 			SessionID: rec.SessionID,
 			Text:      fmt.Sprintf("Switched %s permission mode to %s.", st.Name, st.PermissionMode),
+		}, true, nil
+	}
+
+	if input == "/project" || strings.HasPrefix(input, "/project ") || strings.HasPrefix(input, "/project\t") {
+		arg := strings.TrimSpace(strings.TrimPrefix(input, "/project"))
+		bot, ok := h.GetBot(botID)
+		if !ok {
+			return nil, true, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
+		}
+		rec, _ := h.store.Get(botID)
+		if arg == "" {
+			cur := bot.ProjectTarget
+			if cur == "" {
+				cur = "(none)"
+			}
+			var lines []string
+			lines = append(lines, fmt.Sprintf("Focused project: %s", cur))
+			projs, _ := h.ListProjects(context.Background())
+			if len(projs) == 0 {
+				lines = append(lines, "Registered projects: (none)")
+			} else {
+				lines = append(lines, "Registered projects:")
+				for _, pv := range projs {
+					var mountDescs []string
+					for _, m := range pv.Mounts {
+						stateLabel := "offline"
+						if m.Online {
+							stateLabel = "online"
+						}
+						mountDescs = append(mountDescs, fmt.Sprintf("%s (%s)", m.NodeID, stateLabel))
+					}
+					if len(mountDescs) > 0 {
+						lines = append(lines, fmt.Sprintf("- %s: %s", pv.Config.ID, strings.Join(mountDescs, ", ")))
+					} else {
+						lines = append(lines, fmt.Sprintf("- %s (no mounts)", pv.Config.ID))
+					}
+				}
+			}
+			lines = append(lines, "Usage: /project <projectId>[@<nodeId>] | /project off")
+			return &harness.TurnResult{
+				BotID:     botID,
+				SessionID: rec.SessionID,
+				Text:      strings.Join(lines, "\n"),
+			}, true, nil
+		}
+		if strings.EqualFold(arg, "off") || strings.EqualFold(arg, "clear") || strings.EqualFold(arg, "none") {
+			empty := ""
+			st, err := h.UpdateBot(botID, BotUpdate{ProjectTarget: &empty})
+			if err != nil {
+				return nil, true, err
+			}
+			return &harness.TurnResult{
+				BotID:     botID,
+				SessionID: rec.SessionID,
+				Text:      fmt.Sprintf("Cleared focused project for %s.", st.Name),
+			}, true, nil
+		}
+		fields := strings.Fields(arg)
+		targetExpr := arg
+		if len(fields) == 2 && !strings.Contains(fields[0], "@") {
+			targetExpr = fields[0] + "@" + fields[1]
+		} else if len(fields) > 2 {
+			return nil, true, errors.New("usage: /project <projectId>[@<nodeId>] | /project off")
+		}
+		norm, err := config.NormalizeProjectTarget(targetExpr)
+		if err != nil {
+			return nil, true, err
+		}
+		projID, nodeID := config.ParseProjectTarget(norm)
+		if !h.ProjectExists(projID) {
+			cfgs := h.snapshotProjectConfigs()
+			if len(cfgs) == 0 {
+				return nil, true, fmt.Errorf("project %q not found (no projects registered)", projID)
+			}
+			ids := make([]string, 0, len(cfgs))
+			for _, c := range cfgs {
+				ids = append(ids, c.ID)
+			}
+			return nil, true, fmt.Errorf("project %q not found (available: %s)", projID, strings.Join(ids, ", "))
+		}
+		if nodeID != "" && !h.isLocalNodeTarget(nodeID) {
+			knownNode := false
+			if h.nodes != nil {
+				if _, found := h.nodes.Get(nodeID); found {
+					knownNode = true
+				}
+			}
+			if !knownNode && !h.knownProjectNodes(projID)[nodeID] {
+				return nil, true, fmt.Errorf("node %q is not known for project %q", nodeID, projID)
+			}
+		}
+		st, err := h.UpdateBot(botID, BotUpdate{ProjectTarget: &norm})
+		if err != nil {
+			return nil, true, err
+		}
+		return &harness.TurnResult{
+			BotID:     botID,
+			SessionID: rec.SessionID,
+			Text:      fmt.Sprintf("Focused %s on project %s. Project rules and context will be injected on the next turn.", st.Name, st.ProjectTarget),
 		}, true, nil
 	}
 

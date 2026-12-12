@@ -51,7 +51,7 @@ struct CreateBotView: View {
             } header: {
                 HStack {
                     Spacer()
-                    BotAvatar(id: botId.isEmpty ? (name.isEmpty ? "new" : name) : botId, size: 68, avatar: avatar, color: color)
+                    BotAvatar(id: botId.isEmpty ? (name.isEmpty ? "new" : name) : botId, size: 68, avatar: avatar, color: color, interactive: true)
                     Spacer()
                 }
                 .padding(.top, 2)

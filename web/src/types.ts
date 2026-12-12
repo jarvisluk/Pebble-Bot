@@ -186,6 +186,7 @@ export interface BotStatus {
   queued?: number;
   privateSessions?: boolean;
   desktopTarget?: string;
+  projectTarget?: string;
   browserMode?: 'auto' | 'isolated' | 'attach' | string;
   permissionMode?: PermissionMode;
   coordinatorCanApprove?: boolean;
@@ -207,6 +208,7 @@ export interface CreateBotRequest {
   instructions?: string;
   privateSessions?: boolean;
   desktopTarget?: string;
+  projectTarget?: string;
   browserMode?: 'auto' | 'isolated' | 'attach' | string;
   permissionMode?: PermissionMode;
   coordinatorCanApprove?: boolean;
@@ -223,6 +225,7 @@ export interface BotUpdate {
   instructions?: string;
   privateSessions?: boolean;
   desktopTarget?: string;
+  projectTarget?: string;
   browserMode?: 'auto' | 'isolated' | 'attach' | string;
   permissionMode?: PermissionMode;
   coordinatorCanApprove?: boolean;

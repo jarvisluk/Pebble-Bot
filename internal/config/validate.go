@@ -272,6 +272,56 @@ func NormalizeDesktopTarget(v string) (string, error) {
 	return s, nil
 }
 
+// ParseProjectTarget splits a bot projectTarget ("<projectId>" or
+// "<projectId>@<nodeId>") into its project and optional node parts.
+func ParseProjectTarget(v string) (projectID, nodeID string) {
+	s := strings.TrimSpace(v)
+	if s == "" {
+		return "", ""
+	}
+	left, right, hasAt := strings.Cut(s, "@")
+	projectID = strings.TrimSpace(left)
+	if !hasAt {
+		return projectID, ""
+	}
+	nodeID = strings.TrimSpace(right)
+	if strings.EqualFold(nodeID, "local") {
+		nodeID = "local"
+	}
+	return projectID, nodeID
+}
+
+// NormalizeProjectTarget validates and canonicalizes a bot project focus target.
+// Accepted forms: "", "<projectId>", or "<projectId>@<nodeId>".
+func NormalizeProjectTarget(v string) (string, error) {
+	s := strings.TrimSpace(v)
+	if s == "" {
+		return "", nil
+	}
+	if strings.Count(s, "@") > 1 {
+		return "", fmt.Errorf("invalid projectTarget %q (expected <projectId> or <projectId>@<nodeId>)", v)
+	}
+	projID, nodeID, hasAt := strings.Cut(s, "@")
+	projID = strings.TrimSpace(projID)
+	if err := project.ValidateProjectID(projID); err != nil {
+		return "", fmt.Errorf("invalid projectTarget %q: %w", v, err)
+	}
+	if !hasAt {
+		return projID, nil
+	}
+	nodeID = strings.TrimSpace(nodeID)
+	if nodeID == "" {
+		return "", fmt.Errorf("invalid projectTarget %q: node id after @ is empty", v)
+	}
+	if strings.EqualFold(nodeID, "local") {
+		return projID + "@local", nil
+	}
+	if err := project.ValidateNodeID(nodeID); err != nil {
+		return "", fmt.Errorf("invalid projectTarget %q: %w", v, err)
+	}
+	return projID + "@" + nodeID, nil
+}
+
 func NormalizeBrowserMode(v string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(v))
 	switch s {
@@ -553,6 +603,9 @@ func normalizeBot(b *BotConfig, cfg *HubConfig, expand bool) {
 	}
 	if dt, err := NormalizeDesktopTarget(b.DesktopTarget); err == nil {
 		b.DesktopTarget = dt
+	}
+	if pt, err := NormalizeProjectTarget(b.ProjectTarget); err == nil {
+		b.ProjectTarget = pt
 	}
 	if bm, err := NormalizeBrowserMode(b.BrowserMode); err == nil {
 		b.BrowserMode = bm
