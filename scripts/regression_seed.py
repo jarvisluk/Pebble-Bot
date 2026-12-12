@@ -2984,7 +2984,9 @@ def parse_agent_desktop_window_ids(raw_json: str) -> list[str]:
     if isinstance(parsed, list):
         windows = parsed
     elif isinstance(parsed, dict):
-        if isinstance(parsed.get("data"), dict) and isinstance(
+        if isinstance(parsed.get("data"), list):
+            windows = parsed["data"]
+        elif isinstance(parsed.get("data"), dict) and isinstance(
             parsed["data"].get("windows"), list
         ):
             windows = parsed["data"]["windows"]
