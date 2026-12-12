@@ -119,6 +119,19 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
 
   const showList = listOpen && state.status === 'done' && hits.length > 0;
 
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (document.querySelector('.dlg-wrap.open, .img-lightbox, .panel.open, .cset-layer, .ctx-pop-layer')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (showList) setListOpen(false);
+      else onClose();
+    };
+    document.addEventListener('keydown', onGlobalKey, true);
+    return () => document.removeEventListener('keydown', onGlobalKey, true);
+  }, [showList, onClose]);
+
   return (
     <div ref={wrapRef} className="chat-search" role="search">
       <div className="chat-search-row">
@@ -146,9 +159,29 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
               } else if (e.key === 'Enter') {
                 e.preventDefault();
                 step(e.shiftKey ? 'newer' : 'older');
+              } else if (e.key === 'ArrowDown' && pos.total > 0) {
+                e.preventDefault();
+                step('older');
+              } else if (e.key === 'ArrowUp' && pos.total > 0) {
+                e.preventDefault();
+                step('newer');
               }
             }}
           />
+          {query && (
+            <button
+              type="button"
+              className="chat-search-clear"
+              aria-label={t('clear')}
+              title={t('clear')}
+              onClick={() => {
+                setQuery('');
+                inputRef.current?.focus();
+              }}
+            >
+              ×
+            </button>
+          )}
           {state.status === 'loading' ? (
             <span className="chat-search-count">…</span>
           ) : pos.total > 0 ? (

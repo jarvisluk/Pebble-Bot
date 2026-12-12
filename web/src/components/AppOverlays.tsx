@@ -177,7 +177,11 @@ export const AppOverlays: React.FC<AppOverlaysProps> = ({
 
     <LoginModal open={loginOpen} lang={lang} onSuccess={onLoginSuccess} />
 
-    {toastMsg && <div className="toast">{toastMsg}</div>}
+    {toastMsg && (
+      <div className="toast" role="status" aria-live="polite">
+        {toastMsg}
+      </div>
+    )}
     </>
   );
 };

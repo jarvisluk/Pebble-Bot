@@ -520,6 +520,7 @@ export default function App() {
     t,
     showToast,
     activeBotId,
+    bots,
     activeBotIdRef,
     deskOpenRef,
     viewRef,
@@ -780,6 +781,7 @@ export default function App() {
 
   const { toggleDesktopSidebar, handleSideResizeStart, handleSideResizeReset } = useAppLayout({
     sideWidth,
+    loginOpen,
     confirmOpts,
     unboxOpen,
     createOpen,
@@ -1360,6 +1362,7 @@ export default function App() {
             }}
             onSwitchBackLocal={() => void selectDesktopTarget('local')}
             onResolveTakeover={(to) => void handleResolveTakeover(to)}
+            detailOpen={panelOpen}
             onOpenDetail={() => void openPanel()}
             onInspectTask={(taskId) => {
               if (activeBotId) openTaskInStage(activeBotId, taskId);

@@ -812,6 +812,8 @@ internal fun MediaGrid(
     }
 }
 
+private val authMediaCache = android.util.LruCache<String, ImageBitmap>(48)
+
 @Composable
 fun AuthMediaImage(
     store: PebbleStore,
@@ -820,14 +822,30 @@ fun AuthMediaImage(
     contentScale: ContentScale = ContentScale.Crop,
 ) {
     val p = LocalPalette.current
-    var bitmap by remember(path) { mutableStateOf<ImageBitmap?>(null) }
+    val cacheKey = "${store.activeServer?.id.orEmpty()}|$path"
+    var bitmap by remember(cacheKey) { mutableStateOf(authMediaCache.get(cacheKey)) }
+    var failed by remember(cacheKey) { mutableStateOf(false) }
 
-    LaunchedEffect(path) {
-        bitmap = withContext(Dispatchers.IO) {
+    LaunchedEffect(cacheKey) {
+        if (bitmap != null) return@LaunchedEffect
+        failed = false
+        val decoded = withContext(Dispatchers.IO) {
             runCatching {
                 val bytes = store.fetchMediaBytes(path)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                val maxSide = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+                var sample = 1
+                while (maxSide / (sample * 2) >= 1600) sample *= 2
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
             }.getOrNull()
+        }
+        if (decoded != null) {
+            authMediaCache.put(cacheKey, decoded)
+            bitmap = decoded
+        } else {
+            failed = true
         }
     }
 
@@ -844,7 +862,16 @@ fun AuthMediaImage(
             modifier = modifier.background(p.s1),
             contentAlignment = Alignment.Center,
         ) {
-            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = p.mute)
+            if (failed) {
+                Icon(
+                    painter = painterResource(PebbleIcons.Image),
+                    contentDescription = null,
+                    tint = p.mute,
+                    modifier = Modifier.size(22.dp),
+                )
+            } else {
+                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = p.mute)
+            }
         }
     }
 }

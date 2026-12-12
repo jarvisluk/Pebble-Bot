@@ -116,6 +116,7 @@ fun QrScannerBox(
     var bottomBarHeightPx by remember { mutableIntStateOf(0) }
     val locked = remember { AtomicBoolean(false) }
     val disposed = remember { AtomicBoolean(false) }
+    val lastInvalidQrAt = remember { java.util.concurrent.atomic.AtomicLong(0L) }
 
     fun releaseCamera() {
         torchOn = false
@@ -246,7 +247,11 @@ fun QrScannerBox(
                                                 onCode(code)
                                             }
                                         } else if (!isValid) {
-                                            pv.post { onMessage(L.t("invalidQr")) }
+                                            val now = android.os.SystemClock.elapsedRealtime()
+                                            val prev = lastInvalidQrAt.get()
+                                            if (now - prev >= 1500L && lastInvalidQrAt.compareAndSet(prev, now)) {
+                                                pv.post { onMessage(L.t("invalidQr")) }
+                                            }
                                         }
                                     }
                                 }

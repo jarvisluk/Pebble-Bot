@@ -196,7 +196,9 @@ struct ChatComposerView: View {
                 }
                 .frame(maxHeight: 220)
                 .background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(p.s2, lineWidth: 1))
                 .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
             if !pendingAttachments.isEmpty {
@@ -268,10 +270,13 @@ struct ChatComposerView: View {
                         }
                     }
                 }
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
             composerInputBar(hasContent: hasContent, hasUploading: hasUploading)
         }
+        .animation(.easeOut(duration: 0.15), value: showSlashAC || showMentionAC)
+        .animation(.easeOut(duration: 0.16), value: pendingAttachments.map(\.id))
         .frame(maxWidth: ChatThreadMetrics.maxContentWidth)
         .padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar))
         .padding(.top, inDesktopSidebar ? 8 : 6)

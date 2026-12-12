@@ -43,13 +43,7 @@ struct BotDetailView: View {
     }
 
     private var previewAspectRatio: CGFloat {
-        let raw: CGFloat
-        if let img = previewImage, img.size.width > 0, img.size.height > 0 {
-            raw = img.size.width / img.size.height
-        } else {
-            raw = 16.0 / 10.0
-        }
-        return min(max(raw, 1.25), 2.2)
+        16.0 / 10.0
     }
 
     private var currentBot: BotStatus? {
@@ -101,6 +95,7 @@ struct BotDetailView: View {
                 )
                 BotTasksSection(
                     botId: botId,
+                    isActive: isPresented,
                     onSelectTask: { task in
                         router.openTask(botId: botId, task: task)
                     }
@@ -119,7 +114,7 @@ struct BotDetailView: View {
         Group {
             if platformInspectorUsesWindowToolbarTitle {
                 panelScrollBody
-                    .hubInspectorToolbarTitle(hub.t("rightPanelTitle"))
+                    .hubInspectorToolbarTitle(isPresented ? hub.t("rightPanelTitle") : nil)
             } else {
                 HubSheetScaffold(
                     title: hub.t("rightPanelTitle"),
@@ -130,16 +125,25 @@ struct BotDetailView: View {
                 }
             }
         }
-        .task(id: botId) {
+        .task(id: "\(botId)-\(isPresented)") {
+            guard isPresented else { return }
             selectedPreviewTarget = nil
+            // 让原生 inspector 滑入动画先平滑落定，避免首帧并发网络与重绘抢占主线程。
+            try? await Task.sleep(for: .milliseconds(280))
+            guard !Task.isCancelled, isPresented else { return }
             if hub.isConnected {
                 _ = try? await hub.refreshDesktopTargets()
             }
-            try? await hub.fetchRoutines(botId)
+            _ = try? await hub.fetchRoutines(botId)
         }
-        .task(id: "\(botId)-\(hub.isConnected)-\(windowVisible)-\(effectiveTarget)-viewer") {
-            guard windowVisible, hub.isConnected else { return }
-            while !Task.isCancelled {
+        .task(id: "\(botId)-\(isPresented)-\(hub.isConnected)-\(windowVisible)-\(effectiveTarget)-viewer") {
+            guard isPresented, windowVisible, hub.isConnected else {
+                let cid = viewerClientId
+                await hub.reportViewerFocus(clientId: cid, clear: true)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(320))
+            while !Task.isCancelled && isPresented {
                 await hub.reportViewerFocus(
                     clientId: viewerClientId,
                     botId: botId,
@@ -150,11 +154,13 @@ struct BotDetailView: View {
                 try? await Task.sleep(nanoseconds: 45_000_000_000)
             }
         }
-        .task(id: "\(botId)-\(hub.isConnected)-\(windowVisible)-\(effectiveTarget)-\(hub.baseURL)-\(hub.authToken)") {
-            guard windowVisible, hub.isConnected, let req = hub.makeDesktopGridWSRequest() else {
+        .task(id: "\(botId)-\(isPresented)-\(hub.isConnected)-\(windowVisible)-\(effectiveTarget)-\(hub.baseURL)-\(hub.authToken)") {
+            guard isPresented, windowVisible, hub.isConnected, let req = hub.makeDesktopGridWSRequest() else {
                 previewGrid.disconnect()
                 return
             }
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, isPresented else { return }
             previewGrid.connect(request: req, targets: [effectiveTarget], maxDim: 640, maxFps: 2.0)
         }
         .onDisappear {

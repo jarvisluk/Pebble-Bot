@@ -51,11 +51,11 @@
 .to-banner.temp-target {
   background: var(--card);
   color: var(--text);
-  border: 1px solid var(--line);
+  border: 1px solid var(--s2);
 }
 .to-banner.temp-target .btn {
-  background: var(--bg);
-  border: 1px solid var(--line);
+  background: var(--s1);
+  border: 1px solid var(--s2);
 }
 
 .desk-stage {

@@ -262,12 +262,16 @@ export const ModelPickerField: React.FC<ModelPickerFieldProps> = ({
   useLayoutEffect(() => {
     if (!open) return;
     updatePosition();
-    const onScrollOrResize = () => updatePosition();
-    window.addEventListener('resize', onScrollOrResize);
-    window.addEventListener('scroll', onScrollOrResize, true);
+    const onResize = () => updatePosition();
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && popRef.current?.contains(e.target)) return;
+      updatePosition();
+    };
+    window.addEventListener('resize', onResize);
+    window.addEventListener('scroll', onScroll, true);
     return () => {
-      window.removeEventListener('resize', onScrollOrResize);
-      window.removeEventListener('scroll', onScrollOrResize, true);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('scroll', onScroll, true);
     };
   }, [open, updatePosition]);
 

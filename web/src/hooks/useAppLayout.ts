@@ -4,6 +4,7 @@ import type { ConfirmOptions, SettingsData, SettingsTab } from '../types';
 
 export interface UseAppLayoutOpts {
   sideWidth: number | null;
+  loginOpen?: boolean;
   confirmOpts: ConfirmOptions | null;
   unboxOpen: boolean;
   createOpen: boolean;
@@ -30,6 +31,7 @@ export interface UseAppLayoutOpts {
 export function useAppLayout(opts: UseAppLayoutOpts) {
   const {
     sideWidth,
+    loginOpen = false,
     confirmOpts,
     unboxOpen,
     createOpen,
@@ -72,8 +74,10 @@ export function useAppLayout(opts: UseAppLayoutOpts) {
     mq.addEventListener('change', onMq);
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (loginOpen) return;
       if (document.activeElement?.hasAttribute('data-desk-stage')) return;
       if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
         if (confirmOpts) setConfirmOpts(null);
         else if (unboxOpen) setUnboxOpen(false);
         else if (createOpen || panelOpen || collabPeerId || mobileSideOpen) closeAllOverlays();
@@ -82,7 +86,14 @@ export function useAppLayout(opts: UseAppLayoutOpts) {
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        if (viewRef.current !== 'settings') filterInputRef.current?.focus();
+        if (viewRef.current !== 'settings') {
+          if (matchMedia('(max-width: 820px)').matches) {
+            setMobileSideOpen(true);
+          } else {
+            toggleDesktopSidebar(false);
+          }
+          window.requestAnimationFrame(() => filterInputRef.current?.focus());
+        }
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b' && matchMedia('(min-width: 821px)').matches) {
         e.preventDefault();
@@ -105,13 +116,14 @@ export function useAppLayout(opts: UseAppLayoutOpts) {
       mq.removeEventListener('change', onMq);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [closeAllOverlays, collabPeerId, confirmOpts, createOpen, deskOpen, leaveSettings, loadSettings, mobileSideOpen, panelOpen, toggleDesktopSidebar, unboxOpen]);
+  }, [closeAllOverlays, collabPeerId, confirmOpts, createOpen, deskOpen, leaveSettings, loadSettings, loginOpen, mobileSideOpen, panelOpen, toggleDesktopSidebar, unboxOpen]);
 
   const handleSideResizeStart = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
       if (e.button !== 0) return;
       e.preventDefault();
       const sideEl = e.currentTarget.previousElementSibling as HTMLElement | null;
+      const appEl = e.currentTarget.closest<HTMLElement>('.app');
       const startWidth = sideWidth ?? (sideEl ? Math.round(sideEl.getBoundingClientRect().width) : 300);
       const startX = e.clientX;
       let latest = startWidth;
@@ -123,19 +135,26 @@ export function useAppLayout(opts: UseAppLayoutOpts) {
         const maxW = Math.min(480, Math.floor(window.innerWidth * 0.45));
         const next = Math.min(maxW, Math.max(220, Math.round(startWidth + (ev.clientX - startX))));
         latest = next;
-        setSideWidth(next);
+        if (appEl) {
+          appEl.style.setProperty('--side-w', `${next}px`);
+        } else {
+          setSideWidth(next);
+        }
       };
-      const onUp = () => {
+      const finish = () => {
         window.removeEventListener('mousemove', onMove);
-        window.removeEventListener('mouseup', onUp);
+        window.removeEventListener('mouseup', finish);
+        window.removeEventListener('blur', finish);
         document.body.classList.remove('resizing-side');
         setSideResizing(false);
+        setSideWidth(latest);
         try {
           localStorage.setItem('bothub.sideWidth', String(latest));
         } catch {}
       };
       window.addEventListener('mousemove', onMove);
-      window.addEventListener('mouseup', onUp);
+      window.addEventListener('mouseup', finish);
+      window.addEventListener('blur', finish);
     },
     [sideWidth]
   );

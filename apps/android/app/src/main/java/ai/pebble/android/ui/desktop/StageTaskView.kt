@@ -3,6 +3,11 @@ package ai.pebble.android.ui.desktop
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -301,6 +306,8 @@ internal fun StageTaskView(
     }
 
     val scrollState = rememberScrollState()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    var composerHeightPx by remember(taskId) { androidx.compose.runtime.mutableIntStateOf(0) }
     val showScrollBottom by remember {
         derivedStateOf { scrollState.maxValue - scrollState.value > 220 }
     }
@@ -391,7 +398,7 @@ internal fun StageTaskView(
     }
 
     LaunchedEffect(streamItems.size, liveStream.length, events.size, liveToolSeq, liveTool) {
-        if (scrollState.maxValue - scrollState.value < 280) {
+        if (!scrollState.isScrollInProgress && scrollState.maxValue - scrollState.value < 280) {
             scrollState.animateScrollTo(scrollState.maxValue)
         }
     }
@@ -861,7 +868,11 @@ internal fun StageTaskView(
                                 start = 16.dp,
                                 end = 16.dp,
                                 top = 16.dp,
-                                bottom = if (floatComposer) 112.dp else 20.dp,
+                                bottom = if (floatComposer) {
+                                    with(density) { composerHeightPx.toDp() }.coerceAtLeast(112.dp) + 8.dp
+                                } else {
+                                    20.dp
+                                },
                             ),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
@@ -1205,7 +1216,19 @@ internal fun StageTaskView(
                         }
                     }
                 }
-                if (showScrollBottom) {
+                val floatJumpBottom = if (floatComposer) {
+                    with(density) { composerHeightPx.toDp() }.coerceAtLeast(112.dp) + 6.dp
+                } else {
+                    12.dp
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showScrollBottom,
+                    enter = fadeIn() + scaleIn(initialScale = 0.85f),
+                    exit = fadeOut() + scaleOut(targetScale = 0.85f),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 16.dp, bottom = floatJumpBottom),
+                ) {
                     FilledTonalIconButton(
                         onClick = { scope.launch { scrollState.animateScrollTo(scrollState.maxValue) } },
                         shape = CircleShape,
@@ -1213,14 +1236,11 @@ internal fun StageTaskView(
                             containerColor = p.card,
                             contentColor = p.text2,
                         ),
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = if (floatComposer) 118.dp else 12.dp)
-                            .size(34.dp),
+                        modifier = Modifier.size(36.dp),
                     ) {
                         Icon(
                             painter = painterResource(PebbleIcons.ArrowDownward),
-                            contentDescription = null,
+                            contentDescription = store.t("jumpToLatest"),
                             modifier = Modifier.size(18.dp),
                         )
                     }
@@ -1352,6 +1372,11 @@ internal fun StageTaskView(
                         )
                     },
                     showContextRing = false,
+                    onHeightPxChanged = { h ->
+                        if (h > 0 && h != composerHeightPx) {
+                            composerHeightPx = h
+                        }
+                    },
                 )
             }
 

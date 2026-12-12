@@ -440,6 +440,8 @@ func resolveGroupDisplayName(_ group: GroupedModel, displayNames: [String: Strin
 }
 
 private let isoLock = NSLock()
+private var isoParseCache: [String: Date] = [:]
+private let isoParseCacheLimit = 2048
 private let isoFracFormatter: ISO8601DateFormatter = {
     let f = ISO8601DateFormatter()
     f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -467,8 +469,15 @@ func parseISO(_ s: String?) -> Date? {
     guard let s, !s.isEmpty else { return nil }
     isoLock.lock()
     defer { isoLock.unlock() }
-    if let d = isoFracFormatter.date(from: s) { return d }
-    return isoPlainFormatter.date(from: s)
+    if let cached = isoParseCache[s] { return cached }
+    let parsed = isoFracFormatter.date(from: s) ?? isoPlainFormatter.date(from: s)
+    if let parsed {
+        if isoParseCache.count >= isoParseCacheLimit {
+            isoParseCache.removeAll(keepingCapacity: true)
+        }
+        isoParseCache[s] = parsed
+    }
+    return parsed
 }
 
 func formatISO(_ d: Date) -> String {

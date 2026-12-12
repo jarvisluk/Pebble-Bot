@@ -31,11 +31,14 @@ export const CollabPanel: React.FC<CollabPanelProps> = ({
   const [loading, setLoading] = useState(false);
   const [previewImg, setPreviewImg] = useState<MessageMedia | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const lastPeerIdRef = useRef<string | null>(null);
+  if (peerId) lastPeerIdRef.current = peerId;
+  const displayPeerId = peerId ?? lastPeerIdRef.current;
 
   const botId = bot?.id || '';
-  const peerBot = useMemo(() => bots.find((b) => b.id === peerId), [bots, peerId]);
+  const peerBot = useMemo(() => bots.find((b) => b.id === displayPeerId), [bots, displayPeerId]);
   const botLabel = bot?.name || botId;
-  const peerLabel = peerBot?.name || peerId || '';
+  const peerLabel = peerBot?.name || displayPeerId || '';
 
   useEffect(() => {
     if (!open || !botId || !peerId) {
@@ -70,9 +73,22 @@ export const CollabPanel: React.FC<CollabPanelProps> = ({
     }
   }, [open]);
 
+  useEffect(() => {
+    if (!previewImg) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setPreviewImg(null);
+      }
+    };
+    document.addEventListener('keydown', onEsc, true);
+    return () => document.removeEventListener('keydown', onEsc, true);
+  }, [previewImg]);
+
   const items = useMemo(() => {
-    if (!peerId) return [];
-    const peerTag = `bot:${peerId}`;
+    if (!displayPeerId) return [];
+    const peerTag = `bot:${displayPeerId}`;
     const map = new Map<string, ChatMessage>();
     for (const m of history) {
       map.set(m.id, m);
@@ -87,7 +103,7 @@ export const CollabPanel: React.FC<CollabPanelProps> = ({
       const tb = Date.parse(b.createdAt) || 0;
       return ta - tb;
     });
-  }, [history, liveMessages, peerId]);
+  }, [history, liveMessages, displayPeerId]);
 
   useEffect(() => {
     if (open && bodyRef.current) {
@@ -114,8 +130,8 @@ export const CollabPanel: React.FC<CollabPanelProps> = ({
       >
         <div className="panel-hd">
           <div className="collab-hd-title">
-            {peerId ? <BotAvatar id={peerId} bots={bots} /> : null}
-            <h2>{peerId ? t('collabTitle', { bot: botLabel, peer: peerLabel }) : ''}</h2>
+            {displayPeerId ? <BotAvatar id={displayPeerId} bots={bots} /> : null}
+            <h2>{displayPeerId ? t('collabTitle', { bot: botLabel, peer: peerLabel }) : ''}</h2>
           </div>
           <button
             type="button"
@@ -154,7 +170,7 @@ export const CollabPanel: React.FC<CollabPanelProps> = ({
                   .filter(Boolean)
                   .join(' · ');
 
-                const senderId = out ? botId : peerId || '';
+                const senderId = out ? botId : displayPeerId || '';
                 const senderColor = senderId ? botColor(senderId, bots) : undefined;
                 return (
                   <React.Fragment key={m.id}>

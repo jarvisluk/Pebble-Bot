@@ -315,6 +315,7 @@ struct BotTasksSection: View {
     @Environment(\.palette) private var p
 
     var botId: String
+    var isActive: Bool = true
     var onSelectTask: (BotTask) -> Void
 
     @State private var filter: TaskFilterKind = .all
@@ -409,8 +410,11 @@ struct BotTasksSection: View {
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             .background(cardFill, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
-        .task(id: botId) {
+        .task(id: "\(botId)-\(isActive)") {
+            guard isActive else { return }
             showAll = false
+            try? await Task.sleep(for: .milliseconds(280))
+            guard !Task.isCancelled, isActive else { return }
             await reload()
         }
     }

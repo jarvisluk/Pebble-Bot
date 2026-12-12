@@ -50,6 +50,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -97,6 +98,11 @@ import ai.pebble.android.ui.theme.ConfirmItem
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleDimens
 import kotlinx.coroutines.launch
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.ui.res.painterResource
 import ai.pebble.android.ui.theme.PebbleIcons
 
@@ -128,13 +134,19 @@ fun BotListScreen(
     val orderedBots by remember(store) {
         derivedStateOf {
             val q = query.trim().lowercase()
+            val pinnedIndex = HashMap<String, Int>(store.pinnedIds.size * 2).apply {
+                store.pinnedIds.forEachIndexed { idx, id -> put(id, idx) }
+            }
+            val manualIndex = HashMap<String, Int>(store.manualOrder.size * 2).apply {
+                store.manualOrder.forEachIndexed { idx, id -> put(id, idx) }
+            }
             val indexed = store.bots.mapIndexed { idx, bot -> idx to bot }.filter { (_, b) ->
                 q.isEmpty() || b.displayName.lowercase().contains(q) || b.id.lowercase().contains(q) ||
                     b.description.orEmpty().lowercase().contains(q)
             }
             indexed.sortedWith { a, b ->
-                val aPinned = store.pinnedIds.indexOf(a.second.id).takeIf { it >= 0 }
-                val bPinned = store.pinnedIds.indexOf(b.second.id).takeIf { it >= 0 }
+                val aPinned = pinnedIndex[a.second.id]
+                val bPinned = pinnedIndex[b.second.id]
                 if (aPinned != null && bPinned != null) return@sortedWith aPinned.compareTo(bPinned)
                 if (aPinned != null) return@sortedWith -1
                 if (bPinned != null) return@sortedWith 1
@@ -146,8 +158,8 @@ fun BotListScreen(
                         a.first.compareTo(b.first)
                     }
                     BotSortMode.MANUAL -> {
-                        val ma = store.manualOrder.indexOf(a.second.id).takeIf { it >= 0 }
-                        val mb = store.manualOrder.indexOf(b.second.id).takeIf { it >= 0 }
+                        val ma = manualIndex[a.second.id]
+                        val mb = manualIndex[b.second.id]
                         if (ma != null && mb != null) return@sortedWith ma.compareTo(mb)
                         if (ma != null) return@sortedWith -1
                         if (mb != null) return@sortedWith 1
@@ -491,7 +503,11 @@ fun BotListScreen(
                             }
                         } else null,
                     )
-                    if (expanded) {
+                    AnimatedVisibility(
+                        visible = expanded,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
                         SubBotTreeSection(
                             store = store,
                             bot = bot,
@@ -510,10 +526,13 @@ fun BotListScreen(
 
     if (compact) {
         val topBarScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+        LaunchedEffect(scrolledTop) {
+            if (!scrolledTop) {
+                topBarScrollBehavior.state.contentOffset = 0f
+            }
+        }
         Scaffold(
-            modifier = Modifier
-                .fillMaxSize()
-                .nestedScroll(topBarScrollBehavior.nestedScrollConnection),
+            modifier = Modifier.fillMaxSize(),
             containerColor = p.page,
             topBar = {
                 TopAppBar(
@@ -575,6 +594,7 @@ fun BotListScreen(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
+                        .nestedScroll(topBarScrollBehavior.nestedScrollConnection)
                         .nestedScroll(dismissKeyboardOnScroll),
                     contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 88.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),

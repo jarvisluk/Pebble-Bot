@@ -814,11 +814,29 @@ function renderBlocks(lines: string[], copyLabel: string, labels: Required<Markd
   return out;
 }
 
+const MD_CACHE_MAX = 512;
+const mdCache = new Map<string, string>();
+
 export function renderMarkdownHtml(text: string, copyLabel: string, labels?: MarkdownLabels): string {
   const normalized = String(text || '').replace(/\r\n/g, '\n');
+  const detailsLabel = labels?.details || 'Details';
+  const imageLabel = labels?.image || 'Image';
+  const cacheKey = `${copyLabel}\u0000${detailsLabel}\u0000${imageLabel}\u0000${normalized}`;
+  const hit = mdCache.get(cacheKey);
+  if (hit !== undefined) {
+    mdCache.delete(cacheKey);
+    mdCache.set(cacheKey, hit);
+    return hit;
+  }
   const resolved: Required<MarkdownLabels> = {
-    details: labels?.details || 'Details',
-    image: labels?.image || 'Image',
+    details: detailsLabel,
+    image: imageLabel,
   };
-  return `<div class="md">${renderBlocks(normalized.split('\n'), copyLabel, resolved).join('')}</div>`;
+  const html = `<div class="md">${renderBlocks(normalized.split('\n'), copyLabel, resolved).join('')}</div>`;
+  if (mdCache.size >= MD_CACHE_MAX) {
+    const oldest = mdCache.keys().next().value;
+    if (oldest !== undefined) mdCache.delete(oldest);
+  }
+  mdCache.set(cacheKey, html);
+  return html;
 }
