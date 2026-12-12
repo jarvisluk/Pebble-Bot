@@ -13,7 +13,8 @@ import (
 )
 
 type CodexHarness struct {
-	binary string
+	binary   string
+	stateDir string
 
 	pool               procPool[*codexAppProc]
 	probeMu            sync.Mutex
@@ -23,8 +24,13 @@ type CodexHarness struct {
 }
 
 func NewCodexHarness() *CodexHarness {
+	return NewCodexHarnessWithStateDir("")
+}
+
+func NewCodexHarnessWithStateDir(stateDir string) *CodexHarness {
 	return &CodexHarness{
 		binary:             envOr("CODEX_BIN", "codex"),
+		stateDir:           strings.TrimSpace(stateDir),
 		appServerSupported: make(map[string]bool),
 	}
 }

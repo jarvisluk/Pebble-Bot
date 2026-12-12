@@ -3405,7 +3405,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			res.Tools = tools
 		}
 
-		if err != nil && !fatalSessionRetried && !ephemeral && h.store != nil && handoffKind == handoffDelta && sessionID != "" && isFatalSessionError(err) {
+		if err != nil && !fatalSessionRetried && !ephemeral && h.store != nil && (handoffKind == handoffDelta || isMissingRuntimeSessionError(err)) && sessionID != "" && isFatalSessionError(err) {
 			b, hasB, _ := h.store.GetHarnessBinding(state.HarnessBindingOwnerTask, task.ID, bot.Harness)
 			pt, hp := resolveLastExecutedTarget(bot.Harness, bot.Harness, b.LastProvider, b.LastModel, b, hasB)
 			if !evaluateModelSwitch(bot.Harness, pt, hp, bot.Model, 0, nil).ModelChanged {

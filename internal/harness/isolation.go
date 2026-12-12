@@ -1,0 +1,641 @@
+package harness
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+
+	"bot-hub/internal/config"
+)
+
+const agyAppDataDir = "pebble-acp"
+
+var isolationMu sync.Mutex
+
+type isolatedDirHandle struct {
+	dir     string
+	tempDir string
+}
+
+func (h isolatedDirHandle) cleanup() {
+	if h.tempDir != "" {
+		_ = os.RemoveAll(h.tempDir)
+	}
+}
+
+func resolveHarnessStateRoot(cfg *config.HubConfig) string {
+	if cfg != nil {
+		if sf := strings.TrimSpace(cfg.StateFile); sf != "" {
+			return filepath.Join(filepath.Dir(sf), "harnesses")
+		}
+		if root := strings.TrimSpace(cfg.ProjectRoot); root != "" {
+			return filepath.Join(root, "state", "harnesses")
+		}
+	}
+	return defaultHarnessStateRoot()
+}
+
+func defaultHarnessStateRoot() string {
+	if dir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(dir) != "" {
+		return filepath.Join(dir, "pebble", "harnesses")
+	}
+	return filepath.Join(os.TempDir(), "pebble", "harnesses")
+}
+
+func defaultHarnessStateDir(kind string) string {
+	return filepath.Join(defaultHarnessStateRoot(), kind)
+}
+
+func effectiveHarnessStateDir(configured, kind string) string {
+	if p := strings.TrimSpace(configured); p != "" {
+		return p
+	}
+	return defaultHarnessStateDir(kind)
+}
+
+func isStrictHarnessIsolation(opts RunOptions) bool {
+	return opts.isTextOnly() || opts.isComputerUseRole() || opts.Ephemeral
+}
+
+func hostUserHomeDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(home)
+}
+
+func lookupConfigDirOverride(keys []string, opts RunOptions) string {
+	for _, k := range keys {
+		if v := lookupEnvMaps(k, opts.ExtraEnv, opts.Bot.Env); v != "" {
+			return v
+		}
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func writeFileIfChanged(path string, data []byte, perm os.FileMode) error {
+	if cur, err := os.ReadFile(path); err == nil && bytes.Equal(cur, data) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".pebble-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Chmod(tmpName, perm); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+func removeSymlinkIfPresent(dst string) {
+	if fi, err := os.Lstat(dst); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		_ = os.Remove(dst)
+	}
+}
+
+func ensureSymlinkOrCopy(src, dst string) {
+	info, err := os.Stat(src)
+	if err != nil {
+		removeSymlinkIfPresent(dst)
+		return
+	}
+	if fi, lerr := os.Lstat(dst); lerr == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			if cur, rerr := os.Readlink(dst); rerr == nil && cur == src {
+				return
+			}
+			_ = os.Remove(dst)
+		} else {
+			return
+		}
+	}
+	if err := os.Symlink(src, dst); err == nil {
+		return
+	}
+	if !info.IsDir() {
+		if raw, rerr := os.ReadFile(src); rerr == nil {
+			_ = writeFileIfChanged(dst, raw, info.Mode().Perm())
+		}
+	}
+}
+
+func allocIsolatedDir(kind, configuredStateDir string, opts RunOptions, strict bool) (isolatedDirHandle, error) {
+	if opts.ProbeMode && strings.TrimSpace(opts.Bot.Workspace) != "" {
+		dir := filepath.Join(opts.Bot.Workspace, ".pebble-probe-"+kind)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return isolatedDirHandle{}, fmt.Errorf("create %s probe dir: %w", kind, err)
+		}
+		return isolatedDirHandle{dir: dir}, nil
+	}
+	if strict {
+		dir, err := os.MkdirTemp("", "pebble-"+kind+"-iso-*")
+		if err != nil {
+			return isolatedDirHandle{}, fmt.Errorf("create isolated %s dir: %w", kind, err)
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			_ = os.RemoveAll(dir)
+			return isolatedDirHandle{}, err
+		}
+		return isolatedDirHandle{dir: dir, tempDir: dir}, nil
+	}
+	dir := effectiveHarnessStateDir(configuredStateDir, kind)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return isolatedDirHandle{}, fmt.Errorf("create %s state dir: %w", kind, err)
+	}
+	return isolatedDirHandle{dir: dir}, nil
+}
+
+func prepareAgyGeminiDir(stateDir string, opts RunOptions) (isolatedDirHandle, error) {
+	strict := isStrictHarnessIsolation(opts)
+	if !strict {
+		if override := lookupConfigDirOverride([]string{"PEBBLE_AGY_GEMINI_DIR", "AGY_GEMINI_DIR"}, opts); override != "" {
+			return isolatedDirHandle{dir: override}, nil
+		}
+	}
+
+	h, err := allocIsolatedDir("agy", stateDir, opts, strict)
+	if err != nil {
+		return isolatedDirHandle{}, err
+	}
+
+	isolationMu.Lock()
+	defer isolationMu.Unlock()
+
+	cfgDir := filepath.Join(h.dir, "config")
+	appDir := filepath.Join(h.dir, agyAppDataDir)
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		h.cleanup()
+		return isolatedDirHandle{}, err
+	}
+	if err := os.MkdirAll(appDir, 0o700); err != nil {
+		h.cleanup()
+		return isolatedDirHandle{}, err
+	}
+
+	hostGemini := ""
+	if home := hostUserHomeDir(); home != "" {
+		hostGemini = filepath.Join(home, ".gemini")
+	}
+	sameAsHost := hostGemini != "" && filepath.Clean(hostGemini) == filepath.Clean(h.dir)
+
+	if hostGemini != "" && !sameAsHost {
+		for _, tokRel := range []string{
+			filepath.Join("antigravity-cli", "antigravity-oauth-token"),
+			filepath.Join("antigravity", "antigravity-oauth-token"),
+		} {
+			tokSrc := filepath.Join(hostGemini, tokRel)
+			if _, serr := os.Stat(tokSrc); serr == nil {
+				ensureSymlinkOrCopy(tokSrc, filepath.Join(appDir, "antigravity-oauth-token"))
+				break
+			}
+		}
+	}
+
+	cfgJSONPath := filepath.Join(cfgDir, "config.json")
+	mcpPath := filepath.Join(cfgDir, "mcp_config.json")
+	if strict {
+		if err := writeFileIfChanged(cfgJSONPath, []byte("{}\n"), 0o600); err != nil {
+			h.cleanup()
+			return isolatedDirHandle{}, err
+		}
+		removeSymlinkIfPresent(mcpPath)
+		if err := writeFileIfChanged(mcpPath, []byte("{\"mcpServers\":{}}\n"), 0o600); err != nil {
+			h.cleanup()
+			return isolatedDirHandle{}, err
+		}
+		for _, name := range []string{"GEMINI.md", "skills", "agents"} {
+			removeSymlinkIfPresent(filepath.Join(cfgDir, name))
+		}
+		return h, nil
+	}
+
+	if _, serr := os.Stat(cfgJSONPath); os.IsNotExist(serr) {
+		if err := writeFileIfChanged(cfgJSONPath, []byte("{}\n"), 0o600); err != nil {
+			h.cleanup()
+			return isolatedDirHandle{}, err
+		}
+	}
+	if hostGemini != "" && !sameAsHost {
+		hostCfg := filepath.Join(hostGemini, "config")
+		for _, name := range []string{"GEMINI.md", "skills", "agents"} {
+			ensureSymlinkOrCopy(filepath.Join(hostCfg, name), filepath.Join(cfgDir, name))
+		}
+		hostMCP := filepath.Join(hostCfg, "mcp_config.json")
+		if _, serr := os.Stat(hostMCP); serr == nil {
+			ensureSymlinkOrCopy(hostMCP, mcpPath)
+		} else {
+			removeSymlinkIfPresent(mcpPath)
+			if _, merr := os.Stat(mcpPath); os.IsNotExist(merr) {
+				_ = writeFileIfChanged(mcpPath, []byte("{\"mcpServers\":{}}\n"), 0o600)
+			}
+		}
+	}
+	return h, nil
+}
+
+func prepareCodexHome(stateDir string, opts RunOptions) (isolatedDirHandle, error) {
+	strict := isStrictHarnessIsolation(opts)
+	explicit := lookupConfigDirOverride([]string{"CODEX_HOME"}, opts)
+	if !strict && explicit != "" {
+		return isolatedDirHandle{dir: explicit}, nil
+	}
+
+	hostDir := explicit
+	if hostDir == "" {
+		if home := hostUserHomeDir(); home != "" {
+			hostDir = filepath.Join(home, ".codex")
+		}
+	}
+
+	h, err := allocIsolatedDir("codex", stateDir, opts, strict)
+	if err != nil {
+		return isolatedDirHandle{}, err
+	}
+
+	isolationMu.Lock()
+	defer isolationMu.Unlock()
+
+	sameAsHost := hostDir != "" && filepath.Clean(hostDir) == filepath.Clean(h.dir)
+	if hostDir != "" && !sameAsHost {
+		ensureSymlinkOrCopy(filepath.Join(hostDir, "auth.json"), filepath.Join(h.dir, "auth.json"))
+		if raw, rerr := os.ReadFile(filepath.Join(hostDir, "config.toml")); rerr == nil {
+			filtered := filterCodexConfigTOML(string(raw), !strict)
+			if err := writeFileIfChanged(filepath.Join(h.dir, "config.toml"), []byte(filtered), 0o600); err != nil {
+				h.cleanup()
+				return isolatedDirHandle{}, err
+			}
+		} else if strict {
+			_ = writeFileIfChanged(filepath.Join(h.dir, "config.toml"), []byte(""), 0o600)
+		}
+		if !strict {
+			for _, name := range []string{"skills", "agents", "prompts"} {
+				ensureSymlinkOrCopy(filepath.Join(hostDir, name), filepath.Join(h.dir, name))
+			}
+		} else {
+			for _, name := range []string{"skills", "agents", "prompts"} {
+				removeSymlinkIfPresent(filepath.Join(h.dir, name))
+			}
+		}
+	}
+	return h, nil
+}
+
+func codexSectionName(trimmedLine string) (string, bool) {
+	if !strings.HasPrefix(trimmedLine, "[") {
+		return "", false
+	}
+	end := strings.LastIndex(trimmedLine, "]")
+	if end <= 0 {
+		return "", false
+	}
+	after := strings.TrimSpace(trimmedLine[end+1:])
+	if after != "" && !strings.HasPrefix(after, "#") {
+		return "", false
+	}
+	inner := strings.TrimSpace(trimmedLine[1:end])
+	if strings.HasPrefix(inner, "[") && strings.HasSuffix(inner, "]") {
+		inner = strings.TrimSpace(inner[1 : len(inner)-1])
+	}
+	return inner, inner != ""
+}
+
+func codexSectionParts(section string) []string {
+	var parts []string
+	var cur strings.Builder
+	var quote byte
+	for i := 0; i < len(section); i++ {
+		c := section[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+				continue
+			}
+			cur.WriteByte(c)
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '.' {
+			parts = append(parts, strings.TrimSpace(cur.String()))
+			cur.Reset()
+			continue
+		}
+		cur.WriteByte(c)
+	}
+	parts = append(parts, strings.TrimSpace(cur.String()))
+	return parts
+}
+
+func codexKeepSection(section string, includeUserMCP bool) (keep bool, filterFeatures bool) {
+	parts := codexSectionParts(section)
+	if len(parts) == 0 || parts[0] == "" {
+		return false, false
+	}
+	root := strings.ToLower(parts[0])
+	switch root {
+	case "model_providers", "profiles":
+		return true, false
+	case "features":
+		return true, true
+	case "mcp_servers":
+		if !includeUserMCP {
+			return false, false
+		}
+		if len(parts) >= 2 {
+			srv := strings.ToLower(parts[1])
+			if srv == config.MCPServerName || srv == config.LegacyMCPServerName {
+				return false, false
+			}
+		}
+		return true, false
+	case "tui", "projects", "hooks", "plugins", "memories", "memory", "history", "notice":
+		return false, false
+	default:
+		return false, false
+	}
+}
+
+func isStrippedCodexKey(sectionRoot, line string) bool {
+	k, _, ok := strings.Cut(line, "=")
+	if !ok {
+		return false
+	}
+	key := strings.ToLower(strings.Trim(strings.TrimSpace(k), `"'`))
+	if sectionRoot == "" {
+		switch key {
+		case "hooks", "codex_hooks", "notify":
+			return true
+		}
+		return false
+	}
+	if sectionRoot == "features" {
+		switch key {
+		case "codex_hooks", "hooks", "plugins", "memories", "memory", "apps":
+			return true
+		}
+	}
+	return false
+}
+
+func tomlBracketDelta(s string) int {
+	delta := 0
+	var quote byte
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if quote == '"' {
+				if escaped {
+					escaped = false
+					continue
+				}
+				if c == '\\' {
+					escaped = true
+					continue
+				}
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '#' {
+			break
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		switch c {
+		case '[', '{':
+			delta++
+		case ']', '}':
+			delta--
+		}
+	}
+	return delta
+}
+
+func filterCodexConfigTOML(raw string, includeUserMCP bool) string {
+	src := strings.TrimPrefix(raw, "\ufeff")
+	lines := strings.Split(src, "\n")
+
+	var out []string
+	var pendingHeader string
+	var sectionLines []string
+	inSection := false
+	keepCur := true
+	filterFeat := false
+	skipDepth := 0
+
+	flushSection := func() {
+		if !inSection {
+			return
+		}
+		if keepCur && len(sectionLines) > 0 {
+			if len(out) > 0 && out[len(out)-1] != "" {
+				out = append(out, "")
+			}
+			out = append(out, pendingHeader)
+			out = append(out, sectionLines...)
+		}
+		pendingHeader = ""
+		sectionLines = nil
+	}
+
+	for _, rawLine := range lines {
+		line := strings.TrimRight(rawLine, "\r")
+		trimmed := strings.TrimSpace(line)
+		if skipDepth > 0 {
+			skipDepth += tomlBracketDelta(trimmed)
+			if skipDepth < 0 {
+				skipDepth = 0
+			}
+			continue
+		}
+		if sec, isHeader := codexSectionName(trimmed); isHeader {
+			flushSection()
+			inSection = true
+			pendingHeader = line
+			keepCur, filterFeat = codexKeepSection(sec, includeUserMCP)
+			continue
+		}
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if !inSection {
+			if isStrippedCodexKey("", trimmed) {
+				if d := tomlBracketDelta(trimmed); d > 0 {
+					skipDepth = d
+				}
+				continue
+			}
+			out = append(out, line)
+			continue
+		}
+		if !keepCur {
+			continue
+		}
+		if filterFeat && isStrippedCodexKey("features", trimmed) {
+			if d := tomlBracketDelta(trimmed); d > 0 {
+				skipDepth = d
+			}
+			continue
+		}
+		sectionLines = append(sectionLines, line)
+	}
+	flushSection()
+
+	if len(out) == 0 {
+		return ""
+	}
+	return strings.Join(out, "\n") + "\n"
+}
+
+func tomlStringArray(items []string) string {
+	if len(items) == 0 {
+		return "[]"
+	}
+	parts := make([]string, len(items))
+	for i, item := range items {
+		parts[i] = strconv.Quote(item)
+	}
+	return "[" + strings.Join(parts, ", ") + "]"
+}
+
+func codexMCPConfigArgs(opts RunOptions) ([]string, []string) {
+	if opts.isTextOnly() || len(opts.MCPCommand) == 0 {
+		return nil, nil
+	}
+	prefix := "mcp_servers." + config.MCPServerName
+	args := []string{
+		"-c", prefix + ".command=" + strconv.Quote(opts.MCPCommand[0]),
+		"-c", prefix + ".args=" + tomlStringArray(opts.MCPCommand[1:]),
+	}
+	if len(opts.MCPEnv) == 0 {
+		return args, nil
+	}
+	keys := make([]string, 0, len(opts.MCPEnv))
+	for k := range opts.MCPEnv {
+		if strings.TrimSpace(k) != "" {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	if len(keys) > 0 {
+		args = append(args, "-c", prefix+".env_vars="+tomlStringArray(keys))
+	}
+	return args, keys
+}
+
+func filterQoderSettingsJSON(raw []byte, includeUserMCP bool) []byte {
+	if !includeUserMCP || len(bytes.TrimSpace(raw)) == 0 {
+		return []byte("{}\n")
+	}
+	var src map[string]any
+	if json.Unmarshal(raw, &src) != nil {
+		return []byte("{}\n")
+	}
+	dst := map[string]any{}
+	if rawMCP, ok := src["mcpServers"].(map[string]any); ok && len(rawMCP) > 0 {
+		filtered := make(map[string]any, len(rawMCP))
+		for k, v := range rawMCP {
+			if k == config.MCPServerName || k == config.LegacyMCPServerName {
+				continue
+			}
+			filtered[k] = v
+		}
+		if len(filtered) > 0 {
+			dst["mcpServers"] = filtered
+		}
+	}
+	b, err := json.MarshalIndent(dst, "", "  ")
+	if err != nil {
+		return []byte("{}\n")
+	}
+	return append(b, '\n')
+}
+
+func prepareQoderConfigDir(stateDir string, opts RunOptions) (isolatedDirHandle, error) {
+	strict := isStrictHarnessIsolation(opts)
+	if !strict {
+		if override := lookupConfigDirOverride([]string{"QODER_CONFIG_DIR"}, opts); override != "" {
+			return isolatedDirHandle{dir: override}, nil
+		}
+	}
+
+	h, err := allocIsolatedDir("qoder", stateDir, opts, strict)
+	if err != nil {
+		return isolatedDirHandle{}, err
+	}
+
+	isolationMu.Lock()
+	defer isolationMu.Unlock()
+
+	hostDir := ""
+	if home := hostUserHomeDir(); home != "" {
+		hostDir = filepath.Join(home, ".qoder")
+	}
+	sameAsHost := hostDir != "" && filepath.Clean(hostDir) == filepath.Clean(h.dir)
+
+	if hostDir != "" && !sameAsHost {
+		for _, name := range []string{".auth", ".models"} {
+			ensureSymlinkOrCopy(filepath.Join(hostDir, name), filepath.Join(h.dir, name))
+		}
+		if strict {
+			for _, name := range []string{"skills", "agents", "AGENTS.md"} {
+				removeSymlinkIfPresent(filepath.Join(h.dir, name))
+			}
+			if err := writeFileIfChanged(filepath.Join(h.dir, "settings.json"), []byte("{}\n"), 0o600); err != nil {
+				h.cleanup()
+				return isolatedDirHandle{}, err
+			}
+			return h, nil
+		}
+
+		for _, name := range []string{"skills", "agents", "AGENTS.md"} {
+			ensureSymlinkOrCopy(filepath.Join(hostDir, name), filepath.Join(h.dir, name))
+		}
+		hostSettings, _ := os.ReadFile(filepath.Join(hostDir, "settings.json"))
+		if err := writeFileIfChanged(filepath.Join(h.dir, "settings.json"), filterQoderSettingsJSON(hostSettings, true), 0o600); err != nil {
+			h.cleanup()
+			return isolatedDirHandle{}, err
+		}
+	} else if strict {
+		if err := writeFileIfChanged(filepath.Join(h.dir, "settings.json"), []byte("{}\n"), 0o600); err != nil {
+			h.cleanup()
+			return isolatedDirHandle{}, err
+		}
+	}
+	return h, nil
+}
