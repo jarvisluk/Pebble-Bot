@@ -87,7 +87,7 @@ struct ClusterJoinSheet: View {
                 closeTitle: hub.t("cancel"),
                 onClose: onClose,
                 actionTitle: previewing ? hub.t("clusterJoinPreviewing") : hub.t("clusterJoinPreviewBtn"),
-                actionDisabled: previewing,
+                actionDisabled: previewing || peerUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                 loading: previewing,
                 onAction: { Task { await runPreview() } },
                 actionIdentifier: "clusterJoin.preview"
