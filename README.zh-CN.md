@@ -182,6 +182,8 @@ pebble/
   </tr>
 </table>
 
+<p><b>运行时配置与状态隔离：</b>Pebble 将托管 Harness 的运行时状态（SQLite 会话库、历史记录、外部 TUI hooks 与重型交互插件）统一隔离在 <code>state/harnesses/&lt;kind&gt;/</code> 下（<code>agy</code> 通过 <code>--gemini-dir</code>、<code>codex</code> 通过 <code>CODEX_HOME</code>、<code>qoder</code> 通过 <code>--config-dir</code>、<code>pi</code> 通过 <code>--session-dir</code>、<code>opencode</code> 通过 <code>state/opencode.db</code>），同时复用宿主机登录态与模型中转配置；<code>claude</code> 保留默认配置目录以维持 OAuth/Keychain 登录，改用参数级 <code>--settings</code> / <code>--strict-mcp-config</code> 隔离宿主 hooks 与无关 MCP。严格隔离任务（<code>ProbeMode</code>、<code>TextOnly</code>、<code>computer_use</code>、<code>Ephemeral</code>）使用一次性临时目录，不继承宿主 MCP、规则与插件。</p>
+
 </details>
 
 ### 主动唤醒与多通道触达：定时任务与 Webhook
