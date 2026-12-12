@@ -18,6 +18,7 @@ import type {
   TakeoverRequest,
 } from '../types';
 import { uploadBotAttachment } from '../lib/api';
+import { orderMessagesForDisplay } from '../lib/chatTimeline';
 import { clampPermissionMode, resolveHarnessPermissionModes } from '../lib/composerModel';
 import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../lib/contextStats';
 import type { HashRouteScrollRequest } from '../lib/hashRoute';
@@ -260,7 +261,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const timelineItems = useMemo(() => {
     const entries: TimelineEntry[] = [];
-    for (const m of messages) {
+    for (const m of orderMessagesForDisplay(messages)) {
       if (m.role === 'bot_out' || m.role === 'bot_in') {
         const peerId = (m.role === 'bot_out' ? m.to || '' : m.from || '').replace(/^bot:/, '');
         const last = entries[entries.length - 1];

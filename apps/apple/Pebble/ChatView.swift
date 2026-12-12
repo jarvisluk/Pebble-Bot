@@ -42,9 +42,57 @@ struct ChatView: View {
         }
     }
 
+    private static func orderMessagesForDisplay(_ messages: [ChatMessage]) -> [ChatMessage] {
+        var out: [ChatMessage] = []
+        out.reserveCapacity(messages.count)
+        for m in messages {
+            if m.role == "agent_reply" {
+                let mTurn = m.turn ?? 0
+                let mSession = m.sessionId ?? ""
+                var idx = out.count
+                while idx > 0 {
+                    let prev = out[idx - 1]
+                    guard prev.role == "assistant" || prev.role == "stage" else { break }
+                    let prevTurn = prev.turn ?? 0
+                    let prevSession = prev.sessionId ?? ""
+                    if prevTurn == mTurn && prevSession == mSession {
+                        idx -= 1
+                    } else {
+                        break
+                    }
+                }
+                out.insert(m, at: idx)
+            } else {
+                out.append(m)
+            }
+        }
+        return out
+    }
+
+    private func liveTurnInsertIndex(in entries: [TimelineEntry]) -> Int {
+        guard bot?.isCompacting != true,
+              let live = hub.liveTurns[botId],
+              let liveTurnNum = live.turn,
+              liveTurnNum > 0 else {
+            return entries.count
+        }
+        let targetSession = live.sessionId ?? ""
+        var idx = entries.count
+        while idx > 0 {
+            guard case let .message(m) = entries[idx - 1],
+                  m.role == "assistant" || m.role == "stage",
+                  (m.turn ?? 0) == liveTurnNum,
+                  targetSession.isEmpty || (m.sessionId ?? "") == targetSession else {
+                break
+            }
+            idx -= 1
+        }
+        return idx
+    }
+
     private var timelineEntries: [TimelineEntry] {
         var entries: [TimelineEntry] = []
-        for m in list {
+        for m in Self.orderMessagesForDisplay(list) {
             if m.role == "context_rotation" {
                 if hub.showContextStatsInChat(for: botId) || m.rotation?.reason == "auto_compact" {
                     entries.append(.message(m))
@@ -342,8 +390,13 @@ struct ChatView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 6) {
                         Color.clear.frame(height: 1).id("top")
-                        ForEach(Array(timelineEntries.enumerated()), id: \.element.id) { i, entry in
-                            let prevEntry = i > 0 ? timelineEntries[i - 1] : nil
+                        let entries = timelineEntries
+                        let liveIdx = liveTurnInsertIndex(in: entries)
+                        ForEach(Array(entries.enumerated()), id: \.element.id) { i, entry in
+                            if i == liveIdx && liveIdx < entries.count {
+                                liveTurnSection
+                            }
+                            let prevEntry = i > 0 ? entries[i - 1] : nil
                             let stampVisible = showStamp(entry.createdAt, prevEntry?.createdAt)
                             let switchedSide: Bool = {
                                 guard !stampVisible, let prevEntry else { return false }
@@ -386,7 +439,9 @@ struct ChatView: View {
                             }
                             .padding(.top, switchedSide ? 6 : 0)
                         }
-                        liveTurnSection
+                        if liveIdx >= entries.count {
+                            liveTurnSection
+                        }
                         ForEach(botApprovals) { apr in
                             ApprovalCardView(approval: apr, pal: pal)
                         }

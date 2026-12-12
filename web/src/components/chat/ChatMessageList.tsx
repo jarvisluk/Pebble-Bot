@@ -18,6 +18,7 @@ import { renderMarkdownHtml } from '../../lib/markdown';
 import type { LiveTurnState } from '../../lib/liveTurn';
 import { botColor, countToolCalls, formatClockTime, formatDurationMs, formatStamp } from '../../lib/theme';
 import { formatToolSummary } from '../../lib/toolSummary';
+import { findLiveTurnInsertIndex } from '../../lib/chatTimeline';
 import { ApprovalCard } from '../ApprovalCard';
 import { BotAvatar } from '../BotAvatar';
 import { QuestionCard } from '../QuestionCard';
@@ -192,6 +193,24 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   const isMessageVisible = (m: ChatMessage): boolean =>
     m.role !== 'context_rotation' || showContextStats || m.rotation?.reason === 'auto_compact';
   const hasVisibleMessages = messages.some(isMessageVisible);
+  const liveInsertIdx =
+    liveTurn && !activeBot?.compacting
+      ? findLiveTurnInsertIndex(timelineItems, liveTurn.sessionId, liveTurn.turn)
+      : timelineItems.length;
+
+  const liveTurnEl =
+    liveTurn && !activeBot?.compacting ? (
+      <LiveTurnCard
+        key={liveKey}
+        liveTurn={liveTurn}
+        lang={lang}
+        expanded={liveExpanded}
+        onToggle={() =>
+          setExpandedTurns((prev) => ({ ...prev, [liveKey]: !prev[liveKey] }))
+        }
+      />
+    ) : null;
+
   let lastTs = 0;
 
   const reasonLabel = (reason?: string): string => {
@@ -222,7 +241,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
           </div>
         ) : (
           <>
-            {timelineItems.map((entry) => {
+            {timelineItems.map((entry, idx) => {
+              const liveBefore = liveTurnEl && idx === liveInsertIdx ? liveTurnEl : null;
               if (
                 entry.kind === 'msg' &&
                 entry.msg.role === 'context_rotation' &&
@@ -246,6 +266,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                 const fresh = entry.items.some((item) => !seenIds.has(item.id)) ? ' fresh' : '';
                 return (
                   <React.Fragment key={entry.id}>
+                    {liveBefore}
                     {stampEl}
                     <div className={`msg bot collab-row${fresh}`}>
                       <button
@@ -647,22 +668,13 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
 
               return (
                 <React.Fragment key={m.id}>
+                  {liveBefore}
                   {stampEl}
                   {body}
                 </React.Fragment>
               );
             })}
-            {liveTurn && !activeBot.compacting && (
-              <LiveTurnCard
-                key={liveKey}
-                liveTurn={liveTurn}
-                lang={lang}
-                expanded={liveExpanded}
-                onToggle={() =>
-                  setExpandedTurns((prev) => ({ ...prev, [liveKey]: !prev[liveKey] }))
-                }
-              />
-            )}
+            {liveTurnEl && liveInsertIdx >= timelineItems.length ? liveTurnEl : null}
             {!liveTurn && departingInterim && !activeBot.compacting && (
               <DepartingInterimVapor
                 key={departingInterim.key}

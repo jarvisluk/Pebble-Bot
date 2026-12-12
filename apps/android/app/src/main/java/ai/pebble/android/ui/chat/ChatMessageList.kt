@@ -106,6 +106,55 @@ import androidx.compose.ui.res.painterResource
 import ai.pebble.android.ui.theme.PebbleIcons
 
 
+internal fun orderMessagesForDisplay(messages: List<ChatMessage>): List<ChatMessage> {
+    val out = ArrayList<ChatMessage>(messages.size)
+    for (m in messages) {
+        if (m.role == "agent_reply") {
+            val mTurn = m.turn ?: 0
+            val mSession = m.sessionId.orEmpty()
+            var idx = out.size
+            while (idx > 0) {
+                val prev = out[idx - 1]
+                if (prev.role != "assistant" && prev.role != "stage") break
+                val prevTurn = prev.turn ?: 0
+                val prevSession = prev.sessionId.orEmpty()
+                if (prevTurn == mTurn && prevSession == mSession) {
+                    idx -= 1
+                } else {
+                    break
+                }
+            }
+            out.add(idx, m)
+        } else {
+            out.add(m)
+        }
+    }
+    return out
+}
+
+internal fun findLiveTurnInsertIndex(
+    entries: List<TimelineEntry>,
+    sessionId: String?,
+    turn: Int?,
+): Int {
+    if (turn == null || turn <= 0) return entries.size
+    val targetSession = sessionId.orEmpty()
+    var idx = entries.size
+    while (idx > 0) {
+        val entry = entries[idx - 1] as? TimelineEntry.Message ?: break
+        val msg = entry.msg
+        if (msg.role != "assistant" && msg.role != "stage") break
+        val msgTurn = msg.turn ?: 0
+        val msgSession = msg.sessionId.orEmpty()
+        if (msgTurn == turn && (targetSession.isEmpty() || msgSession == targetSession)) {
+            idx -= 1
+        } else {
+            break
+        }
+    }
+    return idx
+}
+
 internal sealed interface TimelineEntry {
     val id: String
     val createdAt: String?
@@ -230,7 +279,23 @@ internal fun ChatMessageList(
             }
         }
 
-        itemsIndexed(timelineEntries, key = { _, e -> e.id }) { i, entry ->
+        val liveInsertIdx = if (currentLive != null && bot?.compacting != true) {
+            findLiveTurnInsertIndex(timelineEntries, currentLive.sessionId, currentLive.turn)
+        } else {
+            timelineEntries.size
+        }
+        val entriesBeforeLive = if (liveInsertIdx < timelineEntries.size) {
+            timelineEntries.subList(0, liveInsertIdx)
+        } else {
+            timelineEntries
+        }
+        val entriesAfterLive = if (liveInsertIdx < timelineEntries.size) {
+            timelineEntries.subList(liveInsertIdx, timelineEntries.size)
+        } else {
+            emptyList()
+        }
+
+        itemsIndexed(entriesBeforeLive, key = { _, e -> e.id }) { i, entry ->
             val prevEntry = if (i > 0) timelineEntries[i - 1] else null
             val showStamp = shouldShowStamp(entry.createdAt, prevEntry?.createdAt)
             val switchedSide = !showStamp && prevEntry != null && run {
@@ -314,6 +379,70 @@ internal fun ChatMessageList(
             }
         }
 
+        if (currentLive != null && bot?.compacting != true && liveInsertIdx < timelineEntries.size) {
+            item(key = "busy_indicator") {
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = ChatThreadMaxWidth)
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    LiveTurnCard(
+                        store = store,
+                        liveTurn = currentLive,
+                        inSidebar = inDesktopSidebar,
+                        expandKey = currentLive.turnId.ifEmpty { "live_$botId" },
+                    )
+                }
+            }
+        }
+
+        if (entriesAfterLive.isNotEmpty()) {
+            itemsIndexed(entriesAfterLive, key = { _, e -> e.id }) { offset, entry ->
+                val globalIdx = liveInsertIdx + offset
+                val prevEntry = if (globalIdx > 0) timelineEntries[globalIdx - 1] else null
+                val showStamp = shouldShowStamp(entry.createdAt, prevEntry?.createdAt)
+                val switchedSide = !showStamp && prevEntry != null && run {
+                    val a = timelineEntrySide(prevEntry)
+                    val b = timelineEntrySide(entry)
+                    a != TimelineSide.NEUTRAL && b != TimelineSide.NEUTRAL && a != b
+                }
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = ChatThreadMaxWidth)
+                        .fillMaxWidth()
+                        .padding(top = if (switchedSide) 6.dp else 0.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (showStamp) {
+                        Text(
+                            text = formatStamp(entry.createdAt),
+                            color = p.mute,
+                            fontSize = PebbleFont.secondary,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp, bottom = 2.dp),
+                        )
+                    }
+                    if (entry is TimelineEntry.Message &&
+                        !(entry.msg.role == "assistant" && heldFinalMsgId == entry.msg.id && departingInterim != null)
+                    ) {
+                        MessageBubble(
+                            store = store,
+                            msg = entry.msg,
+                            soft = pal.soft,
+                            onPreviewMedia = onPreviewMedia,
+                            botId = botId,
+                            inSidebar = inDesktopSidebar,
+                            onOpenStageRef = onOpenStageRef,
+                        )
+                    }
+                }
+            }
+        }
+
         if (bot?.compacting == true) {
             item(key = "compacting_indicator") {
                 Row(
@@ -340,20 +469,22 @@ internal fun ChatMessageList(
                 }
             }
         } else if (currentLive != null) {
-            item(key = "busy_indicator") {
-                Box(
-                    modifier = Modifier
-                        .widthIn(max = ChatThreadMaxWidth)
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    LiveTurnCard(
-                        store = store,
-                        liveTurn = currentLive,
-                        inSidebar = inDesktopSidebar,
-                        expandKey = currentLive.turnId.ifEmpty { "live_$botId" },
-                    )
+            if (liveInsertIdx >= timelineEntries.size) {
+                item(key = "busy_indicator") {
+                    Box(
+                        modifier = Modifier
+                            .widthIn(max = ChatThreadMaxWidth)
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        LiveTurnCard(
+                            store = store,
+                            liveTurn = currentLive,
+                            inSidebar = inDesktopSidebar,
+                            expandKey = currentLive.turnId.ifEmpty { "live_$botId" },
+                        )
+                    }
                 }
             }
         } else if (departingInterim != null) {

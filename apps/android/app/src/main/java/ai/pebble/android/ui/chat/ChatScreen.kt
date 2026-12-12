@@ -98,7 +98,7 @@ fun ChatScreen(
     val showContextStats = store.showContextStatsInChatFor(botId, bot?.sessionContext)
     val timelineEntries = remember(messages, showContextStats) {
         val entries = mutableListOf<TimelineEntry>()
-        for (m in messages) {
+        for (m in orderMessagesForDisplay(messages)) {
             if (m.role == "context_rotation" && !showContextStats && m.rotation?.reason != "auto_compact") continue
             if (m.role == "bot_out" || m.role == "bot_in") {
                 val rawPeer = if (m.role == "bot_out") m.to.orEmpty() else m.from.orEmpty()

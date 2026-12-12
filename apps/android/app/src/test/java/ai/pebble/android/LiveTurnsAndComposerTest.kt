@@ -2,6 +2,7 @@ package ai.pebble.android
 
 import ai.pebble.android.data.BotTask
 import ai.pebble.android.data.BotTaskEvent
+import ai.pebble.android.data.ChatMessage
 import ai.pebble.android.data.HubJson
 import ai.pebble.android.data.LiveTurn
 import ai.pebble.android.data.LiveTurnStep
@@ -14,8 +15,11 @@ import ai.pebble.android.data.mergeTaskToolEvent
 import ai.pebble.android.data.reduceToolUseEvent
 import ai.pebble.android.data.reduceTurnChunkEvent
 import ai.pebble.android.data.reduceTurnPlanEvent
+import ai.pebble.android.ui.chat.TimelineEntry
+import ai.pebble.android.ui.chat.findLiveTurnInsertIndex
 import ai.pebble.android.ui.chat.insertImageTokensAtCursor
 import ai.pebble.android.ui.chat.isImageFileName
+import ai.pebble.android.ui.chat.orderMessagesForDisplay
 import ai.pebble.android.ui.chat.removeImageTokenFromDraft
 import ai.pebble.android.ui.desktop.buildLiveTaskSteps
 import kotlinx.serialization.json.JsonObject
@@ -239,5 +243,30 @@ class LiveTurnsAndComposerTest {
         assertTrue(isImageFileName("photo.heic"))
         assertFalse(isImageFileName("report.pdf"))
         assertFalse(isImageFileName("README"))
+    }
+
+    @Test
+    fun worklogPillOrdersAboveSameTurnAssistantAndStage() {
+        val msgs = listOf(
+            ChatMessage(id = "u1", role = "user", sessionId = "s1", turn = 1),
+            ChatMessage(id = "a1", role = "assistant", sessionId = "s1", turn = 1),
+            ChatMessage(id = "st1", role = "stage", sessionId = "s1", turn = 1),
+            ChatMessage(id = "r1", role = "agent_reply", sessionId = "s1", turn = 1),
+            ChatMessage(id = "u2", role = "user", sessionId = "s1", turn = 2),
+            ChatMessage(id = "r2", role = "agent_reply", sessionId = "s1", turn = 2),
+            ChatMessage(id = "a2", role = "assistant", sessionId = "s1", turn = 2),
+        )
+        assertEquals(
+            listOf("u1", "r1", "a1", "st1", "u2", "r2", "a2"),
+            orderMessagesForDisplay(msgs).map { it.id },
+        )
+
+        val entries = listOf(
+            TimelineEntry.Message(ChatMessage(id = "u3", role = "user", sessionId = "s1", turn = 3)),
+            TimelineEntry.Message(ChatMessage(id = "a3", role = "assistant", sessionId = "s1", turn = 3)),
+            TimelineEntry.Message(ChatMessage(id = "st3", role = "stage", sessionId = "s1", turn = 3)),
+        )
+        assertEquals(1, findLiveTurnInsertIndex(entries, "s1", 3))
+        assertEquals(3, findLiveTurnInsertIndex(entries, "s1", 4))
     }
 }
