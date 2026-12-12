@@ -61,6 +61,16 @@ type LiveActivityAttributes struct {
 	Target  string `json:"target,omitempty"`
 }
 
+type BotProfile struct {
+	ID     string
+	Name   string
+	Avatar string
+	Color  string
+	Index  int
+}
+
+type BotLookupFunc func(botID string) (BotProfile, bool)
+
 type APSAlert struct {
 	Title    string `json:"title,omitempty"`
 	Subtitle string `json:"subtitle,omitempty"`
@@ -71,6 +81,8 @@ type APSBody struct {
 	Alert             *APSAlert                 `json:"alert,omitempty"`
 	Sound             string                    `json:"sound,omitempty"`
 	InterruptionLevel string                    `json:"interruption-level,omitempty"`
+	MutableContent    int                       `json:"mutable-content,omitempty"`
+	ThreadID          string                    `json:"thread-id,omitempty"`
 	Event             string                    `json:"event,omitempty"`
 	AttributesType    string                    `json:"attributes-type,omitempty"`
 	Attributes        *LiveActivityAttributes   `json:"attributes,omitempty"`
@@ -80,9 +92,12 @@ type APSBody struct {
 }
 
 type APNSPayload struct {
-	APS      APSBody `json:"aps"`
-	DeepLink string  `json:"deepLink,omitempty"`
-	BotID    string  `json:"botId,omitempty"`
-	Target   string  `json:"target,omitempty"`
-	Kind     string  `json:"kind,omitempty"`
+	APS       APSBody `json:"aps"`
+	DeepLink  string  `json:"deepLink,omitempty"`
+	BotID     string  `json:"botId,omitempty"`
+	BotName   string  `json:"botName,omitempty"`
+	BotAvatar string  `json:"botAvatar,omitempty"`
+	BotColor  string  `json:"botColor,omitempty"`
+	Target    string  `json:"target,omitempty"`
+	Kind      string  `json:"kind,omitempty"`
 }

@@ -136,7 +136,7 @@ struct ConnectView: View {
 
                     VStack(spacing: 24) {
                         VStack(spacing: 14) {
-                            BotAvatar(id: "assistant", size: 104, color: pebbleColor, busy: true, showBusyDot: false)
+                            BotAvatar(id: "assistant", size: 104, color: pebbleColor, busy: true, showBusyDot: false, interactive: true)
                             Text("Pebble")
                                 .font(AppFont.font(.hero, weight: .bold))
                                 .foregroundStyle(p.text)
@@ -178,7 +178,7 @@ struct ConnectView: View {
                         Spacer(minLength: 24)
 
                         VStack(spacing: 16) {
-                            BotAvatar(id: "assistant", size: 104, color: pebbleColor, busy: submitting)
+                            BotAvatar(id: "assistant", size: 104, color: pebbleColor, busy: submitting, interactive: true)
                             Text("Pebble")
                                 .font(AppFont.font(.hero, weight: .bold))
                                 .foregroundStyle(p.text)

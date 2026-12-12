@@ -273,6 +273,7 @@ struct BotAvatar: View {
     var busy = false
     var showBusyDot = true
     var subBot = false
+    var interactive = false
     var bounceTrigger: Int = 0
     @State private var pulse = false
     @State private var startTime = Date()
@@ -331,25 +332,24 @@ struct BotAvatar: View {
             }
         }
         .frame(width: size, height: size)
-        .contentShape(Rectangle())
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    if !pressDown {
-                        clearTask?.cancel()
-                        pressDown = true
-                        pressT0 = Date().timeIntervalSinceReferenceDate
-                        pressActive = true
-                    }
+        .modifier(PebbleInteractivePressModifier(
+            enabled: interactive,
+            onPressDown: {
+                if !pressDown {
+                    clearTask?.cancel()
+                    pressDown = true
+                    pressT0 = Date().timeIntervalSinceReferenceDate
+                    pressActive = true
                 }
-                .onEnded { _ in
-                    if pressDown {
-                        pressDown = false
-                        pressT1 = Date().timeIntervalSinceReferenceDate
-                        scheduleStopPress()
-                    }
+            },
+            onPressUp: {
+                if pressDown {
+                    pressDown = false
+                    pressT1 = Date().timeIntervalSinceReferenceDate
+                    scheduleStopPress()
                 }
-        )
+            }
+        ))
         .onChange(of: bounceTrigger) { _, _ in
             clearTask?.cancel()
             pressDown = false
@@ -386,6 +386,27 @@ struct BotAvatar: View {
             }
         }
         .accessibilityHidden(true)
+    }
+}
+
+private struct PebbleInteractivePressModifier: ViewModifier {
+    var enabled: Bool
+    var onPressDown: () -> Void
+    var onPressUp: () -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .contentShape(Rectangle())
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { _ in onPressDown() }
+                        .onEnded { _ in onPressUp() }
+                )
+        } else {
+            content
+        }
     }
 }
 

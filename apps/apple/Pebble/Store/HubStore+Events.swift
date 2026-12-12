@@ -236,7 +236,9 @@ extension HubStore {
                 last[botId] = msg
                 if activeChat != botId { unread[botId, default: 0] += 1 }
                 if msg.role != "user" {
-                    let botName = bots.first(where: { $0.id == botId })?.displayName ?? botId
+                    let botIdx = bots.firstIndex(where: { $0.id == botId }) ?? -1
+                    let botObj = botIdx >= 0 ? bots[botIdx] : nil
+                    let botName = botObj?.displayName ?? botId
                     let preview = plainPreview(msg.body)
                     let notifBody: String
                     if msg.role == "agent_reply" {
@@ -250,7 +252,12 @@ extension HubStore {
                         botId: botId,
                         title: botName,
                         body: notifBody,
-                        deepLink: "pebble://bot/\(enc(botId))"
+                        deepLink: "pebble://bot/\(enc(botId))",
+                        botName: botName,
+                        botAvatar: botObj?.avatar,
+                        botColor: botObj?.color,
+                        botIndex: botIdx,
+                        kind: "bot_message"
                     )
                 }
             }
@@ -513,15 +520,22 @@ extension HubStore {
                 #if os(macOS)
                 let oldIDs = Set(takeovers.map(\.id))
                 for item in list where !oldIDs.contains(item.id) {
-                    let botName = item.botName ?? item.botId ?? "Pebble"
+                    let botIdx = item.botId.flatMap { bid in bots.firstIndex(where: { $0.id == bid }) } ?? -1
+                    let botObj = botIdx >= 0 ? bots[botIdx] : nil
+                    let botName = item.botName ?? botObj?.displayName ?? item.botId ?? "Pebble"
                     let reason = (item.reason ?? "").isEmpty ? L.t("remoteDesktop") : (item.reason ?? "")
                     let tgt = (item.target ?? "").isEmpty ? "local" : (item.target ?? "local")
                     PushManager.shared.postLocalNotification(
                         id: "takeover-\(item.id)",
-                        botId: nil,
+                        botId: item.botId,
                         title: botName,
                         body: reason,
-                        deepLink: "pebble://desktop?target=\(enc(tgt))"
+                        deepLink: "pebble://desktop?target=\(enc(tgt))",
+                        botName: botName,
+                        botAvatar: botObj?.avatar,
+                        botColor: botObj?.color,
+                        botIndex: botIdx,
+                        kind: "takeover"
                     )
                 }
                 #endif
@@ -535,7 +549,9 @@ extension HubStore {
                 #if os(macOS)
                 let oldIDs = Set(approvals.map(\.id))
                 for item in list where !oldIDs.contains(item.id) {
-                    let botName = item.botName ?? bots.first(where: { $0.id == item.botId })?.displayName ?? item.botId
+                    let botIdx = bots.firstIndex(where: { $0.id == item.botId }) ?? -1
+                    let botObj = botIdx >= 0 ? bots[botIdx] : nil
+                    let botName = item.botName ?? botObj?.displayName ?? item.botId
                     let label = item.toolName.isEmpty ? (item.title ?? L.t("approvalTitle")) : item.toolName
                     let summary = (item.summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                     let body = summary.isEmpty ? label : "\(label): \(summary)"
@@ -544,7 +560,13 @@ extension HubStore {
                         botId: item.botId,
                         title: "\(botName) · \(L.t("approvalWaitingBadge"))",
                         body: body,
-                        deepLink: "pebble://bot/\(enc(item.botId))"
+                        deepLink: "pebble://bot/\(enc(item.botId))",
+                        subtitle: L.t("approvalWaitingBadge"),
+                        botName: botName,
+                        botAvatar: botObj?.avatar,
+                        botColor: botObj?.color,
+                        botIndex: botIdx,
+                        kind: "approval"
                     )
                 }
                 #endif
@@ -555,16 +577,25 @@ extension HubStore {
             if type == "routine_run", let run = decodeAny(p, as: RoutineRun.self), run.status == "error" {
                 let bid = (p["botId"] as? String) ?? ""
                 if !bid.isEmpty {
-                    let botName = bots.first(where: { $0.id == bid })?.displayName ?? bid
+                    let botIdx = bots.firstIndex(where: { $0.id == bid }) ?? -1
+                    let botObj = botIdx >= 0 ? bots[botIdx] : nil
+                    let botName = botObj?.displayName ?? bid
                     let rtName = (run.routineName ?? run.routineId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                     let title = rtName.isEmpty ? botName : "\(botName) · \(L.t("rtRunErrorTitle", ["name": rtName]))"
+                    let subtitle = rtName.isEmpty ? nil : L.t("rtRunErrorTitle", ["name": rtName])
                     let body = (run.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                     PushManager.shared.postLocalNotification(
                         id: "routine-err-\(run.id)",
                         botId: bid,
                         title: title,
                         body: body.isEmpty ? L.t("rtStatusError") : plainPreview(body),
-                        deepLink: "pebble://bot/\(enc(bid))"
+                        deepLink: "pebble://bot/\(enc(bid))",
+                        subtitle: subtitle,
+                        botName: botName,
+                        botAvatar: botObj?.avatar,
+                        botColor: botObj?.color,
+                        botIndex: botIdx,
+                        kind: "routine_error"
                     )
                 }
             }

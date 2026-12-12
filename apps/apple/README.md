@@ -46,7 +46,7 @@ xcodebuild -project Pebble.xcodeproj -scheme Pebble -destination 'generic/platfo
 
 1. 复制 `apps/apple/Config/Signing.local.xcconfig.example` 为 `apps/apple/Config/Signing.local.xcconfig`（已在 `.gitignore` 中忽略）。
 2. 在其中填入你自己的 `DEVELOPMENT_TEAM` 和正式 `APP_BUNDLE_ID`。
-3. 真机或 App Store 打包时，在 Xcode Signing & Capabilities 中确保主 App 已开启 **Push Notifications** 与 **App Groups**（`group.$(APP_BUNDLE_ID)`），并在 `Pebble` 服务端 `.env` 配置自己的 `.p8` APNs 密钥或中继地址。
+3. 真机或 App Store 打包时，在 Xcode Signing & Capabilities 中确保主 App 已开启 **Push Notifications**、**Communication Notifications** 与 **App Groups**（`group.$(APP_BUNDLE_ID)`），并在 `Pebble` 服务端 `.env` 配置自己的 `.p8` APNs 密钥或中继地址。
 
 ## 联调
 

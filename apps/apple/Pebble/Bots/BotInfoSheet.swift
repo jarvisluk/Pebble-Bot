@@ -107,7 +107,7 @@ struct BotInfoSheet: View {
                 if !err.isEmpty { Section { StatusText(text: err) } }
                 Section {
                     HStack(spacing: 14) {
-                        BotAvatar(id: botId, size: 56, index: index, avatar: editAvatar, color: editColor)
+                        BotAvatar(id: botId, size: 56, index: index, avatar: editAvatar, color: editColor, interactive: true)
                         VStack(alignment: .leading, spacing: 4) {
                             TextField("", text: $editName, prompt: Text(hub.t("botNamePh")))
                                 .labelsHidden()

@@ -8,6 +8,33 @@ struct PushStatusInfo: Codable, Equatable {
     var deviceCount: Int = 0
 }
 
+func resolveNotificationDeepLink(from userInfo: [AnyHashable: Any]) -> URL? {
+    if let raw = userInfo["deepLink"] as? String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty, let url = URL(string: trimmed) {
+            return url
+        }
+    }
+    let kind = (userInfo["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+    if kind == "takeover" {
+        let target = ((userInfo["target"] as? String) ?? "local").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTarget = target.isEmpty ? "local" : target
+        var comps = URLComponents()
+        comps.scheme = "pebble"
+        comps.host = "desktop"
+        comps.queryItems = [URLQueryItem(name: "target", value: resolvedTarget)]
+        return comps.url
+    }
+    if let botId = (userInfo["botId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !botId.isEmpty {
+        var comps = URLComponents()
+        comps.scheme = "pebble"
+        comps.host = "bot"
+        comps.path = "/\(botId)"
+        return comps.url
+    }
+    return nil
+}
+
 #if os(iOS)
 import UIKit
 
@@ -168,20 +195,46 @@ final class PushManager {
         await fetchServerStatus()
     }
 
-    func postLocalNotification(id: String, botId: String?, title: String, body: String, deepLink: String) {
+    func postLocalNotification(
+        id: String,
+        botId: String?,
+        title: String,
+        body: String,
+        deepLink: String,
+        subtitle: String? = nil,
+        botName: String? = nil,
+        botAvatar: String? = nil,
+        botColor: String? = nil,
+        botIndex: Int = -1,
+        kind: String? = nil
+    ) {
         guard isAuthorized, !(serverStatus.configured && !pushToken.isEmpty) else { return }
-        if let botId, !botId.isEmpty, activeChatBotId?() == botId {
+        if kind != "takeover", let botId, !botId.isEmpty, activeChatBotId?() == botId {
             return
         }
         let content = UNMutableNotificationContent()
         content.title = title
+        if let subtitle, !subtitle.isEmpty {
+            content.subtitle = subtitle
+        }
         content.body = body
         content.sound = .default
         var userInfo: [String: Any] = ["deepLink": deepLink]
         if let botId, !botId.isEmpty { userInfo["botId"] = botId }
+        if let kind, !kind.isEmpty { userInfo["kind"] = kind }
         content.userInfo = userInfo
-        let req = UNNotificationRequest(identifier: id, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(req)
+        Task {
+            let finalContent = await PebbleBotNotificationEnhancer.enhance(
+                content: content,
+                botId: botId,
+                botName: botName,
+                botAvatar: botAvatar,
+                botColor: botColor,
+                botIndex: botIndex
+            )
+            let req = UNNotificationRequest(identifier: id, content: finalContent, trigger: nil)
+            try? await UNUserNotificationCenter.current().add(req)
+        }
     }
 }
 
@@ -208,27 +261,49 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification
-    ) async -> UNNotificationPresentationOptions {
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
         let userInfo = notification.request.content.userInfo
         let botId = userInfo["botId"] as? String
-        let suppress = await MainActor.run {
-            if let botId, !botId.isEmpty, PushManager.shared.activeChatBotId?() == botId {
-                return true
+        let kind = userInfo["kind"] as? String
+        let finish: @MainActor () -> Void = {
+            let suppress: Bool
+            if kind == "takeover" {
+                suppress = false
+            } else if let botId, !botId.isEmpty, PushManager.shared.activeChatBotId?() == botId {
+                suppress = true
+            } else {
+                suppress = false
             }
-            return false
+            completionHandler(suppress ? [] : [.banner, .sound, .list])
         }
-        return suppress ? [] : [.banner, .sound, .list]
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { finish() }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { finish() }
+            }
+        }
     }
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse
-    ) async {
-        let userInfo = response.notification.request.content.userInfo
-        if let raw = userInfo["deepLink"] as? String, let url = URL(string: raw) {
-            await MainActor.run {
-                PushManager.shared.deliverDeepLink(url)
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let deepLink = resolveNotificationDeepLink(from: response.notification.request.content.userInfo)
+        let finish: @MainActor () -> Void = {
+            if let deepLink {
+                PushManager.shared.deliverDeepLink(deepLink)
+            }
+            completionHandler()
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { finish() }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { finish() }
             }
         }
     }
@@ -281,20 +356,46 @@ final class PushManager {
         Task { await refreshAuthorizationStatus() }
     }
 
-    func postLocalNotification(id: String, botId: String?, title: String, body: String, deepLink: String) {
+    func postLocalNotification(
+        id: String,
+        botId: String?,
+        title: String,
+        body: String,
+        deepLink: String,
+        subtitle: String? = nil,
+        botName: String? = nil,
+        botAvatar: String? = nil,
+        botColor: String? = nil,
+        botIndex: Int = -1,
+        kind: String? = nil
+    ) {
         guard authStatus == .authorized || authStatus == .provisional else { return }
-        if NSApp.isActive, let botId, !botId.isEmpty, activeChatBotId?() == botId {
+        if kind != "takeover", NSApp.isActive, let botId, !botId.isEmpty, activeChatBotId?() == botId {
             return
         }
         let content = UNMutableNotificationContent()
         content.title = title
+        if let subtitle, !subtitle.isEmpty {
+            content.subtitle = subtitle
+        }
         content.body = body
         content.sound = .default
         var userInfo: [String: Any] = ["deepLink": deepLink]
         if let botId, !botId.isEmpty { userInfo["botId"] = botId }
+        if let kind, !kind.isEmpty { userInfo["kind"] = kind }
         content.userInfo = userInfo
-        let req = UNNotificationRequest(identifier: id, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(req)
+        Task {
+            let finalContent = await PebbleBotNotificationEnhancer.enhance(
+                content: content,
+                botId: botId,
+                botName: botName,
+                botAvatar: botAvatar,
+                botColor: botColor,
+                botIndex: botIndex
+            )
+            let req = UNNotificationRequest(identifier: id, content: finalContent, trigger: nil)
+            try? await UNUserNotificationCenter.current().add(req)
+        }
     }
 }
 
@@ -337,29 +438,51 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification
-    ) async -> UNNotificationPresentationOptions {
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
         let userInfo = notification.request.content.userInfo
         let botId = userInfo["botId"] as? String
-        let suppress = await MainActor.run {
-            if NSApp.isActive, let botId, !botId.isEmpty, PushManager.shared.activeChatBotId?() == botId {
-                return true
+        let kind = userInfo["kind"] as? String
+        let finish: @MainActor () -> Void = {
+            let suppress: Bool
+            if kind == "takeover" {
+                suppress = false
+            } else if NSApp.isActive, let botId, !botId.isEmpty, PushManager.shared.activeChatBotId?() == botId {
+                suppress = true
+            } else {
+                suppress = false
             }
-            return false
+            completionHandler(suppress ? [] : [.banner, .sound, .list])
         }
-        return suppress ? [] : [.banner, .sound, .list]
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { finish() }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { finish() }
+            }
+        }
     }
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse
-    ) async {
-        let userInfo = response.notification.request.content.userInfo
-        if let raw = userInfo["deepLink"] as? String, let url = URL(string: raw) {
-            await MainActor.run {
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let deepLink = resolveNotificationDeepLink(from: response.notification.request.content.userInfo)
+        let finish: @MainActor () -> Void = {
+            if let deepLink {
                 NSApp.activate(ignoringOtherApps: true)
-                onReopenWindow?()
-                PushManager.shared.deliverDeepLink(url)
+                self.onReopenWindow?()
+                PushManager.shared.deliverDeepLink(deepLink)
+            }
+            completionHandler()
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { finish() }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { finish() }
             }
         }
     }

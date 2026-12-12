@@ -1061,4 +1061,109 @@ func TestManagerRoutineRunErrorPushesAlert(t *testing.T) {
 	if pl.APS.Alert.Title != "Clover · TG Daily Checkin" || pl.APS.Alert.Body != "session not authorized" {
 		t.Fatalf("unexpected routine error alert: %+v", pl.APS.Alert)
 	}
+	if pl.APS.MutableContent != 1 || pl.APS.ThreadID != "bot-clover" || pl.BotName != "Clover" || pl.BotAvatar != "blob" || pl.BotColor == "" {
+		t.Fatalf("expected mutable-content and bot avatar metadata on routine error, got %+v", pl)
+	}
+}
+
+func TestManagerAlertIncludesBotAvatarMetadataAndMutableContent(t *testing.T) {
+	t.Parallel()
+	store, err := state.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if err := store.UpsertPushDevice(state.PushDevice{
+		DeviceID:  "iphone-1",
+		Platform:  "ios",
+		Env:       "sandbox",
+		BundleID:  "local.pebble.mobile",
+		PushToken: "push-tok",
+		Enabled:   true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sender := &mockSender{}
+	mgr := NewManagerWithSender(store, sender)
+	defer mgr.Close()
+
+	mgr.SetBotLookup(func(botID string) (BotProfile, bool) {
+		switch botID {
+		case "coder":
+			return BotProfile{
+				ID:     "coder",
+				Name:   "Code Reviewer",
+				Avatar: "pebble-3",
+				Color:  "#5b8def",
+				Index:  1,
+			}, true
+		case "writer":
+			return BotProfile{
+				ID:     "writer",
+				Name:   "Writer",
+				Avatar: "",
+				Color:  "",
+				Index:  2,
+			}, true
+		default:
+			return BotProfile{}, false
+		}
+	})
+
+	mgr.processEvent(rawEvent{
+		Type:  "message",
+		BotID: "coder",
+		Payload: map[string]any{
+			"botId": "coder",
+			"role":  "assistant",
+			"from":  "routine:review",
+			"text":  "PR #42 looks clean",
+		},
+	})
+	mgr.processEvent(rawEvent{
+		Type:  "message",
+		BotID: "writer",
+		Payload: map[string]any{
+			"botId": "writer",
+			"role":  "assistant",
+			"from":  "task:draft",
+			"text":  "Draft ready",
+		},
+	})
+	mgr.processEvent(rawEvent{
+		Type: "takeover",
+		Payload: map[string]any{
+			"items": []map[string]any{
+				{"id": "tk-bot", "target": "virtual:1", "botId": "coder", "reason": "Sign in"},
+			},
+		},
+	})
+
+	reqs := sender.list()
+	if len(reqs) < 3 {
+		t.Fatalf("expected at least 3 push requests, got %d", len(reqs))
+	}
+
+	coderPl, _ := reqs[0].Payload.(APNSPayload)
+	if coderPl.APS.MutableContent != 1 || coderPl.APS.ThreadID != "bot-coder" {
+		t.Fatalf("expected mutable-content=1 and thread-id=bot-coder, got %+v", coderPl.APS)
+	}
+	if coderPl.BotName != "Code Reviewer" || coderPl.BotAvatar != "pebble-3" || coderPl.BotColor != "#5b8def" {
+		t.Fatalf("unexpected custom bot avatar metadata: %+v", coderPl)
+	}
+
+	writerPl, _ := reqs[1].Payload.(APNSPayload)
+	if writerPl.BotName != "Writer" || writerPl.BotAvatar != "blob" || writerPl.BotColor != botPaletteColors[2] {
+		t.Fatalf("expected indexed palette color %s for writer, got %+v", botPaletteColors[2], writerPl)
+	}
+
+	tkPl, _ := reqs[2].Payload.(APNSPayload)
+	if tkPl.Kind != "takeover" || tkPl.BotID != "coder" || tkPl.BotAvatar != "pebble-3" || tkPl.BotColor != "#5b8def" {
+		t.Fatalf("expected takeover push to inherit bot avatar metadata, got %+v", tkPl)
+	}
+	if tkPl.DeepLink != "pebble://desktop?target=virtual%3A1" {
+		t.Fatalf("expected escaped takeover deep link, got %q", tkPl.DeepLink)
+	}
 }

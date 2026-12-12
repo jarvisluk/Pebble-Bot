@@ -42,7 +42,8 @@ struct UnboxPermissionsView: View {
                             id: "assistant",
                             size: compact ? 72 : 64,
                             color: pebbleColor,
-                            busy: perms.requesting
+                            busy: perms.requesting,
+                            interactive: true
                         )
                         Text(hub.t("ubPermTitle"))
                             .font(AppFont.font(.hero, weight: .bold))
