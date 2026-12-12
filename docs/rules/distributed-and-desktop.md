@@ -1,0 +1,43 @@
+# 跨机同步、远程桌面与包体依赖规范
+
+> **触发条件**：**仅在修改 `internal/syncer/`、`internal/cluster/`、`internal/state/`、`internal/tunnel/`、`internal/desktop/`、`internal/node/` 时阅读与生效。**
+
+## 1. 跨机同步与状态合并铁律
+
+- **禁止用本机自增 `id` 决定跨机消息时序**：跨机同步表（如 `messages`，见 `internal/state/store_messages.go`、`internal/state/sync_cursor.go`）在用户聊天时间线、协作回溯、交接摘要与 LLM 上下文查询（`ListMessages`、`RecentContextMessagesBefore`、`ListCollabMessages`、`RecentMessagesForHandoff` 等）中，**严禁仅按本机 SQLite `AUTOINCREMENT id` 排序或翻页**。后导入的远端历史消息会获得更大的本地 `id`，仅按 `id` 排序会导致旧消息跃至底部并挤出最新上下文。所有面向用户与上下文的查询必须按 `(created_at, id)` / 逻辑时间戳排序；本地 `id` **严格仅作为本机增量同步水位游标**（如 `ExportMessagesSince` 的 `id > afterRowID ORDER BY id ASC`）。
+- **媒体目录单一真源（Single Source of Truth）**：Hub 媒体写入目录（`internal/hub/hub.go`、`internal/hub/media.go`，标准相对路径 `state/media/`）与 `syncer` 扫描/同步白名单（`internal/syncer/manifest.go`、`internal/syncer/service.go`）必须复用同一个路径 helper，禁止两侧各拼一套根目录导致附件漏同步。`syncer.ShouldSyncPath` 在放行 `workspaces/**` 与 `state/media/**` 的同时，必须持续严格拦截 `state/hub.db*`、`state/tailcat*`、`state/mirrors/**`、`.pebble`、`.env` 及符号链接，绝不泄露本机私密状态文件。
+- **便携配置与实体合并必须带 `UpdatedAt` 与删除墓碑（Tombstone）**：跨机配置/实体同步（`internal/config/portable.go`、`internal/hub/sync_config.go`、`internal/syncer/conflicts.go`）必须通过 `UpdatedAt` 与显式删除墓碑（`Deleted` / tombstone）判定新旧与删除传播，**禁止在 Bot 或 Project ID 碰撞时静默远端覆盖（silent remote-wins）**；Project 发生 ID 碰撞时必须校验 `rootCommit`（`RootCommit`），防止不同 Git 仓库被误合并。
+- **跨机写入记录 `OriginHost` 防回声**：跨节点产生或导入的消息与状态必须记录 `OriginHost`（`internal/state/messages.go`、`internal/state/sync_cursor.go`），在增量拉推与事件广播中识别来源节点，防止多机回声循环。
+- **逻辑 `sessions` 元数据与本机 `runtime_session_id` 分离同步**：跨机同步仅同步逻辑会话元数据（`internal/state/sessions.go`，如会话标题、状态、交接备注、活跃时间等），严禁将宿主机本地 harness 的 `runtime_session_id` 跨机覆盖或当作远端有效运行时会话复用（本机运行时句柄绑定保持宿主机局部，见 `internal/state/harness_bindings.go`）。
+
+## 2. 远程桌面非侵入与物理用户优先
+
+- **非侵入路径严格优先级**：桌面与浏览器任务（`internal/hub/desktop.go`、`internal/desktop/`、`internal/node/exec_desktop.go`）必须遵循以下优先级选路，上层可满足时禁止降级占用用户物理屏幕：
+  1. `headless` / 隔离浏览器会话（`mode="browser"`、`agent-browser` 独立会话或 `--auto-connect --pin-tab`）；
+  2. 虚拟显示槽位（Virtual Display Slot，`internal/desktop/virtual.go`、`internal/desktop/pool.go`）；
+  3. 后台无障碍树操作（Background Accessibility / `agent-desktop`）；
+  4. 物理桌面（Physical Desktop，仅用于确需可见界面或人工介入登录/QR/2FA/CAPTCHA/支付的场景）。
+- **物理桌面输入注入必须强制校验租约与物理用户优先**：
+  - `Coordinator` 控制租约与让权原语（`ClaimControl`、`WaitHumanYield`、`BeginAITask` / `EndAITask`，见 `internal/desktop/coordinator.go`）必须在真实输入处理与执行链路（`internal/channel/desktop.go`、`internal/desktop/input_darwin.go`、`internal/desktop/input_linux.go`、`internal/node/exec_desktop.go`）中实际拦截与强制执行，禁止仅用于前端 UI 状态提示或仅存在于单元测试的假状态机；
+  - 物理桌面键鼠注入必须尊重宿主机物理用户的实时 HID 活动，物理用户操作始终优先。
+
+## 3. 内网依赖与移动端包体纪律
+
+- 新增或升级重型网络、隧道或 CGo 依赖前，必须评估传递 Go 包依赖图膨胀以及对移动端 FFI 共享库（`cmd/libbothub/`）产物体积、构建耗时与双端（iOS / Android）兼容性的影响。
+- 避免在 `internal/tunnel/` 与 `cmd/libbothub/` 中长期双轨维护功能重叠的多套内嵌隧道栈（如重叠承载 `tailcat` 与全量 `tsnet` 栈而缺乏单一收敛路线）；引入替代方案时必须同步明确收敛边界与清理计划。
+
+## 4. 自动化架构门禁
+
+修改本规范覆盖的 Go 包时，提交前必须运行架构门禁（与 `make build && make test`、`make check-i18n` 配套）：
+
+```bash
+make check-arch
+```
+
+`make check-arch`（由 `internal/archcheck` 驱动）覆盖本文档的关键防回归检查，包括但不限于：
+
+1. `internal/state/store_messages.go` 与 `internal/state/sync_cursor.go` 中除本地游标导出（`ExportMessagesSince`）外，面向用户与上下文的 `FROM messages` 查询不得仅按 `ORDER BY id` 排序；
+2. `internal/syncer/manifest.go` 与 Hub 对齐 `state/media/` 单一真源路径，`syncer.ShouldSyncPath` 放行 `state/media/**` 且拒绝 `state/hub.db`、`state/tailcat-identity.json` 等本机私密状态；
+3. `AGENTS.md` 正确链接本规范文档及 [编排、Harness 契约与上下文隔离规范](orchestration-and-context.md) 且文档非空。
+
+确有正当例外需绕过某项静态规则时，须在对应代码行显式标注 `archcheck:allow` 并注明原因。
