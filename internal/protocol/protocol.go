@@ -90,6 +90,7 @@ type ServerInfo struct {
 	MinNodeProtocol   int      `json:"minNodeProtocol"`
 	HostID            string   `json:"hostId,omitempty"`
 	Version           string   `json:"version,omitempty"`
+	Commit            string   `json:"commit,omitempty"`
 	Capabilities      []string `json:"capabilities,omitempty"`
 }
 
@@ -259,6 +260,7 @@ func BuildServerInfoWithOptions(opts ServerCapabilitiesOptions) ServerInfo {
 		MinClientProtocol: MinClientProtocol,
 		MinNodeProtocol:   MinNodeProtocol,
 		Version:           AppVersion,
+		Commit:            BuildCommit,
 		Capabilities:      ServerCapabilitiesWithOptions(opts),
 	}
 }

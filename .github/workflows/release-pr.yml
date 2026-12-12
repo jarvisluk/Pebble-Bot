@@ -1,0 +1,186 @@
+name: Release PR
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      force_bump:
+        description: "Optional bump override (patch | minor | major | rc | build | X.Y.Z)"
+        required: false
+        type: string
+      draft:
+        description: "Publish as draft GitHub Release when triggered on a release commit"
+        required: false
+        default: false
+        type: boolean
+      allow_unsigned:
+        description: "Allow unsigned fallback (draft releases only)"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: release-pr-main
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-pr:
+    runs-on: ubuntu-latest
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Detect merged release or maintain Release PR
+        id: plan
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORCE_BUMP: ${{ inputs.force_bump || '' }}
+        run: |
+          set -euo pipefail
+
+          DET_JSON="$(python3 scripts/version.py detect-release --json)"
+          echo "$DET_JSON"
+          IS_REL="$(python3 -c 'import json,sys; print("true" if json.load(sys.stdin)["isReleaseCommit"] else "false")' <<< "$DET_JSON")"
+          MATCHES_VER="$(python3 -c 'import json,sys; print("true" if json.load(sys.stdin)["tagMatchesVersion"] else "false")' <<< "$DET_JSON")"
+          NEEDS_TAG="$(python3 -c 'import json,sys; print("true" if json.load(sys.stdin)["needsTag"] else "false")' <<< "$DET_JSON")"
+          REL_TAG="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["tag"] or "")' <<< "$DET_JSON")"
+
+          if [ "$IS_REL" = "true" ]; then
+            if [ "$MATCHES_VER" != "true" ]; then
+              echo "ERROR: release commit tag ($REL_TAG) does not match version.json" >&2
+              exit 1
+            fi
+            if [ "$NEEDS_TAG" = "true" ]; then
+              python3 scripts/version.py check --expect-tag "$REL_TAG"
+              git tag -a "$REL_TAG" -m "Release $REL_TAG"
+              git push origin "refs/tags/$REL_TAG"
+              echo "Created and pushed release tag $REL_TAG"
+              {
+                echo "action=publish"
+                echo "tag=$REL_TAG"
+              } >> "$GITHUB_OUTPUT"
+            else
+              echo "Release tag $REL_TAG already exists; skipping duplicate publish"
+              {
+                echo "action=noop"
+                echo "tag=$REL_TAG"
+              } >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+
+          PLAN_ARGS=(plan --json)
+          if [ -n "$FORCE_BUMP" ]; then
+            PLAN_ARGS+=(--force "$FORCE_BUMP")
+          fi
+          PLAN_JSON="$(python3 scripts/version.py "${PLAN_ARGS[@]}")"
+          echo "$PLAN_JSON"
+          SHOULD_REL="$(python3 -c 'import json,sys; print("true" if json.load(sys.stdin)["shouldRelease"] else "false")' <<< "$PLAN_JSON")"
+          if [ "$SHOULD_REL" != "true" ]; then
+            echo "No releasable commits since last tag; skipping Release PR"
+            {
+              echo "action=noop"
+              echo "tag="
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          BUMP="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["bump"])' <<< "$PLAN_JSON")"
+          REASON="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["reason"])' <<< "$PLAN_JSON")"
+          CUR_VER="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["currentVersion"])' <<< "$PLAN_JSON")"
+          CUR_BLD="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["currentBuild"])' <<< "$PLAN_JSON")"
+          NEXT_VER="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["nextVersion"])' <<< "$PLAN_JSON")"
+          NEXT_BLD="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["nextBuild"])' <<< "$PLAN_JSON")"
+          NEXT_TAG="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["nextTag"])' <<< "$PLAN_JSON")"
+          FROM_REF="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["fromRef"] or "initial")' <<< "$PLAN_JSON")"
+
+          RELEASE_BRANCH="release-pr/main"
+          git fetch origin "$RELEASE_BRANCH" 2>/dev/null || true
+          git checkout -B "$RELEASE_BRANCH" main
+
+          python3 scripts/version.py bump "$BUMP"
+          python3 scripts/version.py changelog --version "$NEXT_VER" --write CHANGELOG.md
+          python3 scripts/version.py check
+
+          STAGE_PATHS=(
+            version.json
+            CHANGELOG.md
+            internal/protocol/protocol.go
+            web/package.json
+            apps/apple/Config/Version.xcconfig
+            apps/android/version.properties
+            build/darwin/Info.plist
+          )
+          if [ -f web/package-lock.json ]; then
+            STAGE_PATHS+=(web/package-lock.json)
+          fi
+          git add "${STAGE_PATHS[@]}"
+          git commit -m "chore(release): $NEXT_TAG"
+
+          NEED_PUSH=1
+          if git rev-parse -q --verify "refs/remotes/origin/$RELEASE_BRANCH" >/dev/null 2>&1; then
+            REMOTE_TREE="$(git rev-parse "origin/$RELEASE_BRANCH^{tree}")"
+            LOCAL_TREE="$(git rev-parse "HEAD^{tree}")"
+            REMOTE_SUBJ="$(git log -1 --format=%s "origin/$RELEASE_BRANCH")"
+            if [ "$REMOTE_TREE" = "$LOCAL_TREE" ] && [ "$REMOTE_SUBJ" = "chore(release): $NEXT_TAG" ]; then
+              NEED_PUSH=0
+            fi
+          fi
+          if [ "$NEED_PUSH" = "1" ]; then
+            git push --force origin "HEAD:refs/heads/$RELEASE_BRANCH"
+          fi
+
+          NOTES_FILE="$RUNNER_TEMP/release-pr-notes.md"
+          BODY_FILE="$RUNNER_TEMP/release-pr-body.md"
+          python3 scripts/version.py changelog --to main --version "$NEXT_VER" --no-header > "$NOTES_FILE"
+          {
+            echo "## Release $NEXT_TAG"
+            echo ""
+            echo "- **Version**: \`$CUR_VER (build $CUR_BLD)\` -> \`$NEXT_VER (build $NEXT_BLD)\`"
+            echo "- **Bump**: \`$BUMP\` (\`$REASON\`, range: \`$FROM_REF..main\`)"
+            echo "- **Publish**: Merging this PR into \`main\` automatically creates tag \`$NEXT_TAG\` and triggers the multi-platform Release workflow."
+            echo ""
+            cat "$NOTES_FILE"
+          } > "$BODY_FILE"
+
+          EXISTING_PR="$(gh pr list --base main --head "$RELEASE_BRANCH" --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --title "chore(release): $NEXT_TAG" --body-file "$BODY_FILE"
+            echo "Updated Release PR #$EXISTING_PR for $NEXT_TAG"
+          else
+            if ! gh pr create --base main --head "$RELEASE_BRANCH" --title "chore(release): $NEXT_TAG" --body-file "$BODY_FILE"; then
+              echo "ERROR: failed to create Release PR. Enable 'Allow GitHub Actions to create and approve pull requests' in Repository Settings -> Actions -> General -> Workflow permissions." >&2
+              exit 1
+            fi
+          fi
+
+          {
+            echo "action=pr"
+            echo "tag=$NEXT_TAG"
+          } >> "$GITHUB_OUTPUT"
+
+  publish-release:
+    needs: release-pr
+    if: needs.release-pr.outputs.action == 'publish'
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.release-pr.outputs.tag }}
+      draft: ${{ inputs.draft || false }}
+      allow_unsigned: ${{ inputs.allow_unsigned || false }}
+    secrets: inherit

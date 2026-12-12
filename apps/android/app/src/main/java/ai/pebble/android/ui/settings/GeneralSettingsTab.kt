@@ -431,14 +431,27 @@ fun GeneralSettingsTab(store: PebbleStore) {
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            val appMeta = buildList {
+                add(BuildConfig.VERSION_CODE.toString())
+                val sha = BuildConfig.GIT_COMMIT.trim().take(8)
+                if (sha.isNotEmpty() && sha != "unknown") add(sha)
+            }.joinToString(" · ")
+            val appVerDisplay = if (appMeta.isNotEmpty()) "${BuildConfig.VERSION_NAME} ($appMeta)" else BuildConfig.VERSION_NAME
+            val serverVer = store.serverInfo?.version?.trim().orEmpty()
+            val serverSha = store.serverInfo?.commit?.trim().orEmpty().takeIf { it.isNotEmpty() && it != "unknown" }?.take(8)
+            val serverVerDisplay = when {
+                serverVer.isEmpty() -> "—"
+                !serverSha.isNullOrEmpty() -> "$serverVer ($serverSha)"
+                else -> serverVer
+            }
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(store.t("appVersionLbl"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
-                Text(BuildConfig.VERSION_NAME, color = p.text2, fontSize = PebbleFont.secondary, fontFamily = MonoFont)
+                Text(appVerDisplay, color = p.text2, fontSize = PebbleFont.secondary, fontFamily = MonoFont)
             }
             CardDivider()
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(store.t("serverVersionLbl"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
-                Text(store.serverInfo?.version ?: "—", color = p.text2, fontSize = PebbleFont.secondary, fontFamily = MonoFont)
+                Text(serverVerDisplay, color = p.text2, fontSize = PebbleFont.secondary, fontFamily = MonoFont)
             }
             CardDivider()
             Row(

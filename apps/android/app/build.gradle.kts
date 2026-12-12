@@ -15,6 +15,17 @@ val appVersionName = versionProps.getProperty("VERSION_NAME")?.trim()?.takeIf { 
     ?: error("Missing VERSION_NAME in apps/android/version.properties")
 val appVersionCode = versionProps.getProperty("VERSION_CODE")?.trim()?.toIntOrNull()
     ?: error("Invalid VERSION_CODE in apps/android/version.properties")
+val appGitCommit = providers.environmentVariable("PEBBLE_GIT_COMMIT").orNull
+    ?.trim()
+    ?.takeIf { it.isNotEmpty() && it != "unknown" }
+    ?: runCatching {
+        providers.exec {
+            commandLine("git", "rev-parse", "--short=8", "HEAD")
+            isIgnoreExitValue = true
+        }.standardOutput.asText.orNull?.trim().orEmpty()
+    }.getOrDefault("")
+        .filter { it.isLetterOrDigit() }
+        .take(8)
 
 android {
     namespace = "ai.pebble.android"
@@ -30,6 +41,7 @@ android {
         targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersionName
+        buildConfigField("String", "GIT_COMMIT", "\"$appGitCommit\"")
 
         val abiProp = providers.gradleProperty("pebble.abis").orNull
         ndk {

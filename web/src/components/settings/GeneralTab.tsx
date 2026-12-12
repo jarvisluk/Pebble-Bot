@@ -352,12 +352,22 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
         </div>
         <section className="set-card set-card-rows">
           <div className="set-row">
+            <span className="set-row-lbl">{t('appVersionLbl')}</span>
+            <span className="set-row-val">{__PEBBLE_APP_VERSION__}</span>
+          </div>
+          <div className="set-row">
             <span className="set-row-lbl">{t('clientVersionLbl')}</span>
             <span className="set-row-val">v{CLIENT_PROTOCOL}</span>
           </div>
           <div className="set-row">
             <span className="set-row-lbl">{t('serverVersionLbl')}</span>
-            <span className="set-row-val">{serverInfo?.version || '—'}</span>
+            <span className="set-row-val">
+              {serverInfo?.version
+                ? (serverInfo.commit && serverInfo.commit !== 'unknown'
+                  ? `${serverInfo.version} (${serverInfo.commit.slice(0, 8)})`
+                  : serverInfo.version)
+                : '—'}
+            </span>
           </div>
           <div className="set-row">
             <a

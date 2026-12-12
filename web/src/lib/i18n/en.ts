@@ -16,6 +16,7 @@ export const en: Record<string, string> = {
   agentsCreatePh: '# Nix\nYou handle server checks, log debugging, and deploys…',
   agentsPh: '# Bot instructions…',
   allowLocalDeskLabel: 'Allow bots to control local desktop via MCP (click/type/screenshot)',
+  appVersionLbl: 'App version',
   appearance: 'Appearance',
   appearanceDesc: 'Choose light, dark, or follow system',
   approvalAllowAlways: 'Allow for session',

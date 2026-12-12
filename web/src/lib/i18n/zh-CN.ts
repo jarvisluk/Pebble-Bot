@@ -16,6 +16,7 @@ export const zhCN: Record<string, string> = {
   agentsCreatePh: '# Nix\n你负责服务器巡检、日志排查与部署脚本…',
   agentsPh: '# Bot 指令…',
   allowLocalDeskLabel: '允许 Bot 通过 MCP 操控本机桌面（点击/输入/截图）',
+  appVersionLbl: '客户端版本',
   appearance: '外观',
   appearanceDesc: '选择浅色、深色或跟随系统',
   approvalAllowAlways: '本次会话始终允许',

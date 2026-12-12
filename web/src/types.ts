@@ -283,6 +283,7 @@ export interface ServerInfo {
   minClientProtocol?: number;
   minNodeProtocol?: number;
   version?: string;
+  commit?: string;
   hostId?: string;
   capabilities?: string[];
 }

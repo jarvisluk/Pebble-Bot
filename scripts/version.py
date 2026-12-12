@@ -25,7 +25,11 @@ CHANNEL_ORDER = {"alpha": 1, "beta": 2, "rc": 3}
 CONVENTIONAL_HEADER_RE = re.compile(
     r"^(?P<type>[A-Za-z]+)(?:\((?P<scope>[^)]+)\))?(?P<bang>!)?:\s*(?P<desc>.+)$"
 )
-RELEASE_COMMIT_RE = re.compile(r"^chore\(release\):\s*v\d+\.\d+\.\d+")
+RELEASE_COMMIT_RE = re.compile(
+    r"^chore\(release\):\s*(?P<tag>v\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)(?:\s|\(|$)"
+)
+SKIP_RELEASE_RE = re.compile(r"\[(?:skip release|no-release)\]", re.IGNORECASE)
+PATCH_TYPES = {"fix", "perf", "revert"}
 
 SECTION_ORDER = [
     ("breaking", "Breaking Changes"),
@@ -418,6 +422,14 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def detect_latest_tag(root: Path, to_ref: str = "HEAD") -> str | None:
+    res = _git(root, "describe", "--tags", "--abbrev=0", "--match", "v*", to_ref)
+    if res.returncode != 0:
+        return None
+    tag = res.stdout.strip()
+    return tag or None
+
+
 def detect_previous_tag(root: Path, to_ref: str) -> str | None:
     res = _git(root, "describe", "--tags", "--abbrev=0", "--match", "v*", to_ref)
     if res.returncode != 0:
@@ -522,6 +534,158 @@ def render_release_notes(
     return f"## [{ver_tag}] - {date_val}\n\n{body}\n"
 
 
+def tag_exists(root: Path, tag: str) -> bool:
+    res = _git(root, "rev-parse", "-q", "--verify", f"refs/tags/{tag}")
+    return res.returncode == 0
+
+
+def detect_release_commit(root: Path, ref: str = "HEAD") -> dict[str, object]:
+    state = load_version(root)
+
+    def _subject_tag(git_ref: str) -> str | None:
+        res = _git(root, "log", "-1", "--format=%s", git_ref)
+        if res.returncode != 0:
+            return None
+        m = RELEASE_COMMIT_RE.match(res.stdout.strip())
+        return m.group("tag") if m else None
+
+    matched_tag = _subject_tag(ref)
+    if matched_tag is None:
+        p2 = _git(root, "rev-parse", "-q", "--verify", f"{ref}^2")
+        if p2.returncode == 0:
+            matched_tag = _subject_tag(f"{ref}^2")
+
+    if matched_tag is None:
+        return {
+            "isReleaseCommit": False,
+            "tag": None,
+            "version": state.version,
+            "build": state.build,
+            "tagMatchesVersion": False,
+            "tagExists": False,
+            "needsTag": False,
+        }
+
+    matches_ver = matched_tag == state.tag
+    exists = tag_exists(root, matched_tag)
+    return {
+        "isReleaseCommit": True,
+        "tag": matched_tag,
+        "version": state.version,
+        "build": state.build,
+        "tagMatchesVersion": matches_ver,
+        "tagExists": exists,
+        "needsTag": matches_ver and not exists,
+    }
+
+
+def analyze_commits(raw_log: str) -> dict[str, int]:
+    counts = {"breaking": 0, "feat": 0, "fix": 0, "other": 0, "skipped": 0}
+    if not raw_log.strip():
+        return counts
+
+    for rec in raw_log.split("\x1e"):
+        rec = rec.strip()
+        if not rec:
+            continue
+        parts = rec.split("\x1f", 2)
+        if len(parts) < 2:
+            continue
+        subject = parts[1].strip()
+        body = parts[2].strip() if len(parts) > 2 else ""
+        if not subject or RELEASE_COMMIT_RE.match(subject):
+            continue
+        if SKIP_RELEASE_RE.search(subject) or SKIP_RELEASE_RE.search(body):
+            counts["skipped"] += 1
+            continue
+
+        m = CONVENTIONAL_HEADER_RE.match(subject)
+        has_breaking_body = "BREAKING CHANGE:" in body or "BREAKING-CHANGE:" in body
+        if m:
+            ctype = m.group("type").lower()
+            bang = bool(m.group("bang"))
+            if bang or has_breaking_body:
+                counts["breaking"] += 1
+            elif ctype == "feat":
+                counts["feat"] += 1
+            elif ctype in PATCH_TYPES:
+                counts["fix"] += 1
+            else:
+                counts["other"] += 1
+        elif has_breaking_body:
+            counts["breaking"] += 1
+        else:
+            counts["other"] += 1
+
+    return counts
+
+
+def plan_release(
+    root: Path,
+    from_ref: str | None = None,
+    to_ref: str = "HEAD",
+    force_bump: str | None = None,
+) -> dict[str, object]:
+    state = load_version(root)
+    if from_ref is None:
+        from_ref = detect_latest_tag(root, to_ref)
+    rev_range = f"{from_ref}..{to_ref}" if from_ref else to_ref
+    res = _git(root, "log", "--no-merges", "--format=%h%x1f%s%x1f%b%x1e", rev_range)
+    if res.returncode != 0:
+        raise RuntimeError(f"git log failed for {rev_range}: {res.stderr.strip()}")
+
+    counts = analyze_commits(res.stdout)
+    forced = (force_bump or "").strip()
+    if forced.lower() == "none":
+        forced = ""
+
+    if forced:
+        bump = forced
+        reason = "manual"
+    elif counts["breaking"] > 0:
+        if state.major == 0:
+            bump = "minor"
+            reason = "breaking (0.x -> minor)"
+        else:
+            bump = "major"
+            reason = "breaking"
+    elif counts["feat"] > 0:
+        bump = "minor"
+        reason = "feat"
+    elif counts["fix"] > 0:
+        bump = "patch"
+        reason = "fix"
+    else:
+        return {
+            "shouldRelease": False,
+            "bump": "none",
+            "reason": "no_releasable_commits",
+            "currentVersion": state.version,
+            "currentBuild": state.build,
+            "nextVersion": state.version,
+            "nextBuild": state.build,
+            "nextTag": state.tag,
+            "fromRef": from_ref,
+            "toRef": to_ref,
+            "counts": counts,
+        }
+
+    next_ver, next_build = compute_bump(state, bump)
+    return {
+        "shouldRelease": True,
+        "bump": bump,
+        "reason": reason,
+        "currentVersion": state.version,
+        "currentBuild": state.build,
+        "nextVersion": next_ver,
+        "nextBuild": next_build,
+        "nextTag": f"v{next_ver}",
+        "fromRef": from_ref,
+        "toRef": to_ref,
+        "counts": counts,
+    }
+
+
 def update_changelog_file(changelog_path: Path, section_md: str, version: str) -> None:
     ver_tag = version if version.startswith("v") else f"v{version}"
     if not changelog_path.is_file():
@@ -602,6 +766,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_log.add_argument("--date", help="Release date YYYY-MM-DD (defaults to today)")
     p_log.add_argument("--write", type=Path, help="Update CHANGELOG.md file in place")
     p_log.add_argument("--no-header", action="store_true", help="Omit '## [vX.Y.Z] - YYYY-MM-DD' header")
+
+    p_plan = sub.add_parser("plan", help="Determine next SemVer bump from Conventional Commits")
+    p_plan.add_argument("--from", dest="from_ref", help="Start git ref (exclusive)")
+    p_plan.add_argument("--to", dest="to_ref", default="HEAD", help="End git ref (inclusive)")
+    p_plan.add_argument("--force", dest="force_bump", help="Explicit bump override (patch|minor|major|rc|build|X.Y.Z)")
+    p_plan.add_argument("--json", action="store_true", help="Output JSON")
+
+    p_det = sub.add_parser("detect-release", help="Detect whether ref is an untagged release commit")
+    p_det.add_argument("--ref", default="HEAD", help="Git ref to inspect (default: HEAD)")
+    p_det.add_argument("--json", action="store_true", help="Output JSON")
 
     return parser
 
@@ -692,6 +866,38 @@ def main(argv: list[str] | None = None) -> int:
                     include_header=not args.no_header,
                 )
                 sys.stdout.write(notes)
+            return 0
+
+        if args.cmd == "plan":
+            plan = plan_release(
+                root,
+                from_ref=args.from_ref,
+                to_ref=args.to_ref,
+                force_bump=args.force_bump,
+            )
+            if args.json:
+                print(json.dumps(plan, indent=2))
+            elif plan["shouldRelease"]:
+                print(
+                    f"{plan['currentVersion']} (build {plan['currentBuild']}) -> "
+                    f"{plan['nextVersion']} (build {plan['nextBuild']}) "
+                    f"[{plan['bump']}: {plan['reason']}]"
+                )
+            else:
+                print(
+                    f"No release needed ({plan['currentVersion']}, build {plan['currentBuild']}; "
+                    f"reason={plan['reason']})"
+                )
+            return 0
+
+        if args.cmd == "detect-release":
+            info = detect_release_commit(root, ref=args.ref)
+            if args.json:
+                print(json.dumps(info, indent=2))
+            else:
+                print(
+                    f"isReleaseCommit={info['isReleaseCommit']} tag={info['tag']} needsTag={info['needsTag']}"
+                )
             return 0
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

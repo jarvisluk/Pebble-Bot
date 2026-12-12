@@ -4,6 +4,22 @@ on:
   push:
     tags:
       - "v*"
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag to build"
+        required: true
+        type: string
+      draft:
+        description: "Publish as draft GitHub Release"
+        required: false
+        default: false
+        type: boolean
+      allow_unsigned:
+        description: "Allow ad-hoc/debug signing fallback (draft releases only)"
+        required: false
+        default: false
+        type: boolean
   workflow_dispatch:
     inputs:
       tag:
@@ -52,7 +68,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$EVENT_NAME" = "workflow_call" ]; then
             if [ -n "$INPUT_TAG" ]; then
               TAG="$INPUT_TAG"
             else
@@ -242,7 +258,7 @@ jobs:
           set -euo pipefail
           umask 077
           REQUIRE_SIGNED=1
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$IS_DRAFT_RELEASE" = "true" ] && [ "$ALLOW_UNSIGNED" = "true" ]; then
+          if { [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$EVENT_NAME" = "workflow_call" ]; } && [ "$IS_DRAFT_RELEASE" = "true" ] && [ "$ALLOW_UNSIGNED" = "true" ]; then
             REQUIRE_SIGNED=0
           fi
           if [ -n "$APPLE_DEVELOPER_ID_CERT_P12" ] && [ -n "$APPLE_DEVELOPER_ID_CERT_PASSWORD" ]; then
@@ -367,7 +383,7 @@ jobs:
           set -euo pipefail
           umask 077
           REQUIRE_SIGNED=1
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$IS_DRAFT_RELEASE" = "true" ] && [ "$ALLOW_UNSIGNED" = "true" ]; then
+          if { [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$EVENT_NAME" = "workflow_call" ]; } && [ "$IS_DRAFT_RELEASE" = "true" ] && [ "$ALLOW_UNSIGNED" = "true" ]; then
             REQUIRE_SIGNED=0
           fi
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
