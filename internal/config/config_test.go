@@ -883,3 +883,38 @@ func TestDeviceTokensAndNodeConfigLoad(t *testing.T) {
 		t.Fatal("expected invalid node.maxPermissionMode to fail Load")
 	}
 }
+
+func TestWorkspaceAntiSelfLimitationAndBalancedCoordinatorGuide(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "workspaces", "designer")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &HubConfig{
+		ProjectRoot: root,
+		SharedDir:   filepath.Join(root, "workspaces", "_shared"),
+		HTTP:        HTTPConfig{Host: "127.0.0.1", Port: 3789},
+	}
+	bot := &BotConfig{
+		ID:          "designer",
+		Name:        "UI Designer",
+		Description: "Visual design and UX reviews.",
+		Workspace:   ws,
+	}
+	if err := EnsureWorkspaceWithToken(bot, cfg, "", ""); err != nil {
+		t.Fatalf("EnsureWorkspaceWithToken failed: %v", err)
+	}
+	agentsRaw, err := os.ReadFile(filepath.Join(ws, "AGENTS.md"))
+	if err != nil {
+		t.Fatalf("read AGENTS.md: %v", err)
+	}
+	agentsStr := string(agentsRaw)
+	if !strings.Contains(agentsStr, "not a capability refusal wall") || !strings.Contains(agentsStr, "cross-domain requests") {
+		t.Fatalf("default AGENTS.md missing anti-self-limitation rule:\n%s", agentsStr)
+	}
+
+	plat := PlatformInstructionsText()
+	if !strings.Contains(plat, "small single-file edits directly") || !strings.Contains(plat, "multi-file edits") || !strings.Contains(plat, "worktree isolation") {
+		t.Fatalf("PlatformInstructionsText missing balanced coordinator guidance:\n%s", plat)
+	}
+}

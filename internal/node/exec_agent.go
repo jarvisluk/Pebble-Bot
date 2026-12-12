@@ -30,14 +30,15 @@ const (
 )
 
 type remoteAgentTask struct {
-	taskID         string
-	bot            config.BotConfig
-	harnessKind    string
-	workdir        string
-	scratchDir     string
-	mcpHubURL      string
-	extraEnv       map[string]string
-	permissionMode string
+	taskID             string
+	bot                config.BotConfig
+	harnessKind        string
+	workdir            string
+	scratchDir         string
+	mcpHubURL          string
+	extraEnv           map[string]string
+	permissionMode     string
+	systemPromptAppend string
 
 	turnMu sync.Mutex
 
@@ -771,17 +772,18 @@ func (a *Agent) handleAgentStart(req AgentStartRequest) {
 	}
 
 	task := &remoteAgentTask{
-		taskID:            taskID,
-		bot:               bot,
-		harnessKind:       runner.Kind(),
-		workdir:           workdir,
-		scratchDir:        scratchDir,
-		mcpHubURL:         mcpHubURL,
-		extraEnv:          filterAgentExtraEnv(req.ExtraEnv),
-		permissionMode:    effectiveMode,
-		lastActiveAt:      time.Now(),
-		sessionID:         strings.TrimSpace(req.SessionID),
-		latestDispatchSeq: req.DispatchSeq,
+		taskID:             taskID,
+		bot:                bot,
+		harnessKind:        runner.Kind(),
+		workdir:            workdir,
+		scratchDir:         scratchDir,
+		mcpHubURL:          mcpHubURL,
+		extraEnv:           filterAgentExtraEnv(req.ExtraEnv),
+		permissionMode:     effectiveMode,
+		systemPromptAppend: strings.TrimSpace(req.SystemPromptAppend),
+		lastActiveAt:       time.Now(),
+		sessionID:          strings.TrimSpace(req.SessionID),
+		latestDispatchSeq:  req.DispatchSeq,
 	}
 
 	a.pruneIdleTasks(time.Now())
@@ -1108,13 +1110,19 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 		Status:      "running",
 	}, false)
 
+	effectivePrompt := prompt
+	if runner.Kind() == "dsh" && task.systemPromptAppend != "" && sessionID == "" {
+		effectivePrompt = task.systemPromptAppend + "\n\n" + effectivePrompt
+	}
+
 	res, err := runner.RunTurn(turnCtx, harness.RunOptions{
 		Bot:                 botCopy,
-		Prompt:              prompt,
+		Prompt:              effectivePrompt,
 		SessionID:           sessionID,
 		PermissionMode:      effectiveMode,
 		NoPool:              true,
 		SkipWorkspaceWrites: true,
+		SystemPromptAppend:  task.systemPromptAppend,
 		MCPCommand:          mcpCmd,
 		MCPEnv:              mcpEnv,
 		ExtraEnv:            extraEnv,
