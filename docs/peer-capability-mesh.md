@@ -17,7 +17,7 @@ This specification locks Pebble's redesign around a **Symmetric Peer Capability 
 2. **Two Hard Red Lines**:
    - **No custom OS sandbox** (`pebble-sandbox` is dropped/deferred): Reuse native CLI sandboxes (Codex `workspace-write`, Claude Code native sandbox) as an opt-in instead of maintaining a 3-OS kernel wrapper that breaks nested CLI sandboxes.
    - **No LLM / subscription reverse-proxying**: Credentials and CLI auth strictly stay on the device where the user legitimately logged in. Never proxy personal subscriptions across peers.
-3. **Capability-Weighted Zero-Proxy Routing**: Peers advertise explicit `PriorityTier` weights (`primary` > `standard` > `on_demand` > `client_only`), live runtime metrics, and probed Harness/auth readiness. Tasks run same-peer when eligible, or cleanly split into **Brain** (highest-priority eligible peer) and **Hands** (target peer via Git snapshot sync, pinned persistent `StreamSSH`/SFTP, or logged-in graphical session).
+3. **Capability-Weighted Zero-Proxy Routing**: Peers advertise explicit `PriorityTier` weights (`primary` > `standard` > `on_demand` > `client_only`), live runtime metrics, and probed Harness/auth readiness. Tasks run same-peer when eligible, or cleanly split between an **Agent Host** (the highest-priority eligible peer running the AI harness; internal Go field `BrainPeerID`) and a **Target Device** (the device holding the files, runtime environment, or desktop session; internal Go field `HandsPeerID`) via Git snapshot sync, pinned persistent `StreamSSH`/SFTP, or logged-in graphical session.
 4. **Four Orthogonal Core Go Packages**: `internal/mesh` (QUIC P2P + relay + Datagrams + embedded SSH/SFTP), `internal/eventlog` (signed HLC SQLite log + Negentropy + CAS blobs + anonymous Git snapshots), `internal/execplane` (unified `Executor` + zero-proxy placement router), and `internal/durable` (event-sourced Durable Task Actor + native CLI sandbox opt-in).
 
 ### 1.1 Alignment & Supersession vs. `docs/p2-rust-architecture.md`
@@ -38,7 +38,7 @@ This specification locks Pebble's redesign around a **Symmetric Peer Capability 
 
 - **Single Symmetric Role Model**: Every desktop/server runs the identical peer daemon (`pebbled` / `pebble`). There is no fixed "Master Hub" or "Dumb Node" binary split and no manual `RoleActive` / `RoleStandby` promotion workflow (`internal/cluster/cluster.go:20-29`).
 - **Loopback Peer Invariant**: Local execution on the host receiving a user request is modeled as a loopback Peer (`LocalExecutor`, `IsLocal: true`) in the same `execplane.Registry` and `execplane.Router` as remote peers. Control-plane dispatch never branches on ad-hoc `if local ... else remote ...` logic.
-- **Mobile as `client_only` Peer**: Native iOS/Android apps (`apps/apple/`, `apps/android/`, `cmd/libbothub/`) join the mesh with `PriorityTier = "client_only"` (`PriorityWeight = 0`). They participate in event sync, control RPC, and direct P2P QUIC Datagram desktop viewing/input, and are strictly excluded from Brain or Shell execution.
+- **Mobile as `client_only` Peer**: Native iOS/Android apps (`apps/apple/`, `apps/android/`, `cmd/libbothub/`) join the mesh with `PriorityTier = "client_only"` (`PriorityWeight = 0`). They participate in event sync, control RPC, and direct P2P QUIC Datagram desktop viewing/input, and are strictly excluded from Agent Host or Shell execution.
 
 ```mermaid
 flowchart TB
@@ -46,13 +46,13 @@ flowchart TB
         direction LR
         P1["Primary Desktop (pebbled · tier=primary · weight=100)\nHarnesses: claude+codex ready · Local=Loopback Peer"]
         P2["Laptop (pebbled · tier=standard · weight=60)\nHarnesses: claude ready · Battery-aware"]
-        P3["Linux GPU / VPS (pebbled · tier=on_demand · weight=20)\nHarnesses: none · Hands via StreamSSH / Git / GUI"]
+        P3["Linux GPU / VPS (pebbled · tier=on_demand · weight=20)\nHarnesses: none · Target Device via StreamSSH / Git / GUI"]
         M1["Mobile / Tablet (libbothub · tier=client_only · weight=0)\nControl UI · EventLog Sync · QUIC Datagram Desktop"]
     end
 
     P1 <-->|"StreamEventSync / StreamAgentTurn / StreamGitPack"| P2
     P1 <-->|"StreamSSH (pinned workspace) / DatagramVideoNALU"| P3
-    P2 <-->|"StreamEventSync / StreamSSH (failover Brain)"| P3
+    P2 <-->|"StreamEventSync / StreamSSH (failover Agent Host)"| P3
     M1 <-->|"StreamControlRPC / StreamEventSync / Datagrams"| P1
     M1 <-->|"Auto-reconnect to next online peer"| P2
 ```
@@ -83,12 +83,12 @@ Pebble **will not** build or ship a custom 3-OS kernel sandbox wrapper (`crates/
 
 Every peer declares a `PriorityTier` (configured in `config` / `NodeConfig` with optional `PriorityWeight` override and backward-compatible normalization) and gossips live runtime telemetry (`ActiveTasks`, `OnBattery`, `RTTMs`, probed `Harnesses` with `Kind`/`Installed`/`AuthStatus`, `Workspaces`, `HasDesktop`/`HasShell`/`HasAgent`):
 
-| `PriorityTier` | Default `PriorityWeight` | Typical Hardware | Brain Eligibility |
+| `PriorityTier` | Default `PriorityWeight` | Typical Hardware | Agent Host Eligibility |
 |---|---|---|---|
-| `"primary"` | `100` | Always-on, AC-powered high-spec desktop / studio workstation | Preferred Brain for local and cross-peer split tasks |
-| `"standard"` | `60` | Laptop / daily workstation | Eligible Brain (small penalty applied when `OnBattery == true`); automatic failover Brain when `primary` is offline |
-| `"on_demand"` | `20` | Low-spec VPS / NAS / headless utility box | Same-peer or explicitly targeted execution; **excluded** from acting as Brain for *another* peer unless no higher-tier peer is eligible |
-| `"client_only"` | `0` | Phone / tablet (`cmd/libbothub`) / viewer | **Never** eligible as Brain or Shell executor |
+| `"primary"` | `100` | Always-on, AC-powered high-spec desktop / studio workstation | Preferred Agent Host for local and cross-peer split tasks |
+| `"standard"` | `60` | Laptop / daily workstation | Eligible Agent Host (small penalty applied when `OnBattery == true`); automatic failover Agent Host when `primary` is offline |
+| `"on_demand"` | `20` | Low-spec VPS / NAS / headless utility box | Same-peer or explicitly targeted execution; **excluded** from acting as Agent Host for *another* peer unless no higher-tier peer is eligible |
+| `"client_only"` | `0` | Phone / tablet (`cmd/libbothub`) / viewer | **Never** eligible as Agent Host or Shell executor |
 
 #### Strict Placement Filter & Scoring Order
 
@@ -97,14 +97,14 @@ Every peer declares a `PriorityTier` (configured in `config` / `NodeConfig` with
 1. **(a) Hard Gate (Zero-Proxy Compliance)**: Keep only peers where `Online == true`, `PriorityTier != "client_only"`, `HasAgent == true`, and the peer legitimately has `RequestedHarness` installed with `AuthStatus == "ready"` (or any ready harness only if `AllowHarnessFallback == true`). If empty -> return error code `no_eligible_brain_peer`.
 2. **(b) Explicit User Device Override (`ExplicitDeviceID`)**:
    - If the user targets a specific peer and that peer passes Gate (a) -> run **same-peer** on that target (`local_same_peer` or `remote_same_peer`).
-   - If the explicitly targeted peer is online as a valid **Hands** target but fails Gate (a) (e.g., lacks Codex/Claude auth) -> pin `HandsPeerID = ExplicitDeviceID` and pick the **Brain** from eligible peers via steps (c)–(d) (Brain-Hands split; never blind remote failure and never auth proxying).
-3. **(c) Highest `PriorityWeight`**: Rank eligible Brain peers by effective weight (`primary` 100 > `standard` 60 > `on_demand` 20; `OnBattery == true` subtracts a small battery penalty so AC-powered desktops beat battery laptops). When selecting a Brain for *another* peer, `on_demand` peers are excluded whenever any `primary`/`standard` peer is eligible.
+   - If the explicitly targeted peer is online as a valid **Target Device** but fails Gate (a) (e.g., lacks Codex/Claude auth) -> pin `HandsPeerID = ExplicitDeviceID` and pick the **Agent Host** (`BrainPeerID`) from eligible peers via steps (c)–(d) (cross-device split execution; never blind remote failure and never auth proxying).
+3. **(c) Highest `PriorityWeight`**: Rank eligible Agent Host peers by effective weight (`primary` 100 > `standard` 60 > `on_demand` 20; `OnBattery == true` subtracts a small battery penalty so AC-powered desktops beat battery laptops). When selecting an Agent Host for *another* peer, `on_demand` peers are excluded whenever any `primary`/`standard` peer is eligible.
 4. **(d) Live Runtime Score & Deterministic Tie-Break**: Among equal effective weights, prefer lower `ActiveTasks`, then lower `RTTMs`, then lexicographically smallest `PeerID`.
 
 #### Graceful Automatic Failover
 
 Because state replicates via `internal/eventlog` and tasks persist steps/leases via `internal/durable`, when a `primary` peer disconnects or sleeps:
-- New placements immediately score the next highest-priority eligible peer (e.g., `standard` laptop) as Brain;
+- New placements immediately score the next highest-priority eligible peer (e.g., `standard` laptop) as Agent Host;
 - In-flight durable tasks resume on the failover peer via `durable.ResumeTask` with an incremented `LeaseEpoch` (fencing out the stale peer cleanly on reconnect);
 - Zero manual failover commands and zero single-master split-brain recovery.
 
@@ -112,7 +112,7 @@ Because state replicates via `internal/eventlog` and tasks persist steps/leases 
 
 ### 2.4 Decision 4 — 3-Mode Zero-Proxy Placement for Multi-Device Subagents
 
-Every subagent / task placement resolves to one of three architectural modes (five concrete `PlacementMode` constants recorded in `PlacementDecision{Mode, BrainPeerID, HandsPeerID, Reason}`):
+Every subagent / task placement resolves to one of three architectural modes (five concrete `PlacementMode` constants recorded in `PlacementDecision{Mode, BrainPeerID, HandsPeerID, Reason}`, where internal Go fields `BrainPeerID` and `HandsPeerID` represent the user-facing **Agent Host** and **Target Device**):
 
 ```mermaid
 flowchart TD
@@ -120,32 +120,50 @@ flowchart TD
     Gate{"Any online peer with\nlegitimate Harness + Auth ready?"}
     Err["Fail closed:\ncode = no_eligible_brain_peer"]
     Same{"Target peer itself\nhas Harness + Auth ready?"}
-    SamePeer["Mode 1: Same-Peer Execution\nlocal_same_peer / remote_same_peer\n(Zero cross-network tool I/O)"]
-    PickBrain["Select highest-priority eligible Brain peer\n(primary > standard > on_demand; low load/RTT)"]
+    SamePeer["Mode 1: Same-Peer Direct\nlocal_same_peer / remote_same_peer\n(Zero cross-network tool I/O)"]
+    PickHost["Select highest-priority eligible Agent Host\n(primary > standard > on_demand; low load/RTT)"]
     IsDesktop{"TaskKind == desktop?"}
-    SplitGUI["Mode 3b: Brain-Hands · Desktop GUI\nsplit_remote_tools\n(Target logged-in GUI session + A11y + QUIC Datagram video)"]
+    SplitGUI["Mode 3b: Remote Tool Execution · Desktop GUI\nsplit_remote_tools\n(Target logged-in GUI session + A11y + QUIC Datagram video)"]
     IsGit{"ProjectGitSynced &&\n!RequireTargetEnv?"}
-    SplitGit["Mode 2: Brain-Hands · Pure Coding\nsplit_git_sync\n(Anonymous Git snapshot -> Brain worktree -> push checkpoint)"]
-    SplitSSH["Mode 3a: Brain-Hands · Remote Env / CLI / GPU\nsplit_remote_shell\n(Pinned persistent StreamSSH / SFTP to target peer)"]
+    SplitGit["Mode 2: Code Sync Execution · Pure Coding\nsplit_git_sync\n(Anonymous Git snapshot -> Agent Host worktree -> push checkpoint)"]
+    SplitSSH["Mode 3a: Remote Shell Execution · Env / CLI / GPU\nsplit_remote_shell\n(Pinned persistent StreamSSH / SFTP to target device)"]
 
     Start --> Gate
     Gate -->|"No"| Err
     Gate -->|"Yes"| Same
     Same -->|"Yes"| SamePeer
-    Same -->|"No (Brain-Hands Split)"| PickBrain
-    PickBrain --> IsDesktop
+    Same -->|"No (Split Execution)"| PickHost
+    PickHost --> IsDesktop
     IsDesktop -->|"Yes"| SplitGUI
     IsDesktop -->|"No"| IsGit
     IsGit -->|"Yes"| SplitGit
     IsGit -->|"No"| SplitSSH
 ```
 
-| Architectural Mode | `PlacementMode` Value(s) | Trigger Condition | Brain / Hands Split & Execution Mechanics |
+| Architectural Mode | `PlacementMode` Value(s) | Trigger Condition | Agent Host / Target Device Split & Execution Mechanics |
 |---|---|---|---|
-| **1. Same-Peer** | `local_same_peer`, `remote_same_peer` | Target peer has requested Harness + `AuthStatus == "ready"` | Brain == Hands on target peer. Direct local loopback or `StreamAgentTurn` execution; **zero cross-network file/tool I/O**. |
-| **2. Brain-Hands · Pure Coding** | `split_git_sync` | Target lacks Harness+auth, `ProjectGitSynced == true`, `!RequireTargetEnv` | Brain runs on highest-priority eligible peer. Target exports a lossless anonymous Git tree snapshot (`eventlog/git_snapshot.go`, temporary `GIT_INDEX_FILE` — never touches user `HEAD` or `.git/index`) over `StreamGitPack` / Git mirror into an isolated worktree on Brain; Brain edits locally with full native tools and pushes a checkpoint ref back for `task_diff` / `task_land`. |
-| **3a. Brain-Hands · Remote Env / CLI / GPU** | `split_remote_shell` | Target lacks Harness+auth and task requires target OS, GPU, local daemon, or non-Git workspace | Brain runs on highest-priority eligible peer, physically bound to a **pinned persistent remote shell / SFTP channel** over `mesh.StreamSSH` to target Hands. Zero port 22, zero `authorized_keys`, zero TUN; persistent session IDs survive laptop Wi-Fi switches/sleep; workspace root pinning prevents Brain from accidentally mutating Brain's own local disk. Same substrate powers human `pebble ssh <peer>`. |
-| **3b. Brain-Hands · Desktop GUI** | `split_remote_tools` | Target lacks Harness+auth and `TaskKind == "desktop"` | Brain runs on highest-priority eligible peer; Hands route to target peer's **logged-in graphical session** (because SSH cannot access macOS TCC / WindowServer or Windows interactive DWM sessions). Obeys strict non-invasive priority ([docs/rules/distributed-and-desktop.md](rules/distributed-and-desktop.md) §2): isolated `agent-browser` -> virtual display slot -> background A11y (`agent-desktop` / `libagent_desktop_ffi`) -> physical desktop with `Coordinator` HID yield, streamed P2P via QUIC Datagrams. |
+| **1. Same-Peer Direct** | `local_same_peer`, `remote_same_peer` | Target device has requested Harness + `AuthStatus == "ready"` | Agent Host == Target Device. Direct local loopback or `StreamAgentTurn` execution; **zero cross-network file/tool I/O**. |
+| **2. Code Sync Execution** | `split_git_sync` | Target lacks Harness+auth, `ProjectGitSynced == true`, `!RequireTargetEnv` | Agent Host runs on highest-priority eligible peer. Target Device exports a lossless anonymous Git tree snapshot (`eventlog/git_snapshot.go`, temporary `GIT_INDEX_FILE` — never touches user `HEAD` or `.git/index`) over `StreamGitPack` / Git mirror into an isolated worktree on the Agent Host; the Agent Host edits locally with full native tools and pushes a checkpoint ref back for `task_diff` / `task_land`. |
+| **3a. Remote Shell Execution** | `split_remote_shell` | Target lacks Harness+auth and task requires target OS, GPU, local daemon, or non-Git workspace | Agent Host runs on highest-priority eligible peer, physically bound to a **pinned persistent remote shell / SFTP channel** over `mesh.StreamSSH` to the Target Device. Zero port 22, zero `authorized_keys`, zero TUN; persistent session IDs survive laptop Wi-Fi switches/sleep; workspace root pinning prevents the Agent Host from accidentally mutating its own local disk. Same substrate powers human `pebble ssh <peer>`. |
+| **3b. Remote Tool Execution (Desktop GUI)** | `split_remote_tools` | Target lacks Harness+auth and `TaskKind == "desktop"` | Agent Host runs on highest-priority eligible peer; tool actions route to the Target Device's **logged-in graphical session** (because SSH cannot access macOS TCC / WindowServer or Windows interactive DWM sessions). Obeys strict non-invasive priority ([docs/rules/distributed-and-desktop.md](rules/distributed-and-desktop.md) §2): isolated `agent-browser` -> virtual display slot -> background A11y (`agent-desktop` / `libagent_desktop_ffi`) -> physical desktop with `Coordinator` HID yield, streamed P2P via QUIC Datagrams. |
+
+### 2.5 User-Facing Terminology (EN / zh-CN)
+
+Internal Go identifiers (`BrainPeerID`, `HandsPeerID`, `PlacementMode`, `PriorityTier`, `WorkspaceSandbox`) stay backward-compatible in code and wire payloads. All user-facing UI labels, status badges, and documentation across Web, Apple, and Android MUST use the natural human-friendly terms below (never literal translations such as "任务脑 / 任务手" or "脑/手"):
+
+| Internal Code / Value | English UI Label | Simplified Chinese UI Label |
+|---|---|---|
+| `BrainPeerID` / `HandsPeerID` | Agent Host / Target Device | AI 运行设备 / 目标设备 |
+| `local_same_peer` | Local Direct | 本机直跑 |
+| `remote_same_peer` | Target Direct | 目标机直跑 |
+| `split_git_sync` | Code Sync Execution | 代码同步执行 |
+| `split_remote_shell` | Remote Shell Execution | 远程 Shell 执行 |
+| `split_remote_tools` | Remote Tool Execution | 远程工具执行 |
+| `primary` | Primary Device | 主力设备 |
+| `standard` | Standard Device | 常规设备 |
+| `on_demand` | On-Demand | 按需执行 |
+| `client_only` | Client Only | 仅客户端 |
+| `workspaceSandbox` | Workspace Sandbox | 工作区沙箱 |
 
 ---
 
@@ -232,7 +250,7 @@ flowchart LR
 - **Zero port 22, zero `authorized_keys`**: Embedded `golang.org/x/crypto/ssh` server accepts connections exclusively from `StreamSSH` streams whose remote `PeerID` is already cryptographically verified by QUIC mTLS.
 - **Mandatory Policy Pinning**: Every incoming session invokes `AuthorizeSSH(peer PeerID, req SSHAuthReq) (SSHPolicy, error)`, pinning allowed workspace root / initial `cwd`, permitted command/SFTP capabilities, and path containment (preventing traversal outside authorized workspaces).
 - **Persistent Reconnectable Shell Sessions**: Named/ID-keyed PTY/shell sessions outlive transient QUIC disconnects (e.g., laptop lid close or Wi-Fi roam) and reattach cleanly on reconnect without killing in-flight builds.
-- **Client & CLI Integration**: Client API (`DialSSH`, `RunCommand`, `OpenSFTP`, `InteractiveShell`) powers both `split_remote_shell` Brain execution and human CLI commands `pebble ssh <peer-addr-or-id> [-- <cmd>]` (`internal/cli/ssh.go`) and `pebble mesh id|listen|ping` (`internal/cli/mesh.go`). `internal/tunnel/mesh_transport.go` exposes a `MeshTransport` adapter for incremental tunnel cutover.
+- **Client & CLI Integration**: Client API (`DialSSH`, `RunCommand`, `OpenSFTP`, `InteractiveShell`) powers both `split_remote_shell` Agent Host execution and human CLI commands `pebble ssh <peer-addr-or-id> [-- <cmd>]` (`internal/cli/ssh.go`) and `pebble mesh id|listen|ping` (`internal/cli/mesh.go`). `internal/tunnel/mesh_transport.go` exposes a `MeshTransport` adapter for incremental tunnel cutover.
 
 ---
 
@@ -279,7 +297,7 @@ flowchart LR
 
 #### Anonymous Git Tree Snapshot Helper (`git_snapshot.go`)
 - Captures a lossless snapshot of a workspace (including untracked files, respecting `.gitignore` and excluding sensitive paths) using a temporary `GIT_INDEX_FILE` (`git add -A && git write-tree && git commit-tree`) **without ever mutating the user's `HEAD`, branch refs, or real `.git/index`**.
-- Exports pack/bundle streams for `StreamGitPack` and restores snapshots into isolated Brain worktrees for `split_git_sync`, honoring all non-invasive Git safety flags from [docs/project-git-sync.md](project-git-sync.md) (`core.hooksPath=<os.DevNull>`, `protocol.ext.allow=never`, `GIT_TERMINAL_PROMPT=0`, lock checks).
+- Exports pack/bundle streams for `StreamGitPack` and restores snapshots into isolated Agent Host worktrees for `split_git_sync`, honoring all non-invasive Git safety flags from [docs/project-git-sync.md](project-git-sync.md) (`core.hooksPath=<os.DevNull>`, `protocol.ext.allow=never`, `GIT_TERMINAL_PROMPT=0`, lock checks).
 
 ---
 
@@ -337,7 +355,7 @@ type Executor interface {
 ```
 - `LocalExecutor` implements `Executor` for the local loopback peer.
 - `RemoteNodeExecutor` implements `Executor` for remote peers (wrapping `node.Hub` WS during Steps 1–2, then swapping cleanly to `mesh.OpenStream(StreamAgentTurn / StreamSSH)` in Step 3 with zero caller churn).
-- `Hub` (`internal/hub/execplane_wiring.go`, `tasks.go`, `tasks_remote.go`) builds the live `[]PeerCapability` catalog, invokes `Router.DecidePlacement` before dispatching every task, attaches target-pinned Hands context for split modes, and persists `PlacementDecision` metadata to task events for UI/audit visibility.
+- `Hub` (`internal/hub/execplane_wiring.go`, `tasks.go`, `tasks_remote.go`) builds the live `[]PeerCapability` catalog, invokes `Router.DecidePlacement` before dispatching every task, attaches target-pinned Target Device context for split modes, and persists `PlacementDecision` metadata to task events for UI/audit visibility.
 
 ---
 

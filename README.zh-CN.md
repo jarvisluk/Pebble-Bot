@@ -341,7 +341,7 @@ macOS 桌面端采用「系统 `PATH` 优先、App 内置 `Contents/Resources/bi
   </tr>
   <tr>
     <td><a href="docs/peer-capability-mesh.md"><code>docs/peer-capability-mesh.md</code></a></td>
-    <td>对称 Peer Capability Mesh 架构规范（QUIC P2P 网格、签名 HLC 事件日志、零代理路由、持久化任务状态机与原生 CLI 工作区沙箱）。</td>
+    <td>多设备能力网格架构规范（QUIC 点对点连接、签名事件日志、按设备优先级与能力零代理路由、持久化任务状态机与原生工作区沙箱）。</td>
   </tr>
   <tr>
     <td><a href="config/bots.example.json"><code>config/bots.example.json</code></a></td>
