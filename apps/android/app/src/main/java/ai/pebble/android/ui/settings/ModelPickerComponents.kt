@@ -99,6 +99,12 @@ fun harnessLabelForSelection(id: String, store: PebbleStore): String {
 
 fun harnessDisplayLabel(h: HarnessInfo, store: PebbleStore): String = h.title
 
+fun harnessDisplayLabel(rawId: String?, store: PebbleStore): String {
+    val key = rawId?.trim().orEmpty()
+    if (key.isEmpty()) return ""
+    return store.settings?.harnesses?.firstOrNull { it.id == key }?.title ?: key
+}
+
 fun orderedGlobalHarnesses(
     harnesses: List<HarnessInfo>,
     defaultHarness: String,

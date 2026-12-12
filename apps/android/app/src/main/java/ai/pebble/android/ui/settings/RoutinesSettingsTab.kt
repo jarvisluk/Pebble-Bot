@@ -168,6 +168,9 @@ fun RoutinesSettingsTab(
                 rt.cron.orEmpty(),
                 rt.dailyAt.orEmpty(),
                 rt.watchCommand.orEmpty(),
+                rt.harness.orEmpty(),
+                harnessDisplayLabel(rt.harness, store),
+                rt.model.orEmpty(),
                 rt.lastRun?.error.orEmpty(),
             ).joinToString(" ").lowercase()
             if (!hay.contains(q)) return@filter false
@@ -227,6 +230,9 @@ fun RoutinesSettingsTab(
 
     LaunchedEffect(store.isConnected, store.activeServerId, store.authToken, store.bots.size) {
         if (!store.isConnected) return@LaunchedEffect
+        if (store.settings == null) {
+            runCatching { store.loadSettings() }
+        }
         reloadAll(silent = totalCount > 0)
     }
 
@@ -550,7 +556,7 @@ fun RoutinesSettingsTab(
                             rt.lastRun?.status == "error" -> store.t("rtStatusError")
                             else -> ""
                         }
-                        val meta = formatRoutineMeta(rt, store::t)
+                        val meta = formatRoutineMeta(rt, store::t, harnessDisplayLabel(rt.harness, store))
                         val hasWatch = !rt.watchCommand?.trim().isNullOrEmpty()
                         val watchChecked = if (hasWatch) formatShortTime(rt.watchState?.lastCheckedAt) else ""
                         val watchExit = rt.watchState?.lastExitCode ?: 0

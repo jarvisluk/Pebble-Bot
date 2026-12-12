@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { BotStatus, ConfirmOptions, ResolvedLang, RoutineItem, RoutineRun } from '../../types';
+import type { BotStatus, ConfirmOptions, ResolvedLang, RoutineItem, RoutineRun, SettingsData } from '../../types';
 import { api, fetchAllRoutines } from '../../lib/api';
 import { normalizePermissionMode } from '../../lib/composerModel';
+import { harnessDisplayLabel } from '../../lib/harnesses';
 import { translate } from '../../lib/i18n';
 import { formatDurationMs, formatStamp, plainPreviewText } from '../../lib/theme';
 import { BotAvatar } from '../BotAvatar';
+import { RoutineModelFields } from '../RoutineModelFields';
 
 type RoutineTriggerMode = 'interval' | 'daily' | 'cron' | 'once' | 'webhook';
 type RoutineStatusFilter = 'all' | 'enabled' | 'error' | 'disabled';
@@ -13,10 +15,14 @@ type RoutineStatusFilter = 'all' | 'enabled' | 'error' | 'disabled';
 export interface RoutinesTabProps {
   active: boolean;
   bots: BotStatus[];
+  settings: SettingsData | null;
+  models: Record<string, string[]>;
+  modelNames?: Record<string, Record<string, string>>;
   routineRefreshSeq?: number;
   lang: ResolvedLang;
   onToast: (msg: string) => void;
   onConfirm: (opts: ConfirmOptions) => void;
+  onLoadModels?: (harness: string, force?: boolean) => Promise<unknown>;
   onInspectTask?: (botId: string, taskId: string) => void;
 }
 
@@ -29,10 +35,14 @@ function isRoutineFailing(rt: RoutineItem): boolean {
 export const RoutinesTab: React.FC<RoutinesTabProps> = ({
   active,
   bots,
+  settings,
+  models,
+  modelNames = {},
   routineRefreshSeq = 0,
   lang,
   onToast,
   onConfirm,
+  onLoadModels,
   onInspectTask,
 }) => {
   const t = useCallback(
@@ -71,6 +81,8 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
   const [rtWebhookUrl, setRtWebhookUrl] = useState('');
   const [rtDelivery, setRtDelivery] = useState('receipt');
   const [rtPermMode, setRtPermMode] = useState('');
+  const [rtHarness, setRtHarness] = useState('');
+  const [rtModel, setRtModel] = useState('');
   const [rtPrompt, setRtPrompt] = useState('');
   const [rtEnabled, setRtEnabled] = useState(true);
   const [rtSaving, setRtSaving] = useState(false);
@@ -129,14 +141,15 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
   useEffect(() => {
     if (!formOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.key === 'Escape' && !rtSaving) {
         e.preventDefault();
         e.stopPropagation();
         setFormOpen(false);
       }
     };
-    document.addEventListener('keydown', onKeyDown, true);
-    return () => document.removeEventListener('keydown', onKeyDown, true);
+    document.addEventListener('keydown', onKeyDown, false);
+    return () => document.removeEventListener('keydown', onKeyDown, false);
   }, [formOpen, rtSaving]);
 
   const botNameById = useMemo(() => {
@@ -184,6 +197,9 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
           rt.cron,
           rt.dailyAt,
           rt.watchCommand,
+          rt.harness,
+          harnessDisplayLabel(rt.harness, settings),
+          rt.model,
           rt.lastRun?.error,
         ]
           .filter(Boolean)
@@ -193,7 +209,7 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
       }
       return true;
     });
-  }, [routines, botFilter, statusFilter, query, botNameById]);
+  }, [routines, botFilter, statusFilter, query, botNameById, settings]);
 
   const grouped = useMemo(() => {
     const byBot = new Map<string, { botId: string; botName: string; items: RoutineItem[] }>();
@@ -247,6 +263,8 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
     setRtWebhookUrl(rt?.webhookUrl || '');
     setRtDelivery(rt?.mainDelivery || 'receipt');
     setRtPermMode(rt?.permissionMode === 'auto' || rt?.permissionMode === 'plan' ? rt.permissionMode : '');
+    setRtHarness(rt?.harness || '');
+    setRtModel(rt?.model || '');
     setRtPrompt(rt?.prompt || '');
     setRtEnabled(rt ? Boolean(rt.enabled) : true);
     setFormOpen(true);
@@ -293,6 +311,8 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
       webhookUrl: rtWebhookUrl.trim(),
       mainDelivery: rtDelivery,
       permissionMode: rtPermMode,
+      harness: rtHarness.trim(),
+      model: rtModel.trim(),
       prompt,
       enabled: rtEnabled,
     };
@@ -360,6 +380,7 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
     if (!formOpen || typeof document === 'undefined') return null;
     const isEditing = Boolean(formEditId);
     const botLabel = botNameById.get(formBotId) || formBotId;
+    const selectedBot = bots.find((b) => b.id === formBotId);
     return createPortal(
       <div
         className="dlg-wrap open"
@@ -389,7 +410,20 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
               {isEditing ? (
                 <input id="setRtBot" value={botLabel} disabled />
               ) : (
-                <select id="setRtBot" value={formBotId} onChange={(e) => setFormBotId(e.target.value)}>
+                <select
+                  id="setRtBot"
+                  value={formBotId}
+                  onChange={(e) => {
+                    const nextBotId = e.target.value;
+                    const prevBotHarness = (selectedBot?.harness || '').trim();
+                    const nextBotHarness = (bots.find((b) => b.id === nextBotId)?.harness || '').trim();
+                    setFormBotId(nextBotId);
+                    if (!rtHarness.trim() && nextBotHarness && nextBotHarness !== prevBotHarness) {
+                      setRtModel('');
+                      void onLoadModels?.(nextBotHarness);
+                    }
+                  }}
+                >
                   {bots.map((b) => (
                     <option key={b.id} value={b.id}>
                       {b.name || b.id}
@@ -588,6 +622,20 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
                 </select>
               </div>
             </div>
+            <RoutineModelFields
+              idPrefix="setRt"
+              botHarness={selectedBot?.harness || ''}
+              botModel={selectedBot?.model || ''}
+              harness={rtHarness}
+              model={rtModel}
+              onHarnessChange={setRtHarness}
+              onModelChange={setRtModel}
+              settings={settings}
+              models={models}
+              modelNames={modelNames}
+              onLoadModels={onLoadModels}
+              lang={lang}
+            />
             <div className="fld">
               <label htmlFor="setRtPrompt">{t('rtPrompt')}</label>
               <textarea
@@ -806,6 +854,7 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
                       })()
                     : '',
                   rt.webhookUrl ? t('rtWebhookPushTag') : '',
+                  rt.harness ? harnessDisplayLabel(rt.harness, settings) : '',
                   rt.model,
                   watchTxt,
                   nextTxt,
@@ -951,6 +1000,7 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
                                   : t('rtTriggerSchedule');
                             const runMeta = [
                               trigLbl,
+                              run.harness ? harnessDisplayLabel(run.harness, settings) : '',
                               run.model || '',
                               formatDurationMs(run.durationMs),
                               run.costUsd ? `$${Number(run.costUsd).toFixed(4)}` : '',

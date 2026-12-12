@@ -6,7 +6,7 @@
 .panel .btn.go { background: var(--bot-accent); color: var(--bot-accent-text); }
 .panel .btn.go:hover:not(:disabled) { background: var(--bot-accent); filter: brightness(1.06); }
 .panel .perm input { accent-color: var(--bot-accent); }
-.panel .fld input:focus, .panel .fld textarea:focus, .panel .fld select:focus { border-color: var(--bot-accent); }
+.panel .fld input:focus, .panel .fld textarea:focus, .panel .fld select:focus, .panel .fld .mpick:focus-within { border-color: var(--bot-accent); }
 #chatView .to-banner .btn.go, #deskPane .d-btn.on { background: var(--bot-accent); color: var(--bot-accent-text); }
 #deskPane .desk-media:focus { outline-color: var(--bot-accent); }
 .p-tech { margin-top: 16px; }
@@ -204,7 +204,7 @@
 .prov-meta .subt { font-size: var(--fs-xs); color: var(--mute); word-break: break-all; }
 .prov-acts { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .add-prov { background: var(--s1); border-radius: var(--r-row); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
-.add-prov .fld input, .add-prov .fld textarea, .add-prov .fld select { background-color: var(--float); }
+.add-prov .fld input, .add-prov .fld textarea, .add-prov .fld select, .add-prov .fld .mpick { background-color: var(--float); }
 .add-prov[hidden] { display: none; }
 .mem-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .mem-bar input { flex: 1; min-width: 160px; }

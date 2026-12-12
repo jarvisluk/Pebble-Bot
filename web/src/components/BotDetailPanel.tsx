@@ -509,10 +509,16 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
             <BotRoutinesSection
               open={open}
               botId={detail.id}
+              botHarness={liveBot?.harness || detail.harness || ''}
+              botModel={liveBot?.model || detail.model || ''}
+              settings={settings}
+              models={models}
+              modelNames={modelNames}
               routineRefreshSeq={routineRefreshSeq}
               lang={lang}
               onToast={onToast}
               onConfirm={onConfirm}
+              onLoadModels={onLoadModels}
               onInspectTask={onInspectTask}
             />
 

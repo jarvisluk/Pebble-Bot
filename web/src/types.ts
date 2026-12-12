@@ -716,6 +716,7 @@ export interface RoutineRun {
   routineName?: string;
   status: 'ok' | 'silent' | 'error' | string;
   trigger?: string;
+  harness?: string;
   model?: string;
   durationMs: number;
   costUsd?: number;
@@ -751,6 +752,7 @@ export interface RoutineItem {
   watchCommand?: string;
   watchTimeoutSec?: number;
   prompt: string;
+  harness?: string;
   model?: string;
   permissionMode?: string;
   mainDelivery: 'receipt' | 'notify' | 'none' | string;

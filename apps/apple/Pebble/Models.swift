@@ -998,6 +998,7 @@ struct RoutineRun: Codable, Identifiable, Hashable {
     var trigger: String?
     var status: String?
     var delivery: String?
+    var harness: String?
     var model: String?
     var output: String?
     var liveText: String?
@@ -1036,6 +1037,7 @@ struct RoutineItem: Codable, Identifiable, Hashable {
     var watchCommand: String?
     var watchTimeoutSec: Int?
     var prompt: String?
+    var harness: String?
     var model: String?
     var mainDelivery: String?
     var permissionMode: String?
@@ -1087,6 +1089,8 @@ struct RoutineFormDraft {
     var webhookUrl = ""
     var delivery = "receipt"
     var permMode = ""
+    var harness = ""
+    var model = ""
     var prompt = ""
     var enabled = true
 
@@ -1115,6 +1119,8 @@ struct RoutineFormDraft {
             webhookUrl: rt?.webhookUrl ?? "",
             delivery: rt?.mainDelivery ?? "receipt",
             permMode: perm,
+            harness: (rt?.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            model: (rt?.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
             prompt: rt?.prompt ?? "",
             enabled: rt?.enabled ?? true
         )
@@ -1163,6 +1169,8 @@ struct RoutineFormDraft {
             "watchCommand": watchCmdVal,
             "watchTimeoutSec": watchTimeoutVal,
             "prompt": pr,
+            "harness": harness.trimmingCharacters(in: .whitespacesAndNewlines),
+            "model": model.trimmingCharacters(in: .whitespacesAndNewlines),
             "mainDelivery": delivery,
             "permissionMode": permMode,
             "enabled": enabled,

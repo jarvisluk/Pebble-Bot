@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -29,6 +30,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +51,12 @@ import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.RoutineItem
 import ai.pebble.android.data.errText
+import ai.pebble.android.data.resolveHarnessDefaultModel
+import ai.pebble.android.ui.settings.ModelInputWithMenu
+import ai.pebble.android.ui.settings.harnessDisplayLabel
+import ai.pebble.android.ui.settings.harnessLabelForSelection
+import ai.pebble.android.ui.settings.installedHarnessList
+import ai.pebble.android.ui.theme.CardDivider
 import ai.pebble.android.ui.theme.LoadingContent
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
@@ -80,6 +88,8 @@ internal data class RoutineEditorInput(
     val webhookUrl: String,
     val delivery: String,
     val permMode: String,
+    val harness: String = "",
+    val model: String = "",
     val prompt: String,
     val enabled: Boolean,
 )
@@ -155,6 +165,8 @@ internal fun validateAndBuildRoutineBody(input: RoutineEditorInput): RoutineSave
         "watchCommand" to watchCommandValue,
         "watchTimeoutSec" to watchTimeoutValue,
         "prompt" to pr,
+        "harness" to input.harness.trim(),
+        "model" to input.model.trim(),
         "mainDelivery" to input.delivery,
         "permissionMode" to input.permMode,
         "enabled" to input.enabled,
@@ -218,10 +230,42 @@ internal fun RoutineEditorSheet(
             },
         )
     }
+    var harness by remember(routine?.id) { mutableStateOf(routine?.harness.orEmpty().trim()) }
+    var model by remember(routine?.id) { mutableStateOf(routine?.model.orEmpty().trim()) }
+    var harnessMenuOpen by remember(routine?.id) { mutableStateOf(false) }
+    var loadingModels by remember(routine?.id) { mutableStateOf(false) }
     var prompt by remember(routine?.id) { mutableStateOf(routine?.prompt.orEmpty()) }
     var enabled by remember(routine?.id) { mutableStateOf(routine?.enabled ?: true) }
     var saving by remember(routine?.id) { mutableStateOf(false) }
     var err by remember(routine?.id) { mutableStateOf("") }
+
+    val activeBotId = (if (routine == null && allowBotSelection) selectedBotId else botId).trim()
+    val selectedBot = store.bots.firstOrNull { it.id == activeBotId }
+    val botHarness = selectedBot?.harness?.trim().orEmpty()
+    val botModel = selectedBot?.model?.trim().orEmpty()
+    val installedHarnesses = remember(store.settings?.harnesses) { installedHarnessList(store) }
+    val trimmedHarness = harness.trim()
+    val isFollowingBotHarness = trimmedHarness.isEmpty()
+    val effectiveHarness = trimmedHarness
+        .ifEmpty { botHarness }
+        .ifEmpty { store.settings?.defaultHarness?.trim().orEmpty() }
+        .ifEmpty { installedHarnesses.firstOrNull()?.id.orEmpty() }
+    val effectiveDefaultRawModel = remember(effectiveHarness, isFollowingBotHarness, botModel, store.settings) {
+        val harnessDefault = resolveHarnessDefaultModel(effectiveHarness, store.settings)
+        if (isFollowingBotHarness && botModel.isNotEmpty()) botModel else harnessDefault
+    }
+    val botHarnessTitle = harnessDisplayLabel(botHarness, store)
+    val followBotLabel = if (botHarnessTitle.isNotEmpty()) {
+        store.t("rtHarnessFollowBot", mapOf("harness" to botHarnessTitle))
+    } else {
+        store.t("rtHarnessFollowBotPlain")
+    }
+
+    LaunchedEffect(Unit) {
+        if (store.settings == null) {
+            runCatching { store.loadSettings() }
+        }
+    }
 
     fun save() {
         val targetBotId = (if (routine == null && allowBotSelection) selectedBotId else botId).trim()
@@ -246,6 +290,8 @@ internal fun RoutineEditorSheet(
                 webhookUrl = webhookUrl,
                 delivery = delivery,
                 permMode = permMode,
+                harness = harness,
+                model = model,
                 prompt = prompt,
                 enabled = enabled,
             ),
@@ -359,8 +405,14 @@ internal fun RoutineEditorSheet(
                                 DropdownMenuItem(
                                     text = { Text(b.displayName, color = p.text, fontSize = PebbleFont.body) },
                                     onClick = {
+                                        val prevH = botHarness
+                                        val nextH = b.harness?.trim().orEmpty()
                                         selectedBotId = b.id
                                         botMenuOpen = false
+                                        if (isFollowingBotHarness && nextH.isNotEmpty() && nextH != prevH) {
+                                            model = ""
+                                            scope.launch { runCatching { store.loadModels(nextH) } }
+                                        }
                                     },
                                 )
                             }
@@ -569,6 +621,114 @@ internal fun RoutineEditorSheet(
                             label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1) },
                         )
                     }
+                }
+            }
+
+            SectionCard {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        val curHarnessLbl = if (isFollowingBotHarness) {
+                            followBotLabel
+                        } else {
+                            harnessLabelForSelection(trimmedHarness, store)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(PebbleDimens.rowShape)
+                                .clickable { harnessMenuOpen = true }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(store.t("statHarness"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
+                            Text(curHarnessLbl, color = p.text2, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Icon(painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.mute)
+                        }
+                        DropdownMenu(
+                            expanded = harnessMenuOpen,
+                            onDismissRequest = { harnessMenuOpen = false },
+                            containerColor = p.card,
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(followBotLabel, color = p.text, fontSize = PebbleFont.body) },
+                                trailingIcon = if (isFollowingBotHarness) {
+                                    { Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.accent, modifier = Modifier.size(16.dp)) }
+                                } else {
+                                    null
+                                },
+                                onClick = {
+                                    harnessMenuOpen = false
+                                    if (!isFollowingBotHarness) {
+                                        harness = ""
+                                        model = ""
+                                        val loadH = botHarness.ifEmpty { store.settings?.defaultHarness?.trim().orEmpty() }
+                                        if (loadH.isNotEmpty()) {
+                                            scope.launch { runCatching { store.loadModels(loadH) } }
+                                        }
+                                    }
+                                },
+                            )
+                            installedHarnesses.forEach { h ->
+                                DropdownMenuItem(
+                                    text = { Text(h.title, color = p.text, fontSize = PebbleFont.body) },
+                                    trailingIcon = if (trimmedHarness == h.id) {
+                                        { Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.accent, modifier = Modifier.size(16.dp)) }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = {
+                                        harnessMenuOpen = false
+                                        if (trimmedHarness != h.id) {
+                                            harness = h.id
+                                            model = ""
+                                            scope.launch { runCatching { store.loadModels(h.id) } }
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    CardDivider()
+                    Text(store.t("statModel"), color = p.text2, fontSize = PebbleFont.secondary)
+                    ModelInputWithMenu(
+                        value = model,
+                        placeholder = if (isFollowingBotHarness) store.t("rtModelPh") else store.t("rtModelHarnessPh"),
+                        harness = effectiveHarness,
+                        candidates = store.models[effectiveHarness].orEmpty(),
+                        loading = loadingModels,
+                        onLoadCandidates = {
+                            if (effectiveHarness.isNotEmpty() && !loadingModels) {
+                                loadingModels = true
+                                scope.launch {
+                                    try {
+                                        store.loadModels(effectiveHarness)
+                                    } finally {
+                                        loadingModels = false
+                                    }
+                                }
+                            }
+                        },
+                        onRefreshCandidates = {
+                            if (effectiveHarness.isNotEmpty() && !loadingModels) {
+                                loadingModels = true
+                                scope.launch {
+                                    try {
+                                        store.loadModels(effectiveHarness, force = true)
+                                    } finally {
+                                        loadingModels = false
+                                    }
+                                }
+                            }
+                        },
+                        onValueChange = { model = it },
+                        store = store,
+                        title = store.t("statModel"),
+                        resolvedDefaultModel = effectiveDefaultRawModel,
+                    )
                 }
             }
 
