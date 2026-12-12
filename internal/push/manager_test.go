@@ -580,3 +580,69 @@ func TestLiveActivityUpdateVsStartNoToolStormAndNonIOSTokenPreserved(t *testing.
 		t.Fatal("Android device missing from store")
 	}
 }
+
+func TestManagerRoutineRunErrorPushesAlert(t *testing.T) {
+	t.Parallel()
+	store, err := state.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if err := store.UpsertPushDevice(state.PushDevice{
+		DeviceID:  "iphone-1",
+		Platform:  "ios",
+		Env:       "sandbox",
+		BundleID:  "local.pebble.mobile",
+		PushToken: "push-tok",
+		Enabled:   true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sender := &mockSender{}
+	mgr := NewManagerWithSender(store, sender)
+	defer mgr.Close()
+
+	mgr.processEvent(rawEvent{
+		Type:    "bot_status",
+		BotID:   "clover",
+		Payload: map[string]any{"id": "clover", "name": "Clover", "status": "idle"},
+	})
+	mgr.processEvent(rawEvent{
+		Type:  "routine_run",
+		BotID: "clover",
+		Payload: map[string]any{
+			"botId":       "clover",
+			"routineId":   "tg-checkin",
+			"routineName": "TG Daily Checkin",
+			"status":      "ok",
+		},
+	})
+	if got := len(sender.list()); got != 0 {
+		t.Fatalf("expected no direct push for status=ok routine_run, got %d", got)
+	}
+
+	mgr.processEvent(rawEvent{
+		Type:  "routine_run",
+		BotID: "clover",
+		Payload: map[string]any{
+			"botId":       "clover",
+			"routineId":   "tg-checkin",
+			"routineName": "TG Daily Checkin",
+			"status":      "error",
+			"error":       "session not authorized",
+		},
+	})
+	reqs := sender.list()
+	if len(reqs) != 1 || reqs[0].PushType != PushTypeAlert {
+		t.Fatalf("expected 1 alert push for routine error, got %+v", reqs)
+	}
+	pl, ok := reqs[0].Payload.(APNSPayload)
+	if !ok || pl.Kind != "routine_error" || pl.APS.Alert == nil {
+		t.Fatalf("unexpected routine error payload: %+v", reqs[0].Payload)
+	}
+	if pl.APS.Alert.Title != "Clover · TG Daily Checkin" || pl.APS.Alert.Body != "session not authorized" {
+		t.Fatalf("unexpected routine error alert: %+v", pl.APS.Alert)
+	}
+}

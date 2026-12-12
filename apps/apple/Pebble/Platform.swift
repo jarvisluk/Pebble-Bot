@@ -1198,6 +1198,8 @@ extension View {
                 Text(title)
                     .font(AppFont.font(.cardTitle, weight: .semibold))
                     .lineLimit(1)
+                    .padding(.horizontal, 10)
+                    .fixedSize(horizontal: true, vertical: false)
             }
         }
         #else

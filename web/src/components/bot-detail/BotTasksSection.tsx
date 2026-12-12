@@ -35,11 +35,13 @@ export const BotTasksSection: React.FC<BotTasksSectionProps> = ({
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
 
   const [kindFilter, setKindFilter] = useState<TaskKindFilter>('all');
+  const [showAll, setShowAll] = useState(false);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState('');
 
   useEffect(() => {
     if (!open || !detail.id) return;
+    setShowAll(false);
     setErr('');
     setLoading(true);
     fetchBotTasks(detail.id, { limit: 30 })
@@ -50,10 +52,15 @@ export const BotTasksSection: React.FC<BotTasksSectionProps> = ({
       .finally(() => setLoading(false));
   }, [open, detail.id]);
 
-  const filteredTasks = useMemo(() => {
-    const base = kindFilter === 'all' ? tasks : tasks.filter((item) => item.kind === kindFilter);
-    return base.slice(0, 6);
-  }, [tasks, kindFilter]);
+  const matchingTasks = useMemo(
+    () => (kindFilter === 'all' ? tasks : tasks.filter((item) => item.kind === kindFilter)),
+    [tasks, kindFilter]
+  );
+
+  const filteredTasks = useMemo(
+    () => (showAll ? matchingTasks : matchingTasks.slice(0, 6)),
+    [matchingTasks, showAll]
+  );
 
   return (
     <>
@@ -127,6 +134,15 @@ export const BotTasksSection: React.FC<BotTasksSectionProps> = ({
               </button>
             );
           })
+        )}
+        {matchingTasks.length > 6 && (
+          <button
+            type="button"
+            className="mp"
+            onClick={() => setShowAll((prev) => !prev)}
+          >
+            {showAll ? t('tasksShowLess') : t('tasksShowAll', { count: matchingTasks.length })}
+          </button>
         )}
       </div>
       {err && <div className="msg-err mt-6">{err}</div>}

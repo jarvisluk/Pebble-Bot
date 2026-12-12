@@ -133,6 +133,22 @@ final class PushManager {
         _ = try? await APIClient(base: apiBase, token: apiToken).raw("/api/push/register", method: "POST", body: body)
         await fetchServerStatus()
     }
+
+    func postLocalNotification(id: String, botId: String?, title: String, body: String, deepLink: String) {
+        guard isAuthorized, !serverStatus.configured else { return }
+        if let botId, !botId.isEmpty, activeChatBotId?() == botId {
+            return
+        }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        var userInfo: [String: Any] = ["deepLink": deepLink]
+        if let botId, !botId.isEmpty { userInfo["botId"] = botId }
+        content.userInfo = userInfo
+        let req = UNNotificationRequest(identifier: id, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req)
+    }
 }
 
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {

@@ -676,7 +676,19 @@ func (h *Hub) UpsertRoutineWatchState(st state.RoutineWatchState) error {
 	if h.store == nil {
 		return nil
 	}
-	return h.store.UpsertRoutineWatchState(st)
+	if err := h.store.UpsertRoutineWatchState(st); err != nil {
+		return err
+	}
+	h.broadcast(Event{
+		Type:  "routine_updated",
+		BotID: st.BotID,
+		Payload: map[string]any{
+			"botId":      st.BotID,
+			"routineId":  st.RoutineID,
+			"watchState": st,
+		},
+	})
+	return nil
 }
 
 func (h *Hub) MarkReceiptsInjected(ids []string) error {

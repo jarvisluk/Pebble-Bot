@@ -487,6 +487,18 @@ fun BotDetailScreen(
                 botId = botId,
                 onCreate = { creatingRoutine = true },
                 onEdit = { editingRoutine = it },
+                onSelectTask = { taskId, title ->
+                    val existing = store.tasks[botId]?.firstOrNull { it.id == taskId }
+                    onOpenTask(
+                        existing ?: BotTask(
+                            id = taskId,
+                            botId = botId,
+                            kind = "routine",
+                            title = title.orEmpty(),
+                            status = "completed",
+                        ),
+                    )
+                },
                 onError = { err = it },
             )
 

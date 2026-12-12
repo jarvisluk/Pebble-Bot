@@ -575,6 +575,32 @@ class PebbleStore(context: Context) {
                 if (activeChat != botId) {
                     unread[botId] = (unread[botId] ?: 0) + 1
                 }
+                if (msg.role == "assistant" || msg.role == "agent_reply") {
+                    val from = msg.from.orEmpty().trim().lowercase()
+                    val isAutomatedReceipt = from.startsWith("routine:") ||
+                        from.startsWith("task:") ||
+                        from.startsWith("schedule") ||
+                        from.startsWith("webhook")
+                    val shouldNotify = (!inForeground || activeChat != botId) &&
+                        (isAutomatedReceipt || botId !in activeBusyBots)
+                    if (shouldNotify) {
+                        val botName = bots.firstOrNull { it.id == botId }?.displayName ?: botId
+                        val preview = plainPreview(msg.body)
+                        val body = if (msg.role == "agent_reply") {
+                            val label = L.t("agentReplyLabel")
+                            if (preview.isEmpty()) label else "$label: $preview"
+                        } else {
+                            preview.ifEmpty { L.t("newMessage") }
+                        }
+                        NotificationHelper.showBotMessageAlert(
+                            context = appContext,
+                            id = msg.id.ifEmpty { "$botId:${System.currentTimeMillis()}" },
+                            botId = botId,
+                            title = botName,
+                            body = body,
+                        )
+                    }
+                }
             }
         }
     }

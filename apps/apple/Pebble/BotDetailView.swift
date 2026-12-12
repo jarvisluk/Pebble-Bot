@@ -93,7 +93,12 @@ struct BotDetailView: View {
             VStack(alignment: .leading, spacing: 18) {
                 botContextSummaryCard
                 desktopPreviewCard
-                RoutinesSection(botId: botId)
+                RoutinesSection(
+                    botId: botId,
+                    onSelectTask: { taskId, title in
+                        router.openTask(botId: botId, taskId: taskId, title: title)
+                    }
+                )
                 BotTasksSection(
                     botId: botId,
                     onSelectTask: { task in

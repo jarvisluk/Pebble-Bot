@@ -235,7 +235,6 @@ extension HubStore {
             if !redundantAgentReply {
                 last[botId] = msg
                 if activeChat != botId { unread[botId, default: 0] += 1 }
-                #if os(macOS)
                 if msg.role != "user" {
                     let botName = bots.first(where: { $0.id == botId })?.displayName ?? botId
                     let preview = plainPreview(msg.body)
@@ -254,7 +253,6 @@ extension HubStore {
                         deepLink: "pebble://bot/\(enc(botId))"
                     )
                 }
-                #endif
             }
         }
     }
@@ -554,6 +552,22 @@ extension HubStore {
                 LiveActivityManager.shared.handleApprovals(list, bots: bots)
             }
         case "routine_updated", "routine_run":
+            if type == "routine_run", let run = decodeAny(p, as: RoutineRun.self), run.status == "error" {
+                let bid = (p["botId"] as? String) ?? ""
+                if !bid.isEmpty {
+                    let botName = bots.first(where: { $0.id == bid })?.displayName ?? bid
+                    let rtName = (run.routineName ?? run.routineId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let title = rtName.isEmpty ? botName : "\(botName) · \(L.t("rtRunErrorTitle", ["name": rtName]))"
+                    let body = (run.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    PushManager.shared.postLocalNotification(
+                        id: "routine-err-\(run.id)",
+                        botId: bid,
+                        title: title,
+                        body: body.isEmpty ? L.t("rtStatusError") : plainPreview(body),
+                        deepLink: "pebble://bot/\(enc(bid))"
+                    )
+                }
+            }
             if let bid = p["botId"] as? String {
                 let seq = connSeq
                 Task { [weak self] in

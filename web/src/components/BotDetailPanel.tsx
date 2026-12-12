@@ -475,6 +475,7 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
               lang={lang}
               onToast={onToast}
               onConfirm={onConfirm}
+              onInspectTask={onInspectTask}
             />
 
             <BotTasksSection

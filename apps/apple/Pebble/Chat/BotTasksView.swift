@@ -318,19 +318,23 @@ struct BotTasksSection: View {
     var onSelectTask: (BotTask) -> Void
 
     @State private var filter: TaskFilterKind = .all
+    @State private var showAll = false
     @State private var loading = false
     @State private var err = ""
 
     private var allTasks: [BotTask] { hub.tasks[botId] ?? [] }
 
-    private var filteredTasks: [BotTask] {
-        let base: [BotTask] = switch filter {
-        case .all: allTasks
-        case .worker: allTasks.filter { $0.kind == "worker" }
-        case .routine: allTasks.filter { $0.kind == "routine" }
-        case .desktop: allTasks.filter { $0.kind == "desktop" }
+    private var matchingTasks: [BotTask] {
+        switch filter {
+        case .all: return allTasks
+        case .worker: return allTasks.filter { $0.kind == "worker" }
+        case .routine: return allTasks.filter { $0.kind == "routine" }
+        case .desktop: return allTasks.filter { $0.kind == "desktop" }
         }
-        return Array(base.prefix(6))
+    }
+
+    private var filteredTasks: [BotTask] {
+        showAll ? matchingTasks : Array(matchingTasks.prefix(6))
     }
 
     var body: some View {
@@ -386,12 +390,27 @@ struct BotTasksSection: View {
                             .padding(.horizontal, 16)
                             .padding(.vertical, 12)
                     }
+                    if matchingTasks.count > 6 {
+                        Rectangle()
+                            .fill(Color.primary.opacity(p.dark ? 0.10 : 0.08))
+                            .frame(height: 0.5)
+                            .padding(.leading, 16)
+                        Button(showAll ? hub.t("tasksShowLess") : hub.t("tasksShowAll", ["count": matchingTasks.count])) {
+                            showAll.toggle()
+                        }
+                        .buttonStyle(.borderless)
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .foregroundStyle(p.text2)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 10)
+                    }
                 }
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             .background(cardFill, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
         .task(id: botId) {
+            showAll = false
             await reload()
         }
     }

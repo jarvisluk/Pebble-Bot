@@ -341,6 +341,23 @@ func TestRoutineDTOFieldsAndAsyncConcurrent409(t *testing.T) {
 		}
 	}
 
+	if err := h.UpsertRoutineWatchState(state.RoutineWatchState{
+		BotID:         "ops",
+		RoutineID:     "watch-hook",
+		LastHash:      "abc",
+		LastExitCode:  0,
+		LastCheckedAt: "2026-12-12T12:00:00.000000000Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	listReq := httptest.NewRequest(http.MethodGet, "/api/bots/ops/routines", nil)
+	listReq.Host = "127.0.0.1:3789"
+	listRec := httptest.NewRecorder()
+	mux.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), `"lastCheckedAt":"2026-12-12T12:00:00.000000000Z"`) {
+		t.Fatalf("expected watchState.lastCheckedAt in list DTO, got %d %s", listRec.Code, listRec.Body.String())
+	}
+
 	patchReq := httptest.NewRequest(http.MethodPatch, "/api/bots/ops/routines/watch-hook", bytes.NewBufferString(`{"timezone":"UTC","watchCommand":"","watchTimeoutSec":20}`))
 	patchReq.Host = "127.0.0.1:3789"
 	patchRec := httptest.NewRecorder()

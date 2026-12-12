@@ -182,6 +182,8 @@ func (m *Manager) processEvent(evt rawEvent) {
 		m.handleQuestions(evt.Payload)
 	case "approvals":
 		m.handleApprovals(evt.Payload)
+	case "routine_run":
+		m.handleRoutineRun(evt.BotID, evt.Payload)
 	}
 }
 
@@ -354,4 +356,51 @@ func (m *Manager) handleMessage(botID string, payload any) {
 		Title: name,
 		Body:  preview,
 	}, "active", "bot-"+botID, "pebble://bot/"+botID, botID, "", "bot_message")
+}
+
+func (m *Manager) handleRoutineRun(botID string, payload any) {
+	var run struct {
+		BotID       string `json:"botId"`
+		RoutineID   string `json:"routineId"`
+		RoutineName string `json:"routineName"`
+		Status      string `json:"status"`
+		Error       string `json:"error"`
+	}
+	if !decodePayload(payload, &run) {
+		return
+	}
+	if botID == "" {
+		botID = run.BotID
+	}
+	if botID == "" || !strings.EqualFold(strings.TrimSpace(run.Status), "error") {
+		return
+	}
+	m.mu.Lock()
+	name := m.botNames[botID]
+	if name == "" {
+		name = botID
+	}
+	m.mu.Unlock()
+
+	rtName := strings.TrimSpace(run.RoutineName)
+	if rtName == "" {
+		rtName = strings.TrimSpace(run.RoutineID)
+	}
+	errText := compactPreview(run.Error, 120)
+	title := name
+	if rtName != "" {
+		title = fmt.Sprintf("%s · %s", name, rtName)
+	}
+	body := errText
+	if body == "" {
+		body = "Routine failed"
+	}
+	collapse := "routine-" + botID
+	if run.RoutineID != "" {
+		collapse += "-" + run.RoutineID
+	}
+	m.pushAlert(APSAlert{
+		Title: title,
+		Body:  body,
+	}, "active", collapse, "pebble://bot/"+botID, botID, "", "routine_error")
 }

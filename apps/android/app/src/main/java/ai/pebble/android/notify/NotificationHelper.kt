@@ -119,6 +119,30 @@ object NotificationHelper {
         mgr.notify(botDoneNotificationId(botId), builder.build())
     }
 
+    fun showBotMessageAlert(
+        context: Context,
+        id: String,
+        botId: String,
+        title: String,
+        body: String,
+    ) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+        val openIntent = deepLinkPendingIntent(
+            context,
+            "pebble://bot/${Uri.encode(botId)}",
+            "msg:$id".hashCode(),
+        )
+        val builder = NotificationCompat.Builder(context, CHANNEL_ALERTS)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle(title.ifBlank { botId })
+            .setContentText(body.ifBlank { L.t("newMessage") })
+            .setAutoCancel(true)
+            .setContentIntent(openIntent)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+        NotificationManagerCompat.from(context).notify(botMessageNotificationId(id), builder.build())
+    }
+
     fun showTakeoverAlert(context: Context, id: String, reason: String, target: String) {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
@@ -220,6 +244,7 @@ object NotificationHelper {
     private fun botDoneNotificationId(botId: String): Int = 20000 + abs(botId.hashCode() % 10000)
     private fun takeoverNotificationId(id: String): Int = 30000 + abs(id.hashCode() % 10000)
     private fun approvalNotificationId(id: String): Int = 40000 + abs(id.hashCode() % 10000)
+    private fun botMessageNotificationId(id: String): Int = 50000 + abs(id.hashCode() % 10000)
 }
 
 class BotNotificationActionReceiver : BroadcastReceiver() {
