@@ -26,6 +26,7 @@ import type {
   ProjectSyncResponse,
   Ripple,
   RipplePost,
+  RoutineItem,
   SlashCommandItem,
   SpawnTaskRequest,
   SyncProjectRequest,
@@ -383,6 +384,7 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
 
 export async function saveUpdateConfig(patch: {
   autoCheck?: boolean;
+  autoFollowPeers?: boolean;
   interval?: string;
   channel?: string;
   proxy?: string;
@@ -395,12 +397,39 @@ export async function applyUpdate(opts: {
   channel?: string;
   proxy?: string;
   drainTimeoutSec?: number;
+  fromPeer?: string;
 } = {}): Promise<UpdateStatus> {
   return api<UpdateStatus>('/api/update/apply', { method: 'POST', body: opts });
 }
 
 export async function cancelUpdate(): Promise<UpdateStatus> {
   return api<UpdateStatus>('/api/update/cancel', { method: 'POST', body: {} });
+}
+
+export async function fetchAllRoutines(bots?: BotStatus[]): Promise<RoutineItem[]> {
+  try {
+    const data = await api<{ routines?: RoutineItem[] }>('/api/routines');
+    return data.routines || [];
+  } catch (err) {
+    if (!isUnsupportedCapabilityError(err) || !bots || bots.length === 0) {
+      throw err;
+    }
+    const perBot = await Promise.all(
+      bots.map(async (b) => {
+        try {
+          const d = await api<{ routines?: RoutineItem[] }>(`/api/bots/${encodeURIComponent(b.id)}/routines`);
+          return (d.routines || []).map((rt) => ({
+            ...rt,
+            botId: rt.botId || b.id,
+            botName: rt.botName || b.name || b.id,
+          }));
+        } catch {
+          return [] as RoutineItem[];
+        }
+      })
+    );
+    return perBot.flat();
+  }
 }
 
 export async function fetchNodes(): Promise<NodeInfo[]> {

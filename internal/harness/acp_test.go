@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -1402,4 +1404,108 @@ done
 			t.Fatalf("expected res2.Model to retain server currentModelId=default-m, got %q", res2.Model)
 		}
 	})
+
+	t.Run("stops with error on explicit model rejection without silent fallback", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		dir := t.TempDir()
+		rpcLog := filepath.Join(dir, "rpc-reject.log")
+		scriptReject := filepath.Join(dir, "mock-acp-reject")
+		bodyReject := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"acp-r1","models":{"currentModelId":"default-m"}}}\n' "$id"
+      ;;
+    *'"method":"session/set_model"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"unknown model id"}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf 'PROMPT_SHOULD_NOT_RUN\n' >> "` + rpcLog + `"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+		if err := os.WriteFile(scriptReject, []byte(bodyReject), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		h3 := NewACPHarness(ACPOptions{Kind: "trae", Label: "Trae", Binaries: []string{scriptReject}, EnvPrefix: "TR_REJ_TEST"})
+		defer h3.Close()
+
+		_, err := h3.RunTurn(context.Background(), RunOptions{
+			Bot:    config.BotConfig{ID: "b3", Workspace: dir, Model: "nonexistent-model"},
+			Prompt: "hi",
+		})
+		if err == nil || !strings.Contains(err.Error(), "unknown model id") {
+			t.Fatalf("expected explicit model rejection error, got %v", err)
+		}
+		if raw, _ := os.ReadFile(rpcLog); strings.Contains(string(raw), "PROMPT_SHOULD_NOT_RUN") {
+			t.Fatalf("must not silently fall back and execute prompt after explicit model rejection")
+		}
+	})
+}
+
+func TestACPSessionOpenTimeoutAndDiagnostics(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+
+	if acpSessionOpenTimeout < 60*time.Second {
+		t.Fatalf("acpSessionOpenTimeout = %v, want >= 60s", acpSessionOpenTimeout)
+	}
+	if acpControlRPCTimeout < 30*time.Second {
+		t.Fatalf("acpControlRPCTimeout = %v, want >= 30s", acpControlRPCTimeout)
+	}
+
+	dir := t.TempDir()
+	script := filepath.Join(dir, "mock-acp-slow-new")
+	body := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf 'mcp startup slow\n' >&2
+      sleep 5
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(script)
+	lp, err := startLineProc(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lp.kill()
+
+	c := newACPClient(lp, dir, "agy acp", nil)
+	c.sessionOpenTimeout = 5 * time.Second
+
+	if err := c.initialize(context.Background()); err != nil {
+		t.Fatalf("initialize: %v", err)
+	}
+	c.sessionOpenTimeout = 200 * time.Millisecond
+	_, err = c.openSession(context.Background(), dir, RunOptions{Bot: config.BotConfig{ID: "b1", Workspace: dir}, Ephemeral: true}, true, "agy-acp", nil)
+	if err == nil {
+		t.Fatal("expected session/new timeout error, got nil")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected wrapped context.DeadlineExceeded, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "agy acp session/new timed out") || !strings.Contains(err.Error(), "mcp startup slow") {
+		t.Fatalf("expected method and stderr diagnostic in timeout error, got %q", err.Error())
+	}
+	if got := ClassifyError(err, "").Kind; got != ErrorKindTimeout {
+		t.Fatalf("ClassifyError kind = %q, want %q", got, ErrorKindTimeout)
+	}
 }

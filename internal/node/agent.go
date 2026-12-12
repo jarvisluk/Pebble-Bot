@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/update"
 	"bot-hub/internal/worktree"
 	"bytes"
 	"context"
@@ -52,6 +53,15 @@ type AgentOptions struct {
 	ProjectSyncPollInterval      time.Duration
 	ProjectSyncDebounce          time.Duration
 	ProjectSyncReconcileInterval time.Duration
+	AutoUpdate                   bool
+	UpdateStateDir               string
+	UpdateTargetPath             string
+	UpdateIdleSeconds            int
+	UpdateIdleWait               time.Duration
+	UpdateNoRestart              bool
+	SkipCodesignVerify           bool
+	VersionOverride              string
+	OnUpdateRestart              func(update.RestartRequest)
 }
 
 type AgentStatus struct {
@@ -120,6 +130,18 @@ type Agent struct {
 	projDebounce          time.Duration
 	projReconcileInterval time.Duration
 
+	autoUpdate         bool
+	updateStateDir     string
+	updateTargetPath   string
+	updateIdleSeconds  int
+	updateIdleWait     time.Duration
+	updateNoRestart    bool
+	skipCodesignVerify bool
+	versionOverride    string
+	onUpdateRestart    func(update.RestartRequest)
+	updMu              sync.Mutex
+	updater            *update.Manager
+
 	mu                sync.Mutex
 	enabled           bool
 	name              string
@@ -133,6 +155,7 @@ type Agent struct {
 	transport         string
 	errMsg            string
 	connected         bool
+	updateState       string
 	workspaces        []NodeWorkspace
 	maxPermissionMode string
 	harnesses         []NodeHarnessInfo
@@ -200,6 +223,15 @@ func NewAgent(opts AgentOptions) *Agent {
 		projPollInterval:      opts.ProjectSyncPollInterval,
 		projDebounce:          opts.ProjectSyncDebounce,
 		projReconcileInterval: opts.ProjectSyncReconcileInterval,
+		autoUpdate:            opts.AutoUpdate,
+		updateStateDir:        strings.TrimSpace(opts.UpdateStateDir),
+		updateTargetPath:      strings.TrimSpace(opts.UpdateTargetPath),
+		updateIdleSeconds:     opts.UpdateIdleSeconds,
+		updateIdleWait:        opts.UpdateIdleWait,
+		updateNoRestart:       opts.UpdateNoRestart,
+		skipCodesignVerify:    opts.SkipCodesignVerify,
+		versionOverride:       strings.TrimSpace(opts.VersionOverride),
+		onUpdateRestart:       opts.OnUpdateRestart,
 		enabled:               opts.Enabled,
 		name:                  name,
 		priorityTier:          prioTier,
@@ -704,6 +736,9 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 	a.setTransport("ws")
 	a.setState("connected", true, "")
 	a.onProjectSyncReconnect()
+	if ack.UpdateOffer != nil {
+		go a.handleHubUpdateOffer(ctx, *ack.UpdateOffer)
+	}
 
 	connCtx, connCancel := context.WithCancel(ctx)
 	defer connCancel()
@@ -767,6 +802,11 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 			if json.Unmarshal(frame.Payload, &notify) == nil && strings.TrimSpace(notify.ProjectID) != "" {
 				a.handleProjectSyncNotify(notify)
 			}
+		case FrameUpdateAvailable:
+			var offer NodeUpdateOffer
+			if json.Unmarshal(frame.Payload, &offer) == nil && strings.TrimSpace(offer.Version) != "" {
+				go a.handleHubUpdateOffer(connCtx, offer)
+			}
 		}
 	}
 }
@@ -808,6 +848,9 @@ func (a *Agent) capabilities() []string {
 	if runtime.GOOS == "linux" && a.desktopPool().VirtualSupported() {
 		caps = append(caps, protocol.CapNodeVirtualSlots)
 	}
+	if a.autoUpdate && a.nodeInstallTarget().Supported {
+		caps = append(caps, protocol.CapNodeSelfUpdate)
+	}
 	return protocol.NormalizeCapabilities(caps)
 }
 
@@ -820,24 +863,35 @@ func (a *Agent) pollOnce(ctx context.Context) (*Command, int, error) {
 		harnesses = a.probeLocalHarnesses(ctx)
 		harnessesProbed = true
 	}
+	a.mu.Lock()
+	updSt := a.updateState
+	a.mu.Unlock()
+	target := a.nodeInstallTarget()
+	ver := strings.TrimSpace(a.versionOverride)
+	if ver == "" {
+		ver = protocol.AppVersion
+	}
 	payload, _ := json.Marshal(PollRequest{
-		ID:              a.nodeID,
-		Name:            name,
-		OS:              runtime.GOOS,
-		Arch:            runtime.GOARCH,
-		Hostname:        a.hostname,
-		HomeDir:         a.homeDir,
-		PriorityTier:    prioTier,
-		PriorityWeight:  prioWeight,
-		ActiveTaskCount: len(a.activeTaskIDs()),
-		OnBattery:       a.isOnBattery(),
-		Permissions:     perms,
-		ProtocolVersion: protocol.CurrentProtocol,
-		Capabilities:    a.capabilities(),
-		Version:         protocol.AppVersion,
-		Harnesses:       harnesses,
-		HarnessesProbed: harnessesProbed,
-		Workspaces:      a.snapshotWorkspaces(),
+		ID:                  a.nodeID,
+		Name:                name,
+		OS:                  runtime.GOOS,
+		Arch:                runtime.GOARCH,
+		Hostname:            a.hostname,
+		HomeDir:             a.homeDir,
+		PriorityTier:        prioTier,
+		PriorityWeight:      prioWeight,
+		ActiveTaskCount:     len(a.activeTaskIDs()),
+		OnBattery:           a.isOnBattery(),
+		Permissions:         perms,
+		ProtocolVersion:     protocol.CurrentProtocol,
+		Capabilities:        a.capabilities(),
+		Version:             ver,
+		InstallKind:         target.Kind,
+		SelfUpdateSupported: target.Supported,
+		UpdateState:         updSt,
+		Harnesses:           harnesses,
+		HarnessesProbed:     harnessesProbed,
+		Workspaces:          a.snapshotWorkspaces(),
 	})
 	reqCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()

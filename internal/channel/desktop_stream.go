@@ -111,6 +111,10 @@ func (s *HTTPServer) handleDesktopInput(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	target := s.resolveDesktopTarget(r, body.Target)
+	if s.isSelfControlTarget(r, target) {
+		writeSelfControlBlockedErr(w)
+		return
+	}
 	coordTarget := s.normalizeCoordTarget(target)
 	clientID := desktopClientIDFromRequest(r, body.ClientID)
 	if err := s.desktopCoord().AllowManualInput(coordTarget, clientID); err != nil {
@@ -169,6 +173,10 @@ func (s *HTTPServer) handleDesktopStreamOffer(w http.ResponseWriter, r *http.Req
 		return
 	}
 	target := s.resolveDesktopTarget(r, body.Target)
+	if s.isSelfControlTarget(r, target) {
+		writeSelfControlBlockedErr(w)
+		return
+	}
 	spec := desktop.ParseTarget(target)
 	ctx, cancel := context.WithTimeout(r.Context(), 22*time.Second)
 	defer cancel()

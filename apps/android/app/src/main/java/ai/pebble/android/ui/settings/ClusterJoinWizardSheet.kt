@@ -411,6 +411,33 @@ internal fun ClusterJoinWizardSheet(
                     .ifBlank { plan.remoteHostId.orEmpty() }
                     .ifBlank { peerLabel.trim() }
                     .ifBlank { peerUrl.trim() }
+                val remoteHostDisplay = if (!curPreview.remoteVersion.isNullOrBlank()) {
+                    "$remoteHostLabel (v${curPreview.remoteVersion})"
+                } else {
+                    remoteHostLabel
+                }
+                val isCompatBlocked = curPreview.compatStatus == "incompatible"
+                val compatBlockedMessage = if (isCompatBlocked) {
+                    val minVer = curPreview.requiredVersion.orEmpty()
+                    if (curPreview.compatReason == "local_version_too_old") {
+                        store.t("clusterJoinCompatBlockedLocal", mapOf("min" to minVer))
+                    } else {
+                        store.t(
+                            "clusterJoinCompatBlockedPeer",
+                            mapOf("version" to (curPreview.remoteVersion?.ifBlank { "?" } ?: "?"), "min" to minVer),
+                        )
+                    }
+                } else {
+                    ""
+                }
+
+                if (isCompatBlocked) {
+                    SectionCard {
+                        Box(modifier = Modifier.padding(14.dp)) {
+                            StatusTextBanner(text = compatBlockedMessage, error = true)
+                        }
+                    }
+                }
 
                 SectionCard {
                     Column(
@@ -418,7 +445,7 @@ internal fun ClusterJoinWizardSheet(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = store.t("clusterJoinRemoteHost", mapOf("host" to remoteHostLabel)),
+                            text = store.t("clusterJoinRemoteHost", mapOf("host" to remoteHostDisplay)),
                             color = p.text,
                             fontSize = PebbleFont.cardTitle,
                             fontWeight = FontWeight.SemiBold,
@@ -538,7 +565,7 @@ internal fun ClusterJoinWizardSheet(
                     }
                     Button(
                         onClick = { runJoin() },
-                        enabled = !joining,
+                        enabled = !joining && !isCompatBlocked,
                         colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
                         modifier = Modifier.heightIn(min = 48.dp),

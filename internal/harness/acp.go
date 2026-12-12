@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -232,8 +233,7 @@ func (h *ACPHarness) startProc(ctx context.Context, opts RunOptions) (*acpProc, 
 }
 
 func (p *acpProc) openGenericSession(ctx context.Context, workspace string, opts RunOptions, onMsg func(rpcMessage)) error {
-	sessCtx, cancel := context.WithTimeout(ctx, acpControlRPCTimeout)
-	defer cancel()
+	timeout := p.effectiveSessionOpenTimeout()
 	cwd := workspace
 	if cwd == "" {
 		cwd, _ = os.Getwd()
@@ -247,12 +247,17 @@ func (p *acpProc) openGenericSession(ctx context.Context, workspace string, opts
 		resumed bool
 	)
 	if !opts.Ephemeral && opts.SessionID != "" {
-		res, err = p.call(sessCtx, "session/resume", map[string]any{
+		resumeCtx, resumeCancel := context.WithTimeout(ctx, timeout)
+		res, err = p.call(resumeCtx, "session/resume", map[string]any{
 			"sessionId":  opts.SessionID,
 			"cwd":        cwd,
 			"mcpServers": mcpServers,
 		}, onMsg)
+		resumeCancel()
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				err = formatACPTimeoutError(p.logPrefix, "session/resume", timeout, p.stderrDetail(), err)
+			}
 			fallback, retErr := classifyACPResumeError(opts.SessionID, err)
 			if !fallback {
 				return retErr
@@ -265,11 +270,16 @@ func (p *acpProc) openGenericSession(ctx context.Context, workspace string, opts
 		}
 	}
 	if res == nil {
-		res, err = p.call(sessCtx, "session/new", map[string]any{
+		newCtx, newCancel := context.WithTimeout(ctx, timeout)
+		res, err = p.call(newCtx, "session/new", map[string]any{
 			"cwd":        cwd,
 			"mcpServers": mcpServers,
 		}, onMsg)
+		newCancel()
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				return formatACPTimeoutError(p.logPrefix, "session/new", timeout, p.stderrDetail(), err)
+			}
 			return err
 		}
 	}
@@ -407,10 +417,21 @@ func (p *acpProc) setModelBestEffort(ctx context.Context, modelID string) error 
 			if ctx.Err() != nil || !p.alive() {
 				return cErr
 			}
-			log.Printf("[%s] best-effort model switch to %q failed (set_model=%v, set_config_option=%v); keeping server default", p.logPrefix, modelID, mErr, cErr)
+			mUnsupported := isACPMethodUnsupported(mErr)
+			cUnsupported := isACPMethodUnsupported(cErr)
+			if !cUnsupported {
+				return fmt.Errorf("switch model to %q failed: %w", modelID, cErr)
+			}
+			if !mUnsupported {
+				return fmt.Errorf("switch model to %q failed: %w", modelID, mErr)
+			}
+			log.Printf("[%s] model switch RPC unsupported for %q (set_model=%v, set_config_option=%v); keeping server default", p.logPrefix, modelID, mErr, cErr)
 			return nil
 		}
-		log.Printf("[%s] best-effort session/set_model %q failed (%v); keeping server default", p.logPrefix, modelID, mErr)
+		if !isACPMethodUnsupported(mErr) {
+			return fmt.Errorf("switch model to %q failed: %w", modelID, mErr)
+		}
+		log.Printf("[%s] session/set_model unsupported for %q (%v); keeping server default", p.logPrefix, modelID, mErr)
 		return nil
 	}
 
@@ -428,7 +449,10 @@ func (p *acpProc) setModelBestEffort(ctx context.Context, modelID string) error 
 	if ctx.Err() != nil || !p.alive() {
 		return cErr
 	}
-	log.Printf("[%s] best-effort session/set_config_option(%s=%q) failed (%v); keeping server default", p.logPrefix, p.modelConfigID, modelID, cErr)
+	if !isACPMethodUnsupported(cErr) {
+		return fmt.Errorf("switch model to %q failed: %w", modelID, cErr)
+	}
+	log.Printf("[%s] session/set_config_option(%s=%q) unsupported (%v); keeping server default", p.logPrefix, p.modelConfigID, modelID, cErr)
 	return nil
 }
 

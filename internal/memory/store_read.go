@@ -8,44 +8,59 @@ import (
 	"strings"
 )
 
-func (s *Store) memoryDir(scope, botID string) (string, error) {
-	if scope == ScopeGlobal {
+func (s *Store) memoryDir(scope, botID, projectID string) (string, error) {
+	switch scope {
+	case ScopeGlobal:
 		return filepath.Join(s.workspacesDir, "_shared", "memory"), nil
+	case ScopeProject:
+		if err := validateProjectID(projectID); err != nil {
+			return "", err
+		}
+		return filepath.Join(s.workspacesDir, "_shared", "projects", strings.TrimSpace(projectID), "memory"), nil
+	default:
+		if err := validateBotID(botID); err != nil {
+			return "", err
+		}
+		return filepath.Join(s.workspacesDir, strings.TrimSpace(botID), "memory"), nil
 	}
-	if err := validateBotID(botID); err != nil {
-		return "", err
-	}
-	return filepath.Join(s.workspacesDir, strings.TrimSpace(botID), "memory"), nil
 }
 
-func (s *Store) indexPathAndLimit(scope, botID string) (absPath, relPath string, maxLines, maxBytes int, err error) {
-	normScope, err := NormalizeScope(scope, botID)
+func (s *Store) indexPathAndLimit(scope, botID, projectID string) (absPath, relPath string, maxLines, maxBytes int, err error) {
+	normScope, err := NormalizeScopeWithProject(scope, botID, projectID)
 	if err != nil {
 		return "", "", 0, 0, err
 	}
 	if normScope == ScopeAll {
-		return "", "", 0, 0, fmt.Errorf("%w: index scope must be global or bot", ErrInvalidScope)
+		return "", "", 0, 0, fmt.Errorf("%w: index scope must be global, bot, or project", ErrInvalidScope)
 	}
-	dir, err := s.memoryDir(normScope, botID)
+	dir, err := s.memoryDir(normScope, botID, projectID)
 	if err != nil {
 		return "", "", 0, 0, err
 	}
 	absPath = filepath.Join(dir, "MEMORY.md")
 	relPath, _ = filepath.Rel(s.workspacesDir, absPath)
 	relPath = filepath.ToSlash(relPath)
-	if normScope == ScopeGlobal {
+	switch normScope {
+	case ScopeGlobal:
 		return absPath, relPath, GlobalIndexMaxLines, GlobalIndexMaxBytes, nil
+	case ScopeProject:
+		return absPath, relPath, ProjectIndexMaxLines, ProjectIndexMaxBytes, nil
+	default:
+		return absPath, relPath, BotIndexMaxLines, BotIndexMaxBytes, nil
 	}
-	return absPath, relPath, BotIndexMaxLines, BotIndexMaxBytes, nil
 }
 
 func (s *Store) ReadIndex(ctx context.Context, scope, botID string) (*IndexDoc, error) {
+	return s.ReadIndexFor(ctx, scope, botID, "")
+}
+
+func (s *Store) ReadIndexFor(ctx context.Context, scope, botID, projectID string) (*IndexDoc, error) {
 	_ = ctx
-	_, relPath, maxLines, _, err := s.indexPathAndLimit(scope, botID)
+	_, relPath, maxLines, _, err := s.indexPathAndLimit(scope, botID, projectID)
 	if err != nil {
 		return nil, err
 	}
-	safeAbs, safeRel, err := s.resolveSafeReadPath(relPath, scope, botID)
+	safeAbs, safeRel, err := s.resolveSafeReadPath(relPath, scope, botID, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -66,10 +81,14 @@ func (s *Store) ReadIndex(ctx context.Context, scope, botID string) (*IndexDoc, 
 }
 
 func (s *Store) WriteIndex(ctx context.Context, scope, botID, content string) (*IndexDoc, error) {
+	return s.WriteIndexFor(ctx, scope, botID, "", content)
+}
+
+func (s *Store) WriteIndexFor(ctx context.Context, scope, botID, projectID, content string) (*IndexDoc, error) {
 	if err := CheckSecret("content", content); err != nil {
 		return nil, err
 	}
-	absPath, relPath, maxLines, _, err := s.indexPathAndLimit(scope, botID)
+	absPath, relPath, maxLines, _, err := s.indexPathAndLimit(scope, botID, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +134,7 @@ func (s *Store) Get(ctx context.Context, opts GetOpts) (*GetResult, error) {
 	if rawPath == "" {
 		return nil, fmt.Errorf("%w: either id or path is required", ErrInvalidRequest)
 	}
-	absPath, relPath, err := s.resolveSafeReadPath(rawPath, opts.Scope, opts.BotID)
+	absPath, relPath, err := s.resolveSafeReadPath(rawPath, opts.Scope, opts.BotID, opts.ProjectID)
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +150,7 @@ func (s *Store) Get(ctx context.Context, opts GetOpts) (*GetResult, error) {
 	var itemPtr *Item
 	if strings.Contains(relPath, "/memory/items/") {
 		if fm, body, hasFM := ParseMarkdownItem(string(raw)); hasFM {
-			fm.Scope, fm.BotID = ownerFromRelPath(relPath)
+			fm.Scope, fm.BotID, fm.ProjectID = ownerFromRelPath(relPath)
 			it := itemFromFrontmatter(fm, relPath, body, OriginMemory)
 			itemPtr = &it
 			if fm.ID != "" {
@@ -160,7 +179,7 @@ func (s *Store) Status(ctx context.Context) (*StatusSummary, error) {
 	if err := s.ensureSynced(ctx); err != nil {
 		return nil, err
 	}
-	counts, err := s.queryCounts(ctx, ScopeAll, "", nil)
+	counts, err := s.queryCounts(ctx, SearchOpts{Scope: ScopeAll})
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +227,7 @@ func (s *Store) loadItemByID(ctx context.Context, id string) (absPath, relPath s
 	if rdb := s.readerDB(); rdb != nil {
 		var p string
 		if qErr := rdb.QueryRowContext(ctx, `SELECT path FROM memory_docs WHERE doc_id = ? LIMIT 1`, id).Scan(&p); qErr == nil && p != "" {
-			safeAbs, safeRel, safeErr := s.resolveSafeReadPath(p, "", "")
+			safeAbs, safeRel, safeErr := s.resolveSafeReadPath(p, "", "", "")
 			if safeErr != nil {
 				return "", "", Frontmatter{}, "", safeErr
 			}
@@ -228,23 +247,29 @@ func (s *Store) loadItemByID(ctx context.Context, id string) (absPath, relPath s
 	}
 	fm, body, _ = ParseMarkdownItem(string(raw))
 	fm.ID = id
-	fm.Scope, fm.BotID = ownerFromRelPath(relPath)
+	fm.Scope, fm.BotID, fm.ProjectID = ownerFromRelPath(relPath)
 	return absPath, relPath, fm, body, nil
 }
 
-func ownerFromRelPath(relPath string) (scope, botID string) {
+func ownerFromRelPath(relPath string) (scope, botID, projectID string) {
 	cleaned := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(relPath), "./"))
+	if strings.HasPrefix(cleaned, "_shared/projects/") {
+		parts := strings.Split(cleaned, "/")
+		if len(parts) >= 4 && parts[2] != "" {
+			return ScopeProject, "", parts[2]
+		}
+	}
 	if cleaned == "_shared/USER.md" || strings.HasPrefix(cleaned, "_shared/") {
-		return ScopeGlobal, ""
+		return ScopeGlobal, "", ""
 	}
 	parts := strings.Split(cleaned, "/")
 	if len(parts) > 0 && parts[0] != "" {
-		return ScopeBot, parts[0]
+		return ScopeBot, parts[0], ""
 	}
-	return ScopeGlobal, ""
+	return ScopeGlobal, "", ""
 }
 
-func (s *Store) resolveSafeReadPath(rawPath, scope, botID string) (absPath, relPath string, err error) {
+func (s *Store) resolveSafeReadPath(rawPath, scope, botID, projectID string) (absPath, relPath string, err error) {
 	p := filepath.ToSlash(strings.TrimSpace(rawPath))
 	p = strings.TrimPrefix(p, "./")
 	p = strings.TrimPrefix(p, "workspaces/")
@@ -253,14 +278,20 @@ func (s *Store) resolveSafeReadPath(rawPath, scope, botID string) (absPath, relP
 	}
 
 	if strings.HasPrefix(p, "memory/") || p == "MEMORY.md" || strings.HasPrefix(p, "items/") || strings.HasPrefix(p, "daily/") || strings.HasPrefix(p, "dreams/") {
-		normScope, scopeErr := NormalizeScope(scope, botID)
+		normScope, scopeErr := NormalizeScopeWithProject(scope, botID, projectID)
 		if scopeErr == nil && normScope != ScopeAll {
 			prefix := "_shared"
-			if normScope == ScopeBot {
+			switch normScope {
+			case ScopeBot:
 				if vErr := validateBotID(botID); vErr != nil {
 					return "", "", ErrPathOutsideJail
 				}
 				prefix = strings.TrimSpace(botID)
+			case ScopeProject:
+				if vErr := validateProjectID(projectID); vErr != nil {
+					return "", "", ErrPathOutsideJail
+				}
+				prefix = "_shared/projects/" + strings.TrimSpace(projectID)
 			}
 			if strings.HasPrefix(p, "memory/") {
 				p = prefix + "/" + p
@@ -279,13 +310,18 @@ func (s *Store) resolveSafeReadPath(rawPath, scope, botID string) (absPath, relP
 	}
 
 	allowed := cleaned == "_shared/USER.md"
-	owner := ""
+	ownerRel := ""
+	isProjectPath := false
 	if !allowed {
 		parts := strings.Split(cleaned, "/")
-		if len(parts) >= 3 && parts[1] == "memory" && parts[0] != "" && parts[0] != "." && parts[0] != ".." {
+		if len(parts) >= 5 && parts[0] == "_shared" && parts[1] == "projects" && parts[3] == "memory" && validateProjectID(parts[2]) == nil {
+			allowed = true
+			isProjectPath = true
+			ownerRel = filepath.Join("_shared", "projects", parts[2])
+		} else if len(parts) >= 3 && parts[1] == "memory" && parts[0] != "" && parts[0] != "." && parts[0] != ".." {
 			if parts[0] == "_shared" || validateBotID(parts[0]) == nil {
 				allowed = true
-				owner = parts[0]
+				ownerRel = parts[0]
 			}
 		}
 	}
@@ -293,8 +329,8 @@ func (s *Store) resolveSafeReadPath(rawPath, scope, botID string) (absPath, relP
 		return "", "", ErrPathOutsideJail
 	}
 
-	if rawScope := strings.TrimSpace(scope); rawScope != "" {
-		normScope, scopeErr := NormalizeScope(rawScope, botID)
+	if rawScope := strings.TrimSpace(scope); rawScope != "" || strings.TrimSpace(projectID) != "" {
+		normScope, scopeErr := NormalizeScopeWithProject(rawScope, botID, projectID)
 		if scopeErr != nil {
 			return "", "", scopeErr
 		}
@@ -308,6 +344,14 @@ func (s *Store) resolveSafeReadPath(rawPath, scope, botID string) (absPath, relP
 				return "", "", ErrPathOutsideJail
 			}
 			wantPrefix := strings.TrimSpace(botID) + "/memory/"
+			if !strings.HasPrefix(cleaned, wantPrefix) {
+				return "", "", ErrPathOutsideJail
+			}
+		case ScopeProject:
+			if vErr := validateProjectID(projectID); vErr != nil {
+				return "", "", ErrPathOutsideJail
+			}
+			wantPrefix := "_shared/projects/" + strings.TrimSpace(projectID) + "/memory/"
 			if !strings.HasPrefix(cleaned, wantPrefix) {
 				return "", "", ErrPathOutsideJail
 			}
@@ -354,7 +398,20 @@ func (s *Store) resolveSafeReadPath(rawPath, scope, botID string) (absPath, relP
 		return absCandidate, cleaned, nil
 	}
 
-	expectedOwnerDir := filepath.Join(rootResolved, owner)
+	if isProjectPath {
+		for _, sub := range []string{"_shared", filepath.Join("_shared", "projects")} {
+			expected := filepath.Join(rootResolved, sub)
+			if res, sErr := filepath.EvalSymlinks(filepath.Join(s.workspacesDir, sub)); sErr == nil {
+				if filepath.Clean(res) != expected {
+					return "", "", ErrPathOutsideJail
+				}
+			} else if !os.IsNotExist(sErr) {
+				return "", "", ErrPathOutsideJail
+			}
+		}
+	}
+
+	expectedOwnerDir := filepath.Join(rootResolved, ownerRel)
 	expectedJailDir := filepath.Join(expectedOwnerDir, "memory")
 	if resolved, err := filepath.EvalSymlinks(absCandidate); err == nil {
 		resolved = filepath.Clean(resolved)
@@ -371,14 +428,14 @@ func (s *Store) resolveSafeReadPath(rawPath, scope, botID string) (absPath, relP
 	if fi, lerr := os.Lstat(absCandidate); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
 		return "", "", ErrPathOutsideJail
 	}
-	if ownerRes, oErr := filepath.EvalSymlinks(filepath.Join(s.workspacesDir, owner)); oErr == nil {
+	if ownerRes, oErr := filepath.EvalSymlinks(filepath.Join(s.workspacesDir, ownerRel)); oErr == nil {
 		if filepath.Clean(ownerRes) != expectedOwnerDir {
 			return "", "", ErrPathOutsideJail
 		}
 	} else if !os.IsNotExist(oErr) {
 		return "", "", ErrPathOutsideJail
 	}
-	memDirPath := filepath.Join(s.workspacesDir, owner, "memory")
+	memDirPath := filepath.Join(s.workspacesDir, ownerRel, "memory")
 	if memRes, mErr := filepath.EvalSymlinks(memDirPath); mErr == nil {
 		if filepath.Clean(memRes) != expectedJailDir {
 			return "", "", ErrPathOutsideJail
@@ -404,7 +461,7 @@ func (s *Store) listRecentDreams(ctx context.Context, limit int) []DreamRecord {
 		return nil
 	}
 	rows, err := s.readerDB().QueryContext(ctx, `
-		SELECT scope, bot_id, path, body, updated_at
+		SELECT scope, bot_id, project_id, path, body, updated_at
 		FROM memory_docs
 		WHERE doc_type = ?
 		ORDER BY updated_at DESC, path DESC
@@ -419,7 +476,7 @@ func (s *Store) listRecentDreams(ctx context.Context, limit int) []DreamRecord {
 	for rows.Next() {
 		var rec DreamRecord
 		var body string
-		if rows.Scan(&rec.Scope, &rec.BotID, &rec.Path, &body, &rec.UpdatedAt) != nil {
+		if rows.Scan(&rec.Scope, &rec.BotID, &rec.ProjectID, &rec.Path, &body, &rec.UpdatedAt) != nil {
 			continue
 		}
 		rec.Date = strings.TrimSuffix(filepath.Base(rec.Path), ".md")
@@ -435,6 +492,7 @@ func itemFromFrontmatter(fm Frontmatter, relPath, body, origin string) Item {
 		Path:          relPath,
 		Scope:         fm.Scope,
 		BotID:         fm.BotID,
+		ProjectID:     fm.ProjectID,
 		Kind:          NormalizeKind(fm.Kind),
 		Title:         DeriveTitle(fm.Title, body),
 		Text:          body,

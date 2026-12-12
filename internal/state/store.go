@@ -114,6 +114,7 @@ type TurnRecordUpdate struct {
 	ContextWindowTokens int
 	ContextUnknown      bool
 	ClearContextTokens  bool
+	ClearContextWindow  bool
 	ClearCacheTouchAt   bool
 	TouchAt             string
 	IncrementTurn       bool

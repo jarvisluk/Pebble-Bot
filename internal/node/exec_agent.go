@@ -302,26 +302,37 @@ func (a *Agent) buildHelloPayload(ctx context.Context) WSHelloPayload {
 	}
 	workspaces := a.snapshotWorkspaces()
 	activeIDs := a.activeTaskIDs()
+	a.mu.Lock()
+	updSt := a.updateState
+	a.mu.Unlock()
+	target := a.nodeInstallTarget()
+	ver := strings.TrimSpace(a.versionOverride)
+	if ver == "" {
+		ver = protocol.AppVersion
+	}
 	return WSHelloPayload{
-		ID:                a.nodeID,
-		Name:              name,
-		OS:                runtime.GOOS,
-		Arch:              runtime.GOARCH,
-		Hostname:          a.hostname,
-		HomeDir:           a.homeDir,
-		PriorityTier:      prioTier,
-		PriorityWeight:    prioWeight,
-		ActiveTaskCount:   len(activeIDs),
-		OnBattery:         a.isOnBattery(),
-		Permissions:       perms,
-		ProtocolVersion:   protocol.CurrentProtocol,
-		Capabilities:      a.capabilities(),
-		Version:           protocol.AppVersion,
-		Harnesses:         harnesses,
-		HarnessesProbed:   harnessesProbed,
-		Workspaces:        workspaces,
-		MaxPermissionMode: a.snapshotMaxPermissionMode(),
-		ActiveTaskIDs:     activeIDs,
+		ID:                  a.nodeID,
+		Name:                name,
+		OS:                  runtime.GOOS,
+		Arch:                runtime.GOARCH,
+		Hostname:            a.hostname,
+		HomeDir:             a.homeDir,
+		PriorityTier:        prioTier,
+		PriorityWeight:      prioWeight,
+		ActiveTaskCount:     len(activeIDs),
+		OnBattery:           a.isOnBattery(),
+		Permissions:         perms,
+		ProtocolVersion:     protocol.CurrentProtocol,
+		Capabilities:        a.capabilities(),
+		Version:             ver,
+		InstallKind:         target.Kind,
+		SelfUpdateSupported: target.Supported,
+		UpdateState:         updSt,
+		Harnesses:           harnesses,
+		HarnessesProbed:     harnessesProbed,
+		Workspaces:          workspaces,
+		MaxPermissionMode:   a.snapshotMaxPermissionMode(),
+		ActiveTaskIDs:       activeIDs,
 	}
 }
 

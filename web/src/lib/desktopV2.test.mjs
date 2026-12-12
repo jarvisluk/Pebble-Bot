@@ -26,6 +26,9 @@ import {
   encodeDesktopV2CodecConfig,
   encodeDesktopV2Packet,
   isLocalDesktopTarget,
+  isLoopbackHostname,
+  isSelfControlDesktopTarget,
+  isVirtualDesktopTarget,
   parseDesktopV2CodecConfig,
   parseDesktopV2Header,
   parseDesktopV2Packet,
@@ -288,7 +291,6 @@ test('isLocalDesktopTarget recognizes host:<selfHostId> and fallback ladder matc
   assert.equal(isLocalDesktopTarget('host:mac-pro:virtual:1', { selfHostId: 'mac-pro' }), true);
   assert.equal(isLocalDesktopTarget('host:mac-mini', { selfHostId: 'mac-pro' }), false);
   assert.equal(isLocalDesktopTarget('node:ubuntu-01', { selfHostId: 'mac-pro' }), false);
-
   assert.equal(
     isLocalDesktopTarget('host:custom', {
       selfHostId: 'other',
@@ -522,6 +524,7 @@ test('All structured desktop error codes and i18n keys exist in EN and ZH dictio
     'unsupported_slot',
     'peer_view_disabled',
     'peer_control_disabled',
+    'self_control_blocked',
     'control_held',
   ];
   assert.equal(Object.keys(DESKTOP_ERROR_I18N_KEYS).length, expectedErrorCodes.length);
@@ -548,6 +551,16 @@ test('All structured desktop error codes and i18n keys exist in EN and ZH dictio
     'deskUnsupportedSlot',
     'deskPeerViewDisabled',
     'deskPeerControlDisabled',
+    'deskSelfControlBlocked',
+    'deskSelfControlTitle',
+    'deskSelfControlDesc',
+    'deskSelfControlGotIt',
+    'deskSelfControlSwitchBtn',
+    'deskSelfControlTag',
+    'deskSelfControlViewOnlyBadge',
+    'stageGridHideSelf',
+    'stageGridShowSelf',
+    'stageGridSelfHiddenPill',
     'deskStateConnecting',
     'deskStateWaitingFrame',
     'deskStateReconnecting',
@@ -678,4 +691,93 @@ test('Shared testdata/desktop_v2/*.json conformance fixtures pass when present',
       );
     }
   }
+});
+
+test('isSelfControlDesktopTarget selectively blocks local physical screens and allows remote/virtual/mobile', () => {
+  assert.equal(isVirtualDesktopTarget('virtual:1'), true);
+  assert.equal(isVirtualDesktopTarget('local:virtual:2'), true);
+  assert.equal(isVirtualDesktopTarget('host:mac-pro:virtual:1'), true);
+  assert.equal(isVirtualDesktopTarget('local'), false);
+
+  assert.equal(isLoopbackHostname('localhost'), true);
+  assert.equal(isLoopbackHostname('127.0.0.1'), true);
+  assert.equal(isLoopbackHostname('[::1]'), true);
+  assert.equal(isLoopbackHostname('192.168.1.50'), false);
+
+  assert.equal(
+    isSelfControlDesktopTarget('local', {
+      selfHostId: 'mac-pro',
+      clientSameHost: true,
+    }),
+    true
+  );
+  assert.equal(
+    isSelfControlDesktopTarget('host:mac-pro', {
+      selfHostId: 'mac-pro',
+      clientSameHost: true,
+    }),
+    true
+  );
+  assert.equal(
+    isSelfControlDesktopTarget('virtual:1', {
+      selfHostId: 'mac-pro',
+      clientSameHost: true,
+    }),
+    false
+  );
+  assert.equal(
+    isSelfControlDesktopTarget('host:mac-pro:virtual:1', {
+      selfHostId: 'mac-pro',
+      clientSameHost: true,
+    }),
+    false
+  );
+  assert.equal(
+    isSelfControlDesktopTarget('local', {
+      selfHostId: 'mac-pro',
+      clientSameHost: true,
+      targets: [{ id: 'local', local: true, virtual: true }],
+    }),
+    false
+  );
+  assert.equal(
+    isSelfControlDesktopTarget('host:mac-mini', {
+      selfHostId: 'mac-pro',
+      clientSameHost: true,
+    }),
+    false
+  );
+  assert.equal(
+    isSelfControlDesktopTarget('node:macbook', {
+      selfHostId: 'mac-mini',
+      clientSameHost: false,
+      targets: [{ id: 'node:macbook', local: false, selfControl: true }],
+    }),
+    true
+  );
+  assert.equal(
+    isSelfControlDesktopTarget('local', {
+      selfHostId: 'mac-pro',
+      hostname: 'localhost',
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148',
+    }),
+    false
+  );
+  assert.equal(
+    isSelfControlDesktopTarget('local', {
+      selfHostId: 'mac-pro',
+      hostname: '127.0.0.1',
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+    }),
+    true
+  );
+  assert.equal(
+    isSelfControlDesktopTarget('local', {
+      selfHostId: 'mac-pro',
+      clientSameHost: false,
+      hostname: '127.0.0.1',
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+    }),
+    false
+  );
 });

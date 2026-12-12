@@ -395,7 +395,7 @@ func TestNormalizeScopePreservesExplicitGlobal(t *testing.T) {
 		{"", "", ScopeGlobal},
 		{"", "*", ScopeGlobal},
 		{ScopeBot, "bot1", ScopeBot},
-		{"project", "bot1", ScopeBot},
+		{ScopeProject, "bot1", ScopeProject},
 		{ScopeAll, "bot1", ScopeAll},
 	}
 	for _, tc := range cases {

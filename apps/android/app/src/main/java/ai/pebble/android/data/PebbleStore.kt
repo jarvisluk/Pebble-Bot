@@ -731,6 +731,7 @@ class PebbleStore(context: Context) {
     ): LocalEmbedStatus = uninstallLocalEmbedImpl(modelId, removeRuntime)
     suspend fun stopLocalEmbedServer(): LocalEmbedActionResp = stopLocalEmbedServerImpl()
     suspend fun fetchRoutines(botId: String) : List<RoutineItem> = fetchRoutinesImpl(botId)
+    suspend fun fetchAllRoutines() : List<RoutineItem> = fetchAllRoutinesImpl()
     suspend fun createRoutine(botId: String, body: Map<String, Any?>) = createRoutineImpl(botId, body)
     suspend fun updateRoutine(botId: String, rid: String, body: Map<String, Any?>) = updateRoutineImpl(botId, rid, body)
     suspend fun deleteRoutine(botId: String, rid: String) = deleteRoutineImpl(botId, rid)
@@ -955,11 +956,12 @@ class PebbleStore(context: Context) {
     fun consumePendingStageOpen() = consumePendingStageOpenImpl()
     suspend fun refreshUpdateStatus() = refreshUpdateStatusImpl()
     suspend fun checkForUpdates() = checkForUpdatesImpl()
-    suspend fun applyUpdate() = applyUpdateImpl()
+    suspend fun applyUpdate(fromPeer: String? = null) = applyUpdateImpl(fromPeer)
     suspend fun cancelUpdate() = cancelUpdateImpl()
     suspend fun saveUpdateConfig(
         autoCheck: Boolean? = null,
+        autoFollowPeers: Boolean? = null,
         interval: String? = null,
         channel: String? = null,
-    ) = saveUpdateConfigImpl(autoCheck, interval, channel)
+    ) = saveUpdateConfigImpl(autoCheck, autoFollowPeers, interval, channel)
 }

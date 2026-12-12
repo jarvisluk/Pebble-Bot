@@ -23,23 +23,25 @@ type asyncRoutineScheduler interface {
 }
 
 type routineDTO struct {
-	ID               string            `json:"id"`
-	Name             string            `json:"name"`
-	EveryMinutes     int               `json:"everyMinutes,omitempty"`
-	DailyAt          string            `json:"dailyAt,omitempty"`
-	Cron             string            `json:"cron,omitempty"`
-	RunAt            string            `json:"runAt,omitempty"`
-	Timezone         string            `json:"timezone,omitempty"`
-	WebhookTrigger   bool              `json:"webhookTrigger,omitempty"`
-	WebhookPath      string            `json:"webhookPath,omitempty"`
-	WebhookSecretSet bool              `json:"webhookSecretSet,omitempty"`
-	WebhookURL       string            `json:"webhookUrl,omitempty"`
-	WatchCommand     string            `json:"watchCommand,omitempty"`
-	WatchTimeoutSec  int               `json:"watchTimeoutSec,omitempty"`
-	Prompt           string            `json:"prompt"`
-	Model            string            `json:"model,omitempty"`
-	PermissionMode   string            `json:"permissionMode,omitempty"`
-	MainDelivery     string            `json:"mainDelivery"`
+	ID               string                   `json:"id"`
+	BotID            string                   `json:"botId,omitempty"`
+	BotName          string                   `json:"botName,omitempty"`
+	Name             string                   `json:"name"`
+	EveryMinutes     int                      `json:"everyMinutes,omitempty"`
+	DailyAt          string                   `json:"dailyAt,omitempty"`
+	Cron             string                   `json:"cron,omitempty"`
+	RunAt            string                   `json:"runAt,omitempty"`
+	Timezone         string                   `json:"timezone,omitempty"`
+	WebhookTrigger   bool                     `json:"webhookTrigger,omitempty"`
+	WebhookPath      string                   `json:"webhookPath,omitempty"`
+	WebhookSecretSet bool                     `json:"webhookSecretSet,omitempty"`
+	WebhookURL       string                   `json:"webhookUrl,omitempty"`
+	WatchCommand     string                   `json:"watchCommand,omitempty"`
+	WatchTimeoutSec  int                      `json:"watchTimeoutSec,omitempty"`
+	Prompt           string                   `json:"prompt"`
+	Model            string                   `json:"model,omitempty"`
+	PermissionMode   string                   `json:"permissionMode,omitempty"`
+	MainDelivery     string                   `json:"mainDelivery"`
 	Enabled          bool                     `json:"enabled"`
 	Running          bool                     `json:"running"`
 	NextRunAt        string                   `json:"nextRunAt,omitempty"`
@@ -49,8 +51,17 @@ type routineDTO struct {
 
 func (s *HTTPServer) buildRoutineDTO(botID string, sc config.ScheduleConfig, rt map[string]scheduler.RoutineRuntimeStatus) routineDTO {
 	rid := sc.EffectiveID()
+	botName := ""
+	if b, ok := s.hub.GetBot(botID); ok {
+		botName = strings.TrimSpace(b.Name)
+		if botName == "" {
+			botName = b.ID
+		}
+	}
 	dto := routineDTO{
 		ID:               rid,
+		BotID:            botID,
+		BotName:          botName,
 		Name:             sc.Name,
 		EveryMinutes:     sc.EveryMinutes,
 		DailyAt:          sc.DailyAt,
@@ -93,6 +104,70 @@ func (s *HTTPServer) routineStatusMap(botID string) map[string]scheduler.Routine
 		return sched.Status(botID)
 	}
 	return nil
+}
+
+func (s *HTTPServer) handleListAllRoutines(w http.ResponseWriter, r *http.Request) {
+	p := authPrincipalFromRequest(r)
+	q := r.URL.Query()
+	filterBotID := strings.TrimSpace(q.Get("botId"))
+	filterStatus := strings.ToLower(strings.TrimSpace(q.Get("status")))
+
+	if filterBotID != "" {
+		if p.Kind == principalScoped && s.hub.IsPrivateFor(filterBotID, p.BotID) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot routines are private"})
+			return
+		}
+		if _, ok := s.hub.GetBot(filterBotID); !ok {
+			writeHubErr(w, fmt.Errorf("bot %q not found: %w", filterBotID, hub.ErrBotNotFound))
+			return
+		}
+	}
+
+	bots := s.hub.Bots()
+	out := make([]routineDTO, 0)
+	for _, bot := range bots {
+		if filterBotID != "" && bot.ID != filterBotID {
+			continue
+		}
+		if p.Kind == principalScoped && s.hub.IsPrivateFor(bot.ID, p.BotID) {
+			continue
+		}
+		if len(bot.Schedules) == 0 {
+			continue
+		}
+		rt := s.routineStatusMap(bot.ID)
+		for _, sc := range bot.Schedules {
+			dto := s.buildRoutineDTO(bot.ID, sc, rt)
+			if !matchesRoutineStatusFilter(dto, filterStatus) {
+				continue
+			}
+			out = append(out, dto)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"routines": out})
+}
+
+func matchesRoutineStatusFilter(dto routineDTO, filter string) bool {
+	switch filter {
+	case "", "all":
+		return true
+	case "enabled":
+		return dto.Enabled
+	case "disabled":
+		return !dto.Enabled
+	case "running":
+		return dto.Running
+	case "error":
+		if dto.Running {
+			return false
+		}
+		if dto.LastRun != nil && dto.LastRun.Status == "error" {
+			return true
+		}
+		return dto.WatchState != nil && dto.WatchState.LastExitCode != 0
+	default:
+		return true
+	}
 }
 
 func (s *HTTPServer) handleListRoutines(w http.ResponseWriter, r *http.Request) {

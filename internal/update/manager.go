@@ -24,17 +24,19 @@ const (
 )
 
 type Config struct {
-	AutoCheck bool   `json:"autoCheck"`
-	Interval  string `json:"interval"`
-	Channel   string `json:"channel"`
-	Proxy     string `json:"proxy,omitempty"`
+	AutoCheck       bool   `json:"autoCheck"`
+	AutoFollowPeers bool   `json:"autoFollowPeers"`
+	Interval        string `json:"interval"`
+	Channel         string `json:"channel"`
+	Proxy           string `json:"proxy,omitempty"`
 }
 
 type ConfigPatch struct {
-	AutoCheck *bool   `json:"autoCheck,omitempty"`
-	Interval  *string `json:"interval,omitempty"`
-	Channel   *string `json:"channel,omitempty"`
-	Proxy     *string `json:"proxy,omitempty"`
+	AutoCheck       *bool   `json:"autoCheck,omitempty"`
+	AutoFollowPeers *bool   `json:"autoFollowPeers,omitempty"`
+	Interval        *string `json:"interval,omitempty"`
+	Channel         *string `json:"channel,omitempty"`
+	Proxy           *string `json:"proxy,omitempty"`
 }
 
 type Status struct {
@@ -50,6 +52,7 @@ type Status struct {
 	SelfUpdateReason    string       `json:"selfUpdateReason,omitempty"`
 	InstallKind         string       `json:"installKind,omitempty"`
 	TargetVersion       string       `json:"targetVersion,omitempty"`
+	SourcePeer          string       `json:"sourcePeer,omitempty"`
 	LocalSource         bool         `json:"localSource,omitempty"`
 	Progress            int          `json:"progress,omitempty"`
 	Drain               *DrainStatus `json:"drain,omitempty"`
@@ -75,20 +78,29 @@ type Options struct {
 	RestartGrace        time.Duration
 }
 
+type persistedConfig struct {
+	AutoCheck       bool   `json:"autoCheck"`
+	AutoFollowPeers *bool  `json:"autoFollowPeers,omitempty"`
+	Interval        string `json:"interval"`
+	Channel         string `json:"channel"`
+	Proxy           string `json:"proxy,omitempty"`
+}
+
 type persistedState struct {
-	Config        Config       `json:"config"`
-	ETag          string       `json:"etag,omitempty"`
-	ETagChannel   string       `json:"etagChannel,omitempty"`
-	Latest        *ReleaseInfo `json:"latest,omitempty"`
-	LatestChannel string       `json:"latestChannel,omitempty"`
-	CheckedAt     string       `json:"checkedAt,omitempty"`
+	Config        persistedConfig `json:"config"`
+	ETag          string          `json:"etag,omitempty"`
+	ETagChannel   string          `json:"etagChannel,omitempty"`
+	Latest        *ReleaseInfo    `json:"latest,omitempty"`
+	LatestChannel string          `json:"latestChannel,omitempty"`
+	CheckedAt     string          `json:"checkedAt,omitempty"`
 }
 
 func DefaultConfig() Config {
 	return Config{
-		AutoCheck: true,
-		Interval:  DefaultInterval,
-		Channel:   ChannelStable,
+		AutoCheck:       true,
+		AutoFollowPeers: true,
+		Interval:        DefaultInterval,
+		Channel:         ChannelStable,
 	}
 }
 
@@ -127,10 +139,11 @@ func ValidateConfig(cfg Config) (Config, error) {
 		return Config{}, err
 	}
 	return Config{
-		AutoCheck: cfg.AutoCheck,
-		Interval:  iv,
-		Channel:   ch,
-		Proxy:     proxy,
+		AutoCheck:       cfg.AutoCheck,
+		AutoFollowPeers: cfg.AutoFollowPeers,
+		Interval:        iv,
+		Channel:         ch,
+		Proxy:           proxy,
 	}, nil
 }
 
@@ -167,6 +180,7 @@ type Manager struct {
 	errCode       string
 	installTarget InstallTarget
 	targetVer     string
+	sourcePeer    string
 	localSource   bool
 	progress      int
 	drain         *DrainStatus
@@ -174,6 +188,10 @@ type Manager struct {
 	applyCancel   context.CancelFunc
 	applyDone     chan struct{}
 	applyErr      error
+	peerFailures  map[string]peerFailureRecord
+
+	bundleMu    sync.Mutex
+	bundleCache map[string]cachedSelfBundle
 
 	wakeCh chan struct{}
 	wg     sync.WaitGroup
@@ -244,7 +262,17 @@ func (m *Manager) load() {
 	if json.Unmarshal(raw, &ps) != nil {
 		return
 	}
-	if norm, err := ValidateConfig(ps.Config); err == nil {
+	loadedCfg := Config{
+		AutoCheck:       ps.Config.AutoCheck,
+		AutoFollowPeers: true,
+		Interval:        ps.Config.Interval,
+		Channel:         ps.Config.Channel,
+		Proxy:           ps.Config.Proxy,
+	}
+	if ps.Config.AutoFollowPeers != nil {
+		loadedCfg.AutoFollowPeers = *ps.Config.AutoFollowPeers
+	}
+	if norm, err := ValidateConfig(loadedCfg); err == nil {
 		m.cfg = norm
 	}
 	m.etag = strings.TrimSpace(ps.ETag)
@@ -283,8 +311,15 @@ func (m *Manager) saveLocked() error {
 		cp := *m.latest
 		latestCopy = &cp
 	}
+	autoFollow := m.cfg.AutoFollowPeers
 	ps := persistedState{
-		Config:        m.cfg,
+		Config: persistedConfig{
+			AutoCheck:       m.cfg.AutoCheck,
+			AutoFollowPeers: &autoFollow,
+			Interval:        m.cfg.Interval,
+			Channel:         m.cfg.Channel,
+			Proxy:           m.cfg.Proxy,
+		},
 		ETag:          m.etag,
 		ETagChannel:   m.etagCh,
 		Latest:        latestCopy,
@@ -362,6 +397,7 @@ func (m *Manager) snapshotLocked() Status {
 		SelfUpdateReason:    m.installTarget.Reason,
 		InstallKind:         m.installTarget.Kind,
 		TargetVersion:       m.targetVer,
+		SourcePeer:          m.sourcePeer,
 		LocalSource:         m.localSource,
 		Progress:            m.progress,
 		Drain:               drainCopy,
@@ -387,11 +423,28 @@ func (m *Manager) Status() Status {
 	return m.snapshotLocked()
 }
 
+func (m *Manager) CurrentVersion() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.currentVersion
+}
+
+func (m *Manager) InstallTarget() InstallTarget {
+	target := DetectInstallTarget(m.installTargetPath)
+	m.mu.Lock()
+	m.installTarget = target
+	m.mu.Unlock()
+	return target
+}
+
 func (m *Manager) UpdateConfig(patch ConfigPatch) (Status, error) {
 	m.mu.Lock()
 	next := m.cfg
 	if patch.AutoCheck != nil {
 		next.AutoCheck = *patch.AutoCheck
+	}
+	if patch.AutoFollowPeers != nil {
+		next.AutoFollowPeers = *patch.AutoFollowPeers
 	}
 	if patch.Interval != nil {
 		next.Interval = *patch.Interval
@@ -409,8 +462,12 @@ func (m *Manager) UpdateConfig(patch ConfigPatch) (Status, error) {
 	}
 
 	channelChanged := validated.Channel != m.cfg.Channel
+	autoFollowChanged := validated.AutoFollowPeers != m.cfg.AutoFollowPeers
 	scheduleChanged := validated.AutoCheck != m.cfg.AutoCheck || validated.Interval != m.cfg.Interval || channelChanged
 	m.cfg = validated
+	if channelChanged || autoFollowChanged {
+		m.peerFailures = nil
+	}
 	if channelChanged {
 		m.etag = ""
 		m.etagCh = ""

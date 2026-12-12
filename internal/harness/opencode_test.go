@@ -2023,3 +2023,40 @@ func TestOpenCodeIsolatedSubtaskSystemPromptAppendStripsParentPEBBLE(t *testing.
 		t.Fatalf("TextOnly opencode.json unexpectedly referenced instructions.md:\n%s", cfgJSON3)
 	}
 }
+
+func TestOpenCodePersistentTaskConfigDirIsDeterministicAndCleanable(t *testing.T) {
+	t.Parallel()
+	ws := t.TempDir()
+	taskID := "tsk_persist_cache_test_99"
+	defer CleanupOpenCodeTaskConfig(taskID)
+
+	opts := RunOptions{
+		Bot:                config.BotConfig{ID: "b1", Workspace: ws},
+		SystemPromptAppend: "Scoped worker instructions",
+		ExtraEnv:           map[string]string{"PEBBLE_TASK_ID": taskID},
+	}
+	dir1, cfg1, raw1, err := buildIsolatedOpenCodeConfig(opts)
+	if err != nil {
+		t.Fatalf("first buildIsolatedOpenCodeConfig: %v", err)
+	}
+	dir2, cfg2, raw2, err := buildIsolatedOpenCodeConfig(opts)
+	if err != nil {
+		t.Fatalf("second buildIsolatedOpenCodeConfig: %v", err)
+	}
+	if dir1 != dir2 || cfg1 != cfg2 || string(raw1) != string(raw2) {
+		t.Fatalf("persistent task config must be deterministic across turns: dir1=%q dir2=%q", dir1, dir2)
+	}
+	if dir1 != OpenCodeTaskConfigDir(taskID) {
+		t.Fatalf("dir1=%q, want OpenCodeTaskConfigDir=%q", dir1, OpenCodeTaskConfigDir(taskID))
+	}
+	if !isPersistentOpenCodeTaskDir(opts) {
+		t.Fatalf("expected persistent task dir flag true")
+	}
+	if isPersistentOpenCodeTaskDir(RunOptions{Bot: opts.Bot, Ephemeral: true, ExtraEnv: opts.ExtraEnv}) {
+		t.Fatalf("ephemeral runs must not use persistent task dir")
+	}
+	CleanupOpenCodeTaskConfig(taskID)
+	if _, err := os.Stat(dir1); !os.IsNotExist(err) {
+		t.Fatalf("expected CleanupOpenCodeTaskConfig to remove %q, stat err=%v", dir1, err)
+	}
+}

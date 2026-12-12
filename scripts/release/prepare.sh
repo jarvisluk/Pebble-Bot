@@ -7,11 +7,15 @@ cd "$ROOT"
 usage() {
   cat <<'EOF'
 Usage:
-  scripts/release/prepare.sh <patch|minor|major|alpha|beta|rc|build|X.Y.Z[-pre]> [options]
+  scripts/release/prepare.sh <patch|minor|major|alpha|beta|rc|build|current|X.Y.Z[-pre]> [options]
 
 Options:
   --base <patch|minor|major>  Base bump when entering prerelease from stable (default: minor)
   --build <N>                 Explicit build number (>= 1)
+  --raise-compat              Raise all compat.min*Version floors to the new version
+  --min-peer <X.Y.Z>          Override compat.minPeerVersion
+  --min-node <X.Y.Z>          Override compat.minNodeVersion
+  --min-client <X.Y.Z>        Override compat.minClientVersion
   --allow-branch              Allow running outside the 'main' branch
   --push                      Push commit and tag to origin automatically
   --dry-run                   Preview version bump and changelog without modifying files or git
@@ -28,6 +32,10 @@ shift
 
 BASE="minor"
 EXPLICIT_BUILD=""
+RAISE_COMPAT=0
+MIN_PEER=""
+MIN_NODE=""
+MIN_CLIENT=""
 ALLOW_BRANCH=0
 DO_PUSH=0
 DRY_RUN=0
@@ -40,6 +48,22 @@ while [ $# -gt 0 ]; do
       ;;
     --build)
       EXPLICIT_BUILD="${2:-}"
+      shift 2
+      ;;
+    --raise-compat)
+      RAISE_COMPAT=1
+      shift
+      ;;
+    --min-peer)
+      MIN_PEER="${2:-}"
+      shift 2
+      ;;
+    --min-node)
+      MIN_NODE="${2:-}"
+      shift 2
+      ;;
+    --min-client)
+      MIN_CLIENT="${2:-}"
       shift 2
       ;;
     --allow-branch)
@@ -82,6 +106,18 @@ python3 scripts/version.py check
 BUMP_ARGS=("$TARGET" --base "$BASE")
 if [ -n "$EXPLICIT_BUILD" ]; then
   BUMP_ARGS+=(--build "$EXPLICIT_BUILD")
+fi
+if [ "$RAISE_COMPAT" = "1" ]; then
+  BUMP_ARGS+=(--raise-compat)
+fi
+if [ -n "$MIN_PEER" ]; then
+  BUMP_ARGS+=(--min-peer "$MIN_PEER")
+fi
+if [ -n "$MIN_NODE" ]; then
+  BUMP_ARGS+=(--min-node "$MIN_NODE")
+fi
+if [ -n "$MIN_CLIENT" ]; then
+  BUMP_ARGS+=(--min-client "$MIN_CLIENT")
 fi
 
 DRY_OUT="$(python3 scripts/version.py bump "${BUMP_ARGS[@]}" --dry-run)"

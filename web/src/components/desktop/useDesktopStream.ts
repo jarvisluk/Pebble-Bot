@@ -54,6 +54,7 @@ export interface UseDesktopStreamOpts {
   supportsWS: boolean;
   supportsHEVC: boolean;
   selfHostId?: string;
+  viewOnly?: boolean;
   openRef: React.MutableRefObject<boolean>;
   targetRef: React.MutableRefObject<string>;
   selectedWindowIdRef: React.MutableRefObject<string>;
@@ -119,6 +120,7 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
     supportsWS,
     supportsHEVC,
     selfHostId = '',
+    viewOnly = false,
     openRef,
     targetRef,
     selectedWindowIdRef,
@@ -174,8 +176,17 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
     supportsWS,
     supportsHEVC,
     selfHostId,
+    viewOnly,
   });
-  capsRef.current = { supportsV2, supportsV2HEVC, supportsV2RemoteVideo, supportsWS, supportsHEVC, selfHostId };
+  capsRef.current = {
+    supportsV2,
+    supportsV2HEVC,
+    supportsV2RemoteVideo,
+    supportsWS,
+    supportsHEVC,
+    selfHostId,
+    viewOnly,
+  };
 
   const onUnsupportedCapRef = useRef(onUnsupportedCap);
   const onChangeTargetRef = useRef(onChangeTarget);
@@ -433,9 +444,10 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
         const t0 = performance.now();
         let failed = false;
         try {
+          const viewOnlyQs = capsRef.current.viewOnly ? '&viewOnly=1' : '';
           const qs = `target=${encodeURIComponent(targetRef.current)}&windowId=${encodeURIComponent(
             selectedWindowIdRef.current
-          )}&maxDim=1280&quality=72`;
+          )}&maxDim=1280&quality=72${viewOnlyQs}`;
           const fr = await api<DesktopFrame>(`/api/desktop/frame?${qs}`, {
             signal: reqSignal,
           });
@@ -543,6 +555,7 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
           target: targetRef.current,
           codec,
           preset: 'auto',
+          viewOnly: capsRef.current.viewOnly,
           canvasRef,
           frameRef,
           wsRef,
@@ -639,6 +652,7 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
         attemptId,
         target: targetRef.current,
         codec: v1Codec,
+        viewOnly: capsRef.current.viewOnly,
         canvasRef,
         frameRef,
         wsRef,
@@ -972,7 +986,7 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
     const tiers = await computeLadder(false);
     if (!openRef.current || targetRef.current !== runTarget || document.hidden) return;
 
-    if (isWebRtcOptIn() && typeof RTCPeerConnection !== 'undefined') {
+    if (!capsRef.current.viewOnly && isWebRtcOptIn() && typeof RTCPeerConnection !== 'undefined') {
       const openTr = fsmRef.current.dispatch({ type: 'open', tiers });
       syncSnapshot(openTr.snapshot, 'webrtc');
       await startWebRtcOptIn(async () => {
@@ -1085,7 +1099,7 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
     return () => {
       stopActiveTransports(false);
     };
-  }, [open, target]);
+  }, [open, target, viewOnly]);
 
   useEffect(() => {
     if (!open) {

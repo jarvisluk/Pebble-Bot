@@ -161,7 +161,8 @@ fun BotDetailScreen(
         }
     }
 
-    LaunchedEffect(botId) {
+    LaunchedEffect(botId, store.isConnected) {
+        if (!store.isConnected) return@LaunchedEffect
         runCatching { store.refreshDesktopTargets() }
         runCatching { store.fetchBotTasks(botId) }
         runCatching { store.fetchRoutines(botId) }

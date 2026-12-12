@@ -69,6 +69,7 @@ class VersionManagerTests(unittest.TestCase):
         self.assertEqual(vm.compute_bump(s0, "minor"), ("0.2.0", 2))
         self.assertEqual(vm.compute_bump(s0, "major"), ("1.0.0", 2))
         self.assertEqual(vm.compute_bump(s0, "build"), ("0.1.0", 2))
+        self.assertEqual(vm.compute_bump(s0, "current"), ("0.1.0", 1))
         self.assertEqual(vm.compute_bump(s0, "alpha"), ("0.2.0-alpha.1", 2))
         self.assertEqual(vm.compute_bump(s0, "rc", base_bump="patch"), ("0.1.1-rc.1", 2))
         self.assertEqual(vm.compute_bump(s0, "v0.3.0-beta.2", explicit_build=10), ("0.3.0-beta.2", 10))
@@ -211,6 +212,18 @@ class VersionManagerTests(unittest.TestCase):
             plan_after = vm.plan_release(root)
             self.assertFalse(plan_after["shouldRelease"])
 
+            # Local monotonic dev bump past last tag -> plan_release reuses current version without double-bumping
+            vm.save_version(root, "0.2.1", 3)
+            vm.sync_all(root, vm.load_version(root))
+            commit("fix(net): local dev fix", "f2.txt")
+            plan_prebumped = vm.plan_release(root)
+            self.assertTrue(plan_prebumped["shouldRelease"])
+            self.assertEqual(plan_prebumped["bump"], "current")
+            self.assertEqual(plan_prebumped["reason"], "already_bumped")
+            self.assertEqual(plan_prebumped["nextVersion"], "0.2.1")
+            self.assertEqual(plan_prebumped["nextBuild"], 3)
+            self.assertEqual(plan_prebumped["nextTag"], "v0.2.1")
+
             # Breaking change on 1.x -> major
             vm.save_version(root, "1.0.0", 10)
             commit("chore(release): v1.0.0", "CHANGELOG.md", "## [v1.0.0]\n")
@@ -221,6 +234,76 @@ class VersionManagerTests(unittest.TestCase):
             self.assertEqual(plan_v2["bump"], "major")
             self.assertEqual(plan_v2["nextVersion"], "2.0.0")
             self.assertEqual(plan_v2["nextBuild"], 11)
+
+    def test_compat_sync_check_and_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._make_repo_fixture(root, ver="0.3.0", build=5)
+            (root / "version.json").write_text(
+                json.dumps(
+                    {
+                        "version": "0.3.0",
+                        "build": 5,
+                        "compat": {
+                            "minPeerVersion": "0.2.0",
+                            "minNodeVersion": "0.2.1",
+                            "minClientVersion": "0.1.0",
+                        },
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (root / "internal/protocol/protocol.go").write_text(
+                'package protocol\n\nvar AppVersion = "0.0.0"\n\nvar (\n'
+                '\tMinPeerVersion   = "0.0.0"\n'
+                '\tMinNodeVersion   = "0.0.0"\n'
+                '\tMinClientVersion = "0.0.0"\n'
+                ')\n',
+                encoding="utf-8",
+            )
+            state = vm.load_version(root)
+            assert state.compat is not None
+            self.assertEqual(state.compat.min_peer_version, "0.2.0")
+            self.assertEqual(state.compat.min_node_version, "0.2.1")
+            self.assertEqual(state.compat.min_client_version, "0.1.0")
+
+            vm.sync_all(root, state)
+            self.assertEqual(vm.check_all(root, state), [])
+
+            proto_txt = (root / "internal/protocol/protocol.go").read_text(encoding="utf-8")
+            self.assertIn('MinPeerVersion   = "0.2.0"', proto_txt)
+            self.assertIn('MinNodeVersion   = "0.2.1"', proto_txt)
+            self.assertIn('MinClientVersion = "0.1.0"', proto_txt)
+
+            # Drift on MinPeerVersion should be caught
+            (root / "internal/protocol/protocol.go").write_text(
+                proto_txt.replace('"0.2.0"', '"0.1.0"'),
+                encoding="utf-8",
+            )
+            errs = vm.check_all(root, state)
+            self.assertEqual(len(errs), 1)
+            self.assertIn("MinPeerVersion", errs[0])
+
+            # Invalid compat > version must fail load
+            (root / "version.json").write_text(
+                json.dumps(
+                    {
+                        "version": "0.3.0",
+                        "build": 5,
+                        "compat": {
+                            "minPeerVersion": "0.4.0",
+                            "minNodeVersion": "0.2.0",
+                            "minClientVersion": "0.1.0",
+                        },
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                vm.load_version(root)
 
 
 if __name__ == "__main__":

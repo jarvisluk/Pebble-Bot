@@ -45,8 +45,10 @@ type HTTPServer struct {
 	srv       *http.Server
 	schedMu   sync.RWMutex
 	sched     RoutineScheduler
-	updaterMu sync.RWMutex
-	updater   *update.Manager
+	updaterMu                sync.RWMutex
+	updater                  *update.Manager
+	bundleSem                chan struct{}
+	peerAutoUpdateIdleOverride time.Duration
 
 	tailcat          tailcatServe
 	tailscale        tailscaleServe
@@ -234,6 +236,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	s := &HTTPServer{
 		hub:        h,
 		cfg:        cfg,
+		bundleSem:  make(chan struct{}, 3),
 		baseCtx:    baseCtx,
 		baseCancel: baseCancel,
 		sseReset:   make(chan struct{}),
@@ -302,6 +305,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/questions/{id}/reply", s.handleQuestionReply)
 	mux.HandleFunc("GET /api/approvals", s.handleApprovals)
 	mux.HandleFunc("POST /api/approvals/{id}/reply", s.handleApprovalReply)
+	mux.HandleFunc("GET /api/routines", s.handleListAllRoutines)
 	mux.HandleFunc("GET /api/bots/{id}/routines", s.handleListRoutines)
 	mux.HandleFunc("POST /api/bots/{id}/routines", s.handleCreateRoutineWithMeta)
 	mux.HandleFunc("PATCH /api/bots/{id}/routines/{routineId}", s.handleUpdateRoutineWithMeta)
@@ -337,6 +341,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
 	mux.HandleFunc("PATCH /api/settings", s.handlePutSettings)
 	mux.HandleFunc("GET /api/update", s.handleUpdateStatus)
+	mux.HandleFunc("GET /api/update/self-bundle", s.handleUpdateSelfBundle)
 	mux.HandleFunc("POST /api/update/check", s.handleUpdateCheck)
 	mux.HandleFunc("POST /api/update/apply", s.handleUpdateApply)
 	mux.HandleFunc("POST /api/update/cancel", s.handleUpdateCancel)
@@ -724,12 +729,13 @@ func (s *HTTPServer) guard(next http.Handler) http.Handler {
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set(protocol.HeaderProtocol, strconv.Itoa(protocol.CurrentProtocol))
+			w.Header().Set(protocol.HeaderVersion, protocol.AppVersion)
 			if !publicAssetOrTicket {
 				if isNodeAgentRoute(r.Method, r.URL.Path) {
 					if !s.enforceNodeProtocol(w, r, 0) {
 						return
 					}
-				} else if !s.enforceClientProtocol(w, r) {
+				} else if !isNodeBundleRoute(r.Method, r.URL.Path) && !s.enforceClientProtocol(w, r) {
 					return
 				}
 			}
@@ -1037,11 +1043,19 @@ func (s *HTTPServer) serverInfo() protocol.ServerInfo {
 	return info
 }
 
+func (s *HTTPServer) serverInfoForRequest(r *http.Request) protocol.ServerInfo {
+	info := s.serverInfo()
+	if isSameMachineInteractiveClient(r) {
+		info.ClientSameHost = true
+	}
+	return info
+}
+
 func (s *HTTPServer) handleMeta(w http.ResponseWriter, r *http.Request) {
 	if !viaTailcat(r) && !viaTailscale(r) {
 		w.Header().Set("X-Pebble-PID", strconv.Itoa(os.Getpid()))
 	}
-	writeJSON(w, http.StatusOK, s.serverInfo())
+	writeJSON(w, http.StatusOK, s.serverInfoForRequest(r))
 }
 
 func queryBool(r *http.Request, name string) bool {

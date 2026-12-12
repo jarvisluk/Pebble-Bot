@@ -40,6 +40,8 @@ func runUpdateCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 		return runUpdateStatusCmd(ctx, rest, cwd, stdout, stderr)
 	case "auto":
 		return runUpdateAutoCmd(ctx, rest, cwd, stdout, stderr)
+	case "peer":
+		return runUpdatePeerCmd(ctx, rest, cwd, stdout, stderr)
 	case "channel":
 		return runUpdateChannelCmd(ctx, rest, cwd, stdout, stderr)
 	case "proxy":
@@ -47,7 +49,7 @@ func runUpdateCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 	case "__apply-app":
 		return runUpdateApplyAppHelperCmd(rest, stderr)
 	default:
-		return fmt.Errorf("unknown update action %q (expected check|apply|cancel|status|auto|channel|proxy)", action)
+		return fmt.Errorf("unknown update action %q (expected check|apply|cancel|status|auto|peer|channel|proxy)", action)
 	}
 }
 
@@ -278,6 +280,71 @@ func runUpdateAutoCmd(ctx context.Context, args []string, cwd string, stdout, st
 	return err
 }
 
+func runUpdatePeerCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
+	var co connOpts
+	fs := newSubFlagSet("update peer", stderr, &co)
+	jsonOut := fs.Bool("json", false, "output result as JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := requireAdminUpdateClient(resolveClient(co, cwd), "peer"); err != nil {
+		return err
+	}
+	pos := fs.Args()
+	if len(pos) > 1 {
+		return errors.New("usage: pebble update peer [on|off]")
+	}
+
+	var st update.Status
+	if len(pos) == 1 {
+		var val bool
+		switch strings.ToLower(strings.TrimSpace(pos[0])) {
+		case "on", "true":
+			val = true
+		case "off", "false":
+			val = false
+		default:
+			return fmt.Errorf("invalid argument %q (expected on|off)", pos[0])
+		}
+		patch := update.ConfigPatch{AutoFollowPeers: &val}
+		synced, ok, authErr := syncUpdateConfigToRunningHub(ctx, co, cwd, patch)
+		if authErr != nil {
+			return authErr
+		}
+		if ok {
+			st = *synced
+		} else {
+			var err error
+			st, err = newCLIUpdateManager(co, cwd).UpdateConfig(patch)
+			if err != nil {
+				return err
+			}
+		}
+	} else {
+		live, ok, authErr := fetchRunningHubUpdateStatus(ctx, co, cwd)
+		if authErr != nil {
+			return authErr
+		}
+		if ok {
+			st = *live
+		} else {
+			st = newCLIUpdateManager(co, cwd).Status()
+		}
+	}
+
+	if *jsonOut {
+		b, _ := json.MarshalIndent(st.Config, "", "  ")
+		_, err := fmt.Fprintln(stdout, string(b))
+		return err
+	}
+	word := "off"
+	if st.Config.AutoFollowPeers {
+		word = "on"
+	}
+	_, err := fmt.Fprintf(stdout, "autoFollowPeers: %s\n", word)
+	return err
+}
+
 func runUpdateChannelCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	var co connOpts
 	fs := newSubFlagSet("update channel", stderr, &co)
@@ -452,9 +519,16 @@ func runUpdateStatusCmd(ctx context.Context, args []string, cwd string, stdout, 
 	if st.TargetVersion != "" {
 		if st.LocalSource {
 			fmt.Fprintf(stdout, "Target: v%s (local build, progress: %d%%)\n", st.TargetVersion, st.Progress)
+		} else if st.SourcePeer != "" {
+			fmt.Fprintf(stdout, "Target: v%s (from peer %s, progress: %d%%)\n", st.TargetVersion, st.SourcePeer, st.Progress)
 		} else {
 			fmt.Fprintf(stdout, "Target: v%s (progress: %d%%)\n", st.TargetVersion, st.Progress)
 		}
+	}
+	if st.Config.AutoFollowPeers {
+		fmt.Fprintln(stdout, "Peer auto-update: on")
+	} else {
+		fmt.Fprintln(stdout, "Peer auto-update: off")
 	}
 	if st.Drain != nil {
 		if st.State == update.StateWaitingIdle {
@@ -509,6 +583,7 @@ func runUpdateApplyCmd(ctx context.Context, args []string, cwd string, stdout, s
 	ch := fs.String("channel", "", "release channel: stable or prerelease")
 	proxy := fs.String("proxy", "", "http(s):// or socks5:// proxy URL")
 	fromPath := fs.String("from", "", "local Pebble.app bundle or pebble binary path to install instead of downloading")
+	fromPeer := fs.String("from-peer", "", "peer host ID to pull update bundle from over the node network")
 	whenIdle := fs.String("when-idle", "", "wait for continuous hub idle duration before restarting (e.g. 30s, 2m; 0 drains immediately)")
 	timeoutSec := fs.Int("timeout", 0, "optional drain/idle wait timeout in seconds (0 waits until idle or cancelled)")
 	force := fs.Bool("force", false, "re-apply even if already on target version")
@@ -560,6 +635,7 @@ func runUpdateApplyCmd(ctx context.Context, args []string, cwd string, stdout, s
 			"channel":         strings.TrimSpace(*ch),
 			"proxy":           strings.TrimSpace(*proxy),
 			"localPath":       absFrom,
+			"fromPeer":        strings.TrimSpace(*fromPeer),
 			"idleSeconds":     idleSec,
 			"drainTimeoutSec": *timeoutSec,
 			"force":           *force,
@@ -691,6 +767,9 @@ func runUpdateApplyCmd(ctx context.Context, args []string, cwd string, stdout, s
 		}
 	}
 
+	if strings.TrimSpace(*fromPeer) != "" {
+		return errors.New("--from-peer requires a running Pebble hub")
+	}
 	mgr := newCLIUpdateManager(co, cwd)
 	st, err := mgr.ApplySync(ctx, update.ApplyOptions{
 		Version:   strings.TrimSpace(*version),

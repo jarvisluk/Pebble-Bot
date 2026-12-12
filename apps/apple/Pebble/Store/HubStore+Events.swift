@@ -610,7 +610,11 @@ extension HubStore {
                     guard let self, self.connSeq == seq else { return }
                     if let r: RoutinesResp = try? await self.callAPI("/api/bots/\(enc(bid))/routines"),
                        self.connSeq == seq {
-                        self.routines[bid] = r.routines ?? []
+                        self.routines[bid] = (r.routines ?? []).map { item in
+                            var copy = item
+                            if (copy.botId ?? "").isEmpty { copy.botId = bid }
+                            return copy
+                        }
                     }
                 }
             }

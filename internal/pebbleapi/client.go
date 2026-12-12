@@ -37,6 +37,7 @@ type Client struct {
 	hop                  int
 	taskID               string
 	taskKind             string
+	projectID            string
 	deviceID             string
 	rippleID             string
 	rippleAlias          string
@@ -94,6 +95,7 @@ func newClientResolved(resolved Options, explicitCoordApprove bool) *Client {
 		hop:                  hop,
 		taskID:               resolved.TaskID,
 		taskKind:             resolved.TaskKind,
+		projectID:            resolved.ProjectID,
 		deviceID:             resolved.DeviceID,
 		rippleID:             resolved.RippleID,
 		rippleAlias:          resolved.RippleAlias,

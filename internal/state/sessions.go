@@ -81,6 +81,10 @@ func switchSessionHarnessTx(tx *sql.Tx, existing SessionRecord, prevHarnessFallb
 		}
 		needsSave := !hasPrev ||
 			prevBinding.RuntimeSessionID != strings.TrimSpace(existing.RuntimeSessionID) ||
+			existing.LastContextTokens != prevBinding.LastContextTokens ||
+			existing.LastContextWindowTokens != prevBinding.LastContextWindowTokens ||
+			(existing.Provider != "" && existing.Provider != prevBinding.LastProvider) ||
+			(existing.Model != "" && existing.Model != prevBinding.LastModel) ||
 			(existing.LastCacheTouchAt != "" && existing.LastCacheTouchAt > prevBinding.LastCacheTouchAt)
 		if needsSave {
 			latestSeq, err := latestSessionMessageSeqTx(tx, existing.ID)
@@ -91,15 +95,26 @@ func switchSessionHarnessTx(tx *sql.Tx, existing SessionRecord, prevHarnessFallb
 			if hasPrev && prevBinding.LastSyncedSeq > seq {
 				seq = prevBinding.LastSyncedSeq
 			}
+			savedContextTokens := existing.LastContextTokens
+			if savedContextTokens == 0 && hasPrev {
+				savedContextTokens = prevBinding.LastContextTokens
+			}
+			savedWindowTokens := existing.LastContextWindowTokens
+			if savedWindowTokens == 0 && hasPrev {
+				savedWindowTokens = prevBinding.LastContextWindowTokens
+			}
 			if err := upsertHarnessBindingTx(tx, HarnessBinding{
-				OwnerKind:        HarnessBindingOwnerSession,
-				OwnerID:          existing.ID,
-				Harness:          outgoingHarness,
-				RuntimeSessionID: existing.RuntimeSessionID,
-				LastSyncedSeq:    seq,
-				LastModel:        nonEmpty(existing.Model, prevBinding.LastModel),
-				LastCacheTouchAt: nonEmpty(existing.LastCacheTouchAt, prevBinding.LastCacheTouchAt),
-				UpdatedAt:        now,
+				OwnerKind:               HarnessBindingOwnerSession,
+				OwnerID:                 existing.ID,
+				Harness:                 outgoingHarness,
+				RuntimeSessionID:        existing.RuntimeSessionID,
+				LastSyncedSeq:           seq,
+				LastProvider:            nonEmpty(existing.Provider, prevBinding.LastProvider),
+				LastModel:               nonEmpty(existing.Model, prevBinding.LastModel),
+				LastContextTokens:       savedContextTokens,
+				LastContextWindowTokens: savedWindowTokens,
+				LastCacheTouchAt:        nonEmpty(existing.LastCacheTouchAt, prevBinding.LastCacheTouchAt),
+				UpdatedAt:               now,
 			}); err != nil {
 				return SessionRecord{}, err
 			}
@@ -112,10 +127,16 @@ func switchSessionHarnessTx(tx *sql.Tx, existing SessionRecord, prevHarnessFallb
 	}
 	nextRuntime := ""
 	nextCacheTouch := ""
+	nextProvider := ""
+	nextContextTokens := 0
+	nextContextWindowTokens := 0
 	resolvedModel := nextModel
 	if hasIncoming {
 		nextRuntime = incoming.RuntimeSessionID
 		nextCacheTouch = incoming.LastCacheTouchAt
+		nextProvider = incoming.LastProvider
+		nextContextTokens = incoming.LastContextTokens
+		nextContextWindowTokens = incoming.LastContextWindowTokens
 		if resolvedModel == "" {
 			resolvedModel = incoming.LastModel
 		}
@@ -123,24 +144,24 @@ func switchSessionHarnessTx(tx *sql.Tx, existing SessionRecord, prevHarnessFallb
 
 	if _, err := tx.Exec(`
 		UPDATE sessions
-		SET harness = ?, provider = '', model = ?, runtime_session_id = ?,
+		SET harness = ?, provider = ?, model = ?, runtime_session_id = ?,
 		    last_cache_read_tokens = 0, last_cache_write_tokens = 0,
-		    last_context_tokens = 0, last_context_window_tokens = 0,
+		    last_context_tokens = ?, last_context_window_tokens = ?,
 		    last_cache_touch_at = ?
 		WHERE id = ?
-	`, nextHarness, resolvedModel, nextRuntime, nextCacheTouch, existing.ID); err != nil {
+	`, nextHarness, nextProvider, resolvedModel, nextRuntime, nextContextTokens, nextContextWindowTokens, nextCacheTouch, existing.ID); err != nil {
 		return SessionRecord{}, err
 	}
 
 	existing.Harness = nextHarness
-	existing.Provider = ""
+	existing.Provider = nextProvider
 	existing.Model = resolvedModel
 	existing.RuntimeSessionID = nextRuntime
 	existing.SessionID = nonEmpty(nextRuntime, existing.ID)
 	existing.LastCacheReadTokens = 0
 	existing.LastCacheWriteTokens = 0
-	existing.LastContextTokens = 0
-	existing.LastContextWindowTokens = 0
+	existing.LastContextTokens = nextContextTokens
+	existing.LastContextWindowTokens = nextContextWindowTokens
 	existing.LastCacheTouchAt = nextCacheTouch
 	return existing, nil
 }
@@ -215,19 +236,40 @@ func (s *Store) ClearSessionHarnessRuntime(sessionID, harness string) error {
 
 	if _, err := tx.Exec(`
 		UPDATE harness_bindings
-		SET runtime_session_id = '', last_synced_seq = 0, last_cache_touch_at = '', updated_at = ?
+		SET runtime_session_id = '', last_synced_seq = 0, last_provider = '',
+		    last_context_tokens = 0, last_context_window_tokens = 0,
+		    last_cache_touch_at = '', updated_at = ?
 		WHERE owner_kind = ? AND owner_id = ? AND harness = ?
 	`, now, HarnessBindingOwnerSession, sessionID, harness); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`
 		UPDATE sessions
-		SET runtime_session_id = '', last_cache_touch_at = ''
+		SET runtime_session_id = '', last_context_tokens = 0, last_context_window_tokens = 0, last_cache_touch_at = ''
 		WHERE id = ? AND harness = ?
 	`, sessionID, harness); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// InvalidateActiveSessionModelContext clears stale context-window and cache-touch
+// metadata when a bot's model changes mid-session, while preserving the last
+// actually executed provider, model, and context size for deterministic switch checks.
+func (s *Store) InvalidateActiveSessionModelContext(botID string) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`
+		UPDATE sessions
+		SET last_context_window_tokens = 0, last_cache_touch_at = ''
+		WHERE bot_id = ? AND status = 'active'
+	`, botID)
+	return err
 }
 
 func (s *Store) EnsureActiveSession(botID, harness, model string) (SessionRecord, error) {
@@ -257,9 +299,12 @@ func (s *Store) EnsureActiveSession(botID, harness, model string) (SessionRecord
 			}
 			return updated, nil
 		}
-		if (existing.Harness == "" && harness != "") || (model != "" && existing.Model != model) {
+		if (existing.Harness == "" && harness != "") || (existing.TurnCount == 0 && existing.RuntimeSessionID == "" && model != "" && existing.Model != model) {
 			nextHarness := nonEmpty(existing.Harness, harness)
-			nextModel := nonEmpty(model, existing.Model)
+			nextModel := existing.Model
+			if existing.TurnCount == 0 && existing.RuntimeSessionID == "" && model != "" {
+				nextModel = model
+			}
 			_, _ = tx.Exec(`UPDATE sessions SET harness = ?, model = ? WHERE id = ?`, nextHarness, nextModel, existing.ID)
 			existing.Harness = nextHarness
 			existing.Model = nextModel
@@ -411,6 +456,9 @@ func (s *Store) RecordTurnDetail(sessionID string, upd TurnRecordUpdate) (Sessio
 	nextRuntime := nonEmpty(upd.RuntimeSessionID, existing.RuntimeSessionID)
 	nextHarness := nonEmpty(upd.Harness, existing.Harness)
 	nextProvider := nonEmpty(upd.Provider, existing.Provider)
+	if upd.Provider == "" && upd.Model != "" && existing.Model != "" && upd.Model != existing.Model {
+		nextProvider = ""
+	}
 	nextModel := nonEmpty(upd.Model, existing.Model)
 	nextTitle := existing.Title
 	if nextTitle == "" && upd.PromptTitle != "" {
@@ -423,6 +471,8 @@ func (s *Store) RecordTurnDetail(sessionID string, upd TurnRecordUpdate) (Sessio
 	nextContextWindow := existing.LastContextWindowTokens
 	if upd.ContextWindowTokens > 0 {
 		nextContextWindow = upd.ContextWindowTokens
+	} else if upd.ClearContextWindow {
+		nextContextWindow = 0
 	}
 	nextCacheTouchAt := existing.LastCacheTouchAt
 	if upd.IncrementTurn {

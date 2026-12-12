@@ -136,7 +136,7 @@ func (h *CodexHarness) effectiveInitTimeout() time.Duration {
 	if h.initTimeout > 0 {
 		return h.initTimeout
 	}
-	return 15 * time.Second
+	return 30 * time.Second
 }
 
 func (h *CodexHarness) supportsAppServer(ctx context.Context, bin string) (bool, error) {

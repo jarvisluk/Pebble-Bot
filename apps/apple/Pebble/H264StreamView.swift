@@ -157,6 +157,8 @@ final class SampleBufferCanvasNSView: NSView {
         }
     }
     var onBlur: (() -> Void)?
+    var onReadOnlyTap: (() -> Void)?
+    var readOnlyLabel: String?
     var captureShortcuts: Bool = false
     var isInputActive: Bool = true {
         didSet {
@@ -218,6 +220,30 @@ final class SampleBufferCanvasNSView: NSView {
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { isInputActive && !isHidden && onInput != nil }
+
+    override func isAccessibilityElement() -> Bool {
+        !isHidden && !isInputActive && onReadOnlyTap != nil
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        (!isHidden && !isInputActive && onReadOnlyTap != nil) ? .button : super.accessibilityRole()
+    }
+
+    override func accessibilityLabel() -> String? {
+        (!isHidden && !isInputActive && onReadOnlyTap != nil) ? (readOnlyLabel ?? "View only") : super.accessibilityLabel()
+    }
+
+    override func accessibilityIdentifier() -> String {
+        (!isHidden && !isInputActive && onReadOnlyTap != nil) ? "desktop-readonly-canvas" : super.accessibilityIdentifier()
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard !isHidden, !isInputActive, let tap = onReadOnlyTap else {
+            return super.accessibilityPerformPress()
+        }
+        tap()
+        return true
+    }
 
     override func layout() {
         super.layout()
@@ -305,7 +331,11 @@ final class SampleBufferCanvasNSView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard isInputActive, !isHidden else { return }
+        guard !isHidden else { return }
+        if !isInputActive {
+            onReadOnlyTap?()
+            return
+        }
         window?.makeFirstResponder(self)
         guard let pt = mapped(event, clamp: false) else { return }
         heldButtons.insert("left")
@@ -331,7 +361,11 @@ final class SampleBufferCanvasNSView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        guard isInputActive, !isHidden else { return }
+        guard !isHidden else { return }
+        if !isInputActive {
+            onReadOnlyTap?()
+            return
+        }
         window?.makeFirstResponder(self)
         guard let pt = mapped(event, clamp: false) else { return }
         heldButtons.insert("right")
@@ -545,6 +579,8 @@ struct H264DisplayView: NSViewRepresentable {
     var mapPoint: ((CGPoint, CGSize, Bool) -> DesktopMappedPoint?)? = nil
     var onInput: (([String: Any]) -> Void)? = nil
     var onBlur: (() -> Void)? = nil
+    var onReadOnlyTap: (() -> Void)? = nil
+    var readOnlyLabel: String? = nil
 
     final class Coordinator {
         weak var controller: H264StreamController?
@@ -560,6 +596,8 @@ struct H264DisplayView: NSViewRepresentable {
         v.mapPoint = mapPoint
         v.onInput = onInput
         v.onBlur = onBlur
+        v.onReadOnlyTap = onReadOnlyTap
+        v.readOnlyLabel = readOnlyLabel
         v.captureShortcuts = captureShortcuts
         v.isHidden = !isActive
         v.isInputActive = isActive && (onInput != nil)
@@ -575,6 +613,8 @@ struct H264DisplayView: NSViewRepresentable {
         nsView.mapPoint = mapPoint
         nsView.onInput = onInput
         nsView.onBlur = onBlur
+        nsView.onReadOnlyTap = onReadOnlyTap
+        nsView.readOnlyLabel = readOnlyLabel
         nsView.captureShortcuts = captureShortcuts
         nsView.isHidden = !isActive
         nsView.isInputActive = isActive && (onInput != nil)
@@ -2258,6 +2298,7 @@ final class DesktopStreamHub {
         var codec: String
         var preset: String
         var isV2: Bool
+        var viewOnly: Bool = false
         var trackFPS: Bool
         var reconnectGen: Int = 0
     }
@@ -2267,6 +2308,7 @@ final class DesktopStreamHub {
     @ObservationIgnored private var activeCodec = ""
     @ObservationIgnored private var activePreset = ""
     @ObservationIgnored private var activeIsV2 = false
+    @ObservationIgnored private var activeViewOnly = false
     @ObservationIgnored private var activeBaseURL = ""
     @ObservationIgnored private var activeAuthToken = ""
     @ObservationIgnored private var activeReconnectGen = 0
@@ -2279,6 +2321,7 @@ final class DesktopStreamHub {
         codec: String,
         preset: String,
         isV2: Bool = false,
+        viewOnly: Bool = false,
         trackFPS: Bool,
         reconnectGen: Int = 0,
         attemptId: Int = 0,
@@ -2292,6 +2335,7 @@ final class DesktopStreamHub {
             codec: codec,
             preset: preset,
             isV2: isV2,
+            viewOnly: viewOnly,
             trackFPS: trackFPS,
             reconnectGen: reconnectGen
         )
@@ -2331,6 +2375,7 @@ final class DesktopStreamHub {
         activeCodec = ""
         activePreset = ""
         activeIsV2 = false
+        activeViewOnly = false
         activeBaseURL = ""
         activeAuthToken = ""
         activeReconnectGen = 0
@@ -2375,6 +2420,7 @@ final class DesktopStreamHub {
             && activeTarget == win.target
             && activeCodec == win.codec
             && activeIsV2 == win.isV2
+            && activeViewOnly == win.viewOnly
             && activeBaseURL == hub.baseURL
             && activeAuthToken == hub.authToken
             && activeReconnectGen == win.reconnectGen
@@ -2390,10 +2436,10 @@ final class DesktopStreamHub {
 
         let req: URLRequest?
         if win.isV2 {
-            req = hub.makeDesktopV2VideoWSRequest(target: win.target, preset: win.preset, codec: win.codec)
+            req = hub.makeDesktopV2VideoWSRequest(target: win.target, preset: win.preset, codec: win.codec, viewOnly: win.viewOnly)
         } else {
             let reqPreset = win.preset == "auto" ? nil : win.preset
-            req = hub.makeDesktopWSRequest(target: win.target, preset: reqPreset, codec: win.codec)
+            req = hub.makeDesktopWSRequest(target: win.target, preset: reqPreset, codec: win.codec, viewOnly: win.viewOnly)
         }
         guard let req else {
             stopVideoOnly(clearImage: !preserveDisplayedFrame)
@@ -2403,6 +2449,7 @@ final class DesktopStreamHub {
         activeCodec = win.codec
         activePreset = win.preset
         activeIsV2 = win.isV2
+        activeViewOnly = win.viewOnly
         activeBaseURL = hub.baseURL
         activeAuthToken = hub.authToken
         activeReconnectGen = win.reconnectGen
@@ -2452,6 +2499,7 @@ private func parseAnnexBNALURanges(_ data: Data) -> [Range<Data.Index>] {
 struct HubDesktopStageSurface: View {
     let controller: H264StreamController
     var isActive: Bool = true
+    var readOnly: Bool = false
     var captureShortcuts: Bool = false
     let isFramePolling: Bool
     let fallbackImage: PlatformImage?
@@ -2459,6 +2507,8 @@ struct HubDesktopStageSurface: View {
     let mapPoint: (CGPoint, CGSize, Bool) -> DesktopMappedPoint?
     let onInput: ([String: Any]) -> Void
     var onBlur: (() -> Void)? = nil
+    var onReadOnlyTap: (() -> Void)? = nil
+    var readOnlyLabel: String? = nil
 
     @State private var pressStart = Date()
     @State private var isDragging = false
@@ -2478,10 +2528,12 @@ struct HubDesktopStageSurface: View {
             H264DisplayView(
                 controller: controller,
                 isActive: isActive,
-                captureShortcuts: captureShortcuts,
-                mapPoint: mapPoint,
-                onInput: onInput,
-                onBlur: onBlur
+                captureShortcuts: captureShortcuts && !readOnly,
+                mapPoint: readOnly ? nil : mapPoint,
+                onInput: readOnly ? nil : onInput,
+                onBlur: readOnly ? nil : onBlur,
+                onReadOnlyTap: readOnly ? onReadOnlyTap : nil,
+                readOnlyLabel: readOnly ? readOnlyLabel : nil
             )
             #else
             H264DisplayView(controller: controller)
@@ -2498,6 +2550,7 @@ struct HubDesktopStageSurface: View {
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { v in
+                    guard !readOnly else { return }
                     if v.translation == .zero {
                         pressStart = Date()
                         isDragging = false
@@ -2531,6 +2584,10 @@ struct HubDesktopStageSurface: View {
                     }
                 }
                 .onEnded { v in
+                    if readOnly {
+                        onReadOnlyTap?()
+                        return
+                    }
                     if isDragging {
                         isDragging = false
                         let endPt = mapPoint(v.location, boxSize, true) ?? lastDragPoint

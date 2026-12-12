@@ -110,17 +110,21 @@ func (p *agyACPProc) setModel(ctx context.Context, modelID string) error {
 	if modelID == "" || p.appliedModel == modelID {
 		return nil
 	}
-	mCtx, mCancel := context.WithTimeout(ctx, acpControlRPCTimeout)
+	timeout := p.effectiveControlRPCTimeout()
+	mCtx, mCancel := context.WithTimeout(ctx, timeout)
 	_, mErr := p.call(mCtx, "session/set_model", map[string]any{
 		"sessionId": p.sessionID,
 		"modelId":   modelID,
 	}, nil)
 	mCancel()
 	if mErr != nil {
-		if ctx.Err() != nil || errors.Is(mErr, context.DeadlineExceeded) || !p.alive() {
+		if errors.Is(mErr, context.DeadlineExceeded) && ctx.Err() == nil {
+			return formatACPTimeoutError(p.logPrefix, "session/set_model", timeout, p.stderrDetail(), mErr)
+		}
+		if ctx.Err() != nil || !p.alive() {
 			return mErr
 		}
-		cCtx, cCancel := context.WithTimeout(ctx, acpControlRPCTimeout)
+		cCtx, cCancel := context.WithTimeout(ctx, timeout)
 		_, cErr := p.call(cCtx, "session/set_config_option", map[string]any{
 			"sessionId": p.sessionID,
 			"configId":  "model",
@@ -128,7 +132,10 @@ func (p *agyACPProc) setModel(ctx context.Context, modelID string) error {
 		}, nil)
 		cCancel()
 		if cErr != nil {
-			if ctx.Err() != nil || errors.Is(cErr, context.DeadlineExceeded) || !p.alive() {
+			if errors.Is(cErr, context.DeadlineExceeded) && ctx.Err() == nil {
+				return formatACPTimeoutError(p.logPrefix, "session/set_config_option", timeout, p.stderrDetail(), cErr)
+			}
+			if ctx.Err() != nil || !p.alive() {
 				return cErr
 			}
 			mUnsupported := isACPMethodUnsupported(mErr)

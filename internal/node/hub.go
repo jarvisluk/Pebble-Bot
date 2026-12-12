@@ -18,6 +18,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/update"
 )
 
 const (
@@ -258,30 +259,36 @@ func equalNodeHarnesses(a, b []NodeHarnessInfo) bool {
 }
 
 type NodeInfo struct {
-	ID                string            `json:"id"`
-	Name              string            `json:"name"`
-	OS                string            `json:"os"`
-	Arch              string            `json:"arch"`
-	Hostname          string            `json:"hostname"`
-	HomeDir           string            `json:"homeDir,omitempty"`
-	PriorityTier      string            `json:"priorityTier,omitempty"`
-	PriorityWeight    int               `json:"priorityWeight,omitempty"`
-	ActiveTaskCount   int               `json:"activeTaskCount,omitempty"`
-	OnBattery         bool              `json:"onBattery,omitempty"`
-	RTTMs             int               `json:"rttMs,omitempty"`
-	Permissions       []string          `json:"permissions"`
-	ProtocolVersion   int               `json:"protocolVersion"`
-	Capabilities      []string          `json:"capabilities,omitempty"`
-	Version           string            `json:"version,omitempty"`
-	Connected         bool              `json:"connected"`
-	Reconnecting      bool              `json:"reconnecting,omitempty"`
-	Transport         string            `json:"transport,omitempty"`
-	LastSeenAt        string            `json:"lastSeenAt,omitempty"`
-	Harnesses         []NodeHarnessInfo `json:"harnesses,omitempty"`
-	HarnessesProbed   bool              `json:"harnessesProbed,omitempty"`
-	Workspaces        []NodeWorkspace   `json:"workspaces,omitempty"`
-	MaxPermissionMode string            `json:"maxPermissionMode,omitempty"`
-	ActiveTaskIDs     []string          `json:"activeTaskIds,omitempty"`
+	ID                  string            `json:"id"`
+	Name                string            `json:"name"`
+	OS                  string            `json:"os"`
+	Arch                string            `json:"arch"`
+	Hostname            string            `json:"hostname"`
+	HomeDir             string            `json:"homeDir,omitempty"`
+	PriorityTier        string            `json:"priorityTier,omitempty"`
+	PriorityWeight      int               `json:"priorityWeight,omitempty"`
+	ActiveTaskCount     int               `json:"activeTaskCount,omitempty"`
+	OnBattery           bool              `json:"onBattery,omitempty"`
+	RTTMs               int               `json:"rttMs,omitempty"`
+	Permissions         []string          `json:"permissions"`
+	ProtocolVersion     int               `json:"protocolVersion"`
+	Capabilities        []string          `json:"capabilities,omitempty"`
+	Version             string            `json:"version,omitempty"`
+	InstallKind         string            `json:"installKind,omitempty"`
+	SelfUpdateSupported bool              `json:"selfUpdateSupported,omitempty"`
+	UpdateState         string            `json:"updateState,omitempty"`
+	CompatStatus        string            `json:"compatStatus,omitempty"`
+	CompatReason        string            `json:"compatReason,omitempty"`
+	RequiredVersion     string            `json:"requiredVersion,omitempty"`
+	Connected           bool              `json:"connected"`
+	Reconnecting        bool              `json:"reconnecting,omitempty"`
+	Transport           string            `json:"transport,omitempty"`
+	LastSeenAt          string            `json:"lastSeenAt,omitempty"`
+	Harnesses           []NodeHarnessInfo `json:"harnesses,omitempty"`
+	HarnessesProbed     bool              `json:"harnessesProbed,omitempty"`
+	Workspaces          []NodeWorkspace   `json:"workspaces,omitempty"`
+	MaxPermissionMode   string            `json:"maxPermissionMode,omitempty"`
+	ActiveTaskIDs       []string          `json:"activeTaskIds,omitempty"`
 }
 
 func (n NodeInfo) HasCapability(capName string) bool {
@@ -289,28 +296,37 @@ func (n NodeInfo) HasCapability(capName string) bool {
 }
 
 func (n NodeInfo) IsOutdated() bool {
-	return protocol.NormalizeProtocol(n.ProtocolVersion) < protocol.CurrentProtocol
+	return protocol.NormalizeProtocol(n.ProtocolVersion) < protocol.CurrentProtocol ||
+		n.CompatStatus == protocol.CompatOutdated ||
+		n.CompatStatus == protocol.CompatIncompatible
+}
+
+func (n NodeInfo) IsIncompatible() bool {
+	return n.CompatStatus == protocol.CompatIncompatible
 }
 
 type PollRequest struct {
-	ID                string            `json:"id"`
-	Name              string            `json:"name,omitempty"`
-	OS                string            `json:"os,omitempty"`
-	Arch              string            `json:"arch,omitempty"`
-	Hostname          string            `json:"hostname,omitempty"`
-	HomeDir           string            `json:"homeDir,omitempty"`
-	PriorityTier      string            `json:"priorityTier,omitempty"`
-	PriorityWeight    int               `json:"priorityWeight,omitempty"`
-	ActiveTaskCount   int               `json:"activeTaskCount,omitempty"`
-	OnBattery         bool              `json:"onBattery,omitempty"`
-	Permissions       []string          `json:"permissions,omitempty"`
-	ProtocolVersion   int               `json:"protocolVersion,omitempty"`
-	Capabilities      []string          `json:"capabilities,omitempty"`
-	Version           string            `json:"version,omitempty"`
-	Harnesses         []NodeHarnessInfo `json:"harnesses,omitempty"`
-	HarnessesProbed   bool              `json:"harnessesProbed,omitempty"`
-	Workspaces        []NodeWorkspace   `json:"workspaces,omitempty"`
-	MaxPermissionMode string            `json:"maxPermissionMode,omitempty"`
+	ID                  string            `json:"id"`
+	Name                string            `json:"name,omitempty"`
+	OS                  string            `json:"os,omitempty"`
+	Arch                string            `json:"arch,omitempty"`
+	Hostname            string            `json:"hostname,omitempty"`
+	HomeDir             string            `json:"homeDir,omitempty"`
+	PriorityTier        string            `json:"priorityTier,omitempty"`
+	PriorityWeight      int               `json:"priorityWeight,omitempty"`
+	ActiveTaskCount     int               `json:"activeTaskCount,omitempty"`
+	OnBattery           bool              `json:"onBattery,omitempty"`
+	Permissions         []string          `json:"permissions,omitempty"`
+	ProtocolVersion     int               `json:"protocolVersion,omitempty"`
+	Capabilities        []string          `json:"capabilities,omitempty"`
+	Version             string            `json:"version,omitempty"`
+	InstallKind         string            `json:"installKind,omitempty"`
+	SelfUpdateSupported bool              `json:"selfUpdateSupported,omitempty"`
+	UpdateState         string            `json:"updateState,omitempty"`
+	Harnesses           []NodeHarnessInfo `json:"harnesses,omitempty"`
+	HarnessesProbed     bool              `json:"harnessesProbed,omitempty"`
+	Workspaces          []NodeWorkspace   `json:"workspaces,omitempty"`
+	MaxPermissionMode   string            `json:"maxPermissionMode,omitempty"`
 }
 
 type Command struct {
@@ -399,6 +415,7 @@ type Registry struct {
 	maxIdleAgentTasks     int
 	disconnectGracePeriod time.Duration
 	hooks                 NodeLifecycleHooks
+	updateOfferFn         func() NodeUpdateOffer
 	onChange              func()
 }
 
@@ -499,6 +516,31 @@ func (r *Registry) SetLifecycleHooks(hooks NodeLifecycleHooks) {
 	r.mu.Lock()
 	r.hooks = hooks
 	r.mu.Unlock()
+}
+
+func (r *Registry) SetUpdateOfferProvider(fn func() NodeUpdateOffer) {
+	r.mu.Lock()
+	r.updateOfferFn = fn
+	r.mu.Unlock()
+}
+
+func (r *Registry) currentUpdateOffer() NodeUpdateOffer {
+	r.mu.Lock()
+	fn := r.updateOfferFn
+	r.mu.Unlock()
+	if fn != nil {
+		return fn()
+	}
+	target := update.DetectInstallTarget("")
+	return NodeUpdateOffer{
+		Version:             protocol.AppVersion,
+		Commit:              protocol.BuildCommit,
+		OS:                  runtime.GOOS,
+		Arch:                runtime.GOARCH,
+		InstallKind:         target.Kind,
+		MinNodeVersion:      protocol.MinNodeVersion,
+		SelfBundleAvailable: target.Supported,
+	}
 }
 
 func (r *Registry) notify() {
@@ -617,6 +659,7 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 	if reportedActive < 0 {
 		reportedActive = 0
 	}
+	compat := protocol.EvaluateNodeCompat(ver, protocol.AppVersion, protocol.MinNodeVersion)
 	wasConnected := isConnectedLocked(e, now)
 	changed := !ok || !wasConnected ||
 		e.info.Name != name ||
@@ -629,6 +672,12 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 		e.info.OnBattery != req.OnBattery ||
 		e.info.ProtocolVersion != proto ||
 		e.info.Version != ver ||
+		e.info.InstallKind != strings.TrimSpace(req.InstallKind) ||
+		e.info.SelfUpdateSupported != req.SelfUpdateSupported ||
+		e.info.UpdateState != strings.TrimSpace(req.UpdateState) ||
+		e.info.CompatStatus != compat.Status ||
+		e.info.CompatReason != compat.Reason ||
+		e.info.RequiredVersion != compat.RequiredVersion ||
 		e.info.MaxPermissionMode != maxPerm ||
 		!slices.Equal(e.info.Capabilities, caps) ||
 		!slices.Equal(e.info.Permissions, perms) ||
@@ -647,24 +696,30 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 	e.transport = "poll"
 	e.reportedActiveTasks = reportedActive
 	e.info = NodeInfo{
-		ID:                id,
-		Name:              name,
-		OS:                req.OS,
-		Arch:              req.Arch,
-		Hostname:          req.Hostname,
-		HomeDir:           req.HomeDir,
-		PriorityTier:      prioTier,
-		PriorityWeight:    prioWeight,
-		ActiveTaskCount:   reportedActive,
-		OnBattery:         req.OnBattery,
-		Permissions:       perms,
-		ProtocolVersion:   proto,
-		Capabilities:      caps,
-		Version:           ver,
-		Harnesses:         append([]NodeHarnessInfo(nil), req.Harnesses...),
-		HarnessesProbed:   req.HarnessesProbed,
-		Workspaces:        cloneNodeWorkspaces(req.Workspaces),
-		MaxPermissionMode: maxPerm,
+		ID:                  id,
+		Name:                name,
+		OS:                  req.OS,
+		Arch:                req.Arch,
+		Hostname:            req.Hostname,
+		HomeDir:             req.HomeDir,
+		PriorityTier:        prioTier,
+		PriorityWeight:      prioWeight,
+		ActiveTaskCount:     reportedActive,
+		OnBattery:           req.OnBattery,
+		Permissions:         perms,
+		ProtocolVersion:     proto,
+		Capabilities:        caps,
+		Version:             ver,
+		InstallKind:         strings.TrimSpace(req.InstallKind),
+		SelfUpdateSupported: req.SelfUpdateSupported,
+		UpdateState:         strings.TrimSpace(req.UpdateState),
+		CompatStatus:        compat.Status,
+		CompatReason:        compat.Reason,
+		RequiredVersion:     compat.RequiredVersion,
+		Harnesses:           append([]NodeHarnessInfo(nil), req.Harnesses...),
+		HarnessesProbed:     req.HarnessesProbed,
+		Workspaces:          cloneNodeWorkspaces(req.Workspaces),
+		MaxPermissionMode:   maxPerm,
 	}
 	e.connected = true
 	e.lastSeen = now
@@ -866,6 +921,21 @@ func (r *Registry) Call(ctx context.Context, nodeID, action string, args any, ti
 	targetID, e, err := r.resolveConnectedNodeLocked(nodeID, "")
 	if err != nil {
 		return nil, targetID, err
+	}
+	if e.info.IsIncompatible() {
+		ver := e.info.Version
+		minVer := e.info.RequiredVersion
+		if minVer == "" {
+			minVer = protocol.MinNodeVersion
+		}
+		r.mu.Unlock()
+		return nil, targetID, &protocol.UpgradeError{
+			Code:           protocol.ErrCodeNodeVersionTooOld,
+			Message:        fmt.Sprintf("node %q version %s is too old; minimum required node version is %s", targetID, ver, minVer),
+			MinVersion:     minVer,
+			CurrentVersion: ver,
+			ServerVersion:  protocol.AppVersion,
+		}
 	}
 	reqPerm, permErr := RequiredPermForCallOnOS(action, rawArgs, e.info.OS)
 	if permErr != nil {

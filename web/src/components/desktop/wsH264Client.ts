@@ -99,6 +99,7 @@ export interface DesktopV2VideoWsOpts {
   target: string;
   codec: 'hevc' | 'h264' | 'jpeg';
   preset?: string;
+  viewOnly?: boolean;
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
   frameRef: React.MutableRefObject<DesktopFrame | null>;
   wsRef: React.MutableRefObject<WebSocket | null>;
@@ -146,6 +147,7 @@ export function connectDesktopV2VideoWs(
     target,
     codec,
     preset = 'auto',
+    viewOnly = false,
     canvasRef,
     frameRef,
     wsRef,
@@ -167,10 +169,11 @@ export function connectDesktopV2VideoWs(
   } = opts;
 
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const viewOnlyQs = viewOnly ? '&viewOnly=1' : '';
   const wsURL = withProtocolQuery(
     `${proto}//${window.location.host}/api/desktop/v2/video/ws?target=${encodeURIComponent(
       target
-    )}&codec=${encodeURIComponent(codec)}&preset=${encodeURIComponent(preset)}`
+    )}&codec=${encodeURIComponent(codec)}&preset=${encodeURIComponent(preset)}${viewOnlyQs}`
   );
 
   const ws = new WebSocket(wsURL);
@@ -757,6 +760,7 @@ export interface DesktopV1VideoWsOpts {
   attemptId: number;
   target: string;
   codec: 'hevc' | 'h264';
+  viewOnly?: boolean;
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
   frameRef: React.MutableRefObject<DesktopFrame | null>;
   wsRef: React.MutableRefObject<WebSocket | null>;
@@ -792,6 +796,7 @@ export function connectDesktopV1VideoWs(
     attemptId,
     target,
     codec,
+    viewOnly = false,
     canvasRef,
     frameRef,
     wsRef,
@@ -811,10 +816,11 @@ export function connectDesktopV1VideoWs(
   } = opts;
 
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const viewOnlyQs = viewOnly ? '&viewOnly=1' : '';
   const wsURL = withProtocolQuery(
     `${proto}//${window.location.host}/api/desktop/stream/ws?target=${encodeURIComponent(
       target
-    )}&codec=${encodeURIComponent(codec)}`
+    )}&codec=${encodeURIComponent(codec)}${viewOnlyQs}`
   );
 
   const ws = new WebSocket(wsURL);

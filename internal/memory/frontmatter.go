@@ -12,6 +12,7 @@ type Frontmatter struct {
 	ID            string
 	Scope         string
 	BotID         string
+	ProjectID     string
 	Kind          string
 	Title         string
 	Status        string
@@ -88,6 +89,8 @@ func parseFrontmatterBlock(block string) Frontmatter {
 			fm.Scope = parseYAMLScalar(rawVal)
 		case "bot_id", "botid":
 			fm.BotID = parseYAMLScalar(rawVal)
+		case "project_id", "projectid":
+			fm.ProjectID = parseYAMLScalar(rawVal)
 		case "kind":
 			fm.Kind = parseYAMLScalar(rawVal)
 		case "title":
@@ -139,6 +142,9 @@ func RenderMarkdownItem(fm Frontmatter, body string) string {
 	writeYAMLField(&b, "scope", fm.Scope)
 	if fm.BotID != "" {
 		writeYAMLField(&b, "bot_id", fm.BotID)
+	}
+	if fm.ProjectID != "" {
+		writeYAMLField(&b, "project_id", fm.ProjectID)
 	}
 	writeYAMLField(&b, "kind", NormalizeKind(fm.Kind))
 	writeYAMLField(&b, "title", fm.Title)

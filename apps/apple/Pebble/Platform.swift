@@ -1575,6 +1575,43 @@ var platformSupportsCaptureShortcuts: Bool {
     #endif
 }
 
+var platformDesktopClientName: String {
+    #if os(macOS)
+    return "macos"
+    #else
+    return "ios"
+    #endif
+}
+
+var platformCanHostLocalDesktop: Bool {
+    #if os(macOS)
+    return true
+    #else
+    return false
+    #endif
+}
+
+final class PlatformDesktopIdentityStore: @unchecked Sendable {
+    static let shared = PlatformDesktopIdentityStore()
+    private let lock = NSLock()
+    private var _hostId = ""
+    private var _nodeId = ""
+
+    func update(hostId: String, nodeId: String) {
+        lock.lock()
+        _hostId = hostId.trimmingCharacters(in: .whitespacesAndNewlines)
+        _nodeId = nodeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        lock.unlock()
+    }
+
+    func snapshot() -> (hostId: String, nodeId: String) {
+        lock.lock()
+        let pair = (_hostId, _nodeId)
+        lock.unlock()
+        return pair
+    }
+}
+
 @MainActor
 func platformOpenDesktopPrivacySettings(permission: String, hub: HubStore, target: String) {
     Task {

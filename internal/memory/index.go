@@ -75,27 +75,30 @@ func racyMtimeWindow() time.Duration {
 }
 
 type diskFileMeta struct {
-	absPath string
-	relPath string
-	scope   string
-	botID   string
-	docType string
-	mtime   int64
-	size    int64
+	absPath   string
+	relPath   string
+	scope     string
+	botID     string
+	projectID string
+	docType   string
+	mtime     int64
+	size      int64
 }
 
 type existingDocState struct {
-	docID string
-	scope string
-	botID string
-	mtime int64
-	size  int64
-	sha   string
+	docID     string
+	scope     string
+	botID     string
+	projectID string
+	mtime     int64
+	size      int64
+	sha       string
 }
 
 type docOwner struct {
-	scope string
-	botID string
+	scope     string
+	botID     string
+	projectID string
 }
 
 type parsedDoc struct {
@@ -103,6 +106,7 @@ type parsedDoc struct {
 	relPath       string
 	scope         string
 	botID         string
+	projectID     string
 	docType       string
 	kind          string
 	title         string
@@ -188,7 +192,7 @@ func (s *Store) syncFromDiskLocked(ctx context.Context) (SyncStats, error) {
 	claimedOwners := make(map[string]docOwner, len(existing))
 	for relPath, prev := range existing {
 		if presentPaths[relPath] {
-			claimedOwners[prev.docID] = docOwner{scope: prev.scope, botID: prev.botID}
+			claimedOwners[prev.docID] = docOwner{scope: prev.scope, botID: prev.botID, projectID: prev.projectID}
 		}
 	}
 
@@ -200,7 +204,7 @@ func (s *Store) syncFromDiskLocked(ctx context.Context) (SyncStats, error) {
 		}
 		seen[f.relPath] = true
 		prev, hasPrev := existing[f.relPath]
-		if hasPrev && prev.mtime == f.mtime && prev.size == f.size && prev.scope == f.scope && prev.botID == f.botID {
+		if hasPrev && prev.mtime == f.mtime && prev.size == f.size && prev.scope == f.scope && prev.botID == f.botID && prev.projectID == f.projectID {
 			seenDocIDs[prev.docID] = true
 			stats.Unchanged++
 			continue
@@ -216,7 +220,7 @@ func (s *Store) syncFromDiskLocked(ctx context.Context) (SyncStats, error) {
 			return stats, readErr
 		}
 		sum := sha256Hex(rawBytes)
-		if hasPrev && prev.sha == sum && prev.scope == f.scope && prev.botID == f.botID {
+		if hasPrev && prev.sha == sum && prev.scope == f.scope && prev.botID == f.botID && prev.projectID == f.projectID {
 			if _, err := s.db.ExecContext(ctx, `UPDATE memory_docs SET mtime_unix = ?, size = ? WHERE doc_id = ?`, f.mtime, f.size, prev.docID); err != nil {
 				return stats, err
 			}
@@ -226,7 +230,7 @@ func (s *Store) syncFromDiskLocked(ctx context.Context) (SyncStats, error) {
 		}
 
 		doc := parseDiskDoc(f, string(rawBytes), sum)
-		owner := docOwner{scope: doc.scope, botID: doc.botID}
+		owner := docOwner{scope: doc.scope, botID: doc.botID, projectID: doc.projectID}
 		if existingOwner, ok := claimedOwners[doc.docID]; ok && existingOwner != owner {
 			delete(seen, f.relPath)
 			continue
@@ -297,7 +301,7 @@ func (s *Store) reindexAtomicLocked(ctx context.Context) (SyncStats, error) {
 	prevOwnerByDocID := make(map[string]docOwner, len(existing))
 	for relPath, prev := range existing {
 		if presentPaths[relPath] {
-			prevOwnerByDocID[prev.docID] = docOwner{scope: prev.scope, botID: prev.botID}
+			prevOwnerByDocID[prev.docID] = docOwner{scope: prev.scope, botID: prev.botID, projectID: prev.projectID}
 		}
 	}
 
@@ -322,8 +326,8 @@ func (s *Store) reindexAtomicLocked(ctx context.Context) (SyncStats, error) {
 		}
 		aPrev, aHas := prevOwnerByDocID[a.docID]
 		bPrev, bHas := prevOwnerByDocID[b.docID]
-		aOwned := aHas && aPrev == (docOwner{scope: a.scope, botID: a.botID})
-		bOwned := bHas && bPrev == (docOwner{scope: b.scope, botID: b.botID})
+		aOwned := aHas && aPrev == (docOwner{scope: a.scope, botID: a.botID, projectID: a.projectID})
+		bOwned := bHas && bPrev == (docOwner{scope: b.scope, botID: b.botID, projectID: b.projectID})
 		if aOwned != bOwned {
 			return aOwned
 		}
@@ -503,37 +507,18 @@ func (s *Store) discoverMemoryFilesWithDirs() ([]diskFileMeta, *diskSyncSnapshot
 
 	var out []diskFileMeta
 	var trackedFiles []trackedFile
-	for _, ent := range entries {
-		if !ent.IsDir() || strings.HasPrefix(ent.Name(), ".") {
-			continue
-		}
-		name := ent.Name()
-		wsPath := filepath.Join(s.workspacesDir, name)
-		if wsInfo, wsErr := ent.Info(); wsErr == nil && wsInfo.IsDir() {
-			wsMtime := wsInfo.ModTime().UnixNano()
-			checkRacy(wsMtime)
-			dirs = append(dirs, trackedDir{absPath: wsPath, mtimeNano: wsMtime})
-		}
 
-		memDir := filepath.Join(wsPath, "memory")
+	scanMemDir := func(ownerRelSlash, memDir, expectedMemDir, scope, botID, projectID string) {
 		memLInfo, lMemErr := os.Lstat(memDir)
 		if lMemErr != nil || !memLInfo.IsDir() {
-			continue
+			return
 		}
-		expectedMemDir := filepath.Join(rootResolved, name, "memory")
 		if memRes, mErr := filepath.EvalSymlinks(memDir); mErr != nil || filepath.Clean(memRes) != expectedMemDir {
-			continue
+			return
 		}
 		memMtime := memLInfo.ModTime().UnixNano()
 		checkRacy(memMtime)
 		dirs = append(dirs, trackedDir{absPath: memDir, mtimeNano: memMtime})
-
-		scope := ScopeBot
-		botID := name
-		if name == "_shared" {
-			scope = ScopeGlobal
-			botID = ""
-		}
 
 		idxPath := filepath.Join(memDir, "MEMORY.md")
 		if linfo, lerr := os.Lstat(idxPath); lerr == nil {
@@ -553,13 +538,14 @@ func (s *Store) discoverMemoryFilesWithDirs() ([]diskFileMeta, *diskSyncSnapshot
 					size := info.Size()
 					checkRacy(mtime)
 					out = append(out, diskFileMeta{
-						absPath: idxPath,
-						relPath: filepath.ToSlash(filepath.Join(name, "memory", "MEMORY.md")),
-						scope:   scope,
-						botID:   botID,
-						docType: DocTypeIndex,
-						mtime:   mtime,
-						size:    size,
+						absPath:   idxPath,
+						relPath:   ownerRelSlash + "/memory/MEMORY.md",
+						scope:     scope,
+						botID:     botID,
+						projectID: projectID,
+						docType:   DocTypeIndex,
+						mtime:     mtime,
+						size:      size,
 					})
 					trackedFiles = append(trackedFiles, trackedFile{
 						absPath:   idxPath,
@@ -610,13 +596,14 @@ func (s *Store) discoverMemoryFilesWithDirs() ([]diskFileMeta, *diskSyncSnapshot
 					size := info.Size()
 					checkRacy(mtime)
 					out = append(out, diskFileMeta{
-						absPath: fullPath,
-						relPath: filepath.ToSlash(filepath.Join(name, "memory", spec.sub, entName)),
-						scope:   scope,
-						botID:   botID,
-						docType: spec.docType,
-						mtime:   mtime,
-						size:    size,
+						absPath:   fullPath,
+						relPath:   ownerRelSlash + "/memory/" + spec.sub + "/" + entName,
+						scope:     scope,
+						botID:     botID,
+						projectID: projectID,
+						docType:   spec.docType,
+						mtime:     mtime,
+						size:      size,
 					})
 					trackedFiles = append(trackedFiles, trackedFile{
 						absPath:   fullPath,
@@ -634,19 +621,68 @@ func (s *Store) discoverMemoryFilesWithDirs() ([]diskFileMeta, *diskSyncSnapshot
 				size := info.Size()
 				checkRacy(mtime)
 				out = append(out, diskFileMeta{
-					absPath: fullPath,
-					relPath: filepath.ToSlash(filepath.Join(name, "memory", spec.sub, entName)),
-					scope:   scope,
-					botID:   botID,
-					docType: spec.docType,
-					mtime:   mtime,
-					size:    size,
+					absPath:   fullPath,
+					relPath:   ownerRelSlash + "/memory/" + spec.sub + "/" + entName,
+					scope:     scope,
+					botID:     botID,
+					projectID: projectID,
+					docType:   spec.docType,
+					mtime:     mtime,
+					size:      size,
 				})
 				trackedFiles = append(trackedFiles, trackedFile{
 					absPath:   fullPath,
 					mtimeNano: mtime,
 					size:      size,
 				})
+			}
+		}
+	}
+
+	for _, ent := range entries {
+		if !ent.IsDir() || strings.HasPrefix(ent.Name(), ".") {
+			continue
+		}
+		name := ent.Name()
+		wsPath := filepath.Join(s.workspacesDir, name)
+		if wsInfo, wsErr := ent.Info(); wsErr == nil && wsInfo.IsDir() {
+			wsMtime := wsInfo.ModTime().UnixNano()
+			checkRacy(wsMtime)
+			dirs = append(dirs, trackedDir{absPath: wsPath, mtimeNano: wsMtime})
+		}
+
+		scope := ScopeBot
+		botID := name
+		if name == "_shared" {
+			scope = ScopeGlobal
+			botID = ""
+		}
+		scanMemDir(name, filepath.Join(wsPath, "memory"), filepath.Join(rootResolved, name, "memory"), scope, botID, "")
+
+		if name == "_shared" {
+			projectsRoot := filepath.Join(wsPath, "projects")
+			expectedProjectsRoot := filepath.Join(rootResolved, "_shared", "projects")
+			if pRootInfo, pErr := os.Lstat(projectsRoot); pErr == nil && pRootInfo.IsDir() {
+				if pRes, rErr := filepath.EvalSymlinks(projectsRoot); rErr == nil && filepath.Clean(pRes) == expectedProjectsRoot {
+					pRootMtime := pRootInfo.ModTime().UnixNano()
+					checkRacy(pRootMtime)
+					dirs = append(dirs, trackedDir{absPath: projectsRoot, mtimeNano: pRootMtime})
+					if projEntries, rdErr := os.ReadDir(projectsRoot); rdErr == nil {
+						for _, pEnt := range projEntries {
+							if !pEnt.IsDir() || strings.HasPrefix(pEnt.Name(), ".") || validateProjectID(pEnt.Name()) != nil {
+								continue
+							}
+							pid := pEnt.Name()
+							pDir := filepath.Join(projectsRoot, pid)
+							if pInfo, piErr := pEnt.Info(); piErr == nil && pInfo.IsDir() {
+								pm := pInfo.ModTime().UnixNano()
+								checkRacy(pm)
+								dirs = append(dirs, trackedDir{absPath: pDir, mtimeNano: pm})
+							}
+							scanMemDir("_shared/projects/"+pid, filepath.Join(pDir, "memory"), filepath.Join(expectedProjectsRoot, pid, "memory"), ScopeProject, "", pid)
+						}
+					}
+				}
 			}
 		}
 	}
@@ -708,45 +744,58 @@ func (s *Store) classifyMemoryFile(absPath string, info os.FileInfo) (diskFileMe
 		return diskFileMeta{}, false
 	}
 	parts := strings.Split(rel, "/")
-	if len(parts) < 3 || parts[1] != "memory" {
-		return diskFileMeta{}, false
-	}
 	base := parts[len(parts)-1]
 	if strings.HasPrefix(base, ".") || isConflictFileName(base) {
 		return diskFileMeta{}, false
 	}
-	scope := ScopeBot
-	botID := parts[0]
-	if parts[0] == "_shared" {
-		scope = ScopeGlobal
-		botID = ""
+	var (
+		scope     string
+		botID     string
+		projectID string
+		tail      []string
+	)
+	if len(parts) >= 5 && parts[0] == "_shared" && parts[1] == "projects" && parts[3] == "memory" && validateProjectID(parts[2]) == nil {
+		scope = ScopeProject
+		projectID = parts[2]
+		tail = parts[4:]
+	} else if len(parts) >= 3 && parts[1] == "memory" {
+		if parts[0] == "_shared" {
+			scope = ScopeGlobal
+		} else {
+			scope = ScopeBot
+			botID = parts[0]
+		}
+		tail = parts[2:]
+	} else {
+		return diskFileMeta{}, false
 	}
 	docType := ""
 	switch {
-	case len(parts) == 3 && parts[2] == "MEMORY.md":
+	case len(tail) == 1 && tail[0] == "MEMORY.md":
 		docType = DocTypeIndex
-	case len(parts) == 4 && parts[2] == "items" && strings.HasSuffix(strings.ToLower(parts[3]), ".md"):
+	case len(tail) == 2 && tail[0] == "items" && strings.HasSuffix(strings.ToLower(tail[1]), ".md"):
 		docType = DocTypeItem
-	case len(parts) == 4 && parts[2] == "daily" && strings.HasSuffix(strings.ToLower(parts[3]), ".md"):
+	case len(tail) == 2 && tail[0] == "daily" && strings.HasSuffix(strings.ToLower(tail[1]), ".md"):
 		docType = DocTypeDaily
-	case len(parts) == 4 && parts[2] == "dreams" && strings.HasSuffix(strings.ToLower(parts[3]), ".md"):
+	case len(tail) == 2 && tail[0] == "dreams" && strings.HasSuffix(strings.ToLower(tail[1]), ".md"):
 		docType = DocTypeDream
 	default:
 		return diskFileMeta{}, false
 	}
 	return diskFileMeta{
-		absPath: absPath,
-		relPath: rel,
-		scope:   scope,
-		botID:   botID,
-		docType: docType,
-		mtime:   info.ModTime().UnixNano(),
-		size:    info.Size(),
+		absPath:   absPath,
+		relPath:   rel,
+		scope:     scope,
+		botID:     botID,
+		projectID: projectID,
+		docType:   docType,
+		mtime:     info.ModTime().UnixNano(),
+		size:      info.Size(),
 	}, true
 }
 
 func (s *Store) loadExistingDocStates(ctx context.Context) (map[string]existingDocState, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT doc_id, path, scope, bot_id, mtime_unix, size, sha256 FROM memory_docs`)
+	rows, err := s.db.QueryContext(ctx, `SELECT doc_id, path, scope, bot_id, project_id, mtime_unix, size, sha256 FROM memory_docs`)
 	if err != nil {
 		return nil, err
 	}
@@ -756,7 +805,7 @@ func (s *Store) loadExistingDocStates(ctx context.Context) (map[string]existingD
 	for rows.Next() {
 		var path string
 		var st existingDocState
-		if err := rows.Scan(&st.docID, &path, &st.scope, &st.botID, &st.mtime, &st.size, &st.sha); err != nil {
+		if err := rows.Scan(&st.docID, &path, &st.scope, &st.botID, &st.projectID, &st.mtime, &st.size, &st.sha); err != nil {
 			return nil, err
 		}
 		out[path] = st

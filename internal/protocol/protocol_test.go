@@ -307,3 +307,53 @@ func TestPriorityTierNormalizationAndWeights(t *testing.T) {
 		t.Fatalf("expected %s in ServerCapabilities", CapExecPlane)
 	}
 }
+
+func TestVersionCompatEvaluation(t *testing.T) {
+	t.Parallel()
+
+	if !IsVersionNewer("0.2.0", "0.1.0") || IsVersionNewer("0.1.0", "0.2.0") || IsVersionNewer("0.2.0", "0.2.0") {
+		t.Fatal("unexpected IsVersionNewer results")
+	}
+	if !IsVersionNewer("0.2.0", "0.2.0-rc.1") || !IsVersionNewer("0.2.0-rc.2", "0.2.0-rc.1") {
+		t.Fatal("unexpected prerelease IsVersionNewer results")
+	}
+
+	// Peer too old
+	res := EvaluatePeerCompat("0.1.0", "0.1.0", "0.3.0", "0.2.0")
+	if res.Status != CompatIncompatible || res.Reason != ErrCodePeerVersionTooOld || res.RequiredVersion != "0.2.0" {
+		t.Fatalf("unexpected peer-too-old compat: %+v", res)
+	}
+	// Local too old
+	res = EvaluatePeerCompat("0.4.0", "0.3.0", "0.2.0", "0.1.0")
+	if res.Status != CompatIncompatible || res.Reason != ErrCodeLocalVersionTooOld || res.RequiredVersion != "0.3.0" {
+		t.Fatalf("unexpected local-too-old compat: %+v", res)
+	}
+	// Compatible but peer behind local
+	res = EvaluatePeerCompat("0.2.0", "0.1.0", "0.3.0", "0.2.0")
+	if res.Status != CompatOutdated || res.RequiredVersion != "0.3.0" {
+		t.Fatalf("unexpected outdated compat: %+v", res)
+	}
+	// Compatible equal or peer newer within floor
+	res = EvaluatePeerCompat("0.3.0", "0.2.0", "0.3.0", "0.2.0")
+	if res.Status != CompatCompatible {
+		t.Fatalf("unexpected equal compat: %+v", res)
+	}
+
+	// Node compat
+	nres := EvaluateNodeCompat("0.1.0", "0.3.0", "0.2.0")
+	if nres.Status != CompatIncompatible || nres.Reason != ErrCodeNodeVersionTooOld || nres.RequiredVersion != "0.2.0" {
+		t.Fatalf("unexpected node-too-old compat: %+v", nres)
+	}
+	nres = EvaluateNodeCompat("0.2.0", "0.3.0", "0.2.0")
+	if nres.Status != CompatOutdated || nres.RequiredVersion != "0.3.0" {
+		t.Fatalf("unexpected node-outdated compat: %+v", nres)
+	}
+	if err := CheckPeerVersion("0.1.0", "0.2.0"); err == nil {
+		t.Fatal("expected CheckPeerVersion error")
+	} else {
+		p := WriteErrorPayload(err)
+		if p["code"] != ErrCodePeerVersionTooOld || p["minVersion"] != "0.2.0" || p["currentVersion"] != "0.1.0" {
+			t.Fatalf("unexpected peer version error payload: %+v", p)
+		}
+	}
+}

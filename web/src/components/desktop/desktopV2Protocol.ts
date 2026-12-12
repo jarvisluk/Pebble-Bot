@@ -468,6 +468,7 @@ export const DESKTOP_ERROR_I18N_KEYS: Readonly<Record<string, string>> = {
   unsupported_slot: 'deskUnsupportedSlot',
   peer_view_disabled: 'deskPeerViewDisabled',
   peer_control_disabled: 'deskPeerControlDisabled',
+  self_control_blocked: 'deskSelfControlBlocked',
   control_held: 'deskControlHeld',
 };
 
@@ -498,12 +499,79 @@ export interface LocalTargetCandidate {
   id: string;
   canonicalId?: string;
   local?: boolean;
+  virtual?: boolean;
+  selfControl?: boolean;
 }
 
 export interface LocalTargetContext {
   selfHostId?: string | null;
   clusterActiveHostId?: string | null;
   targets?: readonly LocalTargetCandidate[];
+}
+
+export interface SelfControlContext extends LocalTargetContext {
+  clientSameHost?: boolean;
+  hostname?: string | null;
+  userAgent?: string | null;
+}
+
+export function isVirtualDesktopTarget(target: string): boolean {
+  const lower = (target || '').trim().toLowerCase();
+  return lower.startsWith('virtual:') || lower.includes(':virtual:');
+}
+
+export function isLoopbackHostname(hostname?: string | null): boolean {
+  const clean = (hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return (
+    clean === 'localhost' ||
+    clean === '::1' ||
+    clean === '127.0.0.1' ||
+    clean.startsWith('127.')
+  );
+}
+
+export function isMobileBrowserUserAgent(ua?: string | null): boolean {
+  const lower = (ua || '').toLowerCase();
+  return (
+    lower.includes('iphone') ||
+    lower.includes('ipad') ||
+    lower.includes('ipod') ||
+    lower.includes('android') ||
+    lower.includes('mobile')
+  );
+}
+
+export function isSelfControlDesktopTarget(
+  target: string,
+  ctx?: SelfControlContext
+): boolean {
+  const trimmed = (target || '').trim();
+  if (isVirtualDesktopTarget(trimmed)) {
+    return false;
+  }
+  const match = ctx?.targets?.find(
+    (item) => item.id === trimmed || (item.canonicalId && item.canonicalId === trimmed)
+  );
+  if (match?.virtual) {
+    return false;
+  }
+  if (typeof match?.selfControl === 'boolean') {
+    return match.selfControl;
+  }
+  if (!isLocalDesktopTarget(trimmed, ctx)) {
+    return false;
+  }
+  if (typeof ctx?.clientSameHost === 'boolean') {
+    return ctx.clientSameHost;
+  }
+  const ua =
+    ctx?.userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '');
+  if (isMobileBrowserUserAgent(ua)) {
+    return false;
+  }
+  const host =
+    ctx?.hostname ?? (typeof window !== 'undefined' ? window.location.hostname : '');
+  return isLoopbackHostname(host);
 }
 
 export function isLocalDesktopTarget(
@@ -599,6 +667,7 @@ const TERMINAL_ERROR_CODES = new Set([
   'too_many_viewers',
   'unsupported_slot',
   'peer_view_disabled',
+  'self_control_blocked',
   'asleep',
 ]);
 

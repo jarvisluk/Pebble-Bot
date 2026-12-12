@@ -202,34 +202,45 @@ func (s *Store) Save(ctx context.Context, req SaveReq) (*SaveResult, error) {
 		return nil, err
 	}
 
-	scope, err := NormalizeScope(req.Scope, req.BotID)
+	scope, err := NormalizeScopeWithProject(req.Scope, req.BotID, req.ProjectID)
 	if err != nil {
 		return nil, err
 	}
 	if scope == ScopeAll {
-		return nil, fmt.Errorf("%w: save scope must be global or bot", ErrInvalidScope)
+		return nil, fmt.Errorf("%w: save scope must be global, bot, or project", ErrInvalidScope)
 	}
 	botID := strings.TrimSpace(req.BotID)
-	if scope == ScopeGlobal {
+	projectID := strings.TrimSpace(req.ProjectID)
+	switch scope {
+	case ScopeGlobal:
 		botID = ""
-	} else if err := validateBotID(botID); err != nil {
-		return nil, err
+		projectID = ""
+	case ScopeBot:
+		projectID = ""
+		if err := validateBotID(botID); err != nil {
+			return nil, err
+		}
+	case ScopeProject:
+		botID = ""
+		if err := validateProjectID(projectID); err != nil {
+			return nil, err
+		}
 	}
 
 	if req.Daily {
-		return s.appendDailyEntry(ctx, scope, botID, req)
+		return s.appendDailyEntry(ctx, scope, botID, projectID, req)
 	}
 	if id := strings.TrimSpace(req.ID); id != "" {
 		return s.updateExistingItem(ctx, id, req)
 	}
 
 	title := DeriveTitle(req.Title, text)
-	similar, _ := s.FindSimilar(ctx, scope, botID, title, text, 5)
+	similar, _ := s.findSimilarScoped(ctx, scope, botID, projectID, title, text, 5)
 
 	nowISO := s.now().UTC().Format(time.RFC3339)
 	shortID := randomShortID(4)
 	id := "mem_" + shortID
-	memDir, err := s.memoryDir(scope, botID)
+	memDir, err := s.memoryDir(scope, botID, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -247,6 +258,7 @@ func (s *Store) Save(ctx context.Context, req SaveReq) (*SaveResult, error) {
 		ID:            id,
 		Scope:         scope,
 		BotID:         botID,
+		ProjectID:     projectID,
 		Kind:          NormalizeKind(req.Kind),
 		Title:         title,
 		Status:        NormalizeStatus(req.Status),
@@ -273,8 +285,8 @@ func (s *Store) Save(ctx context.Context, req SaveReq) (*SaveResult, error) {
 	}, nil
 }
 
-func (s *Store) appendDailyEntry(ctx context.Context, scope, botID string, req SaveReq) (*SaveResult, error) {
-	memDir, err := s.memoryDir(scope, botID)
+func (s *Store) appendDailyEntry(ctx context.Context, scope, botID, projectID string, req SaveReq) (*SaveResult, error) {
+	memDir, err := s.memoryDir(scope, botID, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -302,7 +314,7 @@ func (s *Store) appendDailyEntry(ctx context.Context, scope, botID string, req S
 
 	s.mu.Lock()
 	var existing string
-	if safeAbs, _, safeErr := s.resolveSafeReadPath(relPath, scope, botID); safeErr != nil {
+	if safeAbs, _, safeErr := s.resolveSafeReadPath(relPath, scope, botID, projectID); safeErr != nil {
 		s.mu.Unlock()
 		return nil, safeErr
 	} else if raw, err := os.ReadFile(safeAbs); err == nil {
@@ -324,10 +336,11 @@ func (s *Store) appendDailyEntry(ctx context.Context, scope, botID string, req S
 	nowISO := now.Format(time.RFC3339)
 	return &SaveResult{
 		Item: Item{
-			ID:           dailyDocID(scope, botID, dateStr),
+			ID:           dailyDocID(scope, botID, projectID, dateStr),
 			Path:         relPath,
 			Scope:        scope,
 			BotID:        botID,
+			ProjectID:    projectID,
 			Kind:         KindEpisode,
 			Title:        "Daily log " + dateStr,
 			Text:         strings.TrimSpace(req.Text),
@@ -480,13 +493,17 @@ func (s *Store) Forget(ctx context.Context, id string, opts ForgetOpts) (*Forget
 
 	nowISO := s.now().UTC().Format(time.RFC3339)
 	if opts.Dismiss && s.db != nil {
-		fp := Fingerprint(fm.Scope, fm.BotID, fm.Title, body)
+		ownerID := fm.BotID
+		if fm.Scope == ScopeProject {
+			ownerID = fm.ProjectID
+		}
+		fp := Fingerprint(fm.Scope, ownerID, fm.Title, body)
 		summary := DeriveTitle(fm.Title, body)
 		s.mu.Lock()
 		_, _ = s.db.ExecContext(ctx, `
 			INSERT OR REPLACE INTO memory_dismissed(fingerprint, scope, bot_id, summary, dismissed_at)
 			VALUES (?, ?, ?, ?, ?)
-		`, fp, fm.Scope, fm.BotID, summary, nowISO)
+		`, fp, fm.Scope, ownerID, summary, nowISO)
 		s.mu.Unlock()
 	}
 

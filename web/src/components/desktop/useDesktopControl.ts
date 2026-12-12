@@ -51,6 +51,7 @@ export interface DesktopControlHandle {
   accessibilityDismissed: boolean;
   screenRecordingDenied: boolean;
   inputEnabled: boolean;
+  selfControl: boolean;
   inputError: DesktopControlInputError | null;
   controlRttMs: number;
   sendControlInput: (
@@ -82,6 +83,7 @@ interface ControlServerMsg {
   pixelWidth?: number;
   pixelHeight?: number;
   inputEnabled?: boolean;
+  selfControl?: boolean;
   permissions?: DesktopPermissionsState;
   screenRecording?: string;
   accessibility?: string;
@@ -118,6 +120,7 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
   const [accessibilityDismissed, setAccessibilityDismissed] = useState(false);
   const [screenRecordingDenied, setScreenRecordingDenied] = useState(false);
   const [inputEnabled, setInputEnabled] = useState(true);
+  const [selfControl, setSelfControl] = useState(false);
   const [inputError, setInputError] = useState<DesktopControlInputError | null>(null);
   const [controlRttMs, setControlRttMs] = useState(0);
   const [reconnectNonce, setReconnectNonce] = useState(0);
@@ -232,6 +235,7 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     setAccessibilityDismissed(false);
     setScreenRecordingDenied(false);
     setInputEnabled(true);
+    setSelfControl(false);
     setInputError(null);
     setTargetState('');
     setCanonicalTarget('');
@@ -450,6 +454,7 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
               }
             }
             if (typeof msg.inputEnabled === 'boolean') setInputEnabled(msg.inputEnabled);
+            if (typeof msg.selfControl === 'boolean') setSelfControl(msg.selfControl);
             applyMetrics(msg.displayMetrics);
             applyPermissions(msg.permissions);
             if (msg.screen) {
@@ -613,6 +618,7 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     accessibilityDismissed,
     screenRecordingDenied,
     inputEnabled,
+    selfControl,
     inputError,
     controlRttMs,
     sendControlInput,

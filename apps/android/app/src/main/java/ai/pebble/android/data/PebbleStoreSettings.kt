@@ -323,12 +323,14 @@ internal suspend fun PebbleStore.checkForUpdatesImpl() {
 
 internal suspend fun PebbleStore.saveUpdateConfigImpl(
     autoCheck: Boolean? = null,
+    autoFollowPeers: Boolean? = null,
     interval: String? = null,
     channel: String? = null,
 ) {
     if (baseURL.isEmpty()) return
     val body = mutableMapOf<String, Any?>()
     if (autoCheck != null) body["autoCheck"] = autoCheck
+    if (autoFollowPeers != null) body["autoFollowPeers"] = autoFollowPeers
     if (interval != null) body["interval"] = interval
     if (channel != null) body["channel"] = channel
     if (body.isEmpty()) return
@@ -339,10 +341,12 @@ internal suspend fun PebbleStore.saveUpdateConfigImpl(
     } catch (_: Throwable) {}
 }
 
-internal suspend fun PebbleStore.applyUpdateImpl() {
+internal suspend fun PebbleStore.applyUpdateImpl(fromPeer: String? = null) {
     if (baseURL.isEmpty()) return
+    val body = mutableMapOf<String, Any?>()
+    if (!fromPeer.isNullOrBlank()) body["fromPeer"] = fromPeer
     try {
-        updateStatus = api.call<UpdateStatus>("/api/update/apply", method = "POST", body = emptyMap<String, Any?>())
+        updateStatus = api.call<UpdateStatus>("/api/update/apply", method = "POST", body = body)
     } catch (err: HubException) {
         if (err.code != "self_update_unsupported" && err.isUnsupportedCapability) {
             markUnsupported("update.apply")

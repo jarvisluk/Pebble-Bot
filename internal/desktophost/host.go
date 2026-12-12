@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/tunnel"
+	"bot-hub/internal/update"
 	"context"
 	"encoding/json"
 	"net"
@@ -23,6 +24,7 @@ type Prefs struct {
 	NodeID              string               `json:"nodeId,omitempty"`
 	NodeName            string               `json:"nodeName,omitempty"`
 	AllowNode           bool                 `json:"allowNode,omitempty"`
+	AutoUpdate          *bool                `json:"autoUpdate,omitempty"`
 	NodePerms           []string             `json:"nodePerms"`
 	NodeWorkspaces      []node.NodeWorkspace `json:"nodeWorkspaces,omitempty"`
 	TailscaleBound      bool                 `json:"tailscaleBound,omitempty"`
@@ -44,6 +46,7 @@ type Snapshot struct {
 	NodeError           string   `json:"nodeError"`
 	NodeID              string   `json:"nodeId"`
 	NodeName            string   `json:"nodeName"`
+	HostID              string   `json:"hostId,omitempty"`
 	NodePerms           []string `json:"nodePerms"`
 	CanFailover         bool     `json:"canFailover"`
 	CanFailback         bool     `json:"canFailback"`
@@ -61,11 +64,12 @@ type RemoteTarget struct {
 }
 
 type Hooks struct {
-	ServeLocal func(ctx context.Context, dir string) error
-	OnChange   func(Snapshot)
-	OnModeURL  func(url string)
-	OnReset    func()
-	OnOpenURL  func(url string)
+	ServeLocal      func(ctx context.Context, dir string) error
+	OnChange        func(Snapshot)
+	OnModeURL       func(url string)
+	OnReset         func()
+	OnOpenURL       func(url string)
+	OnUpdateRestart func(update.RestartRequest)
 }
 
 type Host struct {
@@ -157,6 +161,7 @@ func (h *Host) Snapshot() Snapshot {
 		NodeError:           nodeError,
 		NodeID:              p.NodeID,
 		NodeName:            p.NodeName,
+		HostID:              readLocalHostID(h.dir),
 		NodePerms:           perms,
 		CanFailover:         p.Mode == "remote" && linkTrimmed != "",
 		CanFailback:         p.Mode == "local" && linkTrimmed != "",
@@ -406,6 +411,24 @@ func (h *Host) setStatusState(state, errMsg string) {
 	h.statusError = errMsg
 	h.mu.Unlock()
 	h.notify()
+}
+
+func readLocalHostID(dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "state", "cluster-identity.json"))
+	if err != nil {
+		return ""
+	}
+	var payload struct {
+		HostID string `json:"hostId"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return ""
+	}
+	return strings.TrimSpace(payload.HostID)
 }
 
 func WriteJSON(w http.ResponseWriter, v any) {

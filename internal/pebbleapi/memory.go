@@ -13,6 +13,7 @@ type MemorySearchRequest struct {
 	Query           string
 	Scope           string
 	BotID           string
+	ProjectID       string
 	Kind            string
 	Tags            []string
 	Status          string
@@ -27,6 +28,7 @@ type MemoryReadRequest struct {
 	Path      string
 	Scope     string
 	BotID     string
+	ProjectID string
 	StartLine int
 	EndLine   int
 }
@@ -35,6 +37,7 @@ type MemorySaveRequest struct {
 	ID           string
 	Scope        string
 	BotID        string
+	ProjectID    string
 	Kind         string
 	Title        string
 	Text         string
@@ -74,11 +77,21 @@ func (c *Client) SearchMemory(ctx context.Context, req MemorySearchRequest) ([]b
 	}
 	scope := strings.TrimSpace(req.Scope)
 	botID := strings.TrimSpace(req.BotID)
-	if scope == "" && botID == "" {
+	projectID := strings.TrimSpace(req.ProjectID)
+	if scope == "" && botID == "" && projectID != "" {
+		scope = "project"
+	}
+	if scope == "" && botID == "" && projectID == "" {
 		scope = "all"
+		if c.projectID != "" {
+			projectID = c.projectID
+		}
 	}
 	if scope == "bot" && botID == "" {
 		botID = c.selfBotID
+	}
+	if scope == "project" && projectID == "" {
+		projectID = c.projectID
 	}
 	q := url.Values{}
 	if scope != "" {
@@ -86,6 +99,9 @@ func (c *Client) SearchMemory(ctx context.Context, req MemorySearchRequest) ([]b
 	}
 	if botID != "" {
 		q.Set("botId", botID)
+	}
+	if projectID != "" {
+		q.Set("projectId", projectID)
 	}
 	if c.selfBotID != "" {
 		q.Set("callerBotId", c.selfBotID)
@@ -138,15 +154,26 @@ func (c *Client) ReadMemory(ctx context.Context, req MemoryReadRequest) ([]byte,
 	if rawPath != "" {
 		q.Set("path", rawPath)
 	}
-	if strings.TrimSpace(req.Scope) != "" {
-		q.Set("scope", strings.TrimSpace(req.Scope))
+	scope := strings.TrimSpace(req.Scope)
+	projectID := strings.TrimSpace(req.ProjectID)
+	if scope == "" && projectID != "" {
+		scope = "project"
+	}
+	if strings.EqualFold(scope, "project") && projectID == "" {
+		projectID = c.projectID
+	}
+	if scope != "" {
+		q.Set("scope", scope)
 	}
 	botID := strings.TrimSpace(req.BotID)
-	if botID == "" && id == "" && c.selfBotID != "" {
+	if botID == "" && id == "" && projectID == "" && !strings.EqualFold(scope, "project") && !strings.EqualFold(scope, "global") && c.selfBotID != "" {
 		botID = c.selfBotID
 	}
 	if botID != "" {
 		q.Set("botId", botID)
+	}
+	if projectID != "" {
+		q.Set("projectId", projectID)
 	}
 	if c.selfBotID != "" {
 		q.Set("callerBotId", c.selfBotID)
@@ -173,14 +200,24 @@ func (c *Client) SaveMemory(ctx context.Context, req MemorySaveRequest) ([]byte,
 	}
 	scope := strings.TrimSpace(req.Scope)
 	targetBot := strings.TrimSpace(req.BotID)
+	projectID := strings.TrimSpace(req.ProjectID)
 	if scope == "" {
-		if targetBot != "" || c.selfBotID != "" {
+		switch {
+		case projectID != "":
+			scope = "project"
+		case targetBot == "" && c.projectID != "":
+			scope = "project"
+			projectID = c.projectID
+		case targetBot != "" || c.selfBotID != "":
 			scope = "bot"
-		} else {
+		default:
 			scope = "global"
 		}
 	}
-	if !strings.EqualFold(scope, "global") && targetBot == "" {
+	if strings.EqualFold(scope, "project") && projectID == "" {
+		projectID = c.projectID
+	}
+	if strings.EqualFold(scope, "bot") && targetBot == "" {
 		targetBot = c.selfBotID
 	}
 	author := strings.TrimSpace(req.SourceAuthor)
@@ -196,8 +233,11 @@ func (c *Client) SaveMemory(ctx context.Context, req MemorySaveRequest) ([]byte,
 	if c.selfBotID != "" {
 		payload["callerBotId"] = c.selfBotID
 	}
-	if targetBot != "" && !strings.EqualFold(scope, "global") {
+	if targetBot != "" && strings.EqualFold(scope, "bot") {
 		payload["botId"] = targetBot
+	}
+	if projectID != "" && strings.EqualFold(scope, "project") {
+		payload["projectId"] = projectID
 	}
 	if strings.TrimSpace(req.ID) != "" {
 		payload["id"] = strings.TrimSpace(req.ID)

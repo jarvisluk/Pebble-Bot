@@ -63,9 +63,10 @@ type BotTask struct {
 	Harness          string   `json:"harness,omitempty"`
 	Model            string   `json:"model,omitempty"`
 	PermissionMode   string   `json:"permissionMode,omitempty"`
-	Workdir          string   `json:"workdir,omitempty"`
-	WorkspaceID      string   `json:"workspaceId,omitempty"`
-	Isolation        string   `json:"isolation,omitempty"`
+	Workdir                 string   `json:"workdir,omitempty"`
+	WorkspaceID             string   `json:"workspaceId,omitempty"`
+	ProjectID               string   `json:"projectId,omitempty"`
+	Isolation               string   `json:"isolation,omitempty"`
 	WorktreeBranch   string   `json:"worktreeBranch,omitempty"`
 	WorktreePath     string   `json:"worktreePath,omitempty"`
 	CheckpointRef    string   `json:"checkpointRef,omitempty"`
@@ -93,9 +94,11 @@ type BotTask struct {
 	Tools            []string `json:"tools,omitempty"`
 	DurationMs       int64    `json:"durationMs,omitempty"`
 	CostUSD          float64  `json:"costUsd,omitempty"`
-	InputTokens      int      `json:"inputTokens,omitempty"`
-	OutputTokens     int      `json:"outputTokens,omitempty"`
-	CreatedAt        string   `json:"createdAt"`
+	InputTokens             int      `json:"inputTokens,omitempty"`
+	OutputTokens            int      `json:"outputTokens,omitempty"`
+	LastContextTokens       int      `json:"lastContextTokens,omitempty"`
+	LastContextWindowTokens int      `json:"lastContextWindowTokens,omitempty"`
+	CreatedAt               string   `json:"createdAt"`
 	StartedAt        string   `json:"startedAt,omitempty"`
 	FinishedAt       string   `json:"finishedAt,omitempty"`
 	InjectedAt       string   `json:"injectedAt,omitempty"`
@@ -119,32 +122,35 @@ type TaskListFilter struct {
 
 const botTaskSelectCols = `
   id, bot_id, kind, title, prompt, status, device_id, harness, model, permission_mode,
-  workdir, workspace_id, isolation, worktree_branch, worktree_path, checkpoint_ref,
+  workdir, workspace_id, project_id, isolation, worktree_branch, worktree_path, checkpoint_ref,
   base_ref, ripple_id, alias, role, group_name, last_read_seq, forked_from, dispatch_seq,
   delivery, reply_to_bot_id, reply_delivery, depends_on_json, parent_task_id, routine_id, routine_name, trigger,
   slot_key, runtime_session_id, output, error, tools_json, duration_ms, cost_usd,
-  input_tokens, output_tokens, created_at, started_at, finished_at, injected_at
+  input_tokens, output_tokens, last_context_tokens, last_context_window_tokens,
+  created_at, started_at, finished_at, injected_at
 `
 
 const botTaskUpdateSetSQL = `
 	title = ?, prompt = ?, status = ?, device_id = ?, harness = ?, model = ?,
-	permission_mode = ?, workdir = ?, workspace_id = ?, isolation = ?,
+	permission_mode = ?, workdir = ?, workspace_id = ?, project_id = ?, isolation = ?,
 	worktree_branch = ?, worktree_path = ?, checkpoint_ref = ?, base_ref = ?,
 	ripple_id = ?, alias = ?, role = ?, group_name = ?, last_read_seq = ?, forked_from = ?,
 	delivery = ?, reply_to_bot_id = ?, reply_delivery = ?, runtime_session_id = ?,
 	output = ?, error = ?, tools_json = ?, duration_ms = ?, cost_usd = ?,
-	input_tokens = ?, output_tokens = ?, started_at = ?, finished_at = ?, injected_at = ?
+	input_tokens = ?, output_tokens = ?, last_context_tokens = ?, last_context_window_tokens = ?,
+	started_at = ?, finished_at = ?, injected_at = ?
 `
 
 func botTaskUpdateArgs(t BotTask) []any {
 	return []any{
 		t.Title, t.Prompt, t.Status, t.DeviceID, t.Harness, t.Model,
-		t.PermissionMode, t.Workdir, t.WorkspaceID, t.Isolation,
+		t.PermissionMode, t.Workdir, t.WorkspaceID, t.ProjectID, t.Isolation,
 		t.WorktreeBranch, t.WorktreePath, t.CheckpointRef, t.BaseRef,
 		t.RippleID, t.Alias, t.Role, t.GroupName, t.LastReadSeq, t.ForkedFrom,
 		t.Delivery, t.ReplyToBotID, t.ReplyDelivery, t.RuntimeSessionID,
 		t.Output, t.Error, encodeStringSliceJSON(t.Tools), t.DurationMs, t.CostUSD,
-		t.InputTokens, t.OutputTokens, t.StartedAt, t.FinishedAt, t.InjectedAt,
+		t.InputTokens, t.OutputTokens, t.LastContextTokens, t.LastContextWindowTokens,
+		t.StartedAt, t.FinishedAt, t.InjectedAt,
 	}
 }
 
@@ -195,6 +201,7 @@ func scanBotTaskRow(scanner interface{ Scan(...any) error }) (BotTask, error) {
 		&t.PermissionMode,
 		&t.Workdir,
 		&t.WorkspaceID,
+		&t.ProjectID,
 		&t.Isolation,
 		&t.WorktreeBranch,
 		&t.WorktreePath,
@@ -224,6 +231,8 @@ func scanBotTaskRow(scanner interface{ Scan(...any) error }) (BotTask, error) {
 		&t.CostUSD,
 		&t.InputTokens,
 		&t.OutputTokens,
+		&t.LastContextTokens,
+		&t.LastContextWindowTokens,
 		&t.CreatedAt,
 		&t.StartedAt,
 		&t.FinishedAt,
@@ -265,14 +274,15 @@ func (s *Store) CreateBotTask(t BotTask) (BotTask, error) {
 
 	_, err := s.db.Exec(`
 		INSERT INTO bot_tasks(`+botTaskSelectCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		t.ID, t.BotID, t.Kind, t.Title, t.Prompt, t.Status, t.DeviceID, t.Harness, t.Model, t.PermissionMode,
-		t.Workdir, t.WorkspaceID, t.Isolation, t.WorktreeBranch, t.WorktreePath, t.CheckpointRef,
+		t.Workdir, t.WorkspaceID, t.ProjectID, t.Isolation, t.WorktreeBranch, t.WorktreePath, t.CheckpointRef,
 		t.BaseRef, t.RippleID, t.Alias, t.Role, t.GroupName, t.LastReadSeq, t.ForkedFrom, t.DispatchSeq,
 		t.Delivery, t.ReplyToBotID, t.ReplyDelivery, encodeStringSliceJSON(t.DependsOn), t.ParentTaskID, t.RoutineID, t.RoutineName, t.Trigger,
 		t.SlotKey, t.RuntimeSessionID, t.Output, t.Error, encodeStringSliceJSON(t.Tools), t.DurationMs, t.CostUSD,
-		t.InputTokens, t.OutputTokens, t.CreatedAt, t.StartedAt, t.FinishedAt, t.InjectedAt,
+		t.InputTokens, t.OutputTokens, t.LastContextTokens, t.LastContextWindowTokens,
+		t.CreatedAt, t.StartedAt, t.FinishedAt, t.InjectedAt,
 	)
 	return t, err
 }

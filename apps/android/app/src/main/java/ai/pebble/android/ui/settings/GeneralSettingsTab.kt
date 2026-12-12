@@ -179,6 +179,7 @@ fun GeneralSettingsTab(store: PebbleStore) {
         val latest = st?.latest
         val checkedText = formatCheckedAt(st?.checkedAt)
         val autoCheck = st?.config?.autoCheck ?: true
+        val autoFollowPeers = st?.config?.autoFollowPeers ?: true
         val interval = st?.config?.interval ?: "6h"
         val channel = st?.config?.channel ?: "stable"
         var notesExpanded by remember { mutableStateOf(false) }
@@ -372,6 +373,17 @@ fun GeneralSettingsTab(store: PebbleStore) {
                         )
                     }
 
+                    CardDivider()
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(store.t("updateAutoFollowPeers"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
+                        PebbleSwitch(
+                            checked = autoFollowPeers,
+                            onCheckedChange = { next ->
+                                scope.launch { store.saveUpdateConfig(autoFollowPeers = next) }
+                            },
+                        )
+                    }
+
                     if (autoCheck) {
                         CardDivider()
                         Box(modifier = Modifier.fillMaxWidth()) {
@@ -481,7 +493,14 @@ private fun updateApplyingText(store: PebbleStore, st: UpdateStatus): String {
         else -> ""
     }
     return when (st.state) {
-        "downloading" -> store.t("updateDownloading", mapOf("version" to ver, "progress" to st.progress))
+        "downloading" -> {
+            val peer = st.sourcePeer?.trim().orEmpty()
+            if (peer.isNotEmpty()) {
+                store.t("updateDownloadingFromPeer", mapOf("version" to ver, "peer" to peer, "progress" to st.progress))
+            } else {
+                store.t("updateDownloading", mapOf("version" to ver, "progress" to st.progress))
+            }
+        }
         "verifying" -> store.t("updateVerifying", mapOf("version" to ver))
         "waiting_idle" -> {
             val sec = maxOf(st.drain?.idleSeconds ?: 0, 1)
@@ -504,6 +523,8 @@ private fun updateErrorText(store: PebbleStore, st: UpdateStatus?): String = whe
     "self_update_unsupported" -> store.t("updateErrUnsupported")
     "not_writable" -> store.t("updateErrNotWritable")
     "asset_not_found" -> store.t("updateErrAssetNotFound")
+    "bundle_incompatible" -> store.t("updateErrBundleIncompatible")
+    "peer_unavailable" -> store.t("updateErrPeerUnavailable")
     "checksum_mismatch" -> store.t("updateErrChecksum")
     "verify_failed" -> store.t("updateErrVerify")
     "drain_timeout" -> store.t("updateErrDrainTimeout")

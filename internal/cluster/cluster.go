@@ -220,13 +220,25 @@ func (m ClusterManifest) IsHostRevoked(hostID string) bool {
 }
 
 type PeerObservation struct {
-	HostID           string    `json:"hostId"`
-	Priority         int       `json:"priority"`
-	Online           bool      `json:"online"`
-	RoleState        RoleState `json:"roleState,omitempty"`
-	ActiveHostID     string    `json:"activeHostId,omitempty"`
-	ActiveHostOnline bool      `json:"activeHostOnline,omitempty"`
-	LastSeenAt       time.Time `json:"lastSeenAt"`
+	HostID              string    `json:"hostId"`
+	Priority            int       `json:"priority"`
+	Online              bool      `json:"online"`
+	RoleState           RoleState `json:"roleState,omitempty"`
+	ActiveHostID        string    `json:"activeHostId,omitempty"`
+	ActiveHostOnline    bool      `json:"activeHostOnline,omitempty"`
+	Version             string    `json:"version,omitempty"`
+	Commit              string    `json:"commit,omitempty"`
+	OS                  string    `json:"os,omitempty"`
+	Arch                string    `json:"arch,omitempty"`
+	InstallKind         string    `json:"installKind,omitempty"`
+	MinPeerVersion      string    `json:"minPeerVersion,omitempty"`
+	UpdateState         string    `json:"updateState,omitempty"`
+	SelfBundleSupported bool      `json:"selfBundleSupported,omitempty"`
+	CompatStatus        string    `json:"compatStatus,omitempty"`
+	CompatReason        string    `json:"compatReason,omitempty"`
+	RequiredVersion     string    `json:"requiredVersion,omitempty"`
+	Incompatible        bool      `json:"incompatible,omitempty"`
+	LastSeenAt          time.Time `json:"lastSeenAt"`
 }
 
 type OwnershipDecision struct {
@@ -259,6 +271,9 @@ func EvaluateOwnership(selfHostID string, selfPriority int, peers []PeerObservat
 		prioByHost[p.HostID] = p.Priority
 		if p.Online {
 			anyPeerReachable = true
+			if p.Incompatible && p.CompatReason == "peer_version_too_old" {
+				continue
+			}
 			if higherPriorityThan(p.Priority, p.HostID, selfPriority, selfHostID) {
 				if bestHigherOnline == "" || higherPriorityThan(p.Priority, p.HostID, bestHigherPrio, bestHigherOnline) {
 					bestHigherPrio = p.Priority
@@ -274,6 +289,9 @@ func EvaluateOwnership(selfHostID string, selfPriority int, peers []PeerObservat
 
 	for _, p := range peers {
 		if !p.Online || p.ActiveHostID == "" || p.ActiveHostID == selfHostID {
+			continue
+		}
+		if p.Incompatible && p.CompatReason == "peer_version_too_old" {
 			continue
 		}
 		if p.RoleState != RoleActive && !p.ActiveHostOnline {
