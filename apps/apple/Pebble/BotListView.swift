@@ -589,33 +589,81 @@ struct BotListView: View {
                         ? (tree.tasksByRipple[rp.id] ?? [])
                         : (rp.members ?? [])
                     let rpSelected = activeRippleId == rp.id
-                    Button {
-                        router.openRipple(botId: bot.id, ripple: rp)
-                    } label: {
-                        HStack(spacing: 8) {
-                            let rippleBox = min(rippleIconSize, 32)
-                            Image(systemName: StageStateOps.symbolName(for: .ripple))
-                                .font(AppFont.font(.caption, weight: .semibold))
-                                .foregroundStyle(p.text2)
-                                .frame(width: rippleBox, height: rippleBox)
-                                .background(p.s1, in: Circle())
-                            Text(rp.displayTitle)
-                                .font(AppFont.font(.secondary, weight: .semibold))
-                                .foregroundStyle(p.text)
-                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                            Spacer(minLength: 4)
-                            Text("\(rp.activeCount ?? 0)/\(members.count)")
-                                .font(AppFont.font(.caption, design: .monospaced))
-                                .foregroundStyle(p.mute)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .frame(minHeight: platformMinHitTarget)
-                    }
-                    .buttonStyle(HubListRowButtonStyle(selected: !compact && rpSelected, cornerRadius: 10))
+                    let isIdle = tree.idleRippleIds.contains(rp.id)
+                    if isIdle {
+                        HStack(spacing: 6) {
+                            Button {
+                                router.openRipple(botId: bot.id, ripple: rp)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    let rippleBox = min(rippleIconSize, 32)
+                                    Image(systemName: StageStateOps.symbolName(for: .ripple))
+                                        .font(AppFont.font(.caption, weight: .semibold))
+                                        .foregroundStyle(p.mute)
+                                        .frame(width: rippleBox, height: rippleBox)
+                                        .background(p.s1, in: Circle())
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(rp.displayTitle)
+                                            .font(AppFont.font(.secondary, weight: .semibold))
+                                            .foregroundStyle(p.text2)
+                                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                                        Text(
+                                            members.isEmpty
+                                                ? hub.t("subBotIdleBadge")
+                                                : "\(hub.t("subBotIdleBadge")) · \(hub.t("subBotIdleMembersHint", ["n": "\(members.count)"]))"
+                                        )
+                                        .font(AppFont.font(.caption))
+                                        .foregroundStyle(p.mute)
+                                        .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 4)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .frame(minHeight: platformMinHitTarget)
+                            }
+                            .buttonStyle(HubListRowButtonStyle(selected: !compact && rpSelected, cornerRadius: 10))
 
-                    ForEach(members) { tk in
-                        subBotTreeRow(bot: bot, task: tk, selected: activeTaskId == tk.id)
+                            Button {
+                                Task {
+                                    _ = try? await hub.updateRipple(rp.id, status: "completed", cleanupWorktrees: true)
+                                }
+                            } label: {
+                                Text(hub.t("subBotEndAction"))
+                                    .font(AppFont.font(.caption, weight: .semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(platformControlSize)
+                        }
+                    } else {
+                        Button {
+                            router.openRipple(botId: bot.id, ripple: rp)
+                        } label: {
+                            HStack(spacing: 8) {
+                                let rippleBox = min(rippleIconSize, 32)
+                                Image(systemName: StageStateOps.symbolName(for: .ripple))
+                                    .font(AppFont.font(.caption, weight: .semibold))
+                                    .foregroundStyle(p.text2)
+                                    .frame(width: rippleBox, height: rippleBox)
+                                    .background(p.s1, in: Circle())
+                                Text(rp.displayTitle)
+                                    .font(AppFont.font(.secondary, weight: .semibold))
+                                    .foregroundStyle(p.text)
+                                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                                Spacer(minLength: 4)
+                                Text("\(rp.activeCount ?? 0)/\(members.count)")
+                                    .font(AppFont.font(.caption, design: .monospaced))
+                                    .foregroundStyle(p.mute)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .frame(minHeight: platformMinHitTarget)
+                        }
+                        .buttonStyle(HubListRowButtonStyle(selected: !compact && rpSelected, cornerRadius: 10))
+
+                        ForEach(members) { tk in
+                            subBotTreeRow(bot: bot, task: tk, selected: activeTaskId == tk.id)
+                        }
                     }
                 }
 

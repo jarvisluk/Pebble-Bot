@@ -297,19 +297,66 @@ internal fun ChatTopBar(
                 }
             },
             actions = {
-                IconButton(onClick = { onOpenStage(botId) }) {
-                    BadgedBox(
-                        badge = {
-                            if (hasUnreadLatestStage) {
-                                Badge(containerColor = p.busy)
-                            }
-                        },
+                val subSummary = subBotHeaderSummary(store.tasks[botId].orEmpty())
+                val stageDesc = when {
+                    subSummary.blockedCount > 0 -> "${store.t("stageOpenWorkspace")} · ${store.t("subBotBlockedCount", mapOf("n" to subSummary.blockedCount))}"
+                    subSummary.runningCount > 0 -> "${store.t("stageOpenWorkspace")} · ${store.t("subBotRunningCount", mapOf("n" to subSummary.runningCount))}"
+                    else -> store.t(if (bot?.latestStage != null) "stageLatestTab" else "stageOpenWorkspace")
+                }
+                if (subSummary.blockedCount > 0 || subSummary.runningCount > 0) {
+                    val isBlocked = subSummary.blockedCount > 0
+                    TextButton(
+                        onClick = { onOpenStage(botId) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        colors = ButtonDefaults.textButtonColors(
+                            containerColor = if (isBlocked) p.busy.copy(alpha = 0.16f) else p.s1,
+                            contentColor = if (isBlocked) p.busyInk else p.text,
+                        ),
                     ) {
-                        Icon(
-                            painter = painterResource(PebbleIcons.WebAsset),
-                            contentDescription = store.t(if (bot?.latestStage != null) "stageLatestTab" else "stageOpenWorkspace"),
-                            tint = p.text,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.WebAsset),
+                                contentDescription = stageDesc,
+                                tint = if (isBlocked) p.busyInk else p.text,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isBlocked) p.busy else p.sageInk),
+                            )
+                            Text(
+                                text = if (isBlocked) {
+                                    store.t("subBotBlockedCount", mapOf("n" to subSummary.blockedCount))
+                                } else {
+                                    "${subSummary.runningCount}"
+                                },
+                                color = if (isBlocked) p.busyInk else p.text,
+                                fontSize = PebbleFont.caption,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                } else {
+                    IconButton(onClick = { onOpenStage(botId) }) {
+                        BadgedBox(
+                            badge = {
+                                if (hasUnreadLatestStage) {
+                                    Badge(containerColor = p.busy)
+                                }
+                            },
+                        ) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.WebAsset),
+                                contentDescription = stageDesc,
+                                tint = p.text,
+                            )
+                        }
                     }
                 }
                 if (compact) {

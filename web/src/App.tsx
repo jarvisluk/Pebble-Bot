@@ -37,6 +37,7 @@ import {
   safeHttpsUrl,
   saveUpdateConfig,
   setUnauthorizedHandler,
+  updateRipple,
 } from './lib/api';
 import { DEFAULT_CONTEXT_WINDOW_TOKENS } from './lib/contextStats';
 import type { LiveTurnState } from './lib/liveTurn';
@@ -1115,6 +1116,27 @@ export default function App() {
     hashHandlersRef.current.applyHashNavigation(pending, langRef.current);
   }, [bootReady, loginOpen, loginPendingBots]);
 
+  const handleCloseRipple = useCallback(
+    async (botId: string, rippleId: string) => {
+      try {
+        const updated = await updateRipple(rippleId, {
+          status: 'completed',
+          cleanupWorktrees: true,
+        });
+        const targetBotId = updated.botId || botId;
+        if (targetBotId) {
+          setRipplesMap((prev) => ({
+            ...prev,
+            [targetBotId]: upsertRippleList(prev[targetBotId] || [], updated),
+          }));
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : t('opFailed'));
+      }
+    },
+    [setRipplesMap, showToast, t]
+  );
+
   if (unboxOpen) {
     return (
       <>
@@ -1250,6 +1272,7 @@ export default function App() {
             }
             openRippleInStage(botId, ripple);
           }}
+          onCloseRipple={handleCloseRipple}
           onOpenCreate={() => {
             closeAllOverlays();
             setCreateOpen(true);
@@ -1410,6 +1433,9 @@ export default function App() {
             }}
             onInspectRipple={(rippleId) => {
               if (activeBotId) openRippleInStage(activeBotId, rippleId);
+            }}
+            onCloseRipple={(rippleId) => {
+              if (activeBotId) return handleCloseRipple(activeBotId, rippleId);
             }}
             onOpenCollab={(peerId) => {
               setPanelOpen(false);
@@ -1613,6 +1639,9 @@ export default function App() {
         }}
         onInspectRipple={(rippleId) => {
           if (activeBotId) openRippleInStage(activeBotId, rippleId);
+        }}
+        onCloseRipple={(rippleId) => {
+          if (activeBotId) return handleCloseRipple(activeBotId, rippleId);
         }}
         onOpenPermissions={() => {
           setDeskOpen(false);

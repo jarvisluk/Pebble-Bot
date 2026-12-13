@@ -6,6 +6,7 @@ import type {
   TakeoverRequest,
 } from '../../types';
 import { translate } from '../../lib/i18n';
+import type { SubBotHeaderSummary } from '../../lib/tasks';
 import { BotAvatar } from '../BotAvatar';
 import { StageBotSwitcher } from '../stage/StageBotSwitcher';
 
@@ -17,6 +18,7 @@ interface ChatHeaderProps {
   activeDeskTarget?: ActiveDesktopTarget;
   deskOpen: boolean;
   hasUnreadLatestStage?: boolean;
+  subBotSummary?: SubBotHeaderSummary;
   lang: ResolvedLang;
   onOpenMenu: () => void;
   onToggleDesktop: () => void;
@@ -40,6 +42,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
   activeDeskTarget,
   deskOpen,
   hasUnreadLatestStage = false,
+  subBotSummary,
   lang,
   onOpenMenu,
   onToggleDesktop,
@@ -131,30 +134,58 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
                 </svg>
               </button>
             )}
-            {onOpenStage && (
-              <button
-                id="stageBtn"
-                type="button"
-                className={`ghost${hasUnreadLatestStage ? ' has-badge' : ''}`}
-                aria-label={stageLabel}
-                title={stageLabel}
-                disabled={!activeBot}
-                onClick={onOpenStage}
-              >
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.9"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
+            {onOpenStage && (() => {
+              const blockedCount = subBotSummary?.blockedCount ?? 0;
+              const runningCount = subBotSummary?.runningCount ?? 0;
+              const hasBlocked = blockedCount > 0;
+              const hasRunning = !hasBlocked && runningCount > 0;
+              const liveClass = hasBlocked
+                ? ' hd-stage-live is-warn'
+                : hasRunning
+                  ? ' hd-stage-live is-run'
+                  : '';
+              const liveAria = hasBlocked
+                ? `${stageLabel} · ${t('subBotBlockedCount', { n: blockedCount })}`
+                : hasRunning
+                  ? `${stageLabel} · ${t('subBotRunningCount', { n: runningCount })}`
+                  : stageLabel;
+              return (
+                <button
+                  id="stageBtn"
+                  type="button"
+                  className={`ghost${hasUnreadLatestStage && !liveClass ? ' has-badge' : ''}${liveClass}`}
+                  aria-label={liveAria}
+                  title={liveAria}
+                  disabled={!activeBot}
+                  onClick={onOpenStage}
                 >
-                  <rect x="3" y="4" width="18" height="16" rx="3" />
-                  <path d="M3 9h18" />
-                </svg>
-                <span className="stage-dot" hidden={!hasUnreadLatestStage} />
-              </button>
-            )}
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.9"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <rect x="3" y="4" width="18" height="16" rx="3" />
+                    <path d="M3 9h18" />
+                  </svg>
+                  {hasBlocked && (
+                    <span className="hd-stage-pill">
+                      <span className="task-dot pulse warn" aria-hidden="true" />
+                      <span>{t('subBotBlockedCount', { n: blockedCount })}</span>
+                    </span>
+                  )}
+                  {hasRunning && (
+                    <span className="hd-stage-pill">
+                      <span className="task-dot pulse" aria-hidden="true" />
+                      <span>{runningCount}</span>
+                    </span>
+                  )}
+                  <span className="stage-dot" hidden={!hasUnreadLatestStage || Boolean(liveClass)} />
+                </button>
+              );
+            })()}
             <button
               id="deskBtn"
               type="button"

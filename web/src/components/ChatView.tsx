@@ -42,6 +42,7 @@ import { ChatHeader } from './chat/ChatHeader';
 import { ChatMessageList, type TimelineEntry } from './chat/ChatMessageList';
 import { ChatSearchBar } from './chat/ChatSearchBar';
 import { TaskStrip } from './chat/TaskStrip';
+import { subBotHeaderSummary } from '../lib/tasks';
 import { isImageMedia, formatFileSize, MessageAttachments } from './chat/MessageAttachments';
 import { useChatAutocomplete } from './chat/useChatAutocomplete';
 
@@ -108,6 +109,7 @@ interface ChatViewProps {
   onOpenDetail: () => void;
   onInspectTask?: (taskId: string) => void;
   onInspectRipple?: (rippleId: string) => void;
+  onCloseRipple?: (rippleId: string) => void | Promise<void>;
   onOpenCollab?: (peerId: string) => void;
   onOpenCreate: () => void;
   onSelectBot?: (id: string) => void;
@@ -167,6 +169,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onOpenDetail,
   onInspectTask,
   onInspectRipple,
+  onCloseRipple,
   onOpenCollab,
   onOpenCreate,
   onSelectBot,
@@ -801,6 +804,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
       ? activeBot.sessionContext.contextWindowTokens
       : contextWindowTokens;
 
+  const headerSubBotSummary = useMemo(() => subBotHeaderSummary(tasks), [tasks]);
+
   return (
     <div
       id={inDesktopSidebar ? 'deskChatView' : 'chatView'}
@@ -820,6 +825,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         activeDeskTarget={activeDeskTarget}
         deskOpen={deskOpen}
         hasUnreadLatestStage={hasUnreadLatestStage}
+        subBotSummary={headerSubBotSummary}
         lang={lang}
         onOpenMenu={onOpenMenu}
         onToggleDesktop={onToggleDesktop}
@@ -889,6 +895,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
             bots={bots}
             activeBot={activeBot}
             messages={messages}
+            tasks={tasks}
+            ripples={ripples}
+            taskToolMap={taskToolMap}
             timelineItems={timelineItems}
             seenIds={seenIds}
             approvals={approvals}
@@ -899,6 +908,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onOpenCreate={onOpenCreate}
             onOpenCollab={onOpenCollab}
             onOpenStageRef={onOpenStageRef}
+            onInspectTask={onInspectTask}
+            onInspectRipple={onInspectRipple}
+            onCloseRipple={onCloseRipple}
             onPreviewImage={setPreviewImg}
             onReplyApproval={onReplyApproval}
             onRespondCard={onRespondCard}
@@ -937,12 +949,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <TaskStrip
                   bots={bots}
                   tasks={tasks}
-                  ripples={ripples}
-                  taskToolMap={taskToolMap}
-                  nodes={nodes}
                   lang={lang}
                   onInspectTask={onInspectTask}
-                  onInspectRipple={onInspectRipple}
                 />
               ) : null
             }

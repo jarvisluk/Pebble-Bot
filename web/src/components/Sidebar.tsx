@@ -56,6 +56,7 @@ interface SidebarProps {
   onSelectBot: (id: string) => void;
   onSelectSubBot: (botId: string, task: BotTask) => void;
   onSelectRipple: (botId: string, ripple: Ripple) => void;
+  onCloseRipple?: (botId: string, rippleId: string) => void | Promise<void>;
   onOpenCreate: () => void;
   onCollapse: () => void;
   onToggleSettings: () => void;
@@ -96,6 +97,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectBot,
   onSelectSubBot,
   onSelectRipple,
+  onCloseRipple,
   onOpenCreate,
   onCollapse,
   onToggleSettings,
@@ -107,6 +109,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const safeUpdateUrl = safeHttpsUrl(updateNotice?.url);
   const totalRoutineErrors = bots.reduce((sum, b) => sum + (b.routineErrorCount || 0), 0);
   const [collapsedTree, setCollapsedTree] = useState<Record<string, boolean>>({});
+  const [closingRipples, setClosingRipples] = useState<Record<string, boolean>>({});
   const q = filter.toLowerCase();
   const filteredBots = bots.filter(
     (b) => !q || `${b.name} ${b.id} ${b.description || ''}`.toLowerCase().includes(q)
@@ -342,10 +345,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
               const tree = visibleSubBotsForSidebar(botTasks, botRipples);
               const totalSubCount =
                 tree.standalone.length +
-                tree.activeRipples.reduce(
-                  (sum, rp) => sum + (tree.tasksByRipple[rp.id]?.length || rp.members?.length || 0),
-                  0
-                );
+                tree.activeRipples.reduce((sum, rp) => {
+                  if (tree.idleRippleIds.has(rp.id)) return sum + 1;
+                  return sum + (tree.tasksByRipple[rp.id]?.length || rp.members?.length || 1);
+                }, 0);
               const hasTree = tree.activeRipples.length > 0 || tree.standalone.length > 0;
               const isExpanded = hasTree && !collapsedTree[b.id];
               const parentSelected =
@@ -429,6 +432,57 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             ? tree.tasksByRipple[rp.id]
                             : rp.members || [];
                         const rpSelected = activeStageRippleId === rp.id;
+                        const isIdle = tree.idleRippleIds.has(rp.id);
+                        if (isIdle) {
+                          const isClosing = Boolean(closingRipples[rp.id]);
+                          return (
+                            <div key={rp.id} className={`sub-ripple-idle-row${rpSelected ? ' on' : ''}`}>
+                              <button
+                                type="button"
+                                className="sub-item is-ripple is-idle"
+                                title={rp.title || rp.id}
+                                onClick={() => onSelectRipple(b.id, rp)}
+                              >
+                                <span className="sub-ripple-ico">
+                                  <StageIcon kind="ripple" />
+                                </span>
+                                <div className="sub-txt">
+                                  <div className="sub-nm">
+                                    <span>{rp.title || rp.id}</span>
+                                  </div>
+                                  <div className="sub-pv">
+                                    <span>{t('subBotIdleBadge')}</span>
+                                    {members.length > 0 && (
+                                      <span>· {t('subBotIdleMembersHint', { n: members.length })}</span>
+                                    )}
+                                  </div>
+                                </div>
+                              </button>
+                              {onCloseRipple && (
+                                <button
+                                  type="button"
+                                  className="sub-ripple-end-btn"
+                                  disabled={isClosing}
+                                  onClick={async () => {
+                                    if (isClosing) return;
+                                    setClosingRipples((prev) => ({ ...prev, [rp.id]: true }));
+                                    try {
+                                      await onCloseRipple(b.id, rp.id);
+                                    } finally {
+                                      setClosingRipples((prev) => {
+                                        const next = { ...prev };
+                                        delete next[rp.id];
+                                        return next;
+                                      });
+                                    }
+                                  }}
+                                >
+                                  {t('subBotEndAction')}
+                                </button>
+                              )}
+                            </div>
+                          );
+                        }
                         return (
                           <React.Fragment key={rp.id}>
                             <button
