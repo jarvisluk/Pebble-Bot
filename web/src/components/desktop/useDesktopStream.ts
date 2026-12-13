@@ -63,6 +63,7 @@ export interface UseDesktopStreamOpts {
   setResLabel: (s: string) => void;
   setActivePreset: (s: string) => void;
   setBitrateKbps: (v: number) => void;
+  setLiveBitrateKbps?: (v: number) => void;
   setScreen: (s: ScreenState) => void;
   setHostStatus: (s: DesktopHostStatus | null) => void;
   setInstallCmdHint: (s: string) => void;
@@ -123,6 +124,7 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
     setResLabel,
     setActivePreset,
     setBitrateKbps,
+    setLiveBitrateKbps,
     setScreen,
     setHostStatus,
     setInstallCmdHint,
@@ -234,7 +236,8 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
     if (clearFrameBounds) {
       frameRef.current = null;
     }
-  }, []);
+    setLiveBitrateKbps?.(0);
+  }, [setLiveBitrateKbps]);
 
   const stopStreams = useCallback(() => {
     stopActiveTransports(false);
@@ -305,18 +308,23 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
       const gen = ++streamGenRef.current;
       setActivePreset('');
       setBitrateKbps(0);
+      setLiveBitrateKbps?.(0);
       transportModeRef.current = 'polling';
       setTransportMode('polling');
       modeRef.current = deriveLegacyMode(fsmRef.current.snapshot, 'polling');
 
       let frameCount = 0;
+      let bytesInWindow = 0;
       let hadPollFrame = false;
 
       statsTimerRef.current = window.setInterval(() => {
         if (gen !== streamGenRef.current || (document.hidden && !document.hasFocus())) return;
         const next = frameCount;
         frameCount = 0;
+        const measuredKbps = Math.round((bytesInWindow * 8) / 1000);
+        bytesInWindow = 0;
         setFps((prev) => (prev === next ? prev : next));
+        setLiveBitrateKbps?.(measuredKbps);
       }, 1000);
 
       const drawFrame = (fr: DesktopFrame): Promise<void> =>
@@ -416,6 +424,9 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
             return;
           }
           frameCount += 1;
+          if (fr.jpegBase64) {
+            bytesInWindow += Math.floor((fr.jpegBase64.length * 3) / 4);
+          }
           hadPollFrame = true;
           setHasRenderedFrame(true);
           setRtt(Math.round(performance.now() - t0));
@@ -513,6 +524,7 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
           setResLabel,
           setActivePreset,
           setBitrateKbps,
+          setLiveBitrateKbps,
           onOpen: (aid) => {
             const tr = fsmRef.current.dispatch({ type: 'ws_open', attemptId: aid });
             executeTransitionRef.current(tr);
@@ -609,6 +621,7 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
         setResLabel,
         setActivePreset,
         setBitrateKbps,
+        setLiveBitrateKbps,
         onOpen: (aid) => {
           const tr = fsmRef.current.dispatch({ type: 'ws_open', attemptId: aid });
           executeTransitionRef.current(tr);

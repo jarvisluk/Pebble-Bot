@@ -8,6 +8,7 @@ final class DesktopStageCoordinator {
     var fallbackImage: PlatformImage?
     var fallbackMeta: H264StreamMeta?
     var frameFps: Int = 0
+    var frameBitrateKbps: Int = 0
     var lastTargetState: String = ""
     var wakingTarget: Bool = false
 
@@ -50,6 +51,7 @@ final class DesktopStageCoordinator {
             fallbackMeta = nil
         }
         frameFps = 0
+        frameBitrateKbps = 0
         let caps = capabilities(for: hub, target: activeTarget)
         dispatch(.open(capabilities: caps))
     }
@@ -60,6 +62,7 @@ final class DesktopStageCoordinator {
         fallbackImage = nil
         fallbackMeta = nil
         frameFps = 0
+        frameBitrateKbps = 0
         let caps = capabilities(for: hub, target: activeTarget)
         dispatch(.manualRetry(capabilities: caps))
     }
@@ -278,6 +281,7 @@ final class DesktopStageCoordinator {
 
     private func runPollLoop(hub: HubStore, target: String, attemptId: Int) async {
         var windowFrames = 0
+        var windowBytes = 0
         var fpsWindowStart = Date()
         while !Task.isCancelled && fsm.attemptId == attemptId && fsm.state == .degradedPolling {
             let t0 = Date()
@@ -285,13 +289,14 @@ final class DesktopStageCoordinator {
             do {
                 let fr = try await hub.fetchDesktopFrame(target, viewOnly: activeViewOnly)
                 guard !Task.isCancelled, fsm.attemptId == attemptId, fsm.state == .degradedPolling else { break }
-                let decoded: PlatformImage? = await Task.detached(priority: .userInitiated) {
+                let decodedPair: (PlatformImage, Int)? = await Task.detached(priority: .userInitiated) {
                     guard !fr.jpegBase64.isEmpty,
-                          let data = Data(base64Encoded: fr.jpegBase64) else { return nil }
-                    return PlatformImage(data: data)
+                          let data = Data(base64Encoded: fr.jpegBase64),
+                          let img = PlatformImage(data: data) else { return nil }
+                    return (img, data.count)
                 }.value
                 guard !Task.isCancelled, fsm.attemptId == attemptId, fsm.state == .degradedPolling else { break }
-                if let img = decoded {
+                if let (img, byteCount) = decodedPair {
                     let iw = (fr.imageWidth ?? 0) > 0 ? fr.imageWidth! : Double(img.size.width)
                     let ih = (fr.imageHeight ?? 0) > 0 ? fr.imageHeight! : Double(img.size.height)
                     let nextMeta = H264StreamMeta(
@@ -304,16 +309,19 @@ final class DesktopStageCoordinator {
                         fps: max(1, frameFps),
                         codec: "jpeg",
                         preset: "frame",
-                        bitrateKbps: 0
+                        bitrateKbps: frameBitrateKbps
                     )
                     fallbackMeta = nextMeta
                     fallbackImage = img
                     hub.desktopStream.cacheFallbackFrame(target: target, image: img, meta: nextMeta)
                     windowFrames += 1
+                    windowBytes += byteCount
                     let elapsedWindow = Date().timeIntervalSince(fpsWindowStart)
                     if elapsedWindow >= 1.0 {
                         frameFps = max(1, Int((Double(windowFrames) / elapsedWindow).rounded()))
+                        frameBitrateKbps = Int(((Double(windowBytes) * 8.0) / (elapsedWindow * 1000.0)).rounded())
                         windowFrames = 0
+                        windowBytes = 0
                         fpsWindowStart = Date()
                     }
                     dispatch(.pollFrameRendered(attemptId: attemptId))
@@ -975,33 +983,18 @@ struct StageDesktopCanvas: View {
                 }
             }
             .overlay(alignment: .topLeading) {
-                if viewport.isZoomed {
-                    Button {
-                        platformTriggerDesktopHaptic(.selection)
-                        withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
-                            viewport.reset()
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.counterclockwise")
-                                .font(AppFont.font(.caption, weight: .semibold))
-                            Text(viewport.zoomPercentText)
-                                .font(AppFont.font(.caption, weight: .semibold))
-                        }
-                        .foregroundStyle(p.stageText)
-                        .padding(.horizontal, 10)
-                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
-                        .background(p.stagePill.opacity(0.92), in: Capsule())
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel(hub.t("deskResetZoom"))
-                    .help(hub.t("deskResetZoom"))
-                    .padding(.top, 12 + fullscreenSafeInsets.top)
-                    .padding(.leading, 12 + fullscreenSafeInsets.leading)
-                    .environment(\.colorScheme, .dark)
-                    .environment(\.palette, Palette(dark: true))
-                }
+                let effectiveFps = isPolling ? coordinator.frameFps : streamCtrl.fps
+                let effectiveBitrateKbps = isPolling ? coordinator.frameBitrateKbps : streamCtrl.liveBitrateKbps
+                DesktopInfoPanel(
+                    sessionState: state,
+                    streamMode: activeStreamMode,
+                    hasFallbackImage: coordinator.fallbackImage != nil,
+                    isSelfControl: effectiveSelfControl,
+                    fps: effectiveFps,
+                    bitrateKbps: effectiveBitrateKbps
+                )
+                .padding(.top, 10 + fullscreenSafeInsets.top)
+                .padding(.leading, 10 + fullscreenSafeInsets.leading)
             }
             .overlay(alignment: .bottomTrailing) {
                 if fullscreenMode != .none {

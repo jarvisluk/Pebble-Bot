@@ -148,6 +148,32 @@ data class DesktopViewportState(
         )
     }
 
+    fun ensuringVisible(
+        screenPoint: Offset,
+        boxW: Float,
+        boxH: Float,
+        imageW: Float = 0f,
+        imageH: Float = 0f,
+        margin: Float? = null,
+    ): DesktopViewportState {
+        if (!isZoomed || boxW <= 0f || boxH <= 0f) return this
+        val pad = margin ?: minOf(48f, minOf(boxW, boxH) * 0.12f)
+        var dx = 0f
+        var dy = 0f
+        if (screenPoint.x < pad) {
+            dx = pad - screenPoint.x
+        } else if (screenPoint.x > boxW - pad) {
+            dx = (boxW - pad) - screenPoint.x
+        }
+        if (screenPoint.y < pad) {
+            dy = pad - screenPoint.y
+        } else if (screenPoint.y > boxH - pad) {
+            dy = (boxH - pad) - screenPoint.y
+        }
+        if (dx == 0f && dy == 0f) return this
+        return applyingPan(dx, dy, boxW, boxH, imageW, imageH)
+    }
+
     companion object {
         const val MIN_SCALE = 1f
         const val MAX_SCALE = 6f
@@ -311,6 +337,89 @@ data class DesktopTapRipple(
     val pos: Offset,
     val isRightClick: Boolean,
 )
+
+enum class DesktopTwoFingerGestureKind {
+    PENDING,
+    PINCH,
+    SCROLL,
+}
+
+object DesktopTwoFingerGesture {
+    const val PINCH_THRESHOLD_DP = 14f
+    const val SCROLL_THRESHOLD_DP = 10f
+    const val RIGHT_CLICK_MAX_DURATION_MS = 400L
+    const val WHEEL_SCALE_FACTOR = 1.8
+    const val MAX_WHEEL_DELTA = 120.0
+
+    fun classify(
+        distChangeDp: Float,
+        panTotalDp: Float,
+        pinchThresholdDp: Float = PINCH_THRESHOLD_DP,
+        scrollThresholdDp: Float = SCROLL_THRESHOLD_DP,
+    ): DesktopTwoFingerGestureKind {
+        if (distChangeDp >= pinchThresholdDp && distChangeDp > panTotalDp * 0.75f) {
+            return DesktopTwoFingerGestureKind.PINCH
+        }
+        if (panTotalDp >= scrollThresholdDp) {
+            return DesktopTwoFingerGestureKind.SCROLL
+        }
+        return DesktopTwoFingerGestureKind.PENDING
+    }
+
+    fun isRightClickTap(durationMs: Long): Boolean = durationMs in 0L..RIGHT_CLICK_MAX_DURATION_MS
+
+    fun wheelDelta(
+        panDxDp: Float,
+        panDyDp: Float,
+        scaleFactor: Double = WHEEL_SCALE_FACTOR,
+        maxAbs: Double = MAX_WHEEL_DELTA,
+    ): Pair<Double, Double> {
+        val dx = (-panDxDp.toDouble() * scaleFactor).coerceIn(-maxAbs, maxAbs)
+        val dy = (-panDyDp.toDouble() * scaleFactor).coerceIn(-maxAbs, maxAbs)
+        return dx to dy
+    }
+}
+
+enum class DesktopSingleFingerMoveAction {
+    VIEWPORT_PAN,
+    MOUSE_DRAG,
+    IGNORE,
+}
+
+object DesktopSingleFingerGesture {
+    const val LONG_PRESS_DRAG_DELAY_MS = 400L
+
+    fun classifyDirectMove(
+        isZoomed: Boolean,
+        readOnly: Boolean,
+        longPressDragActive: Boolean,
+    ): DesktopSingleFingerMoveAction {
+        if (longPressDragActive) {
+            return if (readOnly) DesktopSingleFingerMoveAction.IGNORE else DesktopSingleFingerMoveAction.MOUSE_DRAG
+        }
+        if (isZoomed) {
+            return DesktopSingleFingerMoveAction.VIEWPORT_PAN
+        }
+        return if (readOnly) DesktopSingleFingerMoveAction.IGNORE else DesktopSingleFingerMoveAction.MOUSE_DRAG
+    }
+}
+
+object DesktopTelemetryFormat {
+    fun fpsText(fps: Int, live: Boolean): String {
+        if (!live) return "—"
+        return "${maxOf(0, fps)} fps"
+    }
+
+    fun bitrateText(kbps: Int, live: Boolean): String {
+        if (!live) return "—"
+        val clamped = maxOf(0, kbps)
+        if (clamped >= 1000) {
+            val mbps = clamped / 1000.0
+            return String.format(java.util.Locale.US, "%.1f Mbps", mbps)
+        }
+        return "$clamped kbps"
+    }
+}
 
 @Composable
 internal fun DesktopVirtualCursorOverlay(

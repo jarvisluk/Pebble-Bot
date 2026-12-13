@@ -64,6 +64,31 @@ private final class AtomicTimestamp: @unchecked Sendable {
     }
 }
 
+private final class AtomicByteCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var total: Int64 = 0
+
+    func add(_ count: Int) {
+        guard count > 0 else { return }
+        lock.lock()
+        total += Int64(count)
+        lock.unlock()
+    }
+
+    @discardableResult
+    func drain() -> Int64 {
+        lock.lock()
+        let v = total
+        total = 0
+        lock.unlock()
+        return v
+    }
+
+    func reset() {
+        _ = drain()
+    }
+}
+
 struct DesktopMappedPoint: Sendable {
     var x: Double
     var y: Double
@@ -646,6 +671,7 @@ final class H264StreamController {
     var meta: H264StreamMeta?
     var stillImage: PlatformImage?
     var fps: Int = 0
+    var liveBitrateKbps: Int = 0
     var connected: Bool = false
     var wsOpen: Bool = false
     var isV2Mode: Bool = false
@@ -668,6 +694,7 @@ final class H264StreamController {
     @ObservationIgnored private var hadMetaInCurrentGen = false
     @ObservationIgnored private var reportedFailureInCurrentGen = false
     @ObservationIgnored private let aliveTracker = AtomicTimestamp()
+    @ObservationIgnored private let byteCounter = AtomicByteCounter()
     @ObservationIgnored private var stillFrameCount: Int = 0
     @ObservationIgnored private var lastRTTMs: Double = 0
     @ObservationIgnored private var activeIsCellular: Bool = false
@@ -747,12 +774,14 @@ final class H264StreamController {
             fpsTimer?.cancel()
             fpsTimer = nil
             if fps != 0 { fps = 0 }
+            if liveBitrateKbps != 0 { liveBitrateKbps = 0 }
             return
         }
         guard task != nil, fpsTimer == nil else { return }
         let gen = generation
         _ = decoder.drainQoSStats()
         stillFrameCount = 0
+        byteCounter.reset()
         fpsTimer = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -760,9 +789,14 @@ final class H264StreamController {
                 let stats = self.decoder.drainQoSStats()
                 let jpegFps = self.stillFrameCount
                 self.stillFrameCount = 0
+                let bytes = self.byteCounter.drain()
                 let nextFps = stats.decoded + jpegFps
+                let nextBitrateKbps = Int((Double(bytes) * 8.0 / 1000.0).rounded())
                 if enabled && self.fps != nextFps {
                     self.fps = nextFps
+                }
+                if enabled && self.liveBitrateKbps != nextBitrateKbps {
+                    self.liveBitrateKbps = nextBitrateKbps
                 }
                 if self.isV2Mode, self.hadFirstFrameInCurrentGen, let ws = self.task {
                     let payload: [String: Any] = [
@@ -805,7 +839,9 @@ final class H264StreamController {
         hadMetaInCurrentGen = false
         reportedFailureInCurrentGen = false
         aliveTracker.touch()
+        byteCounter.reset()
         stillFrameCount = 0
+        if liveBitrateKbps != 0 { liveBitrateKbps = 0 }
         lastRTTMs = 0
         let urlQuery = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []
         activeIsCellular = urlQuery.contains { $0.name == "net" && $0.value?.lowercased() == "cellular" }
@@ -858,8 +894,9 @@ final class H264StreamController {
 
         let worker = decoder
         let alive = aliveTracker
-        receiveLoop = Task.detached(priority: .userInitiated) { [weak self, ws, worker, alive] in
-            await self?.runReceive(ws: ws, gen: gen, attemptId: attemptId, isV2: isV2, decoder: worker, alive: alive)
+        let bytes = byteCounter
+        receiveLoop = Task.detached(priority: .userInitiated) { [weak self, ws, worker, alive, bytes] in
+            await self?.runReceive(ws: ws, gen: gen, attemptId: attemptId, isV2: isV2, decoder: worker, alive: alive, bytes: bytes)
         }
     }
 
@@ -878,6 +915,8 @@ final class H264StreamController {
         if connected { connected = false }
         if wsOpen { wsOpen = false }
         if fps != 0 { fps = 0 }
+        if liveBitrateKbps != 0 { liveBitrateKbps = 0 }
+        byteCounter.reset()
         hadFirstFrameInCurrentGen = false
         hadMetaInCurrentGen = false
         reportedFailureInCurrentGen = false
@@ -1012,7 +1051,8 @@ final class H264StreamController {
         attemptId: Int,
         isV2: Bool,
         decoder: H264DecoderWorker,
-        alive: AtomicTimestamp
+        alive: AtomicTimestamp,
+        bytes: AtomicByteCounter
     ) async {
         var openedNotified = false
         var lastEpoch: UInt16 = 0
@@ -1029,6 +1069,7 @@ final class H264StreamController {
                     openedNotified = true
                     await handleText(text, gen: gen, attemptId: attemptId, isV2: isV2)
                 case let .data(data):
+                    bytes.add(data.count)
                     if isV2 {
                         let packet: DesktopV2Packet
                         do {
@@ -1184,6 +1225,7 @@ final class H264StreamController {
                         self.fpsTimer?.cancel()
                         self.fpsTimer = nil
                         if self.fps != 0 { self.fps = 0 }
+                        if self.liveBitrateKbps != 0 { self.liveBitrateKbps = 0 }
                         if self.connected { self.connected = false }
                         if self.wsOpen { self.wsOpen = false }
                         if self.error.isEmpty { self.error = msg }
@@ -1204,6 +1246,7 @@ final class H264StreamController {
             self.fpsTimer?.cancel()
             self.fpsTimer = nil
             if self.fps != 0 { self.fps = 0 }
+            if self.liveBitrateKbps != 0 { self.liveBitrateKbps = 0 }
             if self.connected { self.connected = false }
             if self.wsOpen { self.wsOpen = false }
         }
@@ -2637,7 +2680,7 @@ private final class DesktopTouchControlUIView: UIView {
     private enum ModeState {
         case idle
         case singleDown(startPt: CGPoint, lastPt: CGPoint, startTime: TimeInterval, armDrag: Bool)
-        case longPressFired
+        case viewportPan(lastPt: CGPoint)
         case directDrag(lastMapped: DesktopMappedPoint?)
         case trackpadMove(lastPt: CGPoint)
         case trackpadDrag(lastPt: CGPoint)
@@ -2669,6 +2712,10 @@ private final class DesktopTouchControlUIView: UIView {
     private var doubleTapTracker = DesktopDoubleTapTracker()
     private var lastTrackpadTapAt: TimeInterval = -10
     private var lastMoveSentAt: TimeInterval = 0
+    private var pendingWheelDx: CGFloat = 0
+    private var pendingWheelDy: CGFloat = 0
+    private var lastWheelSentAt: TimeInterval = 0
+    private var lastWheelAnchor: CGPoint? = nil
 
     override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
@@ -2680,6 +2727,9 @@ private final class DesktopTouchControlUIView: UIView {
     func cancelActiveInteraction(notifyBlur: Bool) {
         cancelLongPressTimer()
         releaseActiveDragIfNeeded()
+        pendingWheelDx = 0
+        pendingWheelDy = 0
+        lastWheelAnchor = nil
         activeTouches.removeAll()
         state = .idle
         if notifyBlur {
@@ -2771,13 +2821,12 @@ private final class DesktopTouchControlUIView: UIView {
 
     private func emitWheel(dx: CGFloat, dy: CGFloat, anchorScreenPt: CGPoint?) {
         guard !readOnly else { return }
-        let clampedDx = min(max(Double(dx) * 1.6, -120), 120)
-        let clampedDy = min(max(Double(dy) * 1.6, -120), 120)
-        guard abs(clampedDx) > 0.5 || abs(clampedDy) > 0.5 else { return }
+        let delta = DesktopTwoFingerGesture.wheelDelta(panDx: dx, panDy: dy)
+        guard abs(delta.dx) > 0.5 || abs(delta.dy) > 0.5 else { return }
         var body: [String: Any] = [
             "kind": "wheel",
-            "dx": clampedDx,
-            "dy": clampedDy,
+            "dx": delta.dx,
+            "dy": delta.dy,
         ]
         let anchorMapped: DesktopMappedPoint?
         if pointerMode == .trackpad {
@@ -2796,6 +2845,27 @@ private final class DesktopTouchControlUIView: UIView {
         onInput?(body)
     }
 
+    private func queueWheel(dx: CGFloat, dy: CGFloat, anchorScreenPt: CGPoint?, now: TimeInterval) {
+        pendingWheelDx += dx
+        pendingWheelDy += dy
+        lastWheelAnchor = anchorScreenPt
+        if now - lastWheelSentAt >= 0.024 {
+            flushPendingWheel(now: now)
+        }
+    }
+
+    private func flushPendingWheel(now: TimeInterval) {
+        let dx = pendingWheelDx
+        let dy = pendingWheelDy
+        let anchor = lastWheelAnchor
+        pendingWheelDx = 0
+        pendingWheelDy = 0
+        lastWheelAnchor = nil
+        guard abs(dx) > 0.3 || abs(dy) > 0.3 else { return }
+        lastWheelSentAt = now
+        emitWheel(dx: dx, dy: dy, anchorScreenPt: anchor)
+    }
+
     private func twoFingerGeometry() -> (mid: CGPoint, dist: CGFloat)? {
         guard activeTouches.count >= 2 else { return nil }
         let p0 = activeTouches[0].location(in: self)
@@ -2808,20 +2878,20 @@ private final class DesktopTouchControlUIView: UIView {
     private func scheduleLongPress(screenPoint: CGPoint) {
         cancelLongPressTimer()
         guard !readOnly else { return }
-        let delay: TimeInterval = pointerMode == .trackpad ? 0.45 : 0.50
+        let delay: TimeInterval = DesktopSingleFingerGesture.longPressDragDelay
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             guard case .singleDown = self.state, self.activeTouches.count == 1 else { return }
             if self.pointerMode == .directTouch {
                 if let pt = self.mappedPoint(screenPoint: screenPoint, clamp: false) {
-                    platformTriggerDesktopHaptic(.rightClick)
-                    self.emitPointer("right_click", pt, button: "right", clickCount: 1)
-                    self.onTapFeedback?(screenPoint, true)
+                    platformTriggerDesktopHaptic(.dragStart)
+                    self.emitPointer("down", pt, button: "left", clickCount: 1)
+                    self.onTapFeedback?(screenPoint, false)
                     var c = self.cursorState
                     c.sync(nx: pt.nx, ny: pt.ny)
                     self.updateCursor(c)
+                    self.state = .directDrag(lastMapped: pt)
                 }
-                self.state = .longPressFired
             } else {
                 if let pt = self.mappedCursorPoint() {
                     platformTriggerDesktopHaptic(.dragStart)
@@ -2882,20 +2952,17 @@ private final class DesktopTouchControlUIView: UIView {
             case .twoFingerPending(let startMid, let startDist, let lastMid, let lastDist, _):
                 let distChange = abs(geom.dist - startDist)
                 let panDist = hypot(geom.mid.x - startMid.x, geom.mid.y - startMid.y)
-                if distChange >= 12 {
+                switch DesktopTwoFingerGesture.classify(distChange: distChange, panTotal: panDist) {
+                case .pinch:
                     let factor = geom.dist / max(1, lastDist)
                     let panDelta = CGSize(width: geom.mid.x - lastMid.x, height: geom.mid.y - lastMid.y)
                     updateViewport(viewportState.applyingZoom(factor: factor, anchor: lastMid, panDelta: panDelta, boxSize: size, imageSize: imageSize))
                     state = .pinchPan(lastMid: geom.mid, lastDist: geom.dist)
-                } else if panDist >= 10 {
-                    if viewportState.isZoomed {
-                        let panDelta = CGSize(width: geom.mid.x - lastMid.x, height: geom.mid.y - lastMid.y)
-                        updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize))
-                        state = .pinchPan(lastMid: geom.mid, lastDist: geom.dist)
-                    } else {
-                        emitWheel(dx: geom.mid.x - lastMid.x, dy: geom.mid.y - lastMid.y, anchorScreenPt: geom.mid)
-                        state = .twoFingerScroll(lastMid: geom.mid)
-                    }
+                case .scroll:
+                    queueWheel(dx: geom.mid.x - lastMid.x, dy: geom.mid.y - lastMid.y, anchorScreenPt: geom.mid, now: now)
+                    state = .twoFingerScroll(lastMid: geom.mid)
+                case .pending:
+                    break
                 }
             case .pinchPan(let lastMid, let lastDist):
                 let factor = geom.dist / max(1, lastDist)
@@ -2903,7 +2970,7 @@ private final class DesktopTouchControlUIView: UIView {
                 updateViewport(viewportState.applyingZoom(factor: factor, anchor: lastMid, panDelta: panDelta, boxSize: size, imageSize: imageSize))
                 state = .pinchPan(lastMid: geom.mid, lastDist: geom.dist)
             case .twoFingerScroll(let lastMid):
-                emitWheel(dx: geom.mid.x - lastMid.x, dy: geom.mid.y - lastMid.y, anchorScreenPt: geom.mid)
+                queueWheel(dx: geom.mid.x - lastMid.x, dy: geom.mid.y - lastMid.y, anchorScreenPt: geom.mid, now: now)
                 state = .twoFingerScroll(lastMid: geom.mid)
             default:
                 state = .twoFingerPending(
@@ -2921,27 +2988,46 @@ private final class DesktopTouchControlUIView: UIView {
         let loc = first.location(in: self)
 
         switch state {
-        case .singleDown(let startPt, _, let startTime, let armDrag):
+        case .singleDown(let startPt, let lastPt, let startTime, let armDrag):
             let dist = hypot(loc.x - startPt.x, loc.y - startPt.y)
             let threshold: CGFloat = pointerMode == .trackpad ? 6 : 10
             if dist >= threshold {
                 cancelLongPressTimer()
-                if readOnly {
-                    state = .waitingAllUp
-                    return
-                }
                 if pointerMode == .directTouch {
-                    if let startMapped = mappedPoint(screenPoint: startPt, clamp: false) {
-                        emitPointer("down", startMapped, button: "left", clickCount: 1)
-                        state = .directDrag(lastMapped: startMapped)
-                        if let curMapped = mappedPoint(screenPoint: loc, clamp: true) {
-                            emitMoveThrottled(curMapped, now: now)
-                            state = .directDrag(lastMapped: curMapped)
+                    switch DesktopSingleFingerGesture.classifyDirectMove(
+                        isZoomed: viewportState.isZoomed,
+                        readOnly: readOnly,
+                        longPressDragActive: false
+                    ) {
+                    case .viewportPan:
+                        let panDelta = CGSize(width: loc.x - lastPt.x, height: loc.y - lastPt.y)
+                        updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize))
+                        state = .viewportPan(lastPt: loc)
+                    case .mouseDrag:
+                        if let startMapped = mappedPoint(screenPoint: startPt, clamp: false) {
+                            emitPointer("down", startMapped, button: "left", clickCount: 1)
+                            state = .directDrag(lastMapped: startMapped)
+                            if let curMapped = mappedPoint(screenPoint: loc, clamp: true) {
+                                emitMoveThrottled(curMapped, now: now)
+                                state = .directDrag(lastMapped: curMapped)
+                            }
+                        } else {
+                            state = .waitingAllUp
                         }
-                    } else {
+                    case .ignore:
                         state = .waitingAllUp
                     }
                 } else {
+                    if readOnly {
+                        if viewportState.isZoomed {
+                            let panDelta = CGSize(width: loc.x - lastPt.x, height: loc.y - lastPt.y)
+                            updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize))
+                            state = .viewportPan(lastPt: loc)
+                        } else {
+                            state = .waitingAllUp
+                        }
+                        return
+                    }
                     if armDrag, let curPt = mappedCursorPoint() {
                         platformTriggerDesktopHaptic(.dragStart)
                         var c = cursorState
@@ -2957,6 +3043,11 @@ private final class DesktopTouchControlUIView: UIView {
             } else {
                 state = .singleDown(startPt: startPt, lastPt: loc, startTime: startTime, armDrag: armDrag)
             }
+
+        case .viewportPan(let lastPt):
+            let panDelta = CGSize(width: loc.x - lastPt.x, height: loc.y - lastPt.y)
+            updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize))
+            state = .viewportPan(lastPt: loc)
 
         case .directDrag(let prevMapped):
             if let curMapped = mappedPoint(screenPoint: loc, clamp: true) {
@@ -2986,6 +3077,14 @@ private final class DesktopTouchControlUIView: UIView {
         let (nx, ny) = c.applyDelta(dx: dx, dy: dy, contentSize: size, viewportScale: viewportState.scale)
         c.dragging = isDrag
         updateCursor(c)
+        if viewportState.isZoomed,
+           let imgSize = imageSize,
+           let cursorScreenPt = c.screenPoint(in: size, imageSize: imgSize, viewport: viewportState) {
+            let nextVp = viewportState.ensuringVisible(screenPoint: cursorScreenPt, boxSize: size, imageSize: imgSize)
+            if nextVp != viewportState {
+                updateViewport(nextVp)
+            }
+        }
         if let pt = mapNormalizedPoint?(nx, ny) {
             emitMoveThrottled(pt, now: now)
         }
@@ -3023,7 +3122,7 @@ private final class DesktopTouchControlUIView: UIView {
         if prevCount >= 2 {
             switch state {
             case .twoFingerPending(let startMid, _, _, _, let startTime):
-                if !readOnly && (now - startTime) <= 0.35 {
+                if !readOnly && DesktopTwoFingerGesture.isRightClickTap(duration: now - startTime) {
                     if pointerMode == .trackpad {
                         if let pt = mappedCursorPoint() {
                             platformTriggerDesktopHaptic(.rightClick)
@@ -3044,6 +3143,7 @@ private final class DesktopTouchControlUIView: UIView {
                 }
             case .twoFingerScroll:
                 if remCount < 2 {
+                    flushPendingWheel(now: now)
                     state = remCount == 0 ? .idle : .waitingAllUp
                 }
             default:
@@ -3094,7 +3194,7 @@ private final class DesktopTouchControlUIView: UIView {
                 var c = cursorState
                 c.dragging = false
                 updateCursor(c)
-            case .longPressFired, .trackpadMove, .waitingAllUp, .idle, .twoFingerPending, .pinchPan, .twoFingerScroll:
+            case .viewportPan, .trackpadMove, .waitingAllUp, .idle, .twoFingerPending, .pinchPan, .twoFingerScroll:
                 break
             }
             state = .idle

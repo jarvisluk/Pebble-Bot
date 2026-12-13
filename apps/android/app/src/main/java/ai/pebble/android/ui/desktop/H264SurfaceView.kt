@@ -39,6 +39,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 enum class DesktopStreamOwner {
     SIDEBAR,
@@ -136,6 +137,7 @@ class DesktopStreamHub {
     private var lastPps: ByteArray? = null
     private var activeAttemptFailedLatch: AtomicBoolean = AtomicBoolean(false)
     private val frameCounter = AtomicInteger(0)
+    private val bytesCounter = AtomicLong(0L)
     private val droppedFramesCounter = AtomicInteger(0)
     private val queueDepthGauge = AtomicInteger(0)
     private val qosStatsLock = Any()
@@ -214,6 +216,8 @@ class DesktopStreamHub {
     private val fpsRunnable = object : Runnable {
         override fun run() {
             val fps = frameCounter.getAndSet(0)
+            val bytes = bytesCounter.getAndSet(0L)
+            val liveBitrateKbps = ((bytes * 8L + 500L) / 1000L).toInt()
             val dropped = droppedFramesCounter.getAndSet(0)
             val qDepth = queueDepthGauge.get()
             val rtt: Double
@@ -272,7 +276,7 @@ class DesktopStreamHub {
             )
             if (shouldTrack) {
                 if (activeTrackFps) {
-                    viewToDeliver?.deliverStatus(isConn, fps)
+                    viewToDeliver?.deliverStatus(isConn, fps, liveBitrateKbps)
                 }
                 mainHandler.postDelayed(this, 1000L)
             }
@@ -411,6 +415,7 @@ class DesktopStreamHub {
         cancelWatchdogs()
         mainHandler.removeCallbacks(stopGraceRunnable)
         mainHandler.removeCallbacks(fpsRunnable)
+        bytesCounter.set(0L)
         leases.clear()
         val prevWs: WebSocket?
         val sView: H264NativeSurfaceView?
@@ -509,7 +514,7 @@ class DesktopStreamHub {
                 view.seedV1ParameterSets(snap.attemptId, snap.vps, snap.sps, snap.pps)
                 view.enqueueV1Packet(snap.attemptId, keyData, isKey = true, isHevc = snap.isHevc, trackFrame = false)
             }
-            mainHandler.post { view.deliverStatus(true, 0) }
+            mainHandler.post { view.deliverStatus(true, 0, 0) }
             snap.socket?.send("""{"type":"keyframe"}""")
         }
     }
@@ -555,6 +560,7 @@ class DesktopStreamHub {
             } else if (restartFps) {
                 mainHandler.removeCallbacks(fpsRunnable)
                 frameCounter.set(0)
+                bytesCounter.set(0L)
                 mainHandler.postDelayed(fpsRunnable, 1000L)
             }
             sendPresetSocket?.send(JSONObject().put("type", "profile").put("preset", win.preset).toString())
@@ -568,6 +574,7 @@ class DesktopStreamHub {
     private fun connectFresh(lease: Lease) {
         cancelWatchdogs()
         mainHandler.removeCallbacks(fpsRunnable)
+        bytesCounter.set(0L)
         val myGen: Long
         val myAttemptId = lease.attemptId
         val attemptFailedLatch = AtomicBoolean(false)
@@ -824,6 +831,7 @@ class DesktopStreamHub {
                     lastActivityMs = SystemClock.elapsedRealtime()
                 }
                 val raw = bytes.toByteArray()
+                bytesCounter.addAndGet(raw.size.toLong())
                 if (lease.isV2) {
                     handleV2BinaryMessage(myGen, myAttemptId, webSocket, attemptFailedLatch, raw)
                 } else {
@@ -1077,7 +1085,7 @@ class DesktopStreamHub {
             firstFrameWatchdogRunnable = null
             val view = snap.first ?: activeView()
             if (snap.second) {
-                view?.deliverStatus(true, frameCounter.get())
+                view?.deliverStatus(true, frameCounter.get(), 0)
             }
             view?.deliverFrameRendered(attemptId, isIdleHeartbeat, snap.third)
         }
@@ -1099,7 +1107,7 @@ class DesktopStreamHub {
                 if (!isCurrent) return@post
                 cancelWatchdogs()
                 val view = activeView()
-                view?.deliverStatus(false, 0)
+                view?.deliverStatus(false, 0, 0)
                 view?.deliverStreamError(attemptId, DesktopV2Protocol.ERR_DECODER_FAILED, message, true)
             }
         } else {
@@ -1131,7 +1139,7 @@ class DesktopStreamHub {
             if (connGen != myGen) return@post
             cancelWatchdogs()
             val view = activeView()
-            view?.deliverStatus(false, 0)
+            view?.deliverStatus(false, 0, 0)
             view?.deliverStreamError(myAttemptId, code, msg, preFirstFrame)
         }
     }
@@ -1197,7 +1205,7 @@ fun H264SurfaceView(
     onWsOpen: (attemptId: Long) -> Unit = {},
     onFrameRendered: (attemptId: Long, isIdleHeartbeat: Boolean, activeCodec: String) -> Unit = { _, _, _ -> },
     onMeta: (DesktopStreamMeta) -> Unit = {},
-    onStatus: (connected: Boolean, fps: Int) -> Unit = { _, _ -> },
+    onStatus: (connected: Boolean, fps: Int, bitrateKbps: Int) -> Unit = { _, _, _ -> },
     onStreamError: (attemptId: Long, code: String, error: String, preFirstFrame: Boolean) -> Unit = { _, _, _, _ -> },
     onDecodeError: (attemptId: Long, error: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
@@ -1262,7 +1270,7 @@ internal class H264NativeSurfaceView(
     var onWsOpen: ((Long) -> Unit)? = null
     var onFrameRendered: ((Long, Boolean, String) -> Unit)? = null
     var onMeta: ((DesktopStreamMeta) -> Unit)? = null
-    var onStatus: ((Boolean, Int) -> Unit)? = null
+    var onStatus: ((Boolean, Int, Int) -> Unit)? = null
     var onStreamError: ((Long, String, String, Boolean) -> Unit)? = null
     var onDecodeError: ((Long, String) -> Unit)? = null
 
@@ -1330,6 +1338,7 @@ internal class H264NativeSurfaceView(
     private var reconnectGen: Int = 0
     private var lastReportedConnected: Boolean? = null
     private var lastReportedFps: Int = -1
+    private var lastReportedBitrateKbps: Int = -1
 
     init {
         textureView.surfaceTextureListener = this
@@ -1365,11 +1374,12 @@ internal class H264NativeSurfaceView(
         onFrameRendered?.invoke(frameAttemptId, isIdleHeartbeat, activeCodec)
     }
 
-    fun deliverStatus(connected: Boolean, fps: Int) {
-        if (lastReportedConnected == connected && lastReportedFps == fps) return
+    fun deliverStatus(connected: Boolean, fps: Int, bitrateKbps: Int = 0) {
+        if (lastReportedConnected == connected && lastReportedFps == fps && lastReportedBitrateKbps == bitrateKbps) return
         lastReportedConnected = connected
         lastReportedFps = fps
-        onStatus?.invoke(connected, fps)
+        lastReportedBitrateKbps = bitrateKbps
+        onStatus?.invoke(connected, fps, bitrateKbps)
     }
 
     fun deliverMeta(meta: DesktopStreamMeta) {

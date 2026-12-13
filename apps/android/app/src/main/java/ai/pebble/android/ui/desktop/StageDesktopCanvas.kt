@@ -168,6 +168,9 @@ internal fun StageDesktopCanvas(
     fallbackBitmap: ImageBitmap?,
     streamMeta: DesktopStreamMeta?,
     streamConnected: Boolean,
+    streamFps: Int = 0,
+    streamBitrateKbps: Int = 0,
+    activeCodecLabel: String = "",
     controlConnected: Boolean,
     controlWarningCode: String,
     controlWarningMessage: String,
@@ -207,7 +210,7 @@ internal fun StageDesktopCanvas(
     onWsOpen: (Long) -> Unit,
     onFrameRendered: (Long, Boolean, String) -> Unit,
     onMeta: (DesktopStreamMeta) -> Unit,
-    onStreamStatus: (Boolean, Int) -> Unit,
+    onStreamStatus: (Boolean, Int, Int) -> Unit,
     onStreamError: (Long, String, String, Boolean) -> Unit,
     onDecodeError: (Long, String) -> Unit,
     onRetryConnect: () -> Unit,
@@ -518,6 +521,10 @@ internal fun StageDesktopCanvas(
                 } else {
                     anchorScreenPos?.let { mapScreenPoint(it, clamp = true) }
                 }
+                val dxDp = dxPx / maxOf(density.density, 1f)
+                val dyDp = dyPx / maxOf(density.density, 1f)
+                val (wheelDx, wheelDy) = DesktopTwoFingerGesture.wheelDelta(dxDp, dyDp)
+                if (abs(wheelDx) < 0.5 && abs(wheelDy) < 0.5) return
                 if (currentControlConnected) {
                     currentOnSendControlEvent(
                         DesktopControlInputEvent(
@@ -526,13 +533,13 @@ internal fun StageDesktopCanvas(
                             ny = anchor?.ny,
                             x = anchor?.x,
                             y = anchor?.y,
-                            dx = (dxPx * 1.5).coerceIn(-120.0, 120.0),
-                            dy = (dyPx * 1.5).coerceIn(-120.0, 120.0),
+                            dx = wheelDx,
+                            dy = wheelDy,
                         ),
                     )
                 } else {
-                    val deltaY = (dyPx / 12f).toInt().coerceIn(-10, 10)
-                    val deltaX = (dxPx / 12f).toInt().coerceIn(-10, 10)
+                    val deltaY = (dyDp / 12f).toInt().coerceIn(-10, 10)
+                    val deltaX = (dxDp / 12f).toInt().coerceIn(-10, 10)
                     val body = mapOf("kind" to "scroll", "deltaX" to deltaX, "deltaY" to deltaY)
                     if (currentStreamConnected) {
                         streamCtrl.sendInput(body)
@@ -544,8 +551,6 @@ internal fun StageDesktopCanvas(
 
             val dragThresholdPx = 10f * density.density
             val trackpadThresholdPx = 6f * density.density
-            val pinchThresholdPx = 12f * density.density
-            val twoFingerPanThresholdPx = 10f * density.density
 
             Box(
                 modifier = Modifier
@@ -557,10 +562,12 @@ internal fun StageDesktopCanvas(
                             val downTime = System.currentTimeMillis()
                             val startPos = down.position
                             var lastPos = startPos
+                            var isViewportPanning = false
                             var isDirectDragging = false
+                            var didDirectDrag = false
                             var isTrackpadMoving = false
                             var isTrackpadDragging = false
-                            var longPressFired = false
+                            var didTrackpadDrag = false
                             var lastMoveSent = 0L
                             var lastMappedPoint: MappedDesktopPoint? = null
 
@@ -572,27 +579,47 @@ internal fun StageDesktopCanvas(
                             var twoFingerLastDist = 0f
                             var isPinchPan = false
                             var isTwoFingerScroll = false
+                            var pendingWheelDxPx = 0f
+                            var pendingWheelDyPx = 0f
+                            var lastWheelSentMs = 0L
+                            var lastWheelAnchor: Offset? = null
+
+                            fun flushWheel(nowMs: Long) {
+                                val dxPx = pendingWheelDxPx
+                                val dyPx = pendingWheelDyPx
+                                val anchor = lastWheelAnchor
+                                pendingWheelDxPx = 0f
+                                pendingWheelDyPx = 0f
+                                lastWheelAnchor = null
+                                if (abs(dxPx) > 0.5f || abs(dyPx) > 0.5f) {
+                                    lastWheelSentMs = nowMs
+                                    emitWheel(dxPx, dyPx, anchor)
+                                }
+                            }
 
                             val mode = currentInputMode
                             val armTrackpadDrag = mode == DesktopInputMode.TRACKPAD &&
                                 (downTime - lastTrackpadTapMs.longValue <= 320L)
 
                             var longPressJob: Job? = scope.launch {
-                                delay(if (mode == DesktopInputMode.TRACKPAD) 450L else 500L)
-                                if (twoFingerActive || isDirectDragging || isTrackpadMoving || isTrackpadDragging) {
+                                delay(DesktopSingleFingerGesture.LONG_PRESS_DRAG_DELAY_MS)
+                                if (twoFingerActive || isViewportPanning || isDirectDragging || isTrackpadMoving || isTrackpadDragging) {
                                     return@launch
                                 }
                                 if (mode == DesktopInputMode.DIRECT_TOUCH) {
                                     mapScreenPoint(startPos, clamp = false)?.let { pt ->
-                                        longPressFired = true
+                                        isDirectDragging = true
+                                        didDirectDrag = true
+                                        lastMappedPoint = pt
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        emitPointerDiscrete("right_click", pt, button = "right", clickCount = 1)
-                                        triggerRipple(startPos, isRightClick = true)
+                                        emitPointerDiscrete("down", pt, button = "left", clickCount = 1)
+                                        triggerRipple(startPos, isRightClick = false)
                                         virtualCursor = currentCursor.synced(pt.nx, pt.ny)
                                     }
                                 } else {
                                     mapNormalizedPoint(currentCursor.nx, currentCursor.ny)?.let { pt ->
                                         isTrackpadDragging = true
+                                        didTrackpadDrag = true
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         virtualCursor = currentCursor.copy(dragging = true)
                                         emitPointerDiscrete("down", pt, button = "left", clickCount = 1)
@@ -609,6 +636,7 @@ internal fun StageDesktopCanvas(
                                     if (pressed.size >= 2) {
                                         longPressJob?.cancel()
                                         longPressJob = null
+                                        isViewportPanning = false
                                         if (isDirectDragging) {
                                             isDirectDragging = false
                                             val releasePt = mapScreenPoint(lastPos, clamp = true) ?: lastMappedPoint
@@ -639,37 +667,40 @@ internal fun StageDesktopCanvas(
                                             val panDx = mid.x - twoFingerLastMid.x
                                             val panDy = mid.y - twoFingerLastMid.y
                                             if (!isPinchPan && !isTwoFingerScroll) {
-                                                val distChange = abs(dist - twoFingerStartDist)
-                                                val totalPan = hypot(
+                                                val distChangeDp = abs(dist - twoFingerStartDist) / maxOf(density.density, 1f)
+                                                val totalPanDp = hypot(
                                                     (mid.x - twoFingerStartMid.x).toDouble(),
                                                     (mid.y - twoFingerStartMid.y).toDouble(),
-                                                ).toFloat()
-                                                if (distChange >= pinchThresholdPx) {
-                                                    isPinchPan = true
-                                                    val factor = dist / maxOf(1f, twoFingerLastDist)
-                                                    val iw = (currentMeta?.imageWidth ?: 0.0).toFloat()
-                                                    val ih = (currentMeta?.imageHeight ?: 0.0).toFloat()
-                                                    viewport = currentViewport.applyingZoom(
-                                                        factor = factor,
-                                                        anchorX = twoFingerLastMid.x,
-                                                        anchorY = twoFingerLastMid.y,
-                                                        panDx = panDx,
-                                                        panDy = panDy,
-                                                        boxW = currentBoxW,
-                                                        boxH = currentBoxH,
-                                                        imageW = iw,
-                                                        imageH = ih,
-                                                    )
-                                                } else if (totalPan >= twoFingerPanThresholdPx) {
-                                                    if (currentViewport.isZoomed) {
+                                                ).toFloat() / maxOf(density.density, 1f)
+                                                when (DesktopTwoFingerGesture.classify(distChangeDp, totalPanDp)) {
+                                                    DesktopTwoFingerGestureKind.PINCH -> {
                                                         isPinchPan = true
+                                                        val factor = dist / maxOf(1f, twoFingerLastDist)
                                                         val iw = (currentMeta?.imageWidth ?: 0.0).toFloat()
                                                         val ih = (currentMeta?.imageHeight ?: 0.0).toFloat()
-                                                        viewport = currentViewport.applyingPan(panDx, panDy, currentBoxW, currentBoxH, iw, ih)
-                                                    } else {
-                                                        isTwoFingerScroll = true
-                                                        emitWheel(panDx, panDy, mid)
+                                                        viewport = currentViewport.applyingZoom(
+                                                            factor = factor,
+                                                            anchorX = twoFingerLastMid.x,
+                                                            anchorY = twoFingerLastMid.y,
+                                                            panDx = panDx,
+                                                            panDy = panDy,
+                                                            boxW = currentBoxW,
+                                                            boxH = currentBoxH,
+                                                            imageW = iw,
+                                                            imageH = ih,
+                                                        )
                                                     }
+                                                    DesktopTwoFingerGestureKind.SCROLL -> {
+                                                        isTwoFingerScroll = true
+                                                        pendingWheelDxPx += panDx
+                                                        pendingWheelDyPx += panDy
+                                                        lastWheelAnchor = mid
+                                                        val now = System.currentTimeMillis()
+                                                        if (now - lastWheelSentMs >= 24L) {
+                                                            flushWheel(now)
+                                                        }
+                                                    }
+                                                    DesktopTwoFingerGestureKind.PENDING -> Unit
                                                 }
                                             } else if (isPinchPan) {
                                                 val factor = dist / maxOf(1f, twoFingerLastDist)
@@ -687,14 +718,18 @@ internal fun StageDesktopCanvas(
                                                     imageH = ih,
                                                 )
                                             } else if (isTwoFingerScroll) {
-                                                if (abs(panDx) > 1.5f || abs(panDy) > 1.5f) {
-                                                    emitWheel(panDx, panDy, mid)
+                                                pendingWheelDxPx += panDx
+                                                pendingWheelDyPx += panDy
+                                                lastWheelAnchor = mid
+                                                val now = System.currentTimeMillis()
+                                                if (now - lastWheelSentMs >= 24L) {
+                                                    flushWheel(now)
                                                 }
                                             }
                                             twoFingerLastMid = mid
                                             twoFingerLastDist = dist
                                         }
-                                    } else if (!twoFingerActive && !longPressFired) {
+                                    } else if (!twoFingerActive) {
                                         val ch = pressed.first()
                                         val pos = ch.position
                                         val dx = pos.x - lastPos.x
@@ -702,14 +737,10 @@ internal fun StageDesktopCanvas(
                                         lastPos = pos
 
                                         if (mode == DesktopInputMode.DIRECT_TOUCH) {
-                                            if (!isDirectDragging && hypot((pos.x - startPos.x).toDouble(), (pos.y - startPos.y).toDouble()).toFloat() >= dragThresholdPx) {
-                                                longPressJob?.cancel()
-                                                longPressJob = null
-                                                mapScreenPoint(startPos, clamp = false)?.let { pt ->
-                                                    isDirectDragging = true
-                                                    lastMappedPoint = pt
-                                                    emitPointerDiscrete("down", pt, button = "left", clickCount = 1)
-                                                }
+                                            if (isViewportPanning) {
+                                                val iw = (currentMeta?.imageWidth ?: 0.0).toFloat()
+                                                val ih = (currentMeta?.imageHeight ?: 0.0).toFloat()
+                                                viewport = currentViewport.applyingPan(dx, dy, currentBoxW, currentBoxH, iw, ih)
                                             } else if (isDirectDragging) {
                                                 val now = System.currentTimeMillis()
                                                 if (now - lastMoveSent >= 16L) {
@@ -718,6 +749,32 @@ internal fun StageDesktopCanvas(
                                                         lastMappedPoint = pt
                                                         emitMove(pt)
                                                     }
+                                                }
+                                            } else if (hypot((pos.x - startPos.x).toDouble(), (pos.y - startPos.y).toDouble()).toFloat() >= dragThresholdPx) {
+                                                longPressJob?.cancel()
+                                                longPressJob = null
+                                                when (
+                                                    DesktopSingleFingerGesture.classifyDirectMove(
+                                                        isZoomed = currentViewport.isZoomed,
+                                                        readOnly = false,
+                                                        longPressDragActive = false,
+                                                    )
+                                                ) {
+                                                    DesktopSingleFingerMoveAction.VIEWPORT_PAN -> {
+                                                        isViewportPanning = true
+                                                        val iw = (currentMeta?.imageWidth ?: 0.0).toFloat()
+                                                        val ih = (currentMeta?.imageHeight ?: 0.0).toFloat()
+                                                        viewport = currentViewport.applyingPan(dx, dy, currentBoxW, currentBoxH, iw, ih)
+                                                    }
+                                                    DesktopSingleFingerMoveAction.MOUSE_DRAG -> {
+                                                        mapScreenPoint(startPos, clamp = false)?.let { pt ->
+                                                            isDirectDragging = true
+                                                            didDirectDrag = true
+                                                            lastMappedPoint = pt
+                                                            emitPointerDiscrete("down", pt, button = "left", clickCount = 1)
+                                                        }
+                                                    }
+                                                    DesktopSingleFingerMoveAction.IGNORE -> Unit
                                                 }
                                             }
                                         } else {
@@ -729,6 +786,7 @@ internal fun StageDesktopCanvas(
                                                 if (armTrackpadDrag) {
                                                     mapNormalizedPoint(currentCursor.nx, currentCursor.ny)?.let { pt ->
                                                         isTrackpadDragging = true
+                                                        didTrackpadDrag = true
                                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                         virtualCursor = currentCursor.copy(dragging = true)
                                                         emitPointerDiscrete("down", pt, button = "left", clickCount = 1)
@@ -747,6 +805,16 @@ internal fun StageDesktopCanvas(
                                                     density = density.density,
                                                 ).copy(dragging = isTrackpadDragging)
                                                 virtualCursor = nextCursor
+                                                if (currentViewport.isZoomed) {
+                                                    nextCursor.screenOffset(currentBoxW, currentBoxH, currentMeta, currentViewport)?.let { cursorPt ->
+                                                        val iw = (currentMeta?.imageWidth ?: 0.0).toFloat()
+                                                        val ih = (currentMeta?.imageHeight ?: 0.0).toFloat()
+                                                        val nextVp = currentViewport.ensuringVisible(cursorPt, currentBoxW, currentBoxH, iw, ih)
+                                                        if (nextVp != currentViewport) {
+                                                            viewport = nextVp
+                                                        }
+                                                    }
+                                                }
                                                 val now = System.currentTimeMillis()
                                                 if (now - lastMoveSent >= 16L) {
                                                     lastMoveSent = now
@@ -760,6 +828,9 @@ internal fun StageDesktopCanvas(
                                 }
                             } finally {
                                 longPressJob?.cancel()
+                                if (isTwoFingerScroll) {
+                                    flushWheel(System.currentTimeMillis())
+                                }
                                 if (isDirectDragging) {
                                     isDirectDragging = false
                                     val releasePt = mapScreenPoint(lastPos, clamp = true) ?: lastMappedPoint
@@ -782,7 +853,7 @@ internal fun StageDesktopCanvas(
                             }
 
                             if (twoFingerActive) {
-                                if (!isPinchPan && !isTwoFingerScroll && System.currentTimeMillis() - twoFingerStartTime <= 350L) {
+                                if (!isPinchPan && !isTwoFingerScroll && DesktopTwoFingerGesture.isRightClickTap(System.currentTimeMillis() - twoFingerStartTime)) {
                                     val pt = if (mode == DesktopInputMode.TRACKPAD) {
                                         mapNormalizedPoint(currentCursor.nx, currentCursor.ny)
                                     } else {
@@ -794,7 +865,7 @@ internal fun StageDesktopCanvas(
                                         triggerRipple(twoFingerStartMid, isRightClick = true)
                                     }
                                 }
-                            } else if (!longPressFired && !isTrackpadMoving && lastMappedPoint == null) {
+                            } else if (!isViewportPanning && !didDirectDrag && !didTrackpadDrag && !isTrackpadMoving) {
                                 val now = System.currentTimeMillis()
                                 if (mode == DesktopInputMode.DIRECT_TOUCH) {
                                     val contentPos = currentViewport.viewportToContent(startPos, currentBoxW, currentBoxH)
@@ -889,43 +960,19 @@ internal fun StageDesktopCanvas(
                     DesktopTapRippleOverlay(ripple = ripple)
                 }
 
-                if (viewport.isZoomed) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .then(fullscreenCutoutModifier)
-                            .padding(8.dp)
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .clickable(role = Role.Button) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                viewport = DesktopViewportState()
-                            }
-                            .semantics { contentDescription = store.t("deskResetZoom") },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(pillBg.copy(alpha = 0.92f))
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Icon(
-                                painter = painterResource(PebbleIcons.Refresh),
-                                contentDescription = null,
-                                tint = pillText,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = viewport.zoomPercentText,
-                                color = pillText,
-                                fontSize = PebbleFont.caption,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                }
+                DesktopInfoPanel(
+                    store = store,
+                    sessionState = sessionState,
+                    activeTier = activeTier,
+                    activeCodecLabel = activeCodecLabel,
+                    hasFallbackBitmap = fallbackBitmap != null,
+                    fps = streamFps,
+                    bitrateKbps = streamBitrateKbps,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .then(fullscreenCutoutModifier)
+                        .padding(10.dp),
+                )
 
                 if (localHintText.isNotEmpty() &&
                     (sessionState == DesktopSessionState.Streaming || sessionState == DesktopSessionState.DegradedPolling)
