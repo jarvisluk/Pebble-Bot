@@ -290,7 +290,8 @@ struct BotDetailView: View {
                     .frame(minWidth: platformMinHitTarget, alignment: .bottomLeading)
                     .hubCompactPillHitTarget()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain) // nativecheck:allow
+                .hubHoverEffect()
                 .accessibilityLabel(hub.t("botDesktopTarget"))
                 .accessibilityValue(targetBadgeLabel)
             } else if effectiveTarget != "local" {

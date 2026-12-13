@@ -249,6 +249,7 @@ struct SettingsModelsTab: View {
                                 .hubBorderlessMenu()
                                 .menuIndicator(.hidden)
                                 .accessibilityLabel(hub.t("statHarness"))
+                                .help(hub.t("statHarness"))
                                 .accessibilityValue(botHarnessLbl)
                                 .fixedSize()
                             )

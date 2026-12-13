@@ -157,6 +157,7 @@ struct SettingsDesktopTab: View {
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(hub.t("refresh"))
+        .help(hub.t("refresh"))
                 .disabled(deskPermsLoading)
             }
         } footer: {

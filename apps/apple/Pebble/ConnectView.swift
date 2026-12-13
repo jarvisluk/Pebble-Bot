@@ -225,7 +225,7 @@ struct ConnectView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .buttonBorderShape(.roundedRectangle(radius: 14))
-                            .controlSize(.large)
+                            .controlSize(platformIsTouch ? .large : .regular)
                             .tint(p.accent)
                             .hubProminentForeground()
                         }
@@ -242,7 +242,7 @@ struct ConnectView: View {
                         }
                         .buttonStyle(.bordered)
                         .buttonBorderShape(.roundedRectangle(radius: 14))
-                        .controlSize(.large)
+                        .controlSize(platformIsTouch ? .large : .regular)
                     }
 
                     if !err.isEmpty {
@@ -400,6 +400,7 @@ struct ConnectView: View {
                             }
                             .buttonStyle(.borderless)
                             .accessibilityLabel(hub.t("removeBtn"))
+                            .help(hub.t("removeBtn"))
                         }
                         .contextMenu {
                             Button(hub.t("removeBtn"), systemImage: "trash", role: .destructive) { askRemove(s) }

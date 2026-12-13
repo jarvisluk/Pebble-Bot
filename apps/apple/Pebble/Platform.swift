@@ -1054,7 +1054,23 @@ extension View {
     @ViewBuilder
     func hubSheetFrame(width: CGFloat, height: CGFloat) -> some View {
         #if os(macOS)
-        self.frame(width: width, height: height)
+        self.frame(
+            minWidth: min(width, 360),
+            idealWidth: width,
+            maxWidth: width,
+            minHeight: min(height, 360),
+            idealHeight: height,
+            maxHeight: height
+        )
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder
+    func hubHoverEffect() -> some View {
+        #if os(iOS)
+        self.hoverEffect(.highlight)
         #else
         self
         #endif
@@ -1812,7 +1828,7 @@ struct HubComposerTextView: View {
     var placeholder: String
     var focusTrigger: Int = 0
     @Binding var pendingCursorOffset: Int?
-    var minHeight: CGFloat = 44
+    var minHeight: CGFloat = composerControlHeight
     var maxHeight: CGFloat = hubComposerMaxInputHeight
     var canSubmit: () -> Bool = { false }
     var onSubmit: () -> Void = {}
@@ -1968,7 +1984,7 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
     let textView = HubNSComposerTextView(frame: .zero)
     var onHeightChange: ((CGFloat) -> Void)?
     var onTextChange: ((String) -> Void)?
-    var minHeight: CGFloat = 44
+    var minHeight: CGFloat = composerControlHeight
     var maxHeight: CGFloat = hubComposerMaxInputHeight
     private var lastHeight: CGFloat = 0
     private var lastMeasuredWidth: CGFloat = 0
@@ -2192,7 +2208,7 @@ final class HubUIComposerContainer: UIView, UITextViewDelegate {
     let textView = HubUIComposerTextView(frame: .zero)
     var onHeightChange: ((CGFloat) -> Void)?
     var onTextChange: ((String) -> Void)?
-    var minHeight: CGFloat = 44
+    var minHeight: CGFloat = composerControlHeight
     var maxHeight: CGFloat = hubComposerMaxInputHeight
     private var lastHeight: CGFloat = 0
     private var lastMeasuredWidth: CGFloat = 0

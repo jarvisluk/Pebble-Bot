@@ -198,6 +198,12 @@ struct DesktopView: View {
         .sheet(isPresented: $showChatSheet) {
             sidebarChatView(closable: true)
                 .hubCompactMediumDetents(compact)
+                .hubSheetFrame(width: 520, height: 680)
+        }
+        .onChange(of: compact) { _, nowCompact in
+            if !nowCompact {
+                showChatSheet = false
+            }
         }
         .tint(p.accent)
         .task { _ = try? await hub.refreshDesktopTargets() }
@@ -490,11 +496,14 @@ struct DesktopView: View {
                     Label(hub.t("more"), systemImage: "ellipsis.circle").labelStyle(.iconOnly)
                 }
                 .menuIndicator(.hidden)
+                .accessibilityLabel(hub.t("more"))
+                .help(hub.t("more"))
             } else if activeTab.kind == .desktop {
                 if !compact {
                     Button { streaming.toggle() } label: {
                         Label(streaming ? hub.t("pause") : hub.t("resume"), systemImage: streaming ? "pause.fill" : "play.fill")
                     }
+                    .help(streaming ? hub.t("pause") : hub.t("resume"))
                 }
 
                 if !isInputDisabled {
@@ -526,6 +535,8 @@ struct DesktopView: View {
                         Label(hub.t("aaInput"), systemImage: "keyboard").labelStyle(.iconOnly)
                     }
                     .menuIndicator(.hidden)
+                    .accessibilityLabel(hub.t("aaInput"))
+                    .help(hub.t("aaInput"))
                 }
 
                 if !compact || isInputDisabled {
@@ -603,6 +614,8 @@ struct DesktopView: View {
                     Label(hub.t("settings"), systemImage: "slider.horizontal.3").labelStyle(.iconOnly)
                 }
                 .menuIndicator(.hidden)
+                .accessibilityLabel(hub.t("settings"))
+                .help(hub.t("settings"))
             }
         }
     }

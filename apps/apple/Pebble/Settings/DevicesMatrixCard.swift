@@ -183,15 +183,21 @@ struct DevicesMatrixCard: View {
                 nodesColumn(st)
             }
         } else {
-            ZStack {
-                if !st.nodes.isEmpty {
-                    bezierOverlay(st)
+            ViewThatFits(in: .horizontal) {
+                ZStack {
+                    if !st.nodes.isEmpty {
+                        bezierOverlay(st)
+                    }
+                    HStack(alignment: .top, spacing: 36) {
+                        hostsColumn(st)
+                            .frame(minWidth: 200, maxWidth: .infinity, alignment: .leading)
+                        nodesColumn(st)
+                            .frame(minWidth: 200, maxWidth: .infinity, alignment: .leading)
+                    }
                 }
-                HStack(alignment: .top, spacing: 36) {
+                VStack(alignment: .leading, spacing: 14) {
                     hostsColumn(st)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                     nodesColumn(st)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }
@@ -200,7 +206,7 @@ struct DevicesMatrixCard: View {
     private func bezierOverlay(_ st: ClusterStatus) -> some View {
         Canvas { ctx, size in
             let activeIdx = st.hosts.firstIndex { $0.hostId == st.activeHostId } ?? 0
-            let rowH: CGFloat = 54
+            let rowH: CGFloat = platformIsTouch ? 68 : 54
             let headerH: CGFloat = 22
             let x0 = size.width * 0.5 - 18
             let x1 = size.width * 0.5 + 18
@@ -296,6 +302,7 @@ struct DevicesMatrixCard: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(hub.t("moveUp"))
+                            .help(hub.t("moveUp"))
                             .disabled(busy || idx == 0)
 
                             Button {
@@ -308,6 +315,7 @@ struct DevicesMatrixCard: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(hub.t("moveDown"))
+                            .help(hub.t("moveDown"))
                             .disabled(busy || idx == st.hosts.count - 1)
                         }
                         .foregroundStyle(p.text2)
@@ -473,6 +481,7 @@ struct DevicesMatrixCard: View {
                             router.openDesktop(target)
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(p.accent)
                         .hubProminentForeground()
                         .controlSize(platformControlSize)
 
@@ -547,6 +556,7 @@ struct DevicesMatrixCard: View {
                             router.openDesktop(node.id)
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(p.accent)
                         .hubProminentForeground()
                         .controlSize(platformControlSize)
                     }

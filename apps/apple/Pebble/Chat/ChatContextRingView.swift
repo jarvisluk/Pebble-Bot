@@ -95,6 +95,7 @@ struct ContextRingButton: View {
             )
             .environment(\.palette, p)
             .environment(\.colorScheme, p.dark ? .dark : .light)
+            .presentationCompactAdaptation(.popover)
         }
         .task(id: thermalRefreshKey) {
             guard windowVisible, let thermal, thermal.isHot else { return }

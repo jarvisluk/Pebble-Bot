@@ -139,16 +139,13 @@ struct ClusterJoinSheet: View {
                     TextField(hub.t("clusterJoinUrlLabel"), text: $peerUrl, prompt: Text(hub.t("clusterJoinUrlPh")))
                         .monoInput()
                         .urlKeyboard()
-                        .frame(minHeight: platformMinHitTarget)
                 }
                 HubFormField(label: hub.t("clusterJoinTokenLabel")) {
                     SecureField(hub.t("clusterJoinTokenLabel"), text: $peerToken, prompt: Text(hub.t("clusterJoinTokenPh")))
                         .monoInput()
-                        .frame(minHeight: platformMinHitTarget)
                 }
                 HubFormField(label: hub.t("clusterJoinLabelField")) {
                     TextField(hub.t("clusterJoinLabelField"), text: $peerLabel, prompt: Text(hub.t("clusterJoinLabelPh")))
-                        .frame(minHeight: platformMinHitTarget)
                 }
             } footer: {
                 Text(hub.t("clusterJoinDesc"))
@@ -262,7 +259,6 @@ struct ClusterJoinSheet: View {
                             prompt: Text(hub.t("clusterJoinRenameIdPh", ["id": placeholderId]))
                         )
                         .monoInput()
-                        .frame(minHeight: platformMinHitTarget)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -316,7 +312,6 @@ struct ClusterJoinSheet: View {
                             prompt: Text(hub.t("clusterJoinRenameIdPh", ["id": placeholderId]))
                         )
                         .monoInput()
-                        .frame(minHeight: platformMinHitTarget)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))

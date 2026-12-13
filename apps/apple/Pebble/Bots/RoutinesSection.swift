@@ -26,6 +26,8 @@ struct RoutinesSection: View {
                         .hubTouchTarget()
                 }
                 .buttonStyle(.borderless)
+                .accessibilityLabel(hub.t("addShort"))
+                .help(hub.t("addShort"))
             }
             .font(AppFont.font(.secondary))
             .foregroundStyle(p.mute)
@@ -200,6 +202,8 @@ struct RoutinesSection: View {
                     Label(hub.t("moreActions"), systemImage: "ellipsis.circle").labelStyle(.iconOnly)
                 }
                 .menuIndicator(.hidden)
+                .accessibilityLabel(hub.t("moreActions"))
+                .help(hub.t("moreActions"))
                 .fixedSize()
             }
             .buttonStyle(.bordered)

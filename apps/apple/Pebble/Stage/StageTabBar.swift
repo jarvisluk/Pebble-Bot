@@ -47,6 +47,7 @@ struct StageTabBar: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(HubListRowButtonStyle(selected: active, cornerRadius: 10))
+                            .hubHoverEffect()
                             .accessibilityAddTraits(active ? .isSelected : [])
 
                             if tab.closable {
@@ -62,7 +63,9 @@ struct StageTabBar: View {
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .hubHoverEffect()
                                 .accessibilityLabel("\(hub.t("stageCloseTab")): \(tab.title)")
+                                .help("\(hub.t("stageCloseTab")): \(tab.title)")
                             }
                         }
                         .frame(maxWidth: 230)
@@ -97,6 +100,7 @@ struct StageTabBar: View {
                             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                     .buttonStyle(HubListRowButtonStyle(cornerRadius: 8))
+                    .hubHoverEffect()
                     .padding(.leading, 2)
                     .help(hub.t("stageOpenNewTab"))
                     .accessibilityLabel(hub.t("stageOpenNewTab"))

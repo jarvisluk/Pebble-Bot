@@ -179,6 +179,7 @@ struct ChatView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel(hub.t("deskSwitchBot"))
                         .accessibilityValue(name)
+                        .help(hub.t("deskSwitchBot"))
                     } else {
                         sidebarTitleView
                     }
@@ -191,6 +192,7 @@ struct ChatView: View {
                         }
                         .buttonStyle(.borderless)
                         .accessibilityLabel(hub.t("close"))
+                        .help(hub.t("close"))
                     }
                 }
                 .padding(.horizontal, 16)
@@ -324,6 +326,7 @@ struct ChatView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel(hub.t("deskSwitchBot"))
                         .accessibilityValue(name)
+                        .help(hub.t("deskSwitchBot"))
                     }
                     .hubSharedBackgroundHidden()
                 }
@@ -542,7 +545,6 @@ struct ChatView: View {
         }
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
         .hubNavPrincipalPill()
-        .fixedSize(horizontal: !compact, vertical: false)
     }
 
     private var sidebarTitleView: some View {

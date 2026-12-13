@@ -52,6 +52,7 @@ struct StageFilePreviewView: View {
                         .buttonStyle(.bordered)
                         .controlSize(platformControlSize)
                         .accessibilityLabel(hub.t("insertToChat"))
+                        .help(hub.t("insertToChat"))
 
                         Menu {
                             Button {
@@ -75,6 +76,7 @@ struct StageFilePreviewView: View {
                         .buttonStyle(.bordered)
                         .controlSize(platformControlSize)
                         .accessibilityLabel(hub.t("moreActions"))
+                        .help(hub.t("moreActions"))
                     }
                 } else {
                     Button {
@@ -94,6 +96,7 @@ struct StageFilePreviewView: View {
                     .controlSize(platformControlSize)
                     .fixedSize()
                     .accessibilityLabel(hub.t("insertToChat"))
+                    .help(hub.t("insertToChat"))
 
                     Button {
                         Task { await downloadAndPreview() }
@@ -107,6 +110,7 @@ struct StageFilePreviewView: View {
                     .controlSize(platformControlSize)
                     .disabled(downloading)
                     .accessibilityLabel(hub.t("openQuickLook"))
+                    .help(hub.t("openQuickLook"))
 
                     Button {
                         actionFeedback += 1
@@ -118,6 +122,7 @@ struct StageFilePreviewView: View {
                     .buttonStyle(.bordered)
                     .controlSize(platformControlSize)
                     .accessibilityLabel(hub.t("refreshFiles"))
+                    .help(hub.t("refreshFiles"))
                 }
             }
             .padding(.horizontal, 16)

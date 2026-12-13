@@ -526,6 +526,7 @@ struct BotAppearancePicker: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(hex)
+                    .help(hex)
                     .accessibilityAddTraits(active ? .isSelected : [])
                 }
                 ColorPicker(hub.t("botColorLabel"), selection: Binding(

@@ -1,0 +1,545 @@
+package nativecheck
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+var (
+	reSheetCall               = regexp.MustCompile(`\.sheet\s*\(`)
+	rePopoverCall             = regexp.MustCompile(`\.popover\s*\(`)
+	reHubSheetFrameCall       = regexp.MustCompile(`\.hubSheetFrame\s*\(`)
+	reFramedSheetTargetView   = regexp.MustCompile(`\b(?:MediaPreviewSheet|CollabSheetView|ShareSheet|ProjectAddSheet|ProjectCloneSheet|ProjectAdoptSheet|ProjectRenameSheet|ProjectHistoryDiffSheet|ProjectBranchesSheet)\s*\(`)
+	reRaw44FrameCall          = regexp.MustCompile(`\.frame\s*\([^)]*(?:minWidth|minHeight|width|height)\s*:\s*44(?:\.0)?\b`)
+	reRawControlSizeGlobal    = regexp.MustCompile(`\.controlSize\s*\(\s*\.(?:small|mini|regular|large)\b`)
+	reGlobalCapsuleFill       = regexp.MustCompile(`(?:in:\s*Capsule\s*\(|\.clipShape\s*\(\s*Capsule\s*\(|\bCapsule\s*\([^)]*\)\s*\.fill\s*\(|\bRoundedRectangle\s*\([^)]*\).*?\.fill\s*\(\s*p\.accent\b)`)
+	reLabelClosureDecl        = regexp.MustCompile(`\}\s*label\s*:\s*\{`)
+	reNonIconTextExpr         = regexp.MustCompile(`\bText\s*\(|\bLabel\s*\([^)]*"[^"]+"\s*,|\bLabel\s*\(\s*(?:hub\.)?t\s*\(|L\.t\s*\(|\bLabel\s*\{|(?:Button|Menu)\s*\(\s*(?:"[^"]+"|(?:hub\.)?t\s*\(|L\.t\s*\()|\btabLabel\s*\(`)
+	reHasImageExpr            = regexp.MustCompile(`\bImage\s*\(|\bHubLoadingLabel\b|\.labelStyle\s*\(\s*\.iconOnly\s*\)`)
+	reHasAccessibilityLabel   = regexp.MustCompile(`\.accessibilityLabel\s*\(`)
+	reHasHelpModifier         = regexp.MustCompile(`\.help\s*\(`)
+	rePopoverCompactAdaptCall = regexp.MustCompile(`\.presentationCompactAdaptation\s*\(`)
+	reIfOSIOSOnly             = regexp.MustCompile(`^\s*#if\s+os\s*\(\s*iOS\s*\)`)
+	reIfOSMacOnly             = regexp.MustCompile(`^\s*#(?:if|elseif)\s+os\s*\(\s*macOS\s*\)`)
+)
+
+func linesInIOSOnlyBranch(lines []string) []bool {
+	inIOS := make([]bool, len(lines))
+	type branchState struct {
+		isIOS bool
+	}
+	var stack []branchState
+	currentIOS := false
+	for i, raw := range lines {
+		tr := strings.TrimSpace(raw)
+		if reDirectiveIf.MatchString(tr) {
+			ios := reIfOSIOSOnly.MatchString(tr)
+			stack = append(stack, branchState{isIOS: ios})
+			currentIOS = false
+			for _, s := range stack {
+				if s.isIOS {
+					currentIOS = true
+					break
+				}
+			}
+			continue
+		}
+		if reDirectiveElse.MatchString(tr) || strings.HasPrefix(tr, "#elseif") {
+			if len(stack) > 0 {
+				stack[len(stack)-1].isIOS = strings.Contains(tr, "os(iOS)")
+			}
+			currentIOS = false
+			for _, s := range stack {
+				if s.isIOS {
+					currentIOS = true
+					break
+				}
+			}
+			continue
+		}
+		if reDirectiveEndif.MatchString(tr) {
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+			currentIOS = false
+			for _, s := range stack {
+				if s.isIOS {
+					currentIOS = true
+					break
+				}
+			}
+			continue
+		}
+		inIOS[i] = currentIOS
+	}
+	return inIOS
+}
+
+func collectFramedSheetHelpers(src string) map[string]bool {
+	helpers := map[string]bool{}
+	lines := stripCommentsLineByLine(src)
+	reFunc := regexp.MustCompile(`^\s*(?:private\s+|fileprivate\s+)?(?:@ViewBuilder\s+)?(?:private\s+)?(?:func|var)\s+([a-zA-Z0-9_]+)`)
+	for i, line := range lines {
+		if strings.Contains(line, "func ") || (strings.Contains(line, "var ") && strings.Contains(line, ": some View")) {
+			m := reFunc.FindStringSubmatch(line)
+			if len(m) < 2 {
+				continue
+			}
+			end := braceBlockEnd(lines, i)
+			if end > i {
+				chainEnd := modifierChainEnd(lines, end)
+				body := linesRange(lines, i, 0, chainEnd-i)
+				if reHubSheetFrameCall.MatchString(body) {
+					helpers[m[1]] = true
+				}
+			}
+		}
+	}
+	return helpers
+}
+
+func checkAppleMacSheetsHaveFrame(rel, src string) []string {
+	if rel == "apps/apple/Pebble/Platform.swift" || rel == "apps/apple/Pebble/HubPrimitives.swift" || rel == "apps/apple/Pebble/QRScannerView.swift" {
+		return nil
+	}
+	lines := stripCommentsLineByLine(src)
+	iosOnly := linesInIOSOnlyBranch(lines)
+	framedHelpers := collectFramedSheetHelpers(src)
+	var violations []string
+	for i, line := range lines {
+		if iosOnly[i] || !reSheetCall.MatchString(line) {
+			continue
+		}
+		end := braceBlockEnd(lines, i)
+		if end == -1 {
+			continue
+		}
+		end = advanceTrailingClosures(lines, end)
+		block := linesRange(lines, i, 0, end-i)
+		if reHubSheetFrameCall.MatchString(block) || reFramedSheetTargetView.MatchString(block) {
+			continue
+		}
+		calledFramedHelper := false
+		for helper := range framedHelpers {
+			if strings.Contains(block, helper) {
+				calledFramedHelper = true
+				break
+			}
+		}
+		if calledFramedHelper {
+			continue
+		}
+		violations = append(violations, fmt.Sprintf("%s:%d: macOS-capable .sheet(...) missing .hubSheetFrame(width:height:): %s", rel, i+1, strings.TrimSpace(line)))
+	}
+	return violations
+}
+
+func checkAppleNoRaw44ptInSharedViews(rel, src string) []string {
+	if rel == "apps/apple/Pebble/Platform.swift" || rel == "apps/apple/Pebble/QRScannerView.swift" {
+		return nil
+	}
+	lines := stripCommentsLineByLine(src)
+	iosOnly := linesInIOSOnlyBranch(lines)
+	var violations []string
+	for i, line := range lines {
+		if iosOnly[i] {
+			continue
+		}
+		if reRaw44FrameCall.MatchString(line) {
+			violations = append(violations, fmt.Sprintf("%s:%d: hardcoded 44pt .frame in shared view (use platformMinHitTarget / composerControlHeight): %s", rel, i+1, strings.TrimSpace(line)))
+		}
+	}
+	return violations
+}
+
+func checkAppleNoRawControlSize(rel, src string) []string {
+	if rel == "apps/apple/Pebble/Platform.swift" {
+		return nil
+	}
+	lines := stripCommentsLineByLine(src)
+	var violations []string
+	for i, line := range lines {
+		if !reRawControlSizeGlobal.MatchString(line) {
+			continue
+		}
+		if strings.Contains(line, "platformIsTouch") {
+			continue
+		}
+		violations = append(violations, fmt.Sprintf("%s:%d: raw .controlSize(.small/.mini/.regular/.large) (use platformControlSize / platformSwitchControlSize / platformProgressControlSize / platformInlineProgressControlSize): %s", rel, i+1, strings.TrimSpace(line)))
+	}
+	return violations
+}
+
+func advanceInteractiveClosures(lines []string, end int) int {
+	for end < len(lines) {
+		cur := lines[end]
+		if idx := strings.LastIndex(cur, "}"); idx != -1 && strings.Contains(cur[idx+1:], "{") {
+			if next := braceBlockEndFromCol(lines, end, idx+1); next > end {
+				end = next
+				continue
+			}
+		}
+		if end+1 < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[end+1]), "label:") && strings.Contains(lines[end+1], "{") {
+			if next := braceBlockEnd(lines, end+1); next > end {
+				end = next
+				continue
+			}
+		}
+		break
+	}
+	return end
+}
+
+func checkAppleNoHandDrawnCapsulePlainButtonsGlobal(rel, src string) []string {
+	if rel == "apps/apple/Pebble/Platform.swift" {
+		return nil
+	}
+	lines := stripCommentsLineByLine(src)
+	var violations []string
+	for i, line := range lines {
+		if !reInteractiveStarter.MatchString(strings.TrimSpace(line)) {
+			continue
+		}
+		end := braceBlockEnd(lines, i)
+		if end == -1 {
+			continue
+		}
+		end = advanceInteractiveClosures(lines, end)
+		chainEnd := modifierChainEnd(lines, end)
+		fullBlock := linesRange(lines, i, 0, chainEnd-i)
+		if !rePlainButtonStyle.MatchString(fullBlock) {
+			continue
+		}
+		innerAndModifiers := linesRange(lines, i, 0, chainEnd-i)
+		if reGlobalCapsuleFill.MatchString(innerAndModifiers) {
+			violations = append(violations, fmt.Sprintf("%s:%d: hand-drawn Capsule/pill Button with .buttonStyle(.plain) (use native .bordered/.borderedProminent): %s", rel, i+1, strings.TrimSpace(line)))
+		}
+	}
+	return violations
+}
+
+func checkApplePopoversAdaptToCompact(rel, src string) []string {
+	if rel == "apps/apple/Pebble/Platform.swift" {
+		return nil
+	}
+	lines := stripCommentsLineByLine(src)
+	var violations []string
+	for i, line := range lines {
+		if !rePopoverCall.MatchString(line) {
+			continue
+		}
+		end := braceBlockEnd(lines, i)
+		if end == -1 {
+			continue
+		}
+		block := linesRange(lines, i, 0, end-i)
+		if rePopoverCompactAdaptCall.MatchString(block) {
+			continue
+		}
+		if strings.Contains(block, "ModelPickerSheet(") || strings.Contains(block, "HubSheetScaffold(") {
+			continue
+		}
+		violations = append(violations, fmt.Sprintf("%s:%d: HUD .popover(...) missing explicit .presentationCompactAdaptation(.popover) for iOS/iPadOS Compact: %s", rel, i+1, strings.TrimSpace(line)))
+	}
+	return violations
+}
+
+func checkAppleCommandsOnBothMacAndIPad(src string) []string {
+	var violations []string
+	if !strings.Contains(src, "struct HubAppCommands: Commands") {
+		violations = append(violations, "PebbleApp.swift: missing shared HubAppCommands struct for iPadOS and macOS")
+	}
+	if !strings.Contains(src, "SidebarCommands()") {
+		violations = append(violations, "PebbleApp.swift: HubAppCommands missing SidebarCommands()")
+	}
+	if strings.Contains(src, "CommandGroup(after: .newItem)") {
+		violations = append(violations, "PebbleApp.swift: CommandGroup(after: .newItem) creates duplicate Cmd+N on macOS; use CommandGroup(replacing: .newItem)")
+	}
+	if !strings.Contains(src, "CommandGroup(replacing: .newItem)") {
+		violations = append(violations, "PebbleApp.swift: missing CommandGroup(replacing: .newItem)")
+	}
+	if !strings.Contains(src, "CommandGroup(replacing: .appSettings)") {
+		violations = append(violations, "PebbleApp.swift: missing CommandGroup(replacing: .appSettings)")
+	}
+	lines := strings.Split(src, "\n")
+	iosCommands := false
+	macCommands := false
+	appStart := -1
+	appEnd := len(lines) - 1
+	for i, line := range lines {
+		if strings.Contains(line, "struct PebbleApp: App") {
+			appStart = i
+			if end := braceBlockEnd(lines, i); end != -1 {
+				appEnd = end
+			}
+			break
+		}
+	}
+	if appStart != -1 {
+		mode := ""
+		depth := 0
+		for i := appStart; i <= appEnd; i++ {
+			tr := strings.TrimSpace(lines[i])
+			if reDirectiveIf.MatchString(tr) {
+				if depth == 0 && reIfOSIOSOnly.MatchString(tr) {
+					mode = "ios"
+				} else if depth > 0 {
+					depth++
+					continue
+				}
+				depth++
+			} else if strings.HasPrefix(tr, "#elseif") && depth == 1 {
+				if reIfOSMacOnly.MatchString(tr) {
+					mode = "mac"
+				} else {
+					mode = ""
+				}
+			} else if reDirectiveElse.MatchString(tr) && depth == 1 {
+				mode = ""
+			} else if reDirectiveEndif.MatchString(tr) {
+				if depth > 0 {
+					depth--
+				}
+				if depth == 0 {
+					mode = ""
+				}
+			}
+			if strings.Contains(tr, "HubAppCommands(hub:") {
+				if mode == "ios" {
+					iosCommands = true
+				} else if mode == "mac" {
+					macCommands = true
+				}
+			}
+		}
+	}
+	if !iosCommands {
+		violations = append(violations, "PebbleApp.swift: #if os(iOS) scene must attach .commands { HubAppCommands(hub: hub) } for iPadOS keyboard shortcuts")
+	}
+	if !macCommands {
+		violations = append(violations, "PebbleApp.swift: #elseif os(macOS) scene must attach .commands { HubAppCommands(hub: hub) }")
+	}
+	rootIdx := strings.Index(src, "struct RootView:")
+	if rootIdx == -1 {
+		violations = append(violations, "PebbleApp.swift: missing RootView")
+	} else {
+		rootSrc := src[rootIdx:]
+		if !strings.Contains(rootSrc, ".hubOpenSettings") {
+			violations = append(violations, "PebbleApp.swift: RootView missing .onReceive for .hubOpenSettings (iPadOS Cmd+,)")
+		}
+		if !strings.Contains(rootSrc, ".hubNewBot") {
+			violations = append(violations, "PebbleApp.swift: RootView missing .onReceive for .hubNewBot (iPadOS Cmd+N)")
+		}
+	}
+	return violations
+}
+
+func extractInteractiveLabelSlice(lines []string, starterLine, closureEnd int) string {
+	for k := starterLine + 1; k <= closureEnd; k++ {
+		if reLabelClosureDecl.MatchString(lines[k]) {
+			lblEnd := braceBlockEnd(lines, k)
+			if lblEnd != -1 && lblEnd <= closureEnd {
+				return linesRange(lines, k, 0, lblEnd-k)
+			}
+		}
+	}
+	return linesRange(lines, starterLine, 0, closureEnd-starterLine)
+}
+
+func checkAppleIconButtonsHaveA11yAndHelp(rel, src string) []string {
+	if rel == "apps/apple/Pebble/Platform.swift" || rel == "apps/apple/Pebble/QRScannerView.swift" || strings.HasPrefix(rel, "apps/apple/Pebble/Markdown/") {
+		return nil
+	}
+	lines := stripCommentsLineByLine(src)
+	iosOnly := linesInIOSOnlyBranch(lines)
+	var violations []string
+	for i, line := range lines {
+		if iosOnly[i] {
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		if !reInteractiveStarter.MatchString(trimmed) {
+			continue
+		}
+		firstEnd := braceBlockEnd(lines, i)
+		if firstEnd == -1 {
+			continue
+		}
+		fullEnd := advanceInteractiveClosures(lines, firstEnd)
+		chainEnd := modifierChainEnd(lines, fullEnd)
+		labelSlice := extractInteractiveLabelSlice(lines, i, fullEnd)
+		modSlice := linesRange(lines, fullEnd, 0, chainEnd-fullEnd)
+		combined := labelSlice + "\n" + modSlice
+		hasIconOnly := reHasImageExpr.MatchString(labelSlice) && !reNonIconTextExpr.MatchString(labelSlice)
+		if strings.Contains(combined, ".labelStyle(.iconOnly)") {
+			hasIconOnly = true
+		}
+		if !hasIconOnly {
+			continue
+		}
+		hasA11y := reHasAccessibilityLabel.MatchString(modSlice)
+		hasHelp := reHasHelpModifier.MatchString(modSlice)
+		if !hasA11y {
+			violations = append(violations, fmt.Sprintf("%s:%d: icon-only control missing .accessibilityLabel(...): %s", rel, i+1, trimmed))
+		}
+		if !hasHelp {
+			violations = append(violations, fmt.Sprintf("%s:%d: icon-only control missing .help(...) tooltip for macOS/iPadOS pointer hover: %s", rel, i+1, trimmed))
+		}
+	}
+	return violations
+}
+
+func TestAppleMacSheetsHaveFrame(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var all []string
+	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatalf("read %s: %v", abs, err)
+		}
+		rel, _ := filepath.Rel(root, abs)
+		all = append(all, checkAppleMacSheetsHaveFrame(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(all) > 0 {
+		t.Fatalf("macOS sheet sizing violations:\n%s", strings.Join(all, "\n"))
+	}
+}
+
+func TestAppleNoRaw44ptInSharedViews(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var all []string
+	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatalf("read %s: %v", abs, err)
+		}
+		rel, _ := filepath.Rel(root, abs)
+		all = append(all, checkAppleNoRaw44ptInSharedViews(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(all) > 0 {
+		t.Fatalf("hardcoded 44pt frame violations:\n%s", strings.Join(all, "\n"))
+	}
+}
+
+func TestAppleNoRawControlSize(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var all []string
+	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatalf("read %s: %v", abs, err)
+		}
+		rel, _ := filepath.Rel(root, abs)
+		all = append(all, checkAppleNoRawControlSize(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(all) > 0 {
+		t.Fatalf("raw .controlSize violations:\n%s", strings.Join(all, "\n"))
+	}
+}
+
+func TestAppleNoHandDrawnCapsulePlainButtonsGlobal(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var all []string
+	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatalf("read %s: %v", abs, err)
+		}
+		rel, _ := filepath.Rel(root, abs)
+		all = append(all, checkAppleNoHandDrawnCapsulePlainButtonsGlobal(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(all) > 0 {
+		t.Fatalf("hand-drawn Capsule + .plain button violations:\n%s", strings.Join(all, "\n"))
+	}
+}
+
+func TestApplePopoversAdaptToCompact(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var all []string
+	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatalf("read %s: %v", abs, err)
+		}
+		rel, _ := filepath.Rel(root, abs)
+		all = append(all, checkApplePopoversAdaptToCompact(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(all) > 0 {
+		t.Fatalf("popover compact adaptation violations:\n%s", strings.Join(all, "\n"))
+	}
+}
+
+func TestAppleCommandsOnBothMacAndIPad(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/PebbleApp.swift"))
+	if err != nil {
+		t.Fatalf("read PebbleApp.swift: %v", err)
+	}
+	if violations := checkAppleCommandsOnBothMacAndIPad(string(raw)); len(violations) > 0 {
+		t.Fatalf("Apple Commands / iPadOS shortcuts violations:\n%s", strings.Join(violations, "\n"))
+	}
+}
+
+func TestAppleIconButtonsHaveA11yAndHelp(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var all []string
+	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatalf("read %s: %v", abs, err)
+		}
+		rel, _ := filepath.Rel(root, abs)
+		all = append(all, checkAppleIconButtonsHaveA11yAndHelp(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(all) > 0 {
+		t.Fatalf("Apple icon-only accessibility / help tooltip violations:\n%s", strings.Join(all, "\n"))
+	}
+}
+
+func TestAppleDesktopIPadMatchersCatchRegressions(t *testing.T) {
+	t.Parallel()
+	if got := checkAppleMacSheetsHaveFrame("apps/apple/Pebble/Foo.swift", "VStack {}\n.sheet(isPresented: $open) {\n  MyCustomView()\n}"); len(got) != 1 {
+		t.Fatalf("expected unframed sheet catch, got %v", got)
+	}
+	if got := checkAppleMacSheetsHaveFrame("apps/apple/Pebble/Foo.swift", "VStack {}\n.sheet(isPresented: $open) {\n  MyCustomView()\n  .hubSheetFrame(width: 480, height: 480)\n}"); len(got) != 0 {
+		t.Fatalf("expected framed sheet pass, got %v", got)
+	}
+	if got := checkAppleNoRaw44ptInSharedViews("apps/apple/Pebble/BotListView.swift", "Row()\n.frame(minHeight: 44)"); len(got) != 1 {
+		t.Fatalf("expected raw 44pt catch, got %v", got)
+	}
+	if got := checkAppleNoRaw44ptInSharedViews("apps/apple/Pebble/BotListView.swift", "#if os(iOS)\nRow().frame(minHeight: 44)\n#endif"); len(got) != 0 {
+		t.Fatalf("expected iOS-only raw 44pt pass, got %v", got)
+	}
+	if got := checkAppleNoRawControlSize("apps/apple/Pebble/MacSetupView.swift", "Button(\"OK\") {}\n.controlSize(.large)"); len(got) != 1 {
+		t.Fatalf("expected raw .large controlSize catch, got %v", got)
+	}
+	if got := checkAppleNoRawControlSize("apps/apple/Pebble/ConnectView.swift", "Button(\"OK\") {}\n.controlSize(platformIsTouch ? .large : .regular)"); len(got) != 0 {
+		t.Fatalf("expected platform-guarded controlSize pass, got %v", got)
+	}
+	if got := checkAppleNoHandDrawnCapsulePlainButtonsGlobal("apps/apple/Pebble/MacSetupView.swift", "Button(\"Go\") {}\n.background(Capsule().fill(p.accent))\n.buttonStyle(.plain)"); len(got) != 1 {
+		t.Fatalf("expected global hand-drawn Capsule plain button catch, got %v", got)
+	}
+	if got := checkApplePopoversAdaptToCompact("apps/apple/Pebble/Chat/Foo.swift", "Badge()\n.popover(isPresented: $open) {\n  SmallInfo()\n}"); len(got) != 1 {
+		t.Fatalf("expected unadapted HUD popover catch, got %v", got)
+	}
+	if got := checkApplePopoversAdaptToCompact("apps/apple/Pebble/Chat/Foo.swift", "Badge()\n.popover(isPresented: $open) {\n  SmallInfo()\n  .presentationCompactAdaptation(.popover)\n}"); len(got) != 0 {
+		t.Fatalf("expected adapted HUD popover pass, got %v", got)
+	}
+	if got := checkAppleIconButtonsHaveA11yAndHelp("apps/apple/Pebble/Stage/Foo.swift", "Button {\n} label: {\n  Image(systemName: \"xmark\")\n}\n.accessibilityLabel(\"Close\")"); len(got) != 1 {
+		t.Fatalf("expected missing .help tooltip catch, got %v", got)
+	}
+	if got := checkAppleIconButtonsHaveA11yAndHelp("apps/apple/Pebble/Stage/Foo.swift", "Button {\n} label: {\n  Image(systemName: \"xmark\")\n}\n.accessibilityLabel(\"Close\")\n.help(\"Close\")"); len(got) != 0 {
+		t.Fatalf("expected a11y + help pass, got %v", got)
+	}
+}

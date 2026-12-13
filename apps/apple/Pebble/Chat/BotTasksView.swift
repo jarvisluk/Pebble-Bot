@@ -359,6 +359,7 @@ struct BotTasksSection: View {
                 .buttonStyle(.borderless)
                 .disabled(loading)
                 .accessibilityLabel(hub.t("refresh"))
+                .help(hub.t("refresh"))
             }
             .font(AppFont.font(.secondary))
             .foregroundStyle(p.mute)

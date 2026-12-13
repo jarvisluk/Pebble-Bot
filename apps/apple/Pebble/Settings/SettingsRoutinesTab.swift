@@ -341,6 +341,7 @@ struct SettingsRoutinesTab: View {
                         }
                         .buttonStyle(.borderless)
                         .accessibilityLabel("\(hub.t("addShort")) · \(group.botName)")
+        .help("\(hub.t("addShort")) · \(group.botName)")
                     }
                     .textCase(nil)
                 }
@@ -546,6 +547,7 @@ struct SettingsRoutinesTab: View {
                 }
                 .menuIndicator(.hidden)
                 .accessibilityLabel(hub.t("moreActions"))
+                .help(hub.t("moreActions"))
                 .fixedSize()
             }
             .buttonStyle(.bordered)

@@ -141,9 +141,11 @@ struct StageRippleView: View {
         }
         .sheet(isPresented: $showAddMember) {
             addMemberSheet
+                .hubSheetFrame(width: 480, height: 520)
         }
         .sheet(item: $switchingMember) { member in
             switchModelSheet(member)
+                .hubSheetFrame(width: 480, height: 480)
         }
         .task(id: "\(botId)|\(rippleId)") {
             await loadAll()
@@ -415,7 +417,7 @@ struct StageRippleView: View {
                         .textFieldStyle(.plain)
                         .font(AppFont.font(.body))
                         .focused($postFocused)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .center)
+                        .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 28, alignment: .center)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .background(fill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -773,6 +775,7 @@ struct StageRippleView: View {
                                 .buttonStyle(.bordered)
                                 .controlSize(platformControlSize)
                                 .accessibilityLabel(hub.t("rippleGraphBack"))
+                                .help(hub.t("rippleGraphBack"))
 
                                 Button {
                                     feedbackCount += 1
@@ -788,6 +791,7 @@ struct StageRippleView: View {
                                 .foregroundStyle(pal.text)
                                 .controlSize(platformControlSize)
                                 .accessibilityLabel(hub.t(graphPlaying ? "rippleGraphPause" : "rippleGraphPlay"))
+                                .help(hub.t(graphPlaying ? "rippleGraphPause" : "rippleGraphPlay"))
 
                                 Button {
                                     feedbackCount += 1
@@ -799,6 +803,7 @@ struct StageRippleView: View {
                                 .buttonStyle(.bordered)
                                 .controlSize(platformControlSize)
                                 .accessibilityLabel(hub.t("rippleGraphForward"))
+                                .help(hub.t("rippleGraphForward"))
 
                                 Spacer()
 

@@ -318,6 +318,7 @@ struct BotListView: View {
             .buttonStyle(.plain)
             .hubBorderlessMenu()
             .menuIndicator(.hidden)
+            .accessibilityLabel(hub.t("sortBots"))
             .help(hub.t("sortBots"))
         }
         .padding(.horizontal, 12)
@@ -394,6 +395,7 @@ struct BotListView: View {
                     .buttonStyle(.bordered)
                     .controlSize(platformControlSize)
                     .accessibilityLabel(hub.t(expanded ? "subBotCollapse" : "subBotExpand"))
+                    .help(hub.t(expanded ? "subBotCollapse" : "subBotExpand"))
                     .accessibilityValue("\(tree.totalSubCount)")
                     .sensoryFeedback(.selection, trigger: expanded)
                 }
@@ -791,7 +793,8 @@ struct BotRow: View {
                 }
             }
         }
-        .frame(minHeight: 44)
+        .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
+        .hubHoverEffect()
         .onChange(of: router.selected) { _, newId in
             if newId == bot.id { selectBounce += 1 }
         }

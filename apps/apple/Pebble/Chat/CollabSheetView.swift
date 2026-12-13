@@ -82,6 +82,7 @@ struct CollabSheetView: View {
             }
             .background(p.page.ignoresSafeArea())
         }
+        .hubSheetFrame(width: 520, height: 560)
         .sheet(item: $previewMedia) { media in
             MediaPreviewSheet(media: media)
                 .environment(\.palette, p)

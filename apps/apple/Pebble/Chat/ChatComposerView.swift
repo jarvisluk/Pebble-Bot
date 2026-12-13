@@ -279,6 +279,7 @@ struct ChatComposerView: View {
                                 .padding(platformIsTouch ? -10 : -4)
                                 .offset(x: 6, y: -6)
                                 .accessibilityLabel(hub.t("removeBtn"))
+                                .help(hub.t("removeBtn"))
                             }
                             .padding(.top, 10)
                             .padding(.trailing, 10)
@@ -505,6 +506,7 @@ struct ChatComposerView: View {
                         .environment(\.palette, p)
                         .environment(\.colorScheme, p.dark ? .dark : .light)
                         .environment(\.hubCompact, compact)
+                        .presentationCompactAdaptation(.sheet)
                 }
 
                 Button {
@@ -517,6 +519,7 @@ struct ChatComposerView: View {
                 .disabled(!showStop && (!hasContent || hasUploading || sending))
                 .keyboardShortcut(.return, modifiers: .command)
                 .accessibilityLabel(showStop ? hub.t("stopOutput") : hub.t("sendMsg"))
+                .help(showStop ? hub.t("stopOutput") : hub.t("sendMsg"))
                 .accessibilityIdentifier("chat.composer.send")
             }
             .dynamicTypeSize(...DynamicTypeSize.xxLarge)

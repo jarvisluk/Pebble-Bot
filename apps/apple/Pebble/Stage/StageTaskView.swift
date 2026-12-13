@@ -362,6 +362,7 @@ struct StageTaskView: View {
             .controlSize(platformControlSize)
             .fixedSize()
             .accessibilityLabel(hub.t("subBotDetailsBtn"))
+            .help(hub.t("subBotDetailsBtn"))
 
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
@@ -797,6 +798,7 @@ struct StageTaskView: View {
         .sheet(isPresented: $inspectorOpen) {
             if let t = task {
                 inspectorSheet(t)
+                    .hubSheetFrame(width: 560, height: 560)
             }
         }
         .sheet(item: $previewMedia) { media in
@@ -856,6 +858,7 @@ struct StageTaskView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(p.accent)
                 .hubProminentForeground(disabled: resolvingTakeover)
                 .controlSize(platformControlSize)
                 .disabled(resolvingTakeover)

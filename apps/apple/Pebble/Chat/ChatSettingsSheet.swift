@@ -210,6 +210,7 @@ struct ChatSettingsSheet: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(hub.t("refresh"))
+                    .help(hub.t("refresh"))
                 }
             }
         }

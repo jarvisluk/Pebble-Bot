@@ -22,11 +22,12 @@ var (
 	reBorderedButtonStyle     = regexp.MustCompile(`\.buttonStyle\s*\(\s*\.bordered(?:Prominent)?\b`)
 	reHubTouchTargetCall      = regexp.MustCompile(`\.hubTouchTarget\s*\(`)
 	reSafeProminentContrast   = regexp.MustCompile(`\.hubProminentForeground\s*\(|\.foregroundStyle\s*\(|p\.danger|role:\s*\.destructive`)
+	reSafeProminentTint       = regexp.MustCompile(`\.tint\s*\(|p\.danger|role:\s*\.destructive`)
 	reInteractiveStarter      = regexp.MustCompile(`(?:^|(?:=|return)\s+)(?:Button|Menu)(?:\s*\(|\s*\{)`)
 	reFixedFrameDims          = regexp.MustCompile(`\.frame\s*\(([^)]*)\)`)
 	reWidthOrHeightNum        = regexp.MustCompile(`\b(?:width|height)\s*:\s*([0-9]+(?:\.[0-9]+)?)`)
 	reHitTargetGuard          = regexp.MustCompile(`platformMinHitTarget|\.hubTouchTarget\s*\(|\.hubCompactPillHitTarget\s*\(|min(?:Width|Height)\s*:\s*4[4-9]|min(?:Width|Height)\s*:\s*[5-9][0-9]`)
-	reBannedPaletteHex        = regexp.MustCompile(`Color\s*\(\s*hex\s*:\s*"#(?i)(?:1c1c1e|1f1d1b|111110|050505|a6a09a)"\s*\)`)
+	reBannedPaletteHex        = regexp.MustCompile(`Color\s*\(\s*hex\s*:\s*"#[0-9a-fA-F]{3,8}"\s*\)`)
 	reAndroidIconBtn          = regexp.MustCompile(`\b(?:Filled|Outlined|FilledTonal)?IconButton\s*\(`)
 	reAndroidDPSize           = regexp.MustCompile(`\.(?:size|width|height)\s*\(\s*([0-9]+(?:\.[0-9]+)?)\.dp`)
 	reThemeDarkInit           = regexp.MustCompile(`^\s*(?:self\.)?([a-zA-Z0-9_]+)\s*=.*dark\s*\?\s*(?:Color\s*\(\s*hex:\s*)?"(#[0-9a-fA-F]{6})"\s*\)?\s*:\s*(?:Color\s*\(\s*hex:\s*)?"(#[0-9a-fA-F]{6})"`)
@@ -40,7 +41,6 @@ var (
 var appleSmallControlExemptFiles = map[string]bool{
 	"apps/apple/Pebble/HubPrimitives.swift":  true,
 	"apps/apple/Pebble/ComposerStyles.swift": true,
-	"apps/apple/Pebble/MacSetupView.swift":   true,
 	"apps/apple/Pebble/Platform.swift":       true,
 }
 
@@ -97,7 +97,7 @@ func checkAppleNoUnconditionalMediumDetents(rel, src string) []string {
 }
 
 func checkAppleProminentButtonContrast(rel, src string) []string {
-	if isApplePlatformOrShellFile(rel) || rel == "apps/apple/Pebble/MacSetupView.swift" {
+	if isApplePlatformOrShellFile(rel) && rel != "apps/apple/Pebble/MacSetupView.swift" {
 		return nil
 	}
 	lines := stripCommentsLineByLine(src)
@@ -107,6 +107,9 @@ func checkAppleProminentButtonContrast(rel, src string) []string {
 			continue
 		}
 		window := linesRange(lines, i, 12, 8)
+		if !reSafeProminentTint.MatchString(window) {
+			violations = append(violations, fmt.Sprintf("%s:%d: .borderedProminent button missing explicit .tint(...) or .destructive role: %s", rel, i+1, strings.TrimSpace(line)))
+		}
 		if !reSafeProminentContrast.MatchString(window) {
 			violations = append(violations, fmt.Sprintf("%s:%d: .borderedProminent button missing explicit foreground contrast (.hubProminentForeground / .foregroundStyle / .destructive): %s", rel, i+1, strings.TrimSpace(line)))
 		}
@@ -669,6 +672,12 @@ func TestIOSHIGMatchersCatchRegressions(t *testing.T) {
 	if got := checkAppleProminentButtonContrast("apps/apple/Pebble/Settings/Foo.swift", "Button(\"Save\") {}\n.buttonStyle(.borderedProminent)\n.tint(p.accent)"); len(got) != 1 {
 		t.Fatalf("expected missing prominent contrast catch, got %v", got)
 	}
+	if got := checkAppleProminentButtonContrast("apps/apple/Pebble/Settings/Foo.swift", "Button(\"Save\") {}\n.buttonStyle(.borderedProminent)\n.hubProminentForeground()"); len(got) != 1 {
+		t.Fatalf("expected missing prominent .tint catch, got %v", got)
+	}
+	if got := checkAppleProminentButtonContrast("apps/apple/Pebble/MacSetupView.swift", "Button(\"Save\") {}\n.buttonStyle(.borderedProminent)\n.tint(p.accent)"); len(got) != 1 {
+		t.Fatalf("expected MacSetupView no longer exempt from prominent contrast check, got %v", got)
+	}
 	if got := checkAppleProminentButtonContrast("apps/apple/Pebble/Settings/Foo.swift", "Button(\"Save\") {}\n.buttonStyle(.borderedProminent)\n.tint(p.accent)\n.hubProminentForeground()"); len(got) != 0 {
 		t.Fatalf("expected hubProminentForeground pass, got %v", got)
 	}
@@ -692,6 +701,9 @@ func TestIOSHIGMatchersCatchRegressions(t *testing.T) {
 	}
 	if got := checkAppleNoHardcodedPaletteHex("apps/apple/Pebble/Settings/Foo.swift", "Color(hex: \"#1c1c1e\")"); len(got) != 1 {
 		t.Fatalf("expected hardcoded palette hex catch, got %v", got)
+	}
+	if got := checkAppleNoHardcodedPaletteHex("apps/apple/Pebble/ComposerStyles.swift", "Color(hex: \"#ffffff\")"); len(got) != 1 {
+		t.Fatalf("expected hardcoded white literal hex catch, got %v", got)
 	}
 	if got := checkAndroidNoShrunkenIconButtons("apps/android/app/src/main/java/ai/pebble/android/ui/Foo.kt", "IconButton(onClick = {}, modifier = Modifier.size(32.dp)) { Icon(...) }"); len(got) != 1 {
 		t.Fatalf("expected shrunken Android IconButton catch, got %v", got)

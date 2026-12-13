@@ -1,5 +1,37 @@
 import SwiftUI
 
+private struct HubAppCommands: Commands {
+    var hub: HubStore
+
+    var body: some Commands {
+        SidebarCommands()
+        CommandGroup(replacing: .appSettings) {
+            Button(hub.t("settings")) {
+                NotificationCenter.default.post(name: .hubOpenSettings, object: nil)
+            }
+            .keyboardShortcut(",", modifiers: .command)
+        }
+        CommandGroup(replacing: .newItem) {
+            Button(hub.t("newBot")) {
+                NotificationCenter.default.post(name: .hubNewBot, object: nil)
+            }
+            .keyboardShortcut("n", modifiers: .command)
+            .disabled(!hub.isConnected)
+
+            Button(hub.t("searchBot")) {
+                NotificationCenter.default.post(name: .hubFocusSearch, object: nil)
+            }
+            .keyboardShortcut("k", modifiers: .command)
+        }
+        CommandGroup(after: .textEditing) {
+            Button(hub.t("chatSearch")) {
+                NotificationCenter.default.post(name: .hubFocusChatSearch, object: nil)
+            }
+            .keyboardShortcut("f", modifiers: .command)
+        }
+    }
+}
+
 @main
 struct PebbleApp: App {
     #if os(iOS)
@@ -15,6 +47,9 @@ struct PebbleApp: App {
                 .hubApplyTheme(hub.themePref)
                 .environment(hub)
                 .environment(router)
+        }
+        .commands {
+            HubAppCommands(hub: hub)
         }
     }
     #elseif os(macOS)
@@ -53,28 +88,7 @@ struct PebbleApp: App {
         }
         .defaultSize(width: 1220, height: 780)
         .commands {
-            CommandGroup(replacing: .appSettings) {
-                Button(hub.t("settings")) {
-                    NotificationCenter.default.post(name: .hubOpenSettings, object: nil)
-                }
-                .keyboardShortcut(",", modifiers: .command)
-            }
-            CommandGroup(after: .newItem) {
-                Button(hub.t("newBot")) {
-                    NotificationCenter.default.post(name: .hubNewBot, object: nil)
-                }
-                .keyboardShortcut("n", modifiers: .command)
-
-                Button(hub.t("searchBot")) {
-                    NotificationCenter.default.post(name: .hubFocusSearch, object: nil)
-                }
-                .keyboardShortcut("k", modifiers: .command)
-
-                Button(hub.t("chatSearch")) {
-                    NotificationCenter.default.post(name: .hubFocusChatSearch, object: nil)
-                }
-                .keyboardShortcut("f", modifiers: .command)
-            }
+            HubAppCommands(hub: hub)
         }
 
         MenuBarExtra {
@@ -1096,6 +1110,14 @@ struct RootView: View {
             _ = handleAppDeepLink(url, hub: hub, router: router, compact: compact)
         }
         #endif
+        .onReceive(NotificationCenter.default.publisher(for: .hubOpenSettings)) { _ in
+            router.openSettings(compact: compact)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .hubNewBot)) { _ in
+            if hub.isConnected {
+                router.sheet = .createBot
+            }
+        }
         .onChange(of: hub.bots.map(\.id)) { _, _ in
             if hub.connState == .connected {
                 router.consumePendingBotIfAvailable(bots: hub.bots)

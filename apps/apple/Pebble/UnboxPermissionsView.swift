@@ -82,6 +82,7 @@ struct UnboxPermissionsView: View {
                                     .buttonStyle(.plain)
                                     .disabled(perms.loading || perms.requesting)
                                     .accessibilityLabel(hub.t("refresh"))
+                                .help(hub.t("refresh"))
                                 }
                                 .padding(.horizontal, 4)
 
@@ -421,7 +422,7 @@ struct UnboxPermissionsView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(p.accent)
                 .hubProminentForeground(disabled: perms.requesting)
-                .controlSize(.large)
+                .controlSize(platformIsTouch ? .large : .regular)
                 .disabled(perms.requesting)
 
                 Button {
@@ -434,7 +435,7 @@ struct UnboxPermissionsView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.large)
+                .controlSize(platformIsTouch ? .large : .regular)
                 .disabled(perms.requesting)
             }
             .frame(maxWidth: 420)

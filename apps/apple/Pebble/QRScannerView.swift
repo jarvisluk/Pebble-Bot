@@ -229,7 +229,7 @@ struct QRScannerBox: View {
             }
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.capsule)
-            .controlSize(.large)
+            .controlSize(platformIsTouch ? .large : .regular)
             .tint(.white)
             .foregroundStyle(.black)
         }
@@ -245,7 +245,7 @@ struct QRScannerBox: View {
         }
         .buttonStyle(.bordered)
         .buttonBorderShape(.capsule)
-        .controlSize(.large)
+        .controlSize(platformIsTouch ? .large : .regular)
         .tint(.white)
         .foregroundStyle(.white)
         .disabled(decodingPhoto)

@@ -57,8 +57,8 @@ func botColorHex(_ id: String, _ index: Int = -1, custom: String? = nil) -> Stri
 
 struct Palette {
     var dark: Bool
-    var page, card, formCard, s1, s2, s3, text, text2, mute: Color
-    var accent, onAccent, accentSoft, sel: Color
+    var page, card, float, formCard, s1, s2, s3, text, text2, mute: Color
+    var accent, onAccent, accentSoft, sel, segmentThumb: Color
     var pink, pinkInk, lilac, lilacInk, sage, sageInk, busy, busyInk, danger, eye: Color
     var stage, stagePill, stageText, stageMute, swipePinTint: Color
 
@@ -68,6 +68,7 @@ struct Palette {
         onAccent = dark ? Color(hex: "#171717") : Color(hex: "#ffffff")
         page = Color(hex: dark ? "#000000" : "#ffffff")
         card = Color(hex: dark ? "#171717" : "#f6f6f7")
+        float = dark ? card : Color(hex: "#ffffff")
         formCard = dark ? Color(hex: "#1c1c1e") : card
         s1 = Color(hex: dark ? "#232323" : "#ededef")
         s2 = Color(hex: dark ? "#303030" : "#e2e2e7")
@@ -77,6 +78,7 @@ struct Palette {
         mute = Color(hex: dark ? "#948e88" : "#8e8e98")
         accentSoft = Color(hex: dark ? "#2a2a2a" : "#e6e6eb")
         sel = Color(hex: dark ? "#262626" : "#e6e6eb")
+        segmentThumb = dark ? Color(hex: "#525256") : Color(hex: "#ffffff")
         pink = Color(hex: dark ? "#2c1616" : "#feecec")
         pinkInk = Color(hex: dark ? "#ff6961" : "#dc2626")
         lilac = Color(hex: dark ? "#24203a" : "#ebe7fe")

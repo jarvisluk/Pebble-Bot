@@ -906,7 +906,9 @@ struct MediaPreviewSheet: View {
                 }
             }
         }
+        .hubSheetFrame(width: 720, height: 560)
         .preferredColorScheme(.dark)
+        .environment(\.palette, Palette(dark: true))
         .task(id: "\(media.url)|\(retrySeq)") {
             image = nil
             loadError = false

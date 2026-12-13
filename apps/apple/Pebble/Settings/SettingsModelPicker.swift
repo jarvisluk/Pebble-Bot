@@ -267,6 +267,7 @@ struct ModelPickerSheet: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(hub.t("refresh"))
+                    .help(hub.t("refresh"))
                 }
             }
         }
@@ -731,6 +732,7 @@ struct ModelFieldRow: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(hub.t("clear"))
+                .help(hub.t("clear"))
             }
         }
         .padding(.horizontal, 10)
@@ -842,6 +844,7 @@ struct GlobalModelFieldRow: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(hub.t("clear"))
+                .help(hub.t("clear"))
             }
         }
         .padding(.horizontal, 10)

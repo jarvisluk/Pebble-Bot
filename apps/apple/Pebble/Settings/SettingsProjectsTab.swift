@@ -205,6 +205,7 @@ struct SettingsProjectsTab: View {
                             Image(systemName: "arrow.clockwise")
                         }
                         .accessibilityLabel(hub.t("refresh"))
+                .help(hub.t("refresh"))
                     }
                 }
             }
@@ -309,7 +310,7 @@ struct SettingsProjectsTab: View {
                     .buttonStyle(.borderedProminent)
                     .tint(p.accent)
                     .hubProminentForeground()
-                    .controlSize(.regular)
+                    .controlSize(platformControlSize)
                 }
                 .padding(.vertical, 8)
             }
@@ -431,6 +432,7 @@ struct SettingsProjectsTab: View {
             .controlSize(platformControlSize)
             .disabled(isSyncing || hub.projectsSyncingAll)
             .accessibilityLabel(hub.t("projectSyncNow"))
+            .help(hub.t("projectSyncNow"))
         }
         .padding(.vertical, 2)
     }

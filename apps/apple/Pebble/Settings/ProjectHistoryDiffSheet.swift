@@ -255,6 +255,7 @@ struct ProjectHistoryDiffSheet: View {
                 .buttonStyle(.bordered)
                 .controlSize(platformControlSize)
                 .accessibilityLabel(hub.t("projectSwapRefs"))
+                .help(hub.t("projectSwapRefs"))
                 .disabled(fromRef.isEmpty && toRef.isEmpty)
             }
         }

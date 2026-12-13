@@ -711,6 +711,7 @@ struct StageDesktopCanvas: View {
         .controlSize(platformControlSize)
         .tint(p.stageMute)
         .accessibilityLabel(hub.t("close"))
+        .help(hub.t("close"))
 
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
@@ -1124,6 +1125,7 @@ struct StageDesktopCanvas: View {
         .buttonStyle(.borderless)
         .help(label)
         .accessibilityLabel(label)
+        .help(label)
     }
 
     @ViewBuilder
@@ -1140,6 +1142,7 @@ struct StageDesktopCanvas: View {
             }
             .composerGlassButton()
             .accessibilityLabel(hub.t("close"))
+            .help(hub.t("close"))
 
             TextField(hub.t("typeDesktopPh"), text: $draft)
                 .textFieldStyle(.plain)
@@ -1161,6 +1164,7 @@ struct StageDesktopCanvas: View {
             }
             .composerSendButton(accent: p.stageText)
             .accessibilityLabel(hub.t("send"))
+            .help(hub.t("send"))
             .disabled(draft.isEmpty)
         }
 

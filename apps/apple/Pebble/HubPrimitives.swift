@@ -122,13 +122,13 @@ struct HubSegmentedPicker<Selection: Hashable>: View {
                         .background {
                             if active {
                                 Capsule()
-                                    .fill(p.dark ? Color(hex: "#525256") : Color.white)
+                                    .fill(p.segmentThumb)
                                     .shadow(color: p.dark ? .clear : Color.black.opacity(0.08), radius: 2, y: 1)
                             }
                         }
                         .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain) // nativecheck:allow
                 .accessibilityAddTraits(active ? .isSelected : [])
             }
         }
@@ -201,6 +201,7 @@ struct HubMenuPicker<Selection: Hashable>: View {
             .hubBorderlessMenu()
             .menuIndicator(.hidden)
             .accessibilityLabel(title)
+            .help(title)
             .accessibilityValue(currentLabel)
         }
     }
@@ -230,30 +231,36 @@ struct HubSheetScaffold<Content: View>: View {
     @ViewBuilder
     private var macHeaderBar: some View {
         VStack(spacing: 0) {
-            ZStack {
-                Text(title)
-                    .font(AppFont.font(.cardTitle, weight: .semibold))
-                    .foregroundStyle(p.text)
-                    .lineLimit(1)
-                    .padding(.horizontal, 92)
-
-                HStack {
+            HStack(spacing: 8) {
+                Group {
                     if let onClose {
                         let closeBtn = Button(closeTitle, action: onClose)
                             .buttonStyle(.bordered)
                             .buttonBorderShape(.capsule)
-                            .controlSize(.regular)
+                            .controlSize(platformControlSize)
                         if enableCancelShortcut {
                             closeBtn.keyboardShortcut(.cancelAction)
                         } else {
                             closeBtn
                         }
+                    } else {
+                        Color.clear.frame(width: 68, height: 1)
                     }
-                    Spacer()
+                }
+                .frame(minWidth: 68, alignment: .leading)
+
+                Text(title)
+                    .font(AppFont.font(.cardTitle, weight: .semibold))
+                    .foregroundStyle(p.text)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity)
+
+                Group {
                     if let actionTitle, let onAction {
                         let isDisabled = actionDisabled || loading
                         let fg: Color = isDisabled ? p.mute : (actionRole == .destructive ? .white : (controlActiveState == .inactive ? p.text : p.onAccent))
-                        Button(role: actionRole, action: onAction) {
+                        let actionBtn = Button(role: actionRole, action: onAction) {
                             HubLoadingLabel(loading: loading) {
                                 Text(actionTitle)
                                     .foregroundStyle(fg)
@@ -261,12 +268,20 @@ struct HubSheetScaffold<Content: View>: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .buttonBorderShape(.capsule)
-                        .controlSize(.regular)
+                        .controlSize(platformControlSize)
                         .tint(actionRole == .destructive ? p.danger : p.accent)
                         .disabled(isDisabled)
                         .accessibilityIdentifier(actionIdentifier ?? "")
+                        if actionRole == .destructive {
+                            actionBtn
+                        } else {
+                            actionBtn.keyboardShortcut(.defaultAction)
+                        }
+                    } else {
+                        Color.clear.frame(width: 68, height: 1)
                     }
                 }
+                .frame(minWidth: 68, alignment: .trailing)
             }
             .padding(.horizontal, 16)
             .padding(.top, 14)
@@ -638,6 +653,7 @@ struct HubSearchBar: View {
                 .buttonStyle(.plain)
                 .padding(.horizontal, platformIsTouch ? -10 : -4)
                 .padding(.vertical, platformIsTouch ? -6 : -4)
+                .help(L.t("clear"))
                 .accessibilityLabel(L.t("clear"))
                 .transition(.opacity.combined(with: .scale(scale: 0.85)))
             }

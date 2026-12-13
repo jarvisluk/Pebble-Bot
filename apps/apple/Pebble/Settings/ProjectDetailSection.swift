@@ -78,6 +78,7 @@ struct ProjectDetailSection: View {
                         .buttonStyle(.bordered)
                         .controlSize(platformControlSize)
                         .accessibilityLabel(hub.t("refresh"))
+                        .help(hub.t("refresh"))
                     }
                 }
 
@@ -237,6 +238,7 @@ struct ProjectDetailSection: View {
                         }
                         .buttonStyle(.borderless)
                         .accessibilityLabel(hub.t("projectCopySha"))
+                        .help(hub.t("projectCopySha"))
                     }
                 }
             }
@@ -523,6 +525,7 @@ struct ProjectDetailSection: View {
                             }
                             .buttonStyle(.borderless)
                             .accessibilityLabel(hub.t("projectCopyRef"))
+                            .help(hub.t("projectCopyRef"))
                         }
                     }
                     .padding(8)
@@ -563,6 +566,7 @@ struct ProjectDetailSection: View {
                         }
                         .buttonStyle(.borderless)
                         .accessibilityLabel(hub.t("projectCopyRef"))
+                        .help(hub.t("projectCopyRef"))
                     }
                     .padding(.vertical, 3)
                 }
