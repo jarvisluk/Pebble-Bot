@@ -1884,6 +1884,7 @@ struct HubComposerTextView: View {
     @Environment(\.palette) private var p
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var textHeight: CGFloat?
+    @State private var hasMarkedText = false
 
     private var resolvedMinHeight: CGFloat {
         max(minHeight, ceil(AppFont.scaledPointSize(.body, for: dynamicTypeSize) + 20))
@@ -1893,7 +1894,7 @@ struct HubComposerTextView: View {
         representable
             .frame(height: min(max(textHeight ?? resolvedMinHeight, resolvedMinHeight), maxHeight))
             .overlay(alignment: .topLeading) {
-                if text.isEmpty {
+                if text.isEmpty && !hasMarkedText {
                     Text(placeholder)
                         .font(AppFont.font(.body))
                         .foregroundStyle(p.mute)
@@ -1920,7 +1921,12 @@ struct HubComposerTextView: View {
             maxHeight: maxHeight,
             canSubmit: canSubmit,
             onSubmit: onSubmit,
-            onPasteAttachments: onPasteAttachments
+            onPasteAttachments: onPasteAttachments,
+            onMarkedTextChange: { marked in
+                if hasMarkedText != marked {
+                    hasMarkedText = marked
+                }
+            }
         ) { h in
             if textHeight != h {
                 textHeight = h
@@ -1960,6 +1966,7 @@ private struct HubMacComposerText: NSViewRepresentable {
     var canSubmit: () -> Bool
     var onSubmit: () -> Void
     var onPasteAttachments: (([URL], [Data], Int?) -> Void)?
+    var onMarkedTextChange: (Bool) -> Void
     var onHeightChange: (CGFloat) -> Void
 
     final class Coordinator {
@@ -1976,6 +1983,7 @@ private struct HubMacComposerText: NSViewRepresentable {
         container.minHeight = minHeight
         container.maxHeight = maxHeight
         container.onHeightChange = onHeightChange
+        container.onMarkedTextChange = onMarkedTextChange
         container.onTextChange = { next in
             if text != next {
                 text = next
@@ -2014,6 +2022,7 @@ private struct HubMacComposerText: NSViewRepresentable {
                 }
             }
         }
+        container.syncMarkedTextState(async: true)
         container.recomputeHeight(async: true)
         if focusTrigger != context.coordinator.lastFocusTrigger {
             context.coordinator.lastFocusTrigger = focusTrigger
@@ -2031,11 +2040,13 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
     let textView = HubNSComposerTextView(frame: .zero)
     var onHeightChange: ((CGFloat) -> Void)?
     var onTextChange: ((String) -> Void)?
+    var onMarkedTextChange: ((Bool) -> Void)?
     var minHeight: CGFloat = composerControlHeight
     var maxHeight: CGFloat = hubComposerMaxInputHeight
     private var lastHeight: CGFloat = 0
     private var lastMeasuredWidth: CGFloat = 0
     private var lastMeasuredLen: Int = -1
+    private var lastReportedMarkedText: Bool = false
 
     init() {
         super.init(frame: .zero)
@@ -2052,6 +2063,9 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
             scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
         textView.delegate = self
+        textView.onCompositionChange = { [weak self] in
+            self?.handleCompositionChange()
+        }
         textView.isRichText = false
         textView.allowsUndo = true
         textView.isAutomaticQuoteSubstitutionEnabled = false
@@ -2132,8 +2146,27 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
         }
     }
 
+    func syncMarkedTextState(async: Bool = false) {
+        let hasMarked = textView.hasMarkedText() && !textView.string.isEmpty
+        guard hasMarked != lastReportedMarkedText else { return }
+        lastReportedMarkedText = hasMarked
+        if async {
+            DispatchQueue.main.async { [weak self] in
+                self?.onMarkedTextChange?(hasMarked)
+            }
+        } else {
+            onMarkedTextChange?(hasMarked)
+        }
+    }
+
+    func handleCompositionChange() {
+        syncMarkedTextState(async: false)
+        recomputeHeight(async: false)
+    }
+
     func textDidChange(_ notification: Notification) {
         onTextChange?(textView.string)
+        syncMarkedTextState(async: false)
         recomputeHeight(async: false)
     }
 }
@@ -2142,6 +2175,28 @@ final class HubNSComposerTextView: NSTextView {
     var canSubmit: () -> Bool = { false }
     var onSubmit: () -> Void = {}
     var onPasteAttachments: (([URL], [Data], Int?) -> Void)?
+    var onCompositionChange: (() -> Void)?
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        onCompositionChange?()
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        onCompositionChange?()
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        super.insertText(string, replacementRange: replacementRange)
+        onCompositionChange?()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let result = super.resignFirstResponder()
+        onCompositionChange?()
+        return result
+    }
 
     override func keyDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
