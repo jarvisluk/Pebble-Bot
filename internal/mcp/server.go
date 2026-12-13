@@ -601,6 +601,11 @@ func toolDefinitions() []map[string]any {
 						"type":        "boolean",
 						"description": "Optional. When true, dispatch asynchronously as a background task and return immediately with taskId.",
 					},
+					"mode": map[string]any{
+						"type":        "string",
+						"enum":        []string{"queue", "steer"},
+						"description": "Optional delivery mode when the target bot is busy. Default is 'queue'. Use 'steer' to inject urgent guidance at the next tool boundary (or front of queue if steering is unsupported).",
+					},
 				},
 				"required": []string{"botId", "message"},
 			},
@@ -1108,6 +1113,11 @@ func toolDefinitions() []map[string]any {
 						"type":        "string",
 						"description": "Follow-up message for the task.",
 					},
+					"mode": map[string]any{
+						"type":        "string",
+						"enum":        []string{"queue", "steer"},
+						"description": "Optional delivery mode when the task is running. Default is 'queue'. Use 'steer' to inject at the next tool boundary (or front of queue if steering is unsupported).",
+					},
 				},
 				"required": []string{"taskId", "message"},
 			},
@@ -1483,6 +1493,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			BotID   string `json:"botId"`
 			Message string `json:"message"`
 			Async   bool   `json:"async"`
+			Mode    string `json:"mode"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return "botId and message are required", true
@@ -1491,11 +1502,12 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			BotID:   args.BotID,
 			Message: args.Message,
 			Async:   args.Async,
+			Mode:    args.Mode,
 		})
 		if err != nil {
 			return err.Error(), true
 		}
-		if args.Async {
+		if args.Async || strings.EqualFold(strings.TrimSpace(args.Mode), "steer") {
 			return pebbleapi.PrettyJSON(body), false
 		}
 		var resp struct {
@@ -1859,11 +1871,16 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		var args struct {
 			TaskID  string `json:"taskId"`
 			Message string `json:"message"`
+			Mode    string `json:"mode"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return "taskId and message are required", true
 		}
-		body, err := s.client.SendTask(ctx, args.TaskID, args.Message)
+		mode := strings.ToLower(strings.TrimSpace(args.Mode))
+		if mode == "" {
+			mode = "queue"
+		}
+		body, err := s.client.SendTaskWithMode(ctx, args.TaskID, args.Message, mode)
 		if err != nil {
 			return err.Error(), true
 		}

@@ -1,0 +1,352 @@
+package hub
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
+	"bot-hub/internal/state"
+)
+
+type steerTestHarness struct {
+	kind          string
+	supportsSteer bool
+	mu            sync.Mutex
+	prompts       []string
+	steered       []string
+	startedCh     chan string
+	releaseCh     chan struct{}
+}
+
+func (h *steerTestHarness) Kind() string                             { return h.kind }
+func (h *steerTestHarness) Label() string                            { return h.kind }
+func (h *steerTestHarness) Models(context.Context) ([]string, error) { return nil, nil }
+func (h *steerTestHarness) Close()                                   {}
+
+func (h *steerTestHarness) SupportsSteer() bool { return h.supportsSteer }
+
+func (h *steerTestHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	h.mu.Lock()
+	h.prompts = append(h.prompts, opts.Prompt)
+	h.mu.Unlock()
+	if h.startedCh != nil {
+		select {
+		case h.startedCh <- opts.Prompt:
+		default:
+		}
+	}
+	if h.releaseCh != nil {
+	waitLoop:
+		for {
+			select {
+			case req, ok := <-opts.SteerCh:
+				if !ok {
+					opts.SteerCh = nil
+					continue
+				}
+				h.mu.Lock()
+				h.steered = append(h.steered, req.Prompt)
+				h.mu.Unlock()
+				if req.ResultCh != nil {
+					req.ResultCh <- nil
+				}
+			case <-h.releaseCh:
+				break waitLoop
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+	}
+	return &harness.TurnResult{
+		BotID:     opts.Bot.ID,
+		SessionID: "rt_" + h.kind,
+		Text:      "ok:" + opts.Prompt,
+	}, nil
+}
+
+func newQueueSteerTestHub(t *testing.T, runner harness.Harness, defaultRunningMode string) (*Hub, *state.Store) {
+	t.Helper()
+	tmp := t.TempDir()
+	st, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(runner)
+	cfg := &config.HubConfig{
+		ProjectRoot:            tmp,
+		SharedDir:              filepath.Join(tmp, "_shared"),
+		StateFile:              filepath.Join(tmp, "sessions.json"),
+		DefaultHarness:         runner.Kind(),
+		DefaultRunningSendMode: defaultRunningMode,
+		Bots: []config.BotConfig{
+			{
+				ID:        "alpha",
+				Name:      "Alpha",
+				Workspace: filepath.Join(tmp, "alpha"),
+				Harness:   runner.Kind(),
+			},
+		},
+	}
+	h := New(cfg, st, nil, reg)
+	t.Cleanup(h.Close)
+	return h, st
+}
+
+func TestBotMidTurnSteerAndSlashGuardrail(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	started := make(chan string, 8)
+	th := &steerTestHarness{
+		kind:          "steerfake",
+		supportsSteer: true,
+		startedCh:     started,
+		releaseCh:     release,
+	}
+	h, _ := newQueueSteerTestHub(t, th, config.RunningSendModeSteer)
+
+	receipt1, err := h.SendAsyncWithReceipt("alpha", "first turn", SendOptions{Source: "web"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt1.AppliedMode != AppliedDeliveryStarted {
+		t.Fatalf("first send appliedMode=%q, want %q", receipt1.AppliedMode, AppliedDeliveryStarted)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first turn start")
+	}
+
+	statuses, _ := h.Status("alpha")
+	if len(statuses) != 1 || !statuses[0].SupportsSteer || !statuses[0].Busy {
+		t.Fatalf("unexpected bot status while busy: %+v", statuses)
+	}
+
+	steerReceipt, err := h.SendAsyncWithReceipt("alpha", "adjust direction", SendOptions{Source: "web", DeliveryMode: DeliveryModeSteer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if steerReceipt.AppliedMode != AppliedDeliverySteered {
+		t.Fatalf("steer appliedMode=%q, want %q", steerReceipt.AppliedMode, AppliedDeliverySteered)
+	}
+
+	slashReceipt, err := h.SendAsyncWithReceipt("alpha", "/status check", SendOptions{Source: "web", DeliveryMode: DeliveryModeSteer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slashReceipt.AppliedMode != AppliedDeliveryQueued {
+		t.Fatalf("slash command with steer mode appliedMode=%q, want %q", slashReceipt.AppliedMode, AppliedDeliveryQueued)
+	}
+
+	close(release)
+	waitCondition(t, 4*time.Second, "slash queued turn drained", func() bool {
+		th.mu.Lock()
+		defer th.mu.Unlock()
+		return len(th.prompts) == 2
+	})
+
+	th.mu.Lock()
+	defer th.mu.Unlock()
+	if len(th.steered) != 1 || th.steered[0] != "adjust direction" {
+		t.Fatalf("steered prompts=%v, want [adjust direction]", th.steered)
+	}
+	if len(th.prompts) != 2 || th.prompts[1] != "/status check" {
+		t.Fatalf("prompts=%v, want second prompt to be slash command", th.prompts)
+	}
+}
+
+func TestBotQueueDegradePriorityStopHoldCRUDAndResume(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	started := make(chan string, 16)
+	th := &steerTestHarness{
+		kind:          "nosteerfake",
+		supportsSteer: false,
+		startedCh:     started,
+		releaseCh:     release,
+	}
+	h, _ := newQueueSteerTestHub(t, th, config.RunningSendModeQueue)
+
+	if _, err := h.SendAsyncWithReceipt("alpha", "turn-0", SendOptions{Source: "web"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn-0")
+	}
+
+	r1, err := h.SendAsyncWithReceipt("alpha", "normal-1", SendOptions{Source: "web", DeliveryMode: DeliveryModeQueue})
+	if err != nil || r1.AppliedMode != AppliedDeliveryQueued {
+		t.Fatalf("r1=%+v err=%v", r1, err)
+	}
+	r2, err := h.SendAsyncWithReceipt("alpha", "normal-2", SendOptions{Source: "web", DeliveryMode: DeliveryModeQueue})
+	if err != nil || r2.AppliedMode != AppliedDeliveryQueued {
+		t.Fatalf("r2=%+v err=%v", r2, err)
+	}
+	rFront, err := h.SendAsyncWithReceipt("alpha", "urgent-front", SendOptions{Source: "web", DeliveryMode: DeliveryModeSteer})
+	if err != nil || rFront.AppliedMode != AppliedDeliveryQueuedFront {
+		t.Fatalf("steer on non-steering harness should degrade to queued_front, got %+v err=%v", rFront, err)
+	}
+
+	if _, err := h.UpdateBotQueueItem("alpha", r1.QueueItemID, "normal-1-edited"); err != nil {
+		t.Fatalf("UpdateBotQueueItem failed: %v", err)
+	}
+	if err := h.DeleteBotQueueItem("alpha", r2.QueueItemID); err != nil {
+		t.Fatalf("DeleteBotQueueItem failed: %v", err)
+	}
+
+	statuses, _ := h.Status("alpha")
+	if len(statuses[0].QueuedItems) != 2 {
+		t.Fatalf("queuedItems=%+v, want 2 items", statuses[0].QueuedItems)
+	}
+	if statuses[0].QueuedItems[0].Text != "urgent-front" || statuses[0].QueuedItems[1].Text != "normal-1-edited" {
+		t.Fatalf("unexpected queue order: %+v", statuses[0].QueuedItems)
+	}
+
+	if interrupted, err := h.Interrupt("alpha"); err != nil || !interrupted {
+		t.Fatalf("Interrupt failed: interrupted=%v err=%v", interrupted, err)
+	}
+	waitCondition(t, 3*time.Second, "bot idle and queue held after stop", func() bool {
+		st, _ := h.Status("alpha")
+		return len(st) == 1 && !st[0].Busy && st[0].QueueHeld && st[0].Queued == 2
+	})
+
+	time.Sleep(80 * time.Millisecond)
+	th.mu.Lock()
+	promptCountWhileHeld := len(th.prompts)
+	th.mu.Unlock()
+	if promptCountWhileHeld != 1 {
+		t.Fatalf("held queue drained unexpectedly: prompts=%d", promptCountWhileHeld)
+	}
+
+	close(release)
+	if err := h.ResumeBotQueue("alpha"); err != nil {
+		t.Fatalf("ResumeBotQueue failed: %v", err)
+	}
+	waitCondition(t, 4*time.Second, "resumed queue drained in priority order", func() bool {
+		th.mu.Lock()
+		defer th.mu.Unlock()
+		return len(th.prompts) == 3
+	})
+
+	th.mu.Lock()
+	defer th.mu.Unlock()
+	if !strings.Contains(th.prompts[1], "urgent-front") || !strings.Contains(th.prompts[2], "normal-1-edited") {
+		t.Fatalf("unexpected drained order: %v", th.prompts)
+	}
+}
+
+func TestTaskMidTurnSteerAndQueueCRUD(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	started := make(chan string, 8)
+	th := &steerTestHarness{
+		kind:          "tasksteer",
+		supportsSteer: true,
+		startedCh:     started,
+		releaseCh:     release,
+	}
+	h, _ := newQueueSteerTestHub(t, th, config.RunningSendModeSteer)
+
+	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:    "alpha",
+		Title:    "Steerable Task",
+		Prompt:   "initial work",
+		Harness:  th.Kind(),
+		Delivery: state.TaskDeliverySilent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for task turn start")
+	}
+
+	_, steerRec, err := h.SendToTaskWithReceipt(context.Background(), tk.ID, "pivot now", TaskSendOptions{Mode: DeliveryModeSteer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if steerRec.AppliedMode != AppliedDeliverySteered {
+		t.Fatalf("task steer appliedMode=%q, want %q", steerRec.AppliedMode, AppliedDeliverySteered)
+	}
+
+	_, qRec, err := h.SendToTaskWithReceipt(context.Background(), tk.ID, "after turn", TaskSendOptions{Mode: DeliveryModeQueue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if qRec.AppliedMode != AppliedDeliveryQueued || qRec.QueueItemID == 0 {
+		t.Fatalf("task queue receipt=%+v", qRec)
+	}
+
+	if _, item, err := h.UpdateTaskQueueItem(tk.ID, qRec.QueueItemID, "after turn edited"); err != nil || item.Text != "after turn edited" {
+		t.Fatalf("UpdateTaskQueueItem item=%+v err=%v", item, err)
+	}
+
+	gotTask, err := h.GetTask(tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gotTask.SupportsSteer || gotTask.Queued != 1 || len(gotTask.QueuedItems) != 1 || gotTask.QueuedItems[0].Text != "after turn edited" {
+		t.Fatalf("unexpected task queue state: %+v", gotTask)
+	}
+
+	close(release)
+	waitCondition(t, 4*time.Second, "task finished with queued follow-up", func() bool {
+		tNow, _ := h.GetTask(tk.ID)
+		return tNow.Status == state.TaskStatusCompleted
+	})
+
+	th.mu.Lock()
+	defer th.mu.Unlock()
+	if len(th.steered) != 1 || th.steered[0] != "pivot now" {
+		t.Fatalf("task steered=%v, want [pivot now]", th.steered)
+	}
+	if len(th.prompts) < 2 || !strings.Contains(th.prompts[1], "after turn edited") {
+		t.Fatalf("expected second task turn with edited queued message, got %v", th.prompts)
+	}
+}
+
+func TestTaskDeliveryWakeCoalescesBurst(t *testing.T) {
+	t.Parallel()
+	th := &steerTestHarness{
+		kind:          "wakeburst",
+		supportsSteer: false,
+	}
+	h, _ := newQueueSteerTestHub(t, th, config.RunningSendModeSteer)
+	h.setTaskWakeCoalesceWindow(120 * time.Millisecond)
+
+	t1 := state.BotTask{ID: "tsk_1", BotID: "alpha", Title: "Sub 1", Kind: state.TaskKindWorker, Status: state.TaskStatusCompleted}
+	t2 := state.BotTask{ID: "tsk_2", BotID: "alpha", Title: "Sub 2", Kind: state.TaskKindWorker, Status: state.TaskStatusCompleted}
+	t3 := state.BotTask{ID: "tsk_3", BotID: "alpha", Title: "Sub 3", Kind: state.TaskKindWorker, Status: state.TaskStatusCompleted}
+
+	h.enqueueTaskWakeCoalesced(t1, "done-1", 1)
+	h.enqueueTaskWakeCoalesced(t2, "done-2", 1)
+	h.enqueueTaskWakeCoalesced(t3, "done-3", 1)
+
+	waitCondition(t, 4*time.Second, "coalesced wake delivered", func() bool {
+		th.mu.Lock()
+		defer th.mu.Unlock()
+		return len(th.prompts) >= 1
+	})
+	time.Sleep(180 * time.Millisecond)
+
+	th.mu.Lock()
+	defer th.mu.Unlock()
+	if len(th.prompts) != 1 {
+		t.Fatalf("expected 3 rapid task wakes to coalesce into 1 turn, got %d turns: %v", len(th.prompts), th.prompts)
+	}
+	for _, want := range []string{"done-1", "done-2", "done-3"} {
+		if !strings.Contains(th.prompts[0], want) {
+			t.Fatalf("coalesced wake prompt missing %q: %s", want, th.prompts[0])
+		}
+	}
+}

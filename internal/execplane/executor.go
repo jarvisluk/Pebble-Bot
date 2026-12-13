@@ -51,6 +51,7 @@ type TurnRequest struct {
 	OnCheckpoint        func(checkpointRef string)
 	OnQuestion          func(context.Context, harness.QuestionRequest) (harness.QuestionResponse, error)
 	OnPermission        func(context.Context, harness.PermissionRequest) (harness.PermissionResponse, error)
+	SteerCh             <-chan harness.SteerRequest
 }
 
 type ShellRequest struct {
@@ -166,6 +167,7 @@ func (e *LocalExecutor) RunTurn(ctx context.Context, req TurnRequest) (*harness.
 		OnToolUse:           req.OnToolUse,
 		OnQuestion:          req.OnQuestion,
 		OnPermission:        req.OnPermission,
+		SteerCh:             req.SteerCh,
 	})
 }
 

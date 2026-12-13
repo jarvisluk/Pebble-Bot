@@ -224,6 +224,10 @@ func (c *Client) ReadTask(ctx context.Context, req TaskReadRequest) ([]byte, err
 }
 
 func (c *Client) SendTask(ctx context.Context, taskID, message string) ([]byte, error) {
+	return c.SendTaskWithMode(ctx, taskID, message, "")
+}
+
+func (c *Client) SendTaskWithMode(ctx context.Context, taskID, message, mode string) ([]byte, error) {
 	if err := c.Check(CapTaskMutate, "task_send"); err != nil {
 		return nil, err
 	}
@@ -231,9 +235,13 @@ func (c *Client) SendTask(ctx context.Context, taskID, message string) ([]byte, 
 	if tid == "" || strings.TrimSpace(message) == "" {
 		return nil, errors.New("taskId and message are required")
 	}
-	return c.DoJSON(ctx, http.MethodPost, "/api/tasks/"+url.PathEscape(tid)+"/send", map[string]any{
+	payload := map[string]any{
 		"message": message,
-	})
+	}
+	if m := strings.ToLower(strings.TrimSpace(mode)); m != "" {
+		payload["mode"] = m
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/api/tasks/"+url.PathEscape(tid)+"/send", payload)
 }
 
 func (c *Client) CancelTask(ctx context.Context, taskID string) ([]byte, error) {

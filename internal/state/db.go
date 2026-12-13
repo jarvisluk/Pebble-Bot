@@ -466,10 +466,13 @@ CREATE TABLE IF NOT EXISTS agent_deliveries (
   payload_json TEXT NOT NULL DEFAULT '{}',
   status       TEXT NOT NULL DEFAULT 'pending', -- 'pending' | 'in_flight' | 'acked' | 'dead'
   dispatch_seq INTEGER NOT NULL DEFAULT 0,
+  priority     INTEGER NOT NULL DEFAULT 20,
+  mode         TEXT NOT NULL DEFAULT 'queue',
   created_at   TEXT NOT NULL,
   updated_at   TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_agent_deliveries_target_status ON agent_deliveries(target_kind, target_id, status, id);
+CREATE INDEX IF NOT EXISTS idx_agent_deliveries_target_prio ON agent_deliveries(target_kind, target_id, status, priority, id);
 `
 
 func (s *Store) DB() *sql.DB {
@@ -633,6 +636,10 @@ func openSQLite(dbPath string) (*sql.DB, error) {
 	if err := ensureMemoryDocsProjectColumn(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate memory_docs.project_id: %w", err)
+	}
+	if err := ensureAgentDeliveryColumns(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate agent_deliveries columns: %w", err)
 	}
 	if err := normalizeLegacyRoutineRunTimestamps(db); err != nil {
 		_ = db.Close()
@@ -997,6 +1004,48 @@ func ensureRipplesWorktreeColumns(db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+func ensureAgentDeliveryColumns(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(agent_deliveries)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	existing := make(map[string]bool)
+	for rows.Next() {
+		var (
+			cid        int
+			name, ctyp string
+			notnull    int
+			dflt       sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		existing[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	cols := []struct {
+		name string
+		def  string
+	}{
+		{"priority", "INTEGER NOT NULL DEFAULT 20"},
+		{"mode", "TEXT NOT NULL DEFAULT 'queue'"},
+	}
+	for _, col := range cols {
+		if existing[col.name] {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE agent_deliveries ADD COLUMN ` + col.name + ` ` + col.def); err != nil {
+			return err
+		}
+	}
+	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_agent_deliveries_target_prio ON agent_deliveries(target_kind, target_id, status, priority, id)`)
+	return err
 }
 
 func ensureRoutineRunsSlotKeyColumn(db *sql.DB) error {

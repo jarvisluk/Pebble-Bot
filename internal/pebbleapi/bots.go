@@ -29,6 +29,7 @@ type BotMessageRequest struct {
 	BotID   string
 	Message string
 	Async   bool
+	Mode    string
 	Hop     *int
 }
 
@@ -116,6 +117,9 @@ func (c *Client) MessageBot(ctx context.Context, req BotMessageRequest) ([]byte,
 	}
 	if req.Async {
 		payload["async"] = true
+	}
+	if mode := strings.ToLower(strings.TrimSpace(req.Mode)); mode != "" {
+		payload["mode"] = mode
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(target)+"/message", payload)
 }

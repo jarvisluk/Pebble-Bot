@@ -52,10 +52,16 @@ const botLaneQueueCap = 64
 
 type botLane struct {
 	bot               config.BotConfig
-	ch                chan turnJob
 	slots             chan struct{}
 	enqueueMu         sync.Mutex
 	stopping          bool
+	queueMu           sync.Mutex
+	pendingJobs       []*queuedBotJob
+	nextMemSeq        int64
+	wakeCh            chan struct{}
+	queueHeld         atomic.Bool
+	stopRequested     atomic.Bool
+	steer             activeSteerHandle
 	busy              atomic.Bool
 	compacting        atomic.Bool
 	autoCompactQueued atomic.Bool
@@ -160,6 +166,7 @@ func (l *botLane) beginStop(cause error) {
 	l.stopping = true
 	l.stopOnce.Do(func() { close(l.stopCh) })
 	l.enqueueMu.Unlock()
+	l.steer.end()
 	l.cancelMu.Lock()
 	cancel := l.cancel
 	l.cancelMu.Unlock()
@@ -180,11 +187,12 @@ func (l *botLane) stop() {
 func (h *Hub) startLaneLocked(bot config.BotConfig) {
 	lane := &botLane{
 		bot:     bot,
-		ch:      make(chan turnJob, botLaneQueueCap+1),
 		slots:   make(chan struct{}, botLaneQueueCap),
+		wakeCh:  make(chan struct{}, 1),
 		stopCh:  make(chan struct{}),
 		stopped: make(chan struct{}),
 	}
+	h.hydrateLanePendingFromStore(lane)
 	h.lanes[bot.ID] = lane
 	h.order = append(h.order, bot.ID)
 	h.laneWG.Add(1)
@@ -204,24 +212,25 @@ func (h *Hub) emitStatus(lane *botLane) {
 }
 
 func (h *Hub) drainQueuedLaneJobs(lane *botLane) {
-	for {
-		select {
-		case job := <-lane.ch:
-			if !isAutoCompactSource(job.opts) && lane.slots != nil {
-				select {
-				case <-lane.slots:
-				default:
-				}
+	lane.queueMu.Lock()
+	rem := lane.pendingJobs
+	lane.pendingJobs = nil
+	lane.queued.Store(0)
+	lane.queueMu.Unlock()
+
+	for _, qJob := range rem {
+		job := qJob.job
+		if !isAutoCompactSource(job.opts) && lane.slots != nil {
+			select {
+			case <-lane.slots:
+			default:
 			}
-			lane.queued.Add(-1)
-			if isAutoCompactSource(job.opts) {
-				lane.autoCompactQueued.Store(false)
-			}
-			if job.respCh != nil {
-				job.respCh <- turnResponse{err: ErrHubClosed}
-			}
-		default:
-			return
+		}
+		if isAutoCompactSource(job.opts) {
+			lane.autoCompactQueued.Store(false)
+		}
+		if job.respCh != nil {
+			job.respCh <- turnResponse{err: ErrHubClosed}
 		}
 	}
 }
@@ -238,65 +247,100 @@ func (h *Hub) runLane(lane *botLane) {
 			return
 		default:
 		}
-		select {
-		case <-lane.stopCh:
-			return
-		case job := <-lane.ch:
-			if !isAutoCompactSource(job.opts) && lane.slots != nil {
-				select {
-				case <-lane.slots:
-				default:
-				}
-			}
-			lane.queued.Add(-1)
-			isAutoCompact := isAutoCompactSource(job.opts)
-			if isAutoCompact {
-				lane.autoCompactQueued.Store(false)
-			}
-			baseCtx := job.ctx
-			if baseCtx == nil {
-				baseCtx = h.TurnContext()
-			}
-			ctx, cancel := context.WithCancelCause(baseCtx)
-			lane.cancelMu.Lock()
+
+		lane.queueMu.Lock()
+		var qJob *queuedBotJob
+		if !lane.queueHeld.Load() && len(lane.pendingJobs) > 0 {
+			qJob = lane.popNextQueuedLocked()
+		}
+		lane.queueMu.Unlock()
+
+		if qJob == nil {
 			select {
 			case <-lane.stopCh:
-				lane.cancelMu.Unlock()
-				cancel(errTurnHubShutdown)
-				if job.respCh != nil {
-					job.respCh <- turnResponse{err: ErrHubClosed}
-				}
 				return
+			case <-lane.wakeCh:
+				continue
+			}
+		}
+
+		job := qJob.job
+		if !isAutoCompactSource(job.opts) && lane.slots != nil {
+			select {
+			case <-lane.slots:
 			default:
-				lane.cancel = cancel
 			}
+		}
+		isAutoCompact := isAutoCompactSource(job.opts)
+		if isAutoCompact {
+			lane.autoCompactQueued.Store(false)
+		}
+		baseCtx := job.ctx
+		if baseCtx == nil {
+			baseCtx = h.TurnContext()
+		}
+		ctx, cancel := context.WithCancelCause(baseCtx)
+		lane.cancelMu.Lock()
+		select {
+		case <-lane.stopCh:
 			lane.cancelMu.Unlock()
-
-			if isAutoCompact {
-				lane.compacting.Store(true)
-			}
-			lane.busy.Store(true)
-			h.emitStatus(lane)
-			h.notifyDrainState()
-
-			h.lanesMu.RLock()
-			bot := lane.bot
-			h.lanesMu.RUnlock()
-			res, err := h.executeTurn(ctx, lane, bot, job.prompt, job.attachments, job.opts, job.userMsgID, job.queuedSessionID, job.queuedHarness, job.autoCompactBeforeTokens)
-			lane.cancelMu.Lock()
-			lane.cancel = nil
-			lane.cancelMu.Unlock()
-			cancel(nil)
-			lane.busy.Store(false)
-			if isAutoCompact {
-				lane.compacting.Store(false)
-			}
-			h.flushPendingReload(bot.Harness)
-			h.emitStatus(lane)
-			h.notifyDrainState()
+			cancel(errTurnHubShutdown)
 			if job.respCh != nil {
-				job.respCh <- turnResponse{res: res, err: err}
+				job.respCh <- turnResponse{err: ErrHubClosed}
 			}
+			return
+		default:
+			lane.cancel = cancel
+		}
+		lane.cancelMu.Unlock()
+
+		h.lanesMu.RLock()
+		bot := lane.bot
+		h.lanesMu.RUnlock()
+
+		if qJob.persisted && h.store != nil {
+			_, _, _ = h.store.ClaimDeliveryByID(state.DeliveryTargetBot, bot.ID, qJob.id, 1)
+		}
+		if !qJob.msgPersisted && !isAutoCompact {
+			userMsg, sessID, internalWakeup := h.persistUserMessageForTurn(bot.ID, bot, job.prompt, qJob.media, job.opts, "", 0)
+			if job.queuedSessionID == "" {
+				job.queuedSessionID = sessID
+			}
+			if !internalWakeup {
+				job.userMsgID = userMsg.ID
+			}
+			qJob.msgPersisted = true
+		}
+
+		lane.stopRequested.Store(false)
+		if isAutoCompact {
+			lane.compacting.Store(true)
+		}
+		lane.busy.Store(true)
+		h.emitStatus(lane)
+		h.notifyDrainState()
+
+		res, err := h.executeTurn(ctx, lane, bot, job.prompt, job.attachments, job.opts, job.userMsgID, job.queuedSessionID, job.queuedHarness, job.autoCompactBeforeTokens)
+		lane.cancelMu.Lock()
+		lane.cancel = nil
+		lane.cancelMu.Unlock()
+		cancel(nil)
+		lane.busy.Store(false)
+		if isAutoCompact {
+			lane.compacting.Store(false)
+		}
+		if qJob.persisted && h.store != nil {
+			if errors.Is(context.Cause(ctx), errTurnHubShutdown) {
+				_ = h.store.ReleaseDeliveryByID(qJob.id)
+			} else {
+				_ = h.store.AckDeliveryByID(qJob.id)
+			}
+		}
+		h.flushPendingReload(bot.Harness)
+		h.emitStatus(lane)
+		h.notifyDrainState()
+		if job.respCh != nil {
+			job.respCh <- turnResponse{res: res, err: err}
 		}
 	}
 }
@@ -1705,6 +1749,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			h.emitStatus(lane)
 		}
 
+		steerAllowed := !isAutoCompact && !isSlashPrompt(prompt) && harness.SupportsSteer(runner)
+		steerCh := lane.steer.begin(steerAllowed, sess.ID, turnNum)
+
 		res, err := runner.RunTurn(turnCtx, harness.RunOptions{
 			Bot:                      bot,
 			Prompt:                   effectivePrompt,
@@ -1716,6 +1763,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			MCPCommand:               mcpCmd,
 			MCPEnv:                   mcpEnv,
 			ExtraEnv:                 extraEnv,
+			SteerCh:                  steerCh,
 			OnText: func(chunk string) {
 				if chunk != "" {
 					h.liveAppendText(lane, chunk)
@@ -1749,6 +1797,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				}
 			},
 		})
+		lane.steer.end()
 		clearPauseGroup()
 
 		lane.turnMu.Lock()

@@ -98,9 +98,13 @@ type BotTask struct {
 	Trigger          string   `json:"trigger,omitempty"`
 	SlotKey          string   `json:"slotKey,omitempty"`
 	RuntimeSessionID string   `json:"runtimeSessionId,omitempty"`
-	Output           string   `json:"output,omitempty"`
-	LiveText         string   `json:"liveText,omitempty"`
-	Error            string   `json:"error,omitempty"`
+	Output           string       `json:"output,omitempty"`
+	LiveText         string       `json:"liveText,omitempty"`
+	SupportsSteer    bool         `json:"supportsSteer,omitempty"`
+	Queued           int          `json:"queued,omitempty"`
+	QueueHeld        bool         `json:"queueHeld,omitempty"`
+	QueuedItems      []QueuedItem `json:"queuedItems,omitempty"`
+	Error            string       `json:"error,omitempty"`
 	Tools            []string `json:"tools,omitempty"`
 	DurationMs       int64    `json:"durationMs,omitempty"`
 	CostUSD          float64  `json:"costUsd,omitempty"`

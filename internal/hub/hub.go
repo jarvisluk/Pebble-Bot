@@ -282,6 +282,7 @@ type Hub struct {
 	taskWg               sync.WaitGroup
 	tasksMu              sync.Mutex
 	taskRuns             map[string]*activeTaskRun
+	taskQueueHeld        map[string]bool
 	taskWaiters          map[string][]chan struct{}
 	remoteTasks          map[string]*remoteTaskBridge
 	rollingBackTasks     map[string]chan struct{}
@@ -439,6 +440,7 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		projectUpstreamLastFetch: make(map[string]time.Time),
 		projectSyncWake:          make(chan struct{}, 1),
 		taskRuns:                 make(map[string]*activeTaskRun),
+		taskQueueHeld:            make(map[string]bool),
 		taskWaiters:              make(map[string][]chan struct{}),
 		remoteTasks:              make(map[string]*remoteTaskBridge),
 		rollingBackTasks:         make(map[string]chan struct{}),
@@ -683,6 +685,7 @@ func (h *Hub) Close() {
 		taskBaseCancel()
 	}
 	h.cancelAllCacheProbes()
+	h.cleanupTaskWakeCoalescer()
 
 	h.lanesMu.RLock()
 	lanes := make([]*botLane, 0, len(h.order))

@@ -987,11 +987,12 @@ func CloneMeshConfig(m *MeshConfig) *MeshConfig {
 }
 
 type HubConfig struct {
-	ProjectRoot           string                  `json:"-"`
-	ConfigPath            string                  `json:"-"`
-	DefaultHarness        string                  `json:"defaultHarness,omitempty"`
-	DefaultPermissionMode string                  `json:"defaultPermissionMode,omitempty"`
-	CoordinatorCanApprove *bool                   `json:"coordinatorCanApprove,omitempty"`
+	ProjectRoot            string                  `json:"-"`
+	ConfigPath             string                  `json:"-"`
+	DefaultHarness         string                  `json:"defaultHarness,omitempty"`
+	DefaultPermissionMode  string                  `json:"defaultPermissionMode,omitempty"`
+	DefaultRunningSendMode string                  `json:"defaultRunningSendMode,omitempty"`
+	CoordinatorCanApprove  *bool                   `json:"coordinatorCanApprove,omitempty"`
 	DefaultModel          string                  `json:"defaultModel,omitempty"`
 	DefaultModels         map[string]string       `json:"defaultModels,omitempty"`
 	OnboardingCompleted   bool                    `json:"onboardingCompleted,omitempty"`
@@ -1022,6 +1023,31 @@ func (b BotConfig) EffectiveBrowserMode() string {
 	default:
 		return "auto"
 	}
+}
+
+const (
+	RunningSendModeSteer = "steer"
+	RunningSendModeQueue = "queue"
+)
+
+func NormalizeRunningSendMode(mode string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", RunningSendModeSteer:
+		return RunningSendModeSteer, nil
+	case RunningSendModeQueue:
+		return RunningSendModeQueue, nil
+	default:
+		return "", fmt.Errorf("invalid defaultRunningSendMode %q (must be \"steer\" or \"queue\")", mode)
+	}
+}
+
+func (c *HubConfig) EffectiveDefaultRunningSendMode() string {
+	if c != nil {
+		if m, err := NormalizeRunningSendMode(c.DefaultRunningSendMode); err == nil && m != "" {
+			return m
+		}
+	}
+	return RunningSendModeSteer
 }
 
 func (c *HubConfig) EffectiveDefaultPermissionMode() string {

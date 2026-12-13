@@ -36,7 +36,10 @@ type BotStatus struct {
 	ArchivedSessions      int                          `json:"archivedSessions,omitempty"`
 	Busy                  bool                         `json:"busy"`
 	Compacting            bool                         `json:"compacting,omitempty"`
+	SupportsSteer         bool                         `json:"supportsSteer,omitempty"`
 	Queued                int64                        `json:"queued"`
+	QueueHeld             bool                         `json:"queueHeld,omitempty"`
+	QueuedItems           []state.QueuedItem           `json:"queuedItems,omitempty"`
 	Session               *state.SessionRecord         `json:"session,omitempty"`
 	LatestStage           *state.StageRef              `json:"latestStage,omitempty"`
 	RoutineErrorCount     int                          `json:"routineErrorCount,omitempty"`
@@ -147,7 +150,10 @@ type botLaneSnapshot struct {
 	enabledRoutines []botRoutineRef
 	busy            bool
 	compacting      bool
+	supportsSteer   bool
 	queued          int64
+	queueHeld       bool
+	queuedItems     []state.QueuedItem
 	live            *LiveTurnStatus
 }
 
@@ -357,7 +363,10 @@ func (h *Hub) snapshotLaneLocked(lane *botLane) botLaneSnapshot {
 		enabledRoutines: enabledRoutines,
 		busy:            lane.busy.Load(),
 		compacting:      lane.compacting.Load(),
+		supportsSteer:   h.botSupportsSteer(botCopy),
 		queued:          lane.queued.Load(),
+		queueHeld:       lane.queueHeld.Load(),
+		queuedItems:     lane.snapshotQueuedItems(),
 		live:            lane.liveTurnSnapshot(),
 	}
 }
@@ -403,7 +412,10 @@ func (h *Hub) buildBotStatus(snap botLaneSnapshot) BotStatus {
 		ArchivedSessions:      archivedCount,
 		Busy:                  snap.busy,
 		Compacting:            snap.compacting,
+		SupportsSteer:         snap.supportsSteer,
 		Queued:                snap.queued,
+		QueueHeld:             snap.queueHeld,
+		QueuedItems:           snap.queuedItems,
 		LiveTurn:              snap.live,
 		Session:               sessPtr,
 		LatestStage:           h.getBotLatestStage(snap.bot.ID),

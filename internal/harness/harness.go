@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -163,7 +164,17 @@ type Attachment struct {
 	WorkspacePath string `json:"workspacePath,omitempty"`
 }
 
-// PlanProgress summarizes a harness-reported checklist or plan during a live turn.
+var (
+	ErrSteerNotSupported = errors.New("harness does not support mid-turn steering")
+	ErrSteerTurnInactive = errors.New("active turn cannot accept steering")
+)
+
+type SteerRequest struct {
+	Prompt      string
+	Attachments []Attachment
+	ResultCh    chan error
+}
+
 type PlanProgress struct {
 	Done    int    `json:"done"`
 	Total   int    `json:"total"`
@@ -206,6 +217,7 @@ type RunOptions struct {
 	OnPlan       func(plan PlanProgress)
 	OnQuestion   func(ctx context.Context, req QuestionRequest) (QuestionResponse, error)
 	OnPermission func(ctx context.Context, req PermissionRequest) (PermissionResponse, error)
+	SteerCh      <-chan SteerRequest
 }
 
 func (o RunOptions) isTextOnly() bool {
@@ -237,6 +249,17 @@ type CompactCapable interface {
 func SupportsCompact(h Harness) bool {
 	if cc, ok := h.(CompactCapable); ok {
 		return cc.SupportsCompact()
+	}
+	return false
+}
+
+type SteerCapable interface {
+	SupportsSteer() bool
+}
+
+func SupportsSteer(h Harness) bool {
+	if sc, ok := h.(SteerCapable); ok {
+		return sc.SupportsSteer()
 	}
 	return false
 }
