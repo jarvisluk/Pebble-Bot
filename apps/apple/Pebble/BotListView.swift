@@ -526,11 +526,12 @@ struct BotListView: View {
                 updateBannerButtons(latest)
             }
             VStack(alignment: .leading, spacing: 8) {
-                msg.fixedSize(horizontal: false, vertical: true)
+                msg.lineLimit(3)
                 FlowLayout(spacing: 8) {
                     updateBannerButtons(latest)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, 2)
     }
