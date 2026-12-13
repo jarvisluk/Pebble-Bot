@@ -1,8 +1,8 @@
 .PHONY: worktree-bootstrap ensure-web-deps web build desktop verify-wails app app-fast app-ui app-wails deploy-mac-mini deploy-predator serve chat status vet test test-fast check-i18n check-native check-web check-ui check-arch test-web e2e-remote ios-tunnel ios-sim android-tunnel android-native android-native-debug android-fast regress-sandbox regress-ui regress-parallels provision-linux-vm version version-check version-sync version-plan bump release-prepare release-cli release-macos release-android release-ios release-checksums
 
-VERSION ?= $(shell python3 scripts/version.py show --field version)
+VERSION ?= $(shell sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' version.json 2>/dev/null | head -n 1)
 GIT_COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
-BUILD_DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+BUILD_DATE ?= $(shell TZ=UTC0 git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)
 VERSION_LDFLAGS = -X bot-hub/internal/protocol.AppVersion=$(VERSION) -X bot-hub/internal/protocol.BuildCommit=$(GIT_COMMIT) -X bot-hub/internal/protocol.BuildDate=$(BUILD_DATE)
 GO_LDFLAGS ?= -s -w $(VERSION_LDFLAGS)
 GO_TAGS ?= $(shell grep -v '^\#' scripts/go-build-tags.txt | grep -v '^$$' | paste -sd, -)
@@ -19,6 +19,7 @@ CODESIGN_RUNTIME ?= 0
 AGENT_DESKTOP_VERSION ?= 1.0.2
 AGENT_BROWSER_VERSION ?= 0.41.0
 VERIFY_HELPER_VERSIONS ?= 0
+FORCE_REBUILD ?= 0
 
 worktree-bootstrap:
 	./scripts/worktree-bootstrap.sh $(BOOTSTRAP_ARGS)
@@ -55,15 +56,42 @@ ensure-web-deps:
 		printf '%s\n' "$$lock_hash" > "$$stamp"; \
 	fi
 
-web: ensure-web-deps
-	cd web && npm run build
+web:
+	@set -e; \
+	node_ver=$$(node -v 2>/dev/null || true); \
+	key_file="build/.stamps/web-dist.key"; \
+	if FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py fetch --namespace web-dist --git-path web --salt "node=$$node_ver" --output internal/web/dist --stamp build/.stamps/web-dist.stamp --sentinel index.html --key-out "$$key_file"; then \
+		exit 0; \
+	fi; \
+	$(MAKE) ensure-web-deps; \
+	(cd web && npm run build); \
+	key=$$(cat "$$key_file" 2>/dev/null || true); \
+	FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py store --namespace web-dist $${key:+--key "$$key"} --git-path web --salt "node=$$node_ver" --output internal/web/dist --stamp build/.stamps/web-dist.stamp --sentinel index.html
 
 BIN ?= bin/pebble
 
 build:
-	mkdir -p "$(dir $(BIN))"
-	go build -trimpath $(GO_TAG_FLAGS) -ldflags="$(GO_LDFLAGS)" -o "$(BIN)" ./cmd/pebble
-	@if [ "$(BIN)" = "bin/pebble" ]; then ln -sf pebble bin/bot-hub; fi
+	@set -e; \
+	mkdir -p "$(dir $(BIN))"; \
+	go_meta=$$(go env GOVERSION GOOS GOARCH CGO_ENABLED | tr '\n' '|'); \
+	slug="$$(printf '%s' '$(BIN)' | tr '/ ' '__')"; \
+	stamp="build/.stamps/go-pebble-$${slug}.stamp"; \
+	key_file="build/.stamps/go-pebble-$${slug}.key"; \
+	if ! FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py fetch --namespace go-pebble \
+		--git-path cmd/pebble --git-path internal --git-path go.mod --git-path go.sum --git-path scripts/go-build-tags.txt \
+		--extra-path internal/web/dist \
+		--salt "go=$$go_meta" --salt "cgo_flags=$${CGO_CFLAGS:-}|$${CGO_LDFLAGS:-}" --salt "tags=$(GO_TAGS)" --salt "ldflags=$(GO_LDFLAGS)" \
+		--output "$(BIN)" --stamp "$$stamp" --executable --key-out "$$key_file"; then \
+		go build -trimpath $(GO_TAG_FLAGS) -ldflags="$(GO_LDFLAGS)" -o "$(BIN)" ./cmd/pebble; \
+		key=$$(cat "$$key_file" 2>/dev/null || true); \
+		FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py store --namespace go-pebble \
+			$${key:+--key "$$key"} \
+			--git-path cmd/pebble --git-path internal --git-path go.mod --git-path go.sum --git-path scripts/go-build-tags.txt \
+			--extra-path internal/web/dist \
+			--salt "go=$$go_meta" --salt "cgo_flags=$${CGO_CFLAGS:-}|$${CGO_LDFLAGS:-}" --salt "tags=$(GO_TAGS)" --salt "ldflags=$(GO_LDFLAGS)" \
+			--output "$(BIN)" --stamp "$$stamp"; \
+	fi; \
+	if [ "$(BIN)" = "bin/pebble" ]; then ln -sf pebble bin/bot-hub; fi
 
 desktop:
 	go build -trimpath $(GO_TAG_FLAGS) -ldflags="$(GO_LDFLAGS)" -o bin/bot-hub-desktop ./cmd/bot-hub-desktop
@@ -101,254 +129,27 @@ RES_BIN = $(APP)/Contents/Resources/bin
 CODESIGN_IDENTITY ?=
 
 app:
-	@set -e; \
-	if [ "$(UNIVERSAL)" = "1" ]; then \
-		echo "ERROR: UNIVERSAL=1 is unsupported because the Go sidecar and bundled helpers are single-arch; build per-architecture packages instead" >&2; \
-		exit 1; \
-	fi; \
-	arch=$$(uname -m); \
-	dest_args="-destination platform=macOS,arch=$$arch"; arch_args="ONLY_ACTIVE_ARCH=YES"; dsym_args=""; swift_args=""; cas_path="$(XCODE_CAS_PATH)"; \
-	if [ "$(DSYM)" != "1" ]; then \
-		dsym_args="DEBUG_INFORMATION_FORMAT=dwarf"; \
-	fi; \
-	if [ "$(APP_CONFIG)" = "Release" ] && [ "$(WHOLE_MODULE)" != "1" ]; then \
-		swift_args="SWIFT_COMPILATION_MODE=incremental SWIFT_OPTIMIZATION_LEVEL=-O"; \
-	fi; \
-	if [ -z "$$cas_path" ]; then \
-		dd=$$(defaults read com.apple.dt.Xcode IDECustomDerivedDataLocation 2>/dev/null || true); \
-		case "$$dd" in \
-			/*) cas_path="$$dd/CompilationCache.noindex" ;; \
-			*) cas_path="$$HOME/Library/Caches/Pebble/CompilationCache.noindex" ;; \
-		esac; \
-	fi; \
-	sidecar_out="bin/pebble"; \
-	if [ "$(APP)" != "bin/Pebble.app" ]; then \
-		sidecar_out="build/apple-mac/pebble"; \
-		mkdir -p build/apple-mac; \
-	else \
-		mkdir -p bin; \
-	fi; \
-	go_pid=""; xcode_pid=""; \
-	cleanup() { \
-		if [ -n "$$go_pid" ]; then kill "$$go_pid" 2>/dev/null || true; fi; \
-		if [ -n "$$xcode_pid" ]; then kill "$$xcode_pid" 2>/dev/null || true; fi; \
-	}; \
-	trap cleanup EXIT INT TERM; \
-	(go build -trimpath $(GO_TAG_FLAGS) -ldflags="$(GO_LDFLAGS)" -o "$$sidecar_out" ./cmd/pebble && if [ "$$sidecar_out" = "bin/pebble" ]; then ln -sf pebble bin/bot-hub; fi) & \
-	go_pid=$$!; \
-	xcodebuild -project apps/apple/Pebble.xcodeproj -scheme PebbleMac -configuration "$(APP_CONFIG)" -derivedDataPath build/apple-mac \
-		$$dest_args $$arch_args $$dsym_args $$swift_args \
-		PEBBLE_GIT_COMMIT="$(GIT_COMMIT)" \
-		ENABLE_PREVIEWS=NO \
-		COMPILATION_CACHE_ENABLE_CACHING=YES \
-		COMPILATION_CACHE_CAS_PATH="$$cas_path" \
-		CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO build & \
-	xcode_pid=$$!; \
-	wait "$$go_pid"; go_pid=""; \
-	wait "$$xcode_pid"; xcode_pid=""; \
-	trap - EXIT INT TERM
-	rm -rf "$(APP)" && mkdir -p "$(dir $(APP))"
-	cp -R "build/apple-mac/Build/Products/$(APP_CONFIG)/Pebble.app" "$(APP)"
-	mkdir -p "$(RES_BIN)"
-	@if [ ! -f "$(APP)/Contents/Resources/AppIcon.icns" ] && [ -f build/darwin/AppIcon.icns ]; then \
-		cp build/darwin/AppIcon.icns "$(APP)/Contents/Resources/AppIcon.icns"; \
-	fi
-	@if [ "$(APP)" != "bin/Pebble.app" ]; then \
-		cp build/apple-mac/pebble "$(RES_BIN)/pebble"; \
-	else \
-		cp bin/pebble "$(RES_BIN)/pebble"; \
-	fi
-	chmod +x "$(RES_BIN)/pebble"
-	ln -sf pebble "$(RES_BIN)/bot-hub"
-	@set -e; \
-	for tool in agent-desktop agent-browser; do \
-		src=$$(command -v "$$tool" 2>/dev/null || true); \
-		if [ -z "$$src" ]; then \
-			for cand in "/opt/homebrew/bin/$$tool" "/usr/local/bin/$$tool" "$$HOME/.nvm/versions/node"/*/bin/"$$tool"; do \
-				if [ -x "$$cand" ]; then src="$$cand"; break; fi; \
-			done; \
-		fi; \
-		if [ -z "$$src" ]; then \
-			echo "ERROR: $$tool not found in PATH; install it before building $(APP)" >&2; \
-			exit 1; \
-		fi; \
-		real=$$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$$src"); \
-		if [ "$(VERIFY_HELPER_VERSIONS)" = "1" ]; then \
-			want_ver=""; \
-			if [ "$$tool" = "agent-desktop" ]; then want_ver="$(AGENT_DESKTOP_VERSION)"; fi; \
-			if [ "$$tool" = "agent-browser" ]; then want_ver="$(AGENT_BROWSER_VERSION)"; fi; \
-			got_ver=$$("$$real" --version 2>&1 || true); \
-			case "$$got_ver" in \
-				*"$$want_ver"*) ;; \
-				*) echo "ERROR: $$tool version mismatch: got '$$got_ver', expected '$$want_ver'" >&2; exit 1 ;; \
-			esac; \
-		fi; \
-		cp "$$real" "$(RES_BIN)/$$tool"; \
-		chmod +x "$(RES_BIN)/$$tool"; \
-	done
-	@arch=$$(uname -m); if [ "$$arch" = "x86_64" ]; then arch="x64"; fi; \
-	bh=""; \
-	for cand in "$$BOT_HOST_BIN" "$$(command -v bot-host 2>/dev/null || true)" \
-		"$$HOME/.cache/opencode-bot/bin/bot-host-darwin-$$arch"; do \
-		if [ -n "$$cand" ] && [ -f "$$cand" ]; then \
-			bh=$$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$$cand"); \
-			break; \
-		fi; \
-	done; \
-	if [ -n "$$bh" ]; then \
-		cp "$$bh" "$(RES_BIN)/bot-host" && chmod +x "$(RES_BIN)/bot-host"; \
-	else \
-		echo "note: bot-host not found; $(APP) will use OS fallback for remote desktop"; \
-	fi
-	@set -e; \
-	IDENTITY="$(CODESIGN_IDENTITY)"; \
-	if [ -z "$$IDENTITY" ]; then \
-		IDENTITY=$$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development:/ {print $$2; exit}'); \
-	fi; \
-	if [ -z "$$IDENTITY" ]; then \
-		IDENTITY=$$(security find-identity -v -p codesigning 2>/dev/null | awk '/Developer ID Application:/ {print $$2; exit}'); \
-	fi; \
-	if [ -z "$$IDENTITY" ]; then \
-		IDENTITY=$$(security find-identity -v -p codesigning 2>/dev/null | awk '/Pebble Local Signing/ {print $$2; exit}'); \
-	fi; \
-	if [ -z "$$IDENTITY" ]; then \
-		IDENTITY="-"; \
-		echo "WARNING: No code signing identity found; falling back to ad-hoc signing (-). Every rebuild will reset macOS TCC permissions (Screen Recording / Documents / etc.). Install an Apple Development certificate or create a trusted 'Pebble Local Signing' certificate in Keychain." >&2; \
-	fi; \
-	echo "Signing $(APP) with identity: $$IDENTITY"; \
-	RUNTIME_FLAGS=""; \
-	if [ "$$IDENTITY" != "-" ] && { [ "$(CODESIGN_RUNTIME)" = "1" ] || printf '%s' "$$IDENTITY" | grep -q "^Developer ID Application:" || \
-		security find-identity -v -p codesigning 2>/dev/null | grep -F -- "$$IDENTITY" | grep -q "Developer ID Application:"; }; then \
-		RUNTIME_FLAGS="--options runtime --timestamp"; \
-	fi; \
-	for f in "$(RES_BIN)"/*; do \
-		if [ -f "$$f" ] && [ ! -L "$$f" ]; then \
-			codesign --force $$RUNTIME_FLAGS --sign "$$IDENTITY" "$$f"; \
-		fi; \
-	done; \
-	codesign --force $$RUNTIME_FLAGS --sign "$$IDENTITY" --entitlements apps/apple/Pebble/PebbleMac.entitlements "$(APP)"
-	codesign --verify --deep --strict "$(APP)"
+	@APP="$(APP)" APP_CONFIG="$(APP_CONFIG)" UNIVERSAL="$(UNIVERSAL)" DSYM="$(DSYM)" WHOLE_MODULE="$(WHOLE_MODULE)" \
+		XCODE_CAS_PATH="$(XCODE_CAS_PATH)" REBUILD_SIDECAR="$(REBUILD_SIDECAR)" \
+		CODESIGN_IDENTITY="$(CODESIGN_IDENTITY)" CODESIGN_RUNTIME="$(CODESIGN_RUNTIME)" \
+		AGENT_DESKTOP_VERSION="$(AGENT_DESKTOP_VERSION)" AGENT_BROWSER_VERSION="$(AGENT_BROWSER_VERSION)" \
+		VERIFY_HELPER_VERSIONS="$(VERIFY_HELPER_VERSIONS)" \
+		GIT_COMMIT="$(GIT_COMMIT)" GO_TAGS="$(GO_TAGS)" GO_LDFLAGS="$(GO_LDFLAGS)" \
+		FORCE_REBUILD="$(FORCE_REBUILD)" \
+		./scripts/build-macos-app.sh full
 
 app-fast:
 	$(MAKE) app APP_CONFIG=Debug
 
 app-ui:
-	@set -e; \
-	arch=$$(uname -m); \
-	cas_path="$(XCODE_CAS_PATH)"; \
-	if [ -z "$$cas_path" ]; then \
-		dd=$$(defaults read com.apple.dt.Xcode IDECustomDerivedDataLocation 2>/dev/null || true); \
-		case "$$dd" in \
-			/*) cas_path="$$dd/CompilationCache.noindex" ;; \
-			*) cas_path="$$HOME/Library/Caches/Pebble/CompilationCache.noindex" ;; \
-		esac; \
-	fi; \
-	sidecar_out="bin/pebble"; \
-	if [ "$(APP)" != "bin/Pebble.app" ]; then \
-		sidecar_out="build/apple-mac/pebble"; \
-		mkdir -p build/apple-mac; \
-	else \
-		mkdir -p bin; \
-	fi; \
-	need_sidecar=0; \
-	go_pid=""; xcode_pid=""; \
-	cleanup() { \
-		if [ -n "$$go_pid" ]; then kill "$$go_pid" 2>/dev/null || true; fi; \
-		if [ -n "$$xcode_pid" ]; then kill "$$xcode_pid" 2>/dev/null || true; fi; \
-	}; \
-	trap cleanup EXIT INT TERM; \
-	if [ "$(REBUILD_SIDECAR)" = "1" ] || [ ! -x "$(RES_BIN)/pebble" ]; then \
-		need_sidecar=1; \
-		(go build -trimpath $(GO_TAG_FLAGS) -ldflags="$(GO_LDFLAGS)" -o "$$sidecar_out" ./cmd/pebble && if [ "$$sidecar_out" = "bin/pebble" ]; then ln -sf pebble bin/bot-hub; fi) & \
-		go_pid=$$!; \
-	fi; \
-	xcodebuild -project apps/apple/Pebble.xcodeproj -scheme PebbleMac -configuration Debug -derivedDataPath build/apple-mac \
-		-destination "platform=macOS,arch=$$arch" ONLY_ACTIVE_ARCH=YES \
-		DEBUG_INFORMATION_FORMAT=dwarf \
-		PEBBLE_GIT_COMMIT="$(GIT_COMMIT)" \
-		ENABLE_PREVIEWS=NO \
-		COMPILATION_CACHE_ENABLE_CACHING=YES \
-		COMPILATION_CACHE_CAS_PATH="$$cas_path" \
-		CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO build & \
-	xcode_pid=$$!; \
-	if [ "$$need_sidecar" = "1" ]; then wait "$$go_pid"; go_pid=""; fi; \
-	wait "$$xcode_pid"; xcode_pid=""; \
-	trap - EXIT INT TERM; \
-	mkdir -p "$(APP)" "$(RES_BIN)"; \
-	rsync -a --delete --exclude '/Contents/Resources/bin' --exclude '/Contents/_CodeSignature' \
-		"build/apple-mac/Build/Products/Debug/Pebble.app/" "$(APP)/"; \
-	if [ ! -f "$(APP)/Contents/Resources/AppIcon.icns" ] && [ -f build/darwin/AppIcon.icns ]; then \
-		cp build/darwin/AppIcon.icns "$(APP)/Contents/Resources/AppIcon.icns"; \
-	fi; \
-	resign_names=""; \
-	if [ "$$need_sidecar" = "1" ]; then \
-		cp -f "$$sidecar_out" "$(RES_BIN)/pebble"; \
-		chmod +x "$(RES_BIN)/pebble"; \
-		ln -sf pebble "$(RES_BIN)/bot-hub"; \
-		resign_names="$$resign_names pebble"; \
-	elif [ ! -L "$(RES_BIN)/bot-hub" ]; then \
-		ln -sf pebble "$(RES_BIN)/bot-hub"; \
-	fi; \
-	for tool in agent-desktop agent-browser; do \
-		src=$$(command -v "$$tool" 2>/dev/null || true); \
-		if [ -z "$$src" ]; then \
-			for cand in "/opt/homebrew/bin/$$tool" "/usr/local/bin/$$tool" "$$HOME/.nvm/versions/node"/*/bin/"$$tool"; do \
-				if [ -x "$$cand" ]; then src="$$cand"; break; fi; \
-			done; \
-		fi; \
-		if [ -z "$$src" ]; then \
-			if [ -x "$(RES_BIN)/$$tool" ]; then continue; fi; \
-			echo "ERROR: $$tool not found in PATH; install it before building $(APP)" >&2; \
-			exit 1; \
-		fi; \
-		real=$$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$$src"); \
-		if [ ! -x "$(RES_BIN)/$$tool" ] || [ "$$real" -nt "$(RES_BIN)/$$tool" ]; then \
-			cp -f "$$real" "$(RES_BIN)/$$tool"; \
-			chmod +x "$(RES_BIN)/$$tool"; \
-			resign_names="$$resign_names $$tool"; \
-		fi; \
-	done; \
-	bh_arch=$$(uname -m); if [ "$$bh_arch" = "x86_64" ]; then bh_arch="x64"; fi; \
-	bh=""; \
-	for cand in "$$BOT_HOST_BIN" "$$(command -v bot-host 2>/dev/null || true)" \
-		"$$HOME/.cache/opencode-bot/bin/bot-host-darwin-$$bh_arch"; do \
-		if [ -n "$$cand" ] && [ -f "$$cand" ]; then \
-			bh=$$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$$cand"); \
-			break; \
-		fi; \
-	done; \
-	if [ -n "$$bh" ]; then \
-		if [ ! -x "$(RES_BIN)/bot-host" ] || [ "$$bh" -nt "$(RES_BIN)/bot-host" ]; then \
-			cp -f "$$bh" "$(RES_BIN)/bot-host" && chmod +x "$(RES_BIN)/bot-host"; \
-			resign_names="$$resign_names bot-host"; \
-		fi; \
-	elif [ ! -x "$(RES_BIN)/bot-host" ]; then \
-		echo "note: bot-host not found; $(APP) will use OS fallback for remote desktop"; \
-	fi; \
-	IDENTITY="$(CODESIGN_IDENTITY)"; \
-	if [ -z "$$IDENTITY" ]; then \
-		IDENTITY=$$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development:/ {print $$2; exit}'); \
-	fi; \
-	if [ -z "$$IDENTITY" ]; then \
-		IDENTITY=$$(security find-identity -v -p codesigning 2>/dev/null | awk '/Developer ID Application:/ {print $$2; exit}'); \
-	fi; \
-	if [ -z "$$IDENTITY" ]; then \
-		IDENTITY=$$(security find-identity -v -p codesigning 2>/dev/null | awk '/Pebble Local Signing/ {print $$2; exit}'); \
-	fi; \
-	if [ -z "$$IDENTITY" ]; then \
-		IDENTITY="-"; \
-		echo "WARNING: No code signing identity found; falling back to ad-hoc signing (-). Every rebuild will reset macOS TCC permissions (Screen Recording / Documents / etc.). Install an Apple Development certificate or create a trusted 'Pebble Local Signing' certificate in Keychain." >&2; \
-	fi; \
-	echo "Signing $(APP) (incremental) with identity: $$IDENTITY"; \
-	RUNTIME_FLAGS=""; \
-	if [ "$$IDENTITY" != "-" ] && { [ "$(CODESIGN_RUNTIME)" = "1" ] || printf '%s' "$$IDENTITY" | grep -q "^Developer ID Application:" || \
-		security find-identity -v -p codesigning 2>/dev/null | grep -F -- "$$IDENTITY" | grep -q "Developer ID Application:"; }; then \
-		RUNTIME_FLAGS="--options runtime --timestamp"; \
-	fi; \
-	for name in $$resign_names; do \
-		codesign --force $$RUNTIME_FLAGS --sign "$$IDENTITY" "$(RES_BIN)/$$name"; \
-	done; \
-	codesign --force $$RUNTIME_FLAGS --sign "$$IDENTITY" --entitlements apps/apple/Pebble/PebbleMac.entitlements "$(APP)"
+	@APP="$(APP)" APP_CONFIG=Debug UNIVERSAL=0 DSYM=0 WHOLE_MODULE=0 \
+		XCODE_CAS_PATH="$(XCODE_CAS_PATH)" REBUILD_SIDECAR="$(REBUILD_SIDECAR)" \
+		CODESIGN_IDENTITY="$(CODESIGN_IDENTITY)" CODESIGN_RUNTIME="$(CODESIGN_RUNTIME)" \
+		AGENT_DESKTOP_VERSION="$(AGENT_DESKTOP_VERSION)" AGENT_BROWSER_VERSION="$(AGENT_BROWSER_VERSION)" \
+		VERIFY_HELPER_VERSIONS="$(VERIFY_HELPER_VERSIONS)" \
+		GIT_COMMIT="$(GIT_COMMIT)" GO_TAGS="$(GO_TAGS)" GO_LDFLAGS="$(GO_LDFLAGS)" \
+		FORCE_REBUILD="$(FORCE_REBUILD)" \
+		./scripts/build-macos-app.sh ui
 
 app-wails: desktop
 	rm -rf "$(APP)" && mkdir -p "$(APP)/Contents/MacOS" "$(RES_BIN)"
@@ -460,40 +261,20 @@ ios-tunnel:
 	./scripts/build-tunnel-ios.sh
 
 ios-sim:
-	$(MAKE) ios-tunnel
-	@set -e; \
-	arch=$$(uname -m); \
-	cas_path="$(XCODE_CAS_PATH)"; \
-	if [ -z "$$cas_path" ]; then \
-		dd=$$(defaults read com.apple.dt.Xcode IDECustomDerivedDataLocation 2>/dev/null || true); \
-		case "$$dd" in \
-			/*) cas_path="$$dd/CompilationCache.noindex" ;; \
-			*) cas_path="$$HOME/Library/Caches/Pebble/CompilationCache.noindex" ;; \
-		esac; \
-	fi; \
-	xcodebuild -project apps/apple/Pebble.xcodeproj -scheme Pebble -configuration Debug -derivedDataPath build/apple-ios-sim \
-		-destination "generic/platform=iOS Simulator" \
-		ARCHS="$$arch" \
-		ONLY_ACTIVE_ARCH=YES \
-		PEBBLE_GIT_COMMIT="$(GIT_COMMIT)" \
-		ENABLE_PREVIEWS=NO \
-		DEBUG_INFORMATION_FORMAT=dwarf \
-		COMPILATION_CACHE_ENABLE_CACHING=YES \
-		COMPILATION_CACHE_CAS_PATH="$$cas_path" \
-		CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO build
+	@XCODE_CAS_PATH="$(XCODE_CAS_PATH)" GIT_COMMIT="$(GIT_COMMIT)" FORCE_REBUILD="$(FORCE_REBUILD)" \
+		./scripts/build-ios-sim.sh
 
 android-tunnel:
 	ANDROID_ABIS="$(PEBBLE_ABIS)" ./scripts/build-tunnel-android.sh
 
-android-native: android-tunnel
-	cd apps/android && ./gradlew :app:assembleRelease $(if $(strip $(PEBBLE_ABIS)),-Ppebble.abis=$(PEBBLE_ABIS))
+android-native:
+	@PEBBLE_ABIS="$(PEBBLE_ABIS)" FORCE_REBUILD="$(FORCE_REBUILD)" ./scripts/build-android-apk.sh release
 
-android-native-debug: android-tunnel
-	cd apps/android && ./gradlew :app:assembleDebug $(if $(strip $(PEBBLE_ABIS)),-Ppebble.abis=$(PEBBLE_ABIS))
+android-native-debug:
+	@PEBBLE_ABIS="$(PEBBLE_ABIS)" FORCE_REBUILD="$(FORCE_REBUILD)" ./scripts/build-android-apk.sh debug
 
 android-fast:
-	ANDROID_ABIS="$(FAST_ABIS)" ./scripts/build-tunnel-android.sh
-	cd apps/android && ./gradlew :app:assembleFastRelease -Ppebble.abis="$(FAST_ABIS)"
+	@PEBBLE_ABIS="$(FAST_ABIS)" FORCE_REBUILD="$(FORCE_REBUILD)" ./scripts/build-android-apk.sh fastRelease
 
 regress-sandbox:
 	./scripts/regression-sandbox.sh $(SANDBOX_ARGS)

@@ -477,9 +477,14 @@ fun GeneralSettingsTab(store: PebbleStore) {
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            val gitCommitSha = remember(context) {
+                runCatching {
+                    context.assets.open("pebble-git-commit.txt").bufferedReader().use { it.readText().trim() }
+                }.getOrDefault("")
+            }
             val appMeta = buildList {
                 add(BuildConfig.VERSION_CODE.toString())
-                val sha = BuildConfig.GIT_COMMIT.trim().take(8)
+                val sha = gitCommitSha.take(8)
                 if (sha.isNotEmpty() && sha != "unknown") add(sha)
             }.joinToString(" · ")
             val appVerDisplay = if (appMeta.isNotEmpty()) "${BuildConfig.VERSION_NAME} ($appMeta)" else BuildConfig.VERSION_NAME

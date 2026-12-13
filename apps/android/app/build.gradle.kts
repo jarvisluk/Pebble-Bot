@@ -1,10 +1,51 @@
+import java.io.File
 import java.io.StringReader
 import java.util.Properties
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.Optional
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.TaskAction
+import org.gradle.work.DisableCachingByDefault
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
+}
+
+@DisableCachingByDefault(because = "Tiny git metadata asset file")
+abstract class GenerateGitCommitAssetTask : DefaultTask() {
+    @get:Input
+    @get:Optional
+    abstract val explicitCommit: Property<String>
+
+    @get:Input
+    abstract val repoRootPath: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val fromEnv = explicitCommit.orNull?.trim()?.takeIf { it.isNotEmpty() && it != "unknown" }
+        val commit = (fromEnv ?: runCatching {
+            val proc = ProcessBuilder("git", "-C", repoRootPath.get(), "rev-parse", "--short=8", "HEAD")
+                .redirectErrorStream(true)
+                .start()
+            val out = proc.inputStream.bufferedReader().readText().trim()
+            if (proc.waitFor() == 0) out else ""
+        }.getOrDefault(""))
+            .filter { it.isLetterOrDigit() }
+            .take(8)
+        val outFile = File(outputDir.get().asFile, "pebble-git-commit.txt")
+        outFile.parentFile.mkdirs()
+        if (!outFile.exists() || outFile.readText() != commit) {
+            outFile.writeText(commit)
+        }
+    }
 }
 
 val versionPropsText = providers.fileContents(
@@ -15,17 +56,6 @@ val appVersionName = versionProps.getProperty("VERSION_NAME")?.trim()?.takeIf { 
     ?: error("Missing VERSION_NAME in apps/android/version.properties")
 val appVersionCode = versionProps.getProperty("VERSION_CODE")?.trim()?.toIntOrNull()
     ?: error("Invalid VERSION_CODE in apps/android/version.properties")
-val appGitCommit = providers.environmentVariable("PEBBLE_GIT_COMMIT").orNull
-    ?.trim()
-    ?.takeIf { it.isNotEmpty() && it != "unknown" }
-    ?: runCatching {
-        providers.exec {
-            commandLine("git", "rev-parse", "--short=8", "HEAD")
-            isIgnoreExitValue = true
-        }.standardOutput.asText.orNull?.trim().orEmpty()
-    }.getOrDefault("")
-        .filter { it.isLetterOrDigit() }
-        .take(8)
 
 android {
     namespace = "ai.pebble.android"
@@ -41,7 +71,6 @@ android {
         targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersionName
-        buildConfigField("String", "GIT_COMMIT", "\"$appGitCommit\"")
 
         val abiProp = providers.gradleProperty("pebble.abis").orNull
         ndk {
@@ -128,6 +157,22 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+    }
+}
+
+val repoRootDirPath = rootProject.projectDir.parentFile.parentFile.absolutePath
+androidComponents {
+    onVariants { variant ->
+        val capName = variant.name.replaceFirstChar { it.uppercase() }
+        val genTask = tasks.register<GenerateGitCommitAssetTask>("generate${capName}GitCommitAsset") {
+            explicitCommit.set(providers.environmentVariable("PEBBLE_GIT_COMMIT"))
+            repoRootPath.set(repoRootDirPath)
+            outputs.upToDateWhen { false }
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(
+            genTask,
+            GenerateGitCommitAssetTask::outputDir,
+        )
     }
 }
 

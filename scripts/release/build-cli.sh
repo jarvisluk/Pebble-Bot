@@ -42,7 +42,7 @@ if [ "$SKIP_WEB" != "1" ]; then
 fi
 
 GIT_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
-BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+BUILD_DATE="${BUILD_DATE:-$(TZ=UTC0 git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)}"
 LDFLAGS="-s -w -X bot-hub/internal/protocol.AppVersion=$VERSION -X bot-hub/internal/protocol.BuildCommit=$GIT_COMMIT -X bot-hub/internal/protocol.BuildDate=$BUILD_DATE"
 
 GO_TAGS="${GO_TAGS:-}"
@@ -60,11 +60,12 @@ HOST_OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-for target in $PLATFORMS; do
-  os="${target%/*}"
-  arch="${target#*/}"
+build_target() {
+  local target="$1"
+  local os="${target%/*}"
+  local arch="${target#*/}"
 
-  cgo="${FORCE_CGO_ENABLED:-}"
+  local cgo="${FORCE_CGO_ENABLED:-}"
   if [ -z "$cgo" ]; then
     if [ "$os" = "darwin" ] && [ "$HOST_OS" = "darwin" ]; then
       cgo="1"
@@ -73,11 +74,11 @@ for target in $PLATFORMS; do
     fi
   fi
 
-  pkg_name="pebble_${VERSION}_${os}_${arch}"
-  stage="$WORK/$pkg_name"
+  local pkg_name="pebble_${VERSION}_${os}_${arch}"
+  local stage="$WORK/$pkg_name"
   mkdir -p "$stage"
 
-  bin_name="pebble"
+  local bin_name="pebble"
   if [ "$os" = "windows" ]; then
     bin_name="pebble.exe"
   fi
@@ -88,6 +89,7 @@ for target in $PLATFORMS; do
 
   cp "$ROOT/LICENSE" "$ROOT/README.md" "$ROOT/README.zh-CN.md" "$stage/"
 
+  local archive
   if [ "$os" = "windows" ]; then
     archive="$OUT_DIR/${pkg_name}.zip"
     rm -f "$archive"
@@ -98,4 +100,20 @@ for target in $PLATFORMS; do
     tar -C "$WORK" -czf "$archive" "$pkg_name"
   fi
   echo "Created $archive"
+}
+
+pids=()
+for target in $PLATFORMS; do
+  build_target "$target" &
+  pids+=($!)
 done
+
+fail=0
+for pid in "${pids[@]}"; do
+  if ! wait "$pid"; then
+    fail=1
+  fi
+done
+if [ "$fail" != "0" ]; then
+  exit 1
+fi

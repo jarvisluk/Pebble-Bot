@@ -201,7 +201,10 @@ clone_tree() {
   if [ "$OS_NAME" = "Darwin" ]; then
     src_dev="$(stat -f %d "$src" 2>/dev/null || true)"
     dst_dev="$(stat -f %d "$parent" 2>/dev/null || true)"
-    if [ -n "$src_dev" ] && [ "$src_dev" = "$dst_dev" ] && cp -cRp "$src" "$tmp" 2>/dev/null; then
+    if [ -n "$src_dev" ] && [ "$src_dev" = "$dst_dev" ] && command -v python3 >/dev/null 2>&1 \
+      && python3 -c 'import ctypes,os,sys; lib=ctypes.CDLL("/usr/lib/libSystem.B.dylib"); lib.clonefile.argtypes=[ctypes.c_char_p,ctypes.c_char_p,ctypes.c_uint32]; lib.clonefile.restype=ctypes.c_int; sys.exit(0 if lib.clonefile(os.fsencode(sys.argv[1]),os.fsencode(sys.argv[2]),0)==0 else 1)' "$src" "$tmp" 2>/dev/null; then
+      CLONE_METHOD="APFS clone"
+    elif [ -n "$src_dev" ] && [ "$src_dev" = "$dst_dev" ] && cp -cRp "$src" "$tmp" 2>/dev/null; then
       CLONE_METHOD="APFS clone"
     else
       rm -rf "$tmp"

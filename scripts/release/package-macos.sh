@@ -58,11 +58,19 @@ rm -f "$ZIP_PATH" "$DMG_PATH"
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
-cp -R "$ROOT/bin/Pebble.app" "$STAGE/Pebble.app"
+if [ -x "$ROOT/scripts/build-cache.py" ]; then
+  python3 "$ROOT/scripts/build-cache.py" clone "$ROOT/bin/Pebble.app" "$STAGE/Pebble.app"
+else
+  cp -cR "$ROOT/bin/Pebble.app" "$STAGE/Pebble.app" 2>/dev/null || cp -R "$ROOT/bin/Pebble.app" "$STAGE/Pebble.app"
+fi
 ln -s /Applications "$STAGE/Applications"
 
-ditto -c -k --sequesterRsrc --keepParent "$ROOT/bin/Pebble.app" "$ZIP_PATH"
-hdiutil create -volname "Pebble" -srcfolder "$STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null
+ditto -c -k --sequesterRsrc --keepParent "$ROOT/bin/Pebble.app" "$ZIP_PATH" &
+zip_pid=$!
+hdiutil create -volname "Pebble" -srcfolder "$STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null &
+dmg_pid=$!
+wait "$zip_pid"
+wait "$dmg_pid"
 
 SIGN_AUTH="$(codesign -dvv "$ROOT/bin/Pebble.app" 2>&1 | grep '^Authority=' | head -n 1 || true)"
 IS_DEV_ID=0
