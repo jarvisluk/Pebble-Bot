@@ -9,6 +9,7 @@ import {
   isTaskTerminal,
   isTaskWaiting,
   resolveRemoteDeviceName,
+  stripTasksWithRecent,
   taskDisplayTitle,
   taskElapsedMs,
   taskRoutingModeKey,
@@ -33,6 +34,24 @@ test('activeTasksForStrip returns only active tasks and yields empty when idle',
 
   const idleOnly = list.filter((x) => x.status === 'completed' || x.status === 'failed');
   assert.equal(activeTasksForStrip(idleOnly).length, 0);
+});
+
+test('stripTasksWithRecent keeps recent completed and undismissed failed tasks', () => {
+  const now = Date.parse('2026-11-26T10:10:00Z');
+  const list = [
+    { id: 'old_done', botId: 'b1', kind: 'worker', prompt: 'p0', status: 'completed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T09:00:00Z', finishedAt: '2026-11-26T09:05:00Z' },
+    { id: 'recent_done', botId: 'b1', kind: 'worker', prompt: 'p1', status: 'completed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:00:00Z', finishedAt: '2026-11-26T10:05:00Z' },
+    { id: 'failed_old', botId: 'b1', kind: 'routine', prompt: 'p2', status: 'failed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T08:00:00Z', finishedAt: '2026-11-26T08:01:00Z' },
+    { id: 'running_1', botId: 'b1', kind: 'worker', prompt: 'p3', status: 'running', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:09:00Z' },
+  ];
+  assert.deepEqual(
+    stripTasksWithRecent(list, new Set(), 6, now).map((x) => x.id),
+    ['running_1', 'recent_done', 'failed_old']
+  );
+  assert.deepEqual(
+    stripTasksWithRecent(list, new Set(['recent_done', 'failed_old']), 6, now).map((x) => x.id),
+    ['running_1']
+  );
 });
 
 test('tasksForStageLauncher puts active tasks first followed by recent terminal tasks up to limit', () => {

@@ -50,8 +50,37 @@ export function taskElapsedMs(task: BotTask, nowMs = Date.now()): number {
   return Math.max(0, nowMs - start);
 }
 
+const RECENT_TERMINAL_STRIP_WINDOW_MS = 15 * 60 * 1000;
+
 export function activeTasksForStrip(tasks: BotTask[], limit = 6): BotTask[] {
   return tasks.filter((task) => isTaskActive(task.status)).slice(0, limit);
+}
+
+export function stripTasksWithRecent(
+  tasks: BotTask[],
+  dismissed: ReadonlySet<string> = new Set(),
+  limit = 6,
+  nowMs = Date.now()
+): BotTask[] {
+  const candidates = tasks.filter((task) => {
+    if (isTaskActive(task.status)) return true;
+    if (dismissed.has(task.id)) return false;
+    if (task.status === 'failed') return true;
+    if (task.status !== 'completed' && task.status !== 'cancelled') return false;
+    const raw = task.finishedAt || task.startedAt || task.createdAt || '';
+    const ts = raw ? Date.parse(raw) : NaN;
+    return !Number.isNaN(ts) && nowMs - ts <= RECENT_TERMINAL_STRIP_WINDOW_MS;
+  });
+  return candidates
+    .sort((a, b) => {
+      const aAct = isTaskActive(a.status) ? 1 : 0;
+      const bAct = isTaskActive(b.status) ? 1 : 0;
+      if (aAct !== bAct) return bAct - aAct;
+      const aTs = a.finishedAt || a.createdAt || '';
+      const bTs = b.finishedAt || b.createdAt || '';
+      return bTs.localeCompare(aTs);
+    })
+    .slice(0, limit);
 }
 
 export function tasksForStageLauncher(tasks: BotTask[], limit = 8): BotTask[] {

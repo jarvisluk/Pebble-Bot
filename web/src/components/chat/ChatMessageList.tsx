@@ -23,6 +23,7 @@ import { ApprovalCard } from '../ApprovalCard';
 import { BotAvatar } from '../BotAvatar';
 import { QuestionCard } from '../QuestionCard';
 import { StageJumpCard } from '../stage/StageJumpCard';
+import { taskStatusTone } from '../../lib/tasks';
 import { ChatErrorCard } from './ChatErrorCard';
 import { DepartingInterimVapor, LiveTurnCard, type InterimSnapshot } from './LiveTurnCard';
 import { useSearchHighlight } from './useSearchHighlight';
@@ -578,6 +579,14 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                   m.from && m.from.startsWith('routine:') ? (
                     <div className="label">{t('routineReceiptFrom', { name: m.from.slice(8) })}</div>
                   ) : null;
+                const taskStage =
+                  m.stage && m.stage.kind === 'task' && m.stage.taskId ? m.stage : null;
+                const taskStageStatus = taskStage?.subtitle || 'completed';
+                const taskStageStatusKey = `taskStatus_${taskStageStatus}`;
+                const taskStageStatusLabel =
+                  translate(lang, taskStageStatusKey) === taskStageStatusKey
+                    ? taskStageStatus
+                    : t(taskStageStatusKey);
                 body = (
                   <div className={`msg bot${fresh}`}>
                     {rt}
@@ -593,6 +602,32 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                         />
                       ) : null}
                       {mediaEl}
+                      {taskStage && (
+                        <button
+                          type="button"
+                          className="msg-task-footer"
+                          onClick={() => onOpenStageRef?.(taskStage)}
+                        >
+                          <span className="msg-task-footer-main">
+                            <BotAvatar
+                              id={`${activeBot.id}:${taskStage.taskId}`}
+                              bots={bots}
+                              subBot
+                              parentBotId={activeBot.id}
+                              className="msg-task-footer-av"
+                            />
+                            <span className="msg-task-footer-title">
+                              {taskStage.title || taskStage.taskId}
+                            </span>
+                            <span className={`task-pill ${taskStatusTone(taskStageStatus)}`}>
+                              {taskStageStatusLabel}
+                            </span>
+                          </span>
+                          <span className="msg-task-footer-open">
+                            {t('stageOpenAction')} ›
+                          </span>
+                        </button>
+                      )}
                     </div>
                     {(baseFoot || ctxFoot || costFoot) && (
                       <div className="foot">

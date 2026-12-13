@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -61,6 +62,7 @@ import ai.pebble.android.ui.theme.SectionCard
 import ai.pebble.android.ui.theme.SectionHeader
 import ai.pebble.android.ui.theme.TagPill
 import kotlinx.coroutines.launch
+import java.time.Instant
 import java.util.Locale
 
 internal enum class TaskFilterKind { ALL, WORKER, ROUTINE, DESKTOP }
@@ -175,8 +177,40 @@ internal fun visibleSubBotsForSidebar(
     )
 }
 
-internal fun stripTasks(allTasks: List<BotTask>, activeRippleIds: Set<String> = emptySet()): List<BotTask> =
-    allTasks.filter { it.isActive && it.rippleId !in activeRippleIds }.take(6)
+private const val RECENT_TERMINAL_STRIP_WINDOW_MS = 15 * 60 * 1000L
+
+private fun parseTaskTimeMs(raw: String?): Long? {
+    val clean = raw.orEmpty().trim()
+    if (clean.isEmpty()) return null
+    return runCatching { Instant.parse(clean).toEpochMilli() }.getOrNull()
+}
+
+private fun isRecentTerminalForStrip(task: BotTask, nowMs: Long): Boolean {
+    if (task.isActive) return false
+    if (task.status == "failed") return true
+    if (task.status != "completed" && task.status != "cancelled") return false
+    val ts = parseTaskTimeMs(task.finishedAt ?: task.startedAt ?: task.createdAt) ?: return false
+    return (nowMs - ts) <= RECENT_TERMINAL_STRIP_WINDOW_MS
+}
+
+internal fun stripTasks(
+    allTasks: List<BotTask>,
+    activeRippleIds: Set<String> = emptySet(),
+    dismissed: Set<String> = emptySet(),
+    nowMs: Long = System.currentTimeMillis(),
+): List<BotTask> =
+    allTasks
+        .filter { tk ->
+            tk.rippleId !in activeRippleIds && (
+                tk.isActive ||
+                    (tk.id !in dismissed && isRecentTerminalForStrip(tk, nowMs))
+                )
+        }
+        .sortedWith(
+            compareByDescending<BotTask> { it.isActive }
+                .thenByDescending { it.finishedAt ?: it.createdAt.orEmpty() },
+        )
+        .take(6)
 
 @Composable
 fun BotChatTaskStrip(
@@ -189,167 +223,224 @@ fun BotChatTaskStrip(
     val p = LocalPalette.current
     val activeRipples = store.ripples[botId].orEmpty().filter { it.isActive }
     val activeRippleIds = activeRipples.map { it.id }.toHashSet()
-    val items = stripTasks(store.tasks[botId].orEmpty(), activeRippleIds)
+    val items = stripTasks(
+        allTasks = store.tasks[botId].orEmpty(),
+        activeRippleIds = activeRippleIds,
+        dismissed = store.dismissedStripTaskIds,
+    )
     if (activeRipples.isEmpty() && items.isEmpty()) return
 
-    LazyRow(
-        modifier = Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        items(activeRipples, key = { "ripple_${it.id}" }) { r ->
-            val (fg, bg) = rippleStatusColors(r.status, p)
-            val members = store.tasks[botId].orEmpty().filter { it.rippleId == r.id }
-            val total = maxOf(members.size, r.members?.size ?: 0)
-            val running = members.count { it.status == "running" }
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val maxCapsuleWidth = minOf((maxWidth - 8.dp).coerceAtLeast(240.dp), 460.dp)
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(activeRipples, key = { "ripple_${it.id}" }) { r ->
+                val (fg, bg) = rippleStatusColors(r.status, p)
+                val members = store.tasks[botId].orEmpty().filter { it.rippleId == r.id }
+                val total = maxOf(members.size, r.members?.size ?: 0)
+                val running = members.count { it.status == "running" }
 
-            Surface(
-                color = p.card,
-                shape = CircleShape,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .border(0.75.dp, pal.accent.copy(alpha = 0.45f), CircleShape)
-                    .clickable { onSelectRipple(r) },
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Surface(
+                    color = p.card,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .widthIn(max = maxCapsuleWidth)
+                        .clip(CircleShape)
+                        .border(0.75.dp, pal.accent.copy(alpha = 0.45f), CircleShape)
+                        .clickable { onSelectRipple(r) },
                 ) {
-                    Icon(
-                        painter = painterResource(PebbleIcons.Hub),
-                        contentDescription = null,
-                        tint = pal.accent,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text(
-                        text = r.displayTitle,
-                        color = p.text,
-                        fontSize = PebbleFont.caption,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 160.dp),
-                    )
-                    if (total > 0) {
-                        Text(
-                            text = if (running > 0) "$running/$total" else "$total",
-                            color = p.text2,
-                            fontFamily = MonoFont,
-                            fontSize = PebbleFont.caption,
-                            maxLines = 1,
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(PebbleIcons.Hub),
+                            contentDescription = null,
+                            tint = pal.accent,
+                            modifier = Modifier.size(14.dp),
                         )
-                    }
-                    Surface(color = bg, shape = CircleShape) {
                         Text(
-                            text = rippleStatusText(r.status, store),
-                            color = fg,
+                            text = r.displayTitle,
+                            color = p.text,
                             fontSize = PebbleFont.caption,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
-                    }
-                }
-            }
-        }
-        items(items, key = { it.id }) { task ->
-            val (fg, bg) = taskStatusColors(task.status, p)
-            val routing = formatTaskRouting(task.placement, task.deviceId, store.nodes, store::t)
-            val deviceLabel = taskDeviceLabel(task.deviceId, store.nodes)
-            val activeTool = if (task.status == "running") store.taskTools[task.id].orEmpty() else ""
-            val harness = task.harness.orEmpty().trim()
-            val borderColor = if (task.isWaiting) fg.copy(alpha = 0.45f) else p.s2
-
-            Surface(
-                color = p.card,
-                shape = CircleShape,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .border(0.75.dp, borderColor, CircleShape)
-                    .clickable { onSelectTask(task) },
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    BotAvatar(
-                        id = subBotAvatarSeed(task),
-                        size = 18.dp,
-                        color = parentBotColorHex(task.botId.ifEmpty { botId }, store.bots),
-                        busy = isSubBotRunning(task.status),
-                        subBot = true,
-                    )
-                    Text(
-                        text = subBotLabel(task),
-                        color = p.text,
-                        fontSize = PebbleFont.caption,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 160.dp),
-                    )
-                    if (routing != null) {
-                        CompactRoutingBadge(routing)
-                        if (routing.isSplit) {
+                        if (total > 0) {
                             Text(
-                                text = routing.summary,
+                                text = if (running > 0) "$running/$total" else "$total",
                                 color = p.text2,
+                                fontFamily = MonoFont,
                                 fontSize = PebbleFont.caption,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 180.dp),
-                            )
-                        } else if (routing.mode == "remote_same_peer" && routing.targetDeviceLabel.isNotEmpty()) {
-                            Text(
-                                text = routing.targetDeviceLabel,
-                                color = p.text2,
-                                fontSize = PebbleFont.caption,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 120.dp),
                             )
                         }
-                    } else if (deviceLabel != null) {
-                        Surface(color = p.lilac, shape = CircleShape) {
+                        Surface(color = bg, shape = CircleShape) {
                             Text(
-                                text = deviceLabel,
-                                color = p.lilacInk,
+                                text = rippleStatusText(r.status, store),
+                                color = fg,
                                 fontSize = PebbleFont.caption,
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }
                     }
-                    if (harness.isNotEmpty()) {
-                        Text(
-                            text = harness,
-                            color = p.text2,
-                            fontFamily = MonoFont,
-                            fontSize = PebbleFont.caption,
-                            maxLines = 1,
-                        )
+                }
+            }
+            items(items, key = { it.id }) { task ->
+                val (fg, bg) = taskStatusColors(task.status, p)
+                val routing = formatTaskRouting(task.placement, task.deviceId, store.nodes, store::t)
+                val deviceLabel = taskDeviceLabel(task.deviceId, store.nodes)
+                val activeTool = if (task.status == "running") store.taskTools[task.id].orEmpty() else ""
+                val harness = task.harness.orEmpty().trim()
+                val isTerminal = !task.isActive
+                val borderColor = if (task.isWaiting || task.status == "failed" || task.status == "completed") {
+                    fg.copy(alpha = 0.42f)
+                } else {
+                    p.s2
+                }
+                val itemMaxWidth = if (isTerminal) (maxCapsuleWidth - 48.dp).coerceAtLeast(160.dp) else maxCapsuleWidth
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Surface(
+                        color = p.card,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .widthIn(max = itemMaxWidth)
+                            .clip(CircleShape)
+                            .border(0.75.dp, borderColor, CircleShape)
+                            .clickable {
+                                if (isTerminal) {
+                                    store.dismissedStripTaskIds = store.dismissedStripTaskIds + task.id
+                                }
+                                onSelectTask(task)
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            BotAvatar(
+                                id = subBotAvatarSeed(task),
+                                size = 18.dp,
+                                color = parentBotColorHex(task.botId.ifEmpty { botId }, store.bots),
+                                busy = isSubBotRunning(task.status),
+                                subBot = true,
+                            )
+                            Text(
+                                text = subBotLabel(task),
+                                color = p.text,
+                                fontSize = PebbleFont.caption,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = if (activeTool.isEmpty()) {
+                                    Modifier.weight(1f, fill = false)
+                                } else {
+                                    Modifier.widthIn(max = 150.dp)
+                                },
+                            )
+                            if (routing != null) {
+                                CompactRoutingBadge(routing)
+                                if (routing.isSplit) {
+                                    Text(
+                                        text = routing.summary,
+                                        color = p.text2,
+                                        fontSize = PebbleFont.caption,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 120.dp),
+                                    )
+                                } else if (routing.mode == "remote_same_peer" && routing.targetDeviceLabel.isNotEmpty()) {
+                                    Text(
+                                        text = routing.targetDeviceLabel,
+                                        color = p.text2,
+                                        fontSize = PebbleFont.caption,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 96.dp),
+                                    )
+                                }
+                            } else if (deviceLabel != null) {
+                                Surface(color = p.lilac, shape = CircleShape) {
+                                    Text(
+                                        text = deviceLabel,
+                                        color = p.lilacInk,
+                                        fontSize = PebbleFont.caption,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .widthIn(max = 96.dp)
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                            if (harness.isNotEmpty()) {
+                                Text(
+                                    text = harness,
+                                    color = p.text2,
+                                    fontFamily = MonoFont,
+                                    fontSize = PebbleFont.caption,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 72.dp),
+                                )
+                            }
+                            if (activeTool.isNotEmpty()) {
+                                Text(
+                                    text = activeTool,
+                                    color = pal.accent,
+                                    fontFamily = MonoFont,
+                                    fontSize = PebbleFont.caption,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
+                            Surface(color = bg, shape = CircleShape) {
+                                Text(
+                                    text = taskStatusText(task.status, store),
+                                    color = fg,
+                                    fontSize = PebbleFont.caption,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
                     }
-                    if (activeTool.isNotEmpty()) {
-                        Text(
-                            text = activeTool,
-                            color = pal.accent,
-                            fontFamily = MonoFont,
-                            fontSize = PebbleFont.caption,
-                            maxLines = 1,
-                        )
-                    }
-                    Surface(color = bg, shape = CircleShape) {
-                        Text(
-                            text = taskStatusText(task.status, store),
-                            color = fg,
-                            fontSize = PebbleFont.caption,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
+                    if (isTerminal) {
+                        IconButton(
+                            onClick = { store.dismissedStripTaskIds = store.dismissedStripTaskIds + task.id },
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(p.card)
+                                    .border(0.75.dp, p.s2, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    painter = painterResource(PebbleIcons.Close),
+                                    contentDescription = store.t("close"),
+                                    tint = p.text2,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -487,6 +578,7 @@ internal fun BotTasksBlock(
                                     fontFamily = MonoFont,
                                     fontSize = PebbleFont.caption,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             !task.error.isNullOrEmpty() -> {

@@ -149,6 +149,8 @@ class PebbleStore(context: Context) {
         internal set
     val routines = mutableStateMapOf<String, List<RoutineItem>>()
     val tasks = mutableStateMapOf<String, List<BotTask>>()
+    var dismissedStripTaskIds by mutableStateOf<Set<String>>(emptySet())
+        internal set
     val taskEvents = mutableStateMapOf<String, List<BotTaskEvent>>()
     internal val taskFetchedSeq = mutableMapOf<String, Long>()
     val taskTools = mutableStateMapOf<String, String>()

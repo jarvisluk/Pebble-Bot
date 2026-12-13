@@ -39,6 +39,7 @@ type MessageTurnMeta struct {
 	CacheWriteTokens int
 	ContextTokens    int
 	CacheHitRate     *float64
+	Stage            *StageRef
 }
 
 func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
@@ -210,13 +211,20 @@ func (s *Store) UpdateMessageTurnMeta(msgID string, meta MessageTurnMeta) (ChatM
 	if meta.CacheHitRate != nil {
 		cacheHitRate = *meta.CacheHitRate
 	}
+	stageJSON := ""
+	if meta.Stage != nil {
+		if b, err := json.Marshal(meta.Stage); err == nil {
+			stageJSON = string(b)
+		}
+	}
 	res, err := s.db.Exec(`
 		UPDATE messages
 		SET tools_json = ?, duration_ms = ?, cost_usd = ?, input_tokens = ?, output_tokens = ?,
-		    cache_read_tokens = ?, cache_write_tokens = ?, context_tokens = ?, cache_hit_rate = ?
+		    cache_read_tokens = ?, cache_write_tokens = ?, context_tokens = ?, cache_hit_rate = ?,
+		    stage_json = CASE WHEN ? != '' AND stage_json = '' THEN ? ELSE stage_json END
 		WHERE msg_uid = ?
 	`, toolsJSON, meta.DurationMs, meta.CostUSD, meta.InputTokens, meta.OutputTokens,
-		meta.CacheReadTokens, meta.CacheWriteTokens, meta.ContextTokens, cacheHitRate, msgID)
+		meta.CacheReadTokens, meta.CacheWriteTokens, meta.ContextTokens, cacheHitRate, stageJSON, stageJSON, msgID)
 	if err != nil {
 		return ChatMessage{}, false, err
 	}

@@ -281,6 +281,9 @@ func TestBotTaskDeliveriesWakeReceiptSilentAndHopGuard(t *testing.T) {
 	if len(msgs) != 1 || !strings.HasPrefix(msgs[0].From, "task:") || msgs[0].Text != "result:receipt-job" {
 		t.Fatalf("expected receipt message on timeline, got %+v", msgs)
 	}
+	if msgs[0].Stage == nil || msgs[0].Stage.Kind != "task" || msgs[0].Stage.TaskID != rTask.ID || msgs[0].Stage.Title != "Disk Audit" {
+		t.Fatalf("expected receipt message to carry task stage ref, got %+v", msgs[0].Stage)
+	}
 	if _, ok := store.Get("ops"); ok {
 		t.Fatal("receipt delivery must not wake main session")
 	}
@@ -322,6 +325,9 @@ func TestBotTaskDeliveriesWakeReceiptSilentAndHopGuard(t *testing.T) {
 	}
 	if !woke {
 		t.Fatalf("expected wake delivery to trigger main botLane turn, mainPrompts=%+v", mainPrompts)
+	}
+	if ref := TaskStageRef(*wTask); ref == nil || ref.Kind != "task" || ref.TaskID != wTask.ID || ref.Title != "Wake Job" {
+		t.Fatalf("TaskStageRef(wTask) = %+v", ref)
 	}
 
 	beforeCount := len(mainPrompts)

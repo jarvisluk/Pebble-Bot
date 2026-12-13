@@ -2245,6 +2245,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					CacheWriteTokens: res.Usage.CacheWriteTokens,
 					ContextTokens:    actualContextTokens,
 					CacheHitRate:     cacheHitRate,
+					Stage:            opts.Stage,
 				})
 			}
 
@@ -2317,6 +2318,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 								Role:             "assistant",
 								From:             "bot:" + bot.ID,
 								Text:             finalText,
+								Stage:            opts.Stage,
 								Tools:            tools,
 								DurationMs:       res.DurationMs,
 								CostUSD:          res.Usage.CostUSD,

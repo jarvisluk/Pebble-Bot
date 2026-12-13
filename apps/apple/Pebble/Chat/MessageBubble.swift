@@ -259,6 +259,59 @@ struct MessageBubble: View {
                     if !meta.isEmpty {
                         Text(meta.joined(separator: " · ")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
                     }
+                    if let ref = msg.stage, ref.resolvedKind == .task, let tid = ref.taskId, !tid.isEmpty {
+                        let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!
+                        let liveTask = (hub.tasks[targetBotId] ?? []).first(where: { $0.id == tid })
+                        let statusRaw = liveTask?.status ?? (ref.subtitle ?? "completed")
+                        let vis = taskStatusVisual(statusRaw, palette: p)
+                        let label = (ref.title ?? "").isEmpty ? (liveTask?.displayTitle ?? tid) : ref.title!
+                        Rectangle()
+                            .fill(Color.primary.opacity(p.dark ? 0.10 : 0.08))
+                            .frame(height: 0.5)
+                        Button {
+                            if let liveTask {
+                                router.openTask(botId: targetBotId, task: liveTask)
+                            } else {
+                                router.openStage(botId: targetBotId, ref: ref)
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                BotAvatar(
+                                    id: liveTask.map(subBotAvatarSeed) ?? "\(targetBotId):\(tid)",
+                                    size: 16,
+                                    color: parentBotColorHex(targetBotId, bots: hub.bots),
+                                    busy: isSubBotRunning(statusRaw),
+                                    subBot: true
+                                )
+                                Text(label)
+                                    .font(AppFont.font(.caption, weight: .semibold))
+                                    .foregroundStyle(p.text)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Text(taskStatusText(statusRaw, hub: hub))
+                                    .font(AppFont.font(.caption, weight: .semibold))
+                                    .foregroundStyle(vis.fg)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(vis.bg, in: Capsule())
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Spacer(minLength: 4)
+                                HStack(spacing: 2) {
+                                    Text(hub.t("stageOpenAction"))
+                                    Image(systemName: "chevron.right")
+                                }
+                                .font(AppFont.font(.caption, weight: .medium))
+                                .foregroundStyle(p.text2)
+                                .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .padding(.vertical, 2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .hubCompactPillHitTarget()
+                        }
+                        .buttonStyle(PressStyle())
+                        .accessibilityIdentifier("chat.message.taskFooter")
+                    }
                 }
             }
             .accessibilityIdentifier("chat.message.assistant")
