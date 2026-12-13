@@ -31,6 +31,8 @@ enum StageStateOps {
             return "terminal"
         case .ripple:
             return "point.3.connected.trianglepath.dotted"
+        case .terminal:
+            return "terminal"
         case .browser:
             return "globe"
         case .artifact:
@@ -158,6 +160,22 @@ enum StageStateOps {
         )
     }
 
+    static func terminalTab(session: TerminalSession, defaultTitle: String) -> StageTab {
+        let cleanTitle = session.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return StageTab(
+            id: "terminal:\(session.id)",
+            kind: .terminal,
+            rawKind: StageKind.terminal.rawValue,
+            title: cleanTitle.isEmpty ? defaultTitle : cleanTitle,
+            subtitle: session.target == "local" ? nil : session.target,
+            botId: session.botId,
+            target: session.target,
+            taskId: session.taskId,
+            terminalId: session.id,
+            closable: true
+        )
+    }
+
     static func tab(from ref: StageRef, botId: String? = nil, filesTitle: String, desktopTitle: String, newTabTitle: String) -> StageTab {
         let kind = ref.resolvedKind
         switch kind {
@@ -245,6 +263,27 @@ enum StageStateOps {
                 subtitle: rawSub.isEmpty ? nil : rawSub,
                 botId: botId,
                 rippleId: resolvedRippleId.isEmpty ? nil : resolvedRippleId,
+                closable: ref.closable ?? true
+            )
+        case .terminal:
+            let rawId = (ref.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedTermId: String = {
+                if let tid = ref.terminalId?.trimmingCharacters(in: .whitespacesAndNewlines), !tid.isEmpty { return tid }
+                if rawId.hasPrefix("terminal:") { return String(rawId.dropFirst(9)) }
+                return rawId
+            }()
+            let rawTitle = (ref.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawSub = (ref.subtitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return StageTab(
+                id: rawId.isEmpty ? "terminal:\(resolvedTermId)" : rawId,
+                kind: .terminal,
+                rawKind: ref.kind,
+                title: rawTitle.isEmpty ? L.t("stageTerminalTab") : rawTitle,
+                subtitle: rawSub.isEmpty ? nil : rawSub,
+                botId: botId,
+                target: ref.target ?? "local",
+                taskId: ref.taskId,
+                terminalId: resolvedTermId.isEmpty ? nil : resolvedTermId,
                 closable: ref.closable ?? true
             )
         case .browser, .artifact, .mcpApp:

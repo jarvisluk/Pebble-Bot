@@ -23,6 +23,15 @@ import java.io.File
 
 class PebbleStore(context: Context) {
     internal val appContext = context.applicationContext
+
+    fun showToast(message: String) {
+        if (message.isBlank()) return
+        scope.launch {
+            runCatching {
+                android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     internal val prefs = appContext.getSharedPreferences("pebble_prefs", Context.MODE_PRIVATE)
     private val secureStore = SecureStore(appContext)
     private val scopeExceptionHandler = CoroutineExceptionHandler { _, err ->
@@ -104,6 +113,7 @@ class PebbleStore(context: Context) {
         internal set
     var nodes by mutableStateOf<List<NodeInfo>>(emptyList())
         internal set
+    val terminalsById = mutableStateMapOf<String, TerminalSession>()
     var projects by mutableStateOf<List<ProjectView>>(emptyList())
         internal set
     val projectStatuses = mutableStateMapOf<String, ProjectStatus>()

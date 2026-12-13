@@ -61,6 +61,7 @@ interface ChatMessageListProps {
   questions: PendingQuestion[];
   showContextStats?: boolean;
   liveTurn?: LiveTurnState;
+  canUseTerminal?: boolean;
   lang: ResolvedLang;
   onOpenCreate: () => void;
   onOpenCollab?: (peerId: string) => void;
@@ -108,6 +109,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   questions,
   showContextStats = false,
   liveTurn,
+  canUseTerminal = false,
   lang,
   onOpenCreate,
   onOpenCollab,
@@ -603,6 +605,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                                 __html: renderMarkdownHtml(m.text, t('copy'), {
                                   details: t('mdDetails'),
                                   image: t('mdImage'),
+                                  run: canUseTerminal ? t('terminalRun') : undefined,
                                 }),
                               }}
                             />
@@ -651,6 +654,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                             __html: renderMarkdownHtml(m.text, t('copy'), {
                               details: t('mdDetails'),
                               image: t('mdImage'),
+                              run: canUseTerminal ? t('terminalRun') : undefined,
                             }),
                           }}
                         />
@@ -750,6 +754,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                               __html: renderMarkdownHtml(m.text, t('copy'), {
                                 details: t('mdDetails'),
                                 image: t('mdImage'),
+                                run: canUseTerminal ? t('terminalRun') : undefined,
                               }),
                             }}
                           />

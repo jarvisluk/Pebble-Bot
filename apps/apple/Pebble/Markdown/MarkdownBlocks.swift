@@ -158,18 +158,59 @@ struct MarkdownImageView: View {
     }
 }
 
+private struct RunCodeBlockActionKey: EnvironmentKey {
+    static let defaultValue: ((String) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var runCodeBlock: ((String) -> Void)? {
+        get { self[RunCodeBlockActionKey.self] }
+        set { self[RunCodeBlockActionKey.self] = newValue }
+    }
+}
+
+private let runnableShellLangs: Set<String> = [
+    "bash", "sh", "zsh", "shell", "console", "fish", "powershell", "pwsh", "cmd",
+]
+
+func isRunnableShellLang(_ lang: String) -> Bool {
+    let token = lang.trimmingCharacters(in: .whitespacesAndNewlines)
+        .split(whereSeparator: { $0.isWhitespace })
+        .first
+        .map { String($0).lowercased() } ?? ""
+    return runnableShellLangs.contains(token)
+}
+
 struct CodeCard: View {
     @Environment(\.palette) private var p
+    @Environment(\.runCodeBlock) private var runCodeBlock
     var lang: String
     var code: String
     @State private var copied = false
     @State private var copyFeedbackSeq = 0
+    @State private var runFeedbackSeq = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
+            HStack(spacing: 4) {
                 Text(lang.isEmpty ? "code" : lang).font(AppFont.font(.caption)).foregroundStyle(p.mute)
                 Spacer()
+                if let runCodeBlock, isRunnableShellLang(lang) {
+                    Button {
+                        runFeedbackSeq += 1
+                        runCodeBlock(code)
+                    } label: {
+                        Text(L.t("terminalRun"))
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .foregroundStyle(p.text2)
+                            .padding(.horizontal, 8)
+                            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.vertical, platformIsTouch ? -8 : -4)
+                    .sensoryFeedback(.impact(flexibility: .soft), trigger: runFeedbackSeq)
+                }
                 Button {
                     copyToClipboard(code)
                     copyFeedbackSeq += 1

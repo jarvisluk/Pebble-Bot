@@ -645,29 +645,54 @@ fun ChatScreen(
             } else {
                 112.dp
             }
-            ChatMessageList(
-                store = store,
-                botId = botId,
-                bot = bot,
-                index = index,
-                botName = botName,
-                pal = pal,
-                inDesktopSidebar = inDesktopSidebar,
-                compact = compact,
-                listState = listState,
-                timelineEntries = timelineEntries,
-                botApprovals = botApprovals,
-                botQuestions = botQuestions,
-                sendErr = sendErr,
-                isEmptyMessages = timelineEntries.isEmpty(),
-                onCollabClick = { if (it.isNotEmpty()) collabPeerId = it },
-                onPreviewMedia = { previewMedia = it },
-                onOpenStageRef = { ref -> onOpenStageRef(botId, ref) },
-                highlightEntryId = flashEntryId,
-                highlightAlpha = { flashAlpha.value },
-                bottomContentPadding = bottomPad,
-                onLayoutSettled = { layoutSettledSeq += 1 },
-            )
+            androidx.compose.runtime.CompositionLocalProvider(
+                LocalRunCodeBlock provides if (store.supports("stage.terminal")) {
+                    { code ->
+                        scope.launch {
+                            try {
+                                val term = store.api.runTerminalCommand(botId, code)
+                                store.terminalsById[term.id] = term
+                                onOpenStageRef(
+                                    botId,
+                                    StageRef(
+                                        id = "terminal:${term.id}",
+                                        kind = "terminal",
+                                        title = term.title.ifBlank { store.t("stageTerminalTab") },
+                                        target = term.target,
+                                        terminalId = term.id,
+                                    ),
+                                )
+                            } catch (e: Exception) {
+                                store.showToast(ai.pebble.android.data.errText(e, store.t("terminalCreateFailed")))
+                            }
+                        }
+                    }
+                } else null
+            ) {
+                ChatMessageList(
+                    store = store,
+                    botId = botId,
+                    bot = bot,
+                    index = index,
+                    botName = botName,
+                    pal = pal,
+                    inDesktopSidebar = inDesktopSidebar,
+                    compact = compact,
+                    listState = listState,
+                    timelineEntries = timelineEntries,
+                    botApprovals = botApprovals,
+                    botQuestions = botQuestions,
+                    sendErr = sendErr,
+                    isEmptyMessages = timelineEntries.isEmpty(),
+                    onCollabClick = { if (it.isNotEmpty()) collabPeerId = it },
+                    onPreviewMedia = { previewMedia = it },
+                    onOpenStageRef = { ref -> onOpenStageRef(botId, ref) },
+                    highlightEntryId = flashEntryId,
+                    highlightAlpha = { flashAlpha.value },
+                    bottomContentPadding = bottomPad,
+                    onLayoutSettled = { layoutSettledSeq += 1 },
+                )
+            }
 
             ChatComposer(
                 store = store,

@@ -160,6 +160,12 @@ struct DesktopView: View {
                                     router.selectStageTab(botId: resolvedBotId, tabId: tabId, newTabTitle: hub.t("stageNewTab"))
                                 },
                                 onClose: { tabId in
+                                    if let closing = stageState.tabs.first(where: { $0.id == tabId }),
+                                       closing.kind == .terminal,
+                                       let termId = closing.terminalId ?? (closing.id.hasPrefix("terminal:") ? String(closing.id.dropFirst(9)) : nil),
+                                       !termId.isEmpty {
+                                        hub.deleteTerminalSession(termId: termId)
+                                    }
                                     router.closeStageTab(botId: resolvedBotId, tabId: tabId, newTabTitle: hub.t("stageNewTab"))
                                 },
                                 onNewTab: {
@@ -324,6 +330,14 @@ struct DesktopView: View {
                 .allowsHitTesting(activeTab.kind == .desktop)
             }
 
+            ForEach(stageState.tabs.filter { $0.kind == .terminal }) { termTab in
+                if let termId = termTab.terminalId ?? (termTab.id.hasPrefix("terminal:") ? String(termTab.id.dropFirst(9)) : nil), !termId.isEmpty {
+                    StageTerminalView(terminalId: termId, isActive: activeTab.id == termTab.id)
+                        .opacity(activeTab.id == termTab.id ? 1 : 0)
+                        .allowsHitTesting(activeTab.id == termTab.id)
+                }
+            }
+
             if activeTab.kind == .desktopGrid {
                 StageDesktopGridView(
                     isActive: activeTab.kind == .desktopGrid,
@@ -340,7 +354,19 @@ struct DesktopView: View {
                 StageNewTabView(
                     botId: resolvedBotId,
                     canUseFiles: hub.supports("stage.files"),
+                    canUseTerminal: hub.supports("stage.terminal"),
                     inWideStage: isWide,
+                    onOpenTerminal: {
+                        Task {
+                            do {
+                                let term = try await hub.createTerminalSession(botId: resolvedBotId)
+                                let tab = StageStateOps.terminalTab(session: term, defaultTitle: hub.t("stageTerminalTab"))
+                                router.openStage(botId: resolvedBotId, tab: tab, replaceNew: true)
+                            } catch {
+                                hub.showToast(errText(error, hub.t("terminalCreateFailed")))
+                            }
+                        }
+                    },
                     onOpenFiles: {
                         let tab = StageStateOps.filesTab(title: hub.t("stageFilesTab"))
                         router.openStage(botId: resolvedBotId, tab: tab, replaceNew: true)
@@ -409,7 +435,7 @@ struct DesktopView: View {
                     inWideStage: isWide
                 )
                 .id("ripple:\(resolvedBotId):\(rid)")
-            } else if activeTab.kind != .desktop {
+            } else if activeTab.kind != .desktop && activeTab.kind != .terminal {
                 ContentUnavailableView(
                     activeTab.title,
                     systemImage: StageStateOps.symbolName(for: activeTab.kind, rawKind: activeTab.rawKind),

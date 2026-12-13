@@ -1825,6 +1825,7 @@ enum class StageKind(val raw: String) {
     DESKTOP_GRID("desktop_grid"),
     TASK("task"),
     RIPPLE("ripple"),
+    TERMINAL("terminal"),
     BROWSER("browser"),
     ARTIFACT("artifact"),
     MCP_APP("mcp_app");
@@ -1852,6 +1853,7 @@ data class StageRef(
     val target: String? = null,
     val taskId: String? = null,
     val rippleId: String? = null,
+    val terminalId: String? = null,
     val closable: Boolean? = null,
     val createdAt: String? = null,
 ) {
@@ -1871,6 +1873,7 @@ data class StageRef(
                 StageKind.DESKTOP_GRID -> "desktop_grid"
                 StageKind.TASK -> "task:${taskId.orEmpty().ifEmpty { "default" }}"
                 StageKind.RIPPLE -> "ripple:${rippleId.orEmpty().ifEmpty { "default" }}"
+                StageKind.TERMINAL -> "terminal:${terminalId.orEmpty().ifEmpty { "default" }}"
                 StageKind.NEW -> "new"
                 StageKind.BROWSER -> "browser:${url.orEmpty().ifEmpty { "default" }}"
                 StageKind.ARTIFACT -> "artifact:${path.orEmpty().ifEmpty { title.orEmpty().ifEmpty { "default" } }}"
@@ -1892,10 +1895,48 @@ data class StageTab(
     val target: String? = null,
     val taskId: String? = null,
     val rippleId: String? = null,
+    val terminalId: String? = null,
     val closable: Boolean = true,
 ) {
     val isDesktop: Boolean get() = kind == StageKind.DESKTOP
 }
+
+@Serializable
+data class TerminalSession(
+    val id: String = "",
+    val botId: String = "",
+    val taskId: String? = null,
+    val title: String = "",
+    val target: String = "local",
+    val cwd: String = "",
+    val shell: String = "",
+    val status: String = "running",
+    val exitCode: Int? = null,
+    val cols: Int = 80,
+    val rows: Int = 24,
+    val createdAt: String = "",
+    val lastActivityAt: String = "",
+)
+
+@Serializable
+data class TerminalSessionEnvelope(
+    val terminal: TerminalSession = TerminalSession(),
+)
+
+@Serializable
+data class TerminalListResponse(
+    val terminals: List<TerminalSession>? = null,
+)
+
+@Serializable
+data class HandbackTerminalResponse(
+    val terminalId: String = "",
+    val botId: String = "",
+    val taskId: String? = null,
+    val lineCount: Int = 0,
+    val truncated: Boolean? = null,
+    val wokeBot: Boolean = false,
+)
 
 @Serializable
 data class WorkspaceFileEntry(

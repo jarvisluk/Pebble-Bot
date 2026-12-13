@@ -1153,6 +1153,9 @@ struct RootView: View {
                 router.consumePendingBotIfAvailable(bots: hub.bots)
             }
         }
+        .overlay(alignment: .bottom) {
+            HubToastOverlay(message: hub.toastMessage, palette: palette)
+        }
     }
 
     #if os(iOS)
@@ -1178,6 +1181,30 @@ struct RootView: View {
             hub.langPref = lang
         }
         applyDeepLinkAction(pending.action, hub: hub, router: router, compact: compact)
+    }
+}
+
+private struct HubToastOverlay: View {
+    let message: String
+    let palette: Palette
+
+    var body: some View {
+        Group {
+            if !message.isEmpty {
+                Text(message)
+                    .font(AppFont.font(.caption, weight: .medium))
+                    .foregroundStyle(palette.text)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(palette.card, in: Capsule())
+                    .overlay(Capsule().stroke(palette.s2, lineWidth: 1))
+                    .shadow(color: Color.black.opacity(0.18), radius: 8, y: 2)
+                    .padding(.bottom, 20)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(.easeOut(duration: 0.16), value: message)
     }
 }
 
@@ -1429,6 +1456,20 @@ private func openStageDeepLink(
             ?? hub.bots.first(where: { $0.id == botId })?.desktopTarget.flatMap { $0.isEmpty ? nil : $0 }
             ?? (hub.activeDesktopTarget.target.isEmpty ? "local" : hub.activeDesktopTarget.target)
         router.openDesktop(toTarget, botId: botId)
+    case "terminal":
+        Task {
+            do {
+                let list = try await hub.listBotTerminals(botId: botId)
+                let term: TerminalSession
+                if let running = list.first(where: { $0.status == "running" }) ?? list.first {
+                    term = running
+                } else {
+                    term = try await hub.createTerminalSession(botId: botId)
+                }
+                let tab = StageStateOps.terminalTab(session: term, defaultTitle: L.t("stageTerminalTab"))
+                router.openStage(botId: botId, tab: tab, replaceNew: false)
+            } catch {}
+        }
     case "new":
         if let existingNew = router.botStages[botId]?.tabs.first(where: { $0.kind == .new }) {
             router.openStage(botId: botId, tab: existingNew, replaceNew: false)

@@ -206,7 +206,8 @@ By default (`PEBBLE_MCP_TOOLSET=core`, when unset), `tools/list` exposes **11 co
   - `pebble memory reindex`
   - `pebble memory embed <status|install|cancel|uninstall|stop> [--model embeddinggemma-300m|qwen3-embedding-0.6b] [--mirror <url>] [--activate=true|false] [--remove-runtime]`
 - **Stage**:
-  - `pebble stage open --kind <file|files|desktop|task|ripple|browser|artifact|mcp-app> [--path <p>] [--task-id <id>] [--ripple-id <id>] [--title <t>] [--subtitle <s>] [--url <u>] [--target <t>] [--auto-open]`
+  - `pebble stage open --kind <file|files|desktop|task|ripple|terminal|browser|artifact|mcp-app> [--path <p>] [--task-id <id>] [--ripple-id <id>] [--title <t>] [--subtitle <s>] [--url <u>] [--target <t>] [--auto-open]`
+  - `pebble terminal list [--bot <id>]` · `pebble terminal read <termId> [--tail N]`
 - **Interactive Cards**:
   - `pebble card send --title <t> [--kind settings|confirm|choice|config|info] [--badge <b>] [--description <d>] [--settings-json <json>] [--options-json <json>] [--actions-json <json>] [--continue-prompt <p>]`
 - **Tasks (Background Workers & Approvals)**:

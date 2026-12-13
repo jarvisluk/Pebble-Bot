@@ -484,6 +484,7 @@ class PebbleRouter {
         taskForBot: (botId: String, taskId: String?) -> BotTask? = { _, _ -> null },
         rippleForBot: (botId: String, rippleId: String?) -> Ripple? = { _, _ -> null },
         desktopTargetForBot: (String) -> String? = { null },
+        onOpenTerminal: ((botId: String) -> Unit)? = null,
     ): Boolean {
         when (action) {
             is DeepLinkAction.Bot -> {
@@ -549,6 +550,9 @@ class PebbleRouter {
                             "desktop" -> {
                                 val target = desktopTargetForBot(action.botId)?.trim()?.ifEmpty { null } ?: "local"
                                 openDesktop(target = target, botId = action.botId)
+                            }
+                            "terminal" -> {
+                                onOpenTerminal?.invoke(action.botId)
                             }
                             "new" -> {
                                 val existingNew = botStages[action.botId]?.tabs?.firstOrNull { it.kind == StageKind.NEW }
@@ -678,6 +682,22 @@ internal fun dispatchConnectedDeepLink(
                     },
                     desktopTargetForBot = { botId ->
                         store.bots.firstOrNull { it.id == botId }?.desktopTarget
+                    },
+                    onOpenTerminal = { botId ->
+                        store.scope.launch {
+                            runCatching {
+                                val list = store.api.listTerminals(botId)
+                                val term = list.firstOrNull { it.status == "running" }
+                                    ?: list.firstOrNull()
+                                    ?: store.api.createTerminal(botId)
+                                store.terminalsById[term.id] = term
+                                router.openStage(
+                                    botId = botId,
+                                    tab = StageStateOps.terminalTab(term, store.t("stageTerminalTab")),
+                                    replaceNew = false,
+                                )
+                            }
+                        }
                     },
                 )
             }

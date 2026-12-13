@@ -644,6 +644,20 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 	if cp == "/api/approvals" && method == http.MethodGet {
 		return true
 	}
+	if method == http.MethodGet {
+		if strings.HasPrefix(cp, "/api/bots/") {
+			parts := strings.Split(strings.TrimPrefix(cp, "/api/bots/"), "/")
+			if len(parts) == 2 && isSingleSegment(parts[0]) && parts[1] == "terminals" {
+				return true
+			}
+		}
+		if strings.HasPrefix(cp, "/api/terminals/") {
+			parts := strings.Split(strings.TrimPrefix(cp, "/api/terminals/"), "/")
+			if len(parts) == 2 && isSingleSegment(parts[0]) && parts[1] == "output" {
+				return true
+			}
+		}
+	}
 	if strings.HasPrefix(cp, "/api/approvals/") && method == http.MethodPost {
 		parts := strings.Split(strings.TrimPrefix(cp, "/api/approvals/"), "/")
 		if len(parts) == 2 && isSingleSegment(parts[0]) && parts[1] == "reply" {

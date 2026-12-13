@@ -47,7 +47,9 @@ internal fun StageNewTabView(
     store: PebbleStore,
     botId: String,
     canUseFiles: Boolean,
+    canUseTerminal: Boolean = false,
     inWideStage: Boolean,
+    onOpenTerminal: (() -> Unit)? = null,
     onOpenFiles: () -> Unit,
     onOpenAllScreens: () -> Unit,
     onOpenDesktop: (target: String?, label: String?) -> Unit,
@@ -87,6 +89,16 @@ internal fun StageNewTabView(
                         text = store.t("stageNewTabSubtitle"),
                         color = p.text2,
                         fontSize = PebbleFont.body,
+                    )
+                }
+
+                if (canUseTerminal && onOpenTerminal != null) {
+                    StageLauncherCard(
+                        icon = PebbleIcons.Code,
+                        title = store.t("stageTerminalTab"),
+                        description = store.t("stageTerminalTabDesc"),
+                        inWideStage = inWideStage,
+                        onClick = onOpenTerminal,
                     )
                 }
 

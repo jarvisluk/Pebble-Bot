@@ -2424,6 +2424,7 @@ enum StageKind: String, Codable, Hashable {
     case desktopGrid = "desktop_grid"
     case task
     case ripple
+    case terminal
     case browser
     case artifact
     case mcpApp = "mcp-app"
@@ -2445,6 +2446,7 @@ struct StageRef: Codable, Hashable, Identifiable {
     var target: String?
     var taskId: String?
     var rippleId: String?
+    var terminalId: String?
     var closable: Bool?
     var createdAt: String?
 
@@ -2454,6 +2456,7 @@ struct StageRef: Codable, Hashable, Identifiable {
         if let target, !target.isEmpty { return "\(kind):\(target)" }
         if let taskId, !taskId.isEmpty { return "\(kind):\(taskId)" }
         if let rippleId, !rippleId.isEmpty { return "\(kind):\(rippleId)" }
+        if let terminalId, !terminalId.isEmpty { return "\(kind):\(terminalId)" }
         return kind
     }
 
@@ -2476,6 +2479,7 @@ struct StageTab: Identifiable, Hashable {
     var target: String?
     var taskId: String?
     var rippleId: String?
+    var terminalId: String?
     var closable: Bool = true
 }
 
@@ -2491,9 +2495,43 @@ struct StageOpenEvent: Decodable, Equatable {
     var target: String?
     var taskId: String?
     var rippleId: String?
+    var terminalId: String?
     var closable: Bool?
     var autoOpen: Bool?
     var createdAt: String?
+}
+
+struct TerminalSession: Codable, Hashable, Identifiable {
+    var id: String
+    var botId: String
+    var taskId: String?
+    var title: String
+    var target: String
+    var cwd: String
+    var shell: String
+    var status: String
+    var exitCode: Int?
+    var cols: Int
+    var rows: Int
+    var createdAt: String
+    var lastActivityAt: String
+}
+
+struct TerminalSessionEnvelope: Decodable {
+    var terminal: TerminalSession
+}
+
+struct TerminalListResponse: Decodable {
+    var terminals: [TerminalSession]?
+}
+
+struct HandbackTerminalResponse: Decodable {
+    var terminalId: String
+    var botId: String
+    var taskId: String?
+    var lineCount: Int
+    var truncated: Bool?
+    var wokeBot: Bool
 }
 
 struct PendingChatInsert: Equatable {
