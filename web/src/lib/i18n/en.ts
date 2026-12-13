@@ -703,6 +703,7 @@ export const en: Record<string, string> = {
   mentionAgent: 'Agent',
   mentionBot: 'Bot',
   mentionFile: 'File',
+  meshActiveBots: 'Active Bots',
   meshAutoScheduleGroup: 'Auto-Schedule Order',
   meshBatteryBadge: 'Battery',
   meshCapabilitiesSection: 'Capabilities & Harnesses',

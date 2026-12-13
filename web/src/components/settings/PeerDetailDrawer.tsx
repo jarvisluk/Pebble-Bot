@@ -202,7 +202,7 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
 
           {bots.length > 0 && (
             <div className="dev-drawer-sec">
-              <div className="dev-drawer-lbl">{t('devicesActiveBots')}</div>
+              <div className="dev-drawer-lbl">{t('meshActiveBots')}</div>
               <div className="dev-drawer-pills">
                 {bots.map((b) => (
                   <span key={b.id} className="mp">

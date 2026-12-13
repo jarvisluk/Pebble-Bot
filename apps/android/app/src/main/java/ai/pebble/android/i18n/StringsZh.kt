@@ -642,6 +642,7 @@ internal val zhStrings: Map<String, String> = mapOf(
     "mentionAgent" to "Agent",
     "mentionBot" to "Bot",
     "mentionFile" to "文件",
+    "meshActiveBots" to "运行中的 Bot",
     "meshAutoScheduleGroup" to "自动调度顺位",
     "meshBatteryBadge" to "电池供电",
     "meshCapabilitiesSection" to "能力与 AI 工具",

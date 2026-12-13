@@ -39,6 +39,20 @@ extension HubStore {
     }
 
     @discardableResult
+    func updateDesktopSharing(allowPeerView: Bool? = nil, allowPeerControl: Bool? = nil) async throws -> SettingsData {
+        var deskBody: [String: Any] = [:]
+        if let allowPeerView {
+            deskBody["allowPeerView"] = allowPeerView
+        }
+        if let allowPeerControl {
+            deskBody["allowPeerControl"] = allowPeerControl
+        }
+        let updated: SettingsData = try await callAPI("/api/settings", method: "PUT", body: ["desktop": deskBody])
+        settings = updated
+        return updated
+    }
+
+    @discardableResult
     func loadModels(_ harness: String, force: Bool = false) async throws -> [String] {
         guard !harness.isEmpty else { return [] }
         if !force, let cached = models[harness], !cached.isEmpty {

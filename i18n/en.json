@@ -1076,6 +1076,7 @@
     "desktopSharingReadOnlyHint": "Change sharing permissions on this device's own Pebble settings.",
     "desktopSharingSaved": "Desktop sharing settings saved",
     "desktopSharingTitle": "Desktop Sharing",
+    "meshActiveBots": "Active Bots",
     "meshAutoScheduleGroup": "Auto-Schedule Order",
     "meshBatteryBadge": "Battery",
     "meshCapabilitiesSection": "Capabilities & Harnesses",

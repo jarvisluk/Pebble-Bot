@@ -642,6 +642,7 @@ internal val enStrings: Map<String, String> = mapOf(
     "mentionAgent" to "Agent",
     "mentionBot" to "Bot",
     "mentionFile" to "File",
+    "meshActiveBots" to "Active Bots",
     "meshAutoScheduleGroup" to "Auto-Schedule Order",
     "meshBatteryBadge" to "Battery",
     "meshCapabilitiesSection" to "Capabilities & Harnesses",

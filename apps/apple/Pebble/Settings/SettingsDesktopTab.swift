@@ -12,6 +12,11 @@ struct SettingsDesktopTab: View {
     @State private var deskPerms: [DesktopPermissionItem] = []
     @State private var deskPermsLoading = false
     @State private var permBusyId = ""
+    @State private var selectedIsSelf = true
+    @State private var allowPeerView = true
+    @State private var allowPeerControl = true
+    @State private var sharingBusy = false
+    @State private var permBannerMsg = ""
 
     @State private var deskHarness = ""
     @State private var deskModel = ""
@@ -23,13 +28,28 @@ struct SettingsDesktopTab: View {
         hub.desktopTargets.filter { $0.virtual != true }
     }
 
+    private func targetDisplayLabel(_ tr: DesktopTarget) -> String {
+        if tr.isSelf == true || tr.id == "local" {
+            let n = (tr.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if n.isEmpty || n == hub.t("localDesktopName") || n == "This Device" {
+                return hub.t("localDesktopName")
+            }
+            return hub.t("desktopDeviceThisDevice", ["name": n])
+        }
+        let n = (tr.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return n.isEmpty ? tr.id : n
+    }
+
+    private var selectedTargetObj: DesktopTarget? {
+        nonVirtualTargets.first { $0.id == permTarget }
+    }
+
     private var targetOptions: [(String, String)] {
         if nonVirtualTargets.isEmpty {
             return [("local", hub.t("localDesktopName"))]
         }
         return nonVirtualTargets.map { tr in
-            let lbl = tr.id == "local" ? hub.t("localDesktopName") : ((tr.name ?? "").isEmpty ? tr.id : tr.name!)
-            return (tr.id, lbl)
+            (tr.id, targetDisplayLabel(tr))
         }
     }
 
@@ -50,6 +70,7 @@ struct SettingsDesktopTab: View {
 
     var body: some View {
         desktopPermissionsSection
+        desktopSharingSection
         desktopWorkerSection
             .task(id: hub.isConnected) {
                 guard hub.isConnected else { return }
@@ -59,7 +80,7 @@ struct SettingsDesktopTab: View {
                     permTarget = targetOptions.first?.0 ?? "local"
                 }
                 syncWorker()
-                await loadPerms(for: permTarget)
+                await loadTargetDetails(for: permTarget)
             }
             .onAppear {
                 syncWorker()
@@ -90,11 +111,19 @@ struct SettingsDesktopTab: View {
                         set: { next in
                             guard next != permTarget else { return }
                             permTarget = next
-                            Task { await loadPerms(for: next) }
+                            Task { await loadTargetDetails(for: next) }
                         }
                     ),
                     options: targetOptions
                 )
+            } else if let sole = targetOptions.first {
+                LabeledContent(hub.t("deskPermTarget"), value: sole.1)
+            }
+
+            if !permBannerMsg.isEmpty {
+                Text(permBannerMsg)
+                    .font(AppFont.font(.secondary))
+                    .foregroundStyle(p.danger)
             }
 
             if deskPerms.isEmpty {
@@ -151,17 +180,74 @@ struct SettingsDesktopTab: View {
             HStack {
                 Text(hub.t("deskPermsTitle"))
                 Spacer()
-                Button { Task { await loadPerms(for: permTarget) } } label: {
+                Button { Task { await loadTargetDetails(for: permTarget) } } label: {
                     Image(systemName: "arrow.clockwise")
                         .hubTouchTarget()
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(hub.t("refresh"))
-        .help(hub.t("refresh"))
+                .help(hub.t("refresh"))
                 .disabled(deskPermsLoading)
             }
         } footer: {
             Text(hub.t("deskPermsDesc"))
+        }
+    }
+
+    private var desktopSharingSection: some View {
+        let isSelf = selectedTargetObj?.isSelf ?? (permTarget == "local" && selectedIsSelf)
+        let curView = isSelf
+            ? (hub.settings?.desktop?.allowPeerView ?? allowPeerView)
+            : (selectedTargetObj?.allowPeerView ?? allowPeerView)
+        let curControl = isSelf
+            ? (hub.settings?.desktop?.allowPeerControl ?? allowPeerControl)
+            : (selectedTargetObj?.allowPeerControl ?? allowPeerControl)
+
+        return Section {
+            if isSelf {
+                Toggle(
+                    hub.t("desktopAllowPeerView"),
+                    isOn: Binding(
+                        get: { curView },
+                        set: { next in
+                            Task { await updateSharing(allowPeerView: next, allowPeerControl: next ? nil : false) }
+                        }
+                    )
+                )
+                .disabled(sharingBusy)
+
+                Toggle(
+                    hub.t("desktopAllowPeerControl"),
+                    isOn: Binding(
+                        get: { curControl },
+                        set: { next in
+                            Task { await updateSharing(allowPeerView: next ? true : nil, allowPeerControl: next) }
+                        }
+                    )
+                )
+                .disabled(sharingBusy)
+            } else {
+                LabeledContent(hub.t("desktopAllowPeerView")) {
+                    Tag(
+                        text: curView ? hub.t("desktopSharingAllowed") : hub.t("desktopSharingBlocked"),
+                        bg: curView ? p.sage : p.s1,
+                        fg: curView ? p.sageInk : p.mute
+                    )
+                }
+                LabeledContent(hub.t("desktopAllowPeerControl")) {
+                    Tag(
+                        text: curControl ? hub.t("desktopSharingAllowed") : hub.t("desktopSharingBlocked"),
+                        bg: curControl ? p.sage : p.s1,
+                        fg: curControl ? p.sageInk : p.mute
+                    )
+                }
+            }
+        } header: {
+            Text(hub.t("desktopSharingTitle"))
+        } footer: {
+            if !isSelf {
+                Text(hub.t("desktopSharingReadOnlyHint"))
+            }
         }
     }
 
@@ -285,11 +371,56 @@ struct SettingsDesktopTab: View {
         }
     }
 
-    private func loadPerms(for target: String) async {
+    private func loadTargetDetails(for target: String) async {
         deskPermsLoading = true
+        permBannerMsg = ""
         defer { deskPermsLoading = false }
-        if let resp = try? await hub.fetchDesktopPermissions(target) {
+
+        do {
+            let st = try await hub.fetchDesktopState(target)
+            selectedIsSelf = st.isSelf ?? (target == "local")
+            allowPeerView = st.allowPeerView ?? true
+            allowPeerControl = st.allowPeerControl ?? allowPeerView
+        } catch let hubErr as HubError {
+            if hubErr.code == "peer_view_disabled" {
+                selectedIsSelf = false
+                allowPeerView = false
+                allowPeerControl = false
+            }
+        } catch {}
+
+        do {
+            let resp = try await hub.fetchDesktopPermissions(target)
             deskPerms = resp.items ?? []
+        } catch let hubErr as HubError {
+            deskPerms = []
+            if hubErr.code == "peer_view_disabled" {
+                permBannerMsg = hub.t("desktopPeerViewDisabled")
+            } else {
+                permBannerMsg = hubErr.message
+            }
+        } catch {
+            deskPerms = []
+            permBannerMsg = errText(error, hub.t("opFailed"))
+        }
+    }
+
+    private func updateSharing(allowPeerView nextView: Bool?, allowPeerControl nextControl: Bool?) async {
+        guard !sharingBusy else { return }
+        sharingBusy = true
+        defer { sharingBusy = false }
+        error = ""
+        saved = ""
+        do {
+            let updated = try await hub.updateDesktopSharing(allowPeerView: nextView, allowPeerControl: nextControl)
+            if let d = updated.desktop {
+                allowPeerView = d.allowPeerView
+                allowPeerControl = d.allowPeerControl
+            }
+            saveFeedbackSeq += 1
+            saved = hub.t("desktopSharingSaved")
+        } catch {
+            self.error = errText(error, hub.t("saveFailed"))
         }
     }
 

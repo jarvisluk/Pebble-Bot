@@ -881,6 +881,11 @@ struct MeshStatus: Codable, Equatable, Hashable {
     }
 }
 
+struct DesktopSharingSettings: Codable, Equatable, Hashable {
+    var allowPeerView: Bool
+    var allowPeerControl: Bool
+}
+
 struct SettingsData: Codable {
     var onboarding: OnboardingInfo?
     var desktopHarness: String?
@@ -894,6 +899,7 @@ struct SettingsData: Codable {
     var memory: MemoryConfig?
     var sessionContext: SessionContextConfig?
     var node: NodeSettingsSnapshot? = nil
+    var desktop: DesktopSharingSettings? = nil
     var mesh: MeshStatus? = nil
 }
 
@@ -1035,6 +1041,7 @@ struct DesktopTarget: Codable, Identifiable, Hashable {
     var canonicalId: String?
     var name: String?
     var local: Bool?
+    var isSelf: Bool? = nil
     var selfControl: Bool? = nil
     var hostId: String?
     var slot: String?
@@ -1043,6 +1050,8 @@ struct DesktopTarget: Codable, Identifiable, Hashable {
     var supported: Bool?
     var virtual: Bool?
     var virtualSupported: Bool?
+    var allowPeerView: Bool? = nil
+    var allowPeerControl: Bool? = nil
     var protocolVersion: Int?
     var outdated: Bool?
     var powerState: String?
@@ -1066,6 +1075,10 @@ struct DesktopStatus: Codable {
 }
 
 struct DesktopState: Codable {
+    var target: String? = nil
+    var isSelf: Bool? = nil
+    var allowPeerView: Bool? = nil
+    var allowPeerControl: Bool? = nil
     var screen: ScreenState?
     var takeovers: [TakeoverRequest]?
     var status: DesktopStatus?
@@ -1852,6 +1865,49 @@ struct SyncConflictsResp: Decodable {
     var items: [SyncConflictDetail]?
 }
 
+struct MeshPeerItem: Decodable, Identifiable, Hashable {
+    var id: String
+    var name: String
+    var isSelf: Bool
+    var online: Bool
+    var os: String?
+    var arch: String?
+    var version: String? = nil
+    var commit: String? = nil
+    var installKind: String? = nil
+    var minPeerVersion: String? = nil
+    var updateState: String? = nil
+    var selfBundleSupported: Bool? = nil
+    var compatStatus: String? = nil
+    var compatReason: String? = nil
+    var requiredVersion: String? = nil
+    var scheduleMode: String
+    var scheduleRank: Int
+    var priorityTier: String? = nil
+    var priorityWeight: Int? = nil
+    var onBattery: Bool? = nil
+    var activeTaskCount: Int? = nil
+    var rttMs: Int? = nil
+    var allowPeerView: Bool? = nil
+    var allowPeerControl: Bool? = nil
+    var desktopTarget: String? = nil
+    var sourceKind: String? = nil
+    var canRemove: Bool? = nil
+    var workspaces: [NodeWorkspace]? = nil
+    var harnesses: [String]? = nil
+    var permissions: [String]? = nil
+    var maxPermissionMode: String? = nil
+    var activeBots: [ClusterBotBadge]? = nil
+    var lastSyncAt: String? = nil
+}
+
+struct MeshDeviceScheduleResp: Decodable {
+    var ok: Bool?
+    var deviceOrder: [String]
+    var onDemandDevices: [String]
+    var updatedAt: String?
+}
+
 struct ClusterStatus: Decodable, Equatable {
     var selfHostId: String
     var activeHostId: String
@@ -1863,6 +1919,10 @@ struct ClusterStatus: Decodable, Equatable {
     var offline: Bool?
     var hosts: [ClusterHostView]
     var nodes: [ClusterNodeView]
+    var peers: [MeshPeerItem]? = nil
+    var deviceOrder: [String]? = nil
+    var onDemandDevices: [String]? = nil
+    var deviceOrderUpdatedAt: String? = nil
     var mobileClients: [ClusterMobileView]
     var conflicts: [SyncConflictDetail]?
     var lastMergeSummary: String?

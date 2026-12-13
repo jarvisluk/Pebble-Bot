@@ -443,7 +443,7 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
   const summaryStatus = meshInfo?.enabled
     ? t('meshEncryptedLabel')
     : status.offline
-      ? t('devicesOfflineBanner')
+      ? t('devicesRunningOffline')
       : t('online');
 
   return (
@@ -477,7 +477,7 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
                 className="mp bad"
                 onClick={() => setConflictOpen(true)}
               >
-                {t('devicesConflictBadge', { n: unresolvedCount })}
+                {t('devicesConflictBanner', { n: unresolvedCount })}
               </button>
             )}
           </div>
@@ -509,7 +509,7 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
             {status.offline && (
               <div className="dev-state-row">
                 <span className="dev-state-dot busy" />
-                <span>{t('devicesOfflineBanner')}</span>
+                <span>{t('devicesRunningOffline')}</span>
               </div>
             )}
             {incompatibleCount > 0 && (
@@ -527,7 +527,7 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
                   className="mp"
                   onClick={() => setConflictOpen(true)}
                 >
-                  {t('devicesResolveConflict')}
+                  {t('devicesViewConflict')}
                 </button>
               </div>
             )}
@@ -541,7 +541,7 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
           </div>
           <div className="mesh-dev-list" role="list">
             {autoPeers.length === 0 ? (
-              <div className="dev-matrix-empty">{t('devicesNoRemoteNodes')}</div>
+              <div className="dev-matrix-empty">{t('noRemoteNodes')}</div>
             ) : (
               autoPeers.map((peer, idx) => {
                 const isSelected = selectedPeerId === peer.id;

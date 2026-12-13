@@ -703,6 +703,7 @@ export const zhCN: Record<string, string> = {
   mentionAgent: 'Agent',
   mentionBot: 'Bot',
   mentionFile: '文件',
+  meshActiveBots: '运行中的 Bot',
   meshAutoScheduleGroup: '自动调度顺位',
   meshBatteryBadge: '电池供电',
   meshCapabilitiesSection: '能力与 AI 工具',
