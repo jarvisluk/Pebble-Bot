@@ -123,6 +123,7 @@ interface ChatViewProps {
   onOpenCreate: () => void;
   onSelectBot?: (id: string) => void;
   onCloseDesktopChat?: () => void;
+  onBackFromDesktop?: () => void;
   onSendMessage: (text: string, mediaIds?: string[], mode?: 'steer' | 'queue') => Promise<boolean | void>;
   onInterrupt: () => Promise<void>;
 }
@@ -184,6 +185,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onOpenCreate,
   onSelectBot,
   onCloseDesktopChat,
+  onBackFromDesktop,
   onSendMessage,
   onInterrupt,
 }) => {
@@ -838,6 +840,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         onOpenDetail={onOpenDetail}
         onSelectBot={onSelectBot}
         onCloseDesktopChat={onCloseDesktopChat}
+        onBackFromDesktop={onBackFromDesktop}
         searchOpen={searchOpen}
         onToggleSearch={canSearch ? (searchOpen ? closeSearch : openSearch) : undefined}
       />

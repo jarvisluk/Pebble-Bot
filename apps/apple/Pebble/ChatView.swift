@@ -7,6 +7,7 @@ struct ChatView: View {
     @Environment(\.hubCompact) private var compact
     var botId: String
     var inDesktopSidebar = false
+    var showSidebarHeader = false
     var onSelectBot: ((String) -> Void)? = nil
     var onCloseSidebar: (() -> Void)? = nil
 
@@ -165,7 +166,7 @@ struct ChatView: View {
         let pal = p.bot(botId, index, custom: bot?.color)
         let compactSheetSidebar = inDesktopSidebar && compact && onCloseSidebar != nil
         let base = VStack(spacing: 0) {
-            if inDesktopSidebar && !compactSheetSidebar {
+            if inDesktopSidebar && showSidebarHeader && !compactSheetSidebar {
                 HStack(spacing: 8) {
                     if compact, onSelectBot != nil, !hub.bots.isEmpty {
                         Menu {
@@ -284,7 +285,7 @@ struct ChatView: View {
             }
             .background {
                 if inDesktopSidebar {
-                    p.card
+                    p.card.ignoresSafeArea()
                 } else {
                     p.page.ignoresSafeArea()
                 }

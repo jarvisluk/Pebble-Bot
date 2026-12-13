@@ -44,6 +44,8 @@ internal fun StageTabBar(
     tabs: List<StageTab>,
     activeTabId: String,
     inCard: Boolean = false,
+    inHeader: Boolean = false,
+    modifier: Modifier = Modifier,
     onSelect: (String) -> Unit,
     onClose: (String) -> Unit,
     onNewTab: () -> Unit,
@@ -58,13 +60,12 @@ internal fun StageTabBar(
         }
     }
 
-    Column(modifier = Modifier.fillMaxWidth().background(if (inCard) p.card else p.page)) {
+    val tabRow: @Composable (Modifier) -> Unit = { rowModifier ->
         LazyRow(
             state = listState,
-            modifier = Modifier
-                .fillMaxWidth()
+            modifier = rowModifier
                 .heightIn(min = 48.dp),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+            contentPadding = PaddingValues(horizontal = if (inHeader) 4.dp else 12.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
@@ -161,6 +162,14 @@ internal fun StageTabBar(
                 }
             }
         }
-        HorizontalDivider(thickness = 0.5.dp, color = p.s2)
+    }
+
+    if (inHeader) {
+        tabRow(modifier)
+    } else {
+        Column(modifier = modifier.fillMaxWidth().background(if (inCard) p.card else p.page)) {
+            tabRow(Modifier.fillMaxWidth())
+            HorizontalDivider(thickness = 0.5.dp, color = p.s2)
+        }
     }
 }

@@ -16,8 +16,8 @@ struct DesktopView: View {
 
     @State private var target: String
     @State private var chatBotId: String
-    @State private var showChatSidebar = true
-    @State private var didInitSidebar = false
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var savedColumnVisibility: NavigationSplitViewVisibility = .all
     @State private var showChatSheet = false
 
     @State private var streaming = true
@@ -51,6 +51,12 @@ struct DesktopView: View {
 
     private var isWide: Bool { !compact }
 
+    private var isSidebarCollapsed: Bool { columnVisibility == .detailOnly }
+
+    private var hasBotSwitcher: Bool {
+        !resolvedBotId.isEmpty && hub.bots.contains(where: { $0.id == resolvedBotId })
+    }
+
     private var resolvedBotId: String {
         if !chatBotId.isEmpty, hub.bots.contains(where: { $0.id == chatBotId }) { return chatBotId }
         if let sel = router.selected, hub.bots.contains(where: { $0.id == sel }) { return sel }
@@ -75,18 +81,32 @@ struct DesktopView: View {
     }
 
     private func applyFullscreen(_ action: DesktopFullscreenAction, animated: Bool = true) {
+        let wasFullscreen = fsState.mode != .none
         let transition = DesktopFullscreenReducer.reduce(
             state: fsState,
             action: action,
             supportsDisplay: platformSupportsDisplayFullscreen,
             windowIsSystemFullscreen: windowFsCtrl.currentWindowFullscreen
         )
+        let nowFullscreen = transition.next.mode != .none
         if animated {
             withAnimation(reduceMotion ? nil : Self.chatSidebarAnimation) {
                 fsState = transition.next
+                if !wasFullscreen && nowFullscreen {
+                    savedColumnVisibility = columnVisibility
+                    columnVisibility = .detailOnly
+                } else if wasFullscreen && !nowFullscreen {
+                    columnVisibility = savedColumnVisibility
+                }
             }
         } else {
             fsState = transition.next
+            if !wasFullscreen && nowFullscreen {
+                savedColumnVisibility = columnVisibility
+                columnVisibility = .detailOnly
+            } else if wasFullscreen && !nowFullscreen {
+                columnVisibility = savedColumnVisibility
+            }
         }
         switch transition.effect {
         case .none:
@@ -124,8 +144,13 @@ struct DesktopView: View {
 
     private func setChatSidebar(_ open: Bool) {
         withAnimation(reduceMotion ? nil : Self.chatSidebarAnimation) {
-            showChatSidebar = open
+            columnVisibility = open ? .all : .detailOnly
         }
+    }
+
+    private func closeStage() {
+        applyFullscreen(.reset, animated: false)
+        if let onClose { onClose() } else { dismiss() }
     }
 
     private func switchBot(_ nextId: String) {
@@ -137,72 +162,64 @@ struct DesktopView: View {
 
     var body: some View {
         let desktopFullscreen = isDesktopFullscreen
-        NavigationStack {
-            GeometryReader { geo in
-                HStack(spacing: 0) {
-                    if !desktopFullscreen && isWide && showChatSidebar {
-                        sidebarChatView(closable: false)
-                            .frame(width: min(340, max(260, geo.size.width * 0.34)))
-                            .background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                            .padding(.leading, 12)
-                            .padding(.vertical, 12)
-                            .transition(.move(edge: .leading).combined(with: .opacity))
+        Group {
+            if isWide {
+                NavigationSplitView(columnVisibility: $columnVisibility) {
+                    sidebarChatView(closable: false)
+                        .navigationSplitViewColumnWidth(min: 300, ideal: 340, max: 440)
+                        .navigationTitle("")
+                        .inlineNavTitle()
+                        .toolbar { sidebarStageToolbar }
+                } detail: {
+                    NavigationStack {
+                        stageBody
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea())
+                            .navigationTitle("")
+                            .inlineNavTitle()
+                            .hubStageNavigationBarBackground(p.page, visible: !desktopFullscreen)
+                            .hubDesktopChromeHidden(desktopFullscreen)
+                            .toolbar { detailStageToolbar }
                     }
-
+                }
+                .navigationSplitViewStyle(.balanced)
+                .background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea())
+                .macSeamlessWindowToolbar()
+                .hubDesktopChromeHidden(desktopFullscreen)
+                .hubBindWindowFullscreen(controller: windowFsCtrl) { isSystemFs in
+                    applyFullscreen(.systemFullscreenChanged(isSystemFs))
+                }
+                .onKeyPress(.escape) {
+                    guard fsState.mode == .page, !draftFocused else { return .ignored }
+                    applyFullscreen(.togglePage)
+                    return .handled
+                }
+            } else {
+                NavigationStack {
                     VStack(spacing: 0) {
                         if !desktopFullscreen {
-                            StageTabBar(
-                                tabs: stageState.tabs,
-                                activeTabId: activeTab.id,
-                                inCard: isWide,
-                                onSelect: { tabId in
-                                    router.selectStageTab(botId: resolvedBotId, tabId: tabId, newTabTitle: hub.t("stageNewTab"))
-                                },
-                                onClose: { tabId in
-                                    if let closing = stageState.tabs.first(where: { $0.id == tabId }),
-                                       closing.kind == .terminal,
-                                       let termId = closing.terminalId ?? (closing.id.hasPrefix("terminal:") ? String(closing.id.dropFirst(9)) : nil),
-                                       !termId.isEmpty {
-                                        hub.deleteTerminalSession(termId: termId)
-                                    }
-                                    router.closeStageTab(botId: resolvedBotId, tabId: tabId, newTabTitle: hub.t("stageNewTab"))
-                                },
-                                onNewTab: {
-                                    let tab = StageStateOps.newTab(title: hub.t("stageNewTab"))
-                                    router.openStage(botId: resolvedBotId, tab: tab, replaceNew: false)
-                                }
-                            )
+                            stageTabBarView(inToolbar: false)
                         }
-
                         stageBody
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                     .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-                    .background(
-                        desktopFullscreen ? p.stage : (isWide ? p.card : p.page),
-                        in: RoundedRectangle(cornerRadius: (isWide && !desktopFullscreen) ? 20 : 0, style: .continuous)
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: (isWide && !desktopFullscreen) ? 20 : 0, style: .continuous))
-                    .padding(.leading, (isWide && !desktopFullscreen) ? 12 : 0)
-                    .padding(.trailing, (isWide && !desktopFullscreen) ? 12 : 0)
-                    .padding(.vertical, (isWide && !desktopFullscreen) ? 12 : 0)
+                    .background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea())
+                    .macSeamlessWindowToolbar()
+                    .navigationTitle("")
+                    .inlineNavTitle()
+                    .hubStageNavigationBarBackground(p.page, visible: !desktopFullscreen)
+                    .hubDesktopChromeHidden(desktopFullscreen)
+                    .toolbar { compactStageToolbar }
+                    .hubBindWindowFullscreen(controller: windowFsCtrl) { isSystemFs in
+                        applyFullscreen(.systemFullscreenChanged(isSystemFs))
+                    }
+                    .onKeyPress(.escape) {
+                        guard fsState.mode == .page, !draftFocused else { return .ignored }
+                        applyFullscreen(.togglePage)
+                        return .handled
+                    }
                 }
-            }
-            .clipped()
-            .background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea())
-            .macSeamlessWindowToolbar()
-            .navigationTitle("")
-            .inlineNavTitle()
-            .hubDesktopChromeHidden(desktopFullscreen)
-            .toolbar { stageToolbar }
-            .hubBindWindowFullscreen(controller: windowFsCtrl) { isSystemFs in
-                applyFullscreen(.systemFullscreenChanged(isSystemFs))
-            }
-            .onKeyPress(.escape) {
-                guard fsState.mode == .page, !draftFocused else { return .ignored }
-                applyFullscreen(.togglePage)
-                return .handled
             }
         }
         .sheet(isPresented: $showChatSheet) {
@@ -218,10 +235,6 @@ struct DesktopView: View {
         .tint(p.accent)
         .task { _ = try? await hub.refreshDesktopTargets() }
         .onAppear {
-            if !didInitSidebar {
-                didInitSidebar = true
-                showChatSidebar = !compact
-            }
             router.ensureStageTab(botId: resolvedBotId, newTabTitle: hub.t("stageNewTab"))
             if let t = activeTab.target, !t.isEmpty {
                 target = t
@@ -341,7 +354,7 @@ struct DesktopView: View {
             if activeTab.kind == .desktopGrid {
                 StageDesktopGridView(
                     isActive: activeTab.kind == .desktopGrid,
-                    inWideStage: isWide,
+                    inWideStage: false,
                     onOpenScreen: { dest, label, takeoverBotId in
                         let cleanBot = (takeoverBotId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                         let targetBot = !cleanBot.isEmpty ? cleanBot : resolvedBotId
@@ -355,7 +368,7 @@ struct DesktopView: View {
                     botId: resolvedBotId,
                     canUseFiles: hub.supports("stage.files"),
                     canUseTerminal: hub.supports("stage.terminal"),
-                    inWideStage: isWide,
+                    inWideStage: false,
                     onOpenTerminal: {
                         Task {
                             do {
@@ -397,7 +410,7 @@ struct DesktopView: View {
                     initialDir: activeTab.path ?? "",
                     showHidden: $showHiddenFiles,
                     refreshTrigger: filesRefreshSeq,
-                    inWideStage: isWide,
+                    inWideStage: false,
                     onOpenFile: { relPath in
                         let tab = StageStateOps.fileTab(path: relPath)
                         router.openStage(botId: resolvedBotId, tab: tab, replaceNew: false)
@@ -408,7 +421,7 @@ struct DesktopView: View {
                 StageFilePreviewView(
                     botId: resolvedBotId,
                     filePath: activeTab.path ?? "",
-                    inWideStage: isWide,
+                    inWideStage: false,
                     onQuotePath: { relPath in
                         hub.insertIntoChat("@\(relPath) ", botId: resolvedBotId)
                         if isWide {
@@ -424,7 +437,7 @@ struct DesktopView: View {
                 StageTaskView(
                     botId: resolvedBotId,
                     taskId: tid,
-                    inWideStage: isWide
+                    inWideStage: false
                 )
                 .id("task:\(resolvedBotId):\(tid)")
             } else if activeTab.kind == .ripple {
@@ -432,7 +445,7 @@ struct DesktopView: View {
                 StageRippleView(
                     botId: resolvedBotId,
                     rippleId: rid,
-                    inWideStage: isWide
+                    inWideStage: false
                 )
                 .id("ripple:\(resolvedBotId):\(rid)")
             } else if activeTab.kind != .desktop && activeTab.kind != .terminal {
@@ -447,32 +460,103 @@ struct DesktopView: View {
         }
     }
 
+    private func stageTabBarView(inToolbar: Bool) -> some View {
+        StageTabBar(
+            tabs: stageState.tabs,
+            activeTabId: activeTab.id,
+            inCard: false,
+            inToolbar: inToolbar,
+            onSelect: { tabId in
+                router.selectStageTab(botId: resolvedBotId, tabId: tabId, newTabTitle: hub.t("stageNewTab"))
+            },
+            onClose: { tabId in
+                if let closing = stageState.tabs.first(where: { $0.id == tabId }),
+                   closing.kind == .terminal,
+                   let termId = closing.terminalId ?? (closing.id.hasPrefix("terminal:") ? String(closing.id.dropFirst(9)) : nil),
+                   !termId.isEmpty {
+                    hub.deleteTerminalSession(termId: termId)
+                }
+                router.closeStageTab(botId: resolvedBotId, tabId: tabId, newTabTitle: hub.t("stageNewTab"))
+            },
+            onNewTab: {
+                let tab = StageStateOps.newTab(title: hub.t("stageNewTab"))
+                router.openStage(botId: resolvedBotId, tab: tab, replaceNew: false)
+            }
+        )
+    }
+
     @ToolbarContentBuilder
-    private var stageToolbar: some ToolbarContent {
-        let hasSwitcher = !resolvedBotId.isEmpty && hub.bots.contains(where: { $0.id == resolvedBotId })
-        if hasSwitcher {
-            HubSplitLeadingToolbar {
+    private var sidebarStageToolbar: some ToolbarContent {
+        ToolbarItem(placement: .hubLeading) {
+            Button {
+                closeStage()
+            } label: {
+                Label(hub.t("backToChat"), systemImage: "chevron.backward")
+                    .labelStyle(.iconOnly)
+            }
+            .help(hub.t("backToChat"))
+            .accessibilityLabel(hub.t("backToChat"))
+        }
+        if hasBotSwitcher {
+            ToolbarItem(placement: .hubSidebarTrailing) {
+                StageBotSwitcher(selectedBotId: resolvedBotId) { nextId in
+                    switchBot(nextId)
+                }
+            }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var detailStageToolbar: some ToolbarContent {
+        if isSidebarCollapsed {
+            ToolbarItem(placement: .hubLeading) {
                 Button {
-                    applyFullscreen(.reset, animated: false)
-                    if let onClose { onClose() } else { dismiss() }
+                    closeStage()
                 } label: {
-                    Label(isWide ? hub.t("backToChat") : hub.t("close"), systemImage: isWide ? "chevron.backward" : "xmark")
+                    Label(hub.t("backToChat"), systemImage: "chevron.backward")
                         .labelStyle(.iconOnly)
                 }
-                .help(isWide ? hub.t("backToChat") : hub.t("close"))
-                .accessibilityLabel(isWide ? hub.t("backToChat") : hub.t("close"))
+                .help(hub.t("backToChat"))
+                .accessibilityLabel(hub.t("backToChat"))
+            }
+            if hasBotSwitcher {
+                ToolbarItem(placement: .hubLeading) {
+                    StageBotSwitcher(selectedBotId: resolvedBotId) { nextId in
+                        switchBot(nextId)
+                    }
+                }
+            }
+        }
+
+        ToolbarItem(placement: .hubStageTabs) {
+            stageTabBarView(inToolbar: true)
+        }
+        .hubSharedBackgroundHidden()
+
+        ToolbarItemGroup(placement: .hubTrailing) {
+            stageTrailingActions
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var compactStageToolbar: some ToolbarContent {
+        if hasBotSwitcher {
+            HubSplitLeadingToolbar {
+                Button {
+                    closeStage()
+                } label: {
+                    Label(hub.t("close"), systemImage: "xmark")
+                        .labelStyle(.iconOnly)
+                }
+                .help(hub.t("close"))
+                .accessibilityLabel(hub.t("close"))
             } second: {
                 Button {
-                    if isWide {
-                        setChatSidebar(!showChatSidebar)
-                    } else {
-                        showChatSheet = true
-                    }
+                    showChatSheet = true
                 } label: {
-                    let isOpen = isWide ? showChatSidebar : showChatSheet
                     Label(
                         hub.t("deskChatSidebar"),
-                        systemImage: isOpen ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right"
+                        systemImage: showChatSheet ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right"
                     )
                     .labelStyle(.iconOnly)
                 }
@@ -486,26 +570,20 @@ struct DesktopView: View {
         } else {
             HubSplitLeadingToolbar {
                 Button {
-                    applyFullscreen(.reset, animated: false)
-                    if let onClose { onClose() } else { dismiss() }
+                    closeStage()
                 } label: {
-                    Label(isWide ? hub.t("backToChat") : hub.t("close"), systemImage: isWide ? "chevron.backward" : "xmark")
+                    Label(hub.t("close"), systemImage: "xmark")
                         .labelStyle(.iconOnly)
                 }
-                .help(isWide ? hub.t("backToChat") : hub.t("close"))
-                .accessibilityLabel(isWide ? hub.t("backToChat") : hub.t("close"))
+                .help(hub.t("close"))
+                .accessibilityLabel(hub.t("close"))
             } second: {
                 Button {
-                    if isWide {
-                        setChatSidebar(!showChatSidebar)
-                    } else {
-                        showChatSheet = true
-                    }
+                    showChatSheet = true
                 } label: {
-                    let isOpen = isWide ? showChatSidebar : showChatSheet
                     Label(
                         hub.t("deskChatSidebar"),
-                        systemImage: isOpen ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right"
+                        systemImage: showChatSheet ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right"
                     )
                     .labelStyle(.iconOnly)
                 }
@@ -515,6 +593,12 @@ struct DesktopView: View {
         }
 
         ToolbarItemGroup(placement: .hubTrailing) {
+            stageTrailingActions
+        }
+    }
+
+    @ViewBuilder
+    private var stageTrailingActions: some View {
             if activeTab.kind == .files {
                 Menu {
                     Toggle(isOn: $showHiddenFiles) {
@@ -535,8 +619,10 @@ struct DesktopView: View {
                 if !compact {
                     Button { streaming.toggle() } label: {
                         Label(streaming ? hub.t("pause") : hub.t("resume"), systemImage: streaming ? "pause.fill" : "play.fill")
+                            .labelStyle(.iconOnly)
                     }
                     .help(streaming ? hub.t("pause") : hub.t("resume"))
+                    .accessibilityLabel(streaming ? hub.t("pause") : hub.t("resume"))
                 }
 
                 if !isInputDisabled {
@@ -608,34 +694,34 @@ struct DesktopView: View {
                     }
                 }
 
-                if !compact || isInputDisabled {
+                if platformSupportsDisplayFullscreen {
+                    Menu {
+                        Button {
+                            applyFullscreen(.togglePage)
+                        } label: {
+                            Label(hub.t("deskPageFullscreen"), systemImage: "arrow.up.left.and.arrow.down.right.square")
+                        }
+                        Button {
+                            applyFullscreen(.toggleDisplay)
+                        } label: {
+                            Label(hub.t("deskDisplayFullscreen"), systemImage: "arrow.up.left.and.arrow.down.right")
+                        }
+                    } label: {
+                        Label(hub.t("fullscreen"), systemImage: "arrow.up.left.and.arrow.down.right")
+                            .labelStyle(.iconOnly)
+                    }
+                    .menuIndicator(.hidden)
+                    .help(hub.t("fullscreen"))
+                    .accessibilityLabel(hub.t("fullscreen"))
+                } else if !compact || isInputDisabled {
                     Button {
                         applyFullscreen(.togglePage)
                     } label: {
-                        Label(
-                            platformSupportsDisplayFullscreen ? hub.t("deskPageFullscreen") : hub.t("fullscreen"),
-                            systemImage: platformSupportsDisplayFullscreen
-                                ? "arrow.up.left.and.arrow.down.right.square"
-                                : "arrow.up.left.and.arrow.down.right"
-                        )
-                        .labelStyle(.iconOnly)
+                        Label(hub.t("fullscreen"), systemImage: "arrow.up.left.and.arrow.down.right")
+                            .labelStyle(.iconOnly)
                     }
-                    .help(platformSupportsDisplayFullscreen ? hub.t("deskPageFullscreen") : hub.t("fullscreen"))
-                    .accessibilityLabel(platformSupportsDisplayFullscreen ? hub.t("deskPageFullscreen") : hub.t("fullscreen"))
-                }
-
-                if platformSupportsDisplayFullscreen {
-                    Button {
-                        applyFullscreen(.toggleDisplay)
-                    } label: {
-                        Label(
-                            hub.t("deskDisplayFullscreen"),
-                            systemImage: "arrow.up.left.and.arrow.down.right"
-                        )
-                        .labelStyle(.iconOnly)
-                    }
-                    .help(hub.t("deskDisplayFullscreen"))
-                    .accessibilityLabel(hub.t("deskDisplayFullscreen"))
+                    .help(hub.t("fullscreen"))
+                    .accessibilityLabel(hub.t("fullscreen"))
                 }
 
                 Menu {
@@ -698,7 +784,6 @@ struct DesktopView: View {
                 .accessibilityLabel(hub.t("settings"))
                 .help(hub.t("settings"))
             }
-        }
     }
 
     private func sendDesktop(_ body: [String: Any]) {

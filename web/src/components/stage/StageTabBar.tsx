@@ -47,41 +47,43 @@ export const StageTabBar: React.FC<StageTabBarProps> = ({
   return (
     <header className="stage-topbar">
       <div className="stage-topbar-left">
-        <button
-          type="button"
-          className="stage-icon-btn"
-          title={t('backToChat')}
-          aria-label={t('backToChat')}
-          onClick={onBack}
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M15 18l-6-6 6-6" />
-          </svg>
-        </button>
+        <div className="stage-topbar-nav">
+          <button
+            type="button"
+            className="stage-icon-btn"
+            title={t('backToChat')}
+            aria-label={t('backToChat')}
+            onClick={onBack}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M15 18l-6-6 6-6" />
+            </svg>
+          </button>
 
-        <button
-          type="button"
-          className={`stage-icon-btn stage-chat-btn${chatOpen ? ' on' : ''}`}
-          title={t('deskChatSidebarTitle')}
-          aria-label={t('deskChatSidebarTitle')}
-          onClick={onToggleChat}
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-            <rect x="3" y="4" width="18" height="16" rx="4" />
-            <path d="M9 4v16" />
-          </svg>
-        </button>
+          <button
+            type="button"
+            className={`stage-icon-btn stage-chat-btn${chatOpen ? ' on' : ''}`}
+            title={t('deskChatSidebarTitle')}
+            aria-label={t('deskChatSidebarTitle')}
+            onClick={onToggleChat}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="4" width="18" height="16" rx="4" />
+              <path d="M9 4v16" />
+            </svg>
+          </button>
 
-        {bots.length > 0 && (
-          <StageBotSwitcher
-            bots={bots}
-            activeBotId={activeBotId}
-            lang={lang}
-            onSelectBot={onSelectBot}
-          />
-        )}
+          {bots.length > 0 && (
+            <StageBotSwitcher
+              bots={bots}
+              activeBotId={activeBotId}
+              lang={lang}
+              onSelectBot={onSelectBot}
+            />
+          )}
 
-        <span className="stage-topbar-sep" aria-hidden="true" />
+          <span className="stage-topbar-sep" aria-hidden="true" />
+        </div>
 
         <nav className="stage-tab-strip" aria-label={t('stageTabsAria')}>
           {tabs.map((tab, idx) => {
