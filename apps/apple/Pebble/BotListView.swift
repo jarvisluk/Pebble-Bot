@@ -211,14 +211,6 @@ struct BotListView: View {
     @ToolbarContentBuilder
     private var compactToolbar: some ToolbarContent {
         ToolbarItem(placement: .hubLeading) {
-            Button { router.openSettings(compact: compact) } label: {
-                Label(hub.t("settings"), systemImage: "gearshape")
-            }
-            .accessibilityLabel(hub.t("settings"))
-            .help(hub.t("settings"))
-            .accessibilityIdentifier("botlist.toolbar.settings")
-        }
-        ToolbarItemGroup(placement: .hubTrailing) {
             Button { router.openQuickDesktop(hub: hub) } label: {
                 ZStack(alignment: .topTrailing) {
                     Label(hub.t("remoteDesktop"), systemImage: "display")
@@ -235,6 +227,8 @@ struct BotListView: View {
             .accessibilityLabel(hub.t("remoteDesktop"))
             .help(hub.t("remoteDesktopTitle"))
             .accessibilityIdentifier("botlist.toolbar.desktop")
+        }
+        ToolbarItemGroup(placement: .hubTrailing) {
             Button { go(.createBot) } label: {
                 Label(hub.t("newBot"), systemImage: "plus")
             }
@@ -242,6 +236,12 @@ struct BotListView: View {
             .accessibilityLabel(hub.t("newBot"))
             .help(hub.t("newBot"))
             .accessibilityIdentifier("botlist.toolbar.newbot")
+            Button { router.openSettings(compact: compact) } label: {
+                Label(hub.t("settings"), systemImage: "gearshape")
+            }
+            .accessibilityLabel(hub.t("settings"))
+            .help(hub.t("settings"))
+            .accessibilityIdentifier("botlist.toolbar.settings")
         }
     }
 

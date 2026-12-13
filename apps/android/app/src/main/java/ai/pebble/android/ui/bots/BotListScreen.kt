@@ -753,6 +753,10 @@ fun BotListScreen(
                         )
                     },
                     actions = {
+                        DesktopShortcutIconButton(
+                            tint = p.text,
+                            tag = "botlist.toolbar.desktop",
+                        )
                         if (onCreateBot != null) {
                             IconButton(
                                 onClick = onCreateBot,
@@ -766,10 +770,6 @@ fun BotListScreen(
                                 )
                             }
                         }
-                        DesktopShortcutIconButton(
-                            tint = p.text,
-                            tag = "botlist.toolbar.desktop",
-                        )
                         IconButton(
                             onClick = onOpenSettings,
                             modifier = Modifier.testTag("botlist.toolbar.settings"),
