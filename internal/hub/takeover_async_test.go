@@ -431,19 +431,29 @@ func TestMainBotAsyncTakeoverWakeupAndReplaceNoDoubleWake(t *testing.T) {
 		t.Fatal("ResolveTakeover failed")
 	}
 
+	var (
+		msgs              []state.ChatMessage
+		foundVisibleReply bool
+	)
 	waitForHubCondition(t, 2*time.Second, func() bool {
-		return calls.Load() == 2
-	}, "main bot woken after takeover resolved")
-
-	msgs, err := h.Messages("ops", 50)
-	if err != nil {
-		t.Fatalf("Messages: %v", err)
-	}
-	var foundVisibleReply bool
-	for _, m := range msgs {
-		if m.Role == "assistant" && strings.Contains(m.Text, "Resumed after scan:") {
-			foundVisibleReply = true
+		if calls.Load() < 2 {
+			return false
 		}
+		cur, mErr := h.Messages("ops", 50)
+		if mErr != nil {
+			return false
+		}
+		msgs = cur
+		for _, m := range cur {
+			if m.Role == "assistant" && strings.Contains(m.Text, "Resumed after scan:") {
+				foundVisibleReply = true
+				return true
+			}
+		}
+		return false
+	}, "main bot woken and reply persisted after takeover resolved")
+
+	for _, m := range msgs {
 		if m.Role == "user" && strings.Contains(m.Text, "[Human Takeover Completed]") {
 			t.Fatalf("internal takeover wakeup leaked into user chat bubble: %+v", m)
 		}
