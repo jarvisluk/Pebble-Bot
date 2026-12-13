@@ -232,9 +232,9 @@ struct BotListView: View {
         }
         if let to = hub.takeovers.first {
             takeoverCard(to)
-                .padding(12)
+                .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(p.pink.opacity(0.65), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 6, trailing: 12))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
@@ -433,13 +433,6 @@ struct BotListView: View {
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(p.pink, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .padding(.bottom, 4)
-        }
-        if let to = hub.takeovers.first {
-            takeoverCard(to)
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(p.pink.opacity(0.65), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .padding(.bottom, 4)
         }
         ForEach(orderedBots, id: \.1.id) { idx, bot in
@@ -729,20 +722,38 @@ struct BotListView: View {
     }
 
     private func takeoverCard(_ to: TakeoverRequest) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(hub.t("takeoverBanner", ["bot": to.botName ?? to.botId ?? "Bot", "reason": to.reason ?? ""]), systemImage: "hand.raised.fill")
-                .font(AppFont.font(.body)).foregroundStyle(p.pinkInk)
-            FlowLayout(spacing: 8) {
-                Button(hub.t("desktopShort")) { router.openDesktop(to.target ?? "local") }
-                    .buttonStyle(.bordered)
-                Button(hub.t("resumeAI")) { Task { try? await hub.resolveTakeover(to.id) } }
-                    .buttonStyle(.borderedProminent)
-                    .tint(p.accent)
-                    .hubProminentForeground()
+        let botLabel = (to.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = botLabel.isEmpty ? hub.t("takeoverTitle") : "\(hub.t("takeoverTitle")) · \(botLabel)"
+        let reason = (to.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return HStack(alignment: .center, spacing: 8) {
+            Image(systemName: "hand.raised.fill")
+                .font(AppFont.font(.secondary))
+                .foregroundStyle(p.busyInk)
+                .accessibilityHidden(true)
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(AppFont.font(.secondary, weight: .semibold))
+                    .foregroundStyle(p.text)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                if !reason.isEmpty {
+                    Text("·")
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(p.mute)
+                        .accessibilityHidden(true)
+                    Text(reason)
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(p.text2)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
             }
-            .controlSize(platformControlSize)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button(hub.t("handleAction")) { router.openDesktop(to.target ?? "local") }
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
     }
 }
 
@@ -761,7 +772,7 @@ struct BotRow: View {
         let unread = hub.unread[bot.id] ?? 0
         let (sub, subColor): (String, Color) = {
             if hub.takeovers.contains(where: { $0.botId == bot.id }) {
-                return (hub.t("takeoverWaitingBadge"), p.danger)
+                return (hub.t("takeoverWaitingBadge"), p.busyInk)
             }
             if hub.approvals.contains(where: { $0.botId == bot.id }) {
                 return (hub.t("approvalWaitingBadge"), p.busyInk)

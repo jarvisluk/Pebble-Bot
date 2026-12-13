@@ -963,6 +963,7 @@
     "tabRoutines": "Routines",
     "tagsPh": "Tags (optional, comma-separated)",
     "takeoverBanner": "Takeover ({bot}): {reason}",
+    "takeoverTitle": "Takeover",
     "takeoverWaitingBadge": "Takeover",
     "taskCancelBtn": "Cancel Task",
     "taskDeliveryLabel": "Delivery",

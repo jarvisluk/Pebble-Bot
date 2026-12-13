@@ -416,41 +416,59 @@ fun BotListScreen(
             }
         }
 
-        val to = store.takeovers.firstOrNull()
+        val to = if (compact) store.takeovers.firstOrNull() else null
         if (to != null) {
+            val botLabel = to.botName.orEmpty().trim()
+            val titleText = if (botLabel.isEmpty()) store.t("takeoverTitle") else "${store.t("takeoverTitle")} · $botLabel"
+            val reasonText = to.reason.orEmpty().trim()
             item(key = "takeover_${to.id}") {
                 Surface(
-                    color = p.pink,
+                    color = p.s1,
                     shape = PebbleDimens.rowShape,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 4.dp)
-                        .clip(PebbleDimens.rowShape)
-                        .clickable { onOpenDesktop(to.target ?: "local") },
+                        .padding(bottom = 4.dp),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(painterResource(PebbleIcons.PanTool), contentDescription = null, tint = p.pinkInk, modifier = Modifier.size(scaledIconDp(18.dp)))
-                        Text(
-                            text = store.t(
-                                "takeoverBanner",
-                                mapOf("bot" to (to.botName ?: to.botId ?: "Bot"), "reason" to to.reason.orEmpty()),
-                            ),
-                            color = p.pinkInk,
-                            fontSize = PebbleFont.secondary,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+                        Icon(painterResource(PebbleIcons.PanTool), contentDescription = null, tint = p.busyInk, modifier = Modifier.size(scaledIconDp(16.dp)))
+                        Row(
                             modifier = Modifier.weight(1f),
-                        )
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = titleText,
+                                color = p.text,
+                                fontSize = PebbleFont.secondary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (reasonText.isNotEmpty()) {
+                                Text(
+                                    text = "·",
+                                    color = p.mute,
+                                    fontSize = PebbleFont.secondary,
+                                )
+                                Text(
+                                    text = reasonText,
+                                    color = p.text2,
+                                    fontSize = PebbleFont.secondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
                         TextButton(
                             onClick = { onOpenDesktop(to.target ?: "local") },
                             contentPadding = PaddingValues(horizontal = 8.dp),
                         ) {
-                            Text(store.t("handleAction"), color = p.pinkInk, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
+                            Text(store.t("handleAction"), color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -1009,8 +1027,7 @@ private fun BotListRow(
     val hasApproval = store.approvals.any { it.botId == bot.id }
     val hasQuestion = store.questions.any { it.botId == bot.id }
     val previewColor = when {
-        hasTakeover -> p.danger
-        hasApproval || hasQuestion || bot.isBusy -> p.busyInk
+        hasTakeover || hasApproval || hasQuestion || bot.isBusy -> p.busyInk
         bot.routineErrorCount > 0 -> p.danger
         lastMsg != null -> p.text2
         else -> p.mute

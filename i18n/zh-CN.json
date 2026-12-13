@@ -963,6 +963,7 @@
     "tabRoutines": "定时任务",
     "tagsPh": "标签（可选，逗号分隔）",
     "takeoverBanner": "人工接管（{bot}）：{reason}",
+    "takeoverTitle": "人工接管",
     "takeoverWaitingBadge": "待接管",
     "taskCancelBtn": "取消任务",
     "taskDeliveryLabel": "结果回传",

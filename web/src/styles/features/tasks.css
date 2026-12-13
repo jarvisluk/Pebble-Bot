@@ -696,8 +696,9 @@
 }
 
 .task-drawer-takeover {
-  background: var(--pink);
-  color: var(--pink-ink);
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid var(--s2);
   border-radius: var(--r-row);
   padding: 12px;
   display: flex;
@@ -705,9 +706,25 @@
   gap: 10px;
 }
 
+.task-drawer-takeover-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.task-drawer-takeover-target {
+  font-size: var(--fs-xs);
+  color: var(--mute);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .task-drawer-takeover-msg {
   font-size: var(--fs-sm);
-  font-weight: 600;
+  color: var(--text);
+  line-height: 1.5;
   word-break: break-word;
 }
 

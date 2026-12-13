@@ -1421,6 +1421,7 @@ export const zhCN: Record<string, string> = {
   tailcatTunnel: 'Tailcat 远程加密隧道',
   takeoverBanner: '人工接管（{bot} · {target}）：{reason}',
   takeoverDoneNote: '已在远程桌面完成操作，请继续。',
+  takeoverTitle: '人工接管',
   takeoverWaitingBadge: '待接管',
   taskCancelBtn: '取消任务',
   taskCancelConfirmDesc: '将立即中止该后台子任务，并取消关联的待审批请求。',

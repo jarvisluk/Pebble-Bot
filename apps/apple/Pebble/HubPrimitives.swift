@@ -769,10 +769,11 @@ private struct HubProminentForegroundModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         let off = disabled || !isEnabled
+        let on = activeForeground ?? p.onAccent
         #if os(macOS)
-        let fg: Color = off ? p.mute : (controlActiveState == .inactive ? p.text : (activeForeground ?? p.onAccent))
+        let fg: Color = off ? p.mute : (controlActiveState == .inactive ? p.text : on)
         #else
-        let fg: Color = off ? p.mute : (activeForeground ?? p.onAccent)
+        let fg: Color = off ? p.mute : on
         #endif
         content.foregroundStyle(fg)
     }

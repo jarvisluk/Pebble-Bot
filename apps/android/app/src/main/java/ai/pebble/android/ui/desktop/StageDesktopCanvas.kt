@@ -2,6 +2,7 @@ package ai.pebble.android.ui.desktop
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -35,7 +37,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -215,34 +220,83 @@ internal fun StageDesktopCanvas(
         }
 
         if (activeTakeover != null) {
-            Row(
+            var takeoverExpanded by remember(activeTakeover.id) { mutableStateOf(false) }
+            val botLabel = activeTakeover.botName.orEmpty().trim()
+            val titleText = if (botLabel.isEmpty()) store.t("takeoverTitle") else "${store.t("takeoverTitle")} · $botLabel"
+            val reasonText = activeTakeover.reason.orEmpty().trim()
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 4.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(p.stageDangerBg)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .background(pillBg)
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
             ) {
-                Icon(painterResource(PebbleIcons.PanTool), contentDescription = null, tint = p.stageDangerInk, modifier = Modifier.size(16.dp))
-                Text(
-                    text = store.t(
-                        "takeoverBanner",
-                        mapOf("bot" to (activeTakeover.botName ?: activeTakeover.botId ?: "Bot"), "reason" to activeTakeover.reason.orEmpty()),
-                    ),
-                    color = p.stageDangerInk,
-                    fontSize = PebbleFont.body,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Button(
-                    onClick = { onResolveTakeover(activeTakeover.id) },
-                    colors = ButtonDefaults.buttonColors(containerColor = pillText, contentColor = stageBg),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(store.t("doneResumeAI"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = reasonText.isNotEmpty()) { takeoverExpanded = !takeoverExpanded }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(painterResource(PebbleIcons.PanTool), contentDescription = null, tint = p.busy, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = titleText,
+                            color = pillText,
+                            fontSize = PebbleFont.secondary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!takeoverExpanded && reasonText.isNotEmpty()) {
+                            Text(
+                                text = "·",
+                                color = pillMute,
+                                fontSize = PebbleFont.secondary,
+                            )
+                            Text(
+                                text = reasonText,
+                                color = pillMute,
+                                fontSize = PebbleFont.secondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (reasonText.isNotEmpty()) {
+                            Icon(
+                                painter = painterResource(if (takeoverExpanded) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore),
+                                contentDescription = null,
+                                tint = pillMute,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = { onResolveTakeover(activeTakeover.id) },
+                        colors = ButtonDefaults.buttonColors(containerColor = pillText, contentColor = stageBg),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(store.t("doneResumeAI"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                if (takeoverExpanded && reasonText.isNotEmpty()) {
+                    Text(
+                        text = reasonText,
+                        color = pillText,
+                        fontSize = PebbleFont.secondary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 22.dp, bottom = 6.dp),
+                    )
                 }
             }
         }

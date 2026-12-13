@@ -1436,6 +1436,7 @@ internal val enStrings: Map<String, String> = mapOf(
     "takeoverBanner" to "Takeover ({bot}): {reason}",
     "takeoverInline" to "Takeover: {reason}",
     "takeoverResolvedNote" to "Handled on mobile. Please continue.",
+    "takeoverTitle" to "Takeover",
     "takeoverWaitingBadge" to "Takeover",
     "taskCancelBtn" to "Cancel Task",
     "taskCancelFailed" to "Failed to cancel task",

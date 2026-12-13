@@ -1445,6 +1445,7 @@
   "takeoverBanner": "Takeover ({bot}): {reason}",
   "takeoverInline": "Takeover: {reason}",
   "takeoverResolvedNote": "Handled on mobile. Please continue.",
+  "takeoverTitle": "Takeover",
   "takeoverWaitingBadge": "Takeover",
   "taskBinaryBadge": "Binary",
   "taskCancelBtn": "Cancel Task",

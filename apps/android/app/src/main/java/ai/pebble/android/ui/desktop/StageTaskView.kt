@@ -10,6 +10,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1149,19 +1150,54 @@ internal fun StageTaskView(
                     }
 
                     if (matchingTakeover != null) {
+                        val reasonText = matchingTakeover.reason.orEmpty().trim()
+                        val targetText = matchingTakeover.target.orEmpty().trim()
+                        val cardShape = RoundedCornerShape(16.dp)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(p.pink.copy(alpha = 0.65f))
+                                .clip(cardShape)
+                                .background(p.card)
+                                .border(0.5.dp, p.s2, cardShape)
                                 .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = store.t("takeoverWaitingBadge"),
+                                    color = p.busyInk,
+                                    fontSize = PebbleFont.caption,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(p.busy.copy(alpha = 0.16f))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                                if (targetText.isNotEmpty() && targetText != "local") {
+                                    Text(
+                                        text = targetText,
+                                        color = p.mute,
+                                        fontSize = PebbleFont.caption,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Spacer(modifier = Modifier.weight(1f))
+                                Icon(
+                                    painter = painterResource(PebbleIcons.PanTool),
+                                    contentDescription = null,
+                                    tint = p.busyInk,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                             Text(
-                                text = matchingTakeover.reason ?: store.t("taskWaitingTakeoverTitle"),
-                                color = p.pinkInk,
+                                text = reasonText.ifEmpty { store.t("taskWaitingTakeoverTitle") },
+                                color = p.text,
                                 fontSize = PebbleFont.body,
-                                fontWeight = FontWeight.Medium,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
