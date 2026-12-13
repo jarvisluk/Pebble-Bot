@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -257,8 +259,190 @@ func prepareAgyGeminiDir(stateDir string, opts RunOptions) (isolatedDirHandle, e
 				_ = writeFileIfChanged(mcpPath, []byte("{\"mcpServers\":{}}\n"), 0o600)
 			}
 		}
+		if !opts.ProbeMode && strings.TrimSpace(opts.SessionID) != "" {
+			migrateLegacyAgySessionLocked(hostGemini, h.dir, appDir, opts.SessionID)
+		}
 	}
 	return h, nil
+}
+
+func isSafeSessionFileID(sid string) bool {
+	sid = strings.TrimSpace(sid)
+	if sid == "" || sid == "." || sid == ".." {
+		return false
+	}
+	if strings.ContainsAny(sid, `/\`) {
+		return false
+	}
+	return filepath.Base(sid) == sid
+}
+
+func agySessionFilesExist(appDir, sid string) bool {
+	sid = strings.TrimSpace(sid)
+	if strings.TrimSpace(appDir) == "" || !isSafeSessionFileID(sid) {
+		return false
+	}
+	convDir := filepath.Join(appDir, "conversations")
+	for _, ext := range []string{".db", ".pb"} {
+		if info, err := os.Stat(filepath.Join(convDir, sid+ext)); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+func findLegacyAgySessionDir(hostGemini, targetDir, sid string) string {
+	sid = strings.TrimSpace(sid)
+	if strings.TrimSpace(hostGemini) == "" || !isSafeSessionFileID(sid) {
+		return ""
+	}
+	if strings.TrimSpace(targetDir) != "" && filepath.Clean(hostGemini) == filepath.Clean(targetDir) {
+		return ""
+	}
+	for _, sub := range []string{"antigravity-cli", "antigravity"} {
+		candidate := filepath.Join(hostGemini, sub)
+		if agySessionFilesExist(candidate, sid) {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func copyFileAtomic(src, dst string, perm os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".pebble-mig-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := io.Copy(tmp, in); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Chmod(tmpName, perm); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, dst); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+func copyDirBestEffort(srcDir, dstDir string) error {
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dstDir, 0o700); err != nil {
+		return err
+	}
+	for _, ent := range entries {
+		if ent.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		srcPath := filepath.Join(srcDir, ent.Name())
+		dstPath := filepath.Join(dstDir, ent.Name())
+		if ent.IsDir() {
+			if err := copyDirBestEffort(srcPath, dstPath); err != nil {
+				return err
+			}
+			continue
+		}
+		if !ent.Type().IsRegular() {
+			continue
+		}
+		if _, err := os.Lstat(dstPath); os.IsNotExist(err) {
+			if err := copyFileAtomic(srcPath, dstPath, 0o600); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func migrateLegacyAgySessionLocked(hostGemini, targetGeminiDir, appDir, sid string) bool {
+	sid = strings.TrimSpace(sid)
+	if !isSafeSessionFileID(sid) || agySessionFilesExist(appDir, sid) {
+		return false
+	}
+	srcAppDir := findLegacyAgySessionDir(hostGemini, targetGeminiDir, sid)
+	if srcAppDir == "" {
+		return false
+	}
+
+	srcConvDir := filepath.Join(srcAppDir, "conversations")
+	dstConvDir := filepath.Join(appDir, "conversations")
+
+	dbCopied := false
+	dbSrc := filepath.Join(srcConvDir, sid+".db")
+	dbDst := filepath.Join(dstConvDir, sid+".db")
+	if info, err := os.Stat(dbSrc); err == nil && !info.IsDir() {
+		if _, lerr := os.Lstat(dbDst); os.IsNotExist(lerr) {
+			if copyFileAtomic(dbSrc, dbDst, 0o600) == nil {
+				dbCopied = true
+			}
+		}
+	}
+	if dbCopied {
+		for _, suffix := range []string{".db-wal", ".db-shm"} {
+			sideSrc := filepath.Join(srcConvDir, sid+suffix)
+			sideDst := filepath.Join(dstConvDir, sid+suffix)
+			if info, err := os.Stat(sideSrc); err == nil && !info.IsDir() {
+				if _, lerr := os.Lstat(sideDst); os.IsNotExist(lerr) {
+					_ = copyFileAtomic(sideSrc, sideDst, 0o600)
+				}
+			}
+		}
+	}
+
+	pbCopied := false
+	pbSrc := filepath.Join(srcConvDir, sid+".pb")
+	pbDst := filepath.Join(dstConvDir, sid+".pb")
+	if info, err := os.Stat(pbSrc); err == nil && !info.IsDir() {
+		if _, lerr := os.Lstat(pbDst); os.IsNotExist(lerr) {
+			if copyFileAtomic(pbSrc, pbDst, 0o600) == nil {
+				pbCopied = true
+			}
+		}
+	}
+
+	if !dbCopied && !pbCopied {
+		_ = os.Remove(dbDst)
+		_ = os.Remove(pbDst)
+		return false
+	}
+
+	annSrc := filepath.Join(srcAppDir, "annotations", sid+".pbtxt")
+	annDst := filepath.Join(appDir, "annotations", sid+".pbtxt")
+	if info, err := os.Stat(annSrc); err == nil && !info.IsDir() {
+		if _, lerr := os.Lstat(annDst); os.IsNotExist(lerr) {
+			_ = copyFileAtomic(annSrc, annDst, 0o600)
+		}
+	}
+
+	brainSrc := filepath.Join(srcAppDir, "brain", sid)
+	brainDst := filepath.Join(appDir, "brain", sid)
+	if info, err := os.Stat(brainSrc); err == nil && info.IsDir() {
+		_ = copyDirBestEffort(brainSrc, brainDst)
+	}
+
+	log.Printf("[agy] migrated legacy session %s into isolated state dir", sid)
+	return true
 }
 
 func prepareCodexHome(stateDir string, opts RunOptions) (isolatedDirHandle, error) {

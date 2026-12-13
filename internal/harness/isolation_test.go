@@ -756,3 +756,188 @@ done
 		t.Fatalf("expected strict pi dir %q cleaned up, stat err=%v", strictDir, err)
 	}
 }
+
+func TestAgyLegacySingleSessionMigration(t *testing.T) {
+	tmp := t.TempDir()
+	fakeHome := filepath.Join(tmp, "home")
+	hostCLI := filepath.Join(fakeHome, ".gemini", "antigravity-cli")
+	for _, d := range []string{
+		filepath.Join(hostCLI, "conversations"),
+		filepath.Join(hostCLI, "annotations"),
+		filepath.Join(hostCLI, "brain", "target-sid"),
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	secretFile := filepath.Join(tmp, "secret.txt")
+	_ = os.WriteFile(secretFile, []byte("do-not-copy"), 0o600)
+	_ = os.WriteFile(filepath.Join(hostCLI, "conversations", "target-sid.db"), []byte("legacy-db"), 0o600)
+	_ = os.WriteFile(filepath.Join(hostCLI, "conversations", "target-sid.db-wal"), []byte("legacy-wal"), 0o600)
+	_ = os.WriteFile(filepath.Join(hostCLI, "conversations", "other-sid.db"), []byte("other-db"), 0o600)
+	_ = os.WriteFile(filepath.Join(hostCLI, "annotations", "target-sid.pbtxt"), []byte("title: \"legacy\"\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(hostCLI, "annotations", "other-sid.pbtxt"), []byte("title: \"other\"\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(hostCLI, "brain", "target-sid", "note.txt"), []byte("brain-note"), 0o644)
+	_ = os.Symlink(secretFile, filepath.Join(hostCLI, "brain", "target-sid", "outside-link"))
+	_ = os.WriteFile(filepath.Join(hostCLI, "conversation_summaries.db"), []byte("all-summaries"), 0o600)
+
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("PEBBLE_AGY_GEMINI_DIR", "")
+	t.Setenv("AGY_GEMINI_DIR", "")
+
+	stateDir := filepath.Join(tmp, "state", "harnesses", "agy")
+	ws := filepath.Join(tmp, "ws")
+	_ = os.MkdirAll(ws, 0o755)
+
+	strictHandle, err := prepareAgyGeminiDir(stateDir, RunOptions{
+		Bot:       config.BotConfig{ID: "b1", Workspace: ws},
+		SessionID: "target-sid",
+		Ephemeral: true,
+	})
+	if err != nil {
+		t.Fatalf("prepare strict agy dir: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(strictHandle.dir, agyAppDataDir, "conversations", "target-sid.db")); !os.IsNotExist(err) {
+		strictHandle.cleanup()
+		t.Fatalf("strict mode must not migrate legacy session, stat err=%v", err)
+	}
+	strictHandle.cleanup()
+
+	probeHandle, err := prepareAgyGeminiDir(stateDir, RunOptions{
+		Bot:       config.BotConfig{ID: "b1", Workspace: ws},
+		SessionID: "target-sid",
+		ProbeMode: true,
+	})
+	if err != nil {
+		t.Fatalf("prepare probe agy dir: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(probeHandle.dir, agyAppDataDir, "conversations", "target-sid.db")); !os.IsNotExist(err) {
+		t.Fatalf("probe mode must not migrate legacy session, stat err=%v", err)
+	}
+
+	h, err := prepareAgyGeminiDir(stateDir, RunOptions{
+		Bot:       config.BotConfig{ID: "b1", Workspace: ws},
+		SessionID: "target-sid",
+	})
+	if err != nil {
+		t.Fatalf("prepare persistent agy dir: %v", err)
+	}
+	if h.dir != stateDir {
+		t.Fatalf("expected dir %q, got %q", stateDir, h.dir)
+	}
+
+	appDir := filepath.Join(stateDir, agyAppDataDir)
+	for path, want := range map[string]string{
+		filepath.Join(appDir, "conversations", "target-sid.db"):     "legacy-db",
+		filepath.Join(appDir, "conversations", "target-sid.db-wal"): "legacy-wal",
+		filepath.Join(appDir, "annotations", "target-sid.pbtxt"):    "title: \"legacy\"\n",
+		filepath.Join(appDir, "brain", "target-sid", "note.txt"):    "brain-note",
+	} {
+		fi, lerr := os.Lstat(path)
+		if lerr != nil {
+			t.Fatalf("expected migrated file %s: %v", path, lerr)
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			t.Fatalf("expected regular copied file, got symlink at %s", path)
+		}
+		got, rerr := os.ReadFile(path)
+		if rerr != nil || string(got) != want {
+			t.Fatalf("unexpected content at %s: got=%q err=%v", path, string(got), rerr)
+		}
+	}
+
+	for _, forbidden := range []string{
+		filepath.Join(appDir, "brain", "target-sid", "outside-link"),
+		filepath.Join(appDir, "conversations", "other-sid.db"),
+		filepath.Join(appDir, "annotations", "other-sid.pbtxt"),
+		filepath.Join(appDir, "conversation_summaries.db"),
+	} {
+		if _, serr := os.Lstat(forbidden); !os.IsNotExist(serr) {
+			t.Fatalf("unexpected file copied into isolated state dir: %s (err=%v)", forbidden, serr)
+		}
+	}
+
+	dstDB := filepath.Join(appDir, "conversations", "target-sid.db")
+	_ = os.WriteFile(dstDB, []byte("newer-isolated-db"), 0o600)
+	_ = os.WriteFile(filepath.Join(hostCLI, "conversations", "target-sid.db"), []byte("stale-host-db"), 0o600)
+	if _, err := prepareAgyGeminiDir(stateDir, RunOptions{
+		Bot:       config.BotConfig{ID: "b1", Workspace: ws},
+		SessionID: "target-sid",
+	}); err != nil {
+		t.Fatalf("second prepare agy dir: %v", err)
+	}
+	gotDB, err := os.ReadFile(dstDB)
+	if err != nil || string(gotDB) != "newer-isolated-db" {
+		t.Fatalf("existing isolated session must not be overwritten, got=%q err=%v", string(gotDB), err)
+	}
+}
+
+func TestAgyHasRuntimeSession(t *testing.T) {
+	tmp := t.TempDir()
+	fakeHome := filepath.Join(tmp, "home")
+	hostCLI := filepath.Join(fakeHome, ".gemini", "antigravity-cli", "conversations")
+	stateDir := filepath.Join(tmp, "state", "harnesses", "agy")
+	isoConv := filepath.Join(stateDir, agyAppDataDir, "conversations")
+	overrideDir := filepath.Join(tmp, "override")
+	overrideConv := filepath.Join(overrideDir, agyAppDataDir, "conversations")
+	for _, d := range []string{hostCLI, isoConv, overrideConv} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(hostCLI, "host-only.db"), []byte("h"), 0o600)
+	_ = os.WriteFile(filepath.Join(isoConv, "iso-db.db"), []byte("d"), 0o600)
+	_ = os.WriteFile(filepath.Join(isoConv, "iso-pb.pb"), []byte("p"), 0o600)
+	_ = os.WriteFile(filepath.Join(overrideConv, "ovr-sid.db"), []byte("o"), 0o600)
+
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("AGY_BIN", "")
+	t.Setenv("PEBBLE_AGY_GEMINI_DIR", "")
+	t.Setenv("AGY_GEMINI_DIR", "")
+
+	fakeBin := filepath.Join(tmp, "agy")
+	fakeStreamBin := filepath.Join(tmp, "stream-agy")
+	_ = os.WriteFile(fakeBin, []byte("#!/bin/sh\n"), 0o755)
+	_ = os.WriteFile(fakeStreamBin, []byte("#!/bin/sh\n"), 0o755)
+
+	h := NewAgyHarnessWithStateDir(stateDir)
+	h.binary = fakeBin
+	h.acpSupported = map[string]bool{fakeBin: true}
+	bot := config.BotConfig{ID: "b-agy", Workspace: filepath.Join(tmp, "ws")}
+
+	if h.HasRuntimeSession(bot, "missing-sid") {
+		t.Fatal("expected false for missing session")
+	}
+	for _, bad := range []string{"", ".", "..", "../escape", "a/b", `a\b`} {
+		if h.HasRuntimeSession(bot, bad) {
+			t.Fatalf("expected false for invalid session id %q", bad)
+		}
+	}
+	if !h.HasRuntimeSession(bot, "host-only") {
+		t.Fatal("expected true when session exists in legacy host dir")
+	}
+	if !h.HasRuntimeSession(bot, "iso-db") {
+		t.Fatal("expected true when .db exists in isolated dir")
+	}
+	if !h.HasRuntimeSession(bot, "iso-pb") {
+		t.Fatal("expected true when .pb exists in isolated dir")
+	}
+
+	t.Setenv("PEBBLE_AGY_GEMINI_DIR", overrideDir)
+	if !h.HasRuntimeSession(bot, "ovr-sid") {
+		t.Fatal("expected true when session exists in PEBBLE_AGY_GEMINI_DIR")
+	}
+	if h.HasRuntimeSession(bot, "iso-db") {
+		t.Fatal("expected false for isolated session when PEBBLE_AGY_GEMINI_DIR overrides")
+	}
+	t.Setenv("PEBBLE_AGY_GEMINI_DIR", "")
+
+	hStream := &AgyHarness{
+		binary:       fakeStreamBin,
+		stateDir:     stateDir,
+		acpSupported: map[string]bool{fakeStreamBin: false},
+	}
+	if !hStream.HasRuntimeSession(bot, "missing-sid") {
+		t.Fatal("expected true when agy ACP is known unsupported (legacy stream mode)")
+	}
+}

@@ -150,6 +150,39 @@ func (h *AgyHarness) PermissionCapabilities() PermissionCapabilities {
 
 func (h *AgyHarness) SupportsCompact() bool { return true }
 
+func (h *AgyHarness) HasRuntimeSession(bot config.BotConfig, sessionID string) bool {
+	if h == nil {
+		return false
+	}
+	sid := strings.TrimSpace(sessionID)
+	if !isSafeSessionFileID(sid) {
+		return false
+	}
+	if h.acpPool.has(bot.ID, func(p *agyACPProc) bool { return p.sessionID == sid }) {
+		return true
+	}
+	bin := h.effectiveBinary()
+	h.acpProbeMu.Lock()
+	supported, cached := h.acpSupported[bin]
+	h.acpProbeMu.Unlock()
+	if cached && !supported {
+		return true
+	}
+	if override := lookupConfigDirOverride([]string{"PEBBLE_AGY_GEMINI_DIR", "AGY_GEMINI_DIR"}, RunOptions{Bot: bot}); override != "" {
+		return agySessionFilesExist(filepath.Join(override, agyAppDataDir), sid) ||
+			agySessionFilesExist(filepath.Join(override, "antigravity"), sid)
+	}
+	geminiDir := effectiveHarnessStateDir(h.stateDir, "agy")
+	appDir := filepath.Join(geminiDir, agyAppDataDir)
+	if agySessionFilesExist(appDir, sid) {
+		return true
+	}
+	if home := hostUserHomeDir(); home != "" && findLegacyAgySessionDir(filepath.Join(home, ".gemini"), geminiDir, sid) != "" {
+		return true
+	}
+	return false
+}
+
 func (h *AgyHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]SlashCommand, error) {
 	builtins := []SlashCommand{
 		{Name: "compact", Description: "Compact current session context", Source: "harness"},
