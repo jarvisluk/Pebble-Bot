@@ -568,7 +568,7 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		h.desktopTaskMu.Lock()
 		if holder := h.activeDesktopTasks[lockKey]; holder != "" {
 			h.desktopTaskMu.Unlock()
-			return nil, fmt.Errorf("%w (%s, held by bot %q)", ErrDesktopTaskBusy, target, holder)
+			return nil, h.desktopTaskBusyError(target, coordTarget, holder)
 		}
 		h.desktopTaskMu.Unlock()
 
@@ -621,7 +621,7 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		h.desktopTaskMu.Lock()
 		if holder := h.activeDesktopTasks[lockKey]; holder != "" {
 			h.desktopTaskMu.Unlock()
-			return nil, fmt.Errorf("%w (%s, held by bot %q)", ErrDesktopTaskBusy, target, holder)
+			return nil, h.desktopTaskBusyError(target, coordTarget, holder)
 		}
 		h.activeDesktopTasks[lockKey] = botID
 		lockAcquired = true
@@ -830,6 +830,20 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 	default:
 		return out, nil
 	}
+}
+
+func (h *Hub) desktopTaskBusyError(target, coordTarget, holder string) error {
+	if h != nil && h.desktop != nil {
+		for _, item := range h.desktop.ListTakeovers() {
+			if item.Target == coordTarget || desktop.NormalizeTarget(item.Target) == coordTarget || item.Target == target {
+				if item.TaskID != "" {
+					return fmt.Errorf("%w (%s, held by bot %q; waiting for human takeover on task %s — resolve or cancel it first)", ErrDesktopTaskBusy, target, holder, item.TaskID)
+				}
+				return fmt.Errorf("%w (%s, held by bot %q; waiting for human takeover — resolve it first)", ErrDesktopTaskBusy, target, holder)
+			}
+		}
+	}
+	return fmt.Errorf("%w (%s, held by bot %q)", ErrDesktopTaskBusy, target, holder)
 }
 
 func (h *Hub) cleanupDesktopWorkdir(taskID, dir string) {

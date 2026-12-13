@@ -442,7 +442,8 @@ func (h *Hub) executeRemoteBotTaskTurn(
 						!state.IsTaskTerminalStatus(cur.Status) &&
 						cur.Status != st &&
 						cur.Status != state.TaskStatusWaitingApproval &&
-						cur.Status != state.TaskStatusWaitingQuestion {
+						cur.Status != state.TaskStatusWaitingQuestion &&
+						cur.Status != state.TaskStatusWaitingTakeover {
 						cur.Status = st
 						if dispatchSeq > 0 {
 							if updated, uErr := h.store.UpdateBotTaskFenced(cur, dispatchSeq); uErr == nil && updated {
@@ -538,6 +539,9 @@ func (h *Hub) handleRemoteNodeOffline(nodeID string, activeTaskIDs []string) {
 	for tid := range seen {
 		h.CancelApprovalsByTask(tid)
 		h.CancelQuestionsByTask(tid)
+		if h.desktop != nil {
+			h.desktop.CancelTakeoversByTask(tid)
+		}
 		h.tasksMu.Lock()
 		_, hasRun := h.taskRuns[tid]
 		h.tasksMu.Unlock()
@@ -552,6 +556,7 @@ func (h *Hub) handleRemoteNodeOffline(nodeID string, activeTaskIDs []string) {
 			state.TaskStatusRunning,
 			state.TaskStatusWaitingApproval,
 			state.TaskStatusWaitingQuestion,
+			state.TaskStatusWaitingTakeover,
 		} {
 			tasks, err := h.store.ListBotTasks("", state.TaskListFilter{Status: status, Limit: 200})
 			if err != nil {
@@ -569,6 +574,9 @@ func (h *Hub) handleRemoteNodeOffline(nodeID string, activeTaskIDs []string) {
 				}
 				h.CancelApprovalsByTask(t.ID)
 				h.CancelQuestionsByTask(t.ID)
+				if h.desktop != nil {
+					h.desktop.CancelTakeoversByTask(t.ID)
+				}
 				h.settleOrphanedRemoteTask(t.ID, "remote device offline")
 			}
 		}
@@ -608,6 +616,7 @@ func (h *Hub) handleRemoteNodeReconnected(nodeID string, info node.NodeInfo, act
 		state.TaskStatusRunning,
 		state.TaskStatusWaitingApproval,
 		state.TaskStatusWaitingQuestion,
+		state.TaskStatusWaitingTakeover,
 	} {
 		tasks, err := h.store.ListBotTasks("", state.TaskListFilter{Status: status, Limit: 200})
 		if err != nil {
@@ -622,6 +631,9 @@ func (h *Hub) handleRemoteNodeReconnected(nodeID string, info node.NodeInfo, act
 			h.tasksMu.Unlock()
 			if hasRun {
 				continue
+			}
+			if h.desktop != nil {
+				h.desktop.CancelTakeoversByTask(t.ID)
 			}
 			h.settleOrphanedRemoteTask(t.ID, "remote task lost after node reconnect")
 		}

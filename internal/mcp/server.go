@@ -662,7 +662,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "desktop_task",
-			"description": "Delegate a multi-step desktop GUI or web/browser task to an isolated lightweight computer-use worker (runs on the configured low-cost desktopModel). Use mode='desktop' (default) for visible desktop GUI or takeover-ready visible browser tasks, or mode='browser' for background/headless web browsing and scraping without locking the visible screen. Set async=true to launch in the background and return immediately without blocking this turn.",
+			"description": "Delegate a multi-step desktop GUI or web/browser task to an isolated lightweight computer-use worker (runs on the configured low-cost desktopModel). Use mode='desktop' (default) for visible desktop GUI or takeover-ready visible browser tasks, or mode='browser' for background/headless web browsing and scraping without locking the visible screen. Prefer async=true for mode='desktop' or multi-step UI tasks that may require human takeover (login/QR/2FA/CAPTCHA/payment), so the parent turn does not hold an MCP tool call open while waiting on the user; reserve sync (async=false) for quick checks that must return immediately inline.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -689,7 +689,7 @@ func toolDefinitions() []map[string]any {
 					},
 					"async": map[string]any{
 						"type":        "boolean",
-						"description": "Optional. When true, launch the desktop/browser worker in the background and return {taskId, status, target, mode, message} immediately without blocking this turn.",
+						"description": "Optional (default false; recommended true for visible mode='desktop' or login/takeover-prone UI flows). When true, launch the worker in the background and return {taskId, status, target, mode, message} immediately without blocking this turn or hitting outer MCP tool-call timeouts.",
 					},
 				},
 				"required": []string{"goal"},

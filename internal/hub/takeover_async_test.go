@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/harness"
+	"bot-hub/internal/node"
 	"bot-hub/internal/state"
 	"context"
 	"errors"
@@ -554,5 +555,125 @@ func TestApprovalAndQuestionWaitPauseTurnTimeout(t *testing.T) {
 	}
 	if finished.Status != state.TaskStatusCompleted || finished.Output != "allow_once:prod" {
 		t.Fatalf("expected completed allow_once:prod, got status=%s output=%q err=%q", finished.Status, finished.Output, finished.Error)
+	}
+}
+
+func TestDesktopTaskBusyErrorMentionsPendingTakeover(t *testing.T) {
+	t.Parallel()
+	var h *Hub
+	th := &taskTestHarness{
+		kind: "deskbusytakeover",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			taskID := opts.ExtraEnv["PEBBLE_TASK_ID"]
+			if _, ok := h.BeginTaskTakeover(taskID, "local", opts.Bot.ID, opts.Bot.Name, "QR login required", "WeChat", "local"); !ok {
+				return nil, errors.New("BeginTaskTakeover failed")
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "waiting takeover"}, nil
+		},
+	}
+
+	h, _ = newTaskTestHub(t, th, func(cfg *config.HubConfig) {
+		cfg.DesktopHarness = "deskbusytakeover"
+	})
+
+	res, err := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{
+		BotID:  "ops",
+		Target: "local",
+		Mode:   DesktopTaskModeDesktop,
+		Goal:   "First task waiting takeover",
+		Async:  true,
+	})
+	if err != nil {
+		t.Fatalf("RunDesktopTaskResult async failed: %v", err)
+	}
+
+	waitForHubCondition(t, 2*time.Second, func() bool {
+		tk, err := h.GetTask(res.TaskID)
+		return err == nil && tk.Status == state.TaskStatusWaitingTakeover && len(h.Desktop().ListTakeovers()) == 1
+	}, "task waiting_takeover")
+
+	_, busyErr := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{
+		BotID:  "ops",
+		Target: "local",
+		Mode:   DesktopTaskModeDesktop,
+		Goal:   "Second colliding task",
+	})
+	if !errors.Is(busyErr, ErrDesktopTaskBusy) {
+		t.Fatalf("expected ErrDesktopTaskBusy, got %v", busyErr)
+	}
+	if !strings.Contains(busyErr.Error(), "waiting for human takeover") || !strings.Contains(busyErr.Error(), res.TaskID) {
+		t.Fatalf("expected busy error to mention waiting for human takeover and taskId %s, got %q", res.TaskID, busyErr.Error())
+	}
+
+	if _, err := h.CancelTask(res.TaskID); err != nil {
+		t.Fatalf("CancelTask: %v", err)
+	}
+	if _, err := h.WaitTask(context.Background(), res.TaskID); err != nil {
+		t.Fatalf("WaitTask: %v", err)
+	}
+	waitForHubCondition(t, 2*time.Second, func() bool {
+		return h.ActiveDesktopTaskBot("local") == ""
+	}, "desktop lock released")
+}
+
+func TestRemoteNodeOfflineAndReconnectClearWaitingTakeover(t *testing.T) {
+	t.Parallel()
+	th := &taskTestHarness{kind: "remotetakeovercleanup"}
+	h, store := newTaskTestHub(t, th, nil)
+
+	offTask, err := store.CreateBotTask(state.BotTask{
+		BotID:    "ops",
+		Kind:     state.TaskKindWorker,
+		Prompt:   "remote offline takeover",
+		Status:   state.TaskStatusWaitingTakeover,
+		DeviceID: "mac-remote",
+	})
+	if err != nil {
+		t.Fatalf("CreateBotTask offline: %v", err)
+	}
+	h.Desktop().StartTakeover("mac-remote", "ops", "Ops", "Need 2FA", "Chrome", offTask.ID, "mac-remote", h.HostID())
+	if len(h.Desktop().ListTakeovers()) != 1 {
+		t.Fatalf("expected 1 pending takeover before offline, got %+v", h.Desktop().ListTakeovers())
+	}
+
+	h.handleRemoteNodeOffline("mac-remote", nil)
+
+	gotOff, err := h.GetTask(offTask.ID)
+	if err != nil {
+		t.Fatalf("GetTask offline: %v", err)
+	}
+	if gotOff.Status != state.TaskStatusFailed || gotOff.Error != "remote device offline" {
+		t.Fatalf("expected offline task failed with 'remote device offline', got status=%s err=%q", gotOff.Status, gotOff.Error)
+	}
+	if len(h.Desktop().ListTakeovers()) != 0 {
+		t.Fatalf("expected takeovers cleared on offline, got %+v", h.Desktop().ListTakeovers())
+	}
+
+	reconnTask, err := store.CreateBotTask(state.BotTask{
+		BotID:    "ops",
+		Kind:     state.TaskKindWorker,
+		Prompt:   "remote reconnect orphan takeover",
+		Status:   state.TaskStatusWaitingTakeover,
+		DeviceID: "mac-remote",
+	})
+	if err != nil {
+		t.Fatalf("CreateBotTask reconnect: %v", err)
+	}
+	h.Desktop().StartTakeover("mac-remote", "ops", "Ops", "Scan QR", "App", reconnTask.ID, "mac-remote", h.HostID())
+	if len(h.Desktop().ListTakeovers()) != 1 {
+		t.Fatalf("expected 1 pending takeover before reconnect, got %+v", h.Desktop().ListTakeovers())
+	}
+
+	h.handleRemoteNodeReconnected("mac-remote", node.NodeInfo{ID: "mac-remote", Name: "Mac"}, nil)
+
+	gotReconn, err := h.GetTask(reconnTask.ID)
+	if err != nil {
+		t.Fatalf("GetTask reconnect: %v", err)
+	}
+	if gotReconn.Status != state.TaskStatusFailed || !strings.Contains(gotReconn.Error, "lost after node reconnect") {
+		t.Fatalf("expected orphan reconnect task failed, got status=%s err=%q", gotReconn.Status, gotReconn.Error)
+	}
+	if len(h.Desktop().ListTakeovers()) != 0 {
+		t.Fatalf("expected takeovers cleared on reconnect, got %+v", h.Desktop().ListTakeovers())
 	}
 }
