@@ -472,7 +472,6 @@ CREATE TABLE IF NOT EXISTS agent_deliveries (
   updated_at   TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_agent_deliveries_target_status ON agent_deliveries(target_kind, target_id, status, id);
-CREATE INDEX IF NOT EXISTS idx_agent_deliveries_target_prio ON agent_deliveries(target_kind, target_id, status, priority, id);
 `
 
 func (s *Store) DB() *sql.DB {
