@@ -198,13 +198,14 @@ func (s *Store) searchSessions(ctx context.Context, opts SearchOpts, query strin
 	}
 	defer rows.Close()
 
-	var out []Item
+	byMsg := make(map[string]Item, limit*2)
+	var order []string
 	for rows.Next() {
 		var msgUID, sessID, botID, role, text, createdAt string
 		if rows.Scan(&msgUID, &sessID, &botID, &role, &text, &createdAt) != nil {
 			continue
 		}
-		out = append(out, Item{
+		it := Item{
 			ID:            "session:" + sessID + ":" + msgUID,
 			Scope:         ScopeBot,
 			BotID:         botID,
@@ -215,10 +216,57 @@ func (s *Store) searchSessions(ctx context.Context, opts SearchOpts, query strin
 			Status:        StatusActive,
 			SourceSession: sessID,
 			Origin:        OriginSession,
-			Score:         0.01,
+			Score:         0.25,
 			CreatedAt:     createdAt,
 			UpdatedAt:     createdAt,
-		})
+		}
+		byMsg[msgUID] = it
+		order = append(order, msgUID)
+	}
+
+	if vecHits, vErr := s.SearchHistoryVector(ctx, SessionVectorSearchOpts{
+		Query:          query,
+		BotID:          opts.BotID,
+		ExcludedBotIDs: opts.ExcludedBotIDs,
+		Limit:          limit,
+	}); vErr == nil {
+		for _, vh := range vecHits {
+			if existing, ok := byMsg[vh.MessageID]; ok {
+				existing.Score = math.Round((existing.Score+vh.Score)*10000) / 10000
+				byMsg[vh.MessageID] = existing
+				continue
+			}
+			byMsg[vh.MessageID] = Item{
+				ID:            "session:" + vh.SessionID + ":" + vh.MessageID,
+				Scope:         ScopeBot,
+				BotID:         vh.BotID,
+				Kind:          KindEpisode,
+				Title:         "Session " + vh.SessionID,
+				Text:          vh.Excerpt,
+				Snippet:       vh.Excerpt,
+				Status:        StatusActive,
+				SourceSession: vh.SessionID,
+				Origin:        OriginSession,
+				Score:         vh.Score,
+				CreatedAt:     vh.CreatedAt,
+				UpdatedAt:     vh.CreatedAt,
+			}
+			order = append(order, vh.MessageID)
+		}
+	}
+
+	out := make([]Item, 0, len(order))
+	for _, msgUID := range order {
+		out = append(out, byMsg[msgUID])
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Score != out[j].Score {
+			return out[i].Score > out[j].Score
+		}
+		return out[i].CreatedAt > out[j].CreatedAt
+	})
+	if len(out) > limit {
+		out = out[:limit]
 	}
 	return out
 }

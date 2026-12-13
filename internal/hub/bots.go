@@ -376,7 +376,16 @@ func (h *Hub) buildBotStatus(snap botLaneSnapshot) BotStatus {
 			if stats.profileFound {
 				prof = stats.profile
 			}
-			recCopy.EffectiveTTLSec = cachewindow.EffectiveTTL(prof, snap.effectiveSC.EffectiveFallbackTTLSec())
+			target := cachewindow.NormalizeTarget(snap.bot.Harness, recCopy.Provider, recCopy.Model, snap.bot.Model)
+			resolved := cachewindow.ResolveTTL(cachewindow.ResolveTTLInput{
+				Target:             target,
+				Profile:            prof,
+				SessionCacheTTLSec: recCopy.LastCacheTTLSec,
+				ManualTTLSec:       snap.effectiveSC.EffectiveManualTTLForHarness(snap.bot.Harness),
+				FallbackTTLSec:     snap.effectiveSC.EffectiveFallbackTTLSec(),
+			})
+			recCopy.EffectiveTTLSec = resolved.TTLSec
+			recCopy.EffectiveTTLSource = resolved.Source
 			recCopy.ContextWindowTokens = effectiveContextWindowTokens(snap.effectiveSC, recCopy.LastContextWindowTokens)
 			sessPtr = &recCopy
 		}

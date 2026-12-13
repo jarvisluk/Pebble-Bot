@@ -34,6 +34,9 @@ const (
 
 	unsupportedShortIdleSec  = 30
 	unsupportedMinMissWeight = 2.5
+	unsupportedMinSessions   = 2
+	upperBoundMinSessions    = 2
+	unsupportedExpiry        = 7 * 24 * time.Hour
 
 	keepCachedCostFactor       = 0.10
 	missWriteCostFactor        = 1.25
@@ -41,10 +44,12 @@ const (
 	confirmedSavingsMultiplier = 1.6
 	unsupportedSavingsMult     = 2.0
 	unlearnedSavingsMultiplier = 2.5
+	guardedSavingsMultiplier   = 2.5
 )
 
 type Observation struct {
 	Source           string    `json:"source"`
+	SessionID        string    `json:"sessionId,omitempty"`
 	IdleSec          int       `json:"idleSec"`
 	Hit              bool      `json:"hit"`
 	ContextTokens    int       `json:"contextTokens"`
@@ -69,13 +74,23 @@ type Profile struct {
 }
 
 type RotationInput struct {
+	Target               Target
 	Profile              Profile
 	IdleSec              int
 	CurrentContextTokens int
+	ContextWindowTokens  int
 	EstSeedTokens        int
 	MinRotateTokens      int
 	FallbackTTLSec       int
+	SessionCacheTTLSec   int
+	ManualTTLSec         int
 	AutoRotateEnabled    bool
+	WarmBloatRotate      bool
+	SupportsCompact      bool
+	CompactLowGain       bool
+	ExplorationDue       bool
+	ShortFollowUpGuard   bool
+	ActiveSubtasks       bool
 }
 
 type RotationDecision struct {
@@ -83,7 +98,9 @@ type RotationDecision struct {
 	Reason          string  `json:"reason"`
 	IdleSec         int     `json:"idleSec"`
 	EffectiveTTLSec int     `json:"effectiveTtlSec"`
+	TTLSource       string  `json:"ttlSource,omitempty"`
 	HitProb         float64 `json:"hitProb"`
+	UsedExploration bool    `json:"usedExploration,omitempty"`
 }
 
 type Estimator struct{}
@@ -202,7 +219,7 @@ func RecomputeProfile(obs []Observation, now time.Time) Profile {
 	lowerBound := computeLowerBound(items)
 	upperBound := computeUpperBound(items, lowerBound)
 
-	if lowerBound == 0 && isUnsupportedObservations(items) {
+	if lowerBound == 0 && isUnsupportedObservations(items, now) {
 		return Profile{
 			Status:         StatusUnsupported,
 			SampleCount:    len(items),
@@ -231,12 +248,15 @@ func RecomputeProfile(obs []Observation, now time.Time) Profile {
 	}
 }
 
-func isUnsupportedObservations(items []weightedObs) bool {
+func isUnsupportedObservations(items []weightedObs, now time.Time) bool {
 	var (
 		hasProbeSmokeMiss bool
 		shortMissWeight   float64
 		latestProbeSmoke  time.Time
+		latestShortMiss   time.Time
 		latestHit         time.Time
+		hasSessionTags    bool
+		missSessions      = make(map[string]struct{})
 	)
 	for _, it := range items {
 		if it.obs.Hit {
@@ -246,19 +266,37 @@ func isUnsupportedObservations(items []weightedObs) bool {
 			continue
 		}
 		if it.obs.IdleSec <= unsupportedShortIdleSec {
+			if !now.IsZero() && !it.obs.ObservedAt.IsZero() && now.Sub(it.obs.ObservedAt) > unsupportedExpiry {
+				continue
+			}
 			shortMissWeight += it.weight
+			if it.obs.ObservedAt.After(latestShortMiss) {
+				latestShortMiss = it.obs.ObservedAt
+			}
 			if it.obs.Source == SourceProbe && it.weight >= minSupportWeight {
 				hasProbeSmokeMiss = true
 				if it.obs.ObservedAt.After(latestProbeSmoke) {
 					latestProbeSmoke = it.obs.ObservedAt
 				}
+			} else if sid := cleanToken(it.obs.SessionID); sid != "" {
+				hasSessionTags = true
+				missSessions[sid] = struct{}{}
 			}
 		}
 	}
 	if hasProbeSmokeMiss && !latestHit.After(latestProbeSmoke) {
 		return true
 	}
-	return shortMissWeight >= unsupportedMinMissWeight
+	if shortMissWeight < unsupportedMinMissWeight {
+		return false
+	}
+	if hasSessionTags && len(missSessions) < unsupportedMinSessions {
+		return false
+	}
+	if !now.IsZero() && !latestShortMiss.IsZero() && now.Sub(latestShortMiss) > unsupportedExpiry {
+		return false
+	}
+	return true
 }
 
 func observationWeight(o Observation, now time.Time) float64 {
@@ -327,13 +365,26 @@ func computeLowerBound(items []weightedObs) int {
 func computeUpperBound(items []weightedObs, lowerBound int) int {
 	var missTimes []int
 	var totalMissAbove float64
+	hasProbeMissAbove := false
+	hasTaggedPassiveAbove := false
+	passiveSessionsAbove := make(map[string]struct{})
+
 	for _, it := range items {
 		if !it.obs.Hit && it.obs.IdleSec > lowerBound {
 			missTimes = append(missTimes, it.obs.IdleSec)
 			totalMissAbove += it.weight
+			if it.obs.Source == SourceProbe {
+				hasProbeMissAbove = true
+			} else if sid := cleanToken(it.obs.SessionID); sid != "" {
+				hasTaggedPassiveAbove = true
+				passiveSessionsAbove[sid] = struct{}{}
+			}
 		}
 	}
 	if len(missTimes) == 0 || totalMissAbove <= 0 {
+		return 0
+	}
+	if !hasProbeMissAbove && hasTaggedPassiveAbove && len(passiveSessionsAbove) < upperBoundMinSessions {
 		return 0
 	}
 
@@ -343,12 +394,19 @@ func computeUpperBound(items []weightedObs, lowerBound int) int {
 	}
 
 	var cumWeight float64
+	seenSessions := make(map[string]struct{})
 	for _, it := range items {
 		if it.obs.Hit || it.obs.IdleSec <= lowerBound {
 			continue
 		}
 		cumWeight += it.weight
+		if sid := cleanToken(it.obs.SessionID); sid != "" && it.obs.Source != SourceProbe {
+			seenSessions[sid] = struct{}{}
+		}
 		if cumWeight >= minReq {
+			if !hasProbeMissAbove && hasTaggedPassiveAbove && len(seenSessions) < upperBoundMinSessions {
+				continue
+			}
 			return it.obs.IdleSec
 		}
 	}
@@ -538,8 +596,18 @@ func effectiveTTLForProfile(p Profile, fallbackTTLSec int) int {
 }
 
 func DecideRotation(in RotationInput) RotationDecision {
-	effTTL := effectiveTTLForProfile(in.Profile, in.FallbackTTLSec)
-	hitProb := HitProbability(in.Profile, in.IdleSec, in.FallbackTTLSec)
+	resolved := ResolveTTL(ResolveTTLInput{
+		Target:             in.Target,
+		Profile:            in.Profile,
+		SessionCacheTTLSec: in.SessionCacheTTLSec,
+		ManualTTLSec:       in.ManualTTLSec,
+		FallbackTTLSec:     in.FallbackTTLSec,
+	})
+	effTTL := resolved.TTLSec
+	hitProb := HitProbability(in.Profile, in.IdleSec, effTTL)
+	if resolved.Source == TTLSourceResponse1h && in.IdleSec < effTTL {
+		hitProb = 0.95
+	}
 
 	decision := func(rotate bool, reason string) RotationDecision {
 		return RotationDecision{
@@ -547,6 +615,7 @@ func DecideRotation(in RotationInput) RotationDecision {
 			Reason:          reason,
 			IdleSec:         in.IdleSec,
 			EffectiveTTLSec: effTTL,
+			TTLSource:       resolved.Source,
 			HitProb:         hitProb,
 		}
 	}
@@ -554,29 +623,73 @@ func DecideRotation(in RotationInput) RotationDecision {
 	if !in.AutoRotateEnabled {
 		return decision(false, "auto_rotate_disabled")
 	}
+
+	canWarmRotate := in.WarmBloatRotate && (!in.SupportsCompact || in.CompactLowGain)
+	if canWarmRotate && in.ContextWindowTokens > 0 && in.CurrentContextTokens >= in.ContextWindowTokens*WarmWindowLimitPct/100 {
+		if in.CurrentContextTokens >= in.MinRotateTokens && (in.EstSeedTokens <= 0 || in.CurrentContextTokens >= int(math.Ceil(float64(in.EstSeedTokens)*confirmedSavingsMultiplier))) {
+			return decision(true, "warm_window_limit")
+		}
+	}
+
 	if in.IdleSec <= 0 {
+		if canWarmRotate && warmBloatPaysOff(in.CurrentContextTokens, in.EstSeedTokens, in.MinRotateTokens, resolved.ReadCostFactor, resolved.WriteCostFactor) {
+			return decision(true, "warm_bloat_cost")
+		}
 		return decision(false, "active_session")
 	}
 	if in.CurrentContextTokens < in.MinRotateTokens {
 		return decision(false, "below_min_rotate_tokens")
 	}
 
-	if in.Profile.LowerBoundSec > 0 && in.IdleSec < in.Profile.LowerBoundSec {
+	if resolved.Source == TTLSourceResponse1h && in.IdleSec < effTTL {
+		if canWarmRotate && warmBloatPaysOff(in.CurrentContextTokens, in.EstSeedTokens, in.MinRotateTokens, resolved.ReadCostFactor, resolved.WriteCostFactor) {
+			return decision(true, "warm_bloat_cost")
+		}
+		return decision(false, "cache_hot_response_ttl")
+	}
+
+	if resolved.Source != TTLSourceManual && in.Profile.LowerBoundSec > 0 && in.IdleSec < in.Profile.LowerBoundSec {
+		if canWarmRotate && warmBloatPaysOff(in.CurrentContextTokens, in.EstSeedTokens, in.MinRotateTokens, resolved.ReadCostFactor, resolved.WriteCostFactor) {
+			return decision(true, "warm_bloat_cost")
+		}
 		return decision(false, "cache_hot_lower_bound")
+	}
+
+	if !resolved.TelemetrySupported && resolved.Source != TTLSourceManual && resolved.Source != TTLSourceProbed {
+		if canWarmRotate && warmBloatPaysOff(in.CurrentContextTokens, in.EstSeedTokens, in.MinRotateTokens, resolved.ReadCostFactor, resolved.WriteCostFactor) {
+			return decision(true, "warm_bloat_cost")
+		}
+		return decision(false, "telemetry_unsupported")
 	}
 
 	requiredMult := confirmedSavingsMultiplier
 	switch {
 	case in.Profile.Status == StatusUnsupported:
 		requiredMult = unsupportedSavingsMult
-	case in.Profile.UpperBoundSec == 0:
+	case in.Profile.UpperBoundSec == 0 && resolved.Source != TTLSourceManual && resolved.Source != TTLSourceResponse1h:
 		requiredMult = unlearnedSavingsMultiplier
+	}
+	if (in.ShortFollowUpGuard || in.ActiveSubtasks) && in.IdleSec < effTTL*3/2 && requiredMult < guardedSavingsMultiplier {
+		requiredMult = guardedSavingsMultiplier
 	}
 	if in.EstSeedTokens > 0 && in.CurrentContextTokens < int(math.Ceil(float64(in.EstSeedTokens)*requiredMult)) {
 		return decision(false, "insufficient_token_savings")
 	}
 
 	if in.IdleSec >= effTTL {
+		needsExploration := in.ExplorationDue &&
+			in.Profile.Status != StatusProbed &&
+			in.Profile.Status != StatusUnsupported &&
+			in.Profile.UpperBoundSec == 0 &&
+			resolved.Source != TTLSourceManual &&
+			resolved.Source != TTLSourceResponse1h &&
+			in.CurrentContextTokens < ExplorationMaxContextToken &&
+			in.IdleSec <= effTTL*4
+		if needsExploration {
+			d := decision(false, "skipped_for_ttl_exploration")
+			d.UsedExploration = true
+			return d
+		}
 		return decision(true, "cache_expired")
 	}
 
@@ -587,14 +700,49 @@ func DecideRotation(in RotationInput) RotationDecision {
 	if inUncertainZone && hitProb < uncertainRotateProb {
 		cCur := float64(in.CurrentContextTokens)
 		cSeed := float64(in.EstSeedTokens)
-		expectedKeep := hitProb*(keepCachedCostFactor*cCur) + (1.0-hitProb)*(missWriteCostFactor*cCur)
-		expectedRotate := missWriteCostFactor * cSeed
+		readF := resolved.ReadCostFactor
+		writeF := resolved.WriteCostFactor
+		if readF <= 0 {
+			readF = keepCachedCostFactor
+		}
+		if writeF <= 0 {
+			writeF = missWriteCostFactor
+		}
+		expectedKeep := hitProb*(readF*cCur) + (1.0-hitProb)*(writeF*cCur)
+		expectedRotate := writeF * cSeed
 		if expectedRotate < expectedKeep {
 			return decision(true, "cost_optimal_uncertain_zone")
 		}
 	}
 
+	if canWarmRotate && warmBloatPaysOff(in.CurrentContextTokens, in.EstSeedTokens, in.MinRotateTokens, resolved.ReadCostFactor, resolved.WriteCostFactor) {
+		return decision(true, "warm_bloat_cost")
+	}
+
 	return decision(false, "cache_likely_warm")
+}
+
+func warmBloatPaysOff(curCtx, estSeed, minRotate int, readFactor, writeFactor float64) bool {
+	if curCtx <= 0 || estSeed <= 0 || curCtx < minRotate {
+		return false
+	}
+	stale := curCtx - estSeed
+	if stale < WarmBloatMinStaleTokens {
+		return false
+	}
+	if curCtx < int(math.Ceil(float64(estSeed)*confirmedSavingsMultiplier)) {
+		return false
+	}
+	if readFactor <= 0 {
+		readFactor = keepCachedCostFactor
+	}
+	if writeFactor <= 0 {
+		writeFactor = missWriteCostFactor
+	}
+	k := float64(WarmBloatHorizonTurns)
+	keepCost := k * readFactor * float64(curCtx)
+	rebuildCost := writeFactor*float64(estSeed) + (k-1.0)*readFactor*float64(estSeed)
+	return rebuildCost < keepCost
 }
 
 func sigmoid(x float64) float64 {

@@ -26,6 +26,9 @@ func (p *settingsSessionContextPatch) UnmarshalJSON(data []byte) error {
 		if _, exists := raw["contextWindowTokens"]; exists && p.SessionContextConfig.ContextWindowTokens == 0 {
 			p.SessionContextConfig.ClearContextWindow = true
 		}
+		if _, exists := raw["harnessDefaultTtlSec"]; exists && len(p.SessionContextConfig.HarnessDefaultTTLSec) == 0 {
+			p.SessionContextConfig.ClearHarnessDefaultTTL = true
+		}
 	}
 	return nil
 }

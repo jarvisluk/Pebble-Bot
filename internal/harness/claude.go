@@ -36,10 +36,25 @@ type claudeProc struct {
 }
 
 type claudeUsage struct {
-	InputTokens  int `json:"input_tokens"`
-	OutputTokens int `json:"output_tokens"`
-	CacheRead    int `json:"cache_read_input_tokens"`
-	CacheWrite   int `json:"cache_creation_input_tokens"`
+	InputTokens   int `json:"input_tokens"`
+	OutputTokens  int `json:"output_tokens"`
+	CacheRead     int `json:"cache_read_input_tokens"`
+	CacheWrite    int `json:"cache_creation_input_tokens"`
+	CacheCreation *struct {
+		Ephemeral5m int `json:"ephemeral_5m_input_tokens"`
+		Ephemeral1h int `json:"ephemeral_1h_input_tokens"`
+	} `json:"cache_creation,omitempty"`
+}
+
+func (u *claudeUsage) cacheWrite1h() int {
+	if u == nil || u.CacheCreation == nil || u.CacheCreation.Ephemeral1h <= 0 {
+		return 0
+	}
+	w := u.CacheCreation.Ephemeral1h
+	if u.CacheWrite > 0 && w > u.CacheWrite {
+		return u.CacheWrite
+	}
+	return w
 }
 
 type claudeEvent struct {
@@ -786,10 +801,11 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						stepOrder = append(stepOrder, key)
 					}
 					stepUsages[key] = StepUsage{
-						InputTokens:      u.InputTokens,
-						OutputTokens:     u.OutputTokens,
-						CacheReadTokens:  u.CacheRead,
-						CacheWriteTokens: u.CacheWrite,
+						InputTokens:        u.InputTokens,
+						OutputTokens:       u.OutputTokens,
+						CacheReadTokens:    u.CacheRead,
+						CacheWriteTokens:   u.CacheWrite,
+						CacheWrite1hTokens: u.cacheWrite1h(),
 					}
 				}
 				msgID := strings.TrimSpace(evt.Message.ID)
@@ -862,13 +878,16 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				usage := Usage{CostUSD: evt.TotalCost}
 				for _, id := range stepOrder {
 					su := stepUsages[id]
-					usage.RecordStep(su.InputTokens, su.OutputTokens, su.CacheReadTokens, su.CacheWriteTokens)
+					usage.RecordStepWithCacheTTL(su.InputTokens, su.OutputTokens, su.CacheReadTokens, su.CacheWriteTokens, su.CacheWrite1hTokens)
 				}
 				if evt.Usage != nil {
 					usage.InputTokens = evt.Usage.InputTokens
 					usage.OutputTokens = evt.Usage.OutputTokens
 					usage.CacheReadTokens = evt.Usage.CacheRead
 					usage.CacheWriteTokens = evt.Usage.CacheWrite
+					if w1h := evt.Usage.cacheWrite1h(); w1h > 0 {
+						usage.CacheWrite1hTokens = w1h
+					}
 				}
 				if w := extractClaudeContextWindow(evt.ModelUsage, runtimeModel, bot.Model); w > 0 {
 					usage.ContextWindowTokens = w

@@ -348,13 +348,15 @@ type Hub struct {
 	botStatsLoading map[string]chan struct{}
 	botStatsAllGen  uint64
 
-	cacheProber       *cachewindow.Prober
-	probeRunner       *hubProbeRunner
-	probeJobsMu       sync.Mutex
-	probeJobs         map[string]CacheProbeJob
-	probeRuns         map[string]*activeHubProbe
-	probeOptsOverride func() cachewindow.ProbeOptions
-	nowFunc           atomic.Pointer[func() time.Time]
+	cacheProber        *cachewindow.Prober
+	probeRunner        *hubProbeRunner
+	probeJobsMu        sync.Mutex
+	probeJobs          map[string]CacheProbeJob
+	probeRuns          map[string]*activeHubProbe
+	probeOptsOverride  func() cachewindow.ProbeOptions
+	cacheExploreMu     sync.Mutex
+	cacheExploreCounts map[string]int
+	nowFunc            atomic.Pointer[func() time.Time]
 	turnRetryBackoff  atomic.Pointer[func(retryIdx int) time.Duration]
 
 	execPlaneMu sync.Mutex

@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/state"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -195,10 +196,12 @@ type handoffWindowOpts struct {
 }
 
 const (
-	handoffMaxOmittedIDs      = 20
-	handoffMaxPointerReserve  = 600
-	handoffMinPointerReserve  = 240
-	handoffPointerBudgetRatio = 8
+	handoffMaxOmittedIDs       = 20
+	handoffMaxPointerReserve   = 1800
+	handoffMinPointerReserve   = 240
+	handoffPointerBudgetRatio  = 6
+	handoffCatalogMaxEntries   = 12
+	handoffCatalogEntryMaxRune = 110
 )
 
 func isHandoffUserRole(role string) bool {
@@ -347,6 +350,7 @@ func selectAndFormatHandoffWindow(opts handoffWindowOpts) (string, int) {
 	outLines := make([]string, 0, selectedCount+2)
 	outLines = append(outLines, header)
 	var omittedIDs []string
+	var omittedMsgs []state.ChatMessage
 	omittedInWindow := 0
 	for i, m := range candidates {
 		if selected[i] {
@@ -354,6 +358,7 @@ func selectAndFormatHandoffWindow(opts handoffWindowOpts) (string, int) {
 			continue
 		}
 		omittedInWindow++
+		omittedMsgs = append(omittedMsgs, m)
 		if m.ID != "" {
 			omittedIDs = append(omittedIDs, m.ID)
 		}
@@ -364,10 +369,10 @@ func selectAndFormatHandoffWindow(opts handoffWindowOpts) (string, int) {
 		totalOmitted += opts.TotalBefore - len(candidates)
 	}
 	if totalOmitted > 0 {
-		pointer := formatOmittedHandoffPointer(opts.SessionID, totalOmitted, omittedIDs)
 		currentLen := utf8.RuneCountInString(strings.Join(outLines, "\n"))
 		remain := maxChars - currentLen - 1
 		if remain > 40 {
+			pointer := formatOmittedHandoffCatalog(opts.SessionID, totalOmitted, omittedMsgs, omittedIDs, remain)
 			if utf8.RuneCountInString(pointer) > remain {
 				pointer = truncateRunes(pointer, remain)
 			}
@@ -376,6 +381,66 @@ func selectAndFormatHandoffWindow(opts handoffWindowOpts) (string, int) {
 	}
 
 	return strings.Join(outLines, "\n"), selectedCount
+}
+
+func formatOmittedHandoffCatalog(sessionID string, totalOmitted int, omittedMsgs []state.ChatMessage, omittedIDs []string, maxRunes int) string {
+	base := formatOmittedHandoffPointer(sessionID, totalOmitted, omittedIDs)
+	if len(omittedMsgs) == 0 || maxRunes < 320 {
+		return base
+	}
+	var entries []string
+	for i := len(omittedMsgs) - 1; i >= 0 && len(entries) < handoffCatalogMaxEntries; i-- {
+		m := omittedMsgs[i]
+		txt := strings.TrimSpace(m.Text)
+		if txt == "" && len(m.Tools) == 0 {
+			continue
+		}
+		role := "Assistant"
+		if isHandoffUserRole(m.Role) {
+			role = "User"
+		}
+		ts := ""
+		if parsed, ok := parseTimestamp(m.CreatedAt); ok {
+			ts = "[" + parsed.In(time.Local).Format("01-02 15:04") + "] "
+		}
+		summary := firstLineSummary(txt, handoffCatalogEntryMaxRune)
+		toolPart := ""
+		if len(m.Tools) > 0 {
+			toolPart = " | tools: " + strings.Join(m.Tools, ", ")
+		}
+		idPart := ""
+		if m.ID != "" {
+			idPart = " (id=" + m.ID + ")"
+		}
+		line := fmt.Sprintf("- %s%s: %s%s%s", ts, role, summary, toolPart, idPart)
+		entries = append(entries, line)
+	}
+	if len(entries) == 0 {
+		return base
+	}
+	for i, j := 0, len(entries)-1; i < j; i, j = i+1, j-1 {
+		entries[i], entries[j] = entries[j], entries[i]
+	}
+	recallHint := "recall_session or search_history"
+	if sid := strings.TrimSpace(sessionID); sid != "" {
+		recallHint = fmt.Sprintf(`recall_session(sessionId=%q) or recall_session(messageId="...") or search_history`, sid)
+	}
+	header := fmt.Sprintf("[Earlier context omitted: %d message(s). Catalog of omitted turns — use %s to inspect full details; do not assume or replay omitted tool calls:]", totalOmitted, recallHint)
+	var out []string
+	out = append(out, header)
+	used := utf8.RuneCountInString(header)
+	for _, entry := range entries {
+		need := utf8.RuneCountInString(entry) + 1
+		if used+need > maxRunes {
+			break
+		}
+		out = append(out, entry)
+		used += need
+	}
+	if len(out) == 1 {
+		return base
+	}
+	return strings.Join(out, "\n")
 }
 
 func formatOmittedHandoffPointer(sessionID string, totalOmitted int, omittedIDs []string) string {

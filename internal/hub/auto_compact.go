@@ -53,6 +53,7 @@ func (h *Hub) finishAutoCompact(
 	model string,
 	beforeTokens int,
 	afterTokens int,
+	warmHit *bool,
 ) {
 	now := h.now().UTC()
 	nowStr := now.Format(time.RFC3339Nano)
@@ -79,6 +80,7 @@ func (h *Hub) finishAutoCompact(
 		PrevContextTokens:            beforeTokens,
 		ActualFirstTurnContextTokens: afterTokens,
 		SavedTokens:                  saved,
+		WarmHit:                      warmHit,
 		CreatedAt:                    nowStr,
 		CompletedAt:                  completedAt,
 	}
