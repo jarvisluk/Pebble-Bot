@@ -25,6 +25,7 @@ struct SettingsContextTab: View {
     @State var probeHarness = ""
     @State var probeProvider = ""
     @State var probeModel = ""
+    @State var evalDays = 30
     @State var busy = ""
     @State private var harnessFeedbackSeq = 0
     @State private var saveFeedbackSeq = 0
@@ -139,6 +140,7 @@ struct SettingsContextTab: View {
     }
 
     var body: some View {
+        harnessEvalSection
         contextStatsSection
         autoCompactSection
         sessionContextSection
@@ -146,7 +148,7 @@ struct SettingsContextTab: View {
             .task(id: hub.isConnected) {
                 guard hub.isConnected else { return }
                 _ = try? await hub.loadSettings()
-                _ = try? await hub.loadContextStats()
+                _ = try? await hub.loadContextStats(days: evalDays)
                 _ = try? await hub.loadCacheWindows()
                 sync()
             }

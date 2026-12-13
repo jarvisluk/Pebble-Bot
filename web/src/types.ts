@@ -73,6 +73,28 @@ export interface ContextRotationRecord {
   completedAt?: string;
 }
 
+export type HarnessStartupHealth = 'good' | 'heavy' | 'critical' | 'no_data';
+export type HarnessCacheHealth = 'good' | 'low' | 'critical' | 'no_data';
+export type HarnessOverallHealth = 'good' | 'warn' | 'critical' | 'no_data';
+
+export interface HarnessCacheEval {
+  harness: string;
+  firstTurnCount: number;
+  avgFirstTurnTokens: number;
+  p90FirstTurnTokens: number;
+  estBasePromptTokens: number;
+  avgFirstTurnDurationMs: number;
+  warmTurnCount: number;
+  avgCacheHitRate: number;
+  passiveEvalCount: number;
+  passiveHitRate: number;
+  totalCacheReadTokens: number;
+  totalCacheWriteTokens: number;
+  startupHealth: HarnessStartupHealth | string;
+  cacheHealth: HarnessCacheHealth | string;
+  overallHealth: HarnessOverallHealth | string;
+}
+
 export interface ContextStatsSummary {
   days: number;
   botId?: string;
@@ -83,6 +105,9 @@ export interface ContextStatsSummary {
   completedRotationCount: number;
   avgFirstTurnContextTokens: number;
   totalSavedTokens: number;
+  platformPromptChars?: number;
+  platformPromptEstTokens?: number;
+  harnessEvaluations?: HarnessCacheEval[];
   recentRotations: ContextRotationRecord[];
 }
 

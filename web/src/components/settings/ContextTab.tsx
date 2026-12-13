@@ -10,6 +10,7 @@ import { DEFAULT_CONTEXT_WINDOW_TOKENS, formatTokenCount } from '../../lib/conte
 import { translate } from '../../lib/i18n';
 import { CacheWindowsCard, type CacheProbeEvent } from './CacheWindowsCard';
 import { ContextStatsCard } from './ContextStatsCard';
+import { HarnessEvalCard } from './HarnessEvalCard';
 
 interface ContextTabProps {
   active: boolean;
@@ -445,6 +446,7 @@ export const ContextTab: React.FC<ContextTabProps> = ({
 
   return (
     <div id="sTabContext" className="tab-pane tab-anim">
+      <HarnessEvalCard active={active} settings={settings} lang={lang} />
       <ContextStatsCard active={active} lang={lang} />
 
       <section id="sAutoCompactCard" className="set-card">

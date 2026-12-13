@@ -283,6 +283,12 @@ fun ContextSettingsTab(
         }
     }
 
+    HarnessEvalCard(
+        store = store,
+        harnesses = harnesses,
+        onError = onError,
+    )
+
     ContextStatsCard(
         store = store,
         onError = onError,

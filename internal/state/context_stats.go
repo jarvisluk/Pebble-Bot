@@ -47,6 +47,9 @@ type ContextStatsSummary struct {
 	CompletedRotationCount    int                     `json:"completedRotationCount"`
 	AvgFirstTurnContextTokens int                     `json:"avgFirstTurnContextTokens"`
 	TotalSavedTokens          int                     `json:"totalSavedTokens"`
+	PlatformPromptChars       int                     `json:"platformPromptChars"`
+	PlatformPromptEstTokens   int                     `json:"platformPromptEstTokens"`
+	HarnessEvaluations        []HarnessCacheEval      `json:"harnessEvaluations"`
 	RecentRotations           []ContextRotationRecord `json:"recentRotations"`
 }
 
@@ -279,9 +282,10 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 	cutoff := time.Now().UTC().AddDate(0, 0, -days).Format(time.RFC3339)
 
 	summary := &ContextStatsSummary{
-		Days:            days,
-		BotID:           botID,
-		RecentRotations: []ContextRotationRecord{},
+		Days:               days,
+		BotID:              botID,
+		HarnessEvaluations: []HarnessCacheEval{},
+		RecentRotations:    []ContextRotationRecord{},
 	}
 
 	obsWhere := `source = 'passive' AND created_at >= ?`
@@ -349,6 +353,13 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	evals, err := s.getHarnessCacheEvaluations(botID, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	if evals != nil {
+		summary.HarnessEvaluations = evals
 	}
 	return summary, nil
 }

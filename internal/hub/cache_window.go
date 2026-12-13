@@ -299,14 +299,25 @@ func (h *Hub) ContextStats(botID string, days, limit int) (*state.ContextStatsSu
 		limit = 20
 	}
 	botID = strings.TrimSpace(botID)
+	platChars := len(config.PlatformInstructionsText())
+	platEstTokens := (platChars + 3) / 4
 	if h.store == nil {
 		return &state.ContextStatsSummary{
-			Days:            days,
-			BotID:           botID,
-			RecentRotations: []state.ContextRotationRecord{},
+			Days:                    days,
+			BotID:                   botID,
+			PlatformPromptChars:     platChars,
+			PlatformPromptEstTokens: platEstTokens,
+			HarnessEvaluations:      []state.HarnessCacheEval{},
+			RecentRotations:         []state.ContextRotationRecord{},
 		}, nil
 	}
-	return h.store.GetContextStats(botID, days, limit)
+	res, err := h.store.GetContextStats(botID, days, limit)
+	if err != nil {
+		return nil, err
+	}
+	res.PlatformPromptChars = platChars
+	res.PlatformPromptEstTokens = platEstTokens
+	return res, nil
 }
 
 func (h *Hub) ListCacheWindows() (CacheWindowsResponse, error) {

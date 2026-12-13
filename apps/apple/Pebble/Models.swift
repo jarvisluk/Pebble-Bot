@@ -179,6 +179,85 @@ struct ContextRotationRecord: Codable, Equatable, Hashable, Identifiable {
     }
 }
 
+struct HarnessCacheEval: Codable, Equatable, Identifiable {
+    var id: String { harness }
+    var harness: String
+    var firstTurnCount: Int
+    var avgFirstTurnTokens: Int
+    var p90FirstTurnTokens: Int
+    var estBasePromptTokens: Int
+    var avgFirstTurnDurationMs: Int
+    var warmTurnCount: Int
+    var avgCacheHitRate: Double
+    var passiveEvalCount: Int
+    var passiveHitRate: Double
+    var totalCacheReadTokens: Int64
+    var totalCacheWriteTokens: Int64
+    var startupHealth: String
+    var cacheHealth: String
+    var overallHealth: String
+
+    init(
+        harness: String = "",
+        firstTurnCount: Int = 0,
+        avgFirstTurnTokens: Int = 0,
+        p90FirstTurnTokens: Int = 0,
+        estBasePromptTokens: Int = 0,
+        avgFirstTurnDurationMs: Int = 0,
+        warmTurnCount: Int = 0,
+        avgCacheHitRate: Double = 0,
+        passiveEvalCount: Int = 0,
+        passiveHitRate: Double = 0,
+        totalCacheReadTokens: Int64 = 0,
+        totalCacheWriteTokens: Int64 = 0,
+        startupHealth: String = "no_data",
+        cacheHealth: String = "no_data",
+        overallHealth: String = "no_data"
+    ) {
+        self.harness = harness
+        self.firstTurnCount = firstTurnCount
+        self.avgFirstTurnTokens = avgFirstTurnTokens
+        self.p90FirstTurnTokens = p90FirstTurnTokens
+        self.estBasePromptTokens = estBasePromptTokens
+        self.avgFirstTurnDurationMs = avgFirstTurnDurationMs
+        self.warmTurnCount = warmTurnCount
+        self.avgCacheHitRate = avgCacheHitRate
+        self.passiveEvalCount = passiveEvalCount
+        self.passiveHitRate = passiveHitRate
+        self.totalCacheReadTokens = totalCacheReadTokens
+        self.totalCacheWriteTokens = totalCacheWriteTokens
+        self.startupHealth = startupHealth
+        self.cacheHealth = cacheHealth
+        self.overallHealth = overallHealth
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case harness, firstTurnCount, avgFirstTurnTokens, p90FirstTurnTokens
+        case estBasePromptTokens, avgFirstTurnDurationMs, warmTurnCount, avgCacheHitRate
+        case passiveEvalCount, passiveHitRate, totalCacheReadTokens, totalCacheWriteTokens
+        case startupHealth, cacheHealth, overallHealth
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        harness = (try? c.decodeIfPresent(String.self, forKey: .harness)) ?? ""
+        firstTurnCount = (try? c.decodeIfPresent(Int.self, forKey: .firstTurnCount)) ?? 0
+        avgFirstTurnTokens = (try? c.decodeIfPresent(Int.self, forKey: .avgFirstTurnTokens)) ?? 0
+        p90FirstTurnTokens = (try? c.decodeIfPresent(Int.self, forKey: .p90FirstTurnTokens)) ?? 0
+        estBasePromptTokens = (try? c.decodeIfPresent(Int.self, forKey: .estBasePromptTokens)) ?? 0
+        avgFirstTurnDurationMs = (try? c.decodeIfPresent(Int.self, forKey: .avgFirstTurnDurationMs)) ?? 0
+        warmTurnCount = (try? c.decodeIfPresent(Int.self, forKey: .warmTurnCount)) ?? 0
+        avgCacheHitRate = (try? c.decodeIfPresent(Double.self, forKey: .avgCacheHitRate)) ?? 0
+        passiveEvalCount = (try? c.decodeIfPresent(Int.self, forKey: .passiveEvalCount)) ?? 0
+        passiveHitRate = (try? c.decodeIfPresent(Double.self, forKey: .passiveHitRate)) ?? 0
+        totalCacheReadTokens = (try? c.decodeIfPresent(Int64.self, forKey: .totalCacheReadTokens)) ?? 0
+        totalCacheWriteTokens = (try? c.decodeIfPresent(Int64.self, forKey: .totalCacheWriteTokens)) ?? 0
+        startupHealth = (try? c.decodeIfPresent(String.self, forKey: .startupHealth)) ?? "no_data"
+        cacheHealth = (try? c.decodeIfPresent(String.self, forKey: .cacheHealth)) ?? "no_data"
+        overallHealth = (try? c.decodeIfPresent(String.self, forKey: .overallHealth)) ?? "no_data"
+    }
+}
+
 struct ContextStatsSummary: Codable, Equatable {
     var days: Int
     var botId: String?
@@ -189,6 +268,9 @@ struct ContextStatsSummary: Codable, Equatable {
     var completedRotationCount: Int
     var avgFirstTurnContextTokens: Int
     var totalSavedTokens: Int
+    var platformPromptChars: Int
+    var platformPromptEstTokens: Int
+    var harnessEvaluations: [HarnessCacheEval]
     var recentRotations: [ContextRotationRecord]
 
     init(
@@ -201,6 +283,9 @@ struct ContextStatsSummary: Codable, Equatable {
         completedRotationCount: Int = 0,
         avgFirstTurnContextTokens: Int = 0,
         totalSavedTokens: Int = 0,
+        platformPromptChars: Int = 0,
+        platformPromptEstTokens: Int = 0,
+        harnessEvaluations: [HarnessCacheEval] = [],
         recentRotations: [ContextRotationRecord] = []
     ) {
         self.days = days
@@ -212,13 +297,17 @@ struct ContextStatsSummary: Codable, Equatable {
         self.completedRotationCount = completedRotationCount
         self.avgFirstTurnContextTokens = avgFirstTurnContextTokens
         self.totalSavedTokens = totalSavedTokens
+        self.platformPromptChars = platformPromptChars
+        self.platformPromptEstTokens = platformPromptEstTokens
+        self.harnessEvaluations = harnessEvaluations
         self.recentRotations = recentRotations
     }
 
     enum CodingKeys: String, CodingKey {
         case days, botId, totalCacheHitRate, cacheHitCount, cacheEvalCount
         case rotationCount, completedRotationCount, avgFirstTurnContextTokens
-        case totalSavedTokens, recentRotations
+        case totalSavedTokens, platformPromptChars, platformPromptEstTokens
+        case harnessEvaluations, recentRotations
     }
 
     init(from decoder: Decoder) throws {
@@ -232,6 +321,9 @@ struct ContextStatsSummary: Codable, Equatable {
         completedRotationCount = (try? c.decodeIfPresent(Int.self, forKey: .completedRotationCount)) ?? 0
         avgFirstTurnContextTokens = (try? c.decodeIfPresent(Int.self, forKey: .avgFirstTurnContextTokens)) ?? 0
         totalSavedTokens = (try? c.decodeIfPresent(Int.self, forKey: .totalSavedTokens)) ?? 0
+        platformPromptChars = (try? c.decodeIfPresent(Int.self, forKey: .platformPromptChars)) ?? 0
+        platformPromptEstTokens = (try? c.decodeIfPresent(Int.self, forKey: .platformPromptEstTokens)) ?? 0
+        harnessEvaluations = (try? c.decodeIfPresent([HarnessCacheEval].self, forKey: .harnessEvaluations)) ?? []
         recentRotations = (try? c.decodeIfPresent([ContextRotationRecord].self, forKey: .recentRotations)) ?? []
     }
 }
