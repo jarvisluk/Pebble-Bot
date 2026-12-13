@@ -2133,16 +2133,17 @@ data class ProjectSyncPolicy(
     val autoFetch: Boolean? = null,
     val intervalSec: Int = 0,
     val shadowWip: Boolean = false,
-    val autoFastForward: String = "off",
+    val autoFastForward: String = "clean_current",
 ) {
     val isAutoPush: Boolean get() = autoPush != false
     val isAutoFetch: Boolean get() = autoFetch != false
     val effectiveIntervalSec: Int get() = if (intervalSec > 0) intervalSec else 60
     val effectiveAutoFastForward: String
         get() = when (autoFastForward.trim().lowercase()) {
+            "off" -> "off"
             "non_current" -> "non_current"
             "clean_current" -> "clean_current"
-            else -> "off"
+            else -> "clean_current"
         }
 
     fun toBodyMap(): Map<String, Any?> = buildMap {

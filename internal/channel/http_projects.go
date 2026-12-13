@@ -130,6 +130,19 @@ func (s *HTTPServer) handleListProjects(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"projects": list})
 }
 
+func (s *HTTPServer) handleProjectMirrorDigests(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	if !s.requireProjectAdmin(w, r) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"digests": s.hub.ProjectMirrorDigests(),
+	})
+}
+
 func (s *HTTPServer) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -147,6 +160,9 @@ func (s *HTTPServer) handleCreateProject(w http.ResponseWriter, r *http.Request)
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
 		if !validateScopedProjectCreate(w, req) {
 			return
+		}
+		if strings.TrimSpace(req.Sync.AutoFastForward) == "" {
+			req.Sync.AutoFastForward = project.AutoFFNonCurrent
 		}
 		ctx = hub.WithProjectAccessFilter(ctx, p.canAccessProject)
 	}

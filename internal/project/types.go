@@ -178,12 +178,14 @@ func (s SyncPolicy) EffectiveIntervalSec() int {
 
 func (s SyncPolicy) EffectiveAutoFastForward() string {
 	switch strings.ToLower(strings.TrimSpace(s.AutoFastForward)) {
+	case AutoFFOff:
+		return AutoFFOff
 	case AutoFFNonCurrent:
 		return AutoFFNonCurrent
 	case AutoFFCleanCurrent:
 		return AutoFFCleanCurrent
 	default:
-		return AutoFFOff
+		return AutoFFCleanCurrent
 	}
 }
 

@@ -773,6 +773,7 @@ struct StageTaskView: View {
                             pendingDrop: pendingDrop,
                             sendErr: $err,
                             runtimeOverride: runtimeOverride,
+                            draftKeyOverride: HubStore.taskDraftKey(taskId),
                             placeholderOverride: hub.t("subBotComposerPh", ["name": displayName]),
                             openSettingsTrigger: openSettingsTrigger,
                             supportsSteerOverride: t?.supportsSteer == true,

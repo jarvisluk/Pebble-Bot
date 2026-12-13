@@ -173,7 +173,9 @@ test('collectProjectRefs, counts, timestamps, delta, and sync outcome helpers wo
   assert.equal(effectiveRelayMode(''), 'hub_mirror');
   assert.equal(effectiveAutoFastForward('clean_current'), 'clean_current');
   assert.equal(effectiveAutoFastForward('non_current'), 'non_current');
-  assert.equal(effectiveAutoFastForward('unknown'), 'off');
+  assert.equal(effectiveAutoFastForward('off'), 'off');
+  assert.equal(effectiveAutoFastForward(''), 'clean_current');
+  assert.equal(effectiveAutoFastForward('unknown'), 'clean_current');
 
   assert.equal(projectStatusTone('synced'), 'ok');
   assert.equal(projectStatusTone('ahead'), 'warn');

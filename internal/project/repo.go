@@ -133,6 +133,9 @@ func detectLocalDefaultBranch(ctx context.Context, repoRoot, currentBranch strin
 }
 
 func ComputeRefsDigest(ctx context.Context, dir string) (string, error) {
+	if digest, ok := computeRefsDigestFast(dir, []string{"refs/heads", "refs/tags"}); ok {
+		return digest, nil
+	}
 	if _, err := runGitReadOnly(ctx, dir, "rev-parse", "--git-dir"); err != nil {
 		return "", newError(ErrCodeNotGitRepo, fmt.Sprintf("%q is not a git repository", dir), ErrNotGitRepo)
 	}
@@ -152,6 +155,9 @@ func IsRepoBusy(dir string) (bool, string) {
 	cleanDir := strings.TrimSpace(dir)
 	if cleanDir == "" {
 		return false, ""
+	}
+	if gitDir, commonDir, ok := resolveGitDirsFast(cleanDir); ok {
+		return isGitDirBusy(gitDir, commonDir)
 	}
 	out, err := runGitReadOnly(context.Background(), cleanDir, "rev-parse", "--git-dir", "--git-common-dir")
 	if err != nil {
@@ -207,8 +213,13 @@ func EnsureSyncRemote(ctx context.Context, dir, remoteName, remoteURL string) er
 	if err := ValidateRemoteURL(remoteURL); err != nil {
 		return err
 	}
-	if _, err := runGitReadOnly(ctx, dir, "rev-parse", "--git-dir"); err != nil {
-		return newError(ErrCodeNotGitRepo, fmt.Sprintf("%q is not a git repository", dir), ErrNotGitRepo)
+	if cur, ok := readRemoteURLFast(dir, name); ok && cur == remoteURL {
+		return nil
+	}
+	if _, _, ok := resolveGitDirsFast(dir); !ok {
+		if _, err := runGitReadOnly(ctx, dir, "rev-parse", "--git-dir"); err != nil {
+			return newError(ErrCodeNotGitRepo, fmt.Sprintf("%q is not a git repository", dir), ErrNotGitRepo)
+		}
 	}
 
 	cur, err := runGitReadOnly(ctx, dir, "config", "--get", "remote."+name+".url")
@@ -270,8 +281,10 @@ func PushNodeRefs(ctx context.Context, opts PushOptions) (*PushResult, error) {
 		}
 	}
 
-	if _, err := runGitReadOnly(ctx, opts.Dir, "rev-parse", "--git-dir"); err != nil {
-		return nil, newError(ErrCodeNotGitRepo, fmt.Sprintf("%q is not a git repository", opts.Dir), ErrNotGitRepo)
+	if _, _, ok := resolveGitDirsFast(opts.Dir); !ok {
+		if _, err := runGitReadOnly(ctx, opts.Dir, "rev-parse", "--git-dir"); err != nil {
+			return nil, newError(ErrCodeNotGitRepo, fmt.Sprintf("%q is not a git repository", opts.Dir), ErrNotGitRepo)
+		}
 	}
 
 	if busy, op := IsRepoBusy(opts.Dir); busy {
@@ -342,6 +355,7 @@ func PushNodeRefs(ctx context.Context, opts PushOptions) (*PushResult, error) {
 
 	res.Pushed = true
 	res.PushedRefs = collectLocalNodePushTargets(ctx, opts.Dir, ns, opts.NodeID, opts.ShadowWIP)
+	snapshotAndPersistLocalBranchState(ctx, opts.Dir)
 	return res, nil
 }
 
@@ -585,8 +599,10 @@ func FetchNodeRefs(ctx context.Context, opts FetchOptions) (*FetchResult, error)
 		return nil, err
 	}
 
-	if _, err := runGitReadOnly(ctx, opts.Dir, "rev-parse", "--git-dir"); err != nil {
-		return nil, newError(ErrCodeNotGitRepo, fmt.Sprintf("%q is not a git repository", opts.Dir), ErrNotGitRepo)
+	if _, _, ok := resolveGitDirsFast(opts.Dir); !ok {
+		if _, err := runGitReadOnly(ctx, opts.Dir, "rev-parse", "--git-dir"); err != nil {
+			return nil, newError(ErrCodeNotGitRepo, fmt.Sprintf("%q is not a git repository", opts.Dir), ErrNotGitRepo)
+		}
 	}
 
 	if busy, op := IsRepoBusy(opts.Dir); busy {
@@ -652,6 +668,8 @@ func FetchNodeRefs(ctx context.Context, opts FetchOptions) (*FetchResult, error)
 		ff, skipped := applyAutoFastForward(ctx, opts.Dir, ffMode, strings.TrimSpace(opts.AutoFFSource))
 		res.FastForwarded = ff
 		res.SkippedFF = skipped
+	} else {
+		snapshotAndPersistLocalBranchState(ctx, opts.Dir)
 	}
 
 	return res, nil
@@ -695,18 +713,9 @@ func applyAutoFastForward(ctx context.Context, dir, mode, sourcePrefix string) (
 	currentBranch = strings.TrimSpace(currentBranch)
 	checkedOutElsewhere := listWorktreeBranches(ctx, dir, currentBranch)
 
-	localBranches := make(map[string]string)
-	if out, err := runGitReadOnly(ctx, dir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"); err == nil {
-		for _, line := range strings.Split(out, "\n") {
-			fields := strings.Fields(line)
-			if len(fields) == 2 && strings.HasPrefix(fields[0], "refs/heads/") {
-				localBranches[strings.TrimPrefix(fields[0], "refs/heads/")] = fields[1]
-			}
-		}
-	}
-	if len(localBranches) == 0 {
-		return nil, nil
-	}
+	localBranches := readLocalHeadBranches(ctx, dir)
+	branchState, branchStatePath := loadLocalBranchSyncState(ctx, dir)
+	stateDirty := reconcileLocalBranchState(branchState, localBranches)
 
 	candidatesByBranch := collectFFCandidates(ctx, dir, sourcePrefix)
 
@@ -759,6 +768,9 @@ func applyAutoFastForward(ctx context.Context, dir, mode, sourcePrefix string) (
 				ToSHA:   best.sha,
 				Source:  best.ref,
 			})
+			branchState.KnownBranches[b] = best.sha
+			delete(branchState.DeletedBranches, b)
+			stateDirty = true
 			continue
 		}
 
@@ -777,6 +789,58 @@ func applyAutoFastForward(ctx context.Context, dir, mode, sourcePrefix string) (
 			ToSHA:   best.sha,
 			Source:  best.ref,
 		})
+		branchState.KnownBranches[b] = best.sha
+		delete(branchState.DeletedBranches, b)
+		stateDirty = true
+	}
+
+	if len(candidatesByBranch) > 0 {
+		newNames := make([]string, 0, len(candidatesByBranch))
+		for b := range candidatesByBranch {
+			if _, exists := localBranches[b]; !exists {
+				newNames = append(newNames, b)
+			}
+		}
+		sort.Strings(newNames)
+
+		const zeroOID = "0000000000000000000000000000000000000000"
+		for _, b := range newNames {
+			if b == "" || b == currentBranch || checkedOutElsewhere[b] {
+				continue
+			}
+			if ValidateRefName("refs/heads/"+b) != nil {
+				continue
+			}
+			best, hasCandidate, diverged := pickUniqueCreateTarget(ctx, dir, candidatesByBranch[b])
+			if diverged {
+				skipped = append(skipped, b)
+				continue
+			}
+			if !hasCandidate {
+				continue
+			}
+			if isBranchResurrectionSuppressed(ctx, dir, b, best.sha, branchState) {
+				skipped = append(skipped, b)
+				continue
+			}
+			if _, err := runGit(ctx, dir, nil, nil, "update-ref", "refs/heads/"+b, best.sha, zeroOID); err != nil {
+				skipped = append(skipped, b)
+				continue
+			}
+			actions = append(actions, FastForwardAction{
+				Branch:  b,
+				FromSHA: "",
+				ToSHA:   best.sha,
+				Source:  best.ref,
+			})
+			branchState.KnownBranches[b] = best.sha
+			delete(branchState.DeletedBranches, b)
+			stateDirty = true
+		}
+	}
+
+	if stateDirty {
+		saveLocalBranchSyncState(branchStatePath, branchState)
 	}
 	return actions, skipped
 }
@@ -886,6 +950,47 @@ func pickUniqueFFTarget(ctx context.Context, dir, localSHA string, cands []ffCan
 		}
 	}
 	return ffCandidate{}, false, false
+}
+
+func pickUniqueCreateTarget(ctx context.Context, dir string, cands []ffCandidate) (best ffCandidate, ok bool, diverged bool) {
+	bySHA := make(map[string]ffCandidate, len(cands))
+	for _, c := range cands {
+		prev, exists := bySHA[c.sha]
+		if !exists || (strings.HasPrefix(c.ref, LocalUpstreamTrackingBase+"/") && !strings.HasPrefix(prev.ref, LocalUpstreamTrackingBase+"/")) {
+			bySHA[c.sha] = c
+		}
+	}
+	if len(bySHA) == 0 {
+		return ffCandidate{}, false, false
+	}
+	if len(bySHA) == 1 {
+		for _, c := range bySHA {
+			return c, true, false
+		}
+	}
+	unique := make([]ffCandidate, 0, len(bySHA))
+	for _, c := range bySHA {
+		unique = append(unique, c)
+	}
+	sort.Slice(unique, func(i, j int) bool { return unique[i].ref < unique[j].ref })
+
+	for i := range unique {
+		cand := unique[i]
+		dominatesAll := true
+		for j := range unique {
+			if i == j {
+				continue
+			}
+			if !isAncestor(ctx, dir, unique[j].sha, cand.sha) {
+				dominatesAll = false
+				break
+			}
+		}
+		if dominatesAll {
+			return cand, true, false
+		}
+	}
+	return ffCandidate{}, false, true
 }
 
 func isAncestor(ctx context.Context, dir, ancestor, descendant string) bool {

@@ -26,6 +26,8 @@ import {
 } from '../lib/api';
 import { orderMessagesForDisplay } from '../lib/chatTimeline';
 import { countNewSince } from '../lib/chatSearch';
+import { botDraftKey, chatDraftStore } from '../lib/chatDrafts';
+import { useChatDraft, useDraftAttachments } from '../hooks/useChatDraft';
 import { clampPermissionMode, resolveHarnessPermissionModes } from '../lib/composerModel';
 import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../lib/contextStats';
 import type { HashRouteScrollRequest } from '../lib/hashRoute';
@@ -186,9 +188,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onInterrupt,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
-  const [draft, setDraft] = useState('');
+  const draftKey = botDraftKey(activeBot?.id);
+  const [draft, setDraft] = useChatDraft(draftKey);
   const [cursorPos, setCursorPos] = useState(0);
-  const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  const [attachments, setAttachments] = useDraftAttachments(draftKey);
   const [dragging, setDragging] = useState(false);
   const dragDepthRef = useRef(0);
   const {
@@ -278,25 +281,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      attachmentsRef.current.forEach((a) => {
-        if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
-      });
     };
   }, []);
 
   useEffect(() => {
-    setDraft('');
-    setCursorPos(0);
+    setCursorPos(chatDraftStore.getText(botDraftKey(activeBot?.id)).length);
     setAcDismissed(false);
     setPreviewImg(null);
     dragDepthRef.current = 0;
     setDragging(false);
-    setAttachments((prev) => {
-      prev.forEach((a) => {
-        if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
-      });
-      return [];
-    });
     setSearchOpen(false);
     setSearchQuery('');
     setJumpRequest(null);

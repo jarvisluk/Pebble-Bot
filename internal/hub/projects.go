@@ -11,12 +11,15 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -984,6 +987,7 @@ func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*Projec
 		}
 	}
 
+	h.SyncPortableMetaSnapshot()
 	h.broadcast(Event{
 		Type: "projects_changed",
 		Payload: map[string]any{
@@ -1157,6 +1161,7 @@ func (h *Hub) UpdateProject(ctx context.Context, id string, req ProjectUpdateReq
 	if updated.Relay.EffectiveMode() == project.RelayModeHubMirror && h.mirrors != nil {
 		_, _ = h.mirrors.EnsureMirror(ctx, pid)
 	}
+	h.SyncPortableMetaSnapshot()
 	h.broadcastProjectPolicyToNodes(ctx, updated, "config", "", nil)
 	h.broadcast(Event{
 		Type: "projects_changed",
@@ -1245,6 +1250,8 @@ func (h *Hub) RemoveProject(ctx context.Context, id string, deleteMirror bool) e
 	delete(h.projectUpstreamLastFetch, pid)
 	h.projectsMu.Unlock()
 
+	h.RecordProjectDeletionTombstone(pid)
+	h.SyncPortableMetaSnapshot()
 	h.broadcast(Event{
 		Type: "projects_changed",
 		Payload: map[string]any{
@@ -2769,6 +2776,53 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 	}
 }
 
+var peerMirrorDigestClient = &http.Client{
+	Timeout: 5 * time.Second,
+}
+
+func (h *Hub) ProjectMirrorDigests() map[string]string {
+	out := make(map[string]string)
+	if h == nil || h.mirrors == nil {
+		return out
+	}
+	for _, proj := range h.snapshotProjectConfigs() {
+		if proj.Relay.EffectiveMode() != project.RelayModeHubMirror {
+			continue
+		}
+		if d, ok := h.mirrors.MirrorRefsDigest(proj.ID, proj.Relay.EffectiveRefNamespace()); ok {
+			out[proj.ID] = d
+		}
+	}
+	return out
+}
+
+func fetchPeerMirrorDigests(ctx context.Context, baseURL, token string) (map[string]string, bool) {
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, baseURL+"/api/projects/mirrors/digests", nil)
+	if err != nil {
+		return nil, false
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := peerMirrorDigestClient.Do(req)
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, false
+	}
+	var payload struct {
+		Digests map[string]string `json:"digests"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil || payload.Digests == nil {
+		return nil, false
+	}
+	return payload.Digests, true
+}
+
 func (h *Hub) SyncProjectMirrorsFromPeer(ctx context.Context, peerBaseURL, peerToken string) (int, error) {
 	if h == nil || h.mirrors == nil {
 		return 0, errors.New("mirror manager unavailable")
@@ -2807,58 +2861,115 @@ func (h *Hub) SyncProjectMirrorsFromPeer(ctx context.Context, peerBaseURL, peerT
 		)
 	}
 
-	synced := 0
-	var firstErr error
+	peerDigests, hasPeerDigests := fetchPeerMirrorDigests(ctx, base, tok)
+
+	targets := make([]project.ProjectConfig, 0, len(projects))
 	for _, proj := range projects {
-		if ctx.Err() != nil {
-			return synced, ctx.Err()
-		}
 		if proj.Relay.EffectiveMode() != project.RelayModeHubMirror {
 			continue
 		}
-		mirrorPath, err := h.mirrors.EnsureMirror(ctx, proj.ID)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		ns := proj.Relay.EffectiveRefNamespace()
-		peerGitURL := base + "/api/git/" + proj.ID + ".git"
-		args := []string{
-			"-c", "core.quotepath=false",
-			"-c", "core.hooksPath=" + os.DevNull,
-			"-c", "core.fsmonitor=false",
-			"-c", "protocol.ext.allow=never",
-			"-C", mirrorPath,
-			"fetch", "--prune", "--no-tags", peerGitURL,
-			fmt.Sprintf("+%s/*:%s/*", ns, ns),
-			fmt.Sprintf("+%s/*:%s/*", project.UpstreamRefsPrefix, project.UpstreamRefsPrefix),
-		}
-		cmd := exec.CommandContext(ctx, "git", args...)
-		env := filterMirrorGitEnv(os.Environ())
-		env = append(env, "GIT_TERMINAL_PROMPT=0")
-		env = append(env, extraEnv...)
-		cmd.Env = env
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		if err := cmd.Run(); err != nil {
-			msg := strings.TrimSpace(stderr.String())
-			if tok != "" && len(tok) >= 4 {
-				msg = strings.ReplaceAll(msg, tok, "[REDACTED]")
-			}
-			lower := strings.ToLower(msg)
-			if strings.Contains(lower, "404") || strings.Contains(lower, "not found") {
+		if hasPeerDigests {
+			peerDigest, existsOnPeer := peerDigests[proj.ID]
+			localDigest, hasLocal := h.mirrors.MirrorRefsDigest(proj.ID, proj.Relay.EffectiveRefNamespace())
+			if !existsOnPeer && (!hasLocal || localDigest == "") {
 				continue
 			}
-			if firstErr == nil {
-				firstErr = fmt.Errorf("sync mirror %q from peer: %s", proj.ID, msg)
+			if existsOnPeer && hasLocal && localDigest == peerDigest {
+				continue
 			}
-			continue
 		}
-		synced++
+		targets = append(targets, proj)
 	}
-	return synced, firstErr
+	if len(targets) == 0 {
+		return 0, nil
+	}
+
+	workers := 4
+	if len(targets) < workers {
+		workers = len(targets)
+	}
+
+	baseEnv := filterMirrorGitEnv(os.Environ())
+	baseEnv = append(baseEnv, "GIT_TERMINAL_PROMPT=0")
+	baseEnv = append(baseEnv, extraEnv...)
+
+	var (
+		synced   atomic.Int64
+		errMu    sync.Mutex
+		firstErr error
+		jobs     = make(chan project.ProjectConfig, len(targets))
+		wg       sync.WaitGroup
+	)
+	for _, proj := range targets {
+		jobs <- proj
+	}
+	close(jobs)
+
+	recordErr := func(err error) {
+		if err == nil {
+			return
+		}
+		errMu.Lock()
+		if firstErr == nil {
+			firstErr = err
+		}
+		errMu.Unlock()
+	}
+
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for proj := range jobs {
+				if ctx.Err() != nil {
+					recordErr(ctx.Err())
+					return
+				}
+				mirrorPath, err := h.mirrors.EnsureMirror(ctx, proj.ID)
+				if err != nil {
+					recordErr(err)
+					continue
+				}
+				ns := proj.Relay.EffectiveRefNamespace()
+				beforeDigest, _ := h.mirrors.MirrorRefsDigest(proj.ID, ns)
+				peerGitURL := base + "/api/git/" + proj.ID + ".git"
+				args := []string{
+					"-c", "core.quotepath=false",
+					"-c", "core.hooksPath=" + os.DevNull,
+					"-c", "core.fsmonitor=false",
+					"-c", "protocol.ext.allow=never",
+					"-C", mirrorPath,
+					"fetch", "--prune", "--no-tags", peerGitURL,
+					fmt.Sprintf("+%s/*:%s/*", ns, ns),
+					fmt.Sprintf("+%s/*:%s/*", project.UpstreamRefsPrefix, project.UpstreamRefsPrefix),
+				}
+				cmd := exec.CommandContext(ctx, "git", args...)
+				cmd.Env = baseEnv
+				var stderr bytes.Buffer
+				cmd.Stderr = &stderr
+				if err := cmd.Run(); err != nil {
+					msg := strings.TrimSpace(stderr.String())
+					if tok != "" && len(tok) >= 4 {
+						msg = strings.ReplaceAll(msg, tok, "[REDACTED]")
+					}
+					lower := strings.ToLower(msg)
+					if strings.Contains(lower, "404") || strings.Contains(lower, "not found") {
+						continue
+					}
+					recordErr(fmt.Errorf("sync mirror %q from peer: %s", proj.ID, msg))
+					continue
+				}
+				synced.Add(1)
+				afterDigest, ok := h.mirrors.MirrorRefsDigest(proj.ID, ns)
+				if !ok || afterDigest != beforeDigest {
+					h.broadcastProjectPolicyToNodes(ctx, proj, "peer_mirror", "", nil)
+					h.queueLocalProjectFetch(proj.ID)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return int(synced.Load()), firstErr
 }
 
 func filterMirrorGitEnv(base []string) []string {

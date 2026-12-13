@@ -14,6 +14,7 @@ import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -21,6 +22,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import ai.pebble.android.data.HistoryHit
+import ai.pebble.android.data.botDraftKey
+import ai.pebble.android.data.getChatDraft
+import ai.pebble.android.data.getChatDraftAttachments
+import ai.pebble.android.data.setChatDraft
+import ai.pebble.android.data.setChatDraftAttachments
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -104,7 +110,8 @@ fun ChatScreen(
     var layoutSettledSeq by remember(botId) { mutableStateOf(0) }
     var composerHeightPx by remember(botId) { mutableStateOf(0) }
 
-    val textFieldState = remember(botId) { TextFieldState() }
+    val draftKey = botDraftKey(botId)
+    val textFieldState = remember(draftKey) { TextFieldState(initialText = store.getChatDraft(draftKey)) }
     var sending by remember(botId) { mutableStateOf(false) }
     var sendErr by remember(botId) { mutableStateOf("") }
     var collabPeerId by remember(botId) { mutableStateOf<String?>(null) }
@@ -112,7 +119,26 @@ fun ChatScreen(
     var commands by remember(botId) { mutableStateOf<List<SlashCommandItem>>(emptyList()) }
     var mentions by remember(botId) { mutableStateOf<List<MentionCandidate>>(emptyList()) }
     var dismissedForText by remember(botId) { mutableStateOf<String?>(null) }
-    val pendingAttachments = remember(botId) { mutableStateListOf<PendingAttachment>() }
+    val pendingAttachments = remember(draftKey) {
+        mutableStateListOf<PendingAttachment>().apply {
+            addAll(store.getChatDraftAttachments(draftKey))
+        }
+    }
+
+    LaunchedEffect(draftKey, textFieldState) {
+        snapshotFlow { textFieldState.text.toString() }
+            .collect { store.setChatDraft(draftKey, it) }
+    }
+    val storedDraft = store.chatDrafts[draftKey].orEmpty()
+    LaunchedEffect(draftKey, textFieldState, storedDraft) {
+        if (textFieldState.text.toString() != storedDraft) {
+            textFieldState.setTextAndPlaceCursorAtEnd(storedDraft)
+        }
+    }
+    LaunchedEffect(draftKey, pendingAttachments) {
+        snapshotFlow { pendingAttachments.toList() }
+            .collect { store.setChatDraftAttachments(draftKey, it) }
+    }
 
     val index = store.bots.indexOfFirst { it.id == botId }
     val bot = if (index >= 0) store.bots[index] else null

@@ -2742,9 +2742,10 @@ struct ProjectSyncPolicy: Codable, Hashable {
 
     var effectiveAutoFastForward: String {
         switch (autoFastForward ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "off": return "off"
         case "non_current": return "non_current"
         case "clean_current": return "clean_current"
-        default: return "off"
+        default: return "clean_current"
         }
     }
 }
@@ -2772,7 +2773,7 @@ struct ProjectConfig: Codable, Hashable, Identifiable {
     }
 
     var effectiveSync: ProjectSyncPolicy {
-        sync ?? ProjectSyncPolicy(autoPush: true, autoFetch: true, intervalSec: 60, shadowWip: false, autoFastForward: "off")
+        sync ?? ProjectSyncPolicy(autoPush: true, autoFetch: true, intervalSec: 60, shadowWip: false, autoFastForward: "clean_current")
     }
 
     var hasUpstream: Bool {

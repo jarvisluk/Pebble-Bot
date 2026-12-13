@@ -121,7 +121,22 @@ func stateMetaToConfigMeta(st state.PortableMetaState) map[string]config.Portabl
 	return out
 }
 
-func reconcilePortableMetaInStore(store *state.Store, bots []config.BotConfig, hostID string, now time.Time) state.PortableMetaState {
+func stateProjectMetaToConfigMeta(st state.PortableMetaState) map[string]config.PortableProjectMeta {
+	if len(st.Projects) == 0 {
+		return nil
+	}
+	out := make(map[string]config.PortableProjectMeta, len(st.Projects))
+	for pid, pm := range st.Projects {
+		out[pid] = config.PortableProjectMeta{
+			UpdatedAt: pm.UpdatedAt,
+			UpdatedBy: pm.UpdatedBy,
+			Deleted:   pm.Deleted,
+		}
+	}
+	return out
+}
+
+func reconcilePortableMetaInStore(store *state.Store, bots []config.BotConfig, projects []project.ProjectConfig, hostID string, now time.Time) state.PortableMetaState {
 	if store == nil {
 		return state.PortableMetaState{}
 	}
@@ -199,6 +214,39 @@ func reconcilePortableMetaInStore(store *state.Store, bots []config.BotConfig, h
 				meta.Bots[id] = prev
 			}
 		}
+
+		activeProjects := make(map[string]bool, len(projects))
+		for _, p := range projects {
+			pid := strings.TrimSpace(p.ID)
+			if pid == "" {
+				continue
+			}
+			activeProjects[pid] = true
+			digest := config.PortableProjectDigest(p)
+			prev, existed := meta.Projects[pid]
+			if !existed || prev.Deleted || prev.Digest != digest {
+				ts := state.NormalizeTimestampUTC(p.UpdatedAt)
+				if ts == "" {
+					ts = nowStr
+				}
+				prev.Deleted = false
+				prev.DeletedAt = ""
+				prev.Digest = digest
+				prev.UpdatedAt = ts
+				prev.UpdatedBy = hostID
+			}
+			meta.Projects[pid] = prev
+		}
+		for pid, prev := range meta.Projects {
+			if !activeProjects[pid] && !prev.Deleted {
+				prev.Deleted = true
+				prev.DeletedAt = nowStr
+				prev.UpdatedAt = nowStr
+				prev.UpdatedBy = hostID
+				prev.Digest = ""
+				meta.Projects[pid] = prev
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -221,8 +269,36 @@ func (h *Hub) SyncPortableMetaSnapshot() {
 		projects = config.CloneProjects(h.cfg.Projects)
 	}
 	h.lanesMu.RUnlock()
-	reconcilePortableMetaInStore(h.store, bots, h.HostID(), time.Now())
+	reconcilePortableMetaInStore(h.store, bots, projects, h.HostID(), time.Now())
 	h.recordPortableEntitiesToEventLog(bots, projects)
+}
+
+func (h *Hub) RecordProjectDeletionTombstone(projectID string) {
+	if h == nil || h.store == nil {
+		return
+	}
+	hostID := h.HostID()
+	_ = h.store.RecordProjectTombstone(projectID, hostID, time.Now())
+	id := strings.TrimSpace(projectID)
+	if id == "" {
+		return
+	}
+	if evLog := h.EventLog(); evLog != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		cur, ok, err := evLog.GetEntity(ctx, eventlog.EntityTypeProject, id)
+		if err == nil && ok && cur.Deleted {
+			return
+		}
+		payload, perr := eventlog.EncodeEntityPayload(eventlog.EntityPayload{
+			EntityID:   id,
+			OriginHost: hostID,
+			Deleted:    true,
+		})
+		if perr == nil {
+			_, _ = evLog.AppendLocal(ctx, "project:"+id, "project.deleted", payload)
+		}
+	}
 }
 
 func (h *Hub) RecordBotDeletionTombstone(botID string) {
@@ -376,13 +452,18 @@ func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 	if host == "" {
 		host = h.HostID()
 	}
-	var botMeta map[string]config.PortableBotMeta
+	var (
+		botMeta     map[string]config.PortableBotMeta
+		projectMeta map[string]config.PortableProjectMeta
+	)
 	if h.store != nil {
-		st := reconcilePortableMetaInStore(h.store, cfgSnap.Bots, host, time.Now())
+		st := reconcilePortableMetaInStore(h.store, cfgSnap.Bots, cfgSnap.Projects, host, time.Now())
 		botMeta = stateMetaToConfigMeta(st)
+		projectMeta = stateProjectMetaToConfigMeta(st)
 	}
 	return config.ExportPortableWithOptions(cfgSnap, host, config.PortableExportOptions{
-		BotMeta: botMeta,
+		BotMeta:     botMeta,
+		ProjectMeta: projectMeta,
 	})
 }
 
@@ -407,7 +488,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 	}
 
 	if h.store != nil {
-		localState := reconcilePortableMetaInStore(h.store, h.cfg.Bots, selfHost, now)
+		localState := reconcilePortableMetaInStore(h.store, h.cfg.Bots, h.cfg.Projects, selfHost, now)
 		localMeta := stateMetaToConfigMeta(localState)
 		if opts.LocalBotMeta == nil {
 			opts.LocalBotMeta = localMeta
@@ -420,6 +501,19 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 				mergedMeta[k] = v
 			}
 			opts.LocalBotMeta = mergedMeta
+		}
+		localProjMeta := stateProjectMetaToConfigMeta(localState)
+		if opts.LocalProjectMeta == nil {
+			opts.LocalProjectMeta = localProjMeta
+		} else {
+			mergedProjMeta := make(map[string]config.PortableProjectMeta, len(localProjMeta)+len(opts.LocalProjectMeta))
+			for k, v := range localProjMeta {
+				mergedProjMeta[k] = v
+			}
+			for k, v := range opts.LocalProjectMeta {
+				mergedProjMeta[k] = v
+			}
+			opts.LocalProjectMeta = mergedProjMeta
 		}
 	}
 
@@ -597,6 +691,56 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 						bm.UpdatedBy = by
 					}
 					meta.Bots[id] = bm
+				}
+			}
+
+			projByID := make(map[string]project.ProjectConfig, len(cfgSnap.Projects))
+			for _, p := range cfgSnap.Projects {
+				projByID[strings.TrimSpace(p.ID)] = p
+			}
+			for _, rp := range bundle.Projects {
+				pid := strings.TrimSpace(rp.ID)
+				if pid == "" || opts.SkipProjects[pid] {
+					continue
+				}
+				if curProj, ok := projByID[pid]; ok {
+					ts := state.NormalizeTimestampUTC(curProj.UpdatedAt)
+					if ts == "" {
+						ts = nowStr
+					}
+					pm := meta.Projects[pid]
+					pm.Deleted = false
+					pm.DeletedAt = ""
+					pm.Digest = config.PortableProjectDigest(curProj)
+					pm.UpdatedAt = ts
+					pm.UpdatedBy = strings.TrimSpace(bundle.SourceHost)
+					if pm.UpdatedBy == "" {
+						pm.UpdatedBy = selfHost
+					}
+					meta.Projects[pid] = pm
+				}
+			}
+			for _, dp := range bundle.DeletedProjects {
+				pid := strings.TrimSpace(dp.ID)
+				if pid == "" || opts.SkipProjects[pid] {
+					continue
+				}
+				if _, stillActive := projByID[pid]; stillActive {
+					continue
+				}
+				ts := state.NormalizeTimestampUTC(dp.DeletedAt)
+				if ts == "" {
+					ts = nowStr
+				}
+				by := strings.TrimSpace(dp.UpdatedBy)
+				if by == "" {
+					by = strings.TrimSpace(bundle.SourceHost)
+				}
+				meta.Projects[pid] = state.PortableProjectMeta{
+					UpdatedAt: ts,
+					UpdatedBy: by,
+					Deleted:   true,
+					DeletedAt: ts,
 				}
 			}
 			return nil
@@ -912,6 +1056,7 @@ func (h *Hub) RenameLocalProjectForJoin(oldID, newID string) error {
 	prevProjects := config.CloneProjects(h.cfg.Projects)
 	h.cfg.Projects[oldIdx].ID = newID
 	h.cfg.Projects[oldIdx].UpdatedAt = nowStr
+	renamed := config.CloneProjectConfig(h.cfg.Projects[oldIdx])
 
 	if h.cfg.ConfigPath != "" {
 		err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
@@ -928,6 +1073,21 @@ func (h *Hub) RenameLocalProjectForJoin(oldID, newID string) error {
 			h.cfg.Projects = prevProjects
 			return fmt.Errorf("save config: %w", err)
 		}
+	}
+	if h.store != nil {
+		hostID := h.HostID()
+		ts := time.Now().UTC().Format(state.FixedWidthUTCFormat)
+		_, _ = h.store.UpdatePortableMeta(func(meta *state.PortableMetaState) error {
+			prev := meta.Projects[oldID]
+			delete(meta.Projects, oldID)
+			prev.Deleted = false
+			prev.DeletedAt = ""
+			prev.Digest = config.PortableProjectDigest(renamed)
+			prev.UpdatedAt = ts
+			prev.UpdatedBy = hostID
+			meta.Projects[newID] = prev
+			return nil
+		})
 	}
 	return nil
 }
