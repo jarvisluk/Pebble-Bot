@@ -1,17 +1,32 @@
 import React, { useEffect, useState } from 'react';
-import type { ChatCard, ResolvedLang } from '../types';
+import type { ChatCard, ChatCardAction, HarnessInfo, ResolvedLang, SettingsData } from '../types';
 import { translate } from '../lib/i18n';
+import {
+  ActionCardSettings,
+  buildInitialSettingValues,
+  formatAppliedSettingsSummary,
+} from './ActionCardSettings';
 
 interface ActionCardProps {
   card: ChatCard;
   lang: ResolvedLang;
-  onRespond?: (cardId: string, actionId: string, selectedOption?: string) => Promise<void>;
+  settings?: SettingsData | null;
+  harnesses?: HarnessInfo[];
+  models?: Record<string, string[]>;
+  modelNames?: Record<string, Record<string, string>>;
+  onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
+  onRespond?: (
+    cardId: string,
+    actionId: string,
+    selectedOption?: string,
+    values?: Record<string, unknown>
+  ) => Promise<void>;
 }
 
-function statusLabelKey(status: string): string {
+function statusLabelKey(status: string, isSettings: boolean): string {
   switch (status) {
     case 'confirmed':
-      return 'cardStatusConfirmed';
+      return isSettings ? 'cardStatusApplied' : 'cardStatusConfirmed';
     case 'dismissed':
       return 'cardStatusDismissed';
     case 'failed':
@@ -32,19 +47,41 @@ function actionBtnClass(style?: string): string {
   }
 }
 
-export const ActionCard: React.FC<ActionCardProps> = ({ card, lang, onRespond }) => {
+function resolveActionLabel(act: ChatCardAction, t: (k: string) => string): string {
+  const lbl = act.label.trim();
+  if (act.kind === 'apply_settings' && lbl === 'Apply') return t('cardApplyAction');
+  if (act.kind === 'dismiss' && lbl === 'Dismiss') return t('cardDismissAction');
+  return lbl;
+}
+
+export const ActionCard: React.FC<ActionCardProps> = ({
+  card,
+  lang,
+  settings,
+  harnesses,
+  models,
+  modelNames,
+  onLoadModels,
+  onRespond,
+}) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const options = card.options || [];
   const fields = card.fields || [];
+  const settingsItems = card.settings || [];
   const actions = card.actions || [];
   const initialOpt = card.selectedOption || options[0]?.id || '';
+  const isSettingsCard = card.kind === 'settings' || settingsItems.length > 0;
 
   const [selectedOpt, setSelectedOpt] = useState<string>(initialOpt);
+  const [draftValues, setDraftValues] = useState<Record<string, unknown>>(() =>
+    buildInitialSettingValues(settingsItems)
+  );
   const [submittingActionId, setSubmittingActionId] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string>('');
 
   useEffect(() => {
     setSelectedOpt(card.selectedOption || (card.options?.[0]?.id ?? ''));
+    setDraftValues(buildInitialSettingValues(card.settings || []));
     setLocalError('');
   }, [card.id, card.selectedOption, card.status, card.errorText]);
 
@@ -53,12 +90,13 @@ export const ActionCard: React.FC<ActionCardProps> = ({ card, lang, onRespond })
   const effectiveError = localError || (card.status === 'failed' ? card.errorText || '' : '');
   const explicitBadge = card.badge?.trim() || '';
 
-  const handleAction = async (actionId: string) => {
+  const handleAction = async (act: ChatCardAction) => {
     if (!onRespond || busy || isTerminal) return;
     setLocalError('');
-    setSubmittingActionId(actionId);
+    setSubmittingActionId(act.id);
     try {
-      await onRespond(card.id, actionId, options.length > 0 ? selectedOpt : undefined);
+      const sendValues = act.kind === 'apply_settings' && settingsItems.length > 0 ? draftValues : undefined;
+      await onRespond(card.id, act.id, options.length > 0 ? selectedOpt : undefined, sendValues);
     } catch (e) {
       setLocalError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -67,13 +105,20 @@ export const ActionCard: React.FC<ActionCardProps> = ({ card, lang, onRespond })
   };
 
   if (isTerminal) {
-    const detail = card.status === 'confirmed' ? (card.resultSummary || card.resolvedLabel || '').trim() : '';
+    const settingsDetail =
+      card.status === 'confirmed' && settingsItems.length > 0
+        ? formatAppliedSettingsSummary(settingsItems, lang, settings, harnesses)
+        : '';
+    const detail =
+      card.status === 'confirmed'
+        ? (settingsDetail || card.resultSummary || card.resolvedLabel || '').trim()
+        : '';
     return (
       <div className="ac-card is-terminal" role="region" aria-label={card.title}>
         <div className="ac-term-hd">
           <span className={`ac-dot ${card.status}`} aria-hidden="true" />
           <span className="ac-term-title">{card.title}</span>
-          <span className={`ac-term-status ${card.status}`}>{t(statusLabelKey(card.status))}</span>
+          <span className={`ac-term-status ${card.status}`}>{t(statusLabelKey(card.status, isSettingsCard))}</span>
         </div>
         {detail ? <div className="ac-term-detail">{detail}</div> : null}
       </div>
@@ -105,6 +150,24 @@ export const ActionCard: React.FC<ActionCardProps> = ({ card, lang, onRespond })
             </div>
           ))}
         </dl>
+      ) : null}
+
+      {settingsItems.length > 0 ? (
+        <ActionCardSettings
+          items={settingsItems}
+          values={draftValues}
+          disabled={busy}
+          lang={lang}
+          settings={settings}
+          harnesses={harnesses}
+          models={models}
+          modelNames={modelNames}
+          onLoadModels={onLoadModels}
+          onChange={(slot, nextVal) => {
+            setDraftValues((prev) => ({ ...prev, [slot]: nextVal }));
+            if (localError) setLocalError('');
+          }}
+        />
       ) : null}
 
       {options.length > 0 ? (
@@ -157,9 +220,9 @@ export const ActionCard: React.FC<ActionCardProps> = ({ card, lang, onRespond })
                 type="button"
                 disabled={busy || !onRespond}
                 className={actionBtnClass(act.style)}
-                onClick={() => void handleAction(act.id)}
+                onClick={() => void handleAction(act)}
               >
-                {isThisBusy ? t('cardSubmitting') : act.label}
+                {isThisBusy ? t('cardSubmitting') : resolveActionLabel(act, t)}
               </button>
             );
           })}

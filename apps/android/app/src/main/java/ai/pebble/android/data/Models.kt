@@ -293,6 +293,38 @@ data class ChatCardOption(
 )
 
 @Serializable
+data class ChatCardChoice(
+    val value: String,
+    val labelKey: String? = null,
+    val label: String? = null,
+)
+
+@Serializable
+data class ChatCardSetting(
+    val key: String,
+    val target: String? = null,
+    val control: String? = null,
+    val labelKey: String? = null,
+    val label: String? = null,
+    val harnessKey: String? = null,
+    val harness: String? = null,
+    val allowEmpty: Boolean? = null,
+    val min: Int? = null,
+    val max: Int? = null,
+    val unit: String? = null,
+    val choices: List<ChatCardChoice>? = null,
+    val value: JsonElement? = null,
+    val applied: JsonElement? = null,
+) {
+    val slotKey: String
+        get() {
+            val t = target?.trim().orEmpty()
+            val k = key.trim()
+            return if (t.isEmpty()) k else "$t::$k"
+        }
+}
+
+@Serializable
 data class ChatCardAction(
     val id: String,
     val label: String,
@@ -308,6 +340,7 @@ data class ChatCard(
     val title: String,
     val description: String? = null,
     val fields: List<ChatCardField>? = null,
+    val settings: List<ChatCardSetting>? = null,
     val options: List<ChatCardOption>? = null,
     val selectedOption: String? = null,
     val actions: List<ChatCardAction>? = null,

@@ -120,7 +120,12 @@ interface StageShellProps {
     optionId?: string,
     reason?: string
   ) => Promise<void>;
-  handleRespondCard: (cardId: string, actionId: string, selectedOption?: string) => Promise<void>;
+  handleRespondCard: (
+    cardId: string,
+    actionId: string,
+    selectedOption?: string,
+    values?: Record<string, unknown>
+  ) => Promise<void>;
   handleReplyQuestion: (id: string, answers: Record<string, unknown>, cancelled: boolean) => Promise<void>;
   handleChangePermissionMode: (botId: string, mode: PermissionMode) => Promise<void>;
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;

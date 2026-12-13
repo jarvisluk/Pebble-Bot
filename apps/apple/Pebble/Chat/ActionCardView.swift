@@ -9,6 +9,7 @@ struct ActionCardView: View {
     var inSidebar: Bool = false
 
     @State private var selectedOpt: String = ""
+    @State private var draftValues: [String: JSONValue] = [:]
     @State private var submittingActionID: String? = nil
     @State private var localError: String = ""
     @State private var selectSeq: Int = 0
@@ -17,7 +18,9 @@ struct ActionCardView: View {
 
     private var options: [ChatCardOption] { card.options ?? [] }
     private var fields: [ChatCardField] { card.fields ?? [] }
+    private var settingsItems: [ChatCardSetting] { card.settings ?? [] }
     private var actions: [ChatCardAction] { card.actions ?? [] }
+    private var isSettingsCard: Bool { card.kind == "settings" || !settingsItems.isEmpty }
 
     private var effectiveSelectedOpt: String {
         if !selectedOpt.isEmpty { return selectedOpt }
@@ -50,8 +53,19 @@ struct ActionCardView: View {
 
     private var terminalDetail: String? {
         guard card.status == "confirmed" else { return nil }
+        if !settingsItems.isEmpty {
+            let formatted = formatAppliedCardSettingsSummary(settingsItems, hub: hub)
+            if !formatted.isEmpty { return formatted }
+        }
         let raw = (card.resultSummary ?? card.resolvedLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return raw.isEmpty ? nil : raw
+    }
+
+    private func resolvedActionLabel(_ act: ChatCardAction) -> String {
+        let lbl = act.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if act.kind == "apply_settings" && lbl == "Apply" { return hub.t("cardApplyAction") }
+        if act.kind == "dismiss" && lbl == "Dismiss" { return hub.t("cardDismissAction") }
+        return lbl
     }
 
     var body: some View {
@@ -61,6 +75,9 @@ struct ActionCardView: View {
         Group {
             if isTerminal {
                 let confirmed = card.status == "confirmed"
+                let statusKey = confirmed
+                    ? (isSettingsCard ? "cardStatusApplied" : "cardStatusConfirmed")
+                    : "cardStatusDismissed"
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Circle()
@@ -71,7 +88,7 @@ struct ActionCardView: View {
                             .font(AppFont.font(.secondary, weight: .medium))
                             .foregroundStyle(p.text)
                             .fixedSize(horizontal: false, vertical: true)
-                        Text(hub.t(confirmed ? "cardStatusConfirmed" : "cardStatusDismissed"))
+                        Text(hub.t(statusKey))
                             .font(AppFont.font(.caption, weight: .medium))
                             .foregroundStyle(confirmed ? p.sageInk : p.mute)
                             .fixedSize()
@@ -154,6 +171,20 @@ struct ActionCardView: View {
                                 .frame(height: 0.5)
                         }
                         .padding(.top, 2)
+                    }
+
+                    if !settingsItems.isEmpty {
+                        ActionCardSettingsView(
+                            items: settingsItems,
+                            values: $draftValues,
+                            disabled: submittingActionID != nil,
+                            inSidebar: inSidebar,
+                            accentColor: pal.accent,
+                            onError: { localError = $0 },
+                            onEdited: {
+                                if !localError.isEmpty { localError = "" }
+                            }
+                        )
                     }
 
                     if !options.isEmpty {
@@ -254,6 +285,14 @@ struct ActionCardView: View {
             if selectedOpt.isEmpty {
                 selectedOpt = card.selectedOption ?? options.first?.id ?? ""
             }
+            if draftValues.isEmpty && !settingsItems.isEmpty {
+                draftValues = buildInitialCardSettingValues(settingsItems)
+            }
+        }
+        .onChange(of: card.id) { _, _ in
+            selectedOpt = card.selectedOption ?? options.first?.id ?? ""
+            draftValues = buildInitialCardSettingValues(settingsItems)
+            localError = ""
         }
         .onChange(of: card.selectedOption) { _, next in
             if let next, !next.isEmpty {
@@ -275,7 +314,7 @@ struct ActionCardView: View {
         let busy = submittingActionID != nil
         ForEach(actions) { act in
             let isThisBusy = submittingActionID == act.id
-            let label = isThisBusy ? hub.t("cardSubmitting") : act.label
+            let label = isThisBusy ? hub.t("cardSubmitting") : resolvedActionLabel(act)
             switch act.style {
             case "primary":
                 Button(label) {
@@ -322,10 +361,16 @@ struct ActionCardView: View {
             confirmSeq += 1
         }
         let chosenOpt = options.isEmpty ? nil : effectiveSelectedOpt
+        let payloadValues: [String: JSONValue]? = (act.kind == "apply_settings" && !settingsItems.isEmpty) ? draftValues : nil
         Task {
             defer { submittingActionID = nil }
             do {
-                try await hub.respondCard(cardID: card.id, actionID: act.id, selectedOption: chosenOpt)
+                try await hub.respondCard(
+                    cardID: card.id,
+                    actionID: act.id,
+                    selectedOption: chosenOpt,
+                    values: payloadValues
+                )
             } catch {
                 localError = error.localizedDescription
                 errorSeq += 1

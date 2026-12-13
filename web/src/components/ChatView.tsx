@@ -94,7 +94,12 @@ interface ChatViewProps {
     optionId?: string,
     reason?: string
   ) => Promise<void>;
-  onRespondCard?: (cardId: string, actionId: string, selectedOption?: string) => Promise<void>;
+  onRespondCard?: (
+    cardId: string,
+    actionId: string,
+    selectedOption?: string,
+    values?: Record<string, unknown>
+  ) => Promise<void>;
   onReplyQuestion: (id: string, answers: Record<string, unknown>, cancelled: boolean) => Promise<void>;
   onChangePermissionMode?: (botId: string, mode: PermissionMode) => Promise<void>;
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
@@ -895,6 +900,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onReplyApproval={onReplyApproval}
             onRespondCard={onRespondCard}
             onReplyQuestion={onReplyQuestion}
+            settings={settings}
+            harnesses={harnesses}
+            models={models}
+            modelNames={modelNames}
+            onLoadModels={onLoadModels}
             jumpRequest={jumpRequest}
             searchQuery={searchOpen ? searchQuery : ''}
           />

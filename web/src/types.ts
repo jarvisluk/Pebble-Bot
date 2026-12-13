@@ -269,11 +269,54 @@ export interface ChatCardOption {
   payload?: Record<string, unknown>;
 }
 
+export interface ChatCardChoice {
+  value: string;
+  labelKey?: string;
+  label?: string;
+}
+
+export interface ChatCardSetting {
+  key: string;
+  target?: string;
+  control?:
+    | 'model'
+    | 'harness'
+    | 'harnesses'
+    | 'enum'
+    | 'bool'
+    | 'int'
+    | 'text'
+    | 'time'
+    | 'textarea'
+    | 'desktop_target'
+    | 'project_target'
+    | 'projects'
+    | string;
+  labelKey?: string;
+  label?: string;
+  harnessKey?: string;
+  harness?: string;
+  allowEmpty?: boolean;
+  min?: number;
+  max?: number;
+  unit?: string;
+  choices?: ChatCardChoice[];
+  value?: unknown;
+  applied?: unknown;
+}
+
 export interface ChatCardAction {
   id: string;
   label: string;
   style?: 'primary' | 'secondary' | 'danger' | string;
-  kind?: 'confirm' | 'dismiss' | 'set_desktop_worker' | 'update_bot_model' | 'set_default_models' | string;
+  kind?:
+    | 'confirm'
+    | 'dismiss'
+    | 'apply_settings'
+    | 'set_desktop_worker'
+    | 'update_bot_model'
+    | 'set_default_models'
+    | string;
   payload?: Record<string, unknown>;
 }
 
@@ -281,11 +324,12 @@ export type ChatCardStatus = 'pending' | 'confirmed' | 'dismissed' | 'failed';
 
 export interface ChatCard {
   id: string;
-  kind?: 'confirm' | 'choice' | 'config' | 'info' | string;
+  kind?: 'confirm' | 'choice' | 'config' | 'info' | 'settings' | string;
   badge?: string;
   title: string;
   description?: string;
   fields?: ChatCardField[];
+  settings?: ChatCardSetting[];
   options?: ChatCardOption[];
   selectedOption?: string;
   actions?: ChatCardAction[];

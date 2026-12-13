@@ -66,11 +66,16 @@ fun ActionCardView(
 
     val options = card.options.orEmpty()
     val fields = card.fields.orEmpty()
+    val settingsItems = card.settings.orEmpty()
     val actions = card.actions.orEmpty()
+    val isSettingsCard = card.kind == "settings" || settingsItems.isNotEmpty()
     val initialOption = card.selectedOption?.takeIf { it.isNotBlank() } ?: options.firstOrNull()?.id.orEmpty()
 
     var selectedOpt by remember(card.id, card.selectedOption, card.status) {
         mutableStateOf(initialOption)
+    }
+    var draftValues by remember(card.id, card.status) {
+        mutableStateOf(buildInitialCardSettingValues(settingsItems))
     }
     var submittingActionId by remember(card.id) { mutableStateOf<String?>(null) }
     var localError by remember(card.id, card.errorText, card.status) { mutableStateOf("") }
@@ -87,7 +92,14 @@ fun ActionCardView(
     if (isTerminal) {
         val confirmed = card.status == "confirmed"
         val detail = if (confirmed) {
-            (card.resultSummary?.takeIf { it.isNotBlank() } ?: card.resolvedLabel.orEmpty()).trim()
+            val settingsDetail = if (settingsItems.isNotEmpty()) {
+                formatAppliedCardSettingsSummary(settingsItems, store)
+            } else {
+                ""
+            }
+            (settingsDetail.takeIf { it.isNotBlank() }
+                ?: card.resultSummary?.takeIf { it.isNotBlank() }
+                ?: card.resolvedLabel.orEmpty()).trim()
         } else {
             ""
         }
@@ -121,7 +133,13 @@ fun ActionCardView(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     Text(
-                        text = store.t(if (confirmed) "cardStatusConfirmed" else "cardStatusDismissed"),
+                        text = store.t(
+                            if (confirmed) {
+                                if (isSettingsCard) "cardStatusApplied" else "cardStatusConfirmed"
+                            } else {
+                                "cardStatusDismissed"
+                            },
+                        ),
                         color = if (confirmed) p.sageInk else p.mute,
                         fontSize = PebbleFont.caption,
                         fontWeight = FontWeight.Medium,
@@ -236,6 +254,22 @@ fun ActionCardView(
                     }
                     HorizontalDivider(thickness = 0.5.dp, color = p.s2)
                 }
+            }
+
+            if (settingsItems.isNotEmpty()) {
+                ActionCardSettingsSection(
+                    store = store,
+                    items = settingsItems,
+                    values = draftValues,
+                    disabled = submittingActionId != null,
+                    inSidebar = inSidebar,
+                    accentColor = pal.accent,
+                    onAccentColor = pal.onAccent,
+                    onChange = { slot, nextVal ->
+                        draftValues = draftValues + (slot to nextVal)
+                        if (localError.isNotEmpty()) localError = ""
+                    },
+                )
             }
 
             if (options.isNotEmpty()) {
@@ -353,7 +387,12 @@ fun ActionCardView(
                 ) {
                     actions.forEach { act ->
                         val isThisBusy = submittingActionId == act.id
-                        val btnLabel = if (isThisBusy) store.t("cardSubmitting") else act.label
+                        val resolvedLabel = when {
+                            act.kind == "apply_settings" && act.label.trim() == "Apply" -> store.t("cardApplyAction")
+                            act.kind == "dismiss" && act.label.trim() == "Dismiss" -> store.t("cardDismissAction")
+                            else -> act.label
+                        }
+                        val btnLabel = if (isThisBusy) store.t("cardSubmitting") else resolvedLabel
                         val onTrigger: () -> Unit = {
                             if (!busy) {
                                 localError = ""
@@ -362,9 +401,10 @@ fun ActionCardView(
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 }
                                 val chosen = if (options.isEmpty()) null else selectedOpt.ifBlank { null }
+                                val sendValues = if (act.kind == "apply_settings" && settingsItems.isNotEmpty()) draftValues else null
                                 scope.launch {
                                     try {
-                                        store.respondCard(card.id, act.id, chosen)
+                                        store.respondCard(card.id, act.id, chosen, sendValues)
                                     } catch (t: Throwable) {
                                         localError = errText(t, store.t("cardStatusFailed"))
                                     } finally {

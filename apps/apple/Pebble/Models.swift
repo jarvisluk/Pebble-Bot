@@ -487,6 +487,37 @@ struct ChatCardOption: Codable, Identifiable, Hashable {
     var badge: String?
 }
 
+struct ChatCardChoice: Codable, Hashable {
+    var value: String
+    var labelKey: String?
+    var label: String?
+}
+
+struct ChatCardSetting: Codable, Hashable, Identifiable {
+    var key: String
+    var target: String?
+    var control: String?
+    var labelKey: String?
+    var label: String?
+    var harnessKey: String?
+    var harness: String?
+    var allowEmpty: Bool?
+    var min: Int?
+    var max: Int?
+    var unit: String?
+    var choices: [ChatCardChoice]?
+    var value: JSONValue?
+    var applied: JSONValue?
+
+    var slotKey: String {
+        let t = (target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? k : "\(t)::\(k)"
+    }
+
+    var id: String { slotKey }
+}
+
 struct ChatCardAction: Codable, Identifiable, Hashable {
     var id: String
     var label: String
@@ -501,6 +532,7 @@ struct ChatCard: Codable, Identifiable, Hashable {
     var title: String
     var description: String?
     var fields: [ChatCardField]?
+    var settings: [ChatCardSetting]?
     var options: [ChatCardOption]?
     var selectedOption: String?
     var actions: [ChatCardAction]?
@@ -1378,6 +1410,37 @@ enum JSONValue: Codable, Hashable {
     var stringArrayValue: [String]? {
         if case .array(let a) = self { return a.compactMap(\.stringValue) }
         return nil
+    }
+
+    var intValue: Int? {
+        switch self {
+        case .number(let n):
+            return n.isFinite ? Int(n) : nil
+        case .string(let s):
+            return Int(s.trimmingCharacters(in: .whitespacesAndNewlines))
+        default:
+            return nil
+        }
+    }
+
+    var anyValue: Any {
+        switch self {
+        case .string(let s):
+            return s
+        case .number(let n):
+            if n.isFinite && n.truncatingRemainder(dividingBy: 1) == 0 {
+                return Int(n)
+            }
+            return n
+        case .bool(let b):
+            return b
+        case .array(let a):
+            return a.map(\.anyValue)
+        case .object(let o):
+            return o.mapValues(\.anyValue)
+        case .null:
+            return NSNull()
+        }
     }
 }
 
