@@ -306,8 +306,8 @@ func TestDesktopV2StaticScreenLateJoinAndReconnectUnder100ms(t *testing.T) {
 			}
 		}
 	}
-	if gotQoS.Type != "video_qos" || gotQoS.BitrateKbps <= 0 || gotQoS.BitrateKbps >= 3000 {
-		t.Fatalf("expected stepped-down video_qos (<3000 kbps), got %+v", gotQoS)
+	if gotQoS.Type != "video_qos" || gotQoS.BitrateKbps <= 0 || gotQoS.BitrateKbps >= readyResume.BitrateKbps {
+		t.Fatalf("expected stepped-down video_qos (<%d kbps), got %+v", readyResume.BitrateKbps, gotQoS)
 	}
 }
 
@@ -1876,11 +1876,11 @@ func TestDesktopV2CellularTransportAndPriorityPong(t *testing.T) {
 	if ready.TransportClass != string(desktop.TransportCellular) {
 		t.Fatalf("TransportClass = %q, want %q", ready.TransportClass, desktop.TransportCellular)
 	}
-	if ready.Preset != "low" {
-		t.Fatalf("cellular initial preset = %q, want low", ready.Preset)
+	if ready.Preset != "medium" {
+		t.Fatalf("cellular initial preset = %q, want medium", ready.Preset)
 	}
-	if ready.BitrateKbps != 1200 {
-		t.Fatalf("cellular initial bitrate = %d, want 1200", ready.BitrateKbps)
+	if ready.BitrateKbps != 2800 {
+		t.Fatalf("cellular initial bitrate = %d, want 2800", ready.BitrateKbps)
 	}
 
 	// Send ping during continuous video streaming and verify timely pong delivery.

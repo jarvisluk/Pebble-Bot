@@ -192,8 +192,10 @@ type Agent struct {
 	pendingApprovals map[string]chan AgentApprovalResponse
 	pendingQuestions map[string]chan AgentQuestionResponse
 
-	deskMu sync.Mutex
-	desk   *desktop.EnginePool
+	deskMu           sync.Mutex
+	desk             *desktop.EnginePool
+	deskHooks        *NodeDesktopTestHooks
+	deskInputWorkers map[string]*nodeFastInputWorker
 
 	secretsMu sync.Mutex
 	secrets   *secretstore.Store
@@ -501,6 +503,7 @@ func (a *Agent) Close() {
 	if sec != nil {
 		sec.Close()
 	}
+	a.closeDesktopInputWorkers()
 	a.deskMu.Lock()
 	d := a.desk
 	a.desk = nil
@@ -833,6 +836,16 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 			if json.Unmarshal(frame.Payload, &offer) == nil && strings.TrimSpace(offer.Version) != "" {
 				go a.handleHubUpdateOffer(connCtx, offer)
 			}
+		case FrameDesktopVideoOpen:
+			var req DesktopVideoOpenRequest
+			if json.Unmarshal(frame.Payload, &req) == nil && strings.TrimSpace(req.StreamID) != "" {
+				go a.serveDesktopVideoTunnel(connCtx, req)
+			}
+		case FrameDesktopInput:
+			var req DesktopFastInputFrame
+			if json.Unmarshal(frame.Payload, &req) == nil {
+				a.handleFastDesktopInput(connCtx, req)
+			}
 		}
 	}
 }
@@ -864,6 +877,9 @@ func (a *Agent) capabilities() []string {
 	}
 	if !a.disableWS {
 		caps = append(caps, protocol.CapNodeWS)
+		if a.hasPerm(PermDesktop) {
+			caps = append(caps, protocol.CapNodeDesktopV2Video)
+		}
 	}
 	if a.hasPerm(PermAgent) {
 		caps = append(caps, protocol.CapNodeAgentExec, protocol.CapNodeWorkspaces, protocol.CapNodeWorktrees)

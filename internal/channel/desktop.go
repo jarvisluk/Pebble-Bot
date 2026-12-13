@@ -448,6 +448,12 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 		}
 		targets = append(targets, entry)
 		caps := []string{"grid_thumb"}
+		if n.HasCapability(protocol.CapNodeDesktopV2Video) {
+			caps = append(caps, "ws_h264")
+			if n.OS == "darwin" {
+				caps = append(caps, "ws_hevc")
+			}
+		}
 		if n.HasCapability(protocol.CapNodeVirtualSlots) {
 			caps = append(caps, "virtual_slots")
 		}

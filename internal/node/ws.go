@@ -48,6 +48,8 @@ const (
 	FrameAgentQuestionResp = "agent_question_resp"
 	FrameProjectSyncNotify = "project_sync_notify"
 	FrameUpdateAvailable   = "update_available"
+	FrameDesktopVideoOpen  = "desktop_video_open"
+	FrameDesktopInput      = "desktop_input"
 )
 
 type WSFrame struct {

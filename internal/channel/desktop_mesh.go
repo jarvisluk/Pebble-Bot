@@ -50,10 +50,12 @@ const (
 type meshVideoStreamSession struct {
 	key        meshPeerSlotKey
 	slotName   string
+	preset     string
 	cancel     context.CancelFunc
 	release    func()
 	ctrlMu     sync.Mutex
 	ctrl       desktop.StreamControl
+	qos        *desktop.QoSController
 	lastActive atomic.Int64
 }
 
@@ -303,7 +305,27 @@ func (b *DesktopMeshBridge) isPeerConnected(peer mesh.PeerID) bool {
 
 // StartVideoStream subscribes to Desktop v2 video capture for displaySlot and
 // streams encoded H.264/HEVC frames directly to peer over QUIC DatagramVideoNALU.
-func (b *DesktopMeshBridge) StartVideoStream(peer mesh.PeerID, displaySlot uint16, rawCodec, rawPreset string) error {
+type MeshVideoStreamOptions struct {
+	MaxW           int
+	MaxH           int
+	TransportClass desktop.TransportClass
+}
+
+func (b *DesktopMeshBridge) StartVideoStream(peer mesh.PeerID, displaySlot uint16, rawCodec, rawPreset string, opts ...MeshVideoStreamOptions) error {
+	var opt MeshVideoStreamOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+	return b.StartVideoStreamWithOptions(peer, displaySlot, rawCodec, rawPreset, opt.MaxW, opt.MaxH, opt.TransportClass)
+}
+
+func (b *DesktopMeshBridge) StartVideoStreamWithOptions(
+	peer mesh.PeerID,
+	displaySlot uint16,
+	rawCodec, rawPreset string,
+	maxW, maxH int,
+	transportClass desktop.TransportClass,
+) error {
 	if b == nil || b.node == nil || b.srv == nil {
 		return errors.New("desktop mesh bridge unavailable")
 	}
@@ -321,18 +343,51 @@ func (b *DesktopMeshBridge) StartVideoStream(peer mesh.PeerID, displaySlot uint1
 	_, canonical, _ := b.targetForSlot(slot)
 	key := meshPeerSlotKey{peer: peer, displaySlot: displaySlot}
 
+	if transportClass == "" {
+		transportClass = desktop.TransportWAN
+	}
+	cleanReqPreset := strings.ToLower(strings.TrimSpace(rawPreset))
+	if cleanReqPreset == "balanced" {
+		cleanReqPreset = ""
+	}
+	qos := desktop.NewQoSController(desktop.QoSOptions{
+		RequestedPreset: cleanReqPreset,
+		Transport:       transportClass,
+		MaxViewportDim:  max(maxW, maxH),
+	})
+	preset := qos.CurrentPreset()
+
+	var restartOld *meshVideoStreamSession
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
 		return mesh.ErrNodeClosed
 	}
 	if existing, ok := b.videoStreams[key]; ok {
-		b.mu.Unlock()
-		existing.lastActive.Store(time.Now().UnixNano())
-		existing.forceKeyframe()
-		return nil
+		if existing.preset == preset {
+			b.mu.Unlock()
+			existing.lastActive.Store(time.Now().UnixNano())
+			if existing.qos != nil {
+				action := existing.qos.SetProfile(cleanReqPreset, max(maxW, maxH))
+				if action.BitrateChanged {
+					existing.ctrlMu.Lock()
+					ctrl := existing.ctrl
+					existing.ctrlMu.Unlock()
+					if ctrl != nil {
+						ctrl.SetBitrate(action.NewBitrateKbps)
+					}
+				}
+			}
+			existing.forceKeyframe()
+			return nil
+		}
+		delete(b.videoStreams, key)
+		restartOld = existing
 	}
 	b.mu.Unlock()
+	if restartOld != nil {
+		restartOld.cancel()
+	}
 
 	eng, err := b.srv.localDeskPool().ForSlot(slot)
 	if err != nil {
@@ -348,17 +403,15 @@ func (b *DesktopMeshBridge) StartVideoStream(peer mesh.PeerID, displaySlot uint1
 	if reqCodec == "jpeg" {
 		reqCodec = "h264"
 	}
-	preset := strings.ToLower(strings.TrimSpace(rawPreset))
-	if preset == "" {
-		preset = "balanced"
-	}
 
 	sctx, scancel := context.WithCancel(b.ctx)
 	sess := &meshVideoStreamSession{
 		key:      key,
 		slotName: slot,
+		preset:   preset,
 		cancel:   scancel,
 		release:  releaseViewer,
+		qos:      qos,
 	}
 	sess.lastActive.Store(time.Now().UnixNano())
 
@@ -460,6 +513,11 @@ func (b *DesktopMeshBridge) StartVideoStream(peer mesh.PeerID, displaySlot uint1
 			},
 			func(ctrl desktop.StreamControl) {
 				sess.setControl(ctrl)
+				if ctrl != nil {
+					if kbps := qos.CurrentBitrateKbps(); kbps > 0 {
+						ctrl.SetBitrate(kbps)
+					}
+				}
 			},
 			func(pkt desktop.VideoPacketV2) error {
 				if sctx.Err() != nil {
@@ -479,9 +537,11 @@ func (b *DesktopMeshBridge) StartVideoStream(peer mesh.PeerID, displaySlot uint1
 				}
 				fid := frameSeq.Add(1)
 				isKey := pkt.Kind == desktop.PacketCodecConfig || pkt.Flags&desktop.FlagIDR != 0
+				t0 := time.Now()
 				sendCtx, sendCancel := context.WithTimeout(sctx, meshVideoSendTimeout)
 				sendErr := b.node.SendVideoNALU(sendCtx, peer, displaySlot, fid, isKey, wireBytes)
 				sendCancel()
+				sendDur := time.Since(t0)
 				if sendErr != nil {
 					if sctx.Err() != nil ||
 						errors.Is(sendErr, mesh.ErrPeerRevoked) ||
@@ -499,6 +559,17 @@ func (b *DesktopMeshBridge) StartVideoStream(peer mesh.PeerID, displaySlot uint1
 				consecutiveErrors = 0
 				sess.lastActive.Store(time.Now().UnixNano())
 				b.framesSent.Add(1)
+				if pkt.Kind == desktop.PacketVideoFrame {
+					action := qos.OnFrameWrite(sendDur, pkt.Flags&desktop.FlagIDR != 0, len(wireBytes))
+					if action.BitrateChanged {
+						sess.ctrlMu.Lock()
+						ctrl := sess.ctrl
+						sess.ctrlMu.Unlock()
+						if ctrl != nil {
+							ctrl.SetBitrate(action.NewBitrateKbps)
+						}
+					}
+				}
 				return nil
 			},
 		)

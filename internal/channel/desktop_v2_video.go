@@ -214,7 +214,7 @@ func (s *HTTPServer) handleDesktopV2VideoWS(w http.ResponseWriter, r *http.Reque
 		s.servePeerDesktopV2VideoWS(ctx, conn, target, spec, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass)
 		return
 	}
-	s.serveNodeDesktopV2VideoWS(ctx, conn, target, spec, reqPreset, reqMaxW, reqMaxH, transportClass)
+	s.serveNodeDesktopV2VideoWS(ctx, conn, target, spec, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass)
 }
 
 func (s *HTTPServer) handlePeerDesktopV2VideoWS(w http.ResponseWriter, r *http.Request) {
@@ -299,14 +299,14 @@ func (s *HTTPServer) resolveRequestedV2VideoCodec(rawCodec string) string {
 	case "jpeg", "jpg", "mjpeg":
 		return "jpeg"
 	case "hevc", "h265", "h.265":
-		if s.hevcSupported() {
+		if s.localHEVCSupported() {
 			return "hevc"
 		}
 		return "h264"
 	case "h264", "avc", "h.264":
 		return "h264"
 	default:
-		if s.hevcSupported() {
+		if s.localHEVCSupported() {
 			return "hevc"
 		}
 		return "h264"
@@ -1007,7 +1007,7 @@ func (s *HTTPServer) servePeerDesktopV2VideoWS(
 	reqMaxH int,
 	transportClass desktop.TransportClass,
 ) {
-	if s.tryServePeerDesktopV2VideoOverMesh(parentCtx, conn, target, spec, rawCodec, reqPreset, transportClass) {
+	if s.tryServePeerDesktopV2VideoOverMesh(parentCtx, conn, target, spec, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass) {
 		return
 	}
 	q := url.Values{}
@@ -1184,6 +1184,7 @@ func (s *HTTPServer) serveNodeDesktopV2VideoWS(
 	conn *websocket.Conn,
 	target string,
 	spec desktop.TargetSpec,
+	rawCodec string,
 	reqPreset string,
 	reqMaxW int,
 	reqMaxH int,
@@ -1203,6 +1204,10 @@ func (s *HTTPServer) serveNodeDesktopV2VideoWS(
 	if _, msg, _, ok := s.checkRemoteDesktopCapability(spec.NodeID, spec.VirtualSlot, ""); !ok {
 		_ = writeJSONMsg(NewV2ErrorMsg(ErrCodeUnsupportedSlot, msg))
 		_ = conn.Close(websocket.StatusUnsupportedData, ErrCodeUnsupportedSlot)
+		return
+	}
+
+	if s.tryServeNodeDesktopV2VideoTunnel(ctx, conn, spec, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass) {
 		return
 	}
 

@@ -251,7 +251,7 @@ func isSingleSegment(s string) bool {
 func isNodeAgentRoute(method, reqPath string) bool {
 	p := cleanAPIPath(reqPath)
 	switch p {
-	case "/api/nodes/ws":
+	case "/api/nodes/ws", "/api/nodes/desktop/v2/video/ws":
 		return method == http.MethodGet
 	case "/api/nodes/poll", "/api/nodes/result", "/api/nodes/heartbeat":
 		return method == http.MethodPost

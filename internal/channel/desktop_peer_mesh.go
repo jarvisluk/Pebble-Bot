@@ -21,10 +21,13 @@ import (
 )
 
 type peerDesktopMeshStartReq struct {
-	PeerID string `json:"peerId,omitempty"`
-	Slot   string `json:"slot,omitempty"`
-	Codec  string `json:"codec,omitempty"`
-	Preset string `json:"preset,omitempty"`
+	PeerID         string `json:"peerId,omitempty"`
+	Slot           string `json:"slot,omitempty"`
+	Codec          string `json:"codec,omitempty"`
+	Preset         string `json:"preset,omitempty"`
+	MaxW           int    `json:"maxW,omitempty"`
+	MaxH           int    `json:"maxH,omitempty"`
+	TransportClass string `json:"transportClass,omitempty"`
 }
 
 type peerDesktopMeshStartResp struct {
@@ -33,6 +36,7 @@ type peerDesktopMeshStartResp struct {
 	DisplaySlot      uint16             `json:"displaySlot"`
 	Codec            string             `json:"codec,omitempty"`
 	Preset           string             `json:"preset,omitempty"`
+	BitrateKbps      int                `json:"bitrateKbps,omitempty"`
 	AllowPeerControl bool               `json:"allowPeerControl"`
 	Status           desktop.HostStatus `json:"status,omitempty"`
 }
@@ -116,7 +120,15 @@ func (s *HTTPServer) handlePeerDesktopMeshStart(w http.ResponseWriter, r *http.R
 	}
 	slot := strings.TrimSpace(req.Slot)
 	displaySlot := bridge.ResolveOrAssignDisplaySlot(slot)
-	if err := bridge.StartVideoStream(viewerPeer, displaySlot, req.Codec, req.Preset); err != nil {
+	transportClass := desktop.TransportClass(strings.ToLower(strings.TrimSpace(req.TransportClass)))
+	if transportClass == "" {
+		transportClass = classifyTransportClass(r)
+	}
+	if err := bridge.StartVideoStream(viewerPeer, displaySlot, req.Codec, req.Preset, MeshVideoStreamOptions{
+		MaxW:           req.MaxW,
+		MaxH:           req.MaxH,
+		TransportClass: transportClass,
+	}); err != nil {
 		code := mapDesktopErrorCode(err)
 		status := http.StatusBadRequest
 		if code == ErrCodePeerViewDisabled {
@@ -132,10 +144,17 @@ func (s *HTTPServer) handlePeerDesktopMeshStart(w http.ResponseWriter, r *http.R
 	if reqCodec == "jpeg" {
 		reqCodec = "h264"
 	}
-	preset := strings.ToLower(strings.TrimSpace(req.Preset))
-	if preset == "" {
-		preset = "balanced"
+	cleanReqPreset := strings.ToLower(strings.TrimSpace(req.Preset))
+	if cleanReqPreset == "balanced" {
+		cleanReqPreset = ""
 	}
+	effQoS := desktop.NewQoSController(desktop.QoSOptions{
+		RequestedPreset: cleanReqPreset,
+		Transport:       transportClass,
+		MaxViewportDim:  max(req.MaxW, req.MaxH),
+	})
+	preset := effQoS.CurrentPreset()
+	bitrateKbps := effQoS.CurrentBitrateKbps()
 
 	var st desktop.HostStatus
 	if eng, err := s.localDeskPool().ForSlot(slot); err == nil && eng != nil {
@@ -152,6 +171,7 @@ func (s *HTTPServer) handlePeerDesktopMeshStart(w http.ResponseWriter, r *http.R
 		DisplaySlot:      displaySlot,
 		Codec:            reqCodec,
 		Preset:           preset,
+		BitrateKbps:      bitrateKbps,
 		AllowPeerControl: s.peerDesktopControlAllowed(),
 		Status:           st,
 	})
@@ -307,6 +327,8 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(
 	spec desktop.TargetSpec,
 	rawCodec string,
 	reqPreset string,
+	reqMaxW int,
+	reqMaxH int,
 	transportClass desktop.TransportClass,
 ) bool {
 	if strings.EqualFold(strings.TrimSpace(rawCodec), "jpeg") {
@@ -332,10 +354,13 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(
 	var startResp peerDesktopMeshStartResp
 	startCtx, startCancel := context.WithTimeout(parentCtx, 5*time.Second)
 	startErr := s.callPeerDesktopJSON(startCtx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/start", peerDesktopMeshStartReq{
-		PeerID: mn.PeerID().String(),
-		Slot:   spec.VirtualSlot,
-		Codec:  rawCodec,
-		Preset: reqPreset,
+		PeerID:         mn.PeerID().String(),
+		Slot:           spec.VirtualSlot,
+		Codec:          rawCodec,
+		Preset:         reqPreset,
+		MaxW:           reqMaxW,
+		MaxH:           reqMaxH,
+		TransportClass: string(transportClass),
 	}, &startResp)
 	startCancel()
 	if startErr != nil {
@@ -389,20 +414,21 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(
 		}
 	}
 	preset := strings.ToLower(strings.TrimSpace(startResp.Preset))
-	if preset == "" {
-		preset = strings.ToLower(strings.TrimSpace(reqPreset))
-	}
-	if preset == "" {
-		preset = "balanced"
+	if preset == "" || preset == "balanced" {
+		preset, _, _, _ = desktop.InitialAutoProfile(transportClass, max(reqMaxW, reqMaxH))
 	}
 	_, presetCfg := desktop.ResolveVideoPreset(preset)
+	initBitrate := startResp.BitrateKbps
+	if initBitrate <= 0 {
+		initBitrate = presetCfg.BitrateKbps
+	}
 	if err := pw.writeJSON(ctx, V2VideoReadyMsg{
 		Type:           "video_ready",
 		StreamEpoch:    1,
 		Codec:          codec,
 		Preset:         preset,
 		FPS:            presetCfg.FPS,
-		BitrateKbps:    presetCfg.BitrateKbps,
+		BitrateKbps:    initBitrate,
 		Backend:        "mesh/quic-datagram",
 		TransportClass: string(transportClass),
 	}); err != nil {
@@ -439,6 +465,33 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(
 				rctx, rcancel := context.WithTimeout(ctx, time.Second)
 				_ = mn.SendVideoPLI(rctx, remotePeer, displaySlot, 0)
 				rcancel()
+			case "profile":
+				var updResp peerDesktopMeshStartResp
+				uctx, ucancel := context.WithTimeout(ctx, 4*time.Second)
+				uerr := s.callPeerDesktopJSON(uctx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/start", peerDesktopMeshStartReq{
+					PeerID:         mn.PeerID().String(),
+					Slot:           spec.VirtualSlot,
+					Codec:          rawCodec,
+					Preset:         msg.Preset,
+					MaxW:           msg.MaxWidth,
+					MaxH:           msg.MaxHeight,
+					TransportClass: string(transportClass),
+				}, &updResp)
+				ucancel()
+				if uerr == nil && updResp.Preset != "" {
+					_, ucfg := desktop.ResolveVideoPreset(updResp.Preset)
+					kbps := updResp.BitrateKbps
+					if kbps <= 0 {
+						kbps = ucfg.BitrateKbps
+					}
+					_ = pw.writeJSON(ctx, V2VideoQoSMsg{
+						Type:        "video_qos",
+						StreamEpoch: 1,
+						Preset:      updResp.Preset,
+						FPS:         ucfg.FPS,
+						BitrateKbps: kbps,
+					})
+				}
 			}
 		}
 	}()

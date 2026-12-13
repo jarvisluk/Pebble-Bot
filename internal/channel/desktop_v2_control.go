@@ -20,6 +20,7 @@ import (
 	"github.com/coder/websocket"
 
 	"bot-hub/internal/desktop"
+	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/tunnel"
 )
@@ -976,6 +977,7 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(
 		}
 	}()
 
+	var editableProbeSeq atomic.Uint64
 	dispatcher := newInputDispatcherWithEventResult(
 		ctx,
 		func(ictx context.Context, ev desktop.UnifiedInput) error {
@@ -1001,26 +1003,40 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(
 				return
 			}
 			if !isMove && id > 0 {
-				ack := V2InputAckMsg{
+				if shouldProbeEditableForEvent(ev) {
+					seq := editableProbeSeq.Add(1)
+					go func(ackID, mySeq uint64, waitFocus bool) {
+						ack := V2InputAckMsg{
+							Type: "input_ack",
+							ID:   ackID,
+							OK:   true,
+						}
+						if waitFocus {
+							timer := time.NewTimer(25 * time.Millisecond)
+							select {
+							case <-ctx.Done():
+								timer.Stop()
+								return
+							case <-timer.C:
+							}
+						}
+						if editableProbeSeq.Load() == mySeq {
+							pctx, pcancel := context.WithTimeout(ctx, 150*time.Millisecond)
+							if editable, known := s.localFocusedEditableV2(pctx, eng, slot); known {
+								v := editable
+								ack.Editable = &v
+							}
+							pcancel()
+						}
+						_ = writeJSONMsg(ack)
+					}(id, seq, queueEmpty)
+					return
+				}
+				_ = writeJSONMsg(V2InputAckMsg{
 					Type: "input_ack",
 					ID:   id,
 					OK:   true,
-				}
-				if shouldProbeEditableForEvent(ev) {
-					if queueEmpty {
-						select {
-						case <-ctx.Done():
-						case <-time.After(25 * time.Millisecond):
-						}
-					}
-					pctx, pcancel := context.WithTimeout(ctx, 150*time.Millisecond)
-					if editable, known := s.localFocusedEditableV2(pctx, eng, slot); known {
-						v := editable
-						ack.Editable = &v
-					}
-					pcancel()
-				}
-				_ = writeJSONMsg(ack)
+				})
 			}
 		},
 	)
@@ -1526,6 +1542,12 @@ func (s *HTTPServer) serveNodeDesktopV2ControlWS(
 		func(ictx context.Context, ev desktop.UnifiedInput) error {
 			if err := s.desktopCoord().AllowManualInput(coordTarget, getClientID()); err != nil {
 				return err
+			}
+			if n, ok := s.nodes().Get(spec.NodeID); ok && n.Connected && n.HasCapability(protocol.CapNodeDesktopV2Video) {
+				return s.nodes().SendDesktopInput(ictx, spec.NodeID, node.DesktopFastInputFrame{
+					Slot:  spec.VirtualSlot,
+					Event: ev,
+				})
 			}
 			return s.callRemoteDesktop(ictx, spec.NodeID, "desktop_input", withSlotInput(ev, spec.VirtualSlot), v2InputSendTimeout, nil)
 		},

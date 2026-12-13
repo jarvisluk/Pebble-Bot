@@ -1,0 +1,827 @@
+package node
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"bot-hub/internal/desktop"
+	"bot-hub/internal/protocol"
+)
+
+const (
+	nodeDesktopVideoReadLimit     = 64 << 10
+	nodeDesktopVideoWriteTimeout  = 8 * time.Second
+	nodeFastInputMaxPendingEvents = 64
+	nodeFastInputSendTimeout      = 2 * time.Second
+)
+
+type DesktopVideoOpenRequest struct {
+	StreamID       string `json:"streamId"`
+	Slot           string `json:"slot,omitempty"`
+	Codec          string `json:"codec,omitempty"`
+	Preset         string `json:"preset,omitempty"`
+	MaxW           int    `json:"maxW,omitempty"`
+	MaxH           int    `json:"maxH,omitempty"`
+	TransportClass string `json:"transportClass,omitempty"`
+}
+
+type DesktopFastInputFrame struct {
+	Slot  string               `json:"slot,omitempty"`
+	Event desktop.UnifiedInput `json:"event"`
+}
+
+type NodeDesktopTestHooks struct {
+	SubscribeV2 func(
+		ctx context.Context,
+		slot, preset, codec string,
+		onMeta func(desktop.H264Meta) error,
+		onReady func(desktop.StreamControl),
+		onPacket func(desktop.VideoPacketV2) error,
+	) error
+	SendInput func(ctx context.Context, slot string, ev desktop.UnifiedInput) error
+	HEVCOK    *bool
+}
+
+func (a *Agent) SetDesktopTestHooks(h *NodeDesktopTestHooks) {
+	a.deskMu.Lock()
+	a.deskHooks = h
+	a.deskMu.Unlock()
+}
+
+func (r *Registry) AuthorizeNodeAccess(nodeID string, auth NodeAuth) error {
+	id := strings.TrimSpace(nodeID)
+	if id == "" {
+		return errors.New("node id is required")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, exists := r.nodes[id]
+	if !exists || !e.connected {
+		return fmt.Errorf("node %q is offline", id)
+	}
+	return r.authorizeNodeBindingLocked(id, e, exists, time.Now(), auth)
+}
+
+func (r *Registry) OpenDesktopVideoStream(ctx context.Context, nodeID string, req DesktopVideoOpenRequest) error {
+	if strings.TrimSpace(req.StreamID) == "" {
+		return errors.New("streamId is required")
+	}
+	targetID, e, err := r.resolveConnectedNodeLocked(nodeID, PermDesktop)
+	if err != nil {
+		return err
+	}
+	if e.ws == nil {
+		r.mu.Unlock()
+		return fmt.Errorf("node %q does not have an active WebSocket connection", targetID)
+	}
+	if !e.info.HasCapability(protocol.CapNodeDesktopV2Video) {
+		r.mu.Unlock()
+		return fmt.Errorf("node %q does not support desktop v2 video", targetID)
+	}
+	wsc := e.ws
+	r.mu.Unlock()
+	return wsc.writeFrame(ctx, FrameDesktopVideoOpen, req)
+}
+
+func (r *Registry) SendDesktopInput(ctx context.Context, nodeID string, frame DesktopFastInputFrame) error {
+	targetID, e, err := r.resolveConnectedNodeLocked(nodeID, PermDesktop)
+	if err != nil {
+		return err
+	}
+	if e.ws == nil {
+		r.mu.Unlock()
+		return fmt.Errorf("node %q does not have an active WebSocket connection", targetID)
+	}
+	wsc := e.ws
+	r.mu.Unlock()
+	return wsc.writeFrame(ctx, FrameDesktopInput, frame)
+}
+
+type nodePriorityWSWriter struct {
+	conn         *websocket.Conn
+	writeTimeout time.Duration
+	writeMu      sync.Mutex
+	ctrlPending  atomic.Int32
+	ctrlDone     chan struct{}
+	ctrlMu       sync.Mutex
+}
+
+func newNodePriorityWSWriter(conn *websocket.Conn, writeTimeout time.Duration) *nodePriorityWSWriter {
+	return &nodePriorityWSWriter{
+		conn:         conn,
+		writeTimeout: writeTimeout,
+	}
+}
+
+func (w *nodePriorityWSWriter) writeJSON(ctx context.Context, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	w.ctrlMu.Lock()
+	if w.ctrlPending.Add(1) == 1 {
+		w.ctrlDone = make(chan struct{})
+	}
+	w.ctrlMu.Unlock()
+
+	defer func() {
+		w.ctrlMu.Lock()
+		if w.ctrlPending.Add(-1) == 0 && w.ctrlDone != nil {
+			close(w.ctrlDone)
+			w.ctrlDone = nil
+		}
+		w.ctrlMu.Unlock()
+	}()
+
+	w.writeMu.Lock()
+	defer w.writeMu.Unlock()
+	wctx, wcancel := context.WithTimeout(ctx, w.writeTimeout)
+	defer wcancel()
+	return w.conn.Write(wctx, websocket.MessageText, b)
+}
+
+func (w *nodePriorityWSWriter) writeBinary(ctx context.Context, payload []byte) (time.Duration, error) {
+	for w.ctrlPending.Load() > 0 {
+		w.ctrlMu.Lock()
+		ch := w.ctrlDone
+		w.ctrlMu.Unlock()
+		if ch == nil {
+			break
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+	t0 := time.Now()
+	w.writeMu.Lock()
+	defer w.writeMu.Unlock()
+	wctx, wcancel := context.WithTimeout(ctx, w.writeTimeout)
+	err := w.conn.Write(wctx, websocket.MessageBinary, payload)
+	wcancel()
+	return time.Since(t0), err
+}
+
+func (a *Agent) desktopVideoWSURL(streamID string) (string, error) {
+	u, err := url.Parse(a.baseURL)
+	if err != nil {
+		return "", err
+	}
+	switch u.Scheme {
+	case "http":
+		u.Scheme = "ws"
+	case "https":
+		u.Scheme = "wss"
+	case "ws", "wss":
+	default:
+		return "", fmt.Errorf("unsupported base URL scheme %q", u.Scheme)
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + "/api/nodes/desktop/v2/video/ws"
+	q := u.Query()
+	q.Set("streamId", strings.TrimSpace(streamID))
+	q.Set("nodeId", a.nodeID)
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
+func (a *Agent) resolveNodeVideoCodec(rawCodec string) string {
+	hevcOK := desktop.HardwareHEVCSupported()
+	a.deskMu.Lock()
+	if a.deskHooks != nil && a.deskHooks.HEVCOK != nil {
+		hevcOK = *a.deskHooks.HEVCOK
+	}
+	a.deskMu.Unlock()
+
+	switch strings.ToLower(strings.TrimSpace(rawCodec)) {
+	case "hevc", "h265", "h.265":
+		if hevcOK {
+			return "hevc"
+		}
+		return "h264"
+	case "h264", "avc", "h.264":
+		return "h264"
+	default:
+		if hevcOK {
+			return "hevc"
+		}
+		return "h264"
+	}
+}
+
+func parseNodeTransportClass(raw string) desktop.TransportClass {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(desktop.TransportLAN):
+		return desktop.TransportLAN
+	case string(desktop.TransportTailscale):
+		return desktop.TransportTailscale
+	case string(desktop.TransportTailcat):
+		return desktop.TransportTailcat
+	case string(desktop.TransportCellular):
+		return desktop.TransportCellular
+	default:
+		return desktop.TransportWAN
+	}
+}
+
+func nodeDesktopErrorCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	if desktop.IsScreenRecordingDeniedError(err) {
+		return "screen_recording_denied"
+	}
+	low := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(low, "accessibility"):
+		return "accessibility_denied"
+	case strings.Contains(low, "slot") && strings.Contains(low, "unsupported"):
+		return "unsupported_slot"
+	default:
+		return "capture_interrupted"
+	}
+}
+
+func (a *Agent) serveDesktopVideoTunnel(parentCtx context.Context, req DesktopVideoOpenRequest) {
+	if !a.hasPerm(PermDesktop) {
+		return
+	}
+	streamID := strings.TrimSpace(req.StreamID)
+	if streamID == "" {
+		return
+	}
+	wsURL, err := a.desktopVideoWSURL(streamID)
+	if err != nil {
+		return
+	}
+	_, _, token := a.snapshot()
+	hdr := http.Header{}
+	if token != "" {
+		hdr.Set("Authorization", "Bearer "+token)
+	}
+	dialCtx, dialCancel := context.WithTimeout(parentCtx, 8*time.Second)
+	conn, resp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
+		HTTPClient: a.client,
+		HTTPHeader: hdr,
+	})
+	dialCancel()
+	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return
+	}
+	defer conn.CloseNow()
+	conn.SetReadLimit(nodeDesktopVideoReadLimit)
+
+	ctx, cancel := context.WithCancel(parentCtx)
+	defer cancel()
+
+	pw := newNodePriorityWSWriter(conn, nodeDesktopVideoWriteTimeout)
+	writeJSONMsg := func(v any) error {
+		return pw.writeJSON(ctx, v)
+	}
+	writeBinaryMsg := func(sctx context.Context, payload []byte) (time.Duration, error) {
+		return pw.writeBinary(sctx, payload)
+	}
+
+	a.deskMu.Lock()
+	hooks := a.deskHooks
+	a.deskMu.Unlock()
+
+	var eng *desktop.Engine
+	if hooks == nil || hooks.SubscribeV2 == nil {
+		eng, err = a.desktopPool().ForSlot(req.Slot)
+		if err != nil {
+			code := nodeDesktopErrorCode(err)
+			if code == "" {
+				code = "unsupported_slot"
+			}
+			_ = writeJSONMsg(map[string]any{
+				"type":      "error",
+				"code":      code,
+				"error":     err.Error(),
+				"retryable": false,
+			})
+			_ = conn.Close(websocket.StatusUnsupportedData, code)
+			return
+		}
+	}
+
+	reqCodec := a.resolveNodeVideoCodec(req.Codec)
+	transportClass := parseNodeTransportClass(req.TransportClass)
+	qos := desktop.NewQoSController(desktop.QoSOptions{
+		RequestedPreset: req.Preset,
+		Transport:       transportClass,
+		MaxViewportDim:  max(req.MaxW, req.MaxH),
+	})
+
+	var (
+		mu           sync.Mutex
+		streamCtrl   desktop.StreamControl
+		streamCancel context.CancelFunc
+		reconfigure  bool
+		paused       bool
+		wireEpoch    uint16
+		lastFPS      = 30
+	)
+	resumeCh := make(chan struct{}, 1)
+
+	emitQoS := func(epoch uint16, preset string, fps, kbps int) {
+		if epoch == 0 {
+			return
+		}
+		if fps <= 0 {
+			_, cfg := desktop.ResolveVideoPreset(preset)
+			fps = cfg.FPS
+		}
+		_ = writeJSONMsg(map[string]any{
+			"type":        "video_qos",
+			"streamEpoch": epoch,
+			"preset":      preset,
+			"fps":         fps,
+			"bitrateKbps": kbps,
+		})
+	}
+
+	type videoClientMsg struct {
+		Type          string  `json:"type"`
+		TS            int64   `json:"ts,omitempty"`
+		Preset        string  `json:"preset,omitempty"`
+		MaxWidth      int     `json:"maxWidth,omitempty"`
+		MaxHeight     int     `json:"maxHeight,omitempty"`
+		RTTMs         float64 `json:"rttMs,omitempty"`
+		DecodeMs      float64 `json:"decodeMs,omitempty"`
+		DecodedFPS    float64 `json:"decodedFps,omitempty"`
+		DroppedFrames int     `json:"droppedFrames,omitempty"`
+		QueueDepth    int     `json:"queueDepth,omitempty"`
+	}
+
+	go func() {
+		defer cancel()
+		for {
+			_, data, rerr := conn.Read(ctx)
+			if rerr != nil {
+				return
+			}
+			var msg videoClientMsg
+			if json.Unmarshal(data, &msg) != nil {
+				continue
+			}
+			switch strings.ToLower(strings.TrimSpace(msg.Type)) {
+			case "ping":
+				_ = writeJSONMsg(map[string]any{"type": "pong", "ts": msg.TS})
+
+			case "keyframe":
+				mu.Lock()
+				ctrl := streamCtrl
+				mu.Unlock()
+				if ctrl != nil {
+					ctrl.ForceKeyframe()
+				}
+
+			case "pause":
+				var cancelFn context.CancelFunc
+				mu.Lock()
+				if !paused {
+					paused = true
+					cancelFn = streamCancel
+				}
+				mu.Unlock()
+				if cancelFn != nil {
+					cancelFn()
+				}
+
+			case "resume":
+				mu.Lock()
+				wasPaused := paused
+				paused = false
+				mu.Unlock()
+				if wasPaused {
+					select {
+					case resumeCh <- struct{}{}:
+					default:
+					}
+				}
+
+			case "profile":
+				maxDim := max(msg.MaxWidth, msg.MaxHeight)
+				action := qos.SetProfile(msg.Preset, maxDim)
+				if action.PresetChanged {
+					var cancelFn context.CancelFunc
+					mu.Lock()
+					reconfigure = true
+					cancelFn = streamCancel
+					mu.Unlock()
+					if cancelFn != nil {
+						cancelFn()
+					}
+				} else if action.BitrateChanged {
+					mu.Lock()
+					ctrl := streamCtrl
+					ep := wireEpoch
+					fps := lastFPS
+					mu.Unlock()
+					if ctrl != nil {
+						ctrl.SetBitrate(action.NewBitrateKbps)
+					}
+					emitQoS(ep, qos.CurrentPreset(), fps, action.NewBitrateKbps)
+				}
+
+			case "qos_feedback":
+				action := qos.OnClientFeedback(desktop.QoSFeedback{
+					RTTMs:         msg.RTTMs,
+					DecodeMs:      msg.DecodeMs,
+					DecodedFPS:    msg.DecodedFPS,
+					DroppedFrames: msg.DroppedFrames,
+					QueueDepth:    msg.QueueDepth,
+				})
+				if action.PresetChanged {
+					var cancelFn context.CancelFunc
+					mu.Lock()
+					reconfigure = true
+					cancelFn = streamCancel
+					mu.Unlock()
+					if cancelFn != nil {
+						cancelFn()
+					}
+				} else if action.BitrateChanged {
+					mu.Lock()
+					ctrl := streamCtrl
+					ep := wireEpoch
+					fps := lastFPS
+					mu.Unlock()
+					if ctrl != nil {
+						ctrl.SetBitrate(action.NewBitrateKbps)
+					}
+					emitQoS(ep, qos.CurrentPreset(), fps, action.NewBitrateKbps)
+				}
+			}
+		}
+	}()
+
+	subscribeV2 := func(
+		sctx context.Context,
+		preset, codec string,
+		onMeta func(desktop.H264Meta) error,
+		onReady func(desktop.StreamControl),
+		onPacket func(desktop.VideoPacketV2) error,
+	) error {
+		if hooks != nil && hooks.SubscribeV2 != nil {
+			return hooks.SubscribeV2(sctx, req.Slot, preset, codec, onMeta, onReady, onPacket)
+		}
+		return eng.SubscribeVideoStreamV2(sctx, preset, codec, onMeta, onReady, onPacket)
+	}
+
+	for ctx.Err() == nil {
+		mu.Lock()
+		isPaused := paused
+		mu.Unlock()
+		if isPaused {
+			select {
+			case <-ctx.Done():
+				return
+			case <-resumeCh:
+				continue
+			}
+		}
+
+		preset := qos.CurrentPreset()
+		_, presetCfg := desktop.ResolveVideoPreset(preset)
+		sctx, scancel := context.WithCancel(ctx)
+
+		mu.Lock()
+		streamCancel = scancel
+		streamCtrl = nil
+		reconfigure = false
+		lastFPS = presetCfg.FPS
+		mu.Unlock()
+
+		var (
+			subEpochMapped   bool
+			lastSubEpoch     uint16
+			readySentThisSub bool
+			lastMeta         desktop.H264Meta
+		)
+
+		nextWireEpoch := func() uint16 {
+			mu.Lock()
+			wireEpoch++
+			if wireEpoch == 0 {
+				wireEpoch = 1
+			}
+			ep := wireEpoch
+			mu.Unlock()
+			return ep
+		}
+
+		currentWireEpoch := func() uint16 {
+			mu.Lock()
+			ep := wireEpoch
+			mu.Unlock()
+			return ep
+		}
+
+		sendVideoReady := func(ep uint16, codecName string, meta desktop.H264Meta) error {
+			c := strings.ToLower(strings.TrimSpace(codecName))
+			if c == "" {
+				c = reqCodec
+			}
+			fps := meta.FPS
+			if fps <= 0 {
+				fps = presetCfg.FPS
+			}
+			mu.Lock()
+			lastFPS = fps
+			mu.Unlock()
+			backend := strings.TrimSpace(meta.Backend)
+			if backend == "" {
+				backend = "node/v2"
+			} else if !strings.HasPrefix(backend, "node/") {
+				backend = "node/" + backend
+			}
+			return writeJSONMsg(map[string]any{
+				"type":           "video_ready",
+				"streamEpoch":    ep,
+				"codec":          c,
+				"preset":         preset,
+				"fps":            fps,
+				"bitrateKbps":    qos.CurrentBitrateKbps(),
+				"backend":        backend,
+				"transportClass": string(transportClass),
+			})
+		}
+
+		subErr := subscribeV2(
+			sctx,
+			preset,
+			reqCodec,
+			func(meta desktop.H264Meta) error {
+				lastMeta = meta
+				if !subEpochMapped && !readySentThisSub {
+					ep := nextWireEpoch()
+					readySentThisSub = true
+					return sendVideoReady(ep, meta.Codec, meta)
+				}
+				return nil
+			},
+			func(ctrl desktop.StreamControl) {
+				mu.Lock()
+				streamCtrl = ctrl
+				mu.Unlock()
+				if ctrl != nil {
+					if kbps := qos.CurrentBitrateKbps(); kbps > 0 {
+						ctrl.SetBitrate(kbps)
+					}
+				}
+			},
+			func(pkt desktop.VideoPacketV2) error {
+				if sctx.Err() != nil {
+					return sctx.Err()
+				}
+				var ep uint16
+				if !subEpochMapped {
+					subEpochMapped = true
+					lastSubEpoch = pkt.Epoch
+					if !readySentThisSub {
+						ep = nextWireEpoch()
+						readySentThisSub = true
+						if err := sendVideoReady(ep, desktop.CodecWireName(pkt.Codec), lastMeta); err != nil {
+							return err
+						}
+					} else {
+						ep = currentWireEpoch()
+					}
+				} else if pkt.Epoch != lastSubEpoch {
+					lastSubEpoch = pkt.Epoch
+					ep = nextWireEpoch()
+					if err := sendVideoReady(ep, desktop.CodecWireName(pkt.Codec), lastMeta); err != nil {
+						return err
+					}
+				} else {
+					ep = currentWireEpoch()
+				}
+
+				wireBytes, encErr := desktop.EncodeVideoPacketV2Wire(pkt, ep, lastMeta)
+				if encErr != nil {
+					return encErr
+				}
+				writeDur, werr := writeBinaryMsg(sctx, wireBytes)
+				if werr != nil {
+					return werr
+				}
+
+				if pkt.Kind == desktop.PacketVideoFrame {
+					action := qos.OnFrameWrite(writeDur, pkt.Flags&desktop.FlagIDR != 0, len(wireBytes))
+					if action.PresetChanged {
+						mu.Lock()
+						reconfigure = true
+						mu.Unlock()
+						scancel()
+						return nil
+					}
+					if action.BitrateChanged {
+						mu.Lock()
+						ctrl := streamCtrl
+						fps := lastFPS
+						mu.Unlock()
+						if ctrl != nil {
+							ctrl.SetBitrate(action.NewBitrateKbps)
+						}
+						emitQoS(ep, qos.CurrentPreset(), fps, action.NewBitrateKbps)
+					}
+				}
+				return nil
+			},
+		)
+
+		scancel()
+		mu.Lock()
+		streamCancel = nil
+		needRestart := reconfigure
+		nowPaused := paused
+		mu.Unlock()
+
+		if ctx.Err() != nil {
+			return
+		}
+		if needRestart || nowPaused {
+			continue
+		}
+		if subErr != nil {
+			code := nodeDesktopErrorCode(subErr)
+			_ = writeJSONMsg(map[string]any{
+				"type":      "error",
+				"code":      code,
+				"error":     subErr.Error(),
+				"retryable": code != "screen_recording_denied",
+			})
+			closeStatus := websocket.StatusInternalError
+			if code == "screen_recording_denied" {
+				closeStatus = websocket.StatusPolicyViolation
+			}
+			_ = conn.Close(closeStatus, code)
+			return
+		}
+	}
+}
+
+type nodeFastInputWorker struct {
+	mu          sync.Mutex
+	pendingMove *desktop.UnifiedInput
+	events      []desktop.UnifiedInput
+	closed      bool
+	notify      chan struct{}
+	done        chan struct{}
+}
+
+func newNodeFastInputWorker(ctx context.Context, sendFn func(context.Context, desktop.UnifiedInput)) *nodeFastInputWorker {
+	w := &nodeFastInputWorker{
+		notify: make(chan struct{}, 1),
+		done:   make(chan struct{}),
+	}
+	go w.run(ctx, sendFn)
+	return w
+}
+
+func (w *nodeFastInputWorker) enqueue(ev desktop.UnifiedInput) {
+	isMove := strings.EqualFold(strings.TrimSpace(ev.Kind), "move")
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return
+	}
+	if isMove {
+		cp := ev
+		w.pendingMove = &cp
+	} else {
+		if w.pendingMove != nil {
+			w.events = append(w.events, *w.pendingMove)
+			w.pendingMove = nil
+		}
+		if len(w.events) >= nodeFastInputMaxPendingEvents {
+			w.events = w.events[1:]
+		}
+		w.events = append(w.events, ev)
+	}
+	w.mu.Unlock()
+	select {
+	case w.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (w *nodeFastInputWorker) pop() (desktop.UnifiedInput, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.events) > 0 {
+		ev := w.events[0]
+		w.events = w.events[1:]
+		return ev, true
+	}
+	if w.pendingMove != nil {
+		ev := *w.pendingMove
+		w.pendingMove = nil
+		return ev, true
+	}
+	return desktop.UnifiedInput{}, false
+}
+
+func (w *nodeFastInputWorker) run(ctx context.Context, sendFn func(context.Context, desktop.UnifiedInput)) {
+	defer close(w.done)
+	for {
+		ev, ok := w.pop()
+		if !ok {
+			w.mu.Lock()
+			closed := w.closed
+			w.mu.Unlock()
+			if closed {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-w.notify:
+				continue
+			}
+		}
+		ictx, cancel := context.WithTimeout(ctx, nodeFastInputSendTimeout)
+		sendFn(ictx, ev)
+		cancel()
+	}
+}
+
+func (w *nodeFastInputWorker) close() {
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return
+	}
+	w.closed = true
+	w.mu.Unlock()
+	select {
+	case w.notify <- struct{}{}:
+	default:
+	}
+	<-w.done
+}
+
+func (a *Agent) handleFastDesktopInput(ctx context.Context, frame DesktopFastInputFrame) {
+	if !a.hasPerm(PermDesktop) {
+		return
+	}
+	a.mu.Lock()
+	closed := a.closed
+	baseCtx := a.taskBaseCtx
+	a.mu.Unlock()
+	if closed || baseCtx == nil {
+		return
+	}
+	slot := strings.TrimSpace(frame.Slot)
+	a.deskMu.Lock()
+	if a.deskInputWorkers == nil {
+		a.deskInputWorkers = make(map[string]*nodeFastInputWorker)
+	}
+	worker := a.deskInputWorkers[slot]
+	if worker == nil {
+		s := slot
+		worker = newNodeFastInputWorker(baseCtx, func(ictx context.Context, ev desktop.UnifiedInput) {
+			a.deskMu.Lock()
+			hooks := a.deskHooks
+			a.deskMu.Unlock()
+			if hooks != nil && hooks.SendInput != nil {
+				_ = hooks.SendInput(ictx, s, ev)
+				return
+			}
+			eng, err := a.desktopPool().ForSlot(s)
+			if err != nil {
+				return
+			}
+			_ = eng.SendInput(ictx, ev)
+		})
+		a.deskInputWorkers[slot] = worker
+	}
+	a.deskMu.Unlock()
+	_ = ctx
+	worker.enqueue(frame.Event)
+}
+
+func (a *Agent) closeDesktopInputWorkers() {
+	a.deskMu.Lock()
+	workers := a.deskInputWorkers
+	a.deskInputWorkers = nil
+	a.deskMu.Unlock()
+	for _, w := range workers {
+		w.close()
+	}
+}

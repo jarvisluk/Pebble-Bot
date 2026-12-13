@@ -189,8 +189,8 @@ func TestDesktopStreamWSV1HardeningConservativeAutoAndInputErrors(t *testing.T) 
 	if got, _ := gotMeta["preset"].(string); got != "medium" {
 		t.Fatalf("v1 auto initial preset = %q, want medium", got)
 	}
-	if kbps, _ := gotMeta["bitrateKbps"].(float64); kbps > 4000 {
-		t.Fatalf("v1 auto initial bitrateKbps = %v, want <= 4000 (conservative start)", kbps)
+	if kbps, _ := gotMeta["bitrateKbps"].(float64); kbps > 6000 {
+		t.Fatalf("v1 auto initial bitrateKbps = %v, want <= 6000", kbps)
 	}
 
 	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"congestion"}`)); err != nil {

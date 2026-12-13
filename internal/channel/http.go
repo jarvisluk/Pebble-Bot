@@ -105,6 +105,9 @@ type HTTPServer struct {
 	v2MaxViewers int
 	v2LocalHooks *desktopV2LocalHooks
 
+	nodeVideoMu      sync.Mutex
+	nodeVideoPending map[string]*nodeVideoRendezvousEntry
+
 	meshBridgeMu     sync.Mutex
 	meshBridgeClosed bool
 	meshBridge       *DesktopMeshBridge
@@ -456,6 +459,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("PATCH /api/nodes/{id}", s.handlePatchNode)
 	mux.HandleFunc("GET /api/local-node", s.handleLocalNodeStub)
 	mux.HandleFunc("GET /api/nodes/ws", s.handleNodeWS)
+	mux.HandleFunc("GET /api/nodes/desktop/v2/video/ws", s.handleNodeDesktopV2VideoWS)
 	mux.HandleFunc("POST /api/nodes/poll", s.handleNodePoll)
 	mux.HandleFunc("POST /api/nodes/result", s.handleNodeResult)
 	mux.HandleFunc("POST /api/nodes/disconnect", s.handleNodeDisconnect)
@@ -1124,11 +1128,26 @@ func (s *HTTPServer) virtualSupported() bool {
 	return s.virtualSup
 }
 
-func (s *HTTPServer) hevcSupported() bool {
+func (s *HTTPServer) localHEVCSupported() bool {
 	if s.hevcSupportedOverride != nil {
 		return *s.hevcSupportedOverride
 	}
 	return protocol.HostSupportsDesktopWSHEVC()
+}
+
+func (s *HTTPServer) hevcSupported() bool {
+	if s.hevcSupportedOverride != nil {
+		return *s.hevcSupportedOverride
+	}
+	if protocol.HostSupportsDesktopWSHEVC() {
+		return true
+	}
+	for _, n := range s.nodes().List() {
+		if n.Connected && n.OS == "darwin" && n.HasCapability(protocol.CapNodeDesktopV2Video) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *HTTPServer) serverInfo() protocol.ServerInfo {
