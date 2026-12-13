@@ -833,6 +833,7 @@ internal fun StageRippleView(
                                             fontFamily = MonoFont,
                                             fontSize = PebbleFont.caption,
                                             maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     } else if (!member.error.isNullOrEmpty()) {
                                         Text(

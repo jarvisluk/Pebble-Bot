@@ -201,7 +201,7 @@ struct BotChatTaskStrip: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
     @Environment(\.hubCompact) private var compact
-    @ScaledMetric(relativeTo: .caption) private var capsuleMaxWidth: CGFloat = 160
+    @State private var stripWidth: CGFloat = 0
 
     var botId: String
     var pal: (accent: Color, text: Color, soft: Color)
@@ -220,8 +220,17 @@ struct BotChatTaskStrip: View {
         stripTasks(from: hub.tasks[botId] ?? [], activeRippleIds: activeRippleIds)
     }
 
+    private var maxCapsuleWidth: CGFloat {
+        let hPad = ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: false)
+        let fallback: CGFloat = compact ? 320 : 440
+        guard stripWidth > hPad * 2 + 80 else { return fallback }
+        let available = stripWidth - hPad * 2
+        return compact ? available : min(available, 460)
+    }
+
     var body: some View {
         if !activeRipples.isEmpty || !items.isEmpty {
+            let hPad = ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: false)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(activeRipples) { r in
@@ -231,11 +240,12 @@ struct BotChatTaskStrip: View {
                         taskCapsule(task)
                     }
                 }
-                .padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: false))
+                .padding(.horizontal, hPad)
                 .padding(.top, 4)
                 .padding(.bottom, 2)
             }
-            .frame(maxWidth: ChatThreadMetrics.maxContentWidth + ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: false) * 2)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { stripWidth = $0 }
+            .frame(maxWidth: ChatThreadMetrics.maxContentWidth + hPad * 2)
             .frame(maxWidth: .infinity)
         }
     }
@@ -258,13 +268,16 @@ struct BotChatTaskStrip: View {
                     .font(AppFont.font(.caption, weight: .semibold))
                     .foregroundStyle(p.text)
                     .lineLimit(1)
-                    .frame(maxWidth: min(capsuleMaxWidth, 240), alignment: .leading)
+                    .truncationMode(.tail)
+                    .layoutPriority(1)
 
                 if total > 0 {
                     Text(running > 0 ? "\(running)/\(total)" : "\(total)")
                         .font(AppFont.font(.caption, design: .monospaced))
                         .foregroundStyle(p.text2)
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(2)
                 }
 
                 Text(rippleStatusText(r.status, hub: hub))
@@ -274,9 +287,12 @@ struct BotChatTaskStrip: View {
                     .padding(.vertical, 2)
                     .background(vis.bg, in: Capsule())
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(3)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
+            .frame(maxWidth: maxCapsuleWidth, alignment: .leading)
             .background(p.card, in: Capsule())
             .overlay(Capsule().stroke(pal.accent.opacity(0.45), lineWidth: 0.75))
             .hubCompactPillHitTarget()
@@ -308,7 +324,8 @@ struct BotChatTaskStrip: View {
                     .font(AppFont.font(.caption, weight: .semibold))
                     .foregroundStyle(p.text)
                     .lineLimit(1)
-                    .frame(maxWidth: min(capsuleMaxWidth, 240), alignment: .leading)
+                    .truncationMode(.tail)
+                    .layoutPriority(1)
 
                 if let routing {
                     Text(routing.modeLabel)
@@ -318,11 +335,15 @@ struct BotChatTaskStrip: View {
                         .padding(.vertical, 2)
                         .background(routing.isRemote ? p.lilac : p.s1, in: Capsule())
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(2)
                     if let summary = routing.summary {
                         Text(summary)
                             .font(AppFont.font(.caption))
                             .foregroundStyle(p.text2)
                             .lineLimit(1)
+                            .truncationMode(.tail)
+                            .layoutPriority(0)
                     } else if let deviceLabel {
                         Text(deviceLabel)
                             .font(AppFont.font(.caption, weight: .medium))
@@ -331,6 +352,8 @@ struct BotChatTaskStrip: View {
                             .padding(.vertical, 2)
                             .background(p.lilac, in: Capsule())
                             .lineLimit(1)
+                            .truncationMode(.tail)
+                            .layoutPriority(1)
                     }
                 } else if let deviceLabel {
                     Text(deviceLabel)
@@ -340,6 +363,8 @@ struct BotChatTaskStrip: View {
                         .padding(.vertical, 2)
                         .background(p.lilac, in: Capsule())
                         .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(1)
                 }
 
                 if !harness.isEmpty {
@@ -347,6 +372,8 @@ struct BotChatTaskStrip: View {
                         .font(AppFont.font(.caption, design: .monospaced))
                         .foregroundStyle(p.text2)
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(2)
                 }
 
                 if !activeTool.isEmpty {
@@ -354,6 +381,8 @@ struct BotChatTaskStrip: View {
                         .font(AppFont.font(.caption, design: .monospaced))
                         .foregroundStyle(pal.accent)
                         .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(0)
                 }
 
                 Text(taskStatusText(task.status, hub: hub))
@@ -363,9 +392,12 @@ struct BotChatTaskStrip: View {
                     .padding(.vertical, 2)
                     .background(vis.bg, in: Capsule())
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(3)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
+            .frame(maxWidth: maxCapsuleWidth, alignment: .leading)
             .background(p.card, in: Capsule())
             .overlay(Capsule().stroke(task.isWaiting ? vis.fg.opacity(0.45) : p.s2, lineWidth: 0.75))
             .hubCompactPillHitTarget()
