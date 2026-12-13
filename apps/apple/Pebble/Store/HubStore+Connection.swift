@@ -287,20 +287,34 @@ extension HubStore {
 
     func resyncSnapshot() async {
         guard !baseURL.isEmpty, connState == .connected else { return }
-        let seq = connSeq
-        guard let d: BotsResp = try? await callAPI("/api/bots"), seq == connSeq else { return }
-        serverInfo = d.server
-        let list = d.bots ?? []
-        bots = list
-        syncLiveTurns(from: list)
-        LiveActivityManager.shared.syncBots(list)
-        sseGen += 1
-        invalidateSyncedMessages()
-        if let bid = activeChat {
-            try? await loadMessages(bid, force: true)
-            guard seq == connSeq else { return }
+        if resyncInFlight {
+            resyncPending = true
+            return
         }
-        refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat)
+        resyncInFlight = true
+        defer {
+            resyncInFlight = false
+            resyncPending = false
+        }
+        repeat {
+            resyncPending = false
+            guard !baseURL.isEmpty, connState == .connected else { break }
+            let seq = connSeq
+            guard let d: BotsResp = try? await callAPI("/api/bots") else { continue }
+            guard seq == connSeq else { break }
+            serverInfo = d.server
+            let list = d.bots ?? []
+            bots = list
+            syncLiveTurns(from: list)
+            LiveActivityManager.shared.syncBots(list)
+            sseGen += 1
+            invalidateSyncedMessages()
+            if let bid = activeChat {
+                try? await loadMessages(bid, force: true)
+                guard seq == connSeq else { break }
+            }
+            refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat)
+        } while resyncPending && connState == .connected && !baseURL.isEmpty
     }
 
     func connectEphemeralServer(address: String, token: String) async throws {

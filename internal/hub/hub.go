@@ -64,6 +64,9 @@ const (
 
 	ResyncReasonEpochMismatch = "epoch_mismatch"
 	ResyncReasonRingEvicted   = "ring_evicted"
+	ResyncReasonSlowConsumer  = "slow_consumer"
+
+	defaultSSESubCap = 256
 )
 
 type ResyncRequiredPayload struct {
@@ -85,6 +88,12 @@ type SSEResumeResult struct {
 	ResyncFrame  SSEFrame
 	Epoch        string
 	LatestSeq    uint64
+	Dropped      <-chan struct{}
+}
+
+type sseSubscription struct {
+	ch     chan SSEFrame
+	dropCh chan struct{}
 }
 
 func FormatSSEEventID(epoch string, seq uint64) string {
@@ -246,7 +255,8 @@ type Hub struct {
 
 	subsMu         sync.Mutex
 	subs           map[uint64]chan Event
-	sseSubs        map[uint64]chan SSEFrame
+	sseSubs        map[uint64]*sseSubscription
+	sseSubCap      int
 	subSeq         atomic.Uint64
 	hubEpoch       string
 	eventSeq       uint64
@@ -374,7 +384,7 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		isolatedCancels:          make(map[string]map[uint64]context.CancelFunc),
 		activeDesktopTasks:       make(map[string]string),
 		subs:                     make(map[uint64]chan Event),
-		sseSubs:                  make(map[uint64]chan SSEFrame),
+		sseSubs:                  make(map[uint64]*sseSubscription),
 		hubEpoch:                 generateHubEpoch(),
 		eventRingCap:             2048,
 		taskBaseCtx:              taskBaseCtx,
@@ -792,29 +802,58 @@ func (h *Hub) collectMissedSSELocked(since uint64) []SSEFrame {
 	return missed
 }
 
+func (h *Hub) ResyncFrameNow(reason string) []byte {
+	if h == nil {
+		return nil
+	}
+	h.subsMu.Lock()
+	epoch := h.hubEpoch
+	seq := h.eventSeq
+	h.subsMu.Unlock()
+	wire, err := EncodeResyncRequiredFrame(epoch, seq, reason)
+	if err != nil {
+		return nil
+	}
+	return wire
+}
+
+func (h *Hub) sseSubscriptionCapacityLocked() int {
+	if h != nil && h.sseSubCap > 0 {
+		return h.sseSubCap
+	}
+	return defaultSSESubCap
+}
+
 func (h *Hub) SubscribeSSESince(since uint64, replay bool) (uint64, <-chan SSEFrame, []SSEFrame) {
 	id := h.subSeq.Add(1)
-	ch := make(chan SSEFrame, 128)
 	h.subsMu.Lock()
+	sub := &sseSubscription{
+		ch:     make(chan SSEFrame, h.sseSubscriptionCapacityLocked()),
+		dropCh: make(chan struct{}),
+	}
 	var missed []SSEFrame
 	if replay {
 		missed = h.collectMissedSSELocked(since)
 	}
 	if h.sseSubs == nil {
-		h.sseSubs = make(map[uint64]chan SSEFrame)
+		h.sseSubs = make(map[uint64]*sseSubscription)
 	}
-	h.sseSubs[id] = ch
+	h.sseSubs[id] = sub
 	h.subsMu.Unlock()
-	return id, ch, missed
+	return id, sub.ch, missed
 }
 
 func (h *Hub) SubscribeSSEWithResume(lastEventID string) (uint64, <-chan SSEFrame, SSEResumeResult) {
 	id := h.subSeq.Add(1)
-	ch := make(chan SSEFrame, 128)
 	h.subsMu.Lock()
+	sub := &sseSubscription{
+		ch:     make(chan SSEFrame, h.sseSubscriptionCapacityLocked()),
+		dropCh: make(chan struct{}),
+	}
 	res := SSEResumeResult{
 		Epoch:     h.hubEpoch,
 		LatestSeq: h.eventSeq,
+		Dropped:   sub.dropCh,
 	}
 	if raw := strings.TrimSpace(lastEventID); raw != "" {
 		cursor, err := ParseSSECursor(raw)
@@ -852,11 +891,11 @@ func (h *Hub) SubscribeSSEWithResume(lastEventID string) (uint64, <-chan SSEFram
 		}
 	}
 	if h.sseSubs == nil {
-		h.sseSubs = make(map[uint64]chan SSEFrame)
+		h.sseSubs = make(map[uint64]*sseSubscription)
 	}
-	h.sseSubs[id] = ch
+	h.sseSubs[id] = sub
 	h.subsMu.Unlock()
-	return id, ch, res
+	return id, sub.ch, res
 }
 
 func (h *Hub) Unsubscribe(id uint64) {
@@ -865,9 +904,9 @@ func (h *Hub) Unsubscribe(id uint64) {
 		delete(h.subs, id)
 		close(ch)
 	}
-	if ch, ok := h.sseSubs[id]; ok {
+	if sub, ok := h.sseSubs[id]; ok {
 		delete(h.sseSubs, id)
-		close(ch)
+		close(sub.ch)
 	}
 	h.subsMu.Unlock()
 }
@@ -901,10 +940,13 @@ func (h *Hub) broadcast(evt Event) {
 	}
 	if len(wire) > 0 {
 		frame := SSEFrame{Seq: evt.Seq, Wire: wire}
-		for _, ch := range h.sseSubs {
+		for subID, sub := range h.sseSubs {
 			select {
-			case ch <- frame:
+			case sub.ch <- frame:
 			default:
+				delete(h.sseSubs, subID)
+				close(sub.dropCh)
+				close(sub.ch)
 			}
 		}
 	}

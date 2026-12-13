@@ -913,6 +913,14 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	subID, ch, resume := s.hub.SubscribeSSEWithResume(lastEventID)
 	defer s.hub.Unsubscribe(subID)
 
+	sendSlowConsumerResync := func() {
+		if wire := s.hub.ResyncFrameNow(hub.ResyncReasonSlowConsumer); len(wire) > 0 {
+			if writeSSEBytes(w, guard, wire) == nil {
+				_ = rc.Flush()
+			}
+		}
+	}
+
 	if err := writeSSEBytes(w, guard, formatSSEReadyFrame(resume.Epoch)); err != nil {
 		return
 	}
@@ -921,6 +929,9 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-resetCh:
+			return
+		case <-resume.Dropped:
+			sendSlowConsumerResync()
 			return
 		default:
 		}
@@ -933,6 +944,9 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-resetCh:
+			return
+		case <-resume.Dropped:
+			sendSlowConsumerResync()
 			return
 		default:
 		}
@@ -956,12 +970,18 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-resetCh:
 			return
+		case <-resume.Dropped:
+			sendSlowConsumerResync()
+			return
 		default:
 		}
 		select {
 		case <-r.Context().Done():
 			return
 		case <-resetCh:
+			return
+		case <-resume.Dropped:
+			sendSlowConsumerResync()
 			return
 		case <-keepalive.C:
 			if err := writeSSEBytes(w, guard, ssePingFrame); err != nil {
@@ -972,6 +992,11 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 			}
 		case frame, ok := <-ch:
 			if !ok {
+				select {
+				case <-resume.Dropped:
+					sendSlowConsumerResync()
+				default:
+				}
 				return
 			}
 			written := 0
@@ -987,6 +1012,9 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 					return
 				case <-resetCh:
 					return
+				case <-resume.Dropped:
+					sendSlowConsumerResync()
+					return
 				default:
 				}
 				select {
@@ -994,6 +1022,11 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 					if !ok {
 						if written > 0 {
 							_ = rc.Flush()
+						}
+						select {
+						case <-resume.Dropped:
+							sendSlowConsumerResync()
+						default:
 						}
 						return
 					}

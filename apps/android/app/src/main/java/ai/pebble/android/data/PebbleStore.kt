@@ -288,6 +288,8 @@ class PebbleStore(context: Context) {
     internal var messageUpdateSeq = 0
     internal val messageUpdatedVer = mutableMapOf<String, Int>()
     internal var sseGen = 0
+    internal var resyncInFlight = false
+    internal var resyncPending = false
     internal val persistCacheJobs = mutableMapOf<String, Job>()
 
     init {

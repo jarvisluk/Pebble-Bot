@@ -66,13 +66,15 @@ extension HubStore {
             }
         }
         for st in list {
-            if !st.isBusy {
+            if !st.isBusy || st.isCompacting {
                 tools.removeValue(forKey: st.id)
                 if let old = liveTurns.removeValue(forKey: st.id) {
                     expandedLiveTurnIds.remove(liveTurnExpandKey(botId: st.id, turnId: old.turnId))
                 }
             } else if let lt = st.liveTurn {
                 mergeLiveTurn(st.id, incoming: lt)
+            } else if let old = liveTurns.removeValue(forKey: st.id) {
+                expandedLiveTurnIds.remove(liveTurnExpandKey(botId: st.id, turnId: old.turnId))
             }
         }
     }
@@ -332,6 +334,15 @@ extension HubStore {
                          self.connState = .unauthorized
                          self.connError = L.t("needsToken")
                      },
+                     onResyncNeeded: { [weak self] in
+                         guard let self, self.connSeq == seq else { return }
+                         self.sseGen += 1
+                         self.invalidateSyncedMessages()
+                         Task { [weak self] in
+                             guard let self, self.connSeq == seq else { return }
+                             await self.resyncSnapshot()
+                         }
+                     },
                      onEvent: { [weak self] type, p in
                          guard let self, self.connSeq == seq else { return }
                          self.handleEvent(type, p, url: url, tok: tok)
@@ -365,13 +376,16 @@ extension HubStore {
         case "bot_status":
             if let st = decodeAny(p, as: BotStatus.self) {
                 upsertBot(st)
-                if !st.isBusy {
+                if !st.isBusy || st.isCompacting {
                     tools.removeValue(forKey: st.id)
                     if let finished = liveTurns.removeValue(forKey: st.id) {
                         expandedLiveTurnIds.remove(liveTurnExpandKey(botId: st.id, turnId: finished.turnId))
                     }
                 } else if let lt = st.liveTurn {
                     mergeLiveTurn(st.id, incoming: lt)
+                } else if let cur = liveTurns[st.id], !cur.turnId.isEmpty {
+                    liveTurns.removeValue(forKey: st.id)
+                    expandedLiveTurnIds.remove(liveTurnExpandKey(botId: st.id, turnId: cur.turnId))
                 }
                 let latestPreview: String? = {
                     guard !st.isBusy, let m = last[st.id], m.role != "user" else { return nil }

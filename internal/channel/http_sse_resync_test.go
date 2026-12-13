@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -367,4 +368,132 @@ func TestHTTPSSEResumeEpochMismatchAndRingEviction(t *testing.T) {
 			t.Fatalf("nil hub /api/events status = %d, want 503", rec.Code)
 		}
 	})
+}
+
+type slowConsumerBlockingWriter struct {
+	http.ResponseWriter
+	mu         sync.Mutex
+	writes     int
+	stalledCh  chan struct{}
+	stallOnce  sync.Once
+	releaseCh  chan struct{}
+}
+
+func (w *slowConsumerBlockingWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (w *slowConsumerBlockingWriter) Flush() {
+	if fl, ok := w.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (w *slowConsumerBlockingWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	w.writes++
+	n := w.writes
+	w.mu.Unlock()
+	if n == 2 {
+		w.stallOnce.Do(func() { close(w.stalledCh) })
+		<-w.releaseCh
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func TestHTTPSSESlowConsumerReceivesResyncAndDisconnects(t *testing.T) {
+	t.Parallel()
+	const tok = "sse-slow-tok"
+	s, h := newR4TestServer(t, tok)
+
+	bw := &slowConsumerBlockingWriter{
+		stalledCh: make(chan struct{}),
+		releaseCh: make(chan struct{}),
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/events" {
+			bw.mu.Lock()
+			bw.ResponseWriter = w
+			bw.mu.Unlock()
+			s.srv.Handler.ServeHTTP(bw, r)
+			return
+		}
+		s.srv.Handler.ServeHTTP(w, r)
+	}))
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/events", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/events status = %d", resp.StatusCode)
+	}
+
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 64*1024), 512*1024)
+	readyFrames := readSSEFrames(t, sc, 1)
+	if readyFrames[0].Event != "ready" {
+		t.Fatalf("expected initial ready frame, got %+v", readyFrames[0])
+	}
+
+	h.BroadcastEvent("first_live", "a", map[string]any{"n": 1})
+	select {
+	case <-bw.stalledCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for SSE writer to enter second write")
+	}
+
+	const totalEvents = 270
+	for i := 2; i <= totalEvents; i++ {
+		h.BroadcastEvent("flood", "a", map[string]any{"n": i})
+	}
+	close(bw.releaseCh)
+
+	var remaining []parsedSSEFrame
+	var cur parsedSSEFrame
+	for sc.Scan() {
+		line := sc.Text()
+		switch {
+		case line == "":
+			if cur.Event != "" || cur.Data != "" || cur.ID != "" {
+				remaining = append(remaining, cur)
+				cur = parsedSSEFrame{}
+			}
+		case strings.HasPrefix(line, "id:"):
+			cur.ID = strings.TrimSpace(strings.TrimPrefix(line, "id:"))
+		case strings.HasPrefix(line, "event:"):
+			cur.Event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+		case strings.HasPrefix(line, "data:"):
+			d := strings.TrimPrefix(line, "data:")
+			d = strings.TrimPrefix(d, " ")
+			if cur.Data == "" {
+				cur.Data = d
+			} else {
+				cur.Data += "\n" + d
+			}
+		}
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatalf("scanner error waiting for slow consumer EOF: %v", err)
+	}
+
+	if len(remaining) != 2 {
+		t.Fatalf("expected exactly [first_live, resync_required] before EOF, got %d frames: %+v", len(remaining), remaining)
+	}
+	if remaining[0].Event != "first_live" {
+		t.Fatalf("remaining[0].Event = %q, want first_live", remaining[0].Event)
+	}
+	if remaining[1].Event != hub.SSEEventResyncRequired {
+		t.Fatalf("remaining[1].Event = %q, want %q", remaining[1].Event, hub.SSEEventResyncRequired)
+	}
+	p := decodeResyncEnvelope(t, remaining[1].Data)
+	if p.Epoch != h.Epoch() || p.LatestSeq != totalEvents || p.Reason != hub.ResyncReasonSlowConsumer {
+		t.Fatalf("unexpected slow_consumer resync payload: %+v", p)
+	}
 }

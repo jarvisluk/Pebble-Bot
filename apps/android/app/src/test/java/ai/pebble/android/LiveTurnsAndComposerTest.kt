@@ -1,6 +1,7 @@
 package ai.pebble.android
 
 import ai.pebble.android.data.BotTask
+import ai.pebble.android.data.BotStatus
 import ai.pebble.android.data.BotTaskEvent
 import ai.pebble.android.data.ChatMessage
 import ai.pebble.android.data.HubJson
@@ -12,6 +13,7 @@ import ai.pebble.android.data.classifyToolName
 import ai.pebble.android.data.formatToolSummary
 import ai.pebble.android.data.mergeLiveTurnStatus
 import ai.pebble.android.data.mergeTaskToolEvent
+import ai.pebble.android.data.reconcileLiveTurnsFromBots
 import ai.pebble.android.data.reduceToolUseEvent
 import ai.pebble.android.data.reduceTurnChunkEvent
 import ai.pebble.android.data.reduceTurnPlanEvent
@@ -268,5 +270,51 @@ class LiveTurnsAndComposerTest {
         )
         assertEquals(1, findLiveTurnInsertIndex(entries, "s1", 3))
         assertEquals(3, findLiveTurnInsertIndex(entries, "s1", 4))
+    }
+
+    @Test
+    fun reconcileLiveTurnsClearsCompactingAndMissingLiveTurns() {
+        val liveTurns = mutableMapOf(
+            "idleBot" to LiveTurn(turnId = "t-idle", text = "old"),
+            "compactingBot" to LiveTurn(turnId = "t-compact", text = "old"),
+            "staleLiveBot" to LiveTurn(turnId = "t-stale", text = "old"),
+            "removedBot" to LiveTurn(turnId = "t-removed", text = "old"),
+            "activeBot" to LiveTurn(turnId = "s1:2:100", startedAt = 100L, text = "hello"),
+        )
+        val tools = mutableMapOf(
+            "idleBot" to "read",
+            "compactingBot" to "bash",
+            "staleLiveBot" to "write",
+            "removedBot" to "grep",
+        )
+        val statuses = listOf(
+            BotStatus(id = "idleBot", busy = false, compacting = false),
+            BotStatus(
+                id = "compactingBot",
+                busy = true,
+                compacting = true,
+                liveTurn = LiveTurn(turnId = "t-compact", startedAt = 200L, text = "should clear"),
+            ),
+            BotStatus(id = "staleLiveBot", busy = true, compacting = false, liveTurn = null),
+            BotStatus(
+                id = "activeBot",
+                busy = true,
+                compacting = false,
+                liveTurn = LiveTurn(turnId = "s1:2:100", startedAt = 100L, lastTool = "edit", text = "hello world"),
+            ),
+        )
+
+        reconcileLiveTurnsFromBots(liveTurns, tools, statuses)
+
+        assertFalse("idleBot" in liveTurns)
+        assertFalse("idleBot" in tools)
+        assertFalse("compactingBot" in liveTurns)
+        assertFalse("compactingBot" in tools)
+        assertFalse("staleLiveBot" in liveTurns)
+        assertEquals("write", tools["staleLiveBot"])
+        assertFalse("removedBot" in liveTurns)
+        assertFalse("removedBot" in tools)
+        assertEquals("hello world", liveTurns["activeBot"]?.text)
+        assertEquals("edit", tools["activeBot"])
     }
 }

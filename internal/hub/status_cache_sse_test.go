@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unsafe"
 )
 
@@ -515,5 +516,54 @@ func TestSubscribeSSEWithResumeGapAndEpochDetection(t *testing.T) {
 	h.BroadcastEvent("after_evict", "alpha", map[string]any{"i": 11})
 	if f := <-chEvictLive; f.Seq != 11 {
 		t.Fatalf("expected live seq 11 after ring_evicted, got %d", f.Seq)
+	}
+}
+
+func TestSubscribeSSEWithResumeSlowConsumerEvictsAndClosesDropped(t *testing.T) {
+	t.Parallel()
+	h, _ := newStatusCacheTestHub(t)
+	h.subsMu.Lock()
+	h.sseSubCap = 4
+	h.subsMu.Unlock()
+
+	subID, ch, res := h.SubscribeSSEWithResume("")
+	if res.Dropped == nil {
+		t.Fatal("expected non-nil Dropped channel")
+	}
+
+	for i := 1; i <= 5; i++ {
+		h.BroadcastEvent("flood", "alpha", map[string]any{"i": i})
+	}
+
+	select {
+	case <-res.Dropped:
+	case <-time.After(time.Second):
+		t.Fatal("expected Dropped channel to close when subscriber buffer overflowed")
+	}
+
+	h.subsMu.Lock()
+	_, stillRegistered := h.sseSubs[subID]
+	h.subsMu.Unlock()
+	if stillRegistered {
+		t.Fatal("expected evicted subscriber to be removed from sseSubs")
+	}
+
+	drained := 0
+	for range ch {
+		drained++
+	}
+	if drained != 4 {
+		t.Fatalf("expected 4 buffered frames before close, got %d", drained)
+	}
+
+	h.Unsubscribe(subID)
+
+	wire := h.ResyncFrameNow(ResyncReasonSlowConsumer)
+	if len(wire) == 0 {
+		t.Fatal("expected non-empty ResyncFrameNow output")
+	}
+	gotID, payload := decodeResyncFrame(t, wire)
+	if gotID != FormatSSEEventID(h.Epoch(), 5) || payload.LatestSeq != 5 || payload.Reason != ResyncReasonSlowConsumer {
+		t.Fatalf("unexpected slow_consumer resync frame: id=%q payload=%+v", gotID, payload)
 	}
 }
