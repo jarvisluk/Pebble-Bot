@@ -97,7 +97,6 @@ internal fun PebbleStore.syncBotActivityNotification(
     when (plan) {
         is BotActivityNotificationPlan.Update -> {
             val turn = liveTurns[botId] ?: bot?.liveTurn
-            val startedMs = turn?.startedAt ?: 0L
             NotificationHelper.updateBotActivity(
                 context = appContext,
                 botId = botId,
@@ -108,7 +107,6 @@ internal fun PebbleStore.syncBotActivityNotification(
                 botAvatar = bot?.avatar,
                 botColor = bot?.color,
                 botIndex = botIdx,
-                startedAtMs = startedMs,
                 recentTools = recentToolsForTurn(turn, if (plan.showInterruptAction) tools[botId] else null),
             )
         }
