@@ -26,6 +26,7 @@ const hubClusterManifestMetaKey = "cluster_manifest"
 type MeshStatus struct {
 	Enabled        bool     `json:"enabled"`
 	PeerID         string   `json:"peerId,omitempty"`
+	Link           string   `json:"link,omitempty"`
 	ListenAddrs    []string `json:"listenAddrs"`
 	RelayAddr      string   `json:"relayAddr,omitempty"`
 	ConnectedPeers []string `json:"connectedPeers"`
@@ -403,6 +404,7 @@ func (h *Hub) MeshStatus() MeshStatus {
 
 	st.Enabled = true
 	st.PeerID = mn.PeerID().String()
+	st.Link = mn.Link()
 	if la := mn.LocalAddr(); la != nil && strings.TrimSpace(la.String()) != "" {
 		st.ListenAddrs = []string{la.String()}
 	}

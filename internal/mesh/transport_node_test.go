@@ -44,7 +44,7 @@ func TestMultiStreamConcurrentMuxNoHeadOfLineBlocking(t *testing.T) {
 	echoHandler := func(_ context.Context, _ PeerID, stream io.ReadWriteCloser) {
 		_, _ = io.Copy(stream, stream)
 	}
-	for _, kind := range []StreamKind{StreamEventSync, StreamAgentTurn, StreamGitPack, StreamPTY} {
+	for _, kind := range []StreamKind{StreamEventSync, StreamAgentTurn, StreamGitPack, StreamPTY, StreamHTTP} {
 		server.HandleStream(kind, echoHandler)
 	}
 
@@ -69,7 +69,7 @@ func TestMultiStreamConcurrentMuxNoHeadOfLineBlocking(t *testing.T) {
 	}
 
 	// Concurrently run 16 fast echo streams across 4 different StreamKinds while StreamBlobCAS is stalled.
-	kinds := []StreamKind{StreamEventSync, StreamAgentTurn, StreamGitPack, StreamPTY}
+	kinds := []StreamKind{StreamEventSync, StreamAgentTurn, StreamGitPack, StreamPTY, StreamHTTP}
 	var wg sync.WaitGroup
 	errCh := make(chan error, 16)
 	for i := 0; i < 16; i++ {

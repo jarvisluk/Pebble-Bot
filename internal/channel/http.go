@@ -11,6 +11,7 @@ import (
 	"bot-hub/internal/scheduler"
 	"bot-hub/internal/state"
 	"bot-hub/internal/syncer"
+	"bot-hub/internal/tunnel"
 	"bot-hub/internal/update"
 	"bot-hub/internal/web"
 	"context"
@@ -52,6 +53,7 @@ type HTTPServer struct {
 
 	tailcat          tailcatServe
 	tailscale        tailscaleServe
+	meshHTTP         meshHTTPServe
 	nodesOnce        sync.Once
 	fallbackNodes    *node.Registry
 	deskCoordOnce    sync.Once
@@ -458,12 +460,6 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /hooks/{id}", s.handleWebhook)
 	mux.HandleFunc("POST /hooks/{id}/routines/{routineId}", s.handleRoutineWebhook)
 
-	if h != nil {
-		h.SetStandbyMirrorSyncFunc(s.syncStandbyProjectMirrors)
-		h.SyncPortableMetaSnapshot()
-		h.SetMeshRevocationChecker(s.isMeshPeerRevoked)
-		h.OnMeshReady(s.attachDesktopMeshBridge)
-	}
 	s.srv = &http.Server{
 		Addr:              fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
 		Handler:           s.guard(mux),
@@ -471,6 +467,13 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 		BaseContext: func(net.Listener) context.Context {
 			return s.serverBaseContext()
 		},
+	}
+	if h != nil {
+		h.SetStandbyMirrorSyncFunc(s.syncStandbyProjectMirrors)
+		h.SyncPortableMetaSnapshot()
+		h.SetMeshRevocationChecker(s.isMeshPeerRevoked)
+		h.OnMeshReady(s.attachDesktopMeshBridge)
+		h.OnMeshReady(s.attachMeshHTTPServer)
 	}
 	return s
 }
@@ -617,7 +620,7 @@ func (s *HTTPServer) Shutdown(ctx context.Context) error {
 		wg      sync.WaitGroup
 		mainErr error
 	)
-	wg.Add(3)
+	wg.Add(4)
 	go func() {
 		defer wg.Done()
 		s.tailcat.shutdown(ctx)
@@ -625,6 +628,10 @@ func (s *HTTPServer) Shutdown(ctx context.Context) error {
 	go func() {
 		defer wg.Done()
 		s.tailscale.shutdown(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		s.meshHTTP.shutdown(ctx)
 	}()
 	go func() {
 		defer wg.Done()
@@ -705,7 +712,7 @@ func (s *HTTPServer) guard(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		tunneled := viaTailcat(r) || viaTailscale(r)
+		tunneled := viaTailcat(r) || viaTailscale(r) || tunnel.ViaTunnel(r)
 		if s.cfg.IsLoopback() && !tunneled {
 			host := r.Host
 			if h, _, err := net.SplitHostPort(host); err == nil {

@@ -401,6 +401,14 @@ func samePeerOrigin(a, b string) bool {
 	if a == "" || b == "" {
 		return false
 	}
+	if strings.HasPrefix(strings.ToLower(a), "mesh://") || strings.HasPrefix(strings.ToLower(b), "mesh://") {
+		if !strings.HasPrefix(strings.ToLower(a), "mesh://") || !strings.HasPrefix(strings.ToLower(b), "mesh://") {
+			return false
+		}
+		linkA, _ := tunnel.ExtractTokenFromLink(a)
+		linkB, _ := tunnel.ExtractTokenFromLink(b)
+		return linkA != "" && linkA == linkB
+	}
 	if strings.HasPrefix(a, "tailcat://") || strings.HasPrefix(b, "tailcat://") {
 		if !strings.HasPrefix(a, "tailcat://") || !strings.HasPrefix(b, "tailcat://") {
 			return false
@@ -466,7 +474,23 @@ func (s *HTTPServer) handleSyncPeer(w http.ResponseWriter, r *http.Request, pull
 	}
 
 	cli := &http.Client{Timeout: 30 * time.Second}
-	if strings.HasPrefix(strings.ToLower(peerURL), "tailcat://") {
+	if strings.HasPrefix(strings.ToLower(peerURL), "mesh://") {
+		dcli, dbase, dtok, cleanup, err := s.dialPeerHTTP(r.Context(), config.SyncPeerConfig{
+			ID:    "mesh-peer",
+			URL:   peerURL,
+			Token: peerToken,
+		}, 30*time.Second)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return
+		}
+		defer cleanup()
+		cli = dcli
+		peerURL = dbase
+		if peerToken == "" {
+			peerToken = dtok
+		}
+	} else if strings.HasPrefix(strings.ToLower(peerURL), "tailcat://") {
 		link, linkTok := tunnel.ExtractTokenFromLink(peerURL)
 		if peerToken == "" {
 			peerToken = linkTok

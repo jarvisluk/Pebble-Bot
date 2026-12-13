@@ -33,6 +33,7 @@ const (
 	StreamSSH StreamKind = 0x06
 	// StreamPTY carries raw interactive PTY streams.
 	StreamPTY StreamKind = 0x07
+	StreamHTTP StreamKind = 0x08
 
 	streamHeaderReadTimeout = 5 * time.Second
 
@@ -71,6 +72,8 @@ func (k StreamKind) String() string {
 		return "ssh"
 	case StreamPTY:
 		return "pty"
+	case StreamHTTP:
+		return "http"
 	default:
 		return fmt.Sprintf("unknown(0x%02x)", byte(k))
 	}
@@ -78,7 +81,7 @@ func (k StreamKind) String() string {
 
 // IsValid reports whether k is a known mesh stream kind.
 func (k StreamKind) IsValid() bool {
-	return k >= StreamControlRPC && k <= StreamPTY
+	return k >= StreamControlRPC && k <= StreamHTTP
 }
 
 // StreamHandler processes an accepted inbound QUIC stream from an authenticated PeerID.

@@ -338,14 +338,24 @@ func runConnect(args []string) {
 		os.Exit(1)
 	}
 	link, linkTok := tunnel.ExtractTokenFromLink(fs.Arg(0))
-	if _, _, err := tunnel.ParseLink(link); err != nil {
+	isMesh := strings.HasPrefix(strings.ToLower(strings.TrimSpace(link)), "mesh://")
+	if isMesh {
+		link = strings.TrimRight(strings.TrimSpace(link), "/")
+		if _, _, err := tunnel.ParseMeshLink(link); err != nil {
+			log.Fatal(err)
+		}
+	} else if _, _, err := tunnel.ParseLink(link); err != nil {
 		log.Fatal(err)
 	}
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancelRun := context.WithCancel(sigCtx)
 	defer cancelRun()
-	log.Printf("[tailcat] connecting...")
+	if isMesh {
+		log.Printf("[mesh] connecting...")
+	} else {
+		log.Printf("[tailcat] connecting...")
+	}
 
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
@@ -353,7 +363,15 @@ func runConnect(args []string) {
 	}
 	defer ln.Close()
 
-	dial, closeClient, err := tunnel.Connect(ctx, link)
+	var (
+		dial        func(context.Context) (net.Conn, error)
+		closeClient func() error
+	)
+	if isMesh {
+		dial, closeClient, err = tunnel.ConnectMesh(ctx, link, tunnel.MeshTransportOptions{})
+	} else {
+		dial, closeClient, err = tunnel.Connect(ctx, link)
+	}
 	if err != nil {
 		log.Fatalf("%v", err)
 	}

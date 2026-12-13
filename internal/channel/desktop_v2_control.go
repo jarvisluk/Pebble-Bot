@@ -21,6 +21,7 @@ import (
 
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/tunnel"
 )
 
 const (
@@ -68,6 +69,16 @@ func classifyDirectSocketTransport(r *http.Request) desktop.TransportClass {
 	}
 	if viaTailscale(r) {
 		return desktop.TransportTailscale
+	}
+	if meta, ok := tunnel.PeerMetaFromContext(r.Context()); ok && meta.Scheme == "mesh" {
+		switch meta.TransportClass {
+		case tunnel.ClassLoopback, tunnel.ClassLAN:
+			return desktop.TransportLAN
+		case tunnel.ClassRelay:
+			return desktop.TransportTailcat
+		default:
+			return desktop.TransportWAN
+		}
 	}
 	host := strings.TrimSpace(r.RemoteAddr)
 	if h, _, err := net.SplitHostPort(host); err == nil {
