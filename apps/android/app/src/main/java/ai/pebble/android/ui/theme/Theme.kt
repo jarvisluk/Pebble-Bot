@@ -261,9 +261,9 @@ object PebbleDimens {
 
 object PebbleFont {
     val caption = 12.sp
-    val secondary = 15.sp
-    val body = 17.sp
-    val cardTitle = 17.sp
+    val secondary = 14.sp
+    val body = 16.sp
+    val cardTitle = 16.sp
     val title = 20.sp
     val hero = 22.sp
 }
@@ -275,15 +275,15 @@ fun scaledIconDp(base: Dp, maxScale: Float = 1.45f): Dp {
 }
 
 private val PebbleTypography = Typography(
-    titleLarge = TextStyle(fontSize = PebbleFont.hero, fontWeight = FontWeight.Bold),
-    titleMedium = TextStyle(fontSize = PebbleFont.title, fontWeight = FontWeight.Bold),
-    titleSmall = TextStyle(fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold),
-    bodyLarge = TextStyle(fontSize = PebbleFont.body, fontWeight = FontWeight.Normal, lineHeight = PebbleFont.body * 1.45f),
-    bodyMedium = TextStyle(fontSize = PebbleFont.secondary, fontWeight = FontWeight.Normal, lineHeight = PebbleFont.secondary * 1.4f),
+    titleLarge = TextStyle(fontSize = PebbleFont.hero, fontWeight = FontWeight.Bold, lineHeight = PebbleFont.hero * 1.27f),
+    titleMedium = TextStyle(fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, lineHeight = PebbleFont.cardTitle * 1.5f),
+    titleSmall = TextStyle(fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium, lineHeight = PebbleFont.secondary * 1.43f),
+    bodyLarge = TextStyle(fontSize = PebbleFont.body, fontWeight = FontWeight.Normal, lineHeight = PebbleFont.body * 1.5f),
+    bodyMedium = TextStyle(fontSize = PebbleFont.secondary, fontWeight = FontWeight.Normal, lineHeight = PebbleFont.secondary * 1.43f),
     bodySmall = TextStyle(fontSize = PebbleFont.caption, fontWeight = FontWeight.Normal, lineHeight = PebbleFont.caption * 1.35f),
-    labelLarge = TextStyle(fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold),
-    labelMedium = TextStyle(fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold),
-    labelSmall = TextStyle(fontSize = PebbleFont.caption, fontWeight = FontWeight.Normal),
+    labelLarge = TextStyle(fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, lineHeight = PebbleFont.secondary * 1.43f),
+    labelMedium = TextStyle(fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, lineHeight = PebbleFont.caption * 1.35f),
+    labelSmall = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, lineHeight = 16.sp),
 )
 
 val MonoFont = FontFamily.Monospace

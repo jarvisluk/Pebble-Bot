@@ -153,7 +153,7 @@ struct HubRowButtonStyle: ButtonStyle {
         configuration.label
             .frame(maxWidth: .infinity, minHeight: platformIsTouch ? 44 : 0, alignment: .leading)
             .foregroundStyle(fg)
-            .padding(.vertical, 2)
+            .padding(.vertical, platformIsTouch ? 0 : 2)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(configuration.isPressed ? Color.primary.opacity(0.08) : (hovering ? Color.primary.opacity(0.04) : .clear))
@@ -205,7 +205,7 @@ struct HubFormStyle: FormStyle {
                         VStack(alignment: .leading, spacing: 7) {
                             if !section.header.isEmpty {
                                 section.header
-                                    .font(AppFont.font(.secondary, weight: .semibold))
+                                    .font(AppFont.sectionHeader)
                                     .foregroundStyle(p.mute)
                                     .padding(.horizontal, 16)
                             }

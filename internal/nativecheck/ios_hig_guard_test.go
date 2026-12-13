@@ -858,4 +858,78 @@ func TestIOSHIGMatchersCatchRegressions(t *testing.T) {
 	if got := checkAndroidNoChronometer("apps/android/app/src/main/java/ai/pebble/android/notify/NotificationHelper.kt", "builder.setUsesChronometer(false)"); len(got) != 0 {
 		t.Fatalf("expected Android disabled chronometer pass, got %v", got)
 	}
+	if got := checkAppleInsetGroupedListNoDoubleMinHeight("apps/apple/Pebble/Settings/Foo.swift", "List {\n  Button {} label: {\n    Text(\"Row\").frame(maxWidth: .infinity, minHeight: platformMinHitTarget)\n  }\n}\n.hubColumnList(compact: true, page: p.page)"); len(got) != 1 {
+		t.Fatalf("expected insetGrouped List minHeight double-inflation catch, got %v", got)
+	}
+	if got := checkAppleInsetGroupedListNoDoubleMinHeight("apps/apple/Pebble/Settings/Foo.swift", "List {\n  Button {} label: {\n    Text(\"Row\").frame(maxWidth: .infinity, alignment: .leading)\n  }\n}\n.hubColumnList(compact: true, page: p.page)"); len(got) != 0 {
+		t.Fatalf("expected native insetGrouped List row pass, got %v", got)
+	}
+}
+
+func checkAppleInsetGroupedListNoDoubleMinHeight(rel, src string) []string {
+	lines := stripCommentsLineByLine(src)
+	var violations []string
+	for i, line := range lines {
+		tr := strings.TrimSpace(line)
+		if tr != "List {" && !strings.HasPrefix(tr, "List(") {
+			continue
+		}
+		end := braceBlockEnd(lines, i)
+		if end == -1 {
+			continue
+		}
+		chainEnd := modifierChainEnd(lines, end)
+		chain := linesRange(lines, end, 0, chainEnd-end)
+		if !strings.Contains(chain, ".hubColumnList(") && !strings.Contains(chain, ".listStyle(.insetGrouped)") {
+			continue
+		}
+		body := linesRange(lines, i, 0, end-i)
+		if strings.Contains(body, ".listRowInsets(") {
+			continue
+		}
+		for j := i; j <= end; j++ {
+			if strings.Contains(lines[j], "minHeight: platformMinHitTarget") {
+				violations = append(violations, fmt.Sprintf("%s:%d: minHeight: platformMinHitTarget inside insetGrouped List stacks on top of system listRowInsets (~71pt rows); rely on native List row sizing instead", rel, j+1))
+			}
+		}
+	}
+	return violations
+}
+
+func TestAppleInsetGroupedListNoDoubleMinHeight(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var all []string
+	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatalf("read %s: %v", abs, err)
+		}
+		rel, _ := filepath.Rel(root, abs)
+		all = append(all, checkAppleInsetGroupedListNoDoubleMinHeight(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(all) > 0 {
+		t.Fatalf("Apple insetGrouped List row height inflation violations:\n%s", strings.Join(all, "\n"))
+	}
+}
+
+func TestAndroidTypographyMatchesMaterial3Scale(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/ui/theme/Theme.kt"))
+	if err != nil {
+		t.Fatalf("read Theme.kt: %v", err)
+	}
+	src := string(raw)
+	required := []string{
+		"val secondary = 14.sp",
+		"val body = 16.sp",
+		"val cardTitle = 16.sp",
+		"labelLarge = TextStyle(fontSize = PebbleFont.secondary",
+	}
+	for _, needle := range required {
+		if !strings.Contains(src, needle) {
+			t.Fatalf("Theme.kt missing Material 3 typography token %q", needle)
+		}
+	}
 }

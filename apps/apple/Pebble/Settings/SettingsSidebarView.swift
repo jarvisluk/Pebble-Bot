@@ -25,14 +25,14 @@ struct SettingsSidebarView: View {
                                         .foregroundStyle(p.mute)
                                         .accessibilityHidden(true)
                                 }
-                                .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())
                             }
                             .listRowBackground(p.formCard)
                         }
                     } header: {
                         Text(hub.t(group.titleKey))
-                            .font(AppFont.font(.secondary, weight: .semibold))
+                            .font(AppFont.sectionHeader)
                             .foregroundStyle(p.mute)
                     }
                 }
@@ -54,7 +54,7 @@ struct SettingsSidebarView: View {
                     ForEach(SettingsGroup.allCases) { group in
                         VStack(alignment: .leading, spacing: 4) {
                             Text(hub.t(group.titleKey))
-                                .font(AppFont.font(.caption, weight: .semibold))
+                                .font(AppFont.sectionHeader)
                                 .foregroundStyle(p.mute)
                                 .padding(.horizontal, 12)
                                 .padding(.top, 2)

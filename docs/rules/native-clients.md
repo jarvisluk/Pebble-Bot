@@ -9,14 +9,15 @@
 - 对 Apple 原生客户端（`apps/apple`）或 Android 原生客户端（`apps/android`）的页面结构、顶栏/按钮样式、导航入口、设置页或字号/间距变更，**严禁单端提交**，必须在同一次任务中对照另一端同步更新。
 - 原生端必须同时覆盖**手机窄屏**（iPhone / Android 手机竖屏）与**平板宽屏**（iPad / Android 平板横屏）两种布局，只按视口尺寸 / `horizontalSizeClass` 分支，不按设备类型硬编码分支。
 
-## 2. 6 档字号规范（对齐 Apple iOS HIG 与系统动态字号）
+## 2. 6 档字号规范（严格对齐各平台系统原生排版标准）
 
-严格遵循 `DESIGN.md` 第 3 节与第 10 节的 6 档语义角色，禁止在业务视图中散落硬编码字号或使用固定点值绕过系统字号缩放：
+严格遵循 `DESIGN.md` 第 3 节与第 10 节的 6 档语义角色，禁止在业务视图中散落硬编码字号或使用固定点值绕过系统字号缩放，**各系统使用各自官方原生标尺**：
 
-- **移动端（iOS / iPadOS / Android 原生）**：对齐 Apple iOS HIG 默认 `Large` 标尺 `12 / 15 / 17 / 17 / 20 / 22`（对应 `.caption` / `.subheadline` / `.body` / `.headline` / `.title3` / `.title2`）并原生响应系统字号缩放
-- **桌面端（macOS 原生 `PebbleMac`）**：`12 / 13 / 14 / 15 / 17 / 20`
+- **iOS / iPadOS 原生**：对齐 Apple iOS HIG 默认 `Large` 标尺 `12 / 15 / 17 / 17 / 20 / 22`（对应 `.caption` / `.subheadline` / `.body` / `.headline` / `.title3` / `.title2`；分组标题走 `AppFont.sectionHeader` 即 `.footnote` `13pt`），原生响应系统 Dynamic Type；`List(.insetGrouped)` 行内禁止额外叠加 `minHeight: platformMinHitTarget` 避免与系统 `listRowInsets` 叠加撑大行高
+- **macOS 原生（`PebbleMac`）**：对齐 Apple macOS HIG 标尺 `11 / 12 / 13 / 13 / 15 / 17`（对应 `.subheadline` / `.callout` / `.body` / `.headline` / `.title3` / `.title2`；分组标题走 `AppFont.sectionHeader` 即 `12pt`）
+- **Android 原生**：对齐 Google Material 3 Type Scale `12 / 14 / 16 / 16 / 20 / 22 sp`（`Typography` 严格对齐 M3 `bodyLarge 16sp`、`bodyMedium / labelLarge / titleSmall 14sp`、`titleMedium 16sp`、`titleLarge 22sp`、`bodySmall / labelMedium 12sp`、`labelSmall 11sp`）
 - **统一入口**：
-  - Apple 端统一使用 `AppFont.font(_:weight:design:)`（UIKit/AppKit 输入控件用 `AppFont.platformFont(_:)`，定义于 `apps/apple/Pebble/Platform.swift`）；业务视图禁止调用 `.font(.system(size: ...))`（包括 `.font(.system(size: AppFont.xxx))`），避免锁死固定点值破坏 iOS Dynamic Type
+  - Apple 端统一使用 `AppFont.font(_:weight:design:)` 与 `AppFont.sectionHeader`（UIKit/AppKit 输入控件用 `AppFont.platformFont(_:)`，定义于 `apps/apple/Pebble/Platform.swift`）；业务视图禁止调用 `.font(.system(size: ...))`（包括 `.font(.system(size: AppFont.xxx))`），避免锁死固定点值破坏 iOS Dynamic Type
   - Android 端统一使用 `PebbleFont`（全 `sp` 单位，行高使用字号比例倍数，定义于 `apps/android/app/src/main/java/ai/pebble/android/ui/theme/Theme.kt`）
 
 ## 3. 原生写法优先、Apple 三端单源与原语白名单

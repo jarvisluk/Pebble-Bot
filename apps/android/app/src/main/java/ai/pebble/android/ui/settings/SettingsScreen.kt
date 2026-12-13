@@ -156,9 +156,9 @@ fun SettingsSidebar(
                                 Icon(painterResource(tab.icon), contentDescription = null, tint = p.text2, modifier = Modifier.size(20.dp))
                                 Text(
                                     text = store.t(tab.titleKey),
-                                    color = p.text2,
-                                    fontSize = PebbleFont.cardTitle,
-                                    fontWeight = FontWeight.Medium,
+                                    color = p.text,
+                                    fontSize = PebbleFont.body,
+                                    fontWeight = FontWeight.Normal,
                                     modifier = Modifier.weight(1f),
                                 )
                                 if (tab == SettingsTab.ROUTINES && store.totalRoutineErrors > 0) {

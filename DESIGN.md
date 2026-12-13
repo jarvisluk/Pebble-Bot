@@ -33,18 +33,19 @@
 ## 3. 字体
 
 - 系统字体栈：`-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", sans-serif`（不引入外部 Web 字体）；等宽：`ui-monospace, "SF Mono", Menlo, Consolas, monospace`。
-- 只用 6 档语义字号，字重统一 `700`（标题/强调）、`600`（列表与导航主名称、按钮）、`400`（正文、输入、标签、说明）。移动端严格以 **Apple iOS HIG（默认 `Large` Dynamic Type）** 为基准并原生跟随系统字号缩放，桌面端保留紧凑高信息密度标尺：
+- 只用 6 档语义字号（外加表单/列表分组头遵循各平台原生样式），字重统一 `700`（标题/强调）、`600`（列表与导航主名称、按钮）、`400`（正文、输入、标签、说明）。**各端严格遵循各自系统的官方原生排版标准**，不再跨平台强套单一标尺：
 
-| Token / 档位 | 移动端基准（iOS HIG / iOS · iPadOS · Android · Web `≤820px`） | iOS TextStyle | 桌面端基准（macOS · Web `>820px`） | 用途 |
-|---|---|---|---|---|
-| `--fs-xl` / `hero` | `22pt` / `22sp` / `1.375rem` | `.title2` | `20pt` / `1.25rem` | 空会话与引导页标题 |
-| `--fs-lg` / `title` | `20pt` / `20sp` / `1.25rem` | `.title3` | `17pt` / `1.0625rem` | 侧栏标题、对话框标题、详情大名称 |
-| `--fs-md` / `cardTitle` | `17pt` / `17sp` / `1.0625rem` | `.headline` | `15pt` / `0.9375rem` | 顶栏标题、卡片标题、统计数字 |
-| `--fs-base` / `body` | `17pt` / `17sp` / `1.0625rem` | `.body` | `14pt` / `0.875rem` | 正文（行高 1.45–1.6）、列表主名称、按钮、输入框、Toast |
-| `--fs-sm` / `secondary` | `15pt` / `15sp` / `0.9375rem` | `.subheadline` | `13pt` / `0.8125rem` | 预览、次要说明、表单标签、等宽代码、状态与错误提示 |
-| `--fs-xs` / `caption` | `12pt` / `12sp` / `0.75rem` | `.caption` | `12pt` / `0.75rem` | 时间、徽标、气泡标签、胶囊标签、辅助提示 |
+| Token / 档位 | iOS / iPadOS（Apple HIG Dynamic Type） | macOS（Apple HIG） | Android（Material 3 Type Scale） | Web（`1rem = 16px`；桌面 `>820px` / 移动 `≤820px`） | 用途 |
+|---|---|---|---|---|---|
+| `--fs-xl` / `hero` | `.title2` (`22pt`) | `.title2` (`17pt`) | `titleLarge` (`22sp`) | `1.25rem` (`20px`) / `1.375rem` (`22px`) | 空会话与引导页标题 |
+| `--fs-lg` / `title` | `.title3` (`20pt`) | `.title3` (`15pt`) | `20sp`（TopAppBar / 对话框标题） | `1.0625rem` (`17px`) / `1.25rem` (`20px`) | 侧栏标题、对话框标题、详情大名称 |
+| `--fs-md` / `cardTitle` | `.headline` (`17pt`) | `.headline` (`13pt`) | `titleMedium` (`16sp`) | `0.9375rem` (`15px`) / `1rem` (`16px`) | 顶栏标题、卡片标题、统计数字 |
+| `--fs-base` / `body` | `.body` (`17pt`) | `.body` (`13pt`) | `bodyLarge` (`16sp`) | `0.875rem` (`14px`) / `1rem` (`16px`) | 正文（行高 1.45–1.6）、列表主名称、输入框、Toast |
+| `--fs-sm` / `secondary` | `.subheadline` (`15pt`) | `.callout` (`12pt`) | `bodyMedium` / `labelLarge` / `titleSmall` (`14sp`) | `0.8125rem` (`13px`) / `0.875rem` (`14px`) | 预览、次要说明、表单标签、等宽代码、M3 按钮与分组头 |
+| `--fs-xs` / `caption` | `.caption` (`12pt`) | `.subheadline` (`11pt`) | `bodySmall` / `labelMedium` (`12sp`) | `0.75rem` (`12px`) | 时间、徽标、气泡标签、胶囊标签、辅助提示 |
 
-- **系统字号缩放**：iOS / iPadOS 原生端通过 `AppFont.font(...)` 绑定系统 `Font.TextStyle`（UIKit 输入框走 `UIFontMetrics` + `adjustsFontForContentSizeCategory = true`），原生响应系统「文字大小」与辅助功能缩放（主内容可缩放至 `.accessibility3`，紧凑单行顶栏/工具胶囊可按需收敛上限防截断）；Android 端 `PebbleFont` 全用 `sp` 且行高使用字号倍数；Web 端 `--fs-*` 统一采用 `rem` 并在 `≤820px` 自动切换至移动端 iOS HIG 基准。
+- **系统原生分组头与列表行高**：Apple 端设置与表单 `Section` 标题统一走 `AppFont.sectionHeader`（iOS / iPadOS 原生 `.footnote` `13pt`、macOS `12pt`）；原生 `List(.insetGrouped)` 行内禁止额外叠加 `minHeight: 44pt` 撑破系统默认 `44–52pt` 行高。Android 端 Material 3 `Typography` 严格对齐官方 `bodyLarge 16sp / bodyMedium 14sp / labelLarge 14sp / titleMedium 16sp / titleSmall 14sp / bodySmall 12sp / labelSmall 11sp`。
+- **系统字号缩放**：iOS / iPadOS 原生端通过 `AppFont.font(...)` 绑定系统 `Font.TextStyle`（UIKit 输入框走 `UIFontMetrics` + `adjustsFontForContentSizeCategory = true`），原生响应系统「文字大小」与辅助功能缩放（主内容可缩放至 `.accessibility3`，紧凑单行顶栏/工具胶囊可按需收敛上限防截断）；Android 端 `PebbleFont` 全用 `sp` 且行高使用字号倍数；Web 端 `--fs-*` 统一采用 `rem` 并在 `≤820px` 自动切换至移动端 `1rem = 16px` 基准。
 - **图标跟随文字缩放**：与正文/按钮同行的图标及图标容器（引擎图标、Stage 跳转卡与启动页图标、行内箭头/搜索/附件图标等）跟随系统字号按比例缩放（Apple 端走 `@ScaledMetric` 并收敛上限至约 `1.45×`；Android 端基于 `fontScale` 通过 `scaledIconDp` 缩放；Web 端内联 SVG 采用 `em` / `rem` 尺寸）；鹅卵石头像与媒体缩略图保持固定视觉尺寸。
 
 ## 4. 尺寸、间距与圆角
