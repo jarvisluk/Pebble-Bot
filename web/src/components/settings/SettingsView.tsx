@@ -12,6 +12,7 @@ import type {
   ThemePref,
   UpdateStatus,
 } from '../../types';
+import { api } from '../../lib/api';
 import { translate } from '../../lib/i18n';
 import type { ViewDir, ViewState } from '../../lib/useViewTransition';
 import { ContextTab } from './ContextTab';
@@ -251,6 +252,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               lang={lang}
               langPref={langPref}
               themePref={themePref}
+              defaultRunningSendMode={settings?.defaultRunningSendMode || 'steer'}
               serverInfo={serverInfo}
               updateStatus={updateStatus}
               updateChecking={updateChecking}
@@ -258,6 +260,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               canApplyUpdate={canApplyUpdate}
               onThemeChange={onThemeChange}
               onLangChange={onLangChange}
+              onRunningSendModeChange={async (mode) => {
+                try {
+                  const updated = await api<SettingsData>('/api/settings', {
+                    method: 'PATCH',
+                    body: { defaultRunningSendMode: mode },
+                  });
+                  onSettingsUpdated(updated);
+                } catch (e) {
+                  if (e instanceof Error && e.message !== 'unauthorized') {
+                    onToast(e.message);
+                  }
+                }
+              }}
               onCheckUpdates={onCheckUpdates}
               onApplyUpdate={onApplyUpdate}
               onCancelUpdate={onCancelUpdate}

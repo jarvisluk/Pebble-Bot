@@ -131,7 +131,7 @@ interface StageShellProps {
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
   handleUpdateBotRuntime?: (botId: string, patch: BotRuntimePatch) => Promise<boolean>;
   handleResolveTakeover: (to: TakeoverRequest) => Promise<void>;
-  handleSendMessage: (text: string, mediaIds?: string[]) => Promise<boolean | void>;
+  handleSendMessage: (text: string, mediaIds?: string[], mode?: 'steer' | 'queue') => Promise<boolean | void>;
   handleInterrupt: () => Promise<void>;
   onInspectTask: (taskId: string) => void;
   onInspectRipple: (rippleId: string) => void;

@@ -253,10 +253,14 @@ extension HubStore {
         try await performAPI { try await $0.uploadAttachment("/api/bots/\(enc(botId))/attachments", data: data, filename: filename, mimeType: mimeType) }
     }
 
-    func sendMessage(_ botId: String, _ text: String, mediaIds: [String] = []) async throws {
+    @discardableResult
+    func sendMessage(_ botId: String, _ text: String, mediaIds: [String] = [], mode: String? = nil) async throws -> String? {
         var body: [String: Any] = ["message": text, "source": "mobile", "async": true]
         if !mediaIds.isEmpty {
             body["mediaIds"] = mediaIds
+        }
+        if let mode, !mode.isEmpty {
+            body["mode"] = mode
         }
         let d: TextResp = try await callAPI("/api/bots/\(enc(botId))/message", method: "POST", body: body, timeout: 3600)
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -269,6 +273,25 @@ extension HubStore {
                                             createdAt: ISO8601DateFormatter().string(from: Date())))
         }
         if trimmed == "/reset" || trimmed.hasPrefix("/mode ") || trimmed.hasPrefix("/project ") { try await refreshBots() }
+        return d.appliedMode
+    }
+
+    func deleteBotQueueItem(_ botId: String, itemId: Int64) async throws {
+        _ = try await rawAPI("/api/bots/\(enc(botId))/queue/\(itemId)", method: "DELETE")
+    }
+
+    func updateBotQueueItem(_ botId: String, itemId: Int64, text: String) async throws {
+        _ = try await rawAPI("/api/bots/\(enc(botId))/queue/\(itemId)", method: "PATCH", body: ["text": text])
+    }
+
+    @discardableResult
+    func steerBotQueueItem(_ botId: String, itemId: Int64) async throws -> String? {
+        let r: TextResp = try await callAPI("/api/bots/\(enc(botId))/queue/\(itemId)/steer", method: "POST")
+        return r.appliedMode
+    }
+
+    func resumeBotQueue(_ botId: String) async throws {
+        _ = try await rawAPI("/api/bots/\(enc(botId))/queue/resume", method: "POST")
     }
 
     func interruptBot(_ botId: String) async throws -> Bool {
@@ -552,12 +575,43 @@ extension HubStore {
     }
 
     @discardableResult
-    func sendToTask(_ taskId: String, message: String, mediaIds: [String] = []) async throws -> BotTask {
+    func sendToTask(_ taskId: String, message: String, mediaIds: [String] = [], mode: String? = nil) async throws -> BotTask {
         var body: [String: Any] = ["message": message]
         if !mediaIds.isEmpty {
             body["mediaIds"] = mediaIds
         }
+        if let mode, !mode.isEmpty {
+            body["mode"] = mode
+        }
         let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/send", method: "POST", body: body)
+        upsertBotTask(updated)
+        return updated
+    }
+
+    @discardableResult
+    func deleteTaskQueueItem(_ taskId: String, itemId: Int64) async throws -> BotTask {
+        let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/queue/\(itemId)", method: "DELETE")
+        upsertBotTask(updated)
+        return updated
+    }
+
+    @discardableResult
+    func updateTaskQueueItem(_ taskId: String, itemId: Int64, text: String) async throws -> BotTask {
+        let res: TaskQueueUpdateResp = try await callAPI("/api/tasks/\(enc(taskId))/queue/\(itemId)", method: "PATCH", body: ["text": text])
+        upsertBotTask(res.task)
+        return res.task
+    }
+
+    @discardableResult
+    func steerTaskQueueItem(_ taskId: String, itemId: Int64) async throws -> BotTask {
+        let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/queue/\(itemId)/steer", method: "POST")
+        upsertBotTask(updated)
+        return updated
+    }
+
+    @discardableResult
+    func resumeTaskQueue(_ taskId: String) async throws -> BotTask {
+        let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/queue/resume", method: "POST")
         upsertBotTask(updated)
         return updated
     }

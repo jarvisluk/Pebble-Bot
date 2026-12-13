@@ -383,7 +383,7 @@ fun ChatScreen(
         mentions = runCatching { store.fetchMentions(botId, mentionQuery) }.getOrDefault(emptyList())
     }
 
-    fun submit() {
+    fun submit(mode: String? = null) {
         if (sending || pendingAttachments.any { it.uploading }) return
         val text = textFieldState.text.toString()
         val readyAttachments = pendingAttachments.filter { !it.uploading && it.error == null && it.media != null }
@@ -399,7 +399,7 @@ fun ChatScreen(
         userSendSeq += 1
         scope.launch {
             try {
-                store.sendMessage(botId, trimmed, readyMediaIds)
+                store.sendMessage(botId, trimmed, readyMediaIds, mode)
             } catch (e: Throwable) {
                 val msg = errText(e, store.t("sendFailed"))
                 if (!msg.endsWith("interrupted")) {
@@ -452,7 +452,7 @@ fun ChatScreen(
                 entries = timelineEntries,
                 sessionId = it.sessionId,
                 turn = it.turn,
-                queuedCount = (bot?.queued ?: 0).coerceAtLeast(0),
+                queuedCount = 0,
                 liveStartedAtMs = it.startedAt,
             )
         }
@@ -704,7 +704,7 @@ fun ChatScreen(
                 onPickPhotos = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 onPickFiles = { filePicker.launch(arrayOf("*/*")) },
                 onInterrupt = ::interrupt,
-                onSubmit = ::submit,
+                onSubmit = { mode -> submit(mode) },
                 onError = { sendErr = it },
                 topDock = if (!inDesktopSidebar) {
                     {

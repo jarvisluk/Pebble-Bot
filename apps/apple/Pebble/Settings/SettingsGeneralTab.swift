@@ -8,11 +8,39 @@ struct SettingsGeneralTab: View {
 
     var body: some View {
         appearanceSection
+        if hub.isConnected {
+            messagingSection
+        }
         notificationsSection
         if hub.isConnected && hub.supports("update.check") {
             updateSection
         }
         aboutSection
+    }
+
+    private var messagingSection: some View {
+        let mode = hub.settings?.defaultRunningSendMode == "queue" ? "queue" : "steer"
+        return Section {
+            HubMenuPicker(
+                title: hub.t("runningSendModeLabel"),
+                selection: Binding(
+                    get: { mode },
+                    set: { next in
+                        Task {
+                            try? await hub.setDefaultRunningSendMode(next)
+                        }
+                    }
+                ),
+                options: [
+                    ("steer", hub.t("runningSendModeSteer")),
+                    ("queue", hub.t("runningSendModeQueue")),
+                ]
+            )
+        } footer: {
+            Text(mode == "queue" ? hub.t("runningSendModeQueueDesc") : hub.t("runningSendModeSteerDesc"))
+                .font(AppFont.font(.caption))
+                .foregroundStyle(p.mute)
+        }
     }
 
     private var appearanceSection: some View {

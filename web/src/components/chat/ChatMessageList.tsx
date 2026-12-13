@@ -300,7 +300,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
           timelineItems,
           liveTurn.sessionId,
           liveTurn.turn,
-          activeBot?.queued ?? 0
+          0
         )
       : timelineItems.length;
 

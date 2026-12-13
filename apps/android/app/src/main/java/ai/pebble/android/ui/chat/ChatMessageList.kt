@@ -356,7 +356,6 @@ internal fun ChatMessageList(
                 heldFinalMsgId == entry.msg.id &&
                 departingInterim != null
         }
-        val queuedCount = (bot?.queued ?: 0).coerceAtLeast(0)
         val hasInlineLive = currentLive != null && bot?.compacting != true
         val hasInlineFallbackBusy = !hasInlineLive && departingInterim == null && bot?.compacting != true && bot?.isBusy == true
         val liveInsertIdx = when {
@@ -364,14 +363,8 @@ internal fun ChatMessageList(
                 entries = visibleEntries,
                 sessionId = currentLive!!.sessionId,
                 turn = currentLive.turn,
-                queuedCount = queuedCount,
+                queuedCount = 0,
                 liveStartedAtMs = currentLive.startedAt,
-            )
-            hasInlineFallbackBusy && queuedCount > 0 -> findLiveTurnInsertIndex(
-                entries = visibleEntries,
-                sessionId = bot?.session?.sessionId,
-                turn = (bot?.session?.turnCount ?: 0) + 1,
-                queuedCount = queuedCount,
             )
             else -> visibleEntries.size
         }

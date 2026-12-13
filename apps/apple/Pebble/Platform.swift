@@ -1146,6 +1146,15 @@ extension View {
     }
 
     @ViewBuilder
+    func hubTrackCommandModifier(_ isHeld: Binding<Bool>) -> some View {
+        #if os(macOS)
+        self.modifier(MacCommandModifierTracker(isHeld: isHeld))
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder
     func hubClearInitialFocus() -> some View {
         #if os(macOS)
         self.background(MacClearInitialFocusBridge())
@@ -2401,6 +2410,34 @@ final class HubUIComposerTextView: UITextView {
 #endif
 
 #if canImport(AppKit)
+private struct MacCommandModifierTracker: ViewModifier {
+    @Binding var isHeld: Bool
+    @State private var monitor: Any? = nil
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                guard monitor == nil else { return }
+                monitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
+                    let held = event.modifierFlags.contains(.command)
+                    if held != isHeld {
+                        Task { @MainActor in
+                            isHeld = held
+                        }
+                    }
+                    return event
+                }
+            }
+            .onDisappear {
+                if let m = monitor {
+                    NSEvent.removeMonitor(m)
+                    monitor = nil
+                }
+                isHeld = false
+            }
+    }
+}
+
 private struct MacPasteboardTracker: ViewModifier {
     @Environment(\.hubWindowVisible) private var windowVisible
     @Binding var has: Bool

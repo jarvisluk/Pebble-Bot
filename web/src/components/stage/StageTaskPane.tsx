@@ -21,13 +21,17 @@ import type {
 import {
   APIError,
   cancelTask,
+  deleteTaskQueueItem,
   fetchTask,
   fetchTaskDiff,
   fetchTaskEvents,
   landTask,
+  resumeTaskQueue,
   rollbackTask,
   sendToTask,
+  steerTaskQueueItem,
   updateTask,
+  updateTaskQueueItem,
   uploadBotAttachment,
 } from '../../lib/api';
 import {
@@ -1071,7 +1075,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
     }
   };
 
-  const handleComposerSend = async () => {
+  const handleComposerSend = async (mode?: 'steer' | 'queue') => {
     if (stopMode) {
       await handleCancel();
       return;
@@ -1082,8 +1086,11 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
     setSending(true);
     setErr('');
     try {
-      const updated = await sendToTask(task.id, msg, sentMediaIds);
+      const updated = await sendToTask(task.id, msg, sentMediaIds, mode);
       onTaskUpdated(updated);
+      if (updated.appliedMode === 'queued_front') {
+        onToast(t('queueDegradedHint'));
+      }
       setDraft('');
       setCursorPos(0);
       setAcDismissed(false);
@@ -1800,6 +1807,31 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
               placeholder={t('subBotComposerPh', { name: displayName })}
               openSettingsTrigger={openSettingsTrigger}
               allowWorkspaceSandbox={false}
+              running={running}
+              supportsSteer={Boolean(task.supportsSteer)}
+              queueHeld={Boolean(task.queueHeld)}
+              queuedCount={task.queued ?? 0}
+              queuedItems={task.queuedItems ?? []}
+              defaultRunningSendMode={settings?.defaultRunningSendMode}
+              onResumeQueue={async () => {
+                const updated = await resumeTaskQueue(task.id);
+                onTaskUpdated(updated);
+              }}
+              onSteerQueueItem={async (itemId) => {
+                const updated = await steerTaskQueueItem(task.id, itemId);
+                onTaskUpdated(updated);
+                if (updated.appliedMode === 'queued_front') {
+                  onToast(t('queueDegradedHint'));
+                }
+              }}
+              onEditQueueItem={async (itemId, text) => {
+                const res = await updateTaskQueueItem(task.id, itemId, text);
+                if (res.task) onTaskUpdated(res.task);
+              }}
+              onDeleteQueueItem={async (itemId) => {
+                const updated = await deleteTaskQueueItem(task.id, itemId);
+                onTaskUpdated(updated);
+              }}
               onSetDraft={setDraft}
               onSetCursorPos={setCursorPos}
               onSetDragging={setDragging}

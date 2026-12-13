@@ -105,6 +105,17 @@ data class ContextStatsSummary(
 )
 
 @Serializable
+data class QueuedItem(
+    val id: Long,
+    val text: String = "",
+    val mode: String = "queue",
+    val priority: Int = 20,
+    val source: String? = null,
+    val createdAt: String? = null,
+    val mediaCount: Int = 0,
+)
+
+@Serializable
 data class BotStatus(
     val id: String,
     val name: String? = null,
@@ -124,7 +135,10 @@ data class BotStatus(
     val archivedSessions: Int? = null,
     val busy: Boolean? = null,
     val compacting: Boolean = false,
+    val supportsSteer: Boolean = false,
     val queued: Int? = null,
+    val queueHeld: Boolean = false,
+    val queuedItems: List<QueuedItem>? = null,
     val allowedProjects: List<String>? = null,
     val session: SessionRecord? = null,
     val sessionContext: SessionContextConfig? = null,
@@ -673,6 +687,7 @@ data class SettingsData(
     val desktop: DesktopSharingSettings? = null,
     val defaultHarness: String? = null,
     val defaultPermissionMode: String? = null,
+    val defaultRunningSendMode: String? = null,
     val defaultModel: String? = null,
     val defaultModels: Map<String, String>? = null,
     val sharedUserMd: String? = null,
@@ -1201,6 +1216,12 @@ data class BotTask(
     val startedAt: String? = null,
     val finishedAt: String? = null,
     val injectedAt: String? = null,
+    val supportsSteer: Boolean = false,
+    val queued: Int? = null,
+    val queueHeld: Boolean = false,
+    val queuedItems: List<QueuedItem>? = null,
+    val appliedMode: String? = null,
+    val queueItemId: Long? = null,
 ) {
     val displayTitle: String
         get() {
@@ -1381,7 +1402,12 @@ data class RipplePost(
     val models: List<String>? = null,
     val modelNames: Map<String, String>? = null,
 )
-@Serializable data class TextResp(val text: String? = null)
+@Serializable data class TextResp(
+    val text: String? = null,
+    val appliedMode: String? = null,
+    val queueItemId: Long? = null,
+)
+@Serializable data class TaskQueueUpdateResp(val task: BotTask)
 @Serializable data class InterruptResp(val interrupted: Boolean? = null)
 @Serializable data class OkResp(val ok: Boolean? = null, val output: String? = null, val error: String? = null)
 @Serializable data class TicketResp(val ticket: String? = null)

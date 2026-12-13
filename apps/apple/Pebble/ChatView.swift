@@ -116,7 +116,7 @@ struct ChatView: View {
             },
             live: hub.liveTurns[botId],
             isBusy: (bot?.isBusy ?? false) || departingInterim != nil,
-            queuedCount: bot?.queued ?? 0,
+            queuedCount: 0,
             isCompacting: bot?.isCompacting == true
         )
     }
@@ -649,26 +649,6 @@ struct ChatView: View {
                         router.openRipple(botId: botId, ripple: ripple)
                     }
                 )
-            }
-            if let queued = bot?.queued, queued > 0 {
-                HStack(spacing: 5) {
-                    Image(systemName: "clock")
-                        .font(AppFont.font(.caption, weight: .medium))
-                        .foregroundStyle(p.mute)
-                    Text(hub.t("botQueuedCount", ["n": queued]))
-                        .font(AppFont.font(.caption, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(p.text2)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(inDesktopSidebar ? p.s2 : p.s1, in: Capsule())
-                .frame(maxWidth: ChatThreadMetrics.maxContentWidth, alignment: .leading)
-                .padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar))
-                .padding(.top, 4)
-                .frame(maxWidth: .infinity)
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
-                .accessibilityIdentifier("chat.queuedCount")
             }
             ChatComposerView(
                 botId: botId,
