@@ -127,6 +127,38 @@ fun GeneralSettingsTab(store: PebbleStore) {
                     )
                 }
             }
+
+            if (store.isConnected) {
+                CardDivider()
+
+                val runningMode = if (store.settings?.defaultRunningSendMode == "queue") "queue" else "steer"
+                val sendModes = listOf(
+                    "steer" to store.t("runningSendModeSteer"),
+                    "queue" to store.t("runningSendModeQueue"),
+                )
+                Text(store.t("runningSendModeLabel"), color = p.text2, fontSize = PebbleFont.secondary)
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    sendModes.forEachIndexed { idx, (key, lbl) ->
+                        SegmentedButton(
+                            selected = runningMode == key,
+                            onClick = {
+                                if (runningMode != key) {
+                                    scope.launch {
+                                        runCatching { store.setDefaultRunningSendMode(key) }
+                                    }
+                                }
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(idx, sendModes.size),
+                            label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        )
+                    }
+                }
+                Text(
+                    text = store.t(if (runningMode == "queue") "runningSendModeQueueDesc" else "runningSendModeSteerDesc"),
+                    color = p.mute,
+                    fontSize = PebbleFont.caption,
+                )
+            }
         }
     }
 

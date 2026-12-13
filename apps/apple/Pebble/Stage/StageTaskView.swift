@@ -775,8 +775,12 @@ struct StageTaskView: View {
                             runtimeOverride: runtimeOverride,
                             placeholderOverride: hub.t("subBotComposerPh", ["name": displayName]),
                             openSettingsTrigger: openSettingsTrigger,
-                            onCustomSend: { text, mediaIds in
-                                let updated = try await hub.sendToTask(taskId, message: text, mediaIds: mediaIds)
+                            supportsSteerOverride: t?.supportsSteer == true,
+                            queuedCountOverride: t?.queued ?? 0,
+                            queueHeldOverride: t?.queueHeld == true,
+                            queuedItemsOverride: t?.queuedItems ?? [],
+                            onCustomSend: { text, mediaIds, mode in
+                                let updated = try await hub.sendToTask(taskId, message: text, mediaIds: mediaIds, mode: mode)
                                 fallbackTask = updated
                                 await refreshEventsIncremental()
                             },
@@ -784,6 +788,24 @@ struct StageTaskView: View {
                                 let updated = try await hub.cancelTask(taskId)
                                 fallbackTask = updated
                                 await refreshEventsIncremental()
+                            },
+                            onCustomResumeQueue: {
+                                let updated = try await hub.resumeTaskQueue(taskId)
+                                fallbackTask = updated
+                                await refreshEventsIncremental()
+                            },
+                            onCustomSteerQueueItem: { itemId in
+                                let updated = try await hub.steerTaskQueueItem(taskId, itemId: itemId)
+                                fallbackTask = updated
+                                await refreshEventsIncremental()
+                            },
+                            onCustomEditQueueItem: { itemId, text in
+                                let updated = try await hub.updateTaskQueueItem(taskId, itemId: itemId, text: text)
+                                fallbackTask = updated
+                            },
+                            onCustomDeleteQueueItem: { itemId in
+                                let updated = try await hub.deleteTaskQueueItem(taskId, itemId: itemId)
+                                fallbackTask = updated
                             },
                             onCustomUpdateRuntime: { patch in
                                 let updated = try await hub.updateTask(taskId, patch)

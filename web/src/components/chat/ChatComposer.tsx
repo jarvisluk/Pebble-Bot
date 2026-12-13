@@ -5,7 +5,9 @@ import type {
   MentionCandidate,
   PendingAttachment,
   PermissionMode,
+  QueuedItem,
   ResolvedLang,
+  RunningSendMode,
   SettingsData,
   SlashCommandItem,
 } from '../../types';
@@ -24,6 +26,7 @@ import {
 import { translate } from '../../lib/i18n';
 import { HarnessIcon } from '../HarnessIcon';
 import { ChatSettingsPopover, type BotRuntimePatch } from './ChatSettingsPopover';
+import { QueuedTray } from './QueuedTray';
 import type { AcContext } from './useChatAutocomplete';
 
 interface ChatComposerProps {
@@ -63,7 +66,7 @@ interface ChatComposerProps {
   onSetAcIndex: React.Dispatch<React.SetStateAction<number>>;
   onUploadFiles: (files: FileList | File[]) => void;
   onRemoveAttachment: (id: string) => void;
-  onSend: () => Promise<void>;
+  onSend: (mode?: RunningSendMode) => Promise<void>;
   onSwitchMode: (next: PermissionMode) => Promise<void>;
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
   onUpdateBotRuntime?: (botId: string, patch: BotRuntimePatch) => Promise<boolean>;
@@ -72,7 +75,16 @@ interface ChatComposerProps {
   placeholder?: string;
   openSettingsTrigger?: number;
   allowWorkspaceSandbox?: boolean;
+  running?: boolean;
+  supportsSteer?: boolean;
+  queueHeld?: boolean;
   queuedCount?: number;
+  queuedItems?: QueuedItem[];
+  defaultRunningSendMode?: RunningSendMode;
+  onResumeQueue?: () => Promise<void>;
+  onSteerQueueItem?: (itemId: number) => Promise<void>;
+  onEditQueueItem?: (itemId: number, text: string) => Promise<void>;
+  onDeleteQueueItem?: (itemId: number) => Promise<void>;
   topDock?: React.ReactNode;
 }
 
@@ -122,13 +134,90 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   placeholder,
   openSettingsTrigger,
   allowWorkspaceSandbox = true,
+  running = false,
+  supportsSteer = false,
+  queueHeld = false,
   queuedCount = 0,
+  queuedItems = [],
+  defaultRunningSendMode,
+  onResumeQueue,
+  onSteerQueueItem,
+  onEditQueueItem,
+  onDeleteQueueItem,
   topDock,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const uid = useId();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [ctxOpen, setCtxOpen] = useState(false);
+  const [modifierHeld, setModifierHeld] = useState(false);
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const [stopGuardActive, setStopGuardActive] = useState(false);
+  const prevStopModeRef = useRef(stopMode);
+  const sendMenuRef = useRef<HTMLDivElement | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+
+  const hasDraftOrAtt = Boolean(draft.trim()) || attachments.some((a) => a.media?.id && !a.uploading && !a.error);
+  const isSlashDraft = draft.trimStart().startsWith('/');
+  const resolvedDefaultMode: RunningSendMode =
+    defaultRunningSendMode || settings?.defaultRunningSendMode || 'steer';
+  const resumeMode =
+    !running && queueHeld && !hasDraftOrAtt && (queuedItems.length > 0 || queuedCount > 0) && Boolean(onResumeQueue);
+  const runningWithContent = running && hasDraftOrAtt;
+  const canFlipMode = runningWithContent && !isSlashDraft;
+  const effectiveRunningMode: RunningSendMode = isSlashDraft
+    ? 'queue'
+    : modifierHeld
+      ? resolvedDefaultMode === 'steer'
+        ? 'queue'
+        : 'steer'
+      : resolvedDefaultMode;
+  const oppositeRunningMode: RunningSendMode = effectiveRunningMode === 'steer' ? 'queue' : 'steer';
+
+  useEffect(() => {
+    if (stopMode && !prevStopModeRef.current) {
+      setStopGuardActive(true);
+      const timer = window.setTimeout(() => setStopGuardActive(false), 500);
+      prevStopModeRef.current = stopMode;
+      return () => window.clearTimeout(timer);
+    }
+    prevStopModeRef.current = stopMode;
+    if (!stopMode) setStopGuardActive(false);
+  }, [stopMode]);
+
+  useEffect(() => {
+    if (!canFlipMode) {
+      setModifierHeld(false);
+      setModeMenuOpen(false);
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Meta' || e.key === 'Control') setModifierHeld(true);
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Meta' || e.key === 'Control') setModifierHeld(false);
+    };
+    const onBlur = () => setModifierHeld(false);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [canFlipMode]);
+
+  useEffect(() => {
+    if (!modeMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (sendMenuRef.current && !sendMenuRef.current.contains(e.target as Node)) {
+        setModeMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [modeMenuOpen]);
   const modelBtnRef = useRef<HTMLButtonElement | null>(null);
   const ctxBtnRef = useRef<HTMLButtonElement | null>(null);
   const ctxPopRef = useRef<HTMLDivElement | null>(null);
@@ -278,19 +367,19 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   return (
     <div ref={composerWrapRef} className="composer-wrap">
       {topDock}
-      {queuedCount > 0 && (
-        <div className="composer-status-row">
-          <span
-            className="composer-queued-pill"
-            role="status"
-            aria-live="polite"
-            data-testid={inDesktopSidebar ? undefined : 'chat.composer.queued'}
-          >
-            <span className="composer-queued-dot" aria-hidden="true" />
-            <span>{t('botQueuedCount', { n: queuedCount })}</span>
-          </span>
-        </div>
-      )}
+      <QueuedTray
+        items={queuedItems}
+        queuedCount={queuedCount}
+        queueHeld={queueHeld}
+        running={running}
+        supportsSteer={supportsSteer}
+        lang={lang}
+        inDesktopSidebar={inDesktopSidebar}
+        onResume={onResumeQueue}
+        onSteerItem={onSteerQueueItem}
+        onEditItem={onEditQueueItem}
+        onDeleteItem={onDeleteQueueItem}
+      />
       {attachments.length > 0 && (
         <div className="composer-attachments">
           {(() => {
@@ -424,7 +513,22 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             }
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
-              void onSend();
+              if (stopMode) {
+                if (!stopGuardActive) void onSend();
+              } else if (resumeMode) {
+                void onResumeQueue?.();
+              } else if (runningWithContent) {
+                const mode: RunningSendMode = isSlashDraft
+                  ? 'queue'
+                  : e.metaKey || e.ctrlKey
+                    ? resolvedDefaultMode === 'steer'
+                      ? 'queue'
+                      : 'steer'
+                    : resolvedDefaultMode;
+                void onSend(mode);
+              } else {
+                void onSend();
+              }
             }
           }}
         />
@@ -530,32 +634,150 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               </button>
             )}
 
-            <button
-              id={inDesktopSidebar ? `${uid}-send` : 'sendBtn'}
-              data-testid={inDesktopSidebar ? undefined : 'chat.composer.send'}
-              type="button"
-              className={`send${stopMode ? ' stop' : ''}`}
-              disabled={!canSend}
-              aria-label={stopMode ? t('stop') : t('send')}
-              onClick={() => void onSend()}
-            >
-              {stopMode ? (
-                <svg viewBox="0 0 24 24" fill="currentColor">
-                  <rect x="7" y="7" width="10" height="10" rx="2" />
-                </svg>
-              ) : (
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.4"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M12 19V5M5 12l7-7 7 7" />
-                </svg>
+            <div ref={sendMenuRef} className="send-wrap">
+              {modeMenuOpen && canFlipMode && (
+                <div className="send-mode-menu" role="menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="send-mode-item"
+                    onClick={() => {
+                      setModeMenuOpen(false);
+                      void onSend('steer');
+                    }}
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M12 19V5M5 12l7-7 7 7" />
+                    </svg>
+                    <span>{supportsSteer ? t('sendSteer') : t('sendSteerQueuedFront')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="send-mode-item"
+                    onClick={() => {
+                      setModeMenuOpen(false);
+                      void onSend('queue');
+                    }}
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M4 7h12M4 12h12M4 17h8" />
+                      <path d="M18 14v6M15 17h6" />
+                    </svg>
+                    <span>{t('sendQueue')}</span>
+                  </button>
+                </div>
               )}
-            </button>
+              <button
+                id={inDesktopSidebar ? `${uid}-send` : 'sendBtn'}
+                data-testid={inDesktopSidebar ? undefined : 'chat.composer.send'}
+                type="button"
+                className={`send${stopMode ? ' stop' : resumeMode ? ' resume' : runningWithContent && effectiveRunningMode === 'queue' ? ' queue' : ''}`}
+                disabled={stopMode ? stopGuardActive : !(canSend || resumeMode)}
+                aria-label={
+                  stopMode
+                    ? t('stop')
+                    : resumeMode
+                      ? t('sendResume')
+                      : runningWithContent
+                        ? effectiveRunningMode === 'queue'
+                          ? t('sendQueue')
+                          : supportsSteer
+                            ? t('sendSteer')
+                            : t('sendSteerQueuedFront')
+                        : t('send')
+                }
+                title={
+                  stopMode
+                    ? t('stop')
+                    : resumeMode
+                      ? t('sendResume')
+                      : canFlipMode
+                        ? `${effectiveRunningMode === 'queue' ? t('sendQueue') : supportsSteer ? t('sendSteer') : t('sendSteerQueuedFront')} · ${t('steerModifierHint', { mode: oppositeRunningMode === 'queue' ? t('runningSendModeQueue') : t('runningSendModeSteer') })}`
+                        : t('send')
+                }
+                onContextMenu={(e) => {
+                  if (!canFlipMode) return;
+                  e.preventDefault();
+                  setModeMenuOpen((v) => !v);
+                }}
+                onTouchStart={() => {
+                  if (!canFlipMode) return;
+                  longPressTimerRef.current = window.setTimeout(() => {
+                    setModeMenuOpen(true);
+                  }, 420);
+                }}
+                onTouchEnd={() => {
+                  if (longPressTimerRef.current !== null) {
+                    window.clearTimeout(longPressTimerRef.current);
+                    longPressTimerRef.current = null;
+                  }
+                }}
+                onTouchCancel={() => {
+                  if (longPressTimerRef.current !== null) {
+                    window.clearTimeout(longPressTimerRef.current);
+                    longPressTimerRef.current = null;
+                  }
+                }}
+                onClick={(e) => {
+                  setModeMenuOpen(false);
+                  if (stopMode) {
+                    if (stopGuardActive) return;
+                    void onSend();
+                    return;
+                  }
+                  if (resumeMode && onResumeQueue) {
+                    void onResumeQueue();
+                    return;
+                  }
+                  if (runningWithContent) {
+                    const mode: RunningSendMode = isSlashDraft
+                      ? 'queue'
+                      : e.metaKey || e.ctrlKey
+                        ? resolvedDefaultMode === 'steer'
+                          ? 'queue'
+                          : 'steer'
+                        : effectiveRunningMode;
+                    void onSend(mode);
+                    return;
+                  }
+                  void onSend();
+                }}
+              >
+                {stopMode ? (
+                  <svg viewBox="0 0 24 24" fill="currentColor">
+                    <rect x="7" y="7" width="10" height="10" rx="2" />
+                  </svg>
+                ) : resumeMode ? (
+                  <svg viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M8 6.5v11l9-5.5-9-5.5z" />
+                  </svg>
+                ) : runningWithContent && effectiveRunningMode === 'queue' ? (
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.1"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M4 7h12M4 12h12M4 17h8" />
+                    <path d="M18 14v6M15 17h6" />
+                  </svg>
+                ) : (
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M12 19V5M5 12l7-7 7 7" />
+                  </svg>
+                )}
+              </button>
+            </div>
           </div>
         </div>
 

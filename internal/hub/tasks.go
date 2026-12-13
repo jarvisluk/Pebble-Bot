@@ -74,10 +74,12 @@ type TaskSendOptions struct {
 	MediaIDs []string
 	Source   string
 	BoardSeq int64
+	Mode     string
 }
 
 type taskDeliveryPayload struct {
 	Text        string               `json:"text,omitempty"`
+	Media       []state.MessageMedia `json:"media,omitempty"`
 	Attachments []harness.Attachment `json:"attachments,omitempty"`
 	EventSeq    int64                `json:"eventSeq,omitempty"`
 }
@@ -131,6 +133,7 @@ type activeTaskRun struct {
 	finishOnce       sync.Once
 	activePauseGroup *harness.TurnTimeoutPauseGroup
 	pendingTakeover  *desktop.TakeoverHandle
+	steer            activeSteerHandle
 }
 
 func (r *activeTaskRun) setLiveState(text string, tools []string) {
@@ -206,6 +209,7 @@ func (h *Hub) hydrateTaskLiveState(t *state.BotTask) {
 		return
 	}
 	h.HydrateTaskPlacement(t)
+	h.hydrateTaskQueueState(t)
 	if state.IsTaskTerminalStatus(t.Status) || t.Status == state.TaskStatusWaiting {
 		return
 	}
@@ -220,6 +224,7 @@ func (h *Hub) hydrateTasksLiveState(tasks []state.BotTask) {
 	}
 	for i := range tasks {
 		h.HydrateTaskPlacement(&tasks[i])
+		h.hydrateTaskQueueState(&tasks[i])
 	}
 	h.tasksMu.Lock()
 	if len(h.taskRuns) == 0 {
@@ -934,11 +939,16 @@ func (h *Hub) SendToTask(ctx context.Context, taskID, message string) (*state.Bo
 }
 
 func (h *Hub) SendToTaskWithOptions(ctx context.Context, taskID, message string, opts TaskSendOptions) (*state.BotTask, error) {
+	tk, _, err := h.SendToTaskWithReceipt(ctx, taskID, message, opts)
+	return tk, err
+}
+
+func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string, opts TaskSendOptions) (*state.BotTask, SendReceipt, error) {
 	if h.isClosed() {
-		return nil, ErrHubClosed
+		return nil, SendReceipt{}, ErrHubClosed
 	}
 	if h.store == nil {
-		return nil, errors.New("state store unavailable")
+		return nil, SendReceipt{}, errors.New("state store unavailable")
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -946,7 +956,7 @@ func (h *Hub) SendToTaskWithOptions(ctx context.Context, taskID, message string,
 	taskID = strings.TrimSpace(taskID)
 	message = strings.TrimSpace(message)
 	if taskID == "" {
-		return nil, state.ErrTaskNotFound
+		return nil, SendReceipt{}, state.ErrTaskNotFound
 	}
 
 	var media []state.MessageMedia
@@ -963,28 +973,28 @@ func (h *Hub) SendToTaskWithOptions(ctx context.Context, taskID, message string,
 	}
 
 	if message == "" && len(atts) == 0 {
-		return nil, errors.New("message or attachments is required")
+		return nil, SendReceipt{}, errors.New("message or attachments is required")
 	}
 
 	task, ok, err := h.store.GetBotTask(taskID)
 	if err != nil {
-		return nil, err
+		return nil, SendReceipt{}, err
 	}
 	if !ok {
-		return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
+		return nil, SendReceipt{}, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
 	}
 	if task.Kind != state.TaskKindWorker {
-		return nil, fmt.Errorf("cannot send follow-up message to %s task (only worker tasks support follow-ups)", task.Kind)
+		return nil, SendReceipt{}, fmt.Errorf("cannot send follow-up message to %s task (only worker tasks support follow-ups)", task.Kind)
 	}
 	if task.Status == state.TaskStatusCancelled {
-		return nil, errors.New("cannot send message to cancelled task")
+		return nil, SendReceipt{}, errors.New("cannot send message to cancelled task")
 	}
 	if isRemoteAgentTask(task.Kind, task.DeviceID) {
 		if task.Isolation == state.TaskIsolationWorktree || task.Isolation == state.TaskIsolationTempDir {
-			return nil, fmt.Errorf("isolation %q is not supported for remote device %q", task.Isolation, task.DeviceID)
+			return nil, SendReceipt{}, fmt.Errorf("isolation %q is not supported for remote device %q", task.Isolation, task.DeviceID)
 		}
 		if _, err := h.validateRemoteAgentNode(task.DeviceID); err != nil {
-			return nil, err
+			return nil, SendReceipt{}, err
 		}
 	}
 
@@ -996,7 +1006,7 @@ func (h *Hub) SendToTaskWithOptions(ctx context.Context, taskID, message string,
 	}
 	hop := h.effectiveCallerHop(hopBotID, callerTaskID, 0)
 
-	userEventPayload := func() map[string]any {
+	userEventPayload := func(intent string) map[string]any {
 		ev := map[string]any{
 			"role": "user",
 			"text": message,
@@ -1004,20 +1014,33 @@ func (h *Hub) SendToTaskWithOptions(ctx context.Context, taskID, message string,
 		if len(media) > 0 {
 			ev["media"] = media
 		}
+		if intent != "" {
+			ev["intent"] = intent
+		}
 		return ev
 	}
 	source := strings.TrimSpace(opts.Source)
 	if source == "" {
 		source = "followup"
 	}
+	reqMode := normalizeDeliveryMode(opts.Mode)
+	if reqMode == DeliveryModeAuto {
+		if callerBotID != "" || callerTaskID != "" || source == "ripple" || strings.HasPrefix(source, "bot:") {
+			reqMode = DeliveryModeQueue
+		} else {
+			reqMode = h.DefaultRunningSendMode()
+		}
+	}
+	slash := isSlashPrompt(message)
+	wantsSteer := !slash && reqMode == DeliveryModeSteer
 
 	checkedWTPath := ""
 	if !isRemoteAgentTask(task.Kind, task.DeviceID) && (task.Isolation == state.TaskIsolationWorktree || task.Isolation == state.TaskIsolationTempDir) {
 		if strings.TrimSpace(task.WorktreePath) == "" {
-			return nil, errors.New("cannot send follow-up message to task whose isolated workspace was removed")
+			return nil, SendReceipt{}, errors.New("cannot send follow-up message to task whose isolated workspace was removed")
 		}
 		if info, statErr := os.Stat(task.WorktreePath); statErr != nil || !info.IsDir() {
-			return nil, errors.New("cannot send follow-up message: isolated task workspace is missing")
+			return nil, SendReceipt{}, errors.New("cannot send follow-up message: isolated task workspace is missing")
 		}
 		checkedWTPath = task.WorktreePath
 	}
@@ -1026,40 +1049,87 @@ func (h *Hub) SendToTaskWithOptions(ctx context.Context, taskID, message string,
 		h.tasksMu.Lock()
 		if op := h.taskOps[taskID]; op != "" {
 			h.tasksMu.Unlock()
-			return nil, fmt.Errorf("cannot send message while task %s is in progress", op)
+			return nil, SendReceipt{}, fmt.Errorf("cannot send message while task %s is in progress", op)
 		}
 		if run, active := h.taskRuns[taskID]; active {
 			run.mu.Lock()
 			if run.cancelled {
 				run.mu.Unlock()
 				h.tasksMu.Unlock()
-				return nil, errors.New("cannot send message to cancelled task")
+				return nil, SendReceipt{}, errors.New("cannot send message to cancelled task")
 			}
 			if !run.finishing {
+				if wantsSteer && h.taskSupportsSteer(task) {
+					run.mu.Unlock()
+					h.tasksMu.Unlock()
+					if steered, _, _, _ := run.steer.trySteer(ctx, message, atts); steered {
+						ev, _ := h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventMessage, userEventPayload("steer"))
+						h.hydrateTaskLiveState(&task)
+						h.broadcast(Event{
+							Type:    "task_event",
+							BotID:   task.BotID,
+							Payload: ev,
+						})
+						h.broadcast(Event{
+							Type:  "turn_steered",
+							BotID: task.BotID,
+							Payload: map[string]any{
+								"botId":  task.BotID,
+								"taskId": task.ID,
+								"text":   message,
+							},
+						})
+						h.broadcast(Event{
+							Type:    "task_updated",
+							BotID:   task.BotID,
+							Payload: task,
+						})
+						return &task, SendReceipt{AppliedMode: AppliedDeliverySteered}, nil
+					}
+					wantsSteer = false
+					continue
+				}
+
+				deliveryMode := state.DeliveryModeQueue
+				appliedMode := AppliedDeliveryQueued
+				if reqMode == DeliveryModeSteer && !slash {
+					deliveryMode = state.DeliveryModeQueuedFront
+					appliedMode = AppliedDeliveryQueuedFront
+				}
+				priority := deliveryPriorityForTask(source, deliveryMode)
+				var queueItemID int64
 				if h.store != nil {
-					userEv, _ := h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventMessage, userEventPayload())
-					_, enqErr := h.store.EnqueueAgentDelivery(state.AgentDelivery{
+					d, enqErr := h.store.EnqueueAgentDelivery(state.AgentDelivery{
 						TargetKind: state.DeliveryTargetTask,
 						TargetID:   task.ID,
 						Source:     source,
 						BoardSeq:   opts.BoardSeq,
+						Priority:   priority,
+						Mode:       deliveryMode,
 						PayloadJSON: encodeTaskDeliveryPayload(taskDeliveryPayload{
 							Text:        message,
+							Media:       media,
 							Attachments: atts,
-							EventSeq:    userEv.Seq,
 						}),
 					})
 					if enqErr != nil {
 						run.mu.Unlock()
 						h.tasksMu.Unlock()
-						return nil, enqErr
+						return nil, SendReceipt{}, enqErr
 					}
+					queueItemID = d.ID
 				} else {
 					run.followUps = append(run.followUps, taskFollowUp{Text: message, Attachments: atts})
 				}
 				run.mu.Unlock()
 				h.tasksMu.Unlock()
-				return &task, nil
+				h.hydrateTaskLiveState(&task)
+				h.broadcast(Event{
+					Type:    "task_updated",
+					BotID:   task.BotID,
+					Payload: task,
+				})
+				return &task, SendReceipt{AppliedMode: appliedMode, QueueItemID: queueItemID}, nil
 			}
 			waitDone := run.done
 			run.mu.Unlock()
@@ -1069,41 +1139,41 @@ func (h *Hub) SendToTaskWithOptions(ctx context.Context, taskID, message string,
 			case <-waitDone:
 				continue
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return nil, SendReceipt{}, ctx.Err()
 			}
 		}
 
 		latest, found, gerr := h.store.GetBotTask(taskID)
 		if gerr != nil {
 			h.tasksMu.Unlock()
-			return nil, gerr
+			return nil, SendReceipt{}, gerr
 		}
 		if !found {
 			h.tasksMu.Unlock()
-			return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
+			return nil, SendReceipt{}, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
 		}
 		if latest.Kind != state.TaskKindWorker {
 			h.tasksMu.Unlock()
-			return nil, fmt.Errorf("cannot send follow-up message to %s task (only worker tasks support follow-ups)", latest.Kind)
+			return nil, SendReceipt{}, fmt.Errorf("cannot send follow-up message to %s task (only worker tasks support follow-ups)", latest.Kind)
 		}
 		if latest.Status == state.TaskStatusCancelled {
 			h.tasksMu.Unlock()
-			return nil, errors.New("cannot send message to cancelled task")
+			return nil, SendReceipt{}, errors.New("cannot send message to cancelled task")
 		}
 		if isRemoteAgentTask(latest.Kind, latest.DeviceID) && (latest.Isolation == state.TaskIsolationWorktree || latest.Isolation == state.TaskIsolationTempDir) {
 			h.tasksMu.Unlock()
-			return nil, fmt.Errorf("isolation %q is not supported for remote device %q", latest.Isolation, latest.DeviceID)
+			return nil, SendReceipt{}, fmt.Errorf("isolation %q is not supported for remote device %q", latest.Isolation, latest.DeviceID)
 		}
 		if !isRemoteAgentTask(latest.Kind, latest.DeviceID) && (latest.Isolation == state.TaskIsolationWorktree || latest.Isolation == state.TaskIsolationTempDir) {
 			if strings.TrimSpace(latest.WorktreePath) == "" {
 				h.tasksMu.Unlock()
-				return nil, errors.New("cannot send follow-up message to task whose isolated workspace was removed")
+				return nil, SendReceipt{}, errors.New("cannot send follow-up message to task whose isolated workspace was removed")
 			}
 			if latest.WorktreePath != checkedWTPath {
 				wtToCheck := latest.WorktreePath
 				h.tasksMu.Unlock()
 				if info, statErr := os.Stat(wtToCheck); statErr != nil || !info.IsDir() {
-					return nil, errors.New("cannot send follow-up message: isolated task workspace is missing")
+					return nil, SendReceipt{}, errors.New("cannot send follow-up message: isolated task workspace is missing")
 				}
 				checkedWTPath = wtToCheck
 				continue
@@ -1111,7 +1181,7 @@ func (h *Hub) SendToTaskWithOptions(ctx context.Context, taskID, message string,
 		}
 		if !h.tryAddTask() {
 			h.tasksMu.Unlock()
-			return nil, ErrHubClosed
+			return nil, SendReceipt{}, ErrHubClosed
 		}
 
 		if latest.CheckpointRef != "" {
@@ -1121,21 +1191,27 @@ func (h *Hub) SendToTaskWithOptions(ctx context.Context, taskID, message string,
 
 		priorPending, _ := h.store.ListPendingDeliveries(state.DeliveryTargetTask, latest.ID, 1000)
 		priorCount := len(priorPending)
-		userEv, _ := h.store.AppendBotTaskEvent(latest.ID, latest.BotID, state.TaskEventMessage, userEventPayload())
+		userEv, _ := h.store.AppendBotTaskEvent(latest.ID, latest.BotID, state.TaskEventMessage, userEventPayload(""))
 		if _, enqErr := h.store.EnqueueAgentDelivery(state.AgentDelivery{
 			TargetKind: state.DeliveryTargetTask,
 			TargetID:   latest.ID,
 			Source:     source,
 			BoardSeq:   opts.BoardSeq,
+			Priority:   deliveryPriorityForTask(source, state.DeliveryModeQueue),
+			Mode:       state.DeliveryModeQueue,
 			PayloadJSON: encodeTaskDeliveryPayload(taskDeliveryPayload{
 				Text:        message,
+				Media:       media,
 				Attachments: atts,
 				EventSeq:    userEv.Seq,
 			}),
 		}); enqErr != nil {
 			h.tasksMu.Unlock()
 			h.taskWg.Done()
-			return nil, enqErr
+			return nil, SendReceipt{}, enqErr
+		}
+		if h.taskQueueHeld != nil {
+			delete(h.taskQueueHeld, latest.ID)
 		}
 		latest.Status = state.TaskStatusQueued
 		latest.Error = ""
@@ -1144,7 +1220,7 @@ func (h *Hub) SendToTaskWithOptions(ctx context.Context, taskID, message string,
 		if uerr := h.store.UpdateBotTask(latest); uerr != nil {
 			h.tasksMu.Unlock()
 			h.taskWg.Done()
-			return nil, uerr
+			return nil, SendReceipt{}, uerr
 		}
 
 		req := TaskSpawnRequest{
@@ -1174,13 +1250,14 @@ func (h *Hub) SendToTaskWithOptions(ctx context.Context, taskID, message string,
 			"status": state.TaskStatusQueued,
 		})
 		h.notifyDrainState()
+		h.hydrateTaskLiveState(&latest)
 		h.broadcast(Event{
 			Type:    "task_updated",
 			BotID:   latest.BotID,
 			Payload: latest,
 		})
 		go h.runBotTask(run, latest, "", req, true, true, priorCount)
-		return &latest, nil
+		return &latest, SendReceipt{AppliedMode: AppliedDeliveryStarted}, nil
 	}
 }
 
@@ -2688,7 +2765,37 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		}
 
 		if len(claimed) > 0 {
-			prompt, turnAttachments, deliveredRippleSeq, excludeEventSeqs = h.coalesceTaskDeliveries(task, claimed)
+			for _, d := range claimed {
+				p := decodeTaskDeliveryPayload(d.PayloadJSON)
+				if p.EventSeq == 0 && (strings.TrimSpace(p.Text) != "" || len(p.Media) > 0) && h.store != nil {
+					evPayload := map[string]any{
+						"role": "user",
+						"text": strings.TrimSpace(p.Text),
+					}
+					if len(p.Media) > 0 {
+						evPayload["media"] = p.Media
+					}
+					if ev, evErr := h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventMessage, evPayload); evErr == nil {
+						if excludeEventSeqs == nil {
+							excludeEventSeqs = make(map[int64]bool)
+						}
+						excludeEventSeqs[ev.Seq] = true
+						h.broadcast(Event{
+							Type:    "task_event",
+							BotID:   task.BotID,
+							Payload: ev,
+						})
+					}
+				}
+			}
+			var coalescedExclude map[int64]bool
+			prompt, turnAttachments, deliveredRippleSeq, coalescedExclude = h.coalesceTaskDeliveries(task, claimed)
+			for seq := range coalescedExclude {
+				if excludeEventSeqs == nil {
+					excludeEventSeqs = make(map[int64]bool)
+				}
+				excludeEventSeqs[seq] = true
+			}
 			if strings.TrimSpace(prompt) == "" && len(turnAttachments) == 0 {
 				_, _ = h.store.AckDeliveriesByDispatch(state.DeliveryTargetTask, task.ID, dispatchSeq)
 				prompt = ""
@@ -2700,6 +2807,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
 			"status": state.TaskStatusRunning,
 		})
+		h.hydrateTaskLiveState(&task)
 		h.broadcast(Event{
 			Type:    "task_updated",
 			BotID:   task.BotID,
@@ -3690,6 +3798,12 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		}
 
 		streamer := h.newTaskLiveStreamer(task, "")
+		var taskSteerCh <-chan harness.SteerRequest
+		if activeRun := h.lookupTaskRun(task.ID); activeRun != nil {
+			steerAllowed := task.Kind == state.TaskKindWorker && !isComputerUse && !isSlashPrompt(prompt) && harness.SupportsSteer(runner)
+			taskSteerCh = activeRun.steer.begin(steerAllowed, sessionID, 0)
+			defer activeRun.steer.end()
+		}
 
 		res, err = localExec.RunTurn(turnCtx, execplane.TurnRequest{
 			TaskID:              task.ID,
@@ -3708,6 +3822,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			MCPCommand:          mcpCmd,
 			MCPEnv:              mcpEnv,
 			ExtraEnv:            extraEnv,
+			SteerCh:             taskSteerCh,
 			OnText: func(chunk string) {
 				if chunk != "" {
 					streamer.AppendText(chunk)
@@ -3727,6 +3842,9 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 				}
 			},
 		})
+		if activeRun := h.lookupTaskRun(task.ID); activeRun != nil {
+			activeRun.steer.end()
+		}
 		tools := streamer.Close()
 		if res != nil && len(res.Tools) == 0 && len(tools) > 0 {
 			res.Tools = tools
@@ -3996,29 +4114,7 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 			return
 		}
 
-		if !h.tryAddTask() {
-			return
-		}
-		go func(t state.BotTask, msg string, nextHop int) {
-			defer h.taskWg.Done()
-			ctx := h.taskBaseCtx
-			if ctx == nil {
-				ctx = context.Background()
-			}
-			if _, err := h.Send(ctx, t.BotID, msg, SendOptions{
-				Source: "task:" + t.ID,
-				Hop:    nextHop,
-				Stage:  TaskStageRef(t),
-			}); err != nil {
-				if !errors.Is(err, context.Canceled) {
-					log.Printf("[tasks] wake bot=%s for task=%s failed: %v", t.BotID, t.ID, err)
-				}
-				return
-			}
-			if h.store != nil {
-				_ = h.store.MarkReceiptsInjected([]string{t.ID})
-			}
-		}(task, summary, hop+1)
+		h.enqueueTaskWakeCoalesced(task, summary, hop+1)
 	}
 }
 

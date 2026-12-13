@@ -358,12 +358,18 @@ internal suspend fun PebbleStore.uploadAttachmentImpl(
 ): InboundAttachmentResponse =
     api.uploadAttachment("/api/bots/${encodeURIComponent(botId)}/attachments", bytes, filename, mimeType)
 
-internal suspend fun PebbleStore.sendMessageImpl(botId: String, text: String, mediaIds: List<String> = emptyList()) {
+internal suspend fun PebbleStore.sendMessageImpl(
+    botId: String,
+    text: String,
+    mediaIds: List<String> = emptyList(),
+    mode: String? = null,
+): String? {
     if (!isConnected || baseURL.isEmpty()) {
         throw HubException(t(if (connState == ConnState.CONNECTING) "connectingHost" else "connFailed"))
     }
     val body = mutableMapOf<String, Any?>("message" to text, "source" to "mobile", "async" to true)
     if (mediaIds.isNotEmpty()) body["mediaIds"] = mediaIds
+    if (!mode.isNullOrBlank()) body["mode"] = mode
     val d = api.call<TextResp>(
         "/api/bots/${encodeURIComponent(botId)}/message",
         method = "POST",
@@ -388,6 +394,22 @@ internal suspend fun PebbleStore.sendMessageImpl(botId: String, text: String, me
         )
     }
     if (trimmed == "/reset" || trimmed.startsWith("/mode ") || trimmed.startsWith("/project ")) refreshBots()
+    return d.appliedMode
+}
+
+internal suspend fun PebbleStore.deleteBotQueueItemImpl(botId: String, itemId: Long) {
+    api.rawText("/api/bots/${encodeURIComponent(botId)}/queue/$itemId", method = "DELETE")
+}
+
+internal suspend fun PebbleStore.updateBotQueueItemImpl(botId: String, itemId: Long, text: String) {
+    api.rawText("/api/bots/${encodeURIComponent(botId)}/queue/$itemId", method = "PATCH", body = mapOf("text" to text))
+}
+
+internal suspend fun PebbleStore.steerBotQueueItemImpl(botId: String, itemId: Long): String? =
+    api.call<TextResp>("/api/bots/${encodeURIComponent(botId)}/queue/$itemId/steer", method = "POST").appliedMode
+
+internal suspend fun PebbleStore.resumeBotQueueImpl(botId: String) {
+    api.rawText("/api/bots/${encodeURIComponent(botId)}/queue/resume", method = "POST")
 }
 
 internal suspend fun PebbleStore.interruptBotImpl(botId: String): Boolean =
@@ -694,16 +716,48 @@ internal suspend fun PebbleStore.sendToTaskImpl(
     taskId: String,
     message: String,
     mediaIds: List<String> = emptyList(),
+    mode: String? = null,
 ): BotTask {
     val body = mutableMapOf<String, Any?>("message" to message)
     if (mediaIds.isNotEmpty()) {
         body["mediaIds"] = mediaIds
+    }
+    if (!mode.isNullOrBlank()) {
+        body["mode"] = mode
     }
     val updated = api.call<BotTask>(
         "/api/tasks/${encodeURIComponent(taskId)}/send",
         method = "POST",
         body = body,
     )
+    upsertBotTask(updated)
+    return updated
+}
+
+internal suspend fun PebbleStore.deleteTaskQueueItemImpl(taskId: String, itemId: Long): BotTask {
+    val updated = api.call<BotTask>("/api/tasks/${encodeURIComponent(taskId)}/queue/$itemId", method = "DELETE")
+    upsertBotTask(updated)
+    return updated
+}
+
+internal suspend fun PebbleStore.updateTaskQueueItemImpl(taskId: String, itemId: Long, text: String): BotTask {
+    val res = api.call<TaskQueueUpdateResp>(
+        "/api/tasks/${encodeURIComponent(taskId)}/queue/$itemId",
+        method = "PATCH",
+        body = mapOf("text" to text),
+    )
+    upsertBotTask(res.task)
+    return res.task
+}
+
+internal suspend fun PebbleStore.steerTaskQueueItemImpl(taskId: String, itemId: Long): BotTask {
+    val updated = api.call<BotTask>("/api/tasks/${encodeURIComponent(taskId)}/queue/$itemId/steer", method = "POST")
+    upsertBotTask(updated)
+    return updated
+}
+
+internal suspend fun PebbleStore.resumeTaskQueueImpl(taskId: String): BotTask {
+    val updated = api.call<BotTask>("/api/tasks/${encodeURIComponent(taskId)}/queue/resume", method = "POST")
     upsertBotTask(updated)
     return updated
 }

@@ -462,7 +462,7 @@ internal fun StageTaskView(
         mentions = runCatching { store.fetchMentions(resolvedBotId, mentionQuery) }.getOrDefault(emptyList())
     }
 
-    fun submitFollowUp() {
+    fun submitFollowUp(mode: String? = null) {
         val raw = textFieldState.text.toString()
         val msg = raw.trim()
         val readyAttachments = pendingAttachments.filter { !it.uploading && it.error == null && it.media != null }
@@ -476,7 +476,7 @@ internal fun StageTaskView(
         sending = true
         scope.launch {
             try {
-                val updated = store.sendToTask(taskId, msg, readyMediaIds)
+                val updated = store.sendToTask(taskId, msg, readyMediaIds, mode)
                 fallbackTask = updated
                 refreshEventsIncremental()
                 scrollState.animateScrollTo(scrollState.maxValue)
@@ -1334,10 +1334,33 @@ internal fun StageTaskView(
                         onPickPhotos = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                         onPickFiles = { filePicker.launch(arrayOf("*/*")) },
                         onInterrupt = ::cancelCurrentTask,
-                        onSubmit = ::submitFollowUp,
+                        onSubmit = { mode -> submitFollowUp(mode) },
                         onError = { err = it },
                         placeholderOverride = store.t("subBotComposerPh", mapOf("name" to displayName)),
                         openSettingsTrigger = openSettingsTrigger,
+                        running = running,
+                        supportsSteer = task.supportsSteer,
+                        queueHeld = task.queueHeld,
+                        queuedCount = (task.queued ?: 0).coerceAtLeast(0),
+                        queuedItems = task.queuedItems.orEmpty(),
+                        onResumeQueue = {
+                            val updated = store.resumeTaskQueue(taskId)
+                            fallbackTask = updated
+                            refreshEventsIncremental()
+                        },
+                        onSteerQueueItem = { itemId ->
+                            val updated = store.steerTaskQueueItem(taskId, itemId)
+                            fallbackTask = updated
+                            refreshEventsIncremental()
+                        },
+                        onEditQueueItem = { itemId, text ->
+                            val updated = store.updateTaskQueueItem(taskId, itemId, text)
+                            fallbackTask = updated
+                        },
+                        onDeleteQueueItem = { itemId ->
+                            val updated = store.deleteTaskQueueItem(taskId, itemId)
+                            fallbackTask = updated
+                        },
                         onCustomUpdateRuntime = { patch ->
                             val updated = store.updateTask(taskId, patch)
                             fallbackTask = updated
@@ -1396,10 +1419,33 @@ internal fun StageTaskView(
                     onPickPhotos = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                     onPickFiles = { filePicker.launch(arrayOf("*/*")) },
                     onInterrupt = ::cancelCurrentTask,
-                    onSubmit = ::submitFollowUp,
+                    onSubmit = { mode -> submitFollowUp(mode) },
                     onError = { err = it },
                     placeholderOverride = store.t("subBotComposerPh", mapOf("name" to displayName)),
                     openSettingsTrigger = openSettingsTrigger,
+                    running = running,
+                    supportsSteer = task.supportsSteer,
+                    queueHeld = task.queueHeld,
+                    queuedCount = (task.queued ?: 0).coerceAtLeast(0),
+                    queuedItems = task.queuedItems.orEmpty(),
+                    onResumeQueue = {
+                        val updated = store.resumeTaskQueue(taskId)
+                        fallbackTask = updated
+                        refreshEventsIncremental()
+                    },
+                    onSteerQueueItem = { itemId ->
+                        val updated = store.steerTaskQueueItem(taskId, itemId)
+                        fallbackTask = updated
+                        refreshEventsIncremental()
+                    },
+                    onEditQueueItem = { itemId, text ->
+                        val updated = store.updateTaskQueueItem(taskId, itemId, text)
+                        fallbackTask = updated
+                    },
+                    onDeleteQueueItem = { itemId ->
+                        val updated = store.deleteTaskQueueItem(taskId, itemId)
+                        fallbackTask = updated
+                    },
                     onCustomUpdateRuntime = { patch ->
                         val updated = store.updateTask(taskId, patch)
                         fallbackTask = updated

@@ -21,8 +21,16 @@ struct ChatComposerView: View {
     var runtimeOverride: ChatRuntimeOverride? = nil
     var placeholderOverride: String? = nil
     var openSettingsTrigger: Int = 0
-    var onCustomSend: ((String, [String]) async throws -> Void)? = nil
+    var supportsSteerOverride: Bool? = nil
+    var queuedCountOverride: Int? = nil
+    var queueHeldOverride: Bool? = nil
+    var queuedItemsOverride: [QueuedItem]? = nil
+    var onCustomSend: ((String, [String], String?) async throws -> Void)? = nil
     var onCustomStop: (() async throws -> Void)? = nil
+    var onCustomResumeQueue: (() async throws -> Void)? = nil
+    var onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil
+    var onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil
+    var onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil
     var onCustomUpdateRuntime: (([String: Any]) async throws -> Void)? = nil
     var onWillSend: (() -> Void)? = nil
 
@@ -45,6 +53,49 @@ struct ChatComposerView: View {
     @State private var pendingCursorOffset: Int? = nil
     @State private var sendFeedbackSeq = 0
     @State private var stopFeedbackSeq = 0
+    @State private var stopGuardActive = false
+    @State private var stopGuardTask: Task<Void, Never>?
+    @State private var commandModifierHeld = false
+
+    private var effectiveSupportsSteer: Bool {
+        supportsSteerOverride ?? (currentBot?.supportsSteer == true)
+    }
+
+    private var effectiveQueuedItems: [QueuedItem] {
+        queuedItemsOverride ?? (currentBot?.queuedItems ?? [])
+    }
+
+    private var effectiveQueuedCount: Int {
+        queuedCountOverride ?? (currentBot?.queued ?? effectiveQueuedItems.count)
+    }
+
+    private var effectiveQueueHeld: Bool {
+        queueHeldOverride ?? (currentBot?.queueHeld == true)
+    }
+
+    private var defaultRunningSendMode: String {
+        hub.settings?.defaultRunningSendMode == "queue" ? "queue" : "steer"
+    }
+
+    private var isSlashDraft: Bool {
+        input.trimmingCharacters(in: .whitespaces).hasPrefix("/")
+    }
+
+    private var effectiveRunningMode: String {
+        if isSlashDraft { return "queue" }
+        if commandModifierHeld {
+            return defaultRunningSendMode == "steer" ? "queue" : "steer"
+        }
+        return defaultRunningSendMode
+    }
+
+    private var showResume: Bool {
+        !isBusy
+            && effectiveQueueHeld
+            && input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && pendingAttachments.isEmpty
+            && (effectiveQueuedCount > 0 || !effectiveQueuedItems.isEmpty)
+    }
 
     private var currentBot: BotStatus? {
         hub.bots.first(where: { $0.id == botId })
@@ -132,6 +183,44 @@ struct ChatComposerView: View {
         let showMentionAC = activeMentionRange != nil && !mentions.isEmpty
 
         VStack(spacing: 8) {
+            QueuedTrayView(
+                items: effectiveQueuedItems,
+                queuedCount: effectiveQueuedCount,
+                queueHeld: effectiveQueueHeld,
+                running: isBusy,
+                supportsSteer: effectiveSupportsSteer,
+                accent: pal.accent,
+                accentText: pal.text,
+                onResume: {
+                    if let onCustomResumeQueue {
+                        try await onCustomResumeQueue()
+                    } else {
+                        try await hub.resumeBotQueue(botId)
+                    }
+                },
+                onSteerItem: { itemId in
+                    if let onCustomSteerQueueItem {
+                        try await onCustomSteerQueueItem(itemId)
+                    } else {
+                        _ = try await hub.steerBotQueueItem(botId, itemId: itemId)
+                    }
+                },
+                onEditItem: { itemId, text in
+                    if let onCustomEditQueueItem {
+                        try await onCustomEditQueueItem(itemId, text)
+                    } else {
+                        try await hub.updateBotQueueItem(botId, itemId: itemId, text: text)
+                    }
+                },
+                onDeleteItem: { itemId in
+                    if let onCustomDeleteQueueItem {
+                        try await onCustomDeleteQueueItem(itemId)
+                    } else {
+                        try await hub.deleteBotQueueItem(botId, itemId: itemId)
+                    }
+                },
+                errText: $sendErr
+            )
             if showSlashAC || showMentionAC {
                 ScrollView {
                     LazyVStack(spacing: 2) {
@@ -374,6 +463,22 @@ struct ChatComposerView: View {
         }
         .sensoryFeedback(.impact(weight: .light), trigger: sendFeedbackSeq)
         .sensoryFeedback(.impact(weight: .medium), trigger: stopFeedbackSeq)
+        .hubTrackCommandModifier($commandModifierHeld)
+        .onChange(of: showStop) { wasStop, isNowStop in
+            stopGuardTask?.cancel()
+            if isNowStop && !wasStop {
+                stopGuardActive = true
+                stopGuardTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(500))
+                    if !Task.isCancelled { stopGuardActive = false }
+                }
+            } else if !isNowStop {
+                stopGuardActive = false
+            }
+        }
+        .onDisappear {
+            stopGuardTask?.cancel()
+        }
     }
 
     @ViewBuilder
@@ -387,10 +492,20 @@ struct ChatComposerView: View {
                 placeholder: placeholderOverride ?? hub.t("msgBotPh", ["name": name]),
                 focusTrigger: focusRequestSeq,
                 pendingCursorOffset: $pendingCursorOffset,
-                canSubmit: { showStop || !hasUploading },
-                onSubmit: {
+                canSubmit: { showStop || showResume || !hasUploading },
+                onSubmit: { altModifier in
                     if showStop {
-                        interrupt()
+                        if !stopGuardActive { interrupt() }
+                    } else if showResume {
+                        resumeQueue()
+                    } else if isBusy {
+                        let flipped = altModifier || commandModifierHeld
+                        let mode = isSlashDraft
+                            ? "queue"
+                            : (flipped
+                                ? (defaultRunningSendMode == "steer" ? "queue" : "steer")
+                                : defaultRunningSendMode)
+                        submit(mode: mode)
                     } else {
                         submit()
                     }
@@ -509,18 +624,74 @@ struct ChatComposerView: View {
                         .presentationCompactAdaptation(.sheet)
                 }
 
+                let runningWithContent = isBusy && hasContent
+                let canFlipMode = runningWithContent && !isSlashDraft
+                let sendModeIcon: String = {
+                    if showStop { return "stop.fill" }
+                    if showResume { return "play.fill" }
+                    if runningWithContent && effectiveRunningMode == "queue" { return "text.badge.plus" }
+                    return "arrow.up"
+                }()
+                let sendAccent: Color = {
+                    if showStop { return p.danger }
+                    if runningWithContent && effectiveRunningMode == "queue" { return p.text2 }
+                    return pal.accent
+                }()
+                let sendLabel: String = {
+                    if showStop { return hub.t("stopOutput") }
+                    if showResume { return hub.t("sendResume") }
+                    if runningWithContent {
+                        if effectiveRunningMode == "queue" { return hub.t("sendQueue") }
+                        return effectiveSupportsSteer ? hub.t("sendSteer") : hub.t("sendSteerQueuedFront")
+                    }
+                    return hub.t("sendMsg")
+                }()
+
+                let sendHelp: String = {
+                    if !canFlipMode { return sendLabel }
+                    let opp = effectiveRunningMode == "queue"
+                        ? hub.t("runningSendModeSteer")
+                        : hub.t("runningSendModeQueue")
+                    return "\(sendLabel) · \(hub.t("steerModifierHint", ["mode": opp]))"
+                }()
+
                 Button {
-                    showStop ? interrupt() : submit()
+                    if showStop {
+                        if !stopGuardActive { interrupt() }
+                    } else if showResume {
+                        resumeQueue()
+                    } else if runningWithContent {
+                        submit(mode: effectiveRunningMode)
+                    } else {
+                        submit()
+                    }
                 } label: {
-                    Image(systemName: showStop ? "stop.fill" : "arrow.up")
-                        .font(AppFont.font(showStop ? .secondary : .cardTitle, weight: .bold))
+                    Image(systemName: sendModeIcon)
+                        .font(AppFont.font(showStop || showResume ? .secondary : .cardTitle, weight: .bold))
                 }
-                .composerInlineSendButton(accent: showStop ? p.danger : pal.accent)
-                .disabled(!showStop && (!hasContent || hasUploading || sending))
+                .composerInlineSendButton(accent: sendAccent)
+                .disabled(showStop ? stopGuardActive : !(showResume || (hasContent && !hasUploading && !sending)))
                 .keyboardShortcut(.return, modifiers: .command)
-                .accessibilityLabel(showStop ? hub.t("stopOutput") : hub.t("sendMsg"))
-                .help(showStop ? hub.t("stopOutput") : hub.t("sendMsg"))
+                .accessibilityLabel(sendLabel)
+                .help(sendHelp)
                 .accessibilityIdentifier("chat.composer.send")
+                .contextMenu {
+                    if canFlipMode {
+                        Button {
+                            submit(mode: "steer")
+                        } label: {
+                            Label(
+                                effectiveSupportsSteer ? hub.t("sendSteer") : hub.t("sendSteerQueuedFront"),
+                                systemImage: "arrow.up"
+                            )
+                        }
+                        Button {
+                            submit(mode: "queue")
+                        } label: {
+                            Label(hub.t("sendQueue"), systemImage: "text.badge.plus")
+                        }
+                    }
+                }
             }
             .dynamicTypeSize(...DynamicTypeSize.xxLarge)
             .padding(.horizontal, 10)
@@ -694,7 +865,7 @@ struct ChatComposerView: View {
         return nextCursor
     }
 
-    private func submit() {
+    private func submit(mode: String? = nil) {
         let hasUploading = pendingAttachments.contains { $0.uploading }
         guard !hasUploading, !sending else { return }
         let text = input
@@ -702,14 +873,15 @@ struct ChatComposerView: View {
         let readyMediaIds = sentAttachments.compactMap { (!$0.uploading && $0.error == nil) ? $0.media?.id : nil }
         let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard hasText || !readyMediaIds.isEmpty else { return }
+        let resolvedMode: String? = isBusy ? (mode ?? effectiveRunningMode) : nil
         input = ""
         pendingAttachments = []
         sendFeedbackSeq += 1
         onWillSend?()
-        send(text, mediaIds: readyMediaIds, restore: true, restoreAttachments: sentAttachments)
+        send(text, mediaIds: readyMediaIds, mode: resolvedMode, restore: true, restoreAttachments: sentAttachments)
     }
 
-    private func send(_ raw: String, mediaIds: [String] = [], restore: Bool = false, restoreAttachments: [PendingAttachment] = []) {
+    private func send(_ raw: String, mediaIds: [String] = [], mode: String? = nil, restore: Bool = false, restoreAttachments: [PendingAttachment] = []) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !mediaIds.isEmpty else { return }
         sendErr = ""
@@ -717,9 +889,9 @@ struct ChatComposerView: View {
         Task {
             do {
                 if let onCustomSend {
-                    try await onCustomSend(trimmed, mediaIds)
+                    try await onCustomSend(trimmed, mediaIds, mode)
                 } else {
-                    try await hub.sendMessage(botId, trimmed, mediaIds: mediaIds)
+                    _ = try await hub.sendMessage(botId, trimmed, mediaIds: mediaIds, mode: mode)
                 }
             } catch {
                 let msg = errText(error, hub.t("sendFailed"))
@@ -734,6 +906,21 @@ struct ChatComposerView: View {
                 }
             }
             sending = false
+        }
+    }
+
+    private func resumeQueue() {
+        sendErr = ""
+        Task {
+            do {
+                if let onCustomResumeQueue {
+                    try await onCustomResumeQueue()
+                } else {
+                    try await hub.resumeBotQueue(botId)
+                }
+            } catch {
+                sendErr = errText(error, hub.t("sendFailed"))
+            }
         }
     }
 

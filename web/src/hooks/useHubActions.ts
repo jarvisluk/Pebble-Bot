@@ -237,7 +237,7 @@ export function useHubActions(opts: UseHubActionsOpts) {
   };
 
   const handleSendMessage = useCallback(
-    async (text: string, mediaIds?: string[]): Promise<boolean> => {
+    async (text: string, mediaIds?: string[], mode?: 'steer' | 'queue'): Promise<boolean> => {
       if (!activeBotId) return false;
       const pushLocal = (from: string, msgText: string) => {
         const seq = ++localMsgSeqRef.current;
@@ -256,10 +256,16 @@ export function useHubActions(opts: UseHubActionsOpts) {
         if (mediaIds && mediaIds.length > 0) {
           body.mediaIds = mediaIds;
         }
-        const data = await api<{ text?: string }>(
+        if (mode) {
+          body.mode = mode;
+        }
+        const data = await api<{ text?: string; appliedMode?: string }>(
           `/api/bots/${encodeURIComponent(activeBotId)}/message`,
           { method: 'POST', body }
         );
+        if (data.appliedMode === 'queued_front') {
+          showToast(t('queueDegradedHint'));
+        }
         if (
           (/^\/(bots|status|reset|mode|project)$/.test(text) || /^\/(mode|project)\s+/.test(text)) &&
           data.text
@@ -287,7 +293,7 @@ export function useHubActions(opts: UseHubActionsOpts) {
         return false;
       }
     },
-    [activeBotId, loadBots]
+    [activeBotId, loadBots, showToast, t]
   );
 
   const handleInterrupt = useCallback(async () => {

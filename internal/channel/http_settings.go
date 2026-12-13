@@ -41,9 +41,10 @@ type settingsDesktopPatch struct {
 }
 
 type settingsBody struct {
-	DefaultHarness        *string                      `json:"defaultHarness,omitempty"`
-	DefaultPermissionMode *string                      `json:"defaultPermissionMode,omitempty"`
-	DefaultModel          *string                      `json:"defaultModel,omitempty"`
+	DefaultHarness         *string                      `json:"defaultHarness,omitempty"`
+	DefaultPermissionMode  *string                      `json:"defaultPermissionMode,omitempty"`
+	DefaultRunningSendMode *string                      `json:"defaultRunningSendMode,omitempty"`
+	DefaultModel           *string                      `json:"defaultModel,omitempty"`
 	DefaultModels         map[string]string            `json:"defaultModels,omitempty"`
 	DefaultModelsPatch    map[string]string            `json:"defaultModelsPatch,omitempty"`
 	DesktopHarness        *string                      `json:"desktopHarness,omitempty"`
@@ -95,9 +96,10 @@ func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"desktopHarness":        deskHarness,
 		"desktopModel":          deskModel,
-		"defaultHarness":        s.hub.DefaultHarness(),
-		"defaultPermissionMode": s.hub.DefaultPermissionMode(),
-		"defaultModel":          defaultModel,
+		"defaultHarness":         s.hub.DefaultHarness(),
+		"defaultPermissionMode":  s.hub.DefaultPermissionMode(),
+		"defaultRunningSendMode": s.hub.DefaultRunningSendMode(),
+		"defaultModel":           defaultModel,
 		"defaultModels":         defaultModels,
 		"sharedUserMd":          s.hub.SharedUserMD(),
 		"memory":                s.hub.MemoryConfig(),
@@ -366,6 +368,12 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.DefaultPermissionMode != nil {
 		if err := s.hub.SetDefaultPermissionMode(*body.DefaultPermissionMode); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	if body.DefaultRunningSendMode != nil {
+		if err := s.hub.SetDefaultRunningSendMode(*body.DefaultRunningSendMode); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}

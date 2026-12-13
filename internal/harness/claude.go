@@ -129,6 +129,8 @@ func (h *ClaudeHarness) PermissionCapabilities() PermissionCapabilities {
 
 func (h *ClaudeHarness) SupportsCompact() bool { return true }
 
+func (h *ClaudeHarness) SupportsSteer() bool { return true }
+
 const claudeWorkspaceSandboxSettingsJSON = `{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true}}`
 
 // applyClaudeWorkspaceSandboxArgs injects Claude Code's native OS sandbox
@@ -474,31 +476,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 		}
 	}
 
-	promptText := AppendAttachmentContext(opts.Prompt, opts.Attachments)
-	var userContent any = promptText
-	var blocks []map[string]any
-	for _, img := range readImageAttachments(opts.Attachments) {
-		blocks = append(blocks, map[string]any{
-			"type": "image",
-			"source": map[string]any{
-				"type":       "base64",
-				"media_type": img.MimeType,
-				"data":       img.DataB64,
-			},
-		})
-	}
-	if len(blocks) > 0 {
-		blocks = append(blocks, map[string]any{
-			"type": "text",
-			"text": promptText,
-		})
-		userContent = blocks
-	}
-
-	err = p.send(map[string]any{
-		"type":    "user",
-		"message": map[string]any{"role": "user", "content": userContent},
-	})
+	err = p.send(buildClaudeUserMessage(opts.Prompt, opts.Attachments))
 	if err != nil {
 		dropProc()
 		return nil, fmt.Errorf("claude process: %w", err)
@@ -540,6 +518,11 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 	}
 	defer cancelAllPerms()
 
+	steerCh := opts.SteerCh
+	if opts.isTextOnly() || IsCompactCommand(opts.Prompt) {
+		steerCh = nil
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -547,6 +530,19 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 			partial.Text = partialText()
 			dropProc()
 			return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
+
+		case req, ok := <-steerCh:
+			if !ok {
+				steerCh = nil
+				continue
+			}
+			sendErr := p.send(buildClaudeUserMessage(req.Prompt, req.Attachments))
+			if req.ResultCh != nil {
+				select {
+				case req.ResultCh <- sendErr:
+				default:
+				}
+			}
 
 		case line, ok := <-p.lines:
 			if !ok {
@@ -879,6 +875,33 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				return finish(partial, text, usage, started), nil
 			}
 		}
+	}
+}
+
+func buildClaudeUserMessage(prompt string, attachments []Attachment) map[string]any {
+	promptText := AppendAttachmentContext(prompt, attachments)
+	var userContent any = promptText
+	var blocks []map[string]any
+	for _, img := range readImageAttachments(attachments) {
+		blocks = append(blocks, map[string]any{
+			"type": "image",
+			"source": map[string]any{
+				"type":       "base64",
+				"media_type": img.MimeType,
+				"data":       img.DataB64,
+			},
+		})
+	}
+	if len(blocks) > 0 {
+		blocks = append(blocks, map[string]any{
+			"type": "text",
+			"text": promptText,
+		})
+		userContent = blocks
+	}
+	return map[string]any{
+		"type":    "user",
+		"message": map[string]any{"role": "user", "content": userContent},
 	}
 }
 

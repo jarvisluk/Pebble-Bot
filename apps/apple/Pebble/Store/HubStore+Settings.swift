@@ -141,6 +141,12 @@ extension HubStore {
         settings = try await callAPI("/api/settings", method: "PUT", body: ["sessionContext": sessionContext])
     }
 
+    func setDefaultRunningSendMode(_ mode: String) async throws {
+        let norm = mode == "queue" ? "queue" : "steer"
+        let updated: SettingsData = try await callAPI("/api/settings", method: "PATCH", body: ["defaultRunningSendMode": norm])
+        settings = updated
+    }
+
     @discardableResult
     func loadContextStats(botId: String? = nil, days: Int = 30, limit: Int = 20) async throws -> ContextStatsSummary {
         let trimmedBotId = botId?.trimmingCharacters(in: .whitespacesAndNewlines)

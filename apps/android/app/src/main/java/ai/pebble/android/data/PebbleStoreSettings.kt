@@ -137,6 +137,15 @@ internal suspend fun PebbleStore.saveSessionContextImpl(
     )
 }
 
+internal suspend fun PebbleStore.setDefaultRunningSendModeImpl(mode: String) {
+    val norm = if (mode == "queue") "queue" else "steer"
+    settings = api.call(
+        "/api/settings",
+        method = "PATCH",
+        body = mapOf("defaultRunningSendMode" to norm),
+    )
+}
+
 internal suspend fun PebbleStore.loadContextStatsImpl(
     botId: String? = null,
     days: Int = 30,

@@ -542,16 +542,74 @@ export async function fetchTaskEvents(
 export async function sendToTask(
   taskId: string,
   message: string,
-  mediaIds?: string[]
-): Promise<BotTask> {
-  const body: { message: string; mediaIds?: string[] } = { message };
+  mediaIds?: string[],
+  mode?: 'steer' | 'queue'
+): Promise<BotTask & { appliedMode?: string; queueItemId?: number }> {
+  const body: { message: string; mediaIds?: string[]; mode?: string } = { message };
   if (mediaIds && mediaIds.length > 0) {
     body.mediaIds = mediaIds;
   }
-  return api<BotTask>(`/api/tasks/${encodeURIComponent(taskId)}/send`, {
-    method: 'POST',
-    body,
+  if (mode) {
+    body.mode = mode;
+  }
+  return api<BotTask & { appliedMode?: string; queueItemId?: number }>(
+    `/api/tasks/${encodeURIComponent(taskId)}/send`,
+    {
+      method: 'POST',
+      body,
+    }
+  );
+}
+
+export async function deleteBotQueueItem(botId: string, itemId: number): Promise<void> {
+  await api(`/api/bots/${encodeURIComponent(botId)}/queue/${itemId}`, { method: 'DELETE' });
+}
+
+export async function updateBotQueueItem(botId: string, itemId: number, text: string): Promise<void> {
+  await api(`/api/bots/${encodeURIComponent(botId)}/queue/${itemId}`, {
+    method: 'PATCH',
+    body: { text },
   });
+}
+
+export async function steerBotQueueItem(
+  botId: string,
+  itemId: number
+): Promise<{ appliedMode?: string; queueItemId?: number; messageId?: string }> {
+  return api(`/api/bots/${encodeURIComponent(botId)}/queue/${itemId}/steer`, { method: 'POST' });
+}
+
+export async function resumeBotQueue(botId: string): Promise<void> {
+  await api(`/api/bots/${encodeURIComponent(botId)}/queue/resume`, { method: 'POST' });
+}
+
+export async function deleteTaskQueueItem(taskId: string, itemId: number): Promise<BotTask> {
+  return api<BotTask>(`/api/tasks/${encodeURIComponent(taskId)}/queue/${itemId}`, { method: 'DELETE' });
+}
+
+export async function updateTaskQueueItem(
+  taskId: string,
+  itemId: number,
+  text: string
+): Promise<{ task: BotTask }> {
+  return api<{ task: BotTask }>(`/api/tasks/${encodeURIComponent(taskId)}/queue/${itemId}`, {
+    method: 'PATCH',
+    body: { text },
+  });
+}
+
+export async function steerTaskQueueItem(
+  taskId: string,
+  itemId: number
+): Promise<BotTask & { appliedMode?: string }> {
+  return api<BotTask & { appliedMode?: string }>(
+    `/api/tasks/${encodeURIComponent(taskId)}/queue/${itemId}/steer`,
+    { method: 'POST' }
+  );
+}
+
+export async function resumeTaskQueue(taskId: string): Promise<BotTask> {
+  return api<BotTask>(`/api/tasks/${encodeURIComponent(taskId)}/queue/resume`, { method: 'POST' });
 }
 
 export async function updateTask(

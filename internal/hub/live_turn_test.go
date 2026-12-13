@@ -891,19 +891,19 @@ func TestQueuedSameSessionTurnReassignedAndBroadcast(t *testing.T) {
 	}
 
 	evts := drainEvents(ch, 200*time.Millisecond)
-	var sawUpdated bool
+	var sawTurn2 bool
 	for _, ev := range evts {
-		if ev.Type != "message_updated" {
+		if ev.Type != "message_updated" && ev.Type != "message" {
 			continue
 		}
 		var m state.ChatMessage
 		if json.Unmarshal(mustJSON(ev.Payload), &m) == nil && m.ID == secondUser.ID && m.Turn == 2 {
-			sawUpdated = true
+			sawTurn2 = true
 			break
 		}
 	}
-	if !sawUpdated {
-		t.Fatalf("expected message_updated SSE for reassigned queued user prompt %s turn=2", secondUser.ID)
+	if !sawTurn2 {
+		t.Fatalf("expected message or message_updated SSE for queued user prompt %s turn=2", secondUser.ID)
 	}
 }
 

@@ -746,12 +746,25 @@ func TestSendAndSendAsyncNoOrphanUserMessageOnEnqueueFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(msgs) != botLaneQueueCap+1 {
-		t.Fatalf("persisted user messages = %d, want %d (orphan message leaked!)", len(msgs), botLaneQueueCap+1)
+	if len(msgs) != 1 {
+		t.Fatalf("persisted user messages while busy = %d, want 1 (queued messages stay in delivery queue until dequeued)", len(msgs))
 	}
 	for _, m := range msgs {
 		if m.Text == "orphan-send-timeout" {
 			t.Fatalf("found orphaned user message from cancelled Send: %+v", m)
+		}
+	}
+	statuses, err := h.Status("a")
+	if err != nil || len(statuses) != 1 {
+		t.Fatalf("expected bot status for a, got %v err=%v", statuses, err)
+	}
+	st := statuses[0]
+	if st.Queued != botLaneQueueCap || len(st.QueuedItems) != botLaneQueueCap {
+		t.Fatalf("queued=%d items=%d, want %d", st.Queued, len(st.QueuedItems), botLaneQueueCap)
+	}
+	for _, q := range st.QueuedItems {
+		if q.Text == "orphan-send-timeout" {
+			t.Fatalf("found orphaned queued item from cancelled Send: %+v", q)
 		}
 	}
 

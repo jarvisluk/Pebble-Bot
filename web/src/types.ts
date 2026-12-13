@@ -172,6 +172,19 @@ export interface BotLiveTurn {
   plan?: BotLiveTurnPlan;
 }
 
+export type RunningSendMode = 'steer' | 'queue';
+export type AppliedDeliveryMode = 'started' | 'steered' | 'queued' | 'queued_front';
+
+export interface QueuedItem {
+  id: number;
+  text: string;
+  mode: 'queue' | 'queued_front' | string;
+  priority: number;
+  source?: string;
+  createdAt?: string;
+  mediaCount?: number;
+}
+
 export interface BotStatus {
   id: string;
   name: string;
@@ -184,7 +197,10 @@ export interface BotStatus {
   workspace?: string;
   busy?: boolean;
   compacting?: boolean;
+  supportsSteer?: boolean;
   queued?: number;
+  queueHeld?: boolean;
+  queuedItems?: QueuedItem[];
   privateSessions?: boolean;
   desktopTarget?: string;
   projectTarget?: string;
@@ -431,6 +447,7 @@ export interface SettingsData {
   defaultHarness?: string;
   defaultModel?: string;
   defaultPermissionMode?: PermissionMode;
+  defaultRunningSendMode?: RunningSendMode;
   defaultModels?: Record<string, string>;
   sharedUserMd?: string;
   memory?: MemoryConfig;
@@ -1129,6 +1146,10 @@ export interface BotTask {
   startedAt?: string;
   finishedAt?: string;
   injectedAt?: string;
+  supportsSteer?: boolean;
+  queued?: number;
+  queueHeld?: boolean;
+  queuedItems?: QueuedItem[];
 }
 
 export type BotTaskEventType =

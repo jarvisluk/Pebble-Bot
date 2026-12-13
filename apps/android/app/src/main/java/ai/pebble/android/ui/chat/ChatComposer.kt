@@ -57,6 +57,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -107,6 +108,19 @@ import ai.pebble.android.ui.theme.PebbleDimens
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.scaledIconDp
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import ai.pebble.android.data.QueuedItem
 import ai.pebble.android.ui.theme.TagPill
 import ai.pebble.android.ui.theme.bottomFadeScrim
 
@@ -134,11 +148,20 @@ internal fun BoxScope.ChatComposer(
     onPickPhotos: () -> Unit,
     onPickFiles: () -> Unit,
     onInterrupt: () -> Unit,
-    onSubmit: () -> Unit,
-    @Suppress("UNUSED_PARAMETER") onError: (String) -> Unit,
+    onSubmit: (String?) -> Unit,
+    onError: (String) -> Unit,
     topDock: (@Composable () -> Unit)? = null,
     placeholderOverride: String? = null,
     openSettingsTrigger: Int = 0,
+    running: Boolean = bot?.isBusy == true || bot?.compacting == true,
+    supportsSteer: Boolean = bot?.supportsSteer == true,
+    queueHeld: Boolean = bot?.queueHeld == true,
+    queuedCount: Int = (bot?.queued ?: 0).coerceAtLeast(0),
+    queuedItems: List<QueuedItem> = bot?.queuedItems.orEmpty(),
+    onResumeQueue: (suspend () -> Unit)? = null,
+    onSteerQueueItem: (suspend (Long) -> Unit)? = null,
+    onEditQueueItem: (suspend (Long, String) -> Unit)? = null,
+    onDeleteQueueItem: (suspend (Long) -> Unit)? = null,
     onCustomUpdateRuntime: (suspend (Map<String, Any?>) -> Unit)? = null,
     onPasteUris: ((List<Uri>) -> Unit)? = null,
     showContextRing: Boolean = true,
@@ -146,9 +169,24 @@ internal fun BoxScope.ChatComposer(
 ) {
     val p = LocalPalette.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var attachMenuOpen by remember(botId) { mutableStateOf(false) }
     var canPasteClipboard by remember(botId) { mutableStateOf(false) }
     var chatSettingsOpen by remember(botId) { mutableStateOf(false) }
+    var sendModeMenuOpen by remember(botId) { mutableStateOf(false) }
+    var stopGuardActive by remember(botId) { mutableStateOf(false) }
+    var prevShowStop by remember(botId) { mutableStateOf(showStop) }
+
+    LaunchedEffect(showStop) {
+        if (showStop && !prevShowStop) {
+            stopGuardActive = true
+            delay(500)
+            stopGuardActive = false
+        } else if (!showStop) {
+            stopGuardActive = false
+        }
+        prevShowStop = showStop
+    }
 
     LaunchedEffect(openSettingsTrigger) {
         if (openSettingsTrigger > 0) {
@@ -373,33 +411,35 @@ internal fun BoxScope.ChatComposer(
             ) {
                 topDock?.invoke()
 
-                val queuedCount = if (showContextRing) (bot?.queued ?: 0).coerceAtLeast(0) else 0
+                val effectiveResume: (suspend () -> Unit) = onResumeQueue ?: { store.resumeBotQueue(botId) }
+                val effectiveSteerItem: (suspend (Long) -> Unit) = onSteerQueueItem ?: { itemId ->
+                    store.steerBotQueueItem(botId, itemId)
+                }
+                val effectiveEditItem: (suspend (Long, String) -> Unit) = onEditQueueItem ?: { itemId, text ->
+                    store.updateBotQueueItem(botId, itemId, text)
+                }
+                val effectiveDeleteItem: (suspend (Long) -> Unit) = onDeleteQueueItem ?: { itemId ->
+                    store.deleteBotQueueItem(botId, itemId)
+                }
                 AnimatedVisibility(
-                    visible = queuedCount > 0,
+                    visible = queuedItems.isNotEmpty() || queuedCount > 0 || queueHeld,
                     enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
                     exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Surface(
-                            color = p.s1,
-                            shape = CircleShape,
-                            modifier = Modifier.testTag("chat.composer.queuedPill"),
-                        ) {
-                            Text(
-                                text = store.t("botQueuedCount", mapOf("n" to queuedCount)),
-                                color = p.text2,
-                                fontSize = PebbleFont.caption,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
-                        }
-                    }
+                    QueuedTray(
+                        store = store,
+                        items = queuedItems,
+                        queuedCount = queuedCount,
+                        queueHeld = queueHeld,
+                        running = running,
+                        supportsSteer = supportsSteer,
+                        pal = pal,
+                        onResume = effectiveResume,
+                        onSteerItem = effectiveSteerItem,
+                        onEditItem = effectiveEditItem,
+                        onDeleteItem = effectiveDeleteItem,
+                        onError = onError,
+                    )
                 }
 
                 AnimatedVisibility(
@@ -516,6 +556,13 @@ internal fun BoxScope.ChatComposer(
                     }
                 }
 
+            val defaultRunningMode = if (store.settings?.defaultRunningSendMode == "queue") "queue" else "steer"
+            val isSlashDraft = input.trimStart().startsWith("/")
+            val runningWithContent = running && hasContent
+            val effectiveRunningMode = if (isSlashDraft) "queue" else defaultRunningMode
+            val canFlipMode = runningWithContent && !isSlashDraft
+            val showResume = !running && queueHeld && !hasContent && (queuedItems.isNotEmpty() || queuedCount > 0)
+
             val floatBg = if (inDesktopSidebar) p.s1 else if (p.dark) p.card else Color.White
             val cardTapInteraction = remember { MutableInteractionSource() }
             Surface(
@@ -568,6 +615,45 @@ internal fun BoxScope.ChatComposer(
                             .fillMaxWidth()
                             .focusRequester(inputFocus)
                             .contentReceiver(receiveContentListener)
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown &&
+                                    (ev.key == Key.Enter || ev.key == Key.NumPadEnter) &&
+                                    !ev.isShiftPressed &&
+                                    !showSlashAC &&
+                                    !showMentionAC
+                                ) {
+                                    val altMod = ev.isCtrlPressed || ev.isMetaPressed
+                                    when {
+                                        showStop -> {
+                                            if (!stopGuardActive) onInterrupt()
+                                            true
+                                        }
+                                        showResume -> {
+                                            scope.launch {
+                                                runCatching { effectiveResume() }
+                                                    .onFailure { onError(it.message ?: store.t("sendFailed")) }
+                                            }
+                                            true
+                                        }
+                                        hasContent && !hasUploading && !sending -> {
+                                            if (runningWithContent) {
+                                                val mode = when {
+                                                    isSlashDraft -> "queue"
+                                                    altMod -> if (defaultRunningMode == "steer") "queue" else "steer"
+                                                    else -> defaultRunningMode
+                                                }
+                                                onSubmit(mode)
+                                            } else {
+                                                onSubmit(null)
+                                            }
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                } else {
+                                    false
+                                }
+                            }
                             .testTag("chat.composer.input"),
                     )
 
@@ -705,39 +791,121 @@ internal fun BoxScope.ChatComposer(
                             }
                         }
 
-                        val sendEnabled = showStop || (hasContent && !hasUploading && !sending)
+                        val sendEnabled = if (showStop) !stopGuardActive else (showResume || (hasContent && !hasUploading && !sending))
                         val btnBg = when {
                             showStop -> p.danger
+                            runningWithContent && effectiveRunningMode == "queue" -> p.s2
                             sendEnabled -> pal.accent
                             else -> p.s2
                         }
                         val btnFg = when {
                             showStop -> Color.White
+                            runningWithContent && effectiveRunningMode == "queue" -> p.text
                             sendEnabled -> pal.onAccent
                             else -> p.mute
                         }
-                        FilledIconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(
-                                    if (showStop) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove,
+                        val sendIcon = when {
+                            showStop -> PebbleIcons.Stop
+                            showResume -> PebbleIcons.PlayArrow
+                            runningWithContent && effectiveRunningMode == "queue" -> PebbleIcons.Schedule
+                            else -> PebbleIcons.ArrowUpward
+                        }
+                        val sendDesc = when {
+                            showStop -> store.t("stopOutput")
+                            showResume -> store.t("sendResume")
+                            runningWithContent && effectiveRunningMode == "queue" -> store.t("sendQueue")
+                            runningWithContent -> store.t(if (supportsSteer) "sendSteer" else "sendSteerQueuedFront")
+                            else -> store.t("sendMsg")
+                        }
+                        Box {
+                            FilledIconButton(
+                                onClick = {
+                                    if (sendModeMenuOpen) {
+                                        sendModeMenuOpen = false
+                                        return@FilledIconButton
+                                    }
+                                    haptic.performHapticFeedback(
+                                        if (showStop) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove,
+                                    )
+                                    when {
+                                        showStop -> if (!stopGuardActive) onInterrupt()
+                                        showResume -> scope.launch {
+                                            runCatching { (onResumeQueue ?: { store.resumeBotQueue(botId) })() }
+                                                .onFailure { onError(it.message ?: store.t("sendFailed")) }
+                                        }
+                                        runningWithContent -> onSubmit(effectiveRunningMode)
+                                        else -> onSubmit(null)
+                                    }
+                                },
+                                enabled = sendEnabled,
+                                shape = CircleShape,
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = btnBg,
+                                    contentColor = btnFg,
+                                    disabledContainerColor = btnBg,
+                                    disabledContentColor = btnFg,
+                                ),
+                                modifier = Modifier
+                                    .testTag("chat.composer.send")
+                                    .pointerInput(canFlipMode) {
+                                        if (!canFlipMode) return@pointerInput
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val down = awaitPointerEvent(PointerEventPass.Initial)
+                                                if (down.changes.any { it.pressed }) {
+                                                    val longPress = withTimeoutOrNull(420L) {
+                                                        while (true) {
+                                                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                                            if (ev.changes.all { !it.pressed }) break
+                                                        }
+                                                    }
+                                                    if (longPress == null) {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        sendModeMenuOpen = true
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    },
+                            ) {
+                                Icon(
+                                    painter = painterResource(sendIcon),
+                                    contentDescription = sendDesc,
+                                    modifier = Modifier.size(scaledIconDp(if (showStop) 16.dp else 20.dp)),
                                 )
-                                if (showStop) onInterrupt() else onSubmit()
-                            },
-                            enabled = sendEnabled,
-                            shape = CircleShape,
-                            colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = btnBg,
-                                contentColor = btnFg,
-                                disabledContainerColor = btnBg,
-                                disabledContentColor = btnFg,
-                            ),
-                            modifier = Modifier.testTag("chat.composer.send"),
-                        ) {
-                            Icon(
-                                painter = painterResource(if (showStop) PebbleIcons.Stop else PebbleIcons.ArrowUpward),
-                                contentDescription = store.t(if (showStop) "stopOutput" else "sendMsg"),
-                                modifier = Modifier.size(scaledIconDp(if (showStop) 16.dp else 20.dp)),
-                            )
+                            }
+                            DropdownMenu(
+                                expanded = sendModeMenuOpen && canFlipMode,
+                                onDismissRequest = { sendModeMenuOpen = false },
+                                containerColor = p.card,
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            store.t(if (supportsSteer) "sendSteer" else "sendSteerQueuedFront"),
+                                            color = p.text,
+                                            fontSize = PebbleFont.body,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(painterResource(PebbleIcons.ArrowUpward), contentDescription = null, tint = p.text2)
+                                    },
+                                    onClick = {
+                                        sendModeMenuOpen = false
+                                        onSubmit("steer")
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(store.t("sendQueue"), color = p.text, fontSize = PebbleFont.body) },
+                                    leadingIcon = {
+                                        Icon(painterResource(PebbleIcons.Schedule), contentDescription = null, tint = p.text2)
+                                    },
+                                    onClick = {
+                                        sendModeMenuOpen = false
+                                        onSubmit("queue")
+                                    },
+                                )
+                            }
                         }
                     }
                 }

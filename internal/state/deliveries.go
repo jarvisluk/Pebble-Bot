@@ -15,6 +15,14 @@ const (
 	DeliveryStatusInFlight = "in_flight"
 	DeliveryStatusAcked    = "acked"
 	DeliveryStatusDead     = "dead"
+
+	DeliveryPriorityFront       = 10
+	DeliveryPriorityUser        = 20
+	DeliveryPriorityAgent       = 30
+	DeliveryPriorityMaintenance = 40
+
+	DeliveryModeQueue       = "queue"
+	DeliveryModeQueuedFront = "queued_front"
 )
 
 type AgentDelivery struct {
@@ -26,13 +34,27 @@ type AgentDelivery struct {
 	PayloadJSON string `json:"payloadJson,omitempty"`
 	Status      string `json:"status"`
 	DispatchSeq int64  `json:"dispatchSeq,omitempty"`
+	Priority    int    `json:"priority,omitempty"`
+	Mode        string `json:"mode,omitempty"`
 	CreatedAt   string `json:"createdAt"`
 	UpdatedAt   string `json:"updatedAt,omitempty"`
 }
 
+type QueuedItem struct {
+	ID        int64          `json:"id"`
+	Text      string         `json:"text"`
+	Preview   string         `json:"preview"`
+	Source    string         `json:"source,omitempty"`
+	FromBotID string         `json:"fromBotId,omitempty"`
+	Mode      string         `json:"mode"`
+	Priority  int            `json:"priority,omitempty"`
+	Media     []MessageMedia `json:"media,omitempty"`
+	CreatedAt string         `json:"createdAt"`
+}
+
 const agentDeliverySelectCols = `
   id, target_kind, target_id, source, board_seq, payload_json,
-  status, dispatch_seq, created_at, updated_at
+  status, dispatch_seq, priority, mode, created_at, updated_at
 `
 
 func scanAgentDelivery(scanner interface{ Scan(...any) error }) (AgentDelivery, error) {
@@ -46,6 +68,8 @@ func scanAgentDelivery(scanner interface{ Scan(...any) error }) (AgentDelivery, 
 		&d.PayloadJSON,
 		&d.Status,
 		&d.DispatchSeq,
+		&d.Priority,
+		&d.Mode,
 		&d.CreatedAt,
 		&d.UpdatedAt,
 	)
@@ -87,6 +111,18 @@ func normalizeAgentDelivery(d AgentDelivery) (AgentDelivery, error) {
 	if d.DispatchSeq < 0 {
 		d.DispatchSeq = 0
 	}
+	if d.Priority <= 0 {
+		d.Priority = DeliveryPriorityUser
+	}
+	d.Mode = strings.ToLower(strings.TrimSpace(d.Mode))
+	if d.Mode == "" {
+		d.Mode = DeliveryModeQueue
+	}
+	switch d.Mode {
+	case DeliveryModeQueue, DeliveryModeQueuedFront:
+	default:
+		d.Mode = DeliveryModeQueue
+	}
 	if strings.TrimSpace(d.CreatedAt) == "" {
 		d.CreatedAt = formatFixedUTC(time.Now())
 	} else {
@@ -111,11 +147,11 @@ func (s *Store) EnqueueAgentDelivery(d AgentDelivery) (AgentDelivery, error) {
 	res, err := s.db.Exec(`
 		INSERT INTO agent_deliveries(
 			target_kind, target_id, source, board_seq, payload_json,
-			status, dispatch_seq, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			status, dispatch_seq, priority, mode, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		d.TargetKind, d.TargetID, d.Source, d.BoardSeq, d.PayloadJSON,
-		d.Status, d.DispatchSeq, d.CreatedAt, d.UpdatedAt,
+		d.Status, d.DispatchSeq, d.Priority, d.Mode, d.CreatedAt, d.UpdatedAt,
 	)
 	if err != nil {
 		return AgentDelivery{}, err
@@ -151,7 +187,7 @@ func (s *Store) ClaimPendingDeliveries(targetKind, targetID string, dispatchSeq 
 		SELECT `+agentDeliverySelectCols+`
 		FROM agent_deliveries
 		WHERE target_kind = ? AND target_id = ? AND status = 'pending'
-		ORDER BY id ASC
+		ORDER BY priority ASC, id ASC
 		LIMIT ?
 	`, targetKind, targetID, limit)
 	if err != nil {
@@ -290,7 +326,7 @@ func (s *Store) ListPendingDeliveries(targetKind, targetID string, limit int) ([
 		SELECT `+agentDeliverySelectCols+`
 		FROM agent_deliveries
 		WHERE target_kind = ? AND target_id = ? AND status = 'pending'
-		ORDER BY id ASC
+		ORDER BY priority ASC, id ASC
 		LIMIT ?
 	`, targetKind, targetID, limit)
 	if err != nil {
@@ -354,4 +390,208 @@ func (s *Store) RecoverInFlightDeliveries() (int64, error) {
 		return 0, err
 	}
 	return deadN + resetN, nil
+}
+
+func (s *Store) GetPendingDelivery(targetKind, targetID string, id int64) (AgentDelivery, bool, error) {
+	if s == nil || s.reader() == nil {
+		return AgentDelivery{}, false, nil
+	}
+	targetKind = strings.ToLower(strings.TrimSpace(targetKind))
+	targetID = strings.TrimSpace(targetID)
+	if targetKind == "" || targetID == "" || id <= 0 {
+		return AgentDelivery{}, false, nil
+	}
+	row := s.reader().QueryRow(`
+		SELECT `+agentDeliverySelectCols+`
+		FROM agent_deliveries
+		WHERE id = ? AND target_kind = ? AND target_id = ? AND status = 'pending'
+	`, id, targetKind, targetID)
+	d, err := scanAgentDelivery(row)
+	if err != nil {
+		if strings.Contains(err.Error(), "no rows") {
+			return AgentDelivery{}, false, nil
+		}
+		return AgentDelivery{}, false, err
+	}
+	return d, true, nil
+}
+
+func (s *Store) DeletePendingDelivery(targetKind, targetID string, id int64) (AgentDelivery, bool, error) {
+	if s == nil || s.db == nil {
+		return AgentDelivery{}, false, errors.New("state store unavailable")
+	}
+	targetKind = strings.ToLower(strings.TrimSpace(targetKind))
+	targetID = strings.TrimSpace(targetID)
+	if targetKind == "" || targetID == "" || id <= 0 {
+		return AgentDelivery{}, false, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return AgentDelivery{}, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	row := tx.QueryRow(`
+		SELECT `+agentDeliverySelectCols+`
+		FROM agent_deliveries
+		WHERE id = ? AND target_kind = ? AND target_id = ? AND status = 'pending'
+	`, id, targetKind, targetID)
+	d, scanErr := scanAgentDelivery(row)
+	if scanErr != nil {
+		if strings.Contains(scanErr.Error(), "no rows") {
+			return AgentDelivery{}, false, nil
+		}
+		return AgentDelivery{}, false, scanErr
+	}
+	now := formatFixedUTC(time.Now())
+	res, err := tx.Exec(`
+		UPDATE agent_deliveries
+		SET status = 'dead', updated_at = ?
+		WHERE id = ? AND target_kind = ? AND target_id = ? AND status = 'pending'
+	`, now, id, targetKind, targetID)
+	if err != nil {
+		return AgentDelivery{}, false, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return AgentDelivery{}, false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return AgentDelivery{}, false, err
+	}
+	d.Status = DeliveryStatusDead
+	d.UpdatedAt = now
+	return d, true, nil
+}
+
+func (s *Store) UpdatePendingDeliveryPayload(targetKind, targetID string, id int64, payloadJSON string) (AgentDelivery, bool, error) {
+	if s == nil || s.db == nil {
+		return AgentDelivery{}, false, errors.New("state store unavailable")
+	}
+	targetKind = strings.ToLower(strings.TrimSpace(targetKind))
+	targetID = strings.TrimSpace(targetID)
+	if targetKind == "" || targetID == "" || id <= 0 {
+		return AgentDelivery{}, false, nil
+	}
+	now := formatFixedUTC(time.Now())
+	res, err := s.db.Exec(`
+		UPDATE agent_deliveries
+		SET payload_json = ?, updated_at = ?
+		WHERE id = ? AND target_kind = ? AND target_id = ? AND status = 'pending'
+	`, payloadJSON, now, id, targetKind, targetID)
+	if err != nil {
+		return AgentDelivery{}, false, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return AgentDelivery{}, false, nil
+	}
+	return s.GetPendingDelivery(targetKind, targetID, id)
+}
+
+func (s *Store) PromotePendingDelivery(targetKind, targetID string, id int64, priority int, mode string) (AgentDelivery, bool, error) {
+	if s == nil || s.db == nil {
+		return AgentDelivery{}, false, errors.New("state store unavailable")
+	}
+	targetKind = strings.ToLower(strings.TrimSpace(targetKind))
+	targetID = strings.TrimSpace(targetID)
+	if targetKind == "" || targetID == "" || id <= 0 {
+		return AgentDelivery{}, false, nil
+	}
+	if priority <= 0 {
+		priority = DeliveryPriorityFront
+	}
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode == "" {
+		mode = DeliveryModeQueuedFront
+	}
+	now := formatFixedUTC(time.Now())
+	res, err := s.db.Exec(`
+		UPDATE agent_deliveries
+		SET priority = ?, mode = ?, updated_at = ?
+		WHERE id = ? AND target_kind = ? AND target_id = ? AND status = 'pending'
+	`, priority, mode, now, id, targetKind, targetID)
+	if err != nil {
+		return AgentDelivery{}, false, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return AgentDelivery{}, false, nil
+	}
+	return s.GetPendingDelivery(targetKind, targetID, id)
+}
+
+func (s *Store) CountPendingDeliveries(targetKind, targetID string) (int, error) {
+	if s == nil || s.reader() == nil {
+		return 0, nil
+	}
+	targetKind = strings.ToLower(strings.TrimSpace(targetKind))
+	targetID = strings.TrimSpace(targetID)
+	if targetKind == "" || targetID == "" {
+		return 0, nil
+	}
+	var n int
+	err := s.reader().QueryRow(`
+		SELECT COUNT(1)
+		FROM agent_deliveries
+		WHERE target_kind = ? AND target_id = ? AND status = 'pending'
+	`, targetKind, targetID).Scan(&n)
+	return n, err
+}
+
+func (s *Store) AckDeliveryByID(id int64) error {
+	if s == nil || s.db == nil || id <= 0 {
+		return nil
+	}
+	now := formatFixedUTC(time.Now())
+	_, err := s.db.Exec(`
+		UPDATE agent_deliveries
+		SET status = 'acked', updated_at = ?
+		WHERE id = ? AND status IN ('pending', 'in_flight')
+	`, now, id)
+	return err
+}
+
+func (s *Store) ReleaseDeliveryByID(id int64) error {
+	if s == nil || s.db == nil || id <= 0 {
+		return nil
+	}
+	now := formatFixedUTC(time.Now())
+	_, err := s.db.Exec(`
+		UPDATE agent_deliveries
+		SET status = 'pending', dispatch_seq = 0, updated_at = ?
+		WHERE id = ? AND status = 'in_flight'
+	`, now, id)
+	return err
+}
+
+func (s *Store) ClaimDeliveryByID(targetKind, targetID string, id, dispatchSeq int64) (AgentDelivery, bool, error) {
+	if s == nil || s.db == nil || id <= 0 {
+		return AgentDelivery{}, false, nil
+	}
+	targetKind = strings.ToLower(strings.TrimSpace(targetKind))
+	targetID = strings.TrimSpace(targetID)
+	now := formatFixedUTC(time.Now())
+	res, err := s.db.Exec(`
+		UPDATE agent_deliveries
+		SET status = 'in_flight', dispatch_seq = ?, updated_at = ?
+		WHERE id = ? AND target_kind = ? AND target_id = ? AND status = 'pending'
+	`, dispatchSeq, now, id, targetKind, targetID)
+	if err != nil {
+		return AgentDelivery{}, false, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return AgentDelivery{}, false, nil
+	}
+	row := s.db.QueryRow(`
+		SELECT `+agentDeliverySelectCols+`
+		FROM agent_deliveries
+		WHERE id = ?
+	`, id)
+	d, err := scanAgentDelivery(row)
+	if err != nil {
+		return AgentDelivery{}, false, err
+	}
+	return d, true, nil
 }

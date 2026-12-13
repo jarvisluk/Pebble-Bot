@@ -30,6 +30,7 @@ type HarnessInfo struct {
 	Permissions            harness.PermissionCapabilities  `json:"permissions"`
 	PermissionCapabilities *harness.PermissionCapabilities `json:"permissionCapabilities,omitempty"`
 	SupportsCompact        bool                            `json:"supportsCompact"`
+	SupportsSteer          bool                            `json:"supportsSteer"`
 	Install                harness.HarnessInstallInfo      `json:"install"`
 }
 
@@ -114,6 +115,7 @@ func (h *Hub) Harnesses(ctx context.Context) []HarnessInfo {
 			Permissions:            caps,
 			PermissionCapabilities: &capsCopy,
 			SupportsCompact:        harness.SupportsCompact(r),
+			SupportsSteer:          harness.SupportsSteer(r),
 			Install:                meta,
 		})
 	}

@@ -326,7 +326,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
         timelineItems,
         liveTurn!.sessionId,
         liveTurn!.turn,
-        queuedCount,
+        0,
         liveTurn!.startedAt ?? 0
       )
     : hasInlineDeparting
@@ -334,17 +334,10 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
           timelineItems,
           departingInterim!.sessionId,
           departingInterim!.turn,
-          queuedCount,
+          0,
           departingInterim!.startedAt ?? 0
         )
-      : hasInlineFallbackBusy && queuedCount > 0
-        ? findLiveTurnInsertIndex(
-            timelineItems,
-            activeBot?.session?.sessionId,
-            (activeBot?.session?.turnCount ?? 0) + 1,
-            queuedCount
-          )
-        : timelineItems.length;
+      : timelineItems.length;
 
   const liveTurnEl = hasInlineLive ? (
     <LiveTurnCard

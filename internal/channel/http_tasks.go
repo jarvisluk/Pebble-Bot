@@ -223,6 +223,7 @@ func (s *HTTPServer) handleSendToTask(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Message  string   `json:"message"`
 		MediaIDs []string `json:"mediaIds"`
+		Mode     string   `json:"mode,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
@@ -237,8 +238,9 @@ func (s *HTTPServer) handleSendToTask(w http.ResponseWriter, r *http.Request) {
 			ctx = hub.WithCallerTaskID(ctx, p.TaskID)
 		}
 	}
-	task, err := s.hub.SendToTaskWithOptions(ctx, taskID, body.Message, hub.TaskSendOptions{
+	task, receipt, err := s.hub.SendToTaskWithReceipt(ctx, taskID, body.Message, hub.TaskSendOptions{
 		MediaIDs: body.MediaIDs,
+		Mode:     body.Mode,
 	})
 	if err != nil {
 		if errors.Is(err, state.ErrTaskNotFound) {
@@ -249,6 +251,128 @@ func (s *HTTPServer) handleSendToTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.hub.HydrateTaskPlacement(task)
+	writeJSON(w, http.StatusOK, struct {
+		*state.BotTask
+		AppliedMode string `json:"appliedMode,omitempty"`
+		QueueItemID int64  `json:"queueItemId,omitempty"`
+	}{
+		BotTask:     task,
+		AppliedMode: receipt.AppliedMode,
+		QueueItemID: receipt.QueueItemID,
+	})
+}
+
+func (s *HTTPServer) handleTaskQueueDelete(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	taskID := r.PathValue("taskId")
+	if !s.ensureTaskOwned(w, r, taskID) {
+		return
+	}
+	itemID, err := strconv.ParseInt(r.PathValue("itemId"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid queue item id"})
+		return
+	}
+	task, err := s.hub.DeleteTaskQueueItem(taskID, itemID)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, state.ErrTaskNotFound) || errors.Is(err, hub.ErrQueueItemNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, task)
+}
+
+func (s *HTTPServer) handleTaskQueueUpdate(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	taskID := r.PathValue("taskId")
+	if !s.ensureTaskOwned(w, r, taskID) {
+		return
+	}
+	itemID, err := strconv.ParseInt(r.PathValue("itemId"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid queue item id"})
+		return
+	}
+	var body struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	task, item, err := s.hub.UpdateTaskQueueItem(taskID, itemID, body.Text)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, state.ErrTaskNotFound) || errors.Is(err, hub.ErrQueueItemNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"task": task, "item": item})
+}
+
+func (s *HTTPServer) handleTaskQueueSteer(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	taskID := r.PathValue("taskId")
+	if !s.ensureTaskOwned(w, r, taskID) {
+		return
+	}
+	itemID, err := strconv.ParseInt(r.PathValue("itemId"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid queue item id"})
+		return
+	}
+	task, receipt, err := s.hub.SteerTaskQueueItem(r.Context(), taskID, itemID)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, state.ErrTaskNotFound) || errors.Is(err, hub.ErrQueueItemNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		*state.BotTask
+		AppliedMode string `json:"appliedMode,omitempty"`
+		QueueItemID int64  `json:"queueItemId,omitempty"`
+	}{
+		BotTask:     task,
+		AppliedMode: receipt.AppliedMode,
+		QueueItemID: receipt.QueueItemID,
+	})
+}
+
+func (s *HTTPServer) handleTaskQueueResume(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	taskID := r.PathValue("taskId")
+	if !s.ensureTaskOwned(w, r, taskID) {
+		return
+	}
+	task, err := s.hub.ResumeTaskQueue(r.Context(), taskID)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, state.ErrTaskNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, task)
 }
 
