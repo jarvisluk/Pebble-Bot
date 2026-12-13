@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -523,5 +524,127 @@ func TestRoutineHarnessAndModelOverrideExecution(t *testing.T) {
 	stored, err := h.ListRoutineRuns("ops", "alt-default", 5)
 	if err != nil || len(stored) != 1 || stored[0].Harness != "rtalt" || stored[0].Model != "rtalt-def" {
 		t.Fatalf("expected persisted RoutineRun harness/model, got %+v err=%v", stored, err)
+	}
+}
+
+type testACPRoutineRunner struct {
+	*harness.ACPHarness
+}
+
+func TestSchedulerACPRoutineDropsIntermediateWaitingProse(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "workspaces", "amber")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeACP := filepath.Join(tmp, "fake-acp.sh")
+	sh := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"acp-rt-1"}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-rt-1","update":{"sessionUpdate":"tool_call","toolCallId":"c1","title":"eagle_pos.py","status":"in_progress"}}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-rt-1","update":{"sessionUpdate":"agent_message_chunk","messageId":"step-2","content":{"type":"text","text":"Waiting for eagle_pos.py to finish."}}}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-rt-1","update":{"sessionUpdate":"tool_call","toolCallId":"c2","title":"eagle_say.py","status":"in_progress"}}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-rt-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"c2","title":"eagle_say.py","status":"completed"}}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-rt-1","update":{"sessionUpdate":"agent_message_chunk","messageId":"step-4","content":{"type":"text","text":"Waiting for eagle_say.py to finish."}}}}\n'
+      if printf '%s' "$line" | grep -q "silent-mode"; then
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-rt-1","update":{"sessionUpdate":"agent_message_chunk","messageId":"step-6","content":{"type":"text","text":"\\n\\nNO_REPLY"}}}}\n'
+      else
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-rt-1","update":{"sessionUpdate":"agent_message_chunk","messageId":"step-6","content":{"type":"text","text":"\\n\\n12-13 14:00 Daily Report\\nPosition unchanged."}}}}\n'
+      fi
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeACP, []byte(sh), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(&testACPRoutineRunner{
+		ACPHarness: harness.NewACPHarness(harness.ACPOptions{
+			Kind:     "acp-rt",
+			Label:    "ACP RT",
+			Binaries: []string{fakeACP},
+		}),
+	})
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots: []config.BotConfig{
+			{ID: "amber", Name: "Amber", Workspace: ws, Harness: "acp-rt", PermissionMode: config.PermissionModeAuto},
+		},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	t.Cleanup(h.Close)
+	s := New(h)
+	h.SetOnSchedulesChanged(s.Sync)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		cancel()
+		s.Wait()
+	}()
+	s.Start(ctx)
+
+	enabled := true
+	if _, err := h.CreateRoutine("amber", config.ScheduleConfig{
+		ID:           "daily-report",
+		Name:         "Daily Report",
+		EveryMinutes: 60,
+		Prompt:       "run scripts",
+		MainDelivery: config.RoutineDeliveryReceipt,
+		Enabled:      &enabled,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.CreateRoutine("amber", config.ScheduleConfig{
+		ID:           "silent-check",
+		Name:         "Silent Check",
+		EveryMinutes: 60,
+		Prompt:       "silent-mode",
+		MainDelivery: config.RoutineDeliveryReceipt,
+		Enabled:      &enabled,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	runReport, err := s.RunNow(ctx, "amber", "daily-report")
+	if err != nil || runReport.Status != "ok" {
+		t.Fatalf("RunNow daily-report failed: res=%+v err=%v", runReport, err)
+	}
+	wantReport := "12-13 14:00 Daily Report\nPosition unchanged."
+	if runReport.Output != wantReport {
+		t.Fatalf("runReport.Output = %q, want %q", runReport.Output, wantReport)
+	}
+
+	runSilent, err := s.RunNow(ctx, "amber", "silent-check")
+	if err != nil || runSilent.Status != "silent" {
+		t.Fatalf("RunNow silent-check = %+v err=%v, want status=silent", runSilent, err)
+	}
+
+	msgs, err := h.Messages("amber", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("expected exactly 1 routine receipt message (silent check omitted), got %d: %+v", len(msgs), msgs)
+	}
+	if msgs[0].From != "routine:Daily Report" || msgs[0].Text != wantReport {
+		t.Fatalf("unexpected routine receipt message: %+v", msgs[0])
 	}
 }

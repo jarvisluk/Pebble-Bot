@@ -142,7 +142,7 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 		Provider:  inferAgyProvider(bot.Model),
 		Model:     strings.TrimSpace(bot.Model),
 	}
-	var textBuf strings.Builder
+	var textTracker stepTextTracker
 	seenToolSteps := make(map[int]bool)
 	sawTool := false
 	resumedWithoutBaseline := strings.TrimSpace(opts.SessionID) != "" &&
@@ -151,13 +151,13 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 	for {
 		select {
 		case <-ctx.Done():
-			partial.Text = strings.TrimSpace(textBuf.String())
+			partial.Text = textTracker.finalText()
 			dropProc()
 			return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 
 		case line, ok := <-p.lines:
 			if !ok {
-				partial.Text = strings.TrimSpace(textBuf.String())
+				partial.Text = textTracker.finalText()
 				dropProc()
 				return partial, fmt.Errorf("agy failed for bot %q: %s", bot.ID, p.exitDetail())
 			}
@@ -182,13 +182,20 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 				switch su.StepType {
 				case "agent_response":
 					if su.TextDelta != "" {
-						textBuf.WriteString(su.TextDelta)
+						stepID := ""
+						if su.StepIndex > 0 {
+							stepID = fmt.Sprintf("step-%d", su.StepIndex)
+						}
+						if textTracker.appendChunk(stepID, su.TextDelta) && opts.OnTextBreak != nil {
+							opts.OnTextBreak()
+						}
 						if opts.OnText != nil {
 							opts.OnText(su.TextDelta)
 						}
 					}
 				case "tool":
 					sawTool = true
+					textTracker.markBoundary()
 					if su.ToolName != "" && !seenToolSteps[su.StepIndex] {
 						seenToolSteps[su.StepIndex] = true
 						if opts.OnToolUse != nil {
@@ -210,13 +217,13 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 					if msg == "" {
 						msg = res.Status
 					}
-					partial.Text = strings.TrimSpace(textBuf.String())
+					partial.Text = textTracker.finalText()
 					dropProc()
 					return partial, fmt.Errorf("agy failed for bot %q: %s", bot.ID, msg)
 				}
 				text := strings.TrimSpace(res.Response)
 				if text == "" {
-					text = strings.TrimSpace(textBuf.String())
+					text = textTracker.finalText()
 				}
 				if m := strings.TrimSpace(res.Model); m != "" {
 					partial.Model = m

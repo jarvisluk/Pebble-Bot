@@ -189,7 +189,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 	baseTotalCached := p.prevTotalCacheRead
 	hasTotalBaseline := p.hasTotalBaseline || opts.SessionID == ""
 	var (
-		textBuf           strings.Builder
+		textTracker       stepTextTracker
 		fallbackMsg       string
 		tools             []string
 		usage             = Usage{InputIncludesCache: true}
@@ -223,10 +223,13 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		case "item/agentMessage/delta":
 			var d struct {
 				ThreadID string `json:"threadId"`
+				ItemID   string `json:"itemId"`
 				Delta    string `json:"delta"`
 			}
 			if json.Unmarshal(msg.Params, &d) == nil && d.Delta != "" && (d.ThreadID == "" || d.ThreadID == p.threadID) {
-				textBuf.WriteString(d.Delta)
+				if textTracker.appendChunk(d.ItemID, d.Delta) && opts.OnTextBreak != nil {
+					opts.OnTextBreak()
+				}
 				if opts.OnText != nil {
 					opts.OnText(d.Delta)
 				}
@@ -288,16 +291,19 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 			if json.Unmarshal(msg.Params, &pld) == nil && pld.Item != nil && (pld.ThreadID == "" || pld.ThreadID == p.threadID) {
 				switch pld.Item.Type {
 				case "commandExecution":
+					textTracker.markBoundary()
 					tools = append(tools, "shell")
 					if opts.OnToolUse != nil {
 						opts.OnToolUse("shell")
 					}
 				case "fileChange":
+					textTracker.markBoundary()
 					tools = append(tools, "file_change")
 					if opts.OnToolUse != nil {
 						opts.OnToolUse("file_change")
 					}
 				case "mcpToolCall":
+					textTracker.markBoundary()
 					name := strings.TrimSpace(pld.Item.Tool)
 					if name == "" {
 						name = "mcp"
@@ -321,6 +327,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 				if pld.Item.Type == "agentMessage" {
 					if t := strings.TrimSpace(pld.Item.Text); t != "" {
 						fallbackMsg = t
+						textTracker.markBoundary()
 					}
 				}
 			}
@@ -462,7 +469,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 	if isCompact {
 		rawStart, err = p.call(ctx, "thread/compact/start", map[string]any{"threadId": p.threadID}, onNotify)
 		if err != nil {
-			partial.Text = strings.TrimSpace(textBuf.String())
+			partial.Text = textTracker.finalText()
 			partial.Tools = tools
 			dropProc()
 			if ctx.Err() != nil {
@@ -473,7 +480,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 	} else {
 		rawStart, err = p.call(ctx, "turn/start", turnStartParams, onNotify)
 		if err != nil {
-			partial.Text = strings.TrimSpace(textBuf.String())
+			partial.Text = textTracker.finalText()
 			partial.Tools = tools
 			dropProc()
 			if ctx.Err() != nil {
@@ -503,7 +510,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 			p.cancelAllPerms()
 			p.sendInterrupt(turnID)
 			p.drainBrieflyOnInterrupt(onNotify, func() bool { return turnDone })
-			partial.Text = strings.TrimSpace(textBuf.String())
+			partial.Text = textTracker.finalText()
 			if partial.Text == "" {
 				partial.Text = fallbackMsg
 			}
@@ -540,7 +547,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		case line, ok := <-p.lines:
 			if !ok {
 				p.cancelAllPerms()
-				partial.Text = strings.TrimSpace(textBuf.String())
+				partial.Text = textTracker.finalText()
 				if partial.Text == "" {
 					partial.Text = fallbackMsg
 				}
@@ -562,7 +569,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		}
 	}
 
-	finalText := strings.TrimSpace(textBuf.String())
+	finalText := textTracker.finalText()
 	if finalText == "" {
 		finalText = fallbackMsg
 	} else if opts.OnText == nil && fallbackMsg != "" && len(fallbackMsg) > len(finalText) {
@@ -756,8 +763,13 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 									if delta != "" && opts.OnText != nil {
 										opts.OnText(delta)
 									}
-								} else if opts.OnText != nil {
-									opts.OnText(evt.Item.Text)
+								} else {
+									if lastText != "" && opts.OnTextBreak != nil {
+										opts.OnTextBreak()
+									}
+									if opts.OnText != nil {
+										opts.OnText(evt.Item.Text)
+									}
 								}
 								lastText = evt.Item.Text
 							}
@@ -831,12 +843,12 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 	close(doneWatch)
 
 	if ctx.Err() != nil {
-		partial.Text = strings.Join(texts, "\n")
+		partial.Text = lastNonEmptyText(texts)
 		partial.Tools = tools
 		return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 	}
 	if errMsg != "" {
-		partial.Text = strings.Join(texts, "\n")
+		partial.Text = lastNonEmptyText(texts)
 		partial.Tools = tools
 		return partial, fmt.Errorf("codex failed for bot %q: %s", bot.ID, errMsg)
 	}
@@ -845,12 +857,12 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 		if detail == "" {
 			detail = waitErr.Error()
 		}
-		partial.Text = strings.Join(texts, "\n")
+		partial.Text = lastNonEmptyText(texts)
 		partial.Tools = tools
 		return partial, fmt.Errorf("codex failed for bot %q: %s", bot.ID, detail)
 	}
 
-	finalText := strings.TrimSpace(strings.Join(texts, "\n"))
+	finalText := lastNonEmptyText(texts)
 	if finalText == "" {
 		finalText = strings.TrimSpace(lastText)
 	}

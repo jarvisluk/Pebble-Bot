@@ -984,3 +984,63 @@ func TestResetSessionDrainsQueuedTurns(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveTurnAsyncWakeupTextBreakSplitsWaitingProse(t *testing.T) {
+	t.Parallel()
+	th := &taskTestHarness{
+		kind: "wakeup-split",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if opts.OnToolUse != nil {
+				opts.OnToolUse("run_command")
+			}
+			if opts.OnText != nil {
+				opts.OnText("Waiting for eagle_say.py to finish.")
+			}
+			if opts.OnTextBreak != nil {
+				opts.OnTextBreak()
+			}
+			if opts.OnText != nil {
+				opts.OnText("\n\n12-13 14:00 Daily Report")
+			}
+			return &harness.TurnResult{
+				BotID: opts.Bot.ID,
+				Text:  "12-13 14:00 Daily Report",
+			}, nil
+		},
+	}
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "state", "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(th)
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "state", "hub.db"),
+		Bots: []config.BotConfig{
+			{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "wakeup-split", Model: "m1"},
+		},
+	}
+	h := New(cfg, store, nil, reg)
+	t.Cleanup(func() { h.Close() })
+
+	if _, err := h.Send(context.Background(), "alpha", "run report", SendOptions{Source: "web"}); err != nil {
+		t.Fatal(err)
+	}
+
+	msgs, err := h.Messages("alpha", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 3 {
+		t.Fatalf("expected 3 messages (user, agent_reply, assistant), got %d: %+v", len(msgs), msgs)
+	}
+	if msgs[1].Role != "agent_reply" || msgs[1].Text != "Waiting for eagle_say.py to finish." {
+		t.Fatalf("unexpected process trace agent_reply: %+v", msgs[1])
+	}
+	if msgs[2].Role != "assistant" || msgs[2].Text != "12-13 14:00 Daily Report" {
+		t.Fatalf("unexpected final assistant message: %+v", msgs[2])
+	}
+}

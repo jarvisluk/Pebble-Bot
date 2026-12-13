@@ -227,6 +227,7 @@ type RunOptions struct {
 	MCPEnv       map[string]string
 	ExtraEnv     map[string]string
 	OnText       func(chunk string)
+	OnTextBreak  func()
 	OnThought    func(chunk string)
 	OnToolUse    func(toolName string)
 	OnPlan       func(plan PlanProgress)
