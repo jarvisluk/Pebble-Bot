@@ -15,7 +15,7 @@ import type {
 import { api } from '../../lib/api';
 import { translate } from '../../lib/i18n';
 import type { ViewDir, ViewState } from '../../lib/useViewTransition';
-import { ContextTab } from './ContextTab';
+import { ContextTab, type ContextSubTab } from './ContextTab';
 import { DesktopTab } from './DesktopTab';
 import { GeneralTab } from './GeneralTab';
 import { MemoryTab } from './MemoryTab';
@@ -128,6 +128,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [desktopDirty, setDesktopDirty] = useState(false);
   const [modelsSaving, setModelsSaving] = useState(false);
   const [contextSaving, setContextSaving] = useState(false);
+  const [contextSubTab, setContextSubTab] = useState<ContextSubTab>('policy');
 
   const modelsSaveRef = useRef<(() => Promise<boolean>) | null>(null);
   const modelsResetRef = useRef<(() => void) | null>(null);
@@ -231,7 +232,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </button>
         <h1 id="setTitle">{t(titleKey)}</h1>
         <div className="hd-acts">
-          {(tab === 'models' || tab === 'context') && (
+          {(tab === 'models' || (tab === 'context' && (contextSubTab === 'policy' || contextDirty))) && (
             <button
               type="button"
               id="settingsSubmit"
@@ -302,6 +303,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {tab === 'context' && (
             <ContextTab
               active={activePane}
+              subTab={contextSubTab}
+              onSubTabChange={setContextSubTab}
               settings={settings}
               models={models}
               modelNames={modelNames}

@@ -445,23 +445,40 @@ enum SheetRoute: Identifiable, Equatable {
 
 enum SettingsGroup: String, CaseIterable, Identifiable {
     case app
-    case host
+    case agent
+    case workspace
 
     var id: String { rawValue }
 
     var titleKey: String {
         switch self {
         case .app: return "settingsGroupApp"
-        case .host: return "settingsGroupHost"
+        case .agent: return "settingsGroupAgent"
+        case .workspace: return "settingsGroupWorkspace"
         }
     }
 
     var tabs: [SettingsTab] {
         switch self {
         case .app: return [.general]
-        case .host: return [.models, .context, .memory, .routines, .desktop, .remote, .projects]
+        case .agent: return [.models, .context, .memory]
+        case .workspace: return [.projects, .routines, .desktop, .remote]
         }
     }
+}
+
+enum ContextSubTab: String, CaseIterable, Identifiable, Hashable {
+    case policy
+    case diagnostics
+
+    var id: String { rawValue }
+}
+
+enum MemorySubTab: String, CaseIterable, Identifiable, Hashable {
+    case content
+    case engine
+
+    var id: String { rawValue }
 }
 
 enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
@@ -479,7 +496,8 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     var group: SettingsGroup {
         switch self {
         case .general: return .app
-        case .models, .context, .memory, .routines, .desktop, .remote, .projects: return .host
+        case .models, .context, .memory: return .agent
+        case .projects, .routines, .desktop, .remote: return .workspace
         }
     }
 
@@ -534,6 +552,8 @@ final class Router {
     var botStages: [String: BotStageState] = [:]
     var inSettings = false
     var settingsTab: SettingsTab? = nil
+    var contextSubTab: ContextSubTab = .policy
+    var memorySubTab: MemorySubTab = .content
     var settingsDirty = false
     var settingsSaving = false
     var requestLeaveSettings = false
@@ -1609,12 +1629,18 @@ private func applyDeepLinkAction(
                 router: router
             )
         }
-    case let .settings(tab):
+    case let .settings(tab, sub):
         router.sheet = nil
         router.desktop = nil
         router.detailOpen = false
         router.clearSettingsDirty()
         let mappedTab = tab.flatMap { SettingsTab(rawValue: $0.rawValue) }
+        if mappedTab == .context, let sub, let parsed = ContextSubTab(rawValue: sub) {
+            router.contextSubTab = parsed
+        }
+        if mappedTab == .memory, let sub, let parsed = MemorySubTab(rawValue: sub) {
+            router.memorySubTab = parsed
+        }
         if compact {
             let wasInSettings = router.inSettings
             router.openSettings(compact: true)

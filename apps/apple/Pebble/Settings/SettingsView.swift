@@ -60,7 +60,7 @@ struct SettingsView: View {
                     .disabled(saving)
                 }
             }
-            if (tab == .models || tab == .context) && hub.isConnected {
+            if (tab == .models || (tab == .context && (router.contextSubTab == .policy || router.settingsDirty))) && hub.isConnected {
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
                         guard !saving else { return }

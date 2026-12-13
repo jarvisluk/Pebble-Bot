@@ -9,8 +9,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -40,6 +45,7 @@ import ai.pebble.android.ui.theme.SectionHeader
 import ai.pebble.android.ui.theme.pebbleFieldColors
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MemorySettingsTab(
     store: PebbleStore,
@@ -363,6 +369,152 @@ fun MemorySettingsTab(
         }
     }
 
+    val candidateCount = mem?.counts?.candidate ?: memStatus?.counts?.candidate ?: 0
+    val subTabs = listOf(
+        MemorySubTab.CONTENT to if (candidateCount > 0) "${store.t("memSubContent")} ($candidateCount)" else store.t("memSubContent"),
+        MemorySubTab.ENGINE to store.t("memSubEngine"),
+    )
+    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+        subTabs.forEachIndexed { idx, (sub, label) ->
+            SegmentedButton(
+                selected = router.memorySubTab == sub,
+                onClick = { router.memorySubTab = sub },
+                shape = SegmentedButtonDefaults.itemShape(idx, subTabs.size),
+                label = { Text(label, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            )
+        }
+    }
+
+    if (router.memorySubTab == MemorySubTab.ENGINE) {
+        val liveBaseCfg = currentBaseCfg()
+        val hasSavedEmbeddingApiKey = (liveBaseCfg?.embedding?.hasApiKey == true) || !liveBaseCfg?.embedding?.apiKey.isNullOrBlank()
+        val liveLocalEmbedStatus = store.localEmbedStatus ?: memStatus?.localEmbed ?: memStatus?.semantic?.local ?: mem?.semantic?.local
+        MemoryMaintenanceCard(
+            store = store,
+            status = memStatus,
+            magpie = memStatus?.magpie,
+            semantic = memStatus?.semantic ?: mem?.semantic,
+            localStatus = liveLocalEmbedStatus,
+            coexistence = cfgCoexistence,
+            disableClaudeAutoMemory = cfgDisableClaudeAuto,
+            dreamEnabled = cfgDreamEnabled,
+            dreamDailyAt = cfgDreamDailyAt,
+            dreamModel = cfgDreamModel,
+            embeddingMode = cfgEmbMode,
+            embeddingIdleTimeoutSec = cfgEmbIdleTimeoutSec,
+            embeddingMirrorUrl = cfgEmbMirrorUrl,
+            embeddingBaseUrl = cfgEmbBaseUrl,
+            embeddingModel = cfgEmbModel,
+            embeddingApiKey = cfgEmbApiKey,
+            hasSavedEmbeddingApiKey = hasSavedEmbeddingApiKey,
+            configDirty = configDirty,
+            busy = busy,
+            onCoexistenceChange = { cfgCoexistence = it; cfgTouched = true; onSaved("") },
+            onDisableClaudeAutoChange = { cfgDisableClaudeAuto = it; cfgTouched = true; onSaved("") },
+            onDreamEnabledChange = { cfgDreamEnabled = it; cfgTouched = true; onSaved("") },
+            onDreamDailyAtChange = { cfgDreamDailyAt = it; cfgTouched = true; onSaved("") },
+            onDreamModelChange = { cfgDreamModel = it; cfgTouched = true; onSaved("") },
+            onEmbeddingModeChange = { nextMode ->
+                cfgEmbMode = nextMode
+                cfgTouched = true
+                onSaved("")
+                if (nextMode == "local") {
+                    if (liveLocalEmbedStatus == null) {
+                        scope.launch { runCatching { store.fetchLocalEmbedStatus() } }
+                    } else if (liveLocalEmbedStatus.models.none { it.id == cfgEmbLocalModel && it.installed }) {
+                        liveLocalEmbedStatus.models.firstOrNull { it.installed }?.id?.let { cfgEmbLocalModel = it }
+                    }
+                }
+            },
+            onEmbeddingIdleTimeoutChange = { cfgEmbIdleTimeoutSec = it; cfgTouched = true; onSaved("") },
+            onEmbeddingMirrorUrlChange = { cfgEmbMirrorUrl = it; cfgTouched = true; onSaved("") },
+            onEmbeddingBaseUrlChange = { cfgEmbBaseUrl = it; cfgTouched = true; onSaved("") },
+            onEmbeddingModelChange = { cfgEmbModel = it; cfgTouched = true; onSaved("") },
+            onEmbeddingApiKeyChange = { cfgEmbApiKey = it; cfgTouched = true; onSaved("") },
+            onInstallLocalModel = { modelId ->
+                runOp("mem:local:install:$modelId", "opFailed") {
+                    store.installLocalEmbed(
+                        modelId = modelId,
+                        mirrorUrl = cfgEmbMirrorUrl.trim(),
+                        activate = true,
+                    )
+                    store.t("memLocalInstallStarted")
+                }
+            },
+            onUseLocalModel = { modelId ->
+                runOp("mem:local:use:$modelId", "saveFailed") {
+                    val embMap = mutableMapOf<String, Any?>(
+                        "enabled" to true,
+                        "provider" to "local",
+                        "localModel" to modelId,
+                    )
+                    val idleVal = cfgEmbIdleTimeoutSec.trim().toIntOrNull()
+                    if (idleVal != null && idleVal in 0..3600) {
+                        embMap["idleTimeoutSec"] = idleVal
+                    }
+                    store.saveMemoryConfig(mapOf("embedding" to embMap))
+                    cfgEmbMode = "local"
+                    cfgEmbLocalModel = modelId
+                    if (!isConfigDirty()) cfgTouched = false
+                    loadStatus()
+                    store.t("memLocalActivated")
+                }
+            },
+            onCancelLocalInstall = {
+                runOp("mem:local:cancel", "opFailed") {
+                    store.cancelLocalEmbedInstall()
+                    loadStatus()
+                    store.t("memLocalCancelled")
+                }
+            },
+            onUninstallLocalModel = { modelId ->
+                runOp("mem:local:uninstall:$modelId", "delFailed") {
+                    store.uninstallLocalEmbed(modelId = modelId, removeRuntime = false)
+                    runCatching { store.loadSettings(fresh = true) }
+                    if (!cfgTouched) {
+                        syncConfig(store.settings?.memory)
+                    }
+                    loadStatus()
+                    store.t("memLocalUninstalled")
+                }
+            },
+            onStopLocalServer = {
+                runOp("mem:local:stop", "opFailed") {
+                    store.stopLocalEmbedServer()
+                    loadStatus()
+                    store.t("memLocalUnloaded")
+                }
+            },
+            onSaveConfig = { scope.launch { saveConfig() } },
+            onRunDream = {
+                runOp("mem:dream", "opFailed") {
+                    store.runMemoryDream()
+                    loadStatus()
+                    loadIndex()
+                    loadMem()
+                    store.t("memDreamDone")
+                }
+            },
+            onReindex = {
+                runOp("mem:reindex", "opFailed") {
+                    val r = store.reindexMemory()
+                    loadStatus()
+                    loadMem()
+                    store.t("memReindexDone", mapOf("docs" to r.docsIndexed, "chunks" to r.chunksIndexed))
+                }
+            },
+            onImportMagpie = { mode ->
+                runOp("mem:import:$mode", "opFailed") {
+                    val r = store.importMagpieMemory(mode = mode)
+                    loadStatus()
+                    loadMem()
+                    store.t("memImportDone", mapOf("imported" to r.imported, "skipped" to r.skipped))
+                }
+            },
+        )
+        return
+    }
+
     SectionHeader(store.t("globalSharedMem"))
     SectionCard {
         Column(
@@ -420,133 +572,6 @@ fun MemorySettingsTab(
             )
         }
     }
-
-    val liveBaseCfg = currentBaseCfg()
-    val hasSavedEmbeddingApiKey = (liveBaseCfg?.embedding?.hasApiKey == true) || !liveBaseCfg?.embedding?.apiKey.isNullOrBlank()
-    val liveLocalEmbedStatus = store.localEmbedStatus ?: memStatus?.localEmbed ?: memStatus?.semantic?.local ?: mem?.semantic?.local
-    MemoryMaintenanceCard(
-        store = store,
-        status = memStatus,
-        magpie = memStatus?.magpie,
-        semantic = memStatus?.semantic ?: mem?.semantic,
-        localStatus = liveLocalEmbedStatus,
-        coexistence = cfgCoexistence,
-        disableClaudeAutoMemory = cfgDisableClaudeAuto,
-        dreamEnabled = cfgDreamEnabled,
-        dreamDailyAt = cfgDreamDailyAt,
-        dreamModel = cfgDreamModel,
-        embeddingMode = cfgEmbMode,
-        embeddingIdleTimeoutSec = cfgEmbIdleTimeoutSec,
-        embeddingMirrorUrl = cfgEmbMirrorUrl,
-        embeddingBaseUrl = cfgEmbBaseUrl,
-        embeddingModel = cfgEmbModel,
-        embeddingApiKey = cfgEmbApiKey,
-        hasSavedEmbeddingApiKey = hasSavedEmbeddingApiKey,
-        configDirty = configDirty,
-        busy = busy,
-        onCoexistenceChange = { cfgCoexistence = it; cfgTouched = true; onSaved("") },
-        onDisableClaudeAutoChange = { cfgDisableClaudeAuto = it; cfgTouched = true; onSaved("") },
-        onDreamEnabledChange = { cfgDreamEnabled = it; cfgTouched = true; onSaved("") },
-        onDreamDailyAtChange = { cfgDreamDailyAt = it; cfgTouched = true; onSaved("") },
-        onDreamModelChange = { cfgDreamModel = it; cfgTouched = true; onSaved("") },
-        onEmbeddingModeChange = { nextMode ->
-            cfgEmbMode = nextMode
-            cfgTouched = true
-            onSaved("")
-            if (nextMode == "local") {
-                if (liveLocalEmbedStatus == null) {
-                    scope.launch { runCatching { store.fetchLocalEmbedStatus() } }
-                } else if (liveLocalEmbedStatus.models.none { it.id == cfgEmbLocalModel && it.installed }) {
-                    liveLocalEmbedStatus.models.firstOrNull { it.installed }?.id?.let { cfgEmbLocalModel = it }
-                }
-            }
-        },
-        onEmbeddingIdleTimeoutChange = { cfgEmbIdleTimeoutSec = it; cfgTouched = true; onSaved("") },
-        onEmbeddingMirrorUrlChange = { cfgEmbMirrorUrl = it; cfgTouched = true; onSaved("") },
-        onEmbeddingBaseUrlChange = { cfgEmbBaseUrl = it; cfgTouched = true; onSaved("") },
-        onEmbeddingModelChange = { cfgEmbModel = it; cfgTouched = true; onSaved("") },
-        onEmbeddingApiKeyChange = { cfgEmbApiKey = it; cfgTouched = true; onSaved("") },
-        onInstallLocalModel = { modelId ->
-            runOp("mem:local:install:$modelId", "opFailed") {
-                store.installLocalEmbed(
-                    modelId = modelId,
-                    mirrorUrl = cfgEmbMirrorUrl.trim(),
-                    activate = true,
-                )
-                store.t("memLocalInstallStarted")
-            }
-        },
-        onUseLocalModel = { modelId ->
-            runOp("mem:local:use:$modelId", "saveFailed") {
-                val embMap = mutableMapOf<String, Any?>(
-                    "enabled" to true,
-                    "provider" to "local",
-                    "localModel" to modelId,
-                )
-                val idleVal = cfgEmbIdleTimeoutSec.trim().toIntOrNull()
-                if (idleVal != null && idleVal in 0..3600) {
-                    embMap["idleTimeoutSec"] = idleVal
-                }
-                store.saveMemoryConfig(mapOf("embedding" to embMap))
-                cfgEmbMode = "local"
-                cfgEmbLocalModel = modelId
-                if (!isConfigDirty()) cfgTouched = false
-                loadStatus()
-                store.t("memLocalActivated")
-            }
-        },
-        onCancelLocalInstall = {
-            runOp("mem:local:cancel", "opFailed") {
-                store.cancelLocalEmbedInstall()
-                loadStatus()
-                store.t("memLocalCancelled")
-            }
-        },
-        onUninstallLocalModel = { modelId ->
-            runOp("mem:local:uninstall:$modelId", "delFailed") {
-                store.uninstallLocalEmbed(modelId = modelId, removeRuntime = false)
-                runCatching { store.loadSettings(fresh = true) }
-                if (!cfgTouched) {
-                    syncConfig(store.settings?.memory)
-                }
-                loadStatus()
-                store.t("memLocalUninstalled")
-            }
-        },
-        onStopLocalServer = {
-            runOp("mem:local:stop", "opFailed") {
-                store.stopLocalEmbedServer()
-                loadStatus()
-                store.t("memLocalUnloaded")
-            }
-        },
-        onSaveConfig = { scope.launch { saveConfig() } },
-        onRunDream = {
-            runOp("mem:dream", "opFailed") {
-                store.runMemoryDream()
-                loadStatus()
-                loadIndex()
-                loadMem()
-                store.t("memDreamDone")
-            }
-        },
-        onReindex = {
-            runOp("mem:reindex", "opFailed") {
-                val r = store.reindexMemory()
-                loadStatus()
-                loadMem()
-                store.t("memReindexDone", mapOf("docs" to r.docsIndexed, "chunks" to r.chunksIndexed))
-            }
-        },
-        onImportMagpie = { mode ->
-            runOp("mem:import:$mode", "opFailed") {
-                val r = store.importMagpieMemory(mode = mode)
-                loadStatus()
-                loadMem()
-                store.t("memImportDone", mapOf("imported" to r.imported, "skipped" to r.skipped))
-            }
-        },
-    )
 
     MemoryBrowserCard(
         store = store,

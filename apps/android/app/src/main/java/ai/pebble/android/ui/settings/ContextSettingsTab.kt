@@ -10,11 +10,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -54,7 +59,7 @@ import ai.pebble.android.ui.theme.pebbleFieldColors
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun ContextSettingsTab(
     store: PebbleStore,
@@ -283,16 +288,46 @@ fun ContextSettingsTab(
         }
     }
 
-    HarnessEvalCard(
-        store = store,
-        harnesses = harnesses,
-        onError = onError,
+    val subTabs = listOf(
+        ContextSubTab.POLICY to store.t("ctxSubPolicy"),
+        ContextSubTab.DIAGNOSTICS to store.t("ctxSubDiagnostics"),
     )
+    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+        subTabs.forEachIndexed { idx, (sub, label) ->
+            SegmentedButton(
+                selected = router.contextSubTab == sub,
+                onClick = { router.contextSubTab = sub },
+                shape = SegmentedButtonDefaults.itemShape(idx, subTabs.size),
+                label = { Text(label, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            )
+        }
+    }
 
-    ContextStatsCard(
-        store = store,
-        onError = onError,
-    )
+    if (router.contextSubTab == ContextSubTab.DIAGNOSTICS) {
+        HarnessEvalCard(
+            store = store,
+            harnesses = harnesses,
+            onError = onError,
+        )
+
+        ContextStatsCard(
+            store = store,
+            onError = onError,
+        )
+
+        CacheWindowsCard(
+            store = store,
+            harnesses = harnesses,
+            installedHarnesses = installedHarnesses,
+            defaultHarness = defaultHarness,
+            loadingModelsFor = loadingModelsFor,
+            onLoadCandidates = { h, force -> loadCands(h, force = force) },
+            onError = onError,
+            onSaved = onSaved,
+            onConfirm = onConfirm,
+        )
+        return
+    }
 
     SectionHeader(store.t("ctxAutoCompactSectionTitle"))
     SectionCard {
@@ -675,16 +710,4 @@ fun ContextSettingsTab(
             }
         }
     }
-
-    CacheWindowsCard(
-        store = store,
-        harnesses = harnesses,
-        installedHarnesses = installedHarnesses,
-        defaultHarness = defaultHarness,
-        loadingModelsFor = loadingModelsFor,
-        onLoadCandidates = { h, force -> loadCands(h, force = force) },
-        onError = onError,
-        onSaved = onSaved,
-        onConfirm = onConfirm,
-    )
 }

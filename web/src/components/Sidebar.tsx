@@ -590,7 +590,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </svg>
             <span>{t('tabGeneral')}</span>
           </button>
-          <div className="snav-group">{t('settingsGroupHost')}</div>
+          <div className="snav-group">{t('settingsGroupAgent')}</div>
           <button
             type="button"
             className={`snav-item${settingsTab === 'models' ? ' on' : ''}`}
@@ -656,6 +656,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </svg>
             <span>{t('tabMemory')}</span>
           </button>
+          <div className="snav-group">{t('settingsGroupWorkspace')}</div>
+          <button
+            type="button"
+            className={`snav-item${settingsTab === 'projects' ? ' on' : ''}`}
+            role="tab"
+            aria-selected={settingsTab === 'projects'}
+            data-stab="projects"
+            onClick={() => onSwitchSettingsTab('projects')}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <circle cx="6" cy="6" r="2.5" />
+              <circle cx="6" cy="18" r="2.5" />
+              <circle cx="18" cy="8" r="2.5" />
+              <path d="M6 8.5v7" />
+              <path d="M18 10.5c0 4-3 5.5-9.5 5.5" />
+            </svg>
+            <span>{t('tabProjects')}</span>
+          </button>
           <button
             type="button"
             className={`snav-item${settingsTab === 'routines' ? ' on' : ''}`}
@@ -720,30 +745,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <path d="M12 3a14.5 14.5 0 0 0 0 18 14.5 14.5 0 0 0 0-18z" />
             </svg>
             <span>{t('tabRemote')}</span>
-          </button>
-          <button
-            type="button"
-            className={`snav-item${settingsTab === 'projects' ? ' on' : ''}`}
-            role="tab"
-            aria-selected={settingsTab === 'projects'}
-            data-stab="projects"
-            onClick={() => onSwitchSettingsTab('projects')}
-          >
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.9"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <circle cx="6" cy="6" r="2.5" />
-              <circle cx="6" cy="18" r="2.5" />
-              <circle cx="18" cy="8" r="2.5" />
-              <path d="M6 8.5v7" />
-              <path d="M18 10.5c0 4-3 5.5-9.5 5.5" />
-            </svg>
-            <span>{t('tabProjects')}</span>
           </button>
         </nav>
       </div>

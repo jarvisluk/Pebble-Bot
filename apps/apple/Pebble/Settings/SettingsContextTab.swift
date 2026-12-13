@@ -139,18 +139,42 @@ struct SettingsContextTab: View {
             || Set(scAutoCompactHarnesses) != Set(baseScAutoCompactHarnesses)
     }
 
+    private var subTabSelection: Binding<ContextSubTab> {
+        Binding(
+            get: { router.contextSubTab },
+            set: { router.contextSubTab = $0 }
+        )
+    }
+
     var body: some View {
-        harnessEvalSection
-        contextStatsSection
-        autoCompactSection
-        sessionContextSection
-        cacheWindowsSection
-            .task(id: hub.isConnected) {
+        Group {
+            Section {
+                HubSegmentedPicker(
+                    selection: subTabSelection,
+                    options: [
+                        (.policy, hub.t("ctxSubPolicy")),
+                        (.diagnostics, hub.t("ctxSubDiagnostics")),
+                    ]
+                )
+            }
+
+            if router.contextSubTab == .policy {
+                autoCompactSection
+                sessionContextSection
+            } else {
+                harnessEvalSection
+                contextStatsSection
+                cacheWindowsSection
+            }
+        }
+            .task(id: "\(hub.isConnected)|\(router.contextSubTab.rawValue)") {
                 guard hub.isConnected else { return }
                 _ = try? await hub.loadSettings()
-                _ = try? await hub.loadContextStats(days: evalDays)
-                _ = try? await hub.loadCacheWindows()
                 sync()
+                if router.contextSubTab == .diagnostics {
+                    _ = try? await hub.loadContextStats(days: evalDays)
+                    _ = try? await hub.loadCacheWindows()
+                }
             }
             .task(id: "\(hub.isConnected)|\(hub.modelsGeneration)|\(installedHarnesses.map(\.id).joined(separator: ","))") {
                 guard hub.isConnected else { return }

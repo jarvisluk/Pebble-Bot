@@ -243,6 +243,12 @@
 .mem-scope-seg { display: inline-flex; align-items: center; gap: 4px; background: var(--s1); padding: 3px; border-radius: 16px; flex-wrap: wrap; max-width: 100%; }
 .mem-scope-seg .mp { background: transparent; border: none; gap: 4px; }
 .mem-scope-seg .mp.on { background: var(--float); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
+.set-sub-bar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding: 4px; border-radius: var(--r-row); background: var(--s1); }
+.set-sub-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 6px 8px; border: none; border-radius: calc(var(--r-row) - 3px); background: transparent; color: var(--text-2); font-size: var(--fs-sm); font-weight: 600; white-space: nowrap; cursor: pointer; transition: background-color var(--dur-fast), color var(--dur-fast), box-shadow var(--dur-fast); }
+.set-sub-btn:hover { color: var(--text); }
+.set-sub-btn.on { background: var(--float); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
+.set-sub-pane { display: flex; flex-direction: column; gap: 16px; }
+.set-sub-pane[hidden] { display: none; }
 .mem-badge-n { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; background: var(--lilac); color: var(--lilac-ink); font-size: var(--fs-xs); font-weight: 700; line-height: 1; }
 .mp.warn, .note .mp.warn { background: color-mix(in srgb, var(--busy) 16%, var(--card)); color: var(--busy-ink); }
 .mp.pin-pill { background: var(--accent-soft); color: var(--text); }
