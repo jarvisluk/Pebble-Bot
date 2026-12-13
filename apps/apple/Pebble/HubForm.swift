@@ -3,7 +3,9 @@ import SwiftUI
 extension View {
     func hubForm() -> some View { modifier(HubSurface(form: true)) }
 
-    func hubSettingsForm() -> some View { modifier(HubSurface(form: true, maxWidth: 720, topScrollFade: true)) }
+    func hubSettingsForm(topScrollFade: Bool = true) -> some View {
+        modifier(HubSurface(form: true, maxWidth: 720, topScrollFade: topScrollFade))
+    }
 
     @ViewBuilder
     func hubColumnList(compact: Bool, page: Color) -> some View {
@@ -58,6 +60,16 @@ extension View {
             self.containerValue(\.hubFlushRow, true)
         } else {
             self.listRowInsets(EdgeInsets())
+        }
+    }
+
+    @ViewBuilder
+    func hubChromelessFormRow() -> some View {
+        if #available(iOS 18.0, macOS 15.0, *) {
+            self.containerValue(\.hubChromelessRow, true)
+        } else {
+            self.listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
         }
     }
 }
@@ -161,10 +173,20 @@ private struct HubFlushRowKey: ContainerValueKey {
 }
 
 @available(iOS 18.0, macOS 15.0, *)
+private struct HubChromelessRowKey: ContainerValueKey {
+    static let defaultValue = false
+}
+
+@available(iOS 18.0, macOS 15.0, *)
 extension ContainerValues {
     var hubFlushRow: Bool {
         get { self[HubFlushRowKey.self] }
         set { self[HubFlushRowKey.self] = newValue }
+    }
+
+    var hubChromelessRow: Bool {
+        get { self[HubChromelessRowKey.self] }
+        set { self[HubChromelessRowKey.self] = newValue }
     }
 }
 
@@ -189,24 +211,35 @@ struct HubFormStyle: FormStyle {
                             }
                             if !section.content.isEmpty {
                                 Group(subviews: section.content) { subviews in
-                                    VStack(alignment: .leading, spacing: 0) {
-                                        ForEach(Array(subviews.enumerated()), id: \.element.id) { idx, subview in
-                                            let flush = subview.containerValues.hubFlushRow
-                                            if idx > 0 {
-                                                Rectangle()
-                                                    .fill(Color.primary.opacity(p.dark ? 0.11 : 0.08))
-                                                    .frame(height: 0.5)
-                                                    .padding(.leading, flush ? 0 : 16)
+                                    let isChromeless = !subviews.isEmpty && subviews.allSatisfy { $0.containerValues.hubChromelessRow }
+                                    if isChromeless {
+                                        VStack(alignment: .leading, spacing: 8) {
+                                            ForEach(subviews) { subview in
+                                                subview
+                                                    .frame(maxWidth: .infinity, alignment: .leading)
                                             }
-                                            subview
-                                                .frame(maxWidth: .infinity, minHeight: flush ? 0 : (platformIsTouch ? 40 : 0), alignment: .leading)
-                                                .padding(.horizontal, flush ? 0 : 16)
-                                                .padding(.vertical, flush ? 0 : (platformIsTouch ? 4 : 11))
                                         }
+                                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                                    } else {
+                                        VStack(alignment: .leading, spacing: 0) {
+                                            ForEach(Array(subviews.enumerated()), id: \.element.id) { idx, subview in
+                                                let flush = subview.containerValues.hubFlushRow
+                                                if idx > 0 {
+                                                    Rectangle()
+                                                        .fill(Color.primary.opacity(p.dark ? 0.11 : 0.08))
+                                                        .frame(height: 0.5)
+                                                        .padding(.leading, flush ? 0 : 16)
+                                                }
+                                                subview
+                                                    .frame(maxWidth: .infinity, minHeight: flush ? 0 : (platformIsTouch ? 40 : 0), alignment: .leading)
+                                                    .padding(.horizontal, flush ? 0 : 16)
+                                                    .padding(.vertical, flush ? 0 : (platformIsTouch ? 4 : 11))
+                                            }
+                                        }
+                                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                                        .background(cardFill, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                                     }
-                                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                                    .background(cardFill, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                                 }
                             }
                             if !section.footer.isEmpty {

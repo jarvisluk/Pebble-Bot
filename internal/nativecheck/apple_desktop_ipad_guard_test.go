@@ -761,4 +761,99 @@ func hubChatTopScrollEdge(fadeColor: Color? = nil) -> some View {
 	if got := checkAppleMacTopScrollFadeGuard(goodPlatform, "ScrollView {}.hubChatTopScrollEdge(fadeColor: c)", "ScrollView {}.hubChatTopScrollEdge(fadeColor: c)"); len(got) != 0 {
 		t.Fatalf("expected macOS top scroll fade guard pass, got %v", got)
 	}
+	if got := checkAppleNoBoxedStandaloneSegmentedSection("apps/apple/Pebble/Settings/Foo.swift", "Section {\n  HubSegmentedPicker(selection: $x, options: [])\n}"); len(got) != 1 {
+		t.Fatalf("expected standalone boxed HubSegmentedPicker section catch, got %v", got)
+	}
+	if got := checkAppleNoBoxedStandaloneSegmentedSection("apps/apple/Pebble/Settings/Foo.swift", "Section {\n  HubSegmentedPicker(selection: $x, options: [])\n    .hubChromelessFormRow()\n}"); len(got) != 0 {
+		t.Fatalf("expected chromeless HubSegmentedPicker section pass, got %v", got)
+	}
+	if got := checkAppleNoBoxedStandaloneSegmentedSection("apps/apple/Pebble/Settings/Foo.swift", "Section {\n  HubSegmentedPicker(selection: $x, options: [])\n  Toggle(\"A\", isOn: $a)\n}"); len(got) != 0 {
+		t.Fatalf("expected multi-row section with HubSegmentedPicker pass, got %v", got)
+	}
+}
+
+var reSectionOpenBrace = regexp.MustCompile(`^\s*(?:return\s+)?Section\b[^{]*\{\s*$`)
+
+func checkAppleNoBoxedStandaloneSegmentedSection(rel, src string) []string {
+	lines := stripCommentsLineByLine(src)
+	var out []string
+	for i, line := range lines {
+		if !reSectionOpenBrace.MatchString(line) {
+			continue
+		}
+		end := braceBlockEnd(lines, i)
+		if end <= i {
+			continue
+		}
+		inner := strings.TrimSpace(linesRange(lines, i+1, 0, end-i-2))
+		if !strings.HasPrefix(inner, "HubSegmentedPicker") {
+			continue
+		}
+		if strings.Contains(inner, ".hubChromelessFormRow()") {
+			continue
+		}
+		extraStmt := false
+		pos := strings.Index(inner, "(")
+		if pos >= 0 {
+			d := 0
+			closeIdx := -1
+			for idx := pos; idx < len(inner); idx++ {
+				if inner[idx] == '(' {
+					d++
+				} else if inner[idx] == ')' {
+					d--
+					if d == 0 {
+						closeIdx = idx
+						break
+					}
+				}
+			}
+			if closeIdx >= 0 {
+				tail := strings.TrimSpace(inner[closeIdx+1:])
+				for _, tline := range strings.Split(tail, "\n") {
+					tr := strings.TrimSpace(tline)
+					if tr == "" || strings.HasPrefix(tr, ".") || tr == "}" {
+						continue
+					}
+					extraStmt = true
+					break
+				}
+			}
+		}
+		if !extraStmt {
+			out = append(out, fmt.Sprintf("%s:%d: standalone Section wrapping only HubSegmentedPicker creates box-in-box; move to .hubSafeAreaBar(edge: .top) or add .hubChromelessFormRow()", rel, i+1))
+		}
+	}
+	return out
+}
+
+func TestAppleNoBoxedStandaloneSegmentedSection(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var violations []string
+	for _, f := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatalf("read %s: %v", f, err)
+		}
+		rel, _ := filepath.Rel(root, f)
+		violations = append(violations, checkAppleNoBoxedStandaloneSegmentedSection(filepath.ToSlash(rel), string(raw))...)
+	}
+	primRaw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/HubPrimitives.swift"))
+	if err != nil {
+		t.Fatalf("read HubPrimitives.swift: %v", err)
+	}
+	primSrc := string(primRaw)
+	if idx := strings.Index(primSrc, "struct HubSegmentedPicker"); idx >= 0 {
+		sub := primSrc[idx:]
+		if end := strings.Index(sub, "\nstruct "); end > 0 {
+			sub = sub[:end]
+		}
+		if !strings.Contains(sub, ".pickerStyle(.segmented)") || strings.Contains(sub, "#if os(iOS)") || strings.Contains(sub, ".buttonStyle(.plain)") {
+			violations = append(violations, "apps/apple/Pebble/HubPrimitives.swift: HubSegmentedPicker must use native .pickerStyle(.segmented) across iOS, iPadOS, and macOS without hand-drawn fallback")
+		}
+	}
+	if len(violations) > 0 {
+		t.Fatalf("Apple segmented picker guard violations:\n%s", strings.Join(violations, "\n"))
+	}
 }

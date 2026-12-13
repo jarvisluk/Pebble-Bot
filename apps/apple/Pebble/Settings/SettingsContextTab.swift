@@ -139,25 +139,8 @@ struct SettingsContextTab: View {
             || Set(scAutoCompactHarnesses) != Set(baseScAutoCompactHarnesses)
     }
 
-    private var subTabSelection: Binding<ContextSubTab> {
-        Binding(
-            get: { router.contextSubTab },
-            set: { router.contextSubTab = $0 }
-        )
-    }
-
     var body: some View {
         Group {
-            Section {
-                HubSegmentedPicker(
-                    selection: subTabSelection,
-                    options: [
-                        (.policy, hub.t("ctxSubPolicy")),
-                        (.diagnostics, hub.t("ctxSubDiagnostics")),
-                    ]
-                )
-            }
-
             if router.contextSubTab == .policy {
                 autoCompactSection
                 sessionContextSection

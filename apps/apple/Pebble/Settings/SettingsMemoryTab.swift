@@ -8,6 +8,7 @@ struct SettingsMemoryTab: View {
     @Binding var error: String
     @Binding var saved: String
     @Binding var confirm: ConfirmItem?
+    @Binding var candidateCountOut: Int
 
     @State private var userMd = ""
     @State private var userMdTouched = false
@@ -98,25 +99,8 @@ struct SettingsMemoryTab: View {
         mem?.counts?.candidate ?? memStatus?.counts?.candidate ?? 0
     }
 
-    private var subTabSelection: Binding<MemorySubTab> {
-        Binding(
-            get: { router.memorySubTab },
-            set: { router.memorySubTab = $0 }
-        )
-    }
-
     var body: some View {
         Group {
-            Section {
-                HubSegmentedPicker(
-                    selection: subTabSelection,
-                    options: [
-                        (.content, candidateCount > 0 ? "\(hub.t("memSubContent")) (\(candidateCount))" : hub.t("memSubContent")),
-                        (.engine, hub.t("memSubEngine")),
-                    ]
-                )
-            }
-
             if router.memorySubTab == .content {
                 sharedUserSection
                 globalIndexSection
@@ -140,9 +124,13 @@ struct SettingsMemoryTab: View {
                 await loadMem(memQuery)
             }
             .onAppear {
+                candidateCountOut = candidateCount
                 syncUserMd()
                 syncMemoryConfig()
                 registerHandlers()
+            }
+            .onChange(of: candidateCount) { _, next in
+                candidateCountOut = next
             }
             .onDisappear {
                 router.clearSettingsHandlers(for: .memory)

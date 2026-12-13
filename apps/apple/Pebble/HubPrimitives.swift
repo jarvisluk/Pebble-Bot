@@ -91,12 +91,10 @@ struct FlowLayout: Layout {
 }
 
 struct HubSegmentedPicker<Selection: Hashable>: View {
-    @Environment(\.palette) private var p
     @Binding var selection: Selection
     var options: [(Selection, String)]
 
     var body: some View {
-        #if os(iOS)
         Picker("", selection: $selection) {
             ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
                 Text(opt.1).tag(opt.0)
@@ -104,38 +102,7 @@ struct HubSegmentedPicker<Selection: Hashable>: View {
         }
         .pickerStyle(.segmented)
         .labelsHidden()
-        #else
-        HStack(spacing: 2) {
-            ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
-                let active = selection == opt.0
-                Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        selection = opt.0
-                    }
-                } label: {
-                    Text(opt.1)
-                        .font(AppFont.font(.secondary, weight: active ? .semibold : .regular))
-                        .foregroundStyle(active ? p.text : p.text2)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                        .background {
-                            if active {
-                                Capsule()
-                                    .fill(p.segmentThumb)
-                                    .shadow(color: p.dark ? .clear : Color.black.opacity(0.08), radius: 2, y: 1)
-                            }
-                        }
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain) // nativecheck:allow
-                .accessibilityAddTraits(active ? .isSelected : [])
-            }
-        }
-        .padding(3)
-        .background(Capsule().fill(p.dark ? Color.white.opacity(0.09) : Color.black.opacity(0.07)))
         .frame(maxWidth: .infinity)
-        #endif
     }
 }
 
