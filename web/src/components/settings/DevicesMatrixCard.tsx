@@ -171,6 +171,7 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
 
   const [status, setStatus] = useState<ClusterStatus | null>(null);
+  const [loading, setLoading] = useState(true);
   const [conflicts, setConflicts] = useState<SyncConflictDetail[]>([]);
   const [selectedPeerId, setSelectedPeerId] = useState<string | null>(null);
   const [conflictOpen, setConflictOpen] = useState(false);
@@ -187,7 +188,10 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
       ]);
       setStatus(cl);
       setConflicts(cf.items || cl.conflicts || []);
-    } catch {}
+    } catch {
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -401,7 +405,16 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
     }
   };
 
-  if (!status) return null;
+  if (!status) {
+    if (!loading) return null;
+    return (
+      <div className="card loading" aria-busy="true">
+        <div className="card-h">
+          <div className="card-t">{t('meshDevicesTitle')}</div>
+        </div>
+      </div>
+    );
+  }
 
   const meshInfo = status.mesh || mesh;
   const selfPeer = resolvedPeers.find((p) => p.isSelf);

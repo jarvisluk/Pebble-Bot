@@ -74,13 +74,18 @@ struct SettingsDesktopTab: View {
         desktopWorkerSection
             .task(id: hub.isConnected) {
                 guard hub.isConnected else { return }
-                _ = try? await hub.loadSettings()
-                _ = try? await hub.refreshDesktopTargets()
+                let initialTarget = permTarget
+                async let settingsTask: SettingsData? = try? await hub.loadSettings()
+                async let targetsTask: [DesktopTarget]? = try? await hub.refreshDesktopTargets()
+                async let detailsTask: Void = loadTargetDetails(for: initialTarget)
+                _ = await (settingsTask, targetsTask, detailsTask)
                 if !targetOptions.contains(where: { $0.0 == permTarget }) {
                     permTarget = targetOptions.first?.0 ?? "local"
                 }
                 syncWorker()
-                await loadTargetDetails(for: permTarget)
+                if permTarget != initialTarget {
+                    await loadTargetDetails(for: permTarget)
+                }
             }
             .onAppear {
                 syncWorker()

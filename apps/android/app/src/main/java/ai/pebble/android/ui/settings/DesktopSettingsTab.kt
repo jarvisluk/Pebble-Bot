@@ -32,6 +32,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.DesktopPermissionItem
 import ai.pebble.android.data.DesktopTarget
@@ -282,9 +284,25 @@ fun DesktopSettingsTab(
                             .clickable { targetMenuOpen = true }
                             .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(store.t("deskPermTarget"), color = p.text2, fontSize = PebbleFont.secondary, modifier = Modifier.weight(1f))
-                        Text(curLabel, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = store.t("deskPermTarget"),
+                            color = p.text2,
+                            fontSize = PebbleFont.secondary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Text(
+                            text = curLabel,
+                            color = p.text,
+                            fontSize = PebbleFont.secondary,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1f),
+                        )
                         Icon(painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.mute)
                     }
                     DropdownMenu(expanded = targetMenuOpen, onDismissRequest = { targetMenuOpen = false }, containerColor = p.card) {
@@ -309,9 +327,28 @@ fun DesktopSettingsTab(
                 }
                 CardDivider()
             } else if (targetOptions.size == 1) {
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(store.t("deskPermTarget"), color = p.text2, fontSize = PebbleFont.secondary, modifier = Modifier.weight(1f))
-                    Text(targetOptions[0].second, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = store.t("deskPermTarget"),
+                        color = p.text2,
+                        fontSize = PebbleFont.secondary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Text(
+                        text = targetOptions[0].second,
+                        color = p.text,
+                        fontSize = PebbleFont.secondary,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
                 CardDivider()
             }

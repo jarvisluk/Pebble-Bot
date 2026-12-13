@@ -205,3 +205,50 @@ func TestMeshDeviceScheduleModeToggleAndEventLogLWW(t *testing.T) {
 	}
 }
 
+func TestMeshDeviceScheduleLocalHarnessProbeCache(t *testing.T) {
+	h, _ := newTaskTestHub(t, &taskTestHarness{kind: "codex"}, nil)
+
+	calls := 0
+	st := h.execPlaneState()
+	st.mu.Lock()
+	st.localHarnessesCache = []execplane.HarnessCap{{Kind: "cached-h", Installed: true, AuthStatus: "ready"}}
+	st.localHarnessesCacheKey = localHarnessRegistryKey(h.registry.All())
+	st.localHarnessesCachedAt = time.Now()
+	st.mu.Unlock()
+
+	got := h.probeLocalPeerHarnesses(context.Background())
+	if len(got) != 1 || got[0].Kind != "cached-h" {
+		t.Fatalf("expected cached harness within TTL, got %+v", got)
+	}
+
+	got[0].Kind = "mutated"
+	gotAgain := h.probeLocalPeerHarnesses(context.Background())
+	if len(gotAgain) != 1 || gotAgain[0].Kind != "cached-h" {
+		t.Fatalf("expected cache slice copy isolation, got %+v", gotAgain)
+	}
+
+	h.SetLocalHarnessProber(func(_ context.Context) []execplane.HarnessCap {
+		calls++
+		return []execplane.HarnessCap{{Kind: "custom-h", Installed: true, AuthStatus: "ready"}}
+	})
+	gotCustom := h.probeLocalPeerHarnesses(context.Background())
+	if calls != 1 || len(gotCustom) != 1 || gotCustom[0].Kind != "custom-h" {
+		t.Fatalf("expected custom prober to bypass TTL cache, calls=%d got=%+v", calls, gotCustom)
+	}
+
+	h.SetLocalHarnessProber(nil)
+	st.mu.Lock()
+	st.localHarnessesCachedAt = time.Now().Add(-localHarnessProbeTTL - time.Second)
+	st.mu.Unlock()
+	expired := h.probeLocalPeerHarnesses(context.Background())
+	if len(expired) != 1 || expired[0].Kind != "codex" {
+		t.Fatalf("expected expired TTL cache to re-probe registry, got %+v", expired)
+	}
+
+	h.registry.Register(&taskTestHarness{kind: "blockdep"})
+	invalidated := h.probeLocalPeerHarnesses(context.Background())
+	if len(invalidated) != 2 {
+		t.Fatalf("expected new harness registration to invalidate TTL cache, got %+v", invalidated)
+	}
+}
+

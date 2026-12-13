@@ -338,9 +338,9 @@ fun DevicesMatrixCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                meshInfo?.peerId?.takeIf { it.isNotBlank() }?.let { pid ->
+                meshInfo?.peerId?.trim()?.takeIf { it.isNotEmpty() }?.let { pid ->
                     Text(
-                        text = shortMeshPeerId(pid),
+                        text = pid.take(8),
                         color = p.mute,
                         fontSize = PebbleFont.caption,
                         fontFamily = MonoFont,

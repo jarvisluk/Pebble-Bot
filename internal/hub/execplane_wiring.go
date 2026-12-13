@@ -14,6 +14,7 @@ import (
 	"log"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,16 +35,19 @@ type taskPlacementRecord struct {
 }
 
 type hubExecPlaneState struct {
-	mu                 sync.Mutex
-	registry           *execplane.Registry
-	remoteBridge       *node.RegistryBridge
-	remoteExecs        map[string]*execplane.RemoteNodeExecutor
-	meshRemoteExecs    map[string]*execplane.MeshRemoteExecutor
-	meshDeviceCaps     map[string]execplane.PeerCapability
-	taskPlacements     map[string]taskPlacementRecord
-	taskPlacementOrder []string
-	localHarnessProbe  func(ctx context.Context) []execplane.HarnessCap
-	localBatteryHook   func() bool
+	mu                     sync.Mutex
+	registry               *execplane.Registry
+	remoteBridge           *node.RegistryBridge
+	remoteExecs            map[string]*execplane.RemoteNodeExecutor
+	meshRemoteExecs        map[string]*execplane.MeshRemoteExecutor
+	meshDeviceCaps         map[string]execplane.PeerCapability
+	taskPlacements         map[string]taskPlacementRecord
+	taskPlacementOrder     []string
+	localHarnessProbe      func(ctx context.Context) []execplane.HarnessCap
+	localBatteryHook       func() bool
+	localHarnessesCache    []execplane.HarnessCap
+	localHarnessesCacheKey string
+	localHarnessesCachedAt time.Time
 }
 
 func newHubExecPlaneState() *hubExecPlaneState {
@@ -80,6 +84,9 @@ func (h *Hub) closeExecPlane() {
 	clear(st.meshDeviceCaps)
 	clear(st.taskPlacements)
 	st.taskPlacementOrder = nil
+	st.localHarnessesCache = nil
+	st.localHarnessesCacheKey = ""
+	st.localHarnessesCachedAt = time.Time{}
 	st.mu.Unlock()
 }
 
@@ -191,14 +198,29 @@ func isBuiltinHarnessRunner(r harness.Harness) bool {
 	return t.PkgPath() == "bot-hub/internal/harness"
 }
 
+const localHarnessProbeTTL = 30 * time.Second
+
+func localHarnessRegistryKey(all []harness.Harness) string {
+	kinds := make([]string, 0, len(all))
+	for _, r := range all {
+		if r != nil {
+			kinds = append(kinds, r.Kind())
+		}
+	}
+	slices.Sort(kinds)
+	return strings.Join(kinds, "\x00")
+}
+
 func (h *Hub) probeLocalPeerHarnesses(ctx context.Context) []execplane.HarnessCap {
 	st := h.execPlaneState()
 	st.mu.Lock()
 	customProbe := st.localHarnessProbe
-	st.mu.Unlock()
 	if customProbe != nil {
+		st.mu.Unlock()
 		return customProbe(ctx)
 	}
+	st.mu.Unlock()
+
 	if h.registry == nil {
 		return nil
 	}
@@ -206,6 +228,18 @@ func (h *Hub) probeLocalPeerHarnesses(ctx context.Context) []execplane.HarnessCa
 	if len(all) == 0 {
 		return nil
 	}
+	regKey := localHarnessRegistryKey(all)
+
+	st.mu.Lock()
+	if st.localHarnessesCache != nil &&
+		st.localHarnessesCacheKey == regKey &&
+		time.Since(st.localHarnessesCachedAt) < localHarnessProbeTTL {
+		cached := append([]execplane.HarnessCap(nil), st.localHarnessesCache...)
+		st.mu.Unlock()
+		return cached
+	}
+	st.mu.Unlock()
+
 	probeCtx := ctx
 	if probeCtx == nil {
 		probeCtx = context.Background()
@@ -213,43 +247,57 @@ func (h *Hub) probeLocalPeerHarnesses(ctx context.Context) []execplane.HarnessCa
 	probeCtx, cancel := context.WithTimeout(probeCtx, 3*time.Second)
 	defer cancel()
 
-	out := make([]execplane.HarnessCap, 0, len(all))
-	for _, r := range all {
+	out := make([]execplane.HarnessCap, len(all))
+	var wg sync.WaitGroup
+	for i, r := range all {
 		if !isBuiltinHarnessRunner(r) {
-			out = append(out, execplane.HarnessCap{
+			out[i] = execplane.HarnessCap{
 				Kind:       r.Kind(),
 				Label:      r.Label(),
 				Installed:  true,
 				AuthStatus: "ready",
-			})
-			continue
-		}
-		installed, _ := detectHarnessFunc(r.Kind())
-		if !installed {
-			out = append(out, execplane.HarnessCap{
-				Kind:       r.Kind(),
-				Label:      r.Label(),
-				Installed:  false,
-				AuthStatus: "unknown",
-			})
-			continue
-		}
-		meta := harness.HarnessInstallMeta(r.Kind())
-		authStatus, authDetail := detectHarnessAuthFunc(probeCtx, r.Kind())
-		if strings.TrimSpace(authStatus) == "" || (authStatus == "unknown" && !meta.RequiresLogin) {
-			if !meta.RequiresLogin {
-				authStatus = "ready"
 			}
+			continue
 		}
-		out = append(out, execplane.HarnessCap{
-			Kind:       r.Kind(),
-			Label:      r.Label(),
-			Installed:  true,
-			AuthStatus: authStatus,
-			AuthDetail: authDetail,
-		})
+		wg.Add(1)
+		go func(idx int, runner harness.Harness) {
+			defer wg.Done()
+			installed, _ := detectHarnessFunc(runner.Kind())
+			if !installed {
+				out[idx] = execplane.HarnessCap{
+					Kind:       runner.Kind(),
+					Label:      runner.Label(),
+					Installed:  false,
+					AuthStatus: "unknown",
+				}
+				return
+			}
+			meta := harness.HarnessInstallMeta(runner.Kind())
+			authStatus, authDetail := detectHarnessAuthFunc(probeCtx, runner.Kind())
+			if strings.TrimSpace(authStatus) == "" || (authStatus == "unknown" && !meta.RequiresLogin) {
+				if !meta.RequiresLogin {
+					authStatus = "ready"
+				}
+			}
+			out[idx] = execplane.HarnessCap{
+				Kind:       runner.Kind(),
+				Label:      runner.Label(),
+				Installed:  true,
+				AuthStatus: authStatus,
+				AuthDetail: authDetail,
+			}
+		}(i, r)
 	}
-	return out
+	wg.Wait()
+
+	if probeCtx.Err() == nil {
+		st.mu.Lock()
+		st.localHarnessesCache = append([]execplane.HarnessCap(nil), out...)
+		st.localHarnessesCacheKey = regKey
+		st.localHarnessesCachedAt = time.Now()
+		st.mu.Unlock()
+	}
+	return append([]execplane.HarnessCap(nil), out...)
 }
 
 func (h *Hub) inspectLocalPeerCapability(ctx context.Context) execplane.PeerCapability {
