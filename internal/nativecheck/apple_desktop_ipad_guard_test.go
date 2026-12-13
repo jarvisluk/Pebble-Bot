@@ -507,6 +507,22 @@ func TestAppleIconButtonsHaveA11yAndHelp(t *testing.T) {
 	}
 }
 
+func TestAppleMacComposerHidesPlaceholderDuringIMEComposition(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/Platform.swift"))
+	if err != nil {
+		t.Fatalf("read Platform.swift: %v", err)
+	}
+	src := string(raw)
+	if !strings.Contains(src, "if text.isEmpty && !hasMarkedText") {
+		t.Fatalf("HubComposerTextView must hide placeholder while IME marked text is active")
+	}
+	if !strings.Contains(src, "override func setMarkedText(") || !strings.Contains(src, "override func unmarkText()") {
+		t.Fatalf("HubNSComposerTextView must override setMarkedText and unmarkText to track IME composition")
+	}
+}
+
 func TestAppleDesktopIPadMatchersCatchRegressions(t *testing.T) {
 	t.Parallel()
 	if got := checkAppleMacSheetsHaveFrame("apps/apple/Pebble/Foo.swift", "VStack {}\n.sheet(isPresented: $open) {\n  MyCustomView()\n}"); len(got) != 1 {
