@@ -1127,6 +1127,7 @@ export const zhCN: Record<string, string> = {
   refreshStream: '刷新窗口并重连流',
   remoteConnecting: '正在连接中继…',
   remoteDesktop: '远程桌面',
+  remoteDesktopTitle: '远程桌面 (⌘⇧D)',
   remoteDisableDesc: '停用后当前 Tailcat 隧道连接会立即断开。',
   remoteDisableTitle: '停用远程访问？',
   remoteDisabledToast: '已停用远程访问',

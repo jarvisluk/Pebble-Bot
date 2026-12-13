@@ -794,6 +794,7 @@
     "refresh": "刷新",
     "refreshFiles": "刷新",
     "remoteDesktop": "远程桌面",
+    "remoteDesktopTitle": "远程桌面 (⌘⇧D)",
     "remoteDisableDesc": "手机和其他设备将暂时无法通过此配对链接访问本机。",
     "remoteDisableTitle": "停用远程访问？",
     "remoteHelpConnecting": "正在连接中继并生成配对链接…",

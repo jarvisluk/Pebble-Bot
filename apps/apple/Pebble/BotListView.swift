@@ -207,6 +207,22 @@ struct BotListView: View {
             }
         }
         ToolbarItemGroup(placement: .hubTrailing) {
+            Button { router.openQuickDesktop(hub: hub) } label: {
+                ZStack(alignment: .topTrailing) {
+                    Label(hub.t("remoteDesktop"), systemImage: "display")
+                        .labelStyle(.iconOnly)
+                    if !hub.takeovers.isEmpty {
+                        Circle()
+                            .fill(p.busy)
+                            .frame(width: 7, height: 7)
+                            .offset(x: 2, y: -2)
+                    }
+                }
+            }
+            .disabled(!hub.isConnected)
+            .accessibilityLabel(hub.t("remoteDesktop"))
+            .help(hub.t("remoteDesktopTitle"))
+            .accessibilityIdentifier("botlist.toolbar.desktop")
             Button { go(.createBot) } label: {
                 Label(hub.t("newBot"), systemImage: "plus")
             }
@@ -364,27 +380,51 @@ struct BotListView: View {
 
     @ViewBuilder
     private var sidebarFooterBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 4) {
             Button { go(.createBot) } label: {
                 Label(hub.t("newBot"), systemImage: "plus")
                     .font(AppFont.font(.secondary, weight: .medium))
                     .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 8)
                     .frame(minHeight: platformMinHitTarget)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(HubListRowButtonStyle(cornerRadius: 10))
+            .buttonStyle(HubListRowButtonStyle(cornerRadius: 10, fullWidth: false))
             .disabled(hub.managedMode && !hub.isConnected)
             Spacer(minLength: 8)
+            Button { router.openQuickDesktop(hub: hub) } label: {
+                ZStack(alignment: .topTrailing) {
+                    Label(hub.t("remoteDesktop"), systemImage: "display")
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(.secondary)
+                    if !hub.takeovers.isEmpty {
+                        Circle()
+                            .fill(p.busy)
+                            .frame(width: 7, height: 7)
+                            .offset(x: 3, y: -3)
+                    }
+                }
+                .frame(width: platformMinHitTarget, height: platformMinHitTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(HubListRowButtonStyle(cornerRadius: 10, fullWidth: false))
+            .disabled(!hub.isConnected)
+            .accessibilityLabel(hub.t("remoteDesktop"))
+            .help(hub.t("remoteDesktopTitle"))
+            .accessibilityIdentifier("sidebar.footer.desktop")
             Button { router.openSettings(compact: compact) } label: {
                 Label(hub.t("settings"), systemImage: "gearshape")
                     .font(AppFont.font(.secondary, weight: .medium))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 8)
                     .frame(minHeight: platformMinHitTarget)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(HubListRowButtonStyle(cornerRadius: 10))
+            .buttonStyle(HubListRowButtonStyle(cornerRadius: 10, fullWidth: false))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, compact ? 8 : 6)

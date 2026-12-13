@@ -34,6 +34,8 @@ import ai.pebble.android.ui.theme.pebbleTopAppBarColors
 import ai.pebble.android.ui.theme.scaledIconDp
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -98,6 +100,7 @@ import ai.pebble.android.ui.chat.subBotLabel
 import ai.pebble.android.ui.chat.taskStatusColors
 import ai.pebble.android.ui.chat.taskStatusText
 import ai.pebble.android.ui.chat.visibleSubBotsForSidebar
+import ai.pebble.android.ui.nav.resolveQuickDesktopDestination
 import ai.pebble.android.ui.theme.BotAvatar
 import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleFont
@@ -250,6 +253,43 @@ fun BotListScreen(
             colors = pebbleFieldColors(),
             modifier = modifier.fillMaxWidth(),
         )
+    }
+
+    fun openQuickDesktop() {
+        val dest = resolveQuickDesktopDestination(
+            takeovers = store.takeovers,
+            bots = store.bots,
+            selectedBotId = selectedBotId,
+            activeDesktopTarget = store.activeDesktopTarget.target,
+        )
+        onOpenDesktop(dest.target, dest.botId)
+    }
+
+    @Composable
+    fun DesktopShortcutIconButton(
+        tint: Color,
+        tag: String,
+    ) {
+        IconButton(
+            onClick = { openQuickDesktop() },
+            enabled = store.isConnected,
+            modifier = Modifier.testTag(tag),
+        ) {
+            BadgedBox(
+                badge = {
+                    if (store.takeovers.isNotEmpty()) {
+                        Badge(containerColor = p.busy)
+                    }
+                },
+            ) {
+                Icon(
+                    painter = painterResource(PebbleIcons.DesktopWindows),
+                    contentDescription = store.t("remoteDesktop"),
+                    tint = if (store.isConnected) tint else p.mute,
+                    modifier = Modifier.size(scaledIconDp(20.dp)),
+                )
+            }
+        }
     }
 
     @Composable
@@ -710,6 +750,10 @@ fun BotListScreen(
                     },
                     actions = {
                         SortMenuAction()
+                        DesktopShortcutIconButton(
+                            tint = p.text,
+                            tag = "botlist.toolbar.desktop",
+                        )
                         IconButton(onClick = onOpenSettings) {
                             Icon(
                                 painter = painterResource(PebbleIcons.Settings),
@@ -832,6 +876,10 @@ fun BotListScreen(
                     }
                 }
                 Spacer(Modifier.weight(1f))
+                DesktopShortcutIconButton(
+                    tint = p.text2,
+                    tag = "sidebar.footer.desktop",
+                )
                 TextButton(
                     onClick = onOpenSettings,
                     colors = ButtonDefaults.textButtonColors(contentColor = p.text2),

@@ -7,6 +7,7 @@ import ai.pebble.android.data.Ripple
 import ai.pebble.android.data.ServerProfile
 import ai.pebble.android.data.StageKind
 import ai.pebble.android.data.StageRef
+import ai.pebble.android.data.TakeoverRequest
 import ai.pebble.android.data.buildEphemeralProfile
 import ai.pebble.android.data.resolveActiveServer
 import ai.pebble.android.ui.nav.DeepLinkAction
@@ -15,6 +16,7 @@ import ai.pebble.android.ui.nav.DeepLinkBotPanel
 import ai.pebble.android.ui.nav.DeepLinkRoute
 import ai.pebble.android.ui.nav.PebbleRouter
 import ai.pebble.android.ui.nav.SheetRoute
+import ai.pebble.android.ui.nav.resolveQuickDesktopDestination
 import ai.pebble.android.ui.nav.routeIncomingDeepLink
 import ai.pebble.android.ui.nav.shouldPersistDeepLinkAppearance
 import ai.pebble.android.ui.settings.SettingsTab
@@ -530,6 +532,65 @@ class DeepLinkRouteTest {
         assertNotNull(malformed)
         assertEquals(DeepLinkAction.Bot(botId = "bad%ZZ%2", panel = DeepLinkBotPanel.CHAT), malformed?.action)
         assertEquals("dark", malformed?.theme)
+    }
+
+    @Test
+    fun openDesktopWithoutSelectedBotActivatesGlobalDesktopTab() {
+        val router = PebbleRouter()
+        router.translate = { it }
+
+        router.openDesktop(target = "mac-mini", botId = null)
+
+        assertEquals("mac-mini", router.desktop?.target)
+        assertNull(router.desktop?.botId)
+        val tab = router.botStages["__global__"]?.activeTab
+        assertEquals(StageKind.DESKTOP, tab?.kind)
+        assertEquals("mac-mini", tab?.target)
+    }
+
+    @Test
+    fun resolveQuickDesktopDestinationPrefersTakeoverThenSelectedThenFirstBot() {
+        val bots = listOf(
+            BotStatus(id = "bot-a", name = "A", desktopTarget = "node-a"),
+            BotStatus(id = "bot-b", name = "B", desktopTarget = "node-b"),
+        )
+        val takeover = TakeoverRequest(id = "to-1", botId = "bot-b", target = "node-to")
+
+        val fromTakeover = resolveQuickDesktopDestination(
+            takeovers = listOf(takeover),
+            bots = bots,
+            selectedBotId = "bot-a",
+            activeDesktopTarget = "local",
+        )
+        assertEquals("node-to", fromTakeover.target)
+        assertEquals("bot-b", fromTakeover.botId)
+
+        val fromSelected = resolveQuickDesktopDestination(
+            takeovers = emptyList(),
+            bots = bots,
+            selectedBotId = "bot-b",
+            activeDesktopTarget = "local",
+        )
+        assertEquals("node-b", fromSelected.target)
+        assertEquals("bot-b", fromSelected.botId)
+
+        val fromFirst = resolveQuickDesktopDestination(
+            takeovers = emptyList(),
+            bots = bots,
+            selectedBotId = null,
+            activeDesktopTarget = "local",
+        )
+        assertEquals("node-a", fromFirst.target)
+        assertEquals("bot-a", fromFirst.botId)
+
+        val noBots = resolveQuickDesktopDestination(
+            takeovers = emptyList(),
+            bots = emptyList(),
+            selectedBotId = null,
+            activeDesktopTarget = "mac-mini",
+        )
+        assertEquals("mac-mini", noBots.target)
+        assertNull(noBots.botId)
     }
 
     @Test
