@@ -135,7 +135,10 @@ export function runBubbleVaporize({
   const canvasW = Math.ceil(slotRect.width + padL + padR);
   const canvasH = Math.ceil(Math.max(slotRect.height, bubRect.height) + padT + padB);
 
-  const isDark = document.documentElement.dataset.theme === 'dark';
+  const themeAttr = document.documentElement.dataset.theme;
+  const isDark =
+    themeAttr === 'dark' ||
+    (themeAttr !== 'light' && Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches));
   const textCS = getComputedStyle(bodyEl || bubbleEl);
   const bubCS = getComputedStyle(bubbleEl);
   const textRGB = parseRGB(textCS.color, isDark ? [230, 226, 220] : [30, 30, 34]);

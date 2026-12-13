@@ -131,6 +131,7 @@ data class BotStatus(
     val instructions: String? = null,
     val latestStage: StageRef? = null,
     val liveTurn: LiveTurn? = null,
+    val routineErrorCount: Int = 0,
 ) {
     val displayName: String get() = if (name.isNullOrEmpty()) id else name
     val isBusy: Boolean get() = busy == true
@@ -865,6 +866,7 @@ data class RoutineRun(
     val trigger: String? = null,
     val status: String? = null,
     val delivery: String? = null,
+    val harness: String? = null,
     val model: String? = null,
     val output: String? = null,
     val error: String? = null,
@@ -904,6 +906,7 @@ data class RoutineItem(
     val watchCommand: String? = null,
     val watchTimeoutSec: Int? = null,
     val prompt: String? = null,
+    val harness: String? = null,
     val model: String? = null,
     val mainDelivery: String? = null,
     val permissionMode: String? = null,

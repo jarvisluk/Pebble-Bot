@@ -29,6 +29,7 @@ struct BotInfoSheet: View {
     @State private var saving = false
     @State private var err = ""
     @State private var confirm: ConfirmItem?
+    @State private var showUnsavedAlert = false
 
     private var index: Int { hub.bots.firstIndex { $0.id == botId } ?? -1 }
     private var bot: BotStatus? { index >= 0 ? hub.bots[index] : nil }
@@ -365,16 +366,34 @@ struct BotInfoSheet: View {
 
         HubSheetScaffold(
             title: hub.t("botDetails"),
-            onClose: { router.sheet = nil },
+            onClose: {
+                if dirty && !saving {
+                    showUnsavedAlert = true
+                } else {
+                    router.sheet = nil
+                }
+            },
             actionTitle: hub.t("save"),
             actionDisabled: !dirty || editName.trimmingCharacters(in: .whitespaces).isEmpty,
             loading: saving,
-            onAction: { save() }
+            onAction: { save(closeAfter: false) }
         ) {
             formContent
         }
+        .interactiveDismissDisabled(dirty || saving)
         .hubClearInitialFocus()
         .confirmAlert($confirm)
+        .alert(hub.t("unsavedTitle"), isPresented: $showUnsavedAlert) {
+            Button(hub.t("saveAndLeave")) {
+                save(closeAfter: true)
+            }
+            Button(hub.t("discardChanges"), role: .destructive) {
+                router.sheet = nil
+            }
+            Button(hub.t("cancel"), role: .cancel) {}
+        } message: {
+            Text(hub.t("unsavedDesc"))
+        }
         .task(id: botId) {
             await open()
         }
@@ -436,7 +455,7 @@ struct BotInfoSheet: View {
         }
     }
 
-    private func save() {
+    private func save(closeAfter: Bool = false) {
         let n = editName.trimmingCharacters(in: .whitespaces)
         guard !n.isEmpty else { err = hub.t("nameRequired"); return }
         let trimmedRM = editRecentMessages.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -494,6 +513,9 @@ struct BotInfoSheet: View {
                     allowedProjects: allowedPatch
                 )
                 apply(try await hub.botDetail(botId))
+                if closeAfter {
+                    router.sheet = nil
+                }
             } catch { err = errText(error, hub.t("saveFailed")) }
             saving = false
         }

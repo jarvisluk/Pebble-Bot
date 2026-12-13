@@ -1,6 +1,14 @@
 package ai.pebble.android.ui.nav
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +34,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import ai.pebble.android.data.StageRef
 import ai.pebble.android.data.StageTab
@@ -219,6 +228,12 @@ class PebbleRouter {
         detailOpen = false
         inSettings = true
         settingsTab = if (compact) null else SettingsTab.GENERAL
+    }
+
+    fun openSettingsTab(tab: SettingsTab) {
+        detailOpen = false
+        inSettings = true
+        settingsTab = tab
     }
 
     fun requestSelectSettingsTab(target: SettingsTab) {
@@ -686,6 +701,7 @@ fun RootScaffold(
     router: PebbleRouter,
 ) {
     val p = LocalPalette.current
+    val scope = rememberCoroutineScope()
     SideEffect { router.translate = store::t }
     val canUseFiles = store.supports("stage.files")
     LaunchedEffect(canUseFiles) {
@@ -797,24 +813,7 @@ fun RootScaffold(
                 }
                 router.selectedBotId != null -> {
                     val bid = router.selectedBotId!!
-                    if (router.detailOpen) {
-                        BotDetailScreen(
-                            store = store,
-                            botId = bid,
-                            desktopStream = router.desktopStream,
-                            showClose = true,
-                            onClose = { router.detailOpen = false },
-                            onOpenDesktop = { router.openDesktop(it) },
-                            onOpenAllScreens = {
-                                router.openStage(
-                                    botId = bid,
-                                    tab = StageStateOps.desktopGridTab(title = store.t("stageAllScreens")),
-                                    replaceNew = false,
-                                )
-                            },
-                            onOpenTask = { router.openTask(bid, it) },
-                        )
-                    } else {
+                    Box(modifier = Modifier.fillMaxSize()) {
                         ChatScreen(
                             store = store,
                             botId = bid,
@@ -828,6 +827,29 @@ fun RootScaffold(
                             onOpenBotInfo = { router.sheet = SheetRoute.BotInfo(bid) },
                             scrollRequest = router.pendingChatScroll,
                         )
+                        AnimatedVisibility(
+                            visible = router.detailOpen,
+                            enter = slideInHorizontally(tween(240)) { it } + fadeIn(tween(180)),
+                            exit = slideOutHorizontally(tween(200)) { it } + fadeOut(tween(160)),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            BotDetailScreen(
+                                store = store,
+                                botId = bid,
+                                desktopStream = router.desktopStream,
+                                showClose = true,
+                                onClose = { router.detailOpen = false },
+                                onOpenDesktop = { router.openDesktop(it) },
+                                onOpenAllScreens = {
+                                    router.openStage(
+                                        botId = bid,
+                                        tab = StageStateOps.desktopGridTab(title = store.t("stageAllScreens")),
+                                        replaceNew = false,
+                                    )
+                                },
+                                onOpenTask = { router.openTask(bid, it) },
+                            )
+                        }
                     }
                 }
                 else -> {
@@ -846,6 +868,7 @@ fun RootScaffold(
                         onSelectRipple = { bid, rp -> router.openRipple(bid, rp) },
                         onDeletedBot = { if (router.selectedBotId == it) router.closeBot() },
                         onOpenSettings = { router.openSettings(compact = true) },
+                        onOpenRoutines = { router.openSettingsTab(SettingsTab.ROUTINES) },
                         onOpenDesktop = { router.openDesktop(it) },
                         onCreateBot = { router.sheet = SheetRoute.CreateBot },
                     )
@@ -895,6 +918,7 @@ fun RootScaffold(
                             onSelectRipple = { bid, rp -> router.openRipple(bid, rp) },
                             onDeletedBot = { if (router.selectedBotId == it) router.closeBot() },
                             onOpenSettings = { router.openSettings(compact = false) },
+                            onOpenRoutines = { router.openSettingsTab(SettingsTab.ROUTINES) },
                             onOpenDesktop = { router.openDesktop(it) },
                             onCreateBot = { router.sheet = SheetRoute.CreateBot },
                         )
@@ -943,34 +967,50 @@ fun RootScaffold(
                     }
 
                     val selId = router.selectedBotId
-                    if (hasInspectorSpace && router.detailOpen && selId != null && store.bots.any { it.id == selId }) {
-                        Box(modifier = Modifier.width(0.5.dp).fillMaxHeight().background(p.s2))
-                        Box(modifier = Modifier.width(340.dp).fillMaxHeight()) {
-                            BotDetailScreen(
-                                store = store,
-                                botId = selId,
-                                desktopStream = router.desktopStream,
-                                showClose = false,
-                                onClose = { router.detailOpen = false },
-                                onOpenDesktop = { router.openDesktop(it) },
-                                onOpenAllScreens = {
-                                    router.openStage(
+                    val showDockedDetail = hasInspectorSpace && router.detailOpen && selId != null && store.bots.any { it.id == selId }
+                    AnimatedVisibility(
+                        visible = showDockedDetail,
+                        enter = expandHorizontally(tween(240), expandFrom = Alignment.End) + fadeIn(tween(180)),
+                        exit = shrinkHorizontally(tween(200), shrinkTowards = Alignment.End) + fadeOut(tween(150)),
+                    ) {
+                        if (selId != null) {
+                            Row(modifier = Modifier.fillMaxHeight()) {
+                                Box(modifier = Modifier.width(0.5.dp).fillMaxHeight().background(p.s2))
+                                Box(modifier = Modifier.width(340.dp).fillMaxHeight()) {
+                                    BotDetailScreen(
+                                        store = store,
                                         botId = selId,
-                                        tab = StageStateOps.desktopGridTab(title = store.t("stageAllScreens")),
-                                        replaceNew = false,
+                                        desktopStream = router.desktopStream,
+                                        showClose = false,
+                                        onClose = { router.detailOpen = false },
+                                        onOpenDesktop = { router.openDesktop(it) },
+                                        onOpenAllScreens = {
+                                            router.openStage(
+                                                botId = selId,
+                                                tab = StageStateOps.desktopGridTab(title = store.t("stageAllScreens")),
+                                                replaceNew = false,
+                                            )
+                                        },
+                                        onOpenTask = { router.openTask(selId, it) },
                                     )
-                                },
-                                onOpenTask = { router.openTask(selId, it) },
-                            )
+                                }
+                            }
                         }
                     }
                 }
 
                 val selId = router.selectedBotId
                 if (!hasInspectorSpace && router.detailOpen && selId != null && store.bots.any { it.id == selId }) {
+                    val detailSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                    val closeDetailSheet: () -> Unit = {
+                        scope.launch {
+                            runCatching { detailSheetState.hide() }
+                            router.detailOpen = false
+                        }
+                    }
                     ModalBottomSheet(
                         onDismissRequest = { router.detailOpen = false },
-                        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                        sheetState = detailSheetState,
                         containerColor = p.page,
                     ) {
                         BotDetailScreen(
@@ -978,7 +1018,7 @@ fun RootScaffold(
                             botId = selId,
                             desktopStream = router.desktopStream,
                             showClose = true,
-                            onClose = { router.detailOpen = false },
+                            onClose = closeDetailSheet,
                             onOpenDesktop = { router.openDesktop(it) },
                             onOpenAllScreens = {
                                 router.openStage(
@@ -996,53 +1036,80 @@ fun RootScaffold(
 
         when (val sheet = router.sheet) {
             is SheetRoute.Connect -> {
+                val connectSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                 ModalBottomSheet(
                     onDismissRequest = { router.sheet = null },
-                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                    sheetState = connectSheetState,
                     containerColor = p.page,
                 ) {
                     ConnectScreen(
                         store = store,
                         isGate = false,
                         startScan = sheet.scan,
-                        onClose = { router.sheet = null },
+                        onClose = {
+                            scope.launch {
+                                runCatching { connectSheetState.hide() }
+                                router.sheet = null
+                            }
+                        },
                     )
                 }
             }
             SheetRoute.CreateBot -> {
+                val createSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                 ModalBottomSheet(
                     onDismissRequest = { router.sheet = null },
-                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                    sheetState = createSheetState,
                     containerColor = p.page,
                 ) {
                     CreateBotSheet(
                         store = store,
-                        onClose = { router.sheet = null },
+                        onClose = {
+                            scope.launch {
+                                runCatching { createSheetState.hide() }
+                                router.sheet = null
+                            }
+                        },
                         onCreated = { newId ->
-                            router.sheet = null
-                            router.openBot(newId)
+                            scope.launch {
+                                runCatching { createSheetState.hide() }
+                                router.sheet = null
+                                router.openBot(newId)
+                            }
                         },
                     )
                 }
             }
             is SheetRoute.BotInfo -> {
+                val infoSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                 ModalBottomSheet(
                     onDismissRequest = { router.sheet = null },
-                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                    sheetState = infoSheetState,
                     containerColor = p.page,
                 ) {
                     Box(modifier = Modifier.fillMaxHeight(0.92f)) {
                         BotInfoSheet(
                             store = store,
                             botId = sheet.botId,
-                            onClose = { router.sheet = null },
+                            onClose = {
+                                scope.launch {
+                                    runCatching { infoSheetState.hide() }
+                                    router.sheet = null
+                                }
+                            },
                             onDeletedBot = {
-                                router.sheet = null
-                                router.closeBot()
+                                scope.launch {
+                                    runCatching { infoSheetState.hide() }
+                                    router.sheet = null
+                                    router.closeBot()
+                                }
                             },
                             onOpenFiles = {
-                                router.sheet = null
-                                router.openFiles(it)
+                                scope.launch {
+                                    runCatching { infoSheetState.hide() }
+                                    router.sheet = null
+                                    router.openFiles(it)
+                                }
                             },
                         )
                     }

@@ -533,16 +533,59 @@ internal fun ChatMessageList(
                                 .padding(top = 6.dp, bottom = 2.dp),
                         )
                     }
-                    if (entry is TimelineEntry.Message) {
-                        MessageBubble(
-                            store = store,
-                            msg = entry.msg,
-                            soft = pal.soft,
-                            onPreviewMedia = onPreviewMedia,
-                            botId = botId,
-                            inSidebar = inDesktopSidebar,
-                            onOpenStageRef = onOpenStageRef,
-                        )
+                    when (entry) {
+                        is TimelineEntry.Collab -> {
+                            val peerIdx = store.bots.indexOfFirst { it.id == entry.peerId }
+                            val peerBot = if (peerIdx >= 0) store.bots[peerIdx] else null
+                            val peerName = peerBot?.displayName ?: entry.peerId
+                            val peerPal = p.bot(entry.peerId, peerIdx.coerceAtLeast(0), peerBot?.color)
+                            Surface(
+                                color = peerPal.collabBg,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        if (entry.peerId.isNotEmpty()) onCollabClick(entry.peerId)
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    BotAvatar(
+                                        id = entry.peerId,
+                                        size = 16.dp,
+                                        index = peerIdx,
+                                        avatar = peerBot?.avatar,
+                                        color = peerBot?.color,
+                                    )
+                                    Text(
+                                        text = "${store.t("collabWith", mapOf("peer" to peerName))} · ${store.t("collabCount", mapOf("count" to entry.items.size))}",
+                                        color = peerPal.collabInk,
+                                        fontSize = PebbleFont.secondary,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Icon(
+                                        painterResource(PebbleIcons.ChevronRight),
+                                        contentDescription = null,
+                                        tint = peerPal.collabInk.copy(alpha = 0.75f),
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                        is TimelineEntry.Message -> {
+                            MessageBubble(
+                                store = store,
+                                msg = entry.msg,
+                                soft = pal.soft,
+                                onPreviewMedia = onPreviewMedia,
+                                botId = botId,
+                                inSidebar = inDesktopSidebar,
+                                onOpenStageRef = onOpenStageRef,
+                            )
+                        }
                     }
                 }
             }

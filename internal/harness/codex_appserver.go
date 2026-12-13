@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -56,6 +57,17 @@ type codexAppProc struct {
 	prevTotalOutput    int
 	prevTotalCacheRead int
 	nextID             atomic.Int64
+	tempDir            string
+	cleanOnce          sync.Once
+}
+
+func (p *codexAppProc) kill() {
+	p.lineProc.kill()
+	p.cleanOnce.Do(func() {
+		if p.tempDir != "" {
+			_ = os.RemoveAll(p.tempDir)
+		}
+	})
 }
 
 func (h *CodexHarness) appProcFor(ctx context.Context, bin string, opts RunOptions) (*codexAppProc, func(), error) {
@@ -81,14 +93,29 @@ func (h *CodexHarness) appProcFor(ctx context.Context, bin string, opts RunOptio
 
 func (h *CodexHarness) startAppServerProc(ctx context.Context, bin string, opts RunOptions, ephemeral bool) (*codexAppProc, error) {
 	bot := opts.Bot
-	cmd := exec.Command(bin, "app-server", "--stdio")
+	iso, err := prepareCodexHome(h.stateDir, opts)
+	if err != nil {
+		return nil, err
+	}
+	args := []string{"app-server", "--stdio"}
+	mcpArgs, mcpEnvKeys := codexMCPConfigArgs(opts)
+	args = append(args, mcpArgs...)
+	cmd := exec.Command(bin, args...)
 	if bot.Workspace != "" {
 		cmd.Dir = bot.Workspace
 	}
-	cmd.Env = procEnv(cmd, opts)
+	env := procEnv(cmd, opts)
+	for _, k := range mcpEnvKeys {
+		env = setEnvVar(env, k, opts.MCPEnv[k])
+	}
+	if iso.dir != "" {
+		env = setEnvVar(env, "CODEX_HOME", iso.dir)
+	}
+	cmd.Env = env
 
 	lp, err := startLineProc(cmd)
 	if err != nil {
+		iso.cleanup()
 		return nil, err
 	}
 	ap := &codexAppProc{
@@ -99,6 +126,7 @@ func (h *CodexHarness) startAppServerProc(ctx context.Context, bin string, opts 
 		permissionMode:   EffectivePermissionMode(opts),
 		workspaceSandbox: opts.WorkspaceSandbox,
 		envDigest:        poolEnvDigest(opts),
+		tempDir:          iso.tempDir,
 	}
 
 	if err := ap.initialize(ctx, h.effectiveInitTimeout()); err != nil {
@@ -171,7 +199,14 @@ func (p *codexAppProc) openThread(ctx context.Context, opts RunOptions, ephemera
 		res, err = p.call(resumeCtx, "thread/resume", params, nil)
 		resumeCancel()
 		if err != nil {
-			log.Printf("[codex] thread/resume %s failed, starting new thread: %v", opts.SessionID, err)
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				err = formatACPTimeoutError("codex app-server", "thread/resume", codexSessionOpenTimeout, p.stderr.String(), err)
+			}
+			fallback, retErr := classifyACPResumeError(opts.SessionID, err)
+			if !fallback {
+				return retErr
+			}
+			log.Printf("[codex] thread/resume %s unsupported, starting new thread: %v", opts.SessionID, err)
 			res = nil
 		} else {
 			p.threadID = opts.SessionID
@@ -270,7 +305,12 @@ func (p *codexAppProc) call(ctx context.Context, method string, params any, onNo
 			gotID := strings.TrimSpace(string(msg.ID))
 			if gotID == wantID {
 				if msg.Error != nil {
-					return nil, fmt.Errorf("codex %s error (%d): %s", method, msg.Error.Code, msg.Error.Message)
+					return nil, &acpRPCError{
+						prefix:  "codex",
+						method:  method,
+						code:    msg.Error.Code,
+						message: msg.Error.Message,
+					}
 				}
 				return msg.Result, nil
 			}

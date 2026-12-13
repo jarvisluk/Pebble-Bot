@@ -106,7 +106,16 @@ struct SettingsSidebarView: View {
         }
     }
 
+    @ViewBuilder
     private func tabLabel(_ tab: SettingsTab) -> some View {
-        Label(hub.t(tab.titleKey), systemImage: tab.icon)
+        if tab == .routines && hub.totalRoutineErrors > 0 {
+            HStack(spacing: 6) {
+                Label(hub.t(tab.titleKey), systemImage: tab.icon)
+                Spacer(minLength: 4)
+                Tag(text: "\(hub.totalRoutineErrors)", bg: p.pink, fg: p.pinkInk)
+            }
+        } else {
+            Label(hub.t(tab.titleKey), systemImage: tab.icon)
+        }
     }
 }

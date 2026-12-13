@@ -418,10 +418,30 @@ internal suspend fun PebbleStore.deleteBotImpl(botId: String) {
     removeBotState(botId)
 }
 
+internal val PebbleStore.totalRoutineErrors: Int
+    get() = bots.sumOf { it.routineErrorCount }
+
+internal fun PebbleStore.syncBotRoutineErrorCount(botId: String) {
+    val idx = bots.indexOfFirst { it.id == botId }
+    if (idx < 0) return
+    val items = routines[botId].orEmpty()
+    val count = items.count { rt ->
+        if (rt.enabled == false) return@count false
+        val hasRunErr = rt.lastRun?.status == "error"
+        val hasWatch = !rt.watchCommand.isNullOrBlank()
+        val hasWatchErr = hasWatch && (rt.watchState?.lastExitCode ?: 0) != 0
+        hasRunErr || hasWatchErr
+    }
+    if (bots[idx].routineErrorCount != count) {
+        bots = bots.toMutableList().also { it[idx] = it[idx].copy(routineErrorCount = count) }
+    }
+}
+
 internal suspend fun PebbleStore.fetchRoutinesImpl(botId: String): List<RoutineItem> {
     val list = api.call<RoutinesResp>("/api/bots/${encodeURIComponent(botId)}/routines").routines.orEmpty()
         .map { item -> if (item.botId.isNullOrBlank()) item.copy(botId = botId) else item }
     routines[botId] = list
+    syncBotRoutineErrorCount(botId)
     return list
 }
 
@@ -439,6 +459,7 @@ internal suspend fun PebbleStore.fetchAllRoutinesImpl(): List<RoutineItem> {
         }
         for ((bid, items) in grouped) {
             routines[bid] = items
+            syncBotRoutineErrorCount(bid)
         }
         list
     } catch (e: HubException) {

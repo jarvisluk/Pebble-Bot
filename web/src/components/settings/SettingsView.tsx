@@ -325,10 +325,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <RoutinesTab
               active={activePane}
               bots={bots}
+              settings={settings}
+              models={models}
+              modelNames={modelNames}
               routineRefreshSeq={routineRefreshSeq}
               lang={lang}
               onToast={onToast}
               onConfirm={onConfirm}
+              onLoadModels={onLoadModels}
               onInspectTask={onInspectTask}
             />
           )}

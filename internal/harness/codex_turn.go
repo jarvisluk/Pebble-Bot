@@ -595,12 +595,20 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 	bot := opts.Bot
 	mode := EffectivePermissionMode(opts)
 
+	iso, err := prepareCodexHome(h.stateDir, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer iso.cleanup()
+
 	args := []string{"exec"}
 	if !opts.Ephemeral && opts.SessionID != "" {
 		args = append(args, "resume", opts.SessionID)
 	}
 	args = append(args, "--json")
 	args = append(args, codexExecModeArgsWithSandbox(mode, opts.WorkspaceSandbox)...)
+	mcpArgs, mcpEnvKeys := codexMCPConfigArgs(opts)
+	args = append(args, mcpArgs...)
 	if m := strings.TrimSpace(bot.Model); m != "" && m != "default" {
 		args = append(args, "--model", m)
 	}
@@ -615,7 +623,14 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 	if bot.Workspace != "" {
 		cmd.Dir = bot.Workspace
 	}
-	cmd.Env = procEnv(cmd, opts)
+	env := procEnv(cmd, opts)
+	for _, k := range mcpEnvKeys {
+		env = setEnvVar(env, k, opts.MCPEnv[k])
+	}
+	if iso.dir != "" {
+		env = setEnvVar(env, "CODEX_HOME", iso.dir)
+	}
+	cmd.Env = env
 	turnPrompt := opts.Prompt
 	if opts.Ephemeral || strings.TrimSpace(opts.SessionID) == "" {
 		if inst := resolveCodexInstructions(opts); inst != "" {

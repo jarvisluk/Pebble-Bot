@@ -19,6 +19,7 @@ import {
   resolveGroupDisplayName,
   resolveHarnessDefaultModel,
   resolveHarnessPermissionModes,
+  resolveRoutineModelContext,
   splitCompactModelDisplay,
   splitThinkingLevelSuffix,
 } from './composerModel.ts';
@@ -314,6 +315,45 @@ test('groupModelVariants merges multi-level thinking suffixes and preserves sing
   assert.equal(resolvedMulti.matchedHarnessId, 'agy');
   assert.deepEqual(resolvedMulti.catalog, rawAgy);
   assert.deepEqual(resolvedMulti.displayNames, agyNames);
+
+  const rtSettings = {
+    defaultHarness: 'claude',
+    defaultModel: 'fallback-global',
+    defaultModels: {
+      claude: 'claude-sonnet-4-6',
+      codex: 'gpt-5.3-codex',
+    },
+    harnesses: [
+      { id: 'claude', label: 'Claude Code', installed: true },
+      { id: 'codex', label: 'Codex', installed: true },
+    ],
+  };
+  assert.deepEqual(
+    resolveRoutineModelContext({
+      routineHarness: '',
+      botHarness: 'claude',
+      botModel: 'claude-opus-4-6',
+      settings: rtSettings,
+    }),
+    {
+      effectiveHarness: 'claude',
+      isFollowingBot: true,
+      resolvedDefaultModel: 'claude-opus-4-6',
+    }
+  );
+  assert.deepEqual(
+    resolveRoutineModelContext({
+      routineHarness: 'codex',
+      botHarness: 'claude',
+      botModel: 'claude-opus-4-6',
+      settings: rtSettings,
+    }),
+    {
+      effectiveHarness: 'codex',
+      isFollowingBot: false,
+      resolvedDefaultModel: 'gpt-5.3-codex',
+    }
+  );
 });
 
 test('harnessSupportsNativeSandbox checks both permissions and permissionCapabilities', () => {

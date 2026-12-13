@@ -22,12 +22,14 @@
 .item .pv { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--text-2); }
 .item .pv.empty { color: var(--mute); }
 .item .pv.run span { color: var(--busy); }
+.item .pv.err span { color: var(--danger); }
 .badge { flex: none; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--lilac); color: var(--lilac-ink); font-size: var(--fs-xs); font-weight: 700; line-height: 18px; text-align: center; font-style: normal; }
 .none { color: var(--mute); font-size: var(--fs-sm); padding: 12px 10px; }
 
 .snav-group { padding: 12px 12px 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--mute); letter-spacing: 0.02em; }
 .snav-item { width: 100%; height: 40px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 12px; border-radius: var(--r-row); font-size: var(--fs-base); font-weight: 600; color: var(--text-2); text-align: left; transition: background var(--dur-fast), color var(--dur-fast); }
 .snav-item svg { width: 1.2em; height: 1.2em; flex: none; }
+.snav-badge { margin-left: auto; }
 @media (hover: hover) { .snav-item:hover { background: var(--s1); color: var(--text); } }
 .snav-item.on { background: var(--sel); color: var(--text); }
 .snav-back { margin: 8px 0 6px; color: var(--text); }
@@ -51,11 +53,11 @@
 .to-banner.temp-target {
   background: var(--card);
   color: var(--text);
-  border: 1px solid var(--line);
+  border: 1px solid var(--s2);
 }
 .to-banner.temp-target .btn {
-  background: var(--bg);
-  border: 1px solid var(--line);
+  background: var(--s1);
+  border: 1px solid var(--s2);
 }
 
 .desk-stage {

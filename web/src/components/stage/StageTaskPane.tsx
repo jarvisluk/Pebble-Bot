@@ -260,6 +260,9 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
   const initialRefreshSeqRef = useRef(0);
   const [initialLoadEpoch, setInitialLoadEpoch] = useState(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef(true);
+  const jumpingToBottomRef = useRef(false);
+  const jumpSettleTimerRef = useRef(0);
   const chatColRef = useRef<HTMLDivElement | null>(null);
   const composerWrapRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -373,7 +376,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
   );
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || !inspectorOpen) return;
     setNowMs(Date.now());
     const id = window.setInterval(() => {
       if (!document.hidden) setNowMs(Date.now());
@@ -386,7 +389,20 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
       window.clearInterval(id);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [active]);
+  }, [active, inspectorOpen]);
+
+  useEffect(() => {
+    if (!inspectorOpen) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !actionConfirm && !previewImg) {
+        e.preventDefault();
+        e.stopPropagation();
+        setInspectorOpen(false);
+      }
+    };
+    document.addEventListener('keydown', onEsc, true);
+    return () => document.removeEventListener('keydown', onEsc, true);
+  }, [inspectorOpen, actionConfirm, previewImg]);
 
   useEffect(() => {
     if (!previewImg) return;
@@ -419,23 +435,10 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
       if (!target.closest('.ac-pop, .subchat-shell textarea')) {
         setAcDismissed(true);
       }
-      const copyBtn = target.closest<HTMLElement>('[data-copy]');
-      if (copyBtn && copyBtn.closest('.subchat-inner')) {
-        const code =
-          copyBtn.closest('.code')?.querySelector('code')?.textContent ||
-          copyBtn.dataset.copy ||
-          '';
-        navigator.clipboard?.writeText(code).then(() => {
-          copyBtn.textContent = t('copied');
-          setTimeout(() => {
-            copyBtn.textContent = t('copy');
-          }, 1200);
-        });
-      }
     };
     document.addEventListener('click', onDocClick);
     return () => document.removeEventListener('click', onDocClick);
-  }, [lang, setAcDismissed]);
+  }, [setAcDismissed]);
 
   useLayoutEffect(() => {
     const ta = inputRef.current;
@@ -882,10 +885,19 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
   }, [task, events, formatStepText]);
 
   useEffect(() => {
+    stickToBottomRef.current = true;
+    jumpingToBottomRef.current = false;
+    setShowScrollBottom(false);
+    if (jumpSettleTimerRef.current) {
+      window.clearTimeout(jumpSettleTimerRef.current);
+      jumpSettleTimerRef.current = 0;
+    }
+  }, [taskId]);
+
+  useEffect(() => {
     const sc = scrollRef.current;
     if (!sc) return;
-    const nearBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 160;
-    if (nearBottom) {
+    if (stickToBottomRef.current && !jumpingToBottomRef.current) {
       sc.scrollTop = sc.scrollHeight;
     }
   }, [chatItems.length, events.length, liveTool, liveTail, running, matchingApproval?.id, matchingQuestion?.id]);
@@ -894,7 +906,39 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
     const sc = scrollRef.current;
     if (!sc) return;
     const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
-    setShowScrollBottom(dist > 160);
+    if (jumpingToBottomRef.current) {
+      if (dist < 40) {
+        jumpingToBottomRef.current = false;
+        if (jumpSettleTimerRef.current) {
+          window.clearTimeout(jumpSettleTimerRef.current);
+          jumpSettleTimerRef.current = 0;
+        }
+      }
+      return;
+    }
+    stickToBottomRef.current = dist < 96;
+    setShowScrollBottom((prev) => (prev ? dist > 120 : dist > Math.max(200, sc.clientHeight * 0.5)));
+  }, []);
+
+  const handleJumpToBottom = useCallback(() => {
+    const sc = scrollRef.current;
+    if (!sc) return;
+    stickToBottomRef.current = true;
+    setShowScrollBottom(false);
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (!reduce && typeof sc.scrollTo === 'function') {
+      jumpingToBottomRef.current = true;
+      sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' });
+      if (jumpSettleTimerRef.current) window.clearTimeout(jumpSettleTimerRef.current);
+      jumpSettleTimerRef.current = window.setTimeout(() => {
+        jumpingToBottomRef.current = false;
+        jumpSettleTimerRef.current = 0;
+      }, 900);
+    } else if (typeof sc.scrollTo === 'function') {
+      sc.scrollTo({ top: sc.scrollHeight, behavior: 'auto' });
+    } else {
+      sc.scrollTop = sc.scrollHeight;
+    }
   }, []);
 
   const handleUploadFiles = (fileList: FileList | File[]) => {
@@ -1697,25 +1741,27 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
             </div>
           </div>
 
-          {showScrollBottom && (
-            <button
-              type="button"
-              className="subchat-scroll-btn"
-              aria-label="↓"
-              onClick={() => threadEndRef.current?.scrollIntoView({ behavior: 'smooth' })}
+          <button
+            type="button"
+            className={`subchat-scroll-btn${showScrollBottom ? ' show' : ''}`}
+            aria-hidden={!showScrollBottom}
+            tabIndex={showScrollBottom ? 0 : -1}
+            aria-label={t('jumpToLatest')}
+            title={t('jumpToLatest')}
+            onClick={handleJumpToBottom}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
             >
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M12 5v14M5 12l7 7 7-7" />
-              </svg>
-            </button>
-          )}
+              <path d="M12 5v14M5 12l7 7 7-7" />
+            </svg>
+          </button>
 
           {task && task.status !== 'cancelled' && virtualBot && (
             <ChatComposer

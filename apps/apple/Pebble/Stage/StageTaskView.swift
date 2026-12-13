@@ -4,6 +4,7 @@ struct StageTaskView: View {
     @Environment(HubStore.self) private var hub
     @Environment(Router.self) private var router
     @Environment(\.palette) private var p
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var botId: String
     var taskId: String
@@ -40,6 +41,11 @@ struct StageTaskView: View {
     @State private var openSettingsTrigger = 0
     @State private var err = ""
     @State private var stageDropTargeted = false
+    @State private var isPinnedToBottom = true
+    @State private var awayFromBottom = false
+    @State private var jumpToBottomSeq = 0
+    @State private var isJumpingToLatest = false
+    @State private var jumpSettleTask: Task<Void, Never>?
 
     private var botIndex: Int { hub.bots.firstIndex { $0.id == botId } ?? -1 }
     private var bot: BotStatus? { botIndex >= 0 ? hub.bots[botIndex] : nil }
@@ -613,26 +619,101 @@ struct StageTaskView: View {
                     .padding(16)
                     .frame(maxWidth: .infinity)
                 }
+                .hubChatScrollAnchor()
                 .scrollDismissesKeyboard(.interactively)
+                .hubSmoothScrollToBottom(
+                    trigger: jumpToBottomSeq,
+                    reduceMotion: reduceMotion,
+                    bottomId: "__subchat_bottom__",
+                    fallbackProxy: proxy
+                )
+                .hubOnScrollAwayFromBottom { zone in
+                    guard !isJumpingToLatest else { return }
+                    let next = ChatSearchLogic.nextAwayFromBottom(current: awayFromBottom, zone: zone)
+                    if next != awayFromBottom {
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18)) {
+                            awayFromBottom = next
+                        }
+                    }
+                }
+                .hubChatScrollObserver(
+                    onPinChanged: { pinned in
+                        if !isJumpingToLatest {
+                            isPinnedToBottom = pinned
+                        }
+                    },
+                    onContentHeightChanged: {
+                        if isPinnedToBottom && !isJumpingToLatest {
+                            proxy.scrollTo("__subchat_bottom__", anchor: .bottom)
+                        }
+                    },
+                    onUserScrollStart: {
+                        if isJumpingToLatest {
+                            jumpSettleTask?.cancel()
+                            jumpSettleTask = nil
+                            isJumpingToLatest = false
+                        }
+                    }
+                )
+                .overlay(alignment: .bottom) {
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        if awayFromBottom {
+                            ChatJumpToLatestButton(newCount: 0) {
+                                jumpSettleTask?.cancel()
+                                isPinnedToBottom = true
+                                isJumpingToLatest = true
+                                withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18)) {
+                                    awayFromBottom = false
+                                }
+                                jumpToBottomSeq += 1
+                                jumpSettleTask = Task {
+                                    try? await Task.sleep(for: .milliseconds(reduceMotion ? 120 : 420))
+                                    guard !Task.isCancelled else { return }
+                                    isJumpingToLatest = false
+                                }
+                            }
+                            .transition(
+                                reduceMotion
+                                    ? .opacity
+                                    : .opacity.combined(with: .scale(scale: 0.85)).combined(with: .move(edge: .bottom))
+                            )
+                        }
+                    }
+                    .frame(maxWidth: 760)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 10)
+                    .frame(maxWidth: .infinity)
+                    .allowsHitTesting(awayFromBottom)
+                }
                 .onChange(of: items.count) { _, _ in
+                    guard isPinnedToBottom && !isJumpingToLatest else { return }
                     withAnimation(.easeOut(duration: 0.18)) {
                         proxy.scrollTo("__subchat_bottom__", anchor: .bottom)
                     }
                 }
                 .onChange(of: hub.taskEvents[taskId]?.count) { _, _ in
+                    guard isPinnedToBottom && !isJumpingToLatest else { return }
                     withAnimation(.easeOut(duration: 0.16)) {
                         proxy.scrollTo("__subchat_bottom__", anchor: .bottom)
                     }
                 }
                 .onChange(of: liveTool) { _, _ in
-                    if running {
+                    if running && isPinnedToBottom && !isJumpingToLatest {
                         proxy.scrollTo("__subchat_bottom__", anchor: .bottom)
                     }
                 }
                 .onChange(of: liveStream) { _, _ in
-                    proxy.scrollTo("__subchat_bottom__", anchor: .bottom)
+                    if isPinnedToBottom && !isJumpingToLatest {
+                        proxy.scrollTo("__subchat_bottom__", anchor: .bottom)
+                    }
                 }
-                .hubSafeAreaBar(edge: .bottom, fadeColor: inWideStage ? p.card : p.page) {
+                .onDisappear {
+                    jumpSettleTask?.cancel()
+                    jumpSettleTask = nil
+                    isJumpingToLatest = false
+                }
+                .hubFloatingComposerBar(fadeColor: inWideStage ? p.card : p.page) {
                     if t?.status != "cancelled" {
                         ChatComposerView(
                             botId: botId,
@@ -659,6 +740,13 @@ struct StageTaskView: View {
                             onCustomUpdateRuntime: { patch in
                                 let updated = try await hub.updateTask(taskId, patch)
                                 fallbackTask = updated
+                            },
+                            onWillSend: {
+                                jumpSettleTask?.cancel()
+                                jumpSettleTask = nil
+                                isJumpingToLatest = false
+                                isPinnedToBottom = true
+                                awayFromBottom = false
                             }
                         )
                     }

@@ -118,6 +118,7 @@ CREATE TABLE IF NOT EXISTS routine_runs (
   trigger       TEXT NOT NULL DEFAULT 'schedule',
   status        TEXT NOT NULL DEFAULT 'ok',
   delivery      TEXT NOT NULL DEFAULT 'receipt',
+  harness       TEXT NOT NULL DEFAULT '',
   model         TEXT NOT NULL DEFAULT '',
   output        TEXT NOT NULL DEFAULT '',
   error         TEXT NOT NULL DEFAULT '',
@@ -592,6 +593,10 @@ func openSQLite(dbPath string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate routine_runs.slot_key: %w", err)
 	}
+	if err := ensureRoutineRunsHarnessColumn(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate routine_runs.harness: %w", err)
+	}
 	if err := ensureBotTasksWorktreeColumns(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate bot_tasks worktree columns: %w", err)
@@ -1020,6 +1025,38 @@ func ensureRoutineRunsSlotKeyColumn(db *sql.DB) error {
 		}
 	}
 	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_routine_runs_slot_key ON routine_runs(slot_key)`)
+	return err
+}
+
+func ensureRoutineRunsHarnessColumn(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(routine_runs)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	hasHarness := false
+	for rows.Next() {
+		var (
+			cid        int
+			name, ctyp string
+			notnull    int
+			dflt       sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == "harness" {
+			hasHarness = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if hasHarness {
+		return nil
+	}
+	_, err = db.Exec(`ALTER TABLE routine_runs ADD COLUMN harness TEXT NOT NULL DEFAULT ''`)
 	return err
 }
 

@@ -182,6 +182,8 @@ Bot-to-bot calls enforce `hop <= 4` loop protection and appear live in **both** 
   </tr>
 </table>
 
+<p><b>Runtime state isolation:</b> Pebble isolates managed harness runtime state (SQLite databases, conversation histories, TUI hooks, and heavy interactive plugins) under <code>state/harnesses/&lt;kind&gt;/</code> (<code>agy</code> via <code>--gemini-dir</code>, <code>codex</code> via <code>CODEX_HOME</code>, <code>qoder</code> via <code>--config-dir</code>, <code>pi</code> via <code>--session-dir</code>, and <code>opencode</code> via <code>state/opencode.db</code>) while reusing host authentication and provider routing; <code>claude</code> keeps its default config dir to preserve OAuth/Keychain login and disables host hooks/extra MCP via CLI flags. Strict runs (<code>ProbeMode</code>, <code>TextOnly</code>, <code>computer_use</code>, <code>Ephemeral</code>) use disposable isolated directories with zero host MCP, rules, or plugin leakage.</p>
+
 </details>
 
 ### Proactive routines: It reaches out when it matters

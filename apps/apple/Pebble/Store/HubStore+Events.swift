@@ -615,6 +615,7 @@ extension HubStore {
                             if (copy.botId ?? "").isEmpty { copy.botId = bid }
                             return copy
                         }
+                        self.syncBotRoutineErrorCount(bid)
                     }
                 }
             }

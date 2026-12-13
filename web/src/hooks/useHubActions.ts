@@ -15,6 +15,7 @@ export interface UseHubActionsOpts {
   t: (k: string, vars?: Record<string, string | number>) => string;
   showToast: (msg: string) => void;
   activeBotId: string | null;
+  bots?: BotStatus[];
   activeBotIdRef: React.MutableRefObject<string | null>;
   deskOpenRef: React.MutableRefObject<boolean>;
   viewRef: React.MutableRefObject<'chat' | 'settings'>;
@@ -46,6 +47,7 @@ export function useHubActions(opts: UseHubActionsOpts) {
     t,
     showToast,
     activeBotId,
+    bots = [],
     activeBotIdRef,
     deskOpenRef,
     viewRef,
@@ -100,11 +102,18 @@ export function useHubActions(opts: UseHubActionsOpts) {
     const targetId = botId || activeBotId;
     if (!targetId) return;
     const seq = ++panelLoadSeqRef.current;
+    // Open panel immediately from cached BotStatus so slide-in has zero network stall.
+    if (panelDetailRef.current?.id !== targetId) {
+      const cached = bots.find((b) => b.id === targetId);
+      if (cached) {
+        setPanelDetail({ ...cached, instructions: '' } as BotDetail);
+      }
+    }
+    setPanelOpen(true);
     try {
       const d = await api<BotDetail>(`/api/bots/${encodeURIComponent(targetId)}`);
       if (panelLoadSeqRef.current !== seq) return;
       setPanelDetail(d);
-      setPanelOpen(true);
     } catch (e) {
       if (panelLoadSeqRef.current !== seq) return;
       if (e instanceof Error && e.message !== 'unauthorized') showToast(e.message);

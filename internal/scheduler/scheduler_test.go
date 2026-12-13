@@ -362,3 +362,166 @@ func TestRoutinePermissionModeForwarding(t *testing.T) {
 		t.Fatalf("unexpected routine BotTask: %+v (run=%+v)", tasks[0], res)
 	}
 }
+
+type namedRoutineHarness struct {
+	kind  string
+	reply string
+	mu    sync.Mutex
+	calls []harness.RunOptions
+}
+
+func (n *namedRoutineHarness) Kind() string                             { return n.kind }
+func (n *namedRoutineHarness) Label() string                            { return n.kind }
+func (n *namedRoutineHarness) Models(context.Context) ([]string, error) { return nil, nil }
+func (n *namedRoutineHarness) Close()                                   {}
+func (n *namedRoutineHarness) RunTurn(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	n.mu.Lock()
+	n.calls = append(n.calls, opts)
+	reply := n.reply
+	n.mu.Unlock()
+	return &harness.TurnResult{
+		BotID:     opts.Bot.ID,
+		SessionID: "eph_" + n.kind,
+		Text:      reply,
+	}, nil
+}
+
+func TestRoutineHarnessAndModelOverrideExecution(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary := &namedRoutineHarness{kind: "rtfake", reply: "primary ok"}
+	alt := &namedRoutineHarness{kind: "rtalt", reply: "alt ok"}
+	bare := &namedRoutineHarness{kind: "rtbare", reply: "bare ok"}
+	reg := harness.NewRegistry()
+	reg.Register(primary)
+	reg.Register(alt)
+	reg.Register(bare)
+
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		DefaultModels: map[string]string{
+			"rtfake": "rtfake-def",
+			"rtalt":  "rtalt-def",
+		},
+		Bots: []config.BotConfig{
+			{
+				ID:             "ops",
+				Name:           "Ops",
+				Workspace:      filepath.Join(tmp, "workspaces", "ops"),
+				Harness:        "rtfake",
+				Model:          "rtfake-opus",
+				ModelInherited: false,
+			},
+		},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+
+	s := New(h)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		cancel()
+		s.Wait()
+	}()
+	s.Start(ctx)
+
+	if _, err := h.CreateRoutine("ops", config.ScheduleConfig{
+		ID:           "alt-custom",
+		Name:         "Alt Custom",
+		EveryMinutes: 15,
+		Harness:      "rtalt",
+		Model:        "rtalt-fast",
+		Prompt:       "run custom",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resCustom, err := s.RunNow(ctx, "ops", "alt-custom")
+	if err != nil || resCustom.Status != "ok" {
+		t.Fatalf("RunNow alt-custom failed: res=%+v err=%v", resCustom, err)
+	}
+	if resCustom.Harness != "rtalt" || resCustom.Model != "rtalt-fast" {
+		t.Fatalf("expected run harness=rtalt model=rtalt-fast, got %+v", resCustom)
+	}
+
+	if _, err := h.CreateRoutine("ops", config.ScheduleConfig{
+		ID:           "alt-default",
+		Name:         "Alt Default",
+		EveryMinutes: 15,
+		Harness:      "rtalt",
+		Prompt:       "run default",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resDefault, err := s.RunNow(ctx, "ops", "alt-default")
+	if err != nil || resDefault.Status != "ok" {
+		t.Fatalf("RunNow alt-default failed: res=%+v err=%v", resDefault, err)
+	}
+	if resDefault.Harness != "rtalt" || resDefault.Model != "rtalt-def" {
+		t.Fatalf("expected run harness=rtalt model=rtalt-def, got %+v", resDefault)
+	}
+
+	if _, err := h.CreateRoutine("ops", config.ScheduleConfig{
+		ID:           "bare-default",
+		Name:         "Bare Default",
+		EveryMinutes: 15,
+		Harness:      "rtbare",
+		Prompt:       "run bare",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resBare, err := s.RunNow(ctx, "ops", "bare-default")
+	if err != nil || resBare.Status != "ok" {
+		t.Fatalf("RunNow bare-default failed: res=%+v err=%v", resBare, err)
+	}
+	if resBare.Harness != "rtbare" || resBare.Model != "" {
+		t.Fatalf("expected run harness=rtbare empty model without leaking rtfake-opus, got %+v", resBare)
+	}
+
+	if _, err := h.CreateRoutine("ops", config.ScheduleConfig{
+		ID:           "watch-skip",
+		Name:         "Watch Skip",
+		EveryMinutes: 15,
+		Harness:      "rtalt",
+		WatchCommand: "true",
+		Prompt:       "skip check",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resSkip, err := s.RunNow(ctx, "ops", "watch-skip")
+	if err != nil || resSkip.Status != "silent" {
+		t.Fatalf("RunNow watch-skip failed: res=%+v err=%v", resSkip, err)
+	}
+	if resSkip.Harness != "rtalt" || resSkip.Model != "rtalt-def" {
+		t.Fatalf("expected watch-skip run harness=rtalt model=rtalt-def, got %+v", resSkip)
+	}
+
+	alt.mu.Lock()
+	altCalls := append([]harness.RunOptions(nil), alt.calls...)
+	alt.mu.Unlock()
+	if len(altCalls) != 2 || altCalls[0].Bot.Model != "rtalt-fast" || altCalls[1].Bot.Model != "rtalt-def" {
+		t.Fatalf("unexpected alt calls: %+v", altCalls)
+	}
+	bare.mu.Lock()
+	bareCalls := append([]harness.RunOptions(nil), bare.calls...)
+	bare.mu.Unlock()
+	if len(bareCalls) != 1 || bareCalls[0].Bot.Harness != "rtbare" || bareCalls[0].Bot.Model != "" {
+		t.Fatalf("unexpected bare calls: %+v", bareCalls)
+	}
+	primary.mu.Lock()
+	primaryCalls := len(primary.calls)
+	primary.mu.Unlock()
+	if primaryCalls != 0 {
+		t.Fatalf("expected 0 calls to primary harness, got %d", primaryCalls)
+	}
+
+	stored, err := h.ListRoutineRuns("ops", "alt-default", 5)
+	if err != nil || len(stored) != 1 || stored[0].Harness != "rtalt" || stored[0].Model != "rtalt-def" {
+		t.Fatalf("expected persisted RoutineRun harness/model, got %+v err=%v", stored, err)
+	}
+}

@@ -195,6 +195,7 @@ struct HubSheetScaffold<Content: View>: View {
     var searchText: Binding<String>? = nil
     var searchPrompt: String = ""
     var searchIdentifier: String? = nil
+    var surface: Color? = nil
     @ViewBuilder var content: () -> Content
 
     #if !os(iOS)
@@ -261,11 +262,12 @@ struct HubSheetScaffold<Content: View>: View {
     #endif
 
     var body: some View {
+        let bg = surface ?? p.page
         #if os(iOS)
         NavigationStack {
             let root = content()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(p.page.ignoresSafeArea())
+                .background(bg.ignoresSafeArea())
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -298,10 +300,10 @@ struct HubSheetScaffold<Content: View>: View {
         #else
         content()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .hubSafeAreaBar(edge: .top, fadeColor: p.page) {
+            .hubSafeAreaBar(edge: .top, fadeColor: bg) {
                 macHeaderBar
             }
-            .background(p.page.ignoresSafeArea())
+            .background(bg.ignoresSafeArea())
         #endif
     }
 }
@@ -310,31 +312,39 @@ private struct HubChatScrollMetrics: Equatable {
     let isNearBottom: Bool
     let isCloseToBottom: Bool
     let contentHeightBucket: Int
+    let containerWidthBucket: Int
     let needsBottomSnap: Bool
 }
 
 private struct HubChatScrollObserverModifier: ViewModifier {
     var onPinChanged: (Bool) -> Void
     var onContentHeightChanged: () -> Void
+    var onUserScrollStart: (() -> Void)? = nil
     @State private var userScrolling = false
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, macOS 15.0, *) {
             content
-                .onScrollPhaseChange { _, nextPhase in
+                .onScrollPhaseChange { prevPhase, nextPhase in
                     userScrolling = (nextPhase == .interacting || nextPhase == .decelerating)
+                    if nextPhase == .interacting && prevPhase != .interacting {
+                        onUserScrollStart?()
+                    }
                 }
                 .onScrollGeometryChange(for: HubChatScrollMetrics.self) { geo in
                     let visibleBottom = geo.contentOffset.y + geo.containerSize.height - geo.contentInsets.bottom
                     let dist = max(0, geo.contentSize.height - visibleBottom)
                     let heightBucket = Int((geo.contentSize.height / 4.0).rounded())
+                    let widthBucket = Int((geo.containerSize.width / 2.0).rounded())
                     return HubChatScrollMetrics(
                         isNearBottom: dist <= 96,
                         isCloseToBottom: dist <= 40,
                         contentHeightBucket: heightBucket,
+                        containerWidthBucket: widthBucket,
                         needsBottomSnap: dist > 4
                     )
                 } action: { oldVal, newVal in
+                    let resized = oldVal.containerWidthBucket != newVal.containerWidthBucket
                     if userScrolling {
                         if !newVal.isNearBottom {
                             onPinChanged(false)
@@ -344,7 +354,7 @@ private struct HubChatScrollObserverModifier: ViewModifier {
                     } else if newVal.isCloseToBottom {
                         onPinChanged(true)
                     }
-                    if oldVal.contentHeightBucket != newVal.contentHeightBucket && !userScrolling && newVal.needsBottomSnap {
+                    if !resized && oldVal.contentHeightBucket != newVal.contentHeightBucket && !userScrolling && newVal.needsBottomSnap {
                         onContentHeightChanged()
                     }
                 }
@@ -354,15 +364,105 @@ private struct HubChatScrollObserverModifier: ViewModifier {
     }
 }
 
+struct HubScrollEdgeCommand: Equatable {
+    var seq: Int
+    var edge: Edge
+    var animated: Bool
+}
+
+@available(iOS 18.0, macOS 15.0, *)
+private struct HubSmoothScrollToBottomModifier: ViewModifier {
+    var trigger: Int
+    var edgeCommand: HubScrollEdgeCommand?
+    var reduceMotion: Bool
+    @State private var scrollPosition = ScrollPosition(idType: Never.self)
+
+    func body(content: Content) -> some View {
+        content
+            .scrollPosition($scrollPosition)
+            .onChange(of: trigger) { _, next in
+                guard next > 0 else { return }
+                if reduceMotion {
+                    scrollPosition.scrollTo(edge: .bottom)
+                } else {
+                    withAnimation(.smooth(duration: 0.34)) {
+                        scrollPosition.scrollTo(edge: .bottom)
+                    }
+                }
+            }
+            .onChange(of: edgeCommand) { _, next in
+                guard let next else { return }
+                if !next.animated || reduceMotion {
+                    scrollPosition.scrollTo(edge: next.edge)
+                } else {
+                    withAnimation(.smooth(duration: 0.34)) {
+                        scrollPosition.scrollTo(edge: next.edge)
+                    }
+                }
+            }
+    }
+}
+
+private struct HubLegacySmoothScrollToBottomModifier: ViewModifier {
+    var trigger: Int
+    var edgeCommand: HubScrollEdgeCommand?
+    var reduceMotion: Bool
+    var bottomId: String
+    var proxy: ScrollViewProxy
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: trigger) { _, next in
+                guard next > 0 else { return }
+                if reduceMotion {
+                    proxy.scrollTo(bottomId, anchor: .bottom)
+                } else {
+                    withAnimation(.easeOut(duration: 0.28)) {
+                        proxy.scrollTo(bottomId, anchor: .bottom)
+                    }
+                }
+            }
+            .onChange(of: edgeCommand) { _, next in
+                guard let next else { return }
+                let targetId = next.edge == .top ? "top" : bottomId
+                let anchor: UnitPoint = next.edge == .top ? .top : .bottom
+                if !next.animated || reduceMotion {
+                    proxy.scrollTo(targetId, anchor: anchor)
+                } else {
+                    withAnimation(.easeOut(duration: 0.28)) {
+                        proxy.scrollTo(targetId, anchor: anchor)
+                    }
+                }
+            }
+    }
+}
+
 extension View {
     func hubChatScrollObserver(
         onPinChanged: @escaping (Bool) -> Void,
-        onContentHeightChanged: @escaping () -> Void
+        onContentHeightChanged: @escaping () -> Void,
+        onUserScrollStart: (() -> Void)? = nil
     ) -> some View {
         modifier(HubChatScrollObserverModifier(
             onPinChanged: onPinChanged,
-            onContentHeightChanged: onContentHeightChanged
+            onContentHeightChanged: onContentHeightChanged,
+            onUserScrollStart: onUserScrollStart
         ))
+    }
+
+    @ViewBuilder
+    func hubSmoothScrollToBottom(
+        trigger: Int,
+        edgeCommand: HubScrollEdgeCommand? = nil,
+        reduceMotion: Bool,
+        bottomId: String = "bottom",
+        fallbackProxy: ScrollViewProxy
+    ) -> some View {
+        if #available(iOS 18.0, macOS 15.0, *) {
+            modifier(HubSmoothScrollToBottomModifier(trigger: trigger, edgeCommand: edgeCommand, reduceMotion: reduceMotion))
+        } else {
+            modifier(HubLegacySmoothScrollToBottomModifier(trigger: trigger, edgeCommand: edgeCommand, reduceMotion: reduceMotion, bottomId: bottomId, proxy: fallbackProxy))
+        }
     }
 
     @ViewBuilder
@@ -400,6 +500,63 @@ extension View {
             }
         }
     }
+
+    /// 悬浮聊天输入框专用底栏：
+    /// - iOS 26+：原生 `.scrollEdgeEffectStyle(.soft, for: .bottom)` + `.safeAreaBar(edge: .bottom)`（需直接挂在 `ScrollView` 上）。
+    /// - macOS 与旧系统：使用 `.safeAreaInset(edge: .bottom)` 避免 macOS `safeAreaBar` 对高卡片生成黑色硬切矩形，
+    ///   并配以从顶部完全透明到底色平滑过渡的渐变，使滚过的消息柔和渐隐于圆角输入框下方。
+    @ViewBuilder
+    func hubFloatingComposerBar<Bar: View>(
+        fadeColor: Color,
+        @ViewBuilder content: () -> Bar
+    ) -> some View {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            self
+                .scrollEdgeEffectStyle(.soft, for: .bottom)
+                .safeAreaBar(edge: .bottom, spacing: 0) {
+                    content()
+                }
+        } else {
+            self.safeAreaInset(edge: .bottom, spacing: 0) {
+                content()
+                    .background(
+                        LinearGradient(
+                            stops: [
+                                .init(color: fadeColor.opacity(0), location: 0),
+                                .init(color: fadeColor.opacity(0.65), location: 0.36),
+                                .init(color: fadeColor, location: 0.72),
+                                .init(color: fadeColor, location: 1),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .ignoresSafeArea(edges: .bottom)
+                        .allowsHitTesting(false)
+                    )
+            }
+        }
+        #else
+        self.safeAreaInset(edge: .bottom, spacing: 0) {
+            content()
+                .background(
+                    LinearGradient(
+                        stops: [
+                            .init(color: fadeColor.opacity(0), location: 0),
+                            .init(color: fadeColor.opacity(0.45), location: 0.22),
+                            .init(color: fadeColor.opacity(0.90), location: 0.50),
+                            .init(color: fadeColor, location: 0.72),
+                            .init(color: fadeColor, location: 1),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .ignoresSafeArea(edges: .bottom)
+                    .allowsHitTesting(false)
+                )
+        }
+        #endif
+    }
 }
 
 struct HubSearchBar: View {
@@ -409,6 +566,10 @@ struct HubSearchBar: View {
     var identifier: String? = nil
     var floatingGlass: Bool = false
     var height: CGFloat = 32
+    var focusOnGlobalShortcut: Bool = false
+    var focusTrigger: Int = 0
+    var onSubmit: (() -> Void)? = nil
+    var onEscape: (() -> Void)? = nil
     @FocusState private var isFocused: Bool
 
     var body: some View {
@@ -422,10 +583,26 @@ struct HubSearchBar: View {
                 .autocorrectionDisabled()
                 .noAutocap()
                 .focused($isFocused)
+                .onSubmit {
+                    onSubmit?()
+                }
+                .onKeyPress(.escape) {
+                    if let onEscape {
+                        onEscape()
+                        return .handled
+                    }
+                    if !text.isEmpty {
+                        text = ""
+                        return .handled
+                    }
+                    isFocused = false
+                    return .handled
+                }
                 .accessibilityIdentifier(identifier ?? "")
             if !text.isEmpty {
                 Button {
                     text = ""
+                    isFocused = true
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(AppFont.font(.secondary))
@@ -434,13 +611,24 @@ struct HubSearchBar: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
+                .transition(.opacity.combined(with: .scale(scale: 0.85)))
             }
         }
+        .animation(.easeOut(duration: 0.12), value: text.isEmpty)
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
         .frame(minHeight: height)
         .onReceive(NotificationCenter.default.publisher(for: .hubFocusSearch)) { _ in
-            isFocused = true
+            if focusOnGlobalShortcut {
+                isFocused = true
+            }
+        }
+        .onChange(of: focusTrigger, initial: true) { _, seq in
+            if seq > 0 {
+                DispatchQueue.main.async {
+                    isFocused = true
+                }
+            }
         }
 
         if floatingGlass {
@@ -479,6 +667,8 @@ struct HubListRowButtonStyle: ButtonStyle {
                     .fill(fill)
             )
             .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .animation(.easeOut(duration: 0.12), value: hovering)
+            .animation(.easeOut(duration: 0.10), value: configuration.isPressed)
             .onHover { hovering = $0 }
     }
 }

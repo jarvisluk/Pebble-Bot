@@ -1212,15 +1212,30 @@ var platformInspectorUsesWindowToolbarTitle: Bool {
 
 extension View {
     @ViewBuilder
-    func hubInspectorToolbarTitle(_ title: String) -> some View {
+    func hubInspectorToolbarTitle(_ title: String?) -> some View {
         #if os(macOS)
         self.toolbar {
-            ToolbarItem(placement: .principal) {
-                Text(title)
-                    .font(AppFont.font(.cardTitle, weight: .semibold))
-                    .lineLimit(1)
-                    .padding(.horizontal, 10)
-                    .fixedSize(horizontal: true, vertical: false)
+            if let title, !title.isEmpty {
+                if #available(macOS 26.0, *) {
+                    ToolbarItem(placement: .principal) {
+                        Text(title)
+                            .font(AppFont.font(.cardTitle, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                } else {
+                    ToolbarItem(placement: .principal) {
+                        Text(title)
+                            .font(AppFont.font(.cardTitle, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
             }
         }
         #else
@@ -1229,7 +1244,10 @@ extension View {
     }
 
     @ViewBuilder
-    func hubSplitInspector<Panel: View>(isPresented: Binding<Bool>, @ViewBuilder panel: @escaping () -> Panel) -> some View {
+    func hubSplitInspector<Panel: View>(
+        isPresented: Binding<Bool>,
+        @ViewBuilder panel: @escaping () -> Panel
+    ) -> some View {
         self.inspector(isPresented: isPresented, content: panel)
     }
 }
@@ -1507,17 +1525,6 @@ extension View {
     }
 }
 
-extension SearchFieldPlacement {
-    /// 对话内搜索：手机窄屏放进导航栏抽屉（入口由「更多」菜单唤起，不占常驻顶栏按钮位），宽屏与 macOS 用系统顶栏搜索框。
-    static func hubChatSearch(compact: Bool) -> SearchFieldPlacement {
-        #if os(iOS)
-        return compact ? .navigationBarDrawer(displayMode: .automatic) : .toolbar
-        #else
-        return .toolbar
-        #endif
-    }
-}
-
 extension View {
     /// 对话滚动锚点：仅在首次加载与内容不足一屏时锚定底部，不在 `body` 中动态切换 `.sizeChanges`，
     /// 避免与 `LazyVStack` 估算行高和 `onScrollGeometryChange` 形成布局循环。
@@ -1557,6 +1564,7 @@ func hubDismissKeyboard() {
 
 extension Notification.Name {
     static let hubFocusSearch = Notification.Name("pebble.focusSearch")
+    static let hubFocusChatSearch = Notification.Name("pebble.focusChatSearch")
     static let hubOpenSettings = Notification.Name("pebble.openSettings")
     static let hubNewBot = Notification.Name("pebble.newBot")
     static let hubOpenUnboxPermissions = Notification.Name("pebble.openUnboxPermissions")
@@ -1835,6 +1843,8 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
     var minHeight: CGFloat = 44
     var maxHeight: CGFloat = hubComposerMaxInputHeight
     private var lastHeight: CGFloat = 0
+    private var lastMeasuredWidth: CGFloat = 0
+    private var lastMeasuredLen: Int = -1
 
     init() {
         super.init(frame: .zero)
@@ -1878,10 +1888,34 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
     }
 
     func recomputeHeight(async: Bool = false) {
+        let strLen = (textView.string as NSString).length
+        let curWidth = bounds.width
+        if strLen == 0 {
+            lastMeasuredWidth = curWidth
+            lastMeasuredLen = 0
+            scrollView.hasVerticalScroller = false
+            let h = minHeight
+            if abs(h - lastHeight) > 0.5 {
+                lastHeight = h
+                if async {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.onHeightChange?(h)
+                    }
+                } else {
+                    onHeightChange?(h)
+                }
+            }
+            return
+        }
+        if strLen == lastMeasuredLen && abs(curWidth - lastMeasuredWidth) <= 0.5 && lastHeight > 0 {
+            return
+        }
+        lastMeasuredWidth = curWidth
+        lastMeasuredLen = strLen
         var textHeight: CGFloat = ceil(textView.font?.boundingRectForFont.height ?? 17)
         if let lm = textView.layoutManager, let container = textView.textContainer {
-            if bounds.width > 0 {
-                let targetWidth = max(1, bounds.width - textView.textContainerInset.width * 2)
+            if curWidth > 0 {
+                let targetWidth = max(1, curWidth - textView.textContainerInset.width * 2)
                 if abs(container.containerSize.width - targetWidth) > 0.5 {
                     container.containerSize = NSSize(width: targetWidth, height: .greatestFiniteMagnitude)
                 }
@@ -2033,6 +2067,8 @@ final class HubUIComposerContainer: UIView, UITextViewDelegate {
     var minHeight: CGFloat = 44
     var maxHeight: CGFloat = hubComposerMaxInputHeight
     private var lastHeight: CGFloat = 0
+    private var lastMeasuredWidth: CGFloat = 0
+    private var lastMeasuredLen: Int = -1
 
     init() {
         super.init(frame: .zero)

@@ -366,14 +366,7 @@ fun BotDetailScreen(
                     liveGridState != "stopped"
                 val cardSurface = if (p.dark) Color(0xFF1C1C1E) else p.s1
                 val cardBorder = if (p.dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
-                val previewRatio = run {
-                    val raw = if (previewThumb != null && previewThumb.width > 0 && previewThumb.height > 0) {
-                        previewThumb.width.toFloat() / previewThumb.height.toFloat()
-                    } else {
-                        16f / 10f
-                    }
-                    raw.coerceIn(1.25f, 2.2f)
-                }
+                val previewRatio = 16f / 10f
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()

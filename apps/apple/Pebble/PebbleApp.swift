@@ -69,6 +69,11 @@ struct PebbleApp: App {
                     NotificationCenter.default.post(name: .hubFocusSearch, object: nil)
                 }
                 .keyboardShortcut("k", modifiers: .command)
+
+                Button(hub.t("chatSearch")) {
+                    NotificationCenter.default.post(name: .hubFocusChatSearch, object: nil)
+                }
+                .keyboardShortcut("f", modifiers: .command)
             }
         }
 
@@ -565,6 +570,20 @@ final class Router {
         }
     }
 
+    func openSettingsTab(_ tab: SettingsTab, compact: Bool) {
+        let wasInSettings = inSettings
+        openSettings(compact: compact)
+        if compact && !wasInSettings {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                guard let self, self.inSettings else { return }
+                self.settingsTab = tab
+            }
+        } else {
+            settingsTab = tab
+        }
+    }
+
     func selectSettingsTab(_ tab: SettingsTab) {
         if settingsTab == tab || settingsSaving { return }
         if settingsDirty {
@@ -935,7 +954,7 @@ struct RootView: View {
                 }
                 .hubSplitInspector(isPresented: $r.detailOpen) {
                     Group {
-                        if r.detailOpen, let id = router.selected, hub.bots.contains(where: { $0.id == id }) {
+                        if let id = router.selected, hub.bots.contains(where: { $0.id == id }) {
                             BotDetailView(botId: id, isPresented: $r.detailOpen)
                                 .id(id)
                         } else {

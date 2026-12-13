@@ -520,6 +520,7 @@ export default function App() {
     t,
     showToast,
     activeBotId,
+    bots,
     activeBotIdRef,
     deskOpenRef,
     viewRef,
@@ -748,6 +749,12 @@ export default function App() {
     removeBotLocally,
     applyActiveDesktopTarget,
     onStageOpenEvent: handleStageOpenEvent,
+    onRoutineRunError: (run) => {
+      const botName = botsRef.current.find((b) => b.id === run.botId)?.name || run.botId || 'Bot';
+      const rtName = (run.routineName || run.routineId || '').trim();
+      const title = rtName ? `${botName} · ${t('rtRunErrorTitle', { name: rtName })}` : `${botName} · ${t('rtStatusError')}`;
+      showToast(title);
+    },
     setMsgsMap,
     setLastMap,
     setUnreadMap,
@@ -780,6 +787,7 @@ export default function App() {
 
   const { toggleDesktopSidebar, handleSideResizeStart, handleSideResizeReset } = useAppLayout({
     sideWidth,
+    loginOpen,
     confirmOpts,
     unboxOpen,
     createOpen,
@@ -1260,6 +1268,13 @@ export default function App() {
               void loadSettings();
             }
           }}
+          onOpenRoutines={() => {
+            closeAllOverlays();
+            setDeskOpen(false);
+            setSettingsTab('routines');
+            setView('settings');
+            void loadSettings();
+          }}
           onBackToChat={leaveSettings}
           onSwitchSettingsTab={(nextTab) => {
             if (nextTab === settingsTab) {
@@ -1360,6 +1375,7 @@ export default function App() {
             }}
             onSwitchBackLocal={() => void selectDesktopTarget('local')}
             onResolveTakeover={(to) => void handleResolveTakeover(to)}
+            detailOpen={panelOpen}
             onOpenDetail={() => void openPanel()}
             onInspectTask={(taskId) => {
               if (activeBotId) openTaskInStage(activeBotId, taskId);

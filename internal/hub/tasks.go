@@ -414,7 +414,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	if targetModel == "" {
 		if targetHarness == bot.Harness {
 			targetModel = bot.Model
-		} else if bot.ModelInherited {
+		} else {
 			h.lanesMu.RLock()
 			targetModel = h.cfg.DefaultModelFor(targetHarness)
 			h.lanesMu.RUnlock()
@@ -3194,10 +3194,11 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 
 	if hk := strings.TrimSpace(task.Harness); hk != "" && hk != bot.Harness {
 		bot.Harness = hk
-		if strings.TrimSpace(task.Model) == "" && bot.ModelInherited {
+		if strings.TrimSpace(task.Model) == "" {
 			h.lanesMu.RLock()
 			bot.Model = h.cfg.DefaultModelFor(bot.Harness)
 			h.lanesMu.RUnlock()
+			bot.ModelInherited = true
 		}
 	}
 	if m := strings.TrimSpace(task.Model); m != "" {
@@ -3613,7 +3614,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			res.Tools = tools
 		}
 
-		if err != nil && !fatalSessionRetried && !ephemeral && h.store != nil && handoffKind == handoffDelta && sessionID != "" && isFatalSessionError(err) {
+		if err != nil && !fatalSessionRetried && !ephemeral && h.store != nil && (handoffKind == handoffDelta || isMissingRuntimeSessionError(err)) && sessionID != "" && isFatalSessionError(err) {
 			b, hasB, _ := h.store.GetHarnessBinding(state.HarnessBindingOwnerTask, task.ID, bot.Harness)
 			pt, hp := resolveLastExecutedTarget(bot.Harness, bot.Harness, b.LastProvider, b.LastModel, b, hasB)
 			if !evaluateModelSwitch(bot.Harness, pt, hp, bot.Model, 0, nil).ModelChanged {
@@ -3697,6 +3698,28 @@ func (h *Hub) deliverTaskBotReply(task state.BotTask, hop int) {
 		if err != nil || !claimed {
 			return
 		}
+	}
+
+	if taskBotID := strings.TrimSpace(task.BotID); taskBotID != "" && taskBotID != replyBotID {
+		var taskSessID string
+		var taskTurn int
+		if h.store != nil {
+			if rec, ok := h.store.Get(taskBotID); ok {
+				taskSessID = rec.ID
+				taskTurn = rec.TurnCount
+			}
+		}
+		h.appendMessage(state.ChatMessage{
+			BotID:      taskBotID,
+			SessionID:  taskSessID,
+			Turn:       taskTurn,
+			Role:       "bot_out",
+			From:       "bot:" + taskBotID,
+			To:         "bot:" + replyBotID,
+			Text:       replyText,
+			DurationMs: task.DurationMs,
+			CostUSD:    task.CostUSD,
+		})
 	}
 
 	replyDelivery := strings.ToLower(strings.TrimSpace(task.ReplyDelivery))

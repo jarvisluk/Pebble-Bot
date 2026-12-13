@@ -85,6 +85,7 @@ import ai.pebble.android.data.formatShortTime
 import ai.pebble.android.data.formatStamp
 import ai.pebble.android.data.plainPreview
 import ai.pebble.android.ui.desktop.H264SurfaceView
+import ai.pebble.android.ui.settings.harnessDisplayLabel
 import ai.pebble.android.ui.theme.BotAppearancePicker
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.BotAvatar
@@ -137,6 +138,7 @@ internal fun formatRoutineTrigger(
 internal fun formatRoutineMeta(
     rt: RoutineItem,
     t: (String, Map<String, Any>) -> String,
+    harnessLabel: String? = null,
 ): String {
     val trig = formatRoutineTrigger(rt, t)
     val deliv = when (rt.mainDelivery) {
@@ -149,6 +151,8 @@ internal fun formatRoutineMeta(
         "plan" -> t("permMode_plan", emptyMap())
         else -> null
     }
+    val resolvedHarness = harnessLabel?.trim()?.takeIf { it.isNotEmpty() }
+        ?: rt.harness?.trim()?.takeIf { it.isNotEmpty() }
     return listOfNotNull(
         trig.ifEmpty { null },
         rt.timezone?.trim()?.takeIf { it.isNotEmpty() },
@@ -156,6 +160,7 @@ internal fun formatRoutineMeta(
         deliv,
         rtPermLabel,
         if (!rt.webhookUrl.isNullOrEmpty()) t("rtWebhookPushTag", emptyMap()) else null,
+        resolvedHarness,
         rt.model?.takeIf { it.isNotEmpty() },
     ).joinToString(" · ")
 }
@@ -222,7 +227,7 @@ internal fun RoutinesBlock(
                         rt.lastRun?.status == "error" -> store.t("rtStatusError")
                         else -> ""
                     }
-                    val meta = formatRoutineMeta(rt, store::t)
+                    val meta = formatRoutineMeta(rt, store::t, harnessDisplayLabel(rt.harness, store))
                     val hasWatch = !rt.watchCommand?.trim().isNullOrEmpty()
                     val watchChecked = if (hasWatch) formatShortTime(rt.watchState?.lastCheckedAt) else ""
                     val watchExit = rt.watchState?.lastExitCode ?: 0
@@ -468,6 +473,7 @@ internal fun RoutineRunsHistorySheet(
                 val cost = run.costUsd?.takeIf { it > 0 }?.let { String.format(Locale.US, "$%.4f", it) }
                 val meta = listOfNotNull(
                     trigText,
+                    harnessDisplayLabel(run.harness, store).takeIf { it.isNotEmpty() },
                     run.model?.takeIf { it.isNotEmpty() },
                     dur.ifEmpty { null },
                     cost,

@@ -5,6 +5,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Badge
@@ -32,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -42,6 +46,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -81,11 +86,17 @@ internal fun ChatSearchTopBar(
     onSubmit: () -> Unit,
     onFieldFocused: () -> Unit,
     onClose: () -> Unit,
+    scrollBehavior: TopAppBarScrollBehavior? = null,
 ) {
     val p = LocalPalette.current
     val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+        keyboardController?.show()
+    }
     TopAppBar(
+        scrollBehavior = scrollBehavior,
         colors = pebbleTopAppBarColors(containerColor = p.page, scrolledContainerColor = p.card),
         navigationIcon = {
             IconButton(onClick = onClose) {
@@ -106,6 +117,20 @@ internal fun ChatSearchTopBar(
                         overflow = TextOverflow.Ellipsis,
                     )
                 },
+                trailingIcon = if (query.isNotEmpty()) {
+                    {
+                        IconButton(onClick = {
+                            onQueryChange("")
+                            runCatching { focusRequester.requestFocus() }
+                        }) {
+                            Icon(
+                                painterResource(PebbleIcons.Close),
+                                contentDescription = store.t("clear"),
+                                tint = p.mute,
+                            )
+                        }
+                    }
+                } else null,
                 textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
@@ -183,7 +208,13 @@ internal fun ChatSearchResults(
                     Text(message, color = p.mute, fontSize = PebbleFont.body)
                 }
             } else {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                val resultsListState = rememberLazyListState()
+                LaunchedEffect(query) {
+                    if (resultsListState.firstVisibleItemIndex != 0 || resultsListState.firstVisibleItemScrollOffset != 0) {
+                        resultsListState.scrollToItem(0)
+                    }
+                }
+                LazyColumn(state = resultsListState, modifier = Modifier.fillMaxSize()) {
                     itemsIndexed(hits, key = { i, h -> "${h.hit.messageId}_$i" }) { i, h ->
                         ChatSearchResultRow(
                             store = store,
@@ -280,8 +311,8 @@ internal fun JumpToLatestButton(
 ) {
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn() + scaleIn(initialScale = 0.8f),
-        exit = fadeOut() + scaleOut(targetScale = 0.8f),
+        enter = fadeIn() + scaleIn(initialScale = 0.85f) + slideInVertically { it / 2 },
+        exit = fadeOut() + scaleOut(targetScale = 0.85f) + slideOutVertically { it / 2 },
         modifier = modifier,
     ) {
         JumpToLatestFab(store = store, count = count, onClick = onClick)

@@ -866,16 +866,17 @@ func NewDefaultRegistry(cfg *config.HubConfig) *Registry {
 	if cfg != nil {
 		ocURL = cfg.OpenCodeServerURL
 	}
+	stateRoot := resolveHarnessStateRoot(cfg)
 	r.Register(NewOpenCodeHarnessWithDB(ocURL, resolveOpenCodeDBPath(cfg)))
 	r.Register(NewCodeBuddyHarness())
-	r.Register(NewQoderHarness())
-	r.Register(NewCodexHarness())
+	r.Register(NewQoderHarnessWithStateDir(filepath.Join(stateRoot, "qoder")))
+	r.Register(NewCodexHarnessWithStateDir(filepath.Join(stateRoot, "codex")))
 	r.Register(NewClaudeHarness())
 	r.Register(NewGrokHarness())
 	r.Register(NewTraeHarness())
-	r.Register(NewPiHarness())
+	r.Register(NewPiHarnessWithStateDir(filepath.Join(stateRoot, "pi")))
 	r.Register(NewDshHarness())
-	r.Register(NewAgyHarness())
+	r.Register(NewAgyHarnessWithStateDir(filepath.Join(stateRoot, "agy")))
 	return r
 }
 

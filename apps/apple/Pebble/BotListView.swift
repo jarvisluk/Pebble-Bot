@@ -38,10 +38,12 @@ struct BotListView: View {
     }
 
     private func toggleTree(_ botId: String) {
-        if collapsedTrees.contains(botId) {
-            collapsedTrees.remove(botId)
-        } else {
-            collapsedTrees.insert(botId)
+        withAnimation(.easeInOut(duration: 0.18)) {
+            if collapsedTrees.contains(botId) {
+                collapsedTrees.remove(botId)
+            } else {
+                collapsedTrees.insert(botId)
+            }
         }
     }
 
@@ -191,7 +193,7 @@ struct BotListView: View {
 
     @ViewBuilder
     private var compactRows: some View {
-        HubSearchBar(text: $query, placeholder: hub.t("searchBot"), height: 38)
+        HubSearchBar(text: $query, placeholder: hub.t("searchBot"), height: 38, focusOnGlobalShortcut: true)
             .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 8, trailing: 12))
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
@@ -213,6 +215,15 @@ struct BotListView: View {
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 6, trailing: 12))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+        }
+        if hub.totalRoutineErrors > 0 {
+            routineErrorBanner
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(p.pink, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 6, trailing: 12))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
@@ -310,7 +321,8 @@ struct BotListView: View {
                 text: $query,
                 placeholder: hub.t("searchBot"),
                 floatingGlass: !compact,
-                height: compact ? 36 : 32
+                height: compact ? 36 : 32,
+                focusOnGlobalShortcut: true
             )
             .frame(minWidth: 0, maxWidth: .infinity)
             Menu {
@@ -378,6 +390,13 @@ struct BotListView: View {
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.bottom, 4)
+        }
+        if hub.totalRoutineErrors > 0 {
+            routineErrorBanner
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(p.pink, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .padding(.bottom, 4)
         }
         if let to = hub.takeovers.first {
@@ -511,6 +530,23 @@ struct BotListView: View {
             .controlSize(.small)
         }
         .padding(.vertical, 2)
+    }
+
+    private var routineErrorBanner: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Text(hub.t("rtBannerErrors", ["n": hub.totalRoutineErrors]))
+                .font(AppFont.font(.secondary, weight: .medium))
+                .foregroundStyle(p.pinkInk)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(hub.t("updateBannerView")) {
+                router.openSettingsTab(.routines, compact: compact)
+            }
+            .font(AppFont.font(.caption, weight: .semibold))
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.vertical, 2)
+        .accessibilityIdentifier("botlist.routine_errors_banner")
     }
 
     @ViewBuilder
@@ -673,6 +709,9 @@ struct BotRow: View {
                     return (hub.t("callingTool", ["tool": activeTool]), p.busy)
                 }
                 return (hub.t("processing"), p.busy)
+            }
+            if bot.failingRoutineCount > 0 {
+                return (hub.t("rtBannerErrors", ["n": bot.failingRoutineCount]), p.danger)
             }
             if let m = lastMsg {
                 if m.role == "stage", let st = m.stage {

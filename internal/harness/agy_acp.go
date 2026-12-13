@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -17,6 +19,17 @@ type agyACPProc struct {
 	skipPerms    bool
 	agent        string
 	appliedModel string
+	tempDir      string
+	cleanOnce    sync.Once
+}
+
+func (p *agyACPProc) kill() {
+	p.acpClient.kill()
+	p.cleanOnce.Do(func() {
+		if p.tempDir != "" {
+			_ = os.RemoveAll(p.tempDir)
+		}
+	})
 }
 
 func probeLegacyStreamJSON(line []byte) error {
@@ -61,12 +74,20 @@ func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptio
 		return nil, err
 	}
 
+	iso, err := prepareAgyGeminiDir(h.stateDir, opts)
+	if err != nil {
+		return nil, err
+	}
+
 	args := []string{"acp"}
 	if skipPerms {
 		args = append(args, "--dangerously-skip-permissions")
 	}
 	if agent != "" {
 		args = append(args, "--agent", agent)
+	}
+	if iso.dir != "" {
+		args = append(args, "--gemini-dir", iso.dir, "--app-data-dir", agyAppDataDir)
 	}
 
 	cmd := exec.Command(bin, args...)
@@ -75,6 +96,7 @@ func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptio
 
 	lp, err := startLineProc(cmd)
 	if err != nil {
+		iso.cleanup()
 		return nil, err
 	}
 	ap := &agyACPProc{
@@ -82,6 +104,7 @@ func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptio
 		binary:    bin,
 		skipPerms: skipPerms,
 		agent:     agent,
+		tempDir:   iso.tempDir,
 	}
 	ap.envDigest = poolEnvDigest(opts)
 

@@ -61,6 +61,8 @@ func TestExportAndApplyPortablePreservesLocalRuntime(t *testing.T) {
 						Timezone:        "Asia/Shanghai",
 						WatchCommand:    "df -h",
 						WatchTimeoutSec: 20,
+						Harness:         "codex",
+						Model:           "gpt-5",
 						Prompt:          "Hi",
 					},
 					{
@@ -101,8 +103,8 @@ func TestExportAndApplyPortablePreservesLocalRuntime(t *testing.T) {
 	if localCfg.Bots[0].Name != "Mac mini Assistant" || len(localCfg.Bots[0].Schedules) != 2 {
 		t.Fatalf("portable fields not updated: %+v", localCfg.Bots[0])
 	}
-	if s0 := localCfg.Bots[0].Schedules[0]; s0.Timezone != "Asia/Shanghai" || s0.WatchCommand != "df -h" || s0.WatchTimeoutSec != 20 {
-		t.Fatalf("portable schedule watch/timezone fields lost: %+v", s0)
+	if s0 := localCfg.Bots[0].Schedules[0]; s0.Timezone != "Asia/Shanghai" || s0.WatchCommand != "df -h" || s0.WatchTimeoutSec != 20 || s0.Harness != "codex" || s0.Model != "gpt-5" {
+		t.Fatalf("portable schedule fields lost: %+v", s0)
 	}
 	if s1 := localCfg.Bots[0].Schedules[1]; s1.RunAt != "2026-12-13T02:30:00+08:00" || s1.Timezone != "Asia/Shanghai" {
 		t.Fatalf("portable schedule runAt fields lost: %+v", s1)

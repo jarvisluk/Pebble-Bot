@@ -29,6 +29,7 @@ type routineFlagValues struct {
 	clearWebhookSecret *bool
 	webhookURL         *string
 	prompt             *string
+	harness            *string
 	model              *string
 	delivery           *string
 	permissionMode     *string
@@ -51,6 +52,7 @@ func registerRoutineMutationFlags(fs *flag.FlagSet, includeClearSecret bool) rou
 		webhookSecret:   fs.String("webhook-secret", "", "optional webhook secret"),
 		webhookURL:      fs.String("webhook-url", "", "optional outbound webhook URL"),
 		prompt:          fs.String("prompt", "", "task prompt"),
+		harness:         fs.String("harness", "", "optional harness override (empty follows bot)"),
 		model:           fs.String("model", "", "optional model override"),
 		delivery:        fs.String("main-delivery", "", "receipt|notify|none"),
 		permissionMode:  fs.String("permission-mode", "", "optional routine permission mode (auto|plan)"),
@@ -105,6 +107,9 @@ func buildRoutinePayload(v routineFlagValues, visited map[string]bool, includeID
 	}
 	if visited["webhook-url"] {
 		payload["webhookUrl"] = strings.TrimSpace(*v.webhookURL)
+	}
+	if visited["harness"] {
+		payload["harness"] = strings.TrimSpace(*v.harness)
 	}
 	if visited["model"] {
 		payload["model"] = strings.TrimSpace(*v.model)

@@ -236,7 +236,7 @@ By default (`PEBBLE_MCP_TOOLSET=core`, when unset), `tools/list` exposes **10 co
   - `pebble worktree remove --id <id> [--force]`
 - **Routines (Schedules & Webhooks)**:
   - `pebble routine list [--bot <id>]`
-  - `pebble routine upsert [--bot <id>] [--id <rid>] --name <name> --prompt <prompt> [--every-minutes N | --daily-at HH:MM | --cron "<expr>"] [--webhook-trigger] [--webhook-secret <s>] [--webhook-url <url>] [--model <m>] [--main-delivery receipt|notify|none] [--enabled=true|false]`
+  - `pebble routine upsert [--bot <id>] [--id <rid>] --name <name> --prompt <prompt> [--every-minutes N | --daily-at HH:MM | --cron "<expr>"] [--webhook-trigger] [--webhook-secret <s>] [--webhook-url <url>] [--harness <h>] [--model <m>] [--main-delivery receipt|notify|none] [--enabled=true|false]`
   - `pebble routine run [--bot <id>] --id <rid>`
   - `pebble routine delete [--bot <id>] --id <rid>`
 - **Projects (Cross-Node Git History Sync)**:

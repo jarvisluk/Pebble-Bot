@@ -261,6 +261,7 @@ func TestScheduleConfigNormalizationAndValidation(t *testing.T) {
 				Name:          "Morning Brief",
 				DailyAt:       "09:00",
 				Prompt:        "summarize todo",
+				Harness:       "  codex  ",
 				Model:         "${TEST_ROUTINE_MODEL}",
 				WebhookSecret: "${TEST_API_SECRET}",
 				WebhookURL:    "https://example.com/${TEST_API_SECRET}",
@@ -289,6 +290,9 @@ func TestScheduleConfigNormalizationAndValidation(t *testing.T) {
 	}
 	if bot.Schedules[0].ID != "morning-brief" {
 		t.Fatalf("expected slugified ID morning-brief, got %q", bot.Schedules[0].ID)
+	}
+	if bot.Schedules[0].Harness != "codex" {
+		t.Fatalf("NormalizeSchedules must trim Harness, got %q", bot.Schedules[0].Harness)
 	}
 	if bot.Schedules[0].Model != "${TEST_ROUTINE_MODEL}" {
 		t.Fatalf("NormalizeSchedules must not expand Model, got %q", bot.Schedules[0].Model)
@@ -334,6 +338,7 @@ func TestScheduleConfigNormalizationAndValidation(t *testing.T) {
 		{Name: "a", Cron: "not a cron", Prompt: "x"},
 		{Name: "a", WebhookTrigger: true, WebhookURL: "ftp://bad.example/hook", Prompt: "x"},
 		{Name: "a", EveryMinutes: 5, MainDelivery: "bogus", Prompt: "x"},
+		{Name: "a", EveryMinutes: 5, Model: "bad model", Prompt: "x"},
 	}
 	for i, s := range invalid {
 		if err := s.Validate(); err == nil {

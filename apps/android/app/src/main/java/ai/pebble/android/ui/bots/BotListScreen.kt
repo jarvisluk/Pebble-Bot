@@ -50,6 +50,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -78,6 +79,7 @@ import ai.pebble.android.data.BotSortMode
 import ai.pebble.android.data.BotStatus
 import ai.pebble.android.data.BotTask
 import ai.pebble.android.data.PebbleStore
+import ai.pebble.android.data.totalRoutineErrors
 import ai.pebble.android.data.Ripple
 import ai.pebble.android.data.formatLastMessagePreview
 import ai.pebble.android.data.formatShortTime
@@ -97,6 +99,11 @@ import ai.pebble.android.ui.theme.ConfirmItem
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleDimens
 import kotlinx.coroutines.launch
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.ui.res.painterResource
 import ai.pebble.android.ui.theme.PebbleIcons
 
@@ -113,6 +120,7 @@ fun BotListScreen(
     onSelectRipple: (String, Ripple) -> Unit = { _, _ -> },
     onDeletedBot: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenRoutines: () -> Unit = onOpenSettings,
     onOpenDesktop: (String) -> Unit,
     onCreateBot: (() -> Unit)? = null,
 ) {
@@ -128,13 +136,19 @@ fun BotListScreen(
     val orderedBots by remember(store) {
         derivedStateOf {
             val q = query.trim().lowercase()
+            val pinnedIndex = HashMap<String, Int>(store.pinnedIds.size * 2).apply {
+                store.pinnedIds.forEachIndexed { idx, id -> put(id, idx) }
+            }
+            val manualIndex = HashMap<String, Int>(store.manualOrder.size * 2).apply {
+                store.manualOrder.forEachIndexed { idx, id -> put(id, idx) }
+            }
             val indexed = store.bots.mapIndexed { idx, bot -> idx to bot }.filter { (_, b) ->
                 q.isEmpty() || b.displayName.lowercase().contains(q) || b.id.lowercase().contains(q) ||
                     b.description.orEmpty().lowercase().contains(q)
             }
             indexed.sortedWith { a, b ->
-                val aPinned = store.pinnedIds.indexOf(a.second.id).takeIf { it >= 0 }
-                val bPinned = store.pinnedIds.indexOf(b.second.id).takeIf { it >= 0 }
+                val aPinned = pinnedIndex[a.second.id]
+                val bPinned = pinnedIndex[b.second.id]
                 if (aPinned != null && bPinned != null) return@sortedWith aPinned.compareTo(bPinned)
                 if (aPinned != null) return@sortedWith -1
                 if (bPinned != null) return@sortedWith 1
@@ -146,8 +160,8 @@ fun BotListScreen(
                         a.first.compareTo(b.first)
                     }
                     BotSortMode.MANUAL -> {
-                        val ma = store.manualOrder.indexOf(a.second.id).takeIf { it >= 0 }
-                        val mb = store.manualOrder.indexOf(b.second.id).takeIf { it >= 0 }
+                        val ma = manualIndex[a.second.id]
+                        val mb = manualIndex[b.second.id]
                         if (ma != null && mb != null) return@sortedWith ma.compareTo(mb)
                         if (ma != null) return@sortedWith -1
                         if (mb != null) return@sortedWith 1
@@ -364,6 +378,42 @@ fun BotListScreen(
             }
         }
 
+        val totalRoutineErrs = store.totalRoutineErrors
+        if (totalRoutineErrs > 0) {
+            item(key = "routine_errors_notice") {
+                Surface(
+                    color = p.pink,
+                    shape = PebbleDimens.rowShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp)
+                        .testTag("botlist.routine_errors_banner"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = store.t("rtBannerErrors", mapOf("n" to totalRoutineErrs)),
+                            color = p.pinkInk,
+                            fontSize = PebbleFont.secondary,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = onOpenRoutines,
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                        ) {
+                            Text(store.t("updateBannerView"), color = p.pinkInk, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+
         val to = store.takeovers.firstOrNull()
         if (to != null) {
             item(key = "takeover_${to.id}") {
@@ -491,7 +541,11 @@ fun BotListScreen(
                             }
                         } else null,
                     )
-                    if (expanded) {
+                    AnimatedVisibility(
+                        visible = expanded,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
                         SubBotTreeSection(
                             store = store,
                             bot = bot,
@@ -510,10 +564,13 @@ fun BotListScreen(
 
     if (compact) {
         val topBarScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+        LaunchedEffect(scrolledTop) {
+            if (!scrolledTop) {
+                topBarScrollBehavior.state.contentOffset = 0f
+            }
+        }
         Scaffold(
-            modifier = Modifier
-                .fillMaxSize()
-                .nestedScroll(topBarScrollBehavior.nestedScrollConnection),
+            modifier = Modifier.fillMaxSize(),
             containerColor = p.page,
             topBar = {
                 TopAppBar(
@@ -575,6 +632,7 @@ fun BotListScreen(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
+                        .nestedScroll(topBarScrollBehavior.nestedScrollConnection)
                         .nestedScroll(dismissKeyboardOnScroll),
                     contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 88.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -876,6 +934,7 @@ private fun BotListRow(
     val previewColor = when {
         hasTakeover -> p.danger
         hasApproval || hasQuestion || bot.isBusy -> p.busy
+        bot.routineErrorCount > 0 -> p.danger
         lastMsg != null -> p.text2
         else -> p.mute
     }
@@ -889,6 +948,7 @@ private fun BotListRow(
             tool.isNotEmpty() -> store.t("callingTool", mapOf("tool" to tool))
             else -> store.t("processing")
         }
+        bot.routineErrorCount > 0 -> store.t("rtBannerErrors", mapOf("n" to bot.routineErrorCount))
         lastMsg != null -> formatLastMessagePreview(lastMsg) { store.t(it) }
         else -> bot.description.orEmpty()
     }

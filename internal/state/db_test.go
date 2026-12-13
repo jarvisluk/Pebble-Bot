@@ -50,6 +50,7 @@ CREATE TABLE routine_runs (
 		t.Fatal(err)
 	}
 	hasSlotKey := false
+	hasHarness := false
 	for rows.Next() {
 		var cid, notnull, pk int
 		var name, ctyp string
@@ -61,10 +62,16 @@ CREATE TABLE routine_runs (
 		if name == "slot_key" {
 			hasSlotKey = true
 		}
+		if name == "harness" {
+			hasHarness = true
+		}
 	}
 	_ = rows.Close()
 	if !hasSlotKey {
 		t.Fatalf("expected slot_key column to be migrated onto legacy routine_runs table")
+	}
+	if !hasHarness {
+		t.Fatalf("expected harness column to be migrated onto legacy routine_runs table")
 	}
 
 	idxRows, err := db.Query(`PRAGMA index_list(routine_runs)`)

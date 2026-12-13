@@ -392,11 +392,24 @@ func TestClaudeWorkspaceSandboxFlagsTextOnlyAndPoolEviction(t *testing.T) {
 	}
 	argsLog := filepath.Join(tmp, "claude-sb-args.log")
 	pidLog := filepath.Join(tmp, "claude-sb-pids.log")
+	settingsLog := filepath.Join(tmp, "claude-sb-settings.log")
 	fakeClaude := filepath.Join(tmp, "fake-claude-sb")
 
 	script := `#!/bin/sh
 echo "PID:$$" >> "` + pidLog + `"
 echo "ARGS:$*" >> "` + argsLog + `"
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--settings" ]; then
+    printf '%s\n' "$arg" >> "` + settingsLog + `"
+    prev=""
+    continue
+  fi
+  case "$arg" in
+    --settings) prev="--settings" ;;
+    --settings=*) printf '%s\n' "${arg#--settings=}" >> "` + settingsLog + `" ;;
+  esac
+done
 while IFS= read -r line; do
   case "$line" in
     *'"type":"user"'*)
@@ -414,7 +427,7 @@ done
 
 	bot := config.BotConfig{ID: "cl-sb", Workspace: ws, PermissionMode: config.PermissionModeAuto}
 
-	// Turn 1: WorkspaceSandbox=false -> no --settings flag.
+	// Turn 1: WorkspaceSandbox=false -> baseline disableAllHooks only (no sandbox overlay).
 	res1, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:              bot,
 		Prompt:           "t1 unsandboxed",
@@ -434,7 +447,7 @@ done
 		t.Fatalf("t2: %v", err)
 	}
 
-	// Turn 3: toggle WorkspaceSandbox=true -> evicts pooled proc, spawns with --settings sandbox JSON and --permission-mode bypassPermissions.
+	// Turn 3: toggle WorkspaceSandbox=true -> evicts pooled proc, spawns with merged sandbox+disableAllHooks --settings JSON and --permission-mode bypassPermissions.
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:              bot,
 		SessionID:        res1.SessionID,
@@ -454,7 +467,7 @@ done
 		t.Fatalf("t4: %v", err)
 	}
 
-	// Turn 5: TextOnly + WorkspaceSandbox=true (unpooled) -> keeps --tools "" and --strict-mcp-config intact alongside --settings.
+	// Turn 5: TextOnly + WorkspaceSandbox=true (unpooled) -> keeps --tools "" and --strict-mcp-config intact alongside merged --settings.
 	if _, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:              bot,
 		Prompt:           "t5 textOnly sandboxed",
@@ -481,14 +494,40 @@ done
 	if len(argLines) != 3 {
 		t.Fatalf("expected 3 arg lines, got %d:\n%s", len(argLines), argsRaw)
 	}
-	if strings.Contains(argLines[0], "--settings") {
-		t.Fatalf("unsandboxed claude must not pass --settings: %s", argLines[0])
+
+	settingsRaw, err := os.ReadFile(settingsLog)
+	if err != nil {
+		t.Fatal(err)
 	}
-	wantSettings := `--settings {"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true}}`
-	if !strings.Contains(argLines[1], wantSettings) || !strings.Contains(argLines[1], "--permission-mode bypassPermissions") {
-		t.Fatalf("sandboxed claude args missing expected flags: %s", argLines[1])
+	settingsLines := strings.Split(strings.TrimSpace(string(settingsRaw)), "\n")
+	if len(settingsLines) != 3 {
+		t.Fatalf("expected exactly one --settings per spawn (3 total), got %d:\n%s", len(settingsLines), settingsRaw)
 	}
-	if !strings.Contains(argLines[2], wantSettings) || !strings.Contains(argLines[2], "--strict-mcp-config") || !strings.Contains(argLines[2], "--tools") {
-		t.Fatalf("textOnly sandboxed claude args broke textOnly or sandbox flags: %s", argLines[2])
+	var doc0, doc1, doc2 map[string]any
+	if err := json.Unmarshal([]byte(settingsLines[0]), &doc0); err != nil {
+		t.Fatalf("parse turn 1 settings: %v", err)
+	}
+	if doc0["disableAllHooks"] != true || doc0["sandbox"] != nil {
+		t.Fatalf("unsandboxed claude must have disableAllHooks without sandbox: %+v", doc0)
+	}
+	if err := json.Unmarshal([]byte(settingsLines[1]), &doc1); err != nil {
+		t.Fatalf("parse turn 3 settings: %v", err)
+	}
+	sb1, _ := doc1["sandbox"].(map[string]any)
+	if doc1["disableAllHooks"] != true || sb1 == nil || sb1["enabled"] != true || sb1["autoAllowBashIfSandboxed"] != true {
+		t.Fatalf("sandboxed claude settings missing disableAllHooks or sandbox: %+v", doc1)
+	}
+	if !strings.Contains(argLines[1], "--permission-mode bypassPermissions") {
+		t.Fatalf("sandboxed claude args missing --permission-mode bypassPermissions: %s", argLines[1])
+	}
+	if err := json.Unmarshal([]byte(settingsLines[2]), &doc2); err != nil {
+		t.Fatalf("parse turn 5 settings: %v", err)
+	}
+	sb2, _ := doc2["sandbox"].(map[string]any)
+	if doc2["disableAllHooks"] != true || sb2 == nil || sb2["enabled"] != true || sb2["autoAllowBashIfSandboxed"] != true {
+		t.Fatalf("textOnly sandboxed claude settings missing disableAllHooks or sandbox: %+v", doc2)
+	}
+	if !strings.Contains(argLines[2], "--strict-mcp-config") || !strings.Contains(argLines[2], "--tools") {
+		t.Fatalf("textOnly sandboxed claude args broke textOnly flags: %s", argLines[2])
 	}
 }

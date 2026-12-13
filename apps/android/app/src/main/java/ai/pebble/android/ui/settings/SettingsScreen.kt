@@ -30,6 +30,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import ai.pebble.android.ui.theme.pebbleTopAppBarColors
 import ai.pebble.android.data.PebbleStore
+import ai.pebble.android.data.totalRoutineErrors
 import ai.pebble.android.ui.nav.PebbleRouter
 import ai.pebble.android.ui.theme.CardDivider
 import ai.pebble.android.ui.theme.ConfirmAlertDialog
@@ -57,6 +59,7 @@ import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.SectionCard
 import ai.pebble.android.ui.theme.SectionHeader
 import ai.pebble.android.ui.theme.StatusTextBanner
+import ai.pebble.android.ui.theme.TagPill
 import kotlinx.coroutines.launch
 
 enum class SettingsGroup(val titleKey: String, val tabs: List<SettingsTab>) {
@@ -137,6 +140,9 @@ fun SettingsSidebar(
                                     fontWeight = FontWeight.Medium,
                                     modifier = Modifier.weight(1f),
                                 )
+                                if (tab == SettingsTab.ROUTINES && store.totalRoutineErrors > 0) {
+                                    TagPill(text = "${store.totalRoutineErrors}", bg = p.pink, fg = p.pinkInk)
+                                }
                                 Icon(painterResource(PebbleIcons.ChevronRight), contentDescription = null, tint = p.mute, modifier = Modifier.size(18.dp))
                             }
                         }
@@ -163,6 +169,9 @@ fun SettingsSidebar(
                                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                                     modifier = Modifier.weight(1f),
                                 )
+                                if (tab == SettingsTab.ROUTINES && store.totalRoutineErrors > 0) {
+                                    TagPill(text = "${store.totalRoutineErrors}", bg = p.pink, fg = p.pinkInk)
+                                }
                             }
                         }
                     }
@@ -229,6 +238,7 @@ fun SettingsDetailScreen(
         error = ""
         saved = ""
         saveErrorDialog = null
+        scrollState.scrollTo(0)
     }
 
     DisposableEffect(Unit) {
@@ -346,6 +356,12 @@ fun SettingsDetailScreen(
     }
 
     val detailScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+    val detailScrolled by remember(scrollState) { derivedStateOf { scrollState.value > 0 } }
+    LaunchedEffect(tab, detailScrolled) {
+        if (!detailScrolled) {
+            detailScrollBehavior.state.contentOffset = 0f
+        }
+    }
 
     Scaffold(
         modifier = Modifier.nestedScroll(detailScrollBehavior.nestedScrollConnection),

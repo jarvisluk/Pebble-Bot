@@ -119,6 +119,11 @@ fun WorkspaceFilesView(
         if (seq == listSeq) listLoading = false
     }
 
+    androidx.activity.compose.BackHandler(enabled = dirPath.isNotEmpty()) {
+        val parent = dirPath.trimEnd('/').substringBeforeLast('/', "")
+        scope.launch { loadDir(parent) }
+    }
+
     LaunchedEffect(botId) {
         dirPath = ""
         listResult = null

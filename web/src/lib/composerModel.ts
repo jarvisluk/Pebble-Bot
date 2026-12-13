@@ -531,3 +531,29 @@ export function clampPermissionMode(
   if (normalized && modes.includes(normalized)) return normalized;
   return modes[0] || 'auto';
 }
+
+export function resolveRoutineModelContext(params: {
+  routineHarness?: string;
+  botHarness?: string;
+  botModel?: string;
+  settings?: Pick<SettingsData, 'defaultHarness' | 'defaultModel' | 'defaultModels' | 'harnesses'> | null;
+}): {
+  effectiveHarness: string;
+  isFollowingBot: boolean;
+  resolvedDefaultModel: string;
+} {
+  const installed = (params.settings?.harnesses || []).filter((h) => h.installed === true);
+  const trimmedHarness = (params.routineHarness || '').trim();
+  const isFollowingBot = !trimmedHarness;
+  const botHarness = (params.botHarness || '').trim();
+  const effectiveHarness =
+    trimmedHarness ||
+    botHarness ||
+    params.settings?.defaultHarness?.trim() ||
+    installed[0]?.id ||
+    '';
+  const harnessDefault = resolveHarnessDefaultModel(effectiveHarness, params.settings);
+  const botModel = (params.botModel || '').trim();
+  const resolvedDefaultModel = isFollowingBot ? botModel || harnessDefault : harnessDefault;
+  return { effectiveHarness, isFollowingBot, resolvedDefaultModel };
+}

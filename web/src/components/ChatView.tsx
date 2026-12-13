@@ -98,6 +98,7 @@ interface ChatViewProps {
   onChangePermissionMode?: (botId: string, mode: PermissionMode) => Promise<void>;
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
   onUpdateBotRuntime?: (botId: string, patch: BotRuntimePatch) => Promise<boolean>;
+  detailOpen?: boolean;
   onOpenDetail: () => void;
   onInspectTask?: (taskId: string) => void;
   onInspectRipple?: (rippleId: string) => void;
@@ -155,6 +156,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onChangePermissionMode,
   onLoadModels,
   onUpdateBotRuntime,
+  detailOpen = false,
   onOpenDetail,
   onInspectTask,
   onInspectRipple,
@@ -211,9 +213,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [awayFromBottom, setAwayFromBottom] = useState(false);
   const awayBaselineRef = useRef<Set<string> | null>(null);
+  const jumpingToBottomRef = useRef(false);
+  const jumpSettleTimerRef = useRef(0);
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
   const canSearch = !inDesktopSidebar && Boolean(activeBot);
+
+  const cancelJumpToBottom = useCallback(() => {
+    jumpingToBottomRef.current = false;
+    if (jumpSettleTimerRef.current) {
+      window.clearTimeout(jumpSettleTimerRef.current);
+      jumpSettleTimerRef.current = 0;
+    }
+  }, []);
 
   const openSearch = useCallback(() => {
     setSearchOpen(true);
@@ -225,12 +237,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const closeSearch = useCallback(() => {
     setSearchOpen(false);
     setSearchQuery('');
+    window.requestAnimationFrame(() => {
+      document.getElementById('chatSearchBtn')?.focus();
+    });
   }, []);
-  const jumpToMessage = useCallback((id: string) => {
-    stickToBottomRef.current = false;
-    suppressAutoBottomUntilRef.current = Date.now() + 1000;
-    setJumpRequest((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }));
-  }, []);
+  const jumpToMessage = useCallback(
+    (id: string) => {
+      cancelJumpToBottom();
+      stickToBottomRef.current = false;
+      suppressAutoBottomUntilRef.current = Date.now() + 1000;
+      setJumpRequest((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }));
+    },
+    [cancelJumpToBottom]
+  );
 
   attachmentsRef.current = attachments;
   activeBotIdRef.current = activeBot?.id;
@@ -265,13 +284,36 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setJumpRequest(null);
     setAwayFromBottom(false);
     awayBaselineRef.current = null;
-  }, [activeBot?.id]);
+    cancelJumpToBottom();
+  }, [activeBot?.id, cancelJumpToBottom]);
+
+  useEffect(() => {
+    const sc = scrollRef.current;
+    if (!sc) return;
+    const onInterrupt = () => {
+      if (jumpingToBottomRef.current) cancelJumpToBottom();
+    };
+    const onScrollEnd = () => {
+      if (jumpingToBottomRef.current) cancelJumpToBottom();
+    };
+    sc.addEventListener('wheel', onInterrupt, { passive: true });
+    sc.addEventListener('touchstart', onInterrupt, { passive: true });
+    sc.addEventListener('pointerdown', onInterrupt, { passive: true });
+    sc.addEventListener('scrollend', onScrollEnd, { passive: true });
+    return () => {
+      sc.removeEventListener('wheel', onInterrupt);
+      sc.removeEventListener('touchstart', onInterrupt);
+      sc.removeEventListener('pointerdown', onInterrupt);
+      sc.removeEventListener('scrollend', onScrollEnd);
+      cancelJumpToBottom();
+    };
+  }, [activeBot?.id, cancelJumpToBottom]);
 
   useEffect(() => {
     if (hidden || !canSearch || deskOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'f') return;
-      if (document.querySelector('.dlg-wrap.open, .img-lightbox, .panel.open')) return;
+      if (document.querySelector('.dlg-wrap.open, .img-lightbox, .panel.open, .cset-layer, .ctx-pop-layer, #unboxDlg.open')) return;
       e.preventDefault();
       openSearch();
     };
@@ -287,6 +329,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const jumpToLatest = () => {
     const sc = scrollRef.current;
     if (!sc) return;
+    cancelJumpToBottom();
     stickToBottomRef.current = true;
     suppressAutoBottomUntilRef.current = 0;
     if (awayBaselineRef.current) {
@@ -294,9 +337,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
       setAwayFromBottom(false);
     }
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    const far = sc.scrollHeight - sc.scrollTop - sc.clientHeight > sc.clientHeight * 3;
-    if (typeof sc.scrollTo === 'function') {
-      sc.scrollTo({ top: sc.scrollHeight, behavior: reduce || far ? 'auto' : 'smooth' });
+    if (!reduce && typeof sc.scrollTo === 'function') {
+      jumpingToBottomRef.current = true;
+      sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' });
+      jumpSettleTimerRef.current = window.setTimeout(() => {
+        jumpingToBottomRef.current = false;
+        jumpSettleTimerRef.current = 0;
+      }, 900);
+    } else if (typeof sc.scrollTo === 'function') {
+      sc.scrollTo({ top: sc.scrollHeight, behavior: 'auto' });
     } else {
       sc.scrollTop = sc.scrollHeight;
     }
@@ -401,35 +450,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return () => ro.disconnect();
   }, []);
 
-  useEffect(() => {
-    if (!scrollRequest || (hidden && !inDesktopSidebar)) return;
-    if (scrollRequest.botId !== activeBot?.id) return;
-    if (appliedScrollSeqRef.current === scrollRequest.seq) return;
-    appliedScrollSeqRef.current = scrollRequest.seq;
-    suppressAutoBottomUntilRef.current =
-      scrollRequest.position === 'top' ? Date.now() + 1000 : 0;
-    stickToBottomRef.current = scrollRequest.position !== 'top';
-
-    const rafId = window.requestAnimationFrame(() => {
-      const sc = scrollRef.current;
-      if (!sc) return;
-      const top = scrollRequest.position === 'top' ? 0 : sc.scrollHeight;
-      if (typeof sc.scrollTo === 'function') {
-        sc.scrollTo({ top, behavior: 'smooth' });
-      } else {
-        sc.scrollTop = top;
-      }
-    });
-    return () => window.cancelAnimationFrame(rafId);
-  }, [scrollRequest, activeBot?.id, hidden, inDesktopSidebar]);
-
   const liveTurn = activeBot?.id ? liveTurnMap[activeBot.id] : undefined;
   const handleScrollContainer = useCallback(() => {
     const sc = scrollRef.current;
     if (!sc) return;
     const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
-    stickToBottomRef.current = dist < 96;
-    const farThreshold = Math.max(240, sc.clientHeight * 0.8);
+    if (jumpingToBottomRef.current) {
+      if (dist < 40) cancelJumpToBottom();
+      return;
+    }
+    if (Date.now() > suppressAutoBottomUntilRef.current) {
+      stickToBottomRef.current = dist < 96;
+    }
+    const composerH = composerWrapRef.current?.offsetHeight ?? 0;
+    const visibleH = Math.max(160, sc.clientHeight - composerH);
+    const farThreshold = Math.max(200, visibleH * 0.55);
     if (dist > farThreshold) {
       if (!awayBaselineRef.current) {
         awayBaselineRef.current = new Set(messagesRef.current.map((m) => m.id));
@@ -439,7 +474,51 @@ export const ChatView: React.FC<ChatViewProps> = ({
       awayBaselineRef.current = null;
       setAwayFromBottom(false);
     }
-  }, []);
+  }, [cancelJumpToBottom]);
+
+  useEffect(() => {
+    const sc = scrollRef.current;
+    if (!sc || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      handleScrollContainer();
+    });
+    ro.observe(sc);
+    if (sc.firstElementChild) {
+      ro.observe(sc.firstElementChild);
+    }
+    return () => ro.disconnect();
+  }, [activeBot?.id, handleScrollContainer]);
+
+  useEffect(() => {
+    if (!scrollRequest || (hidden && !inDesktopSidebar)) return;
+    if (scrollRequest.botId !== activeBot?.id) return;
+    if (appliedScrollSeqRef.current === scrollRequest.seq) return;
+    appliedScrollSeqRef.current = scrollRequest.seq;
+    suppressAutoBottomUntilRef.current =
+      scrollRequest.position === 'top' ? Date.now() + 1000 : 0;
+    stickToBottomRef.current = scrollRequest.position !== 'top';
+
+    let settleTimer = 0;
+    const rafId = window.requestAnimationFrame(() => {
+      const sc = scrollRef.current;
+      if (!sc) return;
+      const top = scrollRequest.position === 'top' ? 0 : sc.scrollHeight;
+      const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      if (typeof sc.scrollTo === 'function') {
+        sc.scrollTo({ top, behavior: reduce ? 'auto' : 'smooth' });
+      } else {
+        sc.scrollTop = top;
+      }
+      handleScrollContainer();
+      settleTimer = window.setTimeout(() => {
+        handleScrollContainer();
+      }, 360);
+    });
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      if (settleTimer) window.clearTimeout(settleTimer);
+    };
+  }, [scrollRequest, activeBot?.id, hidden, inDesktopSidebar, handleScrollContainer]);
 
   const handleLayoutSettled = useCallback(() => {
     const sc = scrollRef.current;
@@ -470,6 +549,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
     if ((switchedBot || stickToBottomRef.current) && Date.now() > suppressAutoBottomUntilRef.current) {
       sc.scrollTop = sc.scrollHeight;
+    } else {
+      handleScrollContainer();
     }
     messages.forEach((m) => seenIds.add(m.id));
   }, [
@@ -486,6 +567,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     liveTurn?.toolCount,
     liveTurn?.steps.length,
     seenIds,
+    handleScrollContainer,
   ]);
 
   const effectiveHarnesses = harnesses ?? settings?.harnesses;
@@ -735,6 +817,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         onOpenDesktopTarget={onOpenDesktopTarget}
         onSwitchBackLocal={onSwitchBackLocal}
         onResolveTakeover={onResolveTakeover}
+        detailOpen={detailOpen}
         onOpenDetail={onOpenDetail}
         onSelectBot={onSelectBot}
         onCloseDesktopChat={onCloseDesktopChat}
@@ -813,10 +896,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
             searchQuery={searchOpen ? searchQuery : ''}
           />
 
-          {awayFromBottom && activeBot && (
+          {activeBot && (
             <button
               type="button"
-              className="jump-latest"
+              className={`jump-latest${awayFromBottom ? ' show' : ''}`}
+              aria-hidden={!awayFromBottom}
+              tabIndex={awayFromBottom ? 0 : -1}
               aria-label={newSinceAway > 0 ? t('jumpToLatestNew', { count: newSinceAway }) : t('jumpToLatest')}
               title={t('jumpToLatest')}
               onClick={jumpToLatest}

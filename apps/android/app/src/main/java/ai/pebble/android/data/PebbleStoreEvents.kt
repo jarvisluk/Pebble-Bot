@@ -345,6 +345,7 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                     .getOrNull()?.routines?.let { list ->
                         if (seq == connSeq) {
                             routines[bid] = list.map { item -> if (item.botId.isNullOrBlank()) item.copy(botId = bid) else item }
+                            syncBotRoutineErrorCount(bid)
                         }
                     }
             }

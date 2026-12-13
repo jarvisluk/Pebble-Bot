@@ -338,7 +338,28 @@ extension HubStore {
             return copy
         }
         routines[botId] = items
+        syncBotRoutineErrorCount(botId)
         return items
+    }
+
+    var totalRoutineErrors: Int {
+        bots.reduce(0) { $0 + $1.failingRoutineCount }
+    }
+
+    func syncBotRoutineErrorCount(_ botId: String) {
+        guard let idx = bots.firstIndex(where: { $0.id == botId }) else { return }
+        let items = routines[botId] ?? []
+        let count = items.reduce(0) { acc, rt in
+            guard rt.enabled != false else { return acc }
+            let hasRunErr = rt.lastRun?.status == "error"
+            let hasWatch = !(rt.watchCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let hasWatchErr = hasWatch && (rt.watchState?.lastExitCode ?? 0) != 0
+            return acc + ((hasRunErr || hasWatchErr) ? 1 : 0)
+        }
+        let next: Int? = count > 0 ? count : nil
+        if bots[idx].routineErrorCount != next {
+            bots[idx].routineErrorCount = next
+        }
     }
 
     @discardableResult
@@ -355,6 +376,7 @@ extension HubStore {
             }
             for (bid, items) in grouped {
                 routines[bid] = items
+                syncBotRoutineErrorCount(bid)
             }
             return list
         } catch let err as HubError where err.isUnsupportedCapability {

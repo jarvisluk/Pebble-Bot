@@ -382,7 +382,6 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 	if needPromptTool {
 		args = append(args, "--permission-prompt-tool", "stdio")
 	}
-	args = applyClaudeWorkspaceSandboxArgs(args, opts.WorkspaceSandbox)
 	if !textOnly {
 		appendPrompt := strings.TrimSpace(opts.SystemPromptAppend)
 		if appendPrompt == "" && skipWorkspaceWrites && !isComputerUse {
@@ -392,13 +391,20 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 			args = append(args, "--append-system-prompt", appendPrompt)
 		}
 	}
+	args = append(args, "--settings", `{"disableAllHooks":true}`)
+	args = applyClaudeWorkspaceSandboxArgs(args, opts.WorkspaceSandbox)
 	if textOnly {
-		args = append(args, "--mcp-config", `{"mcpServers":{}}`, "--strict-mcp-config", "--tools", "")
+		args = append(args, "--mcp-config", `{"mcpServers":{}}`, "--strict-mcp-config", "--tools", "", "--disable-slash-commands")
 	} else if len(opts.MCPCommand) > 0 {
 		mcp, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{
 			config.MCPServerName: map[string]any{"command": opts.MCPCommand[0], "args": opts.MCPCommand[1:], "env": opts.MCPEnv},
 		}})
 		args = append(args, "--mcp-config", string(mcp))
+		if isComputerUse || opts.Ephemeral {
+			args = append(args, "--strict-mcp-config")
+		}
+	} else if isComputerUse {
+		args = append(args, "--mcp-config", `{"mcpServers":{}}`, "--strict-mcp-config")
 	}
 
 	cmd := exec.Command(bin, args...)

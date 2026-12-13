@@ -59,6 +59,7 @@ interface SidebarProps {
   onOpenCreate: () => void;
   onCollapse: () => void;
   onToggleSettings: () => void;
+  onOpenRoutines: () => void;
   onBackToChat: () => void;
   onSwitchSettingsTab: (tab: SettingsTab) => void;
 }
@@ -98,11 +99,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenCreate,
   onCollapse,
   onToggleSettings,
+  onOpenRoutines,
   onBackToChat,
   onSwitchSettingsTab,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const safeUpdateUrl = safeHttpsUrl(updateNotice?.url);
+  const totalRoutineErrors = bots.reduce((sum, b) => sum + (b.routineErrorCount || 0), 0);
   const [collapsedTree, setCollapsedTree] = useState<Record<string, boolean>>({});
   const q = filter.toLowerCase();
   const filteredBots = bots.filter(
@@ -219,6 +222,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
             </div>
           )}
+          {totalRoutineErrors > 0 && (
+            <div className="note compat-note compat-note-warn" data-testid="routine-errors-banner">
+              <div className="compat-note-row">
+                <span>{t('rtBannerErrors', { n: totalRoutineErrors })}</span>
+                <button type="button" className="mp" onClick={onOpenRoutines}>
+                  {t('updateBannerView')}
+                </button>
+              </div>
+            </div>
+          )}
           {filteredBots.length === 0 ? (
             <div className="none">{q ? t('noMatchedBots') : t('noBotsYetSide')}</div>
           ) : (
@@ -261,6 +274,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           ? t('callingTool', { tool })
                           : t('processing')}
                     </span>
+                    {count > 0 && <i className="badge">{count}</i>}
+                  </div>
+                );
+              } else if ((b.routineErrorCount || 0) > 0) {
+                previewNode = (
+                  <div className="pv err">
+                    <span>{t('rtBannerErrors', { n: b.routineErrorCount || 0 })}</span>
                     {count > 0 && <i className="badge">{count}</i>}
                   </div>
                 );
@@ -571,6 +591,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <path d="M12 7v5l3 2" />
             </svg>
             <span>{t('tabRoutines')}</span>
+            {totalRoutineErrors > 0 && <span className="mp bad snav-badge">{totalRoutineErrors}</span>}
           </button>
           <button
             type="button"

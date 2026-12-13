@@ -1,9 +1,15 @@
 package ai.pebble.android.ui.chat
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.derivedStateOf
@@ -16,6 +22,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import ai.pebble.android.data.HistoryHit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -98,7 +105,6 @@ fun ChatScreen(
     var composerHeightPx by remember(botId) { mutableStateOf(0) }
 
     val textFieldState = remember(botId) { TextFieldState() }
-    val input = textFieldState.text.toString()
     var sending by remember(botId) { mutableStateOf(false) }
     var sendErr by remember(botId) { mutableStateOf("") }
     var collabPeerId by remember(botId) { mutableStateOf<String?>(null) }
@@ -106,7 +112,6 @@ fun ChatScreen(
     var commands by remember(botId) { mutableStateOf<List<SlashCommandItem>>(emptyList()) }
     var mentions by remember(botId) { mutableStateOf<List<MentionCandidate>>(emptyList()) }
     var dismissedForText by remember(botId) { mutableStateOf<String?>(null) }
-    val acDismissed = dismissedForText == input
     val pendingAttachments = remember(botId) { mutableStateListOf<PendingAttachment>() }
 
     val index = store.bots.indexOfFirst { it.id == botId }
@@ -116,7 +121,10 @@ fun ChatScreen(
     val messages = store.msgs[botId].orEmpty()
     val botApprovals = store.approvals.filter { it.botId == botId }
     val botQuestions = store.questions.filter { it.botId == botId }
-    val showStop = (bot?.isBusy == true) && input.trim().isEmpty()
+    val isInputBlank by remember(textFieldState) {
+        derivedStateOf { textFieldState.text.isBlank() }
+    }
+    val showStop = (bot?.isBusy == true) && isInputBlank && pendingAttachments.isEmpty()
 
     val showContextStats = store.showContextStatsInChatFor(botId, bot?.sessionContext)
     val timelineEntries = remember(messages, showContextStats) {
@@ -151,6 +159,9 @@ fun ChatScreen(
     var searchListVisible by remember(botId) { mutableStateOf(true) }
     var flashEntryId by remember(botId) { mutableStateOf<String?>(null) }
     val flashAlpha = remember(botId) { Animatable(0f) }
+    var searchJumpJob by remember(botId) { mutableStateOf<Job?>(null) }
+    var jumpToLatestJob by remember(botId) { mutableStateOf<Job?>(null) }
+    var isJumpingToLatest by remember(botId) { mutableStateOf(false) }
     val entryIndexById = remember(timelineEntries) { timelineIndexByMessageId(timelineEntries) }
     val searchHits = remember(searchRawHits, entryIndexById) { annotateHits(searchRawHits, entryIndexById) }
     val searchPosition = remember(searchHits, searchCurrent) { hitPosition(searchHits, searchCurrent) }
@@ -182,20 +193,33 @@ fun ChatScreen(
         HashMap<String, Int>(timelineEntries.size * 2).apply { timelineEntries.forEachIndexed { i, e -> put(e.id, i) } }
     }
     val lastEntryIndex = timelineEntries.lastIndex
-    val entriesBelow by remember(listState, entryIndexByKey, lastEntryIndex) {
+    val entriesBelow by remember(listState, entryIndexByKey, lastEntryIndex, composerHeightPx) {
         derivedStateOf {
-            entriesBelowViewport(
-                visibleKeys = listState.layoutInfo.visibleItemsInfo.map { it.key },
+            val layout = listState.layoutInfo
+            val base = entriesBelowViewport(
+                visibleKeys = layout.visibleItemsInfo.map { it.key },
                 entryIndexByKey = entryIndexByKey,
                 lastEntryIndex = lastEntryIndex,
             )
+            if (base > 0) {
+                base
+            } else {
+                val lastVis = layout.visibleItemsInfo.lastOrNull()
+                val visibleEnd = layout.viewportEndOffset - composerHeightPx
+                if (lastVis != null && listState.canScrollForward && (lastVis.offset + lastVis.size) - visibleEnd > 320) {
+                    2
+                } else {
+                    0
+                }
+            }
         }
     }
     var newBaseline by remember(botId) { mutableStateOf<Set<String>?>(null) }
     val awayFromLatest = entriesBelow > 0
-    LaunchedEffect(botId, awayFromLatest) {
+    LaunchedEffect(botId, awayFromLatest, isJumpingToLatest) {
+        if (isJumpingToLatest) return@LaunchedEffect
         newBaseline = if (awayFromLatest) {
-            store.msgs[botId].orEmpty().mapNotNullTo(HashSet()) { it.id.takeIf(String::isNotEmpty) }
+            newBaseline ?: store.msgs[botId].orEmpty().mapNotNullTo(HashSet()) { it.id.takeIf(String::isNotEmpty) }
         } else {
             null
         }
@@ -263,7 +287,7 @@ fun ChatScreen(
         if (!didInitialScroll) {
             didInitialScroll = true
             runCatching { listState.scrollToItem(lastIdx) }
-        } else {
+        } else if (!listState.isScrollInProgress && !isJumpingToLatest) {
             if (isNearBottom() || req != null || newUserMsg || justSent) {
                 runCatching { listState.animateScrollToItem(lastIdx) }
             }
@@ -280,7 +304,7 @@ fun ChatScreen(
         layoutSettledSeq,
         composerHeightPx,
     ) {
-        if (!didInitialScroll) return@LaunchedEffect
+        if (!didInitialScroll || listState.isScrollInProgress || isJumpingToLatest) return@LaunchedEffect
         val itemCount = listState.layoutInfo.totalItemsCount
         if (itemCount <= 0) return@LaunchedEffect
         if (isNearBottom()) {
@@ -314,11 +338,14 @@ fun ChatScreen(
         )
     }
 
-    val slashQuery = remember(input, acDismissed) {
-        if (acDismissed || !input.startsWith("/")) null
-        else {
-            val rest = input.drop(1)
-            if (rest.any { it.isWhitespace() }) null else rest
+    val slashQuery by remember(textFieldState) {
+        derivedStateOf {
+            val txt = textFieldState.text.toString()
+            if (dismissedForText == txt || !txt.startsWith("/")) null
+            else {
+                val rest = txt.drop(1)
+                if (rest.any { it.isWhitespace() }) null else rest
+            }
         }
     }
 
@@ -329,15 +356,18 @@ fun ChatScreen(
         }
     }
 
-    val activeMentionRange = remember(input, acDismissed, slashQuery) {
-        if (acDismissed || slashQuery != null) null
-        else {
-            val atIdx = input.lastIndexOf('@')
-            if (atIdx < 0) null
-            else if (atIdx > 0 && !input[atIdx - 1].isWhitespace()) null
+    val activeMentionRange by remember(textFieldState) {
+        derivedStateOf {
+            val txt = textFieldState.text.toString()
+            if (dismissedForText == txt || slashQuery != null) null
             else {
-                val after = input.substring(atIdx + 1)
-                if (after.any { it.isWhitespace() }) null else (atIdx..input.length to after)
+                val atIdx = txt.lastIndexOf('@')
+                if (atIdx < 0) null
+                else if (atIdx > 0 && !txt[atIdx - 1].isWhitespace()) null
+                else {
+                    val after = txt.substring(atIdx + 1)
+                    if (after.any { it.isWhitespace() }) null else (atIdx..txt.length to after)
+                }
             }
         }
     }
@@ -394,6 +424,8 @@ fun ChatScreen(
     }
 
     fun closeSearch() {
+        searchJumpJob?.cancel()
+        searchJumpJob = null
         searchActive = false
         searchQuery = ""
         searchRawHits = emptyList()
@@ -424,7 +456,11 @@ fun ChatScreen(
             )
         }
         val lazyIdx = lazyIndexForEntry(entryIdx, liveIdx, timelineEntries.size)
-        scope.launch {
+        jumpToLatestJob?.cancel()
+        jumpToLatestJob = null
+        isJumpingToLatest = false
+        searchJumpJob?.cancel()
+        searchJumpJob = scope.launch {
             var expanded = false
             if (entry is TimelineEntry.Message && entry.msg.role == "agent_reply" && store.expandedReplyKeys[entry.msg.id] != true) {
                 store.expandedReplyKeys[entry.msg.id] = true
@@ -433,13 +469,20 @@ fun ChatScreen(
             flashEntryId = entry.id
             flashAlpha.snapTo(0f)
             runCatching { listState.animateScrollToItem(lazyIdx) }
-            if (expanded) delay(260) else withFrameNanos { }
+            if (expanded) delay(240) else withFrameNanos { }
             val info = listState.layoutInfo
             info.visibleItemsInfo.firstOrNull { it.index == lazyIdx }?.let { item ->
                 val visibleEnd = info.viewportEndOffset - composerHeightPx
-                val center = (info.viewportStartOffset + visibleEnd) / 2
-                val delta = (item.offset + item.size / 2) - center
-                if (delta != 0) runCatching { listState.animateScrollBy(delta.toFloat()) }
+                val visibleHeight = (visibleEnd - info.viewportStartOffset).coerceAtLeast(1)
+                val targetTop = if (item.size >= visibleHeight) {
+                    info.viewportStartOffset + 12
+                } else {
+                    info.viewportStartOffset + (visibleHeight - item.size) / 2
+                }
+                val delta = item.offset - targetTop
+                if (kotlin.math.abs(delta) > 8) {
+                    runCatching { listState.animateScrollBy(delta.toFloat()) }
+                }
             }
             flashAlpha.snapTo(1f)
             flashAlpha.animateTo(0f, tween(durationMillis = 1600, easing = LinearEasing))
@@ -453,10 +496,18 @@ fun ChatScreen(
 
     fun jumpToLatest() {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        searchJumpJob?.cancel()
+        searchJumpJob = null
+        jumpToLatestJob?.cancel()
+        isJumpingToLatest = true
         newBaseline = null
-        scope.launch {
-            val last = listState.layoutInfo.totalItemsCount - 1
-            if (last >= 0) runCatching { listState.animateScrollToItem(last) }
+        jumpToLatestJob = scope.launch {
+            try {
+                val last = listState.layoutInfo.totalItemsCount - 1
+                if (last >= 0) runCatching { listState.animateScrollToItem(last) }
+            } finally {
+                isJumpingToLatest = false
+            }
         }
     }
 
@@ -467,23 +518,33 @@ fun ChatScreen(
     }
 
     collabPeerId?.let { peerId ->
+        val collabSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { collabPeerId = null },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = p.page,
+            sheetState = collabSheetState,
+            containerColor = if (p.dark) p.card else p.page,
         ) {
-            Box(modifier = Modifier.heightIn(min = 360.dp, max = 640.dp)) {
-                CollabSheetView(
-                    store = store,
-                    botId = botId,
-                    peerId = peerId,
-                    onClose = { collabPeerId = null },
-                )
-            }
+            CollabSheetView(
+                store = store,
+                botId = botId,
+                peerId = peerId,
+                onClose = {
+                    scope.launch {
+                        runCatching { collabSheetState.hide() }
+                        collabPeerId = null
+                    }
+                },
+            )
         }
     }
 
     val topBarScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+    val canScrollBackward by remember(listState) { derivedStateOf { listState.canScrollBackward } }
+    LaunchedEffect(botId, canScrollBackward) {
+        if (!canScrollBackward) {
+            topBarScrollBehavior.state.contentOffset = 0f
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -491,41 +552,50 @@ fun ChatScreen(
             .background(if (inDesktopSidebar) p.card else p.page)
             .then(if (!inDesktopSidebar) Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection) else Modifier),
     ) {
-        if (searchActive && !inDesktopSidebar) {
-            ChatSearchTopBar(
-                store = store,
-                query = searchQuery,
-                onQueryChange = {
-                    searchQuery = it
-                    searchListVisible = true
-                },
-                position = if (searchStatus == ChatSearchStatus.Done && searchHits.isNotEmpty()) searchPosition else null,
-                canStep = searchPosition.total > 0,
-                onOlder = { stepSearch(older = true) },
-                onNewer = { stepSearch(older = false) },
-                onSubmit = { stepSearch(older = true) },
-                onFieldFocused = { searchListVisible = true },
-                onClose = ::closeSearch,
-            )
-        } else ChatTopBar(
-            store = store,
-            botId = botId,
-            bot = bot,
-            index = index,
-            botName = botName,
-            compact = compact,
-            inDesktopSidebar = inDesktopSidebar,
-            onBack = onBack,
-            onOpenDesktop = onOpenDesktop,
-            onOpenStage = onOpenStage,
-            hasUnreadLatestStage = hasUnreadLatestStage,
-            onToggleDetail = onToggleDetail,
-            onOpenBotInfo = onOpenBotInfo,
-            onSelectBot = onSelectBot,
-            onCloseSidebar = onCloseSidebar,
-            scrollBehavior = if (inDesktopSidebar) null else topBarScrollBehavior,
-            onOpenSearch = if (inDesktopSidebar) null else ({ searchActive = true; searchListVisible = true }),
-        )
+        AnimatedContent(
+            targetState = searchActive && !inDesktopSidebar,
+            transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+            label = "chatTopBar",
+        ) { searching ->
+            if (searching) {
+                ChatSearchTopBar(
+                    store = store,
+                    query = searchQuery,
+                    onQueryChange = {
+                        searchQuery = it
+                        searchListVisible = true
+                    },
+                    position = if (searchStatus == ChatSearchStatus.Done && searchHits.isNotEmpty()) searchPosition else null,
+                    canStep = searchPosition.total > 0,
+                    onOlder = { stepSearch(older = true) },
+                    onNewer = { stepSearch(older = false) },
+                    onSubmit = { stepSearch(older = true) },
+                    onFieldFocused = { if (searchQuery.isNotBlank()) searchListVisible = true },
+                    onClose = ::closeSearch,
+                    scrollBehavior = topBarScrollBehavior,
+                )
+            } else {
+                ChatTopBar(
+                    store = store,
+                    botId = botId,
+                    bot = bot,
+                    index = index,
+                    botName = botName,
+                    compact = compact,
+                    inDesktopSidebar = inDesktopSidebar,
+                    onBack = onBack,
+                    onOpenDesktop = onOpenDesktop,
+                    onOpenStage = onOpenStage,
+                    hasUnreadLatestStage = hasUnreadLatestStage,
+                    onToggleDetail = onToggleDetail,
+                    onOpenBotInfo = onOpenBotInfo,
+                    onSelectBot = onSelectBot,
+                    onCloseSidebar = onCloseSidebar,
+                    scrollBehavior = if (inDesktopSidebar) null else topBarScrollBehavior,
+                    onOpenSearch = if (inDesktopSidebar) null else ({ searchActive = true; searchListVisible = true }),
+                )
+            }
+        }
 
         ChatStatusBanners(
             store = store,
@@ -686,20 +756,29 @@ fun ChatScreen(
             )
 
             val searchOverlayVisible = searchActive && searchListVisible && searchQuery.isNotBlank()
+            val jumpBottomOffset by animateDpAsState(
+                targetValue = with(density) { composerHeightPx.toDp() } + 4.dp,
+                animationSpec = tween(durationMillis = 160),
+                label = "jumpBtnOffset",
+            )
             JumpToLatestButton(
                 store = store,
-                visible = didInitialScroll && !searchOverlayVisible && shouldShowJumpToLatest(entriesBelow, newCount),
+                visible = didInitialScroll && !searchOverlayVisible && !isJumpingToLatest && shouldShowJumpToLatest(entriesBelow, newCount),
                 count = newCount,
                 onClick = ::jumpToLatest,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(
                         end = chatHorizontalPadding(compact = compact, inDesktopSidebar = inDesktopSidebar),
-                        bottom = with(density) { composerHeightPx.toDp() } + 4.dp,
+                        bottom = jumpBottomOffset,
                     ),
             )
 
-            if (searchOverlayVisible) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = searchOverlayVisible,
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(120)),
+            ) {
                 ChatSearchResults(
                     store = store,
                     botName = botName,

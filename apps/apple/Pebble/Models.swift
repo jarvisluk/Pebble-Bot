@@ -449,11 +449,13 @@ struct BotStatus: Codable, Identifiable, Hashable {
     var liveTurn: LiveTurn?
     var instructions: String?
     var latestStage: StageRef?
+    var routineErrorCount: Int?
 
     var displayName: String { (name ?? "").isEmpty ? id : name! }
     var isBusy: Bool { busy ?? false }
     var isCompacting: Bool { compacting == true }
     var isWorkspaceSandboxEnabled: Bool { workspaceSandbox == true }
+    var failingRoutineCount: Int { routineErrorCount ?? 0 }
 }
 
 struct MessageMedia: Codable, Identifiable, Hashable {
@@ -1092,6 +1094,7 @@ struct RoutineRun: Codable, Identifiable, Hashable {
     var trigger: String?
     var status: String?
     var delivery: String?
+    var harness: String?
     var model: String?
     var output: String?
     var liveText: String?
@@ -1130,6 +1133,7 @@ struct RoutineItem: Codable, Identifiable, Hashable {
     var watchCommand: String?
     var watchTimeoutSec: Int?
     var prompt: String?
+    var harness: String?
     var model: String?
     var mainDelivery: String?
     var permissionMode: String?
@@ -1181,6 +1185,8 @@ struct RoutineFormDraft {
     var webhookUrl = ""
     var delivery = "receipt"
     var permMode = ""
+    var harness = ""
+    var model = ""
     var prompt = ""
     var enabled = true
 
@@ -1209,6 +1215,8 @@ struct RoutineFormDraft {
             webhookUrl: rt?.webhookUrl ?? "",
             delivery: rt?.mainDelivery ?? "receipt",
             permMode: perm,
+            harness: (rt?.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            model: (rt?.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
             prompt: rt?.prompt ?? "",
             enabled: rt?.enabled ?? true
         )
@@ -1257,6 +1265,8 @@ struct RoutineFormDraft {
             "watchCommand": watchCmdVal,
             "watchTimeoutSec": watchTimeoutVal,
             "prompt": pr,
+            "harness": harness.trimmingCharacters(in: .whitespacesAndNewlines),
+            "model": model.trimmingCharacters(in: .whitespacesAndNewlines),
             "mainDelivery": delivery,
             "permissionMode": permMode,
             "enabled": enabled,

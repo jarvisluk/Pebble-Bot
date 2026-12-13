@@ -1066,9 +1066,41 @@ func formatToolCounts(order []string, counts map[string]int) []string {
 	return out
 }
 
+func isMissingRuntimeSessionError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	if strings.Contains(s, "timed out") || strings.Contains(s, "interrupted") {
+		return false
+	}
+	switch harness.ClassifyError(err, "").Kind {
+	case harness.ErrorKindAuthRequired, harness.ErrorKindUsageLimit, harness.ErrorKindTransient, harness.ErrorKindTimeout, harness.ErrorKindCancelled:
+		return false
+	}
+	for _, p := range []string{
+		"session not found",
+		"no conversation found",
+		"conversation not found",
+		"invalid session",
+		"failed to resume",
+		"unable to resume",
+		"no rollout found",
+		"failed to read session",
+	} {
+		if strings.Contains(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
 func isFatalSessionError(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
+	}
+	if isMissingRuntimeSessionError(err) {
+		return true
 	}
 	s := strings.ToLower(err.Error())
 	if strings.Contains(s, "timed out") || strings.Contains(s, "interrupted") {
@@ -1082,11 +1114,6 @@ func isFatalSessionError(err error) bool {
 		"prompt is too long",
 		"input is too long",
 		"too many tokens",
-		"session not found",
-		"no conversation found",
-		"invalid session",
-		"failed to resume",
-		"unable to resume",
 	}
 	for _, p := range patterns {
 		if strings.Contains(s, p) {
@@ -1816,7 +1843,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				return nil, err
 			}
 
-			if !fatalSessionRetried && h.store != nil && handoffKind == handoffDelta && !modelSwitch.ModelChanged && effectiveRuntimeSessionID != "" && isFatalSessionError(err) {
+			if !fatalSessionRetried && h.store != nil && (handoffKind == handoffDelta || isMissingRuntimeSessionError(err)) && !modelSwitch.ModelChanged && effectiveRuntimeSessionID != "" && isFatalSessionError(err) {
 				fatalSessionRetried = true
 				if res != nil && strings.TrimSpace(res.Text) != "" {
 					h.appendInternalMessage(state.ChatMessage{

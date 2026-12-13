@@ -60,12 +60,14 @@ func (j *scheduledJob) getNext() time.Time {
 type Scheduler struct {
 	hub *hub.Hub
 
-	mu       sync.Mutex
-	ctx      context.Context
-	jobs     map[string]*scheduledJob
-	dreamJob *dreamScheduledJob
-	active   map[string]bool
-	wg       sync.WaitGroup
+	mu               sync.Mutex
+	ctx              context.Context
+	jobs             map[string]*scheduledJob
+	dreamJob         *dreamScheduledJob
+	active           map[string]bool
+	watchFailState   map[string]watchFailBackoff
+	lastChatErrByJob map[string]string
+	wg               sync.WaitGroup
 
 	probeMu            sync.Mutex
 	primaryProbe       func(context.Context) bool
@@ -75,6 +77,7 @@ type Scheduler struct {
 	probeInterval      time.Duration
 	nowFn              func() time.Time
 	webhookBackoffs    []time.Duration
+	watchFailBackoffs  []time.Duration
 }
 
 func New(h *hub.Hub) *Scheduler {
@@ -82,6 +85,8 @@ func New(h *hub.Hub) *Scheduler {
 		hub:                h,
 		jobs:               make(map[string]*scheduledJob),
 		active:             make(map[string]bool),
+		watchFailState:     make(map[string]watchFailBackoff),
+		lastChatErrByJob:   make(map[string]string),
 		firstUnreachableAt: make(map[string]time.Time),
 		nowFn:              time.Now,
 	}
@@ -207,6 +212,8 @@ func (s *Scheduler) Sync() {
 		if !ok || !reflect.DeepEqual(job.spec, want.spec) {
 			job.cancel()
 			delete(s.jobs, key)
+			delete(s.watchFailState, key)
+			delete(s.lastChatErrByJob, key)
 			log.Printf("[scheduler] unarmed %s", key)
 		}
 	}
@@ -533,6 +540,38 @@ func (s *Scheduler) tryStartRun(key string) bool {
 	return true
 }
 
+func (s *Scheduler) notifyRoutineFailure(botID, rid, routineName, errText, trigger string) {
+	if s.hub == nil {
+		return
+	}
+	sig := strings.TrimSpace(errText)
+	if sig == "" {
+		sig = "execution failed"
+	}
+	key := jobKey(botID, rid)
+	shouldPost := trigger == "manual"
+	s.mu.Lock()
+	if s.lastChatErrByJob == nil {
+		s.lastChatErrByJob = make(map[string]string)
+	}
+	if s.lastChatErrByJob[key] != sig {
+		shouldPost = true
+	}
+	s.lastChatErrByJob[key] = sig
+	s.mu.Unlock()
+	if shouldPost {
+		s.hub.AppendRoutineError(botID, routineName, sig)
+	}
+}
+
+func (s *Scheduler) clearRoutineFailureState(botID, rid string) {
+	key := jobKey(botID, rid)
+	s.mu.Lock()
+	delete(s.watchFailState, key)
+	delete(s.lastChatErrByJob, key)
+	s.mu.Unlock()
+}
+
 func (s *Scheduler) finishRun(key string) {
 	s.mu.Lock()
 	delete(s.active, key)
@@ -680,7 +719,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		if trigger == "schedule" && effectiveSlotKind == "once" {
 			s.disableOneShotRoutine(botID, rid, sched)
 		}
-		return nil, nil
+		return watchOut.skippedRun, nil
 	}
 
 	log.Printf("[scheduler] firing %s/%s (%s)", botID, rid, trigger)
@@ -707,10 +746,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	case config.RoutineDeliveryNone:
 		taskDelivery = state.TaskDeliverySilent
 	}
-	modelUsed := strings.TrimSpace(sched.Model)
-	if modelUsed == "" {
-		modelUsed = bot.Model
-	}
+	harnessUsed, modelUsed := s.resolveRoutineTarget(bot, sched)
 
 	started := s.currentTime()
 	task, err := s.hub.SpawnTask(ctx, hub.TaskSpawnRequest{
@@ -718,6 +754,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		Kind:            state.TaskKindRoutine,
 		Title:           sched.Name,
 		Prompt:          prompt,
+		Harness:         sched.Harness,
 		Model:           sched.Model,
 		PermissionMode:  sched.PermissionMode,
 		Delivery:        taskDelivery,
@@ -740,6 +777,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 			Trigger:     trigger,
 			Status:      "error",
 			Delivery:    delivery,
+			Harness:     harnessUsed,
 			Model:       modelUsed,
 			Error:       err.Error(),
 			DurationMs:  finished.Sub(started).Milliseconds(),
@@ -751,8 +789,22 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		if recErr == nil {
 			run = saved
 		}
+		if ctx == nil || ctx.Err() == nil {
+			if !errors.Is(err, hub.ErrHubDraining) {
+				if trigger == "schedule" && watchOut.probeHash != "" {
+					s.recordWatchFailure(botID, rid, watchOut.probeHash)
+				}
+				s.notifyRoutineFailure(botID, rid, sched.Name, run.Error, trigger)
+			}
+		}
 		s.hub.BroadcastRoutineRun(run)
 		return &run, err
+	}
+
+	runHarness := firstNonEmptyString(task.Harness, harnessUsed)
+	runModel := strings.TrimSpace(task.Model)
+	if runModel == "" && strings.TrimSpace(task.Harness) == "" {
+		runModel = modelUsed
 	}
 
 	finishedTask, waitErr := s.hub.WaitTask(ctx, task.ID)
@@ -771,7 +823,8 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 			Trigger:     trigger,
 			Status:      "error",
 			Delivery:    delivery,
-			Model:       modelUsed,
+			Harness:     runHarness,
+			Model:       runModel,
 			Error:       waitErr.Error(),
 			DurationMs:  finished.Sub(started).Milliseconds(),
 			StartedAt:   started.UTC().Format(state.FixedWidthUTCFormat),
@@ -782,8 +835,22 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		if recErr == nil {
 			run = saved
 		}
+		if ctx == nil || ctx.Err() == nil {
+			if !errors.Is(waitErr, hub.ErrHubDraining) {
+				if trigger == "schedule" && watchOut.probeHash != "" {
+					s.recordWatchFailure(botID, rid, watchOut.probeHash)
+				}
+				s.notifyRoutineFailure(botID, rid, sched.Name, run.Error, trigger)
+			}
+		}
 		s.hub.BroadcastRoutineRun(run)
 		return &run, waitErr
+	}
+
+	finHarness := firstNonEmptyString(finishedTask.Harness, runHarness)
+	finModel := strings.TrimSpace(finishedTask.Model)
+	if finModel == "" && strings.TrimSpace(finishedTask.Harness) == "" {
+		finModel = runModel
 	}
 
 	finished := s.currentTime()
@@ -807,7 +874,8 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		RoutineName:  sched.Name,
 		Trigger:      trigger,
 		Delivery:     delivery,
-		Model:        modelUsed,
+		Harness:      finHarness,
+		Model:        finModel,
 		DurationMs:   durMs,
 		CostUSD:      finishedTask.CostUSD,
 		InputTokens:  finishedTask.InputTokens,
@@ -832,6 +900,12 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		if recErr == nil {
 			run = saved
 		}
+		if finishedTask.Status != state.TaskStatusCancelled && (ctx == nil || ctx.Err() == nil) {
+			if trigger == "schedule" && watchOut.probeHash != "" {
+				s.recordWatchFailure(botID, rid, watchOut.probeHash)
+			}
+			s.notifyRoutineFailure(botID, rid, sched.Name, run.Error, trigger)
+		}
 		s.hub.BroadcastRoutineRun(run)
 		return &run, errors.New(errText)
 	}
@@ -843,6 +917,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 			run = saved
 		}
 		s.commitWatchState(watchOut.pendingState)
+		s.clearRoutineFailureState(botID, rid)
 		if trigger == "schedule" && effectiveSlotKind == "once" {
 			s.disableOneShotRoutine(botID, rid, sched)
 		}
@@ -877,6 +952,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	}
 
 	s.commitWatchState(watchOut.pendingState)
+	s.clearRoutineFailureState(botID, rid)
 	if trigger == "schedule" && effectiveSlotKind == "once" {
 		s.disableOneShotRoutine(botID, rid, sched)
 	}
@@ -890,6 +966,28 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		}
 	}
 	return &run, nil
+}
+
+func (s *Scheduler) resolveRoutineTarget(bot config.BotConfig, sched config.ScheduleConfig) (string, string) {
+	harnessUsed := firstNonEmptyString(sched.Harness, bot.Harness)
+	modelUsed := strings.TrimSpace(sched.Model)
+	if modelUsed == "" {
+		if harnessUsed == strings.TrimSpace(bot.Harness) {
+			modelUsed = strings.TrimSpace(bot.Model)
+		} else if s != nil && s.hub != nil {
+			modelUsed = strings.TrimSpace(s.hub.DefaultModelForHarness(harnessUsed))
+		}
+	}
+	return harnessUsed, modelUsed
+}
+
+func firstNonEmptyString(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 func higherPeerTargets(cfg *config.HubConfig) []string {

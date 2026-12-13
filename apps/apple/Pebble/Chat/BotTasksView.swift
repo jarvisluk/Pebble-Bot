@@ -375,6 +375,7 @@ struct BotTasksSection: View {
     @Environment(\.palette) private var p
 
     var botId: String
+    var isActive: Bool = true
     var onSelectTask: (BotTask) -> Void
 
     @State private var filter: TaskFilterKind = .all
@@ -472,8 +473,10 @@ struct BotTasksSection: View {
         .onChange(of: botId) { _, _ in
             showAll = false
         }
-        .task(id: "\(botId)-\(hub.isConnected)") {
-            guard hub.isConnected else { return }
+        .task(id: "\(botId)-\(isActive)-\(hub.isConnected)") {
+            guard isActive, hub.isConnected else { return }
+            try? await Task.sleep(for: .milliseconds(280))
+            guard !Task.isCancelled, isActive, hub.isConnected else { return }
             await reload()
         }
     }

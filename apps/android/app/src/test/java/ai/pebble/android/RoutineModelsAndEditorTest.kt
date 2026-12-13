@@ -2,6 +2,7 @@ package ai.pebble.android
 
 import ai.pebble.android.data.HubJson
 import ai.pebble.android.data.RoutineItem
+import ai.pebble.android.data.RoutineRun
 import ai.pebble.android.data.RoutinesResp
 import ai.pebble.android.data.mapToJsonObject
 import ai.pebble.android.i18n.L
@@ -48,6 +49,8 @@ class RoutineModelsAndEditorTest {
         webhookUrl: String = "",
         delivery: String = "receipt",
         permMode: String = "",
+        harness: String = "",
+        model: String = "",
         prompt: String = "Report any issues.",
         enabled: Boolean = true,
     ) = RoutineEditorInput(
@@ -66,6 +69,8 @@ class RoutineModelsAndEditorTest {
         webhookUrl = webhookUrl,
         delivery = delivery,
         permMode = permMode,
+        harness = harness,
+        model = model,
         prompt = prompt,
         enabled = enabled,
     )
@@ -83,6 +88,8 @@ class RoutineModelsAndEditorTest {
                   "watchCommand": "pebble health --only-issues",
                   "watchTimeoutSec": 45,
                   "prompt": "Summarize fleet issues",
+                  "harness": "codex",
+                  "model": "o3",
                   "mainDelivery": "notify",
                   "permissionMode": "plan",
                   "enabled": true,
@@ -109,6 +116,8 @@ class RoutineModelsAndEditorTest {
         assertEquals("Asia/Shanghai", ops.timezone)
         assertEquals("pebble health --only-issues", ops.watchCommand)
         assertEquals(45, ops.watchTimeoutSec)
+        assertEquals("codex", ops.harness)
+        assertEquals("o3", ops.model)
         assertEquals("plan", ops.permissionMode)
 
         val legacy = list[1]
@@ -116,6 +125,14 @@ class RoutineModelsAndEditorTest {
         assertNull(legacy.timezone)
         assertNull(legacy.watchCommand)
         assertNull(legacy.watchTimeoutSec)
+        assertNull(legacy.harness)
+        assertNull(legacy.model)
+
+        val run = HubJson.decodeFromString<RoutineRun>(
+            """{"id":"tsk_1","routineId":"ops-health","status":"ok","harness":"codex","model":"o3"}""",
+        )
+        assertEquals("codex", run.harness)
+        assertEquals("o3", run.model)
     }
 
     @Test
@@ -147,12 +164,17 @@ class RoutineModelsAndEditorTest {
             watchTimeoutSec = 30,
             mainDelivery = "notify",
             permissionMode = "plan",
+            harness = "codex",
             model = "claude-sonnet",
         )
 
         assertEquals("Once 2026-12-20 08:30", formatRoutineTrigger(rt, L::t))
         assertEquals(
-            "Once 2026-12-20 08:30 · Asia/Shanghai · Watch · Notify main · Plan · claude-sonnet",
+            "Once 2026-12-20 08:30 · Asia/Shanghai · Watch · Notify main · Plan · Codex · claude-sonnet",
+            formatRoutineMeta(rt, L::t, "Codex"),
+        )
+        assertEquals(
+            "Once 2026-12-20 08:30 · Asia/Shanghai · Watch · Notify main · Plan · codex · claude-sonnet",
             formatRoutineMeta(rt, L::t),
         )
 
@@ -171,7 +193,9 @@ class RoutineModelsAndEditorTest {
         val missingRunAt = validateAndBuildRoutineBody(baseInput(mode = RoutineMode.ONCE, runAt = "   "))
         assertEquals(RoutineSaveValidation.Invalid("rtRunAtRequired"), missingRunAt)
 
-        val validOnce = validateAndBuildRoutineBody(baseInput(mode = RoutineMode.ONCE))
+        val validOnce = validateAndBuildRoutineBody(
+            baseInput(mode = RoutineMode.ONCE, harness = " codex ", model = " o3 "),
+        )
         assertTrue(validOnce is RoutineSaveValidation.Valid)
         val body = (validOnce as RoutineSaveValidation.Valid).body
         assertEquals(0, body["everyMinutes"])
@@ -182,12 +206,16 @@ class RoutineModelsAndEditorTest {
         assertEquals("pebble health --only-issues", body["watchCommand"])
         assertEquals(45, body["watchTimeoutSec"])
         assertEquals(false, body["webhookTrigger"])
+        assertEquals("codex", body["harness"])
+        assertEquals("o3", body["model"])
 
         val obj = mapToJsonObject(body)
         assertEquals("2026-12-31 23:59", obj["runAt"]?.jsonPrimitive?.content)
         assertEquals("Asia/Shanghai", obj["timezone"]?.jsonPrimitive?.content)
         assertEquals("pebble health --only-issues", obj["watchCommand"]?.jsonPrimitive?.content)
         assertEquals(45, obj["watchTimeoutSec"]?.jsonPrimitive?.intOrNull)
+        assertEquals("codex", obj["harness"]?.jsonPrimitive?.content)
+        assertEquals("o3", obj["model"]?.jsonPrimitive?.content)
     }
 
     @Test

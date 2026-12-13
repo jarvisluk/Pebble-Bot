@@ -354,4 +354,270 @@ func TestRoutineNewFieldsPatchAndWatchStateReset(t *testing.T) {
 	}
 }
 
+func TestBotStatusRoutineErrorCountAndCacheInvalidation(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(&fakeHarness{})
+
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots:        []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "fake"}},
+	}
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+
+	if _, err := h.CreateRoutine("ops", config.ScheduleConfig{
+		ID:           "job-run",
+		Name:         "Job Run",
+		EveryMinutes: 10,
+		Prompt:       "check",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.CreateRoutine("ops", config.ScheduleConfig{
+		ID:           "job-watch",
+		Name:         "Job Watch",
+		EveryMinutes: 5,
+		WatchCommand: "echo ok",
+		Prompt:       "inspect",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	assertErrCount := func(want int, label string) {
+		t.Helper()
+		sts, err := h.Status("ops")
+		if err != nil || len(sts) != 1 {
+			t.Fatalf("%s: Status failed: %+v err=%v", label, sts, err)
+		}
+		if sts[0].RoutineErrorCount != want {
+			t.Fatalf("%s: RoutineErrorCount = %d, want %d", label, sts[0].RoutineErrorCount, want)
+		}
+	}
+
+	assertErrCount(0, "initial")
+
+	if _, err := h.RecordRoutineRun(state.RoutineRun{
+		BotID: "ops", RoutineID: "job-run", RoutineName: "Job Run",
+		Trigger: "schedule", Status: "error", Error: "timeout",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertErrCount(1, "after run error")
+
+	if err := h.UpsertRoutineWatchState(state.RoutineWatchState{
+		BotID: "ops", RoutineID: "job-watch", LastExitCode: 2, LastHash: "errhash",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertErrCount(2, "after watch non-zero exit")
+
+	disabled := false
+	if _, err := h.UpdateRoutine("ops", "job-run", RoutinePatch{Enabled: &disabled}); err != nil {
+		t.Fatal(err)
+	}
+	assertErrCount(1, "after disabling job-run")
+
+	if err := h.UpsertRoutineWatchState(state.RoutineWatchState{
+		BotID: "ops", RoutineID: "job-watch", LastExitCode: 0, LastHash: "okhash",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertErrCount(0, "after watch exit 0 recovery")
+
+	msg := h.AppendRoutineError("ops", "Job Run", "context deadline exceeded")
+	if msg.Role != "system" || msg.From != "error" || !strings.Contains(msg.Text, `Routine "Job Run" failed: context deadline exceeded`) {
+		t.Fatalf("unexpected routine error chat message: %+v", msg)
+	}
+}
+
 func ptrString(s string) *string { return &s }
+
+type altRoutineHarness struct {
+	kind  string
+	mu    sync.Mutex
+	calls []harness.RunOptions
+}
+
+func (a *altRoutineHarness) Kind() string                             { return a.kind }
+func (a *altRoutineHarness) Label() string                            { return a.kind }
+func (a *altRoutineHarness) Models(context.Context) ([]string, error) { return nil, nil }
+func (a *altRoutineHarness) Close()                                   {}
+func (a *altRoutineHarness) RunTurn(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	a.mu.Lock()
+	a.calls = append(a.calls, opts)
+	a.mu.Unlock()
+	return &harness.TurnResult{
+		BotID:     opts.Bot.ID,
+		SessionID: "alt_ses",
+		Text:      "ok:" + a.kind,
+	}, nil
+}
+
+func TestRoutineHarnessOverrideAndExplicitModelIsolation(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary := &altRoutineHarness{kind: "primary"}
+	secondary := &altRoutineHarness{kind: "secondary"}
+	bare := &altRoutineHarness{kind: "bare"}
+	reg := harness.NewRegistry()
+	reg.Register(primary)
+	reg.Register(secondary)
+	reg.Register(bare)
+
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		DefaultModels: map[string]string{
+			"primary":   "primary-def",
+			"secondary": "secondary-def",
+		},
+		Bots: []config.BotConfig{
+			{
+				ID:             "ops",
+				Name:           "Ops",
+				Workspace:      filepath.Join(tmp, "workspaces", "ops"),
+				Harness:        "primary",
+				Model:          "primary-explicit",
+				ModelInherited: false,
+			},
+		},
+	}
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+
+	if _, err := h.CreateRoutine("ops", config.ScheduleConfig{
+		ID:           "bad-harness",
+		Name:         "Bad Harness",
+		EveryMinutes: 10,
+		Harness:      "nonexistent",
+		Prompt:       "ping",
+	}); err == nil {
+		t.Fatal("expected unknown routine harness to fail")
+	}
+
+	created, err := h.CreateRoutine("ops", config.ScheduleConfig{
+		ID:           "alt-job",
+		Name:         "Alt Job",
+		EveryMinutes: 10,
+		Harness:      "  secondary  ",
+		Prompt:       "ping",
+	})
+	if err != nil {
+		t.Fatalf("CreateRoutine failed: %v", err)
+	}
+	if created.Harness != "secondary" {
+		t.Fatalf("expected trimmed routine harness 'secondary', got %q", created.Harness)
+	}
+
+	if _, err := h.UpdateRoutine("ops", "alt-job", RoutinePatch{
+		Harness: ptrString("nonexistent"),
+	}); err == nil {
+		t.Fatal("expected unknown routine harness patch to fail")
+	}
+
+	updated, err := h.UpdateRoutine("ops", "alt-job", RoutinePatch{
+		Harness: ptrString("primary"),
+		Model:   ptrString("primary-mini"),
+	})
+	if err != nil {
+		t.Fatalf("UpdateRoutine failed: %v", err)
+	}
+	if updated.Harness != "primary" || updated.Model != "primary-mini" {
+		t.Fatalf("unexpected updated routine: %+v", updated)
+	}
+
+	if _, err := h.RunIsolated(context.Background(), "ops", "check alt default", IsolatedOptions{
+		Source:  "schedule:alt-default",
+		Harness: "secondary",
+	}); err != nil {
+		t.Fatalf("RunIsolated secondary default failed: %v", err)
+	}
+	if _, err := h.RunIsolated(context.Background(), "ops", "check bare default", IsolatedOptions{
+		Source:  "schedule:bare-default",
+		Harness: "bare",
+	}); err != nil {
+		t.Fatalf("RunIsolated bare default failed: %v", err)
+	}
+
+	secondary.mu.Lock()
+	secCalls := append([]harness.RunOptions(nil), secondary.calls...)
+	secondary.mu.Unlock()
+	if len(secCalls) != 1 || secCalls[0].Bot.Harness != "secondary" || secCalls[0].Bot.Model != "secondary-def" {
+		t.Fatalf("expected secondary harness default model, got %+v", secCalls)
+	}
+
+	bare.mu.Lock()
+	bareCalls := append([]harness.RunOptions(nil), bare.calls...)
+	bare.mu.Unlock()
+	if len(bareCalls) != 1 || bareCalls[0].Bot.Harness != "bare" || bareCalls[0].Bot.Model != "" {
+		t.Fatalf("expected bare harness empty model without leaking primary-explicit, got %+v", bareCalls)
+	}
+
+	taskDefault, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:   "ops",
+		Kind:    state.TaskKindRoutine,
+		Title:   "Alt Default",
+		Prompt:  "run task default",
+		Harness: "secondary",
+	})
+	if err != nil {
+		t.Fatalf("SpawnTask default failed: %v", err)
+	}
+	finishedDefault, err := h.WaitTask(context.Background(), taskDefault.ID)
+	if err != nil {
+		t.Fatalf("WaitTask default failed: %v", err)
+	}
+	if finishedDefault.Harness != "secondary" || finishedDefault.Model != "secondary-def" {
+		t.Fatalf("expected task harness=secondary model=secondary-def, got harness=%q model=%q", finishedDefault.Harness, finishedDefault.Model)
+	}
+
+	taskBare, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:   "ops",
+		Kind:    state.TaskKindRoutine,
+		Title:   "Bare Default",
+		Prompt:  "run task bare",
+		Harness: "bare",
+	})
+	if err != nil {
+		t.Fatalf("SpawnTask bare failed: %v", err)
+	}
+	finishedBare, err := h.WaitTask(context.Background(), taskBare.ID)
+	if err != nil {
+		t.Fatalf("WaitTask bare failed: %v", err)
+	}
+	if finishedBare.Harness != "bare" || finishedBare.Model != "" {
+		t.Fatalf("expected task harness=bare empty model, got harness=%q model=%q", finishedBare.Harness, finishedBare.Model)
+	}
+
+	taskExplicit, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:   "ops",
+		Kind:    state.TaskKindRoutine,
+		Title:   "Alt Explicit",
+		Prompt:  "run task explicit",
+		Harness: "secondary",
+		Model:   "secondary-custom",
+	})
+	if err != nil {
+		t.Fatalf("SpawnTask explicit failed: %v", err)
+	}
+	finishedExplicit, err := h.WaitTask(context.Background(), taskExplicit.ID)
+	if err != nil {
+		t.Fatalf("WaitTask explicit failed: %v", err)
+	}
+	if finishedExplicit.Harness != "secondary" || finishedExplicit.Model != "secondary-custom" {
+		t.Fatalf("expected task harness=secondary model=secondary-custom, got harness=%q model=%q", finishedExplicit.Harness, finishedExplicit.Model)
+	}
+}
