@@ -1599,3 +1599,56 @@ func TestMCPDesktopTaskAsyncParameterAndResponse(t *testing.T) {
 		t.Fatalf("expected computer_use to reject async desktop_task, got: %s", cuOut.String())
 	}
 }
+
+func TestOpenStageAndSendCardSchemaSync(t *testing.T) {
+	srv := NewServer("http://127.0.0.1:1", "assistant")
+	var out bytes.Buffer
+	if err := srv.ServeStdio(context.Background(), strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`+"\n"), &out); err != nil {
+		t.Fatalf("ServeStdio: %v", err)
+	}
+	var resp struct {
+		Result struct {
+			Tools []struct {
+				Name        string         `json:"name"`
+				InputSchema map[string]any `json:"inputSchema"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &resp); err != nil {
+		t.Fatalf("unmarshal tools/list: %v", err)
+	}
+	foundStage := false
+	foundCard := false
+	for _, tool := range resp.Result.Tools {
+		switch tool.Name {
+		case "open_stage":
+			foundStage = true
+			props, _ := tool.InputSchema["properties"].(map[string]any)
+			if _, ok := props["terminalId"]; !ok {
+				t.Fatalf("open_stage missing terminalId property")
+			}
+			kindObj, _ := props["kind"].(map[string]any)
+			rawEnum, _ := kindObj["enum"].([]any)
+			want := protocol.StageKinds()
+			if len(rawEnum) != len(want) {
+				t.Fatalf("open_stage kind enum = %v, want %v", rawEnum, want)
+			}
+			for i, w := range want {
+				if rawEnum[i] != w {
+					t.Fatalf("open_stage kind enum[%d] = %v, want %q", i, rawEnum[i], w)
+				}
+			}
+		case "send_card":
+			foundCard = true
+			props, _ := tool.InputSchema["properties"].(map[string]any)
+			settingsObj, _ := props["settings"].(map[string]any)
+			desc, _ := settingsObj["description"].(string)
+			if !strings.Contains(desc, protocol.CardSettingKeysDescription()) {
+				t.Fatalf("send_card settings description drifted from protocol.CardSettingKeysDescription(): %q", desc)
+			}
+		}
+	}
+	if !foundStage || !foundCard {
+		t.Fatalf("expected open_stage and send_card in tools/list (foundStage=%v foundCard=%v)", foundStage, foundCard)
+	}
+}

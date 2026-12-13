@@ -51,6 +51,7 @@ func runSettingsCmd(ctx context.Context, args []string, cwd string, stdout, stde
 		defHarness := fs.String("default-harness", "", "hub-wide default harness")
 		defModel := fs.String("default-model", "", "hub-wide default model")
 		clearDefModel := fs.Bool("clear-default-model", false, "clear hub-wide default model")
+		defRunningSendMode := fs.String("default-running-send-mode", "", "default send behavior while a bot is running (steer|queue)")
 		var harnessModels multiStringFlag
 		var clearHarnessModels multiStringFlag
 		fs.Var(&harnessModels, "harness-model", "per-harness default model override in <harness>=<model> form (repeatable)")
@@ -154,6 +155,14 @@ func runSettingsCmd(ctx context.Context, args []string, cwd string, stdout, stde
 			payload["desktopModel"] = v
 		} else if *clearDeskModel {
 			payload["desktopModel"] = ""
+		}
+
+		if visited["default-running-send-mode"] {
+			v := strings.TrimSpace(*defRunningSendMode)
+			if v == "" {
+				return errors.New("--default-running-send-mode cannot be empty (expected steer|queue)")
+			}
+			payload["defaultRunningSendMode"] = v
 		}
 
 		userMD, hasUserMD, err := readTextInput(*sharedUserMD, *sharedUserMDFile, cwd, visited["shared-user-md"], visited["shared-user-md-file"], "shared-user-md")

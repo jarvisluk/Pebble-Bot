@@ -34,16 +34,17 @@ type BotMessageRequest struct {
 }
 
 type StageOpenRequest struct {
-	BotID    string
-	Kind     string
-	Path     string
-	TaskID   string
-	RippleID string
-	Title    string
-	Subtitle string
-	URL      string
-	Target   string
-	AutoOpen bool
+	BotID      string
+	Kind       string
+	Path       string
+	TaskID     string
+	RippleID   string
+	TerminalID string
+	Title      string
+	Subtitle   string
+	URL        string
+	Target     string
+	AutoOpen   bool
 }
 
 func (c *Client) ListBots(ctx context.Context) ([]byte, error) {
@@ -160,15 +161,16 @@ func (c *Client) OpenStage(ctx context.Context, req StageOpenRequest) ([]byte, e
 		return nil, errors.New("kind is required")
 	}
 	payload := map[string]any{
-		"kind":     kind,
-		"path":     strings.TrimSpace(req.Path),
-		"taskId":   strings.TrimSpace(req.TaskID),
-		"rippleId": strings.TrimSpace(req.RippleID),
-		"title":    strings.TrimSpace(req.Title),
-		"subtitle": strings.TrimSpace(req.Subtitle),
-		"url":      strings.TrimSpace(req.URL),
-		"target":   strings.TrimSpace(req.Target),
-		"autoOpen": req.AutoOpen,
+		"kind":       kind,
+		"path":       strings.TrimSpace(req.Path),
+		"taskId":     strings.TrimSpace(req.TaskID),
+		"rippleId":   strings.TrimSpace(req.RippleID),
+		"terminalId": strings.TrimSpace(req.TerminalID),
+		"title":      strings.TrimSpace(req.Title),
+		"subtitle":   strings.TrimSpace(req.Subtitle),
+		"url":        strings.TrimSpace(req.URL),
+		"target":     strings.TrimSpace(req.Target),
+		"autoOpen":   req.AutoOpen,
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(target)+"/stage", payload)
 }

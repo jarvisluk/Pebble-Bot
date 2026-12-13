@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
 )
 
@@ -549,9 +550,7 @@ func (h *Hub) OpenBotStage(botID string, req StageOpenPayload) (*StageOpenPayloa
 		return nil, ErrBotNotFound
 	}
 	kind := strings.TrimSpace(req.Kind)
-	switch kind {
-	case "file", "files", "desktop", "task", "ripple", "terminal", "browser", "artifact", "mcp-app":
-	default:
+	if !protocol.IsValidStageKind(kind) {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidStageKind, kind)
 	}
 

@@ -805,13 +805,13 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "open_stage",
-			"description": "Submit a side-tab item to the user's Single-Bot Stage UI and post a clickable jump card in chat. By default autoOpen is false (the user clicks the jump card or topbar Stage button to jump to fullscreen; set autoOpen=true only when explicitly asked to jump immediately). Use kind='file' (or 'files' with path) to submit a file preview tab, kind='files' without path for the workspace browser, kind='task' with taskId for a child task detail tab, kind='ripple' with rippleId for a Ripple board tab, or kind='desktop' for Remote Desktop.",
+			"description": "Submit a side-tab item to the user's Single-Bot Stage UI and post a clickable jump card in chat. By default autoOpen is false (the user clicks the jump card or topbar Stage button to jump to fullscreen; set autoOpen=true only when explicitly asked to jump immediately). Use kind='file' (or 'files' with path) to submit a file preview tab, kind='files' without path for the workspace browser, kind='task' with taskId for a child task detail tab, kind='ripple' with rippleId for a Ripple board tab, kind='terminal' with terminalId for an interactive terminal tab, or kind='desktop' for Remote Desktop.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"kind": map[string]any{
 						"type":        "string",
-						"enum":        []string{"file", "files", "desktop", "task", "ripple", "browser", "artifact", "mcp-app"},
+						"enum":        protocol.StageKinds(),
 						"description": "Stage tab kind to submit.",
 					},
 					"path": map[string]any{
@@ -825,6 +825,10 @@ func toolDefinitions() []map[string]any {
 					"rippleId": map[string]any{
 						"type":        "string",
 						"description": "Ripple ID (for kind='ripple').",
+					},
+					"terminalId": map[string]any{
+						"type":        "string",
+						"description": "Stage terminal session ID (for kind='terminal').",
 					},
 					"title": map[string]any{
 						"type":        "string",
@@ -875,7 +879,7 @@ func toolDefinitions() []map[string]any {
 					},
 					"settings": map[string]any{
 						"type":        "array",
-						"description": "Real Pebble setting rows rendered with native Settings controls exposing all available options, pre-filled with your recommended value. Supported keys: desktop.harness, desktop.model, defaults.harness, defaults.model, defaults.models.<harness>, defaults.permissionMode, bot.harness, bot.model, bot.permissionMode, bot.browserMode, bot.desktopTarget, bot.projectTarget, bot.workspaceSandbox, bot.privateSessions, bot.coordinatorCanApprove, bot.name, bot.description, bot.allowedProjects, sessionContext.* / bot.sessionContext.* (autoRotate, showContextStats, recentMessages, minRotateTokens, seedMaxChars, fallbackTtlSec, contextWindowTokens, autoCompact, autoCompactThresholdPct, autoCompactHarnesses), memory.* (enabled, coexistence, snapshotMaxChars, disableClaudeAutoMemory, dream.enabled, dream.dailyAt, dream.model, dream.minNewMessages, embedding.enabled, embedding.provider, embedding.localModel, embedding.idleTimeoutSec, embedding.mirrorUrl, embedding.baseUrl, embedding.model), node.priorityTier, node.priorityWeight, general.sharedUserMd, update.* (autoCheck, autoFollowPeers, interval, channel, proxy).",
+						"description": "Real Pebble setting rows rendered with native Settings controls exposing all available options, pre-filled with your recommended value. Supported keys: " + protocol.CardSettingKeysDescription() + ".",
 						"items": map[string]any{
 							"type": "object",
 							"properties": map[string]any{
@@ -1722,29 +1726,31 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 
 	case "open_stage":
 		var args struct {
-			Kind     string `json:"kind"`
-			Path     string `json:"path"`
-			TaskID   string `json:"taskId"`
-			RippleID string `json:"rippleId"`
-			Title    string `json:"title"`
-			Subtitle string `json:"subtitle"`
-			URL      string `json:"url"`
-			Target   string `json:"target"`
-			AutoOpen bool   `json:"autoOpen"`
+			Kind       string `json:"kind"`
+			Path       string `json:"path"`
+			TaskID     string `json:"taskId"`
+			RippleID   string `json:"rippleId"`
+			TerminalID string `json:"terminalId"`
+			Title      string `json:"title"`
+			Subtitle   string `json:"subtitle"`
+			URL        string `json:"url"`
+			Target     string `json:"target"`
+			AutoOpen   bool   `json:"autoOpen"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return "kind is required", true
 		}
 		body, err := s.client.OpenStage(ctx, pebbleapi.StageOpenRequest{
-			Kind:     args.Kind,
-			Path:     args.Path,
-			TaskID:   args.TaskID,
-			RippleID: args.RippleID,
-			Title:    args.Title,
-			Subtitle: args.Subtitle,
-			URL:      args.URL,
-			Target:   args.Target,
-			AutoOpen: args.AutoOpen,
+			Kind:       args.Kind,
+			Path:       args.Path,
+			TaskID:     args.TaskID,
+			RippleID:   args.RippleID,
+			TerminalID: args.TerminalID,
+			Title:      args.Title,
+			Subtitle:   args.Subtitle,
+			URL:        args.URL,
+			Target:     args.Target,
+			AutoOpen:   args.AutoOpen,
 		})
 		if err != nil {
 			return err.Error(), true
