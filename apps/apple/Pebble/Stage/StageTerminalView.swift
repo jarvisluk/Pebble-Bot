@@ -126,7 +126,7 @@ struct StageTerminalView: View {
                 .foregroundStyle(p.stageText)
                 .padding(.horizontal, 10)
                 .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
-                .background(p.s1, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(p.stageText.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
