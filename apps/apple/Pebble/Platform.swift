@@ -251,6 +251,14 @@ extension EnvironmentValues {
     }
 }
 
+func hubIsCompactSizeClass(horizontalIsCompact: Bool, verticalIsCompact: Bool) -> Bool {
+    horizontalIsCompact || verticalIsCompact
+}
+
+func hubIsCompactLandscape(compact: Bool, size: CGSize) -> Bool {
+    platformIsTouch && compact && size.width > size.height && size.height > 0
+}
+
 var platformNotificationSettingsURL: URL? {
     #if os(iOS)
     return URL(string: UIApplication.openSettingsURLString)
@@ -1175,6 +1183,15 @@ extension View {
         modifier(MacWindowVisibilityModifier())
         #else
         modifier(IOSWindowVisibilityModifier())
+        #endif
+    }
+
+    @ViewBuilder
+    func hubCompactHorizontalSizeClassOverride(_ compact: Bool, fallback: UserInterfaceSizeClass?) -> some View {
+        #if os(iOS)
+        self.environment(\.horizontalSizeClass, compact ? .compact : fallback)
+        #else
+        self
         #endif
     }
 

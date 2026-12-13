@@ -23,6 +23,7 @@ import ai.pebble.android.ui.nav.PebbleRouter
 import ai.pebble.android.ui.nav.RootScaffold
 import ai.pebble.android.ui.nav.applyDeepLinkAppearance
 import ai.pebble.android.ui.nav.dispatchConnectedDeepLink
+import ai.pebble.android.ui.nav.isCompactViewport
 import ai.pebble.android.ui.nav.routeIncomingDeepLink
 import ai.pebble.android.ui.nav.shouldPersistDeepLinkAppearance
 import ai.pebble.android.ui.theme.PebbleTheme
@@ -54,7 +55,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         router.translate = appStore::t
-        router.isCompact = resources.configuration.screenWidthDp < 600
+        router.isCompact = isCompactViewport(
+            resources.configuration.screenWidthDp.toFloat(),
+            resources.configuration.screenHeightDp.toFloat(),
+        )
 
         val activityRef = WeakReference(this)
         val appCtx = applicationContext

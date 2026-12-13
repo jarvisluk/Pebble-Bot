@@ -2504,6 +2504,7 @@ struct HubDesktopStageSurface: View {
     let isFramePolling: Bool
     let fallbackImage: PlatformImage?
     let boxSize: CGSize
+    var imageSize: CGSize? = nil
     @Binding var viewport: DesktopViewportState
     var pointerMode: DesktopPointerMode = .directTouch
     @Binding var virtualCursor: DesktopVirtualCursorState
@@ -2557,6 +2558,7 @@ struct HubDesktopStageSurface: View {
                 isActive: isActive,
                 readOnly: readOnly,
                 boxSize: boxSize,
+                imageSize: imageSize,
                 pointerMode: pointerMode,
                 viewport: $viewport,
                 virtualCursor: $virtualCursor,
@@ -2579,6 +2581,7 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
     let isActive: Bool
     let readOnly: Bool
     let boxSize: CGSize
+    let imageSize: CGSize?
     let pointerMode: DesktopPointerMode
     @Binding var viewport: DesktopViewportState
     @Binding var virtualCursor: DesktopVirtualCursorState
@@ -2610,6 +2613,7 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
         view.isActive = isActive
         view.readOnly = readOnly
         view.boxSize = boxSize
+        view.imageSize = imageSize
         view.pointerMode = pointerMode
         view.viewportState = viewport
         view.cursorState = virtualCursor
@@ -2646,6 +2650,7 @@ private final class DesktopTouchControlUIView: UIView {
     var isActive: Bool = true
     var readOnly: Bool = false
     var boxSize: CGSize = .zero
+    var imageSize: CGSize? = nil
     var pointerMode: DesktopPointerMode = .directTouch
     var viewportState: DesktopViewportState = DesktopViewportState()
     var cursorState: DesktopVirtualCursorState = DesktopVirtualCursorState()
@@ -2880,12 +2885,12 @@ private final class DesktopTouchControlUIView: UIView {
                 if distChange >= 12 {
                     let factor = geom.dist / max(1, lastDist)
                     let panDelta = CGSize(width: geom.mid.x - lastMid.x, height: geom.mid.y - lastMid.y)
-                    updateViewport(viewportState.applyingZoom(factor: factor, anchor: lastMid, panDelta: panDelta, boxSize: size))
+                    updateViewport(viewportState.applyingZoom(factor: factor, anchor: lastMid, panDelta: panDelta, boxSize: size, imageSize: imageSize))
                     state = .pinchPan(lastMid: geom.mid, lastDist: geom.dist)
                 } else if panDist >= 10 {
                     if viewportState.isZoomed {
                         let panDelta = CGSize(width: geom.mid.x - lastMid.x, height: geom.mid.y - lastMid.y)
-                        updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size))
+                        updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize))
                         state = .pinchPan(lastMid: geom.mid, lastDist: geom.dist)
                     } else {
                         emitWheel(dx: geom.mid.x - lastMid.x, dy: geom.mid.y - lastMid.y, anchorScreenPt: geom.mid)
@@ -2895,7 +2900,7 @@ private final class DesktopTouchControlUIView: UIView {
             case .pinchPan(let lastMid, let lastDist):
                 let factor = geom.dist / max(1, lastDist)
                 let panDelta = CGSize(width: geom.mid.x - lastMid.x, height: geom.mid.y - lastMid.y)
-                updateViewport(viewportState.applyingZoom(factor: factor, anchor: lastMid, panDelta: panDelta, boxSize: size))
+                updateViewport(viewportState.applyingZoom(factor: factor, anchor: lastMid, panDelta: panDelta, boxSize: size, imageSize: imageSize))
                 state = .pinchPan(lastMid: geom.mid, lastDist: geom.dist)
             case .twoFingerScroll(let lastMid):
                 emitWheel(dx: geom.mid.x - lastMid.x, dy: geom.mid.y - lastMid.y, anchorScreenPt: geom.mid)
@@ -3006,7 +3011,7 @@ private final class DesktopTouchControlUIView: UIView {
             releaseActiveDragIfNeeded()
             if remCount == 0 {
                 if viewportState.isZoomed {
-                    updateViewport(viewportState.snappedAfterGesture(boxSize: size))
+                    updateViewport(viewportState.snappedAfterGesture(boxSize: size, imageSize: imageSize))
                 }
                 state = .idle
             } else {
@@ -3034,7 +3039,7 @@ private final class DesktopTouchControlUIView: UIView {
                 state = remCount == 0 ? .idle : .waitingAllUp
             case .pinchPan:
                 if remCount < 2 {
-                    updateViewport(viewportState.snappedAfterGesture(boxSize: size))
+                    updateViewport(viewportState.snappedAfterGesture(boxSize: size, imageSize: imageSize))
                     state = remCount == 0 ? .idle : .waitingAllUp
                 }
             case .twoFingerScroll:
