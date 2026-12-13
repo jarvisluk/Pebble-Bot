@@ -39,10 +39,12 @@ export interface PendingApproval {
 
 export interface SessionContextConfig {
   autoRotate?: boolean;
+  warmBloatRotate?: boolean;
   recentMessages?: number;
   minRotateTokens?: number;
   seedMaxChars?: number;
   fallbackTtlSec?: number;
+  harnessDefaultTtlSec?: Record<string, number>;
   showContextStats?: boolean;
   contextWindowTokens?: number;
   autoCompact?: boolean;
@@ -59,6 +61,7 @@ export interface ContextRotationRecord {
   provider?: string;
   model?: string;
   reason: string;
+  ttlSource?: string;
   idleSec: number;
   effectiveTtlSec: number;
   hitProb: number;
@@ -69,8 +72,18 @@ export interface ContextRotationRecord {
   estSeedTokens: number;
   actualFirstTurnContextTokens: number;
   savedTokens: number;
+  warmHit?: boolean;
+  recalledAfter?: boolean;
   createdAt: string;
   completedAt?: string;
+}
+
+export interface ContextRotationDiagnostic {
+  code: string;
+  severity: 'warn' | 'info' | 'ok' | string;
+  count?: number;
+  rate?: number;
+  tokens?: number;
 }
 
 export interface ContextStatsSummary {
@@ -83,6 +96,17 @@ export interface ContextStatsSummary {
   completedRotationCount: number;
   avgFirstTurnContextTokens: number;
   totalSavedTokens: number;
+  effectiveSavingsRatio?: number;
+  missedColdTurns?: number;
+  missedColdTokens?: number;
+  prematureRotationCount?: number;
+  warmActionCount?: number;
+  warmTooLateCount?: number;
+  warmHitRate?: number;
+  postRotationRecallCount?: number;
+  postRotationRecallRate?: number;
+  negativeSavingsCount?: number;
+  diagnostics?: ContextRotationDiagnostic[];
   recentRotations: ContextRotationRecord[];
 }
 
@@ -130,6 +154,7 @@ export interface BotSessionInfo {
   lastContextTokens?: number;
   lastCacheTouchAt?: string;
   effectiveTtlSec?: number;
+  effectiveTtlSource?: string;
   contextWindowTokens?: number;
   lastContextWindowTokens?: number;
   provider?: string;

@@ -492,3 +492,76 @@ func buildNoEligibleBrainError(wantHarness, targetPeerID string, diags []string)
 		PeerDiagnostics:  sortedDiags,
 	}
 }
+
+type embeddingCandidate struct {
+	peer       PeerCapability
+	score      int
+	isOnDemand bool
+}
+
+func compareEmbeddingCandidates(a, b embeddingCandidate) int {
+	if a.isOnDemand != b.isOnDemand {
+		if !a.isOnDemand {
+			return -1
+		}
+		return 1
+	}
+	if a.score != b.score {
+		if a.score > b.score {
+			return -1
+		}
+		return 1
+	}
+	if a.peer.EmbeddingWarm != b.peer.EmbeddingWarm {
+		if a.peer.EmbeddingWarm {
+			return -1
+		}
+		return 1
+	}
+	if a.peer.IsLocal != b.peer.IsLocal {
+		if a.peer.IsLocal {
+			return -1
+		}
+		return 1
+	}
+	if a.peer.RTTMs != b.peer.RTTMs {
+		if a.peer.RTTMs < b.peer.RTTMs {
+			return -1
+		}
+		return 1
+	}
+	if a.peer.ActiveTasks != b.peer.ActiveTasks {
+		if a.peer.ActiveTasks < b.peer.ActiveTasks {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(a.peer.PeerID, b.peer.PeerID)
+}
+
+func (r *Router) SelectEmbeddingPeers(peers []PeerCapability, model string) []PeerCapability {
+	var cands []embeddingCandidate
+	for _, p := range peers {
+		if !p.Online || p.IsClientOnly() || !p.SupportsEmbeddingModel(model) {
+			continue
+		}
+		score := r.scoreBrainPeer(p)
+		if score <= 0 {
+			continue
+		}
+		cands = append(cands, embeddingCandidate{
+			peer:       p,
+			score:      score,
+			isOnDemand: p.EffectiveTier() == PriorityOnDemand,
+		})
+	}
+	if len(cands) == 0 {
+		return nil
+	}
+	slices.SortFunc(cands, compareEmbeddingCandidates)
+	out := make([]PeerCapability, len(cands))
+	for i, c := range cands {
+		out[i] = c.peer
+	}
+	return out
+}

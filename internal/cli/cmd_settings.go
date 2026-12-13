@@ -71,6 +71,8 @@ func runSettingsCmd(ctx context.Context, args []string, cwd string, stdout, stde
 		autoCompact := fs.Bool("auto-compact", false, "automatically queue /compact after a turn when context usage crosses threshold")
 		autoCompactThreshold := fs.Int("auto-compact-threshold", 75, "auto-compact trigger threshold percentage (50-95)")
 		autoCompactHarnesses := fs.String("auto-compact-harnesses", "", "comma-separated target harnesses for auto-compact (e.g. agy,codex; empty disables all)")
+		warmBloatRotate := fs.Bool("warm-bloat-rotate", false, "enable warm bloat rotation when /compact is unavailable or low-gain")
+		harnessTTL := fs.String("harness-ttl", "", "comma-separated per-harness TTL overrides in seconds (e.g. claude=300,codex=3600; empty clears overrides)")
 		dryRun := fs.Bool("dry-run", false, "validate and preview impact without applying changes")
 		force := fs.Bool("force", false, "skip strict harness/model validation")
 		if err := fs.Parse(rest); err != nil {
@@ -203,6 +205,29 @@ func runSettingsCmd(ctx context.Context, args []string, cwd string, stdout, stde
 				}
 			}
 			scPayload["autoCompactHarnesses"] = list
+		}
+		if visited["warm-bloat-rotate"] {
+			scPayload["warmBloatRotate"] = *warmBloatRotate
+		}
+		if visited["harness-ttl"] {
+			raw := strings.TrimSpace(*harnessTTL)
+			ttlMap := map[string]int{}
+			if raw != "" {
+				for _, part := range strings.Split(raw, ",") {
+					k, v, ok := strings.Cut(part, "=")
+					k = strings.TrimSpace(k)
+					v = strings.TrimSpace(v)
+					if !ok || k == "" || v == "" {
+						return fmt.Errorf("invalid --harness-ttl entry %q (expected <harness>=<seconds>)", part)
+					}
+					var sec int
+					if _, err := fmt.Sscanf(v, "%d", &sec); err != nil || sec < 30 {
+						return fmt.Errorf("invalid TTL seconds in --harness-ttl entry %q", part)
+					}
+					ttlMap[k] = sec
+				}
+			}
+			scPayload["harnessDefaultTtlSec"] = ttlMap
 		}
 		if len(scPayload) > 0 {
 			payload["sessionContext"] = scPayload

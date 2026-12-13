@@ -1826,7 +1826,26 @@ func (h *Hub) CheckoutProject(ctx context.Context, id string, req ProjectCheckou
 			ExpectedRoot:    proj.RootCommit,
 		})
 		if err != nil {
-			return nil, err
+			meshRes, meshErr := h.tryCheckoutProjectFromMeshPeer(ctx, proj, expanded)
+			if meshErr != nil {
+				return nil, err
+			}
+			res = meshRes
+		} else if res != nil && strings.TrimSpace(res.HeadSHA) == "" && strings.TrimSpace(res.RootCommit) == "" &&
+			len(h.meshGitSyncCandidates(ctx, proj.ID)) > 0 {
+			tmpDir := filepath.Join(filepath.Dir(expanded), "."+filepath.Base(expanded)+".mesh-tmp")
+			_ = os.RemoveAll(tmpDir)
+			if meshRes, meshErr := h.tryCheckoutProjectFromMeshPeer(ctx, proj, tmpDir); meshErr == nil {
+				_ = os.RemoveAll(expanded)
+				if rerr := os.Rename(tmpDir, expanded); rerr == nil {
+					meshRes.TargetDir = expanded
+					res = meshRes
+				} else {
+					_ = os.RemoveAll(tmpDir)
+				}
+			} else {
+				_ = os.RemoveAll(tmpDir)
+			}
 		}
 
 		var wsID string

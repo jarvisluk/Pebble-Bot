@@ -38,7 +38,9 @@ import ai.pebble.android.data.formatCacheTargetLabel
 import ai.pebble.android.data.formatCompactTokens
 import ai.pebble.android.data.formatPercent
 import ai.pebble.android.data.formatShortTime
+import ai.pebble.android.data.localizedContextDiagnostic
 import ai.pebble.android.data.localizedRotationReason
+import ai.pebble.android.data.localizedTtlSource
 import ai.pebble.android.ui.theme.CardDivider
 import ai.pebble.android.ui.theme.LoadingContent
 import ai.pebble.android.ui.theme.LocalPalette
@@ -186,6 +188,79 @@ internal fun ContextStatsCard(
                             valueColor = if (savedTok > 0) p.sageInk else p.text,
                             modifier = Modifier.weight(1f),
                         )
+                    }
+                    val warmActions = stats?.warmActionCount ?: 0
+                    val warmLate = stats?.warmTooLateCount ?: 0
+                    val warmVal = if (warmActions > 0) formatPercent(stats?.warmHitRate ?: 0.0) else "\u2014"
+                    val warmSub = if (warmLate > 0) "$warmLate ${store.t("ctxRotWarmLate")}" else store.t("ctxStatsDaysWindow", mapOf("days" to days))
+                    val missedCold = stats?.missedColdTurns ?: 0
+                    val missedVal = if (stats == null) "\u2014" else if (missedCold > 0) "$missedCold (${formatCompactTokens(stats.missedColdTokens)})" else "0"
+                    val premature = stats?.prematureRotationCount ?: 0
+                    val recallVal = if (rotCount > 0) formatPercent(stats?.postRotationRecallRate ?: 0.0) else "\u2014"
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ContextStatKpiTile(
+                            label = store.t("ctxStatsKpiWarmHit"),
+                            value = warmVal,
+                            sub = warmSub,
+                            valueColor = if (warmLate > 0) p.busyInk else p.text,
+                            modifier = Modifier.weight(1f),
+                        )
+                        ContextStatKpiTile(
+                            label = store.t("ctxStatsKpiMissedCold"),
+                            value = missedVal,
+                            sub = store.t("ctxStatsDaysWindow", mapOf("days" to days)),
+                            valueColor = if (missedCold >= 2) p.busyInk else p.text,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ContextStatKpiTile(
+                            label = store.t("ctxStatsKpiPremature"),
+                            value = if (stats == null) "\u2014" else "$premature",
+                            sub = store.t("ctxStatsDaysWindow", mapOf("days" to days)),
+                            valueColor = if (premature > 0) p.busyInk else p.text,
+                            modifier = Modifier.weight(1f),
+                        )
+                        ContextStatKpiTile(
+                            label = store.t("ctxStatsKpiPostRecall"),
+                            value = recallVal,
+                            sub = store.t("ctxStatsDaysWindow", mapOf("days" to days)),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                val diags = stats?.diagnostics.orEmpty()
+                if (diags.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        diags.forEach { diag ->
+                            val bg = when (diag.severity) {
+                                "warn" -> p.busy.copy(alpha = if (p.dark) 0.22f else 0.14f)
+                                "ok" -> p.sage
+                                else -> p.s1
+                            }
+                            val fg = when (diag.severity) {
+                                "warn" -> p.busyInk
+                                "ok" -> p.sageInk
+                                else -> p.text2
+                            }
+                            Text(
+                                text = localizedContextDiagnostic(store::t, diag),
+                                color = fg,
+                                fontSize = PebbleFont.caption,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(PebbleDimens.rowShape)
+                                    .background(bg)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                            )
+                        }
                     }
                 }
 
@@ -344,6 +419,21 @@ private fun ContextRotationRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 TagPill(text = reasonLabel, bg = p.s1, fg = p.text2)
+                if (rec.warmHit == true) {
+                    TagPill(text = store.t("ctxRotWarmHit"), bg = p.sage, fg = p.sageInk)
+                } else if (rec.warmHit == false) {
+                    TagPill(
+                        text = store.t("ctxRotWarmLate"),
+                        bg = p.busy.copy(alpha = if (p.dark) 0.22f else 0.14f),
+                        fg = p.busyInk,
+                    )
+                }
+                if (rec.recalledAfter) {
+                    TagPill(text = store.t("ctxRotRecalled"), bg = p.s1, fg = p.text2)
+                }
+                localizedTtlSource(store::t, rec.ttlSource)?.let { src ->
+                    TagPill(text = src, bg = p.s1, fg = p.mute)
+                }
             }
             if (timeLabel.isNotEmpty()) {
                 Text(

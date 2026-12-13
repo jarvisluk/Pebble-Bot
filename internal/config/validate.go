@@ -460,6 +460,20 @@ func ValidateSessionContextConfig(sc *SessionContextConfig) error {
 	if sc.FallbackTTLSec < 0 || sc.FallbackTTLSec > MaxSessionFallbackTTLSec {
 		return fmt.Errorf("sessionContext fallbackTtlSec must be between 0 and %d", MaxSessionFallbackTTLSec)
 	}
+	for h, ttl := range sc.HarnessDefaultTTLSec {
+		norm := strings.ToLower(strings.TrimSpace(h))
+		if norm == "" || len(norm) > 64 {
+			return fmt.Errorf("sessionContext harnessDefaultTtlSec key %q is invalid", h)
+		}
+		for _, r := range norm {
+			if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
+				return fmt.Errorf("sessionContext harnessDefaultTtlSec key %q contains invalid characters", h)
+			}
+		}
+		if ttl < 0 || (ttl > 0 && (ttl < 30 || ttl > MaxSessionFallbackTTLSec)) {
+			return fmt.Errorf("sessionContext harnessDefaultTtlSec[%q] must be 0 or between 30 and %d", h, MaxSessionFallbackTTLSec)
+		}
+	}
 	if sc.ContextWindowTokens < 0 || (sc.ContextWindowTokens > 0 && (sc.ContextWindowTokens < MinSessionContextWindowTokens || sc.ContextWindowTokens > MaxSessionContextWindowTokens)) {
 		return fmt.Errorf("sessionContext contextWindowTokens must be 0 or between %d and %d", MinSessionContextWindowTokens, MaxSessionContextWindowTokens)
 	}

@@ -55,9 +55,12 @@ func (n NodeInfo) ToPeerCapability() execplane.PeerCapability {
 		RTTMs:          n.RTTMs,
 		Harnesses:      harnesses,
 		Workspaces:     workspaces,
-		HasDesktop:     slices.Contains(n.Permissions, PermDesktop),
-		HasShell:       !isClientOnly && slices.Contains(n.Permissions, PermExec),
-		HasAgent:       !isClientOnly && wsCapable && slices.Contains(n.Permissions, PermAgent),
+		HasDesktop:      slices.Contains(n.Permissions, PermDesktop),
+		HasShell:        !isClientOnly && slices.Contains(n.Permissions, PermExec),
+		HasAgent:        !isClientOnly && wsCapable && slices.Contains(n.Permissions, PermAgent),
+		HasEmbedding:    !isClientOnly && len(n.EmbeddingModels) > 0,
+		EmbeddingModels: append([]string(nil), n.EmbeddingModels...),
+		EmbeddingWarm:   n.EmbeddingWarm,
 	}
 }
 

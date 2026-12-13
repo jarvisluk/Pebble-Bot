@@ -678,8 +678,11 @@ func (h *Hub) RecordRoutineRun(run state.RoutineRun) (state.RoutineRun, error) {
 		return run, nil
 	}
 	saved, err := h.store.RecordRoutineRun(run)
-	if err == nil && saved.BotID != "" {
-		h.InvalidateBotStatusCache(saved.BotID)
+	if err == nil {
+		if saved.BotID != "" {
+			h.InvalidateBotStatusCache(saved.BotID)
+		}
+		h.recordMeshRoutineSlot(saved)
 	}
 	return saved, err
 }

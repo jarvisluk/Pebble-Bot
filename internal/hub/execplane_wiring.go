@@ -369,22 +369,30 @@ func (h *Hub) inspectLocalPeerCapability(ctx context.Context) execplane.PeerCapa
 	if !isClientOnly {
 		harnesses = h.probeLocalPeerHarnesses(ctx)
 	}
+	var embedModels []string
+	var embedWarm bool
+	if !isClientOnly && h.memory != nil {
+		embedModels, embedWarm = h.memory.LocalEmbedCapabilities()
+	}
 
 	return execplane.PeerCapability{
-		PeerID:         "local",
-		Name:           name,
-		IsLocal:        true,
-		Online:         true,
-		PriorityTier:   tier,
-		PriorityWeight: weight,
-		OnBattery:      onBattery,
-		ActiveTasks:    activeLocal,
-		RTTMs:          0,
-		Harnesses:      harnesses,
-		Workspaces:     workspaces,
-		HasDesktop:     !isClientOnly && (h.localDeskPool != nil || hasDesktopAllow),
-		HasShell:       !isClientOnly,
-		HasAgent:       !isClientOnly && h.registry != nil,
+		PeerID:          "local",
+		Name:            name,
+		IsLocal:         true,
+		Online:          true,
+		PriorityTier:    tier,
+		PriorityWeight:  weight,
+		OnBattery:       onBattery,
+		ActiveTasks:     activeLocal,
+		RTTMs:           0,
+		Harnesses:       harnesses,
+		Workspaces:      workspaces,
+		HasDesktop:      !isClientOnly && (h.localDeskPool != nil || hasDesktopAllow),
+		HasShell:        !isClientOnly,
+		HasAgent:        !isClientOnly && h.registry != nil,
+		HasEmbedding:    !isClientOnly && len(embedModels) > 0,
+		EmbeddingModels: embedModels,
+		EmbeddingWarm:   embedWarm,
 	}
 }
 

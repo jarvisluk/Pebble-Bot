@@ -142,10 +142,33 @@ export function rotationReasonKey(reason?: string): string | null {
     case 'cost_optimal_uncertain_zone':
     case 'cost_saving':
       return 'ctxReasonCostOptimal';
+    case 'warm_bloat_cost':
+      return 'ctxReasonWarmBloat';
+    case 'warm_window_limit':
+      return 'ctxReasonWarmWindowLimit';
     case 'manual':
       return 'ctxReasonManual';
     case 'auto_compact':
       return 'ctxReasonAutoCompact';
+    default:
+      return null;
+  }
+}
+
+export function ttlSourceKey(source?: string): string | null {
+  switch (source) {
+    case 'response_1h':
+      return 'ctxTtlSourceResponse1h';
+    case 'manual':
+      return 'ctxTtlSourceManual';
+    case 'probed':
+      return 'ctxTtlSourceProbed';
+    case 'learned':
+      return 'ctxTtlSourceLearned';
+    case 'prior':
+      return 'ctxTtlSourcePrior';
+    case 'fallback':
+      return 'ctxTtlSourceFallback';
     default:
       return null;
   }

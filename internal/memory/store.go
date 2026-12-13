@@ -13,16 +13,22 @@ import (
 	"time"
 )
 
+type MeshEmbedRouter interface {
+	Ready(model string) bool
+	Embed(ctx context.Context, model string, inputs []string) ([][]float32, error)
+}
+
 type Store struct {
 	workspacesDir string
 	stateStore    *state.Store
 	db            *sql.DB
 	readDB        *sql.DB
 
-	cfgMu       sync.RWMutex
-	cfg         Config
-	embedClient *EmbeddingClient
-	localLlama  *LocalLlamaManager
+	cfgMu           sync.RWMutex
+	cfg             Config
+	embedClient     *EmbeddingClient
+	localLlama      *LocalLlamaManager
+	meshEmbedRouter MeshEmbedRouter
 
 	mu            sync.Mutex
 	embedMu       sync.Mutex
@@ -46,11 +52,24 @@ type Store struct {
 	clock       func() time.Time
 }
 
-func buildStoreEmbedClient(mgr *LocalLlamaManager, sem EmbeddingConfig) *EmbeddingClient {
+func buildStoreEmbedClient(mgr *LocalLlamaManager, router MeshEmbedRouter, sem EmbeddingConfig) *EmbeddingClient {
 	if !sem.Enabled {
 		return nil
 	}
 	if normalizeEmbedProvider(sem.Provider) == EmbedProviderLocal {
+		if router != nil {
+			modelID := strings.TrimSpace(sem.LocalModel)
+			if modelID == "" {
+				modelID = DefaultLocalEmbedModelID
+			}
+			return NewRoutedEmbeddingClient(
+				sem,
+				func() bool {
+					return router.Ready(modelID)
+				},
+				router.Embed,
+			)
+		}
 		if mgr == nil {
 			return nil
 		}
@@ -95,8 +114,80 @@ func NewStore(workspacesDir string, st *state.Store, cfg Config) (*Store, error)
 		magpieCache:   newMagpieDetectCache(30 * time.Second),
 		clock:         time.Now,
 	}
-	s.embedClient = buildStoreEmbedClient(localMgr, cfg.Semantic)
+	s.embedClient = buildStoreEmbedClient(localMgr, nil, cfg.Semantic)
 	return s, nil
+}
+
+func (s *Store) SetMeshEmbedRouter(router MeshEmbedRouter) {
+	if s == nil {
+		return
+	}
+	s.cfgMu.Lock()
+	s.meshEmbedRouter = router
+	s.embedClient = buildStoreEmbedClient(s.localLlama, router, s.cfg.Semantic)
+	s.cfgMu.Unlock()
+	s.invalidateVecCache()
+}
+
+func (s *Store) LocalEmbedCapabilities() (models []string, warm bool) {
+	if s == nil {
+		return nil, false
+	}
+	s.cfgMu.RLock()
+	cfg := s.cfg
+	mgr := s.localLlama
+	s.cfgMu.RUnlock()
+
+	if mgr != nil {
+		models = mgr.InstalledModelIDs()
+		warm = mgr.IsWarm("")
+	}
+	if cfg.Semantic.Enabled && normalizeEmbedProvider(cfg.Semantic.Provider) == EmbedProviderCustom &&
+		strings.TrimSpace(cfg.Semantic.BaseURL) != "" && strings.TrimSpace(cfg.Semantic.Model) != "" {
+		customModel := strings.TrimSpace(cfg.Semantic.Model)
+		found := false
+		for _, m := range models {
+			if strings.EqualFold(m, customModel) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			models = append(models, customModel)
+		}
+		warm = true
+	}
+	return models, warm
+}
+
+func (s *Store) TriggerEmbedBackfill() {
+	if s == nil {
+		return
+	}
+	s.triggerEmbedBackfill()
+}
+
+func (s *Store) ServeLocalEmbed(ctx context.Context, model string, inputs []string) ([][]float32, error) {
+	if s == nil {
+		return nil, ErrLocalEmbedNotReady
+	}
+	s.cfgMu.RLock()
+	cfg := s.cfg
+	mgr := s.localLlama
+	s.cfgMu.RUnlock()
+
+	want := strings.TrimSpace(model)
+	if mgr != nil {
+		if want == "" || mgr.IsModelInstalled(want) {
+			return mgr.Embed(ctx, want, inputs)
+		}
+	}
+	if cfg.Semantic.Enabled && normalizeEmbedProvider(cfg.Semantic.Provider) == EmbedProviderCustom &&
+		strings.TrimSpace(cfg.Semantic.BaseURL) != "" &&
+		(want == "" || strings.EqualFold(strings.TrimSpace(cfg.Semantic.Model), want)) {
+		return NewEmbeddingClient(cfg.Semantic).Embed(ctx, inputs)
+	}
+	return nil, ErrLocalEmbedNotReady
 }
 
 func (s *Store) readerDB() *sql.DB {
@@ -148,8 +239,9 @@ func (s *Store) UpdateConfig(cfg Config) {
 	}
 	s.cfgMu.Lock()
 	localMgr := s.localLlama
+	router := s.meshEmbedRouter
 	cfg.LocalEmbedDir = s.cfg.LocalEmbedDir
-	nextClient := buildStoreEmbedClient(localMgr, cfg.Semantic)
+	nextClient := buildStoreEmbedClient(localMgr, router, cfg.Semantic)
 	s.cfg = cfg
 	s.embedClient = nextClient
 	s.cfgMu.Unlock()

@@ -349,13 +349,15 @@ type Hub struct {
 	botStatsLoading map[string]chan struct{}
 	botStatsAllGen  uint64
 
-	cacheProber       *cachewindow.Prober
-	probeRunner       *hubProbeRunner
-	probeJobsMu       sync.Mutex
-	probeJobs         map[string]CacheProbeJob
-	probeRuns         map[string]*activeHubProbe
-	probeOptsOverride func() cachewindow.ProbeOptions
-	nowFunc           atomic.Pointer[func() time.Time]
+	cacheProber        *cachewindow.Prober
+	probeRunner        *hubProbeRunner
+	probeJobsMu        sync.Mutex
+	probeJobs          map[string]CacheProbeJob
+	probeRuns          map[string]*activeHubProbe
+	probeOptsOverride  func() cachewindow.ProbeOptions
+	cacheExploreMu     sync.Mutex
+	cacheExploreCounts map[string]int
+	nowFunc            atomic.Pointer[func() time.Time]
 	turnRetryBackoff  atomic.Pointer[func(retryIdx int) time.Duration]
 
 	execPlaneMu sync.Mutex
@@ -381,6 +383,7 @@ type Hub struct {
 	meshSync        *eventlog.MeshSync
 	meshSSH         *mesh.SSHServer
 	meshTurnSrv     *execplane.MeshTurnServer
+	meshEmbedSrv    *execplane.MeshEmbedServer
 	meshRelay       mesh.RelayTransport
 	meshDevicePeers map[string]mesh.PeerID
 	meshReadyHooks  []func(*mesh.Node)
@@ -500,16 +503,22 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 				Index:  idx,
 			}, true
 		})
+		h.push.SetDispatchGuard(h.shouldDispatchPush)
+		h.push.SetAlertDedup(h.claimMeshPushAlert)
+		h.push.SetBeforeDispatch(h.SyncMeshPushDevices)
 	}
 	h.probeRunner = newHubProbeRunner(h)
 	h.cacheProber = cachewindow.NewProber(h.probeRunner)
-	if h.memory != nil && h.memory.LocalLlama() != nil {
-		h.memory.LocalLlama().SetOnChange(func(st memory.LocalEmbedStatus) {
-			h.broadcast(Event{
-				Type:    "local_embed_status",
-				Payload: st,
+	if h.memory != nil {
+		h.memory.SetMeshEmbedRouter(newHubMeshEmbedRouter(h))
+		if h.memory.LocalLlama() != nil {
+			h.memory.LocalLlama().SetOnChange(func(st memory.LocalEmbedStatus) {
+				h.broadcast(Event{
+					Type:    "local_embed_status",
+					Payload: st,
+				})
 			})
-		})
+		}
 	}
 	if store != nil {
 		_, _ = store.SettleInterruptedTasks("interrupted by hub restart")
@@ -517,6 +526,7 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 	}
 	h.nodes = node.NewRegistry(func() {
 		h.reconcileActiveDesktopTarget()
+		h.maybeKickMeshBackgroundEmbed()
 		h.broadcast(Event{
 			Type:    "nodes_changed",
 			Payload: map[string]any{"nodes": h.nodes.List()},
@@ -1086,7 +1096,11 @@ func (h *Hub) UpsertPushDevice(d state.PushDevice) error {
 	if h.store == nil {
 		return errors.New("state store unavailable")
 	}
-	return h.store.UpsertPushDevice(d)
+	if err := h.store.UpsertPushDevice(d); err != nil {
+		return err
+	}
+	h.publishMeshPushDeviceUpsert(d)
+	return nil
 }
 
 func (h *Hub) SetPushActivityToken(deviceID, activityKey, token string) error {
@@ -1099,6 +1113,7 @@ func (h *Hub) SetPushActivityToken(deviceID, activityKey, token string) error {
 	if h.push != nil {
 		h.push.OnActivityTokenRegistered(deviceID, activityKey, token)
 	}
+	h.publishMeshPushActivityToken(deviceID, activityKey, token)
 	return nil
 }
 
@@ -1106,7 +1121,11 @@ func (h *Hub) DeletePushDevice(deviceID string) error {
 	if h.store == nil {
 		return errors.New("state store unavailable")
 	}
-	return h.store.DeletePushDevice(deviceID)
+	if err := h.store.DeletePushDevice(deviceID); err != nil {
+		return err
+	}
+	h.publishMeshPushDeviceDelete(deviceID)
+	return nil
 }
 
 func (h *Hub) SetOnSchedulesChanged(fn func()) {

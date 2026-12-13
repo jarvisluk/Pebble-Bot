@@ -17,10 +17,11 @@ import (
 )
 
 type StepUsage struct {
-	InputTokens      int `json:"inputTokens,omitempty"`
-	OutputTokens     int `json:"outputTokens,omitempty"`
-	CacheReadTokens  int `json:"cacheReadTokens,omitempty"`
-	CacheWriteTokens int `json:"cacheWriteTokens,omitempty"`
+	InputTokens        int `json:"inputTokens,omitempty"`
+	OutputTokens       int `json:"outputTokens,omitempty"`
+	CacheReadTokens    int `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens   int `json:"cacheWriteTokens,omitempty"`
+	CacheWrite1hTokens int `json:"cacheWrite1hTokens,omitempty"`
 }
 
 func (s StepUsage) totalInputTokens(includesCache bool) int {
@@ -39,6 +40,7 @@ type Usage struct {
 	OutputTokens        int        `json:"outputTokens,omitempty"`
 	CacheReadTokens     int        `json:"cacheReadTokens,omitempty"`
 	CacheWriteTokens    int        `json:"cacheWriteTokens,omitempty"`
+	CacheWrite1hTokens  int        `json:"cacheWrite1hTokens,omitempty"`
 	InputIncludesCache  bool       `json:"inputIncludesCache,omitempty"`
 	Steps               int        `json:"steps,omitempty"`
 	FirstStep           *StepUsage `json:"firstStep,omitempty"`
@@ -49,12 +51,17 @@ type Usage struct {
 }
 
 func (u *Usage) RecordStep(in, out, cacheRead, cacheWrite int) {
+	u.RecordStepWithCacheTTL(in, out, cacheRead, cacheWrite, 0)
+}
+
+func (u *Usage) RecordStepWithCacheTTL(in, out, cacheRead, cacheWrite, cacheWrite1h int) {
 	u.Steps++
 	step := StepUsage{
-		InputTokens:      in,
-		OutputTokens:     out,
-		CacheReadTokens:  cacheRead,
-		CacheWriteTokens: cacheWrite,
+		InputTokens:        in,
+		OutputTokens:       out,
+		CacheReadTokens:    cacheRead,
+		CacheWriteTokens:   cacheWrite,
+		CacheWrite1hTokens: cacheWrite1h,
 	}
 	if u.FirstStep == nil {
 		first := step
@@ -66,6 +73,14 @@ func (u *Usage) RecordStep(in, out, cacheRead, cacheWrite int) {
 	u.OutputTokens += out
 	u.CacheReadTokens += cacheRead
 	u.CacheWriteTokens += cacheWrite
+	u.CacheWrite1hTokens += cacheWrite1h
+}
+
+func (u Usage) EffectiveCacheWrite1hTokens() int {
+	if u.LastStep != nil && u.LastStep.CacheWrite1hTokens > 0 {
+		return u.LastStep.CacheWrite1hTokens
+	}
+	return u.CacheWrite1hTokens
 }
 
 func (u Usage) TotalInputTokens() int {

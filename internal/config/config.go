@@ -744,21 +744,50 @@ func (m *MemoryConfig) EffectiveEmbedding() MemoryEmbedConfig {
 }
 
 type SessionContextConfig struct {
-	AutoRotate              *bool    `json:"autoRotate,omitempty"`
-	RecentMessages          *int     `json:"recentMessages,omitempty"`
-	MinRotateTokens         int      `json:"minRotateTokens,omitempty"`
-	SeedMaxChars            int      `json:"seedMaxChars,omitempty"`
-	FallbackTTLSec          int      `json:"fallbackTtlSec,omitempty"`
-	ShowContextStats        *bool    `json:"showContextStats,omitempty"`
-	ContextWindowTokens     int      `json:"contextWindowTokens,omitempty"`
-	ClearContextWindow      bool     `json:"-"`
-	AutoCompact             *bool    `json:"autoCompact,omitempty"`
-	AutoCompactThresholdPct int      `json:"autoCompactThresholdPct,omitempty"`
-	AutoCompactHarnesses    []string `json:"autoCompactHarnesses,omitzero"`
+	AutoRotate              *bool          `json:"autoRotate,omitempty"`
+	RecentMessages          *int           `json:"recentMessages,omitempty"`
+	MinRotateTokens         int            `json:"minRotateTokens,omitempty"`
+	SeedMaxChars            int            `json:"seedMaxChars,omitempty"`
+	FallbackTTLSec          int            `json:"fallbackTtlSec,omitempty"`
+	HarnessDefaultTTLSec    map[string]int `json:"harnessDefaultTtlSec,omitempty"`
+	ClearHarnessDefaultTTL  bool           `json:"-"`
+	WarmBloatRotate         *bool          `json:"warmBloatRotate,omitempty"`
+	ShowContextStats        *bool          `json:"showContextStats,omitempty"`
+	ContextWindowTokens     int            `json:"contextWindowTokens,omitempty"`
+	ClearContextWindow      bool           `json:"-"`
+	AutoCompact             *bool          `json:"autoCompact,omitempty"`
+	AutoCompactThresholdPct int            `json:"autoCompactThresholdPct,omitempty"`
+	AutoCompactHarnesses    []string       `json:"autoCompactHarnesses,omitzero"`
 }
 
 func (s *SessionContextConfig) IsAutoRotate() bool {
 	return s != nil && s.AutoRotate != nil && *s.AutoRotate
+}
+
+func (s *SessionContextConfig) IsWarmBloatRotate() bool {
+	if s == nil {
+		return false
+	}
+	if s.WarmBloatRotate != nil {
+		return *s.WarmBloatRotate
+	}
+	return s.IsAutoRotate()
+}
+
+func (s *SessionContextConfig) EffectiveManualTTLForHarness(harnessKind string) int {
+	if s == nil || len(s.HarnessDefaultTTLSec) == 0 {
+		return 0
+	}
+	norm := strings.ToLower(strings.TrimSpace(harnessKind))
+	if norm == "" {
+		return 0
+	}
+	for k, v := range s.HarnessDefaultTTLSec {
+		if strings.ToLower(strings.TrimSpace(k)) == norm && v > 0 {
+			return v
+		}
+	}
+	return 0
 }
 
 func (s *SessionContextConfig) ShouldShowContextStats() bool {
@@ -886,11 +915,31 @@ func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionCon
 			copy(cloned, s.AutoCompactHarnesses)
 			out.AutoCompactHarnesses = cloned
 		}
+		if s.WarmBloatRotate != nil {
+			v := *s.WarmBloatRotate
+			out.WarmBloatRotate = &v
+		}
+		if len(s.HarnessDefaultTTLSec) > 0 {
+			cloned := make(map[string]int, len(s.HarnessDefaultTTLSec))
+			for k, v := range s.HarnessDefaultTTLSec {
+				nk := strings.ToLower(strings.TrimSpace(k))
+				if nk != "" && v > 0 {
+					cloned[nk] = v
+				}
+			}
+			if len(cloned) > 0 {
+				out.HarnessDefaultTTLSec = cloned
+			}
+		}
 	}
 	if override != nil {
 		if override.AutoRotate != nil {
 			v := *override.AutoRotate
 			out.AutoRotate = &v
+		}
+		if override.WarmBloatRotate != nil {
+			v := *override.WarmBloatRotate
+			out.WarmBloatRotate = &v
 		}
 		if override.RecentMessages != nil {
 			v := *override.RecentMessages
@@ -905,6 +954,31 @@ func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionCon
 		if override.FallbackTTLSec > 0 {
 			out.FallbackTTLSec = override.FallbackTTLSec
 		}
+		if override.ClearHarnessDefaultTTL {
+			out.HarnessDefaultTTLSec = nil
+		} else if len(override.HarnessDefaultTTLSec) > 0 {
+			next := make(map[string]int, len(out.HarnessDefaultTTLSec)+len(override.HarnessDefaultTTLSec))
+			for k, v := range out.HarnessDefaultTTLSec {
+				next[k] = v
+			}
+			for k, v := range override.HarnessDefaultTTLSec {
+				nk := strings.ToLower(strings.TrimSpace(k))
+				if nk == "" {
+					continue
+				}
+				if v <= 0 {
+					delete(next, nk)
+				} else {
+					next[nk] = v
+				}
+			}
+			if len(next) == 0 {
+				out.HarnessDefaultTTLSec = nil
+			} else {
+				out.HarnessDefaultTTLSec = next
+			}
+		}
+		out.ClearHarnessDefaultTTL = false
 		if override.ShowContextStats != nil {
 			v := *override.ShowContextStats
 			out.ShowContextStats = &v

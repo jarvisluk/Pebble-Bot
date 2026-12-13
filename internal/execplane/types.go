@@ -101,9 +101,12 @@ type PeerCapability struct {
 	RTTMs          int            `json:"rttMs,omitempty"`
 	Harnesses      []HarnessCap   `json:"harnesses,omitempty"`
 	Workspaces     []WorkspaceCap `json:"workspaces,omitempty"`
-	HasDesktop     bool           `json:"hasDesktop,omitempty"`
-	HasShell       bool           `json:"hasShell,omitempty"`
-	HasAgent       bool           `json:"hasAgent,omitempty"`
+	HasDesktop      bool           `json:"hasDesktop,omitempty"`
+	HasShell        bool           `json:"hasShell,omitempty"`
+	HasAgent        bool           `json:"hasAgent,omitempty"`
+	HasEmbedding    bool           `json:"hasEmbedding,omitempty"`
+	EmbeddingModels []string       `json:"embeddingModels,omitempty"`
+	EmbeddingWarm   bool           `json:"embeddingWarm,omitempty"`
 }
 
 func (p PeerCapability) EffectiveTier() string {
@@ -189,6 +192,22 @@ func (p PeerCapability) HasProject(projectID string) bool {
 	}
 	for _, ws := range p.Workspaces {
 		if strings.TrimSpace(ws.ProjectID) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func (p PeerCapability) SupportsEmbeddingModel(model string) bool {
+	if !p.HasEmbedding {
+		return false
+	}
+	want := strings.ToLower(strings.TrimSpace(model))
+	if want == "" {
+		return len(p.EmbeddingModels) > 0
+	}
+	for _, m := range p.EmbeddingModels {
+		if strings.ToLower(strings.TrimSpace(m)) == want {
 			return true
 		}
 	}

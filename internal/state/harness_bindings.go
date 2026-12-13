@@ -24,6 +24,7 @@ type HarnessBinding struct {
 	LastContextTokens       int    `json:"lastContextTokens,omitempty"`
 	LastContextWindowTokens int    `json:"lastContextWindowTokens,omitempty"`
 	LastCacheTouchAt        string `json:"lastCacheTouchAt,omitempty"`
+	LastCacheTTLSec         int    `json:"lastCacheTtlSec,omitempty"`
 	UpdatedAt               string `json:"updatedAt,omitempty"`
 }
 
@@ -31,7 +32,7 @@ const harnessBindingSelectCols = `
   owner_kind, owner_id, harness, runtime_session_id,
   last_synced_seq, last_provider, last_model,
   last_context_tokens, last_context_window_tokens,
-  last_cache_touch_at, updated_at
+  last_cache_touch_at, last_cache_ttl_sec, updated_at
 `
 
 func scanHarnessBinding(scanner interface{ Scan(...any) error }) (HarnessBinding, error) {
@@ -47,6 +48,7 @@ func scanHarnessBinding(scanner interface{ Scan(...any) error }) (HarnessBinding
 		&b.LastContextTokens,
 		&b.LastContextWindowTokens,
 		&b.LastCacheTouchAt,
+		&b.LastCacheTTLSec,
 		&b.UpdatedAt,
 	)
 	if err != nil {
@@ -117,8 +119,8 @@ func (s *Store) UpsertHarnessBinding(b HarnessBinding) error {
 			owner_kind, owner_id, harness, runtime_session_id,
 			last_synced_seq, last_provider, last_model,
 			last_context_tokens, last_context_window_tokens,
-			last_cache_touch_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			last_cache_touch_at, last_cache_ttl_sec, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(owner_kind, owner_id, harness) DO UPDATE SET
 			runtime_session_id         = excluded.runtime_session_id,
 			last_synced_seq            = excluded.last_synced_seq,
@@ -127,8 +129,9 @@ func (s *Store) UpsertHarnessBinding(b HarnessBinding) error {
 			last_context_tokens        = excluded.last_context_tokens,
 			last_context_window_tokens = excluded.last_context_window_tokens,
 			last_cache_touch_at        = excluded.last_cache_touch_at,
+			last_cache_ttl_sec         = excluded.last_cache_ttl_sec,
 			updated_at                 = excluded.updated_at
-	`, b.OwnerKind, b.OwnerID, b.Harness, b.RuntimeSessionID, b.LastSyncedSeq, b.LastProvider, b.LastModel, b.LastContextTokens, b.LastContextWindowTokens, b.LastCacheTouchAt, b.UpdatedAt)
+	`, b.OwnerKind, b.OwnerID, b.Harness, b.RuntimeSessionID, b.LastSyncedSeq, b.LastProvider, b.LastModel, b.LastContextTokens, b.LastContextWindowTokens, b.LastCacheTouchAt, b.LastCacheTTLSec, b.UpdatedAt)
 	return err
 }
 
@@ -142,8 +145,8 @@ func upsertHarnessBindingTx(tx *sql.Tx, b HarnessBinding) error {
 			owner_kind, owner_id, harness, runtime_session_id,
 			last_synced_seq, last_provider, last_model,
 			last_context_tokens, last_context_window_tokens,
-			last_cache_touch_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			last_cache_touch_at, last_cache_ttl_sec, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(owner_kind, owner_id, harness) DO UPDATE SET
 			runtime_session_id         = excluded.runtime_session_id,
 			last_synced_seq            = excluded.last_synced_seq,
@@ -152,8 +155,9 @@ func upsertHarnessBindingTx(tx *sql.Tx, b HarnessBinding) error {
 			last_context_tokens        = excluded.last_context_tokens,
 			last_context_window_tokens = excluded.last_context_window_tokens,
 			last_cache_touch_at        = excluded.last_cache_touch_at,
+			last_cache_ttl_sec         = excluded.last_cache_ttl_sec,
 			updated_at                 = excluded.updated_at
-	`, b.OwnerKind, b.OwnerID, b.Harness, b.RuntimeSessionID, b.LastSyncedSeq, b.LastProvider, b.LastModel, b.LastContextTokens, b.LastContextWindowTokens, b.LastCacheTouchAt, b.UpdatedAt)
+	`, b.OwnerKind, b.OwnerID, b.Harness, b.RuntimeSessionID, b.LastSyncedSeq, b.LastProvider, b.LastModel, b.LastContextTokens, b.LastContextWindowTokens, b.LastCacheTouchAt, b.LastCacheTTLSec, b.UpdatedAt)
 	return err
 }
 

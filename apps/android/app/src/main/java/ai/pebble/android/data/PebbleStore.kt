@@ -857,6 +857,7 @@ class PebbleStore(context: Context) {
     suspend fun setDefaultRunningSendMode(mode: String) = setDefaultRunningSendModeImpl(mode)
     suspend fun saveSessionContext(
         autoRotate: Boolean,
+        warmBloatRotate: Boolean = false,
         recentMessages: Int,
         minRotateTokens: Int,
         seedMaxChars: Int,
@@ -868,6 +869,7 @@ class PebbleStore(context: Context) {
         autoCompactHarnesses: List<String> = listOf("agy"),
     ) = saveSessionContextImpl(
         autoRotate = autoRotate,
+        warmBloatRotate = warmBloatRotate,
         recentMessages = recentMessages,
         minRotateTokens = minRotateTokens,
         seedMaxChars = seedMaxChars,

@@ -270,3 +270,131 @@ func TestRecentContextMessagesBeforeAndDividerOrdering(t *testing.T) {
 		t.Fatalf("expected rotation divider (idx=%d) before userA (idx=%d)", divIdx, userAIdx)
 	}
 }
+
+func TestContextStatsEffectivenessDiagnostics(t *testing.T) {
+	t.Parallel()
+	store, err := NewStore(filepath.Join(t.TempDir(), "pebble.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	now := time.Now().UTC()
+	warmFalse := false
+	warmTrue := true
+
+	if _, err := store.InsertContextRotation(ContextRotationRecord{
+		BotID:                        "coder",
+		OldSessionID:                 "s1",
+		NewSessionID:                 "s1",
+		Harness:                      "claude",
+		Provider:                     "anthropic",
+		Model:                        "claude-sonnet-4-6",
+		Reason:                       "auto_compact",
+		PrevContextTokens:            150000,
+		ActualFirstTurnContextTokens: 45000,
+		SavedTokens:                  105000,
+		WarmHit:                      &warmFalse,
+		CreatedAt:                    now.Add(-5 * time.Minute).Format(time.RFC3339Nano),
+		CompletedAt:                  now.Add(-4 * time.Minute).Format(time.RFC3339Nano),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.InsertContextRotation(ContextRotationRecord{
+		BotID:                        "coder",
+		OldSessionID:                 "s1",
+		NewSessionID:                 "s1",
+		Harness:                      "claude",
+		Provider:                     "anthropic",
+		Model:                        "claude-sonnet-4-6",
+		Reason:                       "auto_compact",
+		PrevContextTokens:            140000,
+		ActualFirstTurnContextTokens: 40000,
+		SavedTokens:                  100000,
+		WarmHit:                      &warmTrue,
+		CreatedAt:                    now.Add(-3 * time.Minute).Format(time.RFC3339Nano),
+		CompletedAt:                  now.Add(-2 * time.Minute).Format(time.RFC3339Nano),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.InsertContextRotation(ContextRotationRecord{
+		BotID:                        "coder",
+		OldSessionID:                 "s1",
+		NewSessionID:                 "s2",
+		Harness:                      "claude",
+		Provider:                     "anthropic",
+		Model:                        "claude-sonnet-4-6",
+		Reason:                       "cache_expired",
+		TTLSource:                    "fallback",
+		IdleSec:                      350,
+		EffectiveTTLSec:              300,
+		PrevContextTokens:            80000,
+		ActualFirstTurnContextTokens: 16000,
+		SavedTokens:                  64000,
+		CreatedAt:                    now.Add(-2 * time.Minute).Format(time.RFC3339Nano),
+		CompletedAt:                  now.Add(-1 * time.Minute).Format(time.RFC3339Nano),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkRecentRotationRecalled("coder", "s2"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.UpsertCacheWindowProfile(CacheWindowProfile{
+		ProfileKey:      "claude::anthropic::claude-sonnet-4-6",
+		Harness:         "claude",
+		Provider:        "anthropic",
+		Model:           "claude-sonnet-4-6",
+		Status:          "probed",
+		LowerBoundSec:   600,
+		UpperBoundSec:   900,
+		EstimatedTTLSec: 600,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 2; i++ {
+		if _, err := store.AppendCacheWindowObservation(CacheWindowObservation{
+			ProfileKey:       "claude::anthropic::claude-sonnet-4-6",
+			BotID:            "coder",
+			SessionID:        "s1",
+			Harness:          "claude",
+			Provider:         "anthropic",
+			Model:            "claude-sonnet-4-6",
+			Source:           "passive",
+			IdleSec:          700,
+			Hit:              false,
+			ContextTokens:    60000,
+			CacheWriteTokens: 60000,
+			CreatedAt:        now.Add(-time.Duration(i+1) * time.Minute).Format(time.RFC3339Nano),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	stats, err := store.GetContextStats("coder", 7, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.WarmActionCount != 2 || stats.WarmTooLateCount != 1 || stats.WarmHitRate != 0.5 {
+		t.Fatalf("unexpected warm stats: actions=%d tooLate=%d hitRate=%v", stats.WarmActionCount, stats.WarmTooLateCount, stats.WarmHitRate)
+	}
+	if stats.PrematureRotationCount != 1 {
+		t.Fatalf("expected PrematureRotationCount=1 (idle=350 < lowerBound=600), got %d", stats.PrematureRotationCount)
+	}
+	if stats.MissedColdTurns != 2 || stats.MissedColdTokens != 120000 {
+		t.Fatalf("expected MissedColdTurns=2 MissedColdTokens=120000, got %d / %d", stats.MissedColdTurns, stats.MissedColdTokens)
+	}
+	if stats.PostRotationRecallCount != 1 {
+		t.Fatalf("expected PostRotationRecallCount=1, got %d", stats.PostRotationRecallCount)
+	}
+	codes := map[string]bool{}
+	for _, d := range stats.Diagnostics {
+		codes[d.Code] = true
+	}
+	for _, want := range []string{"warm_too_late", "premature_rotations", "missed_cold_turns"} {
+		if !codes[want] {
+			t.Fatalf("expected diagnostic %q in %+v", want, stats.Diagnostics)
+		}
+	}
+}
