@@ -181,6 +181,8 @@
   "collabCount": "{count} messages",
   "collabEmpty": "No collaboration messages",
   "collabLabel": "Delegate",
+  "collabShowLess": "Show less",
+  "collabShowMore": "Show more",
   "collabTitle": "{bot} ↔ {peer} Collaboration",
   "collabWith": "Collaborated with {peer}",
   "collapse": "Collapse",

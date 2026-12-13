@@ -877,6 +877,23 @@ func (h *Hub) MessageBotAsyncWithDelivery(ctx context.Context, fromBotID, toBotI
 				Text:      message,
 			})
 		}
+		var toSessID string
+		var toTurn int
+		if h.store != nil {
+			if rec, ok := h.store.Get(toBotID); ok {
+				toSessID = rec.ID
+				toTurn = rec.TurnCount
+			}
+		}
+		h.appendMessage(state.ChatMessage{
+			BotID:     toBotID,
+			SessionID: toSessID,
+			Turn:      toTurn,
+			Role:      "bot_in",
+			From:      "bot:" + fromBotID,
+			To:        "bot:" + toBotID,
+			Text:      message,
+		})
 	}
 
 	wrappedPrompt := fmt.Sprintf("[Message from bot:%s]\n%s", fromBotID, message)

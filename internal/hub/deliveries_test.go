@@ -718,6 +718,27 @@ func TestMessageBotAsyncDurableReplyRecordWakeAndIdempotency(t *testing.T) {
 	if botOutCount != 1 || botInCount != 1 {
 		t.Fatalf("expected 1 bot_out and 1 deduplicated bot_in on alice timeline, got out=%d in=%d msgs=%+v", botOutCount, botInCount, msgs)
 	}
+	bobMsgs, err := h.Messages("bob", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobInCount := 0
+	bobOutCount := 0
+	for _, m := range bobMsgs {
+		if m.Role == "bot_in" && m.From == "bot:alice" && m.To == "bot:bob" && m.Text == "check metrics" {
+			bobInCount++
+		}
+		if m.Role == "bot_out" && m.From == "bot:bob" && m.To == "bot:alice" && strings.Contains(m.Text, "bob-reply:") {
+			bobOutCount++
+		}
+	}
+	if bobInCount != 1 || bobOutCount != 1 {
+		t.Fatalf("expected 1 bot_in and 1 deduplicated bot_out on bob timeline, got in=%d out=%d msgs=%+v", bobInCount, bobOutCount, bobMsgs)
+	}
+	bobCollab, err := h.CollabMessages("bob", "alice", 20)
+	if err != nil || len(bobCollab) != 2 || bobCollab[0].Role != "bot_in" || bobCollab[1].Role != "bot_out" {
+		t.Fatalf("expected bot_in + bot_out in bob collab history, got %+v err=%v", bobCollab, err)
+	}
 	time.Sleep(40 * time.Millisecond)
 	mu.Lock()
 	if len(alicePrompts) != 0 {

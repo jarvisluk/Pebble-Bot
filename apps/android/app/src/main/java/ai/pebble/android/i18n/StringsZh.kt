@@ -185,6 +185,8 @@ internal val zhStrings: Map<String, String> = mapOf(
     "collabCount" to "{count} 条消息",
     "collabEmpty" to "暂无协作记录",
     "collabLabel" to "跨 Bot 协作",
+    "collabShowLess" to "收起",
+    "collabShowMore" to "展开全文",
     "collabTitle" to "{bot} ↔ {peer} 协作记录",
     "collabWith" to "与 {peer} 协作",
     "collapse" to "收起",

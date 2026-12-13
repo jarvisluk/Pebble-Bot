@@ -185,6 +185,8 @@ internal val enStrings: Map<String, String> = mapOf(
     "collabCount" to "{count} messages",
     "collabEmpty" to "No collaboration messages",
     "collabLabel" to "Delegate",
+    "collabShowLess" to "Show less",
+    "collabShowMore" to "Show more",
     "collabTitle" to "{bot} ↔ {peer} Collaboration",
     "collabWith" to "Collaborated with {peer}",
     "collapse" to "Collapse",

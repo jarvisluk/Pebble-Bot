@@ -283,9 +283,7 @@ func braceBlockEnd(lines []string, startLine int) int {
 	return len(lines) - 1
 }
 
-var allowedLegacySheetNavigationStack = map[string]string{
-	"apps/apple/Pebble/ChatView.swift": "CollabSheetView",
-}
+var allowedLegacySheetNavigationStack = map[string]string{}
 
 func checkAppleSheetAndToolbarPrimitives(rel, src string) []string {
 	lines := stripCommentsLineByLine(src)
