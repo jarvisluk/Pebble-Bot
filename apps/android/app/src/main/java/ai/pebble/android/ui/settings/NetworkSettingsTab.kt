@@ -112,12 +112,14 @@ fun NetworkSettingsTab(
         store.refreshMobileTailscale(includePeers = false)
         if (!store.isConnected) return
         coroutineScope {
+            val st = async { runCatching { store.loadSettings() } }
+            val ms = async { runCatching { store.refreshMeshStatus() } }
             val n = async { runCatching { store.refreshNodes() } }
             val tc = async { runCatching { store.refreshTailcat() } }
             val ht = async { runCatching { store.refreshHostTailscale() } }
             val cl = async { runCatching { store.refreshClusterStatus() } }
             val cf = async { runCatching { store.refreshSyncConflicts(diff = false) } }
-            n.await(); tc.await(); ht.await(); cl.await(); cf.await()
+            st.await(); ms.await(); n.await(); tc.await(); ht.await(); cl.await(); cf.await()
         }
         if (tsHostnameIn.isEmpty()) store.hostTailscale?.hostname?.takeIf { it.isNotEmpty() }?.let { tsHostnameIn = it }
         if (tsControlUrlIn.isEmpty()) store.hostTailscale?.controlUrl?.takeIf { it.isNotEmpty() }?.let { tsControlUrlIn = it }
@@ -231,6 +233,28 @@ fun NetworkSettingsTab(
             onError = onError,
             onSaved = onSaved,
             onConfirm = onConfirm,
+        )
+        LocalNodePrioritySection(
+            store = store,
+            saving = busy == "node:localPriority",
+            onSelectTier = { tier ->
+                runOp("node:localPriority", "saveFailed") {
+                    store.updateLocalNodePriority(tier)
+                    store.t("settingsSaved")
+                }
+            },
+        )
+        PeerMeshStatusSection(
+            store = store,
+            mesh = store.meshStatus ?: store.settings?.mesh ?: store.clusterStatus?.mesh,
+            refreshing = busy == "mesh:refresh",
+            onRefresh = {
+                runOp("mesh:refresh", "opFailed") {
+                    store.refreshMeshStatus()
+                    null
+                }
+            },
+            onCopied = onSaved,
         )
     }
 
@@ -770,28 +794,56 @@ fun NetworkSettingsTab(
                     val perms = node.permissions.orEmpty()
                     val harnesses = node.harnesses.orEmpty()
                     val workspaces = node.workspaces.orEmpty()
-                    val activeCount = node.activeTaskIds?.size ?: 0
+                    val activeCount = node.effectiveActiveTaskCount
+                    val nodePrioBusyKey = "node:prio:${node.id}"
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(node.name ?: node.id, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                            if (activeCount > 0) {
-                                TagPill(store.t("nodeActiveTasks", mapOf("n" to activeCount)), p.sage, p.sageInk)
-                            }
-                            if (outdated) {
-                                TagPill(store.t("nodeOutdatedTag"), p.pink, p.pinkInk)
-                            }
+                            Text(
+                                text = node.name ?: node.id,
+                                color = p.text,
+                                fontSize = PebbleFont.cardTitle,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
                             TagPill(
                                 text = store.t(if (on) "online" else "offline"),
                                 bg = if (on) p.sage else p.s2,
                                 fg = if (on) p.sageInk else p.text2,
                             )
                         }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            NodePriorityBadge(store = store, tier = node.priorityTier)
+                            if (activeCount > 0) {
+                                TagPill(store.t("nodeActiveTasks", mapOf("n" to activeCount)), p.sage, p.sageInk)
+                            }
+                            if (outdated) {
+                                TagPill(store.t("nodeOutdatedTag"), p.pink, p.pinkInk)
+                            }
+                        }
                         val host = node.hostname?.takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
-                        Text("${node.os.orEmpty()}/${node.arch.orEmpty()}$host", color = p.text2, fontSize = PebbleFont.secondary, fontFamily = MonoFont)
+                        val rtt = node.rttMs?.takeIf { it > 0 }?.let { " · ${it}ms" }.orEmpty()
+                        Text("${node.os.orEmpty()}/${node.arch.orEmpty()}$host$rtt", color = p.text2, fontSize = PebbleFont.secondary, fontFamily = MonoFont)
+                        NodePriorityPickerRow(
+                            store = store,
+                            currentTier = node.priorityTier,
+                            enabled = store.isConnected && busy.isEmpty(),
+                            saving = busy == nodePrioBusyKey,
+                            onSelectTier = { tier ->
+                                runOp(nodePrioBusyKey, "saveFailed") {
+                                    store.updateNodePriority(node.id, tier)
+                                    store.t("settingsSaved")
+                                }
+                            },
+                        )
                         store.permissionModeLabel(node.maxPermissionMode)?.let { modeLabel ->
                             Text(store.t("nodeMaxPermMode", mapOf("mode" to modeLabel)), color = p.mute, fontSize = PebbleFont.caption)
                         }

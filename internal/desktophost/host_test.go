@@ -843,3 +843,71 @@ func TestHostStartPreemptedByResetLeavesNoOrphanedServer(t *testing.T) {
 		t.Fatalf("expected 1 ServeLocal invocation, got %d", serveCount.Load())
 	}
 }
+
+func TestLocalNodePriorityControlAndPersistence(t *testing.T) {
+	dir := t.TempDir()
+	host := New(dir, Hooks{})
+	host.Load()
+	cs := newControlServer(host, "prio-secret")
+	h := cs.handler()
+
+	postLocalNode := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:9000/control/local-node", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer prio-secret")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Reject invalid tier and out-of-range weight.
+	if rec := postLocalNode(`{"priorityTier":"warp_speed"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid priorityTier, got %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := postLocalNode(`{"priorityTier":"primary","priorityWeight":1001}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid priorityWeight, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Set valid priorityTier + priorityWeight.
+	rec := postLocalNode(`{"enabled":true,"name":"Mac Studio","priorityTier":"primary","priorityWeight":90}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /control/local-node failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Enabled                 bool   `json:"enabled"`
+		Name                    string `json:"name"`
+		PriorityTier            string `json:"priorityTier"`
+		PriorityWeight          int    `json:"priorityWeight"`
+		LocalNodePriorityTier   string `json:"localNodePriorityTier"`
+		LocalNodePriorityWeight int    `json:"localNodePriorityWeight"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Enabled || resp.Name != "Mac Studio" ||
+		resp.PriorityTier != protocol.PeerPriorityPrimary || resp.PriorityWeight != 90 ||
+		resp.LocalNodePriorityTier != protocol.PeerPriorityPrimary || resp.LocalNodePriorityWeight != 90 {
+		t.Fatalf("unexpected /control/local-node response: %+v", resp)
+	}
+
+	snap := host.Snapshot()
+	if snap.LocalNodePriorityTier != protocol.PeerPriorityPrimary || snap.LocalNodePriorityWeight != 90 {
+		t.Fatalf("Snapshot missing priority fields: %+v", snap)
+	}
+
+	// Reloading a fresh Host from the same dataDir preserves priority tier and weight.
+	host2 := New(dir, Hooks{})
+	host2.Load()
+	p2 := host2.Prefs()
+	if p2.LocalNodePriorityTier != protocol.PeerPriorityPrimary || p2.LocalNodePriorityWeight != 90 {
+		t.Fatalf("reloaded Prefs lost priority: %+v", p2)
+	}
+
+	// Alias key localNodePriorityTier updates tier and resets weight when omitted.
+	rec2 := postLocalNode(`{"localNodePriorityTier":"client_only"}`)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("POST /control/local-node alias failed: %d %s", rec2.Code, rec2.Body.String())
+	}
+	if p := host.Prefs(); p.LocalNodePriorityTier != protocol.PeerPriorityClientOnly || p.LocalNodePriorityWeight != 0 {
+		t.Fatalf("expected tier=client_only weight=0 after alias update, got %+v", p)
+	}
+}

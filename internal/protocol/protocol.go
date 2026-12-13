@@ -64,16 +64,17 @@ const (
 	CapDesktopV2            = "desktop.v2"
 	CapDesktopV2HEVC        = "desktop.v2_hevc"
 	CapDesktopV2RemoteVideo = "desktop.v2_remote_video"
-	CapClusterFleet      = "cluster.fleet"
-	CapClusterAutoUpdate = "cluster.auto_update"
-	CapSyncV2            = "sync.v2"
-	CapStageFiles        = "stage.files"
-	CapStageTabs         = "stage.tabs"
-	CapQuestions         = "questions"
-	CapRoutines          = "routines"
-	CapProjects          = "projects"
-	CapUpdateCheck       = "update.check"
-	CapUpdateApply       = "update.apply"
+	CapClusterFleet         = "cluster.fleet"
+	CapClusterAutoUpdate    = "cluster.auto_update"
+	CapSyncV2               = "sync.v2"
+	CapStageFiles           = "stage.files"
+	CapStageTabs            = "stage.tabs"
+	CapQuestions            = "questions"
+	CapRoutines             = "routines"
+	CapProjects             = "projects"
+	CapExecPlane            = "execplane"
+	CapUpdateCheck          = "update.check"
+	CapUpdateApply          = "update.apply"
 )
 
 const (
@@ -88,6 +89,7 @@ const (
 	CapNodeWorkspaces         = "node.workspaces"
 	CapNodeProjectSync        = "node.project_sync"
 	CapNodeWorktrees          = "node.worktrees"
+	CapNodeExecPlane          = "node.execplane"
 	CapNodeSelfUpdate         = "node.self_update"
 )
 
@@ -233,6 +235,7 @@ func ServerCapabilitiesWithOptions(opts ServerCapabilitiesOptions) []string {
 		CapDesktopPermissions,
 		CapDesktopRemoteWSVideo,
 		CapDesktopWSH264,
+		CapExecPlane,
 		CapProjects,
 		CapQuestions,
 		CapRoutines,

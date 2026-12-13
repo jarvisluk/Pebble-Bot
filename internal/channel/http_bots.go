@@ -386,6 +386,28 @@ func (s *HTTPServer) handleBotMentions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+func (s *HTTPServer) handleValidateBot(w http.ResponseWriter, r *http.Request) {
+	var upd hub.BotUpdate
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&upd); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	botID := r.PathValue("id")
+	strict := queryBool(r, "strict")
+	vctx, vcancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer vcancel()
+	preview, err := s.hub.ValidateBotUpdate(vctx, botID, upd, strict)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, hub.ErrBotNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, preview)
+}
+
 func (s *HTTPServer) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 	var upd hub.BotUpdate
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&upd); err != nil {

@@ -429,20 +429,24 @@ extension HubStore {
 
     func upsertBotTask(_ task: BotTask) {
         var list = tasks[task.botId] ?? []
+        var merged = task
         if let idx = list.firstIndex(where: { $0.id == task.id }) {
+            if merged.placement == nil {
+                merged.placement = list[idx].placement
+            }
             let prevStatus = list[idx].status
-            list[idx] = task
-            if prevStatus != "running" && task.status == "running" {
-                taskStreamText[task.id] = task.liveText ?? ""
-                taskTools.removeValue(forKey: task.id)
+            list[idx] = merged
+            if prevStatus != "running" && merged.status == "running" {
+                taskStreamText[merged.id] = merged.liveText ?? ""
+                taskTools.removeValue(forKey: merged.id)
             }
         } else {
-            list.insert(task, at: 0)
+            list.insert(merged, at: 0)
         }
-        tasks[task.botId] = list
-        syncTaskLiveState(task)
-        let botName = bots.first(where: { $0.id == task.botId })?.displayName
-        LiveActivityManager.shared.handleTasks(botId: task.botId, tasks: list, botName: botName)
+        tasks[merged.botId] = list
+        syncTaskLiveState(merged)
+        let botName = bots.first(where: { $0.id == merged.botId })?.displayName
+        LiveActivityManager.shared.handleTasks(botId: merged.botId, tasks: list, botName: botName)
     }
 
     @discardableResult

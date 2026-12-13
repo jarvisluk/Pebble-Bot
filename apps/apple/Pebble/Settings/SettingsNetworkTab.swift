@@ -103,6 +103,8 @@ struct SettingsNetworkTab: View {
     var body: some View {
         DevicesMatrixCard(saved: $saved, error: $error)
         connectionOrManagedSection
+        SettingsLocalPrioritySection(busy: $busy, error: $error, saved: $saved)
+        SettingsPeerMeshSection(saved: $saved)
         tailcatPairingSection
         hostTailscaleSection
         connectedNodesSection
@@ -617,12 +619,19 @@ struct SettingsNetworkTab: View {
                     let perms = node.permissions ?? []
                     let harnesses = node.harnesses ?? []
                     let workspaces = node.workspaces ?? []
-                    let activeCount = node.activeTaskIds?.count ?? 0
+                    let activeCount = max(node.activeTaskCount ?? 0, node.activeTaskIds?.count ?? 0)
+                    let nodeTier = NodePriorityTiers.normalize(node.priorityTier)
+                    let priorityOptions = NodePriorityTiers.ordered.map { ($0, hub.t(NodePriorityTiers.labelKey($0))) }
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
                             Text(node.name ?? node.id)
                                 .font(AppFont.font(.body, weight: .semibold))
                             Spacer()
+                            Tag(
+                                text: hub.t(NodePriorityTiers.labelKey(nodeTier)),
+                                bg: nodeTier == "primary" ? p.lilac : p.s1,
+                                fg: nodeTier == "primary" ? p.lilacInk : p.text2
+                            )
                             if activeCount > 0 {
                                 Tag(text: hub.t("nodeActiveTasks", ["n": activeCount]), bg: p.sage, fg: p.sageInk)
                             }
@@ -631,9 +640,38 @@ struct SettingsNetworkTab: View {
                             }
                             Tag(text: on ? hub.t("online") : hub.t("offline"), bg: on ? p.sage : p.s2, fg: on ? p.sageInk : .secondary)
                         }
-                        Text("\(node.os ?? "")/\(node.arch ?? "")\((node.hostname ?? "").isEmpty ? "" : " · \(node.hostname!)")")
-                            .font(AppFont.font(.caption, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            let rttText = (node.rttMs ?? 0) > 0 ? " · \(node.rttMs!)ms" : ""
+                            Text("\(node.os ?? "")/\(node.arch ?? "")\((node.hostname ?? "").isEmpty ? "" : " · \(node.hostname!)")\(rttText)")
+                                .font(AppFont.font(.caption, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                            if node.onBattery == true {
+                                Image(systemName: "battery.50")
+                                    .font(AppFont.font(.caption))
+                                    .foregroundStyle(p.busy)
+                            }
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            HubMenuPicker(
+                                title: hub.t("nodePriorityLabel"),
+                                selection: Binding(
+                                    get: { nodeTier },
+                                    set: { next in
+                                        guard next != nodeTier else { return }
+                                        run("node:prio:\(node.id)", "saveFailed") {
+                                            try await hub.updateNodePriority(nodeId: node.id, priorityTier: next)
+                                            return nil
+                                        }
+                                    }
+                                ),
+                                options: priorityOptions,
+                                disabled: busy == "node:prio:\(node.id)"
+                            )
+                            Text(hub.t(NodePriorityTiers.descKey(nodeTier)))
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.mute)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         if let modeLabel = hub.permissionModeLabel(node.maxPermissionMode) {
                             Text(hub.t("nodeMaxPermMode", ["mode": modeLabel]))
                                 .font(AppFont.font(.caption))
@@ -740,10 +778,12 @@ struct SettingsNetworkTab: View {
     private func loadAll() async {
         await hub.refreshMobileTailscale(includePeers: false)
         guard hub.isConnected else { return }
+        async let s: SettingsData? = try? hub.loadSettings()
+        async let m: MeshStatus? = try? hub.refreshMeshStatus()
         async let n: Void? = try? hub.refreshNodes()
         async let tc: Void? = try? hub.refreshTailcat()
         async let ht: Void? = try? hub.refreshHostTailscale()
-        _ = await (n, tc, ht)
+        _ = await (s, m, n, tc, ht)
         if tsHostnameIn.isEmpty, let hn = hub.hostTailscale?.hostname, !hn.isEmpty { tsHostnameIn = hn }
         if tsControlUrlIn.isEmpty, let cu = hub.hostTailscale?.controlUrl, !cu.isEmpty { tsControlUrlIn = cu }
     }

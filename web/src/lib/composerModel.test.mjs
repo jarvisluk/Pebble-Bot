@@ -8,6 +8,7 @@ import {
   formatCompactModelSummary,
   formatModelDisplayName,
   groupModelVariants,
+  harnessSupportsNativeSandbox,
   humanizeModelSlug,
   normalizePermissionMode,
   pickModelVariant,
@@ -353,4 +354,24 @@ test('groupModelVariants merges multi-level thinking suffixes and preserves sing
       resolvedDefaultModel: 'gpt-5.3-codex',
     }
   );
+});
+
+test('harnessSupportsNativeSandbox checks both permissions and permissionCapabilities', () => {
+  const harnesses = [
+    { id: 'codex', label: 'Codex', permissions: { supportsNativeSandbox: true } },
+    {
+      id: 'claude',
+      label: 'Claude Code',
+      permissionCapabilities: { supportsNativeSandbox: true },
+    },
+    { id: 'opencode', label: 'OpenCode', permissions: { supportsNativeSandbox: false } },
+    { id: 'pi', label: 'Pi' },
+  ];
+
+  assert.equal(harnessSupportsNativeSandbox('codex', harnesses), true);
+  assert.equal(harnessSupportsNativeSandbox('claude', harnesses), true);
+  assert.equal(harnessSupportsNativeSandbox('opencode', harnesses), false);
+  assert.equal(harnessSupportsNativeSandbox('pi', harnesses), false);
+  assert.equal(harnessSupportsNativeSandbox('unknown', harnesses), false);
+  assert.equal(harnessSupportsNativeSandbox('codex', undefined), false);
 });

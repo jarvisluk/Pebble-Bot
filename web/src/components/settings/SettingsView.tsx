@@ -356,11 +356,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {tab === 'remote' && (
             <NetworkTab
               active={activePane}
+              settings={settings}
               clusterRefreshSeq={clusterRefreshSeq}
               nodesFromEvents={nodesFromEvents}
               lang={lang}
               onToast={onToast}
               onConfirm={onConfirm}
+              onSettingsUpdated={onSettingsUpdated}
               onOpenDesktopTarget={onOpenDesktopTarget}
               onClusterJoined={onClusterJoined}
             />

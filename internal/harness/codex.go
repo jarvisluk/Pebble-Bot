@@ -60,8 +60,9 @@ func (h *CodexHarness) PermissionCapabilities() PermissionCapabilities {
 			config.PermissionModeAsk,
 			config.PermissionModePlan,
 		},
-		InteractiveApproval: true,
-		SupportsAllowAlways: true,
+		InteractiveApproval:   true,
+		SupportsAllowAlways:   true,
+		SupportsNativeSandbox: true,
 	}
 }
 
@@ -199,12 +200,19 @@ func (h *CodexHarness) isAppServerConfirmed(bin string) bool {
 }
 
 func codexPolicies(mode string) (approvalPolicy, sandboxMode, sandboxPolicyType string) {
+	return codexPoliciesWithSandbox(mode, false)
+}
+
+func codexPoliciesWithSandbox(mode string, workspaceSandbox bool) (approvalPolicy, sandboxMode, sandboxPolicyType string) {
 	switch mode {
 	case config.PermissionModeAsk:
 		return "untrusted", "workspace-write", "workspaceWrite"
 	case config.PermissionModePlan:
 		return "never", "read-only", "readOnly"
 	default:
+		if workspaceSandbox {
+			return "never", "workspace-write", "workspaceWrite"
+		}
 		return "never", "danger-full-access", "dangerFullAccess"
 	}
 }

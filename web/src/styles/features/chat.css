@@ -1326,6 +1326,30 @@
   flex: 1;
   min-width: 0;
 }
+.cset-opt-lbl.disabled {
+  color: var(--mute);
+}
+.cset-opt-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cset-opt-check {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  accent-color: var(--bot-accent, var(--accent));
+  cursor: pointer;
+}
+.cset-opt-check:disabled {
+  opacity: .5;
+  cursor: default;
+}
+.cset-opt-hint {
+  font-size: var(--fs-xs);
+  color: var(--mute);
+  line-height: 1.4;
+}
 .cset-opt-sel {
   -webkit-appearance: none;
   appearance: none;

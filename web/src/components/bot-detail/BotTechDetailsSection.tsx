@@ -7,7 +7,12 @@ import type {
   ResolvedLang,
   SettingsData,
 } from '../../types';
-import { clampPermissionMode, resolveDefaultModel, resolveHarnessPermissionModes } from '../../lib/composerModel';
+import {
+  clampPermissionMode,
+  harnessSupportsNativeSandbox,
+  resolveDefaultModel,
+  resolveHarnessPermissionModes,
+} from '../../lib/composerModel';
 import { harnessSelectionLabel, installedHarnesses as getInstalledHarnesses } from '../../lib/harnesses';
 import { translate } from '../../lib/i18n';
 import { ModelPickerField } from '../ModelPickerField';
@@ -26,6 +31,7 @@ interface BotTechDetailsSectionProps {
   editProjectTarget: string;
   editBrowserMode: string;
   editPermissionMode: PermissionMode;
+  editWorkspaceSandbox: boolean;
   editRecentMessages: string;
   editPrivate: boolean;
   editInst: string;
@@ -38,6 +44,7 @@ interface BotTechDetailsSectionProps {
   onChangeProjectTarget: (v: string) => void;
   onChangeBrowserMode: (v: string) => void;
   onChangePermissionMode: (v: PermissionMode) => void;
+  onChangeWorkspaceSandbox: (v: boolean) => void;
   onChangeRecentMessages: (v: string) => void;
   onChangePrivate: (v: boolean) => void;
   onChangeInst: (v: string) => void;
@@ -59,6 +66,7 @@ export const BotTechDetailsSection: React.FC<BotTechDetailsSectionProps> = ({
   editProjectTarget,
   editBrowserMode,
   editPermissionMode,
+  editWorkspaceSandbox,
   editRecentMessages,
   editPrivate,
   editInst,
@@ -71,6 +79,7 @@ export const BotTechDetailsSection: React.FC<BotTechDetailsSectionProps> = ({
   onChangeProjectTarget,
   onChangeBrowserMode,
   onChangePermissionMode,
+  onChangeWorkspaceSandbox,
   onChangeRecentMessages,
   onChangePrivate,
   onChangeInst,
@@ -159,6 +168,9 @@ export const BotTechDetailsSection: React.FC<BotTechDetailsSectionProps> = ({
                 const nextMode = clampPermissionMode(editPermissionMode, nextSupported);
                 if (nextMode !== editPermissionMode) {
                   onChangePermissionMode(nextMode);
+                }
+                if (!harnessSupportsNativeSandbox(nextH, settings?.harnesses) && editWorkspaceSandbox) {
+                  onChangeWorkspaceSandbox(false);
                 }
                 void onLoadModels(nextH);
               }}
@@ -364,6 +376,28 @@ export const BotTechDetailsSection: React.FC<BotTechDetailsSectionProps> = ({
           />
           <div className="set-card-desc mt-4">{t('botRecentMessagesHint')}</div>
         </div>
+        {(() => {
+          const sandboxSupported = harnessSupportsNativeSandbox(editHarness, settings?.harnesses);
+          return (
+            <div className="stack6 mt-10">
+              <label className={`perm self-start${!sandboxSupported ? ' disabled' : ''}`}>
+                <input
+                  type="checkbox"
+                  id="peWorkspaceSandbox"
+                  checked={sandboxSupported && editWorkspaceSandbox}
+                  disabled={!sandboxSupported}
+                  onChange={(e) => onChangeWorkspaceSandbox(e.target.checked)}
+                />
+                <span>{t('botWorkspaceSandbox')}</span>
+              </label>
+              <div className="set-card-desc">
+                {sandboxSupported
+                  ? t('botWorkspaceSandboxHint')
+                  : t('botWorkspaceSandboxUnsupported')}
+              </div>
+            </div>
+          );
+        })()}
         <label className="perm self-start mt-10">
           <input
             type="checkbox"

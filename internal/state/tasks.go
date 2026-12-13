@@ -52,14 +52,24 @@ const (
 
 var ErrTaskNotFound = errors.New("task not found")
 
+type TaskPlacementView struct {
+	Mode             string `json:"mode"`
+	AgentHostID      string `json:"agentHostId,omitempty"`
+	AgentHostName    string `json:"agentHostName,omitempty"`
+	TargetDeviceID   string `json:"targetDeviceId,omitempty"`
+	TargetDeviceName string `json:"targetDeviceName,omitempty"`
+	Reason           string `json:"reason,omitempty"`
+}
+
 type BotTask struct {
-	ID               string   `json:"id"`
-	BotID            string   `json:"botId"`
-	Kind             string   `json:"kind"`
-	Title            string   `json:"title,omitempty"`
-	Prompt           string   `json:"prompt"`
-	Status           string   `json:"status"`
-	DeviceID         string   `json:"deviceId"`
+	ID               string             `json:"id"`
+	BotID            string             `json:"botId"`
+	Kind             string             `json:"kind"`
+	Title            string             `json:"title,omitempty"`
+	Prompt           string             `json:"prompt"`
+	Status           string             `json:"status"`
+	DeviceID         string             `json:"deviceId"`
+	Placement        *TaskPlacementView `json:"placement,omitempty"`
 	Harness          string   `json:"harness,omitempty"`
 	Model            string   `json:"model,omitempty"`
 	PermissionMode   string   `json:"permissionMode,omitempty"`

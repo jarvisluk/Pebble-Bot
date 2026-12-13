@@ -49,6 +49,7 @@ type codexAppProc struct {
 	appliedModel       string
 	provider           string
 	permissionMode     string
+	workspaceSandbox   bool
 	envDigest          string
 	needsInstructions  bool
 	hasTotalBaseline   bool
@@ -81,6 +82,7 @@ func (h *CodexHarness) appProcFor(ctx context.Context, bin string, opts RunOptio
 				opts.SessionID != "" &&
 				p.threadID == opts.SessionID &&
 				p.permissionMode == mode &&
+				p.workspaceSandbox == opts.WorkspaceSandbox &&
 				p.envDigest == envDigest
 		},
 		func() (*codexAppProc, error) {
@@ -117,13 +119,14 @@ func (h *CodexHarness) startAppServerProc(ctx context.Context, bin string, opts 
 		return nil, err
 	}
 	ap := &codexAppProc{
-		lineProc:       lp,
-		binary:         bin,
-		workspace:      bot.Workspace,
-		model:          strings.TrimSpace(bot.Model),
-		permissionMode: EffectivePermissionMode(opts),
-		envDigest:      poolEnvDigest(opts),
-		tempDir:        iso.tempDir,
+		lineProc:         lp,
+		binary:           bin,
+		workspace:        bot.Workspace,
+		model:            strings.TrimSpace(bot.Model),
+		permissionMode:   EffectivePermissionMode(opts),
+		workspaceSandbox: opts.WorkspaceSandbox,
+		envDigest:        poolEnvDigest(opts),
+		tempDir:          iso.tempDir,
 	}
 
 	if err := ap.initialize(ctx, h.effectiveInitTimeout()); err != nil {
@@ -169,7 +172,7 @@ func (p *codexAppProc) openThread(ctx context.Context, opts RunOptions, ephemera
 
 	bot := opts.Bot
 	mode := EffectivePermissionMode(opts)
-	approvalPolicy, sandboxMode, _ := codexPolicies(mode)
+	approvalPolicy, sandboxMode, _ := codexPoliciesWithSandbox(mode, opts.WorkspaceSandbox)
 
 	cwd := bot.Workspace
 	if cwd == "" {

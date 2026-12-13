@@ -65,6 +65,7 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 		projTarget := fs.String("project-target", "", "focused project target (e.g. <projectId> or <projectId>@<nodeId>)")
 		browserMode := fs.String("browser-mode", "", "browser isolation mode (auto|isolated|attach)")
 		permMode := fs.String("permission-mode", "", "permission mode (auto|ask|plan)")
+		workspaceSandbox := fs.Bool("workspace-sandbox", false, "opt into native CLI OS workspace sandbox (codex, claude)")
 		force := fs.Bool("force", false, "skip strict harness/model validation")
 		if err := fs.Parse(rest); err != nil {
 			return err
@@ -119,6 +120,9 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 		if visited["permission-mode"] {
 			payload["permissionMode"] = *permMode
 		}
+		if visited["workspace-sandbox"] {
+			payload["workspaceSandbox"] = *workspaceSandbox
+		}
 		body, err := c.CreateBot(ctx, payload, !*force)
 		if err != nil {
 			return err
@@ -143,6 +147,7 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 		clearProjTarget := fs.Bool("clear-project-target", false, "clear focused project target")
 		browserMode := fs.String("browser-mode", "", "browser isolation mode (auto|isolated|attach)")
 		permMode := fs.String("permission-mode", "", "permission mode (auto|ask|plan)")
+		workspaceSandbox := fs.Bool("workspace-sandbox", false, "opt into native CLI OS workspace sandbox (codex, claude)")
 		dryRun := fs.Bool("dry-run", false, "validate and preview update without applying changes")
 		force := fs.Bool("force", false, "skip strict harness/model validation")
 		if err := fs.Parse(rest); err != nil {
@@ -205,8 +210,11 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 		if visited["permission-mode"] {
 			payload["permissionMode"] = *permMode
 		}
+		if visited["workspace-sandbox"] {
+			payload["workspaceSandbox"] = *workspaceSandbox
+		}
 		if len(payload) == 0 {
-			return errors.New("specify at least one field to update (--name, --description, --avatar, --color, --instructions, --instructions-file, --model, --inherit-model, --harness, --private-sessions, --desktop-target, --project-target, --clear-project-target, --browser-mode, --permission-mode)")
+			return errors.New("specify at least one field to update (--name, --description, --avatar, --color, --instructions, --instructions-file, --model, --inherit-model, --harness, --private-sessions, --desktop-target, --project-target, --clear-project-target, --browser-mode, --permission-mode, --workspace-sandbox)")
 		}
 		body, err := c.UpdateBot(ctx, *id, payload, !*force, *dryRun)
 		if err != nil {

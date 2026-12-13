@@ -270,8 +270,12 @@ struct StageNewTabView: View {
                         VStack(spacing: 8) {
                             ForEach(launcherTasks) { task in
                                 let vis = taskStatusVisual(task.status, palette: p)
+                                let routing = taskRoutingDisplay(for: task.placement, nodes: hub.nodes, hub: hub)
                                 let dev = taskDeviceLabel(task.deviceId, nodes: hub.nodes) ?? hub.t("taskDeviceLocal")
-                                let meta = [dev, task.harness].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                                let meta = [routing?.isSplit == true ? nil : dev, task.harness]
+                                    .compactMap { $0 }
+                                    .filter { !$0.isEmpty }
+                                    .joined(separator: " · ")
 
                                 Button {
                                     onOpenTask(task)
@@ -283,11 +287,17 @@ struct StageNewTabView: View {
                                             .frame(width: iconBox, height: iconBox)
                                             .background(inWideStage ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-                                        VStack(alignment: .leading, spacing: 2) {
+                                        VStack(alignment: .leading, spacing: 3) {
                                             Text(task.displayTitle)
                                                 .font(AppFont.font(.body, weight: .semibold))
                                                 .foregroundStyle(p.text)
                                                 .lineLimit(1)
+                                            if let routing {
+                                                TaskRoutingInlineView(
+                                                    routing: routing,
+                                                    neutralBg: inWideStage ? p.card : p.s1
+                                                )
+                                            }
                                             if !meta.isEmpty {
                                                 Text(meta)
                                                     .font(AppFont.font(.caption))

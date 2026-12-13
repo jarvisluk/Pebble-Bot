@@ -16,8 +16,10 @@ import type {
   CreateBotRequest,
   CreateProjectRequest,
   MentionCandidate,
+  MeshStatus,
   MessageMedia,
   NodeInfo,
+  PriorityTier,
   ProjectCheckoutResult,
   ProjectDiffResult,
   ProjectLogResponse,
@@ -27,6 +29,7 @@ import type {
   Ripple,
   RipplePost,
   RoutineItem,
+  SettingsData,
   SlashCommandItem,
   SpawnTaskRequest,
   SyncProjectRequest,
@@ -435,6 +438,30 @@ export async function fetchAllRoutines(bots?: BotStatus[]): Promise<RoutineItem[
 export async function fetchNodes(): Promise<NodeInfo[]> {
   const data = await api<{ nodes?: NodeInfo[] }>('/api/nodes');
   return data.nodes || [];
+}
+
+export async function patchNodePriority(
+  nodeId: string,
+  patch: { priorityTier?: PriorityTier | string; priorityWeight?: number }
+): Promise<NodeInfo> {
+  return api<NodeInfo>(`/api/nodes/${encodeURIComponent(nodeId)}`, {
+    method: 'PATCH',
+    body: patch,
+  });
+}
+
+export async function fetchMeshStatus(): Promise<MeshStatus> {
+  return api<MeshStatus>('/api/mesh/status');
+}
+
+export async function updateLocalNodeSettings(patch: {
+  priorityTier?: PriorityTier | string;
+  priorityWeight?: number;
+}): Promise<SettingsData> {
+  return api<SettingsData>('/api/settings', {
+    method: 'PUT',
+    body: { node: patch },
+  });
 }
 
 export async function fetchBotTasks(

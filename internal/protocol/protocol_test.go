@@ -249,6 +249,65 @@ func TestDesktopV2CapabilitiesAndRollbackSwitch(t *testing.T) {
 	}
 }
 
+func TestPriorityTierNormalizationAndWeights(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		raw        string
+		wantNorm   string
+		wantEff    string
+		wantWeight int
+		wantErr    bool
+	}{
+		{raw: "", wantNorm: "", wantEff: PeerPriorityStandard, wantWeight: DefaultWeightStandard},
+		{raw: " primary ", wantNorm: PeerPriorityPrimary, wantEff: PeerPriorityPrimary, wantWeight: DefaultWeightPrimary},
+		{raw: "STANDARD", wantNorm: PeerPriorityStandard, wantEff: PeerPriorityStandard, wantWeight: DefaultWeightStandard},
+		{raw: "on_demand", wantNorm: PeerPriorityOnDemand, wantEff: PeerPriorityOnDemand, wantWeight: DefaultWeightOnDemand},
+		{raw: "Client_Only", wantNorm: PeerPriorityClientOnly, wantEff: PeerPriorityClientOnly, wantWeight: DefaultWeightClientOnly},
+		{raw: "master", wantErr: true, wantEff: PeerPriorityStandard, wantWeight: DefaultWeightStandard},
+	}
+	for _, tc := range cases {
+		norm, err := NormalizePriorityTier(tc.raw)
+		if tc.wantErr {
+			if err == nil {
+				t.Fatalf("NormalizePriorityTier(%q) expected error, got %q", tc.raw, norm)
+			}
+		} else {
+			if err != nil || norm != tc.wantNorm {
+				t.Fatalf("NormalizePriorityTier(%q) = (%q, %v), want (%q, nil)", tc.raw, norm, err, tc.wantNorm)
+			}
+		}
+		if eff := EffectivePriorityTier(tc.raw); eff != tc.wantEff {
+			t.Fatalf("EffectivePriorityTier(%q) = %q, want %q", tc.raw, eff, tc.wantEff)
+		}
+		if w := DefaultPriorityWeight(tc.raw); w != tc.wantWeight {
+			t.Fatalf("DefaultPriorityWeight(%q) = %d, want %d", tc.raw, w, tc.wantWeight)
+		}
+	}
+
+	if got := EffectivePriorityWeight(PeerPriorityStandard, 85); got != 85 {
+		t.Fatalf("EffectivePriorityWeight(standard, 85) = %d, want 85", got)
+	}
+	if got := EffectivePriorityWeight(PeerPriorityClientOnly, 500); got != 0 {
+		t.Fatalf("EffectivePriorityWeight(client_only, 500) = %d, want 0", got)
+	}
+	if got := EffectivePriorityWeight(PeerPriorityPrimary, MaxPeerPriorityWeight+99); got != MaxPeerPriorityWeight {
+		t.Fatalf("expected weight clamped to %d, got %d", MaxPeerPriorityWeight, got)
+	}
+	if err := ValidatePriorityWeight(0); err != nil {
+		t.Fatalf("ValidatePriorityWeight(0) failed: %v", err)
+	}
+	if err := ValidatePriorityWeight(-1); err == nil {
+		t.Fatal("expected negative priorityWeight to fail validation")
+	}
+	if err := ValidatePriorityWeight(MaxPeerPriorityWeight + 1); err == nil {
+		t.Fatal("expected excessive priorityWeight to fail validation")
+	}
+	if !HasCapability(ServerCapabilities(false), CapExecPlane) {
+		t.Fatalf("expected %s in ServerCapabilities", CapExecPlane)
+	}
+}
+
 func TestVersionCompatEvaluation(t *testing.T) {
 	t.Parallel()
 

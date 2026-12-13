@@ -131,28 +131,6 @@ func (a *Agent) execDesktop(ctx context.Context, action string, raw json.RawMess
 			return Result{OK: false, Error: err.Error()}
 		}
 		return Result{OK: true, Output: `{"ok":true}`}
-	case "desktop_stream_offer":
-		var args struct {
-			SDP     string `json:"sdp"`
-			Target  string `json:"target"`
-			FPS     int    `json:"fps"`
-			MaxDim  int    `json:"maxDim"`
-			Bitrate int    `json:"bitrate"`
-		}
-		if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.SDP) == "" {
-			return Result{OK: false, Error: "sdp is required"}
-		}
-		res, err := eng.StreamOffer(ctx, args.SDP, args.Target, args.FPS, args.MaxDim, args.Bitrate)
-		return jsonOut(res, err)
-	case "desktop_stream_close":
-		var args struct {
-			Session string `json:"session"`
-		}
-		_ = json.Unmarshal(raw, &args)
-		if err := eng.StreamClose(ctx, args.Session); err != nil {
-			return Result{OK: false, Error: err.Error()}
-		}
-		return Result{OK: true, Output: `{"ok":true}`}
 	case "desktop_stream_set_input":
 		var args struct {
 			Enabled bool `json:"enabled"`

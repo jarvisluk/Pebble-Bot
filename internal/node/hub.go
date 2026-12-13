@@ -76,8 +76,7 @@ func RequiredPerm(action string) (string, error) {
 	case "screenshot", "open",
 		"desktop_status", "desktop_permissions", "desktop_permission_request",
 		"desktop_windows", "desktop_focus",
-		"desktop_frame", "desktop_thumb", "desktop_input", "desktop_stream_offer",
-		"desktop_stream_close", "desktop_stream_set_input",
+		"desktop_frame", "desktop_thumb", "desktop_input", "desktop_stream_set_input",
 		"desktop_setup", "desktop_power":
 		return PermDesktop, nil
 	case "agent_start", "agent_send", "agent_cancel",
@@ -242,6 +241,22 @@ func equalNodeWorkspaces(a, b []NodeWorkspace) bool {
 	return true
 }
 
+func equalNodeHarnesses(a, b []NodeHarnessInfo) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Kind != b[i].Kind ||
+			a[i].Label != b[i].Label ||
+			a[i].Installed != b[i].Installed ||
+			a[i].AuthStatus != b[i].AuthStatus ||
+			a[i].AuthDetail != b[i].AuthDetail {
+			return false
+		}
+	}
+	return true
+}
+
 type NodeInfo struct {
 	ID                  string            `json:"id"`
 	Name                string            `json:"name"`
@@ -249,6 +264,11 @@ type NodeInfo struct {
 	Arch                string            `json:"arch"`
 	Hostname            string            `json:"hostname"`
 	HomeDir             string            `json:"homeDir,omitempty"`
+	PriorityTier        string            `json:"priorityTier"`
+	PriorityWeight      int               `json:"priorityWeight"`
+	ActiveTaskCount     int               `json:"activeTaskCount"`
+	OnBattery           bool              `json:"onBattery"`
+	RTTMs               int               `json:"rttMs"`
 	Permissions         []string          `json:"permissions"`
 	ProtocolVersion     int               `json:"protocolVersion"`
 	Capabilities        []string          `json:"capabilities,omitempty"`
@@ -264,6 +284,7 @@ type NodeInfo struct {
 	Transport           string            `json:"transport,omitempty"`
 	LastSeenAt          string            `json:"lastSeenAt,omitempty"`
 	Harnesses           []NodeHarnessInfo `json:"harnesses,omitempty"`
+	HarnessesProbed     bool              `json:"harnessesProbed,omitempty"`
 	Workspaces          []NodeWorkspace   `json:"workspaces,omitempty"`
 	MaxPermissionMode   string            `json:"maxPermissionMode,omitempty"`
 	ActiveTaskIDs       []string          `json:"activeTaskIds,omitempty"`
@@ -290,6 +311,10 @@ type PollRequest struct {
 	Arch                string            `json:"arch,omitempty"`
 	Hostname            string            `json:"hostname,omitempty"`
 	HomeDir             string            `json:"homeDir,omitempty"`
+	PriorityTier        string            `json:"priorityTier,omitempty"`
+	PriorityWeight      int               `json:"priorityWeight,omitempty"`
+	ActiveTaskCount     int               `json:"activeTaskCount,omitempty"`
+	OnBattery           bool              `json:"onBattery,omitempty"`
 	Permissions         []string          `json:"permissions,omitempty"`
 	ProtocolVersion     int               `json:"protocolVersion,omitempty"`
 	Capabilities        []string          `json:"capabilities,omitempty"`
@@ -298,6 +323,7 @@ type PollRequest struct {
 	SelfUpdateSupported bool              `json:"selfUpdateSupported,omitempty"`
 	UpdateState         string            `json:"updateState,omitempty"`
 	Harnesses           []NodeHarnessInfo `json:"harnesses,omitempty"`
+	HarnessesProbed     bool              `json:"harnessesProbed,omitempty"`
 	Workspaces          []NodeWorkspace   `json:"workspaces,omitempty"`
 	MaxPermissionMode   string            `json:"maxPermissionMode,omitempty"`
 }
@@ -328,18 +354,23 @@ type NodeAuth struct {
 }
 
 type nodeEntry struct {
-	info         NodeInfo
-	ownerTokenID string
-	lastSeen     time.Time
-	activePolls  int
-	connected    bool
-	inGrace      bool
-	transport    string
-	cmdCh        chan Command
-	ws           *wsConn
-	offlineTimer *time.Timer
-	graceTimer   *time.Timer
-	activeTasks  map[string]struct{}
+	info                   NodeInfo
+	ownerTokenID           string
+	lastSeen               time.Time
+	activePolls            int
+	connected              bool
+	inGrace                bool
+	transport              string
+	cmdCh                  chan Command
+	ws                     *wsConn
+	offlineTimer           *time.Timer
+	graceTimer             *time.Timer
+	activeTasks            map[string]struct{}
+	reportedActiveTasks    int
+	rttMs                  int
+	priorityOverride       bool
+	reportedPriorityTier   string
+	reportedPriorityWeight int
 }
 
 type NodeLifecycleHooks struct {
@@ -546,6 +577,14 @@ func snapshotInfoLocked(e *nodeEntry, now time.Time) NodeInfo {
 	} else {
 		info.ActiveTaskIDs = append([]string(nil), e.info.ActiveTaskIDs...)
 	}
+	info.PriorityTier = protocol.EffectivePriorityTier(e.info.PriorityTier)
+	info.PriorityWeight = protocol.EffectivePriorityWeight(info.PriorityTier, e.info.PriorityWeight)
+	activeCount := len(e.activeTasks)
+	if e.reportedActiveTasks > activeCount {
+		activeCount = e.reportedActiveTasks
+	}
+	info.ActiveTaskCount = activeCount
+	info.RTTMs = e.rttMs
 	info.ProtocolVersion = protocol.NormalizeProtocol(e.info.ProtocolVersion)
 	info.Connected = isConnectedLocked(e, now)
 	info.Reconnecting = e.inGrace
@@ -582,6 +621,63 @@ func (r *Registry) Get(nodeID string) (NodeInfo, bool) {
 	return snapshotInfoLocked(e, time.Now()), true
 }
 
+var ErrNodeNotFound = errors.New("node not found")
+
+func (r *Registry) SetPriority(nodeID string, tier *string, weight *int) (NodeInfo, error) {
+	id := strings.TrimSpace(nodeID)
+	if id == "" {
+		return NodeInfo{}, ErrNodeNotFound
+	}
+	var normTier string
+	if tier != nil {
+		var err error
+		normTier, err = protocol.NormalizePriorityTier(*tier)
+		if err != nil {
+			return NodeInfo{}, err
+		}
+		if normTier == "" {
+			normTier = protocol.PeerPriorityStandard
+		}
+	}
+	if weight != nil {
+		if err := protocol.ValidatePriorityWeight(*weight); err != nil {
+			return NodeInfo{}, err
+		}
+	}
+
+	r.mu.Lock()
+	e, ok := r.nodes[id]
+	if !ok {
+		r.mu.Unlock()
+		return NodeInfo{}, fmt.Errorf("node %q not found: %w", id, ErrNodeNotFound)
+	}
+	nextTier := protocol.EffectivePriorityTier(e.info.PriorityTier)
+	nextWeight := e.info.PriorityWeight
+	if tier != nil {
+		nextTier = normTier
+		if weight == nil {
+			nextWeight = protocol.DefaultPriorityWeight(nextTier)
+		}
+	}
+	if weight != nil {
+		nextWeight = protocol.EffectivePriorityWeight(nextTier, *weight)
+	}
+	if nextTier == protocol.PeerPriorityClientOnly {
+		nextWeight = 0
+	}
+	changed := e.info.PriorityTier != nextTier || e.info.PriorityWeight != nextWeight
+	e.info.PriorityTier = nextTier
+	e.info.PriorityWeight = nextWeight
+	e.priorityOverride = true
+	snap := snapshotInfoLocked(e, time.Now())
+	r.mu.Unlock()
+
+	if changed {
+		r.notify()
+	}
+	return snap, nil
+}
+
 func (r *Registry) Poll(ctx context.Context, req PollRequest, wait time.Duration) (*Command, error) {
 	return r.PollWithAuth(ctx, req, wait, NodeAuth{})
 }
@@ -616,6 +712,20 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 	if norm, err := config.NormalizePermissionMode(maxPerm); err == nil {
 		maxPerm = norm
 	}
+	prioTier := protocol.EffectivePriorityTier(req.PriorityTier)
+	prioWeight := protocol.EffectivePriorityWeight(prioTier, req.PriorityWeight)
+	if ok && e.priorityOverride && e.reportedPriorityTier == prioTier && e.reportedPriorityWeight == prioWeight {
+		prioTier = protocol.EffectivePriorityTier(e.info.PriorityTier)
+		prioWeight = protocol.EffectivePriorityWeight(prioTier, e.info.PriorityWeight)
+	} else {
+		e.reportedPriorityTier = prioTier
+		e.reportedPriorityWeight = prioWeight
+		e.priorityOverride = false
+	}
+	reportedActive := req.ActiveTaskCount
+	if reportedActive < 0 {
+		reportedActive = 0
+	}
 	compat := protocol.EvaluateNodeCompat(ver, protocol.AppVersion, protocol.MinNodeVersion)
 	wasConnected := isConnectedLocked(e, now)
 	changed := !ok || !wasConnected ||
@@ -624,6 +734,9 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 		e.info.Arch != req.Arch ||
 		e.info.Hostname != req.Hostname ||
 		e.info.HomeDir != req.HomeDir ||
+		e.info.PriorityTier != prioTier ||
+		e.info.PriorityWeight != prioWeight ||
+		e.info.OnBattery != req.OnBattery ||
 		e.info.ProtocolVersion != proto ||
 		e.info.Version != ver ||
 		e.info.InstallKind != strings.TrimSpace(req.InstallKind) ||
@@ -635,6 +748,7 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 		e.info.MaxPermissionMode != maxPerm ||
 		!slices.Equal(e.info.Capabilities, caps) ||
 		!slices.Equal(e.info.Permissions, perms) ||
+		!equalNodeHarnesses(e.info.Harnesses, req.Harnesses) ||
 		!equalNodeWorkspaces(e.info.Workspaces, req.Workspaces)
 
 	if e.offlineTimer != nil {
@@ -647,6 +761,7 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 	}
 	e.inGrace = false
 	e.transport = "poll"
+	e.reportedActiveTasks = reportedActive
 	e.info = NodeInfo{
 		ID:                  id,
 		Name:                name,
@@ -654,6 +769,10 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 		Arch:                req.Arch,
 		Hostname:            req.Hostname,
 		HomeDir:             req.HomeDir,
+		PriorityTier:        prioTier,
+		PriorityWeight:      prioWeight,
+		ActiveTaskCount:     reportedActive,
+		OnBattery:           req.OnBattery,
 		Permissions:         perms,
 		ProtocolVersion:     proto,
 		Capabilities:        caps,
@@ -665,6 +784,7 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 		CompatReason:        compat.Reason,
 		RequiredVersion:     compat.RequiredVersion,
 		Harnesses:           append([]NodeHarnessInfo(nil), req.Harnesses...),
+		HarnessesProbed:     req.HarnessesProbed,
 		Workspaces:          cloneNodeWorkspaces(req.Workspaces),
 		MaxPermissionMode:   maxPerm,
 	}
@@ -740,6 +860,7 @@ func (r *Registry) Disconnect(nodeID string) {
 	wasConnected := e.connected
 	e.connected = false
 	e.inGrace = false
+	e.reportedActiveTasks = 0
 	ws := e.ws
 	e.ws = nil
 

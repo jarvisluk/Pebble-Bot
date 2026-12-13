@@ -4,8 +4,11 @@ import (
 	"bot-hub/internal/cachewindow"
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
+	"bot-hub/internal/durable"
+	"bot-hub/internal/eventlog"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/memory"
+	"bot-hub/internal/mesh"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
 	"bot-hub/internal/push"
@@ -15,6 +18,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -325,6 +329,31 @@ type Hub struct {
 	probeOptsOverride func() cachewindow.ProbeOptions
 	nowFunc           func() time.Time
 	turnRetryBackoff  atomic.Pointer[func(retryIdx int) time.Duration]
+
+	execPlaneMu sync.Mutex
+	execPlane   *hubExecPlaneState
+
+	durableMu       sync.Mutex
+	durableClosed   bool
+	durableStepDB   *durable.SQLiteStepStore
+	durableEventLog *eventlog.Log
+	durableOwnsLog  bool
+	durableStepLog  durable.StepLog
+	durableEngine   *durable.Engine
+	durableLeases   map[string]durable.Lease
+
+	meshStartMu    sync.Mutex
+	meshMu         sync.Mutex
+	meshClosed     bool
+	meshIdentity   *mesh.Identity
+	meshManifest   *mesh.ClusterManifest
+	meshRevokedFn  func(mesh.PeerID) bool
+	meshNode       *mesh.Node
+	meshSync       *eventlog.MeshSync
+	meshSSH        *mesh.SSHServer
+	meshRelay      mesh.RelayTransport
+	meshReadyHooks []func(*mesh.Node)
+	meshErr        string
 }
 
 func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore, reg *harness.Registry) *Hub {
@@ -411,6 +440,8 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		probeRuns:                make(map[string]*activeHubProbe),
 		push:                     push.NewManager(cfg, store),
 		drainNotify:              make(chan struct{}, 1),
+		execPlane:                newHubExecPlaneState(),
+		durableLeases:            make(map[string]durable.Lease),
 	}
 	h.mirrors = project.NewMirrorManagerFromStateDir(h.stateDir())
 	if h.push != nil {
@@ -484,6 +515,12 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 	for i := range cfg.Bots {
 		h.startLaneLocked(cfg.Bots[i])
 		h.syncBotWorkspaceTokenLocked(&cfg.Bots[i])
+	}
+	h.initDurableRuntime()
+	if cfg != nil && cfg.Mesh != nil && cfg.Mesh.IsEnabled() {
+		if err := h.StartMesh(); err != nil {
+			log.Printf("[mesh] startup failed: %v", err)
+		}
 	}
 	h.startRippleWatchdog()
 	h.startPendingDeliveryRecovery()
@@ -668,6 +705,9 @@ func (h *Hub) Close() {
 	if h.memory != nil {
 		h.memory.Close()
 	}
+	h.closeMesh()
+	h.closeExecPlane()
+	h.closeDurable()
 	if h.store != nil {
 		_ = h.store.Close()
 	}
@@ -872,7 +912,30 @@ func (h *Hub) Unsubscribe(id uint64) {
 	h.subsMu.Unlock()
 }
 
+func (h *Hub) enrichBroadcastEvent(evt *Event) {
+	if h == nil || evt == nil {
+		return
+	}
+	switch evt.Type {
+	case "task_created", "task_updated", "task_completed":
+		switch p := evt.Payload.(type) {
+		case state.BotTask:
+			if p.Placement == nil {
+				h.HydrateTaskPlacement(&p)
+				evt.Payload = p
+			}
+		case *state.BotTask:
+			if p != nil && p.Placement == nil {
+				cp := *p
+				h.HydrateTaskPlacement(&cp)
+				evt.Payload = cp
+			}
+		}
+	}
+}
+
 func (h *Hub) broadcast(evt Event) {
+	h.enrichBroadcastEvent(&evt)
 	h.subsMu.Lock()
 	h.eventSeq++
 	evt.Seq = h.eventSeq

@@ -73,9 +73,98 @@ export function resolveRemoteDeviceName(deviceId: string | undefined, nodes: Nod
   return found?.name || deviceId;
 }
 
+export interface TaskPlacementDisplay {
+  mode: string;
+  modeLabel: string;
+  isSplit: boolean;
+  agentHostLabel: string;
+  targetDeviceLabel: string;
+  summary: string;
+  reason?: string;
+}
+
+export function isSplitPlacementMode(mode?: string): boolean {
+  return (
+    mode === 'split_git_sync' ||
+    mode === 'split_remote_shell' ||
+    mode === 'split_remote_tools'
+  );
+}
+
+export function taskRoutingModeKey(mode?: string): string {
+  switch (mode) {
+    case 'local_same_peer':
+      return 'taskRoutingLocalSamePeer';
+    case 'remote_same_peer':
+      return 'taskRoutingRemoteSamePeer';
+    case 'split_git_sync':
+      return 'taskRoutingSplitGitSync';
+    case 'split_remote_shell':
+      return 'taskRoutingSplitRemoteShell';
+    case 'split_remote_tools':
+      return 'taskRoutingSplitRemoteTools';
+    default:
+      return '';
+  }
+}
+
+export function formatTaskPlacement(
+  task: Pick<BotTask, 'placement' | 'deviceId'>,
+  nodes: NodeInfo[],
+  t: (k: string, vars?: Record<string, string | number>) => string
+): TaskPlacementDisplay | null {
+  const p = task.placement;
+  if (!p || !p.mode) return null;
+  const mode = p.mode.trim();
+  if (!mode) return null;
+  const modeKey = taskRoutingModeKey(mode);
+  const modeLabel = modeKey ? t(modeKey) : mode;
+  const isSplit = isSplitPlacementMode(mode);
+
+  const resolvePeer = (name?: string, id?: string): string => {
+    const trimmedName = (name || '').trim();
+    if (trimmedName) return trimmedName;
+    const trimmedId = (id || '').trim();
+    if (!trimmedId || trimmedId === 'local') return t('taskLocalDevice');
+    return resolveRemoteDeviceName(trimmedId, nodes);
+  };
+
+  const agentHostLabel = resolvePeer(p.agentHostName, p.agentHostId);
+  const targetDeviceLabel = resolvePeer(p.targetDeviceName, p.targetDeviceId || task.deviceId);
+  const summary = isSplit
+    ? t('taskRoutingSplitSummary', {
+        host: agentHostLabel,
+        target: targetDeviceLabel,
+      })
+    : mode === 'remote_same_peer'
+      ? targetDeviceLabel
+      : modeLabel;
+
+  return {
+    mode,
+    modeLabel,
+    isSplit,
+    agentHostLabel,
+    targetDeviceLabel,
+    summary,
+    reason: p.reason?.trim() || undefined,
+  };
+}
+
 export function upsertTaskList(list: BotTask[], task: BotTask): BotTask[] {
   const idx = list.findIndex((t) => t.id === task.id);
-  const next = idx >= 0 ? list.map((t, i) => (i === idx ? task : t)) : [task, ...list];
+  const next =
+    idx >= 0
+      ? list.map((t, i) =>
+          i === idx
+            ? task.placement
+              ? task
+              : t.placement
+                ? { ...task, placement: t.placement }
+                : task
+            : t
+        )
+      : [task, ...list];
   return next.sort((a, b) => {
     const ta = Date.parse(a.createdAt) || 0;
     const tb = Date.parse(b.createdAt) || 0;

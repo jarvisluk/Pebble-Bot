@@ -20,6 +20,7 @@ type PortableBotConfig struct {
 	Avatar           string           `json:"avatar,omitempty"`
 	Color            string           `json:"color,omitempty"`
 	PrivateSessions  bool             `json:"privateSessions,omitempty"`
+	WorkspaceSandbox bool             `json:"workspaceSandbox,omitempty"`
 	ProjectTarget    string           `json:"projectTarget,omitempty"`
 	AllowedProjects  []string         `json:"allowedProjects,omitempty"`
 	Schedules        []ScheduleConfig `json:"schedules,omitempty"`
@@ -143,10 +144,11 @@ func PortableBotDigest(b BotConfig) string {
 		ID:              strings.TrimSpace(b.ID),
 		Name:            strings.TrimSpace(b.Name),
 		Description:     b.Description,
-		Avatar:          b.Avatar,
-		Color:           b.Color,
-		PrivateSessions: b.PrivateSessions,
-		AllowedProjects: SanitizePortableAllowedProjects(b.AllowedProjects),
+		Avatar:           b.Avatar,
+		Color:            b.Color,
+		PrivateSessions:  b.PrivateSessions,
+		WorkspaceSandbox: b.WorkspaceSandbox,
+		AllowedProjects:  SanitizePortableAllowedProjects(b.AllowedProjects),
 		Schedules:       SanitizePortableSchedules(b.Schedules),
 	}
 	raw, _ := json.Marshal(snap)
@@ -254,6 +256,7 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 			Avatar:           b.Avatar,
 			Color:            b.Color,
 			PrivateSessions:  b.PrivateSessions,
+			WorkspaceSandbox: b.WorkspaceSandbox,
 			ProjectTarget:    b.ProjectTarget,
 			AllowedProjects:  SanitizePortableAllowedProjects(b.AllowedProjects),
 			Schedules:        scheds,
@@ -508,6 +511,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			nextAvatar := pb.Avatar
 			nextColor := pb.Color
 			nextPrivate := pb.PrivateSessions
+			nextWorkspaceSandbox := pb.WorkspaceSandbox
 			nextProjTarget := projTarget
 			nextAllowed := remoteAllowed
 			if mergeMode {
@@ -524,6 +528,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 					nextColor = cur.Color
 				}
 				nextPrivate = cur.PrivateSessions || pb.PrivateSessions
+				nextWorkspaceSandbox = cur.WorkspaceSandbox || pb.WorkspaceSandbox
 				if strings.TrimSpace(cur.ProjectTarget) != "" {
 					nextProjTarget = cur.ProjectTarget
 				}
@@ -534,6 +539,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 				cur.Avatar != nextAvatar ||
 				cur.Color != nextColor ||
 				cur.PrivateSessions != nextPrivate ||
+				cur.WorkspaceSandbox != nextWorkspaceSandbox ||
 				cur.ProjectTarget != nextProjTarget ||
 				!slices.Equal(curAllowed, nextAllowed) ||
 				!reflect.DeepEqual(cur.Schedules, mergedScheds) {
@@ -542,6 +548,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 				cur.Avatar = nextAvatar
 				cur.Color = nextColor
 				cur.PrivateSessions = nextPrivate
+				cur.WorkspaceSandbox = nextWorkspaceSandbox
 				cur.ProjectTarget = nextProjTarget
 				cur.AllowedProjects = CloneAllowedProjects(nextAllowed)
 				cur.Schedules = mergedScheds
@@ -575,9 +582,10 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			Workspace:       ws,
 			Harness:         defHarness,
 			Model:           defModel,
-			ModelInherited:  defModel != "",
-			PrivateSessions: pb.PrivateSessions,
-			ProjectTarget:   projTarget,
+			ModelInherited:   defModel != "",
+			PrivateSessions:  pb.PrivateSessions,
+			WorkspaceSandbox: pb.WorkspaceSandbox,
+			ProjectTarget:    projTarget,
 			AllowedProjects: CloneAllowedProjects(remoteAllowed),
 			Schedules:       scheds,
 		}
@@ -653,6 +661,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 				cur.Avatar = resolved.Avatar
 				cur.Color = resolved.Color
 				cur.PrivateSessions = resolved.PrivateSessions
+				cur.WorkspaceSandbox = resolved.WorkspaceSandbox
 				cur.ProjectTarget = resolved.ProjectTarget
 				cur.AllowedProjects = CloneAllowedProjects(resolved.AllowedProjects)
 				cur.Schedules = mergeSchedulesWithTombstones(cur.Schedules, appliedPB.Schedules, appliedPB.DeletedSchedules, localMeta, appliedPB.UpdatedAt, forceRemote)
@@ -665,9 +674,10 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 					Description:     resolved.Description,
 					Avatar:          resolved.Avatar,
 					Color:           resolved.Color,
-					Workspace:       "./workspaces/" + id,
-					PrivateSessions: resolved.PrivateSessions,
-					ProjectTarget:   resolved.ProjectTarget,
+					Workspace:        "./workspaces/" + id,
+					PrivateSessions:  resolved.PrivateSessions,
+					WorkspaceSandbox: resolved.WorkspaceSandbox,
+					ProjectTarget:    resolved.ProjectTarget,
 					AllowedProjects: CloneAllowedProjects(resolved.AllowedProjects),
 					Schedules:       mergeSchedulesWithTombstones(nil, appliedPB.Schedules, appliedPB.DeletedSchedules, localMeta, appliedPB.UpdatedAt, forceRemote),
 				})

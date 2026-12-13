@@ -338,12 +338,16 @@ func (h *Host) startRemote(ctx context.Context, rawLink, overrideToken string, d
 	}
 	perms := append([]string(nil), h.prefs.NodePerms...)
 	workspaces := append([]node.NodeWorkspace(nil), h.prefs.NodeWorkspaces...)
+	prioTier := h.prefs.LocalNodePriorityTier
+	prioWeight := h.prefs.LocalNodePriorityWeight
 	autoUpdate := h.prefs.AutoUpdate == nil || *h.prefs.AutoUpdate
 	h.mu.Unlock()
 
 	agent := node.NewAgent(node.AgentOptions{
 		NodeID:          nodeID,
 		Name:            nodeName,
+		PriorityTier:    prioTier,
+		PriorityWeight:  prioWeight,
 		BaseURL:         localURL,
 		Token:           tok,
 		Permissions:     perms,

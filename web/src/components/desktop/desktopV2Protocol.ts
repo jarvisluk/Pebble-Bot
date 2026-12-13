@@ -59,7 +59,7 @@ export type DesktopTransportTier =
   | 'v1-h264'
   | 'degraded_polling';
 
-export type DesktopActiveCodec = 'hevc' | 'h264' | 'jpeg' | 'webrtc' | '';
+export type DesktopActiveCodec = 'hevc' | 'h264' | 'jpeg' | '';
 
 export interface DesktopV2Header {
   ver: number;

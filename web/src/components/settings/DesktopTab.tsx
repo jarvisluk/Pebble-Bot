@@ -146,10 +146,10 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
     api<{ targets?: DesktopTarget[] }>('/api/desktop/targets')
       .then((d) => setPermTargets(d.targets || []))
       .catch(() => setPermTargets([]));
-    api<{ status?: { webrtcAvailable?: boolean; supported?: boolean; backend?: string } }>('/api/desktop/state?target=local')
+    api<{ status?: { supported?: boolean; backend?: string } }>('/api/desktop/state?target=local')
       .then((st) => {
         setLocalDeskEngine(
-          st?.status?.backend || (st?.status?.webrtcAvailable ? 'WebRTC / H.265·H.264' : translate(lang, 'unavailable'))
+          st?.status?.backend || (st?.status?.supported ? 'QUIC / H.265·H.264' : translate(lang, 'unavailable'))
         );
         setLocalDeskSupported(Boolean(st?.status?.supported));
       })

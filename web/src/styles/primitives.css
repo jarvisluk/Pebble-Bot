@@ -79,6 +79,9 @@ svg { display: block; }
 .perms { display: flex; flex-wrap: wrap; gap: 6px; }
 .perm { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px 0 10px; border-radius: 999px; background: var(--s1); color: var(--text-2); font-size: var(--fs-sm); white-space: nowrap; cursor: pointer; transition: background var(--dur-fast), color var(--dur-fast); user-select: none; }
 .perm:hover { background: var(--s2); color: var(--text); }
+.perm.disabled { opacity: .55; cursor: default; }
+.perm.disabled:hover { background: var(--s1); color: var(--text-2); }
+.perm input:disabled { cursor: default; }
 .perm input,
 .fld .perm input[type="checkbox"] { width: 14px; height: 14px; min-width: 14px; padding: 0; margin: 0; border: 0; border-radius: 3px; background: transparent; flex: 0 0 auto; accent-color: var(--accent); cursor: pointer; }
 .perm-card { background: var(--card); }

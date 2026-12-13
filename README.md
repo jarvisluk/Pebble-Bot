@@ -138,12 +138,12 @@ Bot-to-bot calls enforce `hop <= 4` loop protection and appear live in **both** 
   <tr>
     <td><code>claude</code></td>
     <td>Claude Code</td>
-    <td>Keeps one long-lived <code>claude -p --input-format stream-json</code> process per bot, bridging <code>CLAUDE.md</code> → <code>@AGENTS.md</code> and passing MCP config and system prompts per process.</td>
+    <td>Keeps one long-lived <code>claude -p --input-format stream-json</code> process per bot, bridging <code>CLAUDE.md</code> → <code>@AGENTS.md</code>, passing MCP config and system prompts per process, and supporting opt-in native CLI workspace sandboxing (<code>workspaceSandbox</code>).</td>
   </tr>
   <tr>
     <td><code>codex</code></td>
     <td>Codex</td>
-    <td>Keeps a pooled <code>codex app-server --stdio</code> JSON-RPC 2.0 process per bot (with <code>codex exec --json</code> fallback), supporting interactive approvals, questions, and compaction.</td>
+    <td>Keeps a pooled <code>codex app-server --stdio</code> JSON-RPC 2.0 process per bot (with <code>codex exec --json</code> fallback), supporting interactive approvals, questions, compaction, and opt-in native OS workspace sandboxing (<code>workspaceSandbox</code> → <code>workspace-write</code>).</td>
   </tr>
   <tr>
     <td><code>pi</code></td>
@@ -310,7 +310,7 @@ To reach a `pebble` hub running at home or in the office from your laptop:
 - `GET  /api/bots` (alias `/api/status`) — List all bots and session stats
 - `POST /api/bots` — Hot-create and start a new bot
 - `GET  /api/bots/{id}` — Bot details and full `AGENTS.md` content
-- `PATCH /api/bots/{id}` — Update a bot's name, description, harness, model, desktop target, or focused `projectTarget`
+- `PATCH /api/bots/{id}` — Update a bot's name, description, harness, model, permission mode, opt-in native `workspaceSandbox` (`codex`, `claude`), desktop target, or focused `projectTarget`
 - `GET  /api/projects/{id}/context`, `GET /api/project-context` — Read a project's `AGENTS.md`/`CLAUDE.md`, rules, skills, subagents, and key doc index from local mount, remote node, or Hub bare Git mirror
 - `GET  /api/bots/{id}/messages` — Persisted chat history (`?limit=`)
 - `POST /api/bots/{id}/message` — Send a message (supports `fromBotId` / `hop` for cross-bot calls)
@@ -344,6 +344,10 @@ To reach a `pebble` hub running at home or in the office from your laptop:
   <tr>
     <td><a href="apps/apple/README.md"><code>apps/apple</code></a></td>
     <td>Native SwiftUI client for iPhone and iPad.</td>
+  </tr>
+  <tr>
+    <td><a href="docs/peer-capability-mesh.md"><code>docs/peer-capability-mesh.md</code></a></td>
+    <td>Symmetric Peer Capability Mesh specification (QUIC P2P mesh, signed HLC event log, zero-proxy placement, durable task actor, and native CLI workspace sandbox opt-in).</td>
   </tr>
   <tr>
     <td><a href="config/bots.example.json"><code>config/bots.example.json</code></a></td>

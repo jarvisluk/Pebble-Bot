@@ -12,6 +12,7 @@ import {
   formatCompactModelSummary,
   formatModelDisplayName,
   groupModelVariants,
+  harnessSupportsNativeSandbox,
   pickModelVariant,
   resolveExplicitBotModel,
   resolveGroupDisplayName,
@@ -28,6 +29,7 @@ export interface BotRuntimePatch {
   harness?: string;
   model?: string;
   permissionMode?: PermissionMode;
+  workspaceSandbox?: boolean;
 }
 
 interface ChatSettingsPopoverProps {
@@ -39,6 +41,7 @@ interface ChatSettingsPopoverProps {
   modelNames?: Record<string, Record<string, string>>;
   lang: ResolvedLang;
   anchorRef: React.RefObject<HTMLButtonElement | null>;
+  allowWorkspaceSandbox?: boolean;
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
   onUpdateBotRuntime: (botId: string, patch: BotRuntimePatch) => Promise<boolean>;
   onClose: () => void;
@@ -53,6 +56,7 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
   modelNames = {},
   lang,
   anchorRef,
+  allowWorkspaceSandbox = true,
   onLoadModels,
   onUpdateBotRuntime,
   onClose,
@@ -64,6 +68,7 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
 
   const permSelectId = useId();
   const thinkingSelectId = useId();
+  const sandboxCheckId = useId();
   const popRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
@@ -74,6 +79,7 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
   const [draftHarness, setDraftHarness] = useState('');
   const [draftModel, setDraftModel] = useState('');
   const [draftPermMode, setDraftPermMode] = useState<PermissionMode>('auto');
+  const [draftWorkspaceSandbox, setDraftWorkspaceSandbox] = useState(false);
   const [query, setQuery] = useState('');
   const [expandedHarnesses, setExpandedHarnesses] = useState<Set<string>>(() => new Set());
   const [loadingMap, setLoadingMap] = useState<Record<string, boolean>>({});
@@ -115,6 +121,7 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
     setDraftHarness(origHarness);
     setDraftModel(origModel);
     setDraftPermMode(origPerm);
+    setDraftWorkspaceSandbox(Boolean(activeBot.workspaceSandbox));
     setQuery('');
     setExpandedHarnesses(new Set(origHarness ? [origHarness] : []));
     setSaving(false);
@@ -168,6 +175,10 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
     () => resolveHarnessPermissionModes(draftHarness, effectiveHarnesses),
     [draftHarness, effectiveHarnesses]
   );
+  const draftSandboxSupported = useMemo(
+    () => harnessSupportsNativeSandbox(draftHarness, effectiveHarnesses),
+    [draftHarness, effectiveHarnesses]
+  );
 
   const selectHarnessModel = (harnessId: string, modelId: string) => {
     setDraftHarness(harnessId);
@@ -175,6 +186,9 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
     if (harnessId !== draftHarness) {
       const nextModes = resolveHarnessPermissionModes(harnessId, effectiveHarnesses);
       setDraftPermMode((cur) => clampPermissionMode(cur, nextModes));
+      if (!harnessSupportsNativeSandbox(harnessId, effectiveHarnesses)) {
+        setDraftWorkspaceSandbox(false);
+      }
     }
   };
 
@@ -214,6 +228,13 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
     }
     if (nextPerm !== origPerm) {
       patch.permissionMode = nextPerm;
+    }
+    if (allowWorkspaceSandbox) {
+      const origSandbox = Boolean(activeBot.workspaceSandbox);
+      const nextSandbox = draftSandboxSupported ? draftWorkspaceSandbox : false;
+      if (nextSandbox !== origSandbox) {
+        patch.workspaceSandbox = nextSandbox;
+      }
     }
 
     if (Object.keys(patch).length === 0) {
@@ -447,7 +468,7 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
         </div>
 
         <div className="cset-body">
-          {(Boolean(thinkingGroup) || draftAvailableModes.length > 1) && (
+          {(Boolean(thinkingGroup) || draftAvailableModes.length > 1 || allowWorkspaceSandbox) && (
             <div className="cset-opt-sec">
               {thinkingGroup && activeThinkingVariant && (
                 <div className="cset-opt-row">
@@ -487,6 +508,31 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
                       </option>
                     ))}
                   </select>
+                </div>
+              )}
+              {allowWorkspaceSandbox && (
+                <div className="cset-opt-col">
+                  <div className="cset-opt-row">
+                    <label
+                      htmlFor={sandboxCheckId}
+                      className={`cset-opt-lbl${!draftSandboxSupported ? ' disabled' : ''}`}
+                    >
+                      {t('botWorkspaceSandbox')}
+                    </label>
+                    <input
+                      id={sandboxCheckId}
+                      type="checkbox"
+                      className="cset-opt-check"
+                      checked={draftSandboxSupported && draftWorkspaceSandbox}
+                      disabled={!draftSandboxSupported || saving}
+                      onChange={(e) => setDraftWorkspaceSandbox(e.target.checked)}
+                    />
+                  </div>
+                  <div className="cset-opt-hint">
+                    {draftSandboxSupported
+                      ? t('botWorkspaceSandboxHint')
+                      : t('botWorkspaceSandboxUnsupported')}
+                  </div>
                 </div>
               )}
             </div>

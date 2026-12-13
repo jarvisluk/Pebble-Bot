@@ -75,6 +75,7 @@ import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleDimens
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
+import ai.pebble.android.ui.theme.PebbleSwitch
 import ai.pebble.android.ui.theme.StatusTextBanner
 import ai.pebble.android.ui.theme.pebbleFieldColors
 import kotlinx.coroutines.launch
@@ -86,6 +87,8 @@ internal fun buildChatSettingsPatch(
     nextHarness: String,
     nextModel: String,
     nextPermMode: String,
+    currentWorkspaceSandbox: Boolean = false,
+    nextWorkspaceSandbox: Boolean = currentWorkspaceSandbox,
 ): Map<String, Any?> {
     val payload = mutableMapOf<String, Any?>()
     val hCur = currentHarness.trim()
@@ -102,6 +105,9 @@ internal fun buildChatSettingsPatch(
     }
     if (pNext.isNotEmpty() && pNext != pCur) {
         payload["permissionMode"] = pNext
+    }
+    if (nextWorkspaceSandbox != currentWorkspaceSandbox) {
+        payload["workspaceSandbox"] = nextWorkspaceSandbox
     }
     return payload
 }
@@ -131,11 +137,15 @@ internal fun ChatSettingsSheet(
     val initialPermMode = remember(botId) {
         store.clampPermissionMode(bot?.permissionMode, initialHarness)
     }
+    val initialWorkspaceSandbox = remember(botId) {
+        bot?.workspaceSandbox == true
+    }
 
     var primaryHarnessId by remember(botId) { mutableStateOf(initialHarness) }
     var draftHarness by remember(botId) { mutableStateOf(initialHarness) }
     var draftModel by remember(botId) { mutableStateOf(initialExplicitModel) }
     var draftPermMode by remember(botId) { mutableStateOf(initialPermMode) }
+    var draftWorkspaceSandbox by remember(botId) { mutableStateOf(initialWorkspaceSandbox) }
     var expandedHarnesses by remember(botId) {
         mutableStateOf(if (initialHarness.isNotEmpty()) setOf(initialHarness) else emptySet())
     }
@@ -222,9 +232,14 @@ internal fun ChatSettingsSheet(
     fun thinkingLabel(level: String): String =
         if (level.isEmpty()) store.t("defaultModelLabel") else store.t("thinkingLevel_$level")
 
+    val showSandboxOption = onCustomSave == null
+    val sandboxSupported = store.supportsNativeSandbox(draftHarness)
+    val effectiveDraftSandbox = if (sandboxSupported) draftWorkspaceSandbox else false
+
     val currentBotHarness = bot?.harness.orEmpty().trim()
     val currentBotExplicitModel = if (bot?.modelInherited == true) "" else bot?.model.orEmpty().trim()
     val currentBotPermMode = store.clampPermissionMode(bot?.permissionMode, currentBotHarness.ifEmpty { draftHarness })
+    val currentBotWorkspaceSandbox = bot?.workspaceSandbox == true
 
     val pendingPatch = buildChatSettingsPatch(
         currentHarness = currentBotHarness,
@@ -233,6 +248,8 @@ internal fun ChatSettingsSheet(
         nextHarness = draftHarness,
         nextModel = draftModel,
         nextPermMode = effectiveDraftPerm,
+        currentWorkspaceSandbox = currentBotWorkspaceSandbox,
+        nextWorkspaceSandbox = if (showSandboxOption) effectiveDraftSandbox else currentBotWorkspaceSandbox,
     )
     val hasChanges = pendingPatch.isNotEmpty()
 
@@ -343,7 +360,7 @@ internal fun ChatSettingsSheet(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (activeThinkingMatch != null || supportedModes.size > 1) {
+                if (activeThinkingMatch != null || supportedModes.size > 1 || showSandboxOption) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -517,6 +534,45 @@ internal fun ChatSettingsSheet(
                                         }
                                     }
                                 }
+                                if (showSandboxOption) {
+                                    if (activeThinkingMatch != null || supportedModes.size > 1) {
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(horizontal = 16.dp),
+                                            thickness = 0.5.dp,
+                                            color = p.s2,
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                text = store.t("botWorkspaceSandbox"),
+                                                color = if (sandboxSupported) p.text else p.mute,
+                                                fontSize = PebbleFont.body,
+                                            )
+                                            Text(
+                                                text = store.t(
+                                                    if (sandboxSupported) "botWorkspaceSandboxHint" else "botWorkspaceSandboxUnsupported",
+                                                ),
+                                                color = p.mute,
+                                                fontSize = PebbleFont.caption,
+                                            )
+                                        }
+                                        PebbleSwitch(
+                                            checked = effectiveDraftSandbox,
+                                            enabled = sandboxSupported,
+                                            onCheckedChange = { draftWorkspaceSandbox = it },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -672,6 +728,9 @@ internal fun ChatSettingsSheet(
                                                 draftHarness = harnessInfo.id
                                                 draftModel = ""
                                                 draftPermMode = store.clampPermissionMode(draftPermMode, harnessInfo.id)
+                                                if (!store.supportsNativeSandbox(harnessInfo.id)) {
+                                                    draftWorkspaceSandbox = false
+                                                }
                                             }
                                             .padding(horizontal = 16.dp, vertical = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -760,6 +819,9 @@ internal fun ChatSettingsSheet(
                                                     draftHarness = harnessInfo.id
                                                     draftModel = pickModelVariant(group, preferredLevel, trimmedQuery)
                                                     draftPermMode = store.clampPermissionMode(draftPermMode, harnessInfo.id)
+                                                    if (!store.supportsNativeSandbox(harnessInfo.id)) {
+                                                        draftWorkspaceSandbox = false
+                                                    }
                                                 }
                                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                                             verticalAlignment = Alignment.CenterVertically,
@@ -836,6 +898,9 @@ internal fun ChatSettingsSheet(
                                                 draftHarness = harnessInfo.id
                                                 draftModel = trimmedQuery
                                                 draftPermMode = store.clampPermissionMode(draftPermMode, harnessInfo.id)
+                                                if (!store.supportsNativeSandbox(harnessInfo.id)) {
+                                                    draftWorkspaceSandbox = false
+                                                }
                                             }
                                             .padding(horizontal = 16.dp, vertical = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically,

@@ -18,6 +18,7 @@ extension HubStore {
         updateStatus = nil
         updateChecking = false
         localEmbedStatus = nil
+        meshStatus = nil
 
         do {
             try await connectEndpoint(profile: profile, rawAddress: profile.address, rawToken: profile.token, isStandby: false, seq: seq)
@@ -212,7 +213,10 @@ extension HubStore {
         }
         Task {
             guard seq == self.connSeq else { return }
-            if let s: SettingsData = try? await self.callAPI("/api/settings"), seq == self.connSeq { self.settings = s }
+            if let s: SettingsData = try? await self.callAPI("/api/settings"), seq == self.connSeq {
+                self.settings = s
+                if let m = s.mesh { self.meshStatus = m }
+            }
         }
         Task {
             guard seq == self.connSeq else { return }
@@ -563,6 +567,7 @@ extension HubStore {
         projectsSyncingIds = []
         projectsSyncingAll = false
         settings = nil
+        meshStatus = nil
         serverInfo = nil
         clusterActiveHostId = ""
         unsupportedCaps = []

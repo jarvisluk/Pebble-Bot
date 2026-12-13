@@ -22,7 +22,6 @@ import {
 export type DesktopMode =
   | 'idle'
   | 'connecting'
-  | 'webrtc'
   | 'ws-h264'
   | 'frame'
   | 'error'

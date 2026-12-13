@@ -108,6 +108,7 @@ func (s *HTTPServer) handleSpawnTask(w http.ResponseWriter, r *http.Request) {
 		writeHubErr(w, err)
 		return
 	}
+	s.hub.HydrateTaskPlacement(task)
 	writeJSON(w, http.StatusCreated, task)
 }
 
@@ -247,6 +248,7 @@ func (s *HTTPServer) handleSendToTask(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	s.hub.HydrateTaskPlacement(task)
 	writeJSON(w, http.StatusOK, task)
 }
 
@@ -284,6 +286,7 @@ func (s *HTTPServer) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	s.hub.HydrateTaskPlacement(task)
 	writeJSON(w, http.StatusOK, task)
 }
 
@@ -304,6 +307,7 @@ func (s *HTTPServer) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 		writeHubErr(w, err)
 		return
 	}
+	s.hub.HydrateTaskPlacement(task)
 	writeJSON(w, http.StatusOK, task)
 }
 

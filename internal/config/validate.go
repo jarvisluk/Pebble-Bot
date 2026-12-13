@@ -2,6 +2,7 @@ package config
 
 import (
 	"bot-hub/internal/project"
+	"bot-hub/internal/protocol"
 	"errors"
 	"fmt"
 	"net/url"
@@ -353,6 +354,14 @@ func NormalizePermissionMode(v string) (string, error) {
 	default:
 		return "", fmt.Errorf("invalid permissionMode %q (expected auto, ask, or plan)", v)
 	}
+}
+
+func NormalizePriorityTier(v string) (string, error) {
+	return protocol.NormalizePriorityTier(v)
+}
+
+func ValidatePriorityWeight(weight int) error {
+	return protocol.ValidatePriorityWeight(weight)
 }
 
 func NormalizeRoutinePermissionMode(v string) (string, error) {

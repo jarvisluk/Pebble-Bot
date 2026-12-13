@@ -156,7 +156,12 @@ export function useHubActions(opts: UseHubActionsOpts) {
 
   const handleUpdateBotRuntime = async (
     botId: string,
-    patch: { harness?: string; model?: string; permissionMode?: PermissionMode }
+    patch: {
+      harness?: string;
+      model?: string;
+      permissionMode?: PermissionMode;
+      workspaceSandbox?: boolean;
+    }
   ): Promise<boolean> => {
     try {
       const st = await api<BotStatus>(`/api/bots/${encodeURIComponent(botId)}`, {

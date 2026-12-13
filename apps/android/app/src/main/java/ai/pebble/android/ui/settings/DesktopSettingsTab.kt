@@ -91,7 +91,7 @@ fun DesktopSettingsTab(
         when {
             !local?.backend.isNullOrEmpty() -> local?.backend.orEmpty()
             local?.supported == false -> store.t("unavailable")
-            store.isConnected -> "WebRTC / H.265·H.264"
+            store.isConnected -> "QUIC / H.265·H.264"
             else -> store.t("checking")
         }
     }

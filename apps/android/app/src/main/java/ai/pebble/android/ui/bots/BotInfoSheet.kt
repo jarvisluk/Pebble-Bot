@@ -141,6 +141,7 @@ fun BotInfoSheet(
     var editProjectTarget by remember(botId) { mutableStateOf("") }
     var editBrowserMode by remember(botId) { mutableStateOf("") }
     var editPermMode by remember(botId) { mutableStateOf("auto") }
+    var editWorkspaceSandbox by remember(botId) { mutableStateOf(false) }
     var editRestrictProjects by remember(botId) { mutableStateOf(false) }
     var editAllowedProjects by remember(botId) { mutableStateOf<Set<String>>(emptySet()) }
     var saving by remember(botId) { mutableStateOf(false) }
@@ -169,9 +170,10 @@ fun BotInfoSheet(
         store.t("botRecentMessagesPh", mapOf("n" to globalN))
     }
 
-    val dirty = remember(active, detail, store.settings, editName, editDesc, editAvatar, editColor, editHarness, editModel, editPrivate, editRecentMessages, editDesktopTarget, editProjectTarget, editBrowserMode, editPermMode, editInst, editRestrictProjects, editAllowedProjects, canBindDesktop, canIsolateBrowser) {
+    val dirty = remember(active, detail, store.settings, editName, editDesc, editAvatar, editColor, editHarness, editModel, editPrivate, editRecentMessages, editDesktopTarget, editProjectTarget, editBrowserMode, editPermMode, editWorkspaceSandbox, editInst, editRestrictProjects, editAllowedProjects, canBindDesktop, canIsolateBrowser) {
         val activePerm = store.clampPermissionMode(active?.permissionMode, active?.harness)
         val effectiveEditPerm = store.clampPermissionMode(editPermMode, editHarness)
+        val effectiveEditSandbox = if (store.supportsNativeSandbox(editHarness)) editWorkspaceSandbox else false
         val baseModel = (if (active?.modelInherited == true) "" else active?.model.orEmpty()).trim()
         val baseRecent = active?.sessionContext?.recentMessages?.toString().orEmpty()
         val baseAllowed = active?.allowedProjects.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
@@ -189,6 +191,7 @@ fun BotInfoSheet(
                 editProjectTarget != active.projectTarget.orEmpty() ||
                 (canIsolateBrowser && editBrowserMode != active.browserMode.orEmpty()) ||
                 effectiveEditPerm != activePerm ||
+                effectiveEditSandbox != active.workspaceSandbox ||
                 effectiveAllowed != baseAllowed ||
                 editInst != detail?.instructions.orEmpty()
             )
@@ -267,6 +270,7 @@ fun BotInfoSheet(
         editProjectTarget = d.projectTarget.orEmpty()
         editBrowserMode = d.browserMode.orEmpty()
         editPermMode = store.clampPermissionMode(d.permissionMode, d.harness)
+        editWorkspaceSandbox = d.workspaceSandbox
         val allowed = d.allowedProjects.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         editAllowedProjects = allowed
         editRestrictProjects = allowed.isNotEmpty()
@@ -290,6 +294,7 @@ fun BotInfoSheet(
         editProjectTarget = src?.projectTarget.orEmpty()
         editBrowserMode = src?.browserMode.orEmpty()
         editPermMode = store.clampPermissionMode(src?.permissionMode, src?.harness)
+        editWorkspaceSandbox = src?.workspaceSandbox == true
         val initialAllowed = src?.allowedProjects.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         editAllowedProjects = initialAllowed
         editRestrictProjects = initialAllowed.isNotEmpty()
@@ -330,6 +335,10 @@ fun BotInfoSheet(
                 if (canBindDesktop) payload["desktopTarget"] = editDesktopTarget
                 payload["projectTarget"] = editProjectTarget
                 if (canIsolateBrowser) payload["browserMode"] = editBrowserMode
+                val effectiveSandbox = if (store.supportsNativeSandbox(editHarness)) editWorkspaceSandbox else false
+                if (effectiveSandbox != (active?.workspaceSandbox == true)) {
+                    payload["workspaceSandbox"] = effectiveSandbox
+                }
                 val baseAllowed = active?.allowedProjects.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
                 val effectiveAllowed = if (editRestrictProjects) editAllowedProjects else emptySet()
                 if (effectiveAllowed != baseAllowed) {
@@ -550,6 +559,8 @@ fun BotInfoSheet(
                 onEditModelChange = { editModel = it },
                 editPermMode = editPermMode,
                 onEditPermModeChange = { editPermMode = it },
+                editWorkspaceSandbox = editWorkspaceSandbox,
+                onEditWorkspaceSandboxChange = { editWorkspaceSandbox = it },
                 editDesktopTarget = editDesktopTarget,
                 onEditDesktopTargetChange = { editDesktopTarget = it },
                 editProjectTarget = editProjectTarget,

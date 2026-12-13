@@ -2,6 +2,7 @@ package config
 
 import (
 	"bot-hub/internal/project"
+	"bot-hub/internal/protocol"
 	"fmt"
 	"strings"
 	"time"
@@ -22,6 +23,11 @@ const (
 	PermissionModeAuto = "auto"
 	PermissionModeAsk  = "ask"
 	PermissionModePlan = "plan"
+
+	PeerPriorityPrimary    = protocol.PeerPriorityPrimary
+	PeerPriorityStandard   = protocol.PeerPriorityStandard
+	PeerPriorityOnDemand   = protocol.PeerPriorityOnDemand
+	PeerPriorityClientOnly = protocol.PeerPriorityClientOnly
 
 	MemoryCoexistenceAuto     = "auto"
 	MemoryCoexistenceIsolated = "isolated"
@@ -151,6 +157,7 @@ type BotConfig struct {
 	Agent                 string                `json:"agent,omitempty"`
 	AutoApprove           *bool                 `json:"autoApprove,omitempty"`
 	PermissionMode        string                `json:"permissionMode,omitempty"`
+	WorkspaceSandbox      bool                  `json:"workspaceSandbox,omitempty"`
 	TimeoutSec            int                   `json:"timeoutSec,omitempty"`
 	PrivateSessions       bool                  `json:"privateSessions,omitempty"`
 	DesktopTarget         string                `json:"desktopTarget,omitempty"`
@@ -318,9 +325,25 @@ type NodeConfig struct {
 	Enabled           bool                  `json:"enabled,omitempty"`
 	ID                string                `json:"id,omitempty"`
 	Name              string                `json:"name,omitempty"`
+	PriorityTier      string                `json:"priorityTier,omitempty"`
+	PriorityWeight    int                   `json:"priorityWeight,omitempty"`
 	Permissions       []string              `json:"permissions,omitempty"`
 	Workspaces        []NodeWorkspaceConfig `json:"workspaces,omitempty"`
 	MaxPermissionMode string                `json:"maxPermissionMode,omitempty"`
+}
+
+func (n *NodeConfig) EffectivePriorityTier() string {
+	if n == nil {
+		return protocol.PeerPriorityStandard
+	}
+	return protocol.EffectivePriorityTier(n.PriorityTier)
+}
+
+func (n *NodeConfig) EffectivePriorityWeight() int {
+	if n == nil {
+		return protocol.DefaultWeightStandard
+	}
+	return protocol.EffectivePriorityWeight(n.PriorityTier, n.PriorityWeight)
 }
 
 type HTTPConfig struct {
@@ -908,6 +931,32 @@ func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionCon
 	return out
 }
 
+type MeshConfig struct {
+	Enabled    *bool  `json:"enabled,omitempty"`
+	ListenAddr string `json:"listenAddr,omitempty"`
+	RelayAddr  string `json:"relayAddr,omitempty"`
+}
+
+func (m *MeshConfig) IsEnabled() bool {
+	return m == nil || m.Enabled == nil || *m.Enabled
+}
+
+func (m *MeshConfig) EffectiveListenAddr() string {
+	if m != nil {
+		if addr := strings.TrimSpace(m.ListenAddr); addr != "" {
+			return addr
+		}
+	}
+	return ":0"
+}
+
+func (m *MeshConfig) EffectiveRelayAddr() string {
+	if m == nil {
+		return ""
+	}
+	return strings.TrimSpace(m.RelayAddr)
+}
+
 type HubConfig struct {
 	ProjectRoot           string                  `json:"-"`
 	ConfigPath            string                  `json:"-"`
@@ -925,6 +974,7 @@ type HubConfig struct {
 	StateFile             string                  `json:"stateFile,omitempty"`
 	MessagesDir           string                  `json:"messagesDir,omitempty"`
 	HTTP                  HTTPConfig              `json:"http,omitempty"`
+	Mesh                  *MeshConfig             `json:"mesh,omitempty"`
 	Node                  *NodeConfig             `json:"node,omitempty"`
 	Sync                  *SyncConfig             `json:"sync,omitempty"`
 	Projects              []project.ProjectConfig `json:"projects,omitempty"`

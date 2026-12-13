@@ -438,6 +438,7 @@ struct BotStatus: Codable, Identifiable, Hashable {
     var projectTarget: String?
     var browserMode: String?
     var permissionMode: String?
+    var workspaceSandbox: Bool? = nil
     var allowedProjects: [String]?
     var archivedSessions: Int?
     var busy: Bool?
@@ -453,6 +454,7 @@ struct BotStatus: Codable, Identifiable, Hashable {
     var displayName: String { (name ?? "").isEmpty ? id : name! }
     var isBusy: Bool { busy ?? false }
     var isCompacting: Bool { compacting == true }
+    var isWorkspaceSandboxEnabled: Bool { workspaceSandbox == true }
     var failingRoutineCount: Int { routineErrorCount ?? 0 }
 }
 
@@ -746,6 +748,7 @@ struct PermissionCapabilities: Codable, Hashable {
     var modes: [String]?
     var interactiveApproval: Bool?
     var supportsAllowAlways: Bool?
+    var supportsNativeSandbox: Bool? = nil
 }
 
 struct HarnessInstallInfo: Codable, Hashable {
@@ -768,10 +771,14 @@ struct HarnessInfo: Codable, Identifiable, Hashable {
     var supportsCompact: Bool?
     var install: HarnessInstallInfo?
     var permissions: PermissionCapabilities?
+    var permissionCapabilities: PermissionCapabilities? = nil
 
     var title: String { (label ?? "").isEmpty ? id : label! }
     var supportedModes: [String] {
-        PermissionModes.sanitizeList(permissions?.modes)
+        PermissionModes.sanitizeList(permissions?.modes ?? permissionCapabilities?.modes)
+    }
+    var supportsNativeSandbox: Bool {
+        (permissions?.supportsNativeSandbox ?? permissionCapabilities?.supportsNativeSandbox) == true
     }
 }
 
@@ -792,6 +799,88 @@ struct OnboardingInfo: Codable {
     var installedHarnesses: [String]?
 }
 
+enum NodePriorityTiers {
+    static let ordered: [String] = ["primary", "standard", "on_demand", "client_only"]
+
+    static func normalize(_ raw: String?) -> String {
+        let cur = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch cur {
+        case "primary", "standard", "on_demand", "client_only":
+            return cur
+        default:
+            return "standard"
+        }
+    }
+
+    static func labelKey(_ raw: String?) -> String {
+        switch normalize(raw) {
+        case "primary": return "nodePriorityPrimary"
+        case "on_demand": return "nodePriorityOnDemand"
+        case "client_only": return "nodePriorityClientOnly"
+        default: return "nodePriorityStandard"
+        }
+    }
+
+    static func descKey(_ raw: String?) -> String {
+        switch normalize(raw) {
+        case "primary": return "nodePriorityPrimaryDesc"
+        case "on_demand": return "nodePriorityOnDemandDesc"
+        case "client_only": return "nodePriorityClientOnlyDesc"
+        default: return "nodePriorityStandardDesc"
+        }
+    }
+}
+
+struct NodeSettingsSnapshot: Codable, Equatable, Hashable {
+    var id: String? = nil
+    var name: String? = nil
+    var priorityTier: String? = nil
+    var priorityWeight: Int? = nil
+}
+
+struct MeshStatus: Codable, Equatable, Hashable {
+    var enabled: Bool
+    var peerId: String
+    var listenAddrs: [String]
+    var relayAddr: String?
+    var connectedPeers: [String]
+    var eventLogCount: Int64
+    var error: String?
+
+    init(
+        enabled: Bool = false,
+        peerId: String = "",
+        listenAddrs: [String] = [],
+        relayAddr: String? = nil,
+        connectedPeers: [String] = [],
+        eventLogCount: Int64 = 0,
+        error: String? = nil
+    ) {
+        self.enabled = enabled
+        self.peerId = peerId
+        self.listenAddrs = listenAddrs
+        self.relayAddr = relayAddr
+        self.connectedPeers = connectedPeers
+        self.eventLogCount = eventLogCount
+        self.error = error
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case enabled, peerId, listenAddrs, relayAddr, connectedPeers, eventLogCount, error
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
+        peerId = (try? c.decodeIfPresent(String.self, forKey: .peerId)) ?? ""
+        listenAddrs = (try? c.decodeIfPresent([String].self, forKey: .listenAddrs)) ?? []
+        relayAddr = try? c.decodeIfPresent(String.self, forKey: .relayAddr)
+        connectedPeers = (try? c.decodeIfPresent([String].self, forKey: .connectedPeers)) ?? []
+        eventLogCount = (try? c.decodeIfPresent(Int64.self, forKey: .eventLogCount)) ?? 0
+        error = try? c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
 struct SettingsData: Codable {
     var onboarding: OnboardingInfo?
     var desktopHarness: String?
@@ -804,6 +893,8 @@ struct SettingsData: Codable {
     var harnesses: [HarnessInfo]?
     var memory: MemoryConfig?
     var sessionContext: SessionContextConfig?
+    var node: NodeSettingsSnapshot? = nil
+    var mesh: MeshStatus? = nil
 }
 
 struct TailcatStatus: Codable {
@@ -906,6 +997,11 @@ struct NodeInfo: Codable, Identifiable, Hashable {
     var workspaces: [NodeWorkspace]?
     var maxPermissionMode: String?
     var activeTaskIds: [String]?
+    var priorityTier: String? = nil
+    var priorityWeight: Int? = nil
+    var activeTaskCount: Int? = nil
+    var onBattery: Bool? = nil
+    var rttMs: Int? = nil
 
     var isOutdated: Bool { (protocolVersion ?? 1) < ClientProtocol.current }
 }
@@ -1316,6 +1412,99 @@ struct ApprovalsResp: Decodable { var ok: Bool?; var items: [PendingApproval]? }
 struct RoutinesResp: Decodable { var routines: [RoutineItem]? }
 struct RunsResp: Decodable { var runs: [RoutineRun]? }
 
+struct TaskPlacementView: Codable, Equatable, Hashable {
+    var mode: String
+    var agentHostId: String? = nil
+    var agentHostName: String? = nil
+    var targetDeviceId: String? = nil
+    var targetDeviceName: String? = nil
+    var reason: String? = nil
+
+    var isSplit: Bool {
+        switch mode {
+        case "split_git_sync", "split_remote_shell", "split_remote_tools":
+            return true
+        default:
+            return false
+        }
+    }
+
+    var modeLabelKey: String? {
+        switch mode {
+        case "local_same_peer": return "taskRoutingLocalSamePeer"
+        case "remote_same_peer": return "taskRoutingRemoteSamePeer"
+        case "split_git_sync": return "taskRoutingSplitGitSync"
+        case "split_remote_shell": return "taskRoutingSplitRemoteShell"
+        case "split_remote_tools": return "taskRoutingSplitRemoteTools"
+        default: return nil
+        }
+    }
+}
+
+struct TaskRoutingInfo: Equatable, Hashable {
+    var mode: String
+    var modeLabel: String
+    var summary: String?
+    var agentHost: String?
+    var targetDevice: String?
+    var isSplit: Bool
+    var isRemote: Bool
+
+    static func resolve(
+        placement: TaskPlacementView?,
+        nodes: [NodeInfo],
+        translate: (String, [String: Any]) -> String
+    ) -> TaskRoutingInfo? {
+        guard let placement else { return nil }
+        let mode = placement.mode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !mode.isEmpty else { return nil }
+
+        let modeLabel: String = {
+            if let key = placement.modeLabelKey {
+                let localized = translate(key, [:])
+                if localized != key { return localized }
+            }
+            return mode
+        }()
+
+        func resolvePeer(name: String?, id: String?) -> String? {
+            let trimmedName = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedName.isEmpty { return trimmedName }
+            let trimmedId = (id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedId.isEmpty else { return nil }
+            if trimmedId == "local" {
+                let loc = translate("taskDeviceLocal", [:])
+                return loc == "taskDeviceLocal" ? trimmedId : loc
+            }
+            if let match = nodes.first(where: { $0.id == trimmedId }),
+               let nodeName = match.name?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !nodeName.isEmpty {
+                return nodeName
+            }
+            return trimmedId
+        }
+
+        let host = resolvePeer(name: placement.agentHostName, id: placement.agentHostId)
+        let target = resolvePeer(name: placement.targetDeviceName, id: placement.targetDeviceId)
+        let isSplit = placement.isSplit
+        let isRemote = isSplit || mode == "remote_same_peer"
+        let summary: String? = {
+            guard isSplit, let host, let target, !host.isEmpty, !target.isEmpty else { return nil }
+            return translate("taskRoutingSplitSummary", ["host": host, "target": target])
+        }()
+
+        return TaskRoutingInfo(
+            mode: mode,
+            modeLabel: modeLabel,
+            summary: summary,
+            agentHost: host,
+            targetDevice: target,
+            isSplit: isSplit,
+            isRemote: isRemote
+        )
+    }
+}
+
 struct BotTask: Codable, Identifiable, Hashable {
     var id: String
     var botId: String
@@ -1324,6 +1513,7 @@ struct BotTask: Codable, Identifiable, Hashable {
     var prompt: String
     var status: String
     var deviceId: String?
+    var placement: TaskPlacementView? = nil
     var harness: String?
     var model: String?
     var permissionMode: String?
@@ -1600,6 +1790,8 @@ struct ClusterHostView: Decodable, Identifiable, Hashable {
     var lastSyncAt: String?
     var allowPeerView: Bool?
     var allowPeerControl: Bool?
+    var priorityTier: String? = nil
+    var priorityWeight: Int? = nil
     var activeBots: [ClusterBotBadge]?
 
     var id: String { hostId }
@@ -1618,6 +1810,11 @@ struct ClusterNodeView: Decodable, Identifiable, Hashable {
     var compatReason: String? = nil
     var requiredVersion: String? = nil
     var online: Bool
+    var priorityTier: String? = nil
+    var priorityWeight: Int? = nil
+    var activeTaskCount: Int? = nil
+    var onBattery: Bool? = nil
+    var rttMs: Int? = nil
     var permissions: [String]?
     var workspaces: [NodeWorkspace]?
     var maxPermissionMode: String?
@@ -1670,6 +1867,7 @@ struct ClusterStatus: Decodable, Equatable {
     var conflicts: [SyncConflictDetail]?
     var lastMergeSummary: String?
     var lastMergedAt: String?
+    var mesh: MeshStatus? = nil
 }
 
 struct ClusterManifestHost: Codable, Identifiable, Hashable {

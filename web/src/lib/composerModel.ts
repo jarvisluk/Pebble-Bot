@@ -491,7 +491,7 @@ export function resolveHarnessPermissionModes(
   harnesses?: HarnessInfo[]
 ): PermissionMode[] {
   const hInfo = harnesses?.find((h) => h.id === harnessId);
-  const modes = hInfo?.permissions?.modes;
+  const modes = hInfo?.permissions?.modes ?? hInfo?.permissionCapabilities?.modes;
   if (!modes || modes.length === 0) return ALL_PERMISSION_MODES;
   const resolved: PermissionMode[] = [];
   for (const mode of modes) {
@@ -501,6 +501,18 @@ export function resolveHarnessPermissionModes(
     }
   }
   return resolved.length > 0 ? resolved : ALL_PERMISSION_MODES;
+}
+
+export function harnessSupportsNativeSandbox(
+  harnessId?: string,
+  harnesses?: HarnessInfo[]
+): boolean {
+  const hInfo = harnesses?.find((h) => h.id === harnessId);
+  if (!hInfo) return false;
+  return Boolean(
+    hInfo.permissions?.supportsNativeSandbox ??
+      hInfo.permissionCapabilities?.supportsNativeSandbox
+  );
 }
 
 export function clampPermissionMode(
