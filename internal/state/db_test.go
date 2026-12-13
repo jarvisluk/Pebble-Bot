@@ -505,3 +505,97 @@ func TestLegacyMemoryDocsProjectColumnMigration(t *testing.T) {
 		t.Fatalf("expected idx_memory_docs_project after migration: %v", err)
 	}
 }
+
+func TestChatCardMessagePersistenceUpdateAndSync(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "sessions.json")
+	store, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	card := ChatCard{
+		ID:             "crd_test_1",
+		Kind:           "config",
+		Badge:          "Desktop",
+		Title:          "Configure Desktop Worker Model",
+		Description:    "Select a lightweight model for browser automation.",
+		SelectedOption: "opt_fast",
+		Status:         ChatCardStatusPending,
+		WakeOnResolve:  true,
+		ContinuePrompt: "Retry desktop_task",
+		Fields: []ChatCardField{
+			{Label: "Harness", Value: "agy", Mono: true},
+		},
+		Options: []ChatCardOption{
+			{ID: "opt_fast", Label: "Gemini 4 Hydrogen (Medium)", Badge: "Recommended", Payload: map[string]any{"model": "gemini-4-hydrogen-medium"}},
+		},
+		Actions: []ChatCardAction{
+			{ID: "dismiss", Label: "Cancel", Style: "secondary", Kind: "dismiss"},
+			{ID: "confirm", Label: "Confirm", Style: "primary", Kind: "set_desktop_worker"},
+		},
+	}
+
+	saved, err := store.AppendMessage(ChatMessage{
+		ID:    "crd_test_1",
+		BotID: "slate",
+		Role:  "card",
+		From:  "card",
+		Text:  card.Title,
+		Card:  &card,
+	})
+	if err != nil {
+		t.Fatalf("AppendMessage card: %v", err)
+	}
+	if saved.Card == nil || saved.Card.ID != "crd_test_1" {
+		t.Fatalf("unexpected saved card: %+v", saved.Card)
+	}
+
+	got, ok, err := store.GetMessageByUID("crd_test_1")
+	if err != nil || !ok || got.Card == nil || len(got.Card.Options) != 1 || got.Card.Options[0].ID != "opt_fast" {
+		t.Fatalf("GetMessageByUID: ok=%v err=%v msg=%+v", ok, err, got)
+	}
+
+	card.Status = ChatCardStatusConfirmed
+	card.ResolvedActionID = "confirm"
+	card.ResolvedLabel = "Confirm"
+	card.ResultSummary = "gemini-4-hydrogen-medium"
+	card.ResolvedAt = "2026-12-13T09:00:00Z"
+
+	updated, ok, err := store.UpdateMessageCard("crd_test_1", card)
+	if err != nil || !ok || updated.Card == nil || updated.Card.Status != ChatCardStatusConfirmed {
+		t.Fatalf("UpdateMessageCard: ok=%v err=%v updated=%+v", ok, err, updated)
+	}
+
+	exported, _, err := store.ExportMessagesSinceExcludingOrigin(0, 50, "")
+	if err != nil || len(exported) != 1 || exported[0].CardJSON == "" {
+		t.Fatalf("ExportMessagesSinceExcludingOrigin: len=%d err=%v exported=%+v", len(exported), err, exported)
+	}
+	_ = store.Close()
+
+	reopened, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	defer reopened.Close()
+
+	msgs, err := reopened.ListMessages("slate", 20)
+	if err != nil || len(msgs) != 1 || msgs[0].Card == nil || msgs[0].Card.Status != ChatCardStatusConfirmed || msgs[0].Card.ResultSummary != "gemini-4-hydrogen-medium" {
+		t.Fatalf("ListMessages after reopen: err=%v msgs=%+v", err, msgs)
+	}
+
+	targetStore, err := NewStore(filepath.Join(t.TempDir(), "target.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer targetStore.Close()
+
+	ins, err := targetStore.ImportMessages(exported)
+	if err != nil || ins != 1 {
+		t.Fatalf("ImportMessages: ins=%d err=%v", ins, err)
+	}
+	importedMsg, ok, err := targetStore.GetMessageByUID("crd_test_1")
+	if err != nil || !ok || importedMsg.Card == nil || importedMsg.Card.ResultSummary != "gemini-4-hydrogen-medium" {
+		t.Fatalf("GetMessageByUID on targetStore: ok=%v err=%v msg=%+v", ok, err, importedMsg)
+	}
+}

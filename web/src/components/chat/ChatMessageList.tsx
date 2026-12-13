@@ -3,10 +3,12 @@ import type {
   BotStatus,
   BotTask,
   ChatMessage,
+  HarnessInfo,
   PendingApproval,
   PendingQuestion,
   ResolvedLang,
   Ripple,
+  SettingsData,
   StageRef,
 } from '../../types';
 import {
@@ -22,6 +24,7 @@ import { botColor, countToolCalls, formatClockTime, formatDurationMs, formatStam
 import { formatToolSummary } from '../../lib/toolSummary';
 import { findLiveTurnInsertIndex } from '../../lib/chatTimeline';
 import { ApprovalCard } from '../ApprovalCard';
+import { ActionCard } from '../ActionCard';
 import { BotAvatar } from '../BotAvatar';
 import { QuestionCard } from '../QuestionCard';
 import { StageJumpCard } from '../stage/StageJumpCard';
@@ -72,7 +75,18 @@ interface ChatMessageListProps {
     optionId?: string,
     reason?: string
   ) => Promise<void>;
+  onRespondCard?: (
+    cardId: string,
+    actionId: string,
+    selectedOption?: string,
+    values?: Record<string, unknown>
+  ) => Promise<void>;
   onReplyQuestion: (id: string, answers: Record<string, unknown>, cancelled: boolean) => Promise<void>;
+  settings?: SettingsData | null;
+  harnesses?: HarnessInfo[];
+  models?: Record<string, string[]>;
+  modelNames?: Record<string, Record<string, string>>;
+  onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
   jumpRequest?: { id: string; seq: number } | null;
   searchQuery?: string;
 }
@@ -103,7 +117,13 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   onCloseRipple,
   onPreviewImage,
   onReplyApproval,
+  onRespondCard,
   onReplyQuestion,
+  settings,
+  harnesses,
+  models,
+  modelNames,
+  onLoadModels,
   jumpRequest,
   searchQuery = '',
 }) => {
@@ -793,6 +813,21 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                         onOpen={(ref) => onOpenStageRef?.(ref)}
                       />
                     )}
+                  </div>
+                );
+              } else if (m.role === 'card' && m.card) {
+                body = (
+                  <div className={`msg bot ac-card-row${fresh}`}>
+                    <ActionCard
+                      card={m.card}
+                      lang={lang}
+                      onRespond={onRespondCard}
+                      settings={settings}
+                      harnesses={harnesses}
+                      models={models}
+                      modelNames={modelNames}
+                      onLoadModels={onLoadModels}
+                    />
                   </div>
                 );
               } else if (m.from === 'error') {

@@ -471,6 +471,10 @@ fun formatLastMessagePreview(
     msg: ChatMessage,
     t: (String) -> String,
 ): String = when (msg.role) {
+    "card" -> {
+        val c = msg.card
+        if (c != null) "${t("cardPreviewPrefix")}${c.title}".trim() else msg.body
+    }
     "stage" -> {
         val st = msg.stage
         val label = st?.title?.takeIf { it.isNotBlank() }

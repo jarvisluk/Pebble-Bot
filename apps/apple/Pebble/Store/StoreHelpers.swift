@@ -768,7 +768,7 @@ func findLiveTurnInsertIndex(
         var idx = count
         while idx > 0 {
             guard let m = messageAt(idx - 1) else { break }
-            if (m.role == "assistant" || m.role == "stage"),
+            if (m.role == "assistant" || m.role == "stage" || m.role == "card"),
                (m.turn ?? 0) == liveTurnNum,
                (targetSession.isEmpty || (m.sessionId ?? "") == targetSession) {
                 idx -= 1
@@ -786,7 +786,7 @@ func findLiveTurnInsertIndex(
                         if let pm = messageAt(prevIdx),
                            matchesSession(pm),
                            (pm.turn ?? 0) == liveTurnNum,
-                           (pm.role == "user" || pm.role == "assistant" || pm.role == "stage") {
+                           (pm.role == "user" || pm.role == "assistant" || pm.role == "stage" || pm.role == "card") {
                             hasEarlierSameTurn = true
                             break
                         }

@@ -88,7 +88,7 @@ struct ChatView: View {
                 var idx = out.count
                 while idx > 0 {
                     let prev = out[idx - 1]
-                    guard prev.role == "assistant" || prev.role == "stage" else { break }
+                    guard prev.role == "assistant" || prev.role == "stage" || prev.role == "card" else { break }
                     let prevTurn = prev.turn ?? 0
                     let prevSession = prev.sessionId ?? ""
                     if prevTurn == mTurn && prevSession == mSession {
@@ -499,11 +499,12 @@ struct ChatView: View {
                 actions()
             }
             VStack(alignment: .leading, spacing: 8) {
-                label.fixedSize(horizontal: false, vertical: true)
+                label.lineLimit(4)
                 FlowLayout(spacing: 8) {
                     actions()
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .controlSize(platformControlSize)
         .padding(.horizontal, 16).padding(.vertical, 8)
@@ -694,11 +695,6 @@ struct ChatView: View {
                     bottomId: "bottom",
                     fallbackProxy: proxy
                 )
-                .hubOnScrollAwayFromBottom { zone in
-                    guard !isJumpingToLatest else { return }
-                    if zone == .far && isPinnedToBottom { return }
-                    setAwayFromBottom(ChatSearchLogic.nextAwayFromBottom(current: awayFromBottom, zone: zone))
-                }
                 .hubChatScrollObserver(
                     onPinChanged: { pinned in
                         if !isJumpingToLatest {
@@ -710,6 +706,10 @@ struct ChatView: View {
                         if isPinnedToBottom && !isJumpingToLatest {
                             requestScrollToBottom(proxy: proxy, animated: false, force: false)
                         }
+                    },
+                    onScrollZoneChanged: { zone in
+                        guard !isJumpingToLatest else { return }
+                        setAwayFromBottom(ChatSearchLogic.nextAwayFromBottom(current: awayFromBottom, zone: zone))
                     },
                     onUserScrollStart: {
                         if isJumpingToLatest {
@@ -1064,7 +1064,7 @@ struct ChatView: View {
             switch m.role {
             case "user", "bot_out":
                 return .user
-            case "assistant", "agent_reply", "bot_in", "stage":
+            case "assistant", "agent_reply", "bot_in", "stage", "card":
                 return .bot
             default:
                 return m.from == "command" ? .bot : .neutral

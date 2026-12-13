@@ -199,7 +199,7 @@ struct MessageBubble: View {
                     ChatBubbleSurface(
                         alignment: .trailing,
                         inSidebar: inSidebar,
-                        fill: (inSidebar && p.dark) ? p.s2 : soft,
+                        fill: soft,
                         cornerRadius: radius,
                         hPad: hPad,
                         vPad: vPad
@@ -371,6 +371,15 @@ struct MessageBubble: View {
                     }
                     Spacer(minLength: 0)
                 }
+            }
+        case "card":
+            if let card = msg.card {
+                let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!
+                HStack {
+                    ActionCardView(card: card, botId: targetBotId, inSidebar: inSidebar)
+                    Spacer(minLength: 0)
+                }
+                .accessibilityIdentifier("chat.message.card")
             }
         case "context_rotation":
             if hub.showContextStatsInChat(for: botId) || msg.rotation?.reason == "auto_compact" {

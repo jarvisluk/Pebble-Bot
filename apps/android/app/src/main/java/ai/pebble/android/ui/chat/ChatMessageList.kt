@@ -116,7 +116,7 @@ internal fun orderMessagesForDisplay(messages: List<ChatMessage>): List<ChatMess
             var idx = out.size
             while (idx > 0) {
                 val prev = out[idx - 1]
-                if (prev.role != "assistant" && prev.role != "stage") break
+                if (prev.role != "assistant" && prev.role != "stage" && prev.role != "card") break
                 val prevTurn = prev.turn ?: 0
                 val prevSession = prev.sessionId.orEmpty()
                 if (prevTurn == mTurn && prevSession == mSession) {
@@ -175,7 +175,7 @@ internal fun findLiveTurnInsertIndex(
         val msg = entry.msg
         val msgTurn = msg.turn ?: 0
         when (msg.role) {
-            "assistant", "stage" -> {
+            "assistant", "stage", "card" -> {
                 if (hasTurn && msgTurn == turn && sameSession(msg)) {
                     idx -= 1
                 } else {
@@ -762,7 +762,7 @@ private fun timelineEntrySide(entry: TimelineEntry): TimelineSide = when (entry)
     is TimelineEntry.Collab -> TimelineSide.BOT
     is TimelineEntry.Message -> when (entry.msg.role) {
         "user", "bot_out" -> TimelineSide.USER
-        "assistant", "agent_reply", "bot_in", "stage" -> TimelineSide.BOT
+        "assistant", "agent_reply", "bot_in", "stage", "card" -> TimelineSide.BOT
         else -> if (entry.msg.from == "command") TimelineSide.BOT else TimelineSide.NEUTRAL
     }
 }

@@ -512,6 +512,7 @@ export default function App() {
     openPanel,
     handleResolveTakeover,
     handleReplyApproval,
+    handleRespondCard,
     handleUpdateBotRuntime,
     handleChangePermissionMode,
     handleReplyQuestion,
@@ -534,6 +535,7 @@ export default function App() {
     loadBotTasks,
     loadBotRipples,
     loadBots,
+    loadSettings,
     refreshApprovals,
     refreshQuestions,
     setActiveBotId,
@@ -1382,6 +1384,7 @@ export default function App() {
             inputRef={inputRef}
             scrollRequest={routeScrollReq}
             onReplyApproval={handleReplyApproval}
+            onRespondCard={handleRespondCard}
             onReplyQuestion={handleReplyQuestion}
             onChangePermissionMode={handleChangePermissionMode}
             onLoadModels={loadModels}
@@ -1623,6 +1626,7 @@ export default function App() {
         selectDesktopTarget={selectDesktopTarget}
         applyActiveDesktopTarget={applyActiveDesktopTarget}
         handleReplyApproval={handleReplyApproval}
+        handleRespondCard={handleRespondCard}
         handleReplyQuestion={handleReplyQuestion}
         handleChangePermissionMode={handleChangePermissionMode}
         onLoadModels={loadModels}

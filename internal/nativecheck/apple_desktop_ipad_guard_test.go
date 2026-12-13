@@ -25,6 +25,9 @@ var (
 	rePopoverCompactAdaptCall = regexp.MustCompile(`\.presentationCompactAdaptation\s*\(`)
 	reIfOSIOSOnly             = regexp.MustCompile(`^\s*#if\s+os\s*\(\s*iOS\s*\)`)
 	reIfOSMacOnly             = regexp.MustCompile(`^\s*#(?:if|elseif)\s+os\s*\(\s*macOS\s*\)`)
+	reViewThatFitsCall        = regexp.MustCompile(`\bViewThatFits\b`)
+	reFixedSizeVerticalTrue   = regexp.MustCompile(`\.fixedSize\s*\(\s*horizontal\s*:\s*false\s*,\s*vertical\s*:\s*true\s*\)`)
+	reMinHeightZeroFrame      = regexp.MustCompile(`\.frame\s*\([^)]*minHeight\s*:\s*0(?:\.0)?\b`)
 )
 
 func linesInIOSOnlyBranch(lines []string) []bool {
@@ -507,6 +510,96 @@ func TestAppleIconButtonsHaveA11yAndHelp(t *testing.T) {
 	}
 }
 
+func TestAppleMacComposerHidesPlaceholderDuringIMEComposition(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/Platform.swift"))
+	if err != nil {
+		t.Fatalf("read Platform.swift: %v", err)
+	}
+	src := string(raw)
+	if !strings.Contains(src, "if text.isEmpty && !hasMarkedText") {
+		t.Fatalf("HubComposerTextView must hide placeholder while IME marked text is active")
+	}
+	if !strings.Contains(src, "override func setMarkedText(") || !strings.Contains(src, "override func unmarkText()") {
+		t.Fatalf("HubNSComposerTextView must override setMarkedText and unmarkText to track IME composition")
+	}
+}
+
+func checkAppleNoUnboundedFixedSizeInViewThatFits(rel, src string) []string {
+	lines := stripCommentsLineByLine(src)
+	var out []string
+	for i := 0; i < len(lines); i++ {
+		if !reViewThatFitsCall.MatchString(lines[i]) {
+			continue
+		}
+		depth := 0
+		started := false
+		for j := i; j < len(lines) && j < i+60; j++ {
+			if strings.Contains(lines[j], "{") {
+				started = true
+			}
+			depth += strings.Count(lines[j], "{") - strings.Count(lines[j], "}")
+			if reFixedSizeVerticalTrue.MatchString(lines[j]) {
+				out = append(out, fmt.Sprintf("%s:%d: %s", rel, j+1, strings.TrimSpace(lines[j])))
+			}
+			if started && depth <= 0 {
+				break
+			}
+		}
+	}
+	return out
+}
+
+func checkAppleRootSplitViewPanesClampMinHeight(src string) []string {
+	lines := stripCommentsLineByLine(src)
+	start := -1
+	for i, line := range lines {
+		if strings.Contains(line, "NavigationSplitView(") || strings.Contains(line, "NavigationSplitView {") {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return []string{"PebbleApp.swift: missing NavigationSplitView in RootView"}
+	}
+	end := min(len(lines), start+80)
+	block := strings.Join(lines[start:end], "\n")
+	if len(reMinHeightZeroFrame.FindAllStringIndex(block, -1)) < 3 {
+		return []string{"PebbleApp.swift: NavigationSplitView sidebar, detail, and inspector panes must each clamp .frame(...minHeight: 0) to prevent NSSplitView height inflation"}
+	}
+	return nil
+}
+
+func TestAppleNoUnboundedFixedSizeInViewThatFits(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var all []string
+	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatalf("read %s: %v", abs, err)
+		}
+		rel, _ := filepath.Rel(root, abs)
+		all = append(all, checkAppleNoUnboundedFixedSizeInViewThatFits(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(all) > 0 {
+		t.Fatalf("ViewThatFits contains .fixedSize(horizontal: false, vertical: true), which explodes macOS NSSplitView minHeight on zero-width probing:\n%s", strings.Join(all, "\n"))
+	}
+}
+
+func TestAppleRootSplitViewPanesClampMinHeight(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/PebbleApp.swift"))
+	if err != nil {
+		t.Fatalf("read PebbleApp.swift: %v", err)
+	}
+	if violations := checkAppleRootSplitViewPanesClampMinHeight(string(raw)); len(violations) > 0 {
+		t.Fatalf("RootView split-view minHeight guard violations:\n%s", strings.Join(violations, "\n"))
+	}
+}
+
 func TestAppleDesktopIPadMatchersCatchRegressions(t *testing.T) {
 	t.Parallel()
 	if got := checkAppleMacSheetsHaveFrame("apps/apple/Pebble/Foo.swift", "VStack {}\n.sheet(isPresented: $open) {\n  MyCustomView()\n}"); len(got) != 1 {
@@ -541,5 +634,17 @@ func TestAppleDesktopIPadMatchersCatchRegressions(t *testing.T) {
 	}
 	if got := checkAppleIconButtonsHaveA11yAndHelp("apps/apple/Pebble/Stage/Foo.swift", "Button {\n} label: {\n  Image(systemName: \"xmark\")\n}\n.accessibilityLabel(\"Close\")\n.help(\"Close\")"); len(got) != 0 {
 		t.Fatalf("expected a11y + help pass, got %v", got)
+	}
+	if got := checkAppleNoUnboundedFixedSizeInViewThatFits("apps/apple/Pebble/ChatView.swift", "ViewThatFits(in: .horizontal) {\n  HStack { label }\n  VStack { label.fixedSize(horizontal: false, vertical: true) }\n}"); len(got) != 1 {
+		t.Fatalf("expected ViewThatFits fixedSize catch, got %v", got)
+	}
+	if got := checkAppleNoUnboundedFixedSizeInViewThatFits("apps/apple/Pebble/ChatView.swift", "ViewThatFits(in: .horizontal) {\n  HStack { label.lineLimit(2) }\n  VStack { label.lineLimit(4) }\n}"); len(got) != 0 {
+		t.Fatalf("expected ViewThatFits lineLimit pass, got %v", got)
+	}
+	if got := checkAppleRootSplitViewPanesClampMinHeight("NavigationSplitView {\n  Sidebar()\n} detail: {\n  Detail()\n}"); len(got) != 1 {
+		t.Fatalf("expected unclamped NavigationSplitView catch, got %v", got)
+	}
+	if got := checkAppleRootSplitViewPanesClampMinHeight("NavigationSplitView {\n  Sidebar().frame(minHeight: 0)\n} detail: {\n  NavigationStack { Detail().frame(minWidth: 0, minHeight: 0) }\n}.hubSplitInspector {\n  Inspector().frame(minHeight: 0)\n}"); len(got) != 0 {
+		t.Fatalf("expected clamped NavigationSplitView pass, got %v", got)
 	}
 }

@@ -278,6 +278,83 @@ data class MessageMedia(
 }
 
 @Serializable
+data class ChatCardField(
+    val label: String,
+    val value: String,
+    val mono: Boolean? = null,
+)
+
+@Serializable
+data class ChatCardOption(
+    val id: String,
+    val label: String,
+    val description: String? = null,
+    val badge: String? = null,
+)
+
+@Serializable
+data class ChatCardChoice(
+    val value: String,
+    val labelKey: String? = null,
+    val label: String? = null,
+)
+
+@Serializable
+data class ChatCardSetting(
+    val key: String,
+    val target: String? = null,
+    val control: String? = null,
+    val labelKey: String? = null,
+    val label: String? = null,
+    val harnessKey: String? = null,
+    val harness: String? = null,
+    val allowEmpty: Boolean? = null,
+    val min: Int? = null,
+    val max: Int? = null,
+    val unit: String? = null,
+    val choices: List<ChatCardChoice>? = null,
+    val value: JsonElement? = null,
+    val applied: JsonElement? = null,
+) {
+    val slotKey: String
+        get() {
+            val t = target?.trim().orEmpty()
+            val k = key.trim()
+            return if (t.isEmpty()) k else "$t::$k"
+        }
+}
+
+@Serializable
+data class ChatCardAction(
+    val id: String,
+    val label: String,
+    val style: String? = null,
+    val kind: String? = null,
+)
+
+@Serializable
+data class ChatCard(
+    val id: String,
+    val kind: String? = null,
+    val badge: String? = null,
+    val title: String,
+    val description: String? = null,
+    val fields: List<ChatCardField>? = null,
+    val settings: List<ChatCardSetting>? = null,
+    val options: List<ChatCardOption>? = null,
+    val selectedOption: String? = null,
+    val actions: List<ChatCardAction>? = null,
+    val status: String,
+    val resolvedActionId: String? = null,
+    val resolvedLabel: String? = null,
+    val resultSummary: String? = null,
+    val errorText: String? = null,
+    val resolvedAt: String? = null,
+    val wakeOnResolve: Boolean? = null,
+    val continuePrompt: String? = null,
+)
+
+@Serializable
 data class ChatMessage(
     val id: String,
     val botId: String? = null,
@@ -289,6 +366,7 @@ data class ChatMessage(
     val text: String? = null,
     val media: List<MessageMedia>? = null,
     val stage: StageRef? = null,
+    val card: ChatCard? = null,
     val createdAt: String? = null,
     val tools: List<String>? = null,
     val durationMs: Double? = null,
@@ -1188,6 +1266,7 @@ data class HistorySearchResp(
 @Serializable data class TakeoversResp(val ok: Boolean? = null, val items: List<TakeoverRequest>? = null)
 @Serializable data class QuestionsResp(val ok: Boolean? = null, val items: List<PendingQuestion>? = null)
 @Serializable data class ApprovalsResp(val ok: Boolean? = null, val items: List<PendingApproval>? = null)
+@Serializable data class CardRespondResp(val message: ChatMessage? = null, val resultSummary: String? = null, val wokeBot: Boolean? = null)
 @Serializable data class RoutinesResp(val routines: List<RoutineItem>? = null)
 @Serializable data class RunsResp(val runs: List<RoutineRun>? = null)
 @Serializable data class TasksResp(val tasks: List<BotTask>? = null)

@@ -60,7 +60,7 @@ pebble/
 跨 Bot 调用自带 `hop <= 4` 防死循环保护，且双方的聊天时间线都会实时展示协作记录；你也可以在对话框里直接用 `/ask <bot> <消息>` 点名协作。
 
 <details>
-<summary><b>MCP 核心工具与全量 CLI：</b>10 个核心 MCP 原语 + 全量 <code>pebble</code> CLI 超集</summary>
+<summary><b>MCP 核心工具与全量 CLI：</b>11 个核心 MCP 原语 + 全量 <code>pebble</code> CLI 超集</summary>
 
 <table>
   <tr>
@@ -100,8 +100,12 @@ pebble/
     <td>在用户 Stage 侧栏提交标签页（<code>file</code>、<code>files</code>、<code>desktop</code>、<code>task</code>、<code>browser</code>、<code>artifact</code>、<code>mcp-app</code>）并在聊天中发送跳转卡片。</td>
   </tr>
   <tr>
+    <td><code>send_card</code></td>
+    <td>在聊天中发送持久化交互卡片，支持一键确认、单选或直接嵌入原生设置控件的设置建议卡（<code>kind="settings"</code> / <code>apply_settings</code> 覆盖所有非密钥设置项并预填推荐值，同时兼容 <code>set_desktop_worker</code>、<code>update_bot_model</code>、<code>set_default_models</code>）。</td>
+  </tr>
+  <tr>
     <td><code>desktop_task</code></td>
-    <td>将多步桌面 GUI 或可见浏览器任务委派给运行在可见桌面的隔离 computer-use worker。</td>
+    <td>将多步桌面 GUI 或可见浏览器任务委派给使用已配置 <code>desktopModel</code> 的隔离 computer-use worker（未配置时返回 <code>desktop_model_not_configured</code>）。</td>
   </tr>
   <tr>
     <td><code>request_takeover</code></td>
@@ -109,9 +113,9 @@ pebble/
   </tr>
 </table>
 
-<p><b>MCP 工具集与角色策略：</b>默认（<code>PEBBLE_MCP_TOOLSET=core</code>）在 <code>tools/list</code> 中仅暴露上述 10 个核心运行时原语；设置 <code>PEBBLE_MCP_TOOLSET=full</code>（或 <code>pebble mcp --toolset full</code>）可展开全部 31 个无条件工具（开启 <code>PEBBLE_COORDINATOR_CAN_APPROVE=1</code> 时为 32 个），补充 <code>forget_memory</code>、<code>node_exec</code>、<code>node_file</code>、<code>task_spawn</code>、<code>task_status</code>、<code>task_read</code>、<code>task_send</code>、<code>task_cancel</code>、<code>task_diff</code>、<code>task_land</code>、<code>task_rollback</code>、<code>task_update</code>、<code>ripple_start</code>、<code>ripple_status</code>、<code>ripple_add</code>、<code>ripple_post</code>、<code>ripple_read</code>、<code>ripple_model</code>、<code>ripple_land</code>、<code>ripple_retire</code>、<code>ripple_close</code> 以及条件暴露的 <code>task_approve</code>。在 <code>PEBBLE_MCP_ROLE=computer_use</code> 桌面执行角色下，MCP 与 CLI 均强制收敛为严格白名单（MCP 仅开放 <code>node_exec</code>、<code>node_file</code>、<code>request_takeover</code>；CLI 仅开放 <code>node exec</code>、<code>node file</code>、<code>desktop takeover</code>）。</p>
+<p><b>MCP 工具集与角色策略：</b>默认（<code>PEBBLE_MCP_TOOLSET=core</code>）在 <code>tools/list</code> 中仅暴露上述 11 个核心运行时原语；设置 <code>PEBBLE_MCP_TOOLSET=full</code>（或 <code>pebble mcp --toolset full</code>）可展开全部 32 个无条件工具（开启 <code>PEBBLE_COORDINATOR_CAN_APPROVE=1</code> 时为 33 个），补充 <code>forget_memory</code>、<code>node_exec</code>、<code>node_file</code>、<code>task_spawn</code>、<code>task_status</code>、<code>task_read</code>、<code>task_send</code>、<code>task_cancel</code>、<code>task_diff</code>、<code>task_land</code>、<code>task_rollback</code>、<code>task_update</code>、<code>ripple_start</code>、<code>ripple_status</code>、<code>ripple_add</code>、<code>ripple_post</code>、<code>ripple_read</code>、<code>ripple_model</code>、<code>ripple_land</code>、<code>ripple_retire</code>、<code>ripple_close</code> 以及条件暴露的 <code>task_approve</code>。在 <code>PEBBLE_MCP_ROLE=computer_use</code> 桌面执行角色下，MCP 与 CLI 均强制收敛为严格白名单（MCP 仅开放 <code>node_exec</code>、<code>node_file</code>、<code>request_takeover</code>；CLI 仅开放 <code>node exec</code>、<code>node file</code>、<code>desktop takeover</code>）。</p>
 
-<p><b>全量 <code>pebble</code> CLI 超集</b>（按参数、环境变量、<code>.pebble/context.json</code> 与兼容 MCP 配置自动识别当前 Bot 上下文，输出 JSON）：<code>pebble bot list|get|create|update|delete|message|send</code>、<code>pebble settings get|models|set</code>、<code>pebble session list|search|recall|rotate</code>、<code>pebble cache list|probe|cancel|delete</code>、<code>pebble memory search|list|get|save|forget|status|dream|reindex|embed</code>、<code>pebble stage open</code>、<code>pebble task list|get|spawn|read|send|cancel|approve|diff|rollback|land</code>、<code>pebble ripple start|list|status|add|post|read|model|land|retire|close</code>、<code>pebble routine list|create|upsert|update|delete|run</code>、<code>pebble node list|exec|file</code>、<code>pebble desktop focus|targets|task|takeover|setup|power</code>。</p>
+<p><b>全量 <code>pebble</code> CLI 超集</b>（按参数、环境变量、<code>.pebble/context.json</code> 与兼容 MCP 配置自动识别当前 Bot 上下文，输出 JSON）：<code>pebble bot list|get|create|update|delete|message|send</code>、<code>pebble settings get|models|set</code>、<code>pebble session list|search|recall|rotate</code>、<code>pebble cache list|probe|cancel|delete</code>、<code>pebble memory search|list|get|save|forget|status|dream|reindex|embed</code>、<code>pebble stage open</code>、<code>pebble card send</code>、<code>pebble task list|get|spawn|read|send|cancel|approve|diff|rollback|land</code>、<code>pebble ripple start|list|status|add|post|read|model|land|retire|close</code>、<code>pebble routine list|create|upsert|update|delete|run</code>、<code>pebble node list|exec|file</code>、<code>pebble desktop focus|targets|task|takeover|setup|power</code>。</p>
 
 <p>桌面与网页自动化直接复用 <code>agent-desktop</code> 与 <code>agent-browser</code> CLI（远端设备经 <code>pebble node exec</code> / <code>node_exec</code> 调用）：浏览器优先用 <code>agent-browser --auto-connect --pin-tab</code> 接管正在运行的 Chromium 标签页，连不上时按需回退到无头模式或 <code>--headed --profile ~/.pebble/browsers/&lt;bot-id&gt;</code>。</p>
 
@@ -299,8 +303,8 @@ macOS 桌面端采用「系统 `PATH` 优先、App 内置 `Contents/Resources/bi
 | `pebble chat [-config path] [bot]` | 在终端与指定 Bot 交互对话（支持 `/status`、`/reset`、`/bots`、`/mode`、`/project`、`/ask`、`/exit`） |
 | `pebble status [-config path]` | 查看所有已配置 Bot、工作区路径与持久化 Session 统计 |
 | `pebble connect [-listen addr] <link>` | 通过 Tailcat 链接将远端 `pebble` 映射到本地地址（默认 `127.0.0.1:3790`） |
-| `pebble mcp [--hub-url url] [--bot-id id] [--config path] [--toolset core\|full]` | 启动 stdio MCP 服务（默认暴露 10 个核心工具，`--toolset full` 或 `PEBBLE_MCP_TOOLSET=full` 暴露全量工具） |
-| `pebble <bot\|settings\|session\|cache\|memory\|stage\|task\|ripple\|worktree\|routine\|project\|node\|desktop> ...` | 对接运行中 Hub API 的全量 JSON CLI 超集（自动发现 `.pebble/context.json`、环境变量或工作区 MCP 配置） |
+| `pebble mcp [--hub-url url] [--bot-id id] [--config path] [--toolset core\|full]` | 启动 stdio MCP 服务（默认暴露 11 个核心工具，`--toolset full` 或 `PEBBLE_MCP_TOOLSET=full` 暴露全量工具） |
+| `pebble <bot\|settings\|session\|cache\|memory\|stage\|card\|task\|ripple\|worktree\|routine\|project\|node\|desktop> ...` | 对接运行中 Hub API 的全量 JSON CLI 超集（自动发现 `.pebble/context.json`、环境变量或工作区 MCP 配置） |
 
 ### HTTP / SSE API（默认仅监听 `127.0.0.1:3789`）
 

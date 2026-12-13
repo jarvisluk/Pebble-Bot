@@ -37,6 +37,79 @@ type StageRef struct {
 	CreatedAt   string         `json:"createdAt,omitempty"`
 }
 
+const (
+	ChatCardStatusPending   = "pending"
+	ChatCardStatusConfirmed = "confirmed"
+	ChatCardStatusDismissed = "dismissed"
+	ChatCardStatusFailed    = "failed"
+)
+
+type ChatCardField struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
+	Mono  bool   `json:"mono,omitempty"`
+}
+
+type ChatCardOption struct {
+	ID          string         `json:"id"`
+	Label       string         `json:"label"`
+	Description string         `json:"description,omitempty"`
+	Badge       string         `json:"badge,omitempty"`
+	Payload     map[string]any `json:"payload,omitempty"`
+}
+
+type ChatCardChoice struct {
+	Value    string `json:"value"`
+	LabelKey string `json:"labelKey,omitempty"`
+	Label    string `json:"label,omitempty"`
+}
+
+type ChatCardSetting struct {
+	Key        string           `json:"key"`
+	Target     string           `json:"target,omitempty"`
+	Control    string           `json:"control,omitempty"`
+	LabelKey   string           `json:"labelKey,omitempty"`
+	Label      string           `json:"label,omitempty"`
+	HarnessKey string           `json:"harnessKey,omitempty"`
+	Harness    string           `json:"harness,omitempty"`
+	AllowEmpty bool             `json:"allowEmpty,omitempty"`
+	Min        *int             `json:"min,omitempty"`
+	Max        *int             `json:"max,omitempty"`
+	Unit       string           `json:"unit,omitempty"`
+	Choices    []ChatCardChoice `json:"choices,omitempty"`
+	Value      any              `json:"value,omitempty"`
+	Applied    any              `json:"applied,omitempty"`
+}
+
+type ChatCardAction struct {
+	ID      string         `json:"id"`
+	Label   string         `json:"label"`
+	Style   string         `json:"style,omitempty"`
+	Kind    string         `json:"kind,omitempty"`
+	Payload map[string]any `json:"payload,omitempty"`
+}
+
+type ChatCard struct {
+	ID               string            `json:"id"`
+	Kind             string            `json:"kind,omitempty"`
+	Badge            string            `json:"badge,omitempty"`
+	Title            string            `json:"title"`
+	Description      string            `json:"description,omitempty"`
+	Fields           []ChatCardField   `json:"fields,omitempty"`
+	Settings         []ChatCardSetting `json:"settings,omitempty"`
+	Options          []ChatCardOption  `json:"options,omitempty"`
+	SelectedOption   string            `json:"selectedOption,omitempty"`
+	Actions          []ChatCardAction  `json:"actions,omitempty"`
+	Status           string            `json:"status"`
+	ResolvedActionID string            `json:"resolvedActionId,omitempty"`
+	ResolvedLabel    string            `json:"resolvedLabel,omitempty"`
+	ResultSummary    string            `json:"resultSummary,omitempty"`
+	ErrorText        string            `json:"errorText,omitempty"`
+	ResolvedAt       string            `json:"resolvedAt,omitempty"`
+	WakeOnResolve    bool              `json:"wakeOnResolve,omitempty"`
+	ContinuePrompt   string            `json:"continuePrompt,omitempty"`
+}
+
 type ChatMessage struct {
 	ID               string                 `json:"id"`
 	BotID            string                 `json:"botId"`
@@ -46,6 +119,7 @@ type ChatMessage struct {
 	Text             string                 `json:"text"`
 	Media            []MessageMedia         `json:"media,omitempty"`
 	Stage            *StageRef              `json:"stage,omitempty"`
+	Card             *ChatCard              `json:"card,omitempty"`
 	SessionID        string                 `json:"sessionId,omitempty"`
 	Turn             int                    `json:"turn,omitempty"`
 	Tools            []string               `json:"tools,omitempty"`

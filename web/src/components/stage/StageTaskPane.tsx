@@ -917,7 +917,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
       return;
     }
     stickToBottomRef.current = dist < 96;
-    setShowScrollBottom((prev) => (prev ? dist > 120 : dist > Math.max(200, sc.clientHeight * 0.5)));
+    setShowScrollBottom((prev) => (prev ? dist > 120 : dist > Math.min(360, Math.max(200, sc.clientHeight * 0.45))));
   }, []);
 
   const handleJumpToBottom = useCallback(() => {

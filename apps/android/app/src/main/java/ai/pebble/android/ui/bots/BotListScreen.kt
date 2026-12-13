@@ -32,7 +32,6 @@ import ai.pebble.android.ui.theme.pebbleTopAppBarColors
 import ai.pebble.android.ui.theme.scaledIconDp
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Badge
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -67,6 +66,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -1133,16 +1134,15 @@ private fun BotListRow(
                         }
                     }
                     if (unreadCount > 0) {
-                        Badge(
-                            containerColor = p.lilac,
-                            contentColor = p.lilacInk,
-                        ) {
-                            Text(
-                                text = "$unreadCount",
-                                fontSize = PebbleFont.caption,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
+                        val unreadDesc = store.t("unreadMessages")
+                        Box(
+                            modifier = Modifier
+                                .padding(end = 2.dp)
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(p.danger)
+                                .semantics { contentDescription = unreadDesc },
+                        )
                     }
                 }
             }

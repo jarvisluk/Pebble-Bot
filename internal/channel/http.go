@@ -252,6 +252,16 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 		sseReset:   make(chan struct{}),
 		startedAt:  time.Now().UTC(),
 	}
+	if h != nil {
+		h.SetUpdateConfigHook(func(patch update.ConfigPatch) error {
+			_, err := s.updateManager().UpdateConfig(patch)
+			return err
+		})
+		h.SetRemoteNodePriorityHook(func(nodeID string, tier *string, weight *int) error {
+			_, err := s.nodes().SetPriority(nodeID, tier, weight)
+			return err
+		})
+	}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /", s.handleIndex)
@@ -316,6 +326,8 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/questions/{id}/reply", s.handleQuestionReply)
 	mux.HandleFunc("GET /api/approvals", s.handleApprovals)
 	mux.HandleFunc("POST /api/approvals/{id}/reply", s.handleApprovalReply)
+	mux.HandleFunc("POST /api/bots/{id}/cards", s.handleBotCardCreate)
+	mux.HandleFunc("POST /api/cards/{id}/respond", s.handleCardRespond)
 	mux.HandleFunc("GET /api/routines", s.handleListAllRoutines)
 	mux.HandleFunc("GET /api/bots/{id}/routines", s.handleListRoutines)
 	mux.HandleFunc("POST /api/bots/{id}/routines", s.handleCreateRoutineWithMeta)

@@ -115,7 +115,7 @@ func TestUnifiedPolicyAllowlistAndCoordinatorApprove(t *testing.T) {
 		CapNodeList,
 		CapProjectRead, CapProjectSync, CapProjectRegister, CapProjectAdmin,
 		CapDesktopRead, CapDesktopTask, CapDesktopAdmin,
-		CapStageOpen, CapUpdate,
+		CapStageOpen, CapCardSend, CapUpdate,
 	}
 	for _, cap := range blocked {
 		if err := cu.Check(cap, string(cap)); err == nil {
@@ -172,6 +172,14 @@ func TestTypedClientRequestsAndDefenseInDepth(t *testing.T) {
 			gotStageBody = map[string]any{}
 			_ = json.NewDecoder(r.Body).Decode(&gotStageBody)
 			_, _ = w.Write([]byte(`{"ok":true,"kind":"file"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/bots/assistant/cards":
+			gotCardBody := map[string]any{}
+			_ = json.NewDecoder(r.Body).Decode(&gotCardBody)
+			if gotCardBody["title"] != "Pick model" {
+				http.Error(w, `{"error":"bad title"}`, http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{"card":{"id":"card_1","title":"Pick model","status":"pending"}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/desktop/takeover/request":
 			gotTakeoverBody = map[string]any{}
 			_ = json.NewDecoder(r.Body).Decode(&gotTakeoverBody)
@@ -229,6 +237,13 @@ func TestTypedClientRequestsAndDefenseInDepth(t *testing.T) {
 		t.Fatalf("unexpected OpenStage payload: %#v", gotStageBody)
 	}
 
+	if cardRaw, err := client.SendCard(context.Background(), SendCardRequest{
+		Kind:  "config",
+		Title: "Pick model",
+	}); err != nil || !strings.Contains(string(cardRaw), `"card_1"`) {
+		t.Fatalf("SendCard failed: raw=%s err=%v", string(cardRaw), err)
+	}
+
 	if _, err := client.DesktopTakeover(context.Background(), DesktopTakeoverRequest{
 		Reason:     "scan QR",
 		NodeID:     "local",
@@ -267,6 +282,9 @@ func TestTypedClientRequestsAndDefenseInDepth(t *testing.T) {
 	})
 	if _, err := cuClient.OpenStage(context.Background(), StageOpenRequest{Kind: "files"}); err == nil {
 		t.Fatalf("expected computer_use to reject OpenStage")
+	}
+	if _, err := cuClient.SendCard(context.Background(), SendCardRequest{Title: "No"}); err == nil {
+		t.Fatalf("expected computer_use to reject SendCard")
 	}
 	if _, err := cuClient.MessageBot(context.Background(), BotMessageRequest{BotID: "worker", Message: "hi"}); err == nil {
 		t.Fatalf("expected computer_use to reject MessageBot")

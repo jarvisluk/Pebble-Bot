@@ -185,6 +185,7 @@ func TestPerBotDesktopBindingOfflineProtectionAndConcurrency(t *testing.T) {
 		StateFile:      filepath.Join(tmp, "sessions.json"),
 		MessagesDir:    filepath.Join(tmp, "messages"),
 		DesktopHarness: "desktest",
+		DesktopModel:   "desk-fast",
 		Bots: []config.BotConfig{
 			{ID: "bot-a", Name: "Bot A", Workspace: filepath.Join(tmp, "workspaces", "bot-a"), Harness: "desktest", DesktopTarget: "node-a"},
 			{ID: "bot-b", Name: "Bot B", Workspace: filepath.Join(tmp, "workspaces", "bot-b"), Harness: "desktest", DesktopTarget: "node-b"},

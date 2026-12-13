@@ -457,6 +457,24 @@ fun MessageBubble(
                 }
             }
         }
+        "card" -> {
+            val card = msg.card
+            if (card != null) {
+                val targetBotId = msg.botId?.takeIf { it.isNotBlank() } ?: botId
+                Row(
+                    modifier = modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Start,
+                ) {
+                    ActionCardView(
+                        store = store,
+                        card = card,
+                        botId = targetBotId,
+                        inSidebar = inSidebar,
+                        modifier = Modifier.testTag("chat.message.card"),
+                    )
+                }
+            }
+        }
         "context_rotation" -> {
             if (!store.showContextStatsInChatFor(botId) && msg.rotation?.reason != "auto_compact") return
             ContextRotationDivider(

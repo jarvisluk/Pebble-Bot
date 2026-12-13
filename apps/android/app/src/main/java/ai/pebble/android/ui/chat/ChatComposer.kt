@@ -522,9 +522,7 @@ internal fun BoxScope.ChatComposer(
                 color = floatBg,
                 shape = PebbleDimens.composerShape,
                 shadowElevation = if (inDesktopSidebar) 0.dp else 3.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(0.5.dp, p.s2, PebbleDimens.composerShape),
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
                     modifier = Modifier

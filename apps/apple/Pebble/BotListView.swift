@@ -267,7 +267,7 @@ struct BotListView: View {
                     } label: {
                         Label(hub.t(isUnread ? "markRead" : "markUnread"), systemImage: isUnread ? "envelope.open" : "envelope.badge")
                     }
-                    .tint(p.lilacInk)
+                    .tint(p.danger)
                 }
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                     if hub.bots.count > 1 {
@@ -526,11 +526,12 @@ struct BotListView: View {
                 updateBannerButtons(latest)
             }
             VStack(alignment: .leading, spacing: 8) {
-                msg.fixedSize(horizontal: false, vertical: true)
+                msg.lineLimit(3)
                 FlowLayout(spacing: 8) {
                     updateBannerButtons(latest)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, 2)
     }
@@ -784,6 +785,9 @@ struct BotRow: View {
                 return (hub.t("rtBannerErrors", ["n": bot.failingRoutineCount]), p.danger)
             }
             if let m = lastMsg {
+                if m.role == "card", let card = m.card {
+                    return ("\(hub.t("cardPreviewPrefix"))\(card.title)".trimmingCharacters(in: .whitespacesAndNewlines), p.text2)
+                }
                 if m.role == "stage", let st = m.stage {
                     let lbl = (st.title ?? st.path ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                     return (lbl.isEmpty ? st.kind : lbl, p.text2)
@@ -833,10 +837,11 @@ struct BotRow: View {
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                     Spacer(minLength: 4)
                     if unread > 0 {
-                        Text(unread > 99 ? "99+" : "\(unread)")
-                            .font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.lilacInk)
-                            .padding(.horizontal, 6).frame(minWidth: 20, minHeight: 18)
-                            .background(p.lilac, in: Capsule())
+                        Circle()
+                            .fill(p.danger)
+                            .frame(width: 8, height: 8)
+                            .padding(.trailing, 2)
+                            .accessibilityLabel(hub.t("unreadMessages"))
                     }
                 }
             }

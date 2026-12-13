@@ -98,7 +98,8 @@ struct Palette {
 
     func bot(_ id: String, _ index: Int, custom: String? = nil) -> (accent: Color, text: Color, soft: Color) {
         let hex = botColorHex(id, index, custom: custom)
-        return (Color(hex: hex), contrastText(hex), Color(hex: dark ? "#2a2a2a" : mixHex(hex, "#ffffff", 0.14)))
+        let softHex = dark ? mixHex(hex, "#141416", 0.34) : mixHex(hex, "#ffffff", 0.24)
+        return (Color(hex: hex), contrastText(hex), Color(hex: softHex))
     }
 
     func botCollab(_ id: String, _ index: Int, custom: String? = nil) -> (bg: Color, ink: Color) {

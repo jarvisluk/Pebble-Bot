@@ -143,12 +143,28 @@ enum ChatSearchLogic {
         case far
     }
 
-    static let nearBottomThreshold: Double = 160
+    static let nearBottomThreshold: Double = 120
+
+    static func farThreshold(viewport: Double) -> Double {
+        min(360, max(200, viewport * 0.45))
+    }
 
     static func scrollZone(distance: Double, viewport: Double) -> ScrollZone {
         if distance < nearBottomThreshold { return .nearBottom }
-        if distance > max(240, viewport * 0.8) { return .far }
+        if distance > farThreshold(viewport: viewport) { return .far }
         return .middle
+    }
+
+    static func isPureContentGrowth(
+        prevHeightBucket: Int,
+        nextHeightBucket: Int,
+        prevOffsetBucket: Int,
+        nextOffsetBucket: Int,
+        userScrolling: Bool
+    ) -> Bool {
+        let heightGrew = nextHeightBucket > prevHeightBucket
+        let offsetMovedUp = nextOffsetBucket < prevOffsetBucket
+        return heightGrew && !userScrolling && !offsetMovedUp
     }
 
     static func nextAwayFromBottom(current: Bool, zone: ScrollZone) -> Bool {
@@ -159,7 +175,6 @@ enum ChatSearchLogic {
         }
     }
 
-    /// Whether the scroll position counts as "away from the latest message" (about one screen up).
     static func isAwayFromBottom(distance: Double, viewport: Double) -> Bool {
         scrollZone(distance: distance, viewport: viewport) == .far
     }

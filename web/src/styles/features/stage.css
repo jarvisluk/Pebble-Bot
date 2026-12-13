@@ -24,7 +24,7 @@
 .item .pv.empty { color: var(--mute); }
 .item .pv.run span { color: var(--busy-ink); }
 .item .pv.err span { color: var(--danger); }
-.badge { flex: none; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--lilac); color: var(--lilac-ink); font-size: var(--fs-xs); font-weight: 700; line-height: 18px; text-align: center; font-style: normal; }
+.unread-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); margin-right: 2px; }
 .none { color: var(--mute); font-size: var(--fs-sm); padding: 12px 10px; }
 
 .snav-group { padding: 12px 12px 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--mute); letter-spacing: 0.02em; }
@@ -136,7 +136,7 @@
 .desk-chat-pane .scroll { scroll-padding-bottom: calc(var(--composer-h, 84px) + 12px); }
 .desk-chat-pane .thread { padding: 12px 12px calc(var(--composer-h, 84px) + 12px); }
 .desk-chat-pane .composer-wrap { --composer-fade: var(--card); padding: 24px 12px 12px; }
-.desk-chat-pane .composer { padding: 8px 8px 8px 12px; }
+.desk-chat-pane .composer { padding: 8px 8px 8px 12px; background: var(--s1); box-shadow: none; }
 .desk-chat-pane .hello { padding: 24px 16px; }
 .d-tl-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .d-status-btn { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--stage-text); white-space: nowrap; }
