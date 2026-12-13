@@ -5,6 +5,7 @@ import type {
   ChatMessage,
   PendingApproval,
   PendingQuestion,
+  PendingSecretRequest,
   ResolvedLang,
   Ripple,
   SettingsTab,
@@ -45,6 +46,7 @@ interface SidebarProps {
   takeovers: TakeoverRequest[];
   approvals: PendingApproval[];
   questions: PendingQuestion[];
+  secrets: PendingSecretRequest[];
   filter: string;
   lang: ResolvedLang;
   connecting?: boolean;
@@ -89,6 +91,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   takeovers,
   approvals,
   questions,
+  secrets,
   filter,
   lang,
   connecting = false,
@@ -271,12 +274,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
               const tool = toolUse[b.id] || b.liveTurn?.lastTool || '';
               const hasTakeover = takeovers.some((item) => item.botId === b.id);
               const hasApproval = approvals.some((item) => item.botId === b.id);
+              const hasSecret = secrets.some((item) => item.botId === b.id);
               const hasQuestion = questions.some((item) => item.botId === b.id);
               let previewNode: React.ReactNode;
               if (hasTakeover) {
                 previewNode = (
                   <div className="pv run">
                     <span>{t('takeoverWaitingBadge')}</span>
+                    {unreadDot}
+                  </div>
+                );
+              } else if (hasSecret) {
+                previewNode = (
+                  <div className="pv run">
+                    <span>{t('secretWaitingBadge')}</span>
                     {unreadDot}
                   </div>
                 );

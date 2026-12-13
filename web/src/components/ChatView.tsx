@@ -10,9 +10,11 @@ import type {
   PendingApproval,
   PendingAttachment,
   PendingQuestion,
+  PendingSecretRequest,
   PermissionMode,
   ResolvedLang,
   Ripple,
+  SecretRespondPayload,
   SettingsData,
   StageRef,
   TakeoverRequest,
@@ -73,6 +75,7 @@ interface ChatViewProps {
   activeDeskTarget?: ActiveDesktopTarget;
   approvals: PendingApproval[];
   questions: PendingQuestion[];
+  secrets: PendingSecretRequest[];
   settings?: SettingsData | null;
   harnesses?: HarnessInfo[];
   models?: Record<string, string[]>;
@@ -109,6 +112,7 @@ interface ChatViewProps {
     values?: Record<string, unknown>
   ) => Promise<void>;
   onReplyQuestion: (id: string, answers: Record<string, unknown>, cancelled: boolean) => Promise<void>;
+  onRespondSecret: (id: string, payload: SecretRespondPayload) => Promise<void>;
   onChangePermissionMode?: (botId: string, mode: PermissionMode) => Promise<void>;
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
   onUpdateBotRuntime?: (botId: string, patch: BotRuntimePatch) => Promise<boolean>;
@@ -144,6 +148,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   activeDeskTarget,
   approvals,
   questions,
+  secrets,
   settings,
   harnesses,
   models,
@@ -170,6 +175,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onReplyApproval,
   onRespondCard,
   onReplyQuestion,
+  onRespondSecret,
   onChangePermissionMode,
   onLoadModels,
   onUpdateBotRuntime,
@@ -578,6 +584,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     messages,
     approvals.length,
     questions.length,
+    secrets.length,
     activeBot?.id,
     activeBot?.busy,
     activeBot?.compacting,
@@ -910,6 +917,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             seenIds={seenIds}
             approvals={approvals}
             questions={questions}
+            secrets={secrets}
             showContextStats={effectiveShowContextStats}
             liveTurn={liveTurn}
             canUseTerminal={canUseTerminal}
@@ -924,6 +932,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onReplyApproval={onReplyApproval}
             onRespondCard={onRespondCard}
             onReplyQuestion={onReplyQuestion}
+            onRespondSecret={onRespondSecret}
             settings={settings}
             harnesses={harnesses}
             models={models}

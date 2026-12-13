@@ -10,6 +10,7 @@ import type {
   NodeInfo,
   PendingApproval,
   PendingQuestion,
+  PendingSecretRequest,
   Ripple,
   ServerInfo,
   SettingsData,
@@ -67,6 +68,7 @@ export interface UseHubDataOpts {
   setTakeovers: React.Dispatch<React.SetStateAction<TakeoverRequest[]>>;
   setApprovals: React.Dispatch<React.SetStateAction<PendingApproval[]>>;
   setQuestions: React.Dispatch<React.SetStateAction<PendingQuestion[]>>;
+  setSecrets: React.Dispatch<React.SetStateAction<PendingSecretRequest[]>>;
   setServerInfo: React.Dispatch<React.SetStateAction<ServerInfo | null>>;
   setActiveDeskTarget: React.Dispatch<React.SetStateAction<ActiveDesktopTarget>>;
   setDeskTarget: React.Dispatch<React.SetStateAction<string>>;
@@ -113,6 +115,7 @@ export function useHubData(opts: UseHubDataOpts) {
     setTakeovers,
     setApprovals,
     setQuestions,
+    setSecrets,
     setServerInfo,
     setActiveDeskTarget,
     setDeskTarget,
@@ -764,6 +767,13 @@ export function useHubData(opts: UseHubDataOpts) {
     } catch {}
   }, []);
 
+  const refreshSecrets = useCallback(async () => {
+    try {
+      const d = await api<{ items?: PendingSecretRequest[] }>('/api/secrets');
+      setSecrets(d.items || []);
+    } catch {}
+  }, []);
+
   const removeBotLocally = useCallback(
     (id: string) => {
       const remaining = (botsRef?.current || []).filter((b) => b.id !== id);
@@ -904,6 +914,7 @@ export function useHubData(opts: UseHubDataOpts) {
     selectDesktopTarget,
     refreshQuestions,
     refreshApprovals,
+    refreshSecrets,
     removeBotLocally,
   };
 }

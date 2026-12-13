@@ -6,8 +6,10 @@ import type {
   HarnessInfo,
   PendingApproval,
   PendingQuestion,
+  PendingSecretRequest,
   ResolvedLang,
   Ripple,
+  SecretRespondPayload,
   SettingsData,
   StageRef,
 } from '../../types';
@@ -27,6 +29,7 @@ import { ApprovalCard } from '../ApprovalCard';
 import { ActionCard } from '../ActionCard';
 import { BotAvatar } from '../BotAvatar';
 import { QuestionCard } from '../QuestionCard';
+import { SecretRequestCard } from '../SecretRequestCard';
 import { StageJumpCard } from '../stage/StageJumpCard';
 import { isSubBotLive, taskStatusTone } from '../../lib/tasks';
 import { ChatErrorCard } from './ChatErrorCard';
@@ -59,6 +62,7 @@ interface ChatMessageListProps {
   seenIds: Set<string>;
   approvals: PendingApproval[];
   questions: PendingQuestion[];
+  secrets: PendingSecretRequest[];
   showContextStats?: boolean;
   liveTurn?: LiveTurnState;
   canUseTerminal?: boolean;
@@ -83,6 +87,7 @@ interface ChatMessageListProps {
     values?: Record<string, unknown>
   ) => Promise<void>;
   onReplyQuestion: (id: string, answers: Record<string, unknown>, cancelled: boolean) => Promise<void>;
+  onRespondSecret: (id: string, payload: SecretRespondPayload) => Promise<void>;
   settings?: SettingsData | null;
   harnesses?: HarnessInfo[];
   models?: Record<string, string[]>;
@@ -107,6 +112,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   seenIds,
   approvals,
   questions,
+  secrets,
   showContextStats = false,
   liveTurn,
   canUseTerminal = false,
@@ -121,6 +127,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   onReplyApproval,
   onRespondCard,
   onReplyQuestion,
+  onRespondSecret,
   settings,
   harnesses,
   models,
@@ -943,6 +950,17 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
             ))}
             {questions.map((q) => (
               <QuestionCard key={q.id} question={q} lang={lang} onReply={onReplyQuestion} />
+            ))}
+            {secrets.map((sec) => (
+              <SecretRequestCard
+                key={sec.id}
+                request={sec}
+                bots={bots}
+                lang={lang}
+                showTaskOrigin
+                onInspectTask={onInspectTask}
+                onRespond={onRespondSecret}
+              />
             ))}
           </>
         )}

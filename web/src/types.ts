@@ -1070,6 +1070,59 @@ export interface PendingQuestion {
   createdAt: string;
 }
 
+export interface SecretFieldSpec {
+  name: string;
+  label: string;
+  kind?: 'username' | 'email' | 'password' | 'otp' | 'token' | 'text' | string;
+  secret: boolean;
+  placeholder?: string;
+  required: boolean;
+}
+
+export interface SecretProviderMatch {
+  provider: string;
+  itemId: string;
+  title: string;
+  username?: string;
+  vault?: string;
+}
+
+export interface PendingSecretRequest {
+  id: string;
+  botId: string;
+  botName?: string;
+  taskId?: string;
+  taskAlias?: string;
+  taskTitle?: string;
+  rippleId?: string;
+  nodeId?: string;
+  nodeName?: string;
+  label: string;
+  reason?: string;
+  preset?: 'website_login' | 'terminal_secret' | 'otp' | 'api_token' | string;
+  delivery: 'file' | 'secretRef' | string;
+  url?: string;
+  host?: string;
+  placeholder?: string;
+  multiline?: boolean;
+  fields?: SecretFieldSpec[];
+  canTakeover?: boolean;
+  providerMatches?: SecretProviderMatch[];
+  ttlSec?: number;
+  timeoutSec?: number;
+  expiresAt?: string;
+  createdAt: string;
+}
+
+export interface SecretRespondPayload {
+  action: 'submit' | 'decline' | 'takeover' | 'provider';
+  value?: string;
+  values?: Record<string, string>;
+  provider?: string;
+  itemId?: string;
+  note?: string;
+}
+
 export type BotTaskKind = 'worker' | 'routine' | 'desktop';
 export type BotTaskStatus =
   | 'queued'
@@ -1078,6 +1131,7 @@ export type BotTaskStatus =
   | 'paused_quota'
   | 'waiting_approval'
   | 'waiting_question'
+  | 'waiting_secret'
   | 'waiting_takeover'
   | 'completed'
   | 'failed'

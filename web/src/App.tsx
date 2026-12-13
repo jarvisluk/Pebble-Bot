@@ -13,6 +13,7 @@ import type {
   NodeInfo,
   PendingApproval,
   PendingQuestion,
+  PendingSecretRequest,
   ResolvedLang,
   Ripple,
   ScreenState,
@@ -130,6 +131,7 @@ export default function App() {
   const [takeovers, setTakeovers] = useState<TakeoverRequest[]>([]);
   const [approvals, setApprovals] = useState<PendingApproval[]>([]);
   const [questions, setQuestions] = useState<PendingQuestion[]>([]);
+  const [secrets, setSecrets] = useState<PendingSecretRequest[]>([]);
   const [liveScreen, setLiveScreen] = useState<ScreenState | null>(null);
   const [screenSeq, setScreenSeq] = useState(0);
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
@@ -500,6 +502,7 @@ export default function App() {
     selectDesktopTarget,
     refreshQuestions,
     refreshApprovals,
+    refreshSecrets,
     removeBotLocally,
   } = useHubData({
     t,
@@ -540,6 +543,7 @@ export default function App() {
     setTakeovers,
     setApprovals,
     setQuestions,
+    setSecrets,
     setServerInfo,
     setActiveDeskTarget,
     setDeskTarget,
@@ -556,6 +560,7 @@ export default function App() {
     handleUpdateBotRuntime,
     handleChangePermissionMode,
     handleReplyQuestion,
+    handleRespondSecret,
     handleSendMessage,
     handleInterrupt,
   } = useHubActions({
@@ -578,6 +583,7 @@ export default function App() {
     loadSettings,
     refreshApprovals,
     refreshQuestions,
+    refreshSecrets,
     setActiveBotId,
     setUnreadMap,
     setView,
@@ -587,6 +593,7 @@ export default function App() {
     setApprovals,
     setBots,
     setQuestions,
+    setSecrets,
     setMsgsMap,
   });
 
@@ -789,6 +796,7 @@ export default function App() {
     refreshActiveDesktopTarget,
     refreshApprovals,
     refreshQuestions,
+    refreshSecrets,
     refreshUpdateStatus,
     removeBotLocally,
     applyActiveDesktopTarget,
@@ -818,6 +826,7 @@ export default function App() {
     setTakeovers,
     setQuestions,
     setApprovals,
+    setSecrets,
     setRoutineRefreshSeq,
     setClusterRefreshSeq,
     setProjectRefreshSeq,
@@ -1299,6 +1308,7 @@ export default function App() {
           takeovers={takeovers}
           approvals={approvals}
           questions={questions}
+          secrets={secrets}
           filter={filter}
           lang={lang}
           connecting={!bootReady && !loginOpen}
@@ -1433,6 +1443,7 @@ export default function App() {
             activeDeskTarget={activeDeskTarget}
             approvals={activeBotId ? approvals.filter((a) => a.botId === activeBotId) : []}
             questions={activeBotId ? questions.filter((q) => q.botId === activeBotId) : []}
+            secrets={activeBotId ? secrets.filter((s) => s.botId === activeBotId) : []}
             settings={settings}
             harnesses={settings?.harnesses}
             models={modelsMap}
@@ -1451,6 +1462,7 @@ export default function App() {
             onReplyApproval={handleReplyApproval}
             onRespondCard={handleRespondCard}
             onReplyQuestion={handleReplyQuestion}
+            onRespondSecret={handleRespondSecret}
             onChangePermissionMode={handleChangePermissionMode}
             onLoadModels={loadModels}
             onUpdateBotRuntime={handleUpdateBotRuntime}
@@ -1624,6 +1636,7 @@ export default function App() {
         takeovers={takeovers}
         approvals={approvals}
         questions={questions}
+        secrets={secrets}
         settings={settings}
         harnesses={settings?.harnesses}
         models={modelsMap}
@@ -1724,6 +1737,7 @@ export default function App() {
         handleReplyApproval={handleReplyApproval}
         handleRespondCard={handleRespondCard}
         handleReplyQuestion={handleReplyQuestion}
+        handleRespondSecret={handleRespondSecret}
         handleChangePermissionMode={handleChangePermissionMode}
         onLoadModels={loadModels}
         handleUpdateBotRuntime={handleUpdateBotRuntime}
@@ -1809,6 +1823,7 @@ export default function App() {
           void refreshActiveDesktopTarget();
           void refreshApprovals();
           void refreshQuestions();
+          void refreshSecrets();
           void refreshUpdateStatus();
           loadSettings()
             .then((s) => maybeAutoOpenUnbox(s))

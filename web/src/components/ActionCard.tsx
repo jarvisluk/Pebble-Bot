@@ -104,6 +104,30 @@ export const ActionCard: React.FC<ActionCardProps> = ({
     }
   };
 
+  if (card.kind === 'secret_receipt') {
+    const statusKey =
+      card.resolvedActionId === 'saved'
+        ? 'secretReceiptSaved'
+        : card.resolvedActionId === 'declined'
+          ? 'secretReceiptDeclined'
+          : card.resolvedActionId === 'takeover_requested'
+            ? 'secretReceiptTakeover'
+            : card.resolvedActionId === 'timed_out'
+              ? 'secretReceiptTimedOut'
+              : 'secretReceiptCancelled';
+    const dotClass = card.resolvedActionId === 'saved' ? 'confirmed' : 'dismissed';
+    return (
+      <div className="ac-card is-terminal sc-receipt" role="region" aria-label={card.title}>
+        <div className="ac-term-hd">
+          <span className={`ac-dot ${dotClass}`} aria-hidden="true" />
+          <span className="ac-term-title">{card.title}</span>
+          {card.badge ? <span className="sc-receipt-badge">{card.badge}</span> : null}
+          <span className={`ac-term-status ${dotClass}`}>{t(statusKey)}</span>
+        </div>
+      </div>
+    );
+  }
+
   if (isTerminal) {
     const settingsDetail =
       card.status === 'confirmed' && settingsItems.length > 0

@@ -6,7 +6,9 @@ import type {
   ChatMessage,
   PendingApproval,
   PendingQuestion,
+  PendingSecretRequest,
   PermissionMode,
+  SecretRespondPayload,
   TakeoverRequest,
 } from '../types';
 import { api } from '../lib/api';
@@ -31,6 +33,7 @@ export interface UseHubActionsOpts {
   loadSettings?: () => Promise<unknown>;
   refreshApprovals: () => Promise<void>;
   refreshQuestions: () => Promise<void>;
+  refreshSecrets: () => Promise<void>;
   setActiveBotId: React.Dispatch<React.SetStateAction<string | null>>;
   setUnreadMap: React.Dispatch<React.SetStateAction<Record<string, number>>>;
   setView: React.Dispatch<React.SetStateAction<'chat' | 'settings'>>;
@@ -40,6 +43,7 @@ export interface UseHubActionsOpts {
   setApprovals: React.Dispatch<React.SetStateAction<PendingApproval[]>>;
   setBots: React.Dispatch<React.SetStateAction<BotStatus[]>>;
   setQuestions: React.Dispatch<React.SetStateAction<PendingQuestion[]>>;
+  setSecrets: React.Dispatch<React.SetStateAction<PendingSecretRequest[]>>;
   setMsgsMap: React.Dispatch<React.SetStateAction<Record<string, ChatMessage[]>>>;
 }
 
@@ -64,6 +68,7 @@ export function useHubActions(opts: UseHubActionsOpts) {
     loadSettings,
     refreshApprovals,
     refreshQuestions,
+    refreshSecrets,
     setActiveBotId,
     setUnreadMap,
     setView,
@@ -73,6 +78,7 @@ export function useHubActions(opts: UseHubActionsOpts) {
     setApprovals,
     setBots,
     setQuestions,
+    setSecrets,
     setMsgsMap,
   } = opts;
 
@@ -236,6 +242,22 @@ export function useHubActions(opts: UseHubActionsOpts) {
     }
   };
 
+  const handleRespondSecret = async (id: string, payload: SecretRespondPayload) => {
+    try {
+      const res = await api<{ items?: PendingSecretRequest[] }>(
+        `/api/secrets/${encodeURIComponent(id)}/respond`,
+        {
+          method: 'POST',
+          body: payload,
+        }
+      );
+      setSecrets(res.items || []);
+    } catch (e) {
+      await refreshSecrets();
+      throw e;
+    }
+  };
+
   const handleSendMessage = useCallback(
     async (text: string, mediaIds?: string[], mode?: 'steer' | 'queue'): Promise<boolean> => {
       if (!activeBotId) return false;
@@ -318,6 +340,7 @@ export function useHubActions(opts: UseHubActionsOpts) {
     handleUpdateBotRuntime,
     handleChangePermissionMode,
     handleReplyQuestion,
+    handleRespondSecret,
     handleSendMessage,
     handleInterrupt,
   };

@@ -10,10 +10,12 @@ import type {
   NodeInfo,
   PendingApproval,
   PendingQuestion,
+  PendingSecretRequest,
   PermissionMode,
   ResolvedLang,
   Ripple,
   ScreenState,
+  SecretRespondPayload,
   SettingsData,
   StageRef,
   StageTab,
@@ -77,6 +79,7 @@ interface StageShellProps {
   takeovers: TakeoverRequest[];
   approvals: PendingApproval[];
   questions: PendingQuestion[];
+  secrets: PendingSecretRequest[];
   settings?: SettingsData | null;
   harnesses?: HarnessInfo[];
   models?: Record<string, string[]>;
@@ -132,6 +135,7 @@ interface StageShellProps {
     values?: Record<string, unknown>
   ) => Promise<void>;
   handleReplyQuestion: (id: string, answers: Record<string, unknown>, cancelled: boolean) => Promise<void>;
+  handleRespondSecret: (id: string, payload: SecretRespondPayload) => Promise<void>;
   handleChangePermissionMode: (botId: string, mode: PermissionMode) => Promise<void>;
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
   handleUpdateBotRuntime?: (botId: string, patch: BotRuntimePatch) => Promise<boolean>;
@@ -171,6 +175,7 @@ export const StageShell: React.FC<StageShellProps> = ({
   takeovers,
   approvals,
   questions,
+  secrets,
   settings,
   harnesses,
   models,
@@ -216,6 +221,7 @@ export const StageShell: React.FC<StageShellProps> = ({
   handleReplyApproval,
   handleRespondCard,
   handleReplyQuestion,
+  handleRespondSecret,
   handleChangePermissionMode,
   onLoadModels,
   handleUpdateBotRuntime,
@@ -423,6 +429,7 @@ export const StageShell: React.FC<StageShellProps> = ({
             takeovers={takeovers}
             approvals={activeBotId ? approvals.filter((a) => a.botId === activeBotId) : []}
             questions={activeBotId ? questions.filter((q) => q.botId === activeBotId) : []}
+            secrets={activeBotId ? secrets.filter((s) => s.botId === activeBotId) : []}
             settings={settings}
             harnesses={harnesses}
             models={models}
@@ -443,6 +450,7 @@ export const StageShell: React.FC<StageShellProps> = ({
             onReplyApproval={handleReplyApproval}
             onRespondCard={handleRespondCard}
             onReplyQuestion={handleReplyQuestion}
+            onRespondSecret={handleRespondSecret}
             onChangePermissionMode={handleChangePermissionMode}
             onLoadModels={onLoadModels}
             onUpdateBotRuntime={handleUpdateBotRuntime}
@@ -632,6 +640,7 @@ export const StageShell: React.FC<StageShellProps> = ({
                   taskRefreshSeq={taskEventSeqMap[activeTaskId] || 0}
                   approvals={approvals}
                   questions={questions}
+                  secrets={secrets}
                   takeovers={takeovers}
                   canUseTerminal={canUseTerminal}
                   lang={lang}
@@ -649,6 +658,7 @@ export const StageShell: React.FC<StageShellProps> = ({
                   onLoadModels={onLoadModels}
                   onReplyApproval={handleReplyApproval}
                   onReplyQuestion={handleReplyQuestion}
+                  onRespondSecret={handleRespondSecret}
                   onResolveTakeover={handleResolveTakeover}
                   onOpenDesktopTarget={(target) => {
                     const resolved = target || 'local';
