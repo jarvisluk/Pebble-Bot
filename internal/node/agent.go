@@ -569,7 +569,7 @@ func (a *Agent) loop(ctx context.Context, done chan struct{}) {
 			return
 		}
 		if statusCode == http.StatusUnauthorized {
-			a.setState("waiting_auth", false, "Waiting to sign in to primary host")
+			a.setState("waiting_auth", false, "Waiting to sign in to remote peer")
 			select {
 			case <-time.After(2 * time.Second):
 			case <-a.wakeCh:
@@ -610,7 +610,7 @@ func (a *Agent) runPollLoop(ctx context.Context) {
 		}
 		if err != nil {
 			if statusCode == http.StatusUnauthorized {
-				a.setState("waiting_auth", false, "Waiting to sign in to primary host")
+				a.setState("waiting_auth", false, "Waiting to sign in to remote peer")
 				wait := 2 * time.Second
 				select {
 				case <-time.After(wait):

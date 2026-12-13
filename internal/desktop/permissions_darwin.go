@@ -156,7 +156,7 @@ func platformPermissions(_ context.Context) []PermissionItem {
 		{
 			ID:              "screen_recording",
 			Name:            "Screen Recording",
-			Description:     "Capture the host desktop screen for live remote desktop preview.",
+			Description:     "Capture this device's desktop screen for live remote desktop preview.",
 			Status:          sr,
 			CanPrompt:       true,
 			CanOpenSettings: true,

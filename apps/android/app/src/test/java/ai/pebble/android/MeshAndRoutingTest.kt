@@ -317,7 +317,7 @@ class MeshAndRoutingTest {
             assertFalse(localDirect.isRemote)
             assertEquals("Direct (Local)", localDirect.badgeText)
             assertEquals("Direct (Local)", localDirect.summary)
-            assertEquals("Local Host", localDirect.agentHostLabel)
+            assertEquals("This Device", localDirect.agentHostLabel)
 
             val remoteDirect = formatTaskRouting(
                 TaskPlacementView(mode = "remote_same_peer", agentHostId = "linux-dev", targetDeviceId = "linux-dev"),

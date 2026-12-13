@@ -164,7 +164,7 @@ func synthesizePermissionsFromStatus(target string, st desktop.HostStatus, fallb
 		items = append(items, desktop.PermissionItem{
 			ID:              "screen_recording",
 			Name:            "Screen Recording",
-			Description:     "Capture the host desktop screen for live remote desktop preview.",
+			Description:     "Capture this device's desktop screen for live remote desktop preview.",
 			Status:          sr,
 			CanOpenSettings: plat == "darwin",
 		})
