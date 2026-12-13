@@ -269,20 +269,16 @@ private struct InterimShimmerFooter: View {
     @State private var pulse = false
 
     var body: some View {
+        let active = windowVisible && !reduceMotion
         Text(text)
             .font(AppFont.font(.caption))
             .foregroundStyle(p.mute)
-            .opacity(reduceMotion || !windowVisible ? 0.82 : (pulse ? 0.42 : 0.96))
             .lineLimit(1)
             .truncationMode(.tail)
-            .task(id: "\(windowVisible)|\(reduceMotion)") {
-                guard windowVisible, !reduceMotion else {
-                    pulse = false
-                    return
-                }
-                withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
-                    pulse = true
-                }
+            .opacity(active ? (pulse ? 0.42 : 0.96) : 0.82)
+            .animation(active ? .easeInOut(duration: 1.1).repeatForever(autoreverses: true) : nil, value: pulse)
+            .task(id: active) {
+                pulse = active
             }
     }
 }
@@ -294,19 +290,15 @@ private struct LivePulseDot: View {
     @State private var dim = false
 
     var body: some View {
+        let active = windowVisible && !reduceMotion
         Circle()
             .fill(p.busy)
             .frame(width: 7, height: 7)
-            .opacity(reduceMotion || !windowVisible ? 1 : (dim ? 0.35 : 1))
-            .scaleEffect(reduceMotion || !windowVisible ? 1 : (dim ? 0.85 : 1))
-            .task(id: "\(windowVisible)|\(reduceMotion)") {
-                guard windowVisible, !reduceMotion else {
-                    dim = false
-                    return
-                }
-                withAnimation(.easeInOut(duration: 0.75).repeatForever(autoreverses: true)) {
-                    dim = true
-                }
+            .opacity(active ? (dim ? 0.35 : 1) : 1)
+            .scaleEffect(active ? (dim ? 0.85 : 1) : 1)
+            .animation(active ? .easeInOut(duration: 0.75).repeatForever(autoreverses: true) : nil, value: dim)
+            .task(id: active) {
+                dim = active
             }
     }
 }
