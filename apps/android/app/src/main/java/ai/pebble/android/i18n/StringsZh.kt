@@ -1122,6 +1122,7 @@ internal val zhStrings: Map<String, String> = mapOf(
     "retry" to "重试",
     "retryConnect" to "重新连接",
     "retryPrimary" to "重试默认设备",
+    "retryUpload" to "重试上传",
     "rightPanelTitle" to "工作面板",
     "rippleAddMemberBtn" to "添加成员",
     "rippleAddMemberTitle" to "添加涟漪成员",

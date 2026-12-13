@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 #if os(iOS)
@@ -319,6 +320,116 @@ struct APIClient {
         }
         let decoded = try JSONDecoder().decode(MessagesResp.self, from: data.isEmpty ? Data("{}".utf8) : data)
         return .modified(messages: decoded.messages ?? [], etag: responseEtag)
+    }
+
+    func deleteStagedAttachment(botId: String, attachmentId: String) async {
+        guard !botId.isEmpty, !attachmentId.isEmpty else { return }
+        let _: OkResp? = try? await call("/api/bots/\(enc(botId))/attachments/\(enc(attachmentId))", method: "DELETE", timeout: 15)
+    }
+
+    func uploadAttachmentSmart(
+        botId: String,
+        data: Data,
+        filename: String,
+        mimeType: String,
+        onProgress: (@Sendable (Double) -> Void)? = nil
+    ) async throws -> InboundAttachmentResponse {
+        let sha256Hex = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        if !data.isEmpty {
+            let checkBody: [String: Any] = [
+                "sha256": sha256Hex,
+                "filename": filename,
+                "size": data.count,
+            ]
+            if let chk: AttachmentHashCheckResponse = try? await call(
+                "/api/bots/\(enc(botId))/attachments/check",
+                method: "POST",
+                body: checkBody,
+                timeout: 15
+            ), chk.hit, let hitAtt = chk.attachment {
+                onProgress?(100)
+                return hitAtt
+            }
+        }
+        try Task.checkCancellation()
+
+        let chunkThreshold = 8 * 1024 * 1024
+        if data.count > chunkThreshold {
+            return try await uploadAttachmentChunked(
+                botId: botId,
+                data: data,
+                filename: filename,
+                sha256Hex: sha256Hex,
+                onProgress: onProgress
+            )
+        }
+        let res = try await uploadAttachment("/api/bots/\(enc(botId))/attachments", data: data, filename: filename, mimeType: mimeType)
+        onProgress?(100)
+        return res
+    }
+
+    private func uploadAttachmentChunked(
+        botId: String,
+        data: Data,
+        filename: String,
+        sha256Hex: String,
+        onProgress: (@Sendable (Double) -> Void)?
+    ) async throws -> InboundAttachmentResponse {
+        let base = "/api/bots/\(enc(botId))/attachments/uploads"
+        let initSess: ChunkedUploadSessionResponse = try await call(
+            base,
+            method: "POST",
+            body: ["filename": filename, "size": data.count, "sha256": sha256Hex],
+            timeout: 30
+        )
+        let uploadId = initSess.uploadId
+        let chunkSize = max(256 * 1024, initSess.chunkSize ?? (4 * 1024 * 1024))
+        var offset = 0
+
+        func abortRemote() async {
+            let _: OkResp? = try? await call("\(base)/\(enc(uploadId))", method: "DELETE", timeout: 10)
+        }
+
+        do {
+            while offset < data.count {
+                try Task.checkCancellation()
+                let end = min(data.count, offset + chunkSize)
+                let slice = data.subdata(in: offset..<end)
+                let target = try resolveRequestTarget("\(base)/\(enc(uploadId))?offset=\(offset)", requireSameOrigin: true)
+                var req = URLRequest(url: target.url)
+                req.httpMethod = "PUT"
+                req.timeoutInterval = 60
+                Self.attachClientHeaders(&req)
+                req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+                if !token.isEmpty && target.attachAuth {
+                    req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                }
+                req.httpBody = slice
+                let (respData, resp) = try await hubAPISession.data(for: req)
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }
+                if !(200..<300).contains(code) {
+                    throw HubError.fromHTTPResponse(status: code, data: respData)
+                }
+                offset = end
+                let pct = min(99.0, Double(offset) * 100.0 / Double(data.count))
+                onProgress?(pct)
+            }
+            try Task.checkCancellation()
+            let done: InboundAttachmentResponse = try await call(
+                "\(base)/\(enc(uploadId))/complete",
+                method: "POST",
+                body: [:],
+                timeout: 60
+            )
+            onProgress?(100)
+            return done
+        } catch {
+            if Task.isCancelled {
+                await abortRemote()
+            }
+            throw error
+        }
     }
 
     func uploadAttachment(_ path: String, data: Data, filename: String, mimeType: String) async throws -> InboundAttachmentResponse {

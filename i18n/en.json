@@ -1117,6 +1117,7 @@
     "updateViewRelease": "View Release",
     "updateWaitingIdle": "Waiting for {seconds}s idle before restarting…",
     "updateWaitingIdleBusy": "Armed for update ({count} active; restarts after {seconds}s idle)…",
+    "retryUpload": "Retry upload",
     "uploadFailed": "Upload failed",
     "uploading": "Uploading…",
     "useCustomModel": "Use \"{model}\"",

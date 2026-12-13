@@ -472,6 +472,12 @@ struct MessageMedia: Codable, Identifiable, Hashable {
         if kind == "file" { return false }
         return mimeType?.hasPrefix("image/") ?? false
     }
+
+    func thumbURL(_ size: Int = 480) -> String {
+        guard url.hasPrefix("/api/media/") else { return url }
+        let sep = url.contains("?") ? "&" : "?"
+        return "\(url)\(sep)thumb=\(size)"
+    }
 }
 
 struct ChatCardField: Codable, Hashable {
@@ -2332,16 +2338,31 @@ struct MentionCandidate: Codable, Hashable, Identifiable {
 struct InboundAttachmentResponse: Codable {
     var media: MessageMedia
     var workspacePath: String?
+    var deduplicated: Bool?
+}
+
+struct AttachmentHashCheckResponse: Decodable {
+    var hit: Bool
+    var attachment: InboundAttachmentResponse?
+}
+
+struct ChunkedUploadSessionResponse: Decodable {
+    var uploadId: String
+    var chunkSize: Int?
+    var receivedBytes: Int?
 }
 
 struct PendingAttachment: Identifiable {
     var id: String
     var name: String
     var isImage: Bool
+    var mimeType: String = "application/octet-stream"
     var media: MessageMedia?
     var imageData: Data?
+    var uploadData: Data? = nil
     var previewImage: PlatformImage? = nil
     var uploading = true
+    var progress: Double? = nil
     var error: String?
 }
 

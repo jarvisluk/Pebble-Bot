@@ -275,6 +275,12 @@ data class MessageMedia(
             kind == "file" -> false
             else -> mimeType?.startsWith("image/") == true
         }
+
+    fun thumbUrl(size: Int = 480): String {
+        if (!url.startsWith("/api/media/")) return url
+        val sep = if (url.contains("?")) "&" else "?"
+        return "$url${sep}thumb=$size"
+    }
 }
 
 @Serializable
@@ -1078,15 +1084,32 @@ data class MentionCandidate(
 data class InboundAttachmentResponse(
     val media: MessageMedia,
     val workspacePath: String? = null,
+    val deduplicated: Boolean? = null,
+)
+
+@Serializable
+data class AttachmentHashCheckResponse(
+    val hit: Boolean = false,
+    val attachment: InboundAttachmentResponse? = null,
+)
+
+@Serializable
+data class ChunkedUploadSessionResponse(
+    val uploadId: String = "",
+    val chunkSize: Int? = null,
+    val receivedBytes: Int? = null,
 )
 
 data class PendingAttachment(
     val id: String,
     val name: String,
     val isImage: Boolean,
+    val mimeType: String = "application/octet-stream",
     val media: MessageMedia? = null,
     val previewBytes: ByteArray? = null,
+    val uploadBytes: ByteArray? = null,
     val uploading: Boolean = true,
+    val progress: Int? = null,
     val error: String? = null,
 )
 

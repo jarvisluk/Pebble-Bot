@@ -1,6 +1,7 @@
 import React from 'react';
 import type { MessageMedia, ResolvedLang } from '../../types';
 import { translate } from '../../lib/i18n';
+import { mediaThumbUrl } from '../../lib/api';
 import { splitUserTextWithImageRefs } from '../../lib/inlineImages';
 
 export function isImageMedia(m: MessageMedia): boolean {
@@ -40,7 +41,7 @@ export const UserImageThumbs: React.FC<{
             onClick={() => onPreviewImage(img)}
           >
             <img
-              src={img.url}
+              src={mediaThumbUrl(img.url, 320)}
               alt={img.alt || img.name || refLabel}
               loading="lazy"
             />
@@ -111,7 +112,7 @@ export const MessageAttachments: React.FC<{
             >
               <img
                 className="msg-img"
-                src={img.url}
+                src={mediaThumbUrl(img.url, 480)}
                 alt={img.alt || img.name || t('imageAltFallback')}
                 loading="lazy"
               />

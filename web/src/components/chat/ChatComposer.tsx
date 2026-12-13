@@ -63,6 +63,7 @@ interface ChatComposerProps {
   onSetAcIndex: React.Dispatch<React.SetStateAction<number>>;
   onUploadFiles: (files: FileList | File[]) => void;
   onRemoveAttachment: (id: string) => void;
+  onRetryAttachment?: (id: string) => void;
   onSend: () => Promise<void>;
   onSwitchMode: (next: PermissionMode) => Promise<void>;
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
@@ -113,6 +114,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   onSetAcIndex,
   onUploadFiles,
   onRemoveAttachment,
+  onRetryAttachment,
   onSend,
   onSwitchMode,
   onLoadModels,
@@ -317,7 +319,32 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                       <span className="att-name">{att.name}</span>
                     </span>
                   )}
-                  {att.uploading && <span className="att-status">{t('uploading')}</span>}
+                  {att.uploading && (
+                    <>
+                      <span className="att-status">
+                        {typeof att.progress === 'number' && att.progress > 0 && att.progress < 100
+                          ? `${att.progress}%`
+                          : t('uploading')}
+                      </span>
+                      <progress
+                        className="att-progress"
+                        max={100}
+                        value={typeof att.progress === 'number' ? att.progress : 0}
+                        aria-label={t('uploading')}
+                      />
+                    </>
+                  )}
+                  {att.error && att.file && onRetryAttachment && (
+                    <button
+                      type="button"
+                      className="att-retry"
+                      aria-label={t('retryUpload')}
+                      title={t('retryUpload')}
+                      onClick={() => onRetryAttachment(att.id)}
+                    >
+                      ↻
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="att-rm"

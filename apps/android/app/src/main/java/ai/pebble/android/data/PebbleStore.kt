@@ -693,7 +693,11 @@ class PebbleStore(context: Context) {
         bytes: ByteArray,
         filename: String,
         mimeType: String,
-    ) : InboundAttachmentResponse = uploadAttachmentImpl(botId, bytes, filename, mimeType)
+        onProgress: ((Int) -> Unit)? = null,
+    ): InboundAttachmentResponse = uploadAttachmentImpl(botId, bytes, filename, mimeType, onProgress)
+
+    suspend fun deleteStagedAttachment(botId: String, attachmentId: String) =
+        deleteStagedAttachmentImpl(botId, attachmentId)
     suspend fun sendMessage(botId: String, text: String, mediaIds: List<String> = emptyList()) = sendMessageImpl(botId, text, mediaIds)
     suspend fun interruptBot(botId: String) : Boolean = interruptBotImpl(botId)
     suspend fun resetBot(botId: String) = resetBotImpl(botId)

@@ -33,6 +33,7 @@ struct ChatComposerView: View {
     @State private var pickerPresentTask: Task<Void, Never>?
     @State private var acDismissed = false
     @State private var pendingAttachments: [PendingAttachment] = []
+    @State private var uploadTasks: [String: Task<Void, Never>] = [:]
     @State private var showPhotoPicker = false
     #if os(iOS)
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
@@ -225,7 +226,29 @@ struct ChatComposerView: View {
                                                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                                 .overlay {
                                                     if att.uploading {
-                                                        ProgressView().controlSize(platformInlineProgressControlSize)
+                                                        if let pct = att.progress, pct > 0, pct < 100 {
+                                                            Text("\(Int(pct))%")
+                                                                .font(AppFont.font(.caption, weight: .semibold))
+                                                                .foregroundStyle(Color.white)
+                                                                .padding(.horizontal, 4)
+                                                                .padding(.vertical, 2)
+                                                                .background(Color.black.opacity(0.64), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                                        } else {
+                                                            ProgressView().controlSize(platformInlineProgressControlSize)
+                                                        }
+                                                    } else if att.error != nil, att.uploadData != nil {
+                                                        Button {
+                                                            retryUpload(att.id)
+                                                        } label: {
+                                                            Image(systemName: "arrow.clockwise.circle.fill")
+                                                                .font(AppFont.font(.cardTitle))
+                                                                .foregroundStyle(p.danger, p.card)
+                                                                .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                                                                .contentShape(Circle())
+                                                        }
+                                                        .buttonStyle(.plain)
+                                                        .accessibilityLabel(hub.t("retryUpload"))
+                                                        .help(hub.t("retryUpload"))
                                                     }
                                                 }
                                             if imgIdx > 0 {
@@ -249,7 +272,28 @@ struct ChatComposerView: View {
                                                 .foregroundStyle(p.text)
                                                 .lineLimit(1)
                                             if att.uploading {
-                                                ProgressView().controlSize(platformInlineProgressControlSize)
+                                                if let pct = att.progress, pct > 0, pct < 100 {
+                                                    Text("\(Int(pct))%")
+                                                        .font(AppFont.font(.caption))
+                                                        .foregroundStyle(p.text2)
+                                                        .monospacedDigit()
+                                                } else {
+                                                    ProgressView().controlSize(platformInlineProgressControlSize)
+                                                }
+                                            } else if att.error != nil, att.uploadData != nil {
+                                                Button {
+                                                    retryUpload(att.id)
+                                                } label: {
+                                                    Image(systemName: "arrow.clockwise")
+                                                        .font(AppFont.font(.secondary, weight: .semibold))
+                                                        .foregroundStyle(p.danger)
+                                                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                                                        .contentShape(Circle())
+                                                }
+                                                .buttonStyle(.plain)
+                                                .padding(platformIsTouch ? -10 : -4)
+                                                .accessibilityLabel(hub.t("retryUpload"))
+                                                .help(hub.t("retryUpload"))
                                             }
                                         }
                                         .padding(.horizontal, 10).padding(.vertical, 8)
@@ -264,10 +308,7 @@ struct ChatComposerView: View {
                                         .stroke(att.error != nil ? p.danger : p.s2, lineWidth: 1)
                                 )
                                 Button {
-                                    if imgIdx > 0 {
-                                        input = removeImageTokenFromDraft(input, removedIndex: imgIdx)
-                                    }
-                                    pendingAttachments.removeAll { $0.id == att.id }
+                                    removePendingAttachment(att.id, imgIdx: imgIdx)
                                 } label: {
                                     Image(systemName: "xmark.circle.fill")
                                         .font(AppFont.font(.cardTitle))
@@ -301,6 +342,7 @@ struct ChatComposerView: View {
         .task(id: runtimeOverride?.id ?? botId) {
             pickerPresentTask?.cancel()
             pickerPresentTask = nil
+            cancelAllUploadTasks()
             pendingAttachments = []
             mentions = []
             acDismissed = false
@@ -311,6 +353,7 @@ struct ChatComposerView: View {
         .onDisappear {
             pickerPresentTask?.cancel()
             pickerPresentTask = nil
+            cancelAllUploadTasks()
         }
         .onChange(of: openSettingsTrigger) { _, n in
             if n > 0 {
@@ -593,53 +636,185 @@ struct ChatComposerView: View {
         }
     }
 
+    private func isConnectedToLocalHub() -> Bool {
+        guard let host = URL(string: hub.baseURL)?.host?.lowercased() else { return false }
+        return host == "127.0.0.1" || host == "localhost" || host == "::1"
+    }
+
+    private func workspaceRelativePath(for url: URL) -> String? {
+        guard isConnectedToLocalHub(),
+              let rawWs = currentBot?.workspace?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawWs.isEmpty else {
+            return nil
+        }
+        let wsReal = URL(fileURLWithPath: rawWs).resolvingSymlinksInPath().standardizedFileURL.path
+        let fileReal = url.resolvingSymlinksInPath().standardizedFileURL.path
+        let prefix = wsReal.hasSuffix("/") ? wsReal : wsReal + "/"
+        guard fileReal.hasPrefix(prefix) else { return nil }
+        let rel = String(fileReal.dropFirst(prefix.count))
+        guard !rel.isEmpty, !rel.hasPrefix(".git/"), rel != ".git" else { return nil }
+        return rel
+    }
+
     private func importFileURLs(_ urls: [URL]) {
         let tempRoot = FileManager.default.temporaryDirectory.standardizedFileURL.path
         for url in urls {
-            let name = url.lastPathComponent
-            let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-            let isImg = mime.hasPrefix("image/")
-            let maxBytes = Self.maxAttachmentBytes
-            let isDropTemp = url.standardizedFileURL.path.hasPrefix(tempRoot)
-                && url.deletingLastPathComponent().lastPathComponent.hasPrefix("hub-drop-")
-            Task {
-                let result: Result<(Data, String, String), Error> = await Task.detached(priority: .userInitiated) {
-                    let accessed = url.startAccessingSecurityScopedResource()
-                    defer {
-                        if accessed { url.stopAccessingSecurityScopedResource() }
-                        if isDropTemp {
-                            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+            if let vals = try? url.resourceValues(forKeys: [.isDirectoryKey]), vals.isDirectory == true {
+                let accessed = url.startAccessingSecurityScopedResource()
+                var collected: [(URL, String)] = []
+                let rootName = url.lastPathComponent
+                if let enumerator = FileManager.default.enumerator(
+                    at: url,
+                    includingPropertiesForKeys: [.isRegularFileKey],
+                    options: [.skipsHiddenFiles]
+                ) {
+                    for case let child as URL in enumerator {
+                        if collected.count >= 50 { break }
+                        if let rv = try? child.resourceValues(forKeys: [.isRegularFileKey]), rv.isRegularFile == true {
+                            let childRel = child.path.replacingOccurrences(of: url.path + "/", with: "")
+                            let flatName = "\(rootName)__\(childRel.replacingOccurrences(of: "/", with: "__"))"
+                            collected.append((child, flatName))
                         }
                     }
-                    if let vals = try? url.resourceValues(forKeys: [.fileSizeKey]),
-                       let size = vals.fileSize,
-                       size > maxBytes {
+                }
+                for (childURL, flatName) in collected {
+                    importSingleFileURL(childURL, displayNameOverride: flatName, tempRoot: tempRoot)
+                }
+                if accessed { url.stopAccessingSecurityScopedResource() }
+                continue
+            }
+            if let relPath = workspaceRelativePath(for: url) {
+                let mention = "@\(relPath) "
+                if input.isEmpty || input.last?.isWhitespace == true {
+                    input += mention
+                } else {
+                    input += " " + mention
+                }
+                continue
+            }
+            importSingleFileURL(url, displayNameOverride: nil, tempRoot: tempRoot)
+        }
+    }
+
+    private func importSingleFileURL(_ url: URL, displayNameOverride: String?, tempRoot: String) {
+        let name = displayNameOverride ?? url.lastPathComponent
+        let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+        let isImg = mime.hasPrefix("image/")
+        let maxBytes = Self.maxAttachmentBytes
+        let isDropTemp = url.standardizedFileURL.path.hasPrefix(tempRoot)
+            && url.deletingLastPathComponent().lastPathComponent.hasPrefix("hub-drop-")
+        Task {
+            let result: Result<(Data, String, String), Error> = await Task.detached(priority: .userInitiated) {
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer {
+                    if accessed { url.stopAccessingSecurityScopedResource() }
+                    if isDropTemp {
+                        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+                    }
+                }
+                if let vals = try? url.resourceValues(forKeys: [.fileSizeKey]),
+                   let size = vals.fileSize,
+                   size > maxBytes {
+                    return .failure(HubError(message: L.t("uploadFailed")))
+                }
+                do {
+                    let fh = try FileHandle(forReadingFrom: url)
+                    defer { try? fh.close() }
+                    let raw = try fh.read(upToCount: maxBytes + 1) ?? Data()
+                    if raw.count > maxBytes {
                         return .failure(HubError(message: L.t("uploadFailed")))
                     }
-                    do {
-                        let fh = try FileHandle(forReadingFrom: url)
-                        defer { try? fh.close() }
-                        let raw = try fh.read(upToCount: maxBytes + 1) ?? Data()
-                        if raw.count > maxBytes {
-                            return .failure(HubError(message: L.t("uploadFailed")))
-                        }
-                        if isImg {
-                            let norm = hubNormalizeWebImageData(raw, filename: name, mimeType: mime)
-                            return .success((norm.data, norm.filename, norm.mimeType))
-                        }
-                        return .success((raw, name, mime))
-                    } catch {
-                        return .failure(error)
+                    if isImg {
+                        let norm = hubNormalizeWebImageData(raw, filename: name, mimeType: mime)
+                        return .success((norm.data, norm.filename, norm.mimeType))
                     }
-                }.value
-                switch result {
-                case let .success((data, finalName, finalMime)):
-                    _ = enqueueUpload(data: data, filename: finalName, mimeType: finalMime, isImage: isImg)
-                case let .failure(error):
-                    sendErr = errText(error, hub.t("uploadFailed"))
+                    return .success((raw, name, mime))
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+            switch result {
+            case let .success((data, finalName, finalMime)):
+                _ = enqueueUpload(data: data, filename: finalName, mimeType: finalMime, isImage: isImg)
+            case let .failure(error):
+                sendErr = errText(error, hub.t("uploadFailed"))
+            }
+        }
+    }
+
+    @MainActor
+    private func cancelAllUploadTasks() {
+        for task in uploadTasks.values {
+            task.cancel()
+        }
+        uploadTasks.removeAll()
+    }
+
+    @MainActor
+    private func removePendingAttachment(_ id: String, imgIdx: Int) {
+        if let task = uploadTasks.removeValue(forKey: id) {
+            task.cancel()
+        }
+        if let mediaId = pendingAttachments.first(where: { $0.id == id })?.media?.id {
+            let targetBot = botId
+            Task {
+                await hub.deleteStagedAttachment(targetBot, attachmentId: mediaId)
+            }
+        }
+        if imgIdx > 0 {
+            input = removeImageTokenFromDraft(input, removedIndex: imgIdx)
+        }
+        pendingAttachments.removeAll { $0.id == id }
+    }
+
+    @MainActor
+    private func retryUpload(_ localId: String) {
+        guard let idx = pendingAttachments.firstIndex(where: { $0.id == localId }),
+              let data = pendingAttachments[idx].uploadData else { return }
+        let filename = pendingAttachments[idx].name
+        let mimeType = pendingAttachments[idx].mimeType
+        pendingAttachments[idx].uploading = true
+        pendingAttachments[idx].progress = 0
+        pendingAttachments[idx].error = nil
+        startUploadTask(localId: localId, data: data, filename: filename, mimeType: mimeType)
+    }
+
+    @MainActor
+    private func startUploadTask(localId: String, data: Data, filename: String, mimeType: String) {
+        uploadTasks[localId]?.cancel()
+        let targetBot = botId
+        let task = Task {
+            do {
+                let res = try await hub.uploadAttachment(targetBot, data: data, filename: filename, mimeType: mimeType) { pct in
+                    Task { @MainActor in
+                        if let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) {
+                            pendingAttachments[idx].progress = pct
+                        }
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    uploadTasks.removeValue(forKey: localId)
+                    if let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) {
+                        pendingAttachments[idx].media = res.media
+                        pendingAttachments[idx].uploading = false
+                        pendingAttachments[idx].progress = 100
+                        pendingAttachments[idx].error = nil
+                    }
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    uploadTasks.removeValue(forKey: localId)
+                    if let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) {
+                        pendingAttachments[idx].uploading = false
+                        pendingAttachments[idx].progress = nil
+                        pendingAttachments[idx].error = errText(error, hub.t("uploadFailed"))
+                    }
                 }
             }
         }
+        uploadTasks[localId] = task
     }
 
     @MainActor
@@ -647,7 +822,19 @@ struct ChatComposerView: View {
     private func enqueueUpload(data: Data, filename: String, mimeType: String, isImage: Bool, atOffset: Int? = nil) -> Int? {
         let localId = UUID().uuidString
         let nextImgIndex = pendingAttachments.filter(\.isImage).count + 1
-        pendingAttachments.append(PendingAttachment(id: localId, name: filename, isImage: isImage, imageData: nil, previewImage: nil, uploading: true))
+        pendingAttachments.append(
+            PendingAttachment(
+                id: localId,
+                name: filename,
+                isImage: isImage,
+                mimeType: mimeType,
+                imageData: nil,
+                uploadData: data,
+                previewImage: nil,
+                uploading: true,
+                progress: 0
+            )
+        )
         var nextCursor = atOffset
         if isImage {
             if let atOffset {
@@ -673,24 +860,7 @@ struct ChatComposerView: View {
                 }
             }
         }
-        Task {
-            do {
-                let res = try await hub.uploadAttachment(botId, data: data, filename: filename, mimeType: mimeType)
-                await MainActor.run {
-                    if let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) {
-                        pendingAttachments[idx].media = res.media
-                        pendingAttachments[idx].uploading = false
-                    }
-                }
-            } catch {
-                await MainActor.run {
-                    if let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) {
-                        pendingAttachments[idx].uploading = false
-                        pendingAttachments[idx].error = errText(error, hub.t("uploadFailed"))
-                    }
-                }
-            }
-        }
+        startUploadTask(localId: localId, data: data, filename: filename, mimeType: mimeType)
         return nextCursor
     }
 

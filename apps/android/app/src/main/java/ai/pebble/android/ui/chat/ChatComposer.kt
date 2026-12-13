@@ -131,6 +131,7 @@ internal fun BoxScope.ChatComposer(
     onUpdateInput: (String) -> Unit,
     onDismissAutocomplete: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
+    onRetryAttachment: ((String) -> Unit)? = null,
     onPickPhotos: () -> Unit,
     onPickFiles: () -> Unit,
     onInterrupt: () -> Unit,
@@ -448,6 +449,55 @@ internal fun BoxScope.ChatComposer(
                                                 modifier = Modifier.size(54.dp),
                                             )
                                         }
+                                        if (att.uploading) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.Center)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(Color.Black.copy(alpha = 0.64f))
+                                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                            ) {
+                                                val pct = att.progress
+                                                if (pct != null && pct in 1..99) {
+                                                    Text(
+                                                        text = "$pct%",
+                                                        color = Color.White,
+                                                        fontSize = PebbleFont.caption,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    )
+                                                } else {
+                                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.5.dp, color = Color.White)
+                                                }
+                                            }
+                                        } else if (att.error != null && att.uploadBytes != null && onRetryAttachment != null) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.Center)
+                                                    .size(48.dp)
+                                                    .clickable(
+                                                        interactionSource = remember { MutableInteractionSource() },
+                                                        indication = null,
+                                                        role = androidx.compose.ui.semantics.Role.Button,
+                                                        onClickLabel = store.t("retryUpload"),
+                                                    ) { onRetryAttachment(att.id) },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(24.dp)
+                                                        .clip(CircleShape)
+                                                        .background(p.card),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Icon(
+                                                        painterResource(PebbleIcons.Refresh),
+                                                        contentDescription = store.t("retryUpload"),
+                                                        tint = p.danger,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
                                         if (imgIdx > 0) {
                                             Box(
                                                 modifier = Modifier
@@ -480,7 +530,35 @@ internal fun BoxScope.ChatComposer(
                                         Icon(painterResource(PebbleIcons.Description), contentDescription = null, tint = p.text2, modifier = Modifier.size(15.dp))
                                         Text(att.name, color = p.text, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                         if (att.uploading) {
-                                            CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp, color = p.accent)
+                                            val pct = att.progress
+                                            if (pct != null && pct in 1..99) {
+                                                Text(
+                                                    text = "$pct%",
+                                                    color = p.text2,
+                                                    fontSize = PebbleFont.caption,
+                                                )
+                                            } else {
+                                                CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp, color = p.accent)
+                                            }
+                                        } else if (att.error != null && att.uploadBytes != null && onRetryAttachment != null) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .clickable(
+                                                        interactionSource = remember { MutableInteractionSource() },
+                                                        indication = null,
+                                                        role = androidx.compose.ui.semantics.Role.Button,
+                                                        onClickLabel = store.t("retryUpload"),
+                                                    ) { onRetryAttachment(att.id) },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    painterResource(PebbleIcons.Refresh),
+                                                    contentDescription = store.t("retryUpload"),
+                                                    tint = p.danger,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 }

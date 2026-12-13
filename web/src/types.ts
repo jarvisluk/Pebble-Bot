@@ -594,6 +594,8 @@ export interface PendingAttachment {
   kind: 'image' | 'file';
   previewUrl?: string;
   uploading?: boolean;
+  progress?: number;
+  file?: File;
   error?: string;
 }
 

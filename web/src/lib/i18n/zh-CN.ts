@@ -1141,6 +1141,7 @@ export const zhCN: Record<string, string> = {
   resumeAI: '完成并恢复 AI',
   resumedAI: '已恢复 Bot 执行',
   retryConnect: '重试连接',
+  retryUpload: '重试上传',
   rippleAddMember: '添加成员',
   rippleAliasPh: '成员代号（如 parser、verifier）',
   rippleBoardEmpty: '公告板暂无消息。',

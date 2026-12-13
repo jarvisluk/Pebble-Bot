@@ -248,11 +248,13 @@ button.mp:hover { background: var(--s2); color: var(--text); }
   }
   .stage-tab-close,
   .att-rm,
+  .att-retry,
   .tree-toggle {
     position: relative;
   }
   .stage-tab-close::before,
   .att-rm::before,
+  .att-retry::before,
   .tree-toggle::before {
     content: '';
     position: absolute;

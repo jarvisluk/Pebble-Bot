@@ -690,6 +690,7 @@ fun ChatScreen(
                 onDismissAutocomplete = { dismissedForText = textFieldState.text.toString() },
                 onRemoveAttachment = { id ->
                     val target = pendingAttachments.firstOrNull { it.id == id }
+                    cancelAndCleanupPendingAttachment(scope, store, botId, target)
                     if (target?.isImage == true) {
                         val imgIdx = pendingAttachments.filter { it.isImage }.indexOfFirst { it.id == id } + 1
                         if (imgIdx > 0) {
@@ -698,6 +699,9 @@ fun ChatScreen(
                         }
                     }
                     pendingAttachments.removeAll { it.id == id }
+                },
+                onRetryAttachment = { id ->
+                    retryPendingAttachmentUpload(scope, store, botId, id, pendingAttachments)
                 },
                 onPickPhotos = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 onPickFiles = { filePicker.launch(arrayOf("*/*")) },

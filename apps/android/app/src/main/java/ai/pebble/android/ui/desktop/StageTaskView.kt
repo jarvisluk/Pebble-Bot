@@ -105,7 +105,9 @@ import ai.pebble.android.ui.chat.MediaPreviewDialog
 import ai.pebble.android.ui.chat.QuestionCardView
 import ai.pebble.android.ui.chat.UserImageThumbStrip
 import ai.pebble.android.ui.chat.UserMessageInlineText
+import ai.pebble.android.ui.chat.cancelAndCleanupPendingAttachment
 import ai.pebble.android.ui.chat.enqueueAttachmentUris
+import ai.pebble.android.ui.chat.retryPendingAttachmentUpload
 import ai.pebble.android.ui.chat.findActivity
 import ai.pebble.android.ui.chat.insertTextAtCursor
 import ai.pebble.android.ui.chat.isSubBotRunning
@@ -1278,6 +1280,7 @@ internal fun StageTaskView(
                         onDismissAutocomplete = { dismissedForText = textFieldState.text.toString() },
                         onRemoveAttachment = { id ->
                             val target = pendingAttachments.firstOrNull { it.id == id }
+                            cancelAndCleanupPendingAttachment(scope, store, resolvedBotId, target)
                             if (target?.isImage == true) {
                                 val imgIdx = pendingAttachments.filter { it.isImage }.indexOfFirst { it.id == id } + 1
                                 if (imgIdx > 0) {
@@ -1286,6 +1289,9 @@ internal fun StageTaskView(
                                 }
                             }
                             pendingAttachments.removeAll { it.id == id }
+                        },
+                        onRetryAttachment = { id ->
+                            retryPendingAttachmentUpload(scope, store, resolvedBotId, id, pendingAttachments)
                         },
                         onPickPhotos = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                         onPickFiles = { filePicker.launch(arrayOf("*/*")) },
@@ -1340,6 +1346,7 @@ internal fun StageTaskView(
                     onDismissAutocomplete = { dismissedForText = textFieldState.text.toString() },
                     onRemoveAttachment = { id ->
                         val target = pendingAttachments.firstOrNull { it.id == id }
+                        cancelAndCleanupPendingAttachment(scope, store, resolvedBotId, target)
                         if (target?.isImage == true) {
                             val imgIdx = pendingAttachments.filter { it.isImage }.indexOfFirst { it.id == id } + 1
                             if (imgIdx > 0) {
@@ -1348,6 +1355,9 @@ internal fun StageTaskView(
                             }
                         }
                         pendingAttachments.removeAll { it.id == id }
+                    },
+                    onRetryAttachment = { id ->
+                        retryPendingAttachmentUpload(scope, store, resolvedBotId, id, pendingAttachments)
                     },
                     onPickPhotos = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                     onPickFiles = { filePicker.launch(arrayOf("*/*")) },

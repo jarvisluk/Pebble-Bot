@@ -1141,6 +1141,7 @@ export const en: Record<string, string> = {
   resumeAI: 'Done & Resume AI',
   resumedAI: 'Bot execution resumed',
   retryConnect: 'Retry',
+  retryUpload: 'Retry upload',
   rippleAddMember: 'Add member',
   rippleAliasPh: 'Alias (e.g. parser, verifier)',
   rippleBoardEmpty: 'No board posts yet.',

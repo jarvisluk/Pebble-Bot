@@ -4,6 +4,7 @@ import {
   dedupeAndNameFiles,
   extractClipboardFiles,
   extractDroppedFiles,
+  extractDroppedFilesAsync,
   hasTransferFiles,
   isEditableTarget,
   isImageFile,
@@ -156,4 +157,45 @@ test('extractDroppedFiles falls back to items when files is empty', () => {
   const files = extractDroppedFiles(fakeDragEvent(dt));
   assert.equal(files.length, 1);
   assert.equal(files[0].name, 'item.png');
+});
+
+test('extractDroppedFilesAsync recursively collects files from dropped directories', async () => {
+  const leafFile = mkFile('hello.txt', 'text/plain');
+  const dirEntry = {
+    isFile: false,
+    isDirectory: true,
+    name: 'docs',
+    createReader() {
+      let sent = false;
+      return {
+        readEntries(cb) {
+          if (sent) {
+            cb([]);
+            return;
+          }
+          sent = true;
+          cb([
+            {
+              isFile: true,
+              isDirectory: false,
+              name: 'hello.txt',
+              file(fcb) {
+                fcb(leafFile);
+              },
+            },
+          ]);
+        },
+      };
+    },
+  };
+  const item = {
+    kind: 'file',
+    getAsFile: () => null,
+    webkitGetAsEntry: () => dirEntry,
+  };
+  const files = await extractDroppedFilesAsync(
+    fakeDragEvent({ items: [item], files: [] })
+  );
+  assert.equal(files.length, 1);
+  assert.equal(files[0].name, 'docs__hello.txt');
 });
