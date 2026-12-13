@@ -598,6 +598,16 @@ func (e *Engine) StreamInputEnabled() bool {
 	return !e.streamInputDisabled.Load()
 }
 
+func (e *Engine) FocusedElementEditable(ctx context.Context) (bool, bool) {
+	if e == nil {
+		return false, false
+	}
+	if e.vm != nil && e.vm.Status().Virtual {
+		return false, false
+	}
+	return focusedElementEditableNative(ctx)
+}
+
 func resolveInputCoordinates(ctx context.Context, ev UnifiedInput, metricsFn func(context.Context) DisplayMetrics) UnifiedInput {
 	hasNorm := ev.NX != nil && ev.NY != nil &&
 		!math.IsNaN(*ev.NX) && !math.IsInf(*ev.NX, 0) &&

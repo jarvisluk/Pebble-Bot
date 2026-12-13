@@ -1,6 +1,7 @@
 package ai.pebble.android.ui.desktop
 
 import android.app.Activity
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.BitmapFactory
@@ -144,6 +145,12 @@ fun DesktopScreen(
     var preset by remember { mutableStateOf("auto") }
     var showText by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
+    var inputMode by remember {
+        val raw = store.prefs.getString("desktop_pointer_mode", "direct")
+        mutableStateOf(if (raw == "trackpad") DesktopInputMode.TRACKPAD else DesktopInputMode.DIRECT_TOUCH)
+    }
+    var lastKeyboardClosedMs by remember { mutableLongStateOf(0L) }
+    var localHintText by remember { mutableStateOf("") }
     var showChatSidebarWide by remember { mutableStateOf(true) }
     var showChatSidebarCompact by remember { mutableStateOf(false) }
     var showHiddenFiles by remember { mutableStateOf(false) }
@@ -175,9 +182,40 @@ fun DesktopScreen(
     var legacyControlHolderName by remember { mutableStateOf("") }
     var desktopOwnerClientName by remember { mutableStateOf("") }
 
-    var keyMenuOpen by remember { mutableStateOf(false) }
     var settingsMenuOpen by remember { mutableStateOf(false) }
     val viewerClientId = remember { "android-stage-${java.util.UUID.randomUUID().toString().take(8)}" }
+
+    fun toggleInputMode() {
+        val next = if (inputMode == DesktopInputMode.TRACKPAD) {
+            DesktopInputMode.DIRECT_TOUCH
+        } else {
+            DesktopInputMode.TRACKPAD
+        }
+        inputMode = next
+        store.prefs.edit()
+            .putString("desktop_pointer_mode", if (next == DesktopInputMode.TRACKPAD) "trackpad" else "direct")
+            .apply()
+    }
+
+    LaunchedEffect(controlClient.lastAckEditableSeq) {
+        if (controlClient.lastAckEditableSeq > 0 &&
+            controlClient.lastAckEditable &&
+            activeKind == StageKind.DESKTOP &&
+            !controlClient.selfControl &&
+            controlClient.inputEnabled &&
+            !showText &&
+            SystemClock.elapsedRealtime() - lastKeyboardClosedMs >= 1200L
+        ) {
+            showText = true
+        }
+    }
+
+    LaunchedEffect(localHintText) {
+        if (localHintText.isNotEmpty()) {
+            delay(1800L)
+            localHintText = ""
+        }
+    }
 
     LaunchedEffect(resolvedBotId) {
         val bid = resolvedBotId ?: return@LaunchedEffect
@@ -505,25 +543,29 @@ fun DesktopScreen(
         }
     }
 
-    fun sendKey(keyName: String) {
-        if (controlClient.connected) {
-            controlClient.sendDiscreteInput(DesktopControlInputEvent(kind = "key", key = keyName))
-        } else {
-            sendLegacyInput(mapOf("kind" to "key", "key" to keyName))
-        }
-    }
-
-    fun sendScrollStep(up: Boolean) {
+    fun sendKeyEvent(keyName: String, codeName: String, modifiers: DesktopStickyModifiers) {
         if (controlClient.connected) {
             controlClient.sendDiscreteInput(
                 DesktopControlInputEvent(
-                    kind = "wheel",
-                    dx = 0.0,
-                    dy = if (up) 120.0 else -120.0,
+                    kind = "key",
+                    key = keyName,
+                    code = codeName,
+                    shift = modifiers.shift,
+                    ctrl = modifiers.ctrl,
+                    alt = modifiers.alt,
+                    meta = modifiers.meta,
                 ),
             )
         } else {
-            sendLegacyInput(mapOf("kind" to "scroll", "deltaY" to if (up) 8 else -8))
+            val payload = LinkedHashMap<String, Any?>()
+            payload["kind"] = "key"
+            payload["key"] = keyName
+            if (codeName.isNotEmpty()) payload["code"] = codeName
+            if (modifiers.shift) payload["shift"] = true
+            if (modifiers.ctrl) payload["ctrl"] = true
+            if (modifiers.alt) payload["alt"] = true
+            if (modifiers.meta) payload["meta"] = true
+            sendLegacyInput(payload)
         }
     }
 
@@ -535,6 +577,21 @@ fun DesktopScreen(
             controlClient.sendDiscreteInput(DesktopControlInputEvent(kind = "text", text = txt))
         } else {
             sendLegacyInput(mapOf("kind" to "type", "text" to txt))
+        }
+    }
+
+    fun pasteLocalClipboard(context: Context) {
+        val cm = context.getSystemService(ClipboardManager::class.java)
+        val clipText = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+        if (clipText.isEmpty()) {
+            localHintText = store.t("clipboardEmpty")
+            return
+        }
+        if (controlClient.connected) {
+            controlClient.sendClipboardSet(clipText)
+            controlClient.sendDiscreteInput(DesktopControlInputEvent(kind = "text", text = clipText))
+        } else {
+            sendLegacyInput(mapOf("kind" to "type", "text" to clipText))
         }
     }
 
@@ -755,50 +812,50 @@ fun DesktopScreen(
                                         )
                                     }
                                 }
-                                Box {
-                                    IconButton(onClick = { keyMenuOpen = true }) {
-                                        Icon(painterResource(PebbleIcons.Keyboard), contentDescription = store.t("aaInput"), tint = p.text, modifier = Modifier.size(20.dp))
-                                    }
-                                    DropdownMenu(
-                                        expanded = keyMenuOpen,
-                                        onDismissRequest = { keyMenuOpen = false },
-                                        containerColor = p.card,
+                                if (isWide) {
+                                    IconButton(
+                                        onClick = { toggleInputMode() },
                                     ) {
-                                        DropdownMenuItem(
-                                            text = { Text(store.t("aaInput"), color = p.text, fontSize = PebbleFont.body) },
-                                            trailingIcon = {
-                                                if (showText) Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.text, modifier = Modifier.size(16.dp))
-                                            },
-                                            onClick = {
-                                                showText = !showText
-                                                keyMenuOpen = false
-                                            },
-                                        )
-                                        HorizontalDivider(color = p.s2)
-                                        DropdownMenuItem(
-                                            text = { Text(store.t("keyEnter"), color = p.text, fontSize = PebbleFont.body) },
-                                            onClick = { keyMenuOpen = false; sendKey("Return") },
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text(store.t("keyBackspace"), color = p.text, fontSize = PebbleFont.body) },
-                                            onClick = { keyMenuOpen = false; sendKey("Backspace") },
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text(store.t("hotkeyEsc"), color = p.text, fontSize = PebbleFont.body) },
-                                            onClick = { keyMenuOpen = false; sendKey("Escape") },
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text(store.t("hotkeyTab"), color = p.text, fontSize = PebbleFont.body) },
-                                            onClick = { keyMenuOpen = false; sendKey("Tab") },
-                                        )
-                                        HorizontalDivider(color = p.s2)
-                                        DropdownMenuItem(
-                                            text = { Text(store.t("keyScrollUp"), color = p.text, fontSize = PebbleFont.body) },
-                                            onClick = { keyMenuOpen = false; sendScrollStep(up = true) },
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text(store.t("keyScrollDown"), color = p.text, fontSize = PebbleFont.body) },
-                                            onClick = { keyMenuOpen = false; sendScrollStep(up = false) },
+                                        Box(
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(CircleShape)
+                                                .background(if (inputMode == DesktopInputMode.TRACKPAD) p.s1 else Color.Transparent),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(PebbleIcons.PanTool),
+                                                contentDescription = store.t(
+                                                    if (inputMode == DesktopInputMode.TRACKPAD) "deskInputTrackpad" else "deskInputDirectTouch",
+                                                ),
+                                                tint = p.text,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (showText) {
+                                            lastKeyboardClosedMs = SystemClock.elapsedRealtime()
+                                            showText = false
+                                        } else {
+                                            showText = true
+                                        }
+                                    },
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(if (showText) p.s1 else Color.Transparent),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            painterResource(PebbleIcons.Keyboard),
+                                            contentDescription = store.t("aaInput"),
+                                            tint = p.text,
+                                            modifier = Modifier.size(20.dp),
                                         )
                                     }
                                 }
@@ -834,6 +891,28 @@ fun DesktopScreen(
                                                 },
                                                 onClick = {
                                                     streaming = !streaming
+                                                    settingsMenuOpen = false
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        store.t(
+                                                            if (inputMode == DesktopInputMode.TRACKPAD) "deskInputDirectTouch" else "deskInputTrackpad",
+                                                        ),
+                                                        color = p.text,
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        painter = painterResource(PebbleIcons.PanTool),
+                                                        contentDescription = null,
+                                                        tint = p.text,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                },
+                                                onClick = {
+                                                    toggleInputMode()
                                                     settingsMenuOpen = false
                                                 },
                                             )
@@ -1066,16 +1145,34 @@ fun DesktopScreen(
                                     errorCode = fsmSnap.errorCode,
                                     errorMessage = fsmSnap.errorMessage,
                                     activeTakeover = activeTakeover,
+                                    inputMode = inputMode,
+                                    remotePlatform = controlClient.remotePlatform,
+                                    localHintText = localHintText,
                                     showText = showText,
                                     draft = draft,
                                     isFullscreen = deskFullscreen,
+                                    isCompact = !isWide,
                                     streaming = streaming,
                                     onToggleStreaming = { streaming = !streaming },
-                                    onToggleText = { showText = !showText },
+                                    onToggleText = {
+                                        if (showText) {
+                                            lastKeyboardClosedMs = SystemClock.elapsedRealtime()
+                                            showText = false
+                                        } else {
+                                            showText = true
+                                        }
+                                    },
+                                    onToggleInputMode = ::toggleInputMode,
+                                    onEnterFullscreen = { isFullscreen = true },
                                     onExitFullscreen = { isFullscreen = false },
                                     onDraftChange = { draft = it },
-                                    onCloseText = { showText = false },
+                                    onCloseText = {
+                                        lastKeyboardClosedMs = SystemClock.elapsedRealtime()
+                                        showText = false
+                                    },
                                     onSendText = ::sendText,
+                                    onSendKeyEvent = ::sendKeyEvent,
+                                    onPasteClipboard = { pasteLocalClipboard(hostView.context) },
                                     onSendControlMove = { ev -> controlClient.sendMove(ev) },
                                     onSendControlEvent = { ev -> controlClient.sendDiscreteInput(ev) },
                                     onSendLegacyInput = ::sendLegacyInput,

@@ -9,6 +9,86 @@ int bh_input_accessibility_trusted(void) {
     return AXIsProcessTrusted() ? 1 : 0;
 }
 
+static int bh_ax_cfstring_equals(CFTypeRef ref, CFStringRef target) {
+    if (!ref || !target || CFGetTypeID(ref) != CFStringGetTypeID()) {
+        return 0;
+    }
+    return CFStringCompare((CFStringRef)ref, target, 0) == kCFCompareEqualTo ? 1 : 0;
+}
+
+int bh_input_focused_editable(void) {
+    if (!AXIsProcessTrusted()) {
+        return -1;
+    }
+    AXUIElementRef systemWide = AXUIElementCreateSystemWide();
+    if (!systemWide) {
+        return -1;
+    }
+    AXUIElementSetMessagingTimeout(systemWide, 0.12f);
+
+    CFTypeRef focusedRef = NULL;
+    AXError err = AXUIElementCopyAttributeValue(systemWide, kAXFocusedUIElementAttribute, &focusedRef);
+    CFRelease(systemWide);
+    if (err != kAXErrorSuccess || !focusedRef) {
+        if (focusedRef) CFRelease(focusedRef);
+        return 0;
+    }
+    if (CFGetTypeID(focusedRef) != AXUIElementGetTypeID()) {
+        CFRelease(focusedRef);
+        return 0;
+    }
+
+    AXUIElementRef focused = (AXUIElementRef)focusedRef;
+    AXUIElementSetMessagingTimeout(focused, 0.12f);
+
+    int editable = 0;
+
+    CFTypeRef roleRef = NULL;
+    if (AXUIElementCopyAttributeValue(focused, kAXRoleAttribute, &roleRef) == kAXErrorSuccess && roleRef) {
+        if (bh_ax_cfstring_equals(roleRef, kAXTextFieldRole) ||
+            bh_ax_cfstring_equals(roleRef, kAXTextAreaRole) ||
+            bh_ax_cfstring_equals(roleRef, kAXComboBoxRole) ||
+            bh_ax_cfstring_equals(roleRef, CFSTR("AXSearchField")) ||
+            bh_ax_cfstring_equals(roleRef, CFSTR("AXSecureTextField"))) {
+            editable = 1;
+        }
+    }
+
+    if (!editable) {
+        CFTypeRef subroleRef = NULL;
+        if (AXUIElementCopyAttributeValue(focused, kAXSubroleAttribute, &subroleRef) == kAXErrorSuccess && subroleRef) {
+            if (bh_ax_cfstring_equals(subroleRef, CFSTR("AXSearchField")) ||
+                bh_ax_cfstring_equals(subroleRef, CFSTR("AXSecureTextField"))) {
+                editable = 1;
+            }
+            CFRelease(subroleRef);
+        }
+    }
+
+    if (!editable) {
+        CFTypeRef ancestorRef = NULL;
+        if (AXUIElementCopyAttributeValue(focused, CFSTR("AXEditableAncestor"), &ancestorRef) == kAXErrorSuccess && ancestorRef) {
+            editable = 1;
+            CFRelease(ancestorRef);
+        }
+    }
+
+    if (!editable) {
+        Boolean rangeSettable = false;
+        Boolean valSettable = false;
+        if (AXUIElementIsAttributeSettable(focused, kAXSelectedTextRangeAttribute, &rangeSettable) == kAXErrorSuccess &&
+            rangeSettable &&
+            AXUIElementIsAttributeSettable(focused, kAXValueAttribute, &valSettable) == kAXErrorSuccess &&
+            valSettable) {
+            editable = 1;
+        }
+    }
+
+    if (roleRef) CFRelease(roleRef);
+    CFRelease(focusedRef);
+    return editable;
+}
+
 int bh_input_mouse(int action, double x, double y, int button, int clickCount, uint64_t flags) {
     CGMouseButton cgBtn = kCGMouseButtonLeft;
     if (button == BH_BTN_RIGHT) {

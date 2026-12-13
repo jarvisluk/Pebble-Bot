@@ -26,6 +26,7 @@ export interface DesktopControlTargetStateMsg {
   state: string;
   code?: string;
   error?: string;
+  editable?: boolean;
 }
 
 export interface UseDesktopControlOpts {
@@ -35,6 +36,7 @@ export interface UseDesktopControlOpts {
   onScreenState?: (screen: ScreenState) => void;
   onTargetState?: (msg: DesktopControlTargetStateMsg) => void;
   onPermissionsChange?: (perms: DesktopPermissionsState) => void;
+  onFocusEditable?: (editable: boolean) => void;
   onUnsupportedCap?: (cap: string) => void;
 }
 
@@ -59,6 +61,7 @@ export interface DesktopControlHandle {
     opts?: { coalesceMove?: boolean }
   ) => boolean;
   sendBlur: () => boolean;
+  sendClipboardSet: (text: string) => boolean;
   dismissAccessibilityBanner: () => void;
   reportInputError: (err: Omit<DesktopControlInputError, 'at'>) => void;
   clearInputError: () => void;
@@ -95,6 +98,7 @@ interface ControlServerMsg {
   botName?: string;
   code?: string;
   error?: string;
+  editable?: boolean;
 }
 
 const MAX_PRE_OPEN_RETRIES = 3;
@@ -107,6 +111,7 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     onScreenState,
     onTargetState,
     onPermissionsChange,
+    onFocusEditable,
     onUnsupportedCap,
   } = opts;
 
@@ -135,10 +140,12 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
   const onScreenStateRef = useRef(onScreenState);
   const onTargetStateRef = useRef(onTargetState);
   const onPermissionsChangeRef = useRef(onPermissionsChange);
+  const onFocusEditableRef = useRef(onFocusEditable);
   const onUnsupportedCapRef = useRef(onUnsupportedCap);
   onScreenStateRef.current = onScreenState;
   onTargetStateRef.current = onTargetState;
   onPermissionsChangeRef.current = onPermissionsChange;
+  onFocusEditableRef.current = onFocusEditable;
   onUnsupportedCapRef.current = onUnsupportedCap;
 
   const cancelPendingMove = useCallback(() => {
@@ -210,6 +217,18 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
       return false;
     }
   }, [cancelPendingMove]);
+
+  const sendClipboardSet = useCallback((text: string): boolean => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    const id = nextInputIdRef.current++;
+    try {
+      ws.send(JSON.stringify({ type: 'clipboard_set', id, text }));
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
 
   const dismissAccessibilityBanner = useCallback(() => {
     setAccessibilityDismissed(true);
@@ -503,6 +522,9 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
             } else if (msg.ok === true && msg.type === 'input_ack') {
               setInputError((prev) => (prev ? null : prev));
               setAccessibilityDenied((prev) => (prev ? false : prev));
+              if (typeof msg.editable === 'boolean') {
+                onFocusEditableRef.current?.(msg.editable);
+              }
             }
             break;
           }
@@ -623,6 +645,7 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     controlRttMs,
     sendControlInput,
     sendBlur,
+    sendClipboardSet,
     dismissAccessibilityBanner,
     reportInputError,
     clearInputError,

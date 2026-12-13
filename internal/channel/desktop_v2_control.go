@@ -35,15 +35,16 @@ const (
 )
 
 type desktopV2LocalHooks struct {
-	streamHub      *desktop.StreamHub
-	sendInput      func(ctx context.Context, slot string, ev desktop.UnifiedInput) error
-	displayMetrics func(ctx context.Context, slot string) desktop.DisplayMetrics
-	permissions    func(ctx context.Context, slot string) V2PermissionsState
-	frame          func(ctx context.Context, slot string, maxDim, quality int) (*desktop.FrameResult, error)
-	clipboardGet   func(ctx context.Context, slot string) (string, error)
-	clipboardSet   func(ctx context.Context, slot string, text string) error
-	qosFactory     func(opts desktop.QoSOptions) *desktop.QoSController
-	writeTimeout   time.Duration
+	streamHub       *desktop.StreamHub
+	sendInput       func(ctx context.Context, slot string, ev desktop.UnifiedInput) error
+	focusedEditable func(ctx context.Context, slot string) (bool, bool)
+	displayMetrics  func(ctx context.Context, slot string) desktop.DisplayMetrics
+	permissions     func(ctx context.Context, slot string) V2PermissionsState
+	frame           func(ctx context.Context, slot string, maxDim, quality int) (*desktop.FrameResult, error)
+	clipboardGet    func(ctx context.Context, slot string) (string, error)
+	clipboardSet    func(ctx context.Context, slot string, text string) error
+	qosFactory      func(opts desktop.QoSOptions) *desktop.QoSController
+	writeTimeout    time.Duration
 }
 
 const headerClientTransportClass = "X-Pebble-Client-Transport"
@@ -203,11 +204,12 @@ type queuedInput struct {
 }
 
 type inputDispatcher struct {
-	ctx      context.Context
-	cancel   context.CancelFunc
-	sendFn   func(context.Context, desktop.UnifiedInput) error
-	onResult func(id uint64, isMove bool, err error)
-	sess     *desktop.InputSession
+	ctx           context.Context
+	cancel        context.CancelFunc
+	sendFn        func(context.Context, desktop.UnifiedInput) error
+	onResult      func(id uint64, isMove bool, err error)
+	onEventResult func(id uint64, ev desktop.UnifiedInput, isMove bool, queueEmpty bool, err error)
+	sess          *desktop.InputSession
 
 	mu          sync.Mutex
 	pendingMove *queuedInput
@@ -223,16 +225,26 @@ func newInputDispatcher(
 	sendFn func(context.Context, desktop.UnifiedInput) error,
 	onResult func(id uint64, isMove bool, err error),
 ) *inputDispatcher {
+	return newInputDispatcherWithEventResult(parentCtx, sendFn, onResult, nil)
+}
+
+func newInputDispatcherWithEventResult(
+	parentCtx context.Context,
+	sendFn func(context.Context, desktop.UnifiedInput) error,
+	onResult func(id uint64, isMove bool, err error),
+	onEventResult func(id uint64, ev desktop.UnifiedInput, isMove bool, queueEmpty bool, err error),
+) *inputDispatcher {
 	ctx, cancel := context.WithCancel(parentCtx)
 	d := &inputDispatcher{
-		ctx:        ctx,
-		cancel:     cancel,
-		sendFn:     sendFn,
-		onResult:   onResult,
-		sess:       desktop.NewInputSession(),
-		moveWake:   make(chan struct{}, 1),
-		discreteCh: make(chan queuedInput, v2InputDiscreteQueueCap),
-		done:       make(chan struct{}),
+		ctx:           ctx,
+		cancel:        cancel,
+		sendFn:        sendFn,
+		onResult:      onResult,
+		onEventResult: onEventResult,
+		sess:          desktop.NewInputSession(),
+		moveWake:      make(chan struct{}, 1),
+		discreteCh:    make(chan queuedInput, v2InputDiscreteQueueCap),
+		done:          make(chan struct{}),
 	}
 	go d.run()
 	return d
@@ -323,14 +335,18 @@ func (d *inputDispatcher) processDiscrete(item queuedInput) {
 	}
 	d.sess.Track(item.event)
 	err := d.sendWithTimeout(d.ctx, item.event)
-	if d.onResult != nil {
+	if d.onEventResult != nil {
+		d.onEventResult(item.id, item.event, false, len(d.discreteCh) == 0, err)
+	} else if d.onResult != nil {
 		d.onResult(item.id, false, err)
 	}
 }
 
 func (d *inputDispatcher) processMove(item queuedInput) {
 	err := d.sendWithTimeout(d.ctx, item.event)
-	if d.onResult != nil {
+	if d.onEventResult != nil {
+		d.onEventResult(item.id, item.event, true, len(d.discreteCh) == 0, err)
+	} else if d.onResult != nil {
 		d.onResult(item.id, true, err)
 	}
 }
@@ -474,6 +490,30 @@ func (s *HTTPServer) localSendInputV2(ctx context.Context, eng *desktop.Engine, 
 		return errors.New("desktop engine unavailable")
 	}
 	return eng.SendInput(ctx, ev)
+}
+
+func (s *HTTPServer) localFocusedEditableV2(ctx context.Context, eng *desktop.Engine, slot string) (bool, bool) {
+	if hooks := s.v2LocalHooks; hooks != nil && hooks.focusedEditable != nil {
+		return hooks.focusedEditable(ctx, slot)
+	}
+	if eng == nil {
+		return false, false
+	}
+	return eng.FocusedElementEditable(ctx)
+}
+
+func shouldProbeEditableForEvent(ev desktop.UnifiedInput) bool {
+	kind := strings.ToLower(strings.TrimSpace(ev.Kind))
+	switch kind {
+	case "click", "double_click", "dblclick":
+		btn := strings.ToLower(strings.TrimSpace(ev.Button))
+		return btn == "" || btn == "left"
+	case "up":
+		btn := strings.ToLower(strings.TrimSpace(ev.Button))
+		return btn == "" || btn == "left"
+	default:
+		return false
+	}
 }
 
 func (s *HTTPServer) localClipboardGet(ctx context.Context, eng *desktop.Engine, slot string) (string, error) {
@@ -936,7 +976,7 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(
 		}
 	}()
 
-	dispatcher := newInputDispatcher(
+	dispatcher := newInputDispatcherWithEventResult(
 		ctx,
 		func(ictx context.Context, ev desktop.UnifiedInput) error {
 			if peerMode && !s.peerDesktopControlAllowed() {
@@ -947,7 +987,8 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(
 			}
 			return s.localSendInputV2(ictx, eng, slot, ev)
 		},
-		func(id uint64, isMove bool, err error) {
+		nil,
+		func(id uint64, ev desktop.UnifiedInput, isMove bool, queueEmpty bool, err error) {
 			if err != nil {
 				code := mapDesktopErrorCode(err)
 				_ = writeJSONMsg(V2InputAckMsg{
@@ -960,11 +1001,26 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(
 				return
 			}
 			if !isMove && id > 0 {
-				_ = writeJSONMsg(V2InputAckMsg{
+				ack := V2InputAckMsg{
 					Type: "input_ack",
 					ID:   id,
 					OK:   true,
-				})
+				}
+				if shouldProbeEditableForEvent(ev) {
+					if queueEmpty {
+						select {
+						case <-ctx.Done():
+						case <-time.After(25 * time.Millisecond):
+						}
+					}
+					pctx, pcancel := context.WithTimeout(ctx, 150*time.Millisecond)
+					if editable, known := s.localFocusedEditableV2(pctx, eng, slot); known {
+						v := editable
+						ack.Editable = &v
+					}
+					pcancel()
+				}
+				_ = writeJSONMsg(ack)
 			}
 		},
 	)

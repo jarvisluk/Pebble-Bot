@@ -39,16 +39,24 @@ const (
 )
 
 type macNativeInputOps struct {
-	axTrusted   func() bool
-	postMouse   func(action int, x, y float64, button, clickCount int, flags uint64) error
-	postScroll  func(dx, dy int32, flags uint64) error
-	postKey     func(keyCode uint16, keyDown bool, flags uint64) error
-	postUnicode func(units []uint16) error
+	axTrusted       func() bool
+	focusedEditable func() (bool, bool)
+	postMouse       func(action int, x, y float64, button, clickCount int, flags uint64) error
+	postScroll      func(dx, dy int32, flags uint64) error
+	postKey         func(keyCode uint16, keyDown bool, flags uint64) error
+	postUnicode     func(units []uint16) error
 }
 
 var defaultMacNativeOps = macNativeInputOps{
 	axTrusted: func() bool {
 		return C.bh_input_accessibility_trusted() == 1
+	},
+	focusedEditable: func() (bool, bool) {
+		res := int(C.bh_input_focused_editable())
+		if res < 0 {
+			return false, false
+		}
+		return res == 1, true
 	},
 	postMouse: func(action int, x, y float64, button, clickCount int, flags uint64) error {
 		if C.bh_input_mouse(C.int(action), C.double(x), C.double(y), C.int(button), C.int(clickCount), C.uint64_t(flags)) != 0 {
@@ -106,6 +114,20 @@ func invalidateAccessibilityCache() {
 	axTrustCache.checked = time.Time{}
 	axTrustCache.trusted = false
 	axTrustCache.mu.Unlock()
+}
+
+func focusedElementEditableNative(ctx context.Context) (bool, bool) {
+	if ctx != nil && ctx.Err() != nil {
+		return false, false
+	}
+	if !isAccessibilityTrusted() {
+		return false, false
+	}
+	ops := getMacNativeOps()
+	if ops.focusedEditable == nil {
+		return false, false
+	}
+	return ops.focusedEditable()
 }
 
 func isAccessibilityTrusted() bool {

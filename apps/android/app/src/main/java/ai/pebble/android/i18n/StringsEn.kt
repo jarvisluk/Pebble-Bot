@@ -385,6 +385,7 @@ internal val enStrings: Map<String, String> = mapOf(
     "deskPresetLow" to "Low 15fps",
     "deskPresetMedium" to "HD 30fps",
     "deskPresetUltra" to "4K 60fps",
+    "deskResetZoom" to "Reset zoom",
     "deskRestartToApplyPerm" to "Restart Pebble to apply permission",
     "deskScreenRecordingDenied" to "macOS Screen Recording permission is denied. Enable Pebble in System Settings → Privacy & Security → Screen & System Audio Recording, then retry.",
     "deskSelfControlBlocked" to "This is the local desktop. Keyboard and mouse control are disabled to prevent cursor lock.",

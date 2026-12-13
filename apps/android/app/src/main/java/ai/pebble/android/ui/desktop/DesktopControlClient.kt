@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import ai.pebble.android.data.ApiClient
@@ -123,6 +124,7 @@ sealed interface DesktopControlMessage {
         val code: String,
         val error: String,
         val ownerClientName: String = "",
+        val editable: Boolean? = null,
     ) : DesktopControlMessage
 
     data class TargetState(
@@ -213,6 +215,7 @@ fun parseControlTextMessage(text: String): DesktopControlMessage? = runCatching 
             code = obj["code"]?.asDisplayString().orEmpty(),
             error = obj["error"]?.asDisplayString().orEmpty(),
             ownerClientName = obj["ownerClientName"]?.asDisplayString().orEmpty(),
+            editable = obj["editable"]?.jsonPrimitive?.booleanOrNull,
         )
         "target_state" -> DesktopControlMessage.TargetState(
             target = obj["target"]?.asDisplayString().orEmpty(),
@@ -269,6 +272,9 @@ fun buildControlBlurJson(): String = """{"type":"blur"}"""
 fun buildControlPingJson(tsMs: Long): String =
     mapToJsonObject(mapOf("type" to "ping", "ts" to tsMs)).toString()
 
+fun buildControlClipboardSetJson(id: Long, text: String): String =
+    mapToJsonObject(mapOf("type" to "clipboard_set", "id" to id, "text" to text)).toString()
+
 class DesktopControlClient {
     var connected by mutableStateOf(false)
         private set
@@ -295,6 +301,12 @@ class DesktopControlClient {
     var inputWarningMessage by mutableStateOf("")
         private set
     var controlHolderName by mutableStateOf("")
+        private set
+    var remotePlatform by mutableStateOf("")
+        private set
+    var lastAckEditable by mutableStateOf(false)
+        private set
+    var lastAckEditableSeq by mutableIntStateOf(0)
         private set
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -365,6 +377,8 @@ class DesktopControlClient {
         inputWarningCode = ""
         inputWarningMessage = ""
         controlHolderName = ""
+        remotePlatform = ""
+        lastAckEditable = false
     }
 
     fun sendMove(event: DesktopControlInputEvent): Boolean {
@@ -415,6 +429,12 @@ class DesktopControlClient {
         socket.send(buildControlBlurJson())
     }
 
+    fun sendClipboardSet(text: String): Boolean {
+        val socket = synchronized(stateLock) { ws } ?: return false
+        val id = nextInputId.incrementAndGet()
+        return socket.send(buildControlClipboardSetJson(id, text))
+    }
+
     fun disconnect() {
         wantActive = false
         cancelTimers()
@@ -452,6 +472,8 @@ class DesktopControlClient {
         inputWarningCode = ""
         inputWarningMessage = ""
         controlHolderName = ""
+        remotePlatform = ""
+        lastAckEditable = false
     }
 
     private fun cancelTimers() {
@@ -587,6 +609,7 @@ class DesktopControlClient {
         when (msg) {
             is DesktopControlMessage.Hello -> {
                 if (msg.displayMetrics != null) displayMetrics = msg.displayMetrics
+                if (msg.platform.isNotEmpty()) remotePlatform = msg.platform
                 permissions = msg.permissions
                 inputEnabled = msg.inputEnabled
                 selfControl = msg.selfControl
@@ -639,6 +662,10 @@ class DesktopControlClient {
                         inputWarningCode = ""
                         inputWarningMessage = ""
                         controlHolderName = ""
+                    }
+                    if (msg.editable != null) {
+                        lastAckEditable = msg.editable
+                        lastAckEditableSeq += 1
                     }
                 } else {
                     val code = msg.code.trim().lowercase()
