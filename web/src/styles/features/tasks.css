@@ -1,6 +1,6 @@
 .task-strip-wrap {
   flex: none;
-  padding: 0 0 8px;
+  padding: 0 0 6px;
   pointer-events: auto;
   z-index: 4;
 }
@@ -8,161 +8,97 @@
 .task-strip {
   max-width: 760px;
   margin: 0 auto;
-  background: var(--card);
-  border-radius: var(--r-row);
-  padding: 8px 10px;
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.task-strip-hd {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 0 2px;
-}
-
-.task-strip-summary {
-  display: inline-flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  color: var(--text-2);
-  text-align: left;
-  background: transparent;
-}
-.task-strip-summary:hover { color: var(--text); }
-
-.task-strip-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  color: var(--text-2);
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--s1);
-  transition: background var(--dur-fast), color var(--dur-fast);
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px 0;
 }
 
-.task-strip-toggle:hover {
-  background: var(--s2);
-  color: var(--text);
-}
-
-.task-strip-toggle svg {
-  width: 13px;
-  height: 13px;
-  transition: transform var(--dur-fast);
-}
-
-.task-strip-toggle[aria-expanded="true"] svg {
-  transform: rotate(180deg);
-}
-
-.task-strip-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.task-strip::-webkit-scrollbar {
+  display: none;
 }
 
 .task-card-wrap {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  border-radius: var(--r-row);
-  background: var(--float);
-  padding-right: 6px;
-  transition: background var(--dur-fast);
-}
-
-.task-card-wrap:hover {
-  background: var(--s1);
+  gap: 4px;
+  flex: none;
+  max-width: min(100%, 460px);
 }
 
 .task-card {
-  flex: 1;
   min-width: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: var(--r-row);
-  background: transparent;
-  text-align: left;
-}
-
-.task-card-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.task-card-top {
-  display: flex;
+  max-width: 100%;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-width: 0;
-  flex-wrap: wrap;
+  padding: 5px 10px;
+  min-height: 30px;
+  border-radius: 999px;
+  background: var(--card);
+  border: 1px solid var(--s2);
+  text-align: left;
+  transition: background var(--dur-fast), border-color var(--dur-fast);
+}
+
+.task-card:hover {
+  background: var(--s1);
+}
+
+.task-card.is-completed {
+  border-color: color-mix(in srgb, var(--sage-ink) 42%, transparent);
+}
+
+.task-card.is-failed {
+  border-color: color-mix(in srgb, var(--pink-ink) 42%, transparent);
 }
 
 .task-card-title {
-  font-size: var(--fs-sm);
+  font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 100%;
+  min-width: 0;
 }
 
-.task-card-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+.task-card-mono {
+  font-family: var(--mono);
   font-size: var(--fs-xs);
-  color: var(--mute);
+  color: var(--text-2);
+  flex: none;
+  white-space: nowrap;
 }
 
 .task-card-tool {
   font-family: var(--mono);
   font-size: var(--fs-xs);
-  color: var(--text-2);
+  color: var(--bot-accent, var(--text-2));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 200px;
-}
-
-.task-card-acts {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
+  max-width: 140px;
+  min-width: 0;
 }
 
 .task-dismiss {
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
+  border: 1px solid var(--s2);
+  background: var(--card);
   display: grid;
   place-items: center;
-  color: var(--mute);
+  color: var(--text-2);
   flex: none;
   transition: background var(--dur-fast), color var(--dur-fast);
 }
 
 .task-dismiss:hover {
-  background: var(--s2);
+  background: var(--s1);
   color: var(--text);
 }
 
@@ -1105,8 +1041,8 @@
   flex: none;
 }
 .task-strip-av {
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
   flex: none;
 }
 .ripple-member-top {
