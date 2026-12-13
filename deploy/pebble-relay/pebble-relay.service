@@ -1,0 +1,20 @@
+[Unit]
+Description=Pebble Mesh Stateless UDP & WSS Relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/pebble-relay.env
+ExecStart=/usr/local/bin/pebble mesh relay --udp :3478 --http 127.0.0.1:8443
+Restart=on-failure
+RestartSec=3s
+DynamicUser=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

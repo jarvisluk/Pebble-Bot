@@ -71,6 +71,11 @@ func TestHubMeshStartupShutdownAndPersistence(t *testing.T) {
 		h1.Close()
 		t.Fatalf("unexpected initial MeshStatus: %+v", st1)
 	}
+	if st1.Security == nil || !st1.Security.PostQuantumKEX || st1.Security.KEX != "X25519MLKEM768" || st1.Security.IdentityAuth != "Ed25519+ML-DSA-65" || st1.Security.PQPubKeyFingerprint == "" {
+		h1.Close()
+		t.Fatalf("unexpected initial MeshStatus.Security: %+v", st1.Security)
+	}
+	pqFP1 := st1.Security.PQPubKeyFingerprint
 	_, port, err := net.SplitHostPort(st1.ListenAddrs[0])
 	if err != nil {
 		h1.Close()
@@ -111,6 +116,9 @@ func TestHubMeshStartupShutdownAndPersistence(t *testing.T) {
 	st2 := h2.MeshStatus()
 	if !st2.Enabled || st2.PeerID != peerID1 {
 		t.Fatalf("expected persisted PeerID %q after restart, got %+v", peerID1, st2)
+	}
+	if st2.Security == nil || !st2.Security.PostQuantumKEX || st2.Security.PQPubKeyFingerprint != pqFP1 {
+		t.Fatalf("expected persisted PQPubKeyFingerprint %q after restart, got %+v", pqFP1, st2.Security)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -23,16 +24,25 @@ import (
 
 const hubClusterManifestMetaKey = "cluster_manifest"
 
+type MeshSecurityStatus struct {
+	KEX                 string `json:"kex"`
+	PostQuantumKEX      bool   `json:"postQuantumKEX"`
+	IdentityAuth        string `json:"identityAuth"`
+	PQPubKeyFingerprint string `json:"pqPubKeyFingerprint,omitempty"`
+}
+
 // MeshStatus describes the read-only live status of the Hub's Peer Capability Mesh runtime.
 type MeshStatus struct {
-	Enabled        bool     `json:"enabled"`
-	PeerID         string   `json:"peerId,omitempty"`
-	Link           string   `json:"link,omitempty"`
-	ListenAddrs    []string `json:"listenAddrs"`
-	RelayAddr      string   `json:"relayAddr,omitempty"`
-	ConnectedPeers []string `json:"connectedPeers"`
-	EventLogCount  int64    `json:"eventLogCount"`
-	Error          string   `json:"error,omitempty"`
+	Enabled        bool                `json:"enabled"`
+	PeerID         string              `json:"peerId,omitempty"`
+	Link           string              `json:"link,omitempty"`
+	ListenAddrs    []string            `json:"listenAddrs"`
+	RelayAddr      string              `json:"relayAddr,omitempty"`
+	TailcatAddr    string              `json:"tailcatAddr,omitempty"`
+	Security       *MeshSecurityStatus `json:"security,omitempty"`
+	ConnectedPeers []string            `json:"connectedPeers"`
+	EventLogCount  int64               `json:"eventLogCount"`
+	Error          string              `json:"error,omitempty"`
 }
 
 func (h *Hub) meshStateDir() string {
@@ -351,10 +361,16 @@ func (h *Hub) StartMesh() error {
 	var relay mesh.RelayTransport
 	relayAddr := meshCfg.EffectiveRelayAddr()
 	if relayAddr != "" {
-		rc, rerr := mesh.NewUDPRelayClient(id.PeerID, relayAddr)
+		relayToken := meshCfg.EffectiveRelayToken()
+		if relayToken == "" {
+			relayToken = strings.TrimSpace(os.Getenv("PEBBLE_RELAY_TOKEN"))
+		}
+		rctx, rcancel := context.WithTimeout(context.Background(), 10*time.Second)
+		rc, rerr := mesh.DialRelay(rctx, id.PeerID, relayAddr, relayToken)
+		rcancel()
 		if rerr != nil {
 			h.setMeshStartError(rerr)
-			return fmt.Errorf("connect mesh udp relay: %w", rerr)
+			return fmt.Errorf("connect mesh relay: %w", rerr)
 		}
 		relay = rc
 	}
@@ -442,7 +458,11 @@ func (h *Hub) StartMesh() error {
 	if la := mn.LocalAddr(); la != nil {
 		addrStr = la.String()
 	}
-	log.Printf("[mesh] started peer=%s listen=%s", id.PeerID.ShortString(), addrStr)
+	if relay != nil {
+		log.Printf("[mesh] started peer=%s listen=%s relay=%s", id.PeerID.ShortString(), addrStr, relay.URL())
+	} else {
+		log.Printf("[mesh] started peer=%s listen=%s", id.PeerID.ShortString(), addrStr)
+	}
 	return nil
 }
 
@@ -494,6 +514,13 @@ func (h *Hub) MeshStatus() MeshStatus {
 	st.Enabled = true
 	st.PeerID = mn.PeerID().String()
 	st.Link = mn.Link()
+	st.TailcatAddr = mn.AdvertisedTailcatAddr()
+	st.Security = &MeshSecurityStatus{
+		KEX:                 mesh.CurveIDName(tls.X25519MLKEM768),
+		PostQuantumKEX:      true,
+		IdentityAuth:        "Ed25519+" + strings.ToUpper(mesh.PQSignatureAlgorithm),
+		PQPubKeyFingerprint: mn.Identity().PQPublicKeyFingerprint(),
+	}
 	if la := mn.LocalAddr(); la != nil && strings.TrimSpace(la.String()) != "" {
 		st.ListenAddrs = []string{la.String()}
 	}

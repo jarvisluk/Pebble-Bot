@@ -200,6 +200,7 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 	if cfg.Mesh != nil {
 		cfg.Mesh.ListenAddr = strings.TrimSpace(expandEnv(cfg.Mesh.ListenAddr))
 		cfg.Mesh.RelayAddr = strings.TrimSpace(expandEnv(cfg.Mesh.RelayAddr))
+		cfg.Mesh.RelayToken = strings.TrimSpace(expandEnv(cfg.Mesh.RelayToken))
 	}
 	if cfg.Sync != nil {
 		cfg.Sync.PeerURL = strings.TrimRight(strings.TrimSpace(expandEnv(cfg.Sync.PeerURL)), "/")

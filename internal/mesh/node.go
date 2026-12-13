@@ -3,6 +3,8 @@ package mesh
 import (
 	"bufio"
 	"context"
+	"crypto/mldsa"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -32,12 +34,14 @@ const (
 	// StreamSSH carries embedded SSH/SFTP/persistent-shell sessions over QUIC.
 	StreamSSH StreamKind = 0x06
 	// StreamPTY carries raw interactive PTY streams.
-	StreamPTY StreamKind = 0x07
-	StreamHTTP StreamKind = 0x08
+	StreamPTY    StreamKind = 0x07
+	StreamHTTP   StreamKind = 0x08
+	StreamPQCAuth StreamKind = 0x09
 
 	streamHeaderReadTimeout = 5 * time.Second
 
 	errCodeNodeClosing     quic.ApplicationErrorCode = 0x00
+	errCodePQCAuthFailed   quic.ApplicationErrorCode = 0x401
 	errCodePeerRevoked     quic.ApplicationErrorCode = 0x403
 	errCodeUnsupportedKind quic.StreamErrorCode      = 0x404
 	errCodeInvalidHeader   quic.StreamErrorCode      = 0x400
@@ -74,6 +78,8 @@ func (k StreamKind) String() string {
 		return "pty"
 	case StreamHTTP:
 		return "http"
+	case StreamPQCAuth:
+		return "pqc_auth"
 	default:
 		return fmt.Sprintf("unknown(0x%02x)", byte(k))
 	}
@@ -81,7 +87,7 @@ func (k StreamKind) String() string {
 
 // IsValid reports whether k is a known mesh stream kind.
 func (k StreamKind) IsValid() bool {
-	return k >= StreamControlRPC && k <= StreamHTTP
+	return k >= StreamControlRPC && k <= StreamPQCAuth
 }
 
 // StreamHandler processes an accepted inbound QUIC stream from an authenticated PeerID.
@@ -202,6 +208,13 @@ type NodeConfig struct {
 	DirectDialTimeout time.Duration
 }
 
+type UnderlayDialer func(ctx context.Context, node *Node, peer PeerID, kind, target string) (UnderlayAddr, error)
+
+type peerUnderlayRef struct {
+	kind   string
+	target string
+}
+
 type dialCall struct {
 	done chan struct{}
 	conn *quic.Conn
@@ -228,14 +241,20 @@ type Node struct {
 	wg        sync.WaitGroup
 	closeOnce sync.Once
 
-	mu           sync.RWMutex
-	closed       bool
-	peerAddrs    map[PeerID][]string
-	conns        map[PeerID]*quic.Conn
-	allConns     map[*quic.Conn]struct{}
-	dialing      map[PeerID]*dialCall
-	handlers     map[StreamKind]StreamHandler
-	dgramHandler map[DatagramKind]DatagramHandler
+	mu                    sync.RWMutex
+	relayInitMu           sync.Mutex
+	closed                bool
+	peerAddrs             map[PeerID][]string
+	peerUnderlays         map[PeerID][]peerUnderlayRef
+	underlayDialers       map[string]UnderlayDialer
+	advertisedTailcatAddr string
+	peerPQKeys            map[PeerID]*mldsa.PublicKey
+	connSecurity          map[PeerID]ConnSecurityInfo
+	conns                 map[PeerID]*quic.Conn
+	allConns              map[*quic.Conn]struct{}
+	dialing               map[PeerID]*dialCall
+	handlers              map[StreamKind]StreamHandler
+	dgramHandler          map[DatagramKind]DatagramHandler
 }
 
 // NewNode creates and starts a listening QUIC mesh Node.
@@ -292,6 +311,10 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		ctx:               ctx,
 		cancel:            cancel,
 		peerAddrs:         make(map[PeerID][]string),
+		peerUnderlays:     make(map[PeerID][]peerUnderlayRef),
+		underlayDialers:   make(map[string]UnderlayDialer),
+		peerPQKeys:        make(map[PeerID]*mldsa.PublicKey),
+		connSecurity:      make(map[PeerID]ConnSecurityInfo),
 		conns:             make(map[PeerID]*quic.Conn),
 		allConns:          make(map[*quic.Conn]struct{}),
 		dialing:           make(map[PeerID]*dialCall),
@@ -314,8 +337,17 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		return nil, err
 	}
 
+	listenQCfg := qcfg.Clone()
+	listenQCfg.GetConfigForClient = func(info *quic.ClientInfo) (*quic.Config, error) {
+		var raddr net.Addr
+		if info != nil {
+			raddr = info.RemoteAddr
+		}
+		return n.quicConfigForAddr(raddr), nil
+	}
+
 	tr := &quic.Transport{Conn: magic}
-	ln, err := tr.Listen(serverTLS, qcfg)
+	ln, err := tr.Listen(serverTLS, listenQCfg)
 	if err != nil {
 		cancel()
 		_ = tr.Close()
@@ -343,9 +375,98 @@ func (n *Node) LocalAddr() net.Addr { return n.magic.LocalAddr() }
 // MagicConn returns the node's underlying MagicConn.
 func (n *Node) MagicConn() *MagicConn { return n.magic }
 
-// Link returns the shareable mesh:// link for this node's local UDP address.
 func (n *Node) Link() string {
-	return FormatPeerLink(n.id.PeerID, n.LocalAddr().String())
+	relayURL := ""
+	if r := n.magic.Relay(); r != nil {
+		relayURL = strings.TrimSpace(r.URL())
+	}
+	return FormatPeerLinkWithOptions(n.id.PeerID, n.LocalAddr().String(), PeerLinkOptions{
+		Relay:       relayURL,
+		TailcatAddr: n.AdvertisedTailcatAddr(),
+	})
+}
+
+func (n *Node) SetAdvertisedTailcatAddr(addr string) {
+	n.mu.Lock()
+	n.advertisedTailcatAddr = strings.TrimSpace(addr)
+	n.mu.Unlock()
+}
+
+func (n *Node) AdvertisedTailcatAddr() string {
+	n.mu.RLock()
+	addr := n.advertisedTailcatAddr
+	n.mu.RUnlock()
+	return addr
+}
+
+func (n *Node) RegisterUnderlayDialer(kind string, fn UnderlayDialer) {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	if k == "" {
+		return
+	}
+	n.mu.Lock()
+	if fn == nil {
+		delete(n.underlayDialers, k)
+	} else {
+		n.underlayDialers[k] = fn
+	}
+	n.mu.Unlock()
+}
+
+func (n *Node) AddPeerUnderlay(peer PeerID, kind, target string) {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	t := strings.TrimSpace(target)
+	if peer.IsZero() || k == "" || t == "" {
+		return
+	}
+	ref := peerUnderlayRef{kind: k, target: t}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	existing := n.peerUnderlays[peer]
+	for _, item := range existing {
+		if item == ref {
+			return
+		}
+	}
+	n.peerUnderlays[peer] = append(existing, ref)
+}
+
+func (n *Node) PinPeerPQPublicKey(peer PeerID, pub *mldsa.PublicKey) error {
+	if peer.IsZero() {
+		return ErrInvalidPeerID
+	}
+	if pub == nil {
+		return fmt.Errorf("%w: nil ML-DSA-65 public key", ErrPQCAuthFailed)
+	}
+	n.mu.Lock()
+	n.peerPQKeys[peer] = pub
+	n.mu.Unlock()
+	return nil
+}
+
+func (n *Node) PeerPQPublicKey(peer PeerID) (*mldsa.PublicKey, bool) {
+	n.mu.RLock()
+	pub, ok := n.peerPQKeys[peer]
+	n.mu.RUnlock()
+	return pub, ok
+}
+
+func (n *Node) PeerSecurityInfo(peer PeerID) (ConnSecurityInfo, bool) {
+	n.mu.RLock()
+	info, ok := n.connSecurity[peer]
+	n.mu.RUnlock()
+	return info, ok
+}
+
+func (n *Node) quicConfigForAddr(addr net.Addr) *quic.Config {
+	maxPkt := n.magic.UnderlayMaxPacketSize(addr)
+	if maxPkt > 0 && maxPkt < 1280 {
+		cfg := n.quicCfg.Clone()
+		cfg.InitialPacketSize = 1200
+		cfg.DisablePathMTUDiscovery = true
+		return cfg
+	}
+	return n.quicCfg
 }
 
 func (n *Node) isPeerRevoked(peer PeerID) bool {
@@ -411,6 +532,7 @@ func (n *Node) AddPeer(peer PeerID, addrs ...string) {
 func (n *Node) RemovePeer(peer PeerID) {
 	n.mu.Lock()
 	delete(n.peerAddrs, peer)
+	delete(n.peerUnderlays, peer)
 	n.mu.Unlock()
 	n.DisconnectPeer(peer)
 }
@@ -447,22 +569,44 @@ func (n *Node) DisconnectPeer(peer PeerID) {
 	}
 }
 
-// DialTarget resolves and connects to a peer target string (mesh://..., peerID@addr, peerID, or host:port).
 func (n *Node) DialTarget(ctx context.Context, target string) (PeerID, error) {
-	expected, addr, err := ParsePeerTarget(target)
+	parsed, err := ParsePeerTargetFull(target)
 	if err != nil {
 		return ZeroPeerID, err
 	}
-	if addr != "" {
-		return n.DialAddr(ctx, addr, expected)
+	if parsed.Relay != "" && n.magic.Relay() == nil {
+		n.relayInitMu.Lock()
+		if n.magic.Relay() == nil && n.ctx.Err() == nil {
+			rc, rerr := DialRelay(ctx, n.id.PeerID, parsed.Relay, "")
+			if rerr == nil {
+				if n.ctx.Err() != nil {
+					_ = rc.Close()
+				} else {
+					n.magic.SetRelay(rc)
+				}
+			} else if parsed.Addr == "" {
+				n.relayInitMu.Unlock()
+				return ZeroPeerID, rerr
+			}
+		}
+		n.relayInitMu.Unlock()
 	}
-	if expected == nil || expected.IsZero() {
-		return ZeroPeerID, ErrUnknownPeer
+	if parsed.Peer != nil && !parsed.Peer.IsZero() {
+		if parsed.Addr != "" {
+			n.AddPeer(*parsed.Peer, parsed.Addr)
+		}
+		if parsed.TailcatAddr != "" {
+			n.AddPeerUnderlay(*parsed.Peer, "tailcat", parsed.TailcatAddr)
+		}
+		if _, err := n.DialPeer(ctx, *parsed.Peer); err != nil {
+			return ZeroPeerID, err
+		}
+		return *parsed.Peer, nil
 	}
-	if _, err := n.DialPeer(ctx, *expected); err != nil {
-		return ZeroPeerID, err
+	if parsed.Addr != "" {
+		return n.DialAddr(ctx, parsed.Addr, nil)
 	}
-	return *expected, nil
+	return ZeroPeerID, ErrUnknownPeer
 }
 
 // DialAddr dials a remote peer at UDP address addr, optionally pinning expectedPeer,
@@ -505,19 +649,9 @@ func (n *Node) DialAddr(ctx context.Context, addr string, expectedPeer *PeerID) 
 		defer cancel()
 	}
 
-	conn, err := n.transport.Dial(dctx, udpAddr, clientTLS, n.quicCfg)
+	peerID, conn, err := n.dialAndAttest(dctx, udpAddr, clientTLS, expectedPeer)
 	if err != nil {
 		return ZeroPeerID, err
-	}
-
-	peerID, err := PeerIDFromTLSState(conn.ConnectionState().TLS)
-	if err != nil {
-		_ = conn.CloseWithError(errCodePeerRevoked, "invalid peer certificate")
-		return ZeroPeerID, err
-	}
-	if n.isPeerRevoked(peerID) {
-		_ = conn.CloseWithError(errCodePeerRevoked, "peer revoked")
-		return ZeroPeerID, fmt.Errorf("%w: %s", ErrPeerRevoked, peerID.ShortString())
 	}
 
 	n.AddPeer(peerID, addr)
@@ -563,9 +697,10 @@ func (n *Node) DialPeer(ctx context.Context, peer PeerID) (*quic.Conn, error) {
 		call := &dialCall{done: make(chan struct{})}
 		n.dialing[peer] = call
 		addrs := append([]string(nil), n.peerAddrs[peer]...)
+		underlays := append([]peerUnderlayRef(nil), n.peerUnderlays[peer]...)
 		n.mu.Unlock()
 
-		conn, err := n.dialPeerFresh(ctx, peer, addrs)
+		conn, err := n.dialPeerFresh(ctx, peer, addrs, underlays)
 
 		n.mu.Lock()
 		delete(n.dialing, peer)
@@ -581,9 +716,122 @@ func (n *Node) DialPeer(ctx context.Context, peer PeerID) (*quic.Conn, error) {
 	}
 }
 
-func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string) (*quic.Conn, error) {
+func isFatalSecurityDialErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, ErrPeerRevoked) ||
+		errors.Is(err, ErrPeerMismatch) ||
+		errors.Is(err, ErrPQCKeyMismatch) ||
+		errors.Is(err, ErrPostQuantumKEXRequired) ||
+		strings.Contains(strings.ToLower(err.Error()), "bad certificate")
+}
+
+func (n *Node) verifyAndRecordPeerPQKey(peer PeerID, pub *mldsa.PublicKey, tlsState tls.ConnectionState) error {
+	if peer.IsZero() {
+		return ErrInvalidPeerID
+	}
+	if pub == nil {
+		return fmt.Errorf("%w: missing peer ML-DSA-65 public key", ErrPQCAuthFailed)
+	}
+	n.mu.Lock()
+	if existing := n.peerPQKeys[peer]; existing != nil && !existing.Equal(pub) {
+		n.mu.Unlock()
+		return fmt.Errorf("%w: peer %s", ErrPQCKeyMismatch, peer.ShortString())
+	}
+	n.peerPQKeys[peer] = pub
+	n.connSecurity[peer] = ConnSecurityInfo{
+		CurveID:           tlsState.CurveID,
+		KEX:               CurveIDName(tlsState.CurveID),
+		PostQuantumKEX:    IsPostQuantumCurveID(tlsState.CurveID),
+		IdentityAuth:      "Ed25519+ML-DSA-65",
+		HybridPQAuth:      true,
+		PQAlgorithm:       PQSignatureAlgorithm,
+		PeerPQFingerprint: pqPublicKeyFingerprint(pub),
+	}
+	n.mu.Unlock()
+	return nil
+}
+
+func (n *Node) performClientPQCAttestation(ctx context.Context, peer PeerID, conn *quic.Conn) error {
+	tlsState := conn.ConnectionState().TLS
+	if err := VerifyPostQuantumTLSState(tlsState); err != nil {
+		return err
+	}
+	ekm, err := tlsState.ExportKeyingMaterial(pqcEKMLabel, nil, 32)
+	if err != nil {
+		return fmt.Errorf("%w: export keying material: %v", ErrPQCAuthFailed, err)
+	}
+	cliMsg, err := buildPQCAttestMessage(n.id, "client", ekm, peer)
+	if err != nil {
+		return err
+	}
+
+	authCtx, cancel := context.WithTimeout(ctx, pqcAuthTimeout)
+	defer cancel()
+
+	st, err := conn.OpenStreamSync(authCtx)
+	if err != nil {
+		return fmt.Errorf("%w: open attestation stream: %v", ErrPQCAuthFailed, err)
+	}
+	if dl, ok := authCtx.Deadline(); ok {
+		_ = st.SetDeadline(dl)
+	}
+	if _, err := st.Write([]byte{byte(StreamPQCAuth)}); err != nil {
+		st.CancelRead(0)
+		st.CancelWrite(0)
+		return fmt.Errorf("%w: write stream kind: %v", ErrPQCAuthFailed, err)
+	}
+	if err := writePQCAttestMessage(st, cliMsg); err != nil {
+		st.CancelRead(0)
+		st.CancelWrite(0)
+		return fmt.Errorf("%w: write attestation: %v", ErrPQCAuthFailed, err)
+	}
+	if err := st.Close(); err != nil {
+		st.CancelRead(0)
+		return fmt.Errorf("%w: close attestation stream: %v", ErrPQCAuthFailed, err)
+	}
+	srvMsg, err := readPQCAttestMessage(st)
+	st.CancelRead(0)
+	if err != nil {
+		return err
+	}
+	srvPQPub, err := verifyPQCAttestMessage(srvMsg, "server", ekm, peer, n.id.PeerID)
+	if err != nil {
+		return err
+	}
+	return n.verifyAndRecordPeerPQKey(peer, srvPQPub, tlsState)
+}
+
+func (n *Node) dialAndAttest(ctx context.Context, addr net.Addr, tlsCfg *tls.Config, expected *PeerID) (PeerID, *quic.Conn, error) {
+	conn, err := n.transport.Dial(ctx, addr, tlsCfg, n.quicConfigForAddr(addr))
+	if err != nil {
+		return ZeroPeerID, nil, err
+	}
+	peerID, err := PeerIDFromTLSState(conn.ConnectionState().TLS)
+	if err != nil {
+		_ = conn.CloseWithError(errCodePeerRevoked, "invalid peer certificate")
+		return ZeroPeerID, nil, err
+	}
+	if expected != nil && !expected.IsZero() && peerID != *expected {
+		_ = conn.CloseWithError(errCodePeerRevoked, "peer id mismatch")
+		return ZeroPeerID, nil, fmt.Errorf("%w: got %s, expected %s", ErrPeerMismatch, peerID.ShortString(), expected.ShortString())
+	}
+	if n.isPeerRevoked(peerID) {
+		_ = conn.CloseWithError(errCodePeerRevoked, "peer revoked")
+		return ZeroPeerID, nil, fmt.Errorf("%w: %s", ErrPeerRevoked, peerID.ShortString())
+	}
+	if err := n.performClientPQCAttestation(ctx, peerID, conn); err != nil {
+		_ = conn.CloseWithError(errCodePQCAuthFailed, "post-quantum attestation failed")
+		return ZeroPeerID, nil, err
+	}
+	return peerID, conn, nil
+}
+
+func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string, underlays []peerUnderlayRef) (*quic.Conn, error) {
 	relay := n.magic.Relay()
-	if len(addrs) == 0 && relay == nil {
+	hasFallback := len(underlays) > 0 || relay != nil
+	if len(addrs) == 0 && !hasFallback {
 		return nil, fmt.Errorf("%w: %s", ErrUnknownPeer, peer.ShortString())
 	}
 
@@ -600,7 +848,11 @@ func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string) (
 	dctx := ctx
 	var cancel context.CancelFunc
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		dctx, cancel = context.WithTimeout(ctx, n.dialTimeout)
+		dialTimeout := n.dialTimeout
+		if len(underlays) > 0 && dialTimeout < 20*time.Second {
+			dialTimeout = 20 * time.Second
+		}
+		dctx, cancel = context.WithTimeout(ctx, dialTimeout)
 		defer cancel()
 	}
 
@@ -613,10 +865,10 @@ func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string) (
 		}
 		attemptCtx := dctx
 		var attemptCancel context.CancelFunc
-		if relay != nil {
+		if hasFallback {
 			attemptCtx, attemptCancel = context.WithTimeout(dctx, n.directDialTimeout)
 		}
-		conn, derr := n.transport.Dial(attemptCtx, udpAddr, clientTLS, n.quicCfg)
+		_, conn, derr := n.dialAndAttest(attemptCtx, udpAddr, clientTLS, &peer)
 		if attemptCancel != nil {
 			attemptCancel()
 		}
@@ -625,15 +877,42 @@ func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string) (
 			return conn, nil
 		}
 		lastErr = derr
-		// If handshake rejected due to peer mismatch or revocation, do not mask with relay retry.
-		if errors.Is(derr, ErrPeerRevoked) || errors.Is(derr, ErrPeerMismatch) || ctx.Err() != nil {
+		if isFatalSecurityDialErr(derr) || ctx.Err() != nil {
+			return nil, derr
+		}
+	}
+
+	for _, u := range underlays {
+		n.mu.RLock()
+		dialer := n.underlayDialers[u.kind]
+		n.mu.RUnlock()
+		if dialer == nil {
+			lastErr = fmt.Errorf("no underlay dialer registered for %q", u.kind)
+			continue
+		}
+		uaddr, uerr := dialer(dctx, n, peer, u.kind, u.target)
+		if uerr != nil {
+			lastErr = uerr
+			if ctx.Err() != nil {
+				return nil, uerr
+			}
+			continue
+		}
+		_, conn, derr := n.dialAndAttest(dctx, uaddr, clientTLS, &peer)
+		if derr == nil {
+			n.registerConn(peer, conn)
+			return conn, nil
+		}
+		n.magic.ReleaseUnderlayAddr(uaddr)
+		lastErr = derr
+		if isFatalSecurityDialErr(derr) || ctx.Err() != nil {
 			return nil, derr
 		}
 	}
 
 	if relay != nil {
 		raddr := RelayAddr{Peer: peer, RelayURL: relay.URL()}
-		conn, derr := n.transport.Dial(dctx, raddr, clientTLS, n.quicCfg)
+		_, conn, derr := n.dialAndAttest(dctx, raddr, clientTLS, &peer)
 		if derr == nil {
 			n.registerConn(peer, conn)
 			return conn, nil
@@ -689,16 +968,100 @@ func (n *Node) acceptConnsLoop() {
 		if err != nil {
 			return
 		}
-		peerID, perr := PeerIDFromTLSState(conn.ConnectionState().TLS)
+		tlsState := conn.ConnectionState().TLS
+		peerID, perr := PeerIDFromTLSState(tlsState)
 		if perr != nil || n.isPeerRevoked(peerID) {
 			_ = conn.CloseWithError(errCodePeerRevoked, "unauthorized peer")
 			continue
 		}
-		if ua, ok := conn.RemoteAddr().(*net.UDPAddr); ok && ua != nil {
-			n.AddPeer(peerID, ua.String())
+		if qerr := VerifyPostQuantumTLSState(tlsState); qerr != nil {
+			_ = conn.CloseWithError(errCodePQCAuthFailed, "post-quantum key exchange required")
+			continue
 		}
-		n.registerConn(peerID, conn)
+		n.mu.Lock()
+		if n.closed {
+			n.mu.Unlock()
+			_ = conn.CloseWithError(errCodeNodeClosing, "node closing")
+			continue
+		}
+		n.allConns[conn] = struct{}{}
+		n.mu.Unlock()
+
+		n.wg.Add(1)
+		go n.admitInboundConn(peerID, conn)
 	}
+}
+
+func (n *Node) admitInboundConn(peer PeerID, conn *quic.Conn) {
+	defer n.wg.Done()
+	admitted := false
+	defer func() {
+		if !admitted {
+			n.mu.Lock()
+			delete(n.allConns, conn)
+			n.mu.Unlock()
+			_ = conn.CloseWithError(errCodePQCAuthFailed, "post-quantum attestation failed")
+		}
+	}()
+
+	authCtx, cancel := context.WithTimeout(n.ctx, pqcAuthTimeout)
+	defer cancel()
+
+	st, err := conn.AcceptStream(authCtx)
+	if err != nil {
+		return
+	}
+	if dl, ok := authCtx.Deadline(); ok {
+		_ = st.SetDeadline(dl)
+	}
+	var hdr [1]byte
+	if _, err := io.ReadFull(st, hdr[:]); err != nil || StreamKind(hdr[0]) != StreamPQCAuth {
+		st.CancelRead(errCodeInvalidHeader)
+		st.CancelWrite(errCodeInvalidHeader)
+		return
+	}
+	cliMsg, err := readPQCAttestMessage(st)
+	if err != nil {
+		st.CancelRead(errCodeInvalidHeader)
+		st.CancelWrite(errCodeInvalidHeader)
+		return
+	}
+	tlsState := conn.ConnectionState().TLS
+	ekm, err := tlsState.ExportKeyingMaterial(pqcEKMLabel, nil, 32)
+	if err != nil {
+		st.CancelRead(errCodeInvalidHeader)
+		st.CancelWrite(errCodeInvalidHeader)
+		return
+	}
+	cliPQPub, err := verifyPQCAttestMessage(cliMsg, "client", ekm, peer, n.id.PeerID)
+	if err != nil {
+		st.CancelRead(errCodeInvalidHeader)
+		st.CancelWrite(errCodeInvalidHeader)
+		return
+	}
+	srvMsg, err := buildPQCAttestMessage(n.id, "server", ekm, peer)
+	if err != nil {
+		st.CancelRead(errCodeInvalidHeader)
+		st.CancelWrite(errCodeInvalidHeader)
+		return
+	}
+	if err := n.verifyAndRecordPeerPQKey(peer, cliPQPub, tlsState); err != nil {
+		st.CancelRead(errCodeInvalidHeader)
+		st.CancelWrite(errCodeInvalidHeader)
+		return
+	}
+	if ua, ok := conn.RemoteAddr().(*net.UDPAddr); ok && ua != nil {
+		n.AddPeer(peer, ua.String())
+	}
+	admitted = true
+	n.registerConn(peer, conn)
+	if err := writePQCAttestMessage(st, srvMsg); err != nil {
+		n.evictConn(peer, conn)
+		_ = conn.CloseWithError(errCodePQCAuthFailed, "write pqc attestation failed")
+		return
+	}
+	_ = st.SetDeadline(time.Time{})
+	_ = st.Close()
 }
 
 func (n *Node) acceptStreamsLoop(peer PeerID, conn *quic.Conn) {
@@ -734,7 +1097,7 @@ func (n *Node) dispatchInboundStream(connCtx context.Context, peer PeerID, conn 
 	_ = st.SetReadDeadline(time.Time{})
 
 	kind := StreamKind(hdr[0])
-	if !kind.IsValid() {
+	if !kind.IsValid() || kind == StreamPQCAuth {
 		st.CancelRead(errCodeUnsupportedKind)
 		st.CancelWrite(errCodeUnsupportedKind)
 		return
@@ -796,7 +1159,7 @@ func (n *Node) acceptDatagramsLoop(peer PeerID, conn *quic.Conn) {
 // OpenStream opens a multiplexed QUIC stream of the given StreamKind to peer,
 // reusing an existing pooled connection or automatically reconnecting once if stale.
 func (n *Node) OpenStream(ctx context.Context, peer PeerID, kind StreamKind) (io.ReadWriteCloser, error) {
-	if !kind.IsValid() {
+	if !kind.IsValid() || kind == StreamPQCAuth {
 		return nil, fmt.Errorf("%w: 0x%02x", ErrInvalidStreamKind, byte(kind))
 	}
 	if peer.IsZero() {

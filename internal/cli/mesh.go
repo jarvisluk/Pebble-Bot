@@ -28,7 +28,7 @@ func runMeshMain(ctx context.Context, args []string, cwd string, stdout, stderr 
 
 func runMeshCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: pebble mesh <id|listen|ping> [flags]")
+		return errors.New("usage: pebble mesh <id|listen|ping|relay> [flags]")
 	}
 	action := args[0]
 	rest := args[1:]
@@ -40,19 +40,22 @@ func runMeshCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 		return runMeshListen(ctx, rest, cwd, stdout, stderr)
 	case "ping":
 		return runMeshPing(ctx, rest, cwd, stdout, stderr)
+	case "relay":
+		return runMeshRelay(ctx, rest, stdout, stderr)
 	case "-h", "--help", "help":
 		fmt.Fprintln(stdout, meshUsageText())
 		return nil
 	default:
-		return fmt.Errorf("unknown mesh subcommand %q (expected id|listen|ping)", action)
+		return fmt.Errorf("unknown mesh subcommand %q (expected id|listen|ping|relay)", action)
 	}
 }
 
 func meshUsageText() string {
 	return `Usage:
   pebble mesh id     [--state-dir dir] [--json]
-  pebble mesh listen [--listen addr] [--state-dir dir] [--root dir] [--relay addr] [--allow-peers ids] [--no-exec] [--no-shell] [--no-sftp] [--read-only-sftp] [--json]
-  pebble mesh ping   [--state-dir dir] [--peer id] [--relay addr] [--timeout dur] [--count N] [--json] <peer-addr-or-id>`
+  pebble mesh listen [--listen addr] [--state-dir dir] [--root dir] [--relay addr-or-url] [--relay-token tok] [--allow-peers ids] [--no-exec] [--no-shell] [--no-sftp] [--read-only-sftp] [--json]
+  pebble mesh ping   [--state-dir dir] [--peer id] [--relay addr-or-url] [--relay-token tok] [--timeout dur] [--count N] [--json] <peer-addr-or-id>
+  pebble mesh relay  [--udp addr] [--http addr] [--tls-cert cert] [--tls-key key] [--token tok] [--peer-ttl dur] [--max-peers N] [--max-packet-bytes N] [--max-pps N] [--json]`
 }
 
 func resolveMeshStateDir(flagDir, cwd string) string {
@@ -115,7 +118,8 @@ func runMeshListen(ctx context.Context, args []string, cwd string, stdout, stder
 	listenAddr := fs.String("listen", "127.0.0.1:4433", "UDP listen address for the QUIC mesh node")
 	stateDir := fs.String("state-dir", "", "directory storing mesh-identity.json (defaults to <cwd>/state)")
 	rootDir := fs.String("root", "", "allowed workspace root for embedded SSH and SFTP (defaults to cwd)")
-	relayAddr := fs.String("relay", "", "optional stateless UDP relay address (host:port)")
+	relayAddr := fs.String("relay", "", "optional stateless UDP/WSS relay address or URL")
+	relayToken := fs.String("relay-token", "", "optional relay auth token (defaults to PEBBLE_RELAY_TOKEN)")
 	allowPeers := fs.String("allow-peers", "", "optional comma-separated list of authorized peer IDs for SSH")
 	noExec := fs.Bool("no-exec", false, "disable SSH exec requests")
 	noShell := fs.Bool("no-shell", false, "disable interactive and persistent SSH shells")
@@ -162,13 +166,11 @@ func runMeshListen(ctx context.Context, args []string, cwd string, stdout, stder
 		}
 	}
 
-	var relay mesh.RelayTransport
-	if raddr := strings.TrimSpace(*relayAddr); raddr != "" {
-		rc, rerr := mesh.NewUDPRelayClient(id.PeerID, raddr)
-		if rerr != nil {
-			return fmt.Errorf("connect udp relay: %w", rerr)
-		}
-		relay = rc
+	rctx, rcancel := context.WithTimeout(ctx, 10*time.Second)
+	relay, err := dialMeshRelayForCLI(rctx, id.PeerID, *relayAddr, "", *relayToken, false)
+	rcancel()
+	if err != nil {
+		return err
 	}
 
 	node, err := mesh.NewNode(mesh.NodeConfig{
@@ -234,7 +236,8 @@ func runMeshPing(ctx context.Context, args []string, cwd string, stdout, stderr 
 	fs.SetOutput(stderr)
 	stateDir := fs.String("state-dir", "", "optional directory storing mesh-identity.json")
 	peerOverride := fs.String("peer", "", "optional expected remote peer ID")
-	relayAddr := fs.String("relay", "", "optional stateless UDP relay address (host:port)")
+	relayAddr := fs.String("relay", "", "optional stateless UDP/WSS relay address or URL")
+	relayToken := fs.String("relay-token", "", "optional relay auth token (defaults to PEBBLE_RELAY_TOKEN)")
 	timeout := fs.Duration("timeout", 10*time.Second, "ping dial and round-trip timeout")
 	count := fs.Int("count", 1, "number of pings to send")
 	jsonOut := fs.Bool("json", false, "output ping metrics as JSON")
@@ -249,16 +252,18 @@ func runMeshPing(ctx context.Context, args []string, cwd string, stdout, stderr 
 	}
 
 	target := strings.TrimSpace(fs.Arg(0))
-	expectedPeer, addr, err := mesh.ParsePeerTarget(target)
+	parsed, err := mesh.ParsePeerTargetFull(target)
 	if err != nil {
 		return err
 	}
+	expectedPeer := parsed.Peer
+	addr := parsed.Addr
 	if po := strings.TrimSpace(*peerOverride); po != "" {
-		parsed, perr := mesh.ParsePeerID(po)
+		pars, perr := mesh.ParsePeerID(po)
 		if perr != nil {
 			return fmt.Errorf("invalid --peer: %w", perr)
 		}
-		expectedPeer = &parsed
+		expectedPeer = &pars
 	}
 
 	id, err := loadMeshClientIdentity(*stateDir, cwd)
@@ -266,13 +271,11 @@ func runMeshPing(ctx context.Context, args []string, cwd string, stdout, stderr 
 		return err
 	}
 
-	var relay mesh.RelayTransport
-	if raddr := strings.TrimSpace(*relayAddr); raddr != "" {
-		rc, rerr := mesh.NewUDPRelayClient(id.PeerID, raddr)
-		if rerr != nil {
-			return fmt.Errorf("connect udp relay: %w", rerr)
-		}
-		relay = rc
+	rctx, rcancel := context.WithTimeout(ctx, *timeout)
+	relay, err := dialMeshRelayForCLI(rctx, id.PeerID, *relayAddr, parsed.Relay, *relayToken, addr != "")
+	rcancel()
+	if err != nil {
+		return err
 	}
 
 	node, err := mesh.NewNode(mesh.NodeConfig{
@@ -292,16 +295,19 @@ func runMeshPing(ctx context.Context, args []string, cwd string, stdout, stderr 
 	defer cancel()
 
 	var peerID mesh.PeerID
-	if addr != "" {
-		peerID, err = node.DialAddr(pctx, addr, expectedPeer)
-		if err != nil {
-			return fmt.Errorf("dial mesh peer %s: %w", addr, err)
+	if expectedPeer != nil {
+		if addr != "" {
+			node.AddPeer(*expectedPeer, addr)
 		}
-	} else if expectedPeer != nil {
 		if _, err := node.DialPeer(pctx, *expectedPeer); err != nil {
 			return fmt.Errorf("dial mesh peer %s: %w", expectedPeer.ShortString(), err)
 		}
 		peerID = *expectedPeer
+	} else if addr != "" {
+		peerID, err = node.DialAddr(pctx, addr, nil)
+		if err != nil {
+			return fmt.Errorf("dial mesh peer %s: %w", addr, err)
+		}
 	} else {
 		return errors.New("missing peer address or peer id")
 	}

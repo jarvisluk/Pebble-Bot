@@ -67,7 +67,7 @@ GO_VERSION="$(go version)"
 compute_hash() {
   {
     printf '%s\n%s\n%s\n%s\n' "$GO_VERSION" "$PREBUILT" "$GO_TAGS" "$ABIS_NORM"
-    find "$ROOT/cmd/libbothub" "$ROOT/internal/tunnel" -type f -name '*.go' -print0 \
+    find "$ROOT/cmd/libbothub" "$ROOT/internal/tunnel" "$ROOT/internal/mesh" -type f -name '*.go' -print0 \
       | LC_ALL=C sort -z \
       | xargs -0 "${SHA256_CMD[@]}"
     "${SHA256_CMD[@]}" "$ROOT/go.mod" "$ROOT/go.sum" "$ROOT/scripts/build-tunnel-android.sh"

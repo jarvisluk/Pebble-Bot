@@ -1,0 +1,41 @@
+services:
+  pebble-relay:
+    build:
+      context: ../..
+      dockerfile: deploy/pebble-relay/Dockerfile
+    command: ["--udp", ":3478", "--http", ":8443"]
+    environment:
+      PEBBLE_RELAY_TOKEN: ${PEBBLE_RELAY_TOKEN:-}
+    ports:
+      - "3478:3478/udp"
+      - "127.0.0.1:8443:8443/tcp"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8443/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["caddy"]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      PEBBLE_RELAY_DOMAIN: ${PEBBLE_RELAY_DOMAIN:?PEBBLE_RELAY_DOMAIN must be set}
+    command:
+      - sh
+      - -c
+      - |
+        caddy reverse-proxy --from "https://$${PEBBLE_RELAY_DOMAIN}" --to pebble-relay:8443
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - pebble-relay
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:

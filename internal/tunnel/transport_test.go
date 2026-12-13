@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -179,6 +180,128 @@ func TestConnectMeshHTTPStreamRoundTrip(t *testing.T) {
 		t.Fatalf("ReadAll: %v", err)
 	}
 	if resp.StatusCode != http.StatusOK || string(body) != "mesh-http-ok" {
+		t.Fatalf("unexpected response status=%d body=%q", resp.StatusCode, string(body))
+	}
+}
+
+func TestConnectMeshHybridDeadLANFallsBackToWSSRelay(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	wssSrv := mesh.NewWSSRelayServer(mesh.WSSRelayConfig{PingInterval: 5 * time.Second})
+	defer func() { _ = wssSrv.Close() }()
+	relayHTTP := httptest.NewServer(wssSrv.Handler())
+	defer relayHTTP.Close()
+	wsURL := strings.Replace(relayHTTP.URL, "http://", "ws://", 1) + "/relay"
+
+	srvID, err := mesh.GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvRelay, err := mesh.NewWSSRelayClient(ctx, srvID.PeerID, wsURL, mesh.WSSRelayClientOptions{})
+	if err != nil {
+		t.Fatalf("NewWSSRelayClient server: %v", err)
+	}
+
+	srvNode, err := mesh.NewNode(mesh.NodeConfig{
+		Identity:          srvID,
+		ListenAddr:        "127.0.0.1:0",
+		Relay:             srvRelay,
+		DirectDialTimeout: 200 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewNode server: %v", err)
+	}
+
+	srvTr, err := NewMeshTransport(MeshTransportOptions{
+		Node:       srvNode,
+		OwnsNode:   true,
+		StreamKind: mesh.StreamHTTP,
+	})
+	if err != nil {
+		_ = srvNode.Close()
+		t.Fatalf("NewMeshTransport server: %v", err)
+	}
+	defer func() { _ = srvTr.Close() }()
+
+	ln, err := srvTr.Listen()
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	httpSrv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			meta, ok := PeerMetaFromContext(r.Context())
+			if !ok || meta.TransportClass != ClassRelay {
+				http.Error(w, "expected ClassRelay meta", http.StatusBadRequest)
+				return
+			}
+			_, _ = io.WriteString(w, "mesh-wss-fallback-ok")
+		}),
+		ConnContext: func(cctx context.Context, c net.Conn) context.Context {
+			var pid mesh.PeerID
+			if mp, ok := c.(interface{ PeerID() mesh.PeerID }); ok {
+				pid = mp.PeerID()
+			}
+			return WithPeerMeta(cctx, PeerMeta{
+				Scheme:         "mesh",
+				PeerID:         pid,
+				PublicKey:      ed25519.PublicKey(pid[:]),
+				TransportClass: ClassifyMeshRemoteAddr(c.RemoteAddr()),
+			})
+		},
+	}
+	go func() { _ = httpSrv.Serve(ln) }()
+	defer httpSrv.Close()
+
+	deadPC, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadAddr := deadPC.LocalAddr().String()
+	_ = deadPC.Close()
+
+	hybridLink := FormatMeshLinkWithRelay(srvID.PeerID, deadAddr, wsURL) + "#token=relay-tok"
+	cliID, _ := mesh.GenerateIdentity()
+	cliNode, err := mesh.NewNode(mesh.NodeConfig{
+		Identity:          cliID,
+		ListenAddr:        "127.0.0.1:0",
+		DirectDialTimeout: 200 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cliNode.Close() }()
+
+	dial, closeFn, err := ConnectMesh(ctx, hybridLink, MeshTransportOptions{
+		Node:     cliNode,
+		OwnsNode: false,
+	})
+	if err != nil {
+		t.Fatalf("ConnectMesh hybrid fallback: %v", err)
+	}
+	defer func() { _ = closeFn() }()
+
+	cli := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) {
+				return dial(dctx)
+			},
+		},
+	}
+	defer cli.CloseIdleConnections()
+
+	resp, err := cli.Get("http://mesh.local/check")
+	if err != nil {
+		t.Fatalf("GET over WSS fallback: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || string(body) != "mesh-wss-fallback-ok" {
 		t.Fatalf("unexpected response status=%d body=%q", resp.StatusCode, string(body))
 	}
 }

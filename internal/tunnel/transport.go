@@ -68,11 +68,13 @@ func ViaTunnel(r *http.Request) bool {
 }
 
 type ParsedLink struct {
-	Scheme     string
-	CleanLink  string
-	Token      string
-	MeshPeerID *mesh.PeerID
-	Addr       string
+	Scheme      string
+	CleanLink   string
+	Token       string
+	MeshPeerID  *mesh.PeerID
+	Addr        string
+	Relay       string
+	TailcatAddr string
 }
 
 func ParseAnyLink(raw string) (*ParsedLink, error) {
@@ -90,16 +92,18 @@ func ParseAnyLink(raw string) (*ParsedLink, error) {
 	switch scheme {
 	case "mesh":
 		cleanTrim := strings.TrimRight(cleanLink, "/")
-		pid, addr, merr := ParseMeshLink(cleanTrim)
+		parsed, merr := ParseMeshLinkFull(cleanTrim)
 		if merr != nil {
 			return nil, merr
 		}
 		return &ParsedLink{
-			Scheme:     "mesh",
-			CleanLink:  cleanTrim,
-			Token:      tok,
-			MeshPeerID: pid,
-			Addr:       addr,
+			Scheme:      "mesh",
+			CleanLink:   cleanTrim,
+			Token:       tok,
+			MeshPeerID:  parsed.Peer,
+			Addr:        parsed.Addr,
+			Relay:       parsed.Relay,
+			TailcatAddr: parsed.TailcatAddr,
 		}, nil
 	case "tailcat":
 		addr, port, terr := ParseLink(cleanLink)
@@ -141,7 +145,7 @@ func ParseAnyLink(raw string) (*ParsedLink, error) {
 func ConnectMesh(ctx context.Context, rawLink string, opts MeshTransportOptions) (dial func(context.Context) (net.Conn, error), closeFn func() error, err error) {
 	cleanLink, _ := ExtractTokenFromLink(rawLink)
 	cleanLink = strings.TrimRight(strings.TrimSpace(cleanLink), "/")
-	if _, _, perr := ParseMeshLink(cleanLink); perr != nil {
+	if _, perr := ParseMeshLinkFull(cleanLink); perr != nil {
 		return nil, nil, perr
 	}
 	if opts.StreamKind == 0 {
@@ -169,9 +173,26 @@ func ClassifyMeshRemoteAddr(addr net.Addr) TransportClass {
 	if addr == nil {
 		return ClassWANP2P
 	}
-	switch addr.(type) {
+	switch a := addr.(type) {
 	case mesh.RelayAddr, *mesh.RelayAddr:
 		return ClassRelay
+	case mesh.UnderlayAddr:
+		switch a.Underlay {
+		case TailcatUnderlayKind, TailcatServerUnderlayName, TailcatClientUnderlayName:
+			return ClassWANP2P
+		default:
+			return ClassRelay
+		}
+	case *mesh.UnderlayAddr:
+		if a == nil {
+			return ClassRelay
+		}
+		switch a.Underlay {
+		case TailcatUnderlayKind, TailcatServerUnderlayName, TailcatClientUnderlayName:
+			return ClassWANP2P
+		default:
+			return ClassRelay
+		}
 	}
 	var ip net.IP
 	switch a := addr.(type) {

@@ -482,6 +482,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 		h.SetMeshRevocationChecker(s.isMeshPeerRevoked)
 		h.OnMeshReady(s.attachDesktopMeshBridge)
 		h.OnMeshReady(s.attachMeshHTTPServer)
+		h.OnMeshReady(s.attachTailcatMeshUnderlay)
 	}
 	return s
 }

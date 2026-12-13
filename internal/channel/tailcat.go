@@ -19,6 +19,7 @@ import (
 	"rsc.io/qr"
 
 	"bot-hub/internal/config"
+	"bot-hub/internal/mesh"
 	"bot-hub/internal/tunnel"
 )
 
@@ -29,12 +30,30 @@ const viaTailcatKey ctxKey = 0
 func viaTailcat(r *http.Request) bool { v, _ := r.Context().Value(viaTailcatKey).(bool); return v }
 
 type tailcatServe struct {
-	mu    sync.Mutex
-	state string
-	link  string
-	err   string
-	srv   *http.Server
-	stop  func()
+	mu     sync.Mutex
+	state  string
+	link   string
+	err    string
+	srv    *http.Server
+	handle *tunnel.TailcatHandle
+	stop   func()
+}
+
+func (s *HTTPServer) attachTailcatMeshUnderlay(mn *mesh.Node) {
+	if s == nil || mn == nil {
+		return
+	}
+	tunnel.RegisterTailcatUnderlayDialer(mn)
+	t := &s.tailcat
+	t.mu.Lock()
+	state := t.state
+	handle := t.handle
+	t.mu.Unlock()
+	if state == "ready" && handle != nil {
+		if err := handle.AttachMesh(s.serverBaseContext(), mn); err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, context.Canceled) {
+			log.Printf("[tailcat] attach mesh underlay: %v", err)
+		}
+	}
 }
 
 func (s *HTTPServer) startTailcat(handler http.Handler) {
@@ -57,7 +76,7 @@ func (s *HTTPServer) startTailcat(handler http.Handler) {
 		t.mu.Unlock()
 		return
 	}
-	t.state, t.err, t.link = "connecting", "", ""
+	t.state, t.err, t.link, t.handle = "connecting", "", "", nil
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -73,25 +92,30 @@ func (s *HTTPServer) startTailcat(handler http.Handler) {
 
 	go func() {
 		identity := filepath.Join(filepath.Dir(s.hub.Config().StateFile), "tailcat-identity.json")
-		ln, link, stop, err := tunnel.Listen(s.serverBaseContext(), identity, derpMapURL)
+		handle, err := tunnel.ListenHandle(s.serverBaseContext(), identity, derpMapURL)
 		t.mu.Lock()
 		if t.state != "connecting" || t.srv != srv {
 			t.mu.Unlock()
-			if stop != nil {
-				stop()
+			if handle != nil {
+				_ = handle.Close()
 			}
 			return
 		}
 		if err != nil {
-			t.state, t.err, t.srv = "error", err.Error(), nil
+			t.state, t.err, t.srv, t.handle = "error", err.Error(), nil, nil
 			t.mu.Unlock()
 			log.Printf("[tailcat] %v", err)
 			return
 		}
-		t.state, t.link, t.stop = "ready", link, stop
+		t.state, t.link, t.handle, t.stop = "ready", handle.Link, handle, func() { _ = handle.Close() }
 		t.mu.Unlock()
+		if s.hub != nil {
+			if mn := s.hub.MeshNode(); mn != nil {
+				s.attachTailcatMeshUnderlay(mn)
+			}
+		}
 		log.Printf("[tailcat] ready; open the Web UI (Remote Access) for the link / QR code")
-		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(handle.TCPListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("[tailcat] serve: %v", err)
 		}
 	}()
@@ -100,7 +124,7 @@ func (s *HTTPServer) startTailcat(handler http.Handler) {
 func (t *tailcatServe) shutdown(ctx context.Context) {
 	t.mu.Lock()
 	srv, stop := t.srv, t.stop
-	t.srv, t.stop = nil, nil
+	t.srv, t.stop, t.handle = nil, nil, nil
 	t.state, t.link, t.err = "disabled", "", ""
 	t.mu.Unlock()
 	if srv != nil {
